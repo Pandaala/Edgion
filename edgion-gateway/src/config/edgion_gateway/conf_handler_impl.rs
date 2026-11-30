@@ -10,7 +10,9 @@ use edgion_common::conf_sync::traits::ConfHandler;
 use edgion_common::dns::resolver_select::{candidate_from_egc_default, ResolverCandidate};
 use edgion_common::dns::{DnsCachePolicy, DnsLookupFamily};
 use edgion_resources::prelude_resources::EdgionGatewayConfig;
-use edgion_resources::resources::edgion_gateway_config::{resolve_tcp_connect_timeout, resolve_tcp_idle_timeout};
+use edgion_resources::resources::edgion_gateway_config::{
+    resolve_tcp_connect_timeout, resolve_tcp_idle_timeout, GatewayWafConfig,
+};
 use kube::ResourceExt;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -171,7 +173,7 @@ impl Default for ResolvedGatewayConfig {
         Self {
             downstream_tls: crate::tls::downstream_policy::DownstreamTlsPolicy::default(),
             request_body: ResolvedRequestBodyConfig::default(),
-            waf_expensive_checks: false,
+            waf_expensive_checks: GatewayWafConfig::default().expensive_checks,
             remote_ip_header: default_remote_ip_header(),
             preflight_policy: ResolvedPreflightPolicy::default(),
             x_forwarded_for_limit: None,

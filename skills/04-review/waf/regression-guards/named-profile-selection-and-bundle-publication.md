@@ -124,10 +124,19 @@ identity in the compiler; transported policy/namespace values never become resou
 Existing current policy, LKG, scoped source-copy and in-flight pinning rules remain unchanged.
 ## Optional retained aggregate checks
 
-`EdgionGatewayConfig.spec.waf.expensiveChecks` defaults to false in the Gateway
-schema and is pinned into each transaction. Direct leaf-engine callers retain
-complete original checks through `RuleCheckPolicy::default()` (true); the two
-defaults serve different callers.
+`EdgionGatewayConfig.spec.waf.expensiveChecks` defaults to true. Previously,
+omitting it silently skipped the supported standard profile's PL1 multipart
+Content-Type and charset rule 922110 (waf3-04). The CRD, Rust resource and
+unbound Gateway snapshot now enable it. An explicit false opts out for new
+requests. In-flight transactions retain the value captured at request start.
+Direct leaf-engine callers also enable the checks via `RuleCheckPolicy::default()`.
+
+The resource contract test covers omitted and empty WAF sections and both
+explicit values across serialization. The Gateway publication test covers
+removal and in-flight snapshots. The WafExpensiveChecks scenario checks rule
+922110 across explicit on/off and a return to the omitted default.
+The supported wire fixture checks 922110 with an unrecognized multipart
+charset under both the standard and strict profiles.
 
 Strict compilation validates all original rules before classifying optional
 families using exact signatures and dependency proofs. The current families

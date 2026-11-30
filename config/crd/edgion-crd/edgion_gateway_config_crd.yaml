@@ -211,8 +211,8 @@ spec:
                   properties:
                     expensiveChecks:
                       type: boolean
-                      default: false
-                      description: "Enable classified checks that retain cross-field aggregate records"
+                      default: true
+                      description: "Enable classified aggregate checks, including the supported CRS PL1 multipart Content-Type and charset rule (922110)"
 
                 requestBody:
                   type: object

@@ -125,7 +125,7 @@ See [EGC publication regression boundaries](../../04-review/listeners/regression
 
 ### Existing subsystem publishers
 
-WAF captures `spec.waf.expensiveChecks` (default false) from this same runtime
+WAF captures `spec.waf.expensiveChecks` (default true) from this same runtime
 snapshot. It gates compiler-classified canonical HPP and Multipart Content-Type
 aggregate state/checks; ordinary JSON/XML parsing and other attacks remain active.
 The Multipart collector keeps its capture/observer path. The leaf

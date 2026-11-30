@@ -700,6 +700,11 @@ attributes and validate UTF-8. Start with `mode: detectionOnly` to assess valid
 application traffic before enabling `on`. The policy pins required tuning and
 core bundles; regenerate and deliberately update pins when changing content.
 
+Both profiles check multipart part Content-Type and charset at PL1 (rule
+922110) by default. A GatewayClass administrator can set
+`EdgionGatewayConfig.spec.waf.expensiveChecks: false` to skip that check.
+This also disables the PL3 HTTP parameter pollution checks in `strict`.
+
 The package keeps 565 of 627 original CRS core units, original setup 900990
 and one separate Edgion tuning unit (567 total). It excludes 59 response-body
 units and original 901320/905100/905110: persistent collection initialization

@@ -40,14 +40,18 @@ retarget GatewayClass references or transfer shared-listener ownership.
 
 ## Optional expensive WAF checks
 
-`spec.waf.expensiveChecks` defaults to `false`. Set it to `true` to enable
-compiler-classified checks that retain broad cross-field aggregate state:
+`spec.waf.expensiveChecks` defaults to `true`. The supported CRS profiles
+check multipart part Content-Type and charset at PL1 (rule 922110). To opt out
+of the classified aggregate checks for this GatewayClass, set:
 
 ```yaml
 spec:
   waf:
-    expensiveChecks: true
+    expensiveChecks: false
 ```
+
+An existing resource that already stores `false` keeps that value after a CRD
+update. Remove the field or set it to `true` to enable the checks.
 
 The current CRS 4.25.1 classes are the name histogram/HPP pair (921170/921180)
 and the Multipart Content-Type list (922140/922150/922110). OFF omits eligible

@@ -24,6 +24,11 @@ part of the policy; editing a bundle requires an intentional pin update.
 | standard (default) | 1 / 1 | enabled | inspected |
 | strict | 4 / 4 | enabled | inspected |
 
+Both profiles run the PL1 multipart part Content-Type and charset check (922110)
+by default. Setting `EdgionGatewayConfig.spec.waf.expensiveChecks: false`
+opts the GatewayClass out of that check and the PL3 HTTP parameter pollution
+checks (921170/921180) in the strict profile.
+
 Higher paranoia can increase false positives and work. Start with DetectionOnly
 and tune against your application's valid traffic. Original 901 initialization
 supplies severity scores, thresholds 5/4 and early_blocking=0. There is no FTW

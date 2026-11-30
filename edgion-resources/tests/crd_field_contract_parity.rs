@@ -486,18 +486,19 @@ fn explicit_null_is_distinct_from_serde_omission() {
 }
 
 #[test]
-fn waf_expensive_checks_default_false_and_transport_explicit_true() {
-    for specimen in [
-        json!({}),
-        json!({"waf": {}}),
-        json!({"waf": {"expensiveChecks": false}}),
+fn waf_expensive_checks_default_on_and_transport_explicit_policy() {
+    for (specimen, expected) in [
+        (json!({}), true),
+        (json!({"waf": {}}), true),
+        (json!({"waf": {"expensiveChecks": false}}), false),
+        (json!({"waf": {"expensiveChecks": true}}), true),
     ] {
         let config: EdgionGatewayConfigSpec = serde_json::from_value(specimen).unwrap();
-        assert!(!config.waf.expensive_checks);
+        assert_eq!(config.waf.expensive_checks, expected);
+        let transported: EdgionGatewayConfigSpec =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert_eq!(transported.waf.expensive_checks, expected);
     }
-    let config: EdgionGatewayConfigSpec = serde_json::from_value(json!({"waf": {"expensiveChecks": true}})).unwrap();
-    let transported: EdgionGatewayConfigSpec = serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
-    assert!(transported.waf.expensive_checks);
     for specimen in [
         json!({"waf": {"expensiveChecks": "false"}}),
         json!({"waf": {"expensiveChecks": null}}),

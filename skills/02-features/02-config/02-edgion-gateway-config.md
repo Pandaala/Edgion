@@ -46,7 +46,7 @@ including FIPS constraints and the startup-owner EGC binding on shared sockets.
 
 ## Optional expensive WAF checks
 
-`spec.waf.expensiveChecks` is a boolean, default false. It gates only the exact
+`spec.waf.expensiveChecks` is a boolean, default true. It gates only the exact
 compiler-classified CRS 4.25.1 retained aggregate checks: HPP (921170/921180)
 and Multipart Content-Type list initialization/writes/checking (922140/922150/922110).
 Ordinary JSON/XML inspection, mandatory duplicate semantics and cheap summaries

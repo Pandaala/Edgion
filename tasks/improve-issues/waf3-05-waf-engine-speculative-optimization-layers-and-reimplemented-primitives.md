@@ -45,7 +45,7 @@ review knowledge explicitly states that none of it measures Gateway latency, thr
   prose in `skills/04-review/waf/regression-guards/fused-json-inspection.md` (≈660 lines).
 - Exact-text CRS signatures (`expensive_check_signatures.rs`) couple engine behaviour to one CRS release:
   any upstream whitespace/regex change silently re-enables the rules (documented as conservative), and
-  the mechanism is what makes `waf3-04` possible.
+  this classification also applied to the [former default-off PL1 policy (waf3-04)](../../skills/04-review/waf/regression-guards/named-profile-selection-and-bundle-publication.md#optional-retained-aggregate-checks).
 
 ## Industry comparison
 - ModSecurity v3 and Coraza use library regex/AC engines (PCRE2/Hyperscan, Go `regexp`, `ahocorasick`

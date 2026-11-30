@@ -33,6 +33,15 @@ spec:
 
 EdgionGatewayConfig 是 Edgion 的 Cluster 作用域 CRD（`edgion.io/v1alpha1`），用于设置 GatewayClass 级别的行为，通过 `GatewayClass.spec.parametersRef` 关联。更新会传播到已有 Gateway，无需重启进程；具体字段决定从哪个新请求、连接或操作开始采用更新。
 
+## WAF 聚合检查
+
+`spec.waf.expensiveChecks` 默认为 `true`。随仓库发布的标准 CRS 配置在 PL1
+下执行规则 922110，检查 multipart 各分段的 Content-Type 和字符集。显式设为
+`false` 会让该 GatewayClass 下的新请求跳过这项检查，同时跳过 PL3 的重复参数检查
+（921170/921180）。进行中的请求继续使用原配置。
+更新 CRD 后，已有资源中已存储的 `false` 仍然生效。删除该字段或改成
+`true` 即可开启检查。
+
 ## 与 Gateway YAML 的区别
 
 | 配置层 | Gateway YAML | EdgionGatewayConfig |

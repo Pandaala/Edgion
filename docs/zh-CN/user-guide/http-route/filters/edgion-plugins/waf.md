@@ -540,6 +540,10 @@ Phase 3 在响应头发送给客户端前执行。主上游响应始终流式处
 `mode: detectionOnly` 校验业务正常流量，再启用 `on`。策略对必需的调优包
 和核心包固定 digest；改动规则内容时需要重新生成并明确更新 pin。
 
+两档默认都会执行 PL1 规则 922110，检查 multipart 各分段的 Content-Type 和字符集。
+GatewayClass 管理员显式设置 `EdgionGatewayConfig.spec.waf.expensiveChecks: false`
+会跳过这项检查，也会关闭 `strict` 中 PL3 的 HTTP 重复参数检查。
+
 该包保留 627 条原始核心规则中的 565 条，加上原始初始化 900990 和一条
 单独的 Edgion 调优规则，共 567 条。明确排除 59 条响应体规则以及
 901320/905100/905110：持久集合初始化、Apache 探测请求的审计关闭及豁免控制

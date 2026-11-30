@@ -117,13 +117,21 @@ pub struct EdgionGatewayConfigSpec {
 }
 
 /// Optional expensive checks, independent of normal JSON/XML inspection.
-#[derive(Deserialize, Serialize, Clone, Debug, Default, JsonSchema)]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayWafConfig {
     /// Execute classified checks that retain cross-field aggregate records.
-    /// Default false; mandatory parsing and ordinary attack rules remain active.
-    #[serde(default)]
+    /// Enabled by default to include the CRS PL1 multipart Content-Type check.
+    #[serde(default = "default_true")]
     pub expensive_checks: bool,
+}
+
+impl Default for GatewayWafConfig {
+    fn default() -> Self {
+        Self {
+            expensive_checks: default_true(),
+        }
+    }
 }
 
 /// Data-plane default DNS resolver configuration (EdgionGatewayConfig).

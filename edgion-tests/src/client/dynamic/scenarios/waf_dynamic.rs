@@ -465,19 +465,19 @@ async fn wait_invalid_json_processed(
 
 static PHASES: &[PhaseSuite] = &[
     PhaseSuite {
-        name: "expensive-on",
-        factory: expensive_on,
-    },
-    PhaseSuite {
         name: "expensive-off",
         factory: expensive_off,
     },
     PhaseSuite {
-        name: "expensive-default",
+        name: "expensive-on",
+        factory: expensive_on,
+    },
+    PhaseSuite {
+        name: "expensive-off-again",
         factory: expensive_off,
     },
     PhaseSuite {
-        name: "expensive-restored",
+        name: "expensive-default",
         factory: expensive_on,
     },
     PhaseSuite {
@@ -951,10 +951,10 @@ async fn run_expensive_policy_updates(ctx: &ScenarioCtx, scenario: &'static Scen
     };
     let result = async {
         for (flag, phase) in [
-            (Some(true), "expensive-on"),
             (Some(false), "expensive-off"),
+            (Some(true), "expensive-on"),
+            (Some(false), "expensive-off-again"),
             (None, "expensive-default"),
-            (Some(true), "expensive-restored"),
         ] {
             let mut candidate = baseline.clone();
             if let Some(flag) = flag {
@@ -1006,19 +1006,19 @@ pub static EXPENSIVE_SCENARIO: &Scenario = &Scenario {
             factory: supported_retained,
         },
         PhaseSuite {
-            name: "expensive-on",
-            factory: expensive_on,
-        },
-        PhaseSuite {
             name: "expensive-off",
             factory: expensive_off,
         },
         PhaseSuite {
-            name: "expensive-default",
+            name: "expensive-on",
+            factory: expensive_on,
+        },
+        PhaseSuite {
+            name: "expensive-off-again",
             factory: expensive_off,
         },
         PhaseSuite {
-            name: "expensive-restored",
+            name: "expensive-default",
             factory: expensive_on,
         },
     ],
