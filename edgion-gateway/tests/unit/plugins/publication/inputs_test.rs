@@ -25,6 +25,13 @@ fn extension(name: &str) -> Value {
     json!({"type": "ExtensionRef", "extensionRef": {"group": "edgion.io", "kind": "EdgionPlugins", "name": name}})
 }
 
+fn attaches_to(input: &RouteInput, key: &str, source: &Gateway) -> bool {
+    let publisher = crate::plugins::publication::PluginPublisher::new();
+    let gateway = GatewayInput::from_gateway(source);
+    publisher.replace_gateways(HashMap::from([("apps/gateway".into(), gateway.clone())]));
+    input.attaches_to(key, &gateway, &publisher.snapshot().indices)
+}
+
 #[test]
 fn gateway_projection_preserves_annotation_and_serving_listener_contracts() {
     let mut gateway = gateway();
@@ -150,36 +157,54 @@ fn accepted_parents_keep_order_and_attach_only_to_allowed_serving_listeners() {
         {"name": "gateway", "sectionName": "web"},
         {"name": "second"}
     ]);
+    let key = ListenerKey("0.0.0.0:8080/HTTP".into());
+    let grant = |gateway| crate::test_current_status::listener_grant("apps", gateway, "web", key.clone());
+    raw["spec"]["resolvedListenerGrants"] = json!([grant("denied"), grant("gateway"), grant("second")]);
     let mut source: HTTPRoute = crate::test_current_status::from_value(raw).unwrap();
     source.spec.current_status.as_mut().unwrap().parents[1].conditions[0].status = "False".into();
-    let mut input = RouteInput::from_http(Arc::new(source));
+    let mut input = RouteInput::from_http(Arc::new(source.clone()));
+    let RouteAttachments::Granted(grants) = &input.attachments else {
+        panic!("expected root grants")
+    };
     assert_eq!(
-        input
-            .parents
+        grants
             .iter()
             .map(|parent| parent.gateway_key.as_str())
             .collect::<Vec<_>>(),
         ["apps/gateway", "apps/second"]
     );
-    let mut gateway = GatewayInput::from_gateway(&gateway());
-    assert!(input.attaches_to("apps/gateway", &gateway));
-    assert!(!input.attaches_to("apps/other", &gateway));
-    gateway.listeners[0].name = "other".to_owned();
-    assert!(!input.attaches_to("apps/gateway", &gateway));
-    gateway.listeners[0].name = "web".to_owned();
+    let mut gateway = gateway();
+    assert!(attaches_to(&input, "apps/gateway", &gateway));
+    assert!(!attaches_to(&input, "apps/other", &gateway));
+    let mut renamed = gateway.clone();
+    renamed.spec.listeners.as_mut().unwrap()[0].name = "other".into();
+    renamed
+        .spec
+        .current_status
+        .as_mut()
+        .unwrap()
+        .listeners
+        .as_mut()
+        .unwrap()[0]
+        .name = "other".into();
+    assert!(!attaches_to(&input, "apps/gateway", &renamed));
     input.namespace = "tenant".to_owned();
     assert!(
-        !input.attaches_to("apps/gateway", &gateway),
+        !attaches_to(&input, "apps/gateway", &gateway),
         "default namespace policy is Same"
     );
-    gateway.listeners[0].allowed_routes =
+    let policy =
         Some(serde_json::from_value(json!({"namespaces": {"from": "All"}, "kinds": [{"kind": "HTTPRoute"}]})).unwrap());
-    assert!(input.attaches_to("apps/gateway", &gateway));
+    gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = policy.clone();
+    assert!(!attaches_to(&input, "apps/gateway", &gateway));
+    source.spec.resolved_listener_grants[1].policy_digest = ListenerPolicyDigest::from_policy(policy.as_ref());
+    input = RouteInput::from_http(Arc::new(source.clone()));
+    assert!(attaches_to(&input, "apps/gateway", &gateway));
     input.kind = RouteKind::Grpc;
-    assert!(!input.attaches_to("apps/gateway", &gateway));
-    input.kind = RouteKind::Http;
-    input.listeners.clear();
-    assert!(!input.attaches_to("apps/gateway", &gateway));
+    assert!(!attaches_to(&input, "apps/gateway", &gateway));
+    source.spec.resolved_listeners = None;
+    input = RouteInput::from_http(Arc::new(source));
+    assert!(!attaches_to(&input, "apps/gateway", &gateway));
 }
 
 #[test]
@@ -383,7 +408,7 @@ fn delegation_child_flag_follows_accepted_delegation_keys() {
     let input = RouteInput::from_http(Arc::new(child));
     assert!(input.delegation_child);
     assert!(input.http_keys.contains("apps/plugins"));
-    assert!(input.listeners.is_empty());
+    assert!(!attaches_to(&input, "apps/gateway", &gateway()));
 
     let ordinary: HTTPRoute = crate::test_current_status::from_value(route(
         "HTTPRoute",

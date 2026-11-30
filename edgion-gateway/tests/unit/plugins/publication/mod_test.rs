@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use edgion_resources::filters::PluginRunningResult;
+use edgion_resources::resources::gateway::{AllowedRoutes, ListenerPolicyDigest, RouteListenerGrant};
 use edgion_resources::{
     EdgionGatewayConfig, EdgionPlugins, EdgionStreamPlugins, Gateway, GatewayClass, HTTPRoute, ListenerKey,
 };
@@ -551,10 +552,180 @@ fn route() -> Arc<HTTPRoute> {
             "apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
             "metadata": {"namespace": "apps", "name": "route"},
             "spec": {"resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{"name": "a"}], "resolvedListeners": ["0.0.0.0:18080/HTTP"],
+                "resolvedListenerGrants": [web_grant(None)],
                 "rules": [{"backendRefs": [{"name": "service", "port": 80}]}]},
         }))
         .unwrap(),
     )
+}
+
+fn web_grant(policy: Option<&AllowedRoutes>) -> RouteListenerGrant {
+    let mut grant =
+        crate::test_current_status::listener_grant("apps", "a", "web", ListenerKey("0.0.0.0:18080/HTTP".into()));
+    grant.policy_digest = ListenerPolicyDigest::from_policy(policy);
+    grant
+}
+
+fn gateway_with_policy(policy: &AllowedRoutes) -> GatewayInput {
+    gateway_with_http_listeners(json!([{
+        "name": "web", "port": 18080, "protocol": "HTTP", "allowedRoutes": policy
+    }]))
+}
+
+fn gateway_with_http_listeners(listeners: Value) -> GatewayInput {
+    let gateway = crate::test_current_status::from_value(json!({
+        "kind": "Gateway", "metadata": {"name": "a", "namespace": "apps"},
+        "spec": {"gatewayClassName": "a", "listeners": listeners}
+    }))
+    .unwrap();
+    GatewayInput::from_gateway(&gateway)
+}
+
+#[cfg(feature = "wasm")]
+#[tokio::test(flavor = "current_thread")]
+async fn root_plugin_demand_tracks_current_listener_grants_across_publications() {
+    check_root_plugin_demand(ListenerChange::ReplacePolicy);
+}
+
+#[cfg(feature = "wasm")]
+#[tokio::test(flavor = "current_thread")]
+async fn root_plugin_demand_uses_dispatch_selection_for_duplicate_listener_names() {
+    check_root_plugin_demand(ListenerChange::AppendDuplicate);
+}
+
+#[cfg(feature = "wasm")]
+enum ListenerChange {
+    ReplacePolicy,
+    AppendDuplicate,
+}
+
+#[cfg(feature = "wasm")]
+fn check_root_plugin_demand(change: ListenerChange) {
+    use crate::routes::common::{match_listener_grants, CompiledListenerGrant};
+
+    let selector = |team| {
+        serde_json::from_value::<AllowedRoutes>(json!({
+            "namespaces": {"from": "Selector", "selector": {"matchLabels": {"team": team}}}
+        }))
+        .unwrap()
+    };
+    let old = selector("blue");
+    let new = selector("green");
+    let listener = |hostname, policy: &AllowedRoutes| {
+        json!({
+            "name": "web", "port": 18080, "protocol": "HTTP", "hostname": hostname, "allowedRoutes": policy
+        })
+    };
+    let original = gateway_with_http_listeners(json!([listener("a.example", &old)]));
+    let changed = match change {
+        ListenerChange::ReplacePolicy => gateway_with_http_listeners(json!([listener("a.example", &new)])),
+        ListenerChange::AppendDuplicate => {
+            gateway_with_http_listeners(json!([listener("a.example", &old), listener("b.example", &new)]))
+        }
+    };
+    let dispatches = |publisher: &PluginPublisher, policy, hostname: &str| {
+        let grant = web_grant(Some(policy));
+        let snapshot = publisher.snapshot();
+        let index = snapshot.listener_index(&grant.listener_key).unwrap();
+        let compiled = CompiledListenerGrant {
+            gateway_key: "apps/a".into(),
+            grant_index: 0,
+        };
+        match_listener_grants(&[compiled], &[grant], index, hostname).is_some()
+    };
+    for kind in [RouteKind::Http, RouteKind::Grpc] {
+        for shared in [false, true] {
+            let publisher = PluginPublisher::new();
+            publisher.replace_gateway_classes(HashMap::from([("a".into(), class("a", None))]));
+            publisher.replace_gateways(HashMap::from([
+                ("apps/a".into(), original.clone()),
+                ("apps/b".into(), gateway("b", "a", 18080, None)),
+            ]));
+            let route_input = |grant: RouteListenerGrant, hostname: &str| {
+                let name = grant.gateway_name.clone();
+                let route = json!({
+                    "kind": kind.as_str(), "metadata": {"namespace": "apps", "name": name},
+                    "spec": {
+                        "resolvedStatusController": "edgion.io/gateway-controller",
+                        "hostnames": [hostname], "parentRefs": [{"name": name}], "resolvedListeners": [grant.listener_key],
+                        "resolvedListenerGrants": [grant], "rules": [{"filters": [plugins_extension_ref()]}]
+                    }
+                });
+                match kind {
+                    RouteKind::Http => {
+                        RouteInput::from_http(Arc::new(crate::test_current_status::from_value(route).unwrap()))
+                    }
+                    RouteKind::Grpc => RouteInput::from_grpc(&crate::test_current_status::from_value(route).unwrap()),
+                    _ => unreachable!(),
+                }
+            };
+            let mut routes = HashMap::from([("apps/a".into(), route_input(web_grant(Some(&old)), "a.example"))]);
+            if shared {
+                let mut other = web_grant(None);
+                other.gateway_name = "b".into();
+                routes.insert("apps/b".into(), route_input(other, "shared.example"));
+            }
+            publisher.replace_routes(kind, routes);
+            update_source(&publisher, plugin("dsl", true), true);
+            assert!(view(&publisher).is_activatable);
+            assert!(dispatches(&publisher, &old, "a.example"));
+
+            publisher.update_gateways(HashMap::from([("apps/a".into(), changed.clone())]), &HashSet::new());
+            assert!(!dispatches(&publisher, &old, "a.example"));
+            assert_eq!(scope(&publisher, "apps/a").http("apps/plugins").is_some(), shared);
+            let wasm = serde_json::from_value(json!({
+                "metadata": {"namespace": "apps", "name": "plugins"},
+                "spec": {"requestPlugins": [{"type": "Wasm", "config": {"source": {
+                    "file": concat!(env!("CARGO_MANIFEST_DIR"), "/../edgion-tests/wasm/artifacts/header_demo.wasm")
+                }}}]}
+            }))
+            .unwrap();
+            // With no yield on this private runtime, a scheduled preload is
+            // still observable even if a publisher constructs then discards it.
+            let runtime = tokio::runtime::Handle::current().metrics();
+            let before_wasm = runtime.num_alive_tasks();
+            update_source(&publisher, Arc::new(wasm), false);
+            assert_eq!(runtime.num_alive_tasks() > before_wasm, shared);
+            assert_eq!(publisher.snapshot().stats().http_cached_entries, usize::from(shared));
+            let shared_filter = scope(&publisher, "apps/a")
+                .http("apps/plugins")
+                .map(|view| filter(&view, "Wasm"));
+            assert_eq!(shared_filter.is_some(), shared);
+
+            match change {
+                ListenerChange::ReplacePolicy => {
+                    publisher.update_routes(
+                        kind,
+                        HashMap::from([("apps/a".into(), route_input(web_grant(Some(&new)), "a.example"))]),
+                        &HashSet::new(),
+                    );
+                    assert!(dispatches(&publisher, &new, "a.example"));
+                }
+                ListenerChange::AppendDuplicate => {
+                    publisher.update_gateways(HashMap::from([("apps/a".into(), original.clone())]), &HashSet::new());
+                    assert!(dispatches(&publisher, &old, "a.example"));
+                }
+            }
+            let restored = filter(&view(&publisher), "Wasm");
+            assert!(runtime.num_alive_tasks() > before_wasm);
+            assert_eq!(publisher.snapshot().stats().http_cached_entries, 1);
+            if let Some(shared_filter) = shared_filter {
+                assert!(Arc::ptr_eq(&shared_filter, &restored));
+            }
+            if matches!(change, ListenerChange::AppendDuplicate) && !shared {
+                // A grant for the selected duplicate must still work on full replacement.
+                publisher.replace_routes(
+                    kind,
+                    HashMap::from([("apps/a".into(), route_input(web_grant(Some(&new)), "b.example"))]),
+                );
+                assert_eq!(publisher.snapshot().stats().http_cached_entries, 0);
+                publisher.replace_gateways(HashMap::from([("apps/a".into(), changed.clone())]));
+                assert!(dispatches(&publisher, &new, "b.example"));
+                assert!(view(&publisher).is_activatable);
+                assert_eq!(publisher.snapshot().stats().http_cached_entries, 1);
+            }
+        }
+    }
 }
 
 #[test]
@@ -648,6 +819,7 @@ fn every_route_plugin_input_uses_its_same_generation_owner() {
         };
         let http = matches!(route_kind, RouteKind::Http | RouteKind::Grpc);
         if http {
+            value["spec"]["resolvedListenerGrants"] = json!([web_grant(None)]);
             value["spec"]["rules"] = json!([{"filters": [{"type": "ExtensionRef",
                 "extensionRef": {"group": "edgion.io", "kind": "EdgionPlugins", "name": "plugins"}}]}]);
         } else {
@@ -662,7 +834,10 @@ fn every_route_plugin_input_uses_its_same_generation_owner() {
         };
         value["spec"]["currentStatus"] = value["status"].clone();
         value["status"]["parents"][0]["conditions"][0]["status"] = json!("True");
-        assert!(!input(value.clone()).attaches_to("apps/a", &gateway), "{kind}");
+        assert!(
+            !input(value.clone()).attaches_to("apps/a", &gateway, &publisher.snapshot().indices),
+            "{kind}"
+        );
         let has_contribution = || {
             let scope = scope(&publisher, "apps/a");
             if http {
@@ -675,7 +850,10 @@ fn every_route_plugin_input_uses_its_same_generation_owner() {
         publisher.replace_routes(route_kind, inputs(value.clone()));
         assert!(!has_contribution(), "{kind}");
         value["spec"]["resolvedStatusController"] = json!("example.net/other");
-        assert!(!input(value.clone()).attaches_to("apps/a", &gateway), "{kind}");
+        assert!(
+            !input(value.clone()).attaches_to("apps/a", &gateway, &publisher.snapshot().indices),
+            "{kind}"
+        );
         publisher.update_routes(route_kind, inputs(value.clone()), &HashSet::new());
         assert!(!has_contribution(), "{kind}");
         value["spec"]["resolvedStatusController"] = json!("example.net/owner");
@@ -693,7 +871,10 @@ fn every_route_plugin_input_uses_its_same_generation_owner() {
             "missing current status must not use full status: {kind}"
         );
         value["spec"]["resolvedStatusController"] = serde_json::Value::Null;
-        assert!(!input(value.clone()).attaches_to("apps/a", &gateway), "{kind}");
+        assert!(
+            !input(value.clone()).attaches_to("apps/a", &gateway, &publisher.snapshot().indices),
+            "{kind}"
+        );
         publisher.replace_routes(route_kind, inputs(value));
         assert!(!has_contribution(), "{kind}");
         publisher.update_routes(route_kind, HashMap::new(), &HashSet::from(["apps/route".into()]));
@@ -1011,6 +1192,7 @@ fn descriptor_publication_rejects_constructor_material_but_retains_opaque_source
     let route: HTTPRoute = crate::test_current_status::from_value(json!({
         "metadata":{"name":"descriptor-route","namespace":"apps"},
         "spec":{"parentRefs":[{"name":"a"}],"resolvedStatusController":"example.net/owner","resolvedListeners":[listener.to_string()],
+            "resolvedListenerGrants":[web_grant(None)],
             "rules":[{"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"plugins"}}]}]},
         "status":{"parents":[{"parentRef":{"name":"a"},"controllerName":"example.net/owner","conditions":[{"type":"Accepted","status":"True","reason":"Accepted","message":"","lastTransitionTime":"2026-10-08T00:00:00Z"}]}]}
     })).unwrap();
@@ -1224,6 +1406,7 @@ fn default_namespace_rule_and_backend_collision_use_owner_namespace_and_pinned_s
         "metadata": {"namespace": "default", "name": "route"},
         "spec": {"resolvedStatusController": "edgion.io/gateway-controller",
             "parentRefs": [{"name": "a", "namespace": "apps"}], "resolvedListeners": ["0.0.0.0:18080/HTTP"],
+            "resolvedListenerGrants": [web_grant(cross_ns_gateway.spec.listeners.as_ref().unwrap()[0].allowed_routes.as_ref())],
             "rules": [{
                 "filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"plugins"}}],
                 "backendRefs":[{"name":"service","port":80,"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"plugins"}}]}]
@@ -1511,11 +1694,9 @@ fn graphql_router_binding_allows_bypassed_conflicting_publishers_but_not_undecla
 fn merged_graphql_bare_source_admission_collision_and_pins() {
     let publisher = publisher();
     graphql_router_policy(&publisher, json!({}));
-    let mut allowed_gateway = gateway("a", "a", 18080, None);
-    allowed_gateway.listeners[0].allowed_routes =
-        Some(serde_json::from_value(json!({"namespaces":{"from":"All"}})).unwrap());
-    publisher.replace_gateways(HashMap::from([("apps/a".into(), allowed_gateway)]));
-    let route: HTTPRoute = crate::test_current_status::from_value(json!({"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"namespace":"default","name":"route"},"spec":{"resolvedStatusController":"edgion.io/gateway-controller","parentRefs":[{"name":"a","namespace":"apps"}],"resolvedListeners":["0.0.0.0:18080/HTTP"],"rules":[{"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"plugins"}}],"backendRefs":[{"name":"users","port":80},{"name":"orders","port":81}]}]}})).unwrap();
+    let policy: AllowedRoutes = serde_json::from_value(json!({"namespaces":{"from":"All"}})).unwrap();
+    publisher.replace_gateways(HashMap::from([("apps/a".into(), gateway_with_policy(&policy))]));
+    let route: HTTPRoute = crate::test_current_status::from_value(json!({"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"namespace":"default","name":"route"},"spec":{"resolvedStatusController":"edgion.io/gateway-controller","parentRefs":[{"name":"a","namespace":"apps"}],"resolvedListeners":["0.0.0.0:18080/HTTP"],"resolvedListenerGrants":[web_grant(Some(&policy))],"rules":[{"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"plugins"}}],"backendRefs":[{"name":"users","port":80},{"name":"orders","port":81}]}]}})).unwrap();
     let route = Arc::new(route);
     publisher.replace_routes(
         RouteKind::Http,

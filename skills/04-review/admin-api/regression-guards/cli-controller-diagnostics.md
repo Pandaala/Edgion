@@ -65,4 +65,6 @@ observed both caches advance after a Service create. After stopping one Gateway,
 the CLI reported the surviving replica as converged, the stopped replica as
 unavailable, and returned a nonzero exit code.
 
-Route status and target names were separate topics in the common-05 review.
+The common-05 review covered [route status](../../../01-architecture/01-controller/10-status-management.md)
+(`cli-route-status`) and [CLI target names](../../../../docs/en/ops-guide/edgion-cli.md#target-types)
+(`cli-target-names`) as separate topics.

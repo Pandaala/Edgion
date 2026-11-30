@@ -402,7 +402,7 @@ impl Inputs {
                             && a.entry.info.plugin_store_keys == b.entry.info.plugin_store_keys
                             && a.name == b.name
                             && a.hostname == b.hostname
-                            && serde_json::to_vec(&a.allowed_routes).ok() == serde_json::to_vec(&b.allowed_routes).ok()
+                            && a.entry.allowed_routes == b.entry.allowed_routes
                     })
             });
             if !unchanged {
@@ -413,7 +413,12 @@ impl Inputs {
         }
     }
 
-    fn scope_plan(&self, class: &str, gateways: &[(&String, &GatewayInput)]) -> ScopePlan {
+    fn scope_plan(
+        &self,
+        class: &str,
+        gateways: &[(&String, &GatewayInput)],
+        indices: &HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
+    ) -> ScopePlan {
         let mut available = true;
         let config = match self.gateway_classes.get(class) {
             None => {
@@ -462,7 +467,7 @@ impl Inputs {
             // Delegation children have no Gateway attachment: their refs and
             // rule admissions enter every scope, compiled under this scope's
             // own policy (spec §6.4). Ordinary routes keep attachment-only membership.
-            if !route.contributes_to(gateways) {
+            if !route.contributes_to(gateways, indices) {
                 continue;
             }
             http.extend(route.http_keys.iter().cloned());
@@ -512,15 +517,17 @@ impl Inputs {
                 classes.entry(&gateway.class_name).or_default().push((key, gateway));
             }
         }
-        let plans: HashMap<String, ScopePlan> = classes
-            .into_iter()
-            .map(|(class, gateways)| (class.to_owned(), self.scope_plan(class, &gateways)))
-            .collect();
         let mut next = PluginPublication {
             http_sources: self.http_sources.clone(),
             stream_sources: self.stream_sources.clone(),
             ..Default::default()
         };
+        // Resolve root demand against the very same indices that requests will capture.
+        self.compose_listener_indices(previous, &mut next);
+        let plans: HashMap<String, ScopePlan> = classes
+            .into_iter()
+            .map(|(class, gateways)| (class.to_owned(), self.scope_plan(class, &gateways, &next.indices)))
+            .collect();
         let mut selected = HashMap::new();
         let mut http_demand: HashMap<u64, EntryDemand> = HashMap::new();
         let mut stream_demand: HashMap<String, StreamEntryDemand> = HashMap::new();
@@ -731,26 +738,9 @@ impl Inputs {
         next
     }
 
-    fn compose_listeners(&self, previous: &PluginPublication, next: &mut PluginPublication) {
+    fn compose_listener_indices(&self, previous: &PluginPublication, next: &mut PluginPublication) {
         let mut entries: HashMap<ListenerKey, Vec<(String, ListenerEntry)>> = HashMap::new();
         for (key, gateway) in &self.gateways {
-            let Some(scope) = next.scopes.get(&gateway.class_name) else {
-                continue;
-            };
-            let gateway_scope = match previous
-                .gateways
-                .get(key)
-                .filter(|old| Arc::ptr_eq(&old.scope, scope) && old.http_keys == gateway.http_keys)
-            {
-                Some(old) => Arc::clone(old),
-                None => Arc::new(GatewayScope {
-                    gateway_key: key.clone(),
-                    scope: Arc::clone(scope),
-                    http_keys: gateway.http_keys.clone(),
-                    resolved_http: scope.resolve_http_runtimes(&gateway.http_keys),
-                }),
-            };
-            next.gateways.insert(key.clone(), gateway_scope);
             for listener in &gateway.listeners {
                 next.listeners
                     .entry(listener.key.clone())
@@ -784,6 +774,28 @@ impl Inputs {
                 )),
             };
             next.indices.insert(key.clone(), index);
+        }
+    }
+
+    fn compose_listeners(&self, previous: &PluginPublication, next: &mut PluginPublication) {
+        for (key, gateway) in &self.gateways {
+            let Some(scope) = next.scopes.get(&gateway.class_name) else {
+                continue;
+            };
+            let gateway_scope = match previous
+                .gateways
+                .get(key)
+                .filter(|old| Arc::ptr_eq(&old.scope, scope) && old.http_keys == gateway.http_keys)
+            {
+                Some(old) => Arc::clone(old),
+                None => Arc::new(GatewayScope {
+                    gateway_key: key.clone(),
+                    scope: Arc::clone(scope),
+                    http_keys: gateway.http_keys.clone(),
+                    resolved_http: scope.resolve_http_runtimes(&gateway.http_keys),
+                }),
+            };
+            next.gateways.insert(key.clone(), gateway_scope);
         }
         let empty = HttpListenerPublication::empty();
         for (listener, keys) in &next.listeners {

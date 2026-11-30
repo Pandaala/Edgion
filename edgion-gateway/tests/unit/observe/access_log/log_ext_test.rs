@@ -376,7 +376,9 @@ async fn invalid_route_reference_cannot_consume_same_name_log_declaration() {
     let plugin: EdgionPlugins = serde_json::from_value(serde_json::json!({"metadata":{"name":"decoy","namespace":"default"},"spec":{"accessLogExtern":[{"key":"tenant","from":"header","name":"x-tenant"}]}})).unwrap();
     publisher.replace_http_plugins(HashMap::from([("default/decoy".into(), Arc::new(plugin))]));
     let route: HTTPRoute = crate::test_current_status::from_value(serde_json::json!({
-        "metadata":{"name":"route","namespace":"default"}, "spec":{"resolvedStatusController":"edgion.io/gateway-controller","parentRefs":[{"name":"gateway"}],"resolvedListeners":["0.0.0.0:8080/HTTP"],"rules":[{"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"decoy"}}]}]}
+        "metadata":{"name":"route","namespace":"default"}, "spec":{"resolvedStatusController":"edgion.io/gateway-controller","parentRefs":[{"name":"gateway"}],"resolvedListeners":["0.0.0.0:8080/HTTP"],
+        "resolvedListenerGrants":[crate::test_current_status::listener_grant("default", "gateway", "web", edgion_resources::ListenerKey("0.0.0.0:8080/HTTP".into()))],
+        "rules":[{"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"decoy"}}]}]}
     })).unwrap();
     let route = Arc::new(route);
     publisher.replace_http_routes(

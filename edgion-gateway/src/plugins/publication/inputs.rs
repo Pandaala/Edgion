@@ -2,14 +2,14 @@
 //! while extracting or comparing these owned inputs.
 
 use edgion_resources::resources::refs::plugin_attachment_fields::{HttpPluginAttachments, StreamPluginAttachment};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::plugins::runtime::gateway_api_filters::extension_ref::extension_ref_key;
 #[cfg(test)]
 use edgion_resources::constants::annotations::edgion as annotations;
 use edgion_resources::resources::common::ParentReference;
-use edgion_resources::resources::gateway::AllowedRoutes;
+use edgion_resources::resources::gateway::{ListenerPolicyDigest, RouteListenerGrant};
 use edgion_resources::resources::http_route::RouteParentStatus;
 use edgion_resources::resources::refs::route_fields::{GrpcRouteExtensionRefs, HttpRouteExtensionRefs};
 
@@ -17,10 +17,14 @@ use edgion_resources::{GRPCRoute, Gateway, HTTPRoute, HTTPRouteRule, ListenerKey
 use kube::api::ObjectMeta;
 
 use crate::plugins::stream::plugin_generation::StreamStages;
-use crate::routes::common::{filter_accepted_parent_refs, resolve_parent_refs, resolve_stream_plugin_store_key};
+use crate::routes::common::{
+    compile_listener_grants, filter_accepted_parent_refs, resolve_parent_refs, resolve_stream_plugin_store_key,
+};
 use crate::routes::http::delegation_build::child_accepted_keys;
 use crate::runtime::matching::route::{check_allowed_routes, ResolvedParentRef};
-use crate::runtime::store::listener_gateway_info::{gateway_listener_entries, http_attachment_keys, ListenerEntry};
+use crate::runtime::store::listener_gateway_info::{
+    gateway_listener_entries, http_attachment_keys, GatewayInfoIndex, ListenerEntry,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct GatewayListener {
@@ -28,7 +32,6 @@ pub(crate) struct GatewayListener {
     pub key: ListenerKey,
     pub name: String,
     pub hostname: Option<String>,
-    pub allowed_routes: Option<AllowedRoutes>,
     pub entry: ListenerEntry,
 }
 
@@ -50,7 +53,6 @@ impl GatewayInput {
                 port: entry.port,
                 name: entry.info.listener_name.clone().expect("projected listener has a name"),
                 hostname: entry.hostname.clone(),
-                allowed_routes: entry.allowed_routes.clone(),
                 key,
                 entry,
             })
@@ -86,11 +88,27 @@ impl RouteKind {
 }
 
 #[derive(Clone, Debug)]
+struct ListenerGrant {
+    gateway_key: String,
+    name: String,
+    key: ListenerKey,
+    policy: ListenerPolicyDigest,
+}
+
+#[derive(Clone, Debug)]
+enum RouteAttachments {
+    Granted(Vec<ListenerGrant>),
+    Stream {
+        parents: Vec<ResolvedParentRef>,
+        listeners: HashSet<ListenerKey>,
+    },
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct RouteInput {
     pub namespace: String,
     pub kind: RouteKind,
-    pub parents: Vec<ResolvedParentRef>,
-    pub listeners: HashSet<ListenerKey>,
+    attachments: RouteAttachments,
     pub http_keys: HashSet<String>,
     pub stream_key: Option<String>,
     pub stages: StreamStages,
@@ -110,15 +128,39 @@ impl RouteInput {
         status: Option<&[RouteParentStatus]>,
         expected_controller: Option<&str>,
         listeners: Option<&[ListenerKey]>,
+        grants: Option<&[RouteListenerGrant]>,
     ) -> Self {
         let namespace = metadata.namespace.as_deref().unwrap_or("default");
         let accepted =
             filter_accepted_parent_refs(parents, status, Some(namespace), expected_controller).unwrap_or_default();
+        let listeners: HashSet<_> = listeners.unwrap_or_default().iter().cloned().collect();
+        let attachments = match grants {
+            Some(projected) => RouteAttachments::Granted(
+                compile_listener_grants(&accepted, namespace, projected)
+                    .into_iter()
+                    .filter_map(|compiled| {
+                        let grant = &projected[compiled.grant_index];
+                        if !listeners.contains(&grant.listener_key) {
+                            return None;
+                        }
+                        Some(ListenerGrant {
+                            gateway_key: compiled.gateway_key,
+                            name: grant.listener_name.clone(),
+                            key: grant.listener_key.clone(),
+                            policy: grant.policy_digest?,
+                        })
+                    })
+                    .collect(),
+            ),
+            None => RouteAttachments::Stream {
+                parents: resolve_parent_refs(&accepted, namespace),
+                listeners,
+            },
+        };
         Self {
             namespace: namespace.to_owned(),
             kind,
-            parents: resolve_parent_refs(&accepted, namespace),
-            listeners: listeners.iter().flat_map(|keys| keys.iter().cloned()).collect(),
+            attachments,
             http_keys: HashSet::new(),
             stream_key: None,
             stages: StreamStages::default(),
@@ -139,6 +181,7 @@ impl RouteInput {
                 .map(|status| status.parents.as_slice()),
             route.spec.resolved_status_controller.as_deref(),
             route.spec.resolved_listeners.as_deref(),
+            Some(&route.spec.resolved_listener_grants),
         );
         if let Ok(references) = HttpRouteExtensionRefs::from_route(&route) {
             let rules: HashSet<_> = effective_http_rules(&route).map(|(index, _)| index).collect();
@@ -166,6 +209,7 @@ impl RouteInput {
                 .map(|status| status.parents.as_slice()),
             route.spec.resolved_status_controller.as_deref(),
             route.spec.resolved_listeners.as_deref(),
+            Some(&route.spec.resolved_listener_grants),
         );
         let invalid = route.spec.invalid_rule_indices.as_ref();
         if let Ok(references) = GrpcRouteExtensionRefs::from_route(route) {
@@ -194,6 +238,7 @@ impl RouteInput {
                 .map(|status| status.parents.as_slice()),
             route.spec.resolved_status_controller.as_deref(),
             route.spec.resolved_listeners.as_deref(),
+            None,
         );
         input.stream_key = resolve_stream_plugin_store_key(StreamPluginAttachment::Tcp(route));
         input.stages.connection = true;
@@ -212,6 +257,7 @@ impl RouteInput {
                 .map(|status| status.parents.as_slice()),
             route.spec.resolved_status_controller.as_deref(),
             route.spec.resolved_listeners.as_deref(),
+            None,
         );
         input.stream_key = resolve_stream_plugin_store_key(StreamPluginAttachment::Udp(route));
         input.stages.connection = true;
@@ -238,6 +284,7 @@ impl RouteInput {
                 .map(|status| status.parents.as_slice()),
             route.spec.resolved_status_controller.as_deref(),
             Some(&listeners),
+            None,
         );
         input.stream_key = resolve_stream_plugin_store_key(StreamPluginAttachment::Tls(route));
         input.stages.tls_route = true;
@@ -247,26 +294,45 @@ impl RouteInput {
     /// Whether this route contributes to a scope serving `gateways`: an
     /// accepted delegation child contributes to every scope; any other route
     /// only through its own Gateway attachment.
-    pub(crate) fn contributes_to(&self, gateways: &[(&String, &GatewayInput)]) -> bool {
-        self.delegation_child || gateways.iter().any(|(key, gateway)| self.attaches_to(key, gateway))
+    pub(crate) fn contributes_to(
+        &self,
+        gateways: &[(&String, &GatewayInput)],
+        indices: &HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
+    ) -> bool {
+        self.delegation_child
+            || gateways
+                .iter()
+                .any(|(key, gateway)| self.attaches_to(key, gateway, indices))
     }
 
     /// Demand follows accepted parents and serving listener intersections.
     /// Request hostname matching remains the canonical route matcher's job.
-    pub(crate) fn attaches_to(&self, gateway_key: &str, gateway: &GatewayInput) -> bool {
-        self.parents.iter().any(|parent| {
-            parent.gateway_key == gateway_key
-                && gateway.listeners.iter().any(|listener| {
-                    self.listeners.contains(&listener.key)
-                        && parent.section_name.as_ref().is_none_or(|name| name == &listener.name)
-                        && check_allowed_routes(
-                            &listener.allowed_routes,
-                            &self.namespace,
-                            self.kind.as_str(),
-                            &parent.parent_ns,
-                        )
-                })
-        })
+    pub(crate) fn attaches_to(
+        &self,
+        gateway_key: &str,
+        gateway: &GatewayInput,
+        indices: &HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
+    ) -> bool {
+        let allowed = |entry: &ListenerEntry, gateway_ns: &str| {
+            check_allowed_routes(&entry.allowed_routes, &self.namespace, self.kind.as_str(), gateway_ns)
+        };
+        match &self.attachments {
+            RouteAttachments::Granted(grants) => grants.iter().any(|grant| {
+                grant.gateway_key == gateway_key
+                    && indices
+                        .get(&grant.key)
+                        .and_then(|index| index.granted_listener(gateway_key, &grant.name, &grant.policy))
+                        .is_some_and(|entry| allowed(entry, entry.info.namespace().unwrap_or("default")))
+            }),
+            RouteAttachments::Stream { parents, listeners } => parents.iter().any(|parent| {
+                parent.gateway_key == gateway_key
+                    && gateway.listeners.iter().any(|listener| {
+                        listeners.contains(&listener.key)
+                            && parent.section_name.as_ref().is_none_or(|name| name == &listener.name)
+                            && allowed(&listener.entry, &parent.parent_ns)
+                    })
+            }),
+        }
     }
 }
 

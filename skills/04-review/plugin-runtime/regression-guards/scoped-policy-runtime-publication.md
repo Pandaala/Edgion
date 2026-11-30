@@ -39,6 +39,39 @@ constructor result and companion filters; policy views share permitted instances
 An entry denied in every scope is not constructed. Unneeded slots and unreferenced
 source generations are released; in-flight Arcs may extend their lifetime.
 
+### Root route demand during listener policy updates
+
+For HTTPRoute and GRPCRoute roots, use the same accepted-parent grant compiler
+as dispatch. Count an ExtensionRef only if a grant belongs to a resolved physical
+listener and matches the current Gateway, listener name, physical key and
+`allowedRoutes` digest. Build or reuse the physical listener indices before
+planning class scopes. Root demand and request dispatch both resolve the grant
+through `GatewayInfoIndex::granted_listener` on the same published index. Hostname
+selection still occurs at request time. Accepted delegation children retain
+their all-scope membership and stream routes retain their physical attachments.
+
+In `plugin-demand-current-listener-grants`, a Gateway selector update could
+arrive before the replacement Route grant. Checking only the accepted parent,
+physical key and presence of a selector kept the stale root in plugin demand.
+A fresh Wasm generation could then schedule a preload with no eligible root.
+The publisher regression
+`root_plugin_demand_tracks_current_listener_grants_across_publications`
+orders these inputs for both route kinds and checks constructor cache entries
+and background task scheduling. A matching grant restores demand. A second
+valid route on the same socket keeps its shared instance through the update.
+The targeted Gateway run passed all 93 tests, including these four publication
+sequences. Both stale-only cases had zero cached entries and scheduled no tasks.
+
+Direct v1 Gateway input from files or etcd can contain duplicate listener names.
+For the same Gateway and physical key the request index selects the last entry
+under that name. Scanning for any matching digest could allow a shadowed entry
+to construct a plugin even though dispatch rejects its grant.
+`root_plugin_demand_uses_dispatch_selection_for_duplicate_listener_names` checks
+this case for both root route kinds, including recovery after removing the last
+entry and continued demand from another Gateway sharing the socket. The targeted
+Gateway suite passed all 94 tests after adding this regression.
+Recheck this boundary when grant compilation or scope membership changes.
+
 ## Route and request publication lifetime
 
 HTTP and GRPC writers capture typed manager Weak identities with their exact
