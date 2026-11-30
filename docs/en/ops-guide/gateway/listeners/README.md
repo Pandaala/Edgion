@@ -72,9 +72,16 @@ gRPC does not have its own listener protocol. Attach a `GRPCRoute` to an `HTTPS`
   use compatible protocols (for example, multiple `HTTPS` listeners with different SNI).
 - **Hostname selection**: a request is matched to the most specific listener `hostname`. A
   listener with no `hostname` matches any host; a wildcard `*.example.com` matches one label.
-- **Cross-namespace AllowedRoutes**: by default (`from: Same`) only routes in the Gateway's
-  own namespace may attach. Use `from: All` or `from: Selector` to allow routes from other
-  namespaces.
+- **Cross-namespace AllowedRoutes.** The default `from: Same` allows routes from the Gateway's
+  own namespace. Use `from: All` to allow routes from any namespace. For HTTPRoute and
+  GRPCRoute, `from: Selector` with a configured label selector depends on the configuration source.
+  - **Kubernetes.** The Controller reads the Route Namespace's labels once for all listeners
+    and parent references in one calculation. If the Namespace is missing, the selector denies
+    attachment. Changing a label key or value can revoke old attachments and grant new ones
+    when the Gateway receives the updated Route.
+  - **File system and etcd.** These sources do not watch Kubernetes Namespaces. With no
+    Namespace record, the selector falls back to `Same`. Changing labels in Kubernetes has
+    no effect on these attachments.
 - **TLS Passthrough**: for end-to-end encryption to the backend, use protocol `TLS` with
   `mode: Passthrough` and attach a `TLSRoute`. See
   [../../../user-guide/tls-route/overview.md](../../../user-guide/tls-route/overview.md).

@@ -76,8 +76,15 @@ kind and namespace, name, section name and port. Equivalent references reuse
 the first evaluation for status, grants and counts. Previously a second read
 after a Gateway policy change could overwrite the first parent condition while
 leaving its grant and count in place. Distinct parents are evaluated
-independently, and the next update reads the current Gateway. Namespace label
-reads remain outside this per-parent guarantee.
+independently, and the next update reads the current Gateway.
+
+For HTTPRoute and GRPCRoute, namespace selectors across all listeners and
+parent references share the first observation of the Route Namespace's labels,
+including absence. Each subsequent Route calculation starts a fresh observation
+and replaces the entire grant list. The Namespace watcher already requeues
+routes referencing published Gateways with selectors, including denied routes.
+This gives each Route publication consistent labels while updates propagate.
+Gateway snapshots for distinct parents can still differ.
 
 ## Alternatives and limits
 
@@ -126,6 +133,16 @@ Route kinds are introduced, or attachment tracking stops consuming Route
 acceptance results.
 
 ## Resolution references
+
+- `route-grants-namespace-label-snapshot` — previously each selector read the
+  Namespace store independently. The Route handler regression
+  `route_grants_share_namespace_labels_across_parents_and_refresh_on_next_update`
+  changes labels between two parent evaluations and checks both Route kinds,
+  both directions of a label value change and an initially absent Namespace.
+  `renaming_a_namespace_label_during_listener_evaluation_takes_effect_on_the_next_calculation`
+  changes a label key between listener checks within a single parent.
+  Both passed in the 803-test Controller resource-processor handler suite on
+  2026-11-30.
 
 - `route-duplicate-parentref-gateway-snapshot` — the
   `equivalent_gateway_parents_use_one_evaluation_per_route` Controller test

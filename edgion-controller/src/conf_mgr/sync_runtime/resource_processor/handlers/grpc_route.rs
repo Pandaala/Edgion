@@ -454,10 +454,11 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         route.spec.resolved_listener_grants.clear();
 
         if let Some(parent_refs) = &route.spec.parent_refs {
+            let namespace = super::route_utils::RouteNamespace::new(route_ns);
             for parent_ref in super::route_utils::distinct_gateway_parents(parent_refs, route_ns) {
                 let (mut accepted_errors, grants) = if source_error.is_none() {
                     super::route_utils::route_parent_grants(
-                        route_ns,
+                        &namespace,
                         parent_ref,
                         route_hostnames,
                         ResourceKind::GRPCRoute,

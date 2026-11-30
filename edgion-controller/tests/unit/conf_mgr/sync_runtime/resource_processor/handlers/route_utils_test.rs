@@ -85,7 +85,14 @@ async fn ordinary_http_and_grpc_parent_acceptance_and_resolution_ignore_listener
             assert!(accepted.errors.is_empty(), "listener status must not reject {kind:?}");
             assert_eq!(accepted.matched_listeners, ["shared", "healthy"]);
             let mut attachments = HashSet::new();
-            let (errors, grants) = route_parent_grants("apps", &parent, None, kind, &runtime, Some(&mut attachments));
+            let (errors, grants) = route_parent_grants(
+                &RouteNamespace::new("apps"),
+                &parent,
+                None,
+                kind,
+                &runtime,
+                Some(&mut attachments),
+            );
             assert!(errors.is_empty());
             assert_eq!(attachments.len(), 2);
             assert_eq!(
@@ -443,7 +450,7 @@ fn test_resolve_listener_keys_skips_delegation_parent_refs() {
         port: None,
     };
     let (_, grants) = route_parent_grants(
-        "billing",
+        &RouteNamespace::new("billing"),
         &delegation_ref,
         None,
         ResourceKind::HTTPRoute,
@@ -481,6 +488,51 @@ fn test_ns_policy_same() {
 }
 
 #[test]
+fn renaming_a_namespace_label_during_listener_evaluation_takes_effect_on_the_next_calculation() {
+    use serde_json::json;
+
+    let runtime = ControllerRuntime::default();
+    let set_label = |key: &str| {
+        runtime
+            .namespace_store
+            .upsert(serde_json::from_value(json!({"metadata":{"name":"apps","labels":{(key):"active"}}})).unwrap());
+    };
+    let listeners = ["original", "renamed"].map(|key| {
+        json!({
+            "name":key, "protocol":"HTTP", "port":80,
+            "allowedRoutes":{"namespaces":{"from":"Selector","selector":{"matchLabels":{(key):"active"}}}}
+        })
+    });
+    let gateway: Gateway = serde_json::from_value(json!({
+        "metadata":{"name":"gateway","namespace":"infra"}, "spec":{"gatewayClassName":"test","listeners":listeners}
+    }))
+    .unwrap();
+    let parent = serde_json::from_value(json!({"name":"gateway","namespace":"infra"})).unwrap();
+    for kind in ["HTTPRoute", "GRPCRoute"] {
+        set_label("original");
+        for expected in ["original", "renamed"] {
+            let mut accepted = Vec::new();
+            let errors = validate_on_gateway(
+                &RouteNamespace::new("apps"),
+                &parent,
+                None,
+                kind,
+                &runtime,
+                Some(&gateway),
+                |listener| {
+                    accepted.push(listener.name.clone());
+                    if listener.name == "original" {
+                        set_label("renamed");
+                    }
+                },
+            );
+            assert!(errors.is_empty());
+            assert_eq!(accepted, [expected]);
+        }
+    }
+}
+
+#[test]
 fn namespace_selector_distinguishes_missing_and_empty_selectors() {
     let runtime = crate::conf_mgr::ControllerRuntime::default();
     let mut namespace = k8s_openapi::api::core::v1::Namespace::default();
@@ -496,7 +548,13 @@ fn namespace_selector_distinguishes_missing_and_empty_selectors() {
         });
         for require_namespace in [true, false] {
             assert_eq!(
-                namespace_allowed_by_policy(&policy, "apps", "infra", &runtime, require_namespace),
+                namespace_allowed_by_policy(
+                    &policy,
+                    &RouteNamespace::new("apps"),
+                    "infra",
+                    &runtime,
+                    require_namespace
+                ),
                 expected
             );
         }
@@ -534,7 +592,18 @@ fn kubernetes_http_and_grpc_selectors_require_an_observed_namespace_even_for_sam
             "allowedRoutes":{"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":"blue"}}}}}]}
     }))
     .unwrap();
-    let accepted = |kind| validate_on_gateway("apps", &parent, None, kind, &runtime, Some(&gateway), |_| {}).is_empty();
+    let accepted = |kind| {
+        validate_on_gateway(
+            &RouteNamespace::new("apps"),
+            &parent,
+            None,
+            kind,
+            &runtime,
+            Some(&gateway),
+            |_| {},
+        )
+        .is_empty()
+    };
     assert!(!accepted("GRPCRoute"));
     assert!(!accepted("HTTPRoute"));
     runtime.namespace_store.upsert(

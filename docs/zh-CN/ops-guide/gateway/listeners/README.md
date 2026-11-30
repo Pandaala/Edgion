@@ -58,7 +58,9 @@ gRPC 没有独立的 Listener 协议。将 `GRPCRoute` 附加到 `HTTPS` Listene
 
 - **多个 Listener**：Gateway 可以同时暴露多个 Listener，每个 `name` 必须唯一。两个 Listener 仅在通过 `hostname` 区分且使用兼容协议时（例如多个具有不同 SNI 的 `HTTPS` Listener）才可以共享同一个 `port`。
 - **hostname 选择**：请求匹配最具体的 Listener `hostname`。没有 `hostname` 的 Listener 匹配任意主机；通配符 `*.example.com` 仅匹配一个标签。
-- **跨命名空间 AllowedRoutes**：默认（`from: Same`）仅允许 Gateway 所在命名空间的路由附加。使用 `from: All` 或 `from: Selector` 来允许其他命名空间的路由。
+- **跨命名空间 AllowedRoutes**。默认的 `from: Same` 仅允许 Gateway 所在命名空间的路由附加。`from: All` 允许来自任意命名空间的路由。对于 HTTPRoute 和 GRPCRoute，使用 `from: Selector` 并配置标签选择器时，其行为取决于配置源。
+  - **Kubernetes 模式**下，Controller 在一次授权计算中只读取一次路由所在 Namespace 的标签，供所有监听器和父引用共用。若 Namespace 记录缺失，选择器拒绝附加。更改标签键或值后，Gateway 收到更新的路由时，旧授权可以撤销，新授权可以生效。
+  - **文件系统和 etcd 模式**均不监听 Kubernetes Namespace。缺少 Namespace 记录时，选择器回退为 `Same`。此时更改 Kubernetes 中的标签不会改变路由授权。
 - **TLS Passthrough**：如需端到端加密到后端，使用 `protocol: TLS` + `mode: Passthrough` 并附加 `TLSRoute`。详见 [../../../user-guide/tls-route/overview.md](../../../user-guide/tls-route/overview.md)。
 
 ## 相关文档

@@ -4,7 +4,8 @@
 //! grpc_route.rs, and other route handlers.
 
 use edgion_resources::resources::refs::plugin_target::{classify, PluginTarget};
-use std::collections::HashSet;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use crate::conf_mgr::sync_runtime::resource_processor::attached_route_tracker::Attachment;
@@ -309,6 +310,22 @@ pub(super) fn backend_request_scope_route_wide_error(
     route_wide.then(|| scope_error(field, plugin))
 }
 
+/// All listener selectors in one Route calculation use the same observation,
+/// including when the Namespace is absent. Same/All policies need no lookup.
+pub(super) struct RouteNamespace<'a> {
+    name: &'a str,
+    labels: OnceCell<Option<BTreeMap<String, String>>>,
+}
+
+impl<'a> RouteNamespace<'a> {
+    pub(super) fn new(name: &'a str) -> Self {
+        Self {
+            name,
+            labels: OnceCell::new(),
+        }
+    }
+}
+
 /// Check if a listener's namespace policy allows a route from the given namespace.
 ///
 /// Per Gateway API spec, the default (no AllowedRoutes or no namespaces field)
@@ -319,16 +336,23 @@ pub fn listener_allows_route_namespace(
     gateway_ns: &str,
     runtime: &ControllerRuntime,
 ) -> bool {
-    namespace_allowed_by_policy(allowed_routes, route_ns, gateway_ns, runtime, false)
+    namespace_allowed_by_policy(
+        allowed_routes,
+        &RouteNamespace::new(route_ns),
+        gateway_ns,
+        runtime,
+        false,
+    )
 }
 
 fn namespace_allowed_by_policy(
     allowed_routes: &Option<AllowedRoutes>,
-    route_ns: &str,
+    namespace: &RouteNamespace<'_>,
     gateway_ns: &str,
     runtime: &ControllerRuntime,
     require_namespace_for_selector: bool,
 ) -> bool {
+    let route_ns = namespace.name;
     let Some(allowed) = allowed_routes else {
         return route_ns == gateway_ns;
     };
@@ -342,8 +366,10 @@ fn namespace_allowed_by_policy(
             let Some(selector) = &namespaces.selector else {
                 return false;
             };
-            let store = &runtime.namespace_store;
-            let Some(ns_labels) = store.get_labels(route_ns) else {
+            let Some(ns_labels) = namespace
+                .labels
+                .get_or_init(|| runtime.namespace_store.get_labels(route_ns))
+            else {
                 if require_namespace_for_selector {
                     return false;
                 }
@@ -355,7 +381,7 @@ fn namespace_allowed_by_policy(
                 );
                 return route_ns == gateway_ns;
             };
-            super::super::namespace_store::label_selector_matches(selector, &ns_labels)
+            super::super::namespace_store::label_selector_matches(selector, ns_labels)
         }
         _ => route_ns == gateway_ns,
     }
@@ -493,7 +519,7 @@ pub fn validate_parent_ref_accepted(
     let mut matched_listeners = Vec::new();
     let mut matched_listener_protocols = Vec::new();
     let errors = validate_on_gateway(
-        route_ns,
+        &RouteNamespace::new(route_ns),
         parent_ref,
         route_hostnames,
         route_kind,
@@ -525,14 +551,14 @@ pub(super) fn distinct_gateway_parents<'a>(
 
 /// Validate the parent, count eligible logical listeners and build serving grants in one pass.
 pub(super) fn route_parent_grants(
-    route_ns: &str,
+    namespace: &RouteNamespace<'_>,
     parent_ref: &ParentReference,
     hostnames: Option<&Vec<String>>,
     kind: ResourceKind,
     runtime: &ControllerRuntime,
     attachments: Option<&mut HashSet<Attachment>>,
 ) -> (Vec<AcceptedError>, Vec<RouteListenerGrant>) {
-    let parent_ns = parent_ref.namespace.as_deref().unwrap_or(route_ns);
+    let parent_ns = parent_ref.namespace.as_deref().unwrap_or(namespace.name);
     let published = serving_gateway(parent_ns, &parent_ref.name, runtime);
     let can_grant = published.is_some() || runtime.status_identity().is_none();
     let gateway = published.or_else(|| lookup_gateway(parent_ns, &parent_ref.name, runtime));
@@ -551,7 +577,7 @@ pub(super) fn route_parent_grants(
     });
     let mut grants = Vec::new();
     let errors = validate_on_gateway(
-        route_ns,
+        namespace,
         parent_ref,
         hostnames,
         kind.as_str(),
@@ -598,7 +624,7 @@ pub(super) fn listener_keys_for_grants(grants: &mut Vec<RouteListenerGrant>) -> 
 }
 
 fn validate_on_gateway(
-    route_ns: &str,
+    namespace: &RouteNamespace<'_>,
     parent_ref: &ParentReference,
     route_hostnames: Option<&Vec<String>>,
     route_kind: &str,
@@ -606,6 +632,7 @@ fn validate_on_gateway(
     gateway: Option<&Gateway>,
     mut on_accepted: impl FnMut(&Listener),
 ) -> Vec<AcceptedError> {
+    let route_ns = namespace.name;
     if !parent_ref.canonical_identity(Some(route_ns)).is_gateway() {
         return Vec::new();
     }
@@ -635,7 +662,7 @@ fn validate_on_gateway(
         matched_parent = true;
         if !namespace_allowed_by_policy(
             &listener.allowed_routes,
-            route_ns,
+            namespace,
             parent_ns,
             runtime,
             require_namespace,

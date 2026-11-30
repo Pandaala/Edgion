@@ -500,6 +500,103 @@ async fn equivalent_gateway_parents_use_one_evaluation_per_route() {
 }
 
 #[tokio::test]
+async fn route_grants_share_namespace_labels_across_parents_and_refresh_on_next_update() {
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::{GrpcRouteHandler, HttpRouteHandler};
+    use crate::conf_mgr::sync_runtime::resource_processor::RawStore;
+    use edgion_resources::{GRPCRoute, HTTPRoute};
+    use k8s_openapi::api::core::v1::Namespace;
+    use serde_json::json;
+    use std::sync::Weak;
+
+    struct SecondParent {
+        gateway: Arc<Gateway>,
+        runtime: Weak<ControllerRuntime>,
+        next_namespace: Namespace,
+    }
+    impl RawStore<Gateway> for SecondParent {
+        fn get(&self, key: &str) -> Option<Arc<Gateway>> {
+            assert_eq!(key, "apps/second");
+            self.runtime
+                .upgrade()
+                .unwrap()
+                .namespace_store
+                .upsert(self.next_namespace.clone());
+            Some(self.gateway.clone())
+        }
+
+        fn snapshot(&self) -> Vec<Arc<Gateway>> {
+            vec![self.gateway.clone()]
+        }
+    }
+
+    let runtime = Arc::new(ControllerRuntime::default());
+    let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime.clone());
+    let gateways = Arc::new(ResourceProcessor::new(
+        "Gateway",
+        16,
+        Arc::new(GatewayHandler::new(None, None)),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(gateways.clone());
+    let listeners = ["blue", "red"].map(|color| {
+        json!({
+            "name":color, "protocol":"HTTP", "port":8080, "hostname":format!("{color}.example.com"),
+            "allowedRoutes":{"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":color}}}}
+        })
+    });
+    let first = gateway(json!(listeners));
+    let mut second = first.clone();
+    second.metadata.name = Some("second".into());
+    gateways.save(first, None);
+    let second = Arc::new(second);
+
+    let source = json!({
+        "metadata":{"name":"route","namespace":"tenant"},
+        "spec":{"parentRefs":[{"name":"gateway","namespace":"apps"},{"name":"second","namespace":"apps"}],
+                "rules":[{"backendRefs":[{"name":"backend","port":8080}]}]}
+    });
+    let namespace = |team: &str| -> Namespace {
+        serde_json::from_value(json!({"metadata":{"name":"tenant","labels":{"team":team}}})).unwrap()
+    };
+    for http_route in [true, false] {
+        let mut http: HTTPRoute = serde_json::from_value(source.clone()).unwrap();
+        let mut grpc: GRPCRoute = serde_json::from_value(source.clone()).unwrap();
+        for (initial, updated) in [(None, "blue"), (Some("blue"), "red"), (Some("red"), "blue")] {
+            if let Some(color) = initial {
+                runtime.namespace_store.upsert(namespace(color));
+            } else {
+                runtime.namespace_store.remove("tenant");
+            }
+            // The first parent is published. Looking up the second parent changes
+            // the Namespace after the first parent's selectors have been evaluated.
+            gateways.set_raw_store(Arc::new(SecondParent {
+                runtime: Arc::downgrade(&runtime),
+                gateway: second.clone(),
+                next_namespace: namespace(updated),
+            }));
+            for expected in [initial, Some(updated)] {
+                let grants = if http_route {
+                    HttpRouteHandler::default().update_status(&mut http, &ctx, &[]);
+                    &http.spec.resolved_listener_grants
+                } else {
+                    GrpcRouteHandler::default().update_status(&mut grpc, &ctx, &[]);
+                    &grpc.spec.resolved_listener_grants
+                };
+                let actual: Vec<_> = grants
+                    .iter()
+                    .map(|g| (g.gateway_name.as_str(), g.listener_name.as_str()))
+                    .collect();
+                let expected: Vec<_> = expected
+                    .into_iter()
+                    .flat_map(|color| [("gateway", color), ("second", color)])
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn http_routes_converge_after_concurrent_gateway_publication() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::HttpRouteHandler;
     check_gateway_publication(
