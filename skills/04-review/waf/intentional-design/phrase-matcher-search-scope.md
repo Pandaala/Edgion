@@ -26,6 +26,14 @@ passed (two release timing tests were ignored). The pinned 1.1.5 oracle passed
 5,000 deterministic cases covering block, range, anchor, earliest and stream search.
 
 Revisit output rewriting if a concrete product consumer defines the required
-output, limits, and failure behavior. The [remaining engine questions](../../../../tasks/todo/waf-engine-maintenance-evaluation.md)
-include matcher backend selection and construction budgets. The replacement
-cleanup supplies no Gateway performance measurement.
+output, limits, and failure behavior.
+
+The remaining `waf3-05` matcher evaluation ended without a backend change.
+A release-build comparison on Apple M4 tried a minimum-length early return in
+whole-field leftmost capture search. With the scanner user-agent, PHP function
+and SSRF dictionaries, the change saved about 5–19 ns per lookup when every
+field was shorter than the shortest phrase. At 10% or 50% short fields the
+paired median ranged from 3.2% slower to 2.5% faster across dictionaries and
+two runs. The field mixes were synthetic. Reconsider if a representative
+profile attributes meaningful Gateway CPU to short-field capture searches.
+Streaming searches can match across chunk boundaries.

@@ -75,9 +75,8 @@ decide without capture tracking,
 [TX selection guard](regression-guards/tx-selection-direct-walk.md)).
 
 Open WAF work lives in `tasks/improve-issues/waf*.md` (including the
-`waf5-*.md` findings of the 2026-11 audit),
-`tasks/todo/waf-streaming-raw-member-msg-action.md`, and the
-[WAF engine maintenance evaluation](../../../tasks/todo/waf-engine-maintenance-evaluation.md).
+`waf5-*.md` findings of the 2026-11 audit) and
+`tasks/todo/waf-streaming-raw-member-msg-action.md`.
 The following were deliberately dropped, not completed: representative Gateway
 performance measurement, Kubernetes admission/reload validation (including the
 audited language-selection profiles), and x86-64 hardware verification. Do not

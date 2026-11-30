@@ -248,6 +248,12 @@ canonical arena writer, reservation policy or publication-owner change.
 
 ## Verification and re-evaluation
 
+The `waf3-05` maintenance evaluation retained the result pools and the
+capture batching, activation pruning and no-hit replay paths. A simpler
+store still needs evidence for stale-handle rejection, capture lifetimes,
+duplicate-key retention and exact capacity admission. The evaluation did
+not measure the individual paths' Gateway latency, throughput or RSS.
+
 Historical rule classification is not compiler admission or runtime acceptance.
 Retired narrow-lane, always-copy, production-serde-number and fixed-depth
 reports were superseded by the current bounded implementation. The old analyst

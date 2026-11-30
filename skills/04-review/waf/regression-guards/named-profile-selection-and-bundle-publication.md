@@ -153,6 +153,10 @@ and in-flight policy ownership have canonical resource/runtime/live tests.
 Re-evaluate the proof in `edgion-waf/src/seclang/expensive_checks.rs` whenever
 operators, TX aliases, control flow, or original rule signatures change.
 
+The `waf3-05` maintenance evaluation retained the signature checks. An ID-only
+exclusion would also suppress modified rules that reuse a standard ID. Revisit
+this choice if the operator-facing policy changes to explicit rule exclusions.
+
 The supported-v1 source manifest accounts for 627 original core units: 59
 response-body units, 901320 persistent initialization, and 905100/905110
 unsupported control units are excluded. The retained 565 original core units
