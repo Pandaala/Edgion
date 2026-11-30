@@ -11,6 +11,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Health history after a Service discovery rebuild](intentional-design/health-history-on-service-rebuild.md)
 - [Ready endpoints during Service drain](intentional-design/ready-endpoints-during-service-drain.md)
 - [Active health-check transport is independent of BackendTLSPolicy](intentional-design/active-health-check-transport-is-independent.md)
 - [backends-F016 — Probe semaphore acquired per probe, not per cycle](intentional-design/probe-semaphore-per-cycle.md)
