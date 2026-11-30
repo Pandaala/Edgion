@@ -10,9 +10,9 @@ knowledge_type: intentional-design
 
 ## Conclusion
 
-`CompressEvent.events: HashMap<String, Vec<ResourceChange>>` (`edgion-gateway/src/conf_sync/cache_client/cache_data.rs`) accumulates one `Vec` element per event for a key inside the 100ms `BATCH_DEBOUNCE` window, and `process_compressed_events` only reads it via the binary `events.iter().any(|e| matches!(e, InitAdd | EventAdd))` scan. The per-key `Vec` and the `any()` scan are therefore `O(event_count)` where the consumer needs only `O(1)`. This is **confirmed-real but accepted won't-fix**: the cost is trivially bounded and lives on the control plane, not the data-plane request path.
+`CompressEvent.events: HashMap<String, Vec<ResourceChange>>` (`edgion-gateway/src/conf_sync/cache_client/cache_data.rs`) accumulates one `Vec` element per event for a key inside the 100ms `BATCH_DEBOUNCE` window. A present key is classified with one `any()` scan. An add qualifies for every kind; an observed delete also qualifies for Service and EndpointSlice so that discovery recognizes a recreation. The per-key storage and scan cost are `O(event_count)` on the configuration path.
 
-Fix suggestions of the form "collapse `Vec<ResourceChange>` to a single `has_add: bool` flag" / "the per-key Vec is unbounded and risks OOM under a 1000-pod rolling update" / "eliminate the O(N) `any()` scan" are **recognized as a valid but not-accepted optimization** — the change is correct and behavior-preserving, but the churn is not justified at the current scale. Closed won't-fix on 2026-05-21.
+The original proposal to replace the history with a flag was closed won't-fix on 2026-05-21. Any future compact representation must also preserve observed discovery deletions.
 
 ## Core Rationale
 
@@ -24,13 +24,13 @@ Fix suggestions of the form "collapse `Vec<ResourceChange>` to a single `has_add
 
 `add_event` is reached only from `apply_change` / the watch-stream loop (`event_dispatch.rs`), i.e. config sync on relist / watch events / rolling updates. The `any()` scan runs once per debounce window (`BATCH_DEBOUNCE = 100ms`) inside `process_compressed_events`, never per request. The real cost is a few wasted allocations + a short scan on an event-level path; it does not affect data-plane latency.
 
-**3. The proposed fix is correct but pure churn at this scale.**
+**3. A storage change needs measured benefit and equivalent lifecycle handling.**
 
-Collapsing to `has_add: bool` (OR each event's add-ness into the flag, read the flag directly) is exactly equivalent to the current `any()` check — both are order-independent — so it is behavior-preserving. But it touches the add/update/remove classification logic and its unit tests for a benefit that is unmeasurable at current event volumes. The project's standing rule is to defer such optimizations until profiling proves a real bottleneck (see [performance-review-methodology.md](../review-evidence/performance-review-methodology.md)).
+The original review found no measured benefit from replacing the scan with a flag. Discovery now needs to distinguish a plain update from a delete followed by a runtime update. The project's standing rule is to defer storage optimizations until profiling proves a bottleneck (see [performance-review-methodology.md](../review-evidence/performance-review-methodology.md)).
 
 ## Fix Suggestions Not Accepted
 
-- "Collapse the per-key `Vec` to `has_add: bool`" — correct and behavior-preserving, but unmeasurable benefit on a control-plane event-level path; not worth the classification-logic + test churn now.
+- "Collapse the per-key `Vec` to `has_add: bool`" — the original flag alone would lose the discovery recreation signal.
 - "Add a capacity cap / `with_capacity` to the per-key `Vec`" — caps a non-problem; the Vec is already bounded by the per-key event count within one 100ms window and the data is 1 byte/event.
 - "Switch to a different container to avoid the O(N) scan" — same as above; the scan is on the debounced control-plane path, not measured as a hotspot.
 
@@ -40,7 +40,7 @@ Re-open this decision only if:
 
 - Profiling shows the `any()` scan or the per-event `Vec` allocation in `process_compressed_events` / `add_event` as a measurable hotspot on the conf-sync apply path.
 - Per-key event volume within one debounce window grows far beyond the controller batch size, making the per-key `Vec` non-trivial memory.
-- The classification logic starts needing more than the binary `has_add` property (e.g. the full ordered event sequence), which would change the storage calculus.
+- Classification requires event ordering beyond the current per-kind presence checks.
 
 ## Reference Cases
 

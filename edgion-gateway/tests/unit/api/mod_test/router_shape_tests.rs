@@ -120,3 +120,21 @@ async fn admin_router_drops_server_info_keeps_configclient() {
     assert_eq!(status_of(r.clone(), "/api/v1/server-info").await, StatusCode::NOT_FOUND);
     assert_eq!(status_of(r, "/configclient/httproute/list").await, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn service_membership_requires_authenticated_testing_admin() {
+    let path = "/api/v1/testing/services/router-shape-test/absent/ports/80/ready-endpoints";
+    let client = test_client();
+    let admin = |mode| create_admin_router_with_testing_mode(client.clone(), Some(TEST_ADMIN_TOKEN.into()), mode);
+    assert_eq!(
+        status_of(create_probe_router(client.clone()), path).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(status_of(admin(false), path).await, StatusCode::NOT_FOUND);
+    let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+    assert_eq!(
+        admin(true).oneshot(request).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(status_of(admin(true), path).await, StatusCode::CONFLICT);
+}

@@ -2377,6 +2377,11 @@ run_all_tests() {
         run_dynamic_scenarios || test_failed=true
     fi
 
+    if [ "$G_RESOURCE" = "HTTPRoute" ] && { [ -z "$G_ITEM" ] || [ "$G_ITEM" = "Basic" ]; }; then
+        run_test "Dyn_ServiceSliceSourceIndex" \
+            "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario ServiceSliceSourceIndex" || test_failed=true
+    fi
+
     run_messages_sdk() {
         "$EDGION_MESSAGES_SDK_PYTHON" "$SCRIPT_DIR/test_messages_sdk.py" \
             --ports "$PROJECT_ROOT/edgion-tests/integration/conf/ports.json"

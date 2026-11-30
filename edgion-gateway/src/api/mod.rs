@@ -784,10 +784,42 @@ async fn store_stats(State(client): State<Arc<ConfigClient>>) -> Json<ApiRespons
     }))
 }
 
+/// Report membership from the same active projection used by Service selection.
+async fn service_ready_endpoints(
+    Path((namespace, name, port)): Path<(String, String, std::num::NonZeroU16)>,
+) -> Result<Json<Vec<std::net::SocketAddr>>, axum::http::StatusCode> {
+    use crate::backends::{discovery::ServiceSectionKey, selector::load_active_projection};
+    use axum::http::StatusCode;
+
+    let (available, _) = load_active_projection(&format!("{namespace}/{name}")).ok_or(StatusCode::CONFLICT)?;
+    let section = available
+        .resolve_section(&ServiceSectionKey::Number(port))
+        .map_err(|_| StatusCode::CONFLICT)?;
+    if section.ready_slots.len() > 256 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    section
+        .ready_slots
+        .iter()
+        .map(|slot| {
+            slot.backend
+                .addr
+                .as_inet()
+                .copied()
+                .ok_or(StatusCode::INTERNAL_SERVER_ERROR)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Json)
+}
+
 /// Create testing-specific router (only added when integration testing mode is enabled)
 fn create_testing_router(config_client: Arc<ConfigClient>) -> Router {
     Router::new()
         .route("/api/v1/testing/status", get(testing_status))
+        .route(
+            "/api/v1/testing/services/{namespace}/{name}/ports/{port}/ready-endpoints",
+            get(service_ready_endpoints),
+        )
         .route("/api/v1/debug/store-stats", get(store_stats))
         .route(
             "/api/v1/debug/backend-traffic-policy",

@@ -35,6 +35,7 @@ fn scenarios_for_fixture(metrics_lifetime: bool) -> Vec<&'static Scenario> {
         crate::dynamic::scenarios::delegation_parentref_gateway_collision::GRPC_SCENARIO,
         crate::dynamic::scenarios::request_mirror_reference_grant::SCENARIO,
         crate::dynamic::scenarios::service_degrade_threshold::SCENARIO,
+        crate::dynamic::scenarios::service_slice_source_index::SCENARIO,
         crate::dynamic::scenarios::link_sys_disabled_tls::SCENARIO,
         crate::dynamic::scenarios::link_sys_provider_replacement::SCENARIO,
         crate::dynamic::scenarios::direct_endpoint_port_resolution::SCENARIO,

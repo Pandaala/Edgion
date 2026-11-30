@@ -258,3 +258,8 @@ harness = false
 name = "service_slot_lookup"
 path = "tests/benches/service_slot_lookup.rs"
 harness = false
+
+[[bench]]
+name = "service_slice_updates"
+path = "tests/benches/service_slice_updates.rs"
+harness = false

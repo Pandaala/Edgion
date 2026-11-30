@@ -20,6 +20,9 @@ resource already held by the handler. Compression classifies a key as Add if
 its history contains Add, including repeated Add and delete-to-Add; that label
 does not prove the handler has no previous value. Retire previous derived state
 using the handler's stored owner, then establish the final resource's state.
+For Service and EndpointSlice, a present key whose Watch batch contains a Delete
+also dispatches as Add. The Controller emits a runtime creation as Update, and
+discovery needs the observed deletion to retire the previous source identity.
 Normal compressed batches assign each key to one classification. Defensive
 overlap rules for direct calls are defined by each owning handler.
 

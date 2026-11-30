@@ -9,7 +9,7 @@ knowledge_type: regression-guards
 ## Conclusion and scope
 
 `ServiceDiscoveryCoordinator::update_endpoint_slices` treats every incoming EndpointSlice as an
-upsert against the single `CoordinatorState::endpoint_slices` source map. If the same resource key
+upsert against the single `CoordinatorState::endpoint_slices` source store. If the same resource key
 moves from one `kubernetes.io/service-name` owner to another, both the owner from the stored record
 and the owner from the incoming record are affected. The transaction rebuilds both Service
 projections from the resulting source state and publishes one joint generation.
@@ -29,8 +29,11 @@ In `update_endpoint_slices`, add and update inputs are normalized into one incom
 incoming record replaces the stored record, the coordinator inserts the stored record's Service key
 into the affected set, then inserts the incoming Service key. A remove that overlaps incoming data
 does not delete the replacement, but marks it fresh so a compressed delete-to-recreate receives a
-new source identity. `transact` builds each affected projection by filtering the complete staged
-source map, publishes the generation, and calls `activate_service` for changed Services.
+new source identity. For gw-infra-03 the coordinator stages the source records and
+their Service-to-Slice key index together. Both projection passes filter the affected
+owner's bucket, sort by the same source keys, and retain the existing DNS admission
+rules. A conf-sync relist includes retained Gateway-local records in the resulting
+index. The coordinator publishes the generation and activates changed Services.
 
 Activation first makes the runtime cell inactive, then freezes every old endpoint state, revokes
 its outlier identity, and either drains or removes its backend. If the old Service source no longer
@@ -42,12 +45,30 @@ Do not restore a separately mutable Service-to-EndpointSlice reverse index or de
 raw add/update/remove counts. The resulting source state and the union of old and new owners are the
 ownership contract.
 
+A key-only delete uses the stored Slice to remove the previous membership. The
+last member removes its bucket. Deleting the Service first leaves its independent
+Slice sources discoverable until their withdrawals arrive. A snapshot captured
+before withdrawal may still own the old Slice or backend; its lifetime cannot
+restore the removed source key. The index owns keys only.
+
+The Controller sends runtime creations as Watch updates. When a Service or
+EndpointSlice key is present at dispatch and the same compressed batch contains
+a deletion, the Gateway sends the final value as an add. This retires the old
+source even for identical UID-less replacements. A plain update retains the
+usual identity rules. A full List supersedes queued Watch history, so an
+identical UID-less snapshot alone cannot prove recreation.
+
 A Service resource that still exists without EndpointSlices may retain an empty Service runtime
 cell. That is a valid empty projection, not stale endpoint ownership; it contains no active endpoint
 entries. This guard does not define Kubernetes event classification or cross-kind ordering outside
 the discovery coordinator.
 
 ## Verification and re-evaluation
+
+The Gateway Watch test `compressed_watch_recreation_retires_uidless_discovery_sources`
+dispatches both kinds through their production handlers. It covers ordinary
+updates, identical delete/update replacements, late health completions and final
+withdrawal.
 
 The coordinator unit tests cover:
 
@@ -63,11 +84,21 @@ Verified on 2026-09-20 with:
 cargo test -p edgion-gateway --lib backends::discovery::coordinator::tests::endpoint_slice_
 ```
 
-Both targeted tests passed. Re-evaluate this guard if EndpointSlice mutation leaves
-`ServiceDiscoveryCoordinator`, a reverse ownership index is reintroduced, affected-Service
+Both targeted tests passed at that time. Re-evaluate this guard if EndpointSlice mutation leaves
+`ServiceDiscoveryCoordinator`, the source/index transaction boundary changes, affected-Service
 calculation changes, or runtime activation is separated from joint generation publication.
 
+On 2026-11-30 all 57 coordinator tests passed, including a full-scan membership
+oracle and a real cleaner subprocess with a retained old selection. Each projection
+pass visited exactly two candidate keys with two owned slices and 10,000 unrelated
+slices. The [source index spec](../../../../tasks/todo/gateway-service-slice-source-index.md)
+records the workload and measured transaction costs.
+
 ## Resolution references
+
+- `gw-infra-03` (source indexing): the staged store owns the eager membership
+  index. Whole-inventory staging, epoch accounting and statistics are tracked separately
+  within the [open performance finding](../../../../tasks/improve-issues/gw-infra-03-discovery-update-cost-scales-with-cluster-not-delta.md).
 
 - `endpoint-slice-ownership-transitions` — fixed and regression-covered on 2026-09-20; source:
   `edgion-gateway/src/backends/discovery/coordinator.rs`.

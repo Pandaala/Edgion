@@ -274,6 +274,13 @@ def parse_local_final(text):
 
 def parse_scope_exceptions(text, project_root, canonical, covered):
     allowed_reasons = {
+        "named_endpoint_slice_fixture": {
+            "scope": ("dynamic", "ServiceSliceSourceIndex"),
+            "path": "edgion-tests/integration/scripts/integration/test_service_slice_source_index.py",
+            "symbol": "add_slice",
+            "tokens": ('self.add_slice(cleanup, "extra", 30003)', 'self.delete("EndpointSlice", self.name + "-extra")',
+                       'self.add_slice(cleanup, "extra", 30001)'),
+        },
         "local_certificate_fixture": {
             "path": "edgion-tests/src/client/dynamic/scenarios/encrypted_active_health_checks.rs",
             "symbol": "LocalCertificates",
@@ -327,6 +334,8 @@ def parse_scope_exceptions(text, project_root, canonical, covered):
         if reason not in allowed_reasons:
             raise InventoryError(f"scope exceptions line {line_number}: unknown reason {reason!r}")
         reason_contract = allowed_reasons[reason]
+        if "scope" in reason_contract and key != reason_contract["scope"]:
+            raise InventoryError(f"scope exceptions line {line_number}: unexpected scenario for {reason}")
         path = Path(evidence_path)
         if path.is_absolute() or not evidence_path or any(part in {"", ".", ".."} for part in path.parts):
             raise InventoryError(f"scope exceptions line {line_number}: invalid evidence path {evidence_path!r}")

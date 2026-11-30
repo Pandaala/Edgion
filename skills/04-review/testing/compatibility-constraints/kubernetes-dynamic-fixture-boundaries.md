@@ -14,6 +14,14 @@ knowledge_type: compatibility-constraints
 listener topology in Kubernetes. Its scope exception does not claim equivalent
 coverage.
 
+`ServiceSliceSourceIndex` uses two named EndpointSlices for one Service. The
+local scenario deletes one sibling, waits for the remaining socket to serve,
+then recreates the deleted key on a different port. Kubernetes fixtures use
+Service selectors and let the cluster choose Slice names and placement.
+Scaling Pods exercises membership changes but cannot guarantee this key
+sequence. Remove the exception when a Kubernetes fixture can reproduce it
+and run the same six traffic assertions.
+
 ## Mitigation and removal conditions
 
 Each exception is confined to its literal dynamic scenario ID in

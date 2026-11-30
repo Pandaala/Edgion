@@ -259,6 +259,10 @@ fn compressed_events_publish_final_values_without_reclassifying_adds() {
     flush();
     expect("update", Some("5"));
     enqueue(ResourceChange::EventDelete, "5");
+    enqueue(ResourceChange::EventUpdate, "5");
+    flush();
+    expect("update", Some("5"));
+    enqueue(ResourceChange::EventDelete, "5");
     flush();
     expect("remove", None);
 

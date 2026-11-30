@@ -1,5 +1,13 @@
 use super::*;
 
+thread_local! {
+    static SLICE_CANDIDATE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn record_slice_candidate_visit() {
+    SLICE_CANDIDATE_VISITS.set(SLICE_CANDIDATE_VISITS.get() + 1);
+}
+
 #[test]
 fn external_name_family_publication_retires_disallowed_slots_and_preserves_cluster_ip() {
     let coordinator = ServiceDiscoveryCoordinator::new();
@@ -1970,6 +1978,7 @@ fn selector_sets_are_built_only_for_unique_final_resolved_sections() {
     let mut changed_state = coordinator.state.lock().clone();
     changed_state
         .endpoint_slices
+        .by_key
         .get_mut("default/backend-a")
         .unwrap()
         .resource = slice("backend-a", Some("slice-a"), false);
@@ -2218,4 +2227,362 @@ fn section_lookup_preserves_numeric_order_origins_and_unready_slots() {
         section.slot_for_addr(expected[0]).is_some(),
         "retained generations stay searchable"
     );
+}
+
+fn assert_slice_index_matches_full_scan(coordinator: &ServiceDiscoveryCoordinator) {
+    let state = coordinator.state.lock();
+    let sources = &state.endpoint_slices;
+    let generation = coordinator.load_generation();
+    let mut expected = BTreeMap::<String, BTreeSet<&str>>::new();
+    for (key, source) in &sources.by_key {
+        expected
+            .entry(endpoint_slice_service_key(&source.resource))
+            .or_default()
+            .insert(key);
+    }
+    let indexed: BTreeMap<_, BTreeSet<_>> = sources
+        .by_service
+        .iter()
+        .map(|(owner, keys)| (owner.clone(), keys.iter().map(String::as_str).collect()))
+        .collect();
+    assert_eq!(indexed, expected);
+    assert_eq!(generation.stats.endpoint_slice_owner_buckets, expected.len());
+    let owners: BTreeSet<_> = state.services.keys().chain(expected.keys()).collect();
+    assert_eq!(generation.services.keys().collect::<BTreeSet<_>>(), owners);
+    for owner in owners {
+        let Some(service) = state.services.get(owner) else {
+            assert!(matches!(
+                generation.service(owner),
+                Some(ServicePublishedState::Unavailable(
+                    ServiceUnavailableReason::MissingService
+                ))
+            ));
+            continue;
+        };
+        let local_dns = admits_gateway_dns_slices(&service.resource);
+        let controller_dns = admits_controller_dns_slices(&service.resource);
+        let mut scan: Vec<_> = sources
+            .by_key
+            .iter()
+            .filter(|(key, source)| {
+                endpoint_slice_matches_service(&source.resource, owner)
+                    && is_gateway_dns_key(key) == local_dns
+                    && (controller_dns || DnsSliceOrigin::of(&source.resource) != Some(DnsSliceOrigin::Controller))
+            })
+            .map(|(key, source)| (key.as_str(), source))
+            .collect();
+        scan.sort_by_key(|(key, _)| *key);
+        let admitted = admitted_service_slices(&state, owner, &service.resource);
+        assert!(
+            admitted.iter().map(|(k, _)| k).eq(scan.iter().map(|(k, _)| k)),
+            "{owner}"
+        );
+        let published = generation.available(owner).unwrap();
+        assert!(
+            published
+                .raw
+                .endpoint_slices
+                .iter()
+                .eq(scan.iter().map(|(_, s)| &s.resource)),
+            "{owner}"
+        );
+        let sections = normalize_sections(service, &scan);
+        assert_eq!(
+            service_content_fingerprint(service, &scan, &sections),
+            published.content_fingerprint,
+            "{owner}"
+        );
+    }
+}
+
+#[test]
+fn slice_source_index_tracks_relabels_duplicate_origins_orphans_and_relist() {
+    let coordinator = ServiceDiscoveryCoordinator::new();
+    let a = owned_slice("slice-a", "a", "orders", "10.0.0.1");
+    let b = owned_slice("slice-b", "b", "orders", "10.0.0.1");
+    let b_key = "default/slice-b".to_owned();
+    let mut slices = HashMap::from([("default/slice-a".to_owned(), a), (b_key.clone(), b)]);
+    coordinator.replace_endpoint_slices(&slices);
+    assert_slice_index_matches_full_scan(&coordinator);
+    let orders = "default/orders".to_owned();
+    let payments = "default/payments".to_owned();
+    coordinator.replace_services(&HashMap::from([
+        (orders.clone(), named_service("orders", "orders-uid")),
+        (payments.clone(), named_service("payments", "payments-uid")),
+    ]));
+    assert_slice_index_matches_full_scan(&coordinator);
+    let socket: SocketAddr = "10.0.0.1:8080".parse().unwrap();
+    let section_key = ServiceSectionKey::Number(NonZeroU16::new(80).unwrap());
+    let retained = coordinator
+        .load_generation()
+        .available(&orders)
+        .unwrap()
+        .resolve_section(&section_key)
+        .unwrap();
+    assert_eq!(retained.slot_for_addr(socket).unwrap().origin_set.len(), 2);
+    let before = coordinator.load_generation();
+    coordinator.update_endpoint_slices(
+        HashMap::new(),
+        HashMap::new(),
+        HashSet::from(["default/absent".to_owned()]),
+    );
+    assert!(Arc::ptr_eq(&before, &coordinator.load_generation()));
+    let membership = coordinator.state.lock().endpoint_slices.by_service.clone();
+    let changed = owned_slice("slice-b", "b", "orders", "10.0.0.3");
+    slices.insert(b_key.clone(), Arc::clone(&changed));
+    coordinator.update_endpoint_slices(
+        HashMap::new(),
+        HashMap::from([(b_key.clone(), changed)]),
+        HashSet::new(),
+    );
+    assert!(membership.ptr_eq(&coordinator.state.lock().endpoint_slices.by_service));
+    assert_slice_index_matches_full_scan(&coordinator);
+    let before_relist = coordinator.load_generation();
+    coordinator.replace_endpoint_slices(&slices);
+    assert!(Arc::ptr_eq(&before_relist, &coordinator.load_generation()));
+    assert_slice_index_matches_full_scan(&coordinator);
+
+    let recreated = owned_slice("slice-b", "b2", "payments", "10.0.0.2");
+    coordinator.update_endpoint_slices(
+        HashMap::from([(b_key.clone(), recreated)]),
+        HashMap::new(),
+        HashSet::from([b_key.clone()]),
+    );
+    assert_slice_index_matches_full_scan(&coordinator);
+    let generation = coordinator.load_generation();
+    let current = generation
+        .available(&orders)
+        .unwrap()
+        .resolve_section(&section_key)
+        .unwrap();
+    let slot = current.slot_for_addr(socket).unwrap();
+    assert!(slot.ready);
+    assert_eq!(slot.origin_set.len(), 1);
+    assert_eq!(slot.origin_set[0].slice_key.as_ref(), "default/slice-a");
+    assert_eq!(retained.slot_for_addr(socket).unwrap().origin_set.len(), 2);
+    assert_eq!(generation.available(&payments).unwrap().raw.endpoint_slices.len(), 1);
+
+    coordinator.update_services(HashMap::new(), HashMap::new(), HashSet::from([payments.clone()]));
+    assert_slice_index_matches_full_scan(&coordinator);
+    assert!(coordinator.runtime_cell(&payments).is_none());
+    coordinator.update_services(
+        HashMap::from([(payments.clone(), named_service("payments", "payments2"))]),
+        HashMap::new(),
+        HashSet::new(),
+    );
+    assert_slice_index_matches_full_scan(&coordinator);
+    coordinator.replace_services(&HashMap::new());
+    coordinator.update_endpoint_slices(HashMap::new(), HashMap::new(), HashSet::from([b_key]));
+    assert_slice_index_matches_full_scan(&coordinator);
+    coordinator.replace_endpoint_slices(&HashMap::new());
+    assert_slice_index_matches_full_scan(&coordinator);
+    assert!(coordinator.load_generation().services.is_empty());
+}
+
+#[test]
+fn slice_source_index_keeps_dns_partitions_through_mode_change_and_withdrawal() {
+    let coordinator = ServiceDiscoveryCoordinator::new();
+    let key = "default/backend".to_owned();
+    coordinator.replace_services(&HashMap::from([(key.clone(), external_name_service(Some("gateway")))]));
+    coordinator.replace_endpoint_slices(&HashMap::from([(
+        "default/conf-sync".to_owned(),
+        owned_slice("conf-sync", "a", "backend", "10.0.0.2"),
+    )]));
+    coordinator.replace_gateway_dns_slices(&key, gateway_dns_slices(&["10.0.0.1"]));
+    assert_slice_index_matches_full_scan(&coordinator);
+    coordinator.replace_services(&HashMap::from([(
+        key.clone(),
+        external_name_service(Some("controller")),
+    )]));
+    assert_slice_index_matches_full_scan(&coordinator);
+    coordinator.replace_endpoint_slices(&HashMap::new());
+    assert_slice_index_matches_full_scan(&coordinator);
+    assert_eq!(coordinator.gateway_dns_service_keys(), BTreeSet::from([key.clone()]));
+    coordinator.replace_gateway_dns_slices(&key, Vec::new());
+    assert_slice_index_matches_full_scan(&coordinator);
+    assert!(coordinator.gateway_dns_service_keys().is_empty());
+}
+
+#[test]
+fn slice_candidate_visits_are_limited_to_service_in_both_projection_passes() {
+    let coordinator = ServiceDiscoveryCoordinator::new();
+    let owner = "default/orders";
+    coordinator.replace_services(&HashMap::from([(owner.to_owned(), named_service("orders", "uid"))]));
+    let mut sources = HashMap::from([
+        (
+            "default/slice-a".to_owned(),
+            owned_slice("slice-a", "a", "orders", "10.1.0.1"),
+        ),
+        (
+            "default/slice-b".to_owned(),
+            owned_slice("slice-b", "b", "orders", "10.1.0.2"),
+        ),
+    ]);
+    for index in 0..10_000 {
+        let name = format!("other-{index}");
+        sources.insert(
+            format!("default/{name}"),
+            owned_slice(&name, &name, "other", "10.1.0.3"),
+        );
+    }
+    coordinator.replace_endpoint_slices(&sources);
+    let state = coordinator.state.lock();
+    let before = SLICE_CANDIDATE_VISITS.get();
+    assert_eq!(projection_epoch_requirement(owner, &state, None), 2);
+    assert_eq!(SLICE_CANDIDATE_VISITS.get() - before, 2);
+    let before = SLICE_CANDIDATE_VISITS.get();
+    let projection = build_service_projection(owner, &state, None, true, &mut (1..), coordinator.runtime_cell(owner));
+    assert!(matches!(projection, Some(ServicePublishedState::Available(_))));
+    assert_eq!(SLICE_CANDIDATE_VISITS.get() - before, 2);
+}
+
+#[test]
+fn dns_same_source_key_changing_owner_within_a_batch_rebuilds_both_services() {
+    let coordinator = ServiceDiscoveryCoordinator::new();
+    let first = "default/backend".to_owned();
+    let second = "default/new".to_owned();
+    let mut new_service = (*external_name_service(None)).clone();
+    new_service.metadata.name = Some("new".into());
+    new_service.metadata.uid = Some("new-uid".into());
+    coordinator.replace_services(&HashMap::from([
+        (first.clone(), external_name_service(None)),
+        (second.clone(), Arc::new(new_service)),
+    ]));
+    let original = gateway_dns_slices(&["10.1.0.1"]);
+    coordinator.replace_gateway_dns_slices(&first, original.clone());
+    let mut moved = original;
+    moved[0]
+        .metadata
+        .labels
+        .as_mut()
+        .unwrap()
+        .insert(SERVICE_NAME.into(), "new".into());
+    coordinator.replace_gateway_dns_slices_batch(vec![(second.clone(), moved), (first.clone(), Vec::new())]);
+    assert_slice_index_matches_full_scan(&coordinator);
+    let generation = coordinator.load_generation();
+    assert!(generation.available(&first).unwrap().raw.endpoint_slices.is_empty());
+    assert_eq!(generation.available(&second).unwrap().raw.endpoint_slices.len(), 1);
+    assert_eq!(coordinator.gateway_dns_service_keys(), BTreeSet::from([second]));
+}
+
+#[test]
+fn failed_slice_epoch_reservation_keeps_deletion_and_indexes_unidentified_replacement() {
+    let coordinator = ServiceDiscoveryCoordinator::new();
+    publish_base(&coordinator);
+    let owner = "default/backend";
+    let retained = coordinator.load_generation();
+    coordinator.set_next_epoch_for_test(u64::MAX);
+    coordinator.update_endpoint_slices(
+        HashMap::from([("default/new".into(), slice("new", Some("new"), true))]),
+        HashMap::new(),
+        HashSet::from(["default/backend-a".into()]),
+    );
+    assert!(matches!(
+        coordinator.load_generation().service(owner),
+        Some(ServicePublishedState::Unavailable(
+            ServiceUnavailableReason::InvalidEpoch
+        ))
+    ));
+    let state = coordinator.state.lock();
+    assert_eq!(state.endpoint_slices.by_key.len(), 1);
+    assert!(state.endpoint_slices.by_key["default/new"].identity.is_none());
+    assert_eq!(
+        state.endpoint_slices.keys_for_service(owner).collect::<Vec<_>>(),
+        ["default/new"]
+    );
+    assert_eq!(
+        retained.available(owner).unwrap().raw.endpoint_slices[0]
+            .metadata
+            .name
+            .as_deref(),
+        Some("backend-a")
+    );
+    drop(state);
+    coordinator.replace_services(&HashMap::new());
+    coordinator.replace_endpoint_slices(&HashMap::new());
+    assert_slice_index_matches_full_scan(&coordinator);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retired_slice_connection_drains_after_withdrawal_and_same_key_recreation() {
+    // The production cleaner sweeps every entry in the process-wide ledger.
+    crate::test_subprocess::assert_in_subprocess_async(
+        "backends::discovery::coordinator::tests",
+        "retired_slice_connection_drains_after_withdrawal_and_same_key_recreation",
+        "EDGION_SLICE_INDEX_DRAIN_CHILD",
+        "withdrawal",
+        run_slice_retirement,
+    )
+    .await;
+}
+
+async fn run_slice_retirement() {
+    use crate::backends::selector::CapturedServiceSelection;
+    use crate::lb::{leastconn::BackendCleaner, runtime_state::all_draining_backends};
+
+    let coordinator = ServiceDiscoveryCoordinator::new();
+    let owner = "default/slice-index-drain";
+    let slice_key = "default/draining-slice".to_owned();
+    let record = |uid| owned_slice("draining-slice", uid, "slice-index-drain", "10.1.2.3");
+    let policy = health_policy(1);
+    coordinator.set_health_policy(owner, Some(Arc::clone(&policy)));
+    coordinator.replace_services(&HashMap::from([(
+        owner.to_owned(),
+        named_service("slice-index-drain", "uid"),
+    )]));
+    coordinator.replace_endpoint_slices(&HashMap::from([(slice_key.clone(), record("old"))]));
+    let compiled = crate::routes::http::match_unit::compile_http_backend_fixture(
+        serde_json::from_value(serde_json::json!({"name": "slice-index-drain", "port": 80})).unwrap(),
+        "default",
+        0,
+        Arc::new(crate::plugins::PluginRuntime::new()),
+    );
+    let target = compiled.permitted_service().unwrap();
+    let capture = || CapturedServiceSelection::capture(&coordinator, target).unwrap();
+    let addr = "10.1.2.3:8080".parse().unwrap();
+    let retained = capture();
+    let old_backend = retained.endpoint_for_addr(addr).unwrap().0.backend;
+    old_backend.inc_conn();
+
+    coordinator.update_endpoint_slices(HashMap::new(), HashMap::new(), HashSet::from([slice_key.clone()]));
+    assert!(capture().endpoint_for_addr(addr).is_none());
+    assert!(retained.endpoint_for_addr(addr).is_some());
+    let is_draining = || {
+        all_draining_backends()
+            .iter()
+            .any(|(_, b)| Arc::ptr_eq(b, &old_backend))
+    };
+    assert!(is_draining());
+    coordinator.update_endpoint_slices(
+        HashMap::from([(slice_key, record("replacement"))]),
+        HashMap::new(),
+        HashSet::new(),
+    );
+    let new_backend = capture().endpoint_for_addr(addr).unwrap().0.backend;
+    assert_ne!(old_backend.runtime_identity(), new_backend.runtime_identity());
+    assert!(!coordinator.record_health_completion(
+        &policy,
+        old_backend.runtime_membership_identity().unwrap(),
+        old_backend.runtime_identity().unwrap(),
+        false,
+        1,
+        1
+    ));
+    drop(retained);
+    old_backend.dec_conn();
+
+    let mut cleaner = BackendCleaner::new();
+    cleaner.start();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while is_draining() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("released connection must leave the draining registry");
+    cleaner.stop().await;
+    assert!(Arc::ptr_eq(
+        &new_backend,
+        &capture().endpoint_for_addr(addr).unwrap().0.backend
+    ));
 }

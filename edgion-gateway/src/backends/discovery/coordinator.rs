@@ -13,6 +13,7 @@ use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use parking_lot::Mutex;
 use pingora_core::protocols::l4::socket::SocketAddr as PingoraSocketAddr;
 use pingora_load_balancing::Backend;
+use rpds::{HashTrieMapSync, HashTrieSetSync};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -242,6 +243,7 @@ pub enum ServicePublishedState {
 pub struct ServiceSelectorGenerationStats {
     pub service_sources: usize,
     pub endpoint_slice_sources: usize,
+    pub endpoint_slice_owner_buckets: usize,
     pub identified_service_sources: usize,
     pub identified_endpoint_slice_sources: usize,
     pub unidentified_service_sources: usize,
@@ -520,10 +522,77 @@ impl ServiceRuntimeCell {
     }
 }
 
+/// Membership follows every staged source, including slices whose Service is
+/// missing or whose DNS partition is currently excluded from its projection.
+#[derive(Clone, Default)]
+struct EndpointSliceSources {
+    by_key: HashMap<String, LiveSourceRecord<EndpointSlice>>,
+    by_service: HashTrieMapSync<String, HashTrieSetSync<String>>,
+}
+
+impl EndpointSliceSources {
+    fn from_records(by_key: HashMap<String, LiveSourceRecord<EndpointSlice>>) -> Self {
+        let mut by_service = HashTrieMapSync::new_sync();
+        for (key, record) in &by_key {
+            Self::index_key(&mut by_service, endpoint_slice_service_key(&record.resource), key);
+        }
+        Self { by_key, by_service }
+    }
+
+    fn index_key(by_service: &mut HashTrieMapSync<String, HashTrieSetSync<String>>, owner: String, key: &str) {
+        if let Some(bucket) = by_service.get_mut(&owner) {
+            bucket.insert_mut(key.to_owned());
+        } else {
+            let mut bucket = HashTrieSetSync::new_sync();
+            bucket.insert_mut(key.to_owned());
+            by_service.insert_mut(owner, bucket);
+        }
+    }
+
+    fn unindex_key(&mut self, owner: &str, key: &str) {
+        let bucket = self
+            .by_service
+            .get_mut(owner)
+            .expect("stored slice has an owner bucket");
+        bucket.remove_mut(key);
+        if bucket.is_empty() {
+            self.by_service.remove_mut(owner);
+        }
+    }
+
+    /// Return the new owner and, for a move, the owner that lost the slice.
+    fn upsert(&mut self, key: String, record: LiveSourceRecord<EndpointSlice>) -> (String, Option<String>) {
+        let owner = endpoint_slice_service_key(&record.resource);
+        let old = self.by_key.get(&key);
+        if old.is_some_and(|old| endpoint_slice_matches_service(&old.resource, &owner)) {
+            self.by_key.insert(key, record);
+            return (owner, None);
+        }
+        let previous = old.map(|old| endpoint_slice_service_key(&old.resource));
+        if let Some(previous) = &previous {
+            self.unindex_key(previous, &key);
+        }
+        Self::index_key(&mut self.by_service, owner.clone(), &key);
+        self.by_key.insert(key, record);
+        (owner, previous)
+    }
+
+    fn remove(&mut self, key: &str) -> Option<String> {
+        let record = self.by_key.remove(key)?;
+        let owner = endpoint_slice_service_key(&record.resource);
+        self.unindex_key(&owner, key);
+        Some(owner)
+    }
+
+    fn keys_for_service(&self, owner: &str) -> impl Iterator<Item = &String> {
+        self.by_service.get(owner).into_iter().flatten()
+    }
+}
+
 #[derive(Clone)]
 struct CoordinatorState {
     services: HashMap<String, LiveSourceRecord<Service>>,
-    endpoint_slices: HashMap<String, LiveSourceRecord<EndpointSlice>>,
+    endpoint_slices: EndpointSliceSources,
     next_epoch: u64,
     exhausted: bool,
 }
@@ -532,7 +601,7 @@ impl Default for CoordinatorState {
     fn default() -> Self {
         Self {
             services: HashMap::new(),
-            endpoint_slices: HashMap::new(),
+            endpoint_slices: EndpointSliceSources::default(),
             next_epoch: 1,
             exhausted: false,
         }
@@ -915,7 +984,7 @@ impl ServiceDiscoveryCoordinator {
     pub fn replace_endpoint_slices(&self, data: &HashMap<String, Arc<EndpointSlice>>) {
         self.transact(|state, affected| {
             let mut next: HashMap<String, LiveSourceRecord<EndpointSlice>> = HashMap::with_capacity(data.len());
-            for (key, old) in &state.endpoint_slices {
+            for (key, old) in &state.endpoint_slices.by_key {
                 if is_gateway_dns_key(key) {
                     next.insert(key.clone(), old.clone());
                 } else {
@@ -926,10 +995,10 @@ impl ServiceDiscoveryCoordinator {
                 affected.insert(endpoint_slice_service_key(slice));
                 next.insert(
                     key.clone(),
-                    stage_endpoint_slice_record(state.endpoint_slices.get(key), Arc::clone(slice)),
+                    stage_endpoint_slice_record(state.endpoint_slices.by_key.get(key), Arc::clone(slice)),
                 );
             }
-            state.endpoint_slices = next;
+            state.endpoint_slices = EndpointSliceSources::from_records(next);
         });
     }
 
@@ -953,21 +1022,25 @@ impl ServiceDiscoveryCoordinator {
                     .filter(|slice| endpoint_slice_matches_service(slice, service_key))
                     .map(|slice| (gateway_dns_slice_key(&slice), slice))
                     .collect();
-                let before = state.endpoint_slices.len();
-                state.endpoint_slices.retain(|key, record| {
-                    !is_gateway_dns_key(key)
-                        || incoming.contains_key(key)
-                        || !endpoint_slice_matches_service(&record.resource, service_key)
-                });
-                let mut touched = state.endpoint_slices.len() != before;
+                let withdrawn: Vec<_> = state
+                    .endpoint_slices
+                    .keys_for_service(service_key)
+                    .filter(|key| is_gateway_dns_key(key) && !incoming.contains_key(*key))
+                    .cloned()
+                    .collect();
+                let mut touched = !withdrawn.is_empty();
+                for key in withdrawn {
+                    state.endpoint_slices.remove(&key);
+                }
                 for (key, slice) in incoming {
-                    let slice = Arc::new(slice);
-                    let record = stage_endpoint_slice_record(state.endpoint_slices.get(&key), slice);
-                    touched |= state
-                        .endpoint_slices
-                        .get(&key)
-                        .is_none_or(|old| old.semantic_digest != record.semantic_digest);
-                    state.endpoint_slices.insert(key, record);
+                    let old = state.endpoint_slices.by_key.get(&key);
+                    let record = stage_endpoint_slice_record(old, Arc::new(slice));
+                    touched |= old.is_none_or(|old| old.semantic_digest != record.semantic_digest);
+                    let (_, previous) = state.endpoint_slices.upsert(key, record);
+                    if let Some(previous) = previous {
+                        affected.insert(previous);
+                        touched = true;
+                    }
                 }
                 if touched {
                     affected.insert(service_key.to_string());
@@ -981,6 +1054,7 @@ impl ServiceDiscoveryCoordinator {
         self.state
             .lock()
             .endpoint_slices
+            .by_key
             .iter()
             .filter(|(key, _)| is_gateway_dns_key(key))
             .map(|(_, record)| endpoint_slice_service_key(&record.resource))
@@ -1003,20 +1077,18 @@ impl ServiceDiscoveryCoordinator {
             incoming.extend(update);
             fresh_keys.extend(remove.iter().filter(|key| incoming.contains_key(*key)).cloned());
             for key in remove.into_iter().filter(|key| !incoming.contains_key(key)) {
-                if let Some(old) = state.endpoint_slices.remove(&key) {
-                    affected.insert(endpoint_slice_service_key(&old.resource));
+                if let Some(owner) = state.endpoint_slices.remove(&key) {
+                    affected.insert(owner);
                 }
             }
             for (key, slice) in incoming {
-                if let Some(old) = state.endpoint_slices.get(&key) {
-                    affected.insert(endpoint_slice_service_key(&old.resource));
-                }
-                affected.insert(endpoint_slice_service_key(&slice));
                 let old = (!fresh_keys.contains(&key))
-                    .then(|| state.endpoint_slices.get(&key))
+                    .then(|| state.endpoint_slices.by_key.get(&key))
                     .flatten();
                 let record = stage_endpoint_slice_record(old, slice);
-                state.endpoint_slices.insert(key, record);
+                let (owner, previous) = state.endpoint_slices.upsert(key, record);
+                affected.insert(owner);
+                affected.extend(previous);
             }
         });
     }
@@ -1298,6 +1370,7 @@ fn source_epoch_requirement(state: &CoordinatorState, affected: &[String]) -> us
         .saturating_add(
             state
                 .endpoint_slices
+                .by_key
                 .values()
                 .filter(|source| {
                     source.identity.is_none()
@@ -1324,6 +1397,7 @@ fn assign_source_epochs(state: &mut CoordinatorState, affected: &[String], epoch
     }
     let mut slice_sources: Vec<_> = state
         .endpoint_slices
+        .by_key
         .iter_mut()
         .filter(|(_, source)| {
             source.identity.is_none() && affected.contains(endpoint_slice_service_key(&source.resource).as_str())
@@ -1507,13 +1581,15 @@ fn admitted_service_slices<'a>(
     let controller_dns = admits_controller_dns_slices(service);
     let mut slices: Vec<(&str, &LiveSourceRecord<EndpointSlice>)> = state
         .endpoint_slices
-        .iter()
-        .filter(|(key, slice)| {
-            is_gateway_dns_key(key) == local
-                && (controller_dns || DnsSliceOrigin::of(&slice.resource) != Some(DnsSliceOrigin::Controller))
-                && endpoint_slice_matches_service(&slice.resource, service_key)
+        .keys_for_service(service_key)
+        .filter_map(|key| {
+            #[cfg(test)]
+            tests::record_slice_candidate_visit();
+            let slice = &state.endpoint_slices.by_key[key];
+            (is_gateway_dns_key(key) == local
+                && (controller_dns || DnsSliceOrigin::of(&slice.resource) != Some(DnsSliceOrigin::Controller)))
+            .then_some((key.as_str(), slice))
         })
-        .map(|(key, slice)| (key.as_str(), slice))
         .collect();
     slices.sort_by(|left, right| left.0.cmp(right.0));
     slices
@@ -1528,10 +1604,7 @@ fn build_service_projection(
     runtime_cell: Option<Arc<ServiceRuntimeCell>>,
 ) -> Option<ServicePublishedState> {
     let Some(service_record) = state.services.get(service_key) else {
-        let has_slices = state
-            .endpoint_slices
-            .values()
-            .any(|slice| endpoint_slice_matches_service(&slice.resource, service_key));
+        let has_slices = state.endpoint_slices.by_service.contains_key(service_key);
         return has_slices.then_some(ServicePublishedState::Unavailable(
             ServiceUnavailableReason::MissingService,
         ));
@@ -1609,8 +1682,8 @@ fn service_sources_are_identified(service_key: &str, state: &CoordinatorState) -
         .is_some_and(|service| service.identity.is_some())
         && state
             .endpoint_slices
-            .values()
-            .all(|slice| !endpoint_slice_matches_service(&slice.resource, service_key) || slice.identity.is_some())
+            .keys_for_service(service_key)
+            .all(|key| state.endpoint_slices.by_key[key].identity.is_some())
 }
 
 fn projection_epoch_requirement(
@@ -2151,16 +2224,18 @@ fn generation_stats(
         .count();
     let identified_endpoint_slice_sources = state
         .endpoint_slices
+        .by_key
         .values()
         .filter(|source| source.identity.is_some())
         .count();
     let mut stats = ServiceSelectorGenerationStats {
         service_sources: state.services.len(),
-        endpoint_slice_sources: state.endpoint_slices.len(),
+        endpoint_slice_sources: state.endpoint_slices.by_key.len(),
+        endpoint_slice_owner_buckets: state.endpoint_slices.by_service.size(),
         identified_service_sources,
         identified_endpoint_slice_sources,
         unidentified_service_sources: state.services.len() - identified_service_sources,
-        unidentified_endpoint_slice_sources: state.endpoint_slices.len() - identified_endpoint_slice_sources,
+        unidentified_endpoint_slice_sources: state.endpoint_slices.by_key.len() - identified_endpoint_slice_sources,
         ..Default::default()
     };
     for published in services.values() {

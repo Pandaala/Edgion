@@ -40,6 +40,14 @@ needs a new identity is published unavailable; source identities are never parti
 unavailable or unidentified Service has no raw view that a consumer can use to bypass the
 fail-closed projection.
 
+The staged EndpointSlice store indexes source keys by Service. Each bucket includes
+every currently owned source, even when the Service is absent or its DNS mode
+excludes that source. Preflight and publication read the same bucket, apply DNS
+admission and order the admitted keys before normalization. Relabel and deletion
+update the source record and its bucket in the same coordinator transaction.
+The request path reads the published projection. See the
+[ownership and deletion rules](../../04-review/backends/regression-guards/endpoint-slice-ownership-transitions.md).
+
 The coordinator's private normalized geometry contains checked port identities,
 numeric sockets, readiness, merged origins and proofs, or typed invalid outcomes.
 Exact epoch preflight and publication use the same pure normalization in two

@@ -117,6 +117,7 @@ GATEWAY_SOURCE_LOCAL = {
         'completion_barrier: Mutex::new(None),',
         'completion_barrier: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,',
         'if let Some((reached, resume)) = self.completion_barrier.lock().clone() {',
+        'tests::record_slice_candidate_visit();',
     ),
     Path('backends/outlier_detection/store.rs'): (
         'percent_arbitrations: AtomicUsize,',

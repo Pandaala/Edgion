@@ -1,6 +1,6 @@
 use edgion_common::conf_sync::inspection::{ApplyState, KindObservation};
 use edgion_common::conf_sync::traits::{ConfHandler, ResourceChange};
-use edgion_resources::ResourceMeta;
+use edgion_resources::{ResourceKind, ResourceMeta};
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -199,12 +199,15 @@ impl<T: ResourceMeta> CacheData<T> {
         let mut update = HashMap::new();
         let mut remove = HashSet::new();
 
+        // Controller runtime creates arrive as updates. Discovery needs a witnessed
+        // delete to retire the old source even if the replacement has no UID.
+        let discovery_source = matches!(T::resource_kind(), ResourceKind::Service | ResourceKind::EndpointSlice);
         for (key, events) in event_infos {
             if let Some(resource) = cache.data.get(&key).cloned() {
-                // Check event history: if any entry is InitAdd/EventAdd, classify as add; otherwise update.
-                let is_add = events
-                    .iter()
-                    .any(|e| matches!(e, ResourceChange::InitAdd | ResourceChange::EventAdd));
+                let is_add = events.iter().any(|event| {
+                    matches!(event, ResourceChange::InitAdd | ResourceChange::EventAdd)
+                        || (discovery_source && *event == ResourceChange::EventDelete)
+                });
 
                 if is_add {
                     add.insert(key.clone(), resource);
