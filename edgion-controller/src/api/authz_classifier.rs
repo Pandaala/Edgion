@@ -125,7 +125,7 @@ pub fn classify(method: &Method, matched_path: Option<&str>, kind_param: Option<
         ("PUT", "/api/v1/namespaced/{kind}/{namespace}/{name}") => Verb::Update,
         ("DELETE", "/api/v1/namespaced/{kind}/{namespace}/{name}") => Verb::Delete,
         ("GET", "/configserver/{kind}/list") => Verb::List,
-        ("GET", "/configserver/{kind}") => Verb::Get,
+        ("GET", "/configserver/{kind}" | "/configserver/{kind}/route-status") => Verb::Get,
         _ => return None, // unrecognized route => deny
     };
     Some((verb, kind))

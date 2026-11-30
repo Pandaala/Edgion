@@ -62,6 +62,7 @@ DELETE /api/v1/cluster/{kind}/{name}           # Delete a cluster-scoped resourc
 ```
 GET    /configserver/{kind}/list               # List all resources
 GET    /configserver/{kind}?name=N&namespace=NS  # Filter by name/namespace
+GET    /configserver/{kind}/route-status?name=N&namespace=NS  # Published Route parent conditions
 ```
 
 ### client routes (ConfigClient cache)

@@ -122,6 +122,16 @@ async fn native_routes_keep_complete_history_but_only_current_owner_decisions() 
             assert_eq!(current.parents[0].parent_ref.name, "local");
             assert_eq!(obj.status.as_ref().unwrap().parents.len(), 2);
             assert_eq!(serde_json::to_value(&obj.status).unwrap(), persisted_status.unwrap());
+
+            // FileSystem and etcd pass the prior status separately from the manifest.
+            let mut manifest = source.clone();
+            let prior = manifest.as_object_mut().unwrap().remove("status").unwrap();
+            manifest["metadata"]["name"] = json!("from-sidecar");
+            let raw: $ty = serde_json::from_value(manifest).unwrap();
+            processor.on_init_apply(raw, Some(prior.to_string())).await;
+            let cached = processor.cache().get_by_key("apps/from-sidecar").unwrap();
+            assert_eq!(serde_json::to_value(&cached.status).unwrap(), prior);
+            assert_eq!(cached.spec.current_status.as_ref().unwrap().parents.len(), 1);
         }};
     }
     check!(HTTPRoute, "HTTPRoute");

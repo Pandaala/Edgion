@@ -154,6 +154,10 @@ fn configserver_get_is_get() {
     let (v, k) = classify("GET", Some("/configserver/{kind}"), Some("gateway")).unwrap();
     assert_eq!(v, Verb::Get);
     assert_eq!(k, "Gateway");
+    assert_eq!(
+        classify("GET", Some("/configserver/{kind}/route-status"), Some("tlsroute")),
+        Some((Verb::Get, "TLSRoute".into()))
+    );
 }
 
 #[test]

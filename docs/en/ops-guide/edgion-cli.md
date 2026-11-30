@@ -68,7 +68,7 @@ Validation is lazy: the first request returns `401` (unknown token) or `403`
 | Target | Component | Default Port | Supported Commands | Description |
 |--------|----------|-------------|-------------------|-------------|
 | `center` | Controller/ConfCenter | 12101 | get, apply, delete, diagnostics, fleet-sync-status | Resource management and configuration diagnostics |
-| `server` | Controller/ConfigServer | 12101 | get (read-only) | View ConfigServer cache |
+| `server` | Controller/ConfigServer | 12101 | get, route-status (read-only) | View ConfigServer cache |
 | `client` | Gateway/ConfigClient | 12001 | get (read-only) | View Gateway cache |
 
 ### Usage Examples
@@ -207,6 +207,42 @@ edgion-cli get service backend-svc -n default -o json
 | referencegrant | ReferenceGrant |
 | backendtlspolicy | BackendTLSPolicy |
 | edgiongatewayconfig | Edgion Gateway configuration |
+
+### route-status - Inspect Route conditions by parent
+
+```bash
+edgion-cli -t server route-status httproute checkout -n shop
+edgion-cli -t server route-status tlsroute checkout --bare
+```
+
+Use this command for HTTPRoute, GRPCRoute, TCPRoute, TLSRoute or UDPRoute. The
+namespace defaults to `default`. The token needs `get` permission for the selected
+kind. A JSON report identifies the source as `controllerPublishedCache`. Each
+parent entry pairs its complete `parentRef` with the reporting `controllerName`
+and that writer's condition types, statuses and reasons. For example, two
+controllers reporting on the same listener produce two entries.
+
+The second example selects a native cache entry whose source omitted
+`metadata.namespace`. Its report shows `"namespace": null`. Use `--bare`
+when inspecting such an entry in FileSystem or etcd, and `-n default` for an
+explicitly namespaced entry of the same name. These flags are mutually exclusive.
+
+In Kubernetes, FileSystem and etcd modes the command reads the connected
+Controller's **published** `status.parents`. It can include observations retained
+from other writers or earlier reconciliations. Use it to inspect what the
+Controller published, independently of storage write success or Gateway traffic.
+The Controller returns the identity and parent conditions, so even a large
+processed Route spec consumes none of the 10 MiB report response budget.
+
+| JSON state | Meaning |
+| --- | --- |
+| `reported` | The cache contains parent entries. A condition of `False` is a successful query result. |
+| `noParents` | The Route has status with an empty parent list. |
+| `noStatus` | The Route is cached with no status. |
+| `notInCache` | The Controller confirmed the Route is absent from its published cache. The source object may still exist. |
+
+These four results exit successfully. Access denial, an unconfirmed 404, an
+unavailable Controller, or an invalid response produces a nonzero exit and no JSON report.
 
 ### server-info - Inspect the Controller instance
 

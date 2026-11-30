@@ -513,6 +513,10 @@ pub fn create_admin_router(conf_mgr: Arc<ConfMgr>, schema_validator: Arc<SchemaV
         .route("/api/v1/validate/{kind}", post(validate_handlers::validate_kind))
         // ConfigServer endpoints (for edgion-cli --target server)
         .route("/configserver/{kind}/list", get(configserver_handlers::list_resources))
+        .route(
+            "/configserver/{kind}/route-status",
+            get(configserver_handlers::get_route_status),
+        )
         .route("/configserver/{kind}", get(configserver_handlers::get_resource))
         .with_state(admin_state.clone());
 

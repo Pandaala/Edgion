@@ -25,6 +25,7 @@ pub mod redact;
 pub mod redis_rate_limit;
 pub mod resources;
 pub mod response_header_policy;
+pub mod route_status;
 pub mod schema_check;
 pub mod sensitive;
 pub mod uri_utils;

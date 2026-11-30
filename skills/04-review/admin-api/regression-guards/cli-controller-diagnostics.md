@@ -65,6 +65,33 @@ observed both caches advance after a Service create. After stopping one Gateway,
 the CLI reported the surviving replica as converged, the stopped replica as
 unavailable, and returned a nonzero exit code.
 
-The common-05 review covered [route status](../../../01-architecture/01-controller/10-status-management.md)
-(`cli-route-status`) and [CLI target names](../../../../docs/en/ops-guide/edgion-cli.md#target-types)
-(`cli-target-names`) as separate topics.
+For common-05 (`cli-route-status`), the named ConfigServer route-status GET supplies the
+connected Controller's published top-level [Route status](../../../01-architecture/01-controller/10-status-management.md) in all three storage
+modes. FileSystem and etcd seed the processor from separate status storage;
+Kubernetes supplies observed status with the object. The processor restores
+complete status before publication. Each parent reference, writer and condition
+must stay together, including retained foreign history. Gateway decisions use
+the separate [current-status projection](../../status/regression-guards/canonical-parent-status-ownership.md).
+The route-status GET uses the same per-kind get permission and published cache as
+the resource GET. It serializes only the route identity, parent reference, writer
+and condition type/status/reason under the response cap. A large TLSRoute
+`resolvedListeners` expansion can exceed 10 MiB while the status fits. Bare native
+identities (FileSystem/etcd TLSRoute or directly stored etcd HTTPRoute) need exact
+absent-namespace matching, including when `default/name` and `name` coexist.
+The CLI selects the latter with `--bare`. Omitting a namespace on the ordinary
+resource GET performs a name-only lookup, which is unsuitable for this projection.
+The named GET marks a confirmed cache miss. Empty status, an empty parent list,
+access denial and unmarked HTTP errors remain distinguishable. Recheck the
+[CLI process tests](../../../../edgion-cli/tests/route_status.rs) if the named
+cache GET envelope, publication filter or parent identity changes. The CLI
+process tests and the Kubernetes and native processor projection tests passed.
+A FileSystem Controller run returned both the local entry and a foreign
+condition seeded from a status sidecar, and reported a confirmed cache miss
+for a second name. Follow-up FileSystem verification selected three different
+writers on same-name bare, default and shop TLSRoutes. For a TLSRoute whose
+ordinary GET was 13,121,237 bytes, the CLI printed a 531-byte report with one
+parent. Kubernetes and etcd were traced to the shared publication
+path without starting live clusters.
+
+The common-05 review covered [CLI target names](../../../../docs/en/ops-guide/edgion-cli.md#target-types)
+(`cli-target-names`) separately.

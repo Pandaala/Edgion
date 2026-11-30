@@ -28,6 +28,13 @@ pub enum ResourceKind {
 }
 
 impl ResourceKind {
+    pub const fn is_gateway_api_route(self) -> bool {
+        matches!(
+            self,
+            Self::HTTPRoute | Self::GRPCRoute | Self::TCPRoute | Self::TLSRoute | Self::UDPRoute
+        )
+    }
+
     /// Get the static string representation of this ResourceKind (PascalCase)
     ///
     /// This is preferred over `format!("{:?}", kind)` because:

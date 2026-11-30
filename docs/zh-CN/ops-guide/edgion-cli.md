@@ -57,7 +57,7 @@ edgion-cli --server https://edgion-controller.example.com:12101 --ca-cert ./corp
 | Target | 组件 | 默认端口 | 支持的命令 | 说明 |
 |--------|------|----------|------------|------|
 | `center` | Controller/ConfCenter | 12101 | get, apply, delete, diagnostics, fleet-sync-status | 资源管理与配置诊断 |
-| `server` | Controller/ConfigServer | 12101 | get (只读) | 查看 ConfigServer 缓存 |
+| `server` | Controller/ConfigServer | 12101 | get、route-status（只读） | 查看 ConfigServer 缓存 |
 | `client` | Gateway/ConfigClient | 12001 | get (只读) | 查看 Gateway 缓存 |
 
 ### 使用示例
@@ -184,6 +184,36 @@ edgion-cli get service backend-svc -n default -o json
 | referencegrant | ReferenceGrant |
 | backendtlspolicy | BackendTLSPolicy |
 | edgiongatewayconfig | Edgion Gateway 配置 |
+
+### route-status - 按父对象查看路由条件
+
+```bash
+edgion-cli -t server route-status httproute checkout -n shop
+edgion-cli -t server route-status tlsroute checkout --bare
+```
+
+支持 HTTPRoute、GRPCRoute、TCPRoute、TLSRoute 和 UDPRoute，命名空间默认为 `default`。
+令牌需要具备该资源类型的 `get` 权限。JSON 报告用 `controllerPublishedCache` 标明来源。
+每条记录包含完整的 `parentRef`、报告该结果的 `controllerName`，以及该控制器给出的条件类型、状态和原因。
+例如，两个控制器都对同一监听器报告了结果，输出会保留两条记录。
+
+第二个示例查询源对象省略了 `metadata.namespace` 的原生缓存记录，报告显示 `"namespace": null`。
+在 FileSystem 或 etcd 中可用 `--bare` 精确选择该记录，用 `-n default` 选择同名且显式属于
+`default` 的记录。两个选项互斥。
+
+在 Kubernetes、FileSystem 和 etcd 模式下，命令都读取所连接 Controller **已发布**的
+`status.parents`。其中可以包含其他控制器或此前协调周期留下的记录。该视图用于检查
+Controller 发布的内容；存储写入是否成功、Gateway 是否实际承载流量，需要分别核实。
+Controller 仅返回路由身份和父状态，展开后的路由 spec 不占用 10 MiB 的报告响应额度。
+
+| JSON 状态 | 含义 |
+| --- | --- |
+| `reported` | 缓存中有父对象记录。条件为 `False` 也属于查询成功。 |
+| `noParents` | 路由已有状态，父对象列表为空。 |
+| `noStatus` | 缓存中有这条路由，但没有状态。 |
+| `notInCache` | Controller 确认发布缓存中没有这条路由。源对象仍可能存在。 |
+
+以上四种结果均以零退出。拒绝访问、未经确认的 404、Controller 不可用或响应无效时，命令以非零退出且不输出 JSON 报告。
 
 ### server-info - 查询 Controller 实例
 

@@ -357,7 +357,14 @@ Used by `edgion-cli --target server`; reads from the **ConfigSyncServer cache la
 | Method | Path | Query parameters | Description |
 |--------|------|------------------|-------------|
 | GET | `/configserver/{kind}/list` | none | List all cached resources of a kind |
-| GET | `/configserver/{kind}` | `namespace` (optional), `name` (required) | Get a single cached resource. Namespaced resources require namespace |
+| GET | `/configserver/{kind}` | `namespace` (optional), `name` (required) | Match namespace and name when namespace is supplied. Otherwise return the first name match. |
+| GET | `/configserver/{kind}/route-status` | `name` (required), `namespace` (omit for a bare key) | Get the exact published Route identity and parent condition summaries under the per-kind get permission |
+
+The route-status response includes only the kind, name, namespace and parent
+observations. Its 10 MiB response limit applies after projection. A missing
+exact key returns HTTP 404 with `x-edgion-cache-not-found: true`; a generic
+404 cannot confirm absence. An omitted namespace selects the bare native key,
+and an explicit `default` selects the namespaced key.
 
 Response format examples:
 

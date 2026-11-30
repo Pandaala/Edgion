@@ -113,6 +113,16 @@ edgion-cli -t client get httproute -o json
 edgion-cli get gateway -o wide
 ```
 
+## route-status
+
+```bash
+edgion-cli -t server route-status <kind> <name> [-n <namespace> | --bare]
+```
+
+The CLI queries the [ConfigServer route-status endpoint](../01-controller/02-admin-api.md#configserver-endpoints)
+for one exact cache identity. The default namespace is `default`; `--bare` omits
+the namespace parameter and prints a null namespace in the report.
+
 ## delete
 
 Delete resources; only supports the center target. Two delete modes are supported: by kind/name, or from a file.

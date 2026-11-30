@@ -5,5 +5,6 @@ pub mod fleet_sync_status;
 pub mod gen_certs;
 pub mod get;
 pub mod login;
+pub mod route_status;
 pub mod waf;
 pub mod wasm;

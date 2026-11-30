@@ -231,29 +231,20 @@ impl AdminState {
         Ok(values)
     }
 
-    /// Get a specific resource by namespace and name from cache (via ConfigSyncServer)
+    /// Match the published identity exactly. None selects a bare native key.
     ///
     /// Cost: O(N) full serialize-then-parse via `cache_list_resources` plus a linear scan.
-    /// This is intentional: the only callers are `edgion-cli --target server` and the
-    /// `/configserver/{kind}` admin endpoint — manual diagnostic paths, not the data plane.
+    /// Both the named resource GET and the route-status GET serve manual diagnostics.
     /// Bypassing the list by exposing `ServerCache::get_by_key` through `WatchObj` would
     /// expand a cross-cutting trait surface for no measurable benefit on this cold path.
     pub fn cache_get_resource(
         &self,
         kind: ResourceKind,
-        namespace: &str,
+        namespace: Option<&str>,
         name: &str,
     ) -> Result<Option<serde_json::Value>, StatusCode> {
         let all = self.cache_list_resources(kind)?;
-
-        let found = all.into_iter().find(|v| {
-            let meta = v.get("metadata");
-            let ns_match = meta.and_then(|m| m.get("namespace")).and_then(|n| n.as_str()) == Some(namespace);
-            let name_match = meta.and_then(|m| m.get("name")).and_then(|n| n.as_str()) == Some(name);
-            ns_match && name_match
-        });
-
-        Ok(found)
+        Ok(find_cache_identity(all, namespace, name))
     }
 
     /// Get a cluster-scoped resource by name from cache (via ConfigSyncServer)
@@ -274,6 +265,21 @@ impl AdminState {
         Ok(found)
     }
 }
+
+fn find_cache_identity(
+    resources: Vec<serde_json::Value>,
+    namespace: Option<&str>,
+    name: &str,
+) -> Option<serde_json::Value> {
+    resources.into_iter().find(|resource| {
+        let meta = &resource["metadata"];
+        meta["name"].as_str() == Some(name) && meta["namespace"].as_str() == namespace
+    })
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/api/types_test/cache_identity_tests.rs"]
+mod cache_identity_tests;
 
 /// Standard API response format used by the Controller Admin API.
 #[derive(serde::Serialize)]

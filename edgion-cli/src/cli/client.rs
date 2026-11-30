@@ -519,11 +519,12 @@ impl EdgionClient {
                 }
             }
             TargetType::Server => {
-                let mut path = format!("/configserver/{}?name={}", kind, name);
+                let mut url = reqwest::Url::parse(&self.build_url(&format!("/configserver/{}", kind)))?;
+                url.query_pairs_mut().append_pair("name", name);
                 if let Some(ns) = namespace {
-                    path.push_str(&format!("&namespace={}", ns));
+                    url.query_pairs_mut().append_pair("namespace", ns);
                 }
-                self.build_url(&path)
+                url.to_string()
             }
             TargetType::Client => {
                 let mut path = format!("/configclient/{}?name={}", kind, name);
@@ -535,6 +536,20 @@ impl EdgionClient {
         };
 
         let request = self.client.get(&url);
+        self.send_request(request, &url).await
+    }
+
+    pub(crate) async fn route_status(
+        &self,
+        kind: edgion_resources::ResourceKind,
+        namespace: Option<&str>,
+        name: &str,
+    ) -> Result<Response> {
+        let url = self.build_url(&format!("/configserver/{}/route-status", kind.as_str()));
+        let mut request = self.client.get(&url).query(&[("name", name)]);
+        if let Some(namespace) = namespace {
+            request = request.query(&[("namespace", namespace)]);
+        }
         self.send_request(request, &url).await
     }
 

@@ -144,6 +144,9 @@ pub enum Commands {
     /// Read Controller instance information and readiness as JSON
     ServerInfo,
 
+    /// Read per-parent Route conditions from the Controller's published cache (requires -t server)
+    RouteStatus(commands::route_status::RouteStatusArgs),
+
     /// Inspect cache publication on explicitly selected Gateway instances (JSON)
     FleetSyncStatus(commands::fleet_sync_status::FleetArgs),
 
@@ -315,7 +318,11 @@ impl Cli {
         if diff && self.target != TargetType::Center {
             anyhow::bail!("diff requires --target center");
         }
-        let client = self.authenticated_client(diff, &[]).await?;
+        let route_status = matches!(self.command, Commands::RouteStatus(_));
+        if route_status && self.target != TargetType::Server {
+            anyhow::bail!("route-status requires --target server");
+        }
+        let client = self.authenticated_client(diff || route_status, &[]).await?;
         self.dispatch(client).await
     }
 
@@ -376,6 +383,7 @@ impl Cli {
         match &self.command {
             Commands::Diff { file } => commands::diff::execute(&client, file).await,
             Commands::ServerInfo => print_report(&client.server_info().await?),
+            Commands::RouteStatus(args) => print_report(&args.report(&client).await?),
             Commands::Diagnostics { report } => print_report(&client.diagnostics(*report).await?),
             Commands::Apply { file, dry_run } => {
                 if self.target != TargetType::Center {

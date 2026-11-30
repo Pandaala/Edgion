@@ -12,7 +12,7 @@ knowledge_type: intentional-design
 
 **Reality**:
 
-1. **Cold admin path, not data plane**: the only callers are `configserver_handlers.rs::get_resource` (the `GET /configserver/{kind}?namespace=…&name=…` admin endpoint) and the `edgion-cli --target server` debug flow. No per-request, per-connection, or per-reconcile traffic touches this code. Trigger frequency is manual ops/diagnostics — bounded by human keypresses.
+1. **Cold admin path**: the ConfigServer named resource and route-status GET handlers use this lookup for manual diagnostics, including `edgion-cli --target server`. The route-status handler projects only the selected object's identity and parent conditions into its HTTP response. The internal cache scan cost remains the same.
 
 2. **The old size-limit rationale is superseded**: the former 64 MiB List check
    was removed by `waf-conf-sync-message-size-contract`. That check happened after
