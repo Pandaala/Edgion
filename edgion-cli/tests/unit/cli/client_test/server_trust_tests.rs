@@ -120,6 +120,24 @@ async fn empty_ca_cert_value_means_unset() {
 }
 
 #[test]
+fn fleet_system_ca_check_covers_every_selected_origin() {
+    let controller = "http://controller";
+    let http_peer = "http://gateway-a".to_owned();
+    assert!(!ServerTrust::System.uses_system_ca_for_https(controller, std::slice::from_ref(&http_peer)));
+    assert!(ServerTrust::System.uses_system_ca_for_https("HTTPS://controller", &[]));
+
+    let peers = [
+        http_peer,
+        "https://gateway-b".to_owned(),
+        "https://gateway-c".to_owned(),
+    ];
+    assert!(ServerTrust::System.uses_system_ca_for_https(controller, &peers));
+    let ca_file = file_with(ca_pem().as_bytes());
+    let custom = ServerTrust::from_ca_cert(Some(ca_file.path())).unwrap();
+    assert!(!custom.uses_system_ca_for_https(controller, &peers));
+}
+
+#[test]
 fn ca_cert_file_is_loaded_and_builds_a_client() {
     let file = file_with(ca_pem().as_bytes());
     let trust = ServerTrust::from_ca_cert(Some(file.path())).unwrap();

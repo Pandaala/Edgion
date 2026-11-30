@@ -203,7 +203,8 @@ edgion-cli --server http://127.0.0.1:12101 fleet-sync-status \
   --kind HTTPRoute --kind EdgionBackend
 ```
 
-CLI 最多并发查询八个副本，按输入顺序显示结果。如果 Controller 已提供目标版本，
+CLI 最多并发查询八个副本，按输入顺序显示结果。如果任一地址使用 HTTPS，且 CLI 依赖的系统 CA 包不可用，
+CLI 会提示一次。可用 `--ca-cert` 为所有地址指定 CA 包。如果 Controller 已提供目标版本，
 但某个 Gateway 未订阅该资源类型，该副本会显示 `missing_gateway_kind`。
 退出码为零表示在本次采样期间，指定的每个副本都已将指定资源类型的目标版本发布到本机缓存。
 如果某个副本联系不上、某类配置应用失败或缺少观测，命令会以非零状态退出。

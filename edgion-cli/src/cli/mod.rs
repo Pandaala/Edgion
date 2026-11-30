@@ -307,7 +307,7 @@ impl Cli {
             );
             anyhow::ensure!(self.socket.is_none(), "fleet-sync-status requires HTTP(S) origins");
             let peers = args.peers(self.server.as_deref())?;
-            let controller = self.authenticated_client(true).await?;
+            let controller = self.authenticated_client(true, &peers).await?;
             return args.inspect(&controller, peers).await;
         }
 
@@ -315,11 +315,15 @@ impl Cli {
         if diff && self.target != TargetType::Center {
             anyhow::bail!("diff requires --target center");
         }
-        let client = self.authenticated_client(diff).await?;
+        let client = self.authenticated_client(diff, &[]).await?;
         self.dispatch(client).await
     }
 
-    async fn authenticated_client(&self, restrict_diagnostics: bool) -> Result<EdgionClient> {
+    async fn authenticated_client(
+        &self,
+        restrict_diagnostics: bool,
+        gateway_origins: &[String],
+    ) -> Result<EdgionClient> {
         let setup_error = |error, message| {
             if restrict_diagnostics {
                 anyhow::Error::msg(message)
@@ -352,22 +356,18 @@ impl Cli {
             }
         }
 
-        if let Some(bearer) = cli_token {
-            return EdgionClient::with_static_bearer(self.target, server, self.socket.clone(), &trust, bearer.as_str())
-                .map_err(|e| setup_error(e, "could not configure Controller connection"));
-        }
-
-        // No token anywhere: create a token-less client and run the friendly
-        // pre-flight check (prints an actionable message if a token is required).
-        let mut client = EdgionClient::new(self.target, server, self.socket.clone(), &trust)
+        let needs_auth_probe = cli_token.is_none();
+        let mut client = EdgionClient::for_endpoints(self.target, server, &trust, cli_token, gateway_origins)
             .map_err(|e| setup_error(e, "could not configure Controller connection"))?;
-        client.ensure_auth().await.map_err(|error| {
-            if restrict_diagnostics && !error.is::<client::AuthProbeError>() {
-                anyhow::anyhow!("Controller authentication connection failed")
-            } else {
-                error
-            }
-        })?;
+        if needs_auth_probe {
+            client.ensure_auth().await.map_err(|error| {
+                if restrict_diagnostics && !error.is::<client::AuthProbeError>() {
+                    anyhow::anyhow!("Controller authentication connection failed")
+                } else {
+                    error
+                }
+            })?;
+        }
         Ok(client)
     }
 

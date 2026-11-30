@@ -50,7 +50,10 @@ startup step 1c and logs INFO, or WARN when unusable; its System consumers (etcd
 conf-center TLS without `ca_cert_file`, the OAuth2 credential source, the HTTPDNS
 background resolver) then fail closed. `edgion-cli` without `--ca-cert` loads it
 with its first client and prints a warning for an `https://` server when it is
-unavailable.
+unavailable. For `fleet-sync-status`, check the Controller and all declared
+Gateway origins together. One HTTPS origin is enough to trigger the warning
+once, even when the Controller uses HTTP. An explicit CA file supplies the
+trust anchors for all selected origins.
 
 OS bundle loading rules: regular files only (checked before open, so a FIFO cannot
 block), reads bounded to 8 MiB (`MAX_CA_FILE_BYTES`), any malformed PEM section
@@ -214,6 +217,11 @@ TCP/TLS-route connectors (`TransportConnector::new(None)`) only dial plain TCP.
 
 ## Resolution references
 
+- CLI-F1 — `fleet_system_ca_check_covers_every_selected_origin` covers mixed
+  endpoint schemes and explicit CA selection. A CLI process with the OS bundle
+  unavailable warned once for an HTTP Controller and two HTTPS Gateways.
+  Supplying their CA via the flag or environment let both replicas converge
+  without the warning. An HTTP-only fleet also completed without a warning.
 - infra3-03 — `wellKnownCACertificates: System` resolved to two trust stores in the
   same Gateway; confirmed and re-verified on feature-10-28, fixed 2026-11-10 by
   unifying both paths on the OS bundle at a fixed path. A multi-agent deep review

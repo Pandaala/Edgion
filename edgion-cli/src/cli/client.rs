@@ -110,6 +110,16 @@ impl ServerTrust {
         })
     }
 
+    fn uses_system_ca_for_https(&self, server: &str, gateway_origins: &[String]) -> bool {
+        matches!(self, Self::System)
+            && std::iter::once(server)
+                .chain(gateway_origins.iter().map(String::as_str))
+                .any(|url| {
+                    url.split_once("://")
+                        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
+                })
+    }
+
     /// Build a CLI HTTP client from `cfg` with this trust applied. `System`
     /// keeps the factory's System-root default.
     pub(crate) fn build_client(&self, cfg: OutboundClientConfig) -> Result<Client> {
@@ -185,20 +195,6 @@ fn build_cli_client(trust: &ServerTrust) -> Result<Client> {
         .context("Failed to create HTTP client")
 }
 
-/// Without `--ca-cert`, an `https://` server is verified against the OS CA
-/// bundle. Without one, every handshake fails with an opaque `UnknownIssuer`,
-/// so say why up front.
-fn warn_if_system_trust_unavailable(base_url: &str, trust: &ServerTrust) {
-    if !matches!(trust, ServerTrust::System) || !base_url.to_ascii_lowercase().starts_with("https://") {
-        return;
-    }
-    if let edgion_common::system_trust::SystemTrustSource::Unavailable(reason) =
-        edgion_common::system_trust::system_trust().source()
-    {
-        eprintln!("Warning: HTTPS server certificates cannot be verified (System CA trust unavailable: {reason})");
-    }
-}
-
 /// EdgionClient for interacting with Controller/Gateway APIs
 pub struct EdgionClient {
     client: Client,
@@ -210,34 +206,14 @@ pub struct EdgionClient {
 impl EdgionClient {
     /// Create a new client with no bearer token.
     ///
-    /// Authentication is token-only: when no token is resolved (`--token`,
-    /// `EDGION_TOKEN`, or `~/.edgion/token`), this token-less client is created so
-    /// `ensure_auth` can print a friendly "no token configured" message. With a
-    /// resolved token the caller uses `with_static_bearer` instead.
+    /// Call `ensure_auth` to check whether the server requires a token.
     pub fn new(
         target: TargetType,
         server: Option<String>,
         _socket: Option<PathBuf>,
         trust: &ServerTrust,
     ) -> Result<Self> {
-        let client = build_cli_client(trust)?;
-
-        let base_url = server.unwrap_or_else(|| {
-            let port = match target {
-                TargetType::Center => DEFAULT_PORT_CENTER,
-                TargetType::Server => DEFAULT_PORT_SERVER,
-                TargetType::Client => DEFAULT_PORT_CLIENT,
-            };
-            format!("http://localhost:{}", port)
-        });
-        warn_if_system_trust_unavailable(&base_url, trust);
-
-        Ok(Self {
-            client,
-            base_url,
-            target,
-            token: None,
-        })
+        Self::for_endpoints(target, server, trust, None, &[])
     }
 
     /// Create a client that uses `bearer` as a static `Authorization: Bearer` token.
@@ -251,6 +227,16 @@ impl EdgionClient {
         trust: &ServerTrust,
         bearer: &str,
     ) -> Result<Self> {
+        Self::for_endpoints(target, server, trust, Some(Zeroizing::new(bearer.to_owned())), &[])
+    }
+
+    pub(super) fn for_endpoints(
+        target: TargetType,
+        server: Option<String>,
+        trust: &ServerTrust,
+        token: Option<Zeroizing<String>>,
+        gateway_origins: &[String],
+    ) -> Result<Self> {
         let client = build_cli_client(trust)?;
 
         let base_url = server.unwrap_or_else(|| {
@@ -261,14 +247,21 @@ impl EdgionClient {
             };
             format!("http://localhost:{}", port)
         });
-        warn_if_system_trust_unavailable(&base_url, trust);
+        if trust.uses_system_ca_for_https(&base_url, gateway_origins) {
+            if let edgion_common::system_trust::SystemTrustSource::Unavailable(reason) =
+                edgion_common::system_trust::system_trust().source()
+            {
+                eprintln!(
+                    "Warning: HTTPS server certificates cannot be verified (System CA trust unavailable: {reason})"
+                );
+            }
+        }
 
         Ok(Self {
             client,
             base_url,
             target,
-            // Wrap in Zeroizing so the credential is wiped on drop.
-            token: Some(Zeroizing::new(bearer.to_string())),
+            token,
         })
     }
 
@@ -278,9 +271,8 @@ impl EdgionClient {
     /// Authentication is token-only: this method never exchanges credentials and
     /// never POSTs to a login endpoint. It only queries the public
     /// `GET /api/v1/auth/status` so it can emit a clear, actionable message when a
-    /// token is required but none is configured. When a token *is* present, the
-    /// caller uses `with_static_bearer` and skips this entirely — the token is
-    /// trusted and the first real request performs lazy 401/403 validation.
+    /// token is required but none is configured. Callers with a token skip the
+    /// probe and let the server validate the first authenticated request.
     pub async fn ensure_auth(&mut self) -> Result<()> {
         use edgion_resources::auth_dto::{AuthStatus, AuthStatusResponse};
 

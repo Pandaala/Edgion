@@ -228,7 +228,9 @@ edgion-cli --server http://127.0.0.1:12101 fleet-sync-status \
 
 Use a separate port-forward to each Gateway pod. The listed addresses and kinds
 define the scope of the report. The CLI polls up to eight replicas concurrently
-and displays them in input order. A kind absent from a Gateway's subscriptions
+and displays them in input order. If any selected endpoint uses HTTPS and the
+CLI relies on an unavailable system CA bundle, it warns once. Use `--ca-cert`
+to supply a CA bundle for all selected endpoints. A kind absent from a Gateway's subscriptions
 appears as `missing_gateway_kind` when the Controller has a target version.
 Exit zero means that every selected kind on
 every selected Gateway matched the Controller during sampling. A failed apply,
