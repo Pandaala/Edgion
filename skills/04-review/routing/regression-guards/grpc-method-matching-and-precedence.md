@@ -30,9 +30,9 @@ Exact is not an additional priority tier. Match index resolves remaining ties.
 Every candidate must pass the full predicate, with no-match continuing through
 remaining candidates and broader matching hostname groups. This candidate
 continuation is separate from protocol fallback. After earlier request-entry
-gates succeed, unmatched native gRPC terminates with status 12 only when a
+gates succeed, unmatched native gRPC terminates with status 12 before HTTPRoute matching when a
 compiled root GRPCRoute covers the request hostname through an eligible listener
-attachment. Otherwise HTTPRoute matching continues. A hostless root is bounded
+attachment. Otherwise HTTPRoute matching continues. A final HTTPRoute miss also returns status 12 for native gRPC. A hostless root is bounded
 by its authorized logical listeners. A named and a catch-all listener on the
 same socket can grant different namespace access. A known RPC and the native
 miss probe must both check the exact grant, current policy and hostname shadowing.

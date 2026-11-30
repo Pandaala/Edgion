@@ -59,8 +59,8 @@ impl GrpcUnmatchedRouteTestSuite {
                     let result: anyhow::Result<()> = async {
                         let mut client = Self::connect(&ctx, Some("denied-http.example.com")).await?;
                         match client.say_hello(HelloRequest { name: "Denied".into() }).await {
-                            Err(status) if status.code() == Code::NotFound => Ok(()),
-                            Err(status) => anyhow::bail!("Expected a routing miss, got {status}"),
+                            Err(status) if status.code() == Code::Unimplemented => Ok(()),
+                            Err(status) => anyhow::bail!("Expected UNIMPLEMENTED, got {status}"),
                             Ok(reply) => {
                                 anyhow::bail!("Unauthorized fallback reached backend: {:?}", reply.into_inner())
                             }

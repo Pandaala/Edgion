@@ -11,6 +11,7 @@ use crate::{
     terminate_with_fallback,
 };
 use crate::{EdgionHttpContext, TlsConnId, TlsConnMeta};
+use edgion_resources::err::EdError;
 use edgion_resources::path_normalization::get_path_normalization_config;
 use edgion_resources::path_normalization::{
     contains_escaped_slash, has_invalid_percent_encoding, normalize_path, PathNormalizationConfig,
@@ -224,9 +225,13 @@ pub async fn request_filter(
         let port_routes = publication.http_routes(&edgion_http.http_route_manager);
         match port_routes.match_route(session, ctx, gateway_index) {
             Ok(result) => install_match_result(ctx, result),
-            Err(_) => {
+            Err(error) => {
                 ctx.record_error(EdgionErrorCode::RouteNotFound);
-                end_response_404(session, ctx, &edgion_http.server_header_opts).await?;
+                if matches!(error, EdError::RouteNotFound()) && ctx.request_info.discover_protocol == Some("grpc") {
+                    end_response_grpc_unimplemented(session, ctx, &edgion_http.server_header_opts).await?;
+                } else {
+                    end_response_404(session, ctx, &edgion_http.server_header_opts).await?;
+                }
                 return Ok(true); // Already sent error response, signal completion
             }
         }

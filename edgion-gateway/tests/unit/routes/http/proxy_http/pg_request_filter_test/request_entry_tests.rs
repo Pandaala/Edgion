@@ -462,7 +462,8 @@ async fn native_grpc_fallback_requires_an_http_grant_for_the_selected_listener()
         assert_eq!(run_entry(&fixture, &mut session, &mut ctx).await, denied);
         if denied {
             assert!(ctx.route_unit.is_none());
-            assert_eq!(ctx.request_info.grpc_status(), Some(5));
+            assert_eq!(ctx.request_info.grpc_status(), Some(12));
+            assert!(ctx.diagnostics.contains_error(EdgionErrorCode::RouteNotFound));
         } else {
             assert_http_fallback(&session, &ctx);
         }

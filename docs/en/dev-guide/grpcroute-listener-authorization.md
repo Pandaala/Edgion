@@ -28,7 +28,7 @@ Take a hostless GRPCRoute B with one sectionless parent. Its only matching rule 
 | rpc.example.com / unknown method | HTTP 200 with gRPC status 12 |
 | web.example.com / known method | HTTPRoute A handles the RPC |
 | web.example.com / unknown method | HTTPRoute matching runs; the HTTP backend determines the outcome |
-| web.example.com / either method after removing A | Normal HTTPRoute miss |
+| web.example.com / either method after removing A | HTTPRoute miss; native gRPC receives UNIMPLEMENTED (12) |
 
 Only a compiled root with at least one active match unit participates. A method match followed by backend failure remains a GRPCRoute outcome. Unmatched gRPC-Web retains its HTTPRoute fallback. Match errors retain the existing local error path.
 
