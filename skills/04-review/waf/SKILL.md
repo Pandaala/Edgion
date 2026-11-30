@@ -42,6 +42,7 @@ Check the current compiler, transaction, and detector code before applying a pas
 
 ## Intentional design
 
+- [WAF compilation follows the EdgionPlugins source](intentional-design/compiled-generation-sharing-scope.md)
 - [Rule-ID exclusions in route-specific WAF policies](intentional-design/rule-id-exclusion-scope.md)
 - [Per-unit scope of ordinary rule work budgets](intentional-design/ordinary-rule-work-budget-scope.md)
 - [Retain bounded geometric growth for JSON token scratch](intentional-design/json-token-geometric-growth.md)
@@ -73,8 +74,7 @@ decide without capture tracking,
 [TX selection guard](regression-guards/tx-selection-direct-walk.md)).
 
 Open WAF work lives in `tasks/improve-issues/waf*.md` (including the
-`waf5-*.md` findings of the 2026-11 audit; note the unrelated open item that
-reuses the `waf-06` id) and `tasks/todo/waf-streaming-raw-member-msg-action.md`.
+`waf5-*.md` findings of the 2026-11 audit) and `tasks/todo/waf-streaming-raw-member-msg-action.md`.
 The following were deliberately dropped, not completed: representative Gateway
 performance measurement, Kubernetes admission/reload validation (including the
 audited language-selection profiles), and x86-64 hardware verification. Do not
