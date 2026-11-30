@@ -42,6 +42,71 @@ fn v16_cors_and_retry_drift_invalidates_only_the_affected_rules() {
 }
 
 #[tokio::test]
+async fn sectionless_http_grants_are_scoped_to_the_eligible_sibling_on_each_refresh() {
+    use super::super::GatewayHandler;
+    use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, ResourceProcessor};
+    use edgion_resources::Gateway;
+    use serde_json::json;
+
+    let runtime = Arc::new(ControllerRuntime::default());
+    let gateways = Arc::new(ResourceProcessor::<Gateway>::new(
+        "Gateway",
+        16,
+        Arc::new(GatewayHandler::new(None, None)),
+        runtime.clone(),
+    ));
+    let raw = Arc::new(LocalRawStore::new());
+    gateways.set_raw_store(raw.clone());
+    runtime.processor_registry.register(gateways);
+    raw.upsert("infra/gateway".into(), Arc::new(serde_json::from_value(json!({
+        "metadata": {"namespace": "infra", "name": "gateway"},
+        "spec": {"gatewayClassName": "edgion", "listeners": [
+            {"name": "api", "port": 80, "protocol": "HTTP", "hostname": "api.example.com",
+             "allowedRoutes": {"namespaces": {"from": "Selector", "selector": {"matchLabels": {"team": "blue"}}}}},
+            {"name": "default", "port": 80, "protocol": "HTTP",
+             "allowedRoutes": {"namespaces": {"from": "Selector", "selector": {"matchLabels": {"team": "red"}}}}}
+        ]}
+    })).unwrap()));
+    let ctx = HandlerContext::new(None, None, Default::default(), 3, 20, runtime.clone());
+    let handler = HttpRouteHandler::default();
+    let mut route: HTTPRoute = serde_json::from_value(json!({
+        "metadata": {"namespace": "apps", "name": "http"},
+        "spec": {"parentRefs": [{"name": "gateway", "namespace": "infra"}], "rules": [{}]}
+    }))
+    .unwrap();
+    for (team, listener) in [("blue", Some("api")), ("other", None), ("red", Some("default"))] {
+        runtime.namespace_store.upsert(
+            serde_json::from_value(json!({
+                "metadata": {"name": "apps", "labels": {"team": team}}
+            }))
+            .unwrap(),
+        );
+        let ProcessResult::Continue(mut parsed) = handler.parse(route, &ctx).await else {
+            panic!("route parse");
+        };
+        assert!(parsed.spec.resolved_listener_grants.is_empty());
+        assert_eq!(
+            runtime.gateway_route_index.get_routes_for_gateway("infra/gateway"),
+            vec![(ResourceKind::HTTPRoute, "apps/http".into())]
+        );
+        handler.update_status(&mut parsed, &ctx, &[]);
+        let grants = &parsed.spec.resolved_listener_grants;
+        assert_eq!(grants.len(), usize::from(listener.is_some()));
+        assert_eq!(grants.first().map(|grant| grant.listener_name.as_str()), listener);
+        assert_eq!(
+            parsed.spec.resolved_listeners.as_deref().map(<[_]>::len),
+            listener.map(|_| 1)
+        );
+        let status = &parsed.status.as_ref().unwrap().parents;
+        assert_eq!(status.len(), 1);
+        assert!(status[0].parent_ref.section_name.is_none());
+        let accepted = status[0].conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
+        assert_eq!(accepted.status, if listener.is_some() { "True" } else { "False" });
+        route = parsed;
+    }
+}
+
+#[tokio::test]
 async fn hostname_validation_clears_stale_attachments_and_recovers() {
     use super::super::GatewayHandler;
     use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, ResourceProcessor};

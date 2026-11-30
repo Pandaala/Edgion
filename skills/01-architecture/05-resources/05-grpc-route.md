@@ -54,13 +54,11 @@ Mirrors HTTPRoute's step order:
 0. **Replace ReferenceGrant dependencies and mark denials**: clear the prior CrossNsRefManager set once at parse entry; register each target namespace under the Route owner before reading the ReferenceGrant store; mark `ref_denied` on `spec.rules`. Clear any authored `resolved_delegation_keys`, compute `grpc_route_delegation::grpc_delegation_facts`, and sync the separate `grpc_route_delegation_graph` (same `DelegationGraph` type as HTTP, disjoint keys, `kind: GRPCRoute`). A non-inert child gets its confirmed `resolved_delegation_keys`; the returned requeue set goes through the workqueue. Shared mechanics: [HTTPRoute delegation](04-http-route.md#delegation-cascading-match)
 1. Complete the authored target set in CrossNsRefManager without another clear
 2. Register Service references in ServiceRefManager
-3. Clear and recompute `resolved_listeners` (resolve `Vec<ListenerKey>` from parentRef via `resolve_listener_keys()`)
-4. Resolve `resolved_hostnames` (intersection of route hostnames with Gateway Listener hostnames)
-5. (ReferenceGrant `ref_denied` marking happens in step 0 — see above)
+3. Register authored Gateway parents before reading attachment inputs so concurrent listener or Namespace changes can requeue the route. Clear supplied listener grants and physical bucket keys. Parent validation supplies their trusted replacements during status computation.
 
 ### on_change
 
-Same as HTTPRoute: register in GatewayRouteIndex, update AttachedRouteTracker, requeue the parent Gateway when needed, and requeue the parents naming this route (`grpc_route_delegation_graph.parents_naming`). The same post-cache-ready one-shot revalidation as HTTPRoute (`ref_grant/revalidation_listener.rs::trigger_grpc_delegation_parent_revalidation`) requeues every gRPC delegating parent, closing the cold-start window where a parent is processed before its children are loaded.
+Replace the registered Gateway dependency set and requeue dropped parents. Requeue the current parent Gateway when needed, and requeue the parents naming this route (`grpc_route_delegation_graph.parents_naming`). The same post-cache-ready one-shot revalidation as HTTPRoute (`ref_grant/revalidation_listener.rs::trigger_grpc_delegation_parent_revalidation`) requeues every gRPC delegating parent, closing the cold-start window where a parent is processed before its children are loaded.
 
 ### on_delete
 
@@ -68,7 +66,7 @@ Same as HTTPRoute: clear all reference and index registrations; `grpc_route_dele
 
 ### update_status
 
-Same as HTTPRoute: produce a RouteParentStatus for each parentRef and set the Accepted and ResolvedRefs Conditions, plus delegation-specific status surfaces:
+Produce a RouteParentStatus for each parentRef. For accepted Gateway parents, project the eligible logical listeners from the same Gateway snapshot and derive the physical listener buckets. A sectionless parent can have a mix of authorized and denied listeners on one socket. Namespace label updates requeue dependent GRPCRoutes on selector-bearing Gateways.
 - `ResolvedRefs`: canonical target validation scans the route's own rules. Valid delegation selectors are excluded from Service existence reads; malformed selectors are invalid references. Named delegation targets report `BackendNotFound` (missing child) or `RefNotPermitted` (child does not declare this parent). Valid denied terminals retain `RefNotPermitted` without a Service existence read.
 - `PartiallyInvalid`: own invalid rules only, including malformed delegating rules and backend-selecting plugins on delegating rules.
 - Child-side delegation status: each `kind: GRPCRoute` parentRef gets its own entry from the shared `child_entry_verdict` (`DelegationAccepted` / `NoMatchingParent` / `NotAttached` / `DepthExceeded`, plus `InvalidParentRefs` / `UnsupportedValue` on every entry, and `PartiallyInvalid` for out-of-scope rules (a method match naming a service other than the delegated one) and per-rule mandatory-filter conflicts; when those cover every child rule the entry is `Accepted=False / UnsupportedValue`). The Gateway-acceptance loop gates on `is_gateway_parent_ref` so route-kind parentRefs never run `validate_parent_ref_accepted`.
@@ -92,7 +90,7 @@ GRPCRoute's ConfHandler compiles routes into `GlobalGrpcRouteManagers`:
 0. **Rules and delegation children**: compiles `spec.rules` minus `invalid_rule_indices`. A delegation child (all parentRefs are GRPCRoute refs) is not bucketed by listener; `grpc/delegation_build.rs` accepts its keys exactly as HTTP does (Controller keys, local parentRef/shape re-check, `Accepted=True` gating), compiles its units once and shares them into the `GrpcMatchEngine` subtree of each key. Delegating rule units hold their `Arc<DelegationSlot>` from compile time
 1. **preparse**: in the route cache, call `route.preparse()` to build runtime structures
 2. **Route units**: compile each method predicate once into `GrpcMatchInfo.compiled_method_match`; any invalid predicate drops its whole rule, even without Controller status. Valid matches share the rule/plugin/backend runtime through `Arc`.
-3. **Domain matching**: index the Route's declared spec.hostnames (borrowed from its existing schema Arc), with omitted hostnames in catch-all. Keep resolved_hostnames as the deep-match eligibility constraint: Listener intersection must not promote Route hostname priority. The shared Algo `RadixHostnameMatcher` visits exact and descending wildcard suffixes before catch-all. Within each group, merge up to five indexed streams by build-time service/method/header/route rank. Failed full matches continue to broader domains. See [the engine](../02-gateway/03-routes/02-grpc-route.md).
+3. **Domain matching**: index the Route's declared spec.hostnames (borrowed from its existing schema Arc), with omitted hostnames in catch-all. Enforce the hostname intersection through the authorized listener during deep matching. Listener specificity cannot increase the priority of the authored Route. The shared Algo `RadixHostnameMatcher` visits exact and descending wildcard suffixes before catch-all. Within each group, merge up to five indexed streams by build-time service/method/header/route rank. Failed full matches continue to broader domains. See [the engine](../02-gateway/03-routes/02-grpc-route.md).
 4. **Per-listener management**: based on resolved_listeners, register into the route manager of the corresponding `ListenerKey`; on change, only rebuild the route table for the affected listeners
 5. **gRPC-Web support**: automatically supports the gRPC-Web protocol via content-type detection
 

@@ -61,10 +61,7 @@ fn route_unit(name: &str) -> Arc<GrpcRouteRuleUnit> {
             parsed_allow_non_idempotent_retry: None,
         }),
         route: None,
-        route_info: Arc::new(GrpcRouteInfo {
-            parent_refs: None,
-            effective_hostnames: vec!["*".to_string()],
-        }),
+        route_info: Arc::new(GrpcRouteInfo { grants: Vec::new() }),
         specificity: GrpcMatchSpecificity {
             header_count: 0,
             creation_ts_ms: 0,

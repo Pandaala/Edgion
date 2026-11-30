@@ -1,7 +1,7 @@
 use super::{resolve_route_ext_refs, select_waf_owner, select_waf_owner_chain, EdgionHttpProxy};
 use crate::ctx::NormalizedHostname;
 use crate::plugins::PluginRuntime;
-use crate::routes::grpc::{parse_grpc_timeout, try_match_grpc_route};
+use crate::routes::grpc::{parse_grpc_timeout, try_match_grpc_route, GrpcDispatch};
 use crate::runtime::hostname_matches_listener;
 use crate::runtime::store::listener_gateway_info::format_gateway_key;
 use crate::services::acme::challenge_store::get_global_challenge_store;
@@ -206,20 +206,17 @@ pub async fn request_filter(
         }
 
         let grpc_routes = publication.grpc_routes(&edgion_http.grpc_route_manager);
-        let _ = try_match_grpc_route(&grpc_routes, session, ctx, gateway_index).await;
-
-        // If GRPCRoutes exist on this port but none matched, return UNIMPLEMENTED
-        // per Gateway API spec. Only fall through to HTTP routes when no GRPCRoutes
-        // are configured (user may be routing gRPC via HTTPRoute).
-        // Scoped to pure gRPC only — gRPC-web may be routed via HTTPRoute.
-        if !ctx.is_grpc_route_matched && grpc_routes.has_routes() && ctx.request_info.discover_protocol == Some("grpc")
-        {
-            ctx.record_error(EdgionErrorCode::RouteNotFound);
-            end_response_grpc_unimplemented(session, ctx, &edgion_http.server_header_opts).await?;
-            // gRPC trailers-only response (HTTP 200 + grpc-status: 12, END_STREAM=true) already
-            // written above. Return Ok(true) to signal response is fully handled.
-            // Returning Err causes Pingora to call fail_to_proxy(), overwriting our response.
-            return Ok(true);
+        match try_match_grpc_route(&grpc_routes, session, ctx, gateway_index) {
+            Ok(GrpcDispatch::Matched | GrpcDispatch::TryHttp) => {}
+            Ok(GrpcDispatch::Unimplemented) => {
+                ctx.record_error(EdgionErrorCode::RouteNotFound);
+                end_response_grpc_unimplemented(session, ctx, &edgion_http.server_header_opts).await?;
+                return Ok(true);
+            }
+            Err(_) => {
+                end_response_500(session, ctx, &edgion_http.server_header_opts).await?;
+                return Ok(true);
+            }
         }
     }
 

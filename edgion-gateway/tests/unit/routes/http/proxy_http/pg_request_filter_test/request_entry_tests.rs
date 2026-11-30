@@ -31,12 +31,14 @@ enum Shadow {
     SameGateway,
     /// Declared on another Gateway sharing the listener (cross-Gateway route scope only).
     OtherGateway,
+    /// Same-socket exact sibling whose Selector denied the HTTPRoute namespace.
+    DeniedSelector,
 }
 
 struct Fixture {
     proxy: EdgionHttpProxy,
     owner: Arc<GatewayScope>,
-    publication: Arc<crate::plugins::publication::HttpListenerPublication>,
+    publisher: PluginPublisher,
     egc: Arc<crate::config::ResolvedGatewayConfig>,
     _index: TestListenerIndexGuard,
 }
@@ -63,6 +65,12 @@ impl Fixture {
         ];
         if shadow == Shadow::SameGateway {
             listeners.push(exact_listener.clone());
+        }
+        if shadow == Shadow::DeniedSelector {
+            let mut denied = exact_listener.clone();
+            denied["allowedRoutes"] =
+                json!({"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":"denied"}}}});
+            listeners.push(denied);
         }
         let gateway: Gateway = crate::test_current_status::from_value(json!({
             "apiVersion":"gateway.networking.k8s.io/v1", "kind":"Gateway",
@@ -108,6 +116,18 @@ impl Fixture {
                     }]}
             }))
             .unwrap();
+        if shadow == Shadow::DeniedSelector {
+            let parent = &mut route.spec.parent_refs.as_mut().unwrap()[0];
+            parent.section_name = None;
+            route.spec.current_status.as_mut().unwrap().parents[0].parent_ref = parent.clone();
+            route.spec.hostnames = None;
+        }
+        route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+            NAMESPACE,
+            "gateway",
+            "host",
+            listener_key.clone(),
+        )];
         route.spec.resolved_listeners = Some(vec![listener_key.clone()]);
         route.pre_parse();
         let route = Arc::new(route);
@@ -136,28 +156,6 @@ impl Fixture {
             &crate::routes::delegation::DelegationSlotTable::new(),
         ));
         let grpc_route_manager = Arc::new(GrpcPortRouteManager::default());
-        if grpc {
-            let mut route: GRPCRoute = crate::test_current_status::from_value(json!({
-                    "apiVersion":"gateway.networking.k8s.io/v1", "kind":"GRPCRoute",
-                    "metadata":{"name":"grpc-existing", "namespace":NAMESPACE},
-                    "spec":{"resolvedStatusController": "edgion.io/gateway-controller", "parentRefs":[{"name":"gateway", "sectionName":"host"}],
-                        "hostnames":["*.example.com"], "rules":[{
-                            "matches":[{"method":{"service":"svc", "method":"Existing"}}],
-                            "backendRefs":[{"name":"unused-backend", "port":8080}]
-                        }]}
-                }))
-                .unwrap();
-            route.spec.resolved_listeners = Some(vec![listener_key.clone()]);
-            route.pre_parse();
-            let units = parse_route_to_units_for_test("request-entry-test/grpc-existing", &Arc::new(route));
-            assert_eq!(units.len(), 1, "the unmatched table must contain a real compiled Route");
-            let rules = GrpcRouteRules {
-                match_engine: Some(Arc::new(GrpcMatchEngine::new(units))),
-            };
-            grpc_route_manager.store_route_table(DomainGrpcRouteRules {
-                grpc_routes: Arc::new(rules),
-            });
-        }
         publisher.update_http_routes(
             HashMap::new(),
             &std::collections::HashSet::new(),
@@ -169,18 +167,6 @@ impl Fixture {
                 ),
             )]),
         );
-        publisher.update_grpc_routes(
-            HashMap::new(),
-            &std::collections::HashSet::new(),
-            HashMap::from([(
-                listener_key.clone(),
-                (
-                    Arc::downgrade(&grpc_route_manager),
-                    Arc::clone(&grpc_route_manager.load_route_table()),
-                ),
-            )]),
-        );
-        let publication = publisher.snapshot().http_listener(&listener_key);
         let store = ListenerGatewayInfoStore::new();
         store.rebuild(&gateways);
         let index = store.get_index(&listener_key);
@@ -198,13 +184,62 @@ impl Fixture {
             http_route_manager,
             grpc_route_manager,
         };
-        Self {
+        let fixture = Self {
             egc: Arc::new(crate::config::ResolvedGatewayConfig::resolve(&config)),
             proxy,
             owner,
-            publication,
+            publisher,
             _index: index,
+        };
+        if grpc {
+            fixture.publish_grpc(Some(("host", &["*.example.com"])));
         }
+        fixture
+    }
+
+    fn publish_grpc(&self, attachment: Option<(&str, &[&str])>) {
+        let table = if let Some((section, hostnames)) = attachment {
+            let mut route: GRPCRoute = crate::test_current_status::from_value(json!({
+                    "apiVersion":"gateway.networking.k8s.io/v1", "kind":"GRPCRoute",
+                    "metadata":{"name":"grpc-existing", "namespace":NAMESPACE},
+                    "spec":{"resolvedStatusController": "edgion.io/gateway-controller", "parentRefs":[{"name":"gateway", "sectionName":section}],
+                        "hostnames":hostnames, "rules":[{
+                            "matches":[{"method":{"service":"svc", "method":"Existing"}}],
+                            "backendRefs":[{"name":"unused-backend", "port":8080}]
+                        }]}
+                }))
+                .unwrap();
+            route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+                NAMESPACE,
+                "gateway",
+                section,
+                self.proxy.listener_key.clone(),
+            )];
+            route.spec.resolved_listeners = Some(vec![self.proxy.listener_key.clone()]);
+            route.pre_parse();
+            let units = parse_route_to_units_for_test("request-entry-test/grpc-existing", &Arc::new(route));
+            assert_eq!(units.len(), 1, "the unmatched table must contain a real compiled Route");
+            let rules = GrpcRouteRules {
+                match_engine: Some(Arc::new(GrpcMatchEngine::new(units))),
+            };
+            DomainGrpcRouteRules {
+                grpc_routes: Arc::new(rules),
+            }
+        } else {
+            DomainGrpcRouteRules::new()
+        };
+        self.proxy.grpc_route_manager.store_route_table(table);
+        self.publisher.update_grpc_routes(
+            HashMap::new(),
+            &std::collections::HashSet::new(),
+            HashMap::from([(
+                self.proxy.listener_key.clone(),
+                (
+                    Arc::downgrade(&self.proxy.grpc_route_manager),
+                    Arc::clone(&self.proxy.grpc_route_manager.load_route_table()),
+                ),
+            )]),
+        );
     }
 
     fn context(&self) -> EdgionHttpContext {
@@ -212,7 +247,7 @@ impl Fixture {
         // The actual early hook still initializes IDs. Only its owner input
         // is local, so parallel tests cannot replace this policy generation.
         ctx.egc = self.egc.clone();
-        ctx.capture_listener_publication(self.publication.clone());
+        ctx.capture_listener_publication(self.publisher.snapshot().http_listener(&self.proxy.listener_key));
         ctx.capture_plugin_scope(self.owner.clone());
         ctx
     }
@@ -382,6 +417,52 @@ async fn actual_entry_native_grpc_frontend_gate_and_unmatched_status_12() {
             let wire = String::from_utf8(wire).unwrap().to_ascii_lowercase();
             assert!(wire.starts_with("http/1.1 200"));
             assert!(wire.contains(&format!("grpc-status: {status}\r\n")));
+        } else {
+            assert_http_fallback(&session, &ctx);
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_grpc_http_fallback_tracks_effective_hostname_on_reload() {
+    let fixture = Fixture::new(false, true, false, false, false);
+    let stages = [
+        (None, false),
+        (Some(("host", &["other.example.com"][..])), false),
+        (Some(("sni", &[][..])), false),
+        (Some(("host", &["*.example.com"][..])), true),
+        (Some(("host", &[][..])), true),
+        (None, false),
+    ];
+    for (attachment, claimed) in stages {
+        fixture.publish_grpc(attachment);
+        for path in ["/svc/Missing", "/malformed"] {
+            let (mut session, _client) = session("application/grpc").await;
+            session.req_header_mut().set_uri(path.parse().unwrap());
+            let mut ctx = fixture.context();
+            assert_eq!(run_entry(&fixture, &mut session, &mut ctx).await, claimed);
+            if claimed {
+                assert_eq!(ctx.request_info.grpc_status(), Some(12));
+                assert!(ctx.diagnostics.contains_error(EdgionErrorCode::RouteNotFound));
+            } else {
+                assert_http_fallback(&session, &ctx);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_grpc_fallback_requires_an_http_grant_for_the_selected_listener() {
+    let fixture = Fixture::with_shadow(false, true, false, false, false, Shadow::DeniedSelector);
+    fixture.publish_grpc(Some(("sni", &[])));
+    for (host, denied) in [("allowed.example.com", false), ("a.b.example.com", true)] {
+        let (mut session, _client) = session("application/grpc").await;
+        session.req_header_mut().insert_header("Host", host).unwrap();
+        let mut ctx = fixture.context();
+        assert_eq!(run_entry(&fixture, &mut session, &mut ctx).await, denied);
+        if denied {
+            assert!(ctx.route_unit.is_none());
+            assert_eq!(ctx.request_info.grpc_status(), Some(5));
         } else {
             assert_http_fallback(&session, &ctx);
         }

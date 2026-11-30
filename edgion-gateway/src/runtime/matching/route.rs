@@ -84,8 +84,8 @@ pub fn check_allowed_routes(
                     return false;
                 }
             }
-            "Selector" => {
-                // Selector is fully evaluated by the controller; trust its decision.
+            "Selector" if allowed.namespaces.as_ref().is_some_and(|ns| ns.selector.is_some()) => {
+                // The Controller evaluates Namespace labels for an explicit selector.
             }
             _ => {
                 return false;
@@ -145,13 +145,7 @@ pub fn check_gateway_listener_match<'a>(
                 if pr.port.is_some_and(|port| port != entry.port) {
                     continue;
                 }
-                if let Some(ref listener_host) = entry.hostname {
-                    if !hostname_matches_listener(request_hostname, listener_host) {
-                        continue;
-                    }
-                }
-                // Check if a more-specific listener should take priority
-                if index.has_more_specific(request_hostname, entry.hostname.as_deref()) {
+                if !index.listener_owns_hostname(entry, request_hostname) {
                     continue;
                 }
                 if !check_allowed_routes(&entry.allowed_routes, route_ns, route_kind, parent_ns) {
@@ -167,13 +161,7 @@ pub fn check_gateway_listener_match<'a>(
             if pr.port.is_some_and(|port| port != entry.port) {
                 continue;
             }
-            if let Some(ref listener_host) = entry.hostname {
-                if !hostname_matches_listener(request_hostname, listener_host) {
-                    continue;
-                }
-            }
-
-            if index.has_more_specific(request_hostname, entry.hostname.as_deref()) {
+            if !index.listener_owns_hostname(entry, request_hostname) {
                 continue;
             }
 

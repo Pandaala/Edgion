@@ -646,7 +646,7 @@ fn specificity_summary_matches_the_linear_scan_for_both_query_scopes() {
             .enumerate()
             .map(|(i, (gateway, hostname))| specificity_entry(gateway, &format!("l{i}"), *hostname))
             .collect();
-        let index = GatewayInfoIndex::from_entries(entries);
+        let index = GatewayInfoIndex::from_entries_for_test(entries);
         for request in requests {
             for current in currents {
                 let all = inventory.iter().map(|(_, hostname)| *hostname);

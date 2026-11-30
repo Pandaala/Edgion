@@ -1,184 +1,110 @@
-// gRPC Unmatched Route Test Suite
-//
-// Guards the invariant: gRPC requests to unmatched methods must return
-// Unimplemented(12), not Internal(13).
-//
-// Required config files (in edgion-tests/integration/conf/GRPCRoute/UnmatchedRoute/):
-// - GRPCRoute.yaml              # gRPC route with only SayHello method
-// - Service_test-grpc.yaml      # gRPC service definition
-// - EndpointSlice_test-grpc.yaml # gRPC backend service discovery
+// Native gRPC routing across logical listeners sharing a socket.
 
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use async_trait::async_trait;
 use std::time::Instant;
+use tonic::transport::{Channel, Endpoint};
 use tonic::Code;
 
-// Use proto module from parent grpc_route
 use super::test::test_service_client::TestServiceClient;
 use super::test::{HelloRequest, NumberRequest};
 
 pub struct GrpcUnmatchedRouteTestSuite;
 
 impl GrpcUnmatchedRouteTestSuite {
-    /// Test that an unmatched gRPC method returns Unimplemented(12), not Internal(13).
-    ///
-    /// Setup: GRPCRoute routes only test.TestService.SayHello.
-    /// Calls test.TestService.StreamNumbers (not configured) → expects Unimplemented(12).
-    fn test_unmatched_method() -> TestCase {
+    async fn connect(ctx: &TestContext, host: Option<&str>) -> anyhow::Result<TestServiceClient<Channel>> {
+        let mut endpoint = Endpoint::from_shared(format!("http://{}:{}", ctx.target_host, ctx.grpc_port))?;
+        if let Some(host) = host.or(ctx.grpc_host.as_deref()) {
+            endpoint = endpoint.origin(format!("http://{host}:{}", ctx.grpc_port).parse()?);
+        }
+        Ok(TestServiceClient::connect(endpoint).await?)
+    }
+
+    fn matched_method(name: &'static str, host: Option<&'static str>, route_marker: &'static str) -> TestCase {
+        TestCase::new(name, "SayHello reaches the expected route and backend", move |ctx| {
+            Box::pin(async move {
+                let start = Instant::now();
+                let result: anyhow::Result<()> = async {
+                    let mut client = Self::connect(&ctx, host).await?;
+                    let reply = client
+                        .say_hello(HelloRequest {
+                            name: "MatchedTest".into(),
+                        })
+                        .await?
+                        .into_inner();
+                    anyhow::ensure!(
+                        reply.message.starts_with("Hello, MatchedTest!")
+                            && reply.message.contains(&format!("x-unmatched-route={route_marker}")),
+                        "Expected {route_marker} backend marker, got {:?}",
+                        reply.message
+                    );
+                    Ok(())
+                }
+                .await;
+                match result {
+                    Ok(()) => TestResult::passed(start.elapsed()),
+                    Err(err) => TestResult::failed(start.elapsed(), err.to_string()),
+                }
+            })
+        })
+    }
+
+    fn denied_http_fallback() -> TestCase {
         TestCase::new(
-            "grpc_unmatched_method",
-            "Test gRPC unmatched method returns Unimplemented(12)",
-            |ctx: TestContext| {
+            "grpc_hostless_http_fallback_denied",
+            "The catch-all listener rejects the hostless HTTPRoute namespace",
+            |ctx| {
                 Box::pin(async move {
                     let start = Instant::now();
-
-                    let grpc_url = format!("http://{}:{}", ctx.target_host, ctx.grpc_port);
-
-                    let endpoint = match tonic::transport::Endpoint::from_shared(grpc_url.clone()) {
-                        Ok(mut ep) => {
-                            // Set :authority to the hostname the GRPCRoute expects
-                            if let Some(ref host) = ctx.grpc_host {
-                                let origin_uri = match format!("http://{}:{}", host, ctx.grpc_port).parse() {
-                                    Ok(uri) => uri,
-                                    Err(e) => {
-                                        return TestResult::failed(
-                                            start.elapsed(),
-                                            format!("Invalid origin URI: {}", e),
-                                        );
-                                    }
-                                };
-                                ep = ep.origin(origin_uri);
-                            }
-                            ep
-                        }
-                        Err(e) => {
-                            return TestResult::failed(start.elapsed(), format!("Invalid endpoint: {}", e));
-                        }
-                    };
-
-                    let mut client = match TestServiceClient::connect(endpoint).await {
-                        Ok(c) => c,
-                        Err(e) => {
-                            return TestResult::failed(
-                                start.elapsed(),
-                                format!("Failed to connect to {}: {}", grpc_url, e),
-                            );
-                        }
-                    };
-
-                    // Call StreamNumbers — the GRPCRoute only routes SayHello, so this should be rejected
-                    let request = tonic::Request::new(NumberRequest { count: 5 });
-
-                    match client.stream_numbers(request).await {
-                        Ok(_response) => {
-                            // If we get here, it means the method was routed (unexpected in this test)
-                            TestResult::failed(
-                                start.elapsed(),
-                                "StreamNumbers should NOT be routed (expected Unimplemented), but succeeded unexpectedly"
-                                    .to_string(),
-                            )
-                        }
-                        Err(e) => {
-                            let status = tonic::Status::from_error(Box::new(e));
-                            let code = status.code();
-
-                            // We expect gRPC Unimplemented (12), not Internal (13)
-                            if code == Code::Unimplemented {
-                                TestResult::passed_with_message(
-                                    start.elapsed(),
-                                    format!("✓ Correctly returned Unimplemented(12): {}", status.message()),
-                                )
-                            } else if code == Code::Internal {
-                                // Internal(13) on an unmatched method indicates incorrect error mapping
-                                TestResult::failed(
-                                    start.elapsed(),
-                                    format!(
-                                        "✗ BUG: Returned Internal(13) instead of Unimplemented(12). Message: {}",
-                                        status.message()
-                                    ),
-                                )
-                            } else {
-                                TestResult::failed(
-                                    start.elapsed(),
-                                    format!(
-                                        "✗ Unexpected gRPC status {:?}: {} (expected Unimplemented/12)",
-                                        code,
-                                        status.message()
-                                    ),
-                                )
+                    let result: anyhow::Result<()> = async {
+                        let mut client = Self::connect(&ctx, Some("denied-http.example.com")).await?;
+                        match client.say_hello(HelloRequest { name: "Denied".into() }).await {
+                            Err(status) if status.code() == Code::NotFound => Ok(()),
+                            Err(status) => anyhow::bail!("Expected a routing miss, got {status}"),
+                            Ok(reply) => {
+                                anyhow::bail!("Unauthorized fallback reached backend: {:?}", reply.into_inner())
                             }
                         }
+                    }
+                    .await;
+                    match result {
+                        Ok(()) => TestResult::passed(start.elapsed()),
+                        Err(err) => TestResult::failed(start.elapsed(), err.to_string()),
                     }
                 })
             },
         )
     }
 
-    /// Baseline: a matched gRPC method (SayHello) must return OK(0).
-    fn test_matched_method() -> TestCase {
+    fn unmatched_method(name: &'static str, host: Option<&'static str>, http_fallback: bool) -> TestCase {
         TestCase::new(
-            "grpc_matched_method",
-            "Test gRPC matched method returns OK",
-            |ctx: TestContext| {
+            name,
+            "Unmatched StreamNumbers respects the listener grant",
+            move |ctx| {
                 Box::pin(async move {
                     let start = Instant::now();
-
-                    let grpc_url = format!("http://{}:{}", ctx.target_host, ctx.grpc_port);
-
-                    let endpoint = match tonic::transport::Endpoint::from_shared(grpc_url.clone()) {
-                        Ok(mut ep) => {
-                            if let Some(ref host) = ctx.grpc_host {
-                                let origin_uri = match format!("http://{}:{}", host, ctx.grpc_port).parse() {
-                                    Ok(uri) => uri,
-                                    Err(e) => {
-                                        return TestResult::failed(
-                                            start.elapsed(),
-                                            format!("Invalid origin URI: {}", e),
-                                        );
-                                    }
-                                };
-                                ep = ep.origin(origin_uri);
-                            }
-                            ep
-                        }
-                        Err(e) => {
-                            return TestResult::failed(start.elapsed(), format!("Invalid endpoint: {}", e));
-                        }
-                    };
-
-                    let mut client = match TestServiceClient::connect(endpoint).await {
-                        Ok(c) => c,
-                        Err(e) => {
-                            return TestResult::failed(
-                                start.elapsed(),
-                                format!("Failed to connect to {}: {}", grpc_url, e),
+                    let result: anyhow::Result<()> = async {
+                        let mut client = Self::connect(&ctx, host).await?;
+                        let response = client.stream_numbers(NumberRequest { count: 1 }).await;
+                        if http_fallback {
+                            let mut stream = response?.into_inner();
+                            anyhow::ensure!(
+                                stream.message().await?.map(|item| item.number) == Some(1),
+                                "Missing backend stream item"
                             );
-                        }
-                    };
-
-                    let request = tonic::Request::new(HelloRequest {
-                        name: "MatchedTest".to_string(),
-                    });
-
-                    match client.say_hello(request).await {
-                        Ok(response) => {
-                            let reply = response.into_inner();
-                            if reply.message.contains("Hello, MatchedTest!") {
-                                TestResult::passed_with_message(
-                                    start.elapsed(),
-                                    format!("Matched method succeeded: {}", reply.message),
-                                )
-                            } else {
-                                TestResult::failed(start.elapsed(), format!("Unexpected response: {}", reply.message))
+                        } else {
+                            match response {
+                                Err(status) if status.code() == Code::Unimplemented => {}
+                                Err(status) => anyhow::bail!("Expected Unimplemented, got {status}"),
+                                Ok(_) => anyhow::bail!("Expected Unimplemented, reached a backend"),
                             }
                         }
-                        Err(e) => {
-                            let status = tonic::Status::from_error(Box::new(e));
-                            TestResult::failed(
-                                start.elapsed(),
-                                format!("RPC failed with status {:?}: {}", status.code(), status.message()),
-                            )
-                        }
+                        Ok(())
+                    }
+                    .await;
+                    match result {
+                        Ok(()) => TestResult::passed(start.elapsed()),
+                        Err(err) => TestResult::failed(start.elapsed(), err.to_string()),
                     }
                 })
             },
@@ -193,6 +119,21 @@ impl TestSuite for GrpcUnmatchedRouteTestSuite {
     }
 
     fn test_cases(&self) -> Vec<TestCase> {
-        vec![Self::test_matched_method(), Self::test_unmatched_method()]
+        let granted = Some("granted-grpc.example.com");
+        let fallback = Some("http-fallback.example.com");
+        vec![
+            Self::matched_method("grpc_matched_method", None, "explicit-grpc"),
+            Self::unmatched_method("grpc_unmatched_method", None, false),
+            Self::matched_method("grpc_hostless_allowed_listener", granted, "hostless-grpc"),
+            Self::unmatched_method("grpc_hostless_allowed_listener_unmatched", granted, false),
+            Self::matched_method("grpc_http_route_disjoint_hostname", fallback, "http-fallback"),
+            Self::unmatched_method("grpc_hostless_denied_listener_unmatched", fallback, true),
+            Self::matched_method(
+                "grpc_hostless_http_fallback_allowed",
+                Some("granted-http.example.com"),
+                "hostless-http",
+            ),
+            Self::denied_http_fallback(),
+        ]
     }
 }

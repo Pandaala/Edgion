@@ -20,5 +20,11 @@ spec:
             service: test.TestService
             method: SayHello
       backendRefs:
-        - name: test-grpc
+        - name: unmatched-grpc-h2c
           port: 30021
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: x-unmatched-route
+                value: explicit-grpc

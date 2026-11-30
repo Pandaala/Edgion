@@ -195,6 +195,7 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
     async fn parse(&self, mut route: HTTPRoute, _ctx: &HandlerContext) -> ProcessResult<HTTPRoute> {
         // Controller-resolved delegation edges are never operator-authored.
         route.spec.resolved_delegation_keys = Vec::new();
+        route.spec.resolved_listener_grants.clear();
         super::route_auth::scrub_route(&mut route);
         let source_valid = HttpRouteBackendRefs::from_route(&route).is_ok();
         let grant_owner = Self::create_resource_ref(&route);
@@ -363,37 +364,6 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
                 annotations.insert("edgion.io/hostname-resolution".to_string(), annotation);
             }
         }
-
-        // Resolve listener keys from parentRefs for per-listener route isolation
-        if let Some(parent_refs) = route.spec.parent_refs.as_ref().filter(|_| valid_hostnames) {
-            let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-            let listener_keys = super::route_utils::resolve_listener_keys(
-                parent_refs,
-                route_ns,
-                route.metadata.namespace.as_deref(),
-                _ctx.runtime(),
-            );
-            if !listener_keys.is_empty() {
-                route.spec.resolved_listeners = Some(listener_keys);
-            }
-        }
-
-        // Per-route listener/hostname resolution result. parentRefs are
-        // resolved against the current Gateway listener config; an empty
-        // resolved_listeners means no parent Gateway matched at this point
-        // (e.g. the route was processed before its parent Gateway).
-        tracing::info!(
-            component = "http_route_handler",
-            route = %format!(
-                "{}/{}",
-                route.metadata.namespace.as_deref().unwrap_or("default"),
-                route.metadata.name.as_deref().unwrap_or("")
-            ),
-            parent_refs = ?route.spec.parent_refs,
-            resolved_listeners = ?route.spec.resolved_listeners,
-            resolved_hostnames = ?route.spec.resolved_hostnames,
-            "HTTPRoute parentRef listener resolution complete"
-        );
 
         ProcessResult::Continue(route)
     }
@@ -585,6 +555,7 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
 
         let status = route.status.get_or_insert_with(|| HTTPRouteStatus { parents: vec![] });
         let route_hostnames = route.spec.hostnames.as_ref();
+        route.spec.resolved_listener_grants.clear();
 
         if let Some(parent_refs) = &route.spec.parent_refs {
             for parent_ref in parent_refs {
@@ -593,14 +564,13 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
                 if !is_gateway_parent_ref(parent_ref) {
                     continue;
                 }
-                let accepted_result = super::route_utils::validate_parent_ref_accepted(
+                let (mut accepted_errors, grants) = super::route_utils::route_parent_grants(
                     route_ns,
                     parent_ref,
                     route_hostnames,
-                    "HTTPRoute",
+                    ResourceKind::HTTPRoute,
                     _ctx.runtime(),
                 );
-                let mut accepted_errors = accepted_result.errors;
                 if let Some(error) = hostname_error {
                     accepted_errors.insert(
                         0,
@@ -613,6 +583,9 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
                     accepted_errors.insert(0, error.clone());
                 }
                 accepted_errors.extend(validation_accepted_errors.clone());
+                if accepted_errors.is_empty() {
+                    route.spec.resolved_listener_grants.extend(grants);
+                }
 
                 // Note: per-rule problems (rewrite/redirect conflict, malformed CORS,
                 // unreachable backendRefs) do NOT flip Accepted to False — they are
@@ -748,6 +721,18 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
                 &self.controller_name,
             );
         }
+
+        route.spec.resolved_listeners =
+            super::route_utils::listener_keys_for_grants(&mut route.spec.resolved_listener_grants);
+
+        tracing::info!(
+            component = "http_route_handler",
+            route = %own_key,
+            parent_refs = ?route.spec.parent_refs,
+            resolved_listeners = ?route.spec.resolved_listeners,
+            resolved_hostnames = ?route.spec.resolved_hostnames,
+            "HTTPRoute parentRef listener resolution complete"
+        );
 
         // Update tracker with only accepted parentRefs so attachedRoutes count is accurate.
         super::route_utils::update_tracker_accepted_only(

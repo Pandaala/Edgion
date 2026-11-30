@@ -503,11 +503,13 @@ fn publish(port: u16, origin: u16) {
         "addressType":"IPv4","ports":[{"port":origin,"protocol":"TCP"}],"endpoints":[{"addresses":["127.0.0.1"],"conditions":{"ready":true}}]})).expect("endpoint slice");
     coordinator.replace_services(&HashMap::from([("default/wasm-origin".into(), Arc::new(service))]));
     coordinator.replace_endpoint_slices(&HashMap::from([("default/wasm-origin".into(), Arc::new(slice))]));
+    let default_listener_policy =
+        edgion_resources::resources::gateway::ListenerPolicyDigest::from_policy(None).unwrap();
     let mut routes = HashMap::new();
     for name in ["wasm", "proof", "plain"] {
         let parent = json!({"name":"wasm-wire"});
         let mut route: HTTPRoute = serde_json::from_value(json!({"metadata":{"name":name,"namespace":"default"},"spec":{
-            "parentRefs":[parent.clone()],"hostnames":[format!("{name}.example.com")],"resolvedListeners":[format!("0.0.0.0:{port}/HTTP")],
+            "parentRefs":[parent.clone()],"hostnames":[format!("{name}.example.com")],"resolvedListeners":[format!("0.0.0.0:{port}/HTTP")],"resolvedListenerGrants":[{"gatewayNamespace":"default","gatewayName":"wasm-wire","listenerName":"http","listenerKey":format!("0.0.0.0:{port}/HTTP"),"policyDigest":default_listener_policy}],
             "resolvedStatusController":"edgion.io/gateway-controller","currentStatus":{"parents":[{"parentRef":parent,"controllerName":"edgion.io/gateway-controller","conditions":[accepted()]}]},
             "rules":[{"backendRefs":[{"name":"wasm-origin","port":origin}]}]}})).expect("route");
         if name != "plain" {

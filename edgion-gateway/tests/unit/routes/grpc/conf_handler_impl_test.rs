@@ -3,6 +3,7 @@ use crate::ctx::{EdgionHttpContext, NormalizedHostname};
 use crate::routes::grpc::{try_match_grpc_route, GrpcMatchEngine};
 use crate::runtime::store::listener_gateway_info::{GatewayInfoIndex, ListenerEntry};
 use crate::runtime::GatewayInfo;
+use crate::test_current_status::listener_grant;
 use pingora_proxy::Session;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
@@ -26,26 +27,29 @@ fn matching_index() -> GatewayInfoIndex {
 }
 
 fn matching_index_with_hostname(hostname: Option<&str>) -> GatewayInfoIndex {
-    GatewayInfoIndex::from_entries_for_test(vec![(
-        "default/test-gw".to_string(),
-        ListenerEntry {
-            port: 19235,
-            info: Arc::new(GatewayInfo::new(
-                Some("default".to_string()),
-                "test-gw".to_string(),
-                Some("grpc".to_string()),
-                None,
-                None,
-                None,
-                vec![],
-                None,
-                None,
-            )),
-            gateway_proof: None,
-            hostname: hostname.map(str::to_string),
-            allowed_routes: None,
-        },
-    )])
+    GatewayInfoIndex::from_entries(
+        Some(ListenerKey("127.0.0.1:19235/HTTP".into())),
+        vec![(
+            "default/test-gw".to_string(),
+            ListenerEntry {
+                port: 19235,
+                info: Arc::new(GatewayInfo::new(
+                    Some("default".to_string()),
+                    "test-gw".to_string(),
+                    Some("grpc".to_string()),
+                    None,
+                    None,
+                    None,
+                    vec![],
+                    None,
+                    None,
+                )),
+                gateway_proof: None,
+                hostname: hostname.map(str::to_string),
+                allowed_routes: None,
+            },
+        )],
+    )
 }
 
 fn matching_route(name: &str, host: &str, matcher: serde_json::Value) -> Arc<GRPCRoute> {
@@ -53,6 +57,7 @@ fn matching_route(name: &str, host: &str, matcher: serde_json::Value) -> Arc<GRP
             "apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",
             "metadata": {"name": name, "namespace": "default"},
             "spec": {"resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{"name": "test-gw", "sectionName": "grpc"}],
+                "resolvedListenerGrants":[listener_grant("default","test-gw","grpc",ListenerKey("127.0.0.1:19235/HTTP".into()))],
                 "hostnames": [host], "resolvedListeners": ["127.0.0.1:19235/HTTP"],
                 "rules": [{"matches": [matcher], "backendRefs": [{"name": "svc", "port": 80}]}]}
         }))
@@ -89,6 +94,17 @@ async fn compiled_grpc_parent_ports_select_the_matching_gateway_on_shared_listen
         ]))
         .unwrap(),
     );
+    route.spec.resolved_listener_grants = [("a", 8080), ("b", 8081)]
+        .into_iter()
+        .map(|(gateway, port)| {
+            listener_grant(
+                "default",
+                gateway,
+                &format!("grpc-{port}"),
+                ListenerKey(format!("0.0.0.0:{port}/HTTP")),
+            )
+        })
+        .collect();
     route.spec.current_status = None;
     let route = crate::test_current_status::processed(route);
     let units = parse_route_to_units_for_test("default/port-owner", &Arc::new(route));
@@ -158,32 +174,35 @@ async fn built_grpc_route_cannot_cross_an_empty_exact_listener_in_another_gatewa
     let unit = Arc::clone(&units[0]);
     let engine = GrpcMatchEngine::new(units);
     let broad = matching_index_with_hostname(Some("*.example.com"));
-    let blocked = GatewayInfoIndex::from_entries_for_test(vec![
-        (
-            "default/test-gw".into(),
-            broad.get("default/test-gw", "grpc").unwrap().clone(),
-        ),
-        (
-            "default/empty-exact".into(),
-            ListenerEntry {
-                port: 19235,
-                info: Arc::new(GatewayInfo::new(
-                    Some("default".into()),
-                    "empty-exact".into(),
-                    Some("grpc".into()),
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                    None,
-                    None,
-                )),
-                gateway_proof: None,
-                hostname: Some("api.example.com".into()),
-                allowed_routes: None,
-            },
-        ),
-    ]);
+    let blocked = GatewayInfoIndex::from_entries(
+        Some(ListenerKey("127.0.0.1:19235/HTTP".into())),
+        vec![
+            (
+                "default/test-gw".into(),
+                broad.get("default/test-gw", "grpc").unwrap().clone(),
+            ),
+            (
+                "default/empty-exact".into(),
+                ListenerEntry {
+                    port: 19235,
+                    info: Arc::new(GatewayInfo::new(
+                        Some("default".into()),
+                        "empty-exact".into(),
+                        Some("grpc".into()),
+                        None,
+                        None,
+                        None,
+                        Vec::new(),
+                        None,
+                        None,
+                    )),
+                    gateway_proof: None,
+                    hostname: Some("api.example.com".into()),
+                    allowed_routes: None,
+                },
+            ),
+        ],
+    );
     let (session, ctx) = matching_session("/svc/Get", "api.example.com", "").await;
     let crate::routes::grpc::GrpcRouteMatchResult {
         route_unit: selected,
@@ -346,7 +365,6 @@ async fn exact_listener_intersection_does_not_promote_wildcard_or_hostless_route
     // effective hostname for all three, but their Route priorities differ.
     let mut units = Vec::new();
     for route in [&mut hostless, &mut wildcard, &mut exact] {
-        route.spec.resolved_hostnames = Some(vec!["api.example.com".to_string()]);
         let key = format!("default/{}", route.metadata.name.as_deref().unwrap());
         units.extend(parse_route_to_units_for_test(&key, &Arc::new(route.clone())));
     }
@@ -368,6 +386,60 @@ async fn exact_listener_intersection_does_not_promote_wildcard_or_hostless_route
     }
     let (session, ctx) = matching_session("/svc.User/Get", "other.example.com", "").await;
     assert!(engine.match_route(&session, &ctx, &index, "other.example.com").is_err());
+}
+
+#[tokio::test]
+async fn mixed_listener_grants_preserve_native_grpc_dispatch_and_attachment() {
+    use crate::routes::grpc::{DomainGrpcRouteRules, GrpcDispatch, GrpcRouteRules};
+    use crate::runtime::store::listener_gateway_info::ListenerGatewayInfoStore;
+
+    let gateway: edgion_resources::Gateway = crate::test_current_status::from_value(json!({
+        "metadata": {"namespace": "default", "name": "gateway"},
+        "spec": {"gatewayClassName": "test", "listeners": [
+            {"name": "fallback", "port": 19235, "protocol": "HTTP"},
+            {"name": "named", "port": 19235, "protocol": "HTTP", "hostname": "b.example"},
+            {"name": "unattached", "port": 19235, "protocol": "HTTP", "hostname": "c.example"}
+        ]}
+    }))
+    .unwrap();
+    let listeners = ListenerGatewayInfoStore::new();
+    listeners.rebuild(&[gateway]);
+    let key = ListenerKey::new("0.0.0.0:19235".parse().unwrap(), "HTTP");
+    let index = listeners.get_index(&key);
+
+    for names in [["fallback", "named"], ["named", "fallback"]] {
+        let route: GRPCRoute = crate::test_current_status::from_value(json!({
+            "metadata": {"namespace": "default", "name": "mixed"},
+            "spec": {
+                "resolvedStatusController": "edgion.io/gateway-controller",
+                "parentRefs": [{"name": "gateway", "sectionName": "fallback"}, {"name": "gateway", "sectionName": "named"}],
+                "resolvedListenerGrants": names.map(|name| listener_grant("default","gateway",name,key.clone())), "resolvedListeners": [key],
+                "rules": [{"matches": [{"method": {"method": "Get"}}], "backendRefs": [{"name": "svc", "port": 80}]}]
+            }
+        })).unwrap();
+        let units = parse_route_to_units_for_test("default/mixed", &Arc::new(route));
+        let table = Arc::new(DomainGrpcRouteRules {
+            grpc_routes: Arc::new(GrpcRouteRules {
+                match_engine: Some(Arc::new(GrpcMatchEngine::new(units))),
+            }),
+        });
+
+        for (host, path, expected, listener) in [
+            ("a.example", "/svc/Missing", GrpcDispatch::Unimplemented, None),
+            ("a.example", "/svc/Get", GrpcDispatch::Matched, Some("fallback")),
+            ("b.example", "/svc/Get", GrpcDispatch::Matched, Some("named")),
+            ("c.example", "/svc/Get", GrpcDispatch::TryHttp, None),
+        ] {
+            let (mut session, mut ctx) = matching_session(path, host, "").await;
+            ctx.request_info.discover_protocol = Some("grpc");
+            let dispatch = try_match_grpc_route(&table, &mut session, &mut ctx, &index).unwrap();
+            assert_eq!(dispatch, expected, "{names:?} {host}{path}");
+            assert_eq!(
+                ctx.gateway_info.as_ref().and_then(|g| g.listener_name.as_deref()),
+                listener
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -431,7 +503,6 @@ async fn invalid_authored_hostname_list_withdraws_the_whole_published_route() {
         let mut invalid = (*valid).clone();
         invalid.spec.hostnames = Some(hosts);
         // Forged/stale resolved projection must not salvage authored invalidity.
-        invalid.spec.resolved_hostnames = Some(vec!["grpc".to_string()]);
         let invalid = Arc::new(invalid);
         assert!(parse_route_to_units_for_test(&resource_key, &invalid).is_empty());
         managers.partial_update(
@@ -529,7 +600,7 @@ async fn grpc_first_and_http_fallback_keep_overlapping_hostnames_usable() {
                 "apiVersion":"gateway.networking.k8s.io/v1", "kind":"HTTPRoute",
                 "metadata":{"name":"http-fallback", "namespace":"default"},
                 "spec":{"resolvedStatusController": "edgion.io/gateway-controller", "parentRefs":[{"name":"test-gw", "sectionName":"grpc"}],
-                    "hostnames":["api.example.com"], "resolvedListeners":["127.0.0.1:19235/HTTP"],
+                    "hostnames":["api.example.com"], "resolvedListenerGrants":[listener_grant("default","test-gw","grpc",listener.clone())], "resolvedListeners":["127.0.0.1:19235/HTTP"],
                     "rules":[{"matches":[{"path":{"type":"PathPrefix", "value":"/"}}],
                         "backendRefs":[{"name":"svc", "port":80}]}]}
             }))
@@ -543,12 +614,10 @@ async fn grpc_first_and_http_fallback_keep_overlapping_hostnames_usable() {
     let index = matching_index();
     for (method, expect_grpc) in [("Get", true), ("Set", false)] {
         let (mut session, mut ctx) = matching_session(&format!("/svc.User/{method}"), "api.example.com", "").await;
-        let matched = try_match_grpc_route(&grpc_table, &mut session, &mut ctx, &index)
-            .await
-            .unwrap();
-        assert_eq!(matched, expect_grpc);
+        let dispatch = try_match_grpc_route(&grpc_table, &mut session, &mut ctx, &index).unwrap();
+        assert_eq!(dispatch == crate::routes::grpc::GrpcDispatch::Matched, expect_grpc);
         assert_eq!(ctx.is_grpc_route_matched, expect_grpc);
-        if !matched {
+        if !expect_grpc {
             assert!(http_table.match_route(&mut session, &ctx, &index).is_ok());
         }
     }
@@ -565,7 +634,7 @@ fn build_test_grpc_route(namespace: &str, name: &str) -> GRPCRoute {
         "kind": "GRPCRoute",
         "metadata": { "namespace": namespace, "name": name },
         "spec": {
-            "resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{ "name": "test-gw", "kind": "Gateway" }],
+            "resolvedListenerGrants":[crate::test_current_status::listener_grant(namespace,"test-gw","web",edgion_resources::ListenerKey("0.0.0.0:80/HTTP".into()))], "resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{ "name": "test-gw", "kind": "Gateway" }],
             "rules": [{
                 "backendRefs": [{ "name": "svc1", "port": 8080 }]
             }]
@@ -584,7 +653,7 @@ fn build_grpc_route_with_two_rules(namespace: &str, name: &str) -> GRPCRoute {
         "kind": "GRPCRoute",
         "metadata": { "namespace": namespace, "name": name },
         "spec": {
-            "resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{ "name": "test-gw", "kind": "Gateway" }],
+            "resolvedListenerGrants":[crate::test_current_status::listener_grant(namespace,"test-gw","web",edgion_resources::ListenerKey("0.0.0.0:80/HTTP".into()))], "resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{ "name": "test-gw", "kind": "Gateway" }],
             "rules": [
                 { "matches": [{ "method": { "service": "svc.SpecA" } }],
                   "backendRefs": [{ "name": "spec-svc-a", "port": 8080 }] },
@@ -610,36 +679,18 @@ fn unit_backend_names(units: &[Arc<GrpcRouteRuleUnit>]) -> Vec<String> {
     names
 }
 
-/// Build-site wiring, gRPC side. Mirrors the HTTP test in
-/// `routes::http::conf_handler_impl`: only this test would fail if
-/// `parse_route_to_units` ever handed `resolve_parent_refs` something other
-/// than the route namespace that the request path later passes as `route_ns`.
-///
-/// gRPC uses its own `unwrap_or("default")` fallback, independent of HTTP's
-/// stricter "reject a route with no namespace" rule, so it needs its own guard.
 #[test]
-fn build_site_resolves_parent_ref_keys_with_the_route_namespace() {
-    // The fixture declares `parentRefs: [{ name: "test-gw" }]` with no
-    // namespace, so the resolved key must fall back to the route namespace.
-    let route = build_grpc_route_with_two_rules("route-ns", "wiring");
+fn compiled_grants_require_an_accepted_gateway_parent() {
+    let mut route = build_grpc_route_with_two_rules("route-ns", "wiring");
+    let key = ListenerKey("0.0.0.0:80/HTTP".into());
+    route.spec.resolved_listener_grants = vec![
+        listener_grant("unrelated", "test-gw", "web", key.clone()),
+        listener_grant("route-ns", "test-gw", "web", key),
+    ];
     let units = parse_route_to_units_for_test("route-ns/wiring", &Arc::new(route));
-    assert!(!units.is_empty(), "the fixture must compile to at least one unit");
-
-    for unit in &units {
-        let resolved = unit
-            .route_info
-            .parent_refs
-            .as_ref()
-            .expect("the build site always populates parent_refs");
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(
-            resolved[0].gateway_key, "route-ns/test-gw",
-            "the omitted parentRef namespace must fall back to the ROUTE namespace"
-        );
-        assert_eq!(resolved[0].parent_ns, "route-ns");
-        // The same namespace the request path passes as `route_ns`.
-        assert_eq!(unit.matched_info.rsc.ns, "route-ns");
-    }
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[0].route_info.grants.len(), 1);
+    assert_eq!(units[0].route_info.grants[0].gateway_key, "route-ns/test-gw");
 }
 
 #[test]
@@ -682,7 +733,7 @@ fn metric_handles_are_shared_within_each_rule_only() {
         "kind": "GRPCRoute",
         "metadata": { "namespace": "route-ns", "name": "metric-sharing" },
         "spec": {
-            "resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{ "name": "test-gw", "kind": "Gateway" }],
+            "resolvedListenerGrants":[crate::test_current_status::listener_grant("route-ns","test-gw","web",edgion_resources::ListenerKey("0.0.0.0:80/HTTP".into()))], "resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{ "name": "test-gw", "kind": "Gateway" }],
             "rules": [
                 {
                     "matches": [
@@ -823,5 +874,85 @@ fn session_lifetime_publication_retains_old_grpc_generation() {
             managers.route_units_cache.lock().get(&key).unwrap()[0].session_persistence_ttl_secs,
             Some(7)
         );
+    }
+}
+
+#[tokio::test]
+async fn sectionless_hostless_route_requires_current_logical_listener_grant() {
+    use crate::routes::grpc::{DomainGrpcRouteRules, GrpcDispatch, GrpcRouteRules};
+    use crate::runtime::store::listener_gateway_info::ListenerGatewayInfoStore;
+
+    let key = ListenerKey("0.0.0.0:19235/HTTP".into());
+    let selector =
+        |labels: serde_json::Value| json!({"namespaces":{"from":"Selector","selector":{"matchLabels":labels}}});
+    let new_policy = selector(json!({"team": "blue", "environment": "dev"}));
+    let old_policy = selector(json!({"team": "red", "environment": "dev"}));
+    let live = |policy: &serde_json::Value| {
+        let gateway: edgion_resources::Gateway = crate::test_current_status::from_value(json!({
+            "metadata": {"namespace": "edge", "name": "gw"},
+            "spec": {"gatewayClassName": "test", "listeners": [
+                {"name":"named","port":19235,"protocol":"HTTP","hostname":"*.example.com","allowedRoutes":policy},
+                {"name":"default","port":19235,"protocol":"HTTP","allowedRoutes":old_policy},
+                {"name":"shadow","port":19235,"protocol":"HTTP","hostname":"shadow.example.com","allowedRoutes":policy}
+            ]}
+        }))
+        .unwrap();
+        let store = ListenerGatewayInfoStore::new();
+        store.rebuild(&[gateway]);
+        store.get_index(&key)
+    };
+    let table = |grants: Vec<serde_json::Value>| {
+        let route: GRPCRoute = crate::test_current_status::from_value(json!({
+            "kind":"GRPCRoute", "metadata":{"namespace":"client","name":"b"},
+            "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
+                "parentRefs":[{"name":"gw","namespace":"edge"}], "resolvedListeners":[key],
+                "resolvedListenerGrants":grants, "rules":[{"matches":[{"method":{"method":"Get"}}]}]}
+        }))
+        .unwrap();
+        let units = parse_route_to_units_for_test("client/b", &Arc::new(route));
+        Arc::new(DomainGrpcRouteRules {
+            grpc_routes: Arc::new(GrpcRouteRules {
+                match_engine: Some(Arc::new(GrpcMatchEngine::new(units))),
+            }),
+        })
+    };
+    let grant = |policy: &serde_json::Value, key: &ListenerKey| {
+        let policy = serde_json::from_value(policy.clone()).unwrap();
+        let digest = edgion_resources::resources::gateway::ListenerPolicyDigest::from_policy(Some(&policy)).unwrap();
+        json!({
+            "gatewayNamespace":"edge", "gatewayName":"gw", "listenerName":"named", "listenerKey":key, "policyDigest":digest
+        })
+    };
+    let old_index = live(&old_policy);
+    let new_index = live(&new_policy);
+    let old_route = table(vec![grant(&old_policy, &key)]);
+    let new_route = table(vec![grant(&selector(json!({"environment":"dev","team":"blue"})), &key)]);
+    let wrong_key = table(vec![grant(&new_policy, &ListenerKey("127.0.0.1:19235/HTTP".into()))]);
+    let revoked = table(vec![]);
+    let mut incomplete_grant = grant(&new_policy, &key);
+    incomplete_grant.as_object_mut().unwrap().remove("policyDigest");
+    let missing_digest = table(vec![incomplete_grant]);
+    for (route, index, host, eligible) in [
+        (&old_route, &old_index, "b.example.com", true),
+        (&old_route, &new_index, "b.example.com", false),
+        (&new_route, &old_index, "b.example.com", false),
+        (&new_route, &new_index, "b.example.com", true),
+        (&old_route, &old_index, "unrelated.test", false),
+        (&new_route, &new_index, "shadow.example.com", false),
+        (&wrong_key, &new_index, "b.example.com", false),
+        (&revoked, &new_index, "b.example.com", false),
+        (&missing_digest, &new_index, "b.example.com", false),
+    ] {
+        for (method, eligible_dispatch) in [("Get", GrpcDispatch::Matched), ("Unknown", GrpcDispatch::Unimplemented)] {
+            let (mut session, mut ctx) = matching_session(&format!("/svc/{method}"), host, "").await;
+            ctx.request_info.discover_protocol = Some("grpc");
+            let dispatch = try_match_grpc_route(route, &mut session, &mut ctx, index).unwrap();
+            let expected = if eligible {
+                eligible_dispatch
+            } else {
+                GrpcDispatch::TryHttp
+            };
+            assert_eq!(dispatch, expected, "{host} {method}");
+        }
     }
 }

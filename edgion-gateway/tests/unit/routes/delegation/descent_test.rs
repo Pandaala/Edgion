@@ -246,6 +246,12 @@ fn route(name: &str, gateway_port: Option<u16>, route_parents: &[&str], rules: V
     }))
     .unwrap();
     if let Some(port) = gateway_port {
+        route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+            "default",
+            "gw1",
+            "web",
+            listener(port),
+        )];
         route.spec.resolved_listeners = Some(vec![listener(port)]);
     }
     route.spec.resolved_delegation_keys = route_parents.iter().map(|p| key(p, name)).collect();
@@ -253,39 +259,53 @@ fn route(name: &str, gateway_port: Option<u16>, route_parents: &[&str], rules: V
     Arc::new(route)
 }
 
-fn publish(port: u16, routes: &[&Arc<HTTPRoute>]) -> (GlobalHttpRouteManagers, Arc<DomainRouteRules>) {
+struct PublishedTable {
+    rules: Arc<DomainRouteRules>,
+    index: GatewayInfoIndex,
+}
+
+fn publish(port: u16, routes: &[&Arc<HTTPRoute>]) -> (GlobalHttpRouteManagers, PublishedTable) {
     let mgr = GlobalHttpRouteManagers::new();
     let data: HashMap<_, _> = routes.iter().map(|r| (r.key_name(), Arc::clone(r))).collect();
     mgr.full_set(&data);
     let table = Arc::clone(&mgr.get_or_create_listener_manager(&listener(port)).load_route_table());
-    (mgr, table)
+    (
+        mgr,
+        PublishedTable {
+            rules: table,
+            index: index(port),
+        },
+    )
 }
 
-fn index() -> GatewayInfoIndex {
-    GatewayInfoIndex::from_entries_for_test(vec![(
-        "default/gw1".to_string(),
-        ListenerEntry {
-            port: 8080,
-            info: Arc::new(GatewayInfo::new(
-                Some("default".into()),
-                "gw1".into(),
-                Some("web".into()),
-                None,
-                None,
-                None,
-                Vec::new(),
-                None,
-                None,
-            )),
-            gateway_proof: None,
-            hostname: None,
-            allowed_routes: None,
-        },
-    )])
+fn index(port: u16) -> GatewayInfoIndex {
+    GatewayInfoIndex::from_entries(
+        Some(listener(port)),
+        vec![(
+            "default/gw1".to_string(),
+            ListenerEntry {
+                port: i32::from(port),
+                info: Arc::new(GatewayInfo::new(
+                    Some("default".into()),
+                    "gw1".into(),
+                    Some("web".into()),
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                )),
+                gateway_proof: None,
+                hostname: None,
+                allowed_routes: None,
+            },
+        )],
+    )
 }
 
 async fn run(
-    table: &DomainRouteRules,
+    table: &PublishedTable,
     path: &str,
     headers: &[(&str, &str)],
 ) -> (Result<RouteMatchResult, EdError>, Option<DescentState>) {
@@ -304,7 +324,9 @@ async fn run(
     ctx.request_info.entry_raw_path = path.to_string();
     ctx.request_info.normalized_current_path = path.to_string();
     let mut state = None;
-    let result = table.match_route_with_descent(&mut session, &ctx, &index(), &mut state);
+    let result = table
+        .rules
+        .match_route_with_descent(&mut session, &ctx, &table.index, &mut state);
     (result, state)
 }
 
@@ -322,7 +344,7 @@ fn chain(result: &RouteMatchResult) -> (String, usize, Vec<String>) {
     )
 }
 
-async fn matched(table: &DomainRouteRules, path: &str) -> Option<(String, usize, Vec<String>)> {
+async fn matched(table: &PublishedTable, path: &str) -> Option<(String, usize, Vec<String>)> {
     match run(table, path, &[]).await.0 {
         Ok(result) => Some(chain(&result)),
         Err(EdError::RouteNotFound()) => None,

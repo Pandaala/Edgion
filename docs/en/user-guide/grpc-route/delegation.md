@@ -154,7 +154,8 @@ candidate at the same level. In the `grpc-backtrack-parent` fixture,
 delegated subtree is entered at most once per call, and the first path that
 enters it decides its outcome; see
 [the HTTPRoute limitation](../http-route/delegation.md#backtracking-and-the-first-entry-wins-limitation).
-A call that no route matches gets the usual `UNIMPLEMENTED` (gRPC status 12).
+A native gRPC call whose hostname is covered by an attached root GRPCRoute gets
+`UNIMPLEMENTED` (gRPC status 12) if all eligible candidates miss.
 
 ## Inheritance
 

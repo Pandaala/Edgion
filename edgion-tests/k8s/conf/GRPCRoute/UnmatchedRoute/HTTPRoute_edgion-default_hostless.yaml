@@ -1,0 +1,20 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hostless-http-fallback
+  namespace: edgion-default
+spec:
+  parentRefs:
+    - name: grpc-unmatched-gateway
+      namespace: edgion-test
+  rules:
+    - backendRefs:
+        - name: test-grpc
+          namespace: edgion-test
+          port: 30021
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: x-unmatched-route
+                value: hostless-http

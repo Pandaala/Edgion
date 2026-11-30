@@ -52,11 +52,10 @@ pub struct GRPCRouteSpec {
     ))]
     pub hostnames: Option<Vec<String>>,
 
-    /// Controller-resolved effective hostnames (intersection of route hostnames and listener hostnames).
-    /// Eligibility only; hostname precedence uses the route's authored hostnames.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Controller-authorized logical listeners for root GRPCRoute matching.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(skip)]
-    pub resolved_hostnames: Option<Vec<String>>,
+    pub resolved_listener_grants: Vec<super::gateway::RouteListenerGrant>,
 
     /// Pre-computed listener keys from parentRef resolution (set by Controller).
     /// Used by Gateway to bind this route to per-listener route tables.

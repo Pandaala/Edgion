@@ -524,7 +524,7 @@ fn coherent_grpc_route(generation: &str) -> Arc<edgion_resources::GRPCRoute> {
     let mut route: edgion_resources::GRPCRoute = crate::test_current_status::from_value(serde_json::json!({
                     "metadata":{"namespace":"coherent","name":"grpc","annotations":{"edgion.io/sync-version":generation}},
                     "spec":{"resolvedStatusController":"edgion.io/gateway-controller","parentRefs":[{"name":"gateway"}],
-                        "resolvedListeners":["0.0.0.0:18089/HTTP"],"hostnames":["coherent.example.com"],
+                        "resolvedListenerGrants":[crate::test_current_status::listener_grant("coherent","gateway","web",edgion_resources::ListenerKey("0.0.0.0:18089/HTTP".into()))], "resolvedListeners":["0.0.0.0:18089/HTTP"],"hostnames":["coherent.example.com"],
                         "rules":[{"matches":[{"method":{"service":"svc","method":"Call"}}],"backendRefs":[{"name":"backend","port":8080}]}]}
                 })).unwrap();
     route.pre_parse();
@@ -543,6 +543,7 @@ fn coherent_route(generation: &str) -> Arc<edgion_resources::HTTPRoute> {
     let mut route: edgion_resources::HTTPRoute = crate::test_current_status::from_value(serde_json::json!({
         "metadata":{"namespace":"coherent", "name":"route", "annotations":{"edgion.io/sync-version":generation}},
         "spec":{"resolvedStatusController":"edgion.io/gateway-controller", "parentRefs":[{"name":"gateway"}],
+            "resolvedListenerGrants":[crate::test_current_status::listener_grant("coherent","gateway","web",edgion_resources::ListenerKey("0.0.0.0:18089/HTTP".into()))],
             "resolvedListeners":["0.0.0.0:18089/HTTP"], "hostnames":["coherent.example.com"],
             "rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"policy"}}],"backendRefs":[{"name":"backend","port":8080}]}]}
     })).unwrap();

@@ -256,7 +256,7 @@ fn retry_route() -> Arc<HttpRouteRuleUnit> {
         rule: Arc::new(rule),
         route: None,
         path_regex: None,
-        parent_refs: None,
+        listener_grants: None,
         compiled_header_regexes: Vec::new(),
         compiled_query_regexes: Vec::new(),
         has_query_matchers: false,

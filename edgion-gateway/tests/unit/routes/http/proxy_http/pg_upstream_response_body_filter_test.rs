@@ -145,7 +145,7 @@ fn http_route_unit(runtime: Arc<PluginRuntime>) -> Arc<HttpRouteRuleUnit> {
         }),
         route: None,
         path_regex: None,
-        parent_refs: None,
+        listener_grants: None,
         compiled_header_regexes: Vec::new(),
         compiled_query_regexes: Vec::new(),
         has_query_matchers: false,
@@ -186,7 +186,7 @@ fn grpc_route_unit(runtime: Arc<PluginRuntime>) -> Arc<GrpcRouteRuleUnit> {
         "kind": "GRPCRoute",
         "metadata": { "namespace": "default", "name": "grpc" },
         "spec": {
-            "resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{ "name": "gateway", "kind": "Gateway" }],
+            "resolvedStatusController": "edgion.io/gateway-controller", "resolvedListenerGrants":[crate::test_current_status::listener_grant("default","gateway","web",edgion_resources::ListenerKey("0.0.0.0:80/HTTP".into()))], "parentRefs": [{ "name": "gateway", "kind": "Gateway" }],
             "rules": [{}]
         }
     });

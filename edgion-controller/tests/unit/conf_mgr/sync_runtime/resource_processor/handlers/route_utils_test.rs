@@ -49,17 +49,18 @@ async fn ordinary_http_and_grpc_parent_acceptance_and_resolution_ignore_listener
         if rejected_listeners != 0 {
             processor.save(gateway.clone(), None);
         }
-        for kind in ["HTTPRoute", "GRPCRoute"] {
-            let accepted = validate_parent_ref_accepted("apps", &parent, None, kind, &runtime);
-            assert!(accepted.errors.is_empty(), "listener status must not reject {kind}");
+        for kind in [ResourceKind::HTTPRoute, ResourceKind::GRPCRoute] {
+            let accepted = validate_parent_ref_accepted("apps", &parent, None, kind.as_str(), &runtime);
+            assert!(accepted.errors.is_empty(), "listener status must not reject {kind:?}");
             assert_eq!(accepted.matched_listeners, ["shared", "healthy"]);
+            let (errors, grants) = route_parent_grants("apps", &parent, None, kind, &runtime);
+            assert!(errors.is_empty());
+            assert_eq!(
+                grants.len(),
+                2,
+                "listener status must not remove ordinary Route attachments"
+            );
         }
-        let keys = resolve_listener_keys(std::slice::from_ref(&parent), "apps", Some("apps"), &runtime);
-        assert_eq!(
-            keys.len(),
-            2,
-            "listener status must not remove ordinary Route attachments"
-        );
     }
 }
 
@@ -408,8 +409,8 @@ fn test_resolve_listener_keys_skips_delegation_parent_refs() {
         section_name: None,
         port: None,
     };
-    let keys = resolve_listener_keys(&[delegation_ref], "billing", Some("billing"), &runtime);
-    assert!(keys.is_empty());
+    let (_, grants) = route_parent_grants("billing", &delegation_ref, None, ResourceKind::HTTPRoute, &runtime);
+    assert!(grants.is_empty());
 }
 
 #[test]
@@ -440,16 +441,26 @@ fn test_ns_policy_same() {
 }
 
 #[test]
-fn test_ns_policy_selector_no_selector_field() {
+fn namespace_selector_distinguishes_missing_and_empty_selectors() {
     let runtime = crate::conf_mgr::ControllerRuntime::default();
-    let allowed = Some(AllowedRoutes {
-        namespaces: Some(RouteNamespaces {
-            from: Some("Selector".into()),
-            selector: None,
-        }),
-        kinds: None,
-    });
-    assert!(listener_allows_route_namespace(&allowed, "any-ns", "gw-ns", &runtime));
+    let mut namespace = k8s_openapi::api::core::v1::Namespace::default();
+    namespace.metadata.name = Some("apps".into());
+    runtime.namespace_store.upsert(namespace);
+    for (selector, expected) in [(None, false), (Some(serde_json::json!({})), true)] {
+        let policy = Some(AllowedRoutes {
+            namespaces: Some(RouteNamespaces {
+                from: Some("Selector".into()),
+                selector,
+            }),
+            kinds: None,
+        });
+        for require_namespace in [true, false] {
+            assert_eq!(
+                namespace_allowed_by_policy(&policy, "apps", "infra", &runtime, require_namespace),
+                expected
+            );
+        }
+    }
 }
 
 #[test]
@@ -466,6 +477,34 @@ fn test_ns_policy_selector_falls_back_to_same_when_labels_missing() {
     assert!(!listener_allows_route_namespace(
         &allowed, "other-ns", "gw-ns", &runtime
     ));
+}
+
+#[test]
+fn kubernetes_http_and_grpc_selectors_require_an_observed_namespace_even_for_same_namespace_routes() {
+    use super::*;
+    use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::KubernetesStatusIdentity;
+    let runtime = ControllerRuntime::default();
+    runtime.set_status_identity(KubernetesStatusIdentity {
+        controller_name: "edgion.io/test".into(),
+    });
+    let parent = serde_json::from_value(serde_json::json!({"name":"gateway"})).unwrap();
+    let gateway: Gateway = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"gateway","namespace":"apps"},
+        "spec":{"gatewayClassName":"test","listeners":[{"name":"http","protocol":"HTTP","port":80,
+            "allowedRoutes":{"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":"blue"}}}}}]}
+    }))
+    .unwrap();
+    let accepted = |kind| validate_on_gateway("apps", &parent, None, kind, &runtime, Some(&gateway), |_| {}).is_empty();
+    assert!(!accepted("GRPCRoute"));
+    assert!(!accepted("HTTPRoute"));
+    runtime.namespace_store.upsert(
+        serde_json::from_value(serde_json::json!({"metadata":{"name":"apps","labels":{"team":"blue"}}})).unwrap(),
+    );
+    assert!(accepted("GRPCRoute"));
+    assert!(accepted("HTTPRoute"));
+    runtime.namespace_store.remove("apps");
+    assert!(!accepted("GRPCRoute"));
+    assert!(!accepted("HTTPRoute"));
 }
 
 #[test]

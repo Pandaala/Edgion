@@ -2232,7 +2232,7 @@ fn jump_route_unit(backend_refs: Vec<HTTPBackendRef>) -> Arc<HttpRouteRuleUnit> 
         rule,
         route: None,
         path_regex: None,
-        parent_refs: None,
+        listener_grants: None,
         compiled_header_regexes: vec![],
         compiled_query_regexes: vec![],
         has_query_matchers: false,
@@ -2530,7 +2530,7 @@ async fn invalid_grpc_backend_keeps_terminal_unavailable_wire_mapping() {
     ] {
         let route = crate::test_current_status::from_value(json!({
             "metadata":{"name":"owner","namespace":"route-ns"},
-            "spec":{"resolvedStatusController":"edgion.io/gateway-controller","parentRefs":[{"name":"gateway"}],"rules":[{"backendRefs":[backend]}]}
+            "spec":{"resolvedStatusController":"edgion.io/gateway-controller","resolvedListenerGrants":[crate::test_current_status::listener_grant("route-ns","gateway","web",edgion_resources::ListenerKey("0.0.0.0:80/HTTP".into()))], "parentRefs":[{"name":"gateway"}],"rules":[{"backendRefs":[backend]}]}
         })).unwrap();
         let units = crate::routes::grpc::parse_route_to_units_for_test("route-ns/owner", &Arc::new(route));
         assert_eq!(units.len(), 1);

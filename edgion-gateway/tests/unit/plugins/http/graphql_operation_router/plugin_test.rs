@@ -146,7 +146,7 @@ fn test_route_unit(backend_refs: Vec<HTTPBackendRef>) -> HttpRouteRuleUnit {
         rule,
         route: None,
         path_regex: None,
-        parent_refs: None,
+        listener_grants: None,
         compiled_header_regexes: vec![],
         compiled_query_regexes: vec![],
         has_query_matchers: false,

@@ -52,11 +52,16 @@ Current behavior: `derive_gateway_addresses()` copies `spec.addresses` to `statu
 
 **Decision: not implemented**
 
-The Gateway API spec recommends that hostnames of GRPCRoute and HTTPRoute on the same Listener be unique, with a status condition set on conflict.
+For intersecting hostnames on the same Listener, the vendored Gateway API v1.6.2 requires accepting
+one of the two Routes, preferring the older Route and then the alphabetically
+first namespace/name. The rejected Route must report `Accepted=False` for that
+parent. Edgion does not implement this cross-type admission decision.
 
-In Edgion's current architecture, gRPC requests match GRPCRoute first and fall back to HTTPRoute on no match — a reasonable priority. Coexistence of GRPCRoute + HTTPRoute on the same hostname is a normal use pattern, and major implementations (Envoy Gateway, Istio) do not perform cross-type conflict detection either.
-
-- A related tracking item has not yet been filed under `tasks/` (file a new task to drive this).
+At request time, native gRPC uses HTTPRoute matching when no eligible GRPCRoute
+covers the request hostname. If a GRPCRoute covers the hostname but all its
+eligible rules miss, the Gateway returns `UNIMPLEMENTED`. Unmatched gRPC-Web
+requests can continue to HTTPRoute matching. See the
+[Gateway dispatch policy](../../01-architecture/02-gateway/03-routes/02-grpc-route.md#http-pipeline-integration).
 
 ## Gateway infrastructure field
 

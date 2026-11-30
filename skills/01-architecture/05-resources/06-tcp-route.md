@@ -28,7 +28,7 @@ TCPRoute defines L4 TCP-layer routing rules, forwarding TCP connections to backe
 1. Record cross-namespace references in CrossNsRefManager
 2. Register Service references in ServiceRefManager
 3. Mark rejected cross-namespace backendRefs (set `ref_denied`)
-4. Clear and recompute `resolved_listeners`: resolve `Vec<ListenerKey>` from parentRef via `resolve_listener_keys()` (always look up the Gateway to obtain address and protocol; when sectionName+port are both present, validate consistency), subject to the allowedRoutes namespace policy
+4. Clear and recompute `resolved_listeners`: derive physical keys from `resolve_route_listener_attachments()` for the authored parents (always look up the Gateway to obtain address and protocol; when sectionName+port are both present, validate consistency), subject to the allowedRoutes namespace policy
 5. If resolved_listeners is None, log a debug message (the Gateway may not have arrived yet)
 
 ### on_change

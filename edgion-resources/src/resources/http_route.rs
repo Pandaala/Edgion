@@ -60,6 +60,11 @@ pub struct HTTPRouteSpec {
     #[schemars(skip)]
     pub resolved_hostnames: Option<Vec<String>>,
 
+    /// Controller-authorized logical listeners for root HTTPRoute matching.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub resolved_listener_grants: Vec<super::gateway::RouteListenerGrant>,
+
     /// Pre-computed listener keys from parentRef resolution (set by Controller).
     /// Used by Gateway to bind this route to per-listener route tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,6 +123,7 @@ impl From<HTTPRouteBeta> for HTTPRoute {
                 resolved_status_controller: None,
                 hostnames: beta.spec.hostnames,
                 resolved_hostnames: None,
+                resolved_listener_grants: Vec::new(),
                 resolved_listeners: None,
                 invalid_rule_indices: None,
                 rules: beta.spec.rules,

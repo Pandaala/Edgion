@@ -32,6 +32,8 @@ This directory is intended for Edgion contributors, focusing on architecture des
 
 ### 6. Design Review Documents
 
+- [GRPCRoute listener authorization](./grpcroute-listener-authorization.md) specifies attachment, hot updates and native gRPC dispatch on shared listeners.
+
 - [JWT Auth Plugin Design](./jwt-auth-plugin-design.md): Plugin design phase document example (feature and configuration review).
 
 ### 7. AI Collaboration

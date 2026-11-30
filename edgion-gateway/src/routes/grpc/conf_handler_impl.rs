@@ -1,6 +1,4 @@
-use crate::routes::common::{
-    effective_hostnames, filter_accepted_parent_refs, gateways_from_parent_refs, resolve_parent_refs,
-};
+use crate::routes::common::{compile_listener_grants, filter_accepted_parent_refs, gateways_from_parent_refs};
 use crate::routes::delegation::DelegationSlotTable;
 use crate::routes::grpc::delegation_build::is_grpc_delegation_child;
 use crate::routes::grpc::match_unit::{GrpcMatchInfo, GrpcMatchSpecificity, GrpcRouteInfo};
@@ -192,15 +190,12 @@ fn parse_route_to_units(
         return Vec::new();
     };
 
-    // Derive attached gateway pairs before accepted_refs is moved into route_info.
+    let grants = compile_listener_grants(&accepted_refs, route_namespace, &route.spec.resolved_listener_grants);
+    if grants.is_empty() {
+        return Vec::new();
+    }
     let attached_gateways = gateways_from_parent_refs(&accepted_refs, route_namespace);
-    let route_info = Arc::new(GrpcRouteInfo {
-        parent_refs: Some(resolve_parent_refs(&accepted_refs, route_namespace)),
-        effective_hostnames: effective_hostnames(
-            route.spec.resolved_hostnames.as_deref(),
-            route.spec.hostnames.as_deref(),
-        ),
-    });
+    let route_info = Arc::new(GrpcRouteInfo { grants });
     compile_route_units(resource_key, route, route_info, &attached_gateways, slots)
 }
 
@@ -217,10 +212,7 @@ pub(super) fn compile_child_units(
     if !route_compiles(&resource_key, route) {
         return Vec::new();
     }
-    let route_info = Arc::new(GrpcRouteInfo {
-        parent_refs: None,
-        effective_hostnames: Vec::new(),
-    });
+    let route_info = Arc::new(GrpcRouteInfo { grants: Vec::new() });
     compile_route_units(&resource_key, route, route_info, process_gateways, slots)
 }
 

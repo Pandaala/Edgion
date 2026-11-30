@@ -9,3 +9,27 @@ spec:
     - name: grpc
       protocol: HTTP
       port: 31062
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: edgion-test
+    - name: granted-grpc
+      protocol: HTTP
+      port: 31062
+      hostname: granted-grpc.example.com
+      allowedRoutes:
+        namespaces:
+          from: All
+        kinds:
+          - kind: GRPCRoute
+    - name: granted-http
+      protocol: HTTP
+      port: 31062
+      hostname: granted-http.example.com
+      allowedRoutes:
+        namespaces:
+          from: All
+        kinds:
+          - kind: HTTPRoute

@@ -26,8 +26,8 @@ use edgion_common::dns::DnsLookupFamily;
 use edgion_resources::constants::annotations::edgion as annotations;
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
 use edgion_resources::resources::edgion_tls::GatewayAttachmentProof;
-use edgion_resources::resources::gateway::AllowedRoutes;
 use edgion_resources::resources::gateway::{gateway_attachment_proof, gateway_listener_is_explicitly_ineligible};
+use edgion_resources::resources::gateway::{AllowedRoutes, ListenerPolicyDigest};
 use edgion_resources::resources::refs::dns_fields::DnsResolverOwner;
 use edgion_resources::resources::refs::plugin_attachment_fields::{HttpPluginAttachments, PluginAttachmentKey};
 use edgion_resources::Gateway;
@@ -42,14 +42,17 @@ use std::sync::{Arc, LazyLock};
 /// Pre-indexed Gateway/Listener lookup for a single port.
 /// Built once on Gateway change, used per-request with O(1) lookups.
 pub struct GatewayInfoIndex {
+    /// Physical listener of this publication. An empty publication may have no key.
+    pub(crate) listener_key: Option<ListenerKey>,
     gateways: HashMap<String, GatewayListeners>,
     /// Specificity facts for every listener on this physical key (cross-Gateway scope).
     specificity: HostnameSpecificity,
 }
 
 impl GatewayInfoIndex {
-    fn new() -> Self {
+    fn new(listener_key: Option<ListenerKey>) -> Self {
         Self {
+            listener_key,
             gateways: HashMap::new(),
             specificity: HostnameSpecificity::default(),
         }
@@ -69,10 +72,29 @@ impl GatewayInfoIndex {
         self.gateways.get(gateway_key).and_then(|gl| gl.get(listener_name))
     }
 
+    /// An independently published grant can only authorize a matching live policy.
+    pub(crate) fn granted_listener(
+        &self,
+        gateway_key: &str,
+        name: &str,
+        policy: &ListenerPolicyDigest,
+    ) -> Option<&ListenerEntry> {
+        let (entry, current_policy) = self.gateways.get(gateway_key)?.by_name.get(name)?;
+        (current_policy.as_ref() == Some(policy)).then_some(entry)
+    }
+
     /// Slow path: gateway_key → iterate listeners for hostname matching
     #[inline]
     pub fn get_gateway(&self, gateway_key: &str) -> Option<&GatewayListeners> {
         self.gateways.get(gateway_key)
+    }
+
+    /// Apply listener hostname matching and cross-Gateway specificity together.
+    #[inline]
+    pub(crate) fn listener_owns_hostname(&self, entry: &ListenerEntry, hostname: &str) -> bool {
+        let listener_host = entry.hostname.as_deref();
+        listener_host.is_none_or(|host| hostname_matches_listener(hostname, host))
+            && !self.has_more_specific(hostname, listener_host)
     }
 
     /// Compare the whole admitted logical inventory for this physical key.
@@ -93,8 +115,8 @@ impl GatewayInfoIndex {
     }
 
     /// Build an index from owned listener facts without reading another store.
-    pub(crate) fn from_entries(entries: Vec<(String, ListenerEntry)>) -> Self {
-        let mut index = Self::new();
+    pub(crate) fn from_entries(key: Option<ListenerKey>, entries: Vec<(String, ListenerEntry)>) -> Self {
+        let mut index = Self::new(key);
         for (gateway_key, entry) in entries {
             index.add(gateway_key, entry);
         }
@@ -103,13 +125,13 @@ impl GatewayInfoIndex {
 
     #[cfg(test)]
     pub(crate) fn from_entries_for_test(entries: Vec<(String, ListenerEntry)>) -> Self {
-        Self::from_entries(entries)
+        Self::from_entries(None, entries)
     }
 }
 
 /// All listeners of a single Gateway on one port, with O(1) listener_name lookup.
 pub struct GatewayListeners {
-    by_name: HashMap<String, ListenerEntry>,
+    by_name: HashMap<String, (ListenerEntry, Option<ListenerPolicyDigest>)>,
     all: Vec<ListenerEntry>,
     /// Specificity facts for this Gateway's listeners only (per-Gateway scope).
     specificity: HostnameSpecificity,
@@ -126,7 +148,7 @@ impl GatewayListeners {
 
     #[inline]
     pub fn get(&self, listener_name: &str) -> Option<&ListenerEntry> {
-        self.by_name.get(listener_name)
+        self.by_name.get(listener_name).map(|(entry, _)| entry)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &ListenerEntry> {
@@ -146,7 +168,8 @@ impl GatewayListeners {
     fn add(&mut self, entry: ListenerEntry) {
         self.specificity.add(entry.hostname.as_deref());
         if let Some(ref name) = entry.info.listener_name {
-            self.by_name.insert(name.clone(), entry.clone());
+            let policy = ListenerPolicyDigest::from_policy(entry.allowed_routes.as_ref());
+            self.by_name.insert(name.clone(), (entry.clone(), policy));
         }
         self.all.push(entry);
     }
@@ -391,7 +414,7 @@ impl ListenerGatewayInfoStore {
         snap.index
             .get(key)
             .cloned()
-            .unwrap_or_else(|| Arc::new(GatewayInfoIndex::new()))
+            .unwrap_or_else(|| Arc::new(GatewayInfoIndex::new(Some(key.clone()))))
     }
 
     /// Return all listener keys that have at least one registered Gateway/Listener.
@@ -415,7 +438,7 @@ impl ListenerGatewayInfoStore {
                 let gateway_key = entry.info.gateway_key().to_owned();
                 index_map
                     .entry(key)
-                    .or_insert_with(GatewayInfoIndex::new)
+                    .or_insert_with_key(|key| GatewayInfoIndex::new(Some(key.clone())))
                     .add(gateway_key, entry);
             }
         }

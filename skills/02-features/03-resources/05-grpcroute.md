@@ -196,7 +196,7 @@ Key semantics (canonical user doc: [`docs/en/user-guide/grpc-route/delegation.md
 | Parent unreachable from a root / parent at level 5 | Child entry `Accepted=False` / `NotAttached` / `DepthExceeded` |
 | Child sets `spec.hostnames` / invalid parentRefs shape | Every child entry `Accepted=False` / `UnsupportedValue` / `InvalidParentRefs`; route inert |
 | Wildcard (`name: "*"`) resolves to zero children | Valid — no-op, not an error |
-| Unmatched gRPC request at runtime | `UNIMPLEMENTED` (gRPC status code 12), not HTTP 404 |
+| Native gRPC request on a hostname covered by an attached root GRPCRoute, with no matching rule | `UNIMPLEMENTED` (gRPC status code 12) |
 
 Internal processing: [`01-architecture/05-resources/05-grpc-route.md`](../../01-architecture/05-resources/05-grpc-route.md).
 

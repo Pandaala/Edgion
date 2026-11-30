@@ -30,7 +30,7 @@ Only matching declared hostnames contribute precedence. Listener intersection
 must not promote wildcard/hostless Route priority; `deep_match` independently
 enforces the effective intersection. Predicate no-match continues within the
 group and then to broader hostname groups; real errors propagate out of the
-candidate loop. The outer gRPC dispatch keeps its existing error/no-match mapping.
+candidate loop. A matcher error takes the local error path. A native miss checks hostname coverage before HTTPRoute fallback.
 
 Within each group, priority is descending service character count, method
 character count, header count, then oldest route creation time, namespace/name,
@@ -101,18 +101,17 @@ Called inside `pg_request_filter`, attempts to match a gRPC route:
 1. Parse the gRPC path into service / method and store in `ctx.request_info`.
 2. Call `DomainGrpcRouteRules::match_route` to perform matching.
 3. On success: set `ctx.grpc_route_unit` and `ctx.gateway_info`, mark `ctx.is_grpc_route_matched = true`.
-4. On failure: return `Ok(false)` to the request-entry caller; this helper does
-   not decide whether HTTP route matching runs next.
 
-`pg_request_filter` owns the fallback policy. After earlier request-entry gates
-succeed, an unmatched native gRPC request terminates with HTTP 200 and
-`grpc-status: 12` (`UNIMPLEMENTED`) when `has_routes()` reports candidates in the
-current Listener's published gRPC route table. HTTPRoute matching continues when
-that table has no candidates, or for unmatched gRPC-Web requests. A native gRPC
-request rejected by an earlier gate does not reach this route decision; for
-example, a disabled HTTP/2 frontend returns status 13. The request-entry tests
-cover these branches directly; helper-level matcher tests do not establish the
-top-level fallback policy.
+On a route miss or invalid gRPC path, `try_match_grpc_route` returns a
+`GrpcDispatch` outcome for `pg_request_filter`. For native gRPC the helper uses
+the captured publication to determine whether a compiled root GRPCRoute covers
+the request's hostname through an eligible Gateway listener attachment. If so, the Gateway
+returns HTTP 200 with `grpc-status: 12` (`UNIMPLEMENTED`). Otherwise the request
+continues to HTTPRoute matching. Eligibility is independent of the service,
+method and headers, so a call to an unknown method on a covered hostname still
+gets status 12. Unmatched gRPC-Web requests continue to HTTPRoute matching.
+Other matcher errors propagate to the request filter's local error response.
+A disabled HTTP/2 frontend rejects native gRPC with status 13 before routing.
 
 ### handle_grpc_upstream
 
@@ -154,7 +153,7 @@ Specifics:
   tree is reused whenever final keys agree, including full-list and Gateway
   rebuilds. Unchanged cached units keep their runtime/selector Arcs. Discovery
   still scans caches and affected Listener payloads; this is not per-host ranking.
-- Inside `GrpcMatchEngine::match_route`, `deep_match` validates the request hostname against the route's `effective_hostnames`.
+- Known RPC selection and native miss handling consult the same logical-listener grants. Each identifies the permitted Gateway and listener on the physical socket. A current listener policy mismatch invalidates that grant until configuration converges. See the [authorization contract](../../../../docs/en/dev-guide/grpcroute-listener-authorization.md).
 - Listener bucketing matches HTTP: routes with empty `resolved_listeners` are skipped + warned (no broadcast-to-all-ports fallback). Delegation children are the exception: they never have listeners, are routed to the delegation slot path, and do not warn.
 
 ## Delegation (cascading match)

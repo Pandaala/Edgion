@@ -1,15 +1,18 @@
 use crate::backends::{L4BackendRejection, SelectedL4Backend};
 use crate::runtime::matching::route::ResolvedParentRef;
-use crate::runtime::store::listener_gateway_info::format_gateway_key;
+use crate::runtime::store::listener_gateway_info::{format_gateway_key, GatewayInfoIndex};
+use crate::runtime::GatewayInfo;
 use edgion_resources::constants::annotations::edgion::{
     TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_PROBES, TCP_KEEPALIVE_TIME,
 };
 use edgion_resources::resources::common::{ParentReference, TcpKeepaliveConfig};
+use edgion_resources::resources::gateway::RouteListenerGrant;
 use edgion_resources::resources::http_route::RouteParentStatus;
 use edgion_resources::resources::refs::plugin_attachment_fields::StreamPluginAttachment;
 #[cfg(test)]
 use kube::api::ObjectMeta;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Canonical access-log string for an upstream address rejected by the
@@ -217,12 +220,77 @@ pub(crate) fn gateways_from_parent_refs(parent_refs: &[ParentReference], route_n
         .collect()
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct CompiledListenerGrant {
+    pub gateway_key: String,
+    pub grant_index: usize,
+}
+
+/// Validate logical grants against the accepted authored Gateway parents at publication.
+pub(crate) fn compile_listener_grants(
+    accepted_refs: &[ParentReference],
+    route_namespace: &str,
+    projected: &[RouteListenerGrant],
+) -> Vec<CompiledListenerGrant> {
+    projected
+        .iter()
+        .enumerate()
+        .filter(|(_, grant)| {
+            let port = grant
+                .listener_key
+                .as_ref()
+                .rsplit_once('/')
+                .and_then(|(addr, _)| addr.parse::<std::net::SocketAddr>().ok())
+                .map(|addr| i32::from(addr.port()));
+            accepted_refs.iter().any(|parent| {
+                parent.name == grant.gateway_name
+                    && parent.namespace.as_deref().unwrap_or(route_namespace) == grant.gateway_namespace
+                    && parent.port.is_none_or(|required| Some(required) == port)
+                    && parent
+                        .section_name
+                        .as_ref()
+                        .is_none_or(|section| section == &grant.listener_name)
+            })
+        })
+        .filter(|(_, grant)| grant.policy_digest.is_some())
+        .map(|(grant_index, grant)| CompiledListenerGrant {
+            gateway_key: format_gateway_key(&grant.gateway_namespace, &grant.gateway_name),
+            grant_index,
+        })
+        .collect()
+}
+
+/// Match the route's accepted grants against this request's captured physical listener.
+pub(crate) fn match_listener_grants<'a>(
+    compiled_grants: &[CompiledListenerGrant],
+    projected: &[RouteListenerGrant],
+    index: &'a GatewayInfoIndex,
+    hostname: &str,
+) -> Option<&'a Arc<GatewayInfo>> {
+    let key = index.listener_key.as_ref()?;
+    compiled_grants.iter().find_map(|compiled| {
+        let grant = projected.get(compiled.grant_index)?;
+        if &grant.listener_key != key {
+            return None;
+        }
+        let entry = index.granted_listener(
+            &compiled.gateway_key,
+            &grant.listener_name,
+            grant.policy_digest.as_ref()?,
+        )?;
+        if !index.listener_owns_hostname(entry, hostname) {
+            return None;
+        }
+        Some(&entry.info)
+    })
+}
+
 /// Resolve accepted parentRefs into the form the request path consumes.
 ///
 /// Runs on the config-publish path so `check_gateway_listener_match` never has
 /// to build its `GatewayInfoIndex` lookup key per request per route candidate.
 ///
-/// Production HTTP and gRPC config-publication callers pass parentRefs already
+/// Production route-table and policy-publication callers pass parentRefs already
 /// accepted as Gateway references. This function remains a generic mapper and
 /// deliberately does not inspect `kind` or `group` itself.
 ///
@@ -241,26 +309,6 @@ pub(crate) fn resolve_parent_refs(parent_refs: &[ParentReference], route_ns: &st
             }
         })
         .collect()
-}
-
-/// Return the effective hostnames for a route.
-///
-/// Priority:
-/// 1. `resolved` — pre-computed by the controller (intersection with listener)
-/// 2. `spec` — route's own hostname list (fallback for legacy/bootstrap)
-/// 3. `"*"` — wildcard when no hostnames specified
-pub(crate) fn effective_hostnames(resolved: Option<&[String]>, spec: Option<&[String]>) -> Vec<String> {
-    if let Some(r) = resolved {
-        if !r.is_empty() {
-            return r.to_vec();
-        }
-    }
-    if let Some(s) = spec {
-        if !s.is_empty() {
-            return s.to_vec();
-        }
-    }
-    vec!["*".to_string()]
 }
 
 /// Cold stream projection shared by publication inputs and route units.

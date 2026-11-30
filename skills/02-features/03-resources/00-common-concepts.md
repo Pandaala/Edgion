@@ -85,7 +85,7 @@ Unauthorized cross-namespace references set `ref_denied` on the backendRef; the 
 
 ## hostname Intersection
 
-For routes that support hostnames (HTTPRoute, GRPCRoute, TLSRoute), the Controller computes the intersection of the route hostnames and the Gateway Listener hostnames and stores it in `resolved_hostnames`. Only domains in the intersection are actually routed.
+HTTPRoute, GRPCRoute and TLSRoute traffic must match both the route and an eligible listener hostname. HTTPRoute and GRPCRoute preserve each authorized logical listener in their Controller projections so a sibling on the same socket cannot expand the intersection.
 
 ## Status Common Structure
 

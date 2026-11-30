@@ -53,6 +53,12 @@ fn route(name: &str, root: bool, parent: Option<&str>, rule: Value) -> Arc<HTTPR
     }))
     .unwrap();
     if root {
+        route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+            "default",
+            "gw1",
+            "web",
+            listener(),
+        )];
         route.spec.resolved_listeners = Some(vec![listener()]);
     }
     route.spec.resolved_delegation_keys = parent.iter().map(|p| key(p, name)).collect();
@@ -65,26 +71,29 @@ fn delegate_to(target: &str) -> Value {
 }
 
 fn index() -> GatewayInfoIndex {
-    GatewayInfoIndex::from_entries_for_test(vec![(
-        "default/gw1".to_string(),
-        ListenerEntry {
-            port: 8080,
-            info: Arc::new(GatewayInfo::new(
-                Some("default".into()),
-                "gw1".into(),
-                Some("web".into()),
-                None,
-                None,
-                None,
-                Vec::new(),
-                None,
-                None,
-            )),
-            gateway_proof: None,
-            hostname: None,
-            allowed_routes: None,
-        },
-    )])
+    GatewayInfoIndex::from_entries(
+        Some(listener()),
+        vec![(
+            "default/gw1".to_string(),
+            ListenerEntry {
+                port: 8080,
+                info: Arc::new(GatewayInfo::new(
+                    Some("default".into()),
+                    "gw1".into(),
+                    Some("web".into()),
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                )),
+                gateway_proof: None,
+                hostname: None,
+                allowed_routes: None,
+            },
+        )],
+    )
 }
 
 /// Match `path` through a real three-level chain and install the result the

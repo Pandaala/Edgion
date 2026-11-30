@@ -23,12 +23,7 @@ fn query_matchers_read_current_owner_while_entry_and_transport_remain_original()
             allowed_routes: None,
         },
     )]);
-    let parents = Some(Arc::from(vec![ResolvedParentRef {
-        gateway_key: "default/gateway".into(),
-        parent_ns: "default".into(),
-        section_name: Some("web".into()),
-        port: None,
-    }]));
+    let gateway = &index.get("default/gateway", "web").unwrap().info;
     let info = MatchInfo::new(
         "default".into(),
         "route".into(),
@@ -41,7 +36,7 @@ fn query_matchers_read_current_owner_while_entry_and_transport_remain_original()
     let mut ctx = EdgionHttpContext::new();
     ctx.request_query.capture(Some("mode=old".into())).unwrap();
     let matches = |ctx: &EdgionHttpContext| {
-        HttpRouteRuleUnit::deep_match_common(&info, &request, &parents, ctx, &index, &[], &[], true)
+        HttpRouteRuleUnit::deep_match_common(&info, &request, Some(gateway), ctx, &[], &[], true)
             .unwrap()
             .is_some()
     };

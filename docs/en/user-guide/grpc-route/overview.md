@@ -34,6 +34,15 @@ Key fields:
 | `hostnames` | Matches the `:authority` header of requests (exact or wildcard) |
 | `rules` | List of routing rules, each containing matches, filters, and backendRefs |
 
+### Sharing a listener with HTTPRoute
+
+An HTTPRoute for `api.example.com` can forward native gRPC while a GRPCRoute on
+the same listener serves `grpc.example.com`. Calls to `api.example.com` proceed
+to HTTPRoute matching. Calls to `grpc.example.com` use GRPCRoute matching and
+receive `UNIMPLEMENTED` (status 12) if no rule matches the call. A GRPCRoute
+without `hostnames` covers the hostnames allowed by its listener attachment.
+An unmatched gRPC-Web request can use an HTTPRoute even on a hostname covered by a GRPCRoute.
+
 ## Core Concepts
 
 ### ParentRefs

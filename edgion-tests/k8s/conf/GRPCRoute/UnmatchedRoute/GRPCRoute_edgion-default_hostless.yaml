@@ -1,0 +1,25 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: hostless-unmatched
+  namespace: edgion-default
+spec:
+  parentRefs:
+    - name: grpc-unmatched-gateway
+      namespace: edgion-test
+  rules:
+    - matches:
+        - method:
+            type: Exact
+            service: test.TestService
+            method: SayHello
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: x-unmatched-route
+                value: hostless-grpc
+      backendRefs:
+        - name: test-grpc
+          namespace: edgion-test
+          port: 30021

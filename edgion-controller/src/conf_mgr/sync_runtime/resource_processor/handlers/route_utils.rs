@@ -16,7 +16,7 @@ use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
 use edgion_resources::prelude_resources::{EdgionPlugins, Gateway};
 use edgion_resources::resources::common::{ParentReference, RefDenied};
 use edgion_resources::resources::edgion_tls::ResolvedListenerAttachment;
-use edgion_resources::resources::gateway::AllowedRoutes;
+use edgion_resources::resources::gateway::{AllowedRoutes, Listener, ListenerPolicyDigest, RouteListenerGrant};
 use edgion_resources::resources::http_route::RouteParentStatus;
 use edgion_resources::resources::refs::route_fields::{RouteExtensionField, RouteExtensionLookup, RouteFilterSlot};
 use edgion_resources::ResourceKind;
@@ -317,6 +317,16 @@ pub fn listener_allows_route_namespace(
     gateway_ns: &str,
     runtime: &ControllerRuntime,
 ) -> bool {
+    namespace_allowed_by_policy(allowed_routes, route_ns, gateway_ns, runtime, false)
+}
+
+fn namespace_allowed_by_policy(
+    allowed_routes: &Option<AllowedRoutes>,
+    route_ns: &str,
+    gateway_ns: &str,
+    runtime: &ControllerRuntime,
+    require_namespace_for_selector: bool,
+) -> bool {
     let Some(allowed) = allowed_routes else {
         return route_ns == gateway_ns;
     };
@@ -328,13 +338,14 @@ pub fn listener_allows_route_namespace(
         "Same" => route_ns == gateway_ns,
         "Selector" => {
             let Some(selector) = &namespaces.selector else {
-                // Selector mode but no selector specified: per spec, empty selector matches all
-                return true;
+                return false;
             };
             let store = &runtime.namespace_store;
             let Some(ns_labels) = store.get_labels(route_ns) else {
-                // Namespace not found in store (not yet synced or non-K8s mode).
-                // Fall back to Same policy: same-ns is safe, cross-ns is denied.
+                if require_namespace_for_selector {
+                    return false;
+                }
+                // Preserve the non-Kubernetes and other route resolvers' Same fallback.
                 tracing::warn!(
                     route_ns = %route_ns,
                     gateway_ns = %gateway_ns,
@@ -475,124 +486,182 @@ pub fn validate_parent_ref_accepted(
     route_kind: &str,
     runtime: &ControllerRuntime,
 ) -> AcceptedResult {
-    let parent_group = parent_ref.group.as_deref().unwrap_or("gateway.networking.k8s.io");
-    if parent_group != "gateway.networking.k8s.io" {
-        return AcceptedResult {
-            errors: Vec::new(),
-            matched_listeners: Vec::new(),
-            matched_listener_protocols: Vec::new(),
-        };
+    let parent_ns = parent_ref.namespace.as_deref().unwrap_or(route_ns);
+    let gateway = lookup_gateway(parent_ns, &parent_ref.name, runtime);
+    let mut matched_listeners = Vec::new();
+    let mut matched_listener_protocols = Vec::new();
+    let errors = validate_on_gateway(
+        route_ns,
+        parent_ref,
+        route_hostnames,
+        route_kind,
+        runtime,
+        gateway.as_deref(),
+        |listener| {
+            matched_listeners.push(listener.name.clone());
+            matched_listener_protocols.push(listener.protocol.clone());
+        },
+    );
+    AcceptedResult {
+        errors,
+        matched_listeners,
+        matched_listener_protocols,
     }
-    let parent_kind = parent_ref.kind.as_deref().unwrap_or("Gateway");
-    if parent_kind != "Gateway" {
-        return AcceptedResult {
-            errors: Vec::new(),
-            matched_listeners: Vec::new(),
-            matched_listener_protocols: Vec::new(),
-        };
-    }
+}
 
+/// Validate the parent and build serving grants from the same Gateway snapshot.
+pub(super) fn route_parent_grants(
+    route_ns: &str,
+    parent_ref: &ParentReference,
+    hostnames: Option<&Vec<String>>,
+    kind: ResourceKind,
+    runtime: &ControllerRuntime,
+) -> (Vec<AcceptedError>, Vec<RouteListenerGrant>) {
+    let parent_ns = parent_ref.namespace.as_deref().unwrap_or(route_ns);
+    let gateway = serving_gateway(parent_ns, &parent_ref.name, runtime).or_else(|| {
+        runtime
+            .status_identity()
+            .is_none()
+            .then(|| lookup_gateway(parent_ns, &parent_ref.name, runtime))
+            .flatten()
+    });
+    let Some(gateway) = gateway else {
+        return (
+            validate_parent_ref_accepted(route_ns, parent_ref, hostnames, kind.as_str(), runtime).errors,
+            Vec::new(),
+        );
+    };
+    let mut grants = Vec::new();
+    let valid_count = gateway.spec.listeners.as_deref().unwrap_or_default().len()
+        <= edgion_resources::resources::gateway::MAX_GATEWAY_LISTENERS;
+    let errors = validate_on_gateway(
+        route_ns,
+        parent_ref,
+        hostnames,
+        kind.as_str(),
+        runtime,
+        Some(&gateway),
+        |listener| {
+            if valid_count {
+                let Some(policy_digest) = ListenerPolicyDigest::from_policy(listener.allowed_routes.as_ref()) else {
+                    return;
+                };
+                grants.push(RouteListenerGrant {
+                    gateway_namespace: parent_ns.to_owned(),
+                    gateway_name: parent_ref.name.clone(),
+                    listener_name: listener.name.clone(),
+                    listener_key: ListenerKey::new(resolve_listener_addr(&gateway, listener.port), &listener.protocol),
+                    policy_digest: Some(policy_digest),
+                });
+            }
+        },
+    );
+    (errors, grants)
+}
+
+/// Keep the first authorized logical listener in parent order and derive the physical buckets.
+pub(super) fn listener_keys_for_grants(grants: &mut Vec<RouteListenerGrant>) -> Option<Vec<ListenerKey>> {
+    let mut seen = HashSet::new();
+    grants.retain(|grant| {
+        seen.insert((
+            grant.gateway_namespace.clone(),
+            grant.gateway_name.clone(),
+            grant.listener_name.clone(),
+        ))
+    });
+    let mut keys: Vec<_> = grants.iter().map(|grant| grant.listener_key.clone()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    (!keys.is_empty()).then_some(keys)
+}
+
+fn validate_on_gateway(
+    route_ns: &str,
+    parent_ref: &ParentReference,
+    route_hostnames: Option<&Vec<String>>,
+    route_kind: &str,
+    runtime: &ControllerRuntime,
+    gateway: Option<&Gateway>,
+    mut on_accepted: impl FnMut(&Listener),
+) -> Vec<AcceptedError> {
+    if !parent_ref.canonical_identity(Some(route_ns)).is_gateway() {
+        return Vec::new();
+    }
     let parent_ns = parent_ref.namespace.as_deref().unwrap_or(route_ns);
     let parent_name = &parent_ref.name;
 
-    let Some(gateway) = lookup_gateway(parent_ns, parent_name, runtime) else {
-        return AcceptedResult {
-            errors: vec![AcceptedError::ParentNotFound {
-                parent_name: format!("{}/{}", parent_ns, parent_name),
-            }],
-            matched_listeners: Vec::new(),
-            matched_listener_protocols: Vec::new(),
-        };
+    let Some(gateway) = gateway else {
+        return vec![AcceptedError::ParentNotFound {
+            parent_name: format!("{}/{}", parent_ns, parent_name),
+        }];
     };
 
-    let empty_listeners = Vec::new();
-    let listeners = gateway.spec.listeners.as_ref().unwrap_or(&empty_listeners);
-
-    if let Some(section_name) = &parent_ref.section_name {
-        let has_listener = listeners
-            .iter()
-            .any(|l| l.name == *section_name && parent_ref.port.is_none_or(|p| l.port == p));
-        if !has_listener {
-            return AcceptedResult {
-                errors: vec![AcceptedError::NoMatchingParent {
-                    section_name: section_name.clone(),
-                }],
-                matched_listeners: Vec::new(),
-                matched_listener_protocols: Vec::new(),
-            };
+    let require_namespace = matches!(route_kind, "HTTPRoute" | "GRPCRoute") && runtime.status_identity().is_some();
+    let mut matched_parent = false;
+    let mut matched_namespace = false;
+    let mut matched_hostname = false;
+    let mut accepted = false;
+    for listener in gateway.spec.listeners.iter().flatten() {
+        if parent_ref
+            .section_name
+            .as_ref()
+            .is_some_and(|name| name != &listener.name)
+            || parent_ref.port.is_some_and(|port| port != listener.port)
+        {
+            continue;
         }
-    } else if let Some(port) = parent_ref.port {
-        let has_listener = listeners.iter().any(|l| l.port == port);
-        if !has_listener {
-            return AcceptedResult {
-                errors: vec![AcceptedError::NoMatchingParent {
-                    section_name: format!("port:{}", port),
-                }],
-                matched_listeners: Vec::new(),
-                matched_listener_protocols: Vec::new(),
-            };
+        matched_parent = true;
+        if !namespace_allowed_by_policy(
+            &listener.allowed_routes,
+            route_ns,
+            parent_ns,
+            runtime,
+            require_namespace,
+        ) {
+            continue;
         }
-    }
-
-    let matching_listeners: Vec<_> = listeners
-        .iter()
-        .filter(|l| {
-            parent_ref.section_name.as_ref().is_none_or(|sn| l.name == *sn)
-                && parent_ref.port.is_none_or(|p| l.port == p)
-        })
-        .collect();
-
-    let ns_hostname_accepted: Vec<_> = matching_listeners
-        .iter()
-        .filter(|l| listener_allows_route_namespace(&l.allowed_routes, route_ns, parent_ns, runtime))
-        .filter(|l| match route_hostnames {
-            None => true,
-            Some(route_hs) if route_hs.is_empty() => true,
-            Some(route_hs) => match &l.hostname {
-                None => true,
-                Some(listener_hn) => route_hs
+        matched_namespace = true;
+        if let (Some(listener_hostname), Some(hostnames)) = (&listener.hostname, route_hostnames) {
+            if !hostnames.is_empty()
+                && !hostnames
                     .iter()
-                    .any(|route_hn| hostnames_intersect(listener_hn, route_hn)),
-            },
-        })
-        .collect();
-
-    let accepted: Vec<_> = ns_hostname_accepted
-        .iter()
-        .filter(|l| listener_supports_route_kind(l, route_kind))
-        .collect();
-    let accepted_listener_names: Vec<String> = accepted.iter().map(|l| l.name.clone()).collect();
-    let accepted_listener_protocols: Vec<String> = accepted.iter().map(|l| l.protocol.clone()).collect();
-
-    if accepted_listener_names.is_empty() {
-        let ns_allowed = matching_listeners
-            .iter()
-            .any(|l| listener_allows_route_namespace(&l.allowed_routes, route_ns, parent_ns, runtime));
-        let errors = if !ns_allowed {
-            vec![AcceptedError::NotAllowedByListeners {
-                resource_ns: route_ns.to_string(),
-            }]
-        } else if ns_hostname_accepted.is_empty() {
-            vec![AcceptedError::NoMatchingListenerHostname {
-                hostnames: route_hostnames.cloned().unwrap_or_default(),
-            }]
-        } else {
-            vec![AcceptedError::NotAllowedByListenerKind {
-                resource_kind: route_kind.to_string(),
-            }]
-        };
-        return AcceptedResult {
-            errors,
-            matched_listeners: Vec::new(),
-            matched_listener_protocols: Vec::new(),
-        };
+                    .any(|host| hostnames_intersect(listener_hostname, host))
+            {
+                continue;
+            }
+        }
+        matched_hostname = true;
+        if listener_supports_route_kind(listener, route_kind) {
+            on_accepted(listener);
+            accepted = true;
+        }
     }
 
-    AcceptedResult {
-        errors: Vec::new(),
-        matched_listeners: accepted_listener_names,
-        matched_listener_protocols: accepted_listener_protocols,
+    if accepted {
+        return Vec::new();
     }
+    if !matched_parent {
+        let section = parent_ref
+            .section_name
+            .clone()
+            .or_else(|| parent_ref.port.map(|port| format!("port:{port}")));
+        if let Some(section_name) = section {
+            return vec![AcceptedError::NoMatchingParent { section_name }];
+        }
+    }
+    if !matched_namespace {
+        return vec![AcceptedError::NotAllowedByListeners {
+            resource_ns: route_ns.to_owned(),
+        }];
+    }
+    if !matched_hostname {
+        return vec![AcceptedError::NoMatchingListenerHostname {
+            hostnames: route_hostnames.cloned().unwrap_or_default(),
+        }];
+    }
+    vec![AcceptedError::NotAllowedByListenerKind {
+        resource_kind: route_kind.to_owned(),
+    }]
 }
 
 /// Reuse only this controller's exact attachment, retaining condition transition times.
@@ -768,36 +837,6 @@ pub fn lookup_gateway(namespace: &str, name: &str, runtime: &ControllerRuntime) 
     processor.get_raw_any(&key)?.downcast::<Gateway>().ok()
 }
 
-/// Resolve listener keys from parentRefs for per-listener route isolation.
-///
-/// For each parentRef, looks up the referenced Gateway and resolves matching
-/// listeners based on the parentRef's sectionName and/or port fields:
-///
-/// - **sectionName set**: find the listener by name; if port is also set,
-///   validate that the listener's port matches (per Gateway API spec, both
-///   must match when both are specified).
-/// - **port set (no sectionName)**: find all listeners matching the port.
-/// - **neither set**: attach to all listeners of the parent Gateway.
-///
-/// Only includes listeners whose `allowedRoutes` namespace policy permits
-/// the route's namespace (default policy: "Same").
-///
-/// `route_namespace` is the namespace of the route resource itself.
-/// `fallback_namespace` is typically `route.metadata.namespace` and is used
-/// to resolve the Gateway namespace when `parentRef.namespace` is absent.
-pub fn resolve_listener_keys(
-    parent_refs: &[ParentReference],
-    route_namespace: &str,
-    fallback_namespace: Option<&str>,
-    runtime: &ControllerRuntime,
-) -> Vec<ListenerKey> {
-    let (mut keys, _, _) =
-        resolve_listeners_inner(parent_refs, route_namespace, fallback_namespace, runtime, None, false);
-    keys.sort_unstable();
-    keys.dedup();
-    keys
-}
-
 /// Preserve Gateway ownership alongside the local listener key for TCP/UDP
 /// route projection into a dedicated data-plane process.
 pub fn resolve_route_listener_attachments(
@@ -806,7 +845,7 @@ pub fn resolve_route_listener_attachments(
     runtime: &ControllerRuntime,
 ) -> Vec<edgion_resources::resources::common::RouteListenerAttachment> {
     use edgion_resources::resources::common::RouteListenerAttachment;
-    let (_, _, attachments) = resolve_listeners_inner(
+    let (_, attachments) = resolve_listeners_inner(
         parent_refs,
         route_namespace,
         Some(route_namespace),
@@ -839,7 +878,7 @@ pub fn resolve_tls_listener_hostnames(
     if hostnames.is_empty() {
         return Vec::new();
     }
-    let (_, listener_hosts, attachments) =
+    let (listener_hosts, attachments) =
         resolve_listeners_inner(parent_refs, route_namespace, Some(route_namespace), runtime, None, true);
     let mut resolved = Vec::new();
     for (attachment, listener_host) in attachments.into_iter().zip(listener_hosts) {
@@ -877,7 +916,7 @@ pub fn resolve_listener_attachments(
     fallback_namespace: Option<&str>,
     runtime: &ControllerRuntime,
 ) -> Vec<ResolvedListenerAttachment> {
-    let (_, _, mut attachments) = resolve_listeners_inner(
+    let (_, mut attachments) = resolve_listeners_inner(
         parent_refs,
         route_namespace,
         fallback_namespace,
@@ -909,8 +948,7 @@ fn resolve_listeners_inner(
     runtime: &ControllerRuntime,
     attachment_limit: Option<usize>,
     tls_route: bool,
-) -> (Vec<ListenerKey>, Vec<Option<String>>, Vec<ResolvedListenerAttachment>) {
-    let mut listener_keys = Vec::new();
+) -> (Vec<Option<String>>, Vec<ResolvedListenerAttachment>) {
     let mut listener_hostnames: Vec<Option<String>> = Vec::new();
     let mut listener_attachments = Vec::new();
 
@@ -984,7 +1022,6 @@ fn resolve_listeners_inner(
             if listener_allows_route_namespace(&l.allowed_routes, route_namespace, gw_ns, runtime) {
                 let addr = resolve_listener_addr(&gateway, l.port);
                 let listener_key = ListenerKey::new(addr, &l.protocol);
-                listener_keys.push(listener_key.clone());
                 listener_hostnames.push(l.hostname.clone());
                 listener_attachments.push(ResolvedListenerAttachment {
                     gateway_namespace: gw_ns.to_string(),
@@ -1018,7 +1055,7 @@ fn resolve_listeners_inner(
         }
     }
 
-    (listener_keys, listener_hostnames, listener_attachments)
+    (listener_hostnames, listener_attachments)
 }
 
 /// Project one TLS attachment; an unrestricted listener preserves the route names.

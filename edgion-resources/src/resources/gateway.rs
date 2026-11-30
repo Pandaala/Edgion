@@ -22,6 +22,52 @@ use super::refs::ReferenceError;
 pub const MAX_GATEWAY_LISTENERS: usize = 64;
 pub const MAX_GATEWAY_FRONTEND_PER_PORT: usize = 64;
 
+/// One logical listener that accepted a Gateway parent reference.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteListenerGrant {
+    pub gateway_namespace: String,
+    pub gateway_name: String,
+    pub listener_name: String,
+    pub listener_key: crate::ListenerKey,
+    /// A missing proof never authorizes dispatch, including for default policies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_digest: Option<ListenerPolicyDigest>,
+}
+
+/// SHA-256 of the listener namespace/kind policy, encoded as 64 hex digits on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct ListenerPolicyDigest([u8; 32]);
+
+impl ListenerPolicyDigest {
+    pub fn from_policy(policy: Option<&AllowedRoutes>) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+
+        let mut value = serde_json::to_value(policy).ok()?;
+        value.sort_all_objects();
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &value).ok()?;
+        Some(Self(hash.finalize().into()))
+    }
+}
+
+impl From<ListenerPolicyDigest> for String {
+    fn from(digest: ListenerPolicyDigest) -> Self {
+        hex::encode(digest.0)
+    }
+}
+
+impl TryFrom<String> for ListenerPolicyDigest {
+    type Error = hex::FromHexError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let mut bytes = [0; 32];
+        hex::decode_to_slice(value, &mut bytes)?;
+        Ok(Self(bytes))
+    }
+}
+
 /// Gateway defines a network gateway
 #[derive(CustomResource, Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[kube(

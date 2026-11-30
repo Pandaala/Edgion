@@ -133,8 +133,8 @@ spec:
 `grpc-backtrack-parent` fixture 中，`test.TestService/StreamNumbers` 进入只服务
 `SayHello` 的 `backtrack-child`，未命中后由父路由自己的兜底规则服务。每个被委派的
 子树每次调用最多进入一次，由第一个进入的路径决定其结果，参见
-[HTTPRoute 的这一限制](../http-route/delegation.md)。没有任何路由命中的调用仍返回
-`UNIMPLEMENTED`（gRPC 状态码 12）。
+[HTTPRoute 的这一限制](../http-route/delegation.md)。如果已绑定的根 GRPCRoute 覆盖此次原生 gRPC
+调用的主机名，且所有候选规则均未命中，则返回 `UNIMPLEMENTED`（gRPC 状态码 12）。
 
 ## 继承
 

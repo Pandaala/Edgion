@@ -27,4 +27,5 @@ pub use routes_mgr::{
 };
 
 // Export integration interface for the HTTP pipeline to call.
-pub use integration::{handle_grpc_upstream, is_grpc_protocol, try_match_grpc_route};
+pub use integration::{handle_grpc_upstream, is_grpc_protocol};
+pub(crate) use integration::{try_match_grpc_route, GrpcDispatch};

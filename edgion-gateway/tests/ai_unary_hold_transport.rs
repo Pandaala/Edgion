@@ -379,6 +379,8 @@ fn publish(port: u16, origin: u16) {
         backends.insert(format!("default/{name}"), Arc::new(backend));
     }
     edgion_gateway::ai::create_edgion_backend_handler().full_set(&backends);
+    let default_listener_policy =
+        edgion_resources::resources::gateway::ListenerPolicyDigest::from_policy(None).unwrap();
     let mut routes = HashMap::new();
     for (name, backend_name) in [
         ("anthropic", "anthropic"),
@@ -388,7 +390,7 @@ fn publish(port: u16, origin: u16) {
         ("anthropic-bandwidth", "anthropic"),
     ] {
         let parent = json!({"name":"unary-wire"});
-        let mut route:HTTPRoute=serde_json::from_value(json!({"metadata":{"name":name,"namespace":"default"},"spec":{"parentRefs":[parent.clone()],"hostnames":[format!("{name}.example.com")],"resolvedListeners":[format!("0.0.0.0:{port}/HTTP")],"resolvedStatusController":"edgion.io/gateway-controller","currentStatus":{"parents":[{"parentRef":parent,"controllerName":"edgion.io/gateway-controller","conditions":[accepted()]}]},"rules":[{"resolvedTerminalRouteUid":format!("HTTPRoute/default/{name}"),"resolvedTerminalRuleIdentity":"index:0","resolvedAiAdmission":{"backends":[{"kind":"edgionBackend","provider":"OpenAICompatible","hasCredentialTpm":false,"specValid":true,"canonicalModels":["claude-fixture"]}]},"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"wire-ai"}}],"backendRefs":[{"group":"edgion.io","kind":"EdgionBackend","name":backend_name}]}]}})).unwrap();
+        let mut route:HTTPRoute=serde_json::from_value(json!({"metadata":{"name":name,"namespace":"default"},"spec":{"parentRefs":[parent.clone()],"hostnames":[format!("{name}.example.com")],"resolvedListeners":[format!("0.0.0.0:{port}/HTTP")],"resolvedListenerGrants":[{"gatewayNamespace":"default","gatewayName":"unary-wire","listenerName":"http","listenerKey":format!("0.0.0.0:{port}/HTTP"),"policyDigest":default_listener_policy}],"resolvedStatusController":"edgion.io/gateway-controller","currentStatus":{"parents":[{"parentRef":parent,"controllerName":"edgion.io/gateway-controller","conditions":[accepted()]}]},"rules":[{"resolvedTerminalRouteUid":format!("HTTPRoute/default/{name}"),"resolvedTerminalRuleIdentity":"index:0","resolvedAiAdmission":{"backends":[{"kind":"edgionBackend","provider":"OpenAICompatible","hasCredentialTpm":false,"specValid":true,"canonicalModels":["claude-fixture"]}]},"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"wire-ai"}}],"backendRefs":[{"group":"edgion.io","kind":"EdgionBackend","name":backend_name}]}]}})).unwrap();
         let rule = &mut route.spec.rules.as_mut().unwrap()[0];
         if let Some(edgion_resources::resources::http_route_ai_admission::ResolvedForwardingTarget::EdgionBackend {
             provider,
@@ -425,7 +427,7 @@ fn publish(port: u16, origin: u16) {
     coordinator.replace_services(&HashMap::from([("default/ordinary".into(), Arc::new(service))]));
     coordinator.replace_endpoint_slices(&HashMap::from([("default/ordinary-slice".into(), Arc::new(slice))]));
     let parent = json!({"name":"unary-wire"});
-    let mut ordinary:HTTPRoute=serde_json::from_value(json!({"metadata":{"name":"ordinary","namespace":"default"},"spec":{"parentRefs":[parent.clone()],"hostnames":["ordinary.example.com"],"resolvedListeners":[format!("0.0.0.0:{port}/HTTP")],"resolvedStatusController":"edgion.io/gateway-controller","currentStatus":{"parents":[{"parentRef":parent,"controllerName":"edgion.io/gateway-controller","conditions":[accepted()]}]},"rules":[{"backendRefs":[{"name":"ordinary","port":origin}]}]}})).unwrap();
+    let mut ordinary:HTTPRoute=serde_json::from_value(json!({"metadata":{"name":"ordinary","namespace":"default"},"spec":{"parentRefs":[parent.clone()],"hostnames":["ordinary.example.com"],"resolvedListeners":[format!("0.0.0.0:{port}/HTTP")],"resolvedListenerGrants":[{"gatewayNamespace":"default","gatewayName":"unary-wire","listenerName":"http","listenerKey":format!("0.0.0.0:{port}/HTTP"),"policyDigest":default_listener_policy}],"resolvedStatusController":"edgion.io/gateway-controller","currentStatus":{"parents":[{"parentRef":parent,"controllerName":"edgion.io/gateway-controller","conditions":[accepted()]}]},"rules":[{"backendRefs":[{"name":"ordinary","port":origin}]}]}})).unwrap();
     ordinary.pre_parse();
     routes.insert("default/ordinary".into(), Arc::new(ordinary));
     edgion_gateway::routes::http::create_route_manager_handler().full_set(&routes);

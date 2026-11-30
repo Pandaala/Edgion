@@ -21,9 +21,6 @@
     "hostnames": [
       "grpc.example.com"
     ],
-    "resolvedHostnames": [
-      "grpc.example.com"
-    ],
     "rules": [
       {
         "name": "primary",

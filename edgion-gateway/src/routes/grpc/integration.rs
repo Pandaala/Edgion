@@ -24,17 +24,21 @@ pub fn is_grpc_protocol(ctx: &EdgionHttpContext) -> bool {
         .unwrap_or(false)
 }
 
-/// Try to match a gRPC route against the global gRPC route table.
-///
-/// Returns `Ok(true)` on a match, `Ok(false)` when no gRPC route matched, or `Err` on error.
-/// The request-entry caller decides whether an unmatched request may continue to HTTP routing.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum GrpcDispatch {
+    Matched,
+    Unimplemented,
+    TryHttp,
+}
+
+/// Match and install the route using the request's captured listener publication.
 #[inline]
-pub async fn try_match_grpc_route(
+pub(crate) fn try_match_grpc_route(
     grpc_routes: &Arc<crate::routes::grpc::DomainGrpcRouteRules>,
     session: &mut Session,
     ctx: &mut EdgionHttpContext,
     index: &GatewayInfoIndex,
-) -> Result<bool, EdError> {
+) -> Result<GrpcDispatch, EdError> {
     if let Some((service, method)) = super::match_engine::grpc_path_parts(&ctx.request_info.normalized_current_path) {
         ctx.request_info
             .set_grpc_method(service.to_string(), method.to_string());
@@ -48,9 +52,23 @@ pub async fn try_match_grpc_route(
             ctx.gateway_info = Some(result.matched_gateway);
             ctx.delegated = result.delegated;
             ctx.is_grpc_route_matched = true;
-            Ok(true)
+            Ok(GrpcDispatch::Matched)
         }
-        Err(_) => Ok(false),
+        Err(EdError::RouteNotFound() | EdError::InvalidGrpcPath(_)) => {
+            let native = ctx.request_info.discover_protocol == Some("grpc");
+            if native
+                && grpc_routes
+                    .grpc_routes
+                    .match_engine
+                    .as_ref()
+                    .is_some_and(|engine| engine.covers_host(&ctx.request_info.hostname, index))
+            {
+                Ok(GrpcDispatch::Unimplemented)
+            } else {
+                Ok(GrpcDispatch::TryHttp)
+            }
+        }
+        Err(error) => Err(error),
     }
 }
 

@@ -68,10 +68,7 @@ Apply replaces all prior dependencies and requeues dropped policy keys.
 0. **Replace ReferenceGrant dependencies and mark denials**: clear the prior CrossNsRefManager set once at parse entry. Before every ReferenceGrant store read, register the target namespace under the Route owner; this applies to ordinary backendRefs and RequestMirror. Mark `ref_denied` on `spec.rules`. Clear any authored `resolved_delegation_keys` (controller-owned). Then sync the participants-only `DelegationGraph` (`http_route_delegation_graph`, `delegation_graph.rs`) from this route's own facts (`route_delegation.rs::http_delegation_facts`): parentRef shape, delegating targets with their standard-filter masks, declared parents, root flag. An ordinary route costs one participant probe. A non-inert child gets `resolved_delegation_keys` = its confirmed keys (≤6). The returned requeue set (target children, declared parents, level dependents) goes through the workqueue. See [Delegation (cascading match)](#delegation-cascading-match).
 1. **Complete cross-namespace reference collection**: idempotently add all authored target namespaces to CrossNsRefManager without another clear, preserving dependencies installed before authorization reads
 2. **Register Service references**: register all Service-typed backendRefs into ServiceRefManager so that Service changes automatically requeue the route
-3. **Clear and recompute resolved_listeners**: from parentRef, resolve the target Listener's address and protocol, producing `Vec<ListenerKey>` (formatted `"{addr}/{protocol}"`) for per-listener route isolation on the Gateway side. Resolution logic is shared via `resolve_listener_keys()` (used by 6 handlers in `handlers/route_utils.rs`):
-   - Always look up the Gateway to obtain address and protocol (the parentRef.port-only fast path no longer exists)
-   - When sectionName + port are both present, validate consistency between them
-   - If neither is specified → use all of the Gateway's Listeners (subject to the allowedRoutes namespace check)
+3. **Clear listener projections**. Register authored Gateway parents before reading attachment inputs so concurrent Gateway and Namespace changes can requeue the route.
 4. **Resolve resolved_hostnames**: compute the intersection of the route's hostnames with the Gateway Listener's hostnames
 5. (ReferenceGrant `ref_denied` marking happens in step 0 — see above)
 
@@ -133,7 +130,7 @@ review knowledge: [cascading match (ISSUE-010)](../../04-review/routing/regressi
 
 ### update_status
 
-Generate an independent RouteParentStatus for each parentRef:
+Generate an independent RouteParentStatus for each parentRef. For an accepted Gateway parent, collect all eligible logical listeners from the same published Gateway snapshot. Deduplicate overlapping parent references and derive physical listener buckets from the grants. Namespace label changes requeue HTTPRoutes attached to Gateways with namespace selectors.
 - `Accepted`: validates whether the Gateway/Listener corresponding to parentRef exists and admits this route (non-empty hostname intersection, namespace policy permits). Only `kind: Gateway` parentRefs enter this path
 - `ResolvedRefs`: canonical effective target views validate Service/EdgionBackend identity and existence. Invalid references map through the existing `InvalidKind` reason. Valid denied terminals retain `RefNotPermitted` without an existence read. Valid delegation selectors are excluded from terminal existence reads. For named delegation targets, `parent_named_target_errors` reports a missing child as `BackendNotFound` and an existing child that does not declare this parent as `RefNotPermitted`; wildcard targets never report.
 - `PartiallyInvalid`: own invalid rules only, including malformed delegating rules and delegating rules carrying a backend-selecting plugin. Child-caused problems never appear on the parent
@@ -215,7 +212,7 @@ the root-matched Gateway's plugin scope (`DelegatedMatch::ext_refs`); see the
 HTTPRoute's ConfHandler implements route compilation and registration:
 
 0. **Rules and delegation children**: compiles `spec.rules` minus `invalid_rule_indices`. A delegation child (`delegation_build.rs::is_delegation_child`: all parentRefs are HTTPRoute refs) has no `resolved_listeners`; it is not bucketed by listener and is routed to the delegation slot path instead. Its accepted keys are `child_accepted_keys`: Controller-resolved keys, locally re-checked against the child's own parentRefs and shape (`accept_child_keys`), and kept only for parentRef entries with a current `Accepted=True` status. Child units are compiled once (own namespace, no hostname, no listener check; leaf metric handles and plugin scopes prebuilt for every Gateway in the process) and `Arc`-shared into the subtrees of their ≤6 keys. A delegating rule unit obtains its `Arc<DelegationSlot>` at compile time from the global per-kind `DelegationSlotTable`
-1. **parentRef filtering**: require a nonempty processed Controller stamp and a current owned parent status with `Accepted=True`; missing or stale status admits no parent
+1. **parentRef filtering**: require a nonempty processed Controller stamp and a current owned parent status with `Accepted=True`. A logical listener grant must also match the live Gateway, listener name, physical key and policy for the request to use that attachment
 2. **Per-listener route management**: based on resolved_listeners, register route rules into the `HttpRouteManager` of the corresponding `ListenerKey`
 3. **Domain route table**: each physical Listener maintains authored hostname groups; only omitted/empty hostname lists create a separate internal catch-all. Both planes reject a bare `*` or any other invalid hostname entry for the complete Route.
 4. **Multi-level match engine**:

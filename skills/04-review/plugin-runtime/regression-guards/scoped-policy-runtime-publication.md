@@ -68,7 +68,8 @@ The physical HTTP proxy retains its original HTTP and GRPC manager Arcs solely
 as construction identities. Each family accessor compares that stable identity
 with its captured Weak token and returns either the captured table or the cold
 empty table for that family. It never reloads a manager table. gRPC matching and
-`has_routes()` use the same gated table, so an inaccessible recreated gRPC manager
+the hostname eligibility check on a native gRPC miss use the same gated table,
+so an inaccessible recreated gRPC manager
 cannot suppress surviving HTTP fallback. Ordinary updates keep manager identity;
 old captured requests may finish. Retirement of one family does not hide the
 other. This preserves existing manager reachability, not arbitrary EGC/UID

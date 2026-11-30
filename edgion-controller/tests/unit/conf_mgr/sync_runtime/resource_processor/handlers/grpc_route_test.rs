@@ -13,6 +13,78 @@ fn find_controller_invalid_rule_indices(
 }
 
 #[tokio::test]
+async fn sectionless_root_grants_follow_namespace_labels_on_shared_listener() {
+    use super::super::GatewayHandler;
+    use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, ResourceProcessor};
+    use edgion_resources::Gateway;
+
+    let runtime = Arc::new(ControllerRuntime::default());
+    let gateways = Arc::new(ResourceProcessor::<Gateway>::new(
+        "Gateway",
+        16,
+        Arc::new(GatewayHandler::new(None, None)),
+        runtime.clone(),
+    ));
+    let raw = Arc::new(LocalRawStore::new());
+    gateways.set_raw_store(raw.clone());
+    runtime.processor_registry.register(gateways);
+    raw.upsert("infra/gateway".into(), Arc::new(serde_json::from_value(json!({
+        "metadata": {"namespace": "infra", "name": "gateway"},
+        "spec": {"gatewayClassName": "edgion", "listeners":[
+            {"name":"named","port":80,"protocol":"HTTP","hostname":"api.example.com","allowedRoutes":{"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":"blue"}}}}},
+            {"name":"catchall","port":80,"protocol":"HTTP","allowedRoutes":{"namespaces":{"from":"Same"}}}
+        ]}
+    })).unwrap()));
+    let ctx = HandlerContext::new(None, None, Default::default(), 3, 20, runtime.clone());
+    let handler = GrpcRouteHandler::default();
+    let mut route: GRPCRoute = serde_json::from_value(json!({
+        "metadata": {"namespace":"apps","name":"grpc"},
+        "spec": {"parentRefs":[{"name":"gateway","namespace":"infra"}],"rules":[{}],
+            "resolvedListenerGrants":[{"gatewayNamespace":"infra","gatewayName":"gateway","listenerName":"catchall","listenerKey":"0.0.0.0:80/HTTP","policyDigest":"00".repeat(32)}]}
+    })).unwrap();
+    for team in ["blue", "red", "blue"] {
+        runtime
+            .namespace_store
+            .upsert(serde_json::from_value(json!({"metadata":{"name":"apps","labels":{"team":team}}})).unwrap());
+        let ProcessResult::Continue(mut parsed) = handler.parse(route, &ctx).await else {
+            panic!("route parse")
+        };
+        assert_eq!(
+            runtime.gateway_route_index.get_routes_for_gateway("infra/gateway"),
+            vec![(ResourceKind::GRPCRoute, "apps/grpc".into())],
+            "a Namespace refresh must find the route before it computes or publishes grants"
+        );
+        assert!(parsed.spec.resolved_listener_grants.is_empty());
+        handler.update_status(&mut parsed, &ctx, &[]);
+        let active = team == "blue";
+        assert_eq!(parsed.spec.resolved_listeners.is_some(), active);
+        let grants = &parsed.spec.resolved_listener_grants;
+        assert_eq!(grants.len(), usize::from(active));
+        if let Some(grant) = grants.first() {
+            assert_eq!(
+                (&*grant.gateway_namespace, &*grant.gateway_name, &*grant.listener_name),
+                ("infra", "gateway", "named")
+            );
+            assert_eq!(grant.listener_key.0, "0.0.0.0:80/HTTP");
+            assert!(grant.policy_digest.is_some());
+        }
+        let parents = &parsed.status.as_ref().unwrap().parents;
+        assert_eq!(parents.len(), 1);
+        assert!(parents[0].parent_ref.section_name.is_none());
+        assert_eq!(
+            parents[0]
+                .conditions
+                .iter()
+                .find(|c| c.type_ == "Accepted")
+                .unwrap()
+                .status,
+            if active { "True" } else { "False" }
+        );
+        route = parsed;
+    }
+}
+
+#[tokio::test]
 async fn hostname_validation_clears_stale_attachments_and_recovers() {
     use super::super::GatewayHandler;
     use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, ResourceProcessor};
@@ -81,7 +153,7 @@ async fn hostname_validation_clears_stale_attachments_and_recovers() {
         assert_eq!(condition.status, if accepted { "True" } else { "False" });
         assert_eq!(condition.reason, if accepted { "Accepted" } else { "UnsupportedValue" });
         assert_eq!(parsed.spec.resolved_listeners.is_some(), accepted);
-        assert_eq!(parsed.spec.resolved_hostnames.is_some(), accepted);
+        assert_eq!(!parsed.spec.resolved_listener_grants.is_empty(), accepted);
         if !accepted {
             assert!(parsed
                 .metadata
@@ -106,7 +178,7 @@ async fn hostname_validation_clears_stale_attachments_and_recovers() {
     };
     handler.update_status(&mut parsed, &ctx, &[]);
     assert!(parsed.spec.resolved_listeners.is_none());
-    assert!(parsed.spec.resolved_hostnames.is_none());
+    assert!(parsed.spec.resolved_listener_grants.is_empty());
     assert_eq!(
         runtime
             .attached_route_tracker

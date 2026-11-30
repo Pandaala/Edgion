@@ -36,6 +36,7 @@ fn route_with_parent(gw_name: &str) -> HTTPRoute {
             }]),
             hostnames: None,
             resolved_hostnames: None,
+            resolved_listener_grants: Vec::new(),
             resolved_listeners: None,
             invalid_rule_indices: None,
             rules: None,

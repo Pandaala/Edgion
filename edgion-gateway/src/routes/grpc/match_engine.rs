@@ -9,7 +9,7 @@ use edgion_algo::matcher::radix_hostname::{
 use edgion_resources::err::EdError;
 use edgion_resources::resources::grpc_route::CompiledGrpcMethodMatch;
 use pingora_proxy::Session;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// A gRPC route match. `route_unit` is always the leaf; a delegated chain's
@@ -40,6 +40,8 @@ struct GrpcServiceCandidates {
 /// ascending ranks into GrpcMatchEngine::routes.
 #[derive(Default)]
 struct GrpcCandidateIndex {
+    /// One unit per root resource, independent of service, method and headers.
+    root_ranks: Vec<usize>,
     services: HashMap<String, GrpcServiceCandidates>,
     methods: HashMap<String, Vec<usize>>,
     regex: Vec<usize>,
@@ -158,7 +160,10 @@ impl GrpcMatchEngine {
         let routes: Vec<_> = ranked.into_iter().map(|(_, _, route)| route).collect();
         let mut groups: HashMap<RadixHostnamePattern, GrpcCandidateIndex> = HashMap::new();
         let mut catch_all = GrpcCandidateIndex::default();
+        let mut indexed_roots = HashSet::new();
         for (rank, route) in routes.iter().enumerate() {
+            let first_root_unit =
+                !route.route_info.grants.is_empty() && indexed_roots.insert(route.resource_key.as_str());
             // Listener intersection may narrow a wildcard Route to an exact
             // hostname, but must not promote its precedence over an exact Route.
             // Borrow the authored names; deep_match still enforces the resolved
@@ -170,11 +175,18 @@ impl GrpcMatchEngine {
                 .unwrap_or(&[]);
             if hostnames.is_empty() {
                 catch_all.insert(rank, route);
+                if first_root_unit {
+                    catch_all.root_ranks.push(rank);
+                }
             }
             for hostname in hostnames {
                 let pattern =
                     RadixHostnamePattern::parse(hostname).expect("ranked routes passed whole-list hostname validation");
-                groups.entry(pattern).or_default().insert(rank, route);
+                let group = groups.entry(pattern).or_default();
+                group.insert(rank, route);
+                if first_root_unit && group.root_ranks.last() != Some(&rank) {
+                    group.root_ranks.push(rank);
+                }
             }
         }
         let groups: HashMap<RadixHostnamePattern, Arc<GrpcCandidateIndex>> = groups
@@ -269,18 +281,27 @@ impl GrpcMatchEngine {
     ) -> Result<Option<(&Arc<GrpcRouteRuleUnit>, T)>, EdError> {
         // A non-DNS authority cannot hit a named group. Existing HTTP authority
         // validation and the separately authored hostless group remain in charge.
-        for group in (!self.hosts.is_empty())
-            .then(|| RadixHostnameQuery::new(hostname).ok())
-            .flatten()
-            .into_iter()
-            .flat_map(|query| self.hosts.matching_values(query))
-            .chain(std::iter::once(&self.catch_all))
-        {
+        for group in self.hostname_groups(hostname) {
             if let Some(hit) = self.select_in(group, service, method, &mut deep_match)? {
                 return Ok(Some(hit));
             }
         }
         Ok(None)
+    }
+
+    fn hostname_groups<'a>(&'a self, hostname: &'a str) -> impl Iterator<Item = &'a GrpcCandidateIndex> {
+        (!self.hosts.is_empty())
+            .then(|| RadixHostnameQuery::new(hostname).ok())
+            .flatten()
+            .into_iter()
+            .flat_map(|query| self.hosts.matching_values(query))
+            .chain(std::iter::once(&self.catch_all))
+    }
+
+    pub(super) fn covers_host(&self, hostname: &str, index: &GatewayInfoIndex) -> bool {
+        self.hostname_groups(hostname)
+            .flat_map(|group| &group.root_ranks)
+            .any(|&rank| self.routes[rank].gateway_for_host(index, hostname).is_some())
     }
 
     /// Candidate loop of one hostname group, in precomputed rank order.

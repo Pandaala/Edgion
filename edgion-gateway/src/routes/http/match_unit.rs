@@ -3,8 +3,8 @@ use crate::backends::runtime::{CompiledBackendTarget, CompiledServiceTarget};
 use crate::ctx::EdgionHttpContext;
 use crate::lb::BackendSelector;
 use crate::plugins::PluginRuntime;
+use crate::routes::common::{match_listener_grants, CompiledListenerGrant};
 use crate::routes::delegation::{DelegatedMatch, DelegationSlot};
-use crate::runtime::matching::route::{check_gateway_listener_match, ResolvedParentRef};
 use crate::runtime::store::listener_gateway_info::GatewayInfoIndex;
 use crate::runtime::GatewayInfo;
 use crate::MatchInfo;
@@ -189,10 +189,9 @@ pub struct HttpRouteRuleUnit {
     pub route: Option<Arc<HTTPRoute>>,
     /// Compiled regex for path matching (only for RegularExpression path type)
     pub path_regex: Option<Regex>,
-    /// Parent references for sectionName matching, with their
-    /// `GatewayInfoIndex` lookup keys resolved at snapshot build time.
+    /// Authorized logical listeners with their Gateway lookup keys compiled at publication.
     /// `Arc`-shared across every match-item unit of the same route.
-    pub parent_refs: Option<Arc<[ResolvedParentRef]>>,
+    pub(crate) listener_grants: Option<Arc<[CompiledListenerGrant]>>,
     /// Pre-compiled regexes for header RegularExpression matchers (aligned with headers vec).
     /// `Regex` is internally Arc-like; the surrounding `HttpRouteRuleUnit` is shared via
     /// outer `Arc<HttpRouteRuleUnit>`, so no extra `Arc` wrapper is needed.
@@ -462,12 +461,24 @@ impl HttpRouteRuleUnit {
         Self::deep_match_common(
             &self.matched_info,
             req_header,
-            &self.parent_refs,
+            self.gateway_for_host(index, &ctx.request_info.hostname),
             ctx,
-            index,
             &self.compiled_header_regexes,
             &self.compiled_query_regexes,
             self.has_query_matchers,
+        )
+    }
+
+    pub(crate) fn gateway_for_host<'a>(
+        &self,
+        index: &'a GatewayInfoIndex,
+        hostname: &str,
+    ) -> Option<&'a Arc<GatewayInfo>> {
+        match_listener_grants(
+            self.listener_grants.as_deref()?,
+            &self.route.as_ref()?.spec.resolved_listener_grants,
+            index,
+            hostname,
         )
     }
 
@@ -561,13 +572,11 @@ impl HttpRouteRuleUnit {
     /// Common deep match logic for checking Gateway/sectionName, method, headers, and query parameters.
     ///
     /// Returns `Some(GatewayInfo)` of the matched gateway on success, `None` on failure.
-    #[allow(clippy::too_many_arguments)] // all 8 params are distinct match-time inputs; a context struct would add indirection
     pub(crate) fn deep_match_common(
         matched_info: &MatchInfo,
         req_header: &pingora_http::RequestHeader,
-        parent_refs: &Option<Arc<[ResolvedParentRef]>>,
+        gateway: Option<&Arc<GatewayInfo>>,
         ctx: &EdgionHttpContext,
-        index: &GatewayInfoIndex,
         compiled_header_regexes: &[Option<Regex>],
         compiled_query_regexes: &[Option<Regex>],
         has_query_matchers: bool,
@@ -576,18 +585,7 @@ impl HttpRouteRuleUnit {
         let match_item = &matched_info.m;
 
         // 0. Check Gateway/Listener constraints (sectionName + hostname isolation)
-        let matched_gi = if let Some(ref parent_refs) = parent_refs {
-            match check_gateway_listener_match(
-                parent_refs,
-                index,
-                &ctx.request_info.hostname,
-                &matched_info.rsc.ns,
-                "HTTPRoute",
-            ) {
-                Some(gi) => gi,
-                None => return Ok(None),
-            }
-        } else {
+        let Some(matched_gi) = gateway else {
             return Ok(None);
         };
 

@@ -423,3 +423,39 @@ fn http_service_declaration_normalizes_only_effective_service_inputs() {
     );
     assert!(declaration("TCP", "true", "443", "true").is_none());
 }
+
+#[test]
+fn route_listener_grants_do_not_repeat_the_policy_on_the_wire() {
+    use serde_json::json;
+
+    let values: Vec<_> = (0..8192).map(|n| format!("team-{n:05}")).collect();
+    let policy: AllowedRoutes = serde_json::from_value(json!({
+        "namespaces": {"from":"Selector","selector":{"matchExpressions":[{"key":"team","operator":"In","values":values}]}}
+    })).unwrap();
+    assert!(serde_json::to_vec(&policy).unwrap().len() > 64 * 1024);
+    let grant = |policy| RouteListenerGrant {
+        gateway_namespace: "infra".into(),
+        gateway_name: "public".into(),
+        listener_name: "web".into(),
+        listener_key: crate::ListenerKey("0.0.0.0:443/HTTPS".into()),
+        policy_digest: ListenerPolicyDigest::from_policy(policy),
+    };
+    let default = serde_json::to_value(grant(None)).unwrap();
+    let large = serde_json::to_value(grant(Some(&policy))).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&default).unwrap().len(),
+        serde_json::to_vec(&large).unwrap().len()
+    );
+    assert_eq!(large["policyDigest"].as_str().unwrap().len(), 64);
+    assert_ne!(large["policyDigest"], default["policyDigest"]);
+    assert!(large.get("allowedRoutes").is_none());
+    assert_eq!(
+        serde_json::from_value::<RouteListenerGrant>(large.clone()).unwrap(),
+        grant(Some(&policy))
+    );
+    for invalid in ["", "1234", &"z".repeat(64)] {
+        let mut invalid_grant = large.clone();
+        invalid_grant["policyDigest"] = json!(invalid);
+        assert!(serde_json::from_value::<RouteListenerGrant>(invalid_grant).is_err());
+    }
+}

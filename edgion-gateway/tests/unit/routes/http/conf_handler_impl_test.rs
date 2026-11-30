@@ -39,6 +39,17 @@ async fn compiled_http_parent_ports_select_the_matching_gateway_on_shared_listen
     );
     route.pre_parse();
     route.spec.current_status = None;
+    route.spec.resolved_listener_grants = [(8080, "a"), (8081, "b")]
+        .into_iter()
+        .map(|(port, name)| {
+            crate::test_current_status::listener_grant(
+                "default",
+                name,
+                &format!("http-{port}"),
+                ListenerKey::new(format!("0.0.0.0:{port}").parse().unwrap(), "HTTP"),
+            )
+        })
+        .collect();
     let mut route = crate::test_current_status::processed(route);
     route.pre_parse();
     let rules = parse_http_routes_to_domain_rules(
@@ -701,9 +712,8 @@ fn duplicate_headers_compile_and_deep_match_the_same_canonical_vector() {
                             HttpRouteRuleUnit::deep_match_common(
                                 &unit.matched_info,
                                 &request,
-                                &unit.parent_refs,
+                                unit.gateway_for_host(&index, &ctx.request_info.hostname),
                                 &ctx,
-                                &index,
                                 &unit.compiled_header_regexes,
                                 &unit.compiled_query_regexes,
                                 unit.has_query_matchers,
@@ -1286,14 +1296,19 @@ fn domain_unit_paths(domain_rules: &DomainRouteRulesMap, hostname: &str) -> Vec<
         .unwrap_or_default()
 }
 
-/// Build-site wiring: the units a real HTTPRoute compiles to must carry the
-/// key the request path would have derived inline, i.e. the route's own
-/// namespace must reach `resolve_parent_refs`.
-///
-/// The unit tests for `resolve_parent_refs` and `check_gateway_listener_match`
-/// each cover one half in isolation; only this test would fail if the build
-/// site ever passed the wrong string (the route's *name*, a listener name, a
-/// parent's namespace) as the fallback.
+#[test]
+fn accepted_parent_without_grants_cannot_publish_a_root_http_route() {
+    let mut route = build_route_with_two_rules("route-ns", "no-grants");
+    route.spec.resolved_listener_grants.clear();
+    let rules = parse_http_routes_to_domain_rules(
+        &HashMap::from([("route-ns/no-grants".into(), Arc::new(route))]),
+        &crate::routes::delegation::DelegationSlotTable::new(),
+    );
+    assert!(rules.is_empty());
+}
+
+/// A grant from an accepted parent with an omitted namespace must resolve to
+/// the route namespace; all compiled rules must share that authorization.
 #[test]
 fn build_site_resolves_parent_ref_keys_with_the_route_namespace() {
     // `build_route_with_two_rules` declares `parentRefs: [{ name: "test-gateway" }]`
@@ -1312,7 +1327,7 @@ fn build_site_resolves_parent_ref_keys_with_the_route_namespace() {
 
     for unit in &units {
         let resolved = unit
-            .parent_refs
+            .listener_grants
             .as_ref()
             .expect("the build site always populates parent_refs");
         assert_eq!(resolved.len(), 1);
@@ -1320,7 +1335,6 @@ fn build_site_resolves_parent_ref_keys_with_the_route_namespace() {
             resolved[0].gateway_key, "route-ns/test-gateway",
             "the omitted parentRef namespace must fall back to the ROUTE namespace"
         );
-        assert_eq!(resolved[0].parent_ns, "route-ns");
         // The same namespace the request path passes as `route_ns`.
         assert_eq!(unit.matched_info.rsc.ns, "route-ns");
     }
@@ -1328,8 +1342,8 @@ fn build_site_resolves_parent_ref_keys_with_the_route_namespace() {
     // All units of one route share a single allocation.
     assert!(
         Arc::ptr_eq(
-            units[0].parent_refs.as_ref().unwrap(),
-            units[1].parent_refs.as_ref().unwrap()
+            units[0].listener_grants.as_ref().unwrap(),
+            units[1].listener_grants.as_ref().unwrap()
         ),
         "resolved parentRefs must be Arc-shared across the route's units"
     );
@@ -1364,8 +1378,8 @@ fn resolved_parent_refs_are_shared_across_hostname_buckets() {
     let a = first_unit_of("a.example.com");
     let b = first_unit_of("b.example.com");
 
-    let a_refs = a.parent_refs.as_ref().expect("populated");
-    let b_refs = b.parent_refs.as_ref().expect("populated");
+    let a_refs = a.listener_grants.as_ref().expect("populated");
+    let b_refs = b.listener_grants.as_ref().expect("populated");
     assert_eq!(a_refs[0].gateway_key, "route-ns/test-gateway");
     assert!(
         Arc::ptr_eq(a_refs, b_refs),

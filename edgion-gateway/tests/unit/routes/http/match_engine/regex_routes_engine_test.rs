@@ -57,7 +57,7 @@ fn create_test_route_unit(namespace: &str, name: &str, regex_pattern: &str, rule
         rule,
         route: None,
         path_regex: Some(regex),
-        parent_refs: None,
+        listener_grants: None,
         compiled_header_regexes: chr,
         compiled_query_regexes: cqr,
         has_query_matchers: has_qm,

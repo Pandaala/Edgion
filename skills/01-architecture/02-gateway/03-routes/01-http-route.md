@@ -57,8 +57,9 @@ order. Root `/`, Exact trailing slashes, and request URI semantics are preserved
 
 ## Logical listener matching
 
-Before selecting a logical Gateway, the shared deep matcher checks each resolved parent's
-namespace/name, optional section and optional declared port against the current listener index.
+Root HTTPRoute and GRPCRoute units compile the grants of accepted parents. A grant must identify the
+current physical socket, Gateway, logical listener and live policy digest. Parent section and port
+constraints are checked when compiling grants. Both ordinary HTTP and native gRPC fallback use these checks.
 Section and port constraints are conjunctive. The per-route physical listener-key union is only
 a bucketing aid, not authorization for another parent on a shared socket. See the
 [runtime parent-port guard](../../../04-review/routing/regression-guards/runtime-parent-port-eligibility.md).

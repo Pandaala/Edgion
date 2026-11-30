@@ -12,13 +12,20 @@ mod route_matching_tests {
     use std::sync::Arc;
 
     fn contract_route(name: &str, hostnames: Vec<&str>, path: &str) -> HTTPRoute {
-        create_test_httproute_with_paths(
+        let mut route = create_test_httproute_with_paths(
             "hostname-contract",
             name,
             hostnames,
             vec![("hostname-contract", "shared")],
             vec![("Exact", path)],
-        )
+        );
+        route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+            "hostname-contract",
+            "shared",
+            "web",
+            ListenerKey("0.0.0.0:80/HTTP".into()),
+        )];
+        route
     }
 
     fn contract_index(
@@ -26,7 +33,8 @@ mod route_matching_tests {
     ) -> crate::runtime::store::listener_gateway_info::GatewayInfoIndex {
         use crate::runtime::gateway_info::GatewayInfo;
         use crate::runtime::store::listener_gateway_info::{GatewayInfoIndex, ListenerEntry};
-        GatewayInfoIndex::from_entries_for_test(
+        GatewayInfoIndex::from_entries(
+            Some(ListenerKey("0.0.0.0:80/HTTP".into())),
             listeners
                 .iter()
                 .map(|(name, hostname)| {
@@ -222,6 +230,7 @@ mod route_matching_tests {
         let exact_route = contract_route("exact-route-on-wildcard", vec!["api.example.com"], "/");
         let mut wildcard_route = contract_route("wildcard-route-on-exact", vec!["*.example.com"], "/");
         wildcard_route.spec.parent_refs.as_mut().unwrap()[0].name = "exact-owner".into();
+        wildcard_route.spec.resolved_listener_grants[0].gateway_name = "exact-owner".into();
         wildcard_route.spec.current_status.as_mut().unwrap().parents[0]
             .parent_ref
             .name = "exact-owner".into();

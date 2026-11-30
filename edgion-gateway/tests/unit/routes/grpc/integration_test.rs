@@ -7,7 +7,7 @@ async fn selected_fixture(backend: serde_json::Value) -> (Result<Option<()>, EdE
         "apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",
         "metadata": {"name": "owner", "namespace": "route-ns"},
         "spec": {"resolvedStatusController": "edgion.io/gateway-controller",
-            "parentRefs": [{"name": "gateway"}], "rules": [{"backendRefs": [backend]}]}
+            "resolvedListenerGrants":[crate::test_current_status::listener_grant("route-ns","gateway","web",edgion_resources::ListenerKey("0.0.0.0:80/HTTP".into()))], "parentRefs": [{"name": "gateway"}], "rules": [{"backendRefs": [backend]}]}
     }))
     .unwrap();
     let units =

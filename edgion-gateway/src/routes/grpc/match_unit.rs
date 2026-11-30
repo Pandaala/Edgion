@@ -2,9 +2,10 @@ use crate::backends::policy::BackendTlsPolicyLookup;
 use crate::backends::runtime::{CompiledBackendTarget, CompiledServiceTarget};
 use crate::lb::BackendSelector;
 use crate::plugins::PluginRuntime;
+use crate::routes::common::{match_listener_grants, CompiledListenerGrant};
 use crate::routes::delegation::DelegationSlot;
 use crate::routes::grpc::GrpcMatchEngine;
-use crate::runtime::matching::route::{check_gateway_listener_match, hostname_matches_listener, ResolvedParentRef};
+use crate::runtime::matching::route::hostname_matches_listener;
 use crate::runtime::store::listener_gateway_info::GatewayInfoIndex;
 use crate::runtime::GatewayInfo;
 use edgion_resources::err::EdError;
@@ -199,19 +200,10 @@ impl GrpcMatchSpecificity {
     }
 }
 
-pub const CATCH_ALL_HOSTNAME: &str = "*";
-
-/// gRPC route level information shared across all rule units
+/// Grants and precomputed identity keys share the route snapshot and rule-unit lifetime.
 #[derive(Clone, Debug)]
 pub struct GrpcRouteInfo {
-    /// Parent references with their `GatewayInfoIndex` lookup keys resolved
-    /// at snapshot build time. `GrpcRouteInfo` is already `Arc`-shared across
-    /// this route's units, so no inner `Arc` is needed.
-    pub parent_refs: Option<Vec<ResolvedParentRef>>,
-    /// Effective hostnames for this route (from resolved_hostnames or hostnames).
-    /// Listener-resolved eligibility constraint; authored Route hostnames
-    /// determine engine precedence independently of this intersection.
-    pub effective_hostnames: Vec<String>,
+    pub(super) grants: Vec<CompiledListenerGrant>,
 }
 
 /// gRPC route match information
@@ -362,7 +354,7 @@ pub struct GrpcRouteRuleUnit {
     /// access (`${matchedGrpcRoute:...}`). Same `Arc` the route cache holds.
     /// `None` only in unit-test fixtures.
     pub route: Option<Arc<GRPCRoute>>,
-    /// Route level information (parent_refs, hostnames, etc.)
+    /// Controller-confirmed logical listeners for an independently attached root.
     pub route_info: Arc<GrpcRouteInfo>,
     /// Pre-computed match specificity for Gateway API precedence ordering.
     pub specificity: GrpcMatchSpecificity,
@@ -465,38 +457,29 @@ impl GrpcRouteRuleUnit {
         index: &GatewayInfoIndex,
         hostname: &str,
     ) -> Result<Option<Arc<GatewayInfo>>, EdError> {
-        let req_header = session.req_header();
-
-        // Preserve the effective hostname scope for direct deep-match callers.
-        if !self.matches_hostname(hostname) {
-            return Ok(None);
-        }
-
-        // Check Gateway/Listener constraints (sectionName + hostname isolation)
-        let matched_gi = if let Some(ref parent_refs) = self.route_info.parent_refs {
-            match check_gateway_listener_match(parent_refs, index, hostname, &self.matched_info.rsc.ns, "GRPCRoute") {
-                Some(gi) => gi,
-                None => return Ok(None),
-            }
-        } else {
+        let Some(gateway) = self.gateway_for_host(index, hostname) else {
             return Ok(None);
         };
+        Ok(self.match_headers(session.req_header())?.then(|| Arc::clone(gateway)))
+    }
 
-        // Check Headers (if specified) - ALL must match (AND logic)
-        if let Some(header_matches) = &self.matched_info.matched.headers {
-            for (idx, header_match) in header_matches.iter().enumerate() {
-                let compiled_regex = self
-                    .matched_info
-                    .compiled_header_regexes
-                    .get(idx)
-                    .and_then(|r| r.as_ref());
-                if !Self::match_header(req_header, header_match, compiled_regex)? {
-                    return Ok(None);
-                }
+    pub(super) fn gateway_for_host<'a>(
+        &self,
+        index: &'a GatewayInfoIndex,
+        hostname: &str,
+    ) -> Option<&'a Arc<GatewayInfo>> {
+        let route = self.route.as_ref()?;
+        if let Some(hosts) = route.spec.hostnames.as_ref() {
+            if !hosts.is_empty() && !hosts.iter().any(|host| hostname_matches_listener(hostname, host)) {
+                return None;
             }
         }
-
-        Ok(Some(Arc::clone(matched_gi)))
+        match_listener_grants(
+            &self.route_info.grants,
+            &route.spec.resolved_listener_grants,
+            index,
+            hostname,
+        )
     }
 
     /// Child-level match: the unit's own header conditions only.
@@ -552,18 +535,6 @@ impl GrpcRouteRuleUnit {
             },
             _ => Ok(header_value == header_match.value),
         }
-    }
-
-    /// Check if request hostname matches this route's effective hostnames.
-    #[inline]
-    fn matches_hostname(&self, request_hostname: &str) -> bool {
-        let hostnames = &self.route_info.effective_hostnames;
-        if hostnames.is_empty() || (hostnames.len() == 1 && hostnames[0] == CATCH_ALL_HOSTNAME) {
-            return true;
-        }
-        hostnames
-            .iter()
-            .any(|hostname| hostname_matches_listener(request_hostname, hostname))
     }
 
     /// Get route identifier with rule and match details

@@ -90,6 +90,12 @@ fn session_lifetime_context(grpc: bool, policy: serde_json::Value) -> EdgionHttp
         "spec":{"rules":[{"sessionPersistence":policy}]}});
     if grpc {
         let mut envelope = envelope;
+        envelope["spec"]["resolvedListenerGrants"] = serde_json::json!([crate::test_current_status::listener_grant(
+            "default",
+            "gw",
+            "web",
+            edgion_resources::ListenerKey("0.0.0.0:80/HTTP".into())
+        )]);
         envelope["spec"]["parentRefs"] = serde_json::json!([{"name":"gw"}]);
         envelope["spec"]["resolvedStatusController"] = serde_json::json!("edgion.io/gateway-controller");
         envelope["spec"]["rules"][0]["matches"] =
@@ -111,7 +117,7 @@ fn session_lifetime_context(grpc: bool, policy: serde_json::Value) -> EdgionHttp
             rule: Arc::new(route.spec.rules.as_ref().unwrap()[0].clone()),
             route: Some(Arc::new(route)),
             path_regex: None,
-            parent_refs: None,
+            listener_grants: None,
             compiled_header_regexes: vec![],
             compiled_query_regexes: vec![],
             has_query_matchers: false,

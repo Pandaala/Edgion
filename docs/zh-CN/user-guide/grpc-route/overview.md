@@ -34,6 +34,14 @@ spec:
 | `hostnames` | 匹配请求的 `:authority` 头（精确或通配符） |
 | `rules` | 路由规则列表，每条包含 matches、filters、backendRefs |
 
+### 与 HTTPRoute 共用监听器
+
+同一个监听器上，HTTPRoute 可以为 `api.example.com` 转发原生 gRPC 请求，GRPCRoute 则为
+`grpc.example.com` 提供服务。发往 `api.example.com` 的调用会继续匹配 HTTPRoute。
+发往 `grpc.example.com` 的原生 gRPC 调用会匹配 GRPCRoute，如果没有规则命中，则返回
+`UNIMPLEMENTED`（状态码 12）。省略 `hostnames` 的 GRPCRoute 覆盖其绑定的监听器允许的主机名。
+对于 gRPC-Web，即使主机名属于某条 GRPCRoute，规则未命中时也可以继续匹配 HTTPRoute。
+
 ## 核心概念
 
 ### ParentRefs

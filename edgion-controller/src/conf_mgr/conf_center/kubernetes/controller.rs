@@ -564,11 +564,12 @@ async fn requeue_selector_gateways(runtime: Arc<ControllerRuntime>) {
     let Some(processor) = runtime.processor_registry.get("Gateway") else {
         return;
     };
-    // Iterate cache keys (already filtered by our controllerName via the
-    // handler) rather than raw_store, to avoid requeuing Gateways owned by
-    // other controllers.
+    // Route grants reflect the published listeners. A pending raw edit may be
+    // coalesced away without ever changing the published listener policy.
+    use edgion_resources::ResourceKind;
+    let mut routes = HashSet::new();
     for key in processor.list_keys() {
-        let Some(any) = processor.get_raw_any(&key) else {
+        let Some(any) = processor.get_cached_any(&key) else {
             continue;
         };
         let Ok(gw) = any.downcast::<edgion_resources::prelude_resources::Gateway>() else {
@@ -582,8 +583,20 @@ async fn requeue_selector_gateways(runtime: Arc<ControllerRuntime>) {
                 == Some("Selector")
         });
         if uses_selector {
+            // Namespace labels are not part of the Gateway listener config diff.
+            // Recompute both newly eligible and previously granted routes directly.
+            routes.extend(
+                runtime
+                    .gateway_route_index
+                    .get_routes_for_gateway(&key)
+                    .into_iter()
+                    .filter(|(kind, _)| matches!(kind, ResourceKind::HTTPRoute | ResourceKind::GRPCRoute)),
+            );
             runtime.processor_registry.requeue("Gateway", key).await;
         }
+    }
+    for (kind, route) in routes {
+        runtime.processor_registry.requeue(kind.as_str(), route).await;
     }
 }
 

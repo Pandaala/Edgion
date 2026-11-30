@@ -380,6 +380,7 @@ fn make_route(ns: &str, name: &str) -> HTTPRoute {
             parent_refs: None,
             hostnames: None,
             resolved_hostnames: None,
+            resolved_listener_grants: Vec::new(),
             resolved_listeners: None,
             invalid_rule_indices: None,
             rules: None,

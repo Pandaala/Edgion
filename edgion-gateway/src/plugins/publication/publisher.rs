@@ -778,7 +778,10 @@ impl Inputs {
                 .filter(|_| previous.index_signatures.get(key) == Some(signature));
             let index = match old {
                 Some(old) => Arc::clone(old),
-                None => Arc::new(GatewayInfoIndex::from_entries(entries.remove(key).unwrap_or_default())),
+                None => Arc::new(GatewayInfoIndex::from_entries(
+                    Some(key.clone()),
+                    entries.remove(key).unwrap_or_default(),
+                )),
             };
             next.indices.insert(key.clone(), index);
         }

@@ -93,10 +93,7 @@ fn make_route(
         }),
         headers: None,
     };
-    let route_info = Arc::new(GrpcRouteInfo {
-        parent_refs: None,
-        effective_hostnames: vec!["*".to_string()],
-    });
+    let route_info = Arc::new(GrpcRouteInfo { grants: Vec::new() });
     let rule = Arc::new(GRPCRouteRule {
         name: None,
         matches: None,
@@ -370,10 +367,7 @@ fn make_header_only_route(
             )
         },
     };
-    let route_info = Arc::new(GrpcRouteInfo {
-        parent_refs: None,
-        effective_hostnames: vec!["*".to_string()],
-    });
+    let route_info = Arc::new(GrpcRouteInfo { grants: Vec::new() });
     let rule = Arc::new(GRPCRouteRule {
         name: None,
         matches: None,
@@ -444,8 +438,6 @@ fn candidate_names(engine: &GrpcMatchEngine, service: &str, method: &str, hostna
 }
 
 fn with_hosts(mut route: Arc<GrpcRouteRuleUnit>, hosts: &[&str]) -> Arc<GrpcRouteRuleUnit> {
-    Arc::make_mut(&mut Arc::make_mut(&mut route).route_info).effective_hostnames =
-        hosts.iter().map(|s| s.to_string()).collect();
     Arc::make_mut(&mut route).route = Some(Arc::new(
         serde_json::from_value(serde_json::json!({
             "apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",

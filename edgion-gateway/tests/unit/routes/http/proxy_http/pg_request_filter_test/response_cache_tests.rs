@@ -223,6 +223,12 @@ impl RequestFixture {
             "spec":{"resolvedStatusController":"edgion.io/gateway-controller", "parentRefs":[{"name":"gateway", "sectionName":"http"}],
                 "hostnames":["cache-c0.example.test"], "rules":rules}
         })).unwrap();
+        route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+            "cache-c0",
+            "gateway",
+            "http",
+            key.clone(),
+        )];
         route.spec.resolved_listeners = Some(vec![key.clone()]);
         route.pre_parse();
         let route = Arc::new(route);

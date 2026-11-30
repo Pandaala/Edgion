@@ -224,16 +224,15 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             }
         }
 
-        // Treat resolved_listeners as controller-derived state.
-        // Clear any user-provided or stale value before recomputing from current parentRefs.
+        // Rebuild grants and table keys only after final parent acceptance.
         route.spec.resolved_listeners = None;
-        route.spec.resolved_hostnames = None;
+        route.spec.resolved_listener_grants.clear();
         if let Some(annotations) = route.metadata.annotations.as_mut() {
             annotations.remove("edgion.io/hostname-resolution");
         }
         let valid_hostnames = source_valid && route.spec.validate_hostnames().is_ok();
 
-        // Resolve effective hostnames (intersection with Gateway listener hostnames)
+        // Preserve the hostname diagnostic annotation. It does not grant attachment.
         if let Some(parent_refs) = route.spec.parent_refs.as_ref().filter(|_| valid_hostnames) {
             let route_ns_resolve = route.metadata.namespace.as_deref().unwrap_or("default");
             let resolved = super::hostname_resolution::resolve_effective_hostnames(
@@ -242,28 +241,9 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
                 route_ns_resolve,
                 _ctx.runtime(),
             );
-            route.spec.resolved_hostnames = if resolved.hostnames.is_empty() {
-                None
-            } else {
-                Some(resolved.hostnames)
-            };
             if let Some(annotation) = resolved.annotation {
                 let annotations = route.metadata.annotations.get_or_insert_with(Default::default);
                 annotations.insert("edgion.io/hostname-resolution".to_string(), annotation);
-            }
-        }
-
-        // Resolve listener keys from parentRefs for per-listener route isolation
-        if let Some(parent_refs) = route.spec.parent_refs.as_ref().filter(|_| valid_hostnames) {
-            let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-            let listener_keys = super::route_utils::resolve_listener_keys(
-                parent_refs,
-                route_ns,
-                route.metadata.namespace.as_deref(),
-                _ctx.runtime(),
-            );
-            if !listener_keys.is_empty() {
-                route.spec.resolved_listeners = Some(listener_keys);
             }
         }
 
@@ -329,8 +309,6 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             _ctx.runtime()
                 .plugin_ref_mgr
                 .clear_value_refs(&Self::create_resource_ref(route));
-            route.spec.resolved_listeners = None;
-            route.spec.resolved_hostnames = None;
         }
         if source_error.is_none() {
             Self::register_plugin_refs(route, _ctx);
@@ -470,6 +448,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
 
         let status = route.status.get_or_insert_with(|| GRPCRouteStatus { parents: vec![] });
         let route_hostnames = route.spec.hostnames.as_ref();
+        route.spec.resolved_listener_grants.clear();
 
         if let Some(parent_refs) = &route.spec.parent_refs {
             for parent_ref in parent_refs {
@@ -478,13 +457,17 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
                 if !is_gateway_parent_ref(parent_ref) {
                     continue;
                 }
-                let mut accepted_errors = super::route_utils::gateway_parent_status_errors(
-                    source_error.is_none().then_some(route_ns),
-                    parent_ref,
-                    route_hostnames,
-                    "GRPCRoute",
-                    _ctx.runtime(),
-                );
+                let (mut accepted_errors, grants) = if source_error.is_none() {
+                    super::route_utils::route_parent_grants(
+                        route_ns,
+                        parent_ref,
+                        route_hostnames,
+                        ResourceKind::GRPCRoute,
+                        _ctx.runtime(),
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
                 if let Some(error) = hostname_error {
                     accepted_errors.insert(
                         0,
@@ -497,6 +480,9 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
                     accepted_errors.insert(0, error.clone());
                 }
                 accepted_errors.extend(validation_accepted_errors.clone());
+                if accepted_errors.is_empty() {
+                    route.spec.resolved_listener_grants.extend(grants);
+                }
 
                 // Ordinary backend resolution errors do not affect Accepted.
                 // Backend-scoped WAF is different: it cannot join the
@@ -612,6 +598,9 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
                 &self.controller_name,
             );
         }
+
+        route.spec.resolved_listeners =
+            super::route_utils::listener_keys_for_grants(&mut route.spec.resolved_listener_grants);
 
         // Update tracker with only accepted parentRefs so attachedRoutes count is accurate.
         super::route_utils::update_tracker_accepted_only(

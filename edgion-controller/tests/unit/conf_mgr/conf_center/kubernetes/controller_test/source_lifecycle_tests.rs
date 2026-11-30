@@ -123,6 +123,29 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
         runtime.clone(),
     ));
     runtime.processor_registry.register(processor.clone());
+    let routes = Arc::new(ResourceProcessor::new(
+        "GRPCRoute",
+        10,
+        Arc::new(GrpcRouteHandler::default()),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(routes.clone());
+    let http_routes = Arc::new(ResourceProcessor::new(
+        "HTTPRoute",
+        10,
+        Arc::new(HttpRouteHandler::default()),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(http_routes.clone());
+    let parents = [serde_json::from_value(serde_json::json!({"name":"gateway", "namespace":"a"})).unwrap()];
+    for kind in [
+        edgion_resources::ResourceKind::HTTPRoute,
+        edgion_resources::ResourceKind::GRPCRoute,
+    ] {
+        runtime.gateway_route_index.update_route(kind, "b/route", &parents, "b");
+    }
+    http_routes.on_init_done();
+    routes.on_init_done();
     let gateway: Gateway = serde_json::from_value(serde_json::json!({
         "metadata": {"name":"gateway", "namespace":"a"},
         "spec": {"gatewayClassName":"edgion", "listeners":[{"name":"http", "port":80,"protocol":"HTTP",
@@ -131,7 +154,7 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
     .unwrap();
     let raw = Arc::new(LocalRawStore::new());
     raw.upsert("a/gateway".into(), Arc::new(gateway.clone()));
-    processor.set_raw_store(raw);
+    processor.set_raw_store(raw.clone());
     let (shutdown, signal) = ShutdownController::new();
     let cancel = CancellationToken::new();
     let (ready_tx, ready_rx) = watch::channel(false);
@@ -169,7 +192,7 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
     eventually(|| runtime.namespace_store.get("a").is_none() && runtime.namespace_store.get("b").is_some()).await;
     assert!(processor.workqueue().dequeue().now_or_never().is_none());
     // Publish Gateway only after the Namespace changes: an early enumeration would miss it.
-    processor.save(gateway, None);
+    processor.save(gateway.clone(), None);
     processor.on_init_done();
     gateway_tx.send_replace(true);
     let item = tokio::time::timeout(Duration::from_secs(5), processor.workqueue().dequeue())
@@ -177,12 +200,42 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
         .unwrap()
         .unwrap();
     assert_eq!(item.key, "a/gateway");
+    let item = tokio::time::timeout(Duration::from_secs(5), routes.workqueue().dequeue())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.key, "b/route");
+    routes.workqueue().done(&item.key);
+    let item = tokio::time::timeout(Duration::from_secs(5), http_routes.workqueue().dequeue())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.key, "b/route");
+    http_routes.workqueue().done(&item.key);
+    // The raw edit has not been published. It can disappear before the
+    // Gateway worker runs, so the Namespace event must wake the route itself.
+    let mut pending = gateway.clone();
+    pending.spec.listeners.as_mut().unwrap()[0].allowed_routes = None;
+    raw.upsert("a/gateway".into(), Arc::new(pending));
     tx.send(Ok(Event::Delete(ns("b")))).await.unwrap();
     let item = tokio::time::timeout(Duration::from_secs(5), processor.workqueue().dequeue())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(item.key, "a/gateway");
+    let item = tokio::time::timeout(Duration::from_secs(5), routes.workqueue().dequeue())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.key, "b/route");
+    routes.workqueue().done(&item.key);
+    let item = tokio::time::timeout(Duration::from_secs(5), http_routes.workqueue().dequeue())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.key, "b/route");
+    http_routes.workqueue().done(&item.key);
+    raw.upsert("a/gateway".into(), Arc::new(gateway));
     assert!(runtime.namespace_store.get("b").is_none());
     shutdown.shutdown();
     task.await.unwrap().unwrap();

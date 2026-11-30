@@ -79,6 +79,12 @@ fn chain_routes(port: u16, levels: &[Level<'_>]) -> Vec<Arc<HTTPRoute>> {
         }))
         .unwrap();
         if i == 0 {
+            route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+                "default",
+                "gw1",
+                "web",
+                listener(port),
+            )];
             route.spec.resolved_listeners = Some(vec![listener(port)]);
         } else {
             let parent = &levels[i - 1];
@@ -90,27 +96,30 @@ fn chain_routes(port: u16, levels: &[Level<'_>]) -> Vec<Arc<HTTPRoute>> {
     out
 }
 
-fn index() -> GatewayInfoIndex {
-    GatewayInfoIndex::from_entries_for_test(vec![(
-        "default/gw1".to_string(),
-        ListenerEntry {
-            port: 8080,
-            info: Arc::new(GatewayInfo::new(
-                Some("default".into()),
-                "gw1".into(),
-                Some("web".into()),
-                None,
-                None,
-                None,
-                Vec::new(),
-                None,
-                None,
-            )),
-            gateway_proof: None,
-            hostname: None,
-            allowed_routes: None,
-        },
-    )])
+fn index(port: u16) -> GatewayInfoIndex {
+    GatewayInfoIndex::from_entries(
+        Some(listener(port)),
+        vec![(
+            "default/gw1".to_string(),
+            ListenerEntry {
+                port: i32::from(port),
+                info: Arc::new(GatewayInfo::new(
+                    Some("default".into()),
+                    "gw1".into(),
+                    Some("web".into()),
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                )),
+                gateway_proof: None,
+                hostname: None,
+                allowed_routes: None,
+            },
+        )],
+    )
 }
 
 /// Match `path` against the chain and install the result into a fresh context
@@ -137,7 +146,7 @@ async fn matched(
     ctx.request_info.entry_raw_path = path.to_string();
     ctx.request_info.normalized_current_path = path.to_string();
     let result = table
-        .match_route(&mut session, &ctx, &index())
+        .match_route(&mut session, &ctx, &index(port))
         .expect("chain must match");
     install_match_result(&mut ctx, result);
     (session, client, ctx)
@@ -613,6 +622,12 @@ fn grpc_route(
     }))
     .unwrap();
     if let Some(port) = gateway_port {
+        route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+            "default",
+            "gw1",
+            "web",
+            listener(port),
+        )];
         route.spec.resolved_listeners = Some(vec![listener(port)]);
     }
     if let Some(parent) = parent {
@@ -667,10 +682,9 @@ async fn grpc_stage_order_root_then_leaf_for_request_and_response() {
     let mut ctx = EdgionHttpContext::new();
     ctx.request_info.hostname = NormalizedHostname::new("api.example.com");
     ctx.request_info.normalized_current_path = "/svc.Users/Get".to_string();
-    assert!(
-        crate::routes::grpc::try_match_grpc_route(&table, &mut session, &mut ctx, &index())
-            .await
-            .unwrap()
+    assert_eq!(
+        crate::routes::grpc::try_match_grpc_route(&table, &mut session, &mut ctx, &index(18791)).unwrap(),
+        crate::routes::grpc::GrpcDispatch::Matched
     );
     assert_eq!(ctx.delegated.as_ref().map(|d| d.grpc_ancestors.len()), Some(1));
 
@@ -910,10 +924,9 @@ async fn grpc_delegated_chain_waf_election_sees_ancestor_ext_refs() {
         let mut ctx = EdgionHttpContext::new();
         ctx.request_info.hostname = NormalizedHostname::new("api.example.com");
         ctx.request_info.normalized_current_path = "/svc.Users/Get".to_string();
-        assert!(
-            crate::routes::grpc::try_match_grpc_route(&table, &mut session, &mut ctx, &index())
-                .await
-                .unwrap()
+        assert_eq!(
+            crate::routes::grpc::try_match_grpc_route(&table, &mut session, &mut ctx, &index(18792)).unwrap(),
+            crate::routes::grpc::GrpcDispatch::Matched
         );
         assert_eq!(ctx.delegated.as_ref().map(|d| d.grpc_ancestors.len()), Some(1));
 
@@ -976,7 +989,15 @@ fn mirror_tuned_route(name: &str, port: u16, parent: Option<&str>, connect_ms: u
     }))
     .unwrap();
     match parent {
-        None => route.spec.resolved_listeners = Some(vec![listener(port)]),
+        None => {
+            route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+                "default",
+                "gw1",
+                "web",
+                listener(port),
+            )];
+            route.spec.resolved_listeners = Some(vec![listener(port)]);
+        }
         Some(parent) => route.spec.resolved_delegation_keys = vec![key("default", parent, "default", name)],
     }
     route.pre_parse();

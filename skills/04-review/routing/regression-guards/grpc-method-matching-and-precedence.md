@@ -30,16 +30,25 @@ Exact is not an additional priority tier. Match index resolves remaining ties.
 Every candidate must pass the full predicate, with no-match continuing through
 remaining candidates and broader matching hostname groups. This candidate
 continuation is separate from protocol fallback. After earlier request-entry
-gates succeed, unmatched native gRPC terminates with status 12 when
-`has_routes()` reports candidates in the current Listener's published gRPC route
-table. HTTPRoute matching remains available when that table has no candidates
-and for gRPC-Web; an earlier rejection such as the native-gRPC HTTP/2 frontend
-gate terminates before route matching.
+gates succeed, unmatched native gRPC terminates with status 12 only when a
+compiled root GRPCRoute covers the request hostname through an eligible listener
+attachment. Otherwise HTTPRoute matching continues. A hostless root is bounded
+by its authorized logical listeners. A named and a catch-all listener on the
+same socket can grant different namespace access. A known RPC and the native
+miss probe must both check the exact grant, current policy and hostname shadowing.
+A mixed-generation policy mismatch makes that grant temporarily ineligible.
+Unmatched gRPC-Web can continue to HTTPRoute even
+when native gRPC for the same hostname would receive status 12.
+
+On a native miss, eligibility can visit every root in the matching hostname
+groups, including the hostless group, until a binding qualifies. Overlapping
+patterns can revisit a root across groups. If every root is hostless, the
+worst case includes all roots and their binding checks.
 
 ## Rationale and evidence
 
-Authority: the pinned [Gateway API v1.5.0 GRPCRoute definitions](https://github.com/kubernetes-sigs/gateway-api/blob/v1.5.0/apis/v1/grpcroute_types.go)
-and vendored `config/crd/gateway-api/gateway-api-standard-v1.5.0.yaml`.
+Authority: the pinned [Gateway API v1.6.2 GRPCRoute definitions](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.2/apis/v1/grpcroute_types.go)
+and vendored `config/crd/gateway-api/gateway-api-standard-v1.6.2.yaml`.
 Method-only Exact and regex are implementation-specific support choices, not
 claims that every Gateway API implementation must support them. The pinned
 contract defines the precedence chain and per-rule invalidity behavior.
@@ -64,11 +73,12 @@ contract defines the precedence chain and per-rule invalidity behavior.
   Each group merges five indexed streams using integer heads on the stack.
   Rank-dependent contents are rebuilt together; unchanged final hostname keys
   preserve the frozen hostname tree, including full-list and Gateway rebuilds.
-- `match_unit.rs::deep_match` remains responsible for headers and attachment.
-  Only no-match continues inside the engine; predicate errors propagate to its
-  caller. `integration.rs::try_match_grpc_route` returns the match result, while
-  `pg_request_filter` owns the protocol fallback/termination decision. ArcSwap
-  generation replacement retains in-flight snapshots.
+- `deep_match` and `GrpcMatchEngine::covers_host` share `gateway_for_host` for
+  authored hostname and logical listener eligibility. On a native route miss or invalid
+  gRPC path, `try_match_grpc_route` probes the matching hostname groups and
+  reports the dispatch outcome to `pg_request_filter`. Other matcher errors
+  propagate to the caller. ArcSwap generation replacement retains in-flight
+  snapshots.
 
 ## Alternatives and limits
 
@@ -146,9 +156,17 @@ helpers are outside this contract and remain unchanged.
 - `grpc-route-matching-review-corrections` issue 3: confirmed correctness defect;
   the shared Exact service validator now accepts the vendored CEL character set
   without changing runtime Exact comparison.
-- `Astra-doc-01`: corrected the over-broad helper-level HTTP fallback claim;
-  request-entry policy remains conditional on protocol and whether the current
-  Listener's published gRPC route table contains candidates.
+- `Astra-doc-01` documented the earlier listener-wide fallback condition.
+- `gw-core-03` corrected the listener-wide test. A GRPCRoute attached for B
+  could previously cause native gRPC for disjoint hostname A to receive status
+  12 before its HTTPRoute ran. The request-entry and gRPC unit suites passed
+  (8 and 96 tests). All three UnmatchedRoute cases passed against a local
+  Gateway and h2c backend. A live reload probe received A's backend reply before
+  adding B, while B was reachable, and after removing B. The integration
+  wrapper stopped at the macOS loopback-alias preflight, so the suite was run
+  directly against the repository's fixture stack.
+  Re-evaluate if route attachment, protocol dispatch or captured publication
+  semantics change.
 
 ## Delegation rejection attribution (ARCH-343)
 

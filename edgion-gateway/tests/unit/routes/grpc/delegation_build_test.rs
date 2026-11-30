@@ -78,6 +78,12 @@ fn route(name: &str, gateway_port: Option<u16>, route_parents: &[&str], rules: V
     }))
     .unwrap();
     if let Some(port) = gateway_port {
+        route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+            "default",
+            "gw1",
+            "grpc",
+            listener(port),
+        )];
         route.spec.resolved_listeners = Some(vec![listener(port)]);
     }
     route.spec.resolved_delegation_keys = route_parents.iter().map(|p| key(p, name)).collect();
@@ -87,42 +93,53 @@ fn route(name: &str, gateway_port: Option<u16>, route_parents: &[&str], rules: V
     Arc::new(route)
 }
 
-fn publish(port: u16, routes: &[&Arc<GRPCRoute>]) -> (GlobalGrpcRouteManagers, Arc<DomainGrpcRouteRules>) {
+struct ListenerFixture {
+    rules: Arc<DomainGrpcRouteRules>,
+    index: GatewayInfoIndex,
+}
+
+fn fixture(mgr: &GlobalGrpcRouteManagers, port: u16) -> ListenerFixture {
+    ListenerFixture {
+        rules: Arc::clone(&mgr.get_or_create_listener_manager(&listener(port)).load_route_table()),
+        index: index(port),
+    }
+}
+
+fn publish(port: u16, routes: &[&Arc<GRPCRoute>]) -> (GlobalGrpcRouteManagers, ListenerFixture) {
     let mgr = GlobalGrpcRouteManagers::new();
     let data: HashMap<_, _> = routes.iter().map(|r| (r.key_name(), Arc::clone(r))).collect();
     mgr.full_set(&data);
-    let table = Arc::clone(&mgr.get_or_create_listener_manager(&listener(port)).load_route_table());
+    let table = fixture(&mgr, port);
     (mgr, table)
 }
 
-fn index() -> GatewayInfoIndex {
-    GatewayInfoIndex::from_entries_for_test(vec![(
-        "default/gw1".to_string(),
-        ListenerEntry {
-            port: 8080,
-            info: Arc::new(GatewayInfo::new(
-                Some("default".into()),
-                "gw1".into(),
-                Some("grpc".into()),
-                None,
-                None,
-                None,
-                Vec::new(),
-                None,
-                None,
-            )),
-            gateway_proof: None,
-            hostname: None,
-            allowed_routes: None,
-        },
-    )])
+fn index(port: u16) -> GatewayInfoIndex {
+    GatewayInfoIndex::from_entries(
+        Some(listener(port)),
+        vec![(
+            "default/gw1".to_string(),
+            ListenerEntry {
+                port: i32::from(port),
+                info: Arc::new(GatewayInfo::new(
+                    Some("default".into()),
+                    "gw1".into(),
+                    Some("grpc".into()),
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                )),
+                gateway_proof: None,
+                hostname: None,
+                allowed_routes: None,
+            },
+        )],
+    )
 }
 
-async fn run(
-    table: &DomainGrpcRouteRules,
-    path: &str,
-    headers: &[(&str, &str)],
-) -> Result<GrpcRouteMatchResult, EdError> {
+async fn run(table: &ListenerFixture, path: &str, headers: &[(&str, &str)]) -> Result<GrpcRouteMatchResult, EdError> {
     let (mut client, server) = tokio::io::duplex(8192);
     let mut request = format!("POST {path} HTTP/1.1\r\nHost: api.example.com\r\nContent-Length: 0\r\n");
     for (name, value) in headers {
@@ -136,7 +153,9 @@ async fn run(
     let mut ctx = EdgionHttpContext::default();
     ctx.request_info.normalized_current_path = path.to_string();
     ctx.request_info.hostname = NormalizedHostname::new("api.example.com");
-    table.match_route(&mut session, &ctx, &index(), "api.example.com")
+    table
+        .rules
+        .match_route(&mut session, &ctx, &table.index, "api.example.com")
 }
 
 /// `(leaf route name, leaf rule index, ancestor route names root first)`.
@@ -161,11 +180,11 @@ fn chain(result: &GrpcRouteMatchResult) -> Chain {
     )
 }
 
-async fn matched(table: &DomainGrpcRouteRules, path: &str) -> Option<Chain> {
+async fn matched(table: &ListenerFixture, path: &str) -> Option<Chain> {
     matched_with(table, path, &[]).await
 }
 
-async fn matched_with(table: &DomainGrpcRouteRules, path: &str, headers: &[(&str, &str)]) -> Option<Chain> {
+async fn matched_with(table: &ListenerFixture, path: &str, headers: &[(&str, &str)]) -> Option<Chain> {
     match run(table, path, headers).await {
         Ok(result) => Some(chain(&result)),
         Err(EdError::RouteNotFound()) => None,
@@ -517,7 +536,7 @@ async fn grpc_child_change_rebuilds_only_its_slots_not_listener() {
     );
 
     assert!(
-        Arc::ptr_eq(&table, &manager.load_route_table()),
+        Arc::ptr_eq(&table.rules, &manager.load_route_table()),
         "a child-only change never rebuilds a listener table"
     );
     assert!(Arc::ptr_eq(
@@ -552,7 +571,7 @@ async fn grpc_child_before_parent_then_parent_arrives() {
         HashMap::new(),
         HashSet::new(),
     );
-    let table = Arc::clone(&mgr.get_or_create_listener_manager(&listener(19814)).load_route_table());
+    let table = fixture(&mgr, 19814);
     assert_eq!(
         matched(&table, "/svc.Users/Get").await,
         hit("cb-child", 0, &["cb-root"])
@@ -632,7 +651,7 @@ fn grpc_child_metric_handles_cover_process_gateways() {
     let units = compile_child_units(&child, &DelegationSlotTable::new(), &gateways);
     assert_eq!(units.len(), 1);
     assert!(
-        units[0].route_info.parent_refs.is_none(),
+        units[0].route_info.grants.is_empty(),
         "children carry no Gateway eligibility"
     );
     for (ns, name) in &gateways {

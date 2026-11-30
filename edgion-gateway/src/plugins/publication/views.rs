@@ -41,7 +41,7 @@ impl HttpListenerPublication {
                 grpc_manager: Weak::new(),
                 http: Arc::new(DomainRouteRules::new()),
                 grpc: Arc::new(DomainGrpcRouteRules::new()),
-                index: Arc::new(GatewayInfoIndex::from_entries(Vec::new())),
+                index: Arc::new(GatewayInfoIndex::from_entries(None, Vec::new())),
                 owners: ListenerOwners::Empty,
                 cache_epoch: crate::response_cache::PublicationEpoch::default(),
             })

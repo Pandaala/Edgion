@@ -428,7 +428,7 @@ fn chain_unit(
         rule,
         route: None,
         path_regex: None,
-        parent_refs: None,
+        listener_grants: None,
         compiled_header_regexes: vec![],
         compiled_query_regexes: vec![],
         has_query_matchers: false,
@@ -525,7 +525,7 @@ fn grpc_chain_unit(name: &str, service: &str) -> Arc<crate::routes::grpc::GrpcRo
     let route: edgion_resources::GRPCRoute = crate::test_current_status::from_value(serde_json::json!({
         "apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",
         "metadata": {"namespace": "ns", "name": name},
-        "spec": {"resolvedStatusController": "edgion.io/gateway-controller", "parentRefs": [{"name": "gw"}],
+        "spec": {"resolvedStatusController": "edgion.io/gateway-controller", "resolvedListenerGrants":[crate::test_current_status::listener_grant("ns","gw","web",edgion_resources::ListenerKey("0.0.0.0:80/HTTP".into()))], "parentRefs": [{"name": "gw"}],
             "rules": [{"name": format!("{name}-rule"), "matches": [{"method": {"service": service}}],
                 "backendRefs": [{"name": "svc", "port": 80}]}]}
     }))

@@ -15,6 +15,7 @@ pub(crate) fn from_value<T: DeserializeOwned>(mut value: Value) -> serde_json::R
             ""
         }
     });
+    let http = kind == "HTTPRoute";
     let current = match kind {
         "HTTPRoute" | "GRPCRoute" | "TCPRoute" | "UDPRoute" | "TLSRoute" => {
             let owner = value["spec"]["resolvedStatusController"]
@@ -51,6 +52,26 @@ pub(crate) fn from_value<T: DeserializeOwned>(mut value: Value) -> serde_json::R
         "EdgionAcme" => Some(json!({})),
         _ => None,
     };
+    // Most processed HTTP fixtures model one default-policy "http" listener
+    // on port 80. Multi-listener and policy tests provide the actual grants.
+    if http && value["spec"].get("resolvedListenerGrants").is_none() {
+        let mut grants = Vec::new();
+        let route_ns = value["metadata"]["namespace"].as_str().unwrap_or("default");
+        for parent in value["spec"]["parentRefs"].as_array().into_iter().flatten() {
+            if parent["kind"].as_str().unwrap_or("Gateway") != "Gateway" {
+                continue;
+            }
+            let Some(name) = parent["name"].as_str() else { continue };
+            let key = edgion_resources::ListenerKey("0.0.0.0:80/HTTP".into());
+            grants.push(listener_grant(
+                parent["namespace"].as_str().unwrap_or(route_ns),
+                name,
+                parent["sectionName"].as_str().unwrap_or("http"),
+                key,
+            ));
+        }
+        value["spec"]["resolvedListenerGrants"] = serde_json::to_value(grants)?;
+    }
     if let Some(current) = current {
         if value["spec"].get("currentStatus").is_none() {
             value["spec"]["currentStatus"] = value
@@ -71,4 +92,20 @@ pub(crate) fn processed<T: Serialize + DeserializeOwned>(value: T) -> T {
 fn accepted_condition() -> Value {
     json!({"type": "Accepted", "status": "True", "reason": "Accepted", "message": "",
         "lastTransitionTime": "2026-09-21T00:00:00Z"})
+}
+
+/// One explicit logical grant issued by a fixture Controller.
+pub(crate) fn listener_grant(
+    namespace: &str,
+    gateway: &str,
+    listener: &str,
+    key: edgion_resources::ListenerKey,
+) -> edgion_resources::resources::gateway::RouteListenerGrant {
+    edgion_resources::resources::gateway::RouteListenerGrant {
+        gateway_namespace: namespace.to_string(),
+        gateway_name: gateway.to_string(),
+        listener_name: listener.to_string(),
+        listener_key: key,
+        policy_digest: edgion_resources::resources::gateway::ListenerPolicyDigest::from_policy(None),
+    }
 }

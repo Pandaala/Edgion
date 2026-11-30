@@ -194,7 +194,10 @@ fn child_before_parent_then_parent_arrives() {
     let subtree = slot.load().expect("child publication fills its slot");
     assert_eq!(subtree_paths(&slot), ["/cbp/users"]);
     let unit = &subtree.route_rules_list[0];
-    assert!(unit.parent_refs.is_none(), "child units carry no Gateway eligibility");
+    assert!(
+        unit.listener_grants.is_none(),
+        "child units carry no Gateway eligibility"
+    );
     assert_eq!(unit.matched_info.rsc.name, "cbp-child");
 
     let p = parent("cbp", "cbp-child", 18604);

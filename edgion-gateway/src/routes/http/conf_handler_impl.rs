@@ -1,6 +1,8 @@
 use crate::lb::BackendSelector;
 use crate::plugins::PluginRuntime;
-use crate::routes::common::{filter_accepted_parent_refs, gateways_from_parent_refs, resolve_parent_refs};
+use crate::routes::common::{
+    compile_listener_grants, filter_accepted_parent_refs, gateways_from_parent_refs, CompiledListenerGrant,
+};
 use crate::routes::delegation::{DelegationSlot, DelegationSlotTable};
 use crate::routes::http::delegation_build::is_delegation_child;
 use crate::routes::http::match_engine::radix_route_match::RadixRouteMatchEngine;
@@ -10,7 +12,6 @@ use crate::routes::http::routes_mgr::{
     resolved_listeners_for_route, DomainRouteRules, GlobalHttpRouteManagers, RouteRules,
 };
 use crate::routes::http::{get_global_http_route_managers, HttpRouteRuleUnit};
-use crate::runtime::matching::route::ResolvedParentRef;
 use crate::MatchInfo;
 use edgion_algo::matcher::radix_hostname::{RadixHostnameChange, RadixHostnameMatcher, RadixHostnamePattern};
 use edgion_common::conf_sync::traits::ConfHandler;
@@ -354,7 +355,7 @@ struct RouteUnitCtx<'a> {
     resource_key: &'a str,
     match_item: &'a HTTPRouteMatch,
     rule: Arc<HTTPRouteRule>,
-    parent_refs: Option<Arc<[ResolvedParentRef]>>,
+    listener_grants: Option<Arc<[CompiledListenerGrant]>>,
     creation_ts_ms: i64,
     route_sv: u64,
     /// Per-rule metric matrix, built once above hostname/match fan-out.
@@ -415,7 +416,7 @@ fn create_regex_route_unit(ctx: RouteUnitCtx<'_>) -> Result<HttpRouteRuleUnit, S
         rule: ctx.rule.clone(),
         route: Some(ctx.route.clone()),
         path_regex: Some(regex),
-        parent_refs: ctx.parent_refs,
+        listener_grants: ctx.listener_grants,
         compiled_header_regexes,
         compiled_query_regexes,
         has_query_matchers,
@@ -456,7 +457,7 @@ fn build_normal_route_unit(ctx: RouteUnitCtx<'_>) -> HttpRouteRuleUnit {
         rule: ctx.rule.clone(),
         route: Some(ctx.route.clone()),
         path_regex: None,
-        parent_refs: ctx.parent_refs,
+        listener_grants: ctx.listener_grants,
         compiled_header_regexes,
         compiled_query_regexes,
         has_query_matchers,
@@ -511,7 +512,7 @@ fn append_route_to_domains(
     // Resolved once per route by the caller and shared across every hostname
     // bucket, like the runtimes in `shared_rules`. `None` for a delegation
     // child: Gateway/listener eligibility is decided at the root level.
-    resolved_parent_refs: Option<&Arc<[ResolvedParentRef]>>,
+    listener_grants: Option<&Arc<[CompiledListenerGrant]>>,
     creation_ts_ms: i64,
     route_sv: u64,
     shared_rules: &[SharedHttpRule],
@@ -551,7 +552,7 @@ fn append_route_to_domains(
                     resource_key,
                     match_item,
                     rule: Arc::clone(rule),
-                    parent_refs: resolved_parent_refs.cloned(),
+                    listener_grants: listener_grants.cloned(),
                     creation_ts_ms,
                     route_sv,
                     metric_handles: Arc::clone(&shared_rule.metric_handles),
@@ -644,7 +645,7 @@ fn compile_shared_rules(
 /// Parse all HTTPRoutes and collect rules into a domain->rules structure.
 ///
 /// Routes are merged into a single table keyed by hostname.
-/// Each route unit carries its parentRefs so gateway validation happens at match time.
+/// Each root unit carries the logical listener grants used by request-time authorization.
 fn parse_http_routes_to_domain_rules(
     data: &HashMap<String, Arc<HTTPRoute>>,
     slots: &DelegationSlotTable<RouteRules>,
@@ -674,8 +675,16 @@ fn parse_http_routes_to_domain_rules(
         // Resolved ONCE per route: the inputs are
         // loop-invariant across hostnames, and the resulting slice is
         // Arc-shared into every match-item unit of every hostname bucket.
-        let resolved_parent_refs: Arc<[ResolvedParentRef]> =
-            resolve_parent_refs(&accepted_refs, &validated.namespace).into();
+        let listener_grants: Arc<[CompiledListenerGrant]> = compile_listener_grants(
+            &accepted_refs,
+            &validated.namespace,
+            &route.spec.resolved_listener_grants,
+        )
+        .into();
+        if listener_grants.is_empty() {
+            skipped_routes += 1;
+            continue;
+        }
 
         let attached_gateways = gateways_from_parent_refs(&accepted_refs, &validated.namespace);
         let shared_rules = compile_shared_rules(route, &validated, &resource_key, &attached_gateways, slots);
@@ -684,7 +693,7 @@ fn parse_http_routes_to_domain_rules(
             &get_declared_hostnames(route),
             &validated,
             &resource_key,
-            Some(&resolved_parent_refs),
+            Some(&listener_grants),
             creation_ts_ms,
             route_sv,
             &shared_rules,

@@ -31,7 +31,7 @@ while later packets reuse that pinned session in both directions.
 1. Record cross-namespace references in CrossNsRefManager
 2. Register Service references in ServiceRefManager
 3. Mark rejected cross-namespace backendRefs
-4. Clear and recompute `resolved_listeners`: resolve `Vec<ListenerKey>` from parentRef via `resolve_listener_keys()` (logic is identical to TCPRoute / TLSRoute)
+4. Clear and recompute `resolved_listeners`: derive physical keys from `resolve_route_listener_attachments()` for the authored parents (logic is identical to TCPRoute / TLSRoute)
 5. If resolved_listeners is None, log a debug message
 
 ### on_change

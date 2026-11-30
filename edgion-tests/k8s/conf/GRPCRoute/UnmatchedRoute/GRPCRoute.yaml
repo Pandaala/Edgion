@@ -19,3 +19,9 @@ spec:
       backendRefs:
         - name: test-grpc
           port: 30021
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: x-unmatched-route
+                value: explicit-grpc
