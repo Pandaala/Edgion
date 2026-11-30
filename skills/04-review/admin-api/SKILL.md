@@ -15,6 +15,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [CLI configuration views](intentional-design/cli-configuration-views.md)
 - [The Controller Admin API's Write Precondition Is Opt-In — ACCEPTED-TRADEOFF (documented, not enforced)](intentional-design/admin-api-write-precondition-opt-in.md)
 - [Admin API CORS: Same-Origin Deployment, No CORS Layer](intentional-design/admin-cors-same-origin-rule.md)
 - [Admin REST API RFC-compliance findings are out of scope](intentional-design/admin-rest-rfc-compliance-out-of-scope.md)

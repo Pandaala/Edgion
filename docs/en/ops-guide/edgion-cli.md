@@ -63,29 +63,26 @@ Validation is lazy: the first request returns `401` (unknown token) or `403`
 
 ## Target Types
 
-`edgion-cli` supports three target types for connecting to different data sources:
+`--target` (`-t`) selects the configuration view. Use `--server` to override the address of the instance serving that view.
 
-| Target | Component | Default Port | Supported Commands | Description |
-|--------|----------|-------------|-------------------|-------------|
-| `center` | Controller/ConfCenter | 12101 | get, apply, delete, diagnostics, fleet-sync-status | Resource management and configuration diagnostics |
-| `server` | Controller/ConfigServer | 12101 | get, route-status (read-only) | View ConfigServer cache |
-| `client` | Gateway/ConfigClient | 12001 | get (read-only) | View Gateway cache |
+| Target | Configuration view | Default port | Commands |
+|--------|--------------------|--------------|----------|
+| `center` (default) | Source configuration stored by the Controller | 12101 | `get`, `apply`, `delete`, `diff`, `diagnostics`, `server-info`, `fleet-sync-status` |
+| `server` | Processed configuration published by the Controller | 12101 | `get`, `route-status` (read-only) |
+| `client` | Configuration cached on the selected Gateway instance | 12001 | `get` (read-only) |
 
 ### Usage Examples
 
 ```bash
-# center (default) - full functionality
-edgion-cli get httproute
-edgion-cli apply -f route.yaml
-edgion-cli delete httproute my-route -n default
+# Read the stored route and the version published by the local Controller.
+# Use a Controller token with get permission for HTTPRoute.
+edgion-cli get httproute my-route -n prod -o yaml
+edgion-cli -t server get httproute my-route -n prod -o yaml
 
-# server - view Controller's ConfigServer cache
-edgion-cli -t server get httproute
-edgion-cli -t server get httproute -n prod
-
-# client - view Gateway's ConfigClient cache
-edgion-cli -t client get httproute
-edgion-cli -t client --server http://gateway:12001 get service -n default
+# Read the same route from one Gateway. Set GATEWAY_ADMIN_URL to that
+# instance's Admin API address and EDGION_GATEWAY_ADMIN_TOKEN to its token.
+EDGION_TOKEN="${EDGION_GATEWAY_ADMIN_TOKEN:?}" \
+  edgion-cli -t client --server "${GATEWAY_ADMIN_URL:?}" get httproute my-route -n prod -o yaml
 ```
 
 ## Command Reference

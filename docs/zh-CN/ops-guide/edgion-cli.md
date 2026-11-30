@@ -52,29 +52,25 @@ edgion-cli --server https://edgion-controller.example.com:12101 --ca-cert ./corp
 
 ## Target 类型
 
-`edgion-cli` 支持三种 target 类型，用于连接不同的数据源：
+`--target`（`-t`）选择要查看的配置。使用 `--server` 可以指定提供该视图的实例地址。
 
-| Target | 组件 | 默认端口 | 支持的命令 | 说明 |
-|--------|------|----------|------------|------|
-| `center` | Controller/ConfCenter | 12101 | get, apply, delete, diagnostics, fleet-sync-status | 资源管理与配置诊断 |
-| `server` | Controller/ConfigServer | 12101 | get、route-status（只读） | 查看 ConfigServer 缓存 |
-| `client` | Gateway/ConfigClient | 12001 | get (只读) | 查看 Gateway 缓存 |
+| 目标 | 配置视图 | 默认端口 | 命令 |
+|------|----------|----------|------|
+| `center`（默认） | Controller 持久化的源配置 | 12101 | `get`、`apply`、`delete`、`diff`、`diagnostics`、`server-info`、`fleet-sync-status` |
+| `server` | Controller 处理并发布的配置 | 12101 | `get`、`route-status`（只读） |
+| `client` | 所选 Gateway 实例上缓存的配置 | 12001 | `get`（只读） |
 
 ### 使用示例
 
 ```bash
-# center (默认) - 完整功能
-edgion-cli get httproute
-edgion-cli apply -f route.yaml
-edgion-cli delete httproute my-route -n default
+# 使用有权读取 HTTPRoute 的 Controller 令牌，依次查询本机 Controller 保存的源对象和发布的版本。
+edgion-cli get httproute my-route -n prod -o yaml
+edgion-cli -t server get httproute my-route -n prod -o yaml
 
-# server - 查看 Controller 的 ConfigServer 缓存
-edgion-cli -t server get httproute
-edgion-cli -t server get httproute -n prod
-
-# client - 查看 Gateway 的 ConfigClient 缓存
-edgion-cli -t client get httproute
-edgion-cli -t client --server http://gateway:12001 get service -n default
+# 查询同一路由在一个 Gateway 实例上的缓存。将 GATEWAY_ADMIN_URL 设为该实例的
+# Admin API 地址，将 EDGION_GATEWAY_ADMIN_TOKEN 设为该实例的令牌。
+EDGION_TOKEN="${EDGION_GATEWAY_ADMIN_TOKEN:?}" \
+  edgion-cli -t client --server "${GATEWAY_ADMIN_URL:?}" get httproute my-route -n prod -o yaml
 ```
 
 ## 命令详解

@@ -93,5 +93,5 @@ ordinary GET was 13,121,237 bytes, the CLI printed a 531-byte report with one
 parent. Kubernetes and etcd were traced to the shared publication
 path without starting live clusters.
 
-The common-05 review covered [CLI target names](../../../../docs/en/ops-guide/edgion-cli.md#target-types)
-(`cli-target-names`) separately.
+The [CLI configuration views decision](../intentional-design/cli-configuration-views.md)
+records the vocabulary for selecting source and cache data.

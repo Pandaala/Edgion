@@ -13,19 +13,15 @@ use std::path::PathBuf;
 use client::{EdgionClient, ServerTrust};
 use output::OutputFormat;
 
-/// Target type for edgion-cli commands
-///
-/// - `center`: ConfCenter API (default, full CRUD operations)
-/// - `server`: ConfigServer cache (read-only, Controller side)
-/// - `client`: ConfigClient cache (read-only, Gateway side)
+/// Configuration view selected by the CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum TargetType {
-    /// ConfCenter API - full CRUD operations (default)
+    /// Controller source configuration (read/write, port 12101)
     #[default]
     Center,
-    /// ConfigServer cache - read-only (Controller)
+    /// Controller published cache (read-only, port 12101)
     Server,
-    /// ConfigClient cache - read-only (Gateway)
+    /// Gateway instance cache (read-only, port 12001)
     Client,
 }
 
@@ -44,14 +40,21 @@ impl std::fmt::Display for TargetType {
 #[command(about = "Edgion control tool for managing gateway resources", long_about = None)]
 #[command(version)]
 pub struct Cli {
-    /// Target API to connect to:
-    /// - center: ConfCenter API (default, port 12101)
-    /// - server: ConfigServer cache (port 12101)
-    /// - client: ConfigClient cache (port 12001)
-    #[arg(long, short = 't', value_enum, default_value = "center")]
+    /// Select the configuration view
+    /// center  Controller source configuration
+    /// server  Controller published cache
+    /// client  Gateway instance cache
+    #[arg(
+        long,
+        short = 't',
+        value_enum,
+        default_value = "center",
+        verbatim_doc_comment,
+        long_help = "Select the configuration view"
+    )]
     pub target: TargetType,
 
-    /// Server address (e.g., http://localhost:12101)
+    /// Override the target's default address (e.g., http://localhost:12101)
     #[arg(long)]
     pub server: Option<String>,
 
@@ -462,3 +465,7 @@ fn print_report(report: &serde_json::Value) -> Result<()> {
 #[cfg(test)]
 #[path = "../../tests/unit/cli/mod_test/cli_token_precedence_tests.rs"]
 mod cli_token_precedence_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/cli/mod_test/target_help_tests.rs"]
+mod target_help_tests;
