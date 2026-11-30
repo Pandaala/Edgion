@@ -10,10 +10,12 @@ A `Gateway` declares one or more **listeners**. Each listener binds a `port` and
 Gateway commonly mixes several listeners — for example an HTTP listener that redirects to an
 HTTPS listener.
 
-`Gateway.status.listeners[].attachedRoutes` counts each eligible HTTPRoute or
-GRPCRoute once per named listener. If a Route attaches to two listeners sharing
-a port, each listener counts it once. During policy updates, the count uses the Gateway
-configuration evaluated for that parent reference.
+`Gateway.status.listeners[].attachedRoutes` counts an HTTPRoute or GRPCRoute once
+per matching named listener when the Route's corresponding Gateway parent has
+`Accepted=True`. A partially invalid Route still counts if that parent accepts it.
+The listener's own `Accepted=False` does not exclude an accepted Route. If two
+listeners share a port, each counts its matches independently. During policy updates,
+the count uses the Gateway configuration evaluated for that parent reference.
 
 ## Listener fields
 

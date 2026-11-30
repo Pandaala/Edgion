@@ -447,7 +447,8 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         }
 
         let mut attachments =
-            (source_error.is_none() && hostname_error.is_none() && shape_error.is_none()).then(HashSet::new);
+            (validation_accepted_errors.is_empty() && hostname_error.is_none() && shape_error.is_none())
+                .then(HashSet::new);
         let status = route.status.get_or_insert_with(|| GRPCRouteStatus { parents: vec![] });
         let route_hostnames = route.spec.hostnames.as_ref();
         route.spec.resolved_listener_grants.clear();

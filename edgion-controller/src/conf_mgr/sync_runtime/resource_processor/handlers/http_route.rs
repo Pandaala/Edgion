@@ -553,7 +553,7 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
         };
         let own_invalid_suffix = format!(" ({valid_rules} of {total_rules} rules active)");
 
-        let mut attachments = (source_error.is_none()
+        let mut attachments = (validation_accepted_errors.is_empty()
             && hostname_error.is_none()
             && shape_error.is_none()
             && route.spec.unsupported_default_gateway_attachment().is_none())

@@ -55,11 +55,14 @@ projection discarded the non-TLS Listener.
 For each Gateway parent, `route_parent_grants` records eligible listener names
 during the same evaluation that produces acceptance errors and serving grants.
 The two Route handlers replace their tracker entries with the resulting set of
-(Gateway namespace/name, listener name) pairs. This preserves Edgion's existing
-count eligibility. Grant-specific bounds apply separately. For the count
-requirement when a Route parent is rejected, see the vendored Gateway API
+(Gateway namespace/name, listener name) pairs. A Route-wide validation failure
+that rejects every Gateway parent clears the previous generation's attachments.
+A surviving valid rule can keep a parent accepted and its matching listeners
+counted. The count includes Routes with `Accepted=True` for that parent even
+when the Listener itself has `Accepted=False`. See the vendored Gateway API
 [`attachedRoutes` definition](../../../../config/crd/gateway-api/gateway-api-standard-v1.6.2.yaml#L3432-L3448).
-In Kubernetes an owned raw Gateway awaiting publication
+
+Grant-specific bounds apply separately. In Kubernetes an owned raw Gateway awaiting publication
 can contribute counts but cannot issue a grant. A foreign Gateway cannot
 contribute counts in that mode.
 
@@ -117,6 +120,14 @@ Route kinds are introduced, or attachment tracking stops consuming Route
 acceptance results.
 
 ## Resolution references
+
+- `route-attached-count-rejected-parent` — the HTTPRoute and GRPCRoute worker
+  tests above also replace a valid rule with an unsupported ExtensionRef,
+  check partial validity and recovery, and verify counts for a rejected Listener.
+  Before the fix both workers reported one on each matching Listener after
+  the Route parent had become rejected. After the correction both workers
+  passed, along with the other tests in the Gateway, HTTPRoute, GRPCRoute and
+  shared Route utility modules (255 Controller tests in total).
 
 - `route-attached-count-gateway-snapshot` — HTTPRoute and GRPCRoute counts use
   the evaluated listener identities.

@@ -247,14 +247,14 @@ async fn check_attached_count<R>(
             .await;
         rq.done(&item.key);
     };
-    let assert_publication = |names: &[&str], expected_counts: [i32; 2]| {
+    let assert_publication = |accepted: &str, names: &[&str], expected_counts: [i32; 2]| {
         let (grants, parents) = fields(routes.get(ROUTE).unwrap());
         assert_eq!(parents.len(), 1);
         assert_eq!(parents[0].parent_ref.name, "gateway");
         assert!(parents[0]
             .conditions
             .iter()
-            .any(|c| c.type_ == "Accepted" && c.status == "True"));
+            .any(|c| c.type_ == "Accepted" && c.status == accepted));
         assert_eq!(
             grants.iter().map(|g| g.listener_name.as_str()).collect::<Vec<_>>(),
             names
@@ -272,7 +272,33 @@ async fn check_attached_count<R>(
         );
     };
     process_gateway(dequeue(&gq).await).await;
-    assert_publication(&["one", "two"], [1, 1]);
+    assert_publication("True", &["one", "two"], [1, 1]);
+
+    let valid_rule = source["spec"]["rules"][0].clone();
+    let invalid_rule = json!({"filters":[{"type":"ExtensionRef","extensionRef":{
+        "group":"example.org","kind":"UnsupportedFilter","name":"filter"
+    }}]});
+    for (rules, accepted, partially_invalid, counts) in [
+        (json!([invalid_rule, valid_rule]), "True", true, [1, 1]),
+        (json!([invalid_rule]), "False", false, [0, 0]),
+        (json!([valid_rule]), "True", false, [1, 1]),
+    ] {
+        source["spec"]["rules"] = rules;
+        route_raw.upsert(ROUTE.into(), Arc::new(serde_json::from_value(source.clone()).unwrap()));
+        routes.on_event_key(ROUTE.into()).await;
+        process_route(dequeue(&rq).await).await;
+        process_gateway(dequeue(&gq).await).await;
+        let names: &[&str] = if accepted == "True" { &["one", "two"] } else { &[] };
+        assert_publication(accepted, names, counts);
+        let (_, parents) = fields(routes.get(ROUTE).unwrap());
+        assert_eq!(
+            parents[0]
+                .conditions
+                .iter()
+                .any(|c| c.type_ == "PartiallyInvalid" && c.status == "True"),
+            partially_invalid
+        );
+    }
     let before = rq.metrics().delayed_total.load(Ordering::Relaxed);
 
     raw.upsert(GATEWAY.into(), Arc::new(restricted.clone()));
@@ -296,7 +322,7 @@ async fn check_attached_count<R>(
     }
     assert_eq!(rq.metrics().delayed_total.load(Ordering::Relaxed), before);
     assert!(rq.is_empty() && gq.is_empty());
-    assert_publication(&["one", "two"], [1, 1]);
+    assert_publication("True", &["one", "two"], [1, 1]);
 
     // Publishing the restriction now requeues the Route and removes only "one".
     raw.upsert(GATEWAY.into(), Arc::new(restricted));
@@ -304,7 +330,7 @@ async fn check_attached_count<R>(
     process_gateway(dequeue(&gq).await).await;
     process_route(dequeue(&rq).await).await;
     process_gateway(dequeue(&gq).await).await;
-    assert_publication(&["two"], [0, 1]);
+    assert_publication("True", &["two"], [0, 1]);
 
     // Controller inputs outside Kubernetes admission can contain duplicate
     // parentRefs. Reattach both listeners and check each logical count.
@@ -313,14 +339,40 @@ async fn check_attached_count<R>(
     routes.on_event_key(ROUTE.into()).await;
     process_route(dequeue(&rq).await).await;
     process_gateway(dequeue(&gq).await).await;
-    assert_publication(&["two"], [0, 1]);
+    assert_publication("True", &["two"], [0, 1]);
 
+    raw.upsert(GATEWAY.into(), Arc::new(allowed.clone()));
+    gateways.on_event_key(GATEWAY.into()).await;
+    process_gateway(dequeue(&gq).await).await;
+    process_route(dequeue(&rq).await).await;
+    process_gateway(dequeue(&gq).await).await;
+    assert_publication("True", &["one", "two"], [1, 1]);
+
+    // HTTPS with passthrough rejects the Listener itself. Its protocol and
+    // AllowedRoutes still select this Route for attachment accounting.
+    allowed.spec.listeners = Some(
+        serde_json::from_value(json!([
+            {"name":"one", "protocol":"HTTPS", "port":8443, "tls":{"mode":"Passthrough"}}
+        ]))
+        .unwrap(),
+    );
     raw.upsert(GATEWAY.into(), Arc::new(allowed));
     gateways.on_event_key(GATEWAY.into()).await;
     process_gateway(dequeue(&gq).await).await;
     process_route(dequeue(&rq).await).await;
     process_gateway(dequeue(&gq).await).await;
-    assert_publication(&["one", "two"], [1, 1]);
+    let (_, parents) = fields(routes.get(ROUTE).unwrap());
+    assert!(parents[0]
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "Accepted" && c.status == "True"));
+    let listeners = gateways.get(GATEWAY).unwrap().status.unwrap().listeners.unwrap();
+    assert_eq!(listeners.len(), 1);
+    assert!(listeners[0]
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "Accepted" && c.status == "False"));
+    assert_eq!(listeners[0].attached_routes, 1);
 }
 
 #[tokio::test]
