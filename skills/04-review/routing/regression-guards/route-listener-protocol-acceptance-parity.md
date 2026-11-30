@@ -56,9 +56,10 @@ For each Gateway parent, `route_parent_grants` records eligible listener names
 during the same evaluation that produces acceptance errors and serving grants.
 The two Route handlers replace their tracker entries with the resulting set of
 (Gateway namespace/name, listener name) pairs. This preserves Edgion's existing
-count eligibility. Grant-specific bounds apply separately. The handling of
-[Routes with a rejected parent](../../../../tasks/todo/route-attached-count-rejected-parent.md)
-is tracked separately. In Kubernetes an owned raw Gateway awaiting publication
+count eligibility. Grant-specific bounds apply separately. For the count
+requirement when a Route parent is rejected, see the vendored Gateway API
+[`attachedRoutes` definition](../../../../config/crd/gateway-api/gateway-api-standard-v1.6.2.yaml#L3432-L3448).
+In Kubernetes an owned raw Gateway awaiting publication
 can contribute counts but cannot issue a grant. A foreign Gateway cannot
 contribute counts in that mode.
 
