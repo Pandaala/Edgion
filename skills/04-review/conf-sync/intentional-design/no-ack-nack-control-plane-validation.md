@@ -38,6 +38,12 @@ to the last-good version" are **not accepted** as a narrow review fix.
 
 ## Core Rationale
 
+The per-node observability trigger was exercised for common-05
+(`cli-fleet-sync-status`). Operators can sample the authenticated admin APIs of
+explicitly declared Gateways and the Controller. This preserves one-way Watch
+and its existing recovery behavior. The [fleet inspection contract](../../../01-architecture/03-controller-gateway-link/03-fleet-sync-status.md)
+defines which publications can be compared.
+
 **1. The operator-visible signal already exists, at the right layer**
 
 The finding's worked example is: an operator pushes a misconfigured resource →

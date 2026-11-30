@@ -309,6 +309,10 @@ impl super::super::traits::WatchObj for MockWatchObj {
         0
     }
 
+    fn ready_version(&self) -> Option<u64> {
+        Some(self.current_version())
+    }
+
     fn watch_json(
         &self,
         _client_id: String,

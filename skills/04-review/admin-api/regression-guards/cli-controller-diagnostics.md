@@ -43,7 +43,28 @@ keys and round-trip decimals across the YAML source and JSON response, reject
 duplicate keys and explicit null documents, and keep missing-token guidance
 distinct from Controller initialization.
 
+The common-05 fleet inspection (`cli-fleet-sync-status`) brackets direct Gateway
+reads with Controller version samples. Compare only declared kinds and distinct
+replicas with fresh, successful observations of the same generation. A backend
+withdrawal may advance the cache cursor while discarding configuration, and a
+generic batch can publish a valid prefix before failure. Neither cursor equality
+nor readiness can substitute for complete batch publication. Recheck the
+[inspection contract](../../../01-architecture/03-controller-gateway-link/03-fleet-sync-status.md)
+if Watch recovery, serving generations or cache publication changes.
+
+The CLI [process tests](../../../../edgion-cli/tests/fleet_sync_status.rs)
+exercise the comparison and isolated credentials with controlled peer responses.
+The unreachable-peer case holds a bound TCP socket without listening until the
+CLI exits so another parallel test cannot claim the port and return an HTTP response.
+Regression cases include padded credentials and four slow healthy replicas
+whose serial latency would exceed the sampling window. Gateway inspection lists
+only subscribed kinds, echoes validated challenges verbatim and sets `no-store`
+on extraction and authentication failures as well as successful reports.
+Live verification with a filesystem Controller and two Gateway processes
+observed both caches advance after a Service create. After stopping one Gateway,
+the CLI reported the surviving replica as converged, the stopped replica as
+unavailable, and returned a nonzero exit code.
+
 Separate common-05 tasks cover
-[route status](../../../../tasks/todo/cli-route-status.md),
-[fleet sync](../../../../tasks/todo/cli-fleet-sync-status.md) and
+[route status](../../../../tasks/todo/cli-route-status.md) and
 [target names](../../../../tasks/todo/cli-target-names.md).

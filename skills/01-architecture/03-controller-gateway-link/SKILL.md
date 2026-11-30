@@ -15,6 +15,7 @@ description: Bidirectional gRPC sync architecture between Controller and Gateway
 | [00-overview.md](00-overview.md) | ConfigSync gRPC protocol overview | Understanding the sync protocol design, Proto definitions, version tracking |
 | [01-controller-side.md](01-controller-side.md) | Controller-side gRPC server | Debugging ConfigSyncServer, WatchObj, ClientRegistry |
 | [02-gateway-side.md](02-gateway-side.md) | Gateway-side gRPC client | Debugging ConfigSyncClient, ClientCache, ConfHandler |
+| [03-fleet-sync-status.md](03-fleet-sync-status.md) | Fleet sync inspection | Interpreting sampled per-kind cache publication across selected Gateways |
 | [webhook.md](webhook.md) | Webhook provider (backendRef target + request-templating redesign) | Webhook outbound request shape, origin/custom allow-list, presence policy, controller-side template compile + secret resolution, consumer `path_override` API, health-reset semantics |
 
 ## Architecture overview
@@ -39,8 +40,8 @@ description: Bidirectional gRPC sync architecture between Controller and Gateway
 ## Core concepts
 
 - **ConfigSync protocol**: defines 4 RPC methods (GetServerInfo, List, Watch, WatchServerMeta) that Gateway uses to sync resource configuration with Controller.
-- **Version tracking**: `sync_version` (monotonically increasing) and `server_id` (a monotonic
-  millisecond string per published server instance) identify a per-kind List/Watch generation.
+- **Version tracking**: `sync_version` (monotonically increasing) and `server_id` (a random
+  UUID per published server instance) identify a per-kind List/Watch generation.
 - **Default non-synced resources**: `ReferenceGrant` and `Secret` are the default
   `no_sync_kinds`; an explicit list replaces that default. ConfigMap is currently advertised by
   the Controller unless excluded, but the Gateway intentionally has no ConfigMap cache.

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use super::scoped_handler::{ScopedHandler, SharedScopeRegistry};
 
 pub struct ConfigClient {
+    instance_id: String,
     /// Current server_id from Controller (updated on each list/watch response)
     current_server_id: RwLock<String>,
     gateway_scope: Option<String>,
@@ -166,6 +167,7 @@ impl ConfigClient {
         edgion_backend_traffic_policy_cache.set_conf_processor(backend_traffic_policy_handler);
 
         Self {
+            instance_id: client_id.clone(),
             current_server_id: RwLock::new(String::new()),
             gateway_scope,
             gateway_uid,
@@ -256,6 +258,25 @@ impl ConfigClient {
                     cache.set_grpc_client_dyn(client.clone()).await;
                 }
             }
+        }
+    }
+
+    pub(crate) fn sync_snapshot(&self, sample: String) -> edgion_common::conf_sync::inspection::GatewaySnapshot {
+        let subscribed = self.required_cache_names.read();
+        let kinds = edgion_resources::resource_defs::ALL_RESOURCE_INFOS
+            .iter()
+            .filter(|info| {
+                subscribed
+                    .as_ref()
+                    .is_some_and(|names| names.contains(info.cache_field_name))
+            })
+            .filter_map(|info| self.get_dyn_cache(info.kind))
+            .map(|cache| (cache.kind_name_dyn().to_owned(), cache.observation()))
+            .collect();
+        edgion_common::conf_sync::inspection::GatewaySnapshot {
+            sample,
+            instance_id: self.instance_id.clone(),
+            kinds,
         }
     }
 

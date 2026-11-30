@@ -56,7 +56,7 @@ edgion-cli --server https://edgion-controller.example.com:12101 --ca-cert ./corp
 
 | Target | 组件 | 默认端口 | 支持的命令 | 说明 |
 |--------|------|----------|------------|------|
-| `center` | Controller/ConfCenter | 12101 | get, apply, delete, diagnostics | 资源管理与配置诊断 |
+| `center` | Controller/ConfCenter | 12101 | get, apply, delete, diagnostics, fleet-sync-status | 资源管理与配置诊断 |
 | `server` | Controller/ConfigServer | 12101 | get (只读) | 查看 ConfigServer 缓存 |
 | `client` | Gateway/ConfigClient | 12001 | get (只读) | 查看 Gateway 缓存 |
 
@@ -190,6 +190,33 @@ edgion-cli get service backend-svc -n default -o json
 使用默认的 `center` 目标运行 `edgion-cli server-info`。启用授权时，令牌需要
 `server-info` 权限。JSON 响应包含实例标识 `data.server_id`、模式 `data.mode`
 和就绪状态 `data.ready`。查询成功时退出码为零，包括 Controller 返回 `ready: false` 的情况。
+
+### fleet-sync-status - 检查各 Gateway 的配置同步进度
+
+将具有 `diagnostics` 权限的 Controller 令牌放入 `EDGION_TOKEN`，将 Gateway
+管理令牌放入 `EDGION_GATEWAY_ADMIN_TOKEN`。例如，分别向两个 Gateway Pod
+建立端口转发，再查询两个副本上的路由和后端配置：
+
+```bash
+edgion-cli --server http://127.0.0.1:12101 fleet-sync-status \
+  --gateway http://127.0.0.1:12001 --gateway http://127.0.0.1:12002 \
+  --kind HTTPRoute --kind EdgionBackend
+```
+
+CLI 最多并发查询八个副本，按输入顺序显示结果。如果 Controller 已提供目标版本，
+但某个 Gateway 未订阅该资源类型，该副本会显示 `missing_gateway_kind`。
+退出码为零表示在本次采样期间，指定的每个副本都已将指定资源类型的目标版本发布到本机缓存。
+如果某个副本联系不上、某类配置应用失败或缺少观测，命令会以非零状态退出。
+如果采样期间 Controller 换代或目标版本变化，请重新查询。长期没有更新的健康 Watch
+仍可处于已同步状态。需要验证监听器或上游的可用性时，可另行发送测试请求。
+
+在 Kubernetes AllServe 模式下，用 `--server` 指定要检查的 Controller 实例。
+连接到其他 Controller 实例的健康 Gateway 即使资源内容相同，也会显示 `generation_mismatch`。
+
+JSON 中的 `target_versions.HTTPRoute` 是 Controller 的目标版本，
+`gateways[].kinds.HTTPRoute` 是各副本的结果。例如目标版本为 42，某个副本显示
+`status: "behind"`、`observed.applied_version: 40`，表示它仍然落后。版本号是同步游标，
+两者的差值不能用来计算缺少多少条路由。如果首次 Controller 查询失败，命令会直接报错退出。
 
 ### diagnostics - 查询 Controller 配置诊断
 

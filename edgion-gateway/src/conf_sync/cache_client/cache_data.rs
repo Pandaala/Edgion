@@ -1,3 +1,4 @@
+use edgion_common::conf_sync::inspection::{ApplyState, KindObservation};
 use edgion_common::conf_sync::traits::{ConfHandler, ResourceChange};
 use edgion_resources::ResourceMeta;
 use parking_lot::RwLock;
@@ -5,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 /// Debounce window for batching compressed events before dispatching to ConfHandler.
 /// Prevents rapid config changes (e.g. rolling updates) from triggering excessive ArcSwap rebuilds.
@@ -18,6 +20,8 @@ pub struct CacheData<T> {
     ready: bool,
     data: HashMap<String, Arc<T>>,
     sync_version: u64,
+    observation: KindObservation,
+    watch_lifetime: Option<CancellationToken>,
 
     // Register handlers to CacheData for processing specific configurations
     handler: Option<ConfHandlerData<T>>,
@@ -29,7 +33,44 @@ impl<T: ResourceMeta> CacheData<T> {
             ready: false,
             data: HashMap::new(),
             sync_version: 0,
+            observation: KindObservation::default(),
+            watch_lifetime: None,
             handler: None,
+        }
+    }
+
+    pub(crate) fn observation(&self) -> KindObservation {
+        let mut observation = self.observation.clone();
+        if observation.state == ApplyState::Watching
+            && self.watch_lifetime.as_ref().is_none_or(CancellationToken::is_cancelled)
+        {
+            observation.state = ApplyState::Syncing;
+        }
+        observation
+    }
+
+    pub(crate) fn list_published(&mut self, server_id: &str, version: u64) {
+        self.observation = KindObservation {
+            state: ApplyState::Syncing,
+            server_id: Some(server_id.to_owned()),
+            applied_version: Some(version),
+        };
+        self.watch_lifetime = None;
+    }
+
+    pub(crate) fn watch_opened(&mut self, lifetime: CancellationToken) {
+        self.watch_lifetime = Some(lifetime);
+        self.observation.state = ApplyState::Watching;
+    }
+
+    pub(crate) fn batch_failed(&mut self) {
+        self.observation.state = ApplyState::Failed;
+    }
+
+    pub(crate) fn batch_published(&mut self, version: u64) {
+        // A later incremental batch cannot certify a previously incomplete baseline.
+        if self.observation.state == ApplyState::Watching {
+            self.observation.applied_version = Some(version);
         }
     }
 

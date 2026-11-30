@@ -6,8 +6,7 @@
 use bytes::Bytes;
 use edgion_common::conf_sync::payload::{self, EncodedPayload, PayloadError};
 use parking_lot::RwLock;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -54,8 +53,8 @@ struct KindListCache {
 /// This server only holds watch objects registered by ResourceProcessors.
 /// It does NOT create or manage ServerCache<T> instances - that's done by processors.
 pub struct ConfigSyncServer {
-    /// Server instance ID; regenerated on each relink.
-    server_id: RwLock<String>,
+    /// Opaque serving generation carried on List, Watch and inspection responses.
+    server_id: String,
 
     /// Watch objects by kind (registered by processors)
     watch_objects: RwLock<HashMap<String, Arc<dyn WatchObj>>>,
@@ -70,11 +69,9 @@ pub struct ConfigSyncServer {
     list_cache: RwLock<HashMap<String, Arc<KindListCache>>>,
 }
 
-static LAST_SERVER_ID_MS: AtomicU64 = AtomicU64::new(0);
-
 impl ConfigSyncServer {
     pub fn new() -> Self {
-        let server_id = Self::generate_server_id();
+        let server_id = uuid::Uuid::new_v4().to_string();
 
         tracing::info!(
             component = "config_sync_server",
@@ -83,7 +80,7 @@ impl ConfigSyncServer {
         );
 
         Self {
-            server_id: RwLock::new(server_id),
+            server_id,
             watch_objects: RwLock::new(HashMap::new()),
             client_registry: Arc::new(ClientRegistry::new()),
             list_cache: RwLock::new(HashMap::new()),
@@ -95,25 +92,8 @@ impl ConfigSyncServer {
         self.client_registry.clone()
     }
 
-    /// Generate a new server ID using millisecond timestamp
-    fn generate_server_id() -> String {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-
-        let mut last = LAST_SERVER_ID_MS.load(Ordering::SeqCst);
-        loop {
-            let next = if now_ms > last { now_ms } else { last + 1 };
-            match LAST_SERVER_ID_MS.compare_exchange(last, next, Ordering::SeqCst, Ordering::SeqCst) {
-                Ok(_) => return next.to_string(),
-                Err(current) => last = current,
-            }
-        }
-    }
-
     pub fn server_id(&self) -> String {
-        self.server_id.read().clone()
+        self.server_id.clone()
     }
 
     // ==================== WatchObj Registration ====================
@@ -133,6 +113,15 @@ impl ConfigSyncServer {
 
     pub fn all_kinds(&self) -> Vec<String> {
         self.watch_objects.read().keys().cloned().collect()
+    }
+
+    /// Inspect published versions without serializing resources or reading the transport cache.
+    pub(crate) fn ready_versions(&self) -> BTreeMap<String, u64> {
+        self.watch_objects
+            .read()
+            .iter()
+            .filter_map(|(kind, object)| object.ready_version().map(|version| (kind.clone(), version)))
+            .collect()
     }
 
     // ==================== List/Watch Operations ====================

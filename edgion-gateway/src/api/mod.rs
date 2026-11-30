@@ -18,6 +18,13 @@ use std::sync::Arc;
 
 mod admin_auth;
 
+async fn sync_status(
+    State(client): State<Arc<ConfigClient>>,
+    Query(query): Query<edgion_common::conf_sync::inspection::SampleQuery>,
+) -> Json<ApiResponse<edgion_common::conf_sync::inspection::GatewaySnapshot>> {
+    Json(ApiResponse::ok_body(client.sync_snapshot(query.sample)))
+}
+
 /// Query parameters for resource lookup
 #[derive(Deserialize)]
 struct ResourceQuery {
@@ -288,9 +295,8 @@ async fn get_resource(
 /// bearer-token auth middleware.
 ///
 /// `admin_token` is the resolved shared token (env > config), or `None` when no
-/// token is configured (fail-close). The auth layer wraps the fully-merged
-/// router (including the integration-testing routes) so no admin route is left
-/// unauthenticated.
+/// token is configured (fail-close). Both the inspection route and the main
+/// admin router, including integration-testing routes, use the same auth layer.
 pub fn create_admin_router(config_client: Arc<ConfigClient>, admin_token: Option<String>) -> Router {
     create_admin_router_with_testing_mode(
         config_client,
@@ -315,16 +321,21 @@ fn create_admin_router_with_testing_mode(
 
     // Add testing endpoints (incl. /api/v1/server-info) only in integration testing mode.
     if integration_testing_mode {
-        router = router.merge(create_testing_router(config_client));
+        router = router.merge(create_testing_router(config_client.clone()));
     }
 
-    // Auth layer LAST, on the fully-merged router — covers the testing/destructive
-    // routes as well as /configclient.
-    let auth_state = admin_auth::AdminAuthState::from_token(admin_token);
-    router.layer(axum::middleware::from_fn_with_state(
-        auth_state,
+    let auth = axum::middleware::from_fn_with_state(
+        admin_auth::AdminAuthState::from_token(admin_token),
         admin_auth::admin_auth_middleware,
-    ))
+    );
+    let inspection = Router::new()
+        .route("/api/v1/sync-status", get(sync_status))
+        .with_state(config_client)
+        .layer(auth.clone())
+        .layer(axum::middleware::from_fn(
+            edgion_common::admin_http::cache_control_no_store_middleware,
+        ));
+    router.layer(auth).merge(inspection)
 }
 
 /// Gateway DNS endpoint table: counts plus up to 256 entries (hostname,

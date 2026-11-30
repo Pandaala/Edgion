@@ -5,6 +5,7 @@
 //! watch/relist/backoff loop in `start_watch` needs integration coverage.
 use super::*;
 use crate::ai::AiBackendStore;
+use edgion_common::conf_sync::inspection::ApplyState;
 use edgion_common::conf_sync::proto::{ListRequest, ListResponse, WatchResponse};
 use edgion_common::conf_sync::traits::{CacheEventDispatch, ConfHandler, ResourceChange};
 use edgion_resources::resources::{BackendTLSPolicy, EdgionBackend, Gateway, GatewayClass};
@@ -42,8 +43,38 @@ fn capture_watch_diagnostics(run: impl FnOnce()) -> (String, String) {
 }
 
 #[test]
+fn sync_observation_tracks_complete_batches_and_watch_lifetime() {
+    let cache = new_client_cache().cache_data;
+    assert_eq!(cache.read().observation().applied_version, None);
+    publish_list_payload(&cache, b"[]", 10, "first").unwrap();
+    assert_eq!(cache.read().observation().state, ApplyState::Syncing);
+    let generation = CancellationToken::new();
+    let lifetime = generation.child_token();
+    cache.write().watch_opened(lifetime.clone());
+    let watch = lifetime.drop_guard();
+    let initial = cache.read().observation();
+    assert_eq!(initial.server_id.as_deref(), Some("first"));
+    assert_eq!(initial.applied_version, Some(10));
+    assert_eq!(initial.state, ApplyState::Watching);
+    let event = serde_json::json!([{"type": "add", "data": make_cm("ns", "a")}]);
+    apply_generic_watch_payload(&cache, &event.to_string(), 11).unwrap();
+    assert_eq!(cache.read().observation().applied_version, Some(11));
+    drop(watch);
+    assert_eq!(cache.read().observation().state, ApplyState::Syncing);
+    publish_list_payload(&cache, b"[]", 1, "next").unwrap();
+    cache.write().watch_opened(generation.child_token());
+    generation.cancel();
+    let retired = cache.read().observation();
+    assert_eq!(retired.state, ApplyState::Syncing);
+    assert_eq!(retired.server_id.as_deref(), Some("next"));
+    assert_eq!(retired.applied_version, Some(1));
+}
+
+#[test]
 fn generic_watch_stops_at_first_failure_and_keeps_valid_prefix() {
     let cache = new_client_cache();
+    publish_list_payload(&cache.cache_data, b"[]", 40, "first").unwrap();
+    cache.cache_data.write().watch_opened(CancellationToken::new());
     cache.set_ready();
     let mut malformed = serde_json::to_value(make_cm("ns1", "bad")).unwrap();
     malformed["metadata"]["resourceVersion"] = serde_json::json!("123");
@@ -59,6 +90,8 @@ fn generic_watch_stops_at_first_failure_and_keeps_valid_prefix() {
         assert!(apply_generic_watch_payload(&cache.cache_data, &batch.to_string(), 42).is_err());
     });
     assert_eq!(cached_keys(&cache), ["ns1/before"]);
+    assert_eq!(cache.cache_data.read().observation().state, ApplyState::Failed);
+    assert_eq!(cache.cache_data.read().observation().applied_version, Some(40));
     assert!(cache.is_ready());
     assert_eq!(logs.lines().count(), 1, "{logs}");
     for field in [
@@ -207,7 +240,7 @@ fn generic_relist_preserves_readiness_and_supersedes_pending_events() {
         let handler = Arc::new(RecordingMapHandler::default());
         cache.write().set_conf_processor_for_test(Box::new(handler.clone()));
         let initial = serde_json::to_vec(&vec![make_cm("ns1", "old")]).unwrap();
-        publish_list_payload(&cache, &initial, 10).unwrap();
+        publish_list_payload(&cache, &initial, 10, "generation").unwrap();
         let mut ready = false;
         mark_ready_after_list(&cache, &mut ready);
 
@@ -229,7 +262,8 @@ fn generic_relist_preserves_readiness_and_supersedes_pending_events() {
             make_cm("ns1", "must-not-publish"),
             {"metadata": {"name": "bad"}, "immutable": "private-list-password-sentinel"}
         ]);
-        let error = publish_list_payload(&cache, &serde_json::to_vec(&bad_list).unwrap(), 12).unwrap_err();
+        let error =
+            publish_list_payload(&cache, &serde_json::to_vec(&bad_list).unwrap(), 12, "generation").unwrap_err();
         assert_eq!(error, "list payload does not match the resource array schema");
         assert_eq!(handler.data.lock().len(), 1);
         assert!(handler.data.lock().contains_key("ns1/old"));
@@ -241,7 +275,7 @@ fn generic_relist_preserves_readiness_and_supersedes_pending_events() {
         }
 
         let replacement = serde_json::to_vec(&vec![make_cm("ns1", "tail")]).unwrap();
-        publish_list_payload(&cache, &replacement, 20).unwrap();
+        publish_list_payload(&cache, &replacement, 20, "generation").unwrap();
         mark_ready_after_list(&cache, &mut ready);
         let publications = handler.publications.lock().len();
         assert_eq!(cache.read().compressed_event_count_for_test(), 0);
@@ -615,7 +649,7 @@ fn gateway_list_retains_sibling_when_address_value_is_absent_and_recovers() {
     let valid = gateway("valid", serde_json::json!({"type": "IPAddress", "value": "192.0.2.1"}));
     let absent = gateway("absent", serde_json::json!({"type": "IPAddress"}));
     let mixed = serde_json::to_vec(&vec![valid.clone(), absent]).unwrap();
-    assert_eq!(publish_list_payload(&cache, &mixed, 1).unwrap(), 2);
+    assert_eq!(publish_list_payload(&cache, &mixed, 1, "generation").unwrap(), 2);
     assert_eq!(cache.read().len(), 2);
     assert!(cache.read().get("demo/valid").is_some());
     assert_eq!(
@@ -634,7 +668,7 @@ fn gateway_list_retains_sibling_when_address_value_is_absent_and_recovers() {
 
     let repaired = gateway("absent", serde_json::json!({"type": "IPAddress", "value": "192.0.2.2"}));
     let list = serde_json::to_vec(&vec![valid, repaired]).unwrap();
-    assert_eq!(publish_list_payload(&cache, &list, 2).unwrap(), 2);
+    assert_eq!(publish_list_payload(&cache, &list, 2, "generation").unwrap(), 2);
     assert_eq!(
         cache
             .read()
@@ -665,7 +699,7 @@ fn backend_tls_list_retains_sibling_with_unsupported_ca_name_and_recovers() {
     let valid = policy("valid", "System");
     let unsupported = policy("unsupported", "example.com/Custom");
     let mixed = serde_json::to_vec(&vec![valid.clone(), unsupported]).unwrap();
-    assert_eq!(publish_list_payload(&cache, &mixed, 1).unwrap(), 2);
+    assert_eq!(publish_list_payload(&cache, &mixed, 1, "generation").unwrap(), 2);
     assert_eq!(cache.read().len(), 2);
     assert!(cache.read().get("demo/valid").is_some());
     assert!(matches!(
@@ -680,7 +714,7 @@ fn backend_tls_list_retains_sibling_with_unsupported_ca_name_and_recovers() {
     ));
     let repaired = policy("unsupported", "System");
     let list = serde_json::to_vec(&vec![valid, repaired]).unwrap();
-    assert_eq!(publish_list_payload(&cache, &list, 2).unwrap(), 2);
+    assert_eq!(publish_list_payload(&cache, &list, 2, "generation").unwrap(), 2);
     assert!(matches!(
         cache
             .read()
@@ -785,7 +819,7 @@ async fn invalid_transport_preserves_generic_state_and_withdraws_backend_state()
 
     let (backend, store, _) = backend_cache_with_handler();
     let initial = serde_json::to_vec(&vec![runtime_backend_json("backend-a")]).unwrap();
-    publish_list_payload(&backend, &initial, 1).unwrap();
+    publish_list_payload(&backend, &initial, 1, "generation").unwrap();
     backend.write().set_ready();
     assert!(
         decode_transport_payload(&backend, Bytes::from_static(b"broken"), 1, 100, 2, &generation)
@@ -795,7 +829,7 @@ async fn invalid_transport_preserves_generic_state_and_withdraws_backend_state()
     assert!(backend.read().is_empty());
     assert!(!backend.read().is_ready());
     assert_eq!(store.count(), 0);
-    publish_list_payload(&backend, &initial, 3).unwrap();
+    publish_list_payload(&backend, &initial, 3, "generation").unwrap();
     assert_eq!(store.count(), 1, "a valid relist restores the runtime");
 }
 
@@ -804,7 +838,7 @@ async fn cancelled_generation_cannot_clear_backend_during_payload_decode() {
     use std::{future::Future, task::Poll};
     let (backend, store, _) = backend_cache_with_handler();
     let initial = serde_json::to_vec(&vec![runtime_backend_json("backend-a")]).unwrap();
-    publish_list_payload(&backend, &initial, 1).unwrap();
+    publish_list_payload(&backend, &initial, 1, "generation").unwrap();
     backend.write().set_ready();
     let encoded = payload::encode(vec![b' '; payload::COMPRESSION_THRESHOLD + 1].into())
         .await
@@ -860,7 +894,7 @@ async fn cancelled_generation_discards_successful_compressed_payload() {
     let result = future.await;
     assert_eq!(result.as_ref().unwrap_err().code(), tonic::Code::Cancelled);
     if let Ok(data) = result {
-        publish_list_payload(&cache, &data, 2).unwrap();
+        publish_list_payload(&cache, &data, 2, "generation").unwrap();
     }
     assert!(cache.read().get("ns/old").is_some());
     assert!(cache.read().is_ready());
@@ -872,7 +906,10 @@ fn backend_list_failure_withdraws_runtime_and_valid_retry_restores_readiness() {
     let valid_payload = serde_json::to_vec(&vec![runtime_backend_json("backend-a")]).unwrap();
     let mut loop_ready = false;
 
-    assert_eq!(publish_list_payload(&cache, &valid_payload, 10).unwrap(), 1);
+    assert_eq!(
+        publish_list_payload(&cache, &valid_payload, 10, "generation").unwrap(),
+        1
+    );
     mark_ready_after_list(&cache, &mut loop_ready);
     assert!(cache.read().is_ready());
     assert_eq!(store.keys(), vec!["ns-1/backend-a"]);
@@ -882,7 +919,7 @@ fn backend_list_failure_withdraws_runtime_and_valid_retry_restores_readiness() {
         .add_compress_event("ns-1/backend-a".to_string(), ResourceChange::EventUpdate);
     assert_eq!(cache.read().compressed_event_count_for_test(), 1);
 
-    assert!(publish_list_payload(&cache, b"not-json", 11).is_err());
+    assert!(publish_list_payload(&cache, b"not-json", 11, "generation").is_err());
     loop_ready = false;
     assert!(cache.read().is_empty());
     assert!(!cache.read().is_ready());
@@ -891,7 +928,10 @@ fn backend_list_failure_withdraws_runtime_and_valid_retry_restores_readiness() {
     assert_eq!(store.count(), 0, "empty full_set must withdraw the runtime snapshot");
     assert_eq!(&*handler.full_set_sizes.lock(), &[1, 0]);
 
-    assert_eq!(publish_list_payload(&cache, &valid_payload, 12).unwrap(), 1);
+    assert_eq!(
+        publish_list_payload(&cache, &valid_payload, 12, "generation").unwrap(),
+        1
+    );
     mark_ready_after_list(&cache, &mut loop_ready);
     assert!(loop_ready);
     assert!(cache.read().is_ready());
@@ -908,7 +948,8 @@ fn backend_watch_safe_typed_failure_withdraws_exact_key_only() {
         runtime_backend_json("backend-b"),
     ])
     .unwrap();
-    publish_list_payload(&cache, &initial, 20).unwrap();
+    publish_list_payload(&cache, &initial, 20, "generation").unwrap();
+    cache.write().watch_opened(CancellationToken::new());
     let mut loop_ready = false;
     mark_ready_after_list(&cache, &mut loop_ready);
 
@@ -930,6 +971,8 @@ fn backend_watch_safe_typed_failure_withdraws_exact_key_only() {
         "a safe exact-key withdrawal does not poison the stream"
     );
     assert!(cache.read().get("ns-1/backend-a").is_none());
+    assert_eq!(cache.read().observation().state, ApplyState::Failed);
+    assert_eq!(cache.read().observation().applied_version, Some(20));
     assert!(cache.read().get("ns-1/backend-b").is_some());
     assert_eq!(cache.read().compressed_event_count_for_test(), 1);
 
@@ -946,7 +989,8 @@ fn backend_watch_safe_typed_failure_withdraws_exact_key_only() {
 fn backend_watch_unsafe_batch_aborts_later_events_and_relist_restores_runtime() {
     let (cache, store, handler) = backend_cache_with_handler();
     let initial = serde_json::to_vec(&vec![runtime_backend_json("backend-a")]).unwrap();
-    publish_list_payload(&cache, &initial, 30).unwrap();
+    publish_list_payload(&cache, &initial, 30, "generation").unwrap();
+    cache.write().watch_opened(CancellationToken::new());
     let mut loop_ready = false;
     mark_ready_after_list(&cache, &mut loop_ready);
 
@@ -968,13 +1012,17 @@ fn backend_watch_unsafe_batch_aborts_later_events_and_relist_restores_runtime() 
     assert!(cache.read().is_empty());
     assert!(!cache.read().is_ready());
     assert_eq!(cache.read().sync_version(), 31);
+    assert_eq!(cache.read().observation().applied_version, Some(30));
+    assert_eq!(cache.read().observation().state, ApplyState::Failed);
     assert_eq!(cache.read().compressed_event_count_for_test(), 0);
     assert_eq!(store.count(), 0);
     assert!(store.get_by_key("ns-1/must-not-apply").is_none());
     assert_eq!(&*handler.full_set_sizes.lock(), &[1, 0]);
 
     let restored = serde_json::to_vec(&vec![runtime_backend_json("backend-restored")]).unwrap();
-    publish_list_payload(&cache, &restored, 32).unwrap();
+    publish_list_payload(&cache, &restored, 32, "generation").unwrap();
+    assert_eq!(cache.read().observation().applied_version, Some(32));
+    assert_eq!(cache.read().observation().state, ApplyState::Syncing);
     mark_ready_after_list(&cache, &mut loop_ready);
     assert!(loop_ready);
     assert!(cache.read().is_ready());
@@ -991,7 +1039,7 @@ fn backend_watch_unsafe_batch_aborts_later_events_and_relist_restores_runtime() 
     assert_eq!(store.count(), 0);
     assert_eq!(&*handler.full_set_sizes.lock(), &[1, 0, 1, 0]);
 
-    publish_list_payload(&cache, &restored, 34).unwrap();
+    publish_list_payload(&cache, &restored, 34, "generation").unwrap();
     mark_ready_after_list(&cache, &mut loop_ready);
     assert!(loop_ready);
     assert!(cache.read().is_ready());
@@ -1017,7 +1065,7 @@ macro_rules! policy_precedence_dispatch_test {
             let store = Arc::new(<$store>::new());
             cache.write().set_conf_processor_for_test(Box::new(store.clone()));
             let winner = $winner;
-            publish_list_payload(&cache, fixture["wire"].to_string().as_bytes(), 1).unwrap();
+            publish_list_payload(&cache, fixture["wire"].to_string().as_bytes(), 1, "generation").unwrap();
             assert_eq!(winner(&store).as_deref(), Some("b"));
             let old = store.snapshot();
             let old_generation = old.generation();
@@ -1032,7 +1080,7 @@ macro_rules! policy_precedence_dispatch_test {
             assert_eq!(old.generation(), old_generation);
             let partial_generation = store.snapshot().generation();
             let final_wire = serde_json::json!([fixture["replacementWire"], fixture["wire"][1]]);
-            publish_list_payload(&cache, final_wire.to_string().as_bytes(), 3).unwrap();
+            publish_list_payload(&cache, final_wire.to_string().as_bytes(), 3, "generation").unwrap();
             assert_eq!(winner(&store).as_deref(), Some("a"));
             // EBTP ignores sync-only metadata; BTP intentionally publishes it.
             assert!(store.snapshot().generation() >= partial_generation);
@@ -1043,7 +1091,7 @@ macro_rules! policy_precedence_dispatch_test {
             CacheData::flush_compressed_events_for_test(&cache);
             assert_eq!(winner(&store).as_deref(), Some("b"));
             // Watch initial Add publication must agree with List publication.
-            publish_list_payload(&cache, b"[]", 5).unwrap();
+            publish_list_payload(&cache, b"[]", 5, "generation").unwrap();
             let watch = serde_json::json!([
                 {"type":"add","sync_version":6,"data":fixture["wire"][1]},
                 {"type":"add","sync_version":7,"data":fixture["wire"][0]}
@@ -1051,7 +1099,7 @@ macro_rules! policy_precedence_dispatch_test {
             apply_generic_watch_payload(&cache, &watch.to_string(), 7).unwrap();
             CacheData::flush_compressed_events_for_test(&cache);
             assert_eq!(winner(&store).as_deref(), Some("b"));
-            publish_list_payload(&cache, b"[]", 8).unwrap();
+            publish_list_payload(&cache, b"[]", 8, "generation").unwrap();
         }
     };
 }

@@ -67,7 +67,7 @@ Validation is lazy: the first request returns `401` (unknown token) or `403`
 
 | Target | Component | Default Port | Supported Commands | Description |
 |--------|----------|-------------|-------------------|-------------|
-| `center` | Controller/ConfCenter | 12101 | get, apply, delete, diagnostics | Resource management and configuration diagnostics |
+| `center` | Controller/ConfCenter | 12101 | get, apply, delete, diagnostics, fleet-sync-status | Resource management and configuration diagnostics |
 | `server` | Controller/ConfigServer | 12101 | get (read-only) | View ConfigServer cache |
 | `client` | Gateway/ConfigClient | 12001 | get (read-only) | View Gateway cache |
 
@@ -214,6 +214,39 @@ Run `edgion-cli server-info` with the default `center` target. When authorizatio
 is enabled, the token needs the `server-info` permission. The JSON response
 includes `data.server_id`, `data.mode` and `data.ready`. A successful query
 exits zero even when the Controller reports `ready: false`.
+
+### fleet-sync-status - Check configuration publication across Gateways
+
+With `EDGION_TOKEN` set to a Controller token with the `diagnostics` permission
+and `EDGION_GATEWAY_ADMIN_TOKEN` set to the Gateway admin token, run:
+
+```bash
+edgion-cli --server http://127.0.0.1:12101 fleet-sync-status \
+  --gateway http://127.0.0.1:12001 --gateway http://127.0.0.1:12002 \
+  --kind HTTPRoute --kind EdgionBackend
+```
+
+Use a separate port-forward to each Gateway pod. The listed addresses and kinds
+define the scope of the report. The CLI polls up to eight replicas concurrently
+and displays them in input order. A kind absent from a Gateway's subscriptions
+appears as `missing_gateway_kind` when the Controller has a target version.
+Exit zero means that every selected kind on
+every selected Gateway matched the Controller during sampling. A failed apply,
+unreachable replica, missing kind, or changing baseline prevents a successful
+result. After a Controller rollover, sample again. An idle Watch can be current
+even if no configuration changed recently. The result covers Gateway cache
+publication. Test traffic separately to verify listeners and upstream health.
+
+In Kubernetes AllServe mode, point `--server` at the specific Controller
+instance whose generation you want to check. Healthy Gateways following another
+Controller instance report `generation_mismatch`, even if their resource content
+is identical.
+
+Read `target_versions.HTTPRoute` for the Controller target and
+`gateways[].kinds.HTTPRoute` for each replica. For example, target 42 with
+`status: "behind"` and `observed.applied_version: 40` identifies a lagging
+replica. Version numbers are cursors, so the difference does not count missing
+routes. If the initial Controller query fails, the command exits without a report.
 
 ### diagnostics - Inspect Controller configuration
 

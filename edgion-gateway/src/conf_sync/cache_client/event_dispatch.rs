@@ -44,9 +44,13 @@ fn canonical_gateway_api_type_meta<T: ResourceMeta>(value: &serde_json::Value) -
 }
 
 fn clear_backend_cache<T: ResourceMeta>(cache_data: &Arc<RwLock<CacheData<T>>>, sync_version: u64) {
-    let mut cache = cache_data.write();
+    withdraw_backend_batch(&mut cache_data.write(), sync_version);
+}
+
+fn withdraw_backend_batch<T: ResourceMeta>(cache: &mut CacheData<T>, sync_version: u64) {
     cache.reset(Vec::new(), sync_version);
     cache.set_not_ready();
+    cache.batch_failed();
 }
 
 /// Discard decoding results when channel retirement is observed across the await.
@@ -69,6 +73,8 @@ async fn decode_transport_payload<T: ResourceMeta>(
     result.map_err(|error| {
         if is_edgion_backend::<T>() {
             clear_backend_cache(cache_data, sync_version);
+        } else {
+            cache_data.write().batch_failed();
         }
         error.into_status()
     })
@@ -177,6 +183,7 @@ where
     let events: Vec<serde_json::Value> = match serde_json::from_str(data) {
         Ok(events) => events,
         Err(_) => {
+            cache_data.write().batch_failed();
             record_watch_parse_failure::<T>(
                 &WatchLogIdentity::default(),
                 response_sv,
@@ -195,12 +202,14 @@ where
         let (change, event_sv, event_data) = match take_watch_event_parts(event, event_sv) {
             Ok(parts) => parts,
             Err(error) => {
+                cache.batch_failed();
                 record_watch_parse_failure::<T>(&identity, event_sv, error);
                 return Err(());
             }
         };
 
         if !canonical_gateway_api_type_meta::<T>(&event_data) {
+            cache.batch_failed();
             record_watch_parse_failure::<T>(
                 &identity,
                 event_sv,
@@ -227,6 +236,7 @@ where
                 }
             }
             Err(_) => {
+                cache.batch_failed();
                 record_watch_parse_failure::<T>(
                     &identity,
                     event_sv,
@@ -236,6 +246,7 @@ where
             }
         }
     }
+    cache.batch_published(response_sv);
     Ok(())
 }
 
@@ -275,6 +286,7 @@ fn publish_list_payload<T>(
     cache_data: &Arc<RwLock<CacheData<T>>>,
     data: &[u8],
     sync_version: u64,
+    server_id: &str,
 ) -> Result<usize, &'static str>
 where
     T: ResourceMeta + Resource + Clone + Send + 'static + serde::de::DeserializeOwned,
@@ -284,6 +296,8 @@ where
         Err(error) => {
             if is_edgion_backend::<T>() {
                 clear_backend_cache(cache_data, sync_version);
+            } else {
+                cache_data.write().batch_failed();
             }
             return Err(error);
         }
@@ -294,7 +308,9 @@ where
         edgion_resources::resource::meta::set_sync_version(resource.meta_mut(), sync_version);
     }
     let count = resources.len();
-    cache_data.write().reset(resources, sync_version);
+    let mut cache = cache_data.write();
+    cache.reset(resources, sync_version);
+    cache.list_published(server_id, sync_version);
     Ok(count)
 }
 
@@ -322,13 +338,11 @@ where
     let mut cache = cache_data.write();
     for event in events {
         let Ok((change, event_sv, event_data)) = take_watch_event_parts(event, response_sv) else {
-            cache.reset(Vec::new(), response_sv);
-            cache.set_not_ready();
+            withdraw_backend_batch(&mut cache, response_sv);
             return BackendWatchBatchOutcome::Unsafe;
         };
         let Some(resource_key) = raw_backend_key(&event_data) else {
-            cache.reset(Vec::new(), response_sv);
-            cache.set_not_ready();
+            withdraw_backend_batch(&mut cache, response_sv);
             return BackendWatchBatchOutcome::Unsafe;
         };
 
@@ -349,6 +363,7 @@ where
                 }
             }
             Err(_) => {
+                cache.batch_failed();
                 record_config_event_parse_error(T::kind_name());
                 cache.remove(&resource_key);
                 cache.add_compress_event(resource_key.clone(), ResourceChange::EventDelete);
@@ -361,6 +376,7 @@ where
             }
         }
     }
+    cache.batch_published(response_sv);
     BackendWatchBatchOutcome::Applied
 }
 
@@ -463,7 +479,7 @@ where
         if generation.is_cancelled() {
             return Err(tonic::Status::cancelled("Configuration channel replaced"));
         }
-        let count = match publish_list_payload(cache_data, &data, list_data.sync_version) {
+        let count = match publish_list_payload(cache_data, &data, list_data.sync_version, &list_data.server_id) {
             Ok(count) => count,
             Err(error) => {
                 if is_edgion_backend::<T>() {
@@ -682,6 +698,12 @@ where
                         }
                     };
 
+                    // The guard invalidates the observation on every stream exit, including
+                    // task cancellation. Channel retirement also cancels this child directly.
+                    let lifetime = gen_token.child_token();
+                    cache_data.write().watch_opened(lifetime.clone());
+                    let _watch_guard = lifetime.drop_guard();
+
                     // gen_token was captured at the top of the outer cycle (before the
                     // list-clone) so it governs both the list and this watch. When the
                     // client TLS channel is hot-reloaded the token is cancelled,
@@ -754,6 +776,8 @@ where
                                     if is_edgion_backend::<T>() {
                                         clear_backend_cache(&cache_data, response_sv);
                                         is_ready = false;
+                                    } else {
+                                        cache_data.write().batch_failed();
                                     }
                                     record_watch_parse_failure::<T>(
                                         &WatchLogIdentity::default(),

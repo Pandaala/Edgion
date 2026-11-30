@@ -75,6 +75,7 @@ The following endpoints are served on the **probe listener** (`:12100`, `probe_l
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/v1/server-info` | Get the current `server_id` and ready state. A process restart or resource-epoch replacement changes `server_id` |
+| GET | `/api/v1/sync-status?sample=<uuid>` | Sample published kind versions for [fleet inspection](../03-controller-gateway-link/03-fleet-sync-status.md) with the `diagnostics` permission |
 | GET | `/api/v1/access` | Return the **caller's own** effective access snapshot. Authenticated-only; see below |
 
 #### `GET /api/v1/access` — effective access introspection

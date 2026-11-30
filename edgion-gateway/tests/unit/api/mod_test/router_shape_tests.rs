@@ -29,6 +29,66 @@ async fn status_of(router: Router, path: &str) -> StatusCode {
 }
 
 #[tokio::test]
+async fn sync_status_reports_cached_kinds_on_authenticated_admin_route() {
+    let sample = "A902806C-59A7-4855-8FEF-D0CB2220711E";
+    let path = format!("/api/v1/sync-status?sample={sample}");
+    let client = test_client();
+    assert_eq!(
+        status_of(create_probe_router(client.clone()), &path).await,
+        StatusCode::NOT_FOUND
+    );
+    assert!(client.sync_snapshot(sample.to_string()).kinds.is_empty());
+    client.set_required_kinds_for_readiness(&["Service".to_owned()]);
+    let admin = create_admin_router_with_testing_mode(client.clone(), Some(TEST_ADMIN_TOKEN.to_string()), false);
+    let request = Request::builder().uri(&path).body(Body::empty()).unwrap();
+    let unauthorized = admin.clone().oneshot(request).await.unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(unauthorized.headers()[axum::http::header::CACHE_CONTROL], "no-store");
+    for (router, uri, expected) in [
+        (admin.clone(), "/api/v1/sync-status", StatusCode::BAD_REQUEST),
+        (
+            admin.clone(),
+            "/api/v1/sync-status?sample=invalid",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            create_admin_router_with_testing_mode(client, None, false),
+            path.as_str(),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        let request = Request::builder()
+            .uri(uri)
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        assert_eq!(response.headers()[axum::http::header::CACHE_CONTROL], "no-store");
+    }
+    let response = admin
+        .oneshot(
+            Request::builder()
+                .uri(&path)
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[axum::http::header::CACHE_CONTROL], "no-store");
+    let bytes = axum::body::to_bytes(response.into_body(), 16384).await.unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let data = &envelope["data"];
+    assert_eq!(data["sample"], sample);
+    assert_eq!(data["instance_id"], "test");
+    assert_eq!(data["kinds"]["Service"]["state"], "syncing");
+    assert!(data["kinds"].get("HTTPRoute").is_none());
+    assert!(data["kinds"].get("Secret").is_none());
+}
+
+#[tokio::test]
 async fn probe_router_serves_health_and_ready() {
     let r = create_probe_router(test_client());
     assert_eq!(status_of(r.clone(), "/health").await, StatusCode::OK);

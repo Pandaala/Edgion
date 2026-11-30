@@ -290,6 +290,11 @@ where
         self.store.read().sync_version()
     }
 
+    fn ready_version(&self) -> Option<u64> {
+        let ready = self.ready.read();
+        ready.then(|| self.current_version())
+    }
+
     fn watch_json(
         &self,
         client_id: String,

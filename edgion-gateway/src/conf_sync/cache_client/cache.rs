@@ -16,6 +16,8 @@ use tonic::transport::Channel;
 /// at the dispatch site (ConfigClient::get_dyn_cache), preventing silent omissions.
 #[async_trait::async_trait]
 pub trait DynClientCache: Send + Sync {
+    fn observation(&self) -> edgion_common::conf_sync::inspection::KindObservation;
+
     /// Check if this cache is ready (has completed first list)
     fn is_ready(&self) -> bool;
 
@@ -156,6 +158,10 @@ where
 {
     fn is_ready(&self) -> bool {
         self.is_ready()
+    }
+
+    fn observation(&self) -> edgion_common::conf_sync::inspection::KindObservation {
+        self.cache_data.read().observation()
     }
 
     fn set_ready(&self) {

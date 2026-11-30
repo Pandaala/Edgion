@@ -58,6 +58,9 @@ pub trait WatchObj: Send + Sync {
     /// its hit criterion; violating this contract can serve stale bytes.
     fn current_version(&self) -> u64;
 
+    /// Inspect the current version while the cache is ready, or return None during initialization.
+    fn ready_version(&self) -> Option<u64>;
+
     /// Watch for changes starting from a specific version
     ///
     /// Returns a receiver that continuously receives JSON-serialized watch responses

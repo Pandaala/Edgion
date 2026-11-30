@@ -113,6 +113,7 @@ pub trait WatchObj: Send + Sync {
     // serialization cache uses `current_version() == cached.sync_version`
     // as its hit criterion.
     fn current_version(&self) -> u64;
+    fn ready_version(&self) -> Option<u64>; // sampled under the readiness guard
     fn watch_json(&self, client_id: String, client_name: String, from_version: u64)
         -> mpsc::Receiver<WatchResponseSimple>;
     fn is_ready(&self) -> bool;
@@ -130,7 +131,7 @@ The gRPC configuration sync server. It owns all WatchObjs and provides a unified
 
 ```rust
 pub struct ConfigSyncServer {
-    server_id: RwLock<String>,                              // server instance ID (millisecond timestamp)
+    server_id: String,                                      // opaque serving generation (UUIDv4)
     watch_objects: RwLock<HashMap<String, Arc<dyn WatchObj>>>, // WatchObjs registered by kind
     client_registry: Arc<ClientRegistry>,                    // registry of connected Gateway instances
     list_cache: RwLock<HashMap<String, Arc<KindListCache>>>, // per-kind versioned cache of serialized list responses, used only by list_sync_cached
@@ -139,7 +140,7 @@ pub struct ConfigSyncServer {
 
 ### server_id
 
-A millisecond-timestamp string generated when a ConfigSyncServer instance is
+A random UUID string generated when a ConfigSyncServer instance is
 created and attached to list/watch responses. Rebuild/reload creates a new server
 instance and therefore a new ID; there is no production `regenerate_server_id()` API.
 

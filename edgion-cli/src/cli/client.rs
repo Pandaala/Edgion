@@ -152,6 +152,7 @@ pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
 
 /// Default server ports for different targets
 const DEFAULT_PORT_CENTER: u16 = 12101; // Controller ConfCenter CRUD API
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PORT_SERVER: u16 = 12101; // Controller ConfigServer cache
 const DEFAULT_PORT_CLIENT: u16 = 12001; // Gateway admin
 
@@ -172,7 +173,7 @@ const DEFAULT_PORT_CLIENT: u16 = 12001; // Gateway admin
 fn build_cli_client(trust: &ServerTrust) -> Result<Client> {
     trust
         .build_client(OutboundClientConfig {
-            total_timeout: Some(Duration::from_secs(10)),
+            total_timeout: Some(REQUEST_TIMEOUT),
             connect_timeout: Some(Duration::from_secs(5)),
             pool_max_idle_per_host: Some(2),
             // The admin API never redirects; following one would silently carry the
@@ -339,6 +340,49 @@ impl EdgionClient {
     /// Get the transport URL. Use `diagnostic_origin` before displaying it.
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// Reuse transport trust and timeouts while isolating Gateway credentials.
+    pub(super) fn gateway_peer(&self, origin: String, bearer: &str) -> Self {
+        Self {
+            client: self.client.clone(),
+            base_url: origin,
+            target: TargetType::Client,
+            token: Some(Zeroizing::new(bearer.to_owned())),
+        }
+    }
+
+    pub(super) async fn sync_status<T: serde::de::DeserializeOwned>(&self, sample: &str) -> Result<T> {
+        #[derive(serde::Deserialize)]
+        struct Envelope<T> {
+            success: bool,
+            data: T,
+        }
+        let request = self
+            .client
+            .get(self.build_url("/api/v1/sync-status"))
+            .query(&[("sample", sample)]);
+        let mut response = self
+            .authenticate_request(request)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("unreachable"))?;
+        let status = response.status();
+        anyhow::ensure!(status.is_success(), "HTTP {}", status.as_u16());
+        // Both snapshots contain short identifiers and counters for a fixed kind inventory.
+        const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| anyhow::anyhow!("invalid response"))?
+        {
+            anyhow::ensure!(chunk.len() <= MAX_SNAPSHOT_BYTES - body.len(), "snapshot too large");
+            body.extend_from_slice(&chunk);
+        }
+        let envelope: Envelope<T> = serde_json::from_slice(&body).map_err(|_| anyhow::anyhow!("invalid response"))?;
+        anyhow::ensure!(envelope.success, "unsuccessful response");
+        Ok(envelope.data)
     }
 
     /// Build full URL for API endpoint

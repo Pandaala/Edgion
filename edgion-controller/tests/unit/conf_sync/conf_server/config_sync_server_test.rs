@@ -46,6 +46,10 @@ impl WatchObj for CountingWatchObj {
         self.version.load(Ordering::SeqCst)
     }
 
+    fn ready_version(&self) -> Option<u64> {
+        Some(self.current_version())
+    }
+
     fn watch_json(
         &self,
         _client_id: String,
@@ -84,6 +88,27 @@ async fn same_version_serializes_once() {
         assert_eq!(r.sync_version, 1);
     }
     assert_eq!(obj.calls(), 1);
+}
+
+#[test]
+fn sync_status_tracks_each_live_version_without_serialization() {
+    let first = Arc::new(CountingWatchObj::new(0, "[]"));
+    let second = Arc::new(CountingWatchObj::new(7, "[]"));
+    let server = server_with(first.clone());
+    server.register_watch_obj("OtherKind", second.clone());
+    let pending = Arc::new(crate::conf_sync::ServerCache::<
+        edgion_resources::resources::link_sys::LinkSys,
+    >::new(10));
+    server.register_watch_obj("LinkSys", pending.clone());
+    assert_eq!(
+        server.ready_versions(),
+        BTreeMap::from([("CountingKind".to_owned(), 0), ("OtherKind".to_owned(), 7)])
+    );
+    second.set_version(8);
+    assert_eq!(server.ready_versions()["OtherKind"], 8);
+    pending.set_ready();
+    assert_eq!(server.ready_versions()["LinkSys"], pending.current_version());
+    assert_eq!((first.calls(), second.calls()), (0, 0));
 }
 
 #[tokio::test]

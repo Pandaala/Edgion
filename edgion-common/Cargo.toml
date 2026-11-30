@@ -19,6 +19,7 @@ workspace = true
 test-util = []
 
 [dependencies]
+uuid.workspace = true
 # Runtime-independent matching and data-structure algorithms.
 edgion-algo.workspace = true
 

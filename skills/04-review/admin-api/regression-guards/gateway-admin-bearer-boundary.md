@@ -8,8 +8,8 @@ knowledge_type: regression-guards
 
 ## Conclusion
 
-The Gateway Admin API is protected by one shared bearer-token middleware on the
-fully merged admin router. Its response contract is:
+Both Gateway Admin router branches use the same bearer-token middleware
+and authentication state.
 
 - a correct token proceeds to the selected handler;
 - a missing, malformed, or incorrect token returns `401 Unauthorized`, the
@@ -36,10 +36,13 @@ SHA-256 digest. `evaluate` hashes a presented bearer token and compares the two
 fixed-size digests with `subtle::ConstantTimeEq`. Neither rejection response,
 headers, tracing, nor metrics include the submitted or configured token.
 
-`create_admin_router` merges integration-testing routes before applying the
-middleware. Testing routes therefore inherit the same authentication boundary;
-they do not need a second middleware. The dedicated probe router contains only
-liveness and readiness endpoints and remains separate from the Admin router.
+`create_admin_router` merges enabled integration-testing routes into the
+ordinary Admin branch and applies bearer authentication to that branch. The
+`/api/v1/sync-status` branch applies the same authentication and wraps it with
+`Cache-Control: no-store` so authentication errors also carry the header.
+The final merge joins the two protected branches. Register new ordinary Admin
+routes before applying authentication to their branch. Liveness and readiness
+use the dedicated probe router.
 
 This authentication layer complements rather than replaces the loopback bind
 default and mandatory `/configclient` secret redaction.

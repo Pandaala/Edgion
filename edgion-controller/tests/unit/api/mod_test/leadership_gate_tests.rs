@@ -12,6 +12,7 @@ fn follower_rejects_business_paths_with_leader_addr() {
         "/api/v1/cluster/EdgionTls",
         "/api/v1/namespaced/HTTPRoute/default",
         "/api/v1/server-info",
+        "/api/v1/sync-status",
         "/configserver/HTTPRoute/list",
     ] {
         let (code, body) = not_leader_rejection(&status, path).expect("business path must be rejected");
@@ -95,4 +96,30 @@ async fn gate_is_passthrough_when_not_applicable() {
         StatusCode::CONFLICT,
         "NotApplicable must disable the not-leader gate"
     );
+}
+
+#[tokio::test]
+async fn sync_status_validates_sample_and_requires_a_published_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = FileSystemConfig::new(tmp.path().to_path_buf()).with_controller_name("edgion.io/gateway-controller");
+    let manager = Arc::new(ConfMgr::create(ConfCenterConfig::FileSystem(config)).await.unwrap());
+    let router = create_admin_router(manager, Arc::new(SchemaValidator::empty()))
+        .layer(axum::middleware::from_fn(cache_control_no_store_middleware));
+
+    for (query, expected_status) in [
+        ("", StatusCode::BAD_REQUEST),
+        ("?sample=invalid", StatusCode::BAD_REQUEST),
+        (
+            "?sample=a902806c-59a7-4855-8fef-d0cb2220711e",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        let request = axum::http::Request::builder()
+            .uri(format!("/api/v1/sync-status{query}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected_status);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
 }

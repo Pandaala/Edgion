@@ -1,6 +1,6 @@
 ---
 name: testing-router-error-body-enumeration
-description: Use when reviewing Gateway integration-testing API findings that client not-found bodies disclose the same client-name inventory as dedicated testing endpoints, or that create_testing_router lacks a local auth layer; the testing routes inherit the merged Admin router's bearer middleware.
+description: Use when reviewing client-name enumeration or inherited bearer authentication on Gateway integration-testing routes.
 knowledge_type: intentional-design
 ---
 
@@ -12,9 +12,7 @@ The `Available: {:?}` client-name enumeration in
 `get_redis_client_by_name` / `get_etcd_client_by_name` / `get_es_client_by_name`
 not-found error bodies in `edgion-gateway/src/api/mod.rs` are **accepted under
 the integration-testing-mode boundary model** and not patched in isolation.
-`create_testing_router` intentionally has no local auth layer:
-`create_admin_router` merges it first, then applies the shared bearer middleware
-to the fully merged router.
+Testing routes inherit bearer authentication from the ordinary Admin branch.
 
 Fix suggestions of the form "strip `Available: {:?}` from the three helper error bodies
 to avoid topology disclosure" or "add a second token middleware directly to
@@ -52,11 +50,11 @@ running test fixtures, and the entire `/api/v1/testing/...` surface — access-l
 reads, store-stats, client enumeration, client mutations — is a single fixture surface,
 not a security boundary.
 
-**3. `create_testing_router` inherits the router-wide Admin authentication boundary**
+**3. `create_testing_router` inherits authentication from the ordinary Admin branch**
 
 `create_admin_router` first constructs the ordinary Admin routes, conditionally
-merges `create_testing_router`, and applies `admin_auth_middleware` last. The
-resulting single middleware covers both ordinary and testing routes. Adding a
+merges `create_testing_router`, and applies `admin_auth_middleware` to that
+branch before merging the separately authenticated inspection branch. Adding a
 second local layer to `create_testing_router` would duplicate the mechanism and
 risk divergent response semantics without adding protection.
 
@@ -76,8 +74,8 @@ neutralizes it.
 
 - Strip `Available: {:?}` from the three not-found error bodies — no surface reduction
   (same data published by `/clients`), measurable test-debug regression.
-- Add another token middleware directly to `create_testing_router` — the merged
-  router already applies the canonical middleware, so this would create a
+- Add another token middleware directly to `create_testing_router` — the ordinary
+  Admin branch already applies the canonical middleware, so this would create a
   divergent duplicate boundary.
 - Switch the URL underscore-encoding (`name.replacen('_', "/", 1)`) to a different
   delimiter — Kubernetes namespaces forbid `_` (RFC 1123), so the current decoder is

@@ -111,6 +111,15 @@ fn server_info_is_server_info() {
 }
 
 #[test]
+fn sync_status_requires_diagnostics() {
+    assert_eq!(
+        classify("GET", Some("/api/v1/sync-status"), None),
+        Some((Verb::Diagnostics, NON_RESOURCE_KIND.to_string()))
+    );
+    assert!(classify("POST", Some("/api/v1/sync-status"), None).is_none());
+}
+
+#[test]
 fn diagnostics_routes_are_diagnostics() {
     let (v, k) = classify("GET", Some("/api/v1/diagnostics/nested_ext_ref_usage"), None).unwrap();
     assert_eq!(v, Verb::Diagnostics);

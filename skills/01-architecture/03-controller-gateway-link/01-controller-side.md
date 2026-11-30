@@ -13,7 +13,7 @@ The core state manager of the gRPC config sync server. It holds the WatchObj for
 
 ```rust
 pub struct ConfigSyncServer {
-    server_id: RwLock<String>,                              // Server instance ID (millisecond timestamp)
+    server_id: String,                                      // opaque serving generation (UUIDv4)
     watch_objects: RwLock<HashMap<String, Arc<dyn WatchObj>>>, // WatchObjs registered by kind
     client_registry: Arc<ClientRegistry>,                    // Registry of connected Gateway instances
 }
@@ -21,7 +21,8 @@ pub struct ConfigSyncServer {
 
 ### server_id
 
-A process-monotonic millisecond string generated when a new `ConfigSyncServer` is constructed.
+A random UUID generated when a new `ConfigSyncServer` is constructed. Independent
+processes starting in the same millisecond each generate their own identity.
 ConfCenter reload/relink publishes a new server instance rather than mutating an existing ID.
 
 ### WatchObj registration

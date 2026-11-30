@@ -62,6 +62,7 @@ pub fn classify(method: &Method, matched_path: Option<&str>, kind_param: Option<
         }
         ("GET", "/api/v1/access") => return Some((Verb::AccessSelf, NON_RESOURCE_KIND.into())),
         ("GET", "/api/v1/server-info") => return Some((Verb::ServerInfo, NON_RESOURCE_KIND.into())),
+        ("GET", "/api/v1/sync-status") => return Some((Verb::Diagnostics, NON_RESOURCE_KIND.into())),
         ("POST", "/api/v1/cluster-region-settings/{namespace}/{name}/failover") => {
             return Some((Verb::Failover, "RegionRoute".into()))
         }

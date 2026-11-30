@@ -144,6 +144,9 @@ pub enum Commands {
     /// Read Controller instance information and readiness as JSON
     ServerInfo,
 
+    /// Inspect cache publication on explicitly selected Gateway instances (JSON)
+    FleetSyncStatus(commands::fleet_sync_status::FleetArgs),
+
     /// Read a Controller diagnostics report as JSON
     Diagnostics {
         #[command(subcommand)]
@@ -297,6 +300,16 @@ impl Cli {
         if matches!(self.command, Commands::ServerInfo) && self.target != TargetType::Center {
             anyhow::bail!("server-info requires --target center");
         }
+        if let Commands::FleetSyncStatus(args) = &self.command {
+            anyhow::ensure!(
+                self.target == TargetType::Center,
+                "fleet-sync-status requires --target center"
+            );
+            anyhow::ensure!(self.socket.is_none(), "fleet-sync-status requires HTTP(S) origins");
+            let peers = args.peers(self.server.as_deref())?;
+            let controller = self.authenticated_client(true).await?;
+            return args.inspect(&controller, peers).await;
+        }
 
         let diff = matches!(self.command, Commands::Diff { .. });
         if diff && self.target != TargetType::Center {
@@ -306,9 +319,14 @@ impl Cli {
         self.dispatch(client).await
     }
 
-    async fn authenticated_client(&self, diff: bool) -> Result<EdgionClient> {
-        // Diff diagnostics must never include server-supplied text or paths.
-        let setup_error = |error, message| if diff { anyhow::Error::msg(message) } else { error };
+    async fn authenticated_client(&self, restrict_diagnostics: bool) -> Result<EdgionClient> {
+        let setup_error = |error, message| {
+            if restrict_diagnostics {
+                anyhow::Error::msg(message)
+            } else {
+                error
+            }
+        };
         // Resolve the bearer token (token-only auth):
         //   --token flag > EDGION_TOKEN env var > ~/.edgion/token file.
         // When a token is resolved we inject it as a static Bearer and skip
@@ -318,8 +336,8 @@ impl Cli {
         let trust = ServerTrust::from_ca_cert(self.ca_cert.as_deref())
             .map_err(|e| setup_error(e, "could not configure Controller trust"))?;
         let mut server = self.server.clone();
-        if diff {
-            anyhow::ensure!(self.socket.is_none(), "diff requires an HTTP(S) Controller endpoint");
+        if restrict_diagnostics {
+            anyhow::ensure!(self.socket.is_none(), "command requires an HTTP(S) Controller endpoint");
             if let Some(base) = &mut server {
                 let url = url::Url::parse(base).map_err(|_| anyhow::anyhow!("invalid Controller endpoint"))?;
                 anyhow::ensure!(
@@ -344,7 +362,7 @@ impl Cli {
         let mut client = EdgionClient::new(self.target, server, self.socket.clone(), &trust)
             .map_err(|e| setup_error(e, "could not configure Controller connection"))?;
         client.ensure_auth().await.map_err(|error| {
-            if diff && !error.is::<client::AuthProbeError>() {
+            if restrict_diagnostics && !error.is::<client::AuthProbeError>() {
                 anyhow::anyhow!("Controller authentication connection failed")
             } else {
                 error
@@ -410,6 +428,7 @@ impl Cli {
                 .await
             }
             Commands::GenCerts(_)
+            | Commands::FleetSyncStatus(_)
             | Commands::Login { .. }
             | Commands::GenToken
             | Commands::Wasm(_)

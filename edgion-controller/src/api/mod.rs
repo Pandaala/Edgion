@@ -25,31 +25,21 @@ pub use types::{ApiResponse, ListResponse};
 
 use crate::conf_mgr::{ConfMgr, SchemaValidator};
 use axum::{
-    extract::{Extension, Path, Request, State},
+    extract::{Extension, Path, Query, Request, State},
     http::{header, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Json, Response},
     routing::{delete, get, post, put},
     Router,
 };
+use edgion_common::{
+    admin_http::cache_control_no_store_middleware,
+    conf_sync::inspection::{ControllerSnapshot, SampleQuery},
+};
 use edgion_resources::auth_dto::{AuthStatus, AuthStatusResponse};
 use serde::Serialize;
 use std::sync::Arc;
 use types::AdminState;
-
-/// Inject `Cache-Control: no-store` on every admin API response.
-///
-/// Private caches (browsers, local proxies) are NOT bound by RFC 9111 §3.5's
-/// prohibition on storing responses with an `Authorization` header, so the
-/// server must make its intent explicit. Applied as the outermost layer of the
-/// Admin API so it fires unconditionally on every response path.
-async fn cache_control_no_store_middleware(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
 
 /// Build the `/api/v1/auth/status` response from the `Authorizer`.
 ///
@@ -276,6 +266,23 @@ async fn get_server_info(
     }
 }
 
+async fn get_sync_status(
+    State(state): State<Arc<AdminState>>,
+    Query(query): Query<SampleQuery>,
+) -> Result<Json<ApiResponse<ControllerSnapshot>>, StatusCode> {
+    let server = state.config_sync_server()?;
+    let versions = server.ready_versions();
+    // A retired server may already be clearing its stores while this request holds its Arc.
+    if !Arc::ptr_eq(&server, &state.config_sync_server()?) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(Json(ApiResponse::ok_body(ControllerSnapshot {
+        sample: query.sample,
+        server_id: server.server_id(),
+        versions,
+    })))
+}
+
 /// Manually trigger ACME certificate issuance or renewal for a specific resource.
 ///
 /// POST /api/v1/services/acme/{namespace}/{name}/trigger
@@ -461,6 +468,7 @@ pub fn create_admin_router(conf_mgr: Arc<ConfMgr>, schema_validator: Arc<SchemaV
         // Special operations
         .route("/api/v1/access", get(access_handlers::get_access))
         .route("/api/v1/server-info", get(get_server_info))
+        .route("/api/v1/sync-status", get(get_sync_status))
         // Effective resolved views for Center dashboard polling.
         .route(
             "/api/v1/cluster-region-settings/keys",

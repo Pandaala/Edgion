@@ -81,7 +81,7 @@ List and Watch validate a non-empty `expected_server_id` and return gRPC
 | Concept | Type | Description |
 |------|------|------|
 | `sync_version` | `u64` | Globally monotonically increasing version number, generated via `utils::next_resource_version()`; a new value is allocated on every write operation |
-| `server_id` | `String` | Controller instance ID (millisecond timestamp), regenerated on startup and each serving resource-epoch replacement |
+| `server_id` | `String` | Opaque Controller generation (UUIDv4), regenerated on startup and each serving resource-epoch replacement |
 | `from_version` | `u64` | The last sync version recorded on the Gateway side, used for Watch resumption |
 | `expected_server_id` | `String` | Carried by Gateway in List/Watch requests, used to detect Controller restarts |
 
