@@ -28,8 +28,8 @@ Route.
 
 ## Rationale and evidence
 
-[Gateway API v1.5.0](https://github.com/kubernetes-sigs/gateway-api/blob/v1.5.0/apis/v1/gateway_types.go),
-the version pinned by Edgion's current contract, states that each
+The [vendored Gateway API v1.6.2 schema](../../../../config/crd/gateway-api/gateway-api-standard-v1.6.2.yaml)
+states that each
 `AllowedRoutes.kinds` entry must be compatible with the Listener protocol.
 Unsupported entries must be omitted from
 `ListenerStatus.supportedKinds` and reported through
@@ -40,8 +40,8 @@ cannot create an attachment merely because its group and kind strings match.
 `route_utils::protocol_supports_route_kind` owns the compatibility matrix.
 `gateway::compute_supported_kinds` uses it to validate explicit kinds, while
 `route_utils::listener_supports_route_kind` first applies it and then applies
-the optional explicit allow-list. `validate_parent_ref_accepted` and
-`update_tracker_accepted_only` therefore consume the same decision. TLSRoute's
+the optional explicit allow-list. Both the L7 parent evaluation and the
+TCP/UDP/TLS accepted-only tracker consume that predicate. TLSRoute's
 projection retains its additional TLS-only guard as defense in depth.
 
 Before the correction, `listener_supports_route_kind` returned true whenever an
@@ -49,6 +49,25 @@ explicit canonical group/kind matched. For example, an HTTP Listener that
 listed TLSRoute could produce `TLSRoute Accepted=True` and increment
 `attachedRoutes`, even though Gateway status rejected that kind and TLSRoute
 projection discarded the non-TLS Listener.
+
+### HTTPRoute and GRPCRoute listener counts
+
+For each Gateway parent, `route_parent_grants` records eligible listener names
+during the same evaluation that produces acceptance errors and serving grants.
+The two Route handlers replace their tracker entries with the resulting set of
+(Gateway namespace/name, listener name) pairs. This preserves Edgion's existing
+count eligibility. Grant-specific bounds apply separately. The handling of
+[Routes with a rejected parent](../../../../tasks/todo/route-attached-count-rejected-parent.md)
+is tracked separately. In Kubernetes an owned raw Gateway awaiting publication
+can contribute counts but cannot issue a grant. A foreign Gateway cannot
+contribute counts in that mode.
+
+Previously, a second evaluation of the raw Gateway could see a temporary
+restriction while the published Gateway still allowed the Route. Restoring the
+policy before Gateway dequeue left the final listener configuration unchanged,
+so the Route could retain its grants while a listener kept reporting zero.
+This guard applies per parent evaluation. It does not establish an atomic
+snapshot across different parent references or Namespace label reads.
 
 ## Alternatives and limits
 
@@ -82,11 +101,24 @@ On 2026-09-19 both targeted tests passed:
 - `cargo test -p edgion-controller explicit_route_kind_cannot_override_listener_protocol`
 - `cargo test -p edgion-controller supported_kinds_intersect_explicit_kinds_with_listener_protocol`
 
+The `http_attached_count_uses_evaluated_gateway` and
+`grpc_attached_count_uses_evaluated_gateway` worker tests exercise a coalesced
+restriction and restoration, duplicate parent references, two named listeners
+on one socket, and a subsequently published revocation. They check parent
+acceptance, grants and Gateway status after processing queued work.
+On 2026-11-30 both tests reproduced a count of zero for the first listener on
+the original code. After the fix, all 135 selected Controller tests passed,
+including the Gateway queue, Route handlers, shared utilities and ownership
+cases. These tests drive the in-process Controller workers.
+
 Re-evaluate this rule when the supported protocol/kind matrix changes, custom
 Route kinds are introduced, or attachment tracking stops consuming Route
 acceptance results.
 
 ## Resolution references
+
+- `route-attached-count-gateway-snapshot` — HTTPRoute and GRPCRoute counts use
+  the evaluated listener identities.
 
 - `route-listener-protocol-acceptance-parity` — fixed on 2026-09-19; source task
   created from the Astra review of

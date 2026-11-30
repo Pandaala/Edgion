@@ -553,6 +553,11 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
         };
         let own_invalid_suffix = format!(" ({valid_rules} of {total_rules} rules active)");
 
+        let mut attachments = (source_error.is_none()
+            && hostname_error.is_none()
+            && shape_error.is_none()
+            && route.spec.unsupported_default_gateway_attachment().is_none())
+        .then(HashSet::new);
         let status = route.status.get_or_insert_with(|| HTTPRouteStatus { parents: vec![] });
         let route_hostnames = route.spec.hostnames.as_ref();
         route.spec.resolved_listener_grants.clear();
@@ -570,6 +575,7 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
                     route_hostnames,
                     ResourceKind::HTTPRoute,
                     _ctx.runtime(),
+                    attachments.as_mut(),
                 );
                 if let Some(error) = hostname_error {
                     accepted_errors.insert(
@@ -734,19 +740,10 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
             "HTTPRoute parentRef listener resolution complete"
         );
 
-        // Update tracker with only accepted parentRefs so attachedRoutes count is accurate.
-        super::route_utils::update_tracker_accepted_only(
+        _ctx.runtime().attached_route_tracker.update_route(
             ResourceKind::HTTPRoute,
-            route_ns,
-            route.metadata.name.as_deref().unwrap_or(""),
-            route.spec.parent_refs.as_ref().filter(|_| {
-                source_error.is_none()
-                    && hostname_error.is_none()
-                    && shape_error.is_none()
-                    && route.spec.unsupported_default_gateway_attachment().is_none()
-            }),
-            route.spec.hostnames.as_ref(),
-            _ctx.runtime(),
+            &own_key,
+            attachments.unwrap_or_default(),
         );
         super::policy_ancestor_admission::annotate(route, &self.controller_name, _ctx);
     }

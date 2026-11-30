@@ -230,26 +230,36 @@ async fn publication_recovers_route_that_ran_between_raw_and_cache_incarnations(
     fixture.route("route", json!([{"name":"a"}]));
     let ctx = HandlerContext::new(None, None, Default::default(), 3, 16, fixture.runtime.clone());
     let handler = GatewayHandler::new(None, None);
-    let granted = || {
+    let grants_and_count = || {
         let mut route = (*fixture.routes.get("apps/route").unwrap()).clone();
         HttpRouteHandler::default().update_status(&mut route, &ctx, &[]);
-        route.spec.resolved_listener_grants.len()
+        (
+            route.spec.resolved_listener_grants.len(),
+            fixture
+                .runtime
+                .attached_route_tracker
+                .count_for_listener("apps/a", "http"),
+        )
     };
     let first = (*fixture.gateways.get("apps/a").unwrap()).clone();
     handler.after_publish(&first, &ctx).await;
     let queue = fixture.route_processor.workqueue();
     expect_replay(&queue, 1).await;
-    assert_eq!(granted(), 1);
+    assert_eq!(grants_and_count(), (1, 1));
 
     // Pause publication after committing raw UID2; the dependent runs first.
     let mut recreated = first.clone();
     recreated.metadata.uid = Some("gateway-uid2".into());
     fixture.gateways.upsert("apps/a".into(), Arc::new(recreated.clone()));
-    assert_eq!(granted(), 0);
+    assert_eq!(
+        grants_and_count(),
+        (0, 1),
+        "the new raw Gateway is owned but cannot serve yet"
+    );
     fixture.gateway_processor.save(recreated.clone(), None);
     handler.after_publish(&recreated, &ctx).await;
     expect_replay(&queue, 2).await;
-    assert_eq!(granted(), 1);
+    assert_eq!(grants_and_count(), (1, 1));
     for _ in 0..6 {
         handler.after_publish(&recreated, &ctx).await;
         assert_eq!(
@@ -264,14 +274,18 @@ async fn publication_recovers_route_that_ran_between_raw_and_cache_incarnations(
     let mut class = (*fixture.class_raw.get("a").unwrap()).clone();
     class.metadata.uid = Some("class-uid2".into());
     fixture.class_raw.upsert("a".into(), Arc::new(class.clone()));
-    assert_eq!(granted(), 0);
+    assert_eq!(
+        grants_and_count(),
+        (0, 0),
+        "the class incarnation no longer proves ownership"
+    );
     assert_eq!(gateway_publication_identity(&recreated, &fixture.runtime), None);
     handler.after_publish(&recreated, &ctx).await;
     expect_replay(&queue, 3).await;
     fixture.classes.save(class, None);
     handler.after_publish(&recreated, &ctx).await;
     expect_replay(&queue, 4).await;
-    assert_eq!(granted(), 1);
+    assert_eq!(grants_and_count(), (1, 1));
     fixture.class_raw.remove("a");
     handler.after_publish(&recreated, &ctx).await;
     expect_replay(&queue, 5).await;

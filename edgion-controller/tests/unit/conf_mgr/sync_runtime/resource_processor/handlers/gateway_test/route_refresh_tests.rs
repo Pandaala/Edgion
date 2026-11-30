@@ -135,6 +135,195 @@ fn listener(name: &str, hostname: Option<&str>, port: i32) -> serde_json::Value 
 }
 
 #[tokio::test]
+async fn http_attached_count_uses_evaluated_gateway() {
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::HttpRouteHandler;
+    check_attached_count(HttpRouteHandler::default(), |r: edgion_resources::HTTPRoute| {
+        (r.spec.resolved_listener_grants, r.spec.current_status.unwrap().parents)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn grpc_attached_count_uses_evaluated_gateway() {
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::GrpcRouteHandler;
+    check_attached_count(GrpcRouteHandler::default(), |r: edgion_resources::GRPCRoute| {
+        (r.spec.resolved_listener_grants, r.spec.current_status.unwrap().parents)
+    })
+    .await;
+}
+
+async fn check_attached_count<R>(
+    handler: impl ProcessorHandler<R> + 'static,
+    fields: impl Fn(
+        R,
+    ) -> (
+        Vec<edgion_resources::resources::gateway::RouteListenerGrant>,
+        Vec<edgion_resources::resources::http_route::RouteParentStatus>,
+    ),
+) where
+    R: edgion_resources::ResourceMeta + kube::Resource + Clone + std::fmt::Debug + serde::Serialize,
+{
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::{GatewayClassHandler, GatewayClassOwnership};
+    use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::KubernetesStatusIdentity;
+    use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, RawStore};
+    use edgion_resources::GatewayClass;
+    use serde_json::json;
+
+    let runtime = Arc::new(ControllerRuntime::default());
+    let controller = "edgion.io/gateway-controller";
+    runtime.set_status_identity(KubernetesStatusIdentity {
+        controller_name: controller.into(),
+    });
+    let owner = || GatewayClassOwnership::new(controller.into());
+    let classes = Arc::new(ResourceProcessor::new(
+        "GatewayClass",
+        16,
+        Arc::new(GatewayClassHandler::new(owner())),
+        runtime.clone(),
+    ));
+    let gateways = Arc::new(ResourceProcessor::new(
+        "Gateway",
+        16,
+        Arc::new(GatewayHandler::new(Some(owner()), None)),
+        runtime.clone(),
+    ));
+    let routes = Arc::new(ResourceProcessor::new(
+        R::kind_name(),
+        16,
+        Arc::new(handler),
+        runtime.clone(),
+    ));
+    let class_raw = Arc::new(LocalRawStore::new());
+    let raw = Arc::new(LocalRawStore::new());
+    let route_raw = Arc::new(LocalRawStore::new());
+    classes.set_raw_store(class_raw.clone());
+    gateways.set_raw_store(raw.clone());
+    routes.set_raw_store(route_raw.clone());
+    runtime.processor_registry.register(classes.clone());
+    runtime.processor_registry.register(gateways.clone());
+    runtime.processor_registry.register(routes.clone());
+    let class: GatewayClass = serde_json::from_value(json!({
+        "metadata": {"name": "test", "uid": "class-uid"}, "spec": {"controllerName": controller}
+    }))
+    .unwrap();
+    class_raw.upsert("test".into(), Arc::new(class.clone()));
+    classes.on_init_apply(class, None).await;
+    let mut allowed = gateway(json!([
+        {"name":"one", "hostname":"one.example.com", "protocol":"HTTP", "port":8080},
+        {"name":"two", "hostname":"two.example.com", "protocol":"HTTP", "port":8080}
+    ]));
+    allowed.metadata.uid = Some("gateway-uid".into());
+    let mut restricted = allowed.clone();
+    restricted.spec.listeners.as_mut().unwrap()[0].allowed_routes = Some(
+        serde_json::from_value(json!({"namespaces":{"from":"Selector","selector":{"matchLabels":{"allow":"yes"}}}}))
+            .unwrap(),
+    );
+    raw.upsert(GATEWAY.into(), Arc::new(allowed.clone()));
+    gateways.on_init_apply(allowed.clone(), None).await;
+    let mut source = json!({
+        "metadata":{"name":"route","namespace":"apps","uid":"route-uid"},
+        "spec":{"parentRefs":[{"name":"gateway"}], "rules":[{"backendRefs":[{"name":"backend","port":8080}]}]}
+    });
+    let route: R = serde_json::from_value(source.clone()).unwrap();
+    route_raw.upsert(ROUTE.into(), Arc::new(route.clone()));
+    routes.on_init_apply(route, None).await;
+    routes.on_init_done();
+    gateways.on_init_done();
+    let gq = gateways.workqueue();
+    let rq = routes.workqueue();
+    let process_gateway = async |item: WorkItem| {
+        assert_eq!(item.key, GATEWAY);
+        let source = raw.get(GATEWAY).unwrap();
+        gateways
+            .process_work_item(&item.key, Some((*source).clone()), None, item.trigger_chain)
+            .await;
+        gq.done(&item.key);
+    };
+    let process_route = async |item: WorkItem| {
+        assert_eq!(item.key, ROUTE);
+        let current = route_raw.get(ROUTE).unwrap();
+        routes
+            .process_work_item(&item.key, Some((*current).clone()), None, item.trigger_chain)
+            .await;
+        rq.done(&item.key);
+    };
+    let assert_publication = |names: &[&str], expected_counts: [i32; 2]| {
+        let (grants, parents) = fields(routes.get(ROUTE).unwrap());
+        assert_eq!(parents.len(), 1);
+        assert_eq!(parents[0].parent_ref.name, "gateway");
+        assert!(parents[0]
+            .conditions
+            .iter()
+            .any(|c| c.type_ == "Accepted" && c.status == "True"));
+        assert_eq!(
+            grants.iter().map(|g| g.listener_name.as_str()).collect::<Vec<_>>(),
+            names
+        );
+        assert!(grants
+            .iter()
+            .all(|g| g.policy_digest.is_some() && g.listener_key.0 == "0.0.0.0:8080/HTTP"));
+        let listeners = gateways.get(GATEWAY).unwrap().status.unwrap().listeners.unwrap();
+        assert_eq!(
+            listeners
+                .iter()
+                .map(|l| (l.name.as_str(), l.attached_routes))
+                .collect::<Vec<_>>(),
+            [("one", expected_counts[0]), ("two", expected_counts[1])]
+        );
+    };
+    process_gateway(dequeue(&gq).await).await;
+    assert_publication(&["one", "two"], [1, 1]);
+    let before = rq.metrics().delayed_total.load(Ordering::Relaxed);
+
+    raw.upsert(GATEWAY.into(), Arc::new(restricted.clone()));
+    gateways.on_event_key(GATEWAY.into()).await;
+    routes.on_event_key(ROUTE.into()).await;
+    process_route(dequeue(&rq).await).await;
+    raw.upsert(GATEWAY.into(), Arc::new(allowed.clone()));
+    gateways.on_event_key(GATEWAY.into()).await;
+    // Drain immediate and delayed Gateway feedback without touching the Route.
+    let marker = "test/end-of-feedback";
+    assert!(
+        gq.enqueue_after(marker.into(), gq.config().default_requeue_delay * 2, Default::default())
+            .await
+    );
+    loop {
+        let item = dequeue(&gq).await;
+        if item.key == marker {
+            break;
+        }
+        process_gateway(item).await;
+    }
+    assert_eq!(rq.metrics().delayed_total.load(Ordering::Relaxed), before);
+    assert!(rq.is_empty() && gq.is_empty());
+    assert_publication(&["one", "two"], [1, 1]);
+
+    // Publishing the restriction now requeues the Route and removes only "one".
+    raw.upsert(GATEWAY.into(), Arc::new(restricted));
+    gateways.on_event_key(GATEWAY.into()).await;
+    process_gateway(dequeue(&gq).await).await;
+    process_route(dequeue(&rq).await).await;
+    process_gateway(dequeue(&gq).await).await;
+    assert_publication(&["two"], [0, 1]);
+
+    // Controller inputs outside Kubernetes admission can contain duplicate
+    // parentRefs. Reattach both listeners and check each logical count.
+    source["spec"]["parentRefs"] = json!([{"name":"gateway"},{"name":"gateway"}]);
+    route_raw.upsert(ROUTE.into(), Arc::new(serde_json::from_value(source).unwrap()));
+    routes.on_event_key(ROUTE.into()).await;
+    process_route(dequeue(&rq).await).await;
+    process_gateway(dequeue(&gq).await).await;
+    assert_publication(&["two"], [0, 1]);
+
+    raw.upsert(GATEWAY.into(), Arc::new(allowed));
+    gateways.on_event_key(GATEWAY.into()).await;
+    process_gateway(dequeue(&gq).await).await;
+    process_route(dequeue(&rq).await).await;
+    process_gateway(dequeue(&gq).await).await;
+    assert_publication(&["one", "two"], [1, 1]);
+}
+
+#[tokio::test]
 async fn http_routes_converge_after_concurrent_gateway_publication() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::HttpRouteHandler;
     check_gateway_publication(

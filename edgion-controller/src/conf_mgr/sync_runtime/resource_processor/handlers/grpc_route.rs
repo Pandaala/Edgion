@@ -446,6 +446,8 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             );
         }
 
+        let mut attachments =
+            (source_error.is_none() && hostname_error.is_none() && shape_error.is_none()).then(HashSet::new);
         let status = route.status.get_or_insert_with(|| GRPCRouteStatus { parents: vec![] });
         let route_hostnames = route.spec.hostnames.as_ref();
         route.spec.resolved_listener_grants.clear();
@@ -464,6 +466,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
                         route_hostnames,
                         ResourceKind::GRPCRoute,
                         _ctx.runtime(),
+                        attachments.as_mut(),
                     )
                 } else {
                     (Vec::new(), Vec::new())
@@ -602,18 +605,10 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         route.spec.resolved_listeners =
             super::route_utils::listener_keys_for_grants(&mut route.spec.resolved_listener_grants);
 
-        // Update tracker with only accepted parentRefs so attachedRoutes count is accurate.
-        super::route_utils::update_tracker_accepted_only(
+        _ctx.runtime().attached_route_tracker.update_route(
             ResourceKind::GRPCRoute,
-            route_ns,
-            route.metadata.name.as_deref().unwrap_or(""),
-            route
-                .spec
-                .parent_refs
-                .as_ref()
-                .filter(|_| source_error.is_none() && hostname_error.is_none() && shape_error.is_none()),
-            route.spec.hostnames.as_ref(),
-            _ctx.runtime(),
+            &own_key,
+            attachments.unwrap_or_default(),
         );
         super::policy_ancestor_admission::annotate(route, &self.controller_name, _ctx);
     }

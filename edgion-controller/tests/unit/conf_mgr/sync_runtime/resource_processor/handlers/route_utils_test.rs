@@ -53,8 +53,10 @@ async fn ordinary_http_and_grpc_parent_acceptance_and_resolution_ignore_listener
             let accepted = validate_parent_ref_accepted("apps", &parent, None, kind.as_str(), &runtime);
             assert!(accepted.errors.is_empty(), "listener status must not reject {kind:?}");
             assert_eq!(accepted.matched_listeners, ["shared", "healthy"]);
-            let (errors, grants) = route_parent_grants("apps", &parent, None, kind, &runtime);
+            let mut attachments = HashSet::new();
+            let (errors, grants) = route_parent_grants("apps", &parent, None, kind, &runtime, Some(&mut attachments));
             assert!(errors.is_empty());
+            assert_eq!(attachments.len(), 2);
             assert_eq!(
                 grants.len(),
                 2,
@@ -409,7 +411,14 @@ fn test_resolve_listener_keys_skips_delegation_parent_refs() {
         section_name: None,
         port: None,
     };
-    let (_, grants) = route_parent_grants("billing", &delegation_ref, None, ResourceKind::HTTPRoute, &runtime);
+    let (_, grants) = route_parent_grants(
+        "billing",
+        &delegation_ref,
+        None,
+        ResourceKind::HTTPRoute,
+        &runtime,
+        None,
+    );
     assert!(grants.is_empty());
 }
 

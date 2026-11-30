@@ -6,6 +6,8 @@ Gateway Listener 如何绑定端口、选择协议，以及决定哪些路由可
 
 `Gateway` 声明一个或多个 **Listener**。每个 Listener 绑定一个 `port` 和 `protocol`，可选地通过 `hostname` 约束流量，配置 TLS，并通过 `allowedRoutes` 控制哪些路由（以及来自哪些命名空间的路由）可以附加。单个 Gateway 通常混合配置多个 Listener——例如一个 HTTP Listener 重定向到一个 HTTPS Listener。
 
+`Gateway.status.listeners[].attachedRoutes` 按 Listener 名称统计符合挂载条件的 HTTPRoute 和 GRPCRoute。同一条路由挂载到共享端口的两个 Listener 时，两者各计 1。策略更新期间，计数使用 Controller 评估该父引用时的 Gateway 配置。
+
 ## Listener 字段
 
 | 字段 | 类型 | 必填 | 说明 |

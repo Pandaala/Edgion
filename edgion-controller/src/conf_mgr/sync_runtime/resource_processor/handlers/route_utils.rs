@@ -8,7 +8,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::conf_mgr::sync_runtime::resource_processor::attached_route_tracker::Attachment;
-use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::{parent_is_owned, serving_gateway};
+use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::{
+    gateway_is_owned, parent_is_owned, serving_gateway,
+};
 use crate::conf_mgr::sync_runtime::resource_processor::{AcceptedError, ResolvedRefsError, ResourceRef};
 use crate::conf_mgr::ControllerRuntime;
 use edgion_algo::matcher::radix_hostname::RadixHostnamePatternRef;
@@ -509,40 +511,48 @@ pub fn validate_parent_ref_accepted(
     }
 }
 
-/// Validate the parent and build serving grants from the same Gateway snapshot.
+/// Validate the parent, count eligible logical listeners and build serving grants in one pass.
 pub(super) fn route_parent_grants(
     route_ns: &str,
     parent_ref: &ParentReference,
     hostnames: Option<&Vec<String>>,
     kind: ResourceKind,
     runtime: &ControllerRuntime,
+    attachments: Option<&mut HashSet<Attachment>>,
 ) -> (Vec<AcceptedError>, Vec<RouteListenerGrant>) {
     let parent_ns = parent_ref.namespace.as_deref().unwrap_or(route_ns);
-    let gateway = serving_gateway(parent_ns, &parent_ref.name, runtime).or_else(|| {
-        runtime
-            .status_identity()
-            .is_none()
-            .then(|| lookup_gateway(parent_ns, &parent_ref.name, runtime))
-            .flatten()
+    let published = serving_gateway(parent_ns, &parent_ref.name, runtime);
+    let can_grant = published.is_some() || runtime.status_identity().is_none();
+    let gateway = published.or_else(|| lookup_gateway(parent_ns, &parent_ref.name, runtime));
+    // An unpublished Kubernetes Gateway can supply diagnostics and, if owned,
+    // attachment counts. Only the proved publication can supply serving grants.
+    let mut attachments = attachments.filter(|_| {
+        can_grant
+            || gateway
+                .as_deref()
+                .is_some_and(|gateway| gateway_is_owned(gateway, runtime))
     });
-    let Some(gateway) = gateway else {
-        return (
-            validate_parent_ref_accepted(route_ns, parent_ref, hostnames, kind.as_str(), runtime).errors,
-            Vec::new(),
-        );
-    };
+    let grant_gateway = gateway.as_deref().filter(|gateway| {
+        can_grant
+            && gateway.spec.listeners.as_deref().unwrap_or_default().len()
+                <= edgion_resources::resources::gateway::MAX_GATEWAY_LISTENERS
+    });
     let mut grants = Vec::new();
-    let valid_count = gateway.spec.listeners.as_deref().unwrap_or_default().len()
-        <= edgion_resources::resources::gateway::MAX_GATEWAY_LISTENERS;
     let errors = validate_on_gateway(
         route_ns,
         parent_ref,
         hostnames,
         kind.as_str(),
         runtime,
-        Some(&gateway),
+        gateway.as_deref(),
         |listener| {
-            if valid_count {
+            if let Some(attachments) = attachments.as_deref_mut() {
+                attachments.insert(Attachment {
+                    gateway_key: format!("{parent_ns}/{}", parent_ref.name),
+                    listener_name: listener.name.clone(),
+                });
+            }
+            if let Some(gateway) = grant_gateway {
                 let Some(policy_digest) = ListenerPolicyDigest::from_policy(listener.allowed_routes.as_ref()) else {
                     return;
                 };
@@ -550,7 +560,7 @@ pub(super) fn route_parent_grants(
                     gateway_namespace: parent_ns.to_owned(),
                     gateway_name: parent_ref.name.clone(),
                     listener_name: listener.name.clone(),
-                    listener_key: ListenerKey::new(resolve_listener_addr(&gateway, listener.port), &listener.protocol),
+                    listener_key: ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol),
                     policy_digest: Some(policy_digest),
                 });
             }
@@ -716,7 +726,7 @@ pub(super) fn retain_current_parent_statuses(
 
 /// Update the attached-route tracker with only accepted parentRefs.
 ///
-/// Called from `update_status()` in each route handler, after acceptance has
+/// Called from `update_status()` in the TCP, UDP and TLS route handlers, after acceptance has
 /// been computed. Only parentRefs that pass all acceptance checks (namespace,
 /// sectionName/port match, hostname intersection) are counted.
 pub fn update_tracker_accepted_only(
