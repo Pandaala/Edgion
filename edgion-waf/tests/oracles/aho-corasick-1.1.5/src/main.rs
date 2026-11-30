@@ -43,9 +43,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             UpstreamMatchKind::LeftmostLongest,
         )?;
     }
-    println!(
-        "matched upstream 1.1.5 across 5000 deterministic block, range, anchor, earliest, stream, and replacement cases"
-    );
+    println!("matched upstream 1.1.5 across 5000 deterministic block, range, anchor, earliest, and stream cases");
     Ok(())
 }
 
@@ -152,31 +150,7 @@ fn compare_case(
         }
     }
 
-    if !patterns.is_empty() {
-        let replacements: Vec<Vec<u8>> = (0..patterns.len())
-            .map(|index| vec![b'0' + (index % 10) as u8])
-            .collect();
-        assert_eq!(
-            edgion_replacement(patterns, haystack, ascii_case_insensitive, edgion_kind, &replacements)?,
-            upstream.replace_all_bytes(haystack, &replacements),
-            "replacement mismatch: case={case_index}, kind={edgion_kind:?}, patterns={patterns:?}, haystack={haystack:?}"
-        );
-    }
     Ok(())
-}
-
-fn edgion_replacement(
-    patterns: &[Vec<u8>],
-    haystack: &[u8],
-    ascii_case_insensitive: bool,
-    match_kind: MatchKind,
-    replacements: &[Vec<u8>],
-) -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut builder = Builder::new();
-    builder
-        .match_kind(match_kind)
-        .ascii_case_insensitive(ascii_case_insensitive);
-    Ok(builder.build(patterns)?.replace_all_bytes(haystack, replacements)?)
 }
 
 fn edgion_matches(matcher: &AhoCorasick, haystack: &[u8]) -> Vec<NormalizedMatch> {

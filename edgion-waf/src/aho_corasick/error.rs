@@ -198,16 +198,6 @@ pub enum MatchError {
     StreamBufferSize { actual: usize, min: usize, max: usize },
     /// A fixed streaming buffer could not be allocated.
     StreamBufferAllocation { requested: usize },
-    /// A streaming scratch-size calculation overflowed.
-    StreamMemoryOverflow,
-    /// Replacement count differs from the pattern count.
-    ReplacementCount { expected: usize, actual: usize },
-    /// Replacement output exceeds its explicit byte limit.
-    ReplacementByteLimit { actual: usize, limit: usize },
-    /// A bounded replacement allocation failed.
-    ReplacementAllocation,
-    /// A string match split a UTF-8 code point boundary.
-    InvalidUtf8Boundary { start: usize, end: usize },
 }
 
 impl fmt::Display for MatchError {
@@ -261,20 +251,6 @@ impl fmt::Display for MatchError {
             Self::StreamBufferAllocation { requested } => write!(
                 formatter,
                 "stream reader could not reserve its bounded {requested}-byte buffer"
-            ),
-            Self::StreamMemoryOverflow => write!(formatter, "streaming scratch-size calculation overflowed"),
-            Self::ReplacementCount { expected, actual } => write!(
-                formatter,
-                "replacement table has {actual} entries but matcher requires exactly {expected}"
-            ),
-            Self::ReplacementByteLimit { actual, limit } => write!(
-                formatter,
-                "replacement output requires {actual} bytes, exceeding the configured limit of {limit}"
-            ),
-            Self::ReplacementAllocation => write!(formatter, "replacement output could not reserve bounded memory"),
-            Self::InvalidUtf8Boundary { start, end } => write!(
-                formatter,
-                "match span {start}..{end} splits a UTF-8 code point; use byte replacement for byte-oriented patterns"
             ),
         }
     }

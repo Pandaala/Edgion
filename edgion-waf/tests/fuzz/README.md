@@ -3,8 +3,8 @@
 This isolated nested Cargo project is not part of the Edgion workspace or any
 production dependency graph. It checks ordered equivalence across all native
 backends and prefilter modes, ranges, anchors, earliest search, overlapping
-standard search, pattern-set scans, streaming chunk boundaries, and bounded
-replacement. The transaction-body target drives all four bounded request-body
+standard search, pattern-set scans, and streaming chunk boundaries.
+The transaction-body target drives all four bounded request-body
 processors through transaction publication and phase-2 execution. The SecLang
 pipeline target mutates bounded rule source and transaction input, then requires
 the accelerated and scalar-reference paths to agree across all five phases.

@@ -4,7 +4,7 @@ use std::mem::size_of;
 
 use super::{fold_ascii, AhoCorasick, Anchored, Match, MatchError, MatchKind, PatternSet};
 
-/// Default reader buffer used by streaming search and replacement.
+/// Default reader buffer used by streaming search.
 pub const DEFAULT_STREAM_BUFFER_BYTES: usize = 8 * 1024;
 /// Largest accepted reader buffer for one streaming operation.
 pub const MAX_STREAM_BUFFER_BYTES: usize = 1024 * 1024;
@@ -248,7 +248,7 @@ impl<R: Read> Iterator for StreamFindIter<'_, R> {
 
 impl<R: Read> std::iter::FusedIterator for StreamFindIter<'_, R> {}
 
-pub(super) fn validate_buffer_size(buffer_bytes: usize) -> Result<(), MatchError> {
+fn validate_buffer_size(buffer_bytes: usize) -> Result<(), MatchError> {
     if (1..=MAX_STREAM_BUFFER_BYTES).contains(&buffer_bytes) {
         Ok(())
     } else {

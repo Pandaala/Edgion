@@ -9,7 +9,6 @@ mod input;
 mod match_types;
 mod nfa;
 mod prefilter;
-mod replace;
 mod stream;
 
 use std::iter::FusedIterator;
@@ -28,7 +27,6 @@ pub use match_types::{
     AccelerationKind, Anchored, AutomatonKind, Match, MatchKind, PatternId, PatternSet, SelectionReason, Span,
     StartKind,
 };
-pub use replace::{StreamReplaceError, DEFAULT_MAX_REPLACEMENT_BYTES};
 pub use stream::{StreamFindIter, StreamState, DEFAULT_STREAM_BUFFER_BYTES, MAX_STREAM_BUFFER_BYTES};
 
 /// Search-local counters for evaluating optional candidate acceleration.

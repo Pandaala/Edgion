@@ -69,7 +69,8 @@ impl Case {
 fn run_case(case: &Case) {
     let reference = build(case, AutomatonKind::SparseNfa, false);
     let input = search_input(case);
-    let expected = tuples(reference.try_find_iter(input).expect("both start modes must be compiled"));
+    let expected_full = tuples(reference.find_iter(&case.haystack));
+    let expected_range = tuples(reference.try_find_iter(input).expect("both start modes must be compiled"));
     let expected_overlapping = (case.match_kind == MatchKind::Standard && case.anchored == Anchored::No)
         .then(|| {
             tuples(
@@ -78,12 +79,6 @@ fn run_case(case: &Case) {
                     .expect("standard unanchored overlap must be supported"),
             )
         });
-    let replacements: Vec<Vec<u8>> = (0..case.patterns.len())
-        .map(|pattern_id| vec![b'R', pattern_id as u8])
-        .collect();
-    let expected_replacement = reference
-        .replace_all_bytes_with_limit(&case.haystack, &replacements, 4096)
-        .expect("bounded fuzz replacement must fit");
 
     for backend in [
         AutomatonKind::SparseNfa,
@@ -93,8 +88,9 @@ fn run_case(case: &Case) {
     ] {
         for prefilter in [false, true] {
             let matcher = build(case, backend, prefilter);
+            assert_eq!(expected_full, tuples(matcher.find_iter(&case.haystack)));
             assert_eq!(
-                expected,
+                expected_range,
                 tuples(matcher.try_find_iter(input).expect("both start modes must be compiled"))
             );
             if let Some(expected_overlapping) = &expected_overlapping {
@@ -107,12 +103,6 @@ fn run_case(case: &Case) {
                     )
                 );
             }
-            assert_eq!(
-                expected_replacement,
-                matcher
-                    .replace_all_bytes_with_limit(&case.haystack, &replacements, 4096)
-                    .expect("bounded fuzz replacement must fit")
-            );
             let mut pattern_set = matcher.create_pattern_set();
             matcher
                 .scan_pattern_set(&case.haystack, &mut pattern_set)
@@ -121,7 +111,6 @@ fn run_case(case: &Case) {
     }
 
     if case.match_kind == MatchKind::Standard && case.patterns.iter().all(|pattern| !pattern.is_empty()) {
-        let expected_stream = tuples(reference.find_iter(&case.haystack));
         let mut state = reference.try_stream_state().expect("supported standard stream");
         let mut actual_stream = Vec::new();
         for chunk in case.haystack.chunks(case.chunk_size) {
@@ -132,7 +121,7 @@ fn run_case(case: &Case) {
         reference
             .try_stream_chunk(&mut state, &[], true, |matched| actual_stream.push(matched))
             .expect("end-of-stream flush");
-        assert_eq!(expected_stream, tuples(actual_stream));
+        assert_eq!(expected_full, tuples(actual_stream));
     }
 }
 
