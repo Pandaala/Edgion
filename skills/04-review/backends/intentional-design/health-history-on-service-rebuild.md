@@ -28,5 +28,5 @@ backends beyond the operator's error budget or the product requires continuous
 isolation across membership changes.
 
 The coordinator tests cover semantic no-ops, replacement identities and stale
-health/outlier completions. The [publication and draining follow-up](../../../../tasks/todo/service-discovery-activation-and-draining.md)
-tracks separate effects on healthy requests and the draining inventory.
+health/outlier completions. The separate `service-discovery-activation-and-draining`
+follow-up concerned effects on healthy requests and the draining inventory.

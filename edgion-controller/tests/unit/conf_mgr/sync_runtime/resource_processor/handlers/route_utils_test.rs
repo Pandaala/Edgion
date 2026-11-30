@@ -1,5 +1,36 @@
 use edgion_resources::resources::http_route::LocalObjectReference;
 
+#[test]
+fn distinct_gateway_parents_keep_authored_order_and_listener_selectors() {
+    use super::*;
+    use serde_json::json;
+
+    let parents: Vec<ParentReference> = serde_json::from_value(json!([
+        {"name":"edge","sectionName":"public"},
+        {"name":"edge","sectionName":"internal"},
+        {"name":"edge","namespace":"apps","sectionName":"public"},
+        {"name":"edge","port":80},
+        {"name":"edge","port":443},
+        {"name":"edge","namespace":"other","sectionName":"public"},
+        {"name":"edge","kind":"HTTPRoute"},
+        {"name":"edge","group":"","kind":"Gateway"},
+        {"name":"other","sectionName":"public"}
+    ]))
+    .unwrap();
+    let selected: Vec<_> = distinct_gateway_parents(&parents, "apps").collect();
+    assert_eq!(
+        selected,
+        [
+            &parents[0],
+            &parents[1],
+            &parents[3],
+            &parents[4],
+            &parents[5],
+            &parents[8]
+        ]
+    );
+}
+
 #[tokio::test]
 async fn ordinary_http_and_grpc_parent_acceptance_and_resolution_ignore_listener_admission_status() {
     use super::*;

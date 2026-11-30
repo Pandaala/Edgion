@@ -511,6 +511,18 @@ pub fn validate_parent_ref_accepted(
     }
 }
 
+/// Evaluate each canonical Gateway attachment in declaration order using its first reference.
+pub(super) fn distinct_gateway_parents<'a>(
+    parents: &'a [ParentReference],
+    route_ns: &'a str,
+) -> impl Iterator<Item = &'a ParentReference> {
+    let mut seen = HashSet::new();
+    parents.iter().filter(move |parent| {
+        let identity = parent.canonical_identity(Some(route_ns));
+        identity.is_gateway() && (parents.len() == 1 || seen.insert(identity))
+    })
+}
+
 /// Validate the parent, count eligible logical listeners and build serving grants in one pass.
 pub(super) fn route_parent_grants(
     route_ns: &str,

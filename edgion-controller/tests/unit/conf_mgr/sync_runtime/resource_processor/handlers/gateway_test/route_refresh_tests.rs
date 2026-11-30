@@ -376,6 +376,130 @@ async fn check_attached_count<R>(
 }
 
 #[tokio::test]
+async fn equivalent_gateway_parents_use_one_evaluation_per_route() {
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::{
+        GatewayClassHandler, GatewayClassOwnership, GrpcRouteHandler, HttpRouteHandler,
+    };
+    use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::KubernetesStatusIdentity;
+    use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, RawStore};
+    use crate::conf_sync::ServerCache;
+    use edgion_common::conf_sync::traits::{CacheEventDispatch, ResourceChange};
+    use edgion_resources::{GRPCRoute, GatewayClass, HTTPRoute};
+    use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
+
+    struct GatewayOwnershipRead {
+        cache: Arc<ServerCache<Gateway>>,
+        restricted: Arc<Gateway>,
+        reads: AtomicUsize,
+    }
+    impl RawStore<Gateway> for GatewayOwnershipRead {
+        fn get(&self, key: &str) -> Option<Arc<Gateway>> {
+            assert_eq!(key, GATEWAY);
+            // serving_gateway has already read the publication when it checks the raw UID.
+            if self.reads.fetch_add(1, Ordering::Relaxed) == 0 {
+                self.cache
+                    .apply_change(ResourceChange::EventUpdate, (*self.restricted).clone(), None);
+            }
+            Some(self.restricted.clone())
+        }
+
+        fn snapshot(&self) -> Vec<Arc<Gateway>> {
+            vec![self.restricted.clone()]
+        }
+    }
+
+    let runtime = Arc::new(ControllerRuntime::default());
+    let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime.clone());
+    let controller = "edgion.io/gateway-controller";
+    runtime.set_status_identity(KubernetesStatusIdentity {
+        controller_name: controller.into(),
+    });
+    let classes = Arc::new(ResourceProcessor::new(
+        "GatewayClass",
+        16,
+        Arc::new(GatewayClassHandler::new(GatewayClassOwnership::new(controller.into()))),
+        runtime.clone(),
+    ));
+    let class: GatewayClass = serde_json::from_value(json!({
+        "metadata":{"name":"test","uid":"class-uid"}, "spec":{"controllerName":controller}
+    }))
+    .unwrap();
+    let class_raw = Arc::new(LocalRawStore::new());
+    class_raw.upsert("test".into(), Arc::new(class.clone()));
+    classes.set_raw_store(class_raw);
+    classes.on_init_apply(class, None).await;
+    runtime.processor_registry.register(classes);
+
+    let gateways = Arc::new(ResourceProcessor::new(
+        "Gateway",
+        16,
+        Arc::new(GatewayHandler::new(None, None)),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(gateways.clone());
+    let mut allowed = gateway(json!([{"name":"web","protocol":"HTTP","port":8080}]));
+    allowed.metadata.uid = Some("gateway-uid".into());
+    let mut restricted = allowed.clone();
+    restricted.spec.listeners.as_mut().unwrap()[0].allowed_routes = Some(
+        serde_json::from_value(json!({"namespaces":{"from":"Selector","selector":{"matchLabels":{"allow":"yes"}}}}))
+            .unwrap(),
+    );
+    let store = Arc::new(GatewayOwnershipRead {
+        cache: gateways.cache(),
+        restricted: Arc::new(restricted),
+        reads: AtomicUsize::new(0),
+    });
+    gateways.set_raw_store(store.clone());
+
+    let source = json!({
+        "metadata":{"name":"route","namespace":"apps"},
+        "spec":{"parentRefs":[{"name":"gateway"},{"name":"gateway"},{"name":"gateway","namespace":"apps"}],
+                "rules":[{"backendRefs":[{"name":"backend","port":8080}]}]}
+    });
+    let mut http: HTTPRoute = serde_json::from_value(source.clone()).unwrap();
+    let mut grpc: GRPCRoute = serde_json::from_value(source).unwrap();
+    for http_route in [true, false] {
+        store
+            .cache
+            .apply_change(ResourceChange::EventUpdate, allowed.clone(), None);
+        store.reads.store(0, Ordering::Relaxed);
+        for (reads, accepted, count) in [(1, "True", 1), (2, "False", 0)] {
+            let (parents, grants) = if http_route {
+                HttpRouteHandler::default().update_status(&mut http, &ctx, &[]);
+                (
+                    &http.status.as_ref().unwrap().parents,
+                    &http.spec.resolved_listener_grants,
+                )
+            } else {
+                GrpcRouteHandler::default().update_status(&mut grpc, &ctx, &[]);
+                (
+                    &grpc.status.as_ref().unwrap().parents,
+                    &grpc.spec.resolved_listener_grants,
+                )
+            };
+            assert_eq!(store.reads.load(Ordering::Relaxed), reads);
+            assert_eq!(parents.len(), 1);
+            assert!(parents[0].parent_ref.namespace.is_none());
+            assert_eq!(
+                parents[0]
+                    .conditions
+                    .iter()
+                    .find(|c| c.type_ == "Accepted")
+                    .unwrap()
+                    .status,
+                accepted
+            );
+            assert_eq!(
+                grants.iter().map(|g| g.listener_name.as_str()).collect::<Vec<_>>(),
+                if count == 1 { vec!["web"] } else { vec![] }
+            );
+            assert_eq!(runtime.attached_route_tracker.count_for_listener(GATEWAY, "web"), count);
+        }
+    }
+}
+
+#[tokio::test]
 async fn http_routes_converge_after_concurrent_gateway_publication() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::HttpRouteHandler;
     check_gateway_publication(

@@ -454,12 +454,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         route.spec.resolved_listener_grants.clear();
 
         if let Some(parent_refs) = &route.spec.parent_refs {
-            for parent_ref in parent_refs {
-                // Delegation parentRefs (kind: GRPCRoute) get their own
-                // Accepted semantics below, not Gateway acceptance.
-                if !is_gateway_parent_ref(parent_ref) {
-                    continue;
-                }
+            for parent_ref in super::route_utils::distinct_gateway_parents(parent_refs, route_ns) {
                 let (mut accepted_errors, grants) = if source_error.is_none() {
                     super::route_utils::route_parent_grants(
                         route_ns,

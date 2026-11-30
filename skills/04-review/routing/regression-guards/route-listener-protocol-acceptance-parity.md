@@ -70,8 +70,14 @@ Previously, a second evaluation of the raw Gateway could see a temporary
 restriction while the published Gateway still allowed the Route. Restoring the
 policy before Gateway dequeue left the final listener configuration unchanged,
 so the Route could retain its grants while a listener kept reporting zero.
-This guard applies per parent evaluation. It does not establish an atomic
-snapshot across different parent references or Namespace label reads.
+HTTPRoute and GRPCRoute evaluate each distinct Gateway parent at most once per status
+update, in declaration order. Parent identity includes the defaulted group,
+kind and namespace, name, section name and port. Equivalent references reuse
+the first evaluation for status, grants and counts. Previously a second read
+after a Gateway policy change could overwrite the first parent condition while
+leaving its grant and count in place. Distinct parents are evaluated
+independently, and the next update reads the current Gateway. Namespace label
+reads remain outside this per-parent guarantee.
 
 ## Alternatives and limits
 
@@ -120,6 +126,14 @@ Route kinds are introduced, or attachment tracking stops consuming Route
 acceptance results.
 
 ## Resolution references
+
+- `route-duplicate-parentref-gateway-snapshot` — the
+  `equivalent_gateway_parents_use_one_evaluation_per_route` Controller test
+  publishes a restricted Gateway during the first ownership check and checks
+  both Route handlers' status, grants, counts and reads across two updates.
+  `distinct_gateway_parents_keep_authored_order_and_listener_selectors`
+  checks the identity and ordering boundary. Both passed in the 801-test
+  Controller resource-processor handler suite on 2026-11-30.
 
 - `route-attached-count-rejected-parent` — the HTTPRoute and GRPCRoute worker
   tests above also replace a valid rule with an unsupported ExtensionRef,
