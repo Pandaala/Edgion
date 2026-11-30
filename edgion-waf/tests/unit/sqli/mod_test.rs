@@ -1,5 +1,12 @@
 use super::*;
 
+impl SqliState<'_> {
+    pub(crate) fn fingerprint_string(&self) -> String {
+        let len = self.fingerprint.iter().position(|&b| b == 0).unwrap_or(8);
+        String::from_utf8_lossy(&self.fingerprint[..len]).to_string()
+    }
+}
+
 #[test]
 fn whitelist_dispatch_preserves_fingerprint_view_and_statistics() {
     for (fingerprint, token_count, expected) in [
@@ -90,7 +97,7 @@ fn three_token_into_outfile_whitelist_is_case_insensitive() {
         (b"'a' into user0x1f".as_slice(), SqliFlags::FLAG_NONE, "skn"),
     ] {
         let mut context = SqliState::new(input, flags);
-        let candidate = context.get_fingerprint();
+        let candidate = context.fingerprint();
         assert_eq!(context.fingerprint_string(), fingerprint, "{}", input.escape_ascii());
         assert!(!context.check_is_sqli(&candidate), "{}", input.escape_ascii());
         assert!(

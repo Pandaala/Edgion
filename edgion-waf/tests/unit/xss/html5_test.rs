@@ -26,13 +26,13 @@ fn percent_comments_preserve_borrowed_tokens_and_first_adjacent_ending() {
         assert_eq!(html.token_start, &input[2..]);
         assert_eq!(html.token_len, comment.len());
         assert_eq!(&html.token_start[..html.token_len], comment);
-        assert_eq!(html.position(), cursor);
+        assert_eq!(html.pos, cursor);
         if !tail.is_empty() {
             assert!(html.next());
             assert_eq!(html.token_type, TokenType::DataText);
             assert_eq!(html.token_len, tail.len());
             assert_eq!(&html.token_start[..html.token_len], tail);
-            assert_eq!(html.position(), input.len());
+            assert_eq!(html.pos, input.len());
         }
         assert!(!html.next());
     }
@@ -46,11 +46,11 @@ fn percent_comments_preserve_borrowed_tokens_and_first_adjacent_ending() {
     assert_eq!(html.token_start.as_ptr(), input[2..].as_ptr());
     assert_eq!(html.token_len, 127);
     assert_eq!(&html.token_start[..html.token_len], &[b'%'; 127]);
-    assert_eq!(html.position(), 131);
+    assert_eq!(html.pos, 131);
     assert!(html.next());
     assert_eq!(html.token_type, TokenType::DataText);
     assert_eq!(&html.token_start[..html.token_len], b"tail");
-    assert_eq!(html.position(), input.len());
+    assert_eq!(html.pos, input.len());
     assert!(!html.next());
 }
 
@@ -140,17 +140,6 @@ fn eof_in_all_whitespace_skip_states_terminates() {
             tokens += 1;
             assert!(tokens <= input.len() * 2);
         }
-        assert_eq!(html.position(), input.len());
-    }
-}
-
-impl<'a> Html5State<'a> {
-    #[cfg(test)]
-    pub fn debug_is_close(&self) -> bool {
-        self.is_close
-    }
-    #[cfg(test)]
-    pub fn debug_pos(&self) -> usize {
-        self.pos
+        assert_eq!(html.pos, input.len());
     }
 }

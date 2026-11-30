@@ -19,7 +19,6 @@ pub enum TokenType {
     TagNameOpen,
     TagNameClose,
     TagNameSelfclose,
-    TagData,
     TagClose,
     AttrName,
     AttrValue,
@@ -34,7 +33,6 @@ impl fmt::Display for TokenType {
             TokenType::TagNameOpen => "TAG_NAME_OPEN",
             TokenType::TagNameClose => "TAG_NAME_CLOSE",
             TokenType::TagNameSelfclose => "TAG_NAME_SELFCLOSE",
-            TokenType::TagData => "TAG_DATA",
             TokenType::TagClose => "TAG_CLOSE",
             TokenType::AttrName => "ATTR_NAME",
             TokenType::AttrValue => "ATTR_VALUE",
@@ -82,10 +80,6 @@ impl<'a> Html5State<'a> {
         (self.state_fn)(self)
     }
 
-    pub fn position(&self) -> usize {
-        self.pos
-    }
-
     fn is_eof(&self) -> bool {
         self.pos >= self.len
     }
@@ -108,32 +102,10 @@ impl<'a> Html5State<'a> {
         }
     }
 
-    #[allow(dead_code)] // Follows C implementation - may be used in future HTML5 parsing features
-    fn peek(&self, offset: usize) -> Option<u8> {
-        let pos = self.pos + offset;
-        if pos < self.len {
-            Some(self.s[pos])
-        } else {
-            None
-        }
-    }
-
     fn set_token(&mut self, token_type: TokenType, start_pos: usize, len: usize) {
         self.token_type = token_type;
         self.token_start = &self.s[start_pos..];
         self.token_len = len;
-    }
-
-    #[allow(dead_code)] // Follows C implementation - may be used in future HTML5 parsing features
-    fn skip_whitespace(&mut self) -> Option<u8> {
-        while let Some(ch) = self.current_char() {
-            if Self::is_whitespace(ch) {
-                self.advance();
-            } else {
-                return Some(ch);
-            }
-        }
-        None
     }
 
     // Include 0x00 for IE compatibility. None represents EOF; every byte is data.

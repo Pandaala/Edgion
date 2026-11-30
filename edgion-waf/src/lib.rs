@@ -13,9 +13,7 @@ pub mod seclang;
 mod bitset;
 mod bounded_sort;
 mod injection;
-#[allow(dead_code)]
 mod sqli;
-#[allow(dead_code)]
 mod xss;
 
 #[cfg(test)]

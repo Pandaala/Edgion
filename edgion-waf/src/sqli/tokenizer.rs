@@ -108,41 +108,6 @@ pub enum TokenType {
 #[path = "../../tests/unit/sqli/tokenizer_test/delimiter_tests.rs"]
 mod delimiter_tests;
 
-impl TokenType {
-    pub fn to_char(&self) -> char {
-        match self {
-            TokenType::None => '\0',
-            TokenType::Keyword => 'k',
-            TokenType::Union => 'U',
-            TokenType::Group => 'B',
-            TokenType::Expression => 'E',
-            TokenType::SqlType => 't',
-            TokenType::Function => 'f',
-            TokenType::Bareword => 'n',
-            TokenType::Number => '1',
-            TokenType::Variable => 'v',
-            TokenType::String => 's',
-            TokenType::Operator => 'o',
-            TokenType::LogicOperator => '&',
-            TokenType::Comment => 'c',
-            TokenType::Collate => 'A',
-            TokenType::LeftParenthesis => '(',
-            TokenType::RightParenthesis => ')',
-            TokenType::LeftBrace => '{',
-            TokenType::RightBrace => '}',
-            TokenType::Dot => '.',
-            TokenType::Comma => ',',
-            TokenType::Colon => ':',
-            TokenType::Semicolon => ';',
-            TokenType::Tsql => 'T',
-            TokenType::Unknown => '?',
-            TokenType::Evil => 'X',
-            TokenType::Fingerprint => 'F',
-            TokenType::Backslash => '\\',
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Token {
     pub token_type: TokenType,
@@ -204,10 +169,6 @@ impl Token {
 
         self.val[actual_copy_len] = CHAR_NULL;
         // Note: str_open, str_close, and count are NOT reset to preserve variable info like C st_assign()
-    }
-
-    pub fn copy_from(&mut self, other: &Token) {
-        *self = other.clone();
     }
 }
 
@@ -277,15 +238,11 @@ fn token_type_to_byte(t: TokenType) -> u8 {
     }
 }
 
-// Lookup function type
-type LookupFn = dyn Fn(&str) -> TokenType;
-
 pub struct SqliTokenizer<'a> {
     input: &'a [u8],
     flags: SqliFlags,
     pos: usize,
     current: Token,
-    lookup_fn: Option<&'a LookupFn>,
     pub stats_comment_c: i32,
     pub stats_comment_ddw: i32,
     pub stats_comment_ddx: i32,
@@ -299,24 +256,10 @@ impl<'a> SqliTokenizer<'a> {
             flags,
             pos: 0,
             current: Token::new(),
-            lookup_fn: None,
             stats_comment_c: 0,
             stats_comment_ddw: 0,
             stats_comment_ddx: 0,
             stats_comment_hash: 0,
-        }
-    }
-
-    pub fn with_lookup_fn(mut self, lookup_fn: &'a LookupFn) -> Self {
-        self.lookup_fn = Some(lookup_fn);
-        self
-    }
-
-    fn lookup_word(&self, word: &str) -> TokenType {
-        if let Some(lookup_fn) = self.lookup_fn {
-            lookup_fn(word)
-        } else {
-            sqli_data::lookup_word(word)
         }
     }
 
@@ -510,7 +453,7 @@ impl<'a> SqliTokenizer<'a> {
         // Only attempt lookup if bytes form valid UTF-8, since operators are ASCII-only
         let two_char = &self.input[pos..pos + 2];
         if let Ok(two_char_str) = std::str::from_utf8(two_char) {
-            let token_type = self.lookup_word(two_char_str);
+            let token_type = sqli_data::lookup_word(two_char_str);
             if token_type != TokenType::None && token_type != TokenType::Bareword {
                 // Found a 2-character operator in the lookup table
                 let type_byte = match token_type {
@@ -954,7 +897,7 @@ impl<'a> SqliTokenizer<'a> {
                 // if the slice contains any non-UTF8 bytes (like 0xFF), it can't be
                 // a keyword anyway, so we can safely skip the lookup.
                 if let Ok(partial_word) = std::str::from_utf8(&word_slice[..i]) {
-                    let token_type = self.lookup_word(partial_word);
+                    let token_type = sqli_data::lookup_word(partial_word);
                     if token_type != TokenType::None && token_type != TokenType::Bareword {
                         self.current.clear();
                         let type_byte = token_type_to_byte(token_type);
@@ -969,7 +912,7 @@ impl<'a> SqliTokenizer<'a> {
         // Do full word lookup - only for valid UTF-8 sequences since keywords are ASCII-only
         if word_len < LIBINJECTION_SQLI_TOKEN_SIZE {
             if let Ok(word_str) = std::str::from_utf8(word_slice) {
-                let token_type = self.lookup_word(word_str);
+                let token_type = sqli_data::lookup_word(word_str);
                 if token_type != TokenType::None {
                     self.current.token_type = token_type;
                 }
@@ -986,7 +929,7 @@ impl<'a> SqliTokenizer<'a> {
 
         // Check if backtick content is a keyword/function - only for valid UTF-8
         if let Ok(word_str) = std::str::from_utf8(&self.current.val[..self.current.len]) {
-            let token_type = self.lookup_word(word_str);
+            let token_type = sqli_data::lookup_word(word_str);
             if token_type == TokenType::Function {
                 self.current.token_type = TokenType::Function;
             } else {

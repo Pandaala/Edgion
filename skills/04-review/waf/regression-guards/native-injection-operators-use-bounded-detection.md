@@ -129,6 +129,12 @@ CI checks actual images before push and extracted Gateway packages before upload
 
 ## Resolution references
 
+- `waf3-05` (detector lint scope): the private `sqli` and `xss` modules use
+  ordinary dead-code warnings. Production word classification goes directly
+  through the pinned SQL lookup table. Fingerprint and SQL token formatting
+  used by the fixture comparisons live under `tests/unit/`. When updating the
+  scanners, check both the library build and the verdict, token and cursor
+  fixtures before retaining an upstream helper with no production caller.
 - `waf-sqli-xss-rule-operators`: added native, bounded SQLi and XSS operators
   with strict compilation and Gateway acceptance on 2026-09-24.
 - `waf4-01` (fixed 2026-11-07): the `INTO OUTFILE`/`INTO DUMPFILE` whitelist

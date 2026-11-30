@@ -77,10 +77,6 @@ impl Fingerprint {
         Fingerprint { fingerprint: fp }
     }
 
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.fingerprint
-    }
-
     pub fn as_str(&self) -> &str {
         let len = self.fingerprint.iter().position(|&b| b == 0).unwrap_or(8);
         core::str::from_utf8(&self.fingerprint[..len]).unwrap_or("")
@@ -180,29 +176,6 @@ impl<'a> SqliState<'a> {
         }
     }
 
-    /// Convenience constructor for string input
-    pub fn from_string(input: &'a str, flags: SqliFlags) -> Self {
-        Self::new(input.as_bytes(), flags)
-    }
-
-    /// Main detection function - checks if input is SQL injection
-    pub fn is_sqli(&mut self) -> bool {
-        let fingerprint = self.fingerprint();
-
-        // Check blacklist
-        if !blacklist::is_blacklisted(fingerprint.as_str()) {
-            return false;
-        }
-
-        // Additional whitelist check (reduces false positives)
-        self.is_not_whitelist()
-    }
-
-    /// Get the fingerprint for the input
-    pub fn get_fingerprint(&mut self) -> Fingerprint {
-        self.fingerprint()
-    }
-
     /// Detects SQL injection with additional flag handling
     /// This matches the C implementation's libinjection_is_sqli() function
     pub fn detect(&mut self) -> bool {
@@ -263,12 +236,6 @@ impl<'a> SqliState<'a> {
         }
 
         false
-    }
-
-    /// Get the detected fingerprint as a string
-    pub fn fingerprint_string(&self) -> String {
-        let len = self.fingerprint.iter().position(|&b| b == 0).unwrap_or(8);
-        String::from_utf8_lossy(&self.fingerprint[..len]).to_string()
     }
 
     /// Determines if input should be reparsed as MySQL based on comment statistics
