@@ -802,6 +802,54 @@ fn json_budgets_map_exactly_and_preserve_restrictive_zero_limits() {
 }
 
 #[test]
+fn json_budget_ceilings_are_inclusive_and_report_each_field() {
+    let defaults = JsonInspectionLimits::default();
+    let mut profile = json_budget_value();
+    let mut config = WafConfig::default();
+    config.policy_ref.name = "policy".into();
+    config.request_body.inspection = WafRequestBodyInspection::Full;
+    for group in profile.as_object_mut().unwrap().values_mut() {
+        for field in group.as_object_mut().unwrap().values_mut() {
+            *field = serde_json::json!(0);
+        }
+    }
+    config.request_body.json = Some(serde_json::from_value(profile.clone()).unwrap());
+    config.validate_shape().unwrap();
+    for (group, field, ceiling) in [
+        ("lexical", "maxRawTokenBytes", defaults.lexical.max_raw_token_bytes),
+        ("lexical", "maxDecodedBytes", defaults.lexical.max_decoded_bytes),
+        ("lexical", "maxEvents", defaults.lexical.max_events),
+        ("lexical", "maxDepth", defaults.lexical.max_depth),
+        ("lexical", "maxRetainedBytes", defaults.lexical.max_retained_bytes),
+        ("lexical", "maxWork", defaults.lexical.max_work),
+        ("structure", "maxRetainedBytes", defaults.structure.max_retained_bytes),
+        ("structure", "maxKeyBytes", defaults.structure.max_key_bytes),
+        ("structure", "maxMembers", defaults.structure.max_members),
+        ("structure", "maxPathBytes", defaults.structure.max_path_bytes),
+        ("structure", "maxDepth", defaults.structure.max_depth),
+        ("structure", "maxWork", defaults.structure.max_work),
+        ("results", "maxCandidates", defaults.results.candidates),
+        ("results", "maxFacts", defaults.results.records),
+        ("results", "maxRetainedBytes", defaults.results.retained_bytes),
+        ("results", "maxWork", defaults.results.work),
+        ("results", "maxDeferredEntries", defaults.results.deferred_entries),
+        ("results", "maxDeferredBytes", defaults.results.deferred_bytes),
+    ] {
+        profile[group][field] = serde_json::json!(ceiling + 1);
+        config.request_body.json = Some(serde_json::from_value(profile.clone()).unwrap());
+        let expected = format!(
+            "requestBody.json.{group}.{field} value {} exceeds maximum {ceiling}",
+            ceiling + 1
+        );
+        assert_eq!(config.validate_shape().unwrap_err(), expected);
+        assert_eq!(config.compile_generation().err().unwrap(), expected);
+        profile[group][field] = serde_json::json!(ceiling);
+    }
+    config.request_body.json = Some(serde_json::from_value(profile).unwrap());
+    config.validate_shape().unwrap();
+}
+
+#[test]
 fn json_full_only_validation_agrees_for_shape_inline_resolved_and_support() {
     let json: WafJsonConfig = serde_json::from_value(json_budget_value()).unwrap();
     let mut inline = WafConfig {

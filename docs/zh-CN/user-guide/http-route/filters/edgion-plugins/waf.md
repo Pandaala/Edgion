@@ -62,7 +62,7 @@ spec:
 | `requestBody.prefixSize` | 否 | `64KiB` | 前缀窗口，1 字节至 `1MiB`，支持 `16KiB`、`100k`、`1m` 等大小字符串；仅用于 `prefix` |
 | `requestBody.maxInspectSize` | 否 | 网关物理上限 | 正数大小字符串；仅用于 `full`，限制检查窗口 |
 | `requestBody.onLimit` | 否 | `continue` | 全量模式达到检查或存储策略上限时，继续执行独立于请求体的规则；选择 `reject` 则返回 413 |
-| `requestBody.json` | no | engine defaults | Complete JSON checker limit overrides; only valid with `full` |
+| `requestBody.json` | 否 | 引擎默认值 | 完整 JSON 检查预算，各项均可收紧，仅适用于 `full` |
 
 规则源码不会写入错误响应、日志或指标，网关管理接口将其脱敏。
 
@@ -375,11 +375,11 @@ Phase 1 结果保留，访问日志以 `inspection_stop.admitted_bytes` 和 `ins
 
 ## Bounded JSON inspection
 
-Full request-body inspection always uses the native JSON checker for effective
-JSON processors. Omitting `requestBody.json` selects deterministic defaults;
-this field supplies a complete override profile. Zero is restrictive, and every
-field in an explicit profile is required. Legacy `document`, `plan` and `facts`
-fields are rejected.
+完整请求体检查选择 JSON 处理器时，Gateway 使用原生 JSON 检查器。
+省略 `requestBody.json` 时使用下表的默认值。显式配置必须填写全部 18 个字段，
+每个字段接受从零到对应默认值的整数，含两端。零仍表示限制该项资源。
+超过上限的配置会被拒绝，错误信息包含字段名、填写值和允许的最大值。
+源字节数上限由实际检查窗口决定。旧字段 `document`、`plan` 和 `facts` 会被拒绝。
 
 The Gateway feeds actual capture chunks to the checker and proves bounded
 completion before Phase 2. Cached bodies use bounded immutable snapshot chunks;

@@ -17,8 +17,8 @@ describes the counter, its reset and the regression tests. In full request-body
 inspection the Gateway calls `Transaction::execute_request_body` synchronously.
 Expensive inspections can therefore delay other requests on the same worker.
 Work bytes approximate cost and do not measure CPU time. This decision covers
-ordinary rule evaluation only; the [JSON override ceilings question](../../../../tasks/improve-issues/waf-json-inspection-budget-ceilings.md)
-remains open.
+ordinary rule evaluation only. [JSON inspection profile ceilings](../regression-guards/fused-json-inspection.md#explicit-profile-ceilings)
+apply independently.
 
 Revisit if representative Gateway traffic shows material tail latency for
 other requests attributable to synchronous WAF inspection, or if rule

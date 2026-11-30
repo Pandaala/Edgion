@@ -71,7 +71,7 @@ Reference this resource from an `HTTPRoute` with the usual Gateway API
 | `requestBody.prefixSize` | no | `64KiB` | Prefix window from 1 byte through `1MiB`, using size strings such as `16KiB`, `100k`, or `1m`; only valid with `prefix` |
 | `requestBody.maxInspectSize` | no | Gateway physical cap | Positive source-byte window; full mode only |
 | `requestBody.onLimit` | no | `continue` | On full-mode inspection or storage cutoff, continue evaluating rules independent of the request body, or select `reject` to return 413 |
-| `requestBody.json` | no | engine defaults | Complete JSON checker limit overrides; only valid with `full` |
+| `requestBody.json` | no | engine defaults | Complete JSON budgets at or below engine defaults; only valid with `full` |
 
 For a disruptive `deny` or `block` action, `status` must be a final HTTP status
 from `200` through `599`. Informational responses, including `101 Switching
@@ -505,11 +505,13 @@ fall back to an unbounded path.
 
 ## Bounded JSON inspection
 
-Full request-body inspection always uses the native JSON checker for effective
-JSON processors. Omitting `requestBody.json` selects deterministic defaults;
-this field supplies a complete override profile. Zero is restrictive, and every
-field in an explicit profile is required. Legacy `document`, `plan` and `facts`
-fields are rejected.
+Full inspection uses the native checker when the selected body processor is JSON.
+Omitting `requestBody.json` uses the defaults in the table below. An explicit
+profile requires all 18 fields. Each accepts zero through its listed default,
+inclusive. Zero remains restrictive. A higher value fails configuration
+validation and the error identifies the field, supplied value and maximum.
+The source-byte limit comes from the effective inspection window.
+Legacy `document`, `plan` and `facts` fields are rejected.
 
 The Gateway feeds actual capture chunks to the checker and proves bounded
 completion before Phase 2. Cached bodies use bounded immutable snapshot chunks;

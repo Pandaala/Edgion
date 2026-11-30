@@ -419,30 +419,38 @@ async fn wait_tampered_bundle_processed(ctx: &ScenarioCtx, prior_generations: &[
         .context("tampered WAF bundle did not reach Controller and Gateway"))
 }
 
-async fn wait_invalid_json_processed(ctx: &ScenarioCtx) -> Result<()> {
+async fn wait_invalid_json_processed(
+    ctx: &ScenarioCtx,
+    expected_error: &str,
+    retained_v1: &str,
+    before: &[String],
+) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let mut last = None;
     while tokio::time::Instant::now() < deadline {
         let result = async {
             for gateway in [false, true] {
                 let resource = plugin_resource(ctx, gateway).await?;
-                ensure!(
-                    resource["spec"]["waf"]["requestBody"]["inspection"] == "prefix",
-                    "invalid JSON candidate has not reached {}",
-                    if gateway { "Gateway" } else { "Controller" }
-                );
-                ensure!(
-                    resource["spec"]["waf"]["requestBody"]["json"].is_object(),
-                    "JSON opt-in was lost"
-                );
                 let conditions = crate::dynamic::status::conditions(&resource)?;
                 ensure!(
-                    conditions
-                        .iter()
-                        .any(|condition| condition["type"] == "Accepted" && condition["status"] == "False"),
-                    "invalid full-only JSON configuration was accepted"
+                    conditions.iter().any(|condition| condition["type"] == "Accepted"
+                        && condition["status"] == "False"
+                        && condition["message"]
+                            .as_str()
+                            .is_some_and(|message| message.contains(expected_error))),
+                    "{} has not reported {expected_error}",
+                    if gateway { "Gateway" } else { "Controller" }
                 );
             }
+            let current = publication_generations(ctx).await?;
+            ensure!(
+                current.iter().any(|id| id == retained_v1),
+                "Gateway publisher lost the valid JSON generation {retained_v1}"
+            );
+            ensure!(
+                current.iter().any(|id| !before.contains(id)),
+                "invalid JSON candidate has not reached the Gateway publisher"
+            );
             Ok::<(), anyhow::Error>(())
         }
         .await;
@@ -670,8 +678,29 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
         ctx.wait_phase(scenario, "control", Duration::from_secs(15)).await?;
         ctx.apply_dir("updates/to_json_v1").await?;
         ctx.wait_phase(scenario, "json-v1", Duration::from_secs(20)).await?;
+        let v1_generations = publication_generations(&ctx).await?;
+        let [retained_v1] = v1_generations.as_slice() else {
+            anyhow::bail!("expected one published JSON V1 generation, found {v1_generations:?}");
+        };
         ctx.apply_dir("updates/to_json_invalid").await?;
-        wait_invalid_json_processed(&ctx).await?;
+        wait_invalid_json_processed(
+            &ctx,
+            "requestBody.json is only valid with full inspection",
+            retained_v1,
+            &v1_generations,
+        )
+        .await?;
+        ctx.wait_phase(scenario, "json-invalid-retained", Duration::from_secs(20))
+            .await?;
+        let before_over_ceiling = publication_generations(&ctx).await?;
+        ctx.apply_dir("updates/to_json_over_ceiling").await?;
+        wait_invalid_json_processed(
+            &ctx,
+            "requestBody.json.structure.maxMembers value 65537 exceeds maximum 65536",
+            retained_v1,
+            &before_over_ceiling,
+        )
+        .await?;
         ctx.wait_phase(scenario, "json-invalid-retained", Duration::from_secs(20))
             .await?;
         ctx.apply_dir("updates/to_json_v1").await?;

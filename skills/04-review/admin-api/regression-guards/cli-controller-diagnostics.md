@@ -65,6 +65,4 @@ observed both caches advance after a Service create. After stopping one Gateway,
 the CLI reported the surviving replica as converged, the stopped replica as
 unavailable, and returned a nonzero exit code.
 
-Separate common-05 tasks cover
-[route status](../../../../tasks/todo/cli-route-status.md) and
-[target names](../../../../tasks/todo/cli-target-names.md).
+Route status and target names were separate topics in the common-05 review.

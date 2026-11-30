@@ -93,7 +93,7 @@ spec:
                           description: "Prefix window from 1 byte through 1 MiB; defaults to 64KiB when omitted. Only valid with prefix inspection."
                         json:
                           type: object
-                          description: "JSON inspection overrides for full inspection; omission uses deterministic engine defaults. Explicit profiles require every budget."
+                          description: "Full JSON inspection uses engine defaults when omitted. An explicit profile requires every budget, each between zero and its corresponding default, inclusive."
                           required: [lexical, structure, results]
                           properties:
                             lexical:

@@ -6,6 +6,24 @@ knowledge_type: regression-guards
 
 # JSON inspection uses one grammar pass and bounded selected retention
 
+## Explicit profile ceilings
+
+For `waf-json-inspection-budget-ceilings`, explicit plugin profiles previously
+copied all budgets into the checker without comparing them to platform limits.
+Shared request-body validation now rejects any of the 18 lexical, structure or
+result budgets above its corresponding `JsonInspectionLimits::default()` value.
+Keep zero restrictive and accept equality. The source-byte limit belongs to
+the Gateway inspection window. Standalone lexer defaults differ from the full
+inspection defaults. Recheck admission and the documented ceilings whenever
+the full inspection defaults or operator fields change.
+
+The resource test `json_budget_ceilings_are_inclusive_and_report_each_field`
+passed for zero, exact defaults and each field one above its default through
+shared admission. The Gateway/WafDynamic scenario checks the specific rejection
+of each invalid update, waits for a new candidate ID in the Gateway publisher
+inventory alongside the original V1 ID, and exercises V1 traffic. The Gateway
+config cache exposes Controller status before the publisher processes the update.
+
 ## Conclusion and scope
 
 The native WAF JSON path uses JsonStream and JsonChecker to validate a complete

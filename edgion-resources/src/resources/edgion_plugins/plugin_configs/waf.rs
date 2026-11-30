@@ -139,6 +139,93 @@ pub struct WafJsonConfig {
     pub results: WafJsonResultLimits,
 }
 impl WafJsonConfig {
+    fn validate_ceilings(&self) -> Result<(), String> {
+        let defaults = JsonInspectionLimits::default();
+        for (field, value, ceiling) in [
+            (
+                "lexical.maxRawTokenBytes",
+                self.lexical.max_raw_token_bytes,
+                defaults.lexical.max_raw_token_bytes,
+            ),
+            (
+                "lexical.maxDecodedBytes",
+                self.lexical.max_decoded_bytes,
+                defaults.lexical.max_decoded_bytes,
+            ),
+            (
+                "lexical.maxEvents",
+                self.lexical.max_events,
+                defaults.lexical.max_events,
+            ),
+            ("lexical.maxDepth", self.lexical.max_depth, defaults.lexical.max_depth),
+            (
+                "lexical.maxRetainedBytes",
+                self.lexical.max_retained_bytes,
+                defaults.lexical.max_retained_bytes,
+            ),
+            ("lexical.maxWork", self.lexical.max_work, defaults.lexical.max_work),
+            (
+                "structure.maxRetainedBytes",
+                self.structure.max_retained_bytes,
+                defaults.structure.max_retained_bytes,
+            ),
+            (
+                "structure.maxKeyBytes",
+                self.structure.max_key_bytes,
+                defaults.structure.max_key_bytes,
+            ),
+            (
+                "structure.maxMembers",
+                self.structure.max_members,
+                defaults.structure.max_members,
+            ),
+            (
+                "structure.maxPathBytes",
+                self.structure.max_path_bytes,
+                defaults.structure.max_path_bytes,
+            ),
+            (
+                "structure.maxDepth",
+                self.structure.max_depth,
+                defaults.structure.max_depth,
+            ),
+            (
+                "structure.maxWork",
+                self.structure.max_work,
+                defaults.structure.max_work,
+            ),
+            (
+                "results.maxCandidates",
+                self.results.max_candidates,
+                defaults.results.candidates,
+            ),
+            ("results.maxFacts", self.results.max_facts, defaults.results.records),
+            (
+                "results.maxRetainedBytes",
+                self.results.max_retained_bytes,
+                defaults.results.retained_bytes,
+            ),
+            ("results.maxWork", self.results.max_work, defaults.results.work),
+            (
+                "results.maxDeferredEntries",
+                self.results.max_deferred_entries,
+                defaults.results.deferred_entries,
+            ),
+            (
+                "results.maxDeferredBytes",
+                self.results.max_deferred_bytes,
+                defaults.results.deferred_bytes,
+            ),
+        ] {
+            if value > ceiling {
+                return Err(format!(
+                    "requestBody.json.{field} value {value} exceeds maximum {ceiling}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Copy explicit budgets without normalizing restrictive zero values.
     pub fn inspection_limits(&self, source_limit: usize) -> JsonInspectionLimits {
         JsonInspectionLimits {
@@ -242,8 +329,11 @@ impl WafRequestBodyConfig {
     pub fn prefix_size_bytes(&self) -> Result<usize, String> {
         self.format_body_limits()?;
         self.inspection_limit_bytes()?;
-        if self.json.is_some() && self.inspection != WafRequestBodyInspection::Full {
-            return Err("requestBody.json is only valid with full inspection".to_string());
+        if let Some(json) = &self.json {
+            if self.inspection != WafRequestBodyInspection::Full {
+                return Err("requestBody.json is only valid with full inspection".to_string());
+            }
+            json.validate_ceilings()?;
         }
         if self.inspection == WafRequestBodyInspection::Full && self.prefix_size.is_some() {
             return Err("requestBody.prefixSize is only valid with prefix inspection".to_string());

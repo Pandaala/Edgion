@@ -50,7 +50,8 @@ Execution flow notes:
   body is frozen after prefix inspection. See the
   [prefix admission contract](../../04-review/http-body/regression-guards/waf-prefix-before-dispatch.md).
   Optional full-only `requestBody.json` supplies lexical/structure/results limits;
-  omission selects bounded complexity defaults. Source-byte limits inherit the
+  each explicit limit must be at or below its full-inspection default.
+  Omission selects those defaults. Source-byte limits inherit the
   pinned physical cap and narrow to the effective full inspection window. Both inline and resolved Full
   configurations reject JSON dependencies requiring a complete field-value map.
   After phase-one controls, processor preflight precedes capture at the EGC cap.
