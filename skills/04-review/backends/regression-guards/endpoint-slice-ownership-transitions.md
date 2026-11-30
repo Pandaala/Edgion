@@ -96,9 +96,11 @@ records the workload and measured transaction costs.
 
 ## Resolution references
 
-- `gw-infra-03` (source indexing): the staged store owns the eager membership
-  index. Whole-inventory staging, epoch accounting and statistics are tracked separately
-  within the [open performance finding](../../../../tasks/improve-issues/gw-infra-03-discovery-update-cost-scales-with-cluster-not-delta.md).
+- `gw-infra-03` closed after both projection passes began using the Service's
+  indexed slices. The remaining costs of staging maps, reserving epochs,
+  normalizing each affected Service twice and computing inventory statistics
+  are accepted. Revisit if measurements show that discovery updates queue up
+  and delay endpoint withdrawal.
 
 - `endpoint-slice-ownership-transitions` — fixed and regression-covered on 2026-09-20; source:
   `edgion-gateway/src/backends/discovery/coordinator.rs`.
