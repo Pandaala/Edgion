@@ -13,6 +13,10 @@ before applying a decision to current code.
 
 - [Foreign entries in Gateway API status lists are preserved, never reclaimed](mandatory-design/foreign-status-entry-preservation.md)
 
+## Intentional design
+
+- [Accepted stale Route status at the parent list limit](intentional-design/route-parent-status-overflow.md)
+
 ## Regression guards
 
 - [GatewayClass reporting and publication](regression-guards/gatewayclass-reporting-and-publication.md)
