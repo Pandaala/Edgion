@@ -51,6 +51,32 @@ fn dropped_probe_releases_without_verdict() {
 }
 
 #[test]
+fn stale_probe_cannot_release_a_newer_cooldown_lease() {
+    fn check(stale_outcome: impl FnOnce(HalfOpenProbe)) {
+        let state = PassiveEjectionState::new(Some(config()));
+        state.open_for(Duration::ZERO);
+        let EjectionAdmission::Probe(stale) = state.admit() else {
+            panic!("first cooldown must admit a probe");
+        };
+
+        state.open_for(Duration::from_secs(1));
+        state.expire_deadlines_for_test();
+        let EjectionAdmission::Probe(current) = state.admit() else {
+            panic!("second cooldown must admit its own probe");
+        };
+        stale_outcome(stale);
+        assert!(matches!(state.admit(), EjectionAdmission::Rejected));
+
+        current.success();
+        assert!(matches!(state.admit(), EjectionAdmission::Closed));
+    }
+
+    check(HalfOpenProbe::success);
+    check(|probe| probe.failure(FailureClass::Gateway));
+    check(drop);
+}
+
+#[test]
 fn probe_success_closes_and_failure_reopens_with_backoff() {
     let state = PassiveEjectionState::new(Some(config()));
     assert_eq!(

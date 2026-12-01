@@ -1,7 +1,7 @@
 //! Metric-free passive-ejection state shared by backend endpoints, managed outbound calls and AI credentials.
 
 use super::config::OutlierDetectionResolved;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use parking_lot::Mutex;
@@ -46,6 +46,7 @@ struct State {
     explicit_cooldown_until: Option<Instant>,
     num_ejections: u32,
     generation: u64,
+    probe_in_flight: bool,
 }
 
 /// Result of recording a failure.
@@ -140,7 +141,6 @@ pub struct PassiveEjectionState {
     failure_deadline: FailureDeadline,
     // Written under inner; ordinary outbound successes can skip a clean streak.
     gateway_failures: AtomicU32,
-    probe_in_flight: AtomicBool,
 }
 
 impl PassiveEjectionState {
@@ -150,7 +150,6 @@ impl PassiveEjectionState {
             inner: Mutex::new(State::default()),
             failure_deadline: FailureDeadline::default(),
             gateway_failures: AtomicU32::new(0),
-            probe_in_flight: AtomicBool::new(false),
         })
     }
 
@@ -186,44 +185,18 @@ impl PassiveEjectionState {
     /// Admit a normal request or acquire the sole half-open probe after the
     /// open window expires.
     pub fn admit(self: &Arc<Self>) -> EjectionAdmission {
-        let (generation, expired) = {
-            let state = self.inner.lock();
-            match self.effective_open_until(&state) {
-                None => return EjectionAdmission::Closed,
-                Some(until) => (state.generation, Instant::now() >= until),
-            }
+        let mut state = self.inner.lock();
+        let Some(until) = self.effective_open_until(&state) else {
+            return EjectionAdmission::Closed;
         };
-        if !expired {
-            return EjectionAdmission::Rejected;
-        }
-        if self
-            .probe_in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        if Instant::now() < until || state.probe_in_flight {
             return EjectionAdmission::Rejected;
         }
 
-        // A success, config replacement, or new cooldown may have raced the CAS.
-        let valid = {
-            let state = self.inner.lock();
-            state.generation == generation
-                && self
-                    .effective_open_until(&state)
-                    .is_some_and(|until| Instant::now() >= until)
-        };
-        if !valid {
-            self.probe_in_flight.store(false, Ordering::Release);
-            return if self.is_open() {
-                EjectionAdmission::Rejected
-            } else {
-                EjectionAdmission::Closed
-            };
-        }
-
+        state.probe_in_flight = true;
         EjectionAdmission::Probe(HalfOpenProbe {
             state: Arc::clone(self),
-            generation,
+            generation: state.generation,
             completed: false,
         })
     }
@@ -281,7 +254,7 @@ impl PassiveEjectionState {
         let duration = ejection_duration(config, state.num_ejections);
         self.failure_deadline.set(instant_deadline(duration));
         state.generation = state.generation.wrapping_add(1);
-        self.probe_in_flight.store(false, Ordering::Release);
+        state.probe_in_flight = false;
         FailureTransition::Opened
     }
 
@@ -295,7 +268,7 @@ impl PassiveEjectionState {
                 .map_or(until, |current| current.max(until)),
         );
         state.generation = state.generation.wrapping_add(1);
-        self.probe_in_flight.store(false, Ordering::Release);
+        state.probe_in_flight = false;
     }
 
     /// Record a Service success and report whether its ejection deadline elapsed.
@@ -351,7 +324,7 @@ impl PassiveEjectionState {
         // active probe nor release its exclusive lease.
         if state.explicit_cooldown_until.is_none() {
             state.generation = state.generation.wrapping_add(1);
-            self.probe_in_flight.store(false, Ordering::Release);
+            state.probe_in_flight = false;
         }
         was_open
     }
@@ -376,7 +349,7 @@ impl PassiveEjectionState {
         state.explicit_cooldown_until = None;
         self.reset_failure_counters(&mut state);
         state.generation = state.generation.wrapping_add(1);
-        self.probe_in_flight.store(false, Ordering::Release);
+        state.probe_in_flight = false;
         (false, true)
     }
 
@@ -419,7 +392,7 @@ impl PassiveEjectionState {
 
     fn finish_probe(&self, generation: u64, success: bool, class: Option<FailureClass>) {
         let mut state = self.inner.lock();
-        if state.generation != generation || !self.probe_in_flight.load(Ordering::Acquire) {
+        if state.generation != generation || !state.probe_in_flight {
             return;
         }
         if success {
@@ -439,13 +412,13 @@ impl PassiveEjectionState {
             }
         }
         state.generation = state.generation.wrapping_add(1);
-        self.probe_in_flight.store(false, Ordering::Release);
+        state.probe_in_flight = false;
     }
 
     fn release_probe(&self, generation: u64) {
-        let state = self.inner.lock();
+        let mut state = self.inner.lock();
         if state.generation == generation {
-            self.probe_in_flight.store(false, Ordering::Release);
+            state.probe_in_flight = false;
         }
     }
 }
