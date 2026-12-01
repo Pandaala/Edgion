@@ -1,4 +1,5 @@
 use super::*;
+use crate::conf_mgr::sync_runtime::resource_processor::handlers::register_route_parent_gateway;
 use crate::conf_mgr::sync_runtime::workqueue::TriggerChain;
 use crate::conf_mgr::ControllerRuntime;
 use serde_json::json;
@@ -503,8 +504,8 @@ fn response_header_policy_rejects_backend_mutation_and_preserves_request_directi
     assert!(super::find_invalid_rule_indices(&route, "default").is_empty());
 }
 
-#[test]
-fn header_modifier_status_preserves_siblings_rejects_empty_route_and_recovers() {
+#[tokio::test]
+async fn header_modifier_status_preserves_siblings_rejects_empty_route_and_recovers() {
     let mut route = route_with_rules(json!([
         {"filters": [{"type": "RequestHeaderModifier", "requestHeaderModifier": {
             "set": [{"name": "x-test", "value": "secret-marker\r\ninvalid"}]
@@ -519,6 +520,7 @@ fn header_modifier_status_preserves_siblings_rejects_empty_route_and_recovers() 
     route.spec.parent_refs = Some(serde_json::from_value(json!([{"name": "gw"}])).unwrap());
     let handler = GrpcRouteHandler::default();
     let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
     handler.update_status(&mut route, &ctx, &[]);
     assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[0, 1][..]));
     let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
@@ -592,8 +594,10 @@ fn repeated_extension_ref_is_allowed() {
     assert!(super::find_invalid_rule_indices(&route, "default").is_empty());
 }
 
-#[test]
-fn extension_ref_pairing_errors_drop_only_the_affected_grpc_rules() {
+#[tokio::test]
+async fn extension_ref_pairing_errors_drop_only_the_affected_grpc_rules() {
+    let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
     let mut route = route_with_rules(json!([
         {"filters": [{"type": "ExtensionRef"}]},
         {"filters": [{"type": "RequestHeaderModifier", "extensionRef": {
@@ -609,7 +613,7 @@ fn extension_ref_pairing_errors_drop_only_the_affected_grpc_rules() {
     route.spec.parent_refs = Some(serde_json::from_value(json!([{"name": "gw"}])).unwrap());
 
     assert_eq!(super::find_invalid_rule_indices(&route, "default"), vec![0, 1, 2]);
-    GrpcRouteHandler::default().update_status(&mut route, &make_ctx(), &[]);
+    GrpcRouteHandler::default().update_status(&mut route, &ctx, &[]);
     assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[0, 1, 2][..]));
     let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
     assert!(conditions.iter().any(|condition| {
@@ -619,7 +623,7 @@ fn extension_ref_pairing_errors_drop_only_the_affected_grpc_rules() {
     }));
 
     route.spec.rules.as_mut().unwrap().truncate(3);
-    GrpcRouteHandler::default().update_status(&mut route, &make_ctx(), &[]);
+    GrpcRouteHandler::default().update_status(&mut route, &ctx, &[]);
     let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
     assert!(conditions.iter().any(|condition| {
         condition.type_ == "Accepted" && condition.status == "False" && condition.message.contains("rules[0]")
@@ -1013,6 +1017,7 @@ async fn plugin_collision_status_preserves_effective_rule_and_backend_positions(
     let mut source = EdgionPlugins::new("plugins", Default::default());
     raw.upsert("plugins".into(), Arc::new(source.clone()));
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 3, 20, runtime);
+    register_route_parent_gateway(&ctx, "default", "gateway");
     let mut route: GRPCRoute = serde_json::from_value(serde_json::json!({
         "metadata":{"name":"route","namespace":"default"},
         "spec":{"parentRefs":[{"name":"gateway"}],"rules":[

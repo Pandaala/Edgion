@@ -165,9 +165,10 @@ fn update_status(&self, resource: &mut T, _ctx: &HandlerContext, validation_erro
             let conditions = &mut parent.conditions;
             set_parent_conditions_full(conditions, &accepted_errors, &resolved_refs_errors, gen);
 
-            // Set PartiallyInvalid if some (but not all) rules are invalid
-            if !invalid_indices.is_empty() && valid_rules > 0 {
+            if accepted_errors.is_empty() && !invalid_indices.is_empty() && valid_rules > 0 {
                 update_condition(conditions, condition_true(PARTIALLY_INVALID, RULE_INVALID, ...));
+            } else {
+                conditions.retain(|c| c.type_ != PARTIALLY_INVALID);
             }
         }
         retain_current_parent_statuses(&mut status.parents, parent_refs, resource_ns, &self.controller_name);
@@ -187,20 +188,18 @@ separate certificate/proof path. See the [status ownership guard](../../04-revie
 
 #### PartiallyInvalid and invalid_rule_indices
 
-For HTTPRoute and GRPCRoute, per-rule backend ref validation determines which rules
-are invalid (all backend refs missing/denied). The result is stored in
-`spec.invalid_rule_indices: Option<Vec<usize>>` and synced to the Gateway via gRPC.
-
-**Controller side:** `find_invalid_rule_indices()` checks each rule — a rule is invalid
-if it has backend refs and ALL of them are unreachable (wrong kind or service not found).
-`ref_denied` backends are NOT treated as invalid — they stay in the route table so
-Gateway can match and return 500. Three outcomes:
+For HTTPRoute and GRPCRoute, the Controller records dropped rules in
+`spec.invalid_rule_indices: Option<Vec<usize>>` and syncs them to the Gateway.
+A parent reports a partial diagnostic only when it accepts the Route and some
+rules were dropped for that parent. Backend reference resolution has separate
+[traffic and status semantics](../../04-review/routing/regression-guards/weighted-invalid-backendrefs-retain-traffic-share.md).
 
 | Scenario | Accepted | PartiallyInvalid | invalid_rule_indices |
 |----------|----------|------------------|---------------------|
 | All rules valid | True | (not set) | None |
-| Some rules invalid | True | True | Some([indices]) |
-| All rules invalid | False (Invalid) | (not set) | Some([all indices]) |
+| Some rules dropped, parent accepts the Route | True | True | Some([indices]) |
+| All rules dropped | False (UnsupportedValue) | (not set) | Some([all indices]) |
+| Whole Route rejected by generic validation | False (Invalid on a matching parent) | (not set) | Static findings only |
 
 **Gateway side:** During route compilation (`conf_handler_impl.rs`), the rule iteration
 loop skips any rule whose index appears in `invalid_rule_indices`. The Gateway does NOT
@@ -220,12 +219,9 @@ without one, and reaches it through the shared
 `status_utils::partially_invalid_condition(entry_message, generation)` helper
 (`Some(msg)` → True/`RuleInvalid`, `None` → False/`AllRulesValid`).
 
-One documented reason outside that helper: `HTTPRoute::update_status` builds its
-`PartiallyInvalid` inline, and when an AI attachment/retry-cap violation already rejected
-the whole route (`Accepted=False/UnsupportedValue`) it clears a stale True to
-False/`UnsupportedValue` instead of False/`AllRulesValid` — the generic "all rules are
-valid" wording would contradict the `Accepted=False` beside it. See
-`skills/04-review/ai-routing/regression-guards/ai-rule-accepted-escalates-only-when-nothing-serves.md`.
+HTTPRoute and GRPCRoute manage their parent conditions separately. A rejected
+Route parent removes any previous `PartiallyInvalid` condition. Gateway-scoped
+AI admission does not produce a Controller-side rule drop.
 
 Current flat-status uses of that helper: `EdgionPlugins` reports optional RAP resolution
 warnings and WAF resolution warnings; `EdgionConfigData` reports central IpList entry

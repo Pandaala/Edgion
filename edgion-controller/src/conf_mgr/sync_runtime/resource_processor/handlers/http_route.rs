@@ -527,7 +527,7 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
                 validation_accepted_errors.push(AcceptedError::Invalid { message });
             }
         }
-        validation_accepted_errors.extend(plugin_scope_errors.clone());
+        validation_accepted_errors.extend(plugin_scope_errors);
         if attachment_rejects_route {
             for (index, message) in &invalid_details {
                 validation_accepted_errors.push(AcceptedError::UnsupportedValue {
@@ -535,11 +535,6 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
                 });
             }
         }
-        let route_rejected = source_error.is_some()
-            || hostname_error.is_some()
-            || shape_error.is_some()
-            || attachment_rejects_route
-            || !plugin_scope_errors.is_empty();
         // Own dropped rules, listed on every accepted entry while an effective
         // rule remains matchable.
         let own_invalid = !invalid_indices.is_empty() && valid_rules > 0;
@@ -614,10 +609,10 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
                 // rule remains matchable. Skipped when the route is rejected:
                 // a route that serves nothing must not also claim rules are
                 // active.
-                let reasons = if route_rejected {
-                    &[][..]
-                } else {
+                let reasons = if accepted_errors.is_empty() {
                     &own_invalid_reasons[..]
+                } else {
+                    &[][..]
                 };
                 set_partially_invalid(conditions, reasons, &own_invalid_suffix, own_invalid, None, generation);
             }
@@ -694,10 +689,8 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
                             generation,
                         ),
                     );
-                    if !route_rejected {
-                        reasons.extend(own_invalid_reasons.iter().cloned());
-                        conflict = conflicts;
-                    }
+                    reasons.extend(own_invalid_reasons.iter().cloned());
+                    conflict = conflicts;
                 }
                 set_partially_invalid(
                     conditions,

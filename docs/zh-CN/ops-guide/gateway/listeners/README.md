@@ -8,6 +8,8 @@ Gateway Listener 如何绑定端口、选择协议，以及决定哪些路由可
 
 `Gateway.status.listeners[].attachedRoutes` 按 Listener 名称统计匹配的 HTTPRoute 和 GRPCRoute。只有 Route 对相应 Gateway 父引用的状态为 `Accepted=True` 时才计入；部分规则无效但父引用仍被接受的 Route 也计入。即使 Listener 自身为 `Accepted=False`，它仍统计已接受的匹配 Route。共享端口的两个 Listener 各自计数，每条 Route 在每个 Listener 上最多计 1。策略更新期间，计数使用 Controller 评估该父引用时的 Gateway 配置。
 
+Route 被拒绝时，查看对应父引用 `Accepted` 条件的原因和消息。只有接受了 Route 且有规则被丢弃的父引用才会显示 `PartiallyInvalid=True`。一个父引用被拒绝不会清除其他父引用的诊断。
+
 ## Listener 字段
 
 | 字段 | 类型 | 必填 | 说明 |

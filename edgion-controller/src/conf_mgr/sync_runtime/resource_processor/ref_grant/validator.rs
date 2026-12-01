@@ -21,13 +21,20 @@ pub(crate) fn read_after_registering_cross_ns_dependency<T>(
 }
 
 /// Try compile a regex pattern; on failure push a structured validation error.
-fn check_regex_pattern(pattern: &str, kind: &str, field: &str, ns: &str, name: &str, errors: &mut Vec<String>) {
+fn check_regex_pattern(
+    pattern: &str,
+    kind: &str,
+    field: std::fmt::Arguments<'_>,
+    ns: &str,
+    name: &str,
+    errors: &mut Vec<String>,
+) {
     if let Err(e) = regex::Regex::new(pattern) {
         tracing::warn!(
             ns = ns,
             name = name,
             kind = kind,
-            field = field,
+            field = %field,
             pattern = %pattern,
             error = %e,
             "Invalid RegularExpression pattern, rejecting resource"
@@ -47,13 +54,20 @@ pub fn validate_http_route_if_enabled(route: &edgion_resources::resources::HTTPR
     let ns = route.metadata.namespace.as_deref().unwrap_or("");
     let name = route.metadata.name.as_deref().unwrap_or("");
     let rules = route.spec.rules.as_deref().unwrap_or_default();
-    for rule in rules {
+    for (rule_index, rule) in rules.iter().enumerate() {
         let matches = rule.matches.as_deref().unwrap_or_default();
-        for m in matches {
+        for (match_index, m) in matches.iter().enumerate() {
             if let Some(p) = &m.path {
                 if p.match_type.as_deref() == Some("RegularExpression") {
                     if let Some(value) = p.value.as_deref() {
-                        check_regex_pattern(value, "HTTPRoute", "path", ns, name, &mut errors);
+                        check_regex_pattern(
+                            value,
+                            "HTTPRoute",
+                            format_args!("spec.rules[{rule_index}].matches[{match_index}].path.value"),
+                            ns,
+                            name,
+                            &mut errors,
+                        );
                     }
                 }
             }
@@ -73,7 +87,17 @@ pub fn validate_http_route_if_enabled(route: &edgion_resources::resources::HTTPR
                         mt
                     ));
                 } else if mt == "RegularExpression" {
-                    check_regex_pattern(&h.value, "HTTPRoute", "header", ns, name, &mut errors);
+                    check_regex_pattern(
+                        &h.value,
+                        "HTTPRoute",
+                        format_args!(
+                            "spec.rules[{rule_index}].matches[{match_index}].headers (name {})",
+                            h.name
+                        ),
+                        ns,
+                        name,
+                        &mut errors,
+                    );
                 }
             }
             for q in m.query_params.as_deref().unwrap_or_default() {
@@ -92,7 +116,17 @@ pub fn validate_http_route_if_enabled(route: &edgion_resources::resources::HTTPR
                         mt
                     ));
                 } else if mt == "RegularExpression" {
-                    check_regex_pattern(&q.value, "HTTPRoute", "queryParam", ns, name, &mut errors);
+                    check_regex_pattern(
+                        &q.value,
+                        "HTTPRoute",
+                        format_args!(
+                            "spec.rules[{rule_index}].matches[{match_index}].queryParams (name {})",
+                            q.name
+                        ),
+                        ns,
+                        name,
+                        &mut errors,
+                    );
                 }
             }
         }
@@ -111,9 +145,9 @@ pub fn validate_grpc_route_if_enabled(route: &edgion_resources::resources::GRPCR
     let ns = route.metadata.namespace.as_deref().unwrap_or("");
     let name = route.metadata.name.as_deref().unwrap_or("");
     let rules = route.spec.rules.as_deref().unwrap_or_default();
-    for rule in rules {
+    for (rule_index, rule) in rules.iter().enumerate() {
         let matches = rule.matches.as_deref().unwrap_or_default();
-        for m in matches {
+        for (match_index, m) in matches.iter().enumerate() {
             // Method errors are per-rule, via GRPCRouteRule::method_match_error.
             // Returning them here would reject otherwise valid sibling rules.
             for h in m.headers.as_deref().unwrap_or_default() {
@@ -132,7 +166,17 @@ pub fn validate_grpc_route_if_enabled(route: &edgion_resources::resources::GRPCR
                         mt
                     ));
                 } else if mt == "RegularExpression" {
-                    check_regex_pattern(&h.value, "GRPCRoute", "header", ns, name, &mut errors);
+                    check_regex_pattern(
+                        &h.value,
+                        "GRPCRoute",
+                        format_args!(
+                            "spec.rules[{rule_index}].matches[{match_index}].headers (name {})",
+                            h.name
+                        ),
+                        ns,
+                        name,
+                        &mut errors,
+                    );
                 }
             }
         }

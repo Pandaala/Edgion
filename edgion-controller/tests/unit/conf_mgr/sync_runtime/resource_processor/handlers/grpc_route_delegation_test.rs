@@ -1,5 +1,6 @@
 use super::super::route_delegation::sync_delegation_graph;
 use super::*;
+use crate::conf_mgr::sync_runtime::resource_processor::handlers::register_route_parent_gateway;
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::GrpcRouteHandler;
 use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ProcessResult, ProcessorHandler};
 use crate::conf_mgr::sync_runtime::workqueue::TriggerChain;
@@ -237,6 +238,7 @@ async fn mixed_parent_refs_and_hostnames_get_no_keys_grpc() {
 #[tokio::test]
 async fn malformed_delegating_rules_are_invalid_rules_grpc() {
     let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "infra", "gw");
     let mut matchless = delegating_rule("pkg.A", "t", "c");
     matchless.as_object_mut().unwrap().remove("matches");
     let mut method_level = delegating_rule("pkg.A", "t", "c");

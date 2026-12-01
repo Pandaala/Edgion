@@ -163,7 +163,9 @@ async fn check_attached_count<R>(
 ) where
     R: edgion_resources::ResourceMeta + kube::Resource + Clone + std::fmt::Debug + serde::Serialize,
 {
-    use crate::conf_mgr::sync_runtime::resource_processor::handlers::{GatewayClassHandler, GatewayClassOwnership};
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::{
+        EdgionPluginsHandler, GatewayClassHandler, GatewayClassOwnership,
+    };
     use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::KubernetesStatusIdentity;
     use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, RawStore};
     use edgion_resources::GatewayClass;
@@ -202,6 +204,21 @@ async fn check_attached_count<R>(
     runtime.processor_registry.register(classes.clone());
     runtime.processor_registry.register(gateways.clone());
     runtime.processor_registry.register(routes.clone());
+    let plugins = Arc::new(ResourceProcessor::new(
+        "EdgionPlugins",
+        16,
+        Arc::new(EdgionPluginsHandler::new()),
+        runtime.clone(),
+    ));
+    let plugin: edgion_resources::prelude_resources::EdgionPlugins = serde_json::from_value(json!({
+        "metadata":{"name":"filter","namespace":"apps","uid":"filter-uid"}, "spec":{}
+    }))
+    .unwrap();
+    let plugin_raw = Arc::new(LocalRawStore::new());
+    plugin_raw.upsert("apps/filter".into(), Arc::new(plugin.clone()));
+    plugins.set_raw_store(plugin_raw);
+    runtime.processor_registry.register(plugins.clone());
+    plugins.on_init_apply(plugin, None).await;
     let class: GatewayClass = serde_json::from_value(json!({
         "metadata": {"name": "test", "uid": "class-uid"}, "spec": {"controllerName": controller}
     }))
@@ -247,11 +264,12 @@ async fn check_attached_count<R>(
             .await;
         rq.done(&item.key);
     };
-    let assert_publication = |accepted: &str, names: &[&str], expected_counts: [i32; 2]| {
+    let assert_publication = |accepted: &str, names: &[&str], expected_counts: [i32; 2], parent_count: usize| {
         let (grants, parents) = fields(routes.get(ROUTE).unwrap());
-        assert_eq!(parents.len(), 1);
-        assert_eq!(parents[0].parent_ref.name, "gateway");
-        assert!(parents[0]
+        assert_eq!(parents.len(), parent_count);
+        let parent = parents.iter().find(|p| p.parent_ref.port != Some(9000)).unwrap();
+        assert_eq!(parent.parent_ref.name, "gateway");
+        assert!(parent
             .conditions
             .iter()
             .any(|c| c.type_ == "Accepted" && c.status == accepted));
@@ -272,32 +290,64 @@ async fn check_attached_count<R>(
         );
     };
     process_gateway(dequeue(&gq).await).await;
-    assert_publication("True", &["one", "two"], [1, 1]);
+    assert_publication("True", &["one", "two"], [1, 1], 1);
 
     let valid_rule = source["spec"]["rules"][0].clone();
     let invalid_rule = json!({"filters":[{"type":"ExtensionRef","extensionRef":{
         "group":"example.org","kind":"UnsupportedFilter","name":"filter"
     }}]});
-    for (rules, accepted, partially_invalid, counts) in [
-        (json!([invalid_rule, valid_rule]), "True", true, [1, 1]),
-        (json!([invalid_rule]), "False", false, [0, 0]),
-        (json!([valid_rule]), "True", false, [1, 1]),
+    let mut header_rule = valid_rule.clone();
+    header_rule["matches"] = json!([{"headers":[{"name":"x-mode","type":"RegularExpression","value":"^ok$"}]}]);
+    let mut bad_regex = header_rule.clone();
+    bad_regex["matches"][0]["headers"][0]["value"] = json!("[");
+    let mut repaired_filter = invalid_rule.clone();
+    repaired_filter["filters"][0]["extensionRef"] = json!({"group":"edgion.io","kind":"EdgionPlugins","name":"filter"});
+    source["spec"]["parentRefs"] = json!([{"name":"gateway","port":8080}, {"name":"gateway","port":9000}]);
+    for (rules, accepted_reason, partial, counts) in [
+        (json!([header_rule, invalid_rule]), "Accepted", true, [1, 1]),
+        (json!([bad_regex, invalid_rule]), "Invalid", false, [0, 0]),
+        (json!([header_rule, invalid_rule]), "Accepted", true, [1, 1]),
+        (json!([header_rule, repaired_filter]), "Accepted", false, [1, 1]),
+        (json!([invalid_rule]), "UnsupportedValue", false, [0, 0]),
+        (json!([valid_rule]), "Accepted", false, [1, 1]),
     ] {
         source["spec"]["rules"] = rules;
+        let (_, prior_parents) = fields(routes.get(ROUTE).unwrap());
+        source["status"] = json!({"parents": prior_parents});
         route_raw.upsert(ROUTE.into(), Arc::new(serde_json::from_value(source.clone()).unwrap()));
         routes.on_event_key(ROUTE.into()).await;
         process_route(dequeue(&rq).await).await;
         process_gateway(dequeue(&gq).await).await;
-        let names: &[&str] = if accepted == "True" { &["one", "two"] } else { &[] };
-        assert_publication(accepted, names, counts);
+        let accepted = accepted_reason == "Accepted";
+        let names: &[&str] = if accepted { &["one", "two"] } else { &[] };
+        assert_publication(if accepted { "True" } else { "False" }, names, counts, 2);
         let (_, parents) = fields(routes.get(ROUTE).unwrap());
-        assert_eq!(
-            parents[0]
-                .conditions
-                .iter()
-                .any(|c| c.type_ == "PartiallyInvalid" && c.status == "True"),
-            partially_invalid
-        );
+        assert!(parents.iter().any(|p| p.parent_ref.port == Some(8080)));
+        assert!(parents.iter().any(|p| p.parent_ref.port == Some(9000)));
+        for parent in parents {
+            let accepted = parent.conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
+            let diagnostic = parent.conditions.iter().find(|c| c.type_ == "PartiallyInvalid");
+            if parent.parent_ref.port == Some(9000) {
+                assert_eq!(accepted.status, "False");
+                assert_eq!(accepted.reason, "NoMatchingParent");
+                assert!(diagnostic.is_none());
+                continue;
+            }
+            assert_eq!(accepted.reason, accepted_reason);
+            if accepted_reason == "Invalid" {
+                assert!(accepted
+                    .message
+                    .contains("spec.rules[0].matches[0].headers (name x-mode)"));
+            }
+            if partial {
+                let diagnostic = diagnostic.unwrap();
+                assert_eq!(diagnostic.status, "True");
+                assert!(diagnostic.message.starts_with("Dropped Rule"));
+                assert!(diagnostic.message.contains("[1]"));
+            } else {
+                assert!(diagnostic.is_none());
+            }
+        }
     }
     let before = rq.metrics().delayed_total.load(Ordering::Relaxed);
 
@@ -322,7 +372,7 @@ async fn check_attached_count<R>(
     }
     assert_eq!(rq.metrics().delayed_total.load(Ordering::Relaxed), before);
     assert!(rq.is_empty() && gq.is_empty());
-    assert_publication("True", &["one", "two"], [1, 1]);
+    assert_publication("True", &["one", "two"], [1, 1], 2);
 
     // Publishing the restriction now requeues the Route and removes only "one".
     raw.upsert(GATEWAY.into(), Arc::new(restricted));
@@ -330,7 +380,7 @@ async fn check_attached_count<R>(
     process_gateway(dequeue(&gq).await).await;
     process_route(dequeue(&rq).await).await;
     process_gateway(dequeue(&gq).await).await;
-    assert_publication("True", &["two"], [0, 1]);
+    assert_publication("True", &["two"], [0, 1], 2);
 
     // Controller inputs outside Kubernetes admission can contain duplicate
     // parentRefs. Reattach both listeners and check each logical count.
@@ -339,14 +389,14 @@ async fn check_attached_count<R>(
     routes.on_event_key(ROUTE.into()).await;
     process_route(dequeue(&rq).await).await;
     process_gateway(dequeue(&gq).await).await;
-    assert_publication("True", &["two"], [0, 1]);
+    assert_publication("True", &["two"], [0, 1], 1);
 
     raw.upsert(GATEWAY.into(), Arc::new(allowed.clone()));
     gateways.on_event_key(GATEWAY.into()).await;
     process_gateway(dequeue(&gq).await).await;
     process_route(dequeue(&rq).await).await;
     process_gateway(dequeue(&gq).await).await;
-    assert_publication("True", &["one", "two"], [1, 1]);
+    assert_publication("True", &["one", "two"], [1, 1], 1);
 
     // HTTPS with passthrough rejects the Listener itself. Its protocol and
     // AllowedRoutes still select this Route for attachment accounting.

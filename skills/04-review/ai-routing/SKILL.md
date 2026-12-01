@@ -25,7 +25,6 @@ before applying a decision to current code.
 - [AI failover tests must cross runtime boundaries](regression-guards/ai-failover-tests-must-cross-runtime-boundaries.md)
 - [AI Predispatch Scans Re-check End-to-End Deadlines](regression-guards/ai-predispatch-scan-rechecks-deadlines.md)
 - [AI quota throttle must wait and readmit once](regression-guards/ai-quota-throttle-must-wait-and-readmit-once.md)
-- [AI rule invalidity escalates to `Accepted=False` only when no rule serves — FIXED](regression-guards/ai-rule-accepted-escalates-only-when-nothing-serves.md)
 - [Anthropic `pause_turn` is a successful stop](regression-guards/anthropic-pause-turn-is-a-successful-stop.md)
 - [Anthropic tool choice `none` has no parallel flag](regression-guards/anthropic-tool-choice-none-has-no-parallel-flag.md)
 - [Anthropic translation tests must use real wire shapes](regression-guards/anthropic-translation-tests-must-use-real-wire-shapes.md)
@@ -36,3 +35,7 @@ before applying a decision to current code.
 - [Native Responses observation and continuation](regression-guards/native-responses-observation-and-continuation.md): native reported-only accounting, semantic outcomes, raw declaration fences and guard capabilities.
 
 - [Native Messages preservation and accounting](regression-guards/native-messages-preservation-and-accounting.md): native version/identity isolation, raw binding fences and bounded reported-only JSON/SSE.
+
+## Superseded
+
+- [Controller-side AI rule rejection](superseded/ai-rule-accepted-escalates-only-when-nothing-serves.md)

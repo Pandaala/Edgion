@@ -3,6 +3,7 @@
 //! paths that keep both sides fresh.
 
 use super::HttpRouteHandler;
+use crate::conf_mgr::sync_runtime::resource_processor::handlers::register_route_parent_gateway;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     HandlerContext, ProcessResult, ProcessorHandler, ResourceProcessor,
 };
@@ -175,6 +176,7 @@ fn assert_condition(condition: &Condition, status: &str, reason: &str) {
 #[tokio::test]
 async fn parent_partially_invalid_lists_only_own_malformed_rules() {
     let h = Harness::new();
+    register_route_parent_gateway(&h.ctx, "infra", "gw");
     h.apply(child_with(
         "t",
         "c",
@@ -247,6 +249,7 @@ async fn parent_named_child_not_declaring_ref_not_permitted() {
 #[tokio::test]
 async fn parent_wildcard_without_children_is_clean() {
     let h = Harness::new();
+    register_route_parent_gateway(&h.ctx, "infra", "gw");
     let parent = h
         .apply(root(
             "infra",
@@ -265,6 +268,7 @@ async fn parent_wildcard_without_children_is_clean() {
 #[tokio::test]
 async fn parent_status_ignores_child_errors() {
     let h = Harness::new();
+    register_route_parent_gateway(&h.ctx, "infra", "gw");
     let mut with_hostnames = child("t", "c1", &[("infra", "p")]);
     with_hostnames.spec.hostnames = Some(vec!["child.example.com".to_string()]);
     h.apply(with_hostnames).await;

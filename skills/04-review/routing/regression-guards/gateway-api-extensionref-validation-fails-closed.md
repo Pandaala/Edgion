@@ -118,6 +118,18 @@ streaming, or access-log ownership.
 
 ## Verification and re-evaluation
 
+`route-partially-invalid-after-global-rejection`: HTTPRoute and GRPCRoute derive
+partial-rule diagnostics from the final acceptance decision for each parent.
+A header regex validation error rejects the whole Route even if only one
+rule appears in `invalid_rule_indices`. The rejected parent has no serving
+grant or partial condition and contributes zero attachments. Repairing the
+regex restores the count and the dropped-rule diagnostic on matching parents.
+A mismatched parent has its own rejection. The two
+`attached_count_uses_evaluated_gateway` worker tests passed through final filter
+repair with the previous parent status carried into each update. The Controller
+library suite passed (2,159 passed, seven ignored). Traffic behavior for unsupported filter targets
+is tracked [separately](../../../../tasks/todo/route-unsupported-extensionref-request-outcome.md).
+
 Focused unit coverage exercises the shared decision matrix; HTTP and gRPC
 rule/backendRef status; delegation-child filtering; generic Gateway 500
 behavior for rule and backend scopes; and policy-bypass ordering ahead of

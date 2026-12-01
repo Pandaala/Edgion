@@ -1,4 +1,5 @@
 use super::*;
+use crate::conf_mgr::sync_runtime::resource_processor::handlers::register_route_parent_gateway;
 use crate::conf_mgr::sync_runtime::workqueue::TriggerChain;
 use crate::conf_mgr::ControllerRuntime;
 use std::sync::Arc;
@@ -616,6 +617,7 @@ async fn ai_source_errors_do_not_claim_gateway_api_rule_drops() {
     for with_sibling in [false, true] {
         let mut route = route_with_bad_ai_rule(with_sibling);
         let ctx = make_ctx_with_raw_ai_backend("default", "chat");
+        register_route_parent_gateway(&ctx, "default", "gw");
         HttpRouteHandler::default().update_status(&mut route, &ctx, &[]);
         let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
         let accepted = conditions
@@ -631,6 +633,7 @@ async fn ai_source_errors_do_not_claim_gateway_api_rule_drops() {
 #[tokio::test]
 async fn ai_admission_facts_replace_injected_metadata() {
     let ctx = make_ctx_with_raw_ai_backend("default", "chat");
+    register_route_parent_gateway(&ctx, "default", "gw");
     let mut route = route_with_bad_ai_rule(false);
     let rule = &mut route.spec.rules.as_mut().unwrap()[0];
     let mut zero = rule.backend_refs.as_ref().unwrap()[0].clone();
@@ -674,6 +677,7 @@ async fn ai_admission_facts_replace_injected_metadata() {
 async fn ai_source_diagnostic_never_claims_a_rule_drop() {
     let handler = HttpRouteHandler::default();
     let ctx = make_ctx_with_raw_ai_backend("default", "chat");
+    register_route_parent_gateway(&ctx, "default", "gw");
     let mut route = route_with_bad_ai_rule(true);
     handler.update_status(&mut route, &ctx, &[]);
     route.spec.rules.as_mut().unwrap().truncate(1);
@@ -1479,8 +1483,8 @@ spec:
     assert_eq!(indices_only(find_invalid_rule_details(&route, "default")), vec![0]);
 }
 
-#[test]
-fn credentialed_expose_headers_status_rejection_and_recovery() {
+#[tokio::test]
+async fn credentialed_expose_headers_status_rejection_and_recovery() {
     let mut route = route_with_one_cors_rule(&["https://app.example"]);
     route.spec.parent_refs = Some(serde_json::from_value(serde_json::json!([{"name": "gw"}])).unwrap());
     let valid = route.spec.rules.as_ref().unwrap()[0].clone();
@@ -1493,6 +1497,7 @@ fn credentialed_expose_headers_status_rejection_and_recovery() {
     route.spec.rules.as_mut().unwrap().push(valid);
     let handler = HttpRouteHandler::default();
     let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
     handler.update_status(&mut route, &ctx, &[]);
     assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[0][..]));
     let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
@@ -1506,10 +1511,9 @@ fn credentialed_expose_headers_status_rejection_and_recovery() {
         .conditions
         .iter()
         .any(|c| c.type_ == "Accepted"
-                && c.status == "False"
-                // This unit fixture has no Gateway; its missing-parent reason takes precedence.
-                && c.reason == "NoMatchingParent"
-                && c.message.contains("exposeHeaders")));
+            && c.status == "False"
+            && c.reason == "UnsupportedValue"
+            && c.message.contains("exposeHeaders")));
     route.spec.rules.as_mut().unwrap()[0].filters.as_mut().unwrap()[0]
         .cors
         .as_mut()
@@ -1523,8 +1527,8 @@ fn credentialed_expose_headers_status_rejection_and_recovery() {
         .any(|c| c.message.contains("exposeHeaders")));
 }
 
-#[test]
-fn backend_cors_scope_status_clears_after_policy_moves_to_rule() {
+#[tokio::test]
+async fn backend_cors_scope_status_clears_after_policy_moves_to_rule() {
     let mut route = route_with_one_cors_rule(&["https://app.example"]);
     route.spec.parent_refs = Some(serde_json::from_value(serde_json::json!([{"name": "gw"}])).unwrap());
     let rules = route.spec.rules.as_mut().unwrap();
@@ -1540,6 +1544,7 @@ fn backend_cors_scope_status_clears_after_policy_moves_to_rule() {
     rules.push(valid);
     let handler = HttpRouteHandler::default();
     let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
     handler.update_status(&mut route, &ctx, &[]);
     assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[0][..]));
     let partial = route.status.as_ref().unwrap().parents[0]
@@ -1623,8 +1628,10 @@ spec:
     assert!(details[0].1.contains("sessionPersistence"), "got: {}", details[0].1);
 }
 
-#[test]
-fn invalid_cors_results_in_partially_invalid_not_accepted_false() {
+#[tokio::test]
+async fn invalid_cors_results_in_partially_invalid_not_accepted_false() {
+    let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
     // End-to-end: handler.update_status on a route with bad CORS must produce
     // PartiallyInvalid=True, Accepted=True. This is the contract that protects
     // against the upgrade-time outage risk: bad CORS must not nuke the whole
@@ -1654,7 +1661,7 @@ spec:
 "#;
     let handler = HttpRouteHandler::default();
     let mut route: HTTPRoute = yaml_serde::from_str(yaml).unwrap();
-    handler.update_status(&mut route, &make_ctx(), &[]);
+    handler.update_status(&mut route, &ctx, &[]);
 
     let parents = &route.status.as_ref().expect("status").parents;
     assert_eq!(parents.len(), 1);
@@ -1664,14 +1671,8 @@ spec:
         .iter()
         .find(|c| c.type_ == "PartiallyInvalid")
         .expect("PartiallyInvalid set");
-    // Note: Accepted may be False here because the parent Gateway 'gw' doesn't
-    // exist in the test runtime (NoMatchingParent). What matters is that the
-    // bad-CORS rule did NOT push the route into Accepted=False via reason=Invalid —
-    // it should be marked as a rule-level problem via PartiallyInvalid.
-    assert_ne!(
-        accepted.reason, "Invalid",
-        "bad CORS must not produce Accepted=False with reason=Invalid (would drop whole route); got: {accepted:?}"
-    );
+    assert_eq!(accepted.status, "True");
+    assert_eq!(accepted.reason, "Accepted");
     assert_eq!(
         partial.status, "True",
         "PartiallyInvalid must be True; got: {partial:?}"
@@ -1697,8 +1698,8 @@ spec:
     );
 }
 
-#[test]
-fn external_auth_response_header_policy_status_and_recovery() {
+#[tokio::test]
+async fn external_auth_response_header_policy_status_and_recovery() {
     use crate::conf_mgr::conf_center::common::parse_resource_content;
 
     for backend_scope in [false, true] {
@@ -1723,6 +1724,7 @@ fn external_auth_response_header_policy_status_and_recovery() {
         let mut route: HTTPRoute = parse_resource_content(&yaml_serde::to_string(&input).unwrap()).unwrap();
         let handler = HttpRouteHandler::default();
         let ctx = make_ctx();
+        register_route_parent_gateway(&ctx, "default", "gw");
         handler.update_status(&mut route, &ctx, &[]);
         assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[0][..]));
         let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
@@ -1767,8 +1769,8 @@ fn external_auth_response_header_policy_status_and_recovery() {
     }
 }
 
-#[test]
-fn beta_upstream_external_auth_invalidates_only_its_rule() {
+#[tokio::test]
+async fn beta_upstream_external_auth_invalidates_only_its_rule() {
     use crate::conf_mgr::conf_center::common::parse_resource_content;
 
     let mut source = serde_json::json!({
@@ -1795,6 +1797,7 @@ fn beta_upstream_external_auth_invalidates_only_its_rule() {
         assert_eq!(route.metadata.resource_version.as_deref(), Some("17"));
         let handler = HttpRouteHandler::default();
         let ctx = make_ctx();
+        register_route_parent_gateway(&ctx, "default", "gw");
         handler.update_status(&mut route, &ctx, &[]);
         assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[0][..]));
         let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
@@ -1862,8 +1865,8 @@ fn response_header_policy_status_recovers_without_restricting_request_headers() 
     assert!(route.spec.invalid_rule_indices.is_none());
 }
 
-#[test]
-fn header_modifier_status_preserves_siblings_rejects_empty_route_and_recovers() {
+#[tokio::test]
+async fn header_modifier_status_preserves_siblings_rejects_empty_route_and_recovers() {
     let mut route: HTTPRoute = serde_json::from_value(serde_json::json!({
         "apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
         "metadata": {"name": "headers", "namespace": "default"},
@@ -1882,6 +1885,7 @@ fn header_modifier_status_preserves_siblings_rejects_empty_route_and_recovers() 
     .unwrap();
     let handler = HttpRouteHandler::default();
     let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
     handler.update_status(&mut route, &ctx, &[]);
     assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[0, 1][..]));
     let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
@@ -1965,8 +1969,10 @@ spec:
     assert!(find_invalid_rule_details(&route, "default").is_empty());
 }
 
-#[test]
-fn extension_ref_pairing_errors_drop_only_the_affected_http_rules() {
+#[tokio::test]
+async fn extension_ref_pairing_errors_drop_only_the_affected_http_rules() {
+    let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
     let mut route: HTTPRoute = serde_json::from_value(serde_json::json!({
         "apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
         "metadata": {"name": "extensions", "namespace": "default"},
@@ -1988,7 +1994,7 @@ fn extension_ref_pairing_errors_drop_only_the_affected_http_rules() {
     let details = find_invalid_rule_details(&route, "default");
     assert_eq!(indices_only(details), vec![0, 1, 2]);
 
-    HttpRouteHandler::default().update_status(&mut route, &make_ctx(), &[]);
+    HttpRouteHandler::default().update_status(&mut route, &ctx, &[]);
     assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[0, 1, 2][..]));
     let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
     assert!(conditions.iter().any(|condition| {
@@ -1998,7 +2004,7 @@ fn extension_ref_pairing_errors_drop_only_the_affected_http_rules() {
     }));
 
     route.spec.rules.as_mut().unwrap().truncate(3);
-    HttpRouteHandler::default().update_status(&mut route, &make_ctx(), &[]);
+    HttpRouteHandler::default().update_status(&mut route, &ctx, &[]);
     let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
     assert!(conditions.iter().any(|condition| {
         condition.type_ == "Accepted" && condition.status == "False" && condition.message.contains("rules[0]")
@@ -2194,8 +2200,10 @@ spec:
     assert!(details[0].1.contains("httpRouteFilterRequestRewrite"));
 }
 
-#[test]
-fn request_transform_validation_preserves_valid_siblings() {
+#[tokio::test]
+async fn request_transform_validation_preserves_valid_siblings() {
+    let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gateway");
     let route: HTTPRoute = serde_json::from_value(serde_json::json!({
         "metadata": {"name": "transforms", "namespace": "default"},
         "spec": {"parentRefs": [{"name": "gateway"}], "rules": [
@@ -2220,7 +2228,7 @@ fn request_transform_validation_preserves_valid_siblings() {
     assert!(details[0].1.contains("PathPrefix"));
 
     let mut route = route;
-    HttpRouteHandler::default().update_status(&mut route, &make_ctx(), &[]);
+    HttpRouteHandler::default().update_status(&mut route, &ctx, &[]);
     assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[1, 2][..]));
     let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
     assert!(conditions.iter().any(|condition| {
@@ -2230,8 +2238,10 @@ fn request_transform_validation_preserves_valid_siblings() {
     }));
 }
 
-#[test]
-fn invalid_request_mirror_fields_drop_only_the_owning_rules() {
+#[tokio::test]
+async fn invalid_request_mirror_fields_drop_only_the_owning_rules() {
+    let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gateway");
     let route: HTTPRoute = serde_json::from_value(serde_json::json!({
         "apiVersion": "gateway.networking.k8s.io/v1",
         "kind": "HTTPRoute",
@@ -2259,7 +2269,7 @@ fn invalid_request_mirror_fields_drop_only_the_owning_rules() {
     assert!(details[1].1.contains("backendRef.port is required"));
 
     let mut route = route;
-    HttpRouteHandler::default().update_status(&mut route, &make_ctx(), &[]);
+    HttpRouteHandler::default().update_status(&mut route, &ctx, &[]);
     assert_eq!(route.spec.invalid_rule_indices.as_deref(), Some(&[0, 1][..]));
     let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
     assert!(conditions.iter().any(|condition| {
@@ -2496,6 +2506,7 @@ async fn plugin_collision_status_preserves_effective_rule_and_backend_positions(
     let mut source = EdgionPlugins::new("plugins", Default::default());
     raw.upsert("plugins".into(), Arc::new(source.clone()));
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 3, 20, runtime);
+    register_route_parent_gateway(&ctx, "default", "gateway");
     let mut route: HTTPRoute = serde_json::from_value(serde_json::json!({
         "metadata":{"name":"route","namespace":"default"},
         "spec":{"parentRefs":[{"name":"gateway"}],"rules":[

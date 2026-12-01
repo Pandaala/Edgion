@@ -1,15 +1,21 @@
 ---
 name: ai-rule-accepted-escalates-only-when-nothing-serves
-description: Use when reviewing HTTPRoute status-condition findings about AI attachment/retry-cap violations; covers when a per-rule AI finding may raise route-level Accepted=False versus PartiallyInvalid.
-status: fixed
+description: Historical Controller-side AI rule rejection and parent status behavior before Gateway-scoped admission.
+status: superseded
 finding_id: ctrl-01
 closed: 2026-08-04
-knowledge_type: regression-guards
+knowledge_type: superseded
 ---
 
-# AI rule invalidity escalates to `Accepted=False` only when no rule serves — FIXED
+# Historical Controller-side AI rule rejection
 
-## Conclusion
+Gateway-scoped AI admission superseded the Controller-side escalation described
+below. Source-only AI diagnostics do not drop rules or set `PartiallyInvalid`.
+Every rejected HTTPRoute or GRPCRoute parent now omits the partial condition,
+including `NoMatchingParent`. The original rationale, tests and proposals below
+describe the former behavior. See the [current Route status guard](../../routing/regression-guards/gateway-api-extensionref-validation-fails-closed.md).
+
+## Historical conclusion
 
 An AI attachment or retry-cap violation is a **per-rule** finding. It always drops the offending
 rule from the data plane, but it raises the route-level `Accepted=False/UnsupportedValue` **only

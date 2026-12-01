@@ -13,6 +13,9 @@ HTTPS listener.
 `Gateway.status.listeners[].attachedRoutes` counts an HTTPRoute or GRPCRoute once
 per matching named listener when the Route's corresponding Gateway parent has
 `Accepted=True`. A partially invalid Route still counts if that parent accepts it.
+When a Route is rejected, read the reason and message on that parent's `Accepted`
+condition. `PartiallyInvalid=True` appears only on accepted parents with dropped
+rules. A rejection on one parent does not clear another parent's diagnostic.
 The listener's own `Accepted=False` does not exclude an accepted Route. If two
 listeners share a port, each counts its matches independently. During policy updates,
 the count uses the Gateway configuration evaluated for that parent reference.

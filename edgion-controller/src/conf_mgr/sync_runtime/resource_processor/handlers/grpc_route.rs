@@ -329,8 +329,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         } else {
             Vec::new()
         };
-        validation_accepted_errors.extend(plugin_scope_errors.clone());
-        let plugin_scope_rejects_route = !plugin_scope_errors.is_empty();
+        validation_accepted_errors.extend(plugin_scope_errors);
 
         let mut resolved_refs_errors = route_backend_refs::validate_targets(
             GrpcRouteBackendRefs::from_route(route).map(|references| references.effective()),
@@ -419,11 +418,6 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
                     .map_or("invalid rule configuration", |(_, message)| message.as_str())),
             }));
         }
-        let route_rejected = source_error.is_some()
-            || hostname_error.is_some()
-            || shape_error.is_some()
-            || plugin_scope_rejects_route
-            || attachment_rejects_route;
 
         route.spec.invalid_rule_indices = if invalid_indices.is_empty() {
             None
@@ -496,10 +490,10 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
                 );
                 let conditions = &mut ps.conditions;
                 set_parent_conditions_full(conditions, &accepted_errors, &resolved_refs_errors, generation);
-                let reasons = if route_rejected {
-                    &[][..]
-                } else {
+                let reasons = if accepted_errors.is_empty() {
                     &own_invalid_reasons[..]
+                } else {
+                    &[][..]
                 };
                 set_partially_invalid(conditions, reasons, None, generation);
             }
@@ -576,10 +570,8 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
                             generation,
                         ),
                     );
-                    if !route_rejected {
-                        reasons.extend(own_invalid_reasons.iter().cloned());
-                        conflict = conflicts;
-                    }
+                    reasons.extend(own_invalid_reasons.iter().cloned());
+                    conflict = conflicts;
                 }
                 set_partially_invalid(conditions, &reasons, conflict, generation);
             }

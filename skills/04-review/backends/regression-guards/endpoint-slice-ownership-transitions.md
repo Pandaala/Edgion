@@ -91,8 +91,8 @@ calculation changes, or runtime activation is separated from joint generation pu
 On 2026-11-30 all 57 coordinator tests passed, including a full-scan membership
 oracle and a real cleaner subprocess with a retained old selection. Each projection
 pass visited exactly two candidate keys with two owned slices and 10,000 unrelated
-slices. The [source index spec](../../../../tasks/todo/gateway-service-slice-source-index.md)
-records the workload and measured transaction costs.
+slices. The [coordinator tests](../../../../edgion-gateway/tests/unit/backends/discovery/coordinator_test.rs)
+retain the candidate-count workload.
 
 ## Resolution references
 
