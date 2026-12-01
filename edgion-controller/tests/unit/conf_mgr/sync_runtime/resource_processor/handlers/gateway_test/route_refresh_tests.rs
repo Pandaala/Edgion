@@ -241,9 +241,9 @@ async fn check_attached_count<R>(
         "metadata":{"name":"route","namespace":"apps","uid":"route-uid"},
         "spec":{"parentRefs":[{"name":"gateway"}], "rules":[{"backendRefs":[{"name":"backend","port":8080}]}]}
     });
-    let route: R = serde_json::from_value(source.clone()).unwrap();
-    route_raw.upsert(ROUTE.into(), Arc::new(route.clone()));
-    routes.on_init_apply(route, None).await;
+    let single_parent_route: R = serde_json::from_value(source.clone()).unwrap();
+    route_raw.upsert(ROUTE.into(), Arc::new(single_parent_route.clone()));
+    routes.on_init_apply(single_parent_route.clone(), None).await;
     routes.on_init_done();
     gateways.on_init_done();
     let gq = gateways.workqueue();
@@ -398,31 +398,74 @@ async fn check_attached_count<R>(
     process_gateway(dequeue(&gq).await).await;
     assert_publication("True", &["one", "two"], [1, 1], 1);
 
-    // HTTPS with passthrough rejects the Listener itself. Its protocol and
-    // AllowedRoutes still select this Route for attachment accounting.
+    // Restore the original, single-parent Route before introducing a new listener.
+    route_raw.upsert(ROUTE.into(), Arc::new(single_parent_route));
+    routes.on_event_key(ROUTE.into()).await;
+    process_route(dequeue(&rq).await).await;
+    process_gateway(dequeue(&gq).await).await;
+
+    let server = rcgen::generate_simple_self_signed(vec!["server.example.com".into()]).unwrap();
+    let serving_secret = k8s_openapi::api::core::v1::Secret {
+        metadata: kube::api::ObjectMeta {
+            namespace: Some("apps".into()),
+            name: Some("server".into()),
+            ..Default::default()
+        },
+        type_: Some("kubernetes.io/tls".into()),
+        data: Some(
+            [
+                (
+                    "tls.crt".into(),
+                    k8s_openapi::ByteString(server.cert.pem().into_bytes()),
+                ),
+                (
+                    "tls.key".into(),
+                    k8s_openapi::ByteString(server.signing_key.serialize_pem().into_bytes()),
+                ),
+            ]
+            .into(),
+        ),
+        ..Default::default()
+    };
+    runtime
+        .secret_store
+        .update([("apps/server".into(), serving_secret)].into(), &Default::default());
     allowed.spec.listeners = Some(
-        serde_json::from_value(json!([
-            {"name":"one", "protocol":"HTTPS", "port":8443, "tls":{"mode":"Passthrough"}}
-        ]))
+        serde_json::from_value(json!([{
+            "name":"client-auth", "protocol":"HTTPS", "port":8443,
+            "tls":{"mode":"Terminate","certificateRefs":[{"name":"server"}]}
+        }]))
         .unwrap(),
     );
+    allowed.spec.tls = Some(serde_json::from_value(json!({
+        "frontend":{"default":{"validation":{"caCertificateRefs":[{"group":"","kind":"ConfigMap","name":"missing-ca"}]}}}
+    })).unwrap());
     raw.upsert(GATEWAY.into(), Arc::new(allowed));
     gateways.on_event_key(GATEWAY.into()).await;
     process_gateway(dequeue(&gq).await).await;
+
+    let assert_rejected_listener_count = |expected| {
+        let listeners = gateways.get(GATEWAY).unwrap().status.unwrap().listeners.unwrap();
+        assert_eq!(listeners.len(), 1);
+        let listener = &listeners[0];
+        assert_eq!(listener.name, "client-auth");
+        assert!(listener
+            .conditions
+            .iter()
+            .any(|c| c.type_ == "Accepted" && c.status == "False" && c.reason == "NoValidCACertificate"));
+        assert_eq!(listener.attached_routes, expected);
+    };
+    assert_rejected_listener_count(0);
     process_route(dequeue(&rq).await).await;
     process_gateway(dequeue(&gq).await).await;
     let (_, parents) = fields(routes.get(ROUTE).unwrap());
+    assert_eq!(parents.len(), 1);
+    assert_eq!(parents[0].parent_ref.name, "gateway");
     assert!(parents[0]
         .conditions
         .iter()
         .any(|c| c.type_ == "Accepted" && c.status == "True"));
-    let listeners = gateways.get(GATEWAY).unwrap().status.unwrap().listeners.unwrap();
-    assert_eq!(listeners.len(), 1);
-    assert!(listeners[0]
-        .conditions
-        .iter()
-        .any(|c| c.type_ == "Accepted" && c.status == "False"));
-    assert_eq!(listeners[0].attached_routes, 1);
+    assert_rejected_listener_count(1);
 }
 
 #[tokio::test]

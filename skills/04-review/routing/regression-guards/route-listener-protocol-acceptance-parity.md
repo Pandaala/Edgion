@@ -128,6 +128,17 @@ the original code. After the fix, all 135 selected Controller tests passed,
 including the Gateway queue, Route handlers, shared utilities and ownership
 cases. These tests drive the in-process Controller workers.
 
+For `route-rejected-listener-count-regression`, both workers now start the
+rejected-listener case with one Gateway parentRef and a new listener name.
+The HTTPS listener terminates TLS with a serving Secret and references one
+missing frontend CA ConfigMap. Gateway status reports
+`Accepted=False/NoValidCACertificate` and zero attachments before the Route
+worker runs. After its feedback, the same listener reports one attachment
+and the Route parent has `Accepted=True`. Reusing an already-counted name
+previously let a stale tracker entry satisfy the final assertion. Both tests
+passed. In a negative control, republishing the Gateway without processing
+the queued Route made both fail at the final count (zero instead of one).
+
 Re-evaluate this rule when the supported protocol/kind matrix changes, custom
 Route kinds are introduced, or attachment tracking stops consuming Route
 acceptance results.
