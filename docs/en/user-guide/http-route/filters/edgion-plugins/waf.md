@@ -742,7 +742,13 @@ memory limit. DetectionOnly does not suppress fatal runtime failures.
 Full inspection exposes the read-only SecLang target `REQBODY_ERROR` from phase 2.
 A complete inspection returns `1` for a JSON, XML or multipart parse failure and
 `0` on success. Tolerated URL-encoded escapes retain their existing form values.
-A rule can request a specific rejection status, for example
+
+In DetectionOnly, a parse failure discards all structured fields from that body,
+including fields read before the error. Query arguments remain available in `ARGS`.
+Rules can also inspect `REQUEST_BODY` when raw body visibility is enabled.
+Use `REQBODY_ERROR` to detect the parse failure itself.
+
+In On mode, a rule can request a specific rejection status, for example
 
 ```apache
 SecRule REQBODY_ERROR "@eq 1" "id:10001,phase:2,deny,status:422"

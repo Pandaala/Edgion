@@ -12,6 +12,13 @@ Coraza initializes a per-transaction scalar, sets it on processor failure and ev
 | Full policy cutoff | Preserve the existing priority of an already definitive parser failure. A latched JSON syntax failure checks all source bytes already observed against the lexical source limit on either completion path. Otherwise reject at the configured cutoff or skip whole body-dependent units under Continue. |
 | Independent limits, storage or transport failures | Preserve existing typed failures and status mapping. |
 
+Review of waf5-01 confirmed that DetectionOnly discards structured fields from the failed body,
+including fields parsed before the error. Query arguments remain available in `ARGS`,
+and `REQUEST_BODY` follows the transaction's raw visibility policy. Rules can match
+`REQBODY_ERROR` to observe the failure. The transaction test
+`reqbody_error_reports_the_completed_processor_result_per_request` verifies the scalar for all three processors.
+Revisit this contract if a processor gains partial-field recovery.
+
 Compile the dependency from effective rule targets, including chain members and later phases. A whole-scalar exclusion removes earlier selections of the flag, including counts. A later positive selection restores the dependency. Other request-body targets retain their own dependencies. A flag-only rule requests complete processing. Generations without consumers retain early enforcing failures. Reuse the transaction's typed error and existing fallback visibility, accounting and request storage. Run phase 2 once after complete publication. Parser diagnostics and partial structured views are outside the public variable contract.
 
 | Fully received malformed request | On | DetectionOnly |

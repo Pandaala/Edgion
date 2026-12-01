@@ -569,7 +569,12 @@ strict PL4 可在响应头提交前通过响应状态规则拦截后端 500；st
 
 Full 检查从 phase 2 起提供只读规则目标 `REQBODY_ERROR`。完整读取后，JSON、XML 或
 multipart 解析失败时值为 `1`，成功时为 `0`。URL-encoded 表单沿用现有的容错解码。
-例如，下面的规则让客户端在解析失败时收到 422。
+
+在 DetectionOnly 模式下，解析失败会丢弃从该请求体提取的所有结构化字段，包括出错前已读到的字段。
+规则仍可通过 `ARGS` 检查 URL 查询参数。原始正文可见时，也可通过 `REQUEST_BODY` 检查原文。
+要检测解析失败本身，可匹配 `REQBODY_ERROR`。
+
+例如，在 On 模式下，下面的规则让客户端在解析失败时收到 422。
 
 ```apache
 SecRule REQBODY_ERROR "@eq 1" "id:10001,phase:2,deny,status:422"
