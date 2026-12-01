@@ -36,7 +36,7 @@ pub fn has_condition(
 ) -> Result<bool> {
     let conditions = match kind {
         "EdgionBackend" => conditions(resource)?,
-        "HTTPRoute" => attachment_conditions(resource, "parents", "parentRef", gateway)?,
+        "HTTPRoute" | "GRPCRoute" => attachment_conditions(resource, "parents", "parentRef", gateway)?,
         "BackendTLSPolicy" | "EdgionBackendTrafficPolicy" => {
             attachment_conditions(resource, "ancestors", "ancestorRef", gateway)?
         }
@@ -49,7 +49,7 @@ pub fn has_condition(
     }))
 }
 
-fn attachment_conditions<'a>(
+pub(crate) fn attachment_conditions<'a>(
     resource: &'a Value,
     list: &str,
     reference: &str,

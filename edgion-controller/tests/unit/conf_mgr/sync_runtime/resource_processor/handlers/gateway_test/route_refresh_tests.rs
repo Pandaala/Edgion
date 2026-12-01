@@ -293,9 +293,7 @@ async fn check_attached_count<R>(
     assert_publication("True", &["one", "two"], [1, 1], 1);
 
     let valid_rule = source["spec"]["rules"][0].clone();
-    let invalid_rule = json!({"filters":[{"type":"ExtensionRef","extensionRef":{
-        "group":"example.org","kind":"UnsupportedFilter","name":"filter"
-    }}]});
+    let invalid_rule = json!({"filters":[{"type":"ExtensionRef"}]});
     let mut header_rule = valid_rule.clone();
     header_rule["matches"] = json!([{"headers":[{"name":"x-mode","type":"RegularExpression","value":"^ok$"}]}]);
     let mut bad_regex = header_rule.clone();

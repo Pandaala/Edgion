@@ -81,6 +81,10 @@ spec:
 
 可用插件详见 [Edgion 插件目录](../../http-route/filters/edgion-plugins/README.md)；注意依赖请求 body 的插件对流式 RPC 的行为可能有所不同。
 
+如果格式正确的 `ExtensionRef` 指向不受支持的 group 或 kind，Route 会报告 `ResolvedRefs=False`，原因为
+`InvalidKind`。方法匹配保留原有优先级。命中该规则级过滤器时，gRPC 客户端会收到 `INTERNAL`（状态码 13）。
+如果过滤器声明在后端上，仅选中该后端的调用会收到这个错误，其他后端保留原有的流量份额。
+
 从 `backendRefs[].filters` 引用的 `EdgionPlugins` 不能包含已启用的
 `DirectEndpoint`、`DynamicInternalUpstream`、`DynamicExternalUpstream`、`RegionRoute` 或 `Canary`
 请求插件。BackendRef 过滤器在选定后端后执行；Controller 会将相应规则标为无效，

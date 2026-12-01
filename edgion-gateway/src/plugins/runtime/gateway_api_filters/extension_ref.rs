@@ -124,10 +124,8 @@ impl ExtensionRefFilter {
         log: &mut PluginLog,
     ) -> Result<(Arc<PluginRuntime>, EdgionPluginsLogToken), ()> {
         let Some(key) = self.plugin_key() else {
-            // An unsupported ExtensionRef target is a static config error caught
-            // at preparse time (`find_invalid_rule_details` /
-            // `find_invalid_rule_indices`). This is the runtime backstop — fail
-            // closed via `Err(())`, which both callers map to HTTP 500.
+            // An unsupported target retains its rule or backend slot. Fail the
+            // selected request without looking up a same-name plugin.
             log.push_err("extension ref target not supported");
             return Err(());
         };

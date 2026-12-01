@@ -164,7 +164,7 @@ acceptance results.
   Controller resource-processor handler suite on 2026-11-30.
 
 - `route-attached-count-rejected-parent` — the HTTPRoute and GRPCRoute worker
-  tests above also replace a valid rule with an unsupported ExtensionRef,
+  tests above also replace a valid rule with a malformed ExtensionRef,
   check partial validity and recovery, and verify counts for a rejected Listener.
   Before the fix both workers reported one on each matching Listener after
   the Route parent had become rejected. After the correction both workers

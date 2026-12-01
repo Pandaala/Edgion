@@ -49,7 +49,8 @@ fn pairing_and_supported_target_match_gateway_api() {
     ] {
         assert!(matches!(
             validate_extension_ref_filter(true, Some(&unsupported)),
-            Err(ExtensionRefValidationError::UnsupportedTarget)
+            Err(ExtensionRefValidationError::UnsupportedTarget(target))
+                if target.group() == unsupported.group && target.kind() == unsupported.kind
         ));
     }
 }
@@ -61,7 +62,7 @@ fn required_target_name_uses_canonical_kubernetes_syntax() {
         target.name = name.into();
         assert!(matches!(
             validate_extension_ref_filter(true, Some(&target)),
-            Err(ExtensionRefValidationError::UnsupportedTarget)
+            Err(ExtensionRefValidationError::InvalidTarget(ReferenceError::InvalidName))
         ));
     }
     for name in ["plugins", "bundle.example", "a-1"] {
@@ -80,7 +81,25 @@ fn plugin_extension_accepts_long_kubernetes_resource_names() {
         if length <= 253 {
             assert!(std::ptr::eq(result.unwrap().unwrap(), &target));
         } else {
-            assert_eq!(result.unwrap_err(), ExtensionRefValidationError::UnsupportedTarget);
+            assert_eq!(
+                result.unwrap_err(),
+                ExtensionRefValidationError::InvalidTarget(ReferenceError::InvalidName)
+            );
         }
+    }
+}
+
+#[test]
+fn malformed_target_identity_is_distinct_from_an_unimplemented_type() {
+    for (group, kind, error) in [
+        ("Other.io", "Plugin", ReferenceError::InvalidGroup),
+        ("example.io", "0Invalid", ReferenceError::InvalidKind),
+        ("example.io", "", ReferenceError::InvalidKind),
+    ] {
+        let target = reference(group, kind);
+        assert_eq!(
+            validate_extension_ref_filter(true, Some(&target)).unwrap_err(),
+            ExtensionRefValidationError::InvalidTarget(error),
+        );
     }
 }

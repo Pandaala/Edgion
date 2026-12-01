@@ -999,7 +999,7 @@ async fn semantic_plugin_lookup_never_borrows_one_collision_candidate() {
         "collision must not drop a rule using candidate scope restrictions"
     );
     assert_eq!(
-        ambiguous_plugin_ref(field, &runtime).unwrap().reason(),
+        extension_ref_resolution_error(field, &runtime).unwrap().reason(),
         "InvalidPluginsRef"
     );
     assert_eq!(
@@ -1007,7 +1007,7 @@ async fn semantic_plugin_lookup_never_borrows_one_collision_candidate() {
         vec!["default/ids"]
     );
     raw.remove("ids");
-    assert!(ambiguous_plugin_ref(field, &runtime).is_none());
+    assert!(extension_ref_resolution_error(field, &runtime).is_none());
     assert!(backend_request_scope_extension_ref_error(&runtime, &root, field)
         .unwrap()
         .contains("RequestId"));

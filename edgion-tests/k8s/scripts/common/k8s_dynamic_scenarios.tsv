@@ -57,6 +57,7 @@ ServiceDegradeThreshold	HTTPRoute/Backend/DegradeThreshold/DynamicTest	initial	h
 DirectEndpointPortResolution	EdgionPlugins/DirectEndpoint/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-test	direct-port-dynamic
 AllEndpointStatusTls	EdgionPlugins/AllEndpointStatus/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-test	aes-tls-dynamic
 RequestMirrorReferenceGrant	EdgionPlugins/RequestMirror	DynamicTest/initial	edgionplugins.edgion.io	edgionplugins	edgion-default	mirror-grant-dynamic
+RouteExtensionRefOutcome	HTTPRoute/DanglingExtensionRef	DynamicTest/initial	services	service	edgion-test	route-extension-outcome
 RegionRouteValidation	EdgionPlugins/RegionRoute/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-test	rrv-small
 TlsRoutePluginsReload	TLSRoute/StreamPlugins/DynamicTest	routes	tlsroutes.gateway.networking.k8s.io	tlsroute	edgion-test	tls-sp-reload-terminate
 RequestIdDynamic	EdgionPlugins/RequestId/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-default	request-id-dynamic

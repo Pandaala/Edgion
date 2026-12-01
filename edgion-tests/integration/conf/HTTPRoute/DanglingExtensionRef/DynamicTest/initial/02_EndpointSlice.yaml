@@ -1,0 +1,16 @@
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: route-extension-outcome
+  namespace: edgion-test
+  labels:
+    kubernetes.io/service-name: route-extension-outcome
+addressType: IPv4
+ports:
+  - {name: http-a, protocol: TCP, port: 30001}
+  - {name: http-b, protocol: TCP, port: 30001}
+  - {name: grpc-a, protocol: TCP, port: 30021}
+  - {name: grpc-b, protocol: TCP, port: 30021}
+endpoints:
+  - addresses: ["127.0.0.1"]
+    conditions: {ready: true}

@@ -44,6 +44,7 @@ pub mod request_access_policy_hmac_dynamic;
 pub mod request_mirror_reference_grant;
 pub mod retained_listener_handles;
 pub mod route_delegation_dynamic;
+pub mod route_extension_ref_outcome;
 pub mod service_degrade_threshold;
 pub mod service_slice_source_index;
 pub mod sp_backend_change;

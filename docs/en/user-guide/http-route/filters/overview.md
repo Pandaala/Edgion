@@ -85,6 +85,13 @@ spec:
 
 The full plugin catalog lives under [Edgion extension plugins](./edgion-plugins/README.md).
 
+If a well-formed `ExtensionRef` names an unsupported group or kind, the Route reports
+`ResolvedRefs=False` with reason `InvalidKind`. The rule keeps its match priority.
+A rule-level reference returns HTTP 500 for matching requests. A reference in
+`backendRefs[].filters` returns HTTP 500 only when that backend is selected.
+Other backends keep their configured weights. To restore forwarding, point the
+filter at an `edgion.io/EdgionPlugins` resource in the namespace of the Route that declares it.
+
 ## Filter scope
 
 Filters can be declared at two scopes:

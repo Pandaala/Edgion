@@ -463,7 +463,7 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
         if let Ok(refs) = HttpRouteExtensionRefs::from_route(route) {
             resolved_refs_errors.extend(
                 refs.effective()
-                    .filter_map(|field| super::route_utils::ambiguous_plugin_ref(field, _ctx.runtime())),
+                    .filter_map(|field| super::route_utils::extension_ref_resolution_error(field, _ctx.runtime())),
             );
         }
         let ref_denied_list = collect_ref_denied_list(route);
@@ -855,33 +855,22 @@ fn invalid_external_auth_reason(rule: &edgion_resources::resources::http_route::
     None
 }
 
-/// Returns a reason string if a rule has an invalid `ExtensionRef` filter.
-///
-/// `ExtensionRef` has exactly one recognized use: `EdgionPlugins` in the
-/// `edgion.io` API group. An empty group denotes the Kubernetes core API group.
-/// The former route-level
-/// extensionRef-based load-balancing-policy mechanism has been removed; those
-/// kinds are now flagged like any other unsupported kind. Load-balancing
-/// policy is configured via `EdgionBackendTrafficPolicy`.
-///
-/// Anything else is a static config error knowable without the runtime store;
-/// flagging it here excludes the rule from the data-plane route table instead
-/// of leaving it to a silent runtime `GoodNext`.
+/// Drop malformed filters. A well-formed but unresolved extension must still match.
 fn invalid_extension_ref_reason(rule: &edgion_resources::resources::http_route::HTTPRouteRule) -> Option<String> {
     let filter_reason = |f: &edgion_resources::resources::http_route::HTTPRouteFilter| -> Option<String> {
         match validate_extension_ref_filter(
             f.filter_type == HTTPRouteFilterType::ExtensionRef,
             f.extension_ref.as_ref(),
         ) {
-            Ok(_) => None,
+            Ok(_) | Err(ExtensionRefValidationError::UnsupportedTarget(_)) => None,
             Err(ExtensionRefValidationError::MissingConfiguration) => {
                 Some("ExtensionRef filter missing 'extensionRef' configuration block".to_string())
             }
             Err(ExtensionRefValidationError::UnexpectedConfiguration) => {
                 Some("extensionRef configuration requires filter type ExtensionRef".to_string())
             }
-            Err(ExtensionRefValidationError::UnsupportedTarget) => {
-                let ext = f.extension_ref.as_ref().expect("unsupported target has a reference");
+            Err(ExtensionRefValidationError::InvalidTarget(_)) => {
+                let ext = f.extension_ref.as_ref().expect("invalid target has a reference");
                 if is_supported_edgion_plugins_ref(ext) {
                     return Some("ExtensionRef name must be a valid Kubernetes object name".to_string());
                 }
@@ -1106,7 +1095,7 @@ fn backend_route_wide_scope_errors(route: &HTTPRoute, runtime: &ControllerRuntim
 /// - It has backendRef-scoped CORS, or malformed rule-level CORS (missing `cors:` block or invalid origin)
 /// - It has malformed or repeated native header modifiers in a rule or backend filter list
 /// - It has invalid standard RequestMirror fields
-/// - It has an ExtensionRef filter targeting an unsupported kind (only EdgionPlugins is supported)
+/// - Its ExtensionRef discriminator/payload pairing or target identity is malformed
 ///
 /// The reason string is rendered into the `PartiallyInvalid` condition message
 /// so operators can see *why* a rule was rejected without grepping gateway logs.

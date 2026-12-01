@@ -227,6 +227,12 @@ impl AcceptedError {
 /// string-based inference and providing compile-time safety.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResolvedRefsError {
+    /// A valid filter reference names a type the Gateway cannot execute.
+    UnsupportedExtensionRef {
+        slot: edgion_resources::resources::refs::route_fields::RouteFilterSlot,
+        group: String,
+        kind: String,
+    },
     /// Two raw plugin sources identify one semantic reference target.
     AmbiguousEdgionPlugins { namespace: String, name: String },
     /// An owning reference failed identity or supported-target validation.
@@ -338,7 +344,7 @@ impl ResolvedRefsError {
     pub fn reason(&self) -> &'static str {
         match self {
             Self::AmbiguousEdgionPlugins { .. } => condition_reasons::INVALID_PLUGINS_REF,
-            Self::InvalidReference { .. } => condition_reasons::INVALID_KIND,
+            Self::UnsupportedExtensionRef { .. } | Self::InvalidReference { .. } => condition_reasons::INVALID_KIND,
             Self::InvalidKind { .. } => condition_reasons::INVALID_KIND,
             Self::BackendNotFound { .. } => condition_reasons::BACKEND_NOT_FOUND,
             Self::EdgionBackendNotFound { .. } => condition_reasons::BACKEND_NOT_FOUND,
@@ -361,6 +367,15 @@ impl ResolvedRefsError {
 
     pub fn message(&self) -> String {
         match self {
+            Self::UnsupportedExtensionRef { slot, group, kind } => {
+                let rule = slot.rule();
+                let filter = slot.filter();
+                let location = match slot.backend() {
+                    Some(backend) => format!("rules[{rule}].backendRefs[{backend}].filters[{filter}]"),
+                    None => format!("rules[{rule}].filters[{filter}]"),
+                };
+                format!("{location}: ExtensionRef kind '{kind}' (group '{group}') is not supported")
+            }
             Self::AmbiguousEdgionPlugins { namespace, name } => {
                 format!("EdgionPlugins reference {namespace}/{name} is ambiguous")
             }
@@ -647,7 +662,9 @@ pub(crate) fn pick_resolved_refs_reason(errors: &[ResolvedRefsError]) -> &'stati
     // otherwise, preventing silent "fall through to generic fallback" regressions.
     fn variant_priority(err: &ResolvedRefsError) -> u8 {
         match err {
-            ResolvedRefsError::InvalidKind { .. } | ResolvedRefsError::InvalidReference { .. } => 0,
+            ResolvedRefsError::InvalidKind { .. }
+            | ResolvedRefsError::InvalidReference { .. }
+            | ResolvedRefsError::UnsupportedExtensionRef { .. } => 0,
             // Implementation-specific ambiguity follows all existing reference diagnostics.
             ResolvedRefsError::AmbiguousEdgionPlugins { .. } => 9,
             ResolvedRefsError::RefNotPermitted { .. } => 1,

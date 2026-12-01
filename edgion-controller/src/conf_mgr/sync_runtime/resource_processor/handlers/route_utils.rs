@@ -3,6 +3,7 @@
 //! Deduplicates common logic used across gateway.rs, http_route.rs,
 //! grpc_route.rs, and other route handlers.
 
+use edgion_resources::resources::refs::extension_ref::ExtensionRefValidationError;
 use edgion_resources::resources::refs::plugin_target::{classify, PluginTarget};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashSet};
@@ -203,12 +204,22 @@ pub(super) fn plugin_target(runtime: &ControllerRuntime, key: &str) -> PluginTar
     .unwrap_or(PluginTarget::Missing)
 }
 
-/// Collision is diagnostic only: retain the matched rule and selected backend.
-pub(super) fn ambiguous_plugin_ref(
+/// Unresolvable targets stay at their original rule or backend filter position.
+pub(super) fn extension_ref_resolution_error(
     field: RouteExtensionField<'_>,
     runtime: &ControllerRuntime,
 ) -> Option<ResolvedRefsError> {
-    let reference = field.validated().ok()??;
+    let reference = match field.validated() {
+        Err(ExtensionRefValidationError::UnsupportedTarget(target)) => {
+            return Some(ResolvedRefsError::UnsupportedExtensionRef {
+                slot: field.slot(),
+                group: target.group().to_owned(),
+                kind: target.kind().to_owned(),
+            });
+        }
+        Ok(Some(reference)) => reference,
+        Ok(None) | Err(_) => return None,
+    };
     let target = reference.target();
     let namespace = target.scope().namespace()?;
     let key = format!("{namespace}/{}", target.name());

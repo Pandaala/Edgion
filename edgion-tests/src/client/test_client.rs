@@ -32,6 +32,7 @@ const EXPECTED_DYNAMIC_SCENARIO_IDS: &[&str] = &[
     "DelegationParentRefGatewayCollisionHttp",
     "DelegationParentRefGatewayCollisionGrpc",
     "RequestMirrorReferenceGrant",
+    "RouteExtensionRefOutcome",
     "ServiceDegradeThreshold",
     "ServiceSliceSourceIndex",
     "DirectEndpointPortResolution",
@@ -2046,6 +2047,7 @@ fn dynamic_port_contract(id: &str) -> Result<Option<(&'static str, port_config::
         | "EncryptedActiveHealthChecks"
         | "ExtProcTlsPolicyRecovery"
         | "RequestMirrorReferenceGrant"
+        | "RouteExtensionRefOutcome"
         | "DirectEndpointPortResolution"
         | "BasicAuthDynamic"
         | "AuthClaimHeadersDynamic"

@@ -631,14 +631,35 @@ async fn extension_ref_pairing_errors_drop_only_the_affected_grpc_rules() {
     assert!(!conditions.iter().any(|condition| condition.type_ == "PartiallyInvalid"));
 }
 
-#[test]
-fn extension_ref_empty_group_is_not_edgion_io() {
+fn assert_unresolved_extension_ref(mut route: GRPCRoute, location: &str, group: &str, kind: &str) {
+    let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
+    route.spec.parent_refs = Some(serde_json::from_value(serde_json::json!([{"name": "gw"}])).unwrap());
+    GrpcRouteHandler::default().update_status(&mut route, &ctx, &[]);
+    assert!(route.spec.invalid_rule_indices.is_none());
+    let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
+    assert!(conditions.iter().any(|c| c.type_ == "Accepted" && c.status == "True"));
+    assert!(!conditions.iter().any(|c| c.type_ == "PartiallyInvalid"));
+    let resolved = conditions.iter().find(|c| c.type_ == "ResolvedRefs").unwrap();
+    assert_eq!(
+        (resolved.status.as_str(), resolved.reason.as_str()),
+        ("False", "InvalidKind")
+    );
+    assert!(resolved
+        .message
+        .contains(&format!("{location}: ExtensionRef kind '{kind}' (group '{group}')")));
+    let owner = GrpcRouteHandler::create_resource_ref(&route);
+    assert!(ctx.runtime().plugin_ref_mgr.get_dependencies(&owner.key()).is_empty());
+}
+
+#[tokio::test]
+async fn extension_ref_empty_group_is_not_edgion_io() {
     let route = route_with_rules(json!([{
         "filters": [{"type": "ExtensionRef", "extensionRef": {
             "group": "", "kind": "EdgionPlugins", "name": "plugins"
         }}]
     }]));
-    assert_eq!(super::find_invalid_rule_indices(&route, "default"), vec![0]);
+    assert_unresolved_extension_ref(route, "rules[0].filters[0]", "", "EdgionPlugins");
 }
 
 #[test]
@@ -657,8 +678,8 @@ fn invalid_session_persistence_marks_grpc_rule_invalid() {
     assert_eq!(super::find_invalid_rule_indices(&route, "default"), vec![0]);
 }
 
-#[test]
-fn extension_ref_unsupported_kind_marks_rule_invalid() {
+#[tokio::test]
+async fn extension_ref_unsupported_kind_retains_rule() {
     let route: GRPCRoute = serde_json::from_value(json!({
         "apiVersion": "gateway.networking.k8s.io/v1",
         "kind": "GRPCRoute",
@@ -673,12 +694,11 @@ fn extension_ref_unsupported_kind_marks_rule_invalid() {
         }
     }))
     .expect("route should deserialize");
-    assert_eq!(super::find_invalid_rule_indices(&route, "default"), vec![0]);
+    assert_unresolved_extension_ref(route, "rules[0].filters[0]", "edgion.io", "NotAPlugin");
 }
 
-#[test]
-fn extension_ref_unsupported_kind_on_backend_ref_marks_rule_invalid() {
-    // The backendRef-level ExtensionRef check must also flag the rule invalid.
+#[tokio::test]
+async fn extension_ref_unsupported_kind_retains_backend_position() {
     let route: GRPCRoute = serde_json::from_value(json!({
         "apiVersion": "gateway.networking.k8s.io/v1",
         "kind": "GRPCRoute",
@@ -696,14 +716,11 @@ fn extension_ref_unsupported_kind_on_backend_ref_marks_rule_invalid() {
         }
     }))
     .expect("route should deserialize");
-    assert_eq!(super::find_invalid_rule_indices(&route, "default"), vec![0]);
+    assert_unresolved_extension_ref(route, "rules[0].backendRefs[0].filters[0]", "edgion.io", "NotAPlugin");
 }
 
-#[test]
-fn extension_ref_lb_policy_on_backend_ref_now_flagged_as_unsupported() {
-    // Regression: the route-level extensionRef-based load-balancing-policy
-    // mechanism was removed, so a formerly-exempt kind now fails the same
-    // "only EdgionPlugins is supported" gate as any other unknown kind.
+#[tokio::test]
+async fn extension_ref_lb_policy_on_backend_ref_now_flagged_as_unsupported() {
     let route: GRPCRoute = serde_json::from_value(json!({
             "apiVersion": "gateway.networking.k8s.io/v1",
             "kind": "GRPCRoute",
@@ -721,10 +738,11 @@ fn extension_ref_lb_policy_on_backend_ref_now_flagged_as_unsupported() {
             }
         }))
         .expect("route should deserialize");
-    assert_eq!(
-        super::find_invalid_rule_indices(&route, "default"),
-        vec![0],
-        "LBPolicy backendRef ExtensionRef must now be flagged invalid"
+    assert_unresolved_extension_ref(
+        route,
+        "rules[0].backendRefs[0].filters[0]",
+        "edgion.io",
+        "LBPolicyConsistentHash",
     );
 }
 

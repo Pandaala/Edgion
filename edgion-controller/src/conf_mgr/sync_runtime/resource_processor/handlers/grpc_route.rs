@@ -26,7 +26,7 @@ use edgion_resources::prelude_resources::GRPCRoute;
 use edgion_resources::resources::common::{ParentReference, RefDenied};
 use edgion_resources::resources::grpc_route::{GRPCRouteFilter, GRPCRouteFilterType, GRPCRouteStatus};
 use edgion_resources::resources::http_route::GATEWAY_API_GROUP;
-use edgion_resources::resources::refs::extension_ref::validate_extension_ref_filter;
+use edgion_resources::resources::refs::extension_ref::{validate_extension_ref_filter, ExtensionRefValidationError};
 use edgion_resources::resources::refs::route_fields::{GrpcRouteBackendRefs, GrpcRouteExtensionRefs};
 use edgion_resources::resources::route_delegation::{ParentRefShape, RouteKindName};
 use edgion_resources::ResourceKind;
@@ -338,7 +338,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         if let Ok(refs) = GrpcRouteExtensionRefs::from_route(route) {
             resolved_refs_errors.extend(
                 refs.effective()
-                    .filter_map(|field| super::route_utils::ambiguous_plugin_ref(field, _ctx.runtime())),
+                    .filter_map(|field| super::route_utils::extension_ref_resolution_error(field, _ctx.runtime())),
             );
         }
         let ref_denied_list = collect_ref_denied_list(route);
@@ -648,26 +648,17 @@ fn set_partially_invalid(
     );
 }
 
-/// True if a filter violates the `type`/`extensionRef` union or targets an
-/// unsupported extension.
-///
-/// `ExtensionRef` has exactly one recognized use: `EdgionPlugins` in the
-/// `edgion.io` API group. An empty group denotes the Kubernetes core API group.
-/// The former route-level
-/// extensionRef-based load-balancing-policy mechanism has been removed; those
-/// kinds are now flagged like any other unsupported kind. Load-balancing
-/// policy is configured via `EdgionBackendTrafficPolicy`.
-///
-/// Anything else is a static config error; the gRPC side has no reason-string
-/// plumbing, so this only contributes the rule index to `invalid_rule_indices`.
-fn has_unsupported_extension_ref(filters: Option<&Vec<GRPCRouteFilter>>) -> bool {
+/// Only malformed filters invalidate the rule. Unsupported types fail when selected.
+fn has_malformed_extension_ref(filters: Option<&Vec<GRPCRouteFilter>>) -> bool {
     let Some(filters) = filters else { return false };
     filters.iter().any(|filter| {
-        validate_extension_ref_filter(
-            filter.filter_type == GRPCRouteFilterType::ExtensionRef,
-            filter.extension_ref.as_ref(),
+        !matches!(
+            validate_extension_ref_filter(
+                filter.filter_type == GRPCRouteFilterType::ExtensionRef,
+                filter.extension_ref.as_ref(),
+            ),
+            Ok(_) | Err(ExtensionRefValidationError::UnsupportedTarget(_))
         )
-        .is_err()
     })
 }
 
@@ -691,7 +682,7 @@ pub(crate) fn find_invalid_rule_indices(route: &GRPCRoute, _route_ns: &str) -> V
                 invalid_indices.push(idx);
                 continue;
             }
-            if has_unsupported_extension_ref(rule.filters.as_ref()) {
+            if has_malformed_extension_ref(rule.filters.as_ref()) {
                 invalid_indices.push(idx);
                 continue;
             }
@@ -710,7 +701,7 @@ pub(crate) fn find_invalid_rule_indices(route: &GRPCRoute, _route_ns: &str) -> V
             if let Some(backend_refs) = &rule.backend_refs {
                 let backend_conflict = backend_refs
                     .iter()
-                    .any(|br| has_unsupported_extension_ref(br.filters.as_ref()));
+                    .any(|br| has_malformed_extension_ref(br.filters.as_ref()));
                 if backend_conflict {
                     invalid_indices.push(idx);
                 }

@@ -408,7 +408,7 @@ impl<'a> RouteExtensionField<'a> {
     pub fn slot(self) -> RouteFilterSlot {
         self.slot
     }
-    pub fn validated(self) -> Result<Option<RouteExtensionLookup<'a>>, ExtensionRefValidationError> {
+    pub fn validated(self) -> Result<Option<RouteExtensionLookup<'a>>, ExtensionRefValidationError<'a>> {
         let reference = match self.field {
             ExtensionField::Http(filter) => validate_extension_ref_filter(
                 filter.filter_type == HTTPRouteFilterType::ExtensionRef,
@@ -427,7 +427,7 @@ impl<'a> RouteExtensionField<'a> {
             ResourceScope::Namespaced(namespace),
             &reference.name,
         )
-        .map_err(|_| ExtensionRefValidationError::UnsupportedTarget)?;
+        .map_err(ExtensionRefValidationError::InvalidTarget)?;
         Ok(Some(RouteExtensionLookup { field: self, target }))
     }
 }

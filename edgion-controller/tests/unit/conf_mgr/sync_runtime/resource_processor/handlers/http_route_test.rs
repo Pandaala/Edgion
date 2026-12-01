@@ -1914,10 +1914,29 @@ async fn header_modifier_status_preserves_siblings_rejects_empty_route_and_recov
     assert!(!conditions.iter().any(|c| c.message.contains("rules[0]")));
 }
 
-#[test]
-fn extension_ref_unsupported_kind_marks_rule_invalid() {
-    // A rule with an ExtensionRef filter pointing at a non-EdgionPlugins
-    // kind must be flagged invalid.
+fn assert_unresolved_extension_ref(mut route: HTTPRoute, location: &str, group: &str, kind: &str) {
+    let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
+    route.spec.parent_refs = Some(serde_json::from_value(serde_json::json!([{"name": "gw"}])).unwrap());
+    HttpRouteHandler::default().update_status(&mut route, &ctx, &[]);
+    assert!(route.spec.invalid_rule_indices.is_none());
+    let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
+    assert!(conditions.iter().any(|c| c.type_ == "Accepted" && c.status == "True"));
+    assert!(!conditions.iter().any(|c| c.type_ == "PartiallyInvalid"));
+    let resolved = conditions.iter().find(|c| c.type_ == "ResolvedRefs").unwrap();
+    assert_eq!(
+        (resolved.status.as_str(), resolved.reason.as_str()),
+        ("False", "InvalidKind")
+    );
+    assert!(resolved
+        .message
+        .contains(&format!("{location}: ExtensionRef kind '{kind}' (group '{group}')")));
+    let owner = HttpRouteHandler::create_resource_ref(&route);
+    assert!(ctx.runtime().plugin_ref_mgr.get_dependencies(&owner.key()).is_empty());
+}
+
+#[tokio::test]
+async fn extension_ref_unsupported_kind_retains_rule() {
     let yaml = r#"
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -1934,17 +1953,7 @@ spec:
             name: x
 "#;
     let route: HTTPRoute = yaml_serde::from_str(yaml).unwrap();
-    let details = find_invalid_rule_details(&route, "default");
-    assert_eq!(
-        indices_only(details.clone()),
-        vec![0],
-        "rule 0 must be flagged: {details:?}"
-    );
-    assert!(
-        details[0].1.contains("ExtensionRef") && details[0].1.contains("NotAPlugin"),
-        "reason must name the unsupported kind: {}",
-        details[0].1
-    );
+    assert_unresolved_extension_ref(route, "rules[0].filters[0]", "edgion.io", "NotAPlugin");
 }
 
 #[test]
@@ -2012,8 +2021,8 @@ async fn extension_ref_pairing_errors_drop_only_the_affected_http_rules() {
     assert!(!conditions.iter().any(|condition| condition.type_ == "PartiallyInvalid"));
 }
 
-#[test]
-fn extension_ref_empty_group_is_not_edgion_io() {
+#[tokio::test]
+async fn extension_ref_empty_group_is_not_edgion_io() {
     let route: HTTPRoute = serde_json::from_value(serde_json::json!({
         "apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
         "metadata": {"name": "r", "namespace": "default"},
@@ -2022,13 +2031,11 @@ fn extension_ref_empty_group_is_not_edgion_io() {
         }}]}]}
     }))
     .expect("HTTPRoute fixture must deserialize");
-    assert_eq!(indices_only(find_invalid_rule_details(&route, "default")), vec![0]);
+    assert_unresolved_extension_ref(route, "rules[0].filters[0]", "", "EdgionPlugins");
 }
 
-#[test]
-fn extension_ref_unsupported_kind_on_backend_ref_marks_rule_invalid() {
-    // An ExtensionRef filter with an unsupported kind on a backendRef must be
-    // flagged, and the reason must carry the per-backendRef prefix.
+#[tokio::test]
+async fn extension_ref_unsupported_kind_retains_backend_position() {
     let yaml = r#"
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -2048,23 +2055,11 @@ spec:
                 name: x
 "#;
     let route: HTTPRoute = yaml_serde::from_str(yaml).unwrap();
-    let details = find_invalid_rule_details(&route, "default");
-    assert_eq!(
-        indices_only(details.clone()),
-        vec![0],
-        "rule 0 must be flagged: {details:?}"
-    );
-    assert!(
-        details[0].1.contains("backendRefs["),
-        "reason must carry the per-backendRef prefix: {}",
-        details[0].1
-    );
+    assert_unresolved_extension_ref(route, "rules[0].backendRefs[0].filters[0]", "edgion.io", "NotAPlugin");
 }
 
-#[test]
-fn extension_ref_wrong_group_with_edgion_plugins_kind_marks_rule_invalid() {
-    // kind is EdgionPlugins but the group is wrong — must still be flagged,
-    // proving the group_ok condition is actually ANDed in, not dead code.
+#[tokio::test]
+async fn extension_ref_wrong_group_with_edgion_plugins_kind_retains_rule() {
     let yaml = r#"
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -2081,27 +2076,11 @@ spec:
             name: my-plugins
 "#;
     let route: HTTPRoute = yaml_serde::from_str(yaml).unwrap();
-    let details = find_invalid_rule_details(&route, "default");
-    assert_eq!(
-        indices_only(details.clone()),
-        vec![0],
-        "rule 0 must be flagged: {details:?}"
-    );
-    assert!(
-        details[0].1.contains("ExtensionRef") && details[0].1.contains("example.com"),
-        "reason must name the wrong group: {}",
-        details[0].1
-    );
+    assert_unresolved_extension_ref(route, "rules[0].filters[0]", "example.com", "EdgionPlugins");
 }
 
-#[test]
-fn extension_ref_lb_policy_on_backend_ref_now_flagged_as_unsupported() {
-    // The route-level extensionRef LB mechanism was removed: `LBPolicy*`
-    // kinds are no longer a recognized second use of the ExtensionRef
-    // filter type. A `LBPolicyConsistentHash` backendRef ExtensionRef now
-    // fails the same "only EdgionPlugins is supported" gate as any other
-    // unknown kind. Load-balancing policy is configured via
-    // `EdgionBackendTrafficPolicy` instead.
+#[tokio::test]
+async fn extension_ref_lb_policy_on_backend_ref_now_flagged_as_unsupported() {
     let yaml = r#"
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -2121,23 +2100,16 @@ spec:
                 name: header.x-user-id
 "#;
     let route: HTTPRoute = yaml_serde::from_str(yaml).unwrap();
-    let details = find_invalid_rule_details(&route, "default");
-    assert_eq!(
-        indices_only(details.clone()),
-        vec![0],
-        "LBPolicy backendRef ExtensionRef must now be flagged invalid: {details:?}"
-    );
-    assert!(
-        details[0].1.contains("LBPolicyConsistentHash"),
-        "reason must name the unsupported kind: {}",
-        details[0].1
+    assert_unresolved_extension_ref(
+        route,
+        "rules[0].backendRefs[0].filters[0]",
+        "edgion.io",
+        "LBPolicyConsistentHash",
     );
 }
 
-#[test]
-fn extension_ref_lb_policy_at_rule_level_now_flagged_as_unsupported() {
-    // Same removal as above, exercised at rule level (filters[]) instead of
-    // backendRef level.
+#[tokio::test]
+async fn extension_ref_lb_policy_at_rule_level_now_flagged_as_unsupported() {
     let yaml = r#"
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -2157,17 +2129,7 @@ spec:
           port: 80
 "#;
     let route: HTTPRoute = yaml_serde::from_str(yaml).unwrap();
-    let details = find_invalid_rule_details(&route, "default");
-    assert_eq!(
-        indices_only(details.clone()),
-        vec![0],
-        "rule-level LBPolicy ExtensionRef must now be flagged invalid: {details:?}"
-    );
-    assert!(
-        details[0].1.contains("LBPolicyConsistentHash"),
-        "reason must name the unsupported kind: {}",
-        details[0].1
-    );
+    assert_unresolved_extension_ref(route, "rules[0].filters[0]", "edgion.io", "LBPolicyConsistentHash");
 }
 
 #[test]
@@ -2448,16 +2410,18 @@ async fn extension_ref_invalid_name_diagnoses_rule_and_backend_status_without_de
     }
 }
 
-#[test]
-fn extension_ref_unsupported_group_kind_retains_exact_diagnostic_with_invalid_name() {
+#[tokio::test]
+async fn extension_ref_unsupported_group_kind_retains_exact_diagnostic_with_invalid_name() {
+    let ctx = make_ctx();
+    register_route_parent_gateway(&ctx, "default", "gw");
     for (group, kind) in [
         ("", "EdgionPlugins"),
         ("example.com", "EdgionPlugins"),
         ("edgion.io", "Secret"),
     ] {
-        let route: HTTPRoute = serde_json::from_value(serde_json::json!({
+        let mut route: HTTPRoute = serde_json::from_value(serde_json::json!({
             "metadata":{"name":"unsupported-target","namespace":"default"},
-            "spec":{"rules":[{"filters":[{"type":"ExtensionRef","extensionRef":{
+            "spec":{"parentRefs":[{"name":"gw"}],"rules":[{"filters":[{"type":"ExtensionRef","extensionRef":{
                 "group":group,"kind":kind,"name":"bad/name"
             }}]}]}
         }))
@@ -2471,6 +2435,12 @@ fn extension_ref_unsupported_group_kind_retains_exact_diagnostic_with_invalid_na
                 )
             )]
         );
+        HttpRouteHandler::default().update_status(&mut route, &ctx, &[]);
+        let conditions = &route.status.as_ref().unwrap().parents[0].conditions;
+        assert!(conditions.iter().any(|c| c.type_ == "Accepted" && c.status == "False"));
+        assert!(conditions
+            .iter()
+            .any(|c| c.type_ == "ResolvedRefs" && c.status == "True"));
     }
 }
 
@@ -2629,7 +2599,7 @@ async fn merged_graphql_bare_target_collision_and_survivor_keep_canonical_diagno
     assert!(find_controller_invalid_rule_details(&route, "default", &runtime).is_empty());
     let refs = edgion_resources::resources::refs::route_fields::HttpRouteExtensionRefs::from_route(&route).unwrap();
     assert!(matches!(
-        super::super::route_utils::ambiguous_plugin_ref(refs.authored().next().unwrap(), &runtime),
+        super::super::route_utils::extension_ref_resolution_error(refs.authored().next().unwrap(), &runtime),
         Some(crate::conf_mgr::sync_runtime::resource_processor::ResolvedRefsError::AmbiguousEdgionPlugins { .. })
     ));
     raw.remove("routing");

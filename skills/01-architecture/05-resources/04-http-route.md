@@ -186,6 +186,13 @@ route. No ExtensionRef loan can mint a ReferenceGrant query. (The `authored*` an
 `effective*` facade methods now return the same data; collapsing them is an open
 follow-up.)
 
+For both HTTPRoute and GRPCRoute, a well-formed ExtensionRef to an unsupported
+group or kind contributes `ResolvedRefs=False/InvalidKind` on the declaring Route.
+The Controller publishes the filter in its original rule or backend position.
+The Gateway therefore retains match priority and weighted selection and can
+reject just the requests that would execute that filter. Malformed filter
+unions still participate in invalid-rule classification.
+
 Each route registers its own plugin dependencies under its own owner. Only
 structurally eligible scope checks read plugin content, using `get_raw_any` after
 registration so a pending desired generation is visible. Parse entry clears the

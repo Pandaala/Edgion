@@ -15,17 +15,18 @@ the supported plugin target is exactly `edgion.io/EdgionPlugins` with a valid
 required Kubernetes resource name. An empty
 group means the Kubernetes core API group; it is not an alias for `edgion.io`.
 
-HTTP status and delegation distinguish an invalid name on the supported target
-from an unsupported group/kind. After the canonical validator rejects the target,
-the existing group/kind predicate selects the name-specific diagnostic
-`ExtensionRef name must be a valid Kubernetes object name`. Unknown group/kind
-keeps its existing unsupported-target wording even when the name is also invalid.
-The shared validation result, filter-union priority and zero-plugin-edge behavior
-are unchanged; gRPC retains its generic invalid-rule diagnostic.
+For `route-unsupported-extensionref-request-outcome`, distinguish malformed
+filter input from a well-formed reference to an unsupported group or kind.
+The latter reports `ResolvedRefs=False/InvalidKind` on the declaring Route.
+It preserves the match, the backend's weight and the filter's original position.
+The Gateway returns its existing plugin-reference error for a selected rule
+or backend filter (HTTP 500, or trailers-only `INTERNAL` for native gRPC).
+The unsupported target creates no plugin dependency or lookup.
+Correcting the reference resolves the plugin in the declaring Route's namespace,
+including when that Route is a delegation child.
 
-The Controller applies this rule to rule and backendRef filters of every route,
-including delegation children, which are validated as their own routes. Invalid
-rules are dropped by exact index. A surviving sibling produces `PartiallyInvalid=True` with a message
+The Controller still drops rules with malformed filter input by exact index.
+A surviving sibling produces `PartiallyInvalid=True` with a message
 starting with `Dropped Rule`; when no rule survives, the attachment is
 `Accepted=False` and `PartiallyInvalid` is absent. The Gateway independently
 seals malformed discriminator/payload unions and invalid filter-list construction
@@ -40,12 +41,11 @@ fallback rule and must not be represented by `PartiallyInvalid`.
 
 ## Owning-reference boundaries
 
-R3a1 binds Controller plugin keys to actual HTTP/GRPC owners and rule/backend
-filter positions. Invalid source/target identities create no new plugin edge or
-lookup. Authored stamps are ignored; effective loans validate existing derived
-locality. Original-child references register under the root wakeup before drops
-and before desired-generation RawStore inspection. Parse entry replaces the old
-set; later registration is additive, preserving valid missing/dropped targets
+The Controller binds plugin keys to the declaring HTTPRoute or GRPCRoute and
+its rule/backend filter positions. Invalid source/target identities create no
+new plugin edge or lookup. Every route, including a delegation child, registers
+its own dependencies before rule drops and desired-generation RawStore inspection.
+Parse entry replaces that route's old set. Later registration adds valid missing/dropped targets
 for repair, deletion and recreation. Scope checks retain their existing WAF,
 RequestId, late-jump and gRPC-transcoder priority and disabled-entry semantics.
 A standalone status call may withdraw stale dependencies and derived publication
@@ -90,17 +90,21 @@ as global, Gateway, and referenced plugin runtimes, preventing a rule-level
 malformed filter from letting an OPTIONS request return 204 first. BackendRef
 filters remain backend-scoped as Gateway API requires: they execute only after
 that backend is selected for forwarding, so a locally terminated preflight does
-not execute them. On the direct-Gateway defense path, this also prevents one
-invalid weighted backend from poisoning valid siblings. Filesystem and etcd
+not execute them. The normal Controller publication path preserves the selected
+backend boundary for unsupported ExtensionRef targets. Filesystem and etcd
 input still passes through the Controller's admission-parity rule validation,
 while Kubernetes normally rejects the malformed union through CEL. When plugin
 policy adds an observational bypass note to a separately invalid runtime,
 `RejectInvalidConfig` remains first; otherwise the preflight fast path would
 mistake the note for an ordinary runtime and skip the gate.
-Explicit unsupported targets retain the existing
-`ExtensionRefFilter` attribution when malformed data bypasses the Controller;
-only a missing or discriminator-mismatched payload uses the generic invalid
-configuration gate.
+Explicit unsupported targets retain `ExtensionRefFilter` attribution. A missing
+or discriminator-mismatched payload uses the generic invalid configuration gate.
+The vendored Gateway API filter descriptions require an HTTP error for requests
+that would use an unresolved custom filter. Edgion's HTTP client receives 500.
+For a native RPC the existing gRPC adapter encodes that failure as HTTP 200
+with `grpc-status: 13` in a trailers-only response. An RPC test verifies this
+protocol mapping. The filter description does not prescribe Edgion's
+`InvalidKind` condition reason.
 
 ## Alternatives and limits
 
@@ -118,6 +122,14 @@ streaming, or access-log ownership.
 
 ## Verification and re-evaluation
 
+On 2026-12-01, `DanglingExtensionRef` passed the supported-but-missing and
+unsupported HTTP request cases and the unsupported target's parent status check.
+The [RouteExtensionRefOutcome scenario](../../../../edgion-tests/src/client/dynamic/scenarios/route_extension_ref_outcome.rs)
+passed through filesystem Controller publication and a live Gateway for both
+HTTP and native gRPC. It checked the delegated rule, catch-all sibling, both
+equal-weight backend outcomes and recovery after changing only the child Routes.
+Same-name plugins in the two namespaces supplied distinct upstream markers.
+
 `route-partially-invalid-after-global-rejection`: HTTPRoute and GRPCRoute derive
 partial-rule diagnostics from the final acceptance decision for each parent.
 A header regex validation error rejects the whole Route even if only one
@@ -127,11 +139,10 @@ regex restores the count and the dropped-rule diagnostic on matching parents.
 A mismatched parent has its own rejection. The two
 `attached_count_uses_evaluated_gateway` worker tests passed through final filter
 repair with the previous parent status carried into each update. The Controller
-library suite passed (2,159 passed, seven ignored). The
+library suite passed (2,159 passed, seven ignored). At that checkpoint the
 [DanglingExtensionRef suite](../../../../edgion-tests/src/client/suites/http_route/dangling_extension_ref/dangling_extension_ref.rs)
-checks Route status for an unsupported filter kind. Its HTTP 500 assertion covers
-a missing plugin of a supported kind. The request outcome for an unsupported
-kind remains open under `route-unsupported-extensionref-request-outcome`.
+covered HTTP 500 for a missing plugin of a supported kind and only Route status
+for an unsupported kind.
 
 Focused unit coverage exercises the shared decision matrix; HTTP and gRPC
 rule/backendRef status; delegation-child filtering; generic Gateway 500

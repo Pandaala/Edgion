@@ -85,6 +85,11 @@ spec:
 
 完整插件目录请见 [Edgion 扩展插件](./edgion-plugins/README.md)。
 
+如果格式正确的 `ExtensionRef` 指向不受支持的 group 或 kind，Route 会报告
+`ResolvedRefs=False`，原因为 `InvalidKind`。规则保留原有匹配优先级。规则级引用会让命中该规则的请求返回 HTTP 500。
+引用位于 `backendRefs[].filters` 时，仅选中该后端的请求返回 HTTP 500，其他后端保留配置的权重。
+将引用改为声明该过滤器的 Route 所在命名空间中的 `edgion.io/EdgionPlugins` 资源，即可恢复转发。
+
 ## 过滤器作用域
 
 过滤器可在两个作用域声明：

@@ -81,6 +81,12 @@ spec:
 
 See the [Edgion plugin catalog](../../http-route/filters/edgion-plugins/README.md) for the available plugins; note that request-body-dependent plugins may behave differently for streaming RPCs.
 
+A well-formed `ExtensionRef` to an unsupported group or kind sets `ResolvedRefs=False`
+with reason `InvalidKind`. The method match keeps its priority. A gRPC client
+receives `INTERNAL` (status 13) for calls selecting that rule-level filter.
+For a backend filter, only calls selecting that backend receive the error.
+Weighted siblings keep their traffic share.
+
 An `EdgionPlugins` resource referenced from `backendRefs[].filters` must not contain an enabled
 `DirectEndpoint`, `DynamicInternalUpstream`, `DynamicExternalUpstream`, `RegionRoute`, or `Canary`
 request plugin. BackendRef filters run after backend selection. The Controller marks the rule
