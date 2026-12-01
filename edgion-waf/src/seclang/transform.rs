@@ -465,7 +465,7 @@ fn cmd_line(input: &[u8], output: &mut Vec<u8>, limit: usize) -> Result<(), Tran
 }
 
 fn is_latin_space(byte: u8) -> bool {
-    matches!(byte, b'\t' | b'\n' | 0x0b | 0x0c | b'\r' | b' ' | 0x85 | 0xa0)
+    is_ascii_space(byte) || byte == 0xa0
 }
 
 fn compress_whitespace(input: &[u8], output: &mut Vec<u8>, limit: usize) -> Result<(), TransformError> {

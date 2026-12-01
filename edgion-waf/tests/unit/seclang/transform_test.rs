@@ -140,6 +140,19 @@ fn selected_crs_transformations_have_frozen_byte_behavior() {
 }
 
 #[test]
+fn whitespace_transforms_preserve_0x85_alone_and_in_utf8() {
+    let input = b"A\x85\t\n\x0b\x0c\r \xa0\xc3\x85Z";
+    assert_eq!(
+        transform(TransformationKind::CompressWhitespace, input),
+        b"A\x85 \xc3\x85Z"
+    );
+    assert_eq!(
+        transform(TransformationKind::RemoveWhitespace, input),
+        b"A\x85\xc3\x85Z"
+    );
+}
+
+#[test]
 fn output_and_work_limits_cover_exact_and_first_excess() {
     assert_eq!(
         apply_transformations(

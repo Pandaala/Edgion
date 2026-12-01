@@ -30,6 +30,7 @@ Check the current compiler, transaction, and detector code before applying a pas
 - [Multipart boundary discovery stays linear](regression-guards/multipart-boundary-search-bounded.md)
 - [Native injection operators use bounded detection and transaction semantics](regression-guards/native-injection-operators-use-bounded-detection.md)
 - [Marker-free backslash decoders stay borrowed](regression-guards/transform-marker-free-decoder-borrowing.md)
+- [Whitespace transformations preserve byte 0x85](regression-guards/whitespace-transformation-byte-set.md)
 - [htmlEntityDecode follows the libmodsecurity reference boundaries](regression-guards/html-entity-decode-reference-semantics.md)
 - [Regex scratch builds its VM cache lazily; capture programs decide without capture tracking](regression-guards/regex-boolean-scratch-lazy-vm-cache.md)
 - [Chain ordinary work accumulates across members and branches](regression-guards/chain-ordinary-work-accumulates-per-unit.md)

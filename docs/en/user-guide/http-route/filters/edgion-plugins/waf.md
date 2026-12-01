@@ -388,6 +388,12 @@ All members of a chain, and every branch created when an earlier member
 matches several values, share that one budget, so a chain that matches many client-supplied values
 cannot multiply the work of its later members.
 
+## Whitespace transformations
+
+`t:compressWhitespace` replaces each run of ASCII whitespace bytes (`0x09` through
+`0x0D` and `0x20`) or `0xA0` with one ASCII space. `t:removeWhitespace` deletes
+those bytes. Both preserve `0x85`, including when it occurs in a UTF-8 character.
+
 ## Numeric operators
 
 `@eq`, `@ge`, `@gt` and `@lt`, and `setvar:tx.<name>=+N` / `=-N` arithmetic,
