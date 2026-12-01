@@ -1,3 +1,9 @@
+---
+name: request-body-parser-outcome
+description: Use when reviewing how complete request body inspection publishes parser outcomes to SecLang rules.
+knowledge_type: mandatory-design
+---
+
 # Request body parser outcome in SecLang (`REQBODY_ERROR`)
 
 Full inspection exposes one read-only scalar from phase 2 onwards. A successful body publication yields ASCII 0. A completed fallback publication with a typed syntax or multipart boundary error yields ASCII 1. Each new transaction starts without an error. Phase 1 has no completed inspection result. Named selectors and request-body prefix configuration are rejected for this target.
@@ -25,5 +31,11 @@ Compile the dependency from effective rule targets, including chain members and 
 | --- | --- | --- |
 | No intervention, including scoring-only | 400, zero upstream dispatches | Forward once, upstream supplies status |
 | Rule denies with status S | S, zero upstream dispatches | Record match and forward once |
+
+For waf5-02, the [opt-in adaptation of rule 200002](../../../../config/waf/examples/request-body-error-200002.conf)
+preserves the phase 2 predicate, rule ID, severity and denial status. Its fixed
+log data avoids a dependency on the upstream `REQBODY_ERROR_MSG` macro.
+The transaction test `rule_200002_records_parse_failures_and_enforces_only_in_on_mode`
+compiles the distributed rule and checks valid and malformed JSON in both modes.
 
 The no-consumer default applies wherever the current configuration inspects the body. This feature adds no global parsing requirement. Tests cover a flag-only rule, consecutive transactions, buffered and streamed parsing, cutoff, limits and gateway dispatch decisions. Companion variables, parser messages and additional macros require separate design.

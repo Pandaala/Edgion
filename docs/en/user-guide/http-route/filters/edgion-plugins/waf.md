@@ -748,6 +748,11 @@ including fields read before the error. Query arguments remain available in `ARG
 Rules can also inspect `REQUEST_BODY` when raw body visibility is enabled.
 Use `REQBODY_ERROR` to detect the parse failure itself.
 
+To record parse failures under rule ID `200002`, copy the contents of
+`config/waf/examples/request-body-error-200002.conf` into a root rule file in
+your active `WafRuleBundle`. This opt-in rule uses literal diagnostic text.
+It returns HTTP 400 in On mode and records the same rule ID in DetectionOnly.
+
 In On mode, a rule can request a specific rejection status, for example
 
 ```apache

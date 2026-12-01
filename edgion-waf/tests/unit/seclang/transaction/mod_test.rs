@@ -6751,6 +6751,43 @@ fn unit_journal_keeps_at_most_the_base_value_of_each_entry() {
 }
 
 #[test]
+fn rule_200002_records_parse_failures_and_enforces_only_in_on_mode() {
+    let rules = generation(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../config/waf/examples/request-body-error-200002.conf"
+    )));
+    for mode in [RuleEngineMode::On, RuleEngineMode::DetectionOnly] {
+        for (body, malformed) in [(&b"{"[..], true), (&b"{}"[..], false)] {
+            let mut tx = Transaction::new_with_policy(
+                &rules,
+                request(&[], b"/"),
+                RuntimeLimits::default(),
+                EvaluationMode::Accelerated,
+                mode,
+                RuleCheckPolicy::default(),
+            )
+            .unwrap();
+            tx.execute_request_headers().unwrap();
+            tx.publish_request_body(RequestBody::new(
+                bytes::Bytes::from_static(body),
+                BodyProcessorSelection::Json,
+            ))
+            .unwrap();
+            let outcome = tx.execute_request_body().unwrap();
+            assert_eq!(outcome.findings().len(), usize::from(malformed));
+            if malformed {
+                assert_eq!(outcome.findings()[0].rule_id(), 200002);
+                assert_eq!(outcome.findings()[0].severity(), Some(Severity::Critical));
+            }
+            assert_eq!(
+                outcome.intervention().map(Intervention::status),
+                (malformed && mode == RuleEngineMode::On).then_some(400)
+            );
+        }
+    }
+}
+
+#[test]
 fn reqbody_error_reports_the_completed_processor_result_per_request() {
     use BodyProcessorSelection::{Json, Multipart, Raw, UrlEncoded, Xml};
     let rules = generation(concat!(

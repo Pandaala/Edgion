@@ -574,6 +574,11 @@ multipart 解析失败时值为 `1`，成功时为 `0`。URL-encoded 表单沿�
 规则仍可通过 `ARGS` 检查 URL 查询参数。原始正文可见时，也可通过 `REQUEST_BODY` 检查原文。
 要检测解析失败本身，可匹配 `REQBODY_ERROR`。
 
+如需用规则 ID `200002` 记录解析失败，请把
+`config/waf/examples/request-body-error-200002.conf` 的内容复制到当前生效的
+`WafRuleBundle` 的根规则文件中。这条可选规则使用固定诊断文本，在 On 模式下返回
+HTTP 400，在 DetectionOnly 模式下记录相同的规则 ID 并继续转发。
+
 例如，在 On 模式下，下面的规则让客户端在解析失败时收到 422。
 
 ```apache
