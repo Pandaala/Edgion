@@ -17,7 +17,7 @@ Certificate metadata now belongs to the same installed snapshot; see
 scrape-time reporting contract. The verification below is historical evidence
 for channel selection, not fresh verification of that later correction.
 
-Multi-address recovery probes `GetServerInfo` on an on-demand candidate channel
+Runtime recovery probes `GetServerInfo` on an on-demand candidate channel
 before installing that exact channel. It does not maintain permanent standby
 connections or start a second metadata registration. A Controller that cannot
 currently publish a `ConfigSyncServer` rejects the probe through its existing
@@ -52,9 +52,25 @@ The correction uses these boundaries:
   if its awaiting caller is cancelled; task failure is not reported as success.
 - TLS reload selects the current address within the publication boundary and
   installs validated local material independently of remote availability.
-- Installing a newly probed channel after a multi-address wrap bumps generation
-  even if its address equals the old address. Single-address endpoint rotation
-  remains a channel/generation no-op.
+- Installing a newly probed channel bumps the generation even when its address
+  equals the old address. In particular, a stable Kubernetes Service address
+  may select a different Controller on each new transport connection.
+
+### Kubernetes leader-only handoff
+
+`conf-sync-01-kubernetes-leader-handoff` identified two conditions that can
+coexist: the old Controller withdraws its local provider and stays alive, and
+the leader Service changes endpoints while an existing HTTP/2 connection still
+reaches the old Controller. Polling the old provider cannot reveal another
+replica's server ID. Opening a new RPC on that transport can still reach the
+replica that withdrew.
+
+Retiring the leader-only serving epoch ends its resource and metadata streams.
+The metadata session drives recovery using a new connection, including with a
+single Service address. A probe landing on a non-serving replica retries. The
+Gateway retains applied config during disconnection and probe failures; after
+publication, the per-kind loops obtain fresh snapshots. An all-serve replica
+continues its existing serving epoch across Lease transfer.
 
 Owning code: `edgion-gateway/src/conf_sync/conf_client/{grpc_client,rotation,mod}.rs`
 and the narrow bootstrap caller in `edgion-gateway/src/cli/mod.rs`. Controller
@@ -84,7 +100,27 @@ replace the candidate probe's complete-response deadline.
 
 ## Verification and re-evaluation
 
-Fresh verification on 2026-09-07:
+The December 2026 handoff tests cover both sides of the serving boundary:
+
+- Controller term-admission, stream forwarding and Kubernetes leadership tests
+  cover retirement during admission or a blocked send, reacquisition, and the
+  all-serve provider's continued eligibility.
+- The Gateway wire test `conf_sync_failover` keeps A and B alive behind one
+  listener that routes at TCP accept time. An initial fresh probe still lands
+  on A and fails. After publication of B's channel, a barrier on B's first
+  HTTPRoute List verifies the old route and cache readiness before permitting
+  the new snapshot and Watch. The local client suite exercises concurrent TLS
+  publication and candidate failure accounting.
+- On 2026-12-01 the live [Kubernetes handoff test](../../../../edgion-tests/k8s/scripts/test_leader_handoff.py)
+  ran both modes with two surviving Controllers, a single ClusterIP Service,
+  mTLS and the original Gateway. In leader-only mode the old registration
+  ended, the old HTTP redirect remained usable during a zero-endpoint interval,
+  and the Gateway registered with B and served the changed redirect. In
+  all-serve mode the original metadata session survived and the Gateway
+  applied the route update from the same replica. A comparison run against the previous
+  local test image timed out waiting for A to retire the original registration.
+
+Historical verification on 2026-09-07:
 
 - `cargo check -p edgion-gateway --lib`: passed at the implementation checkpoint.
 - `cargo test -p edgion-gateway --lib conf_sync::conf_client:: -- --test-threads=1`:

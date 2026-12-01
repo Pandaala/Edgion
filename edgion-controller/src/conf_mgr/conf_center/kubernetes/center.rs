@@ -28,6 +28,7 @@ use crate::conf_mgr::sync_runtime::ShutdownHandle;
 use crate::conf_mgr::ControllerRuntime;
 use crate::conf_sync::conf_server::ConfigSyncServer;
 use anyhow::Result;
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use kube::Client;
 use parking_lot::{Mutex, RwLock};
@@ -262,6 +263,8 @@ pub struct KubernetesCenter {
     /// None: Not ready (startup, restart, leadership loss)
     /// Some: Ready to serve requests
     config_sync_server: RwLock<Option<Arc<ConfigSyncServer>>>,
+    /// Captured by conf_sync streams in leader-only mode.
+    term_token_slot: Arc<ArcSwap<CancellationToken>>,
     /// Shutdown handle for stopping sync tasks
     shutdown_handle: Mutex<Option<ShutdownHandle>>,
     /// Aggregated controller runtime (stores, registries)
@@ -305,6 +308,7 @@ impl KubernetesCenter {
             config,
             writer,
             config_sync_server: RwLock::new(None),
+            term_token_slot: Arc::new(ArcSwap::from_pointee(CancellationToken::new())),
             shutdown_handle: Mutex::new(None),
             runtime,
             leader_flag: Arc::new(watch::channel(false).0),
@@ -340,6 +344,13 @@ impl KubernetesCenter {
                 "ConfigSyncServer state changed"
             );
         }
+    }
+
+    fn publish_leader_epoch(&self, server: Arc<ConfigSyncServer>, watchers: &WatcherSet) {
+        // The previous provider has been withdrawn. Install this epoch's token
+        // before the new provider becomes visible to RPC admission.
+        self.term_token_slot.store(Arc::new(watchers.cancel_token()));
+        self.set_config_sync_server(Some(server));
     }
 
     /// Store shutdown handle for lifecycle management
@@ -525,7 +536,7 @@ impl KubernetesCenter {
                         LifecycleEvent::CachesReady => {
                             caches_ready = true;
                             ready_since = Some(Instant::now());
-                            self.set_config_sync_server(Some(config_sync_server.clone()));
+                            self.publish_leader_epoch(config_sync_server.clone(), &watchers);
                             tracing::info!(
                                 component = "kubernetes_center",
                                 mode = "kubernetes",
@@ -1431,12 +1442,20 @@ impl CenterLifeCycle for KubernetesCenter {
 
     /// Check if the system is ready
     fn is_ready(&self) -> bool {
-        self.runtime.processor_registry.is_all_ready() && self.config_sync_server.read().is_some()
+        self.runtime.processor_registry.is_all_ready() && self.config_sync_server().is_some()
     }
 
     /// Get the ConfigSyncServer (may be None if not ready)
     fn config_sync_server(&self) -> Option<Arc<ConfigSyncServer>> {
-        self.config_sync_server.read().clone()
+        self.config_sync_server
+            .read()
+            .as_ref()
+            .filter(|_| !self.term_token_slot.load().is_cancelled())
+            .cloned()
+    }
+
+    fn term_token_slot(&self) -> Option<Arc<ArcSwap<CancellationToken>>> {
+        (self.config.ha_mode() == HaMode::LeaderOnly).then(|| self.term_token_slot.clone())
     }
 
     /// Check if running in Kubernetes mode

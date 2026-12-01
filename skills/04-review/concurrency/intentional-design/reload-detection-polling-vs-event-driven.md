@@ -12,9 +12,11 @@ knowledge_type: intentional-design
 ## Conclusion
 
 The administrative Controller full-reload API has been removed. This decision
-continues to apply to serving-generation changes during leadership transitions
-and resource-controller recovery. `ServerReload` remains the protocol signal
-for such changes; it does not imply an operator reload endpoint. The original
+applies when a stream can observe a successor through its local provider.
+`ServerReload` remains the protocol signal for that local change.
+A Kubernetes leader-only handoff between Pods requires retiring the old
+term and dialing the Service again, as specified in the
+[leader handoff contract](../../../01-architecture/03-controller-gateway-link/kubernetes-leader-handoff.md). The original
 `sync-04` finding and its source line numbers below are historical evidence.
 
 The per-Watch-stream 1-second `check_interval` that polls `provider.config_sync_server()`'s
@@ -118,8 +120,8 @@ Re-open this decision only if:
   (`config_sync_server.rs:298-308`) is dead code; the live mechanism is new-instance creation.
 - `edgion-controller/src/conf_sync/conf_server/grpc_server.rs:258-313` / `:424-449` — the two
   1s `check_interval` polling loops.
-- `edgion-controller/src/conf_mgr/conf_center/non_kube_common.rs:204-246` /
-  `kubernetes/center.rs:820` — resource-epoch lifecycle: `clear_all()` then new `ConfigSyncServer::new()`.
+- `edgion-controller/src/conf_mgr/conf_center/non_kube_common.rs` — non-Kubernetes
+  resource-epoch cleanup clears the old store before creating a successor.
 - `edgion-controller/src/conf_sync/cache_server/cache.rs:73` — `ServerCache::clear`
   `notify_waiters()`, the event-driven `EventsLost` trigger.
 - [`leader-handle-polling.md`](leader-handle-polling.md) — sibling accepted tradeoff:

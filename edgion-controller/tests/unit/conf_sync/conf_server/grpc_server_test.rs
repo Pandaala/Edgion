@@ -280,6 +280,50 @@ async fn test_term_token_swap_cancels_only_captured_term() {
     );
 }
 
+// Replace the token precisely between token capture and provider return. The
+// RPC must retry admission instead of binding a server to another term.
+#[tokio::test]
+async fn stream_admission_rejects_term_change_during_provider_lookup() {
+    struct ReplacingProvider {
+        slot: Arc<ArcSwap<CancellationToken>>,
+        old_server: Arc<ConfigSyncServer>,
+        new_server: Arc<ConfigSyncServer>,
+        next_term: Mutex<Option<CancellationToken>>,
+    }
+
+    impl ConfigSyncServerProvider for ReplacingProvider {
+        fn config_sync_server(&self) -> Option<Arc<ConfigSyncServer>> {
+            if let Some(term) = self.next_term.lock().take() {
+                self.slot.store(Arc::new(term));
+                Some(self.old_server.clone())
+            } else {
+                Some(self.new_server.clone())
+            }
+        }
+    }
+
+    let slot = Arc::new(ArcSwap::from_pointee(CancellationToken::new()));
+    let new_server = Arc::new(ConfigSyncServer::new());
+    let provider = Arc::new(ReplacingProvider {
+        slot: slot.clone(),
+        old_server: Arc::new(ConfigSyncServer::new()),
+        new_server: new_server.clone(),
+        next_term: Mutex::new(Some(CancellationToken::new())),
+    });
+    let mut grpc = ConfigSyncGrpcServer::new(provider, CancellationToken::new());
+    grpc.set_term_token_slot(slot);
+    let response = grpc
+        .watch_server_meta(Request::new(WatchServerMetaRequest::default()))
+        .await;
+    assert_eq!(response.unwrap_err().code(), tonic::Code::Unavailable);
+    let mut stream = grpc
+        .watch_server_meta(Request::new(WatchServerMetaRequest::default()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(stream.next().await.unwrap().unwrap().server_id, new_server.server_id());
+}
+
 struct MockWatchObj {
     rx: Mutex<Option<tokio::sync::mpsc::Receiver<WatchResponseSimple>>>,
 }

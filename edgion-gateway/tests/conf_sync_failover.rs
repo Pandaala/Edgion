@@ -6,6 +6,7 @@ use edgion_common::conf_sync::config::ConfSyncSecurityConfig;
 use edgion_common::conf_sync::proto::config_sync_server::{ConfigSync, ConfigSyncServer};
 use edgion_common::conf_sync::proto::*;
 use edgion_gateway::conf_sync::conf_client::ConfigSyncClient;
+use edgion_resources::ResourceKind;
 use parking_lot::Mutex;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -30,6 +31,9 @@ struct Peer {
     meta_starts: AtomicUsize,
     changed: watch::Sender<usize>,
     meta: Mutex<Option<mpsc::Sender<Result<ServerMetaEvent, Status>>>>,
+    route_list_started: Notify,
+    release_route_list: Notify,
+    route_watch_started: Notify,
 }
 
 impl Peer {
@@ -44,6 +48,9 @@ impl Peer {
             meta_starts: AtomicUsize::new(0),
             changed: watch::channel(0).0,
             meta: Mutex::new(None),
+            route_list_started: Notify::new(),
+            release_route_list: Notify::new(),
+            route_watch_started: Notify::new(),
         })
     }
 
@@ -92,17 +99,35 @@ impl ConfigSync for PeerService {
         }))
     }
 
-    async fn list(&self, _: Request<ListRequest>) -> Result<Response<ListResponse>, Status> {
-        Err(Status::unimplemented(
-            "resource synchronization is outside this transport test",
-        ))
+    async fn list(&self, request: Request<ListRequest>) -> Result<Response<ListResponse>, Status> {
+        assert_eq!(request.into_inner().kind, "HTTPRoute");
+        if !self.0.serving.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("configuration service is not serving"));
+        }
+        self.0.route_list_started.notify_one();
+        self.0.release_route_list.notified().await;
+        let data = serde_json::to_vec(&serde_json::json!([{
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+            "metadata": {"name": "pay", "namespace": "test"},
+            "spec": {"rules": [{"backendRefs": [{"name": self.0.id, "port": 80}]}]}
+        }]))
+        .unwrap();
+        Ok(Response::new(ListResponse {
+            encoding: PayloadEncoding::Identity as i32,
+            uncompressed_size: data.len() as u64,
+            data: data.into(),
+            sync_version: 1,
+            server_id: self.0.id.into(),
+        }))
     }
 
     type WatchStream = RpcStream<WatchResponse>;
-    async fn watch(&self, _: Request<WatchRequest>) -> Result<Response<Self::WatchStream>, Status> {
-        Err(Status::unimplemented(
-            "resource synchronization is outside this transport test",
-        ))
+    async fn watch(&self, request: Request<WatchRequest>) -> Result<Response<Self::WatchStream>, Status> {
+        let request = request.into_inner();
+        assert_eq!(request.kind, "HTTPRoute");
+        assert_eq!(request.expected_server_id, self.0.id);
+        self.0.route_watch_started.notify_one();
+        Ok(Response::new(Box::pin(futures::stream::pending())))
     }
 
     type WatchServerMetaStream = RpcStream<ServerMetaEvent>;
@@ -143,14 +168,20 @@ async fn serve(peer: Arc<Peer>) -> (String, Task) {
         let next = listener.accept().await.map(|(socket, _)| socket);
         Some((next, listener))
     });
-    let task = tokio::spawn(async move {
+    (address, serve_incoming(peer, incoming))
+}
+
+fn serve_incoming(
+    peer: Arc<Peer>,
+    incoming: impl futures::Stream<Item = std::io::Result<tokio::net::TcpStream>> + Send + 'static,
+) -> Task {
+    Task(tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_service(ConfigSyncServer::new(PeerService(peer)))
             .serve_with_incoming(incoming)
             .await
             .unwrap();
-    });
-    (address, Task(task))
+    }))
 }
 
 async fn wait_for_server(client: &ConfigSyncClient, id: &str) {
@@ -255,7 +286,83 @@ async fn verified_candidate_reuses_connection_and_recovers_sessions() {
     .expect("the original peer must establish a fresh metadata session");
     assert_eq!(client.get_server_info().await.unwrap().server_id, old.id);
     drop(session);
+    single_service_reselects_peer(&security).await;
     stalled_unary_body_is_bounded(&security).await;
+}
+
+async fn single_service_reselects_peer(security: &ConfSyncSecurityConfig) {
+    let a = Peer::new("original-leader");
+    let b = Peer::new("successor");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (to_a, incoming_a) = mpsc::channel(4);
+    let (to_b, incoming_b) = mpsc::channel(4);
+    let _a_server = serve_incoming(a.clone(), ReceiverStream::new(incoming_a));
+    let _b_server = serve_incoming(b.clone(), ReceiverStream::new(incoming_b));
+    // Route at accept time, like a leader Service. Moving its endpoint can
+    // never move an established connection. Keep both HTTP/2 servers alive.
+    let (select_b, selected) = watch::channel(false);
+    let _service = Task(tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let target = if *selected.borrow() { &to_b } else { &to_a };
+            target.send(Ok(socket)).await.unwrap();
+        }
+    }));
+    let client = Arc::new(
+        ConfigSyncClient::new(
+            vec![address],
+            "single-service".into(),
+            Duration::from_secs(20),
+            security,
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(client.bootstrap_server_info().await.unwrap().server_id, a.id);
+    let _session = Task(tokio::spawn(client.clone().run_leader_session()));
+    wait_for_server(&client, a.id).await;
+    let config = client.get_config_client();
+    let routes = config.get_dyn_cache(ResourceKind::HTTPRoute).unwrap();
+    let assert_applied = |peer: &Peer| {
+        assert!(routes.is_ready());
+        assert_eq!(routes.observation().server_id.as_deref(), Some(peer.id));
+        let cached = routes.list_json_dyn();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0]["spec"]["rules"][0]["backendRefs"][0]["name"], peer.id);
+    };
+    a.release_route_list.notify_one();
+    routes.start_watch_dyn().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), a.route_watch_started.notified())
+        .await
+        .expect("the Gateway must apply A's route before handoff");
+    assert_applied(&a);
+    a.serving.store(false, Ordering::SeqCst);
+    a.close_meta();
+    // Force one fresh dial back to the demoted pod before Service propagation.
+    a.wait_for_calls(2).await;
+    let sockets = a.info_calls.lock().clone();
+    assert_ne!(sockets[0], sockets[1]);
+    assert_eq!(client.get_config_client().current_server_id(), a.id);
+    assert_applied(&a);
+    select_b.send(true).unwrap();
+    wait_for_server(&client, b.id).await;
+    assert_eq!(b.meta_starts.load(Ordering::SeqCst), 1);
+    tokio::time::timeout(Duration::from_secs(10), b.route_list_started.notified())
+        .await
+        .expect("the route subscription must start its relist on B");
+    // B already owns the installed meta and resource clients. Its pending
+    // List must not disturb the last applied snapshot or cache readiness.
+    assert_applied(&a);
+    b.release_route_list.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), b.route_watch_started.notified())
+        .await
+        .expect("the Gateway must install B's route before starting Watch");
+    assert_applied(&b);
+    assert_eq!(client.get_server_info().await.unwrap().server_id, b.id);
+    let sockets = b.info_calls.lock();
+    assert_eq!(sockets.len(), 2);
+    assert_eq!(sockets[0], sockets[1], "the probed transport must be installed");
 }
 
 struct AbortOnDrop(tokio::task::AbortHandle);

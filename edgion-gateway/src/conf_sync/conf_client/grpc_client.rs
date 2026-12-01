@@ -334,7 +334,7 @@ impl ConfigSyncClient {
     /// Probe a replacement without disturbing the installed channel. Both the
     /// installed snapshot and traversal ticket fence asynchronous results.
     async fn recover_step(&self, expected: Arc<InstalledChannel>) -> anyhow::Result<RecoveryOutcome> {
-        if self.single_address || !self.channels.is_current(&expected) {
+        if !self.channels.is_current(&expected) {
             return Ok(RecoveryOutcome::Superseded);
         }
         let (index, revision, address, delay) = {
@@ -531,17 +531,14 @@ impl ConfigSyncClient {
     /// - a `switch_event` (server_id change: a reload) and a generation cancel
     ///   (cert reload / rotation elsewhere) reconnect immediately on the
     ///   current channel — never a rotation;
-    /// - with a single configured address every rotation is a no-op and the
-    ///   loop degrades to exactly the previous same-address reconnect-with-
-    ///   backoff behavior (spec §10.5 S5).
+    /// - with one configured address, probe that same address on a fresh
+    ///   transport: a leader Service can now route new connections to a new pod.
     ///
     /// This should be called once at startup via tokio::spawn.
     pub async fn run_leader_session(self: Arc<Self>) {
         let client_id = self.client_id.clone();
         let client_name = self.client_name.clone();
 
-        let mut backoff = Duration::from_secs(1);
-        let max_backoff = Duration::from_secs(30);
         // Addresses that have delivered a meta event in this process's lifetime
         // (spec §7.4 H2 — the robust positive reload-vs-follower signal).
         let mut delivered: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -624,7 +621,6 @@ impl ConfigSyncClient {
                                                 None => {
                                                     // First event: the positive leader signal.
                                                     // Reset failure accounting for this address.
-                                                    backoff = Duration::from_secs(1);
                                                     delivered.insert(addr.clone());
                                                     failures_on_current = 0;
                                                     rotator.note_success();
@@ -707,17 +703,6 @@ impl ConfigSyncClient {
                 continue;
             }
             mark_confsync_disconnected();
-
-            if self.single_address {
-                // Single-address deployment (K8s): rotation cannot help; keep the
-                // previous same-address reconnect-with-backoff behavior verbatim.
-                tokio::select! {
-                    _ = gen_token.cancelled() => continue,
-                    _ = tokio::time::sleep(backoff) => {}
-                }
-                backoff = (backoff * 2).min(max_backoff);
-                continue;
-            }
 
             failures_on_current += 1;
             match rotate_decision(delivered.contains(&addr), failures_on_current, demoted_close) {

@@ -467,12 +467,9 @@ pub trait CenterLifeCycle: Send + Sync {
 
     /// Per-leadership-term conf_sync stream cancellation slot (spec §6.1).
     ///
-    /// The etcd election installs a fresh token at each campaign win and cancels
-    /// it at demotion, so a demoted leader's conf_sync streams are actively
-    /// closed instead of silently hanging (the gateway keys its leader signal on
-    /// the `watch_server_meta` stream ending). Default `None` = leadership terms
-    /// not applicable (Kubernetes / FileSystem); the gRPC server then scopes
-    /// streams to the process shutdown token exactly as before.
+    /// Etcd and Kubernetes leader-only publish a token before serving the new
+    /// term and cancel it on demotion. FileSystem and Kubernetes all-serve
+    /// scope their streams to process shutdown.
     fn term_token_slot(&self) -> Option<Arc<arc_swap::ArcSwap<tokio_util::sync::CancellationToken>>> {
         None
     }

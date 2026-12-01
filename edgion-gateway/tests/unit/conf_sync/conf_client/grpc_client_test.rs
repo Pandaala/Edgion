@@ -123,25 +123,6 @@ async fn same_address_after_full_lap_still_recycles_generation() {
 }
 
 #[tokio::test]
-async fn rotate_is_noop_for_single_address() {
-    let client = ConfigSyncClient::new(
-        vec!["127.0.0.1:1".into()],
-        "t".into(),
-        Duration::from_secs(1),
-        &skip_tls_security(),
-    )
-    .await
-    .unwrap();
-    let old = client.channels.installed.load_full();
-    assert!(matches!(
-        client.recover_step(old.clone()).await.unwrap(),
-        super::RecoveryOutcome::Superseded
-    ));
-    assert!(std::sync::Arc::ptr_eq(&old, &client.channels.installed.load_full()));
-    assert!(!old.generation.is_cancelled());
-}
-
-#[tokio::test]
 async fn publication_finishes_after_caller_abort_and_notifies_last() {
     let client = ConfigSyncClient::new(
         vec!["127.0.0.1:1".into(), "127.0.0.1:2".into()],

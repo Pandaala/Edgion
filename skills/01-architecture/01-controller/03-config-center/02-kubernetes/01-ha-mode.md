@@ -189,12 +189,14 @@ The Workqueue's dedup mechanism prevents duplicate processing.
 
 Each replica has its own `ConfigSyncServer` instance, which generates a different `server_id`.
 
-The Gateway detects `server_id` changes in the gRPC Watch stream:
-- **leader-only mode**: after a leader switchover, the new leader creates a new ConfigSyncServer (new server_id);
-  upon detecting the change, the Gateway performs a full re-list
-- **all-serve mode**: when the Gateway switches its connection to a different replica, it sees a different server_id and performs a full re-list
-
-This is the correct design behavior: it ensures the Gateway is fully consistent with the Controller replica it is currently connected to.
+- **Leader-only.** Losing leadership withdraws the old replica's configuration
+  service and ends its resource and metadata subscriptions. A connected Gateway
+  can then dial the leader Service again, even when its address stays the same.
+  The new leader publishes its own `server_id`. The Gateway keeps the last
+  applied configuration during recovery and relists each kind on the new channel.
+- **All-serve.** A Lease transfer preserves the replica's configuration service,
+  subscriptions and `server_id`. If the Gateway subsequently connects to a
+  different replica, it observes that replica's ID and relists its resources.
 
 ## Gateway Connection Target
 

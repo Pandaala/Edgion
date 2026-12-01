@@ -15,6 +15,7 @@ description: Bidirectional gRPC sync architecture between Controller and Gateway
 | [00-overview.md](00-overview.md) | ConfigSync gRPC protocol overview | Understanding the sync protocol design, Proto definitions, version tracking |
 | [01-controller-side.md](01-controller-side.md) | Controller-side gRPC server | Debugging ConfigSyncServer, WatchObj, ClientRegistry |
 | [02-gateway-side.md](02-gateway-side.md) | Gateway-side gRPC client | Debugging ConfigSyncClient, ClientCache, ConfHandler |
+| [kubernetes-leader-handoff.md](kubernetes-leader-handoff.md) | Kubernetes leader handoff | Reviewing serving-term retirement, fresh connections and continuity of applied configuration |
 | [03-fleet-sync-status.md](03-fleet-sync-status.md) | Fleet sync inspection | Interpreting sampled per-kind cache publication across selected Gateways |
 | [webhook.md](webhook.md) | Webhook provider (backendRef target + request-templating redesign) | Webhook outbound request shape, origin/custom allow-list, presence policy, controller-side template compile + secret resolution, consumer `path_override` API, health-reset semantics |
 

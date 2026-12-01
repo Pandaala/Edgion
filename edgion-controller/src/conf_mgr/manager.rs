@@ -139,7 +139,7 @@ impl ConfMgr {
     }
 
     /// Per-leadership-term conf_sync stream cancellation slot (spec §6.1).
-    /// `Some` only for centers with leader elections (etcd); see `CenterLifeCycle`.
+    /// Set when the serving lifetime follows leadership; see `CenterLifeCycle`.
     pub fn term_token_slot(&self) -> Option<Arc<arc_swap::ArcSwap<tokio_util::sync::CancellationToken>>> {
         self.conf_center.term_token_slot()
     }

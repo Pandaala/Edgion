@@ -161,7 +161,7 @@ The probe port is intentionally **not** added to the gateway Service; kubelet pr
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `server_addrs` | `Array<String>` | **Required** | Controller conf_sync gRPC addresses, e.g. `["http://127.0.0.1:12151"]`. A single address reconnects in place; multiple addresses enable candidate probing and failover according to the Controller's serving mode. See [Controller failover](#controller-failover). `--server-addr` is repeatable on the CLI |
+| `server_addrs` | `Array<String>` | **Required** | Controller conf_sync gRPC addresses, e.g. `["http://127.0.0.1:12151"]`. During recovery, a single address can be dialed again on a fresh connection. Multiple addresses also allow the Gateway to probe alternative Controllers. See [Controller failover](#controller-failover). `--server-addr` is repeatable on the CLI |
 | `admin_listen` | `String` | `127.0.0.1:12001` | Admin API listen address. Defaults to loopback (`127.0.0.1:12001`) — sensitive endpoints (`/configclient`, `/api/v1/server-info`) are not exposed cluster-wide. Access remotely via `kubectl port-forward pod/<name> 12001:12001`. |
 | `admin_token` | `String` | — | Shared bearer token for the admin API (config-file fallback). Prefer the `EDGION_GATEWAY_ADMIN_TOKEN` env var in Kubernetes. Never serialized out, redacted in logs. See [Gateway admin API authentication](#gateway-admin-api-authentication). |
 | `probe_listen` | `String` | `0.0.0.0:12000` | Liveness/readiness probe listen address. Binds all interfaces so kubelet can reach the pod IP. Serves only `/health` and `/ready`. Not included in the gateway Service. |
@@ -188,7 +188,12 @@ address list, including the original address, and backs off after complete faile
 remote laps. Local certificate/channel preparation errors preserve the candidate
 for retry. The Gateway continues using its existing configuration during recovery;
 a new Gateway still needs its initial configuration before it can serve traffic.
-With one address, it reconnects to that address without endpoint rotation.
+In Kubernetes `leader-only` mode, the outgoing leader ends its configuration
+streams. The Gateway can then dial the same leader Service address on a fresh
+connection. During the handoff it keeps forwarding with the last applied
+configuration. Each resource kind updates when synchronization with the new
+leader supplies its snapshot. In `all-serve` mode a replica continues serving
+its subscribers across a Lease transfer.
 
 Certificate reload rebuilds the currently installed address with validated local
 material, even when the Controller is unreachable. A concurrent probe made against

@@ -12,6 +12,7 @@ pub(super) fn unconnected_center() -> KubernetesCenter {
         config,
         writer: KubernetesStorage::new_unconnected_for_test(),
         config_sync_server: RwLock::new(None),
+        term_token_slot: Arc::new(ArcSwap::from_pointee(CancellationToken::new())),
         shutdown_handle: Mutex::new(None),
         runtime,
         leader_flag: Arc::new(watch::channel(false).0),
@@ -67,8 +68,20 @@ async fn controller_epochs_receive_the_center_selected_reference_grant_transport
 #[tokio::test]
 async fn epoch_stop_withdraws_publication_before_blocked_descendant_drain() {
     let center = unconnected_center();
-    center.set_config_sync_server(Some(Arc::new(ConfigSyncServer::new())));
     let watchers = WatcherSet::new(CancellationToken::new());
+    let server = Arc::new(ConfigSyncServer::new());
+    center.publish_leader_epoch(server.clone(), &watchers);
+    let slot = center
+        .term_token_slot()
+        .expect("leader-only streams follow the serving epoch");
+    let old_term = slot.load_full();
+    assert!(Arc::ptr_eq(&center.config_sync_server().unwrap(), &server));
+    watchers.cancel.cancel();
+    assert!(old_term.is_cancelled());
+    assert!(
+        center.config_sync_server().is_none(),
+        "demotion must reject new probes before cleanup"
+    );
     let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
     watchers.tracker.spawn(async move {
         let _ = finish_rx.await;
@@ -79,6 +92,24 @@ async fn epoch_stop_withdraws_publication_before_blocked_descendant_drain() {
     assert!(center.config_sync_server.read().is_none());
     finish_tx.send(()).unwrap();
     cleanup.await;
+
+    let next_server = Arc::new(ConfigSyncServer::new());
+    center.publish_leader_epoch(next_server.clone(), &WatcherSet::new(CancellationToken::new()));
+    assert!(old_term.is_cancelled());
+    assert!(!slot.load().is_cancelled());
+    assert!(Arc::ptr_eq(&center.config_sync_server().unwrap(), &next_server));
+}
+
+#[tokio::test]
+async fn all_serve_replica_keeps_its_provider_across_lease_loss() {
+    let mut center = unconnected_center();
+    center.config.ha_mode = HaMode::AllServe;
+    assert!(center.term_token_slot().is_none());
+    let server = Arc::new(ConfigSyncServer::new());
+    center.leader_flag.send_replace(true);
+    center.set_config_sync_server(Some(server.clone()));
+    center.leader_flag.send_replace(false);
+    assert!(Arc::ptr_eq(&center.config_sync_server().unwrap(), &server));
 }
 
 /// The two leadership signals deliberately DISAGREE in Kubernetes mode.

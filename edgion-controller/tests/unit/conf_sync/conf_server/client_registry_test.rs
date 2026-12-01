@@ -243,12 +243,10 @@ async fn multiple_metadata_consumers_observe_registration_and_release() {
     assert_eq!(next_metadata_count(&mut two).await, 1);
 }
 
-#[tokio::test(start_paused = true)]
-async fn metadata_rescans_after_a_backpressured_count_send() {
-    let server = Arc::new(ConfigSyncServer::new());
-    let registry = server.client_registry();
-    let grpc = ConfigSyncGrpcServer::new(Arc::new(MetadataProvider(server)), CancellationToken::new());
-    let mut stream = grpc.watch_server_meta(metadata_request()).await.unwrap().into_inner();
+async fn block_metadata_count_send(
+    registry: &Arc<ClientRegistry>,
+    stream: &<ConfigSyncGrpcServer as ConfigSync>::WatchServerMetaStream,
+) -> Vec<ClientRegistration> {
     let mut registrations = Vec::new();
     for count in 1..=8 {
         if count > 1 {
@@ -268,6 +266,34 @@ async fn metadata_rescans_after_a_backpressured_count_send() {
     // With all eight slots occupied, the count-nine send is now pending.
     tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     assert_eq!(stream.as_ref().len(), 8);
+    registrations
+}
+
+#[tokio::test(start_paused = true)]
+async fn metadata_releases_registration_when_demotion_interrupts_a_blocked_send() {
+    let server = Arc::new(ConfigSyncServer::new());
+    let registry = server.client_registry();
+    let grpc = ConfigSyncGrpcServer::new(Arc::new(MetadataProvider(server)), CancellationToken::new());
+    let term = CancellationToken::new();
+    grpc.term_token_slot().store(Arc::new(term.clone()));
+    let mut stream = grpc.watch_server_meta(metadata_request()).await.unwrap().into_inner();
+    let _registrations = block_metadata_count_send(&registry, &stream).await;
+    term.cancel();
+    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    assert!(!registry.clients.read().contains_key("G"));
+    for expected in 1..=8 {
+        assert_eq!(next_metadata_count(&mut stream).await, expected);
+    }
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn metadata_rescans_after_a_backpressured_count_send() {
+    let server = Arc::new(ConfigSyncServer::new());
+    let registry = server.client_registry();
+    let grpc = ConfigSyncGrpcServer::new(Arc::new(MetadataProvider(server)), CancellationToken::new());
+    let mut stream = grpc.watch_server_meta(metadata_request()).await.unwrap().into_inner();
+    let mut registrations = block_metadata_count_send(&registry, &stream).await;
     registrations.push(registry.register("gateway-10".into(), "gateway".into()));
     // No further membership mutation: draining must resume the pending snapshot
     // and then project ten, even though its broadcast happened during send().

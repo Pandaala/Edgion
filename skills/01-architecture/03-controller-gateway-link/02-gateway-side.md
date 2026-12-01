@@ -53,8 +53,10 @@ permanently malformed later candidate from blocking traversal after startup.
 An actual failed remote RPC advances traversal, including a later revisit of the
 original address, without replacing any installed client. Full failed remote laps
 receive capped jittered backoff. A successful unary probe does not reset the failure
-history: the first valid event of the current meta session does that. The existing
-leader dwell and single-address reconnect behavior remain.
+history: the first valid event of the current meta session does that. Runtime
+recovery can also probe the sole configured address on a fresh channel. This
+allows a Kubernetes leader Service to select its new backend while the old
+replica's HTTP/2 connection is still healthy.
 
 Network probing holds no swap lock and has a deadline covering the complete unary
 response. Its result carries the installed snapshot identity and a selection revision;

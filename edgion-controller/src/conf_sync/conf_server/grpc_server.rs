@@ -194,12 +194,8 @@ pub struct ConfigSyncGrpcServer {
     /// Process-lifetime shutdown token. Scopes the TLS accept loop and is one of
     /// the two cancellation sources every stream selects on.
     process_token: CancellationToken,
-    /// Per-leadership-term stream cancellation slot (spec §6.1, S2). Streams
-    /// capture the CURRENT token at stream start; the etcd election installs a
-    /// fresh token at campaign-win and cancels it at demotion, actively closing a
-    /// demoted leader's streams. In Kubernetes/FileSystem mode nothing ever swaps
-    /// the slot, so it holds the process token forever — identical to the
-    /// pre-election behavior.
+    /// Serving-term token for etcd and Kubernetes leader-only. Other centers
+    /// retain the process token installed at construction.
     term_token_slot: Arc<ArcSwap<CancellationToken>>,
 }
 
@@ -215,7 +211,7 @@ impl ConfigSyncGrpcServer {
     }
 
     /// Replace the term-token slot with one owned by the configuration center
-    /// (the etcd election publishes fresh tokens into it). Call before serving.
+    /// before serving.
     pub fn set_term_token_slot(&mut self, slot: Arc<ArcSwap<CancellationToken>>) {
         self.term_token_slot = slot;
     }
@@ -231,6 +227,17 @@ impl ConfigSyncGrpcServer {
         self.provider
             .config_sync_server()
             .ok_or_else(|| Status::unavailable("ConfigSyncServer not ready"))
+    }
+
+    /// A stream admitted against an old server must never capture its successor's token.
+    #[allow(clippy::result_large_err)]
+    fn get_stream_server(&self) -> Result<(Arc<ConfigSyncServer>, Arc<CancellationToken>), Status> {
+        let term = self.term_token_slot.load_full();
+        let server = self.get_server()?;
+        if term.is_cancelled() || !Arc::ptr_eq(&term, &self.term_token_slot.load()) {
+            return Err(Status::unavailable("ConfigSyncServer term ended"));
+        }
+        Ok((server, term))
     }
 
     pub fn into_service(self) -> ConfigSyncService<ConfigSyncGrpcServer> {
@@ -581,7 +588,7 @@ impl ConfigSync for ConfigSyncGrpcServer {
     type WatchStream = tokio_stream::wrappers::ReceiverStream<Result<WatchResponse, Status>>;
 
     async fn watch(&self, request: Request<WatchRequest>) -> Result<Response<Self::WatchStream>, Status> {
-        let server = self.get_server()?;
+        let (server, term_token) = self.get_stream_server()?;
         let req = request.into_inner();
 
         // Validate expected_server_id if provided
@@ -647,9 +654,6 @@ impl ConfigSync for ConfigSyncGrpcServer {
         // Capture provider and initial server_id for reload detection
         let provider = self.provider.clone();
         let initial_server_id = server.server_id();
-        // Spec §6.1: capture the CURRENT term token at stream start (by value —
-        // a later slot swap must not affect this stream), plus the process token.
-        let term_token = self.term_token_slot.load_full();
         let process_token = self.process_token.clone();
         let shutdown_kind = kind_name.clone();
         let shutdown_client_id = client_id_log.clone();
@@ -743,7 +747,7 @@ impl ConfigSync for ConfigSyncGrpcServer {
         &self,
         request: Request<WatchServerMetaRequest>,
     ) -> Result<Response<Self::WatchServerMetaStream>, Status> {
-        let server = self.get_server()?;
+        let (server, term_token) = self.get_stream_server()?;
         let req = request.into_inner();
         let registry = server.client_registry();
 
@@ -766,21 +770,9 @@ impl ConfigSync for ConfigSyncGrpcServer {
         // Capture provider and initial server_id for reload detection
         let provider = self.provider.clone();
         let initial_server_id = server_id.clone();
-        // Spec §6.1: capture the CURRENT term token at stream start (by value),
-        // plus the process token. A demoted leader cancels its term token, which
-        // actively ends this stream — the gateway's leader signal.
-        let term_token = self.term_token_slot.load_full();
         let process_token = self.process_token.clone();
 
-        tokio::spawn(async move {
-            let _registration = registration;
-            let shutdown = async move {
-                tokio::select! {
-                    _ = term_token.cancelled() => {}
-                    _ = process_token.cancelled() => {}
-                }
-            };
-            tokio::pin!(shutdown);
+        let forward = async move {
             // Helper to get current timestamp in millis
             let now_millis = || -> u64 {
                 std::time::SystemTime::now()
@@ -866,18 +858,22 @@ impl ConfigSync for ConfigSyncGrpcServer {
                         }
                         // If provider returns None the server is mid-reload; keep waiting.
                     }
-                    // Shutdown signal (process shutdown or leadership-term end) —
-                    // exit the stream task promptly
-                    _ = &mut shutdown => {
-                        tracing::info!(
-                            component = "grpc_server",
-                            client_id = %client_id,
-                            "WatchServerMeta stream task shutting down"
-                        );
-                        break;
-                    }
                 }
             }
+        };
+        tokio::spawn(async move {
+            let _registration = registration;
+            tokio::select! {
+                biased;
+                _ = term_token.cancelled() => {}
+                _ = process_token.cancelled() => {}
+                _ = forward => return,
+            }
+            tracing::info!(
+                component = "grpc_server",
+                client_id = %req.client_id,
+                "WatchServerMeta stream task shutting down"
+            );
         });
 
         Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
