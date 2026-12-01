@@ -1,3 +1,4 @@
+use super::super::traits::WatchResponseSimple;
 use super::*;
 use parking_lot::Mutex;
 use tokio_stream::StreamExt;
@@ -279,20 +280,8 @@ async fn test_term_token_swap_cancels_only_captured_term() {
     );
 }
 
-/// A minimal mock WatchObj that keeps a sender so we can push events or close the channel.
 struct MockWatchObj {
-    tx: parking_lot::Mutex<Option<tokio::sync::mpsc::Sender<super::super::traits::WatchResponseSimple>>>,
-    rx: parking_lot::Mutex<Option<tokio::sync::mpsc::Receiver<super::super::traits::WatchResponseSimple>>>,
-}
-
-impl MockWatchObj {
-    fn new() -> Self {
-        let (tx, rx) = tokio::sync::mpsc::channel(16);
-        Self {
-            tx: parking_lot::Mutex::new(Some(tx)),
-            rx: parking_lot::Mutex::new(Some(rx)),
-        }
-    }
+    rx: Mutex<Option<tokio::sync::mpsc::Receiver<WatchResponseSimple>>>,
 }
 
 impl super::super::traits::WatchObj for MockWatchObj {
@@ -318,7 +307,7 @@ impl super::super::traits::WatchObj for MockWatchObj {
         _client_id: String,
         _client_name: String,
         _from_version: u64,
-    ) -> tokio::sync::mpsc::Receiver<super::super::traits::WatchResponseSimple> {
+    ) -> tokio::sync::mpsc::Receiver<WatchResponseSimple> {
         // Return the pre-created receiver (consumed once)
         self.rx.lock().take().expect("watch_json called more than once")
     }
@@ -334,38 +323,81 @@ impl super::super::traits::WatchObj for MockWatchObj {
     fn clear(&self) {}
 }
 
+async fn open_resource_watch(
+    process: CancellationToken,
+    term: CancellationToken,
+) -> (
+    tokio::sync::mpsc::Sender<WatchResponseSimple>,
+    <ConfigSyncGrpcServer as ConfigSync>::WatchStream,
+) {
+    let server = Arc::new(ConfigSyncServer::new());
+    let (source, rx) = tokio::sync::mpsc::channel(4);
+    server.register_watch_obj(
+        "MockKind",
+        Arc::new(MockWatchObj {
+            rx: Mutex::new(Some(rx)),
+        }),
+    );
+    let provider = Arc::new(MockConfigSyncProvider::new(server));
+    let grpc_server = ConfigSyncGrpcServer::new(provider, process);
+    grpc_server.term_token_slot().store(Arc::new(term));
+    let request = Request::new(WatchRequest {
+        kind: "MockKind".to_string(),
+        ..Default::default()
+    });
+    (source, grpc_server.watch(request).await.unwrap().into_inner())
+}
+
+#[tokio::test]
+async fn dropping_idle_resource_watch_releases_upstream() {
+    let (source, stream) = open_resource_watch(CancellationToken::new(), CancellationToken::new()).await;
+    drop(stream);
+    tokio::time::timeout(Duration::from_secs(3), source.closed())
+        .await
+        .expect("dropping an idle response stream must release the upstream without another event");
+}
+
+#[tokio::test]
+async fn full_resource_watch_queue_releases_upstream_on_shutdown() {
+    for cancel_term in [true, false] {
+        let process = CancellationToken::new();
+        let term = CancellationToken::new();
+        let (source, mut stream) = open_resource_watch(process.clone(), term.clone()).await;
+        for version in 1..=4 {
+            source
+                .send(WatchResponseSimple::new("[]".into(), version))
+                .await
+                .unwrap();
+        }
+        // Once the adapter takes the fourth item, the gRPC worker has taken the
+        // second. The first still occupies the only output slot.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while source.capacity() != source.max_capacity() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the forwarder must reach its backpressured send");
+
+        if cancel_term {
+            term.cancel();
+        } else {
+            process.cancel();
+        }
+        tokio::time::timeout(Duration::from_secs(3), source.closed())
+            .await
+            .expect("shutdown must release the upstream before the client drains the queue");
+        assert_eq!(stream.next().await.unwrap().unwrap().sync_version, 1);
+        assert!(stream.next().await.is_none());
+    }
+}
+
 #[tokio::test]
 async fn test_watch_stream_shutdown() {
-    use super::super::traits::WatchResponseSimple;
-
-    // 1. Create server with a registered mock WatchObj and a real CancellationToken
-    let server = Arc::new(ConfigSyncServer::new());
-    let mock_obj = Arc::new(MockWatchObj::new());
-
-    // Hold a sender clone so we can push events through the mock watch channel
-    let mock_tx = mock_obj.tx.lock().clone().unwrap();
-
-    server.register_watch_obj("MockKind", mock_obj);
-
-    let provider = Arc::new(MockConfigSyncProvider::new(server.clone()));
     let token = CancellationToken::new();
-    let grpc_server = ConfigSyncGrpcServer::new(provider.clone(), token.clone());
-
-    // 2. Start a watch on the registered kind
-    let request = Request::new(WatchRequest {
-        key: "test".to_string(),
-        kind: "MockKind".to_string(),
-        client_id: "watch-shutdown-client".to_string(),
-        client_name: "watch-shutdown-gateway".to_string(),
-        from_version: 0,
-        expected_server_id: String::new(),
-    });
-    let response = grpc_server.watch(request).await.unwrap();
-    let mut stream = response.into_inner();
-
-    // 3. Push one event and verify it arrives
+    let (mock_tx, mut stream) = open_resource_watch(token.clone(), CancellationToken::new()).await;
     mock_tx
-        .send(WatchResponseSimple::new("test-data".to_string(), 1))
+        .send(WatchResponseSimple::new("test-data".into(), 1))
         .await
         .unwrap();
 
@@ -377,10 +409,8 @@ async fn test_watch_stream_shutdown() {
     assert_eq!(first.data, "test-data");
     assert_eq!(first.sync_version, 1);
 
-    // 4. Cancel the token (simulating shutdown)
     token.cancel();
 
-    // 5. The stream should end (yield None) shortly after cancellation
     let result = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next()).await;
     let next = result.expect("stream should end within 3 seconds");
     assert!(next.is_none(), "stream should be closed after shutdown");

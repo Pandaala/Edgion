@@ -10,15 +10,17 @@ knowledge_type: review-evidence
 
 ## Current conclusion
 
-The four configuration payload queues (typed Watch, JSON conversion, server-id
-attachment and gRPC response) now have capacity one. This change accompanies
-`waf-conf-sync-message-size-contract`, which supports larger compressed snapshots
-and updates. The channels still await sends and propagate backpressure; a lagging
-watcher can still recover through TooOldVersion and List.
+Each Watch subscription has three capacity-one queues for the JSON batch, the
+batch with its server ID, and the gRPC response. Each kind can retain one shared
+JSON batch up to 1 MiB. Matching subscribers can hold references to the same
+allocation. Larger batches can still occupy queues and in-flight sends. Awaited
+sends propagate backpressure, and an expired cursor recovers through List.
+See [Watch batch sharing](../../../01-architecture/01-controller/07-cache-server.md#watch-batch-sharing).
 
-Queue capacity is measured in batches. Multiplying batches by events per batch
-and bytes per event is valid when estimating retained memory; the historical
-claim below that this multiplication is a unit error is incorrect. Large WAF
+Queue capacity is measured in batches. To estimate retained memory, count each
+distinct allocation once and include retained batches from earlier windows,
+codec buffers and transport frames. For distinct payloads, batch count times
+events per batch times bytes per event gives an estimate in bytes. Large WAF
 resources invalidate its assumption that each event is only a few KiB. Count
 bounds do not establish byte bounds, and a bounded ring can retain large resource
 copies. No fixed process RSS guarantee follows from the payload codec budget.
@@ -29,9 +31,10 @@ sizes, or changed cancellation/backpressure behavior. See
 
 ## Historical review evidence (superseded capacity and memory assumptions)
 
-The following records the original argument, not an active rule suppressing
-memory findings. Its backpressure mechanism remains relevant; its three-layer
-count, multiplication objection, small-payload bound and blanket verdict do not.
+The following records the original argument. Its backpressure mechanism remains
+relevant. The capacities, queue contents and memory estimates describe an older
+implementation. The subsequent `waf-conf-sync-message-size-contract` change used
+four capacity-one queues before Watch batch sharing removed the typed-event queue.
 
 **False-positive scenario**: the three `mpsc::channel(100)` in `conf_sync/cache_server/cache.rs:221,299` and `conf_sync/conf_server/grpc_server.rs:305` are counted as "per-watcher × 3 channels × 100 capacity × N events = 40000+ event backlog"; suggests reducing capacity or switching to a lock-free queue to alleviate memory.
 

@@ -5,6 +5,20 @@ use kube::api::ObjectMeta;
 use edgion_resources::{ResourceKind, ResourceMeta};
 use serde::{Deserialize, Serialize};
 
+type EventsResult<T> = Result<(u64, Option<Vec<WatcherEvent<T>>>), String>;
+
+impl<T: Clone> EventStore<T> {
+    pub(in crate::conf_sync::cache_server) fn get_events_from_sync_version(
+        &self,
+        from_version: u64,
+    ) -> EventsResult<T> {
+        let events = self
+            .can_scan_from(from_version)?
+            .then(|| self.clone_events_after(from_version));
+        Ok((self.sync_version, events))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TestResource {
     name: String,

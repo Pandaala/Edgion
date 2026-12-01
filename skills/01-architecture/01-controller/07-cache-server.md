@@ -36,7 +36,7 @@ does not retain a central watcher list.
 |---|---|
 | `list()` / `list_owned()` | Return a snapshot of all resources and the current sync_version |
 | `get_by_key(key)` | Get a single resource by `"namespace/name"` key |
-| `watch(client_id, client_name, from_version)` | Start a watcher task; returns an mpsc::Receiver that continuously delivers changes |
+| `watch_json(client_id, client_name, from_version)` | Start a watcher task and deliver JSON event batches through a bounded receiver |
 | `apply_change(change, resource)` | Perform the corresponding operation based on the ResourceChange type |
 
 ### sync_version
@@ -45,22 +45,58 @@ does not retain a central watcher list.
 
 - Watcher incremental sync: the client reports `from_version`; the server returns all events newer than that version
 - Stale detection: when the client version is too old (events have already been overwritten in the ring buffer), a `TooOldVersion` error is returned
-- Out-of-order protection: events with a version below the current `sync_version` are dropped (Stage A protection)
+- Stale detection on write uses the last version for the same resource key. The kind-wide version is a high-water mark.
 
 ### Watcher Tasks
 
-`start_watcher_task()` spawns an independent tokio task per watch request:
+`watch_json()` starts an independent Tokio task per subscription:
 
 ```
 loop {
-    1. Fetch events newer than from_version from EventStore
-    2. If new events exist → send to client, advance from_version
+    1. Arm the notification and inspect the current ring at from_version
+    2. If new events exist → obtain the JSON batch, send it, advance from_version
     3. If the version skipped but no events were available → events were lost; send WATCH_ERR_EVENTS_LOST
     4. If no new events → wait on notify.notified() or sender.closed()
 }
 ```
 
 Watcher exit conditions: receiver disconnects (gRPC connection closed), EventStore returns an error, or events were lost.
+
+### Watch batch sharing
+
+Each resource kind's event ring owns **at most one** shared Watch window.
+A window covers all events after a subscriber's cursor through the observed head,
+in ring order. The first eligible reader claims the window before copying events.
+It takes a consistent batch under the store lock and serializes after releasing
+the lock. Readers with the same cursor and ring state can receive the same JSON
+allocation, including readers arriving during the fill. A different cursor uses
+its own batch and leaves the occupied slot alone. A caught-up reader waits for
+the next change. Expired cursors still trigger a full List.
+
+An append, a clear, or initialization advancing the head detaches the slot.
+Previously selected readers may finish their batch, even across a concurrent
+write. An old fill can publish only to its own readers. Equal numeric versions
+after an append or reset cannot identify the same ring contents. If a producer
+exits before publishing, subscribers resume from their original cursor. A fill
+that fails or exceeds admission uses up this ring state's sharing opportunity.
+Subsequent readers can take their own snapshots until the next invalidation.
+Sending to a slow client never holds the store lock or delays publication to
+other subscribers.
+
+Only a successful small JSON batch is eligible for continued reuse. Each kind's
+slot retains at most 1 MiB of payload allocation. Larger batches still take the
+ordinary transport path. This budget covers the slot's retained allocation;
+in-flight subscribers, the ring and codec buffers have separate lifetimes. The
+bytes carry the existing trusted Watch projection, including resolved secrets.
+
+The slot coordinates a producer and its waiting subscribers for one immutable
+ring state. Implementing it with `ShardedLruCache` or `TinyUfoTtlCache` would
+still require separate coordination for in-progress fills and ring invalidation.
+
+Verify coalescing with multiple readers of the same window, checking clone and
+serialization counts or shared allocation identity. Also exercise a different
+cursor during the fill, a write or reset while the old fill is pending, a
+dropped producer and an oversized successful batch.
 
 ## EventStore\<T\>
 
@@ -90,13 +126,16 @@ pub struct EventStore<T> {
 
 ### Out-of-order Protection (Stage A)
 
-Before writing, `apply_event()` checks: if `incoming_sync_version < current_sync_version`, the event is dropped and a warning is logged. This prevents stale data from overwriting newer data due to tokio scheduler reordering.
+`apply_event()` drops an incoming version older than the last version applied to
+the same key. It warns on an admitted out-of-order version for another key.
+Production writers allocate versions under the store write lock so ring order
+matches allocation order.
 
 ### Query Interface
 
 | Method | Description |
 |---|---|
-| `get_events_from_sync_version(from)` | Return all events newer than `from` plus the current version |
+| `prepare_json_watch(from)` | Validate the cursor and select the batch of events newer than `from` at the current head |
 | `snapshot_owned()` | Return a full resource snapshot (cloned) |
 | `get_by_key(key)` | Get a single resource by key |
 | `init_add(version, resource)` | Init-phase write (does not enter the ring buffer) |
@@ -123,7 +162,8 @@ pub trait WatchObj: Send + Sync {
 }
 ```
 
-All methods involve serialization (JSON), so a trait object is a reasonable choice — serialization overhead is far greater than virtual-dispatch overhead. `ServerCache<T>` returns a JSON string + `sync_version` from `list_json()` and a `WatchResponseSimple` (event stream as JSON strings) from `watch_json()`.
+`ServerCache<T>` returns a JSON string and version from `list_json()`. The
+`watch_json()` response carries shared JSON bytes and the upper version of the batch.
 
 ## ConfigSyncServer
 
@@ -156,7 +196,7 @@ before batch publication so clients never observe a partially registered kind se
 | Operation | Flow |
 |---|---|
 | `list(kind)` | Look up the WatchObj → call `list_json()` → return `ListDataSimple { data, sync_version, server_id }`. Uncached; used only by the Admin `/configserver` path. |
-| `list_sync_cached(kind)` | Look up the WatchObj → per-(kind, sync_version) serialized-bytes cache with single-flight fill (a `tokio::sync::Mutex` per kind) → `list_json()` runs only on a version miss → return `ListDataSimple`. Oversize (>64MB) results are negative-cached per version with a warn-once log instead of once per request. Used by the gRPC `List` RPC and the federation client, both real-secret transports. |
+| `list_sync_cached(kind)` | Share serialized snapshot bytes per kind and version across gRPC List and federation. The gRPC wrapper `list_grpc_cached` also shares the encoded result and applies the transport payload limit. |
 | `watch(kind, client_id, ...)` | Look up the WatchObj → call `watch_json()` → start a transformation task that attaches `server_id` → return `mpsc::Receiver<EventDataSimple>` |
 
 The watch operation spawns a tokio task that converts `WatchResponseSimple` to `EventDataSimple` (attaching `server_id`) so clients can detect server restarts.

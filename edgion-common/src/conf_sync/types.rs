@@ -1,7 +1,3 @@
-use std::sync::Arc;
-use std::time::SystemTime;
-use tokio::sync::mpsc;
-
 /// List data response structure
 #[derive(Debug, Clone)]
 pub struct ListData<T> {
@@ -31,42 +27,4 @@ pub struct WatcherEvent<T> {
     pub event_type: EventType,
     pub sync_version: u64,
     pub data: T,
-}
-
-/// Watch response structure containing events and current version
-#[derive(Debug, Clone)]
-pub struct WatchResponse<T> {
-    pub events: Vec<WatcherEvent<T>>,
-    pub sync_version: u64,
-    pub err: Option<String>,
-}
-
-impl<T> WatchResponse<T> {
-    pub fn new(events: Vec<WatcherEvent<T>>, sync_version: u64) -> Self {
-        Self {
-            events,
-            sync_version,
-            err: None,
-        }
-    }
-
-    pub fn from_error(error: String, sync_version: u64) -> Self {
-        Self {
-            events: Vec::new(),
-            sync_version,
-            err: Some(error),
-        }
-    }
-}
-
-/// Pending watch request waiting for notification
-#[derive(Clone)]
-pub struct WatchClient<T> {
-    pub client_id: String,
-    pub client_name: String,
-    pub from_version: u64,
-    pub sender: mpsc::Sender<WatchResponse<T>>,
-    pub watch_start_time: SystemTime,
-    pub send_count: Arc<std::sync::atomic::AtomicU64>,
-    pub last_send_time: Arc<parking_lot::RwLock<Option<SystemTime>>>,
 }

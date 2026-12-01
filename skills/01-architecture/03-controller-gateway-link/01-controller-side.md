@@ -40,7 +40,9 @@ the complete server. Per-kind `register_watch_obj` exists only for tests.
 | `list_sync_cached(kind)` | Look up WatchObj → per-(kind, sync_version) serialized-bytes cache with single-flight fill → `list_json()` only on a version miss → return `ListDataSimple`. Used by the gRPC `List` RPC and the federation client — both real-secret transports; serialization happens at most once per (kind, sync_version). |
 | `watch(kind, client_id, ...)` | Look up WatchObj → `watch_json()` → start a conversion task that attaches server_id → return an `mpsc::Receiver<EventDataSimple>` |
 
-The watch operation spawns a tokio task that converts `WatchResponseSimple` into `EventDataSimple` (attaching server_id), ensuring clients can detect server restarts.
+Each kind's `ServerCache` can share the raw JSON bytes for an exact Watch window across
+subscribers. The forwarding task moves those bytes into `EventDataSimple` and attaches the
+server ID so clients can detect a restart. See [Watch batch sharing](../01-controller/07-cache-server.md#watch-batch-sharing).
 
 ### State management
 

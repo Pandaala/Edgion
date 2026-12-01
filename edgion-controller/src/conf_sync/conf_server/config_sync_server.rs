@@ -17,7 +17,7 @@ use super::traits::WatchObj;
 /// Simplified event data for watch responses (includes server_id)
 #[derive(Debug, Clone)]
 pub struct EventDataSimple {
-    pub data: String,
+    pub data: Bytes,
     pub sync_version: u64,
     pub err: Option<String>,
     pub server_id: String,

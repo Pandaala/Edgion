@@ -14,23 +14,32 @@ knowledge_type: intentional-design
 
 ## Conclusion
 
-`ServerCache::start_watcher_task` (`edgion-controller/src/conf_sync/cache_server/cache.rs:125-206`)
-intentionally awaits `sender.send(response).await` (line 146) with no `send_timeout`/`try_send`,
-so the per-client watcher task is backpressured end-to-end through the four-level
-`mpsc::channel(1)` chain (capacity reduced by `waf-conf-sync-message-size-contract`)
-(`data_tx` cache.rs:227 → `simple_tx` cache.rs:305 → `config_sync_server` tx
-config_sync_server.rs:207 → `grpc_server` tx grpc_server.rs:247). A slow Gateway is served at
-its own pace; a Gateway that falls behind the bounded `EventStore` circular queue is realigned
-via `WATCH_ERR_TOO_OLD_VERSION` → relist once it resumes consuming. HTTP/2 keepalive
-detects an unresponsive connection; it does not impose an application read deadline.
-This is the same design documented from the memory
-angle in [../cpu-memory/cases/conf-sync-watcher-mpsc-chain-not-backlog.md](../../cpu-memory/review-evidence/conf-sync-watcher-mpsc-chain-not-backlog.md);
-this entry closes the **per-client-isolation / "management plane must not block"** framing.
+Each Gateway's Watch stream awaits every send through three capacity-one queues.
+They carry the JSON batch, the batch with its server ID, and the gRPC response.
+A slow Gateway consumes at its own pace. If its cursor falls behind the retained
+history, `WATCH_ERR_TOO_OLD_VERSION` triggers a List when it resumes. HTTP/2
+keepalive detects an unresponsive connection while allowing a live peer to
+pause application reads indefinitely. See [Watch payload retention](../../cpu-memory/review-evidence/conf-sync-watcher-mpsc-chain-not-backlog.md).
 
 Fix suggestions of the form "replace the unconditional `send(...).await` with `send_timeout`/
 `try_send` + a drop policy: on a full downstream after a short deadline, record a
 'events dropped for slow client' metric, close the watcher, and rely on the Gateway's reconnect
 to relist (Envoy management-plane style)" are **not accepted** as a narrow review fix.
+
+### Resource Watch teardown
+
+Backpressure lasts while the subscriber, captured leadership term and Controller
+process are live. Dropping the resource Watch response stream releases the
+forwarder and its upstream receiver even on an idle kind. Term or process
+cancellation also interrupts a pending gRPC enqueue, including a reload signal
+or codec error. Frames already in the output queue can still drain before EOF.
+
+Keep the lifecycle signals around the complete forwarding loop. A disconnect
+check inside the event branch misses idle streams. A shutdown check alongside
+the event branch cannot interrupt a send awaited inside that branch. The
+[resource Watch tests](../../../../edgion-controller/tests/unit/conf_sync/conf_server/grpc_server_test.rs)
+exercise both boundaries through the gRPC service by observing upstream receiver
+closure before publishing another event or draining the full output queue.
 
 ### Scan-to-wait notification ordering
 
@@ -61,22 +70,18 @@ membership states may coalesce.
 
 **1. Watchers are already per-client isolated; a slow Gateway does not stall others.**
 
-`watch()` (cache.rs:214-253) does one `tokio::spawn` per watch client, each with its own
-private channel chain. A task blocked at `send().await` on client A does not touch client B's
-task or channels. The only shared state is the `EventStore` `RwLock` (read) and the `Notify` —
-and a task suspended at the mpsc `send().await` is **not** registered as a `Notify` waiter, so
-`notify_waiters()` (cache.rs:275) does **not** wake it. The finding's claim #1 — that the
-blocked watcher "repeatedly acquires the store `RwLock` read lock on every `notify_waiters`
-burst, adding contention for all other watcher tasks" — is therefore **technically incorrect**:
-only watchers parked in the no-events `notify.notified()` arm (cache.rs:175-187) are woken.
+Each subscriber owns its send loop and queues. Subscribers can share the same
+serialized batch, but the ring and batch-cache locks are released before an
+async send. A pending send waits for that subscriber's receiver to make room.
+Further broadcasts cannot cause it to rescan the ring until its send completes.
 
 **2. Falling behind is auto-healed by the bounded EventStore + relist, equivalent to Envoy's
 "force resync".**
 
 `EventStore` is a circular queue (`store.rs`, default capacity 200/kind). When the producer is
-stuck on `send().await`, new events overwrite the oldest slots and advance `expire_sync_version`
-(`store.rs:177-192`). The next time the watcher loops, `get_events_from_sync_version` returns
-`WATCH_ERR_TOO_OLD_VERSION` for `from_version < expire_sync_version` (`store.rs:199-200`),
+stuck on `send().await`, new events overwrite the oldest slots and advance `expire_sync_version`.
+The next time the watcher scans the ring it returns
+`WATCH_ERR_TOO_OLD_VERSION` for `from_version < expire_sync_version`,
 forcing the client to relist and realign. A Gateway is never told it is caught up while it is
 behind, and it never receives a corrupt/partial view. This is functionally the same outcome as
 Envoy's "drop the lagging client and make it re-sync" — Edgion just triggers the resync from
@@ -89,7 +94,7 @@ has fallen behind the ring. A peer can stop consuming application data while
 still acknowledging HTTP/2 PINGs; such a Watch can remain blocked indefinitely.
 The historical claim that every stuck reader is disconnected within 15 seconds
 was incorrect. The accepted per-client backpressure policy is unchanged, but it
-retains queued/in-flight data until consumption resumes or the connection closes.
+retains queued/in-flight data until consumption resumes or the subscription ends.
 
 **4. The verification note itself walks back the worker-thread / fairness claims.**
 
@@ -128,7 +133,7 @@ Re-open this decision only if:
   analysis missed.
 - The watcher architecture changes so that a single shared task/loop services multiple clients
   (removing the per-client task isolation that rationale #1 relies on).
-- The `TooOldVersion` → relist realignment path (`store.rs:199-200`) is shown broken, so a
+- The `TooOldVersion` → relist realignment path is shown broken, so a
   backed-up Gateway can silently serve stale config without ever being forced to relist.
 
 ## Reference Cases
@@ -140,7 +145,7 @@ Re-open this decision only if:
   backpressure + `TooOldVersion`-relist mechanism).
 - [relist-backoff-on-server-switch-intentional.md](relist-backoff-on-server-switch-intentional.md)
   — sibling conf-sync accepted-tradeoff on the client-side relist path.
-- `edgion-controller/src/conf_sync/cache_server/cache.rs:125-206` — `start_watcher_task` send loop.
-- `edgion-controller/src/conf_sync/cache_server/store.rs:177-200` — circular queue overflow +
+- `edgion-controller/src/conf_sync/cache_server/cache.rs` — per-client Watch send loop.
+- `edgion-controller/src/conf_sync/cache_server/store.rs` — circular queue overflow +
   `WATCH_ERR_TOO_OLD_VERSION`.
 - `edgion-controller/src/conf_sync/conf_server/grpc_server.rs:10-13` — HTTP/2 keepalive bounds.

@@ -806,7 +806,7 @@ mod policy_precedence_test {
                     assert_eq!(accepted(&before_status)["lastTransitionTime"], accepted(&after_status)["lastTransitionTime"]);
                     let response = tokio::time::timeout(Duration::from_secs(3), watch.recv()).await.unwrap().unwrap();
                     assert!(response.err.is_none(), "{:?}", response.err);
-                    let events: Vec<Value> = serde_json::from_str(&response.data).unwrap();
+                    let events: Vec<Value> = serde_json::from_slice(&response.data).unwrap();
                     assert!(events.iter().any(|event| stable_wire(event["data"].clone()) == fixture["wire"][0]));
                     drop(watch);
 
@@ -818,7 +818,7 @@ mod policy_precedence_test {
                     queue.done(&item.key);
                     let response = tokio::time::timeout(Duration::from_secs(3), watch.recv()).await.unwrap().unwrap();
                     assert!(response.err.is_none());
-                    let events: Vec<Value> = serde_json::from_str(&response.data).unwrap();
+                    let events: Vec<Value> = serde_json::from_slice(&response.data).unwrap();
                     assert!(events.iter().any(|event| stable_wire(event["data"].clone()) == fixture["replacementWire"]));
                     drop(watch);
                     // A fraction-only replacement must enqueue a and change its

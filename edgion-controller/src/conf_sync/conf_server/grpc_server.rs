@@ -655,101 +655,83 @@ impl ConfigSync for ConfigSyncGrpcServer {
         let shutdown_client_id = client_id_log.clone();
 
         tokio::spawn(async move {
-            let shutdown = async move {
-                tokio::select! {
-                    _ = term_token.cancelled() => {}
-                    _ = process_token.cancelled() => {}
-                }
-            };
-            tokio::pin!(shutdown);
-            let mut receiver = receiver;
-            let mut check_interval = tokio::time::interval(std::time::Duration::from_secs(1));
-
-            loop {
-                tokio::select! {
-                    // Check for data from watch stream
-                    event = receiver.recv() => {
-                        match event {
-                            Some(event_data) => {
-                                let encoded = tokio::select! {
-                                    _ = &mut shutdown => break,
-                                    _ = tx.closed() => break,
-                                    result = payload::encode(event_data.data.into()) => result,
-                                };
-                                let encoded = match encoded {
-                                    Ok(encoded) => encoded,
-                                    Err(error) => {
-                                        tracing::warn!(component = "grpc_server", kind = %shutdown_kind,
-                                            sync_version = event_data.sync_version, error = %error,
-                                            "Configuration watch batch cannot be encoded for transport");
-                                        let _ = tx.send(Err(error.into_status())).await;
-                                        break;
-                                    }
-                                };
-                                let response = WatchResponse {
-                                    data: encoded.data,
-                                    encoding: encoded.encoding,
-                                    uncompressed_size: encoded.uncompressed_size,
-                                    sync_version: event_data.sync_version,
-                                    err: event_data.err.unwrap_or_default(),
-                                    server_id: event_data.server_id,
-                                };
-
-                                if tx.send(Ok(response)).await.is_err() {
-                                    break;
-                                }
+            let forward = async {
+                let mut receiver = receiver;
+                let mut check_interval = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    let event = tokio::select! {
+                        event = receiver.recv() => event,
+                        _ = check_interval.tick() => {
+                            let Some(server) = provider.config_sync_server() else { continue };
+                            let new_server_id = server.server_id();
+                            if new_server_id == initial_server_id {
+                                continue;
                             }
-                            None => {
-                                tracing::warn!(
-                                    component = "grpc_server",
-                                    kind = %shutdown_kind,
-                                    client_id = %shutdown_client_id,
-                                    "watch event receiver closed unexpectedly — upstream channel dropped"
-                                );
-                                break;
-                            }
-                        }
-                    }
-                    // Periodically check if server_id changed (reload completed)
-                    _ = check_interval.tick() => {
-                        if let Some(new_server) = provider.config_sync_server() {
-                            let new_server_id = new_server.server_id();
-                            if new_server_id != initial_server_id {
-                                // Server reloaded, notify client to relist
-                                tracing::info!(
-                                    component = "grpc_server",
-                                    old_server_id = %initial_server_id,
-                                    new_server_id = %new_server_id,
-                                    "Server reloaded, notifying client to relist"
-                                );
-                                let response = WatchResponse {
-                                    data: Default::default(),
-                                    encoding: 0,
-                                    uncompressed_size: 0,
-                                    sync_version: 0,
-                                    err: WATCH_ERR_SERVER_RELOAD.to_string(),
-                                    server_id: new_server_id,
-                                };
-                                let _ = tx.send(Ok(response)).await;
+                            tracing::info!(
+                                component = "grpc_server",
+                                old_server_id = %initial_server_id,
+                                new_server_id = %new_server_id,
+                                "Server reloaded, notifying client to relist"
+                            );
+                            let response = WatchResponse {
+                                server_id: new_server_id,
+                                err: WATCH_ERR_SERVER_RELOAD.to_string(),
+                                ..Default::default()
+                            };
+                            if tx.send(Ok(response)).await.is_ok() {
                                 reload_metrics().client_notified();
-                                break;
                             }
+                            break;
                         }
-                        // If provider returns None, server is reloading, keep waiting
-                    }
-                    // Shutdown signal (process shutdown or leadership-term end) —
-                    // exit the stream task promptly
-                    _ = &mut shutdown => {
-                        tracing::info!(
+                    };
+                    let Some(event_data) = event else {
+                        tracing::warn!(
                             component = "grpc_server",
                             kind = %shutdown_kind,
                             client_id = %shutdown_client_id,
-                            "Watch stream task shutting down"
+                            "watch event receiver closed unexpectedly — upstream channel dropped"
                         );
+                        break;
+                    };
+                    let encoded = match payload::encode(event_data.data).await {
+                        Ok(encoded) => encoded,
+                        Err(error) => {
+                            tracing::warn!(component = "grpc_server", kind = %shutdown_kind,
+                                sync_version = event_data.sync_version, error = %error,
+                                "Configuration watch batch cannot be encoded for transport");
+                            let _ = tx.send(Err(error.into_status())).await;
+                            break;
+                        }
+                    };
+                    let response = WatchResponse {
+                        data: encoded.data,
+                        encoding: encoded.encoding,
+                        uncompressed_size: encoded.uncompressed_size,
+                        sync_version: event_data.sync_version,
+                        err: event_data.err.unwrap_or_default(),
+                        server_id: event_data.server_id,
+                    };
+                    if tx.send(Ok(response)).await.is_err() {
                         break;
                     }
                 }
+            };
+
+            // Scope cancellation around the whole forwarder, including time spent
+            // waiting for room to send a data frame, codec error or reload signal.
+            tokio::select! {
+                biased;
+                _ = term_token.cancelled() => {}
+                _ = process_token.cancelled() => {}
+                _ = tx.closed() => return,
+                _ = forward => return,
             }
+            tracing::info!(
+                component = "grpc_server",
+                kind = %shutdown_kind,
+                client_id = %shutdown_client_id,
+                "Watch stream task shutting down"
+            );
         });
 
         Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))

@@ -129,10 +129,11 @@ GatewayClass/Gateway/EdgionGatewayConfig caches are injected into effective read
   retain identity encoding. The gRPC message budget is 512 MiB plus 64 KiB for protobuf metadata.
 - The TLS accept path permits at most 256 in-flight handshakes, with a 10-second handshake timeout
   and a 30-second handoff timeout.
-- Each Watch subscription has four data queues, each with capacity 1: typed events, JSON
-  conversion, server forwarding, and gRPC forwarding. These preserve backpressure; their entry
-  counts do not bound total process memory. The separate WatchServerMeta queue has capacity 8,
-  and the TLS connection handoff queue has capacity 64.
+- Each Watch subscription has three capacity-one queues carrying the JSON batch, the batch
+  with its server ID, and the encoded gRPC response. Awaited sends preserve per-client
+  backpressure. Each resource kind can retain one shared JSON batch up to 1 MiB. Larger
+  batches still go through the normal transport checks. See [Watch batch sharing](../01-controller/07-cache-server.md#watch-batch-sharing).
+  The WatchServerMeta queue has capacity 8 and the TLS connection handoff queue has capacity 64.
 
 Snapshots exceeding the 512 MiB raw JSON budget cannot complete initial sync; diagnose size
 and sharding rather than treating the failure as a transient Watch error. Raw snapshots,

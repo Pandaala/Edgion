@@ -52,16 +52,16 @@ Compression reduces bandwidth; it does not remove the total configuration memory
 cost. Raw List cache, compressed cache, protobuf buffers, decoding and runtime
 objects can coexist. Serialization currently creates the raw JSON before checking
 the codec budget. The budget is not a process RSS or peak-allocation guarantee.
-Watch's four payload queues have capacity one, preserving backpressure with fewer
-retained batches. Typed batches and the event ring remain count-bounded, not
-byte-bounded. The previous small-event memory estimate is no longer applicable.
+Each Watch subscription has three capacity-one queues carrying the JSON batch,
+the batch with its server ID, and the encoded gRPC response. One retained JSON
+batch per kind can serve matching windows up to 1 MiB. Larger batches go
+through the same codec and transport budget. The event ring limits event count
+and individual sends can retain payloads after eviction. See
+[Watch batch sharing](../../../01-architecture/01-controller/07-cache-server.md#watch-batch-sharing).
 
 The [protocol overview](../../../01-architecture/03-controller-gateway-link/00-overview.md#operational-limits)
-describes this same transport budget and scopes capacity one to each Watch
-subscription's typed-event, JSON-conversion, server-forwarding and gRPC-forwarding
-queues (`ServerCache::watch`/`watch_json`, `ConfigSyncServer::watch`, and
-`ConfigSyncGrpcServer::watch`). The separate WatchServerMeta queue remains eight,
-and the TLS connection handoff queue remains 64. `payload::encode` checks raw JSON
+also documents the eight-entry WatchServerMeta queue and the 64-entry TLS
+connection handoff queue. `payload::encode` checks raw JSON
 before compression; `payload::decode` bounds encoded bytes and declared decoded
 size, and validates the exact decoded length. Compression cannot admit a raw
 snapshot over the budget.
@@ -113,5 +113,5 @@ were added or rerun for this documentation correction.
   WAF bundle sizes and repeated resolved bundles; user chose compression over paging.
 - `align-conf-sync-operational-limits-overview` / `D0017`: docs-only correction of
   the overview's stale 64 MiB List cap and 100-entry forwarding claim against the
-  current shared codec and all four Watch data queues. Runtime behavior, resource
-  validation, metadata queues, and TLS limits are unchanged.
+  shared codec and the four Watch data queues present at that time. That
+  documentation correction made no runtime changes.

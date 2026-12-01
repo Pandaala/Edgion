@@ -4,13 +4,14 @@
 //! It's designed to be implemented by ServerCache<T> and used by ConfigSyncServer
 //! for gRPC list/watch services.
 
+use bytes::Bytes;
 use tokio::sync::mpsc;
 
 /// Simplified watch response for JSON-serialized data
 #[derive(Debug, Clone)]
 pub struct WatchResponseSimple {
     /// JSON-serialized events
-    pub data: String,
+    pub data: Bytes,
     /// Current sync version
     pub sync_version: u64,
     /// Error message if any
@@ -18,7 +19,7 @@ pub struct WatchResponseSimple {
 }
 
 impl WatchResponseSimple {
-    pub fn new(data: String, sync_version: u64) -> Self {
+    pub fn new(data: Bytes, sync_version: u64) -> Self {
         Self {
             data,
             sync_version,
@@ -28,7 +29,7 @@ impl WatchResponseSimple {
 
     pub fn from_error(error: String, sync_version: u64) -> Self {
         Self {
-            data: String::new(),
+            data: Bytes::new(),
             sync_version,
             err: Some(error),
         }

@@ -29,6 +29,7 @@ before applying a decision to current code.
 - [Installed certificate expiry and shared validity](regression-guards/installed-certificate-expiry.md)
 
 - [Bounded List and Watch payload compression](regression-guards/bounded-payload-compression.md)
+- [Watch batch reuse](regression-guards/watch-batch-reuse.md)
 
 - [Initial resource documents are consumed by phase](regression-guards/initial-documents-consumed-by-phase.md)
 - [Transactional Controller channel selection](regression-guards/transactional-controller-channel-selection.md)

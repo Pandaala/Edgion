@@ -1,11 +1,9 @@
 use super::types::{EventType, WatcherEvent};
+use super::watch_batch::{JsonWatchBatch, WatchBatchCache};
 use edgion_resources::{WATCH_ERR_TOO_OLD_VERSION, WATCH_ERR_VERSION_UNEXPECTED};
 use kube::{Resource, ResourceExt};
 use serde::Serialize;
 use std::collections::HashMap;
-
-/// Result type for get_events_from_sync_version: (current_version, optional_events)
-type EventsResult<T> = Result<(u64, Option<Vec<WatcherEvent<T>>>), String>;
 
 /// Event storage - circular queue
 pub struct EventStore<T> {
@@ -15,6 +13,7 @@ pub struct EventStore<T> {
     end_index: usize,
     sync_version: u64,
     expire_sync_version: u64,
+    watch_batch: WatchBatchCache,
     data: HashMap<String, T>, // Key: namespace/name or name (for cluster-scoped resources)
     /// Last applied sync_version per resource key, for the staleness guard in `apply_event`.
     ///
@@ -47,6 +46,7 @@ impl<T> EventStore<T> {
         self.data.insert(key, resource);
         if sync_version > self.sync_version {
             self.sync_version = sync_version;
+            self.watch_batch.clear();
         }
     }
 
@@ -61,6 +61,7 @@ impl<T> EventStore<T> {
         self.end_index = 0;
         self.sync_version = 0;
         self.expire_sync_version = 0;
+        self.watch_batch.clear();
         self.data.clear();
         self.last_version_by_key.clear();
     }
@@ -95,7 +96,7 @@ impl<T> EventStore<T> {
         // (ServerCache::push_event), so apply order == allocation order and this is
         // unreachable. A hit means a caller passed an explicit `sv` allocated outside the
         // lock, and the circular queue's ordering invariant is now broken --
-        // get_events_from_sync_version's backward scan stops at the first event whose
+        // the backward scan stops at the first event whose
         // version is <= from_version, so a watcher would silently miss events.
         //
         // Warn; do NOT drop. The store cannot repair ordering its caller broke, but it must
@@ -211,6 +212,7 @@ impl<T: Clone> EventStore<T> {
             end_index: 0,
             sync_version: 0,
             expire_sync_version: 0,
+            watch_batch: WatchBatchCache::default(),
             data: HashMap::new(),
             last_version_by_key: HashMap::new(),
         }
@@ -218,6 +220,8 @@ impl<T: Clone> EventStore<T> {
 
     /// Add new event to circular queue
     pub fn mut_update(&mut self, event: WatcherEvent<T>) {
+        // An explicit version can change the ring without advancing its high-water mark.
+        self.watch_batch.clear();
         let index = self.end_index % self.capacity;
 
         if self.end_index - self.start_index >= self.capacity {
@@ -231,22 +235,21 @@ impl<T: Clone> EventStore<T> {
         self.end_index += 1;
     }
 
-    /// Get events starting from specified version
-    pub fn get_events_from_sync_version(&self, from_version: u64) -> EventsResult<T> {
+    fn can_scan_from(&self, from_version: u64) -> Result<bool, String> {
         if from_version > self.sync_version {
             return Err(WATCH_ERR_VERSION_UNEXPECTED.to_owned());
         } else if from_version == self.sync_version {
-            return Ok((self.sync_version, None));
+            return Ok(false);
         }
 
         if from_version < self.expire_sync_version {
             return Err(WATCH_ERR_TOO_OLD_VERSION.to_owned());
         }
 
-        if self.capacity == 0 || self.end_index == self.start_index {
-            return Ok((self.sync_version, None));
-        }
+        Ok(self.end_index != self.start_index)
+    }
 
+    fn clone_events_after(&self, from_version: u64) -> Vec<WatcherEvent<T>> {
         // Walk backward to find the earliest index whose version is > from_version.
         let mut start_scan = self.end_index;
         while start_scan > self.start_index {
@@ -271,7 +274,23 @@ impl<T: Clone> EventStore<T> {
             loop_index += 1;
         }
 
-        Ok((self.sync_version, Some(events)))
+        events
+    }
+
+    pub(super) fn prepare_json_watch(&self, from_version: u64) -> Result<(u64, Option<JsonWatchBatch<T>>), String> {
+        if !self.can_scan_from(from_version)? {
+            return Ok((self.sync_version, None));
+        }
+        // The backward scan cannot produce any events unless its first entry qualifies.
+        // InitAdd can advance the high-water mark without appending to the ring.
+        let tail = &self.cache[(self.end_index - 1) % self.capacity];
+        if tail.as_ref().is_none_or(|event| event.sync_version <= from_version) {
+            return Ok((self.sync_version, None));
+        }
+        let batch = self
+            .watch_batch
+            .prepare(from_version, || self.clone_events_after(from_version));
+        Ok((self.sync_version, Some(batch)))
     }
 }
 

@@ -258,12 +258,14 @@ async fn scan_wait_boundary_retains_one_broadcast_for_all_unpolled_watchers() {
     .expect("both pre-scan futures must retain the single broadcast");
 
     let (_next_notification, result) = ServerCache::prepare_watch_scan(&cache.store, &cache.notify, 0);
-    let (version, events) = result.unwrap();
+    let (version, batch) = result.unwrap();
     assert_eq!(version, 1);
-    let events = events.unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].data, resource);
-    assert_eq!(events[0].sync_version, 1);
+    let bytes = batch.unwrap().resolve().await.unwrap().unwrap();
+    let events: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        events,
+        serde_json::json!([{"type": "add", "sync_version": 1, "data": resource}])
+    );
 }
 
 #[tokio::test]
@@ -284,7 +286,7 @@ async fn zero_cursor_overflow_reports_error_and_relist_recovers_all_resources() 
     for resource in &resources {
         cache.apply_change(ResourceChange::EventAdd, resource.clone(), Some(resource.version));
     }
-    let mut receiver = cache.watch("overflow".into(), "overflow".into(), initial.sync_version);
+    let mut receiver = cache.watch_json("overflow".into(), "overflow".into(), initial.sync_version);
     let response = tokio::time::timeout(std::time::Duration::from_secs(1), receiver.recv())
         .await
         .unwrap()
@@ -293,7 +295,7 @@ async fn zero_cursor_overflow_reports_error_and_relist_recovers_all_resources() 
         response.err.as_deref(),
         Some(edgion_resources::WATCH_ERR_TOO_OLD_VERSION)
     );
-    assert!(response.events.is_empty(), "must not send an incomplete suffix");
+    assert!(response.data.is_empty(), "must not send an incomplete suffix");
     assert!(tokio::time::timeout(std::time::Duration::from_secs(1), receiver.recv())
         .await
         .expect("expired watch must terminate")
@@ -327,7 +329,7 @@ async fn waiting_zero_cursor_detects_overflow_after_notification() {
         .await
         .expect("the waiting watcher must observe the burst");
     let (_notification, scan) = ServerCache::prepare_watch_scan(&cache.store, &cache.notify, cursor);
-    assert_eq!(scan.unwrap_err(), edgion_resources::WATCH_ERR_TOO_OLD_VERSION);
+    assert_eq!(scan.err().as_deref(), Some(edgion_resources::WATCH_ERR_TOO_OLD_VERSION));
 }
 
 #[tokio::test]
@@ -336,20 +338,30 @@ async fn spawned_watchers_deliver_one_event_and_release_closed_receivers() {
     CacheEventDispatch::set_ready(&cache);
     let baseline_store_owners = Arc::strong_count(&cache.store);
     let baseline_notify_owners = Arc::strong_count(&cache.notify);
-    let mut first = cache.watch("first".into(), "first".into(), 0);
-    let mut second = cache.watch("second".into(), "second".into(), 0);
+    let mut first = cache.watch_json("first".into(), "first".into(), 0);
+    let mut second = cache.watch_json("second".into(), "second".into(), 0);
     let resource = make_resource("broadcast", 1);
     cache.apply_change(ResourceChange::EventAdd, resource.clone(), Some(1));
-    for receiver in [&mut first, &mut second] {
-        let response = tokio::time::timeout(std::time::Duration::from_secs(1), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(response.err.is_none());
-        assert_eq!(response.sync_version, 1);
-        assert_eq!(response.events.len(), 1);
-        assert_eq!(response.events[0].data, resource);
-    }
+    let (first_update, second_update) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        tokio::join!(first.recv(), second.recv())
+    })
+    .await
+    .expect("both subscribers must receive the update");
+    let first_update = first_update.unwrap();
+    let second_update = second_update.unwrap();
+    assert!(first_update.err.is_none() && second_update.err.is_none());
+    assert_eq!((first_update.sync_version, second_update.sync_version), (1, 1));
+    assert_eq!(first_update.data, second_update.data);
+    assert_eq!(
+        first_update.data.as_ptr(),
+        second_update.data.as_ptr(),
+        "both subscribers reuse the same JSON"
+    );
+    let events: serde_json::Value = serde_json::from_slice(&first_update.data).unwrap();
+    assert_eq!(
+        events,
+        serde_json::json!([{"type": "add", "sync_version": 1, "data": resource}])
+    );
     // No further event or generation change is needed to release either task.
     drop(first);
     drop(second);
@@ -362,4 +374,33 @@ async fn spawned_watchers_deliver_one_event_and_release_closed_receivers() {
     })
     .await
     .expect("closed receivers must release watcher-owned store and Notify handles");
+}
+
+#[tokio::test]
+async fn a_full_watch_queue_does_not_block_another_subscriber() {
+    let cache = ServerCache::<TestResource>::new(10);
+    CacheEventDispatch::set_ready(&cache);
+    let mut slow = cache.watch_json("slow".into(), "slow".into(), 0);
+    let mut fast = cache.watch_json("fast".into(), "fast".into(), 0);
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        cache.apply_change(ResourceChange::EventAdd, make_resource("first", 1), Some(1));
+        // Wait until the slow stream's only queue slot is occupied.
+        while slow.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(fast.recv().await.unwrap().sync_version, 1);
+        for version in 2..=4 {
+            cache.apply_change(
+                ResourceChange::EventUpdate,
+                make_resource("next", version),
+                Some(version),
+            );
+            let update = fast.recv().await.unwrap();
+            assert!(update.err.is_none());
+            assert_eq!(update.sync_version, version);
+        }
+        assert_eq!(slow.recv().await.unwrap().sync_version, 1);
+    })
+    .await
+    .expect("backpressure on a subscriber must leave other subscribers independent");
 }

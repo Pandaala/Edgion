@@ -2,18 +2,18 @@ use kube::{Resource, ResourceExt};
 use parking_lot::RwLock;
 use serde::Serialize;
 use std::sync::Arc;
-use std::time::SystemTime;
 use tokio::sync::futures::Notified;
 use tokio::sync::{mpsc, Notify};
 
 use super::store::EventStore;
-use super::types::{EventType, ListData, WatchClient, WatchResponse, WatcherEvent};
+use super::types::{EventType, ListData};
+use super::watch_batch::JsonWatchBatch;
 use crate::conf_mgr::sync_runtime::resource_version;
 use crate::conf_sync::conf_server::{WatchObj, WatchResponseSimple};
 use edgion_common::conf_sync::traits::{CacheEventDispatch, ResourceChange};
 use edgion_resources::ResourceMeta;
 
-type PreparedWatchScan<'a, T> = (Notified<'a>, Result<(u64, Option<Vec<WatcherEvent<T>>>), String>);
+type PreparedWatchScan<'a, T> = (Notified<'a>, Result<(u64, Option<JsonWatchBatch<T>>), String>);
 
 pub struct ServerCache<T: ResourceMeta + Resource + Send + Sync> {
     // wait for init complete
@@ -37,7 +37,7 @@ impl<T: ResourceMeta + Resource + Send + Sync> ServerCache<T> {
         // Broadcasts must be observable from before the scan, including before
         // the future is polled. Otherwise the last update can leave us asleep.
         let notified = notify.notified();
-        let result = store.read().get_events_from_sync_version(from_version);
+        let result = store.read().prepare_json_watch(from_version);
         (notified, result)
     }
 
@@ -50,16 +50,6 @@ impl<T: ResourceMeta + Resource + Send + Sync> ServerCache<T> {
             store: Arc::new(RwLock::new(EventStore::new(capacity as usize))),
             notify: Arc::new(Notify::new()),
         }
-    }
-
-    /// Get a clone of the shared notify for watchers
-    fn get_notify(&self) -> Arc<Notify> {
-        self.notify.clone()
-    }
-
-    /// Get a clone of the store for watchers
-    fn get_store(&self) -> Arc<RwLock<EventStore<T>>> {
-        self.store.clone()
     }
 
     pub fn is_ready(&self) -> bool {
@@ -99,138 +89,6 @@ impl<T: ResourceMeta + Resource + Send + Sync> ServerCache<T> {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-
-    /// Start a watcher task that listens for notifications and sends data
-    /// Only needs the store to access data
-    ///
-    /// The task will exit when:
-    /// - Receiver is dropped (detected via sender.closed())
-    /// - Store returns an error
-    /// - Events are lost (version jumped)
-    pub fn start_watcher_task(store: Arc<RwLock<EventStore<T>>>, notify: Arc<Notify>, watcher: WatchClient<T>)
-    where
-        T: Clone + Send + Sync + 'static,
-    {
-        tokio::spawn(async move {
-            let mut from_version = watcher.from_version;
-            let sender = watcher.sender;
-            let send_count = watcher.send_count;
-            let last_send_time = watcher.last_send_time;
-
-            loop {
-                let (notified, result) = Self::prepare_watch_scan(&store, &notify, from_version);
-
-                match result {
-                    Ok((current_version, maybe_events)) => match maybe_events {
-                        Some(events) if !events.is_empty() => {
-                            let response = WatchResponse::new(events, current_version);
-
-                            if sender.send(response).await.is_err() {
-                                tracing::info!("CenterCache receiver dropped, conf_client disconnected");
-                                break;
-                            }
-
-                            from_version = current_version;
-
-                            send_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            *last_send_time.write() = Some(SystemTime::now());
-                        }
-                        _ => {
-                            if current_version > from_version {
-                                // Version jumped but no events = events lost (likely due to server restart)
-                                // Send error to trigger client relist
-                                tracing::warn!(
-                                    client_id = %watcher.client_id,
-                                    from_version = from_version,
-                                    current_version = current_version,
-                                    "Events lost detected: version jumped without events, triggering client relist"
-                                );
-                                let response = WatchResponse::from_error(
-                                    edgion_resources::WATCH_ERR_EVENTS_LOST.to_string(),
-                                    current_version,
-                                );
-                                let _ = sender.send(response).await;
-                                break;
-                            } else {
-                                // Wait for notification OR receiver drop (via sender.closed())
-                                // This ensures the task exits when gRPC layer detects server_id change
-                                tokio::select! {
-                                    _ = notified => {
-                                        // New data may be available, continue loop
-                                    }
-                                    _ = sender.closed() => {
-                                        // Receiver dropped, exit task
-                                        tracing::debug!(
-                                            client_id = %watcher.client_id,
-                                            "Watcher task exiting: receiver dropped"
-                                        );
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    Err(err) => {
-                        tracing::error!(
-                            component = "cache_server",
-                            client_id = %watcher.client_id,
-                            error = %err,
-                            "Watcher error fetching events"
-                        );
-
-                        let response = WatchResponse::from_error(err.clone(), from_version);
-                        let _ = sender.send(response).await;
-                        break;
-                    }
-                }
-            }
-        });
-    }
-
-    /// Watch for changes starting from a specific version
-    /// Returns a receiver that continuously receives WatchResponse updates
-    ///
-    /// This method will automatically start a watcher task that:
-    /// 1. First checks if conf_client is behind and sends initial data
-    /// 2. Then loops waiting for notifications and sends updates
-    pub fn watch(&self, client_id: String, client_name: String, from_version: u64) -> mpsc::Receiver<WatchResponse<T>>
-    where
-        T: Clone + Send + Sync + 'static,
-    {
-        tracing::info!(
-            component = "cache_server",
-            client_id = %client_id,
-            client_name = %client_name,
-            from_version = from_version,
-            ready = *self.ready.read(),
-            "New watch request"
-        );
-        // Use bounded channel for data to provide backpressure
-        let (data_tx, data_rx) = mpsc::channel(1);
-
-        let notify = self.get_notify();
-        let store = self.get_store();
-
-        let watcher = WatchClient {
-            client_id: client_id.clone(),
-            client_name: client_name.clone(),
-            from_version,
-            sender: data_tx,
-            watch_start_time: SystemTime::now(),
-            send_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            last_send_time: Arc::new(parking_lot::RwLock::new(None)),
-        };
-
-        tracing::info!(
-            component = "cache_server",
-            client_id = %watcher.client_id,
-            "Watcher registered"
-        );
-
-        Self::start_watcher_task(store, notify, watcher);
-
-        data_rx
     }
 
     /// Add event to the circular queue.
@@ -301,47 +159,69 @@ where
         client_name: String,
         from_version: u64,
     ) -> mpsc::Receiver<WatchResponseSimple> {
-        let typed_rx = self.watch(client_id, client_name, from_version);
-
-        // Create a new channel for the simplified response
-        let (simple_tx, simple_rx) = mpsc::channel(1);
-
-        // Spawn a task to convert WatchResponse<T> to WatchResponseSimple
+        tracing::info!(
+            component = "cache_server",
+            client_id = %client_id,
+            client_name = %client_name,
+            from_version,
+            ready = *self.ready.read(),
+            "New watch request"
+        );
+        let (sender, receiver) = mpsc::channel(1);
+        let store = self.store.clone();
+        let notify = self.notify.clone();
         tokio::spawn(async move {
-            let mut typed_rx = typed_rx;
+            let mut from_version = from_version;
             loop {
-                tokio::select! {
-                    // Forward data from upstream
-                    response = typed_rx.recv() => {
-                        match response {
-                            Some(response) => {
-                                let simple_response = match response.err {
-                                    Some(err) => WatchResponseSimple::from_error(err, response.sync_version),
-                                    None => match serde_json::to_string(&response.events) {
-                                        Ok(json) => WatchResponseSimple::new(json, response.sync_version),
-                                        Err(e) => WatchResponseSimple::from_error(
-                                            format!("Serialization error: {}", e),
-                                            response.sync_version,
-                                        ),
-                                    },
-                                };
-
-                                if simple_tx.send(simple_response).await.is_err() {
-                                    break;
-                                }
-                            }
-                            None => break, // Upstream closed
+                let (notified, scan) = Self::prepare_watch_scan(&store, &notify, from_version);
+                let response = match scan {
+                    Ok((version, Some(batch))) => {
+                        let result = tokio::select! {
+                            _ = sender.closed() => break,
+                            result = batch.resolve() => result,
+                        };
+                        match result {
+                            Some(Ok(data)) => WatchResponseSimple::new(data, version),
+                            Some(Err(error)) => WatchResponseSimple::from_error(error, version),
+                            None => continue,
                         }
                     }
-                    // Exit when downstream receiver is dropped
-                    _ = simple_tx.closed() => {
+                    Ok((version, None)) if version > from_version => {
+                        tracing::warn!(
+                            client_id = %client_id,
+                            from_version,
+                            current_version = version,
+                            "Events lost detected: version jumped without events, triggering client relist"
+                        );
+                        let error = edgion_resources::WATCH_ERR_EVENTS_LOST.to_string();
+                        let _ = sender.send(WatchResponseSimple::from_error(error, version)).await;
                         break;
                     }
+                    Ok((_, None)) => {
+                        tokio::select! {
+                            _ = notified => continue,
+                            _ = sender.closed() => break,
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            component = "cache_server",
+                            client_id = %client_id,
+                            error = %error,
+                            "Watcher error fetching events"
+                        );
+                        let _ = sender.send(WatchResponseSimple::from_error(error, from_version)).await;
+                        break;
+                    }
+                };
+                let sent_version = response.sync_version;
+                if sender.send(response).await.is_err() {
+                    break;
                 }
+                from_version = sent_version;
             }
         });
-
-        simple_rx
+        receiver
     }
 
     fn is_ready(&self) -> bool {
