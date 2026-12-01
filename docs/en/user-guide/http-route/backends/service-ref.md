@@ -32,6 +32,15 @@ Endpoint membership comes from the EndpointSlice API (not the legacy single `End
 
 A Service change (such as a port rename) automatically triggers reprocessing of every route that references it, so dependent routes stay consistent.
 
+When a Pod joins a Service, the Gateway continues using the previous ready endpoints until
+it can publish the updated endpoint list and load-balancing state together. If the last
+ready endpoint is withdrawn, new ordinary HTTP selections return 503.
+
+In integration testing mode, the Gateway exposes `/api/v1/debug/store-stats`. In its response,
+`data.service_discovery.draining_backends` counts retired backend instances awaiting cleanup. LeastConn and EWMA track outstanding
+attempts on each instance. Several generations of the same Pod address can appear in this
+count while their attempts finish. The cleaner removes idle generations on its next sweep.
+
 ## Default Behavior
 
 ### `kind` field

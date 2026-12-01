@@ -190,7 +190,7 @@ pub struct AvailableServiceProjection {
     pub(crate) dns_lookup_family: Option<Result<DnsLookupFamily, &'static str>>,
     content_fingerprint: [u8; 32],
     pub membership_identity: u64,
-    pub runtime_cell: Arc<ServiceRuntimeCell>,
+    pub(crate) runtime_cell: Arc<ServiceRuntimeCell>,
     pub raw: Arc<LegacyRawProjection>,
     pub sections: Arc<BTreeMap<ServiceSectionKey, Arc<ServiceSectionOutcome>>>,
 }
@@ -218,22 +218,24 @@ impl AvailableServiceProjection {
     /// returned once. Different sections that share a socket stay separate.
     /// Invalid sections contribute nothing.
     pub fn canonical_probe_backends(&self) -> Arc<[Arc<LbBackend>]> {
-        let mut seen = HashSet::new();
-        let mut backends = Vec::new();
-        for section in unique_resolved_sections(&self.sections) {
-            for slot in section.all_slots.iter() {
-                let Some(identity) = slot.backend.runtime_identity() else {
-                    continue;
-                };
-                if seen.insert(Arc::as_ptr(identity)) {
-                    backends.push(Arc::clone(&slot.backend));
-                }
-            }
-        }
-        backends.into()
+        canonical_backend_slots(&self.sections)
+            .map(|(backend, _)| Arc::clone(backend))
+            .collect()
     }
 }
 
+// Sections own fresh wrappers for every slot, including same-socket slots
+// in different sections. Number/name aliases are collapsed by section identity.
+fn canonical_backend_slots(
+    sections: &BTreeMap<ServiceSectionKey, Arc<ServiceSectionOutcome>>,
+) -> impl Iterator<Item = (&Arc<LbBackend>, &Arc<EndpointRuntimeIdentity>)> {
+    unique_resolved_sections(sections)
+        .into_iter()
+        .flat_map(|section| section.all_slots.iter())
+        .filter_map(|slot| Some((&slot.backend, slot.backend.runtime_identity()?)))
+}
+
+#[derive(Clone)]
 pub enum ServicePublishedState {
     Available(Arc<AvailableServiceProjection>),
     Unavailable(ServiceUnavailableReason),
@@ -301,10 +303,17 @@ impl ServiceSelectorGeneration {
             Some(ServicePublishedState::Unavailable(_)) | None => None,
         }
     }
+
+    pub(crate) fn active_projection(
+        &self,
+        key: &str,
+    ) -> Option<(Arc<AvailableServiceProjection>, Arc<ServiceRuntimeSnapshot>)> {
+        let service = self.available(key)?;
+        Some((Arc::clone(service), service.runtime_cell.snapshot()))
+    }
 }
 
 pub struct ServiceRuntimeSnapshot {
-    pub membership_identity: Option<u64>,
     pub entries: Arc<HashMap<EndpointRuntimeIdentity, Arc<EndpointRuntimeState>>>,
     pub health_policy_present: bool,
     pub outlier_policy_present: bool,
@@ -313,27 +322,18 @@ pub struct ServiceRuntimeSnapshot {
 }
 
 impl ServiceRuntimeSnapshot {
-    fn inactive() -> Self {
-        Self {
-            membership_identity: None,
-            entries: Arc::new(HashMap::new()),
-            health_policy_present: false,
-            outlier_policy_present: false,
-            degrade_threshold: 0,
-            degrade_selections: None,
-        }
-    }
-
     /// Metric ownership follows the Service snapshots, not individual requests
     /// or sections. Keep a registered handle across policy/membership changes;
     /// historical selection events are never reset when capability is removed.
-    fn with_degrade_counter(mut self, service_key: &str, previous: &Self) -> Self {
-        self.degrade_selections = previous.degrade_selections.clone().or_else(|| {
-            // An in-flight request may retain a nonzero override even when the
-            // live threshold is zero. Prepare its counter on publication too.
-            (self.health_policy_present || self.outlier_policy_present)
-                .then(|| crate::observe::metrics::GatewayMetrics::lb_degrade_selections(service_key))
-        });
+    fn with_degrade_counter(mut self, service_key: &str, previous: Option<&Self>) -> Self {
+        self.degrade_selections = previous
+            .and_then(|snapshot| snapshot.degrade_selections.clone())
+            .or_else(|| {
+                // An in-flight request may retain a nonzero override even when the
+                // live threshold is zero. Prepare its counter on publication too.
+                (self.health_policy_present || self.outlier_policy_present)
+                    .then(|| crate::observe::metrics::GatewayMetrics::lb_degrade_selections(service_key))
+            });
         self
     }
 }
@@ -344,11 +344,8 @@ pub struct EndpointRuntimeState {
     completion_lock: Mutex<EndpointCompletionState>,
     attached: AtomicBool,
     health_eligible: AtomicBool,
-    frozen_health_eligible: AtomicBool,
     outlier_ejected: AtomicBool,
-    frozen_outlier_ejected: AtomicBool,
     outlier_until_millis: std::sync::atomic::AtomicU64,
-    gauge_accounted: AtomicBool,
     ejected_metric: edgion_common::observe::metrics_facade::GaugeContribution,
     passive_outlier: ArcSwapOption<crate::backends::outlier_detection::PassiveEjectionState>,
 }
@@ -391,28 +388,21 @@ impl EndpointRuntimeState {
             }),
             attached: AtomicBool::new(true),
             health_eligible: AtomicBool::new(true),
-            frozen_health_eligible: AtomicBool::new(true),
             outlier_ejected: AtomicBool::new(false),
-            frozen_outlier_ejected: AtomicBool::new(false),
             outlier_until_millis: std::sync::atomic::AtomicU64::new(0),
-            gauge_accounted: AtomicBool::new(false),
             passive_outlier: ArcSwapOption::const_empty(),
         }
     }
 
     #[inline]
     pub fn health_eligible(&self) -> bool {
-        if self.attached.load(Ordering::Acquire) {
-            self.health_eligible.load(Ordering::Acquire)
-        } else {
-            self.frozen_health_eligible.load(Ordering::Acquire)
-        }
+        self.health_eligible.load(Ordering::Acquire)
     }
 
     #[inline]
     pub fn outlier_ejected(&self) -> bool {
         if !self.attached.load(Ordering::Acquire) {
-            return self.frozen_outlier_ejected.load(Ordering::Acquire);
+            return self.outlier_ejected.load(Ordering::Acquire);
         }
         let until = self.outlier_until_millis.load(Ordering::Acquire);
         if !self.outlier_ejected.load(Ordering::Acquire) || until == 0 || runtime_now_millis() < until {
@@ -424,15 +414,28 @@ impl EndpointRuntimeState {
         // percent-arbitration view cross the cooldown boundary together.
         let _completion = self.completion_lock.lock();
         let until = self.outlier_until_millis.load(Ordering::Acquire);
-        if !self.attached.load(Ordering::Acquire)
-            || !self.outlier_ejected.load(Ordering::Acquire)
-            || until == 0
-            || runtime_now_millis() < until
-        {
+        if !self.attached.load(Ordering::Acquire) {
             return self.outlier_ejected.load(Ordering::Acquire);
         }
-        if let Some(passive) = self.passive_outlier.load().as_ref() {
-            passive.expire_legacy_ejection();
+        if !self.outlier_ejected.load(Ordering::Acquire) || until == 0 || runtime_now_millis() < until {
+            return self.outlier_ejected.load(Ordering::Acquire);
+        }
+        self.reconcile_outlier_locked()
+    }
+
+    // The copied millisecond deadline is a fast-path hint. The passive
+    // deadline owns both the live decision and its ejection-cap reservation.
+    fn reconcile_outlier_locked(&self) -> bool {
+        if !self.outlier_ejected.load(Ordering::Acquire) {
+            return false;
+        }
+        if self
+            .passive_outlier
+            .load()
+            .as_ref()
+            .is_some_and(|passive| passive.legacy_ejection_status().0)
+        {
+            return true;
         }
         self.clear_outlier_ejected();
         false
@@ -466,37 +469,27 @@ impl EndpointRuntimeState {
         self.passive_outlier.store(Some(passive));
         self.outlier_until_millis.store(until, Ordering::Release);
         self.outlier_ejected.store(true, Ordering::Release);
+        self.ejected_metric.set(1.);
     }
 
-    pub(crate) fn clear_outlier_ejected(&self) -> bool {
+    pub(crate) fn clear_outlier_ejected(&self) {
         self.outlier_until_millis.store(0, Ordering::Release);
         self.passive_outlier.store(None);
-        let was_ejected = self.outlier_ejected.swap(false, Ordering::AcqRel);
-        if was_ejected && self.gauge_accounted.swap(false, Ordering::AcqRel) {
+        if self.outlier_ejected.swap(false, Ordering::AcqRel) {
             self.ejected_metric.set(0.);
         }
-        was_ejected
     }
 
-    pub(crate) fn set_gauge_accounted(&self, accounted: bool) {
-        self.gauge_accounted.store(accounted, Ordering::Release);
-        self.ejected_metric.set(if accounted { 1. } else { 0. });
-    }
-
-    fn settle_detached_gauge(&self) -> bool {
-        let was_accounted = self.gauge_accounted.swap(false, Ordering::AcqRel);
-        if was_accounted {
+    fn settle_detached_gauge(&self) {
+        if self.outlier_ejected.load(Ordering::Acquire) {
             self.ejected_metric.clear();
         }
-        was_accounted
     }
 
     fn freeze_detached(&self) {
-        let health = self.health_eligible.load(Ordering::Acquire);
-        let until = self.outlier_until_millis.load(Ordering::Acquire);
-        let outlier = self.outlier_ejected.load(Ordering::Acquire) && (until == 0 || runtime_now_millis() < until);
-        self.frozen_health_eligible.store(health, Ordering::Release);
-        self.frozen_outlier_ejected.store(outlier, Ordering::Release);
+        // The completion lock fences the last write. Retained selections read
+        // these same eligibility flags after detachment.
+        self.reconcile_outlier_locked();
         self.attached.store(false, Ordering::Release);
     }
 }
@@ -506,16 +499,21 @@ fn runtime_now_millis() -> u64 {
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Policy snapshots and sticky entries for exactly one immutable Service projection.
 pub struct ServiceRuntimeCell {
-    pub active: ArcSwap<ServiceRuntimeSnapshot>,
-    pub sp: ArcSwap<BTreeMap<ServiceSectionKey, Arc<crate::lb::runtime_state::SpAffinitySnapshot>>>,
-    pub sp_build_lock: Mutex<()>,
+    active: ArcSwap<ServiceRuntimeSnapshot>,
+    pub(crate) sp: ArcSwap<BTreeMap<ServiceSectionKey, Arc<HashMap<String, SocketAddr>>>>,
+    pub(crate) sp_build_lock: Mutex<()>,
 }
 
 impl ServiceRuntimeCell {
-    fn new() -> Self {
+    pub(crate) fn snapshot(&self) -> Arc<ServiceRuntimeSnapshot> {
+        self.active.load_full()
+    }
+
+    fn new(snapshot: ServiceRuntimeSnapshot) -> Self {
         Self {
-            active: ArcSwap::from_pointee(ServiceRuntimeSnapshot::inactive()),
+            active: ArcSwap::from_pointee(snapshot),
             sp: ArcSwap::from_pointee(BTreeMap::new()),
             sp_build_lock: Mutex::new(()),
         }
@@ -611,7 +609,6 @@ impl Default for CoordinatorState {
 pub struct ServiceDiscoveryCoordinator {
     state: Mutex<CoordinatorState>,
     published: ArcSwap<ServiceSelectorGeneration>,
-    runtime_cells: DashMap<String, Arc<ServiceRuntimeCell>>,
     health_policies: DashMap<String, Arc<HealthPolicyIdentity>>,
     outlier_policies: DashMap<String, Arc<OutlierPolicyIdentity>>,
     #[cfg(test)]
@@ -630,7 +627,6 @@ impl ServiceDiscoveryCoordinator {
         Self {
             state: Mutex::new(CoordinatorState::default()),
             published: ArcSwap::from_pointee(ServiceSelectorGeneration::empty()),
-            runtime_cells: DashMap::new(),
             health_policies: DashMap::new(),
             outlier_policies: DashMap::new(),
             #[cfg(test)]
@@ -643,10 +639,11 @@ impl ServiceDiscoveryCoordinator {
         self.published.load_full()
     }
 
-    pub fn runtime_cell(&self, service_key: &str) -> Option<Arc<ServiceRuntimeCell>> {
-        self.runtime_cells
-            .get(service_key)
-            .map(|entry| Arc::clone(entry.value()))
+    pub(crate) fn runtime_cell(&self, service_key: &str) -> Option<Arc<ServiceRuntimeCell>> {
+        self.published
+            .load()
+            .available(service_key)
+            .map(|service| Arc::clone(&service.runtime_cell))
     }
 
     /// Collect one bounded administrative view from one loaded generation.
@@ -672,10 +669,7 @@ impl ServiceDiscoveryCoordinator {
             let ServicePublishedState::Available(service) = published else {
                 continue;
             };
-            let runtime = service.runtime_cell.active.load_full();
-            if runtime.membership_identity != Some(service.membership_identity) {
-                continue;
-            }
+            let runtime = service.runtime_cell.snapshot();
             stats.active_runtime_services += 1;
             stats.active_runtime_endpoints += runtime.entries.len();
             stats.sticky_runtime_services += usize::from(!service.runtime_cell.sp.load_full().is_empty());
@@ -701,14 +695,13 @@ impl ServiceDiscoveryCoordinator {
     ) {
         cell.active.store(Arc::new(
             ServiceRuntimeSnapshot {
-                membership_identity: active.membership_identity,
                 entries: Arc::clone(&active.entries),
                 health_policy_present,
                 outlier_policy_present,
                 degrade_threshold,
                 degrade_selections: None,
             }
-            .with_degrade_counter(service_key, active),
+            .with_degrade_counter(service_key, Some(active)),
         ));
     }
 
@@ -725,32 +718,22 @@ impl ServiceDiscoveryCoordinator {
         let Some(cell) = self.runtime_cell(service_key) else {
             return;
         };
-        let active = cell.active.load_full();
+        let active = cell.snapshot();
         for state in active.entries.values() {
             let mut completion = state.completion_lock.lock();
-            let current = cell.active.load_full();
-            if current
-                .entries
-                .get(state.identity.as_ref())
-                .is_some_and(|candidate| Arc::ptr_eq(candidate, state))
-            {
-                completion.health_policy = policy.clone();
-                completion.consecutive_health_successes = 0;
-                completion.consecutive_health_failures = 0;
-                state.set_health_eligible(true);
-            }
+            completion.health_policy = policy.clone();
+            completion.consecutive_health_successes = 0;
+            completion.consecutive_health_failures = 0;
+            state.set_health_eligible(true);
         }
-        let current = cell.active.load_full();
-        if Arc::ptr_eq(&active, &current) {
-            Self::publish_policy_snapshot(
-                service_key,
-                &cell,
-                &active,
-                policy.is_some(),
-                active.outlier_policy_present,
-                active.degrade_threshold,
-            );
-        }
+        Self::publish_policy_snapshot(
+            service_key,
+            &cell,
+            &active,
+            policy.is_some(),
+            active.outlier_policy_present,
+            active.degrade_threshold,
+        );
     }
 
     pub(crate) fn set_outlier_policy(&self, service_key: &str, policy: Option<Arc<OutlierPolicyIdentity>>) {
@@ -767,30 +750,20 @@ impl ServiceDiscoveryCoordinator {
         let Some(cell) = self.runtime_cell(service_key) else {
             return;
         };
-        let active = cell.active.load_full();
+        let active = cell.snapshot();
         for state in active.entries.values() {
             let mut completion = state.completion_lock.lock();
-            let current = cell.active.load_full();
-            if current
-                .entries
-                .get(state.identity.as_ref())
-                .is_some_and(|candidate| Arc::ptr_eq(candidate, state))
-            {
-                completion.outlier_policy = policy.clone();
-                state.clear_outlier_ejected();
-            }
+            completion.outlier_policy = policy.clone();
+            state.clear_outlier_ejected();
         }
-        let current = cell.active.load_full();
-        if Arc::ptr_eq(&active, &current) {
-            Self::publish_policy_snapshot(
-                service_key,
-                &cell,
-                &active,
-                active.health_policy_present,
-                policy.is_some(),
-                active.degrade_threshold,
-            );
-        }
+        Self::publish_policy_snapshot(
+            service_key,
+            &cell,
+            &active,
+            active.health_policy_present,
+            policy.is_some(),
+            active.degrade_threshold,
+        );
     }
 
     fn refresh_degrade_threshold_locked(
@@ -803,10 +776,7 @@ impl ServiceDiscoveryCoordinator {
             return;
         };
         let cell = &service.runtime_cell;
-        let active = cell.active.load_full();
-        if active.membership_identity != Some(service.membership_identity) {
-            return;
-        }
+        let active = cell.snapshot();
         let degrade_threshold = resolve();
         Self::publish_policy_snapshot(
             service_key,
@@ -913,22 +883,16 @@ impl ServiceDiscoveryCoordinator {
         apply: impl FnOnce(&EndpointRuntimeState, &mut EndpointCompletionState, usize) -> R,
     ) -> Option<R> {
         let generation = self.load_generation();
-        let cell = &generation.available(service_key)?.runtime_cell;
-        let active = cell.active.load_full();
-        if active.membership_identity != Some(membership_identity) {
+        let service = generation.available(service_key)?;
+        if service.membership_identity != membership_identity {
             return None;
         }
+        let active = service.runtime_cell.snapshot();
         let state = active.entries.get(endpoint_identity)?;
-        if state.identity.as_ref() != endpoint_identity {
-            return None;
-        }
         let mut completion = state.completion_lock.lock();
-        let current = cell.active.load_full();
-        if current.membership_identity != Some(membership_identity) {
-            return None;
-        }
-        let current_state = current.entries.get(endpoint_identity)?;
-        if !Arc::ptr_eq(current_state, state) || current_state.identity.as_ref() != endpoint_identity {
+        // Retirement freezes the endpoint under this same lock before the
+        // replacement becomes visible. This also guards a retained old generation.
+        if !state.attached.load(Ordering::Acquire) {
             return None;
         }
         #[cfg(test)]
@@ -936,7 +900,7 @@ impl ServiceDiscoveryCoordinator {
             reached.wait();
             resume.wait();
         }
-        Some(apply(state, &mut completion, current.entries.len()))
+        Some(apply(state, &mut completion, active.entries.len()))
     }
 
     pub fn replace_services(&self, data: &HashMap<String, Arc<Service>>) {
@@ -1103,7 +1067,11 @@ impl ServiceDiscoveryCoordinator {
         }
 
         let current = self.published.load_full();
-        let mut services = clone_published_map(&current.services);
+        let mut services: HashMap<_, _> = current
+            .services
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
         let mut sorted: Vec<String> = affected.into_iter().collect();
         sorted.sort();
 
@@ -1143,27 +1111,12 @@ impl ServiceDiscoveryCoordinator {
         let allocations_available = !allocation_failed;
         let mut changed = Vec::new();
         for key in &sorted {
-            let runtime_cell = match services.get(key) {
-                Some(ServicePublishedState::Available(old)) => Some(Arc::clone(&old.runtime_cell)),
-                Some(ServicePublishedState::Unavailable(_)) | None
-                    if allocations_available && service_sources_are_identified(key, &staged) =>
-                {
-                    Some(
-                        self.runtime_cells
-                            .entry(key.clone())
-                            .or_insert_with(|| Arc::new(ServiceRuntimeCell::new()))
-                            .clone(),
-                    )
-                }
-                Some(ServicePublishedState::Unavailable(_)) | None => None,
-            };
-            let next = build_service_projection(
+            let next = self.build_service_projection(
                 key,
                 &staged,
                 services.get(key),
                 allocations_available,
                 &mut projection_epoch_values,
-                runtime_cell,
             );
             let differs = !published_state_semantically_equal(services.get(key), next.as_ref());
             match next {
@@ -1195,94 +1148,147 @@ impl ServiceDiscoveryCoordinator {
         }
 
         let next = Arc::new(ServiceSelectorGeneration { services, stats });
-        // Publication precedes per-Service activation. Until a Service's cell
-        // is activated, selectors see a membership mismatch and return no
-        // backends (fail-closed 503), never a stale membership.
-        self.published.store(next.clone());
-
+        // Old selections stay readable throughout retirement, while completed
+        // freezes fence all writes before one joint membership publication.
         for key in changed {
-            self.activate_service(key, next.available(key));
+            if let Some(old) = current.available(key) {
+                let runtime = old.runtime_cell.snapshot();
+                for endpoint in runtime.entries.values() {
+                    let _completion = endpoint.completion_lock.lock();
+                    endpoint.freeze_detached();
+                }
+                // Live siblings can still arbitrate against the Service-wide
+                // ejection cap until their own writes have been fenced.
+                for endpoint in runtime.entries.values() {
+                    crate::backends::get_outlier_detection_store().remove_runtime_identity(&endpoint.identity);
+                    endpoint.backend.retire();
+                    endpoint.settle_detached_gauge();
+                }
+            }
         }
+        self.published.store(next);
     }
 
-    fn activate_service(&self, service_key: &str, projection: Option<&Arc<AvailableServiceProjection>>) {
-        let cell = projection
-            .map(|projection| Arc::clone(&projection.runtime_cell))
-            .or_else(|| self.runtime_cell(service_key))
-            .unwrap_or_else(|| Arc::new(ServiceRuntimeCell::new()));
-        let old_active = cell.active.load_full();
-        cell.active.store(Arc::new(ServiceRuntimeSnapshot::inactive()));
+    fn build_service_projection(
+        &self,
+        service_key: &str,
+        state: &CoordinatorState,
+        old: Option<&ServicePublishedState>,
+        allocations_available: bool,
+        epochs: &mut impl Iterator<Item = u64>,
+    ) -> Option<ServicePublishedState> {
+        let Some(service_record) = state.services.get(service_key) else {
+            let has_slices = state.endpoint_slices.by_service.contains_key(service_key);
+            return has_slices.then_some(ServicePublishedState::Unavailable(
+                ServiceUnavailableReason::MissingService,
+            ));
+        };
+        if service_record.identity.is_none() {
+            return Some(ServicePublishedState::Unavailable(
+                ServiceUnavailableReason::InvalidEpoch,
+            ));
+        }
 
-        match projection {
-            Some(projection) => {
-                let health_policy = self
-                    .health_policies
-                    .get(service_key)
-                    .map(|entry| Arc::clone(entry.value()));
-                let outlier_policy = self
-                    .outlier_policies
-                    .get(service_key)
-                    .map(|entry| Arc::clone(entry.value()));
-                let probe_backends = projection.canonical_probe_backends();
-                let mut entries = HashMap::with_capacity(probe_backends.len());
-                for backend in probe_backends.iter() {
-                    let Some(identity) = backend.runtime_identity().cloned() else {
-                        continue;
-                    };
-                    let runtime = Arc::new(EndpointRuntimeState::fresh(
-                        Arc::clone(&identity),
-                        Arc::clone(backend),
-                        health_policy.clone(),
-                        outlier_policy.clone(),
-                    ));
-                    entries.insert(identity.as_ref().clone(), runtime);
-                }
-                for old in old_active.entries.values() {
-                    let _completion = old.completion_lock.lock();
-                    old.freeze_detached();
-                    crate::backends::get_outlier_detection_store().remove_runtime_identity(old.identity.as_ref());
-                    let address = &old.backend.inner().addr;
-                    if old.backend.owned_conn() > 0 {
-                        crate::lb::runtime_state::begin_draining(service_key, address, Arc::clone(&old.backend));
-                    } else {
-                        crate::lb::runtime_state::remove_backend_exact(service_key, address, &old.backend);
-                    }
-                    old.settle_detached_gauge();
-                }
-                cell.active.store(Arc::new(
-                    ServiceRuntimeSnapshot {
-                        membership_identity: Some(projection.membership_identity),
-                        entries: Arc::new(entries),
-                        health_policy_present: health_policy.is_some(),
-                        outlier_policy_present: outlier_policy.is_some(),
-                        degrade_threshold: crate::backends::degrade_threshold::resolve_degrade_threshold(service_key),
-                        degrade_selections: None,
-                    }
-                    .with_degrade_counter(service_key, &old_active),
-                ));
-                let _guard = cell.sp_build_lock.lock();
-                cell.sp.store(Arc::new(BTreeMap::new()));
-            }
-            None => {
-                for old in old_active.entries.values() {
-                    let _completion = old.completion_lock.lock();
-                    old.freeze_detached();
-                    crate::backends::get_outlier_detection_store().remove_runtime_identity(old.identity.as_ref());
-                    let address = &old.backend.inner().addr;
-                    if old.backend.owned_conn() > 0 {
-                        crate::lb::runtime_state::begin_draining(service_key, address, Arc::clone(&old.backend));
-                    } else {
-                        crate::lb::runtime_state::remove_backend_exact(service_key, address, &old.backend);
-                    }
-                    old.settle_detached_gauge();
-                }
-                let _guard = cell.sp_build_lock.lock();
-                cell.sp.store(Arc::new(BTreeMap::new()));
-                drop(_guard);
-                self.runtime_cells
-                    .remove_if(service_key, |_, current| Arc::ptr_eq(current, &cell));
+        let slices = admitted_service_slices(state, service_key, &service_record.resource);
+        if slices.iter().any(|(_, slice)| slice.identity.is_none()) {
+            return Some(ServicePublishedState::Unavailable(
+                ServiceUnavailableReason::InvalidEpoch,
+            ));
+        }
+
+        let geometry = normalize_sections(service_record, &slices);
+        let content_fingerprint = service_content_fingerprint(service_record, &slices, &geometry);
+        if let Some(ServicePublishedState::Available(old)) = old {
+            if old.content_fingerprint == content_fingerprint {
+                return Some(ServicePublishedState::Available(Arc::clone(old)));
             }
         }
+        if !allocations_available {
+            return Some(ServicePublishedState::Unavailable(
+                ServiceUnavailableReason::InvalidEpoch,
+            ));
+        }
+        let membership_identity = projection_membership_identity(&geometry);
+        let Some(sections) = materialize_sections(service_key, membership_identity, geometry, old, epochs) else {
+            return Some(ServicePublishedState::Unavailable(
+                ServiceUnavailableReason::InvalidEpoch,
+            ));
+        };
+        let cell = self.prepare_runtime(service_key, &sections, old);
+        let raw = Arc::new(LegacyRawProjection {
+            service: Arc::clone(&service_record.resource),
+            endpoint_slices: slices
+                .iter()
+                .map(|(_, slice)| Arc::clone(&slice.resource))
+                .collect::<Vec<_>>()
+                .into(),
+        });
+        let dns_lookup_family = service_lookup_family(&service_record.resource);
+        if let Some(Err(error)) = dns_lookup_family {
+            tracing::warn!(
+                component = "service_discovery",
+                service = service_key,
+                error,
+                "Invalid DNS family annotation; ExternalName endpoints are unavailable"
+            );
+        }
+        Some(ServicePublishedState::Available(Arc::new(AvailableServiceProjection {
+            dns_lookup_family,
+            dns_resolution_mode: DnsResolutionMode::from_annotation(
+                raw.service
+                    .metadata
+                    .annotations
+                    .as_ref()
+                    .and_then(|annotations| annotations.get(DNS_RESOLUTION_MODE))
+                    .map(String::as_str),
+            ),
+            content_fingerprint,
+            membership_identity,
+            runtime_cell: Arc::new(cell),
+            raw,
+            sections: Arc::new(sections),
+        })))
+    }
+
+    fn prepare_runtime(
+        &self,
+        service_key: &str,
+        sections: &BTreeMap<ServiceSectionKey, Arc<ServiceSectionOutcome>>,
+        old: Option<&ServicePublishedState>,
+    ) -> ServiceRuntimeCell {
+        let health = self
+            .health_policies
+            .get(service_key)
+            .map(|entry| Arc::clone(entry.value()));
+        let outlier = self
+            .outlier_policies
+            .get(service_key)
+            .map(|entry| Arc::clone(entry.value()));
+        let entries = canonical_backend_slots(sections)
+            .map(|(backend, identity)| {
+                let state = EndpointRuntimeState::fresh(
+                    Arc::clone(identity),
+                    Arc::clone(backend),
+                    health.clone(),
+                    outlier.clone(),
+                );
+                (identity.as_ref().clone(), Arc::new(state))
+            })
+            .collect();
+        let previous = match old {
+            Some(ServicePublishedState::Available(old)) => Some(old.runtime_cell.snapshot()),
+            _ => None,
+        };
+        ServiceRuntimeCell::new(
+            ServiceRuntimeSnapshot {
+                entries: Arc::new(entries),
+                health_policy_present: health.is_some(),
+                outlier_policy_present: outlier.is_some(),
+                degrade_threshold: crate::backends::degrade_threshold::resolve_degrade_threshold(service_key),
+                degrade_selections: None,
+            }
+            .with_degrade_counter(service_key, previous.as_deref()),
+        )
     }
 
     #[cfg(test)]
@@ -1302,19 +1308,6 @@ impl Default for ServiceDiscoveryCoordinator {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn clone_published_map(input: &HashMap<String, ServicePublishedState>) -> HashMap<String, ServicePublishedState> {
-    input
-        .iter()
-        .map(|(key, state)| {
-            let state = match state {
-                ServicePublishedState::Available(value) => ServicePublishedState::Available(Arc::clone(value)),
-                ServicePublishedState::Unavailable(reason) => ServicePublishedState::Unavailable(reason.clone()),
-            };
-            (key.clone(), state)
-        })
-        .collect()
 }
 
 fn source_identity_is_same_live<T>(record: &LiveSourceRecord<T>, uid: Option<&str>) -> bool {
@@ -1593,97 +1586,6 @@ fn admitted_service_slices<'a>(
         .collect();
     slices.sort_by(|left, right| left.0.cmp(right.0));
     slices
-}
-
-fn build_service_projection(
-    service_key: &str,
-    state: &CoordinatorState,
-    old: Option<&ServicePublishedState>,
-    allocations_available: bool,
-    epochs: &mut impl Iterator<Item = u64>,
-    runtime_cell: Option<Arc<ServiceRuntimeCell>>,
-) -> Option<ServicePublishedState> {
-    let Some(service_record) = state.services.get(service_key) else {
-        let has_slices = state.endpoint_slices.by_service.contains_key(service_key);
-        return has_slices.then_some(ServicePublishedState::Unavailable(
-            ServiceUnavailableReason::MissingService,
-        ));
-    };
-    if service_record.identity.is_none() {
-        return Some(ServicePublishedState::Unavailable(
-            ServiceUnavailableReason::InvalidEpoch,
-        ));
-    }
-
-    let slices = admitted_service_slices(state, service_key, &service_record.resource);
-    if slices.iter().any(|(_, slice)| slice.identity.is_none()) {
-        return Some(ServicePublishedState::Unavailable(
-            ServiceUnavailableReason::InvalidEpoch,
-        ));
-    }
-
-    let geometry = normalize_sections(service_record, &slices);
-    let content_fingerprint = service_content_fingerprint(service_record, &slices, &geometry);
-    if let Some(ServicePublishedState::Available(old)) = old {
-        if old.content_fingerprint == content_fingerprint {
-            return Some(ServicePublishedState::Available(Arc::clone(old)));
-        }
-    }
-    if !allocations_available {
-        return Some(ServicePublishedState::Unavailable(
-            ServiceUnavailableReason::InvalidEpoch,
-        ));
-    }
-    let membership_identity = projection_membership_identity(&geometry);
-    let Some(sections) = materialize_sections(service_key, membership_identity, geometry, old, epochs) else {
-        return Some(ServicePublishedState::Unavailable(
-            ServiceUnavailableReason::InvalidEpoch,
-        ));
-    };
-    let raw = Arc::new(LegacyRawProjection {
-        service: Arc::clone(&service_record.resource),
-        endpoint_slices: slices
-            .iter()
-            .map(|(_, slice)| Arc::clone(&slice.resource))
-            .collect::<Vec<_>>()
-            .into(),
-    });
-    let dns_lookup_family = service_lookup_family(&service_record.resource);
-    if let Some(Err(error)) = dns_lookup_family {
-        tracing::warn!(
-            component = "service_discovery",
-            service = service_key,
-            error,
-            "Invalid DNS family annotation; ExternalName endpoints are unavailable"
-        );
-    }
-    Some(ServicePublishedState::Available(Arc::new(AvailableServiceProjection {
-        dns_lookup_family,
-        dns_resolution_mode: DnsResolutionMode::from_annotation(
-            raw.service
-                .metadata
-                .annotations
-                .as_ref()
-                .and_then(|annotations| annotations.get(DNS_RESOLUTION_MODE))
-                .map(String::as_str),
-        ),
-        content_fingerprint,
-        membership_identity,
-        runtime_cell: runtime_cell.expect("identified service projection has a runtime cell"),
-        raw,
-        sections: Arc::new(sections),
-    })))
-}
-
-fn service_sources_are_identified(service_key: &str, state: &CoordinatorState) -> bool {
-    state
-        .services
-        .get(service_key)
-        .is_some_and(|service| service.identity.is_some())
-        && state
-            .endpoint_slices
-            .keys_for_service(service_key)
-            .all(|key| state.endpoint_slices.by_key[key].identity.is_some())
 }
 
 fn projection_epoch_requirement(

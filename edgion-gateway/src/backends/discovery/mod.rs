@@ -7,8 +7,8 @@ pub mod services;
 pub use coordinator::{
     get_service_discovery_coordinator, AvailableServiceProjection, LegacyRawProjection, ResolvedBackendSlot,
     ResolvedServiceSection, ServiceDiscoveryCoordinator, ServiceDiscoveryStatsSnapshot, ServicePublishedState,
-    ServiceRuntimeCell, ServiceRuntimeSnapshot, ServiceSectionInvalid, ServiceSectionKey, ServiceSectionOutcome,
-    ServiceSelectorGeneration, ServiceUnavailableReason,
+    ServiceRuntimeSnapshot, ServiceSectionInvalid, ServiceSectionKey, ServiceSectionOutcome, ServiceSelectorGeneration,
+    ServiceUnavailableReason,
 };
 pub(crate) use coordinator::{HealthPolicyIdentity, OutlierPolicyIdentity};
 pub use dns_cache::{upstream_dns_cache, DEFAULT_DNS_CACHE_TTL};

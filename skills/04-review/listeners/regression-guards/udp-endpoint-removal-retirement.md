@@ -38,7 +38,7 @@ Envoy's UDP proxy removes sessions for removed hosts for the same reason.
 
 The check reads the published geometry (`ServiceSelectorGeneration`), the same
 source `select_service_endpoint` uses for new sessions, not the runtime health
-cell, so a transient runtime/membership mismatch does not retire sessions. The
+cell, so health or policy changes alone do not retire sessions. The
 per-packet fast path is unchanged; the added work is one generation load and one
 map lookup plus binary search per session every 10 s, outside the datagram path.
 The pinned key costs one string allocation per new session.

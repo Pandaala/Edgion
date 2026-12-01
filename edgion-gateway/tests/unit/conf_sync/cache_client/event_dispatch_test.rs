@@ -121,23 +121,23 @@ fn compressed_watch_recreation_retires_uidless_discovery_sources() {
     coordinator.set_health_policy(service_key, Some(Arc::clone(&policy)));
     let check_recreation = |watch: &dyn Fn(&[&str], u64)| {
         let cell = coordinator.runtime_cell(service_key).unwrap();
-        let before = cell.active.load_full();
+        let before = cell.snapshot();
         let old = before.entries.values().next().unwrap();
-        let old_membership = before.membership_identity.unwrap();
+        let old_membership = old.backend.runtime_membership_identity().unwrap();
         assert!(coordinator.record_health_completion(&policy, old_membership, &old.identity, false, 1, 1));
         watch(&["update"], 2);
-        assert!(Arc::ptr_eq(&before, &cell.active.load_full()));
+        assert!(Arc::ptr_eq(&cell, &coordinator.runtime_cell(service_key).unwrap()));
         assert!(!old.health_eligible());
 
         watch(&["delete", "update"], 3);
-        let after = cell.active.load_full();
+        let after = coordinator.runtime_cell(service_key).unwrap().snapshot();
         let current = after.entries.values().next().unwrap();
         assert_ne!(old.identity, current.identity);
         assert!(current.health_eligible());
         assert!(!coordinator.record_health_completion(&policy, old_membership, &old.identity, false, 1, 1));
         assert!(coordinator.record_health_completion(
             &policy,
-            after.membership_identity.unwrap(),
+            current.backend.runtime_membership_identity().unwrap(),
             &current.identity,
             false,
             1,
@@ -152,8 +152,7 @@ fn compressed_watch_recreation_retires_uidless_discovery_sources() {
     assert!(coordinator
         .runtime_cell(service_key)
         .unwrap()
-        .active
-        .load()
+        .snapshot()
         .entries
         .is_empty());
     service_watch(&["update", "delete"], 5);

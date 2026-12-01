@@ -8,7 +8,7 @@
 //! `DRAINING_BACKENDS` holds the live `Arc<LbBackend>` so `BackendCleaner`
 //! can poll `backend.owned_conn()` without a side counter.
 
-use crate::backends::discovery::ServiceSectionKey;
+use crate::backends::discovery::{AvailableServiceProjection, ServiceSectionKey};
 use dashmap::DashMap;
 use pingora_core::protocols::l4::socket::SocketAddr;
 use std::sync::{Arc, LazyLock};
@@ -19,15 +19,6 @@ use super::backend::LbBackend;
 
 /// Max entries per service in the session affinity map.
 const SP_AFFINITY_MAX_PER_SERVICE: usize = 1024;
-
-/// Membership-tagged sticky snapshot owned by one Service runtime cell.
-///
-/// The coordinator publishes this only after revalidating both the joint
-/// Service generation and the active runtime membership.
-pub struct SpAffinitySnapshot {
-    pub membership_identity: u64,
-    pub entries: Arc<std::collections::HashMap<String, std::net::SocketAddr>>,
-}
 
 fn build_sp_affinity_map<'a>(
     backends: impl ExactSizeIterator<Item = &'a LbBackend>,
@@ -55,86 +46,39 @@ fn build_sp_affinity_map<'a>(
     Arc::new(map)
 }
 
-/// Get or lazily build the session affinity map. The `backends_fn` closure is
-/// only invoked on a cache miss, avoiding unnecessary allocation on the hot path.
+/// Each membership owns its affinity map. A late builder writes only to its
+/// captured projection, even if the Service has already been replaced.
+fn projection_affinity(
+    available: &AvailableServiceProjection,
+    section: &ServiceSectionKey,
+) -> Arc<std::collections::HashMap<String, std::net::SocketAddr>> {
+    let cell = &available.runtime_cell;
+    if let Some(entries) = cell.sp.load().get(section) {
+        return Arc::clone(entries);
+    }
+
+    let _guard = cell.sp_build_lock.lock();
+    if let Some(entries) = cell.sp.load().get(section) {
+        return Arc::clone(entries);
+    }
+    let Ok(resolved) = available.resolve_section(section) else {
+        return Arc::new(std::collections::HashMap::new());
+    };
+    let entries = build_sp_affinity_map(resolved.all_slots().iter().map(|slot| slot.backend.as_ref()), None);
+    let mut next = cell.sp.load().as_ref().clone();
+    next.insert(section.clone(), Arc::clone(&entries));
+    cell.sp.store(Arc::new(next));
+    entries
+}
+
 pub(crate) fn sp_affinity_get_or_build_key(
     service_key: &str,
     section: &ServiceSectionKey,
-    _backends_fn: impl FnOnce() -> Arc<[Arc<LbBackend>]>,
 ) -> Arc<std::collections::HashMap<String, std::net::SocketAddr>> {
-    let coordinator = crate::backends::discovery::get_service_discovery_coordinator();
-    sp_affinity_get_or_build_from(coordinator, service_key, section)
-}
-
-fn sp_affinity_get_or_build_from(
-    coordinator: &crate::backends::discovery::ServiceDiscoveryCoordinator,
-    service_key: &str,
-    section: &ServiceSectionKey,
-) -> Arc<std::collections::HashMap<String, std::net::SocketAddr>> {
-    let generation = coordinator.load_generation();
-    let Some(available) = generation.available(service_key) else {
-        return Arc::new(std::collections::HashMap::new());
-    };
-    let membership = available.membership_identity;
-    let cell = &available.runtime_cell;
-    let active = cell.active.load_full();
-    if active.membership_identity != Some(membership) {
-        return Arc::new(std::collections::HashMap::new());
-    }
-    if let Some(snapshot) = cell.sp.load().get(section) {
-        if snapshot.membership_identity == membership {
-            return Arc::clone(&snapshot.entries);
-        }
-    }
-
-    let _build_guard = cell.sp_build_lock.lock();
-    if let Some(snapshot) = cell.sp.load().get(section) {
-        if snapshot.membership_identity == membership {
-            return Arc::clone(&snapshot.entries);
-        }
-    }
-    try_publish_sp_snapshot(coordinator, service_key, section, &generation, &active, available, cell)
-        .unwrap_or_else(|| Arc::new(std::collections::HashMap::new()))
-}
-
-fn try_publish_sp_snapshot(
-    coordinator: &crate::backends::discovery::ServiceDiscoveryCoordinator,
-    _service_key: &str,
-    section: &ServiceSectionKey,
-    generation: &Arc<crate::backends::discovery::ServiceSelectorGeneration>,
-    active: &Arc<crate::backends::discovery::ServiceRuntimeSnapshot>,
-    available: &Arc<crate::backends::discovery::AvailableServiceProjection>,
-    cell: &Arc<crate::backends::discovery::ServiceRuntimeCell>,
-) -> Option<Arc<std::collections::HashMap<String, std::net::SocketAddr>>> {
-    let membership = available.membership_identity;
-    let current_generation = coordinator.load_generation();
-    let current_active = cell.active.load_full();
-    let valid = Arc::ptr_eq(generation, &current_generation)
-        && Arc::ptr_eq(active, &current_active)
-        && current_active.membership_identity == Some(membership);
-    if !valid {
-        return None;
-    }
-    let resolved = available.resolve_section(section).ok()?;
-    let entries = build_sp_affinity_map(resolved.all_slots().iter().map(|slot| slot.backend.as_ref()), None);
-    let after_generation = coordinator.load_generation();
-    let after_active = cell.active.load_full();
-    if !Arc::ptr_eq(&current_generation, &after_generation)
-        || !Arc::ptr_eq(&current_active, &after_active)
-        || after_active.membership_identity != Some(membership)
-    {
-        return None;
-    }
-    let mut next = cell.sp.load().as_ref().clone();
-    next.insert(
-        section.clone(),
-        Arc::new(SpAffinitySnapshot {
-            membership_identity: membership,
-            entries: Arc::clone(&entries),
-        }),
-    );
-    cell.sp.store(Arc::new(next));
-    Some(entries)
+    let generation = crate::backends::discovery::get_service_discovery_coordinator().load_generation();
+    generation
+        .available(service_key)
+        .map_or_else(Default::default, |available| projection_affinity(available, section))
 }
 
 pub(crate) fn sp_affinity_get_or_build_scoped(
@@ -153,18 +97,16 @@ pub(crate) fn sp_affinity_get_or_build_scoped(
             let backends = backends_fn();
             build_sp_affinity_map(backends.iter().map(Arc::as_ref), Some(scope))
         }
-        None => sp_affinity_get_or_build_key(service_key, section, backends_fn),
+        None => sp_affinity_get_or_build_key(service_key, section),
     }
 }
 
 // ── Backend lifecycle ledger ──────────────────────────────────────────────────
 
-/// Draining backend registry: backends removed from EP/EPS that still have
-/// in-flight connections. Holds the live `Arc<LbBackend>` so
-/// `BackendCleaner` can poll the exact wrapper's generation-owned connection
-/// count. Shared transport counters are never used as drain ownership.
-/// Key: `"service_key\0addr_string\0incarnation\0proof"` for typed backends.
-static DRAINING_BACKENDS: LazyLock<DashMap<String, Arc<LbBackend>>> = LazyLock::new(DashMap::new);
+/// Retired wrapper generations that own scored attempts or await a zero-count
+/// cleaner sweep. Several generations may share the same still-ready socket.
+static DRAINING_BACKENDS: LazyLock<DashMap<Arc<crate::lb::EndpointRuntimeIdentity>, Arc<LbBackend>>> =
+    LazyLock::new(DashMap::new);
 
 pub struct DrainingStats {
     pub backend_count: usize,
@@ -173,88 +115,45 @@ pub struct DrainingStats {
 }
 
 pub fn draining_stats(key_limit: usize) -> DrainingStats {
-    let backend_count = DRAINING_BACKENDS.len();
-    let mut service_keys = DRAINING_BACKENDS
-        .iter()
-        .filter_map(|entry| entry.key().split('\0').next().map(str::to_string))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+    let mut backend_count = 0;
+    let mut service_keys = std::collections::BTreeSet::new();
+    for entry in DRAINING_BACKENDS.iter() {
+        backend_count += 1;
+        service_keys.insert(Arc::clone(&entry.key().service_key));
+    }
     let service_keys_truncated = service_keys.len() > key_limit;
-    service_keys.truncate(key_limit);
     DrainingStats {
         backend_count,
-        service_keys,
+        service_keys: service_keys
+            .into_iter()
+            .take(key_limit)
+            .map(|key| key.to_string())
+            .collect(),
         service_keys_truncated,
     }
 }
 
-fn backend_key(service_key: &str, addr: &SocketAddr, backend: &LbBackend) -> String {
-    match backend.runtime_identity() {
-        Some(identity) => format!(
-            "{}\0{}\0{}\0{}",
-            service_key,
-            addr,
-            identity.incarnation,
-            hex::encode(identity.proof_digest)
-        ),
-        None => format!("{}\0{}", service_key, addr),
+pub(super) fn register_draining(backend: &Arc<LbBackend>) {
+    if let Some(identity) = backend.runtime_identity() {
+        DRAINING_BACKENDS.insert(Arc::clone(identity), Arc::clone(backend));
     }
 }
 
-/// Register a backend as draining. Call when a backend is removed from EP/EPS
-/// but still has in-flight connections. The cleaner polls `backend.owned_conn()` and
-/// removes it once it reaches zero.
-pub fn begin_draining(service_key: &str, addr: &SocketAddr, backend: Arc<LbBackend>) {
-    let key = backend_key(service_key, addr, &backend);
-    DRAINING_BACKENDS.insert(key, backend);
-    tracing::info!(
-        service_key = %service_key,
-        "Backend marked as draining"
-    );
+/// Check the exact owner and its count while holding the same entry lock used
+/// by late zero-to-one connects. If the cleaner wins, that connect reinserts.
+pub(super) fn finish_draining_if_idle(identity: &crate::lb::EndpointRuntimeIdentity, backend: &Arc<LbBackend>) -> bool {
+    DRAINING_BACKENDS
+        .remove_if(identity, |_, current| {
+            Arc::ptr_eq(current, backend) && current.owned_conn() == 0
+        })
+        .is_some()
 }
 
-/// Remove lifecycle state for exactly one backend identity.
-pub fn remove_backend_exact(service_key: &str, addr: &SocketAddr, backend: &LbBackend) {
-    DRAINING_BACKENDS.remove(&backend_key(service_key, addr, backend));
-}
-
-pub fn finish_draining(key: &str) {
-    DRAINING_BACKENDS.remove(key);
-}
-
-/// Return all backends currently in draining state, as `(key, Arc<LbBackend>)`.
-/// Used by `BackendCleaner` to poll conn counts.
-pub fn all_draining_backends() -> Vec<(String, Arc<LbBackend>)> {
+pub(crate) fn all_draining_backends() -> Vec<(Arc<crate::lb::EndpointRuntimeIdentity>, Arc<LbBackend>)> {
     DRAINING_BACKENDS
         .iter()
         .map(|e| (e.key().clone(), e.value().clone()))
         .collect()
-}
-
-/// Remove the entire lifecycle state for a service (service deleted).
-///
-/// Concurrency window (documented, not fixed): `retain()` is a compound
-/// multi-key scan-and-delete that can interleave with concurrent per-key
-/// writers — `begin_draining` / `remove_backend` driven by the EndpointSlice
-/// dispatch task, and `remove_backend` driven by the background
-/// `BackendCleaner`. A `begin_draining` insert landing in a DashMap shard
-/// that `retain` has already scanned can survive this sweep, leaving a
-/// draining backend whose owning service has been removed.
-///
-/// Accepted because DRAINING_BACKENDS is self-healing runtime lifecycle
-/// state — `BackendCleaner` (see `lb/leastconn/cleaner.rs`) removes any
-/// backend whose `owned_conn()` reaches zero. The orphan is bounded by connection
-/// lifetime, not a permanent residue. See
-/// `docs/superpowers/specs/2026-06-09-gateway-cross-kind-derived-state-race-audit-design.md`
-/// for the full audit.
-pub fn remove_service(service_key: &str) {
-    let prefix = format!("{}\0", service_key);
-    DRAINING_BACKENDS.retain(|k, _| !k.starts_with(&prefix));
-    tracing::info!(
-        service_key = %service_key,
-        "Removed service runtime state"
-    );
 }
 
 #[cfg(test)]

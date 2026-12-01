@@ -409,12 +409,7 @@ async fn modes_never_fall_back_and_controller_readiness_keeps_runtime_health() {
     );
     let captured = capture(&coordinator, &selected);
     let generation = coordinator.load_generation();
-    let active = generation
-        .available("default/backend")
-        .unwrap()
-        .runtime_cell
-        .active
-        .load_full();
+    let (_, active) = generation.active_projection("default/backend").unwrap();
     for state in active.entries.values() {
         state.set_health_eligible(false);
     }
@@ -812,32 +807,21 @@ async fn actual_dns_peer_stage_preserves_ssrf_tls_app_protocol_and_captured_abse
 }
 
 #[test]
-fn mismatched_runtime_membership_fails_capture_and_next_attempt_recovers() {
-    use crate::backends::discovery::ServiceRuntimeSnapshot;
+fn external_name_attempt_captures_the_hostname_from_its_own_generation() {
     let coordinator = ServiceDiscoveryCoordinator::new();
-    publish(
-        &coordinator,
-        service(Some("ExternalName"), Some("192.0.2.10"), Some("gateway"), 80),
-        None,
-    );
     let chosen = selected(None, 80, BackendTlsPolicyLookup::Absent);
-    let generation = coordinator.load_generation();
-    let available = generation.available("default/backend").unwrap();
-    let old = available.runtime_cell.active.load_full();
-    available.runtime_cell.active.store(Arc::new(ServiceRuntimeSnapshot {
-        membership_identity: None,
-        entries: Arc::clone(&old.entries),
-        health_policy_present: old.health_policy_present,
-        outlier_policy_present: old.outlier_policy_present,
-        degrade_threshold: old.degrade_threshold,
-        degrade_selections: old.degrade_selections.clone(),
-    }));
-    assert!(matches!(
-        CapturedServiceSelection::capture(&coordinator, chosen.logical().service_target().unwrap()),
-        Err(EdgionErrorCode::BackendEndpointSliceNotFoundByRoundRobinDefault)
-    ));
-    available.runtime_cell.active.store(old);
-    assert_eq!(external_name(&capture(&coordinator, &chosen)).unwrap(), "192.0.2.10");
+    let publish_host = |hostname| {
+        publish(
+            &coordinator,
+            service(Some("ExternalName"), Some(hostname), Some("gateway"), 80),
+            None,
+        );
+    };
+    publish_host("192.0.2.10");
+    let first = capture(&coordinator, &chosen);
+    publish_host("192.0.2.11");
+    assert_eq!(external_name(&first).unwrap(), "192.0.2.10");
+    assert_eq!(external_name(&capture(&coordinator, &chosen)).unwrap(), "192.0.2.11");
 }
 
 #[tokio::test]

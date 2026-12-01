@@ -37,21 +37,19 @@ impl BackendCleaner {
                     _ = cancel.cancelled() => break,
                 }
 
-                for (key, backend) in runtime_state::all_draining_backends() {
+                for (identity, backend) in runtime_state::all_draining_backends() {
                     let count = backend.owned_conn();
-                    let mut parts = key.split('\0');
-                    let service_key = parts.next().unwrap_or(&key);
-                    let addr_str = parts.next().unwrap_or("");
                     if count == 0 {
-                        tracing::info!(
-                            service_key = %service_key,
-                            "Backend fully drained, removing state"
-                        );
-                        runtime_state::finish_draining(&key);
+                        if runtime_state::finish_draining_if_idle(&identity, &backend) {
+                            tracing::info!(
+                                service_key = %identity.service_key,
+                                "Backend fully drained, removed state"
+                            );
+                        }
                     } else {
                         tracing::debug!(
-                            service_key = %service_key,
-                            backend = %addr_str,
+                            service_key = %identity.service_key,
+                            backend = %identity.socket,
                             count = count,
                             "Backend still draining"
                         );

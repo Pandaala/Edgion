@@ -51,22 +51,23 @@ impl Default for BackendRuntimeCounters {
 pub struct LbBackend {
     pub(crate) inner: Backend,
     counters: Arc<BackendRuntimeCounters>,
-    /// Connections selected through this exact immutable backend generation.
-    /// Transport counters may be shared across proof replacements, but drain
-    /// ownership must not be: traffic selected on a new wrapper cannot keep an
-    /// old generation resident forever.
-    owned_conn_count: AtomicUsize,
+    /// The high bit marks retirement. Every outstanding scored attempt owns an
+    /// Arc to this wrapper, so its count fits below Arc's isize::MAX limit.
+    /// Sharing one atomic orders retirement with a retained attempt's connect.
+    owned_connections: AtomicUsize,
     runtime_identity: Option<Arc<EndpointRuntimeIdentity>>,
     runtime_membership_identity: Option<u64>,
 }
 
 impl LbBackend {
+    const RETIRED: usize = 1 << (usize::BITS - 1);
+
     #[inline]
     pub fn new(inner: Backend) -> Self {
         Self {
             inner,
             counters: Arc::new(BackendRuntimeCounters::default()),
-            owned_conn_count: AtomicUsize::new(0),
+            owned_connections: AtomicUsize::new(0),
             runtime_identity: None,
             runtime_membership_identity: None,
         }
@@ -81,7 +82,7 @@ impl LbBackend {
         Self {
             inner,
             counters,
-            owned_conn_count: AtomicUsize::new(0),
+            owned_connections: AtomicUsize::new(0),
             runtime_identity: Some(runtime_identity),
             runtime_membership_identity: Some(runtime_membership_identity),
         }
@@ -115,9 +116,22 @@ impl LbBackend {
     /// directly, and Peak-EWMA multiplies its latency estimate by `conn + 1`
     /// so a slow-but-quiet backend is not treated as free.
     #[inline]
-    pub fn inc_conn(&self) {
+    pub(crate) fn inc_conn(self: &Arc<Self>) {
         self.counters.conn_count.fetch_add(1, Ordering::Relaxed);
-        self.owned_conn_count.fetch_add(1, Ordering::Relaxed);
+        if self.owned_connections.fetch_add(1, Ordering::Relaxed) == Self::RETIRED {
+            // The first connect after reaching retired-and-idle may race a
+            // cleaner sweep, even if this wrapper was previously registered.
+            super::runtime_state::register_draining(self);
+        }
+    }
+
+    /// Retire this exact generation. Whichever happens second (retirement or
+    /// its first connect) registers the wrapper if it owns a scored attempt.
+    pub(crate) fn retire(self: &Arc<Self>) {
+        let previous = self.owned_connections.fetch_or(Self::RETIRED, Ordering::Relaxed);
+        if previous != 0 && previous & Self::RETIRED == 0 {
+            super::runtime_state::register_draining(self);
+        }
     }
 
     /// Decrement the in-flight connection counter, saturating at zero.
@@ -127,8 +141,16 @@ impl LbBackend {
     /// the `take()` discipline on the ledger.
     #[inline]
     pub fn dec_conn(&self) {
-        if decrement_saturating(&self.owned_conn_count) {
-            decrement_saturating(&self.counters.conn_count);
+        let released = self
+            .owned_connections
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+                (state & !Self::RETIRED > 0).then(|| state - 1)
+            });
+        if released.is_ok() {
+            let _ = self
+                .counters
+                .conn_count
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| count.checked_sub(1));
         }
     }
 
@@ -141,7 +163,7 @@ impl LbBackend {
     /// In-flight connections owned by this exact wrapper generation.
     #[inline]
     pub fn owned_conn(&self) -> u64 {
-        self.owned_conn_count.load(Ordering::Relaxed) as u64
+        (self.owned_connections.load(Ordering::Relaxed) & !Self::RETIRED) as u64
     }
 
     /// Record a latency sample, in µs, observed at `now_units`.
@@ -227,18 +249,6 @@ impl LbBackend {
     pub fn cb_inflight(&self) -> u64 {
         self.counters.cb_inflight.load(Ordering::Relaxed) as u64
     }
-}
-
-#[inline]
-fn decrement_saturating(counter: &AtomicUsize) -> bool {
-    let mut current = counter.load(Ordering::Relaxed);
-    while current > 0 {
-        match counter.compare_exchange_weak(current, current - 1, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => return true,
-            Err(actual) => current = actual,
-        }
-    }
-    false
 }
 
 impl Deref for LbBackend {

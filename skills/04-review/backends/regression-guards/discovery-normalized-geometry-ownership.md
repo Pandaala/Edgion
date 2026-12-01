@@ -42,8 +42,9 @@ counter measures actual selector-set builds without inter-test shared counters.
 Two pure normalization passes are retained to keep all-or-nothing reservation and
 publication straightforward. This does not claim elimination of all cold allocations
 or a measured latency/throughput improvement. Lazy request-time compilation and
-skipping exact preflight would violate existing boundaries. Publication, fail-closed
-activation gaps, failure cleanup and retirement/completion semantics remain unchanged.
+skipping exact preflight would violate existing boundaries. The later
+[publication change](endpoint-slice-ownership-transitions.md) removed the activation
+gap while retaining exact preflight and final-only selector construction.
 
 ## Verification and re-evaluation
 

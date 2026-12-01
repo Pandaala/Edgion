@@ -103,9 +103,8 @@ impl Fixture {
 
     fn expire_runtime(&self, key: &str, index: usize) {
         let backend = self.backend(key, index);
-        self.coordinator.runtime_cell(key).unwrap().active.load_full().entries
-            [backend.runtime_identity().unwrap().as_ref()]
-        .expire_outlier_deadlines_for_test();
+        self.coordinator.runtime_cell(key).unwrap().snapshot().entries[backend.runtime_identity().unwrap().as_ref()]
+            .expire_outlier_deadlines_for_test();
     }
 
     fn endpoint(&self, key: &str, index: usize) -> Arc<PassiveEjectionState> {
@@ -143,7 +142,7 @@ impl Fixture {
     }
 
     fn is_ejected(&self, key: &str, index: usize) -> bool {
-        self.coordinator.runtime_cell(key).unwrap().active.load_full().entries
+        self.coordinator.runtime_cell(key).unwrap().snapshot().entries
             [self.backend(key, index).runtime_identity().unwrap().as_ref()]
         .outlier_ejected()
     }
@@ -723,8 +722,7 @@ fn policy_replacement_and_retirement_settle_gauge_once_and_reject_late_completio
                 .coordinator
                 .runtime_cell("default/svc1")
                 .unwrap()
-                .active
-                .load_full()
+                .snapshot()
                 .entries[backend.runtime_identity().unwrap().as_ref()],
         );
         assert_gauge(&handle, "default/svc1", 1);

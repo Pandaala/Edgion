@@ -21,20 +21,20 @@ fn cb_permit_release_saturates_at_zero() {
 #[test]
 fn stale_wrapper_cannot_decrement_replacement_connection() {
     let counters = Arc::new(BackendRuntimeCounters::default());
-    let old = LbBackend {
+    let old = Arc::new(LbBackend {
         inner: Backend::new("127.0.0.1:1").unwrap(),
         counters: Arc::clone(&counters),
-        owned_conn_count: AtomicUsize::new(0),
+        owned_connections: AtomicUsize::new(0),
         runtime_identity: None,
         runtime_membership_identity: None,
-    };
-    let replacement = LbBackend {
+    });
+    let replacement = Arc::new(LbBackend {
         inner: Backend::new("127.0.0.1:1").unwrap(),
         counters,
-        owned_conn_count: AtomicUsize::new(0),
+        owned_connections: AtomicUsize::new(0),
         runtime_identity: None,
         runtime_membership_identity: None,
-    };
+    });
 
     replacement.inc_conn();
     assert_eq!(replacement.conn(), 1);

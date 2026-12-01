@@ -29,7 +29,6 @@ fn backend(addr: StdSocketAddr) -> Arc<LbBackend> {
 fn sp_affinity_round_trip_ipv4_and_ipv6() {
     let v4: StdSocketAddr = "10.0.0.1:8080".parse().unwrap();
     let v6: StdSocketAddr = "[::1]:30001".parse().unwrap();
-    let svc = "ns/sp-round-trip";
     let backends = Arc::new(vec![backend(v4), backend(v6)]);
     let map = build_sp_affinity_map(backends.iter().map(Arc::as_ref), None);
     let lookup = |token: &str| map.get(token).copied();
@@ -49,8 +48,6 @@ fn sp_affinity_round_trip_ipv4_and_ipv6() {
     // key off the cell address, not the post-rewritten peer address.
     let v6_rewritten_port = generate_session_token("[::1]:8080");
     assert_eq!(lookup(&v6_rewritten_port), None);
-
-    remove_service(svc);
 }
 
 #[test]
@@ -71,7 +68,6 @@ fn scoped_affinity_views_are_isolated_and_never_registered_globally() {
 
     let rebuilt = sp_affinity_get_or_build_scoped(svc, &test_section(), Some(first_scope), || backends.clone());
     assert!(!Arc::ptr_eq(&first, &rebuilt));
-    remove_service(svc);
 }
 
 #[test]
@@ -144,97 +140,148 @@ fn publish_affinity_service(coordinator: &ServiceDiscoveryCoordinator, address: 
 }
 
 #[test]
-fn stale_sp_builder_cannot_overwrite_new_membership_and_repair_rebuilds() {
+fn late_affinity_build_stays_with_its_captured_projection() {
     let coordinator = ServiceDiscoveryCoordinator::new();
+    let service = "default/affinity";
     publish_affinity_service(&coordinator, "10.4.0.1", "slice-a");
-    let old_generation = coordinator.load_generation();
-    let old_available = Arc::clone(old_generation.available("default/affinity").unwrap());
-    let cell = coordinator.runtime_cell("default/affinity").unwrap();
-    let old_active = cell.active.load_full();
-
+    let old = coordinator.load_generation();
     publish_affinity_service(&coordinator, "10.4.0.2", "slice-b");
-    assert!(cell.sp.load_full().is_empty());
-    assert!(try_publish_sp_snapshot(
-        &coordinator,
-        "default/affinity",
-        &test_section(),
-        &old_generation,
-        &old_active,
-        &old_available,
-        &cell,
-    )
-    .is_none());
-    assert!(cell.sp.load_full().is_empty());
+    let current = coordinator.load_generation();
+    let section = test_section();
+    let available = current.available(service).unwrap();
+    let entries = projection_affinity(available, &section);
+    let late = projection_affinity(old.available(service).unwrap(), &section);
 
-    let repaired = sp_affinity_get_or_build_from(&coordinator, "default/affinity", &test_section());
-    let new_addr: StdSocketAddr = "10.4.0.2:8080".parse().unwrap();
     let old_addr: StdSocketAddr = "10.4.0.1:8080".parse().unwrap();
+    let new_addr: StdSocketAddr = "10.4.0.2:8080".parse().unwrap();
     assert_eq!(
-        repaired.get(&generate_session_token(&new_addr.to_string())),
+        late.get(&generate_session_token(&old_addr.to_string())),
+        Some(&old_addr)
+    );
+    assert_eq!(
+        entries.get(&generate_session_token(&new_addr.to_string())),
         Some(&new_addr)
     );
-    assert!(!repaired.contains_key(&generate_session_token(&old_addr.to_string())));
-    let snapshot = cell
-        .sp
-        .load_full()
-        .get(&test_section())
-        .cloned()
-        .expect("new membership cache published");
-    assert_eq!(
-        snapshot.membership_identity,
-        cell.active.load().membership_identity.unwrap()
-    );
+    assert!(!entries.contains_key(&generate_session_token(&old_addr.to_string())));
+    assert!(Arc::ptr_eq(&entries, &projection_affinity(available, &section)));
 }
 
-#[test]
-fn draining_removal_is_exact_across_same_socket_delete_recreate_aba() {
+#[tokio::test(start_paused = true)]
+async fn retired_connections_drain_independently_across_same_socket_rebuilds() {
+    // The cleaner and the admin count both use the process-wide registry.
+    crate::test_subprocess::assert_in_subprocess_async(
+        "lb::runtime_state::tests",
+        "retired_connections_drain_independently_across_same_socket_rebuilds",
+        "EDGION_DRAIN_GENERATIONS_CHILD",
+        "held-and-late",
+        check_same_socket_drain,
+    )
+    .await;
+}
+
+async fn check_same_socket_drain() {
+    use crate::backends::selector::{CapturedServiceSelection, ServiceDegradePolicy};
+    use crate::lb::{commit_attempt, finalize_attempt, leastconn::BackendCleaner};
+    use edgion_resources::resources::lb_policy::ParsedLBPolicy;
+
     let coordinator = ServiceDiscoveryCoordinator::new();
-    let service_key = "default/affinity";
-    remove_service(service_key);
-    publish_affinity_service(&coordinator, "10.4.0.9", "slice-first");
-    let first_generation = coordinator.load_generation();
-    let first = Arc::clone(
-        &first_generation
-            .available(service_key)
-            .unwrap()
-            .canonical_probe_backends()[0],
+    let key = "default/affinity";
+    let compiled = crate::routes::http::match_unit::compile_http_backend_fixture(
+        serde_json::from_value(serde_json::json!({"name": "affinity", "port": 8080})).unwrap(),
+        "default",
+        0,
+        Arc::new(crate::plugins::PluginRuntime::new()),
     );
-    first.inc_conn();
-
-    publish_affinity_service(&coordinator, "10.4.0.9", "slice-recreated");
-    let second_generation = coordinator.load_generation();
-    let second = Arc::clone(
-        &second_generation
-            .available(service_key)
+    let select = |policy: ParsedLBPolicy| {
+        let backend = CapturedServiceSelection::capture(&coordinator, compiled.permitted_service().unwrap())
             .unwrap()
-            .canonical_probe_backends()[0],
-    );
-    assert_ne!(first.runtime_identity(), second.runtime_identity());
-    second.inc_conn();
-    coordinator.update_services(HashMap::new(), HashMap::new(), HashSet::from([service_key.to_string()]));
+            .select(&Some(policy.clone()), ServiceDegradePolicy::Live, None, "", None)
+            .unwrap()
+            .backend;
+        let mut ctx = crate::EdgionHttpContext::new();
+        ctx.init_backend_context(
+            crate::Rsc::new("Service", "default", "affinity"),
+            key.into(),
+            crate::backends::ServiceBackendKind::Service,
+            Some(0),
+        );
+        ctx.push_upstream(None, None);
+        let upstream = ctx.get_current_upstream_mut().unwrap();
+        upstream.lb_policy = Some(policy);
+        upstream.lb_backend = Some(backend);
+        ctx
+    };
+    let stats = || coordinator.stats().draining_backends;
 
-    let matching = all_draining_backends()
-        .into_iter()
-        .filter(|(_, backend)| {
-            backend
-                .runtime_identity()
-                .is_some_and(|identity| identity.service_key.as_ref() == service_key)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(matching.len(), 2);
-    let addr = first.inner().addr.clone();
-    remove_backend_exact(service_key, &addr, &first);
-    let remaining = all_draining_backends()
-        .into_iter()
-        .filter(|(_, backend)| {
-            backend
-                .runtime_identity()
-                .is_some_and(|identity| identity.service_key.as_ref() == service_key)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(remaining.len(), 1);
-    assert!(Arc::ptr_eq(&remaining[0].1, &second));
-    remove_backend_exact(service_key, &addr, &second);
+    publish_affinity_service(&coordinator, "10.4.0.9", "first");
+    let mut first = select(ParsedLBPolicy::LeastConn);
+    commit_attempt(first.get_current_upstream_mut().unwrap());
+    publish_affinity_service(&coordinator, "10.4.0.9", "second");
+    let mut second = select(ParsedLBPolicy::Ewma);
+    let mut delayed = select(ParsedLBPolicy::Ewma);
+    let mut after_sweep = select(ParsedLBPolicy::Ewma);
+    publish_affinity_service(&coordinator, "10.4.0.9", "third");
+    let mut third = select(ParsedLBPolicy::LeastConn);
+    commit_attempt(third.get_current_upstream_mut().unwrap());
+    assert_eq!(stats(), 1, "one held retired connection across two rebuilds");
+
+    commit_attempt(second.get_current_upstream_mut().unwrap());
+    assert_eq!(stats(), 2, "a late successful connect registers the retired generation");
+    finalize_attempt(second.get_current_upstream_mut().unwrap());
+
+    let backend = second.get_current_upstream().unwrap().lb_backend.as_ref().unwrap();
+    let identity = backend.runtime_identity().unwrap();
+    assert_eq!(backend.owned_conn(), 0);
+    commit_attempt(delayed.get_current_upstream_mut().unwrap());
+    // A sweep sampled zero just before this late connection and now tries to remove it.
+    assert!(!finish_draining_if_idle(identity, backend));
+
+    finalize_attempt(first.get_current_upstream_mut().unwrap());
+    let mut cleaner = BackendCleaner::new();
+    cleaner.start();
+    wait_for_draining_count(&coordinator, 1).await;
+    assert!(Arc::ptr_eq(&all_draining_backends()[0].1, backend));
+
+    drop(delayed);
+    wait_for_draining_count(&coordinator, 0).await;
+    commit_attempt(after_sweep.get_current_upstream_mut().unwrap());
+    assert_eq!(
+        stats(),
+        1,
+        "a retained attempt can connect after the cleaner removed its owner"
+    );
+    drop(after_sweep);
+    wait_for_draining_count(&coordinator, 0).await;
+    coordinator.update_services(HashMap::new(), HashMap::new(), HashSet::from([key.to_string()]));
+    assert_eq!(stats(), 1, "deleting the Service retains its final scored owner");
+    publish_affinity_service(&coordinator, "10.4.0.9", "recreated");
+    let mut recreated = select(ParsedLBPolicy::LeastConn);
+    commit_attempt(recreated.get_current_upstream_mut().unwrap());
+    drop(third);
+    wait_for_draining_count(&coordinator, 0).await;
+    assert_eq!(
+        recreated
+            .get_current_upstream()
+            .unwrap()
+            .lb_backend
+            .as_ref()
+            .unwrap()
+            .owned_conn(),
+        1
+    );
+    cleaner.stop().await;
+}
+
+async fn wait_for_draining_count(coordinator: &ServiceDiscoveryCoordinator, expected: usize) {
+    use tokio::time::{sleep, timeout, Duration};
+
+    timeout(Duration::from_secs(12), async {
+        while coordinator.stats().draining_backends != expected {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the production cleaner must release exactly the idle generation");
 }
 
 #[test]
@@ -311,7 +358,10 @@ fn sticky_token_from_another_section_is_a_miss() {
 
     let http = ServiceSectionKey::Number(NonZeroU16::new(80).unwrap());
     let metrics = ServiceSectionKey::Number(NonZeroU16::new(81).unwrap());
-    let http_map = sp_affinity_get_or_build_from(&coordinator, "default/affinity", &http);
+    let http_map = projection_affinity(
+        coordinator.load_generation().available("default/affinity").unwrap(),
+        &http,
+    );
     let http_addr: StdSocketAddr = "10.4.0.8:8080".parse().unwrap();
     let metrics_addr: StdSocketAddr = "10.4.0.8:8081".parse().unwrap();
     assert_eq!(
@@ -322,7 +372,10 @@ fn sticky_token_from_another_section_is_a_miss() {
         !http_map.contains_key(&generate_session_token(&metrics_addr.to_string())),
         "a token issued for port 81 must miss the port-80 sticky map"
     );
-    let metrics_map = sp_affinity_get_or_build_from(&coordinator, "default/affinity", &metrics);
+    let metrics_map = projection_affinity(
+        coordinator.load_generation().available("default/affinity").unwrap(),
+        &metrics,
+    );
     assert_eq!(
         metrics_map.get(&generate_session_token(&metrics_addr.to_string())),
         Some(&metrics_addr)

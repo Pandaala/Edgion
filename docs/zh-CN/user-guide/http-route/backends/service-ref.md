@@ -32,6 +32,10 @@ backendRefs:
 
 Service 发生变更（例如端口重命名）时，所有引用该 Service 的路由都会自动触发重处理，保持依赖路由的一致性。
 
+新 Pod 加入 Service 时，Gateway 继续使用原有的就绪端点，直到新版端点名单和负载均衡状态一起生效。最后一个就绪端点被撤下后，新的普通 HTTP 请求会收到 503。
+
+Gateway 在集成测试模式下提供调试接口 `/api/v1/debug/store-stats`，响应中的 `data.service_discovery.draining_backends` 表示等待清理的退役后端实例数。LeastConn 和 EWMA 分别跟踪各实例上尚未结束的上游请求。同一 Pod 地址的多代实例可以同时计入，清理器会在后续扫描中移除已没有在途请求的实例。
+
 ## 默认行为
 
 ### kind 字段

@@ -466,11 +466,12 @@ policy/
 
 ## Publication and sticky state
 
-There is no load-balancer preload, selector hydration, or lazy selector cache. Reconciliation
-eagerly compiles all selector variants before publishing the generation. Each available projection
-also owns a stable per-Service runtime cell whose active membership is one lock-free ArcSwap
-snapshot. Sticky-affinity hits are lock-free; a miss builder takes only the cell's miss lock and
-rechecks both the published generation and membership before installing its snapshot.
+Reconciliation prepares all selector variants and their matching runtime entries before
+publishing one joint generation. Each available projection owns its runtime cell and sticky
+affinity cache. A policy-only refresh updates that cell within the same membership.
+Sticky hits are lock-free. A miss builder locks only the captured cell and populates
+its cache. See [Service discovery publication and retirement](service-discovery-publication.md)
+for update ordering, completion fencing, and drain accounting.
 
 ## Endpoint validation
 

@@ -12,10 +12,11 @@ knowledge_type: regression-guards
 Current Service completion uses `record_success_for_backend_with_token` and
 coordinator-validated `record_success_for_backend_in`. It resets an existing
 passive state's counters, retains its ejection/backoff history, and calls
-`EndpointRuntimeState::clear_outlier_ejected`. The runtime atomically clears
-its gate and gauge-accounted bit, recording recovery only once. Repeated success,
-policy clear/change, cooldown recovery and retirement cannot decrement the same
-accounted ejection twice. Late policy/membership completions are rejected.
+`EndpointRuntimeState::clear_outlier_ejected`. Success, policy changes and
+cooldown recovery release the endpoint's gauge contribution only when its
+ejection flag changes from true to false. Retirement clears the contribution
+of an endpoint still ejected after freezing, preserving the flag for retained
+selections. Late policy or membership completions cannot change either value.
 
 The historical g7-006 Issue A fix recovered a gauge when removing an ejected
 hash entry. That execution wrapper and drain path are removed under ARCH-018;

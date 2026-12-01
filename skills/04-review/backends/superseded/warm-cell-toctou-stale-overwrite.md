@@ -18,8 +18,8 @@ the complete affected projections and publishes one joint generation, so the for
 check-then-write path no longer exists.
 
 Re-reports about `warm_cell` or `hydrate_if_empty` are not accepted unless those mechanisms are
-reintroduced. Review the Coordinator's single-generation publication and per-Service activation
-barriers instead.
+reintroduced. Review the Coordinator's
+[joint publication and retirement](../../../01-architecture/02-gateway/service-discovery-publication.md).
 
 ## What was wrong (before the fix)
 

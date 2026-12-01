@@ -30,11 +30,13 @@ path where each candidate predicate looked up its Service in both global stores,
 then looked up the endpoint. A panic-threshold scan could repeat that work before
 actual selection.
 
-The current discovery coordinator publishes an `AvailableServiceProjection`
-whose `ServiceRuntimeCell.active` holds the runtime snapshot. The selection path:
+The discovery coordinator publishes an `AvailableServiceProjection` with its own
+initialized runtime cell. A rebuild creates a new projection and cell together
+as specified in [joint publication](../../../01-architecture/02-gateway/service-discovery-publication.md).
+The selection path:
 
 1. loads the joint discovery generation and Service projection once;
-2. loads `runtime_cell.active` once and verifies its `membership_identity`;
+2. loads the current policy snapshot from that projection's cell once;
 3. passes the captured snapshot to both `degrade_engaged` and
    `runtime_eligible`;
 4. resolves candidates through their immutable `EndpointRuntimeIdentity`.
@@ -84,8 +86,9 @@ no-blocking-lock and no-per-candidate-allocation criteria remain unmet and are
 accepted for this existing path, not declared fixed or made a general exemption.
 
 `EndpointRuntimeState::outlier_ejected` takes `completion_lock` at cooldown expiry
-and calls `PassiveEjectionState::expire_legacy_ejection`, which takes its own
-state mutex. This keeps passive recovery, the runtime gate, gauge accounting,
+and calls `reconcile_outlier_locked`, which reads the authoritative passive deadline
+through `PassiveEjectionState::legacy_ejection_status` under its state mutex.
+This keeps passive recovery, the runtime gate, gauge accounting,
 and retirement coordinated. A competing failure completion can hold the endpoint
 lock while waiting for `ServiceCbState::eject_lock` and scanning endpoint states
 for percent arbitration. Waiting time is therefore not proven short. Ordinary

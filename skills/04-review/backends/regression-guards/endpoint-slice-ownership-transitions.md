@@ -33,11 +33,25 @@ new source identity. For gw-infra-03 the coordinator stages the source records a
 their Service-to-Slice key index together. Both projection passes filter the affected
 owner's bucket, sort by the same source keys, and retain the existing DNS admission
 rules. A conf-sync relist includes retained Gateway-local records in the resulting
-index. The coordinator publishes the generation and activates changed Services.
+index. Each changed Service prepares its own runtime cell before joint publication.
 
-Activation first makes the runtime cell inactive, then freezes every old endpoint state, revokes
-its outlier identity, and either drains or removes its backend. If the old Service source no longer
-exists and owns no remaining slices, its projection and runtime cell are removed.
+Retirement freezes old endpoint eligibility under the completion lock and revokes the outlier
+identity before the joint swap. Readers holding the old projection can still select from its
+frozen entries. If the old Service source no longer exists and owns no remaining slices, the
+new generation omits its projection.
+
+For gw-infra-02 (`service-discovery-activation-and-draining`), publication used to expose
+new selectors before a shared runtime cell had their entries. A continuously ready endpoint
+could therefore yield HTTP 503 during an update. Each rebuilt projection now owns fully
+initialized entries and its own affinity cache. A semantic no-op reuses the projection.
+The drain inventory counts retired wrappers with scored attempts, including same-address
+owners retained across rebuilds. See the
+[publication specification](../../../01-architecture/02-gateway/service-discovery-publication.md).
+
+During retirement the passive store keeps each Service's ejection records until all
+its old endpoints have been fenced. An admitted failure on a still-attached sibling
+therefore observes the ejection cap of the same membership. Freezing reconciles the
+passive cooldown under the endpoint completion lock.
 
 ## Alternatives and limits
 
@@ -64,6 +78,16 @@ entries. This guard does not define Kubernetes event classification or cross-kin
 the discovery coordinator.
 
 ## Verification and re-evaluation
+
+For gw-infra-02, 614 targeted Gateway tests passed across backends, load balancing,
+discovery Watch dispatch and HTTP session persistence. The joint-membership test
+holds a completion lock during a two-Service update and selects through both Services
+before and after publication. The ejection-cap regression exercises the same interleaving
+with both an active and an expired cooldown. The drain regression commits a retained
+scored attempt after a cleaner sweep and observes registration and independent removal.
+The HTTPRoute Basic integration run passed with `ServiceSliceSourceIndex` sending
+traffic during sibling endpoint addition and withdrawal, then observing HTTP 503
+after the last ready endpoint was withdrawn. Its final cache-residue check passed.
 
 The Gateway Watch test `compressed_watch_recreation_retires_uidless_discovery_sources`
 dispatches both kinds through their production handlers. It covers ordinary

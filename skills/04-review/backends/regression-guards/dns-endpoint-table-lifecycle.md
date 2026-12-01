@@ -54,7 +54,7 @@ These invariants must hold:
    identical republish as a no-op. `BatchingPublisher` merges publications per Service
    (last wins), so a withdraw followed by an identical republish in one mutation never
    reaches the coordinator as a change; the worker applies every completed lookup of
-   one wake-up in one mutation (one coordinator transaction). `activate_service` rebuilds endpoint runtime state on
+   one wake-up in one mutation (one coordinator transaction). The coordinator rebuilds endpoint runtime state on
    every membership change, so suppression is what keeps health and outlier state across
    refreshes.
 4. **Partition.** Gateway-local slices live in the coordinator map under the

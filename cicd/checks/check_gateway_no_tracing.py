@@ -120,9 +120,7 @@ COLD_FUNCTION_REGISTRATIONS = [
         "partial_update",
         "configuration snapshot apply",
     ),
-    ("lb/runtime_state/mod.rs", "<free>", "begin_draining", "backend lifecycle transition"),
-    ("lb/runtime_state/mod.rs", "<free>", "remove_service", "backend lifecycle transition"),
-    ("lb/selection/round_robin.rs", "RoundRobinSelector", "build", "load-balancer construction"),
+    ("lb/selection/round_robin.rs", "RoundRobinSelector", "build_with_start", "load-balancer construction"),
     (
         "plugins/http/all_endpoint_status/plugin.rs",
         "<free>",
@@ -131,6 +129,7 @@ COLD_FUNCTION_REGISTRATIONS = [
     ),
     ("plugins/http/basic_auth/plugin.rs", "BasicAuth", "load_users", "plugin construction"),
     ("plugins/http/common/outbound/egress.rs", "<free>", "configure_egress_defaults", "configuration initialization"),
+    ("plugins/http/common/outbound/egress.rs", "<free>", "configure_egress_blocked_cidrs", "Gateway CLI startup"),
     ("plugins/http/cors/plugin.rs", "Cors", "new", "plugin construction"),
     ("plugins/http/dsl/plugin.rs", "DslPlugin", "from_config", "plugin construction"),
     ("plugins/http/dsl/plugin.rs", "DslPlugin", "from_config_response", "plugin construction"),

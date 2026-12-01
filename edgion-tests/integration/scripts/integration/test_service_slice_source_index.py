@@ -6,6 +6,7 @@ import json
 import os
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from http.client import HTTPConnection, HTTPSConnection
 from urllib.parse import urlsplit
@@ -102,7 +103,7 @@ class Scenario:
             time.sleep(0.1)
         raise AssertionError(f"{self.host} did not install its readiness redirect")
 
-    def wait_phase(self, label, *ports):
+    def wait_membership(self, label, ports):
         expected = sorted(f"127.0.0.1:{port}" for port in ports)
         path = f"/api/v1/testing/services/{NAMESPACE}/{self.name}/ports/80/ready-endpoints"
         deadline = time.monotonic() + 20
@@ -122,6 +123,28 @@ class Scenario:
         else:
             raise AssertionError(f"{label}: expected active {expected}, last observation {actual}")
 
+    def wait_phase(self, label, *ports):
+        self.wait_membership(label, ports)
+        self.check_phase(label, ports)
+
+    def change_with_live_traffic(self, label, update, before, after):
+        def apply_and_wait():
+            update()
+            self.wait_membership(label, after)
+
+        allowed = set(before) | set(after)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            publication = pool.submit(apply_and_wait)
+            while True:
+                port = self.backend(self.host)
+                if port not in allowed:
+                    raise AssertionError(f"{label}: unexpected upstream {port} during update, expected {allowed}")
+                if publication.done():
+                    break
+            publication.result()
+        self.check_phase(label, after)
+
+    def check_phase(self, label, ports):
         # After activation, a single stale response is a failure even if the next
         # round-robin turn would select a valid socket.
         allowed = set(ports) or {None}
@@ -129,12 +152,12 @@ class Scenario:
         for _ in range(4):
             port = self.backend(self.host)
             if port not in allowed:
-                raise AssertionError(f"{label}: unexpected upstream {port} after active membership {expected}")
+                raise AssertionError(f"{label}: unexpected upstream {port} after publication of {ports}")
             seen.add(port)
         if seen != allowed:
-            raise AssertionError(f"{label}: only observed {seen} with active membership {expected}")
+            raise AssertionError(f"{label}: only observed {seen} after publication of {ports}")
         self.check_control(label)
-        print(f"PASS {label}: active={expected}, upstream={seen}, control=30001", flush=True)
+        print(f"PASS {label}: active ports={ports}, upstream={seen}, control=30001", flush=True)
 
     def run(self):
         with ExitStack() as cleanup:
@@ -149,10 +172,10 @@ class Scenario:
             self.wait_route()
             self.add_slice(cleanup, "base", 30002)
             self.wait_phase("base", 30002)
-            self.add_slice(cleanup, "extra", 30003)
-            self.wait_phase("add sibling", 30002, 30003)
-            self.delete("EndpointSlice", self.name + "-extra")
-            self.wait_phase("withdraw sibling", 30002)
+            self.change_with_live_traffic("add sibling", lambda: self.add_slice(cleanup, "extra", 30003),
+                                         (30002,), (30002, 30003))
+            self.change_with_live_traffic("withdraw sibling", lambda: self.delete("EndpointSlice", self.name + "-extra"),
+                                         (30002, 30003), (30002,))
             self.add_slice(cleanup, "extra", 30001)
             self.wait_phase("recreate same key with new port", 30002, 30001)
             self.delete("EndpointSlice", self.name + "-base")

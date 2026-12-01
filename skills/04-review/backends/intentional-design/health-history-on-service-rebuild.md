@@ -13,7 +13,7 @@ not inherit its predecessor's failures. This applies even to surviving endpoints
 whose own address and port are unchanged. A semantic no-op reuses the projection.
 See the [runtime health identity contract](../../../01-architecture/02-gateway/07-backends.md#runtime-health-identity).
 
-`materialize_section` assigns fresh endpoint incarnations. In `activate_service`,
+`materialize_section` assigns fresh endpoint incarnations. During projection construction,
 `EndpointRuntimeState::fresh` starts eligible with zero consecutive probe counters
 and no ejection. Retirement removes the old passive ejection record, including its
 cooldown and backoff history. Completions carrying the old endpoint identity cannot
@@ -28,5 +28,6 @@ backends beyond the operator's error budget or the product requires continuous
 isolation across membership changes.
 
 The coordinator tests cover semantic no-ops, replacement identities and stale
-health/outlier completions. The separate `service-discovery-activation-and-draining`
-follow-up concerned effects on healthy requests and the draining inventory.
+health/outlier completions. The
+[publication regression guard](../regression-guards/endpoint-slice-ownership-transitions.md)
+covers healthy requests and the draining inventory during a rebuild.

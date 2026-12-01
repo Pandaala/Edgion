@@ -299,27 +299,14 @@ impl PassiveEjectionState {
     /// history. Identity-bound Service runtime calls this at the same expiry
     /// edge that clears its lock-free gate and gauge.
     pub(crate) fn expire_legacy_ejection(&self) -> bool {
-        let mut state = self.inner.lock();
-        let Some(until) = state.effective_open_until() else {
-            return false;
-        };
-        if Instant::now() < until {
-            return false;
-        }
-        state.open_until = None;
-        state.explicit_cooldown_until = None;
-        state.app_failures = 0;
-        state.gateway_failures = 0;
-        state.local_origin_failures = 0;
-        state.generation = state.generation.wrapping_add(1);
-        self.probe_in_flight.store(false, Ordering::Release);
-        true
+        self.legacy_ejection_status().1
     }
 
     /// Remaining duration of the current legacy ejection window.
     ///
-    /// Identity-bound Service runtime state copies this cold completion result
-    /// into an atomic deadline so request selection never locks this state.
+    /// Service selection uses a copied atomic deadline on its ordinary path.
+    /// Expiry and retirement reconcile the passive deadline under the endpoint
+    /// completion lock before releasing or freezing eligibility.
     pub(crate) fn legacy_ejection_remaining(&self) -> Option<Duration> {
         let state = self.inner.lock();
         state

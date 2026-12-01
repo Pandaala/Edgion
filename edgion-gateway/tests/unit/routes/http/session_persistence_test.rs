@@ -234,8 +234,8 @@ fn test_sp_lookup_rule_scoped_across_services() {
     );
     let section_a = crate::backends::service_section_key_from_port(Some(i32::from(a_addr.port()))).unwrap();
     let section_b = crate::backends::service_section_key_from_port(Some(i32::from(b_addr.port()))).unwrap();
-    sp_affinity_get_or_build_key(svc_a, &section_a, || unreachable!());
-    sp_affinity_get_or_build_key(svc_b, &section_b, || unreachable!());
+    sp_affinity_get_or_build_key(svc_a, &section_a);
+    sp_affinity_get_or_build_key(svc_b, &section_b);
 
     let refs = [
         ("svc-a", None::<&str>, Some(i32::from(a_addr.port()))),

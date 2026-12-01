@@ -450,7 +450,10 @@ fn degrade_threshold_resolver_runs_under_coordinator_lock() {
 
     let after = service.runtime_cell.active.load_full();
     assert_eq!(after.degrade_threshold, 73);
-    assert_eq!(after.membership_identity, before.membership_identity);
+    assert!(Arc::ptr_eq(
+        &service,
+        coordinator.load_generation().available("default/backend").unwrap()
+    ));
     assert!(Arc::ptr_eq(&after.entries, &before.entries));
     assert_eq!(after.health_policy_present, before.health_policy_present);
     assert_eq!(after.outlier_policy_present, before.outlier_policy_present);
@@ -963,8 +966,14 @@ fn dns_resolver_annotation_change_republishes_raw_service() {
         "edgion-default/dns-flap-dead".to_string(),
     )]));
     coordinator.replace_services(&HashMap::from([("default/backend".to_string(), Arc::new(first))]));
+    let policy = health_policy(1);
+    coordinator.set_health_policy("default/backend", Some(Arc::clone(&policy)));
+    coordinator.replace_gateway_dns_slices("default/backend", gateway_dns_slices(&["10.0.0.1"]));
     let first_generation = coordinator.load_generation();
-    let first_service = Arc::clone(&first_generation.available("default/backend").unwrap().raw.service);
+    let first_projection = first_generation.available("default/backend").unwrap();
+    let before = first_projection.runtime_cell.active.load_full();
+    let old = before.entries.values().next().unwrap();
+    let first_service = Arc::clone(&first_projection.raw.service);
 
     let mut updated = (*first_service).clone();
     updated.metadata.annotations = Some(BTreeMap::from([(
@@ -977,8 +986,35 @@ fn dns_resolver_annotation_change_republishes_raw_service() {
         HashSet::new(),
     );
     let second_generation = coordinator.load_generation();
-    let second_service = Arc::clone(&second_generation.available("default/backend").unwrap().raw.service);
+    let second_projection = second_generation.available("default/backend").unwrap();
+    let second_service = &second_projection.raw.service;
     assert!(!Arc::ptr_eq(&first_generation, &second_generation));
+    // Raw routing metadata changed without changing any endpoint geometry.
+    assert_eq!(
+        first_projection.membership_identity,
+        second_projection.membership_identity
+    );
+    assert!(!Arc::ptr_eq(
+        &first_projection.runtime_cell,
+        &second_projection.runtime_cell
+    ));
+    assert!(!old.attached.load(Ordering::Acquire));
+    assert!(!coordinator.record_health_completion(
+        &policy,
+        first_projection.membership_identity,
+        &old.identity,
+        false,
+        1,
+        1,
+    ));
+    assert!(old.health_eligible());
+    assert!(second_projection
+        .runtime_cell
+        .active
+        .load()
+        .entries
+        .values()
+        .all(|state| state.health_eligible()));
     assert_eq!(
         second_service
             .metadata
@@ -1161,6 +1197,102 @@ fn partial_update_normalizes_overlapping_add_update_remove_with_update_winning()
 }
 
 #[test]
+fn joint_membership_keeps_both_services_selectable_during_retirement() {
+    use crate::backends::selector::{CapturedServiceSelection, ServiceDegradePolicy};
+
+    let coordinator = Arc::new(ServiceDiscoveryCoordinator::new());
+    let names = ["overlap-a", "overlap-b"];
+    coordinator.replace_services(
+        &names
+            .map(|name| (format!("default/{name}"), named_service(name, name)))
+            .into(),
+    );
+    let baseline = names.map(|name| (format!("default/{name}"), owned_slice(name, name, name, "10.0.0.1")));
+    coordinator.replace_endpoint_slices(&baseline.into());
+    let targets = names.map(|name| {
+        crate::routes::http::match_unit::compile_http_backend_fixture(
+            serde_json::from_value(serde_json::json!({"name":name,"port":80})).unwrap(),
+            "default",
+            0,
+            Arc::new(crate::plugins::PluginRuntime::new()),
+        )
+    });
+    let capture = |index: usize| {
+        CapturedServiceSelection::capture(&coordinator, targets[index].permitted_service().unwrap()).unwrap()
+    };
+    let select = |captured: &CapturedServiceSelection| {
+        captured
+            .select(&None, ServiceDegradePolicy::Live, None, "", None)
+            .map(|endpoint| *endpoint.backend.addr.as_inet().unwrap())
+    };
+    let retained = capture(0);
+    let before = coordinator.load_generation();
+    let first = before
+        .available("default/overlap-a")
+        .unwrap()
+        .runtime_cell
+        .active
+        .load_full();
+    let second = before
+        .available("default/overlap-b")
+        .unwrap()
+        .runtime_cell
+        .active
+        .load_full();
+    let retired = first.entries.values().next().unwrap();
+    // The writer retires Services in sorted order. Holding the second endpoint's
+    // completion lock stops it after the first freeze but before the joint swap.
+    let hold = second.entries.values().next().unwrap().completion_lock.lock();
+    let updater = Arc::clone(&coordinator);
+    let update = std::thread::spawn(move || {
+        let added = names.map(|name| {
+            let slice = format!("{name}-extra");
+            (
+                format!("default/{slice}"),
+                owned_slice(&slice, &slice, name, "10.0.0.2"),
+            )
+        });
+        updater.update_endpoint_slices(added.into(), HashMap::new(), HashSet::new());
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while retired.attached.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(!retired.attached.load(Ordering::Acquire));
+    assert!(Arc::ptr_eq(&before, &coordinator.load_generation()));
+    // A callback can still look up this exact old entry through the current
+    // generation. The lock-protected detach fence must reject its write.
+    assert!(coordinator
+        .with_current_endpoint_locked(
+            "default/overlap-a",
+            retired.backend.runtime_membership_identity().unwrap(),
+            &retired.identity,
+            |_, _, _| panic!("a frozen endpoint accepted a completion"),
+        )
+        .is_none());
+    let a: SocketAddr = "10.0.0.1:8080".parse().unwrap();
+    let b: SocketAddr = "10.0.0.2:8080".parse().unwrap();
+    for index in 0..names.len() {
+        assert_eq!(select(&capture(index)).unwrap(), a);
+    }
+    drop(hold);
+    update.join().unwrap();
+
+    for index in 0..names.len() {
+        let new = capture(index);
+        assert_eq!(
+            BTreeSet::from([select(&new).unwrap(), select(&new).unwrap()]),
+            BTreeSet::from([a, b])
+        );
+    }
+    assert_eq!(select(&retained).unwrap(), a);
+    coordinator.replace_endpoint_slices(&HashMap::new());
+    for index in 0..names.len() {
+        assert!(select(&capture(index)).is_err());
+    }
+}
+
+#[test]
 fn endpoint_slice_owner_update_rebuilds_both_services_and_retires_old_runtime() {
     let coordinator = ServiceDiscoveryCoordinator::new();
     let old_key = "default/old".to_string();
@@ -1196,7 +1328,8 @@ fn endpoint_slice_owner_update_rebuilds_both_services_and_retires_old_runtime() 
     let old_projection = after.available(&old_key).unwrap();
     assert!(old_projection.raw.endpoint_slices.is_empty());
     assert!(old_projection.canonical_probe_backends().is_empty());
-    assert!(old_cell.active.load().entries.is_empty());
+    assert!(!Arc::ptr_eq(&old_cell, &old_projection.runtime_cell));
+    assert!(old_projection.runtime_cell.active.load().entries.is_empty());
     assert!(!old_active.entries[old_identity.as_ref()]
         .attached
         .load(Ordering::Acquire));
@@ -1302,7 +1435,12 @@ fn late_health_completion_cannot_mutate_replacement_identity() {
     ));
     assert!(!coordinator.record_health_completion(&policy, old_membership, &old_identity, true, 1, 1));
     assert!(!old_active.entries.get(old_identity.as_ref()).unwrap().health_eligible());
-    let new_active = old_cell.active.load_full();
+    let new_active = new_generation
+        .available("default/backend")
+        .unwrap()
+        .runtime_cell
+        .active
+        .load_full();
     assert!(new_active.entries.get(new_identity.as_ref()).unwrap().health_eligible());
 }
 
@@ -1456,8 +1594,86 @@ fn late_outlier_completion_is_identity_guarded_and_detached_state_stays_frozen()
     store.record_success_for_backend_in(&coordinator, &old_backend, &old_policy);
     assert!(!store.has_runtime_identity(&old_identity));
     assert!(old_active.entries.get(old_identity.as_ref()).unwrap().outlier_ejected());
-    let current = cell.active.load_full();
+    let current = coordinator.runtime_cell("default/backend").unwrap().active.load_full();
     assert!(current.entries.values().all(|state| !state.outlier_ejected()));
+}
+
+#[test]
+fn retirement_preserves_service_ejection_cap_until_sibling_writes_are_fenced() {
+    // Exercise the same store that production retirement cleans up.
+    crate::test_subprocess::assert_in_subprocess(
+        "backends::discovery::coordinator::tests",
+        "retirement_preserves_service_ejection_cap_until_sibling_writes_are_fenced",
+        "EDGION_SERVICE_RETIREMENT_CAP_CHILD",
+        "ejection-cap",
+        || {
+            for expired in [false, true] {
+                check_ejection_cap_during_retirement(expired);
+            }
+        },
+    );
+}
+
+fn check_ejection_cap_during_retirement(expired: bool) {
+    let coordinator = Arc::new(ServiceDiscoveryCoordinator::new());
+    let name = "retirement-cap";
+    let service_key = "default/retirement-cap";
+    coordinator.replace_services(&HashMap::from([(service_key.to_owned(), named_service(name, name))]));
+    let slices = ["10.0.0.1", "10.0.0.2", "10.0.0.3"].map(|address| {
+        let slice = format!("slice-{address}");
+        (format!("default/{slice}"), owned_slice(&slice, &slice, name, address))
+    });
+    coordinator.replace_endpoint_slices(&slices.into());
+    let store = crate::backends::get_outlier_detection_store();
+    store.set_service_config_in(
+        &coordinator,
+        service_key,
+        Some(OutlierDetectionResolved {
+            consecutive_errors: 1,
+            consecutive_gateway_errors: 1,
+            consecutive_local_origin_failures: 1,
+            ejection_seconds: 60,
+            max_ejection_seconds: 60,
+            max_ejection_percent: 34,
+        }),
+    );
+
+    let old = coordinator.runtime_cell(service_key).unwrap().snapshot();
+    // Follow this exact immutable map's iteration order: A has been frozen,
+    // the writer is blocked at B and C can still record failures normally.
+    let mut entries = old.entries.values();
+    let a = entries.next().unwrap();
+    let b = entries.next().unwrap();
+    let c = entries.next().unwrap();
+    let failure = |backend| {
+        let token = store.capture_completion_token(backend).unwrap();
+        store.record_failure_for_backend_in(&coordinator, backend, &token, FailureClass::Gateway);
+    };
+    failure(&a.backend);
+    assert!(a.outlier_ejected());
+    if expired {
+        a.expire_outlier_deadlines_for_test();
+    }
+    let hold = b.completion_lock.lock();
+    let writer = Arc::clone(&coordinator);
+    let update = std::thread::spawn(move || writer.replace_endpoint_slices(&HashMap::new()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while a.attached.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(!a.attached.load(Ordering::Acquire));
+    drop(a.completion_lock.lock());
+    assert!(c.attached.load(Ordering::Acquire));
+    failure(&c.backend);
+    // A contributes to the cap exactly when it froze ejected. A cooldown
+    // which had already expired leaves room for C to use the single slot.
+    assert_eq!(a.outlier_ejected(), !expired);
+    assert_eq!(c.outlier_ejected(), expired);
+    drop(hold);
+    update.join().unwrap();
+    assert!(!store.has_runtime_identity(&a.identity));
+    assert!(!store.has_runtime_identity(&c.identity));
+    store.set_service_config_in(&coordinator, service_key, None);
 }
 
 #[test]
@@ -1610,17 +1826,27 @@ fn completion_linearizes_before_retirement_and_replacement_freezes_the_result() 
         );
     });
     let deadline = Instant::now() + Duration::from_secs(2);
-    while cell.active.load().membership_identity.is_some() && Instant::now() < deadline {
+    while coordinator.state.try_lock().is_some() && Instant::now() < deadline {
         std::thread::yield_now();
     }
-    assert!(cell.active.load().membership_identity.is_none());
+    // The writer owns the coordinator lock and cannot publish until the
+    // admitted completion has returned and retirement has frozen its result.
+    assert!(coordinator.state.try_lock().is_none());
+    assert!(Arc::ptr_eq(&generation, &coordinator.load_generation()));
     resume.wait();
     assert!(completion.join().unwrap());
     replacement.join().unwrap();
     coordinator.set_completion_barrier_for_test(None);
 
     assert!(!old_active.entries[identity.as_ref()].health_eligible());
-    assert!(cell.active.load().entries.values().all(|state| state.health_eligible()));
+    assert!(coordinator
+        .runtime_cell("default/backend")
+        .unwrap()
+        .active
+        .load()
+        .entries
+        .values()
+        .all(|state| state.health_eligible()));
 }
 
 #[test]
@@ -1665,18 +1891,15 @@ fn outlier_policy_clear_drops_old_attempt_and_detached_cooldown_is_frozen() {
     let cell = coordinator.runtime_cell("default/backend").unwrap();
     let old_active = cell.active.load_full();
     let store = OutlierDetectionStore::new();
-    store.set_service_config_in(
-        &coordinator,
-        "default/backend",
-        Some(OutlierDetectionResolved {
-            consecutive_errors: 1,
-            consecutive_gateway_errors: 1,
-            consecutive_local_origin_failures: 1,
-            ejection_seconds: 1,
-            max_ejection_seconds: 1,
-            max_ejection_percent: 0,
-        }),
-    );
+    let config = OutlierDetectionResolved {
+        consecutive_errors: 1,
+        consecutive_gateway_errors: 1,
+        consecutive_local_origin_failures: 1,
+        ejection_seconds: 60,
+        max_ejection_seconds: 60,
+        max_ejection_percent: 0,
+    };
+    store.set_service_config_in(&coordinator, "default/backend", Some(config.clone()));
     let old_policy = store.capture_completion_token(&backend).unwrap();
     store.record_failure_for_backend_in(&coordinator, &backend, &old_policy, FailureClass::Gateway);
     assert!(old_active.entries[identity.as_ref()].outlier_ejected());
@@ -1686,18 +1909,7 @@ fn outlier_policy_clear_drops_old_attempt_and_detached_cooldown_is_frozen() {
     store.record_failure_for_backend_in(&coordinator, &backend, &old_policy, FailureClass::Gateway);
     assert!(!old_active.entries[identity.as_ref()].outlier_ejected());
 
-    store.set_service_config_in(
-        &coordinator,
-        "default/backend",
-        Some(OutlierDetectionResolved {
-            consecutive_errors: 1,
-            consecutive_gateway_errors: 1,
-            consecutive_local_origin_failures: 1,
-            ejection_seconds: 1,
-            max_ejection_seconds: 1,
-            max_ejection_percent: 0,
-        }),
-    );
+    store.set_service_config_in(&coordinator, "default/backend", Some(config));
     let current_policy = store.capture_completion_token(&backend).unwrap();
     store.record_failure_for_backend_in(&coordinator, &backend, &current_policy, FailureClass::Gateway);
     coordinator.update_endpoint_slices(
@@ -1708,8 +1920,9 @@ fn outlier_policy_clear_drops_old_attempt_and_detached_cooldown_is_frozen() {
         )]),
         HashSet::new(),
     );
-    std::thread::sleep(Duration::from_millis(5));
-    assert!(old_active.entries[identity.as_ref()].outlier_ejected());
+    let detached = &old_active.entries[identity.as_ref()];
+    detached.expire_outlier_deadlines_for_test();
+    assert!(detached.outlier_ejected());
 }
 
 #[test]
@@ -2431,7 +2644,7 @@ fn slice_candidate_visits_are_limited_to_service_in_both_projection_passes() {
     assert_eq!(projection_epoch_requirement(owner, &state, None), 2);
     assert_eq!(SLICE_CANDIDATE_VISITS.get() - before, 2);
     let before = SLICE_CANDIDATE_VISITS.get();
-    let projection = build_service_projection(owner, &state, None, true, &mut (1..), coordinator.runtime_cell(owner));
+    let projection = coordinator.build_service_projection(owner, &state, None, true, &mut (1..));
     assert!(matches!(projection, Some(ServicePublishedState::Available(_))));
     assert_eq!(SLICE_CANDIDATE_VISITS.get() - before, 2);
 }
