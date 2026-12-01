@@ -769,9 +769,15 @@ upstream dispatch. DetectionOnly records matches and forwards the completed
 request. A partial inspection skips rules that need this target under the
 Continue policy. Explicit prefix inspection rejects rules using this target.
 
-During multipart inspection, a part with multiple Content-Disposition headers
-or conflicting values for its name or filename parameters triggers a parse
-failure. Separate parts may share a field name. Quoted boundary values are supported.
+During full multipart inspection, the WAF decodes backslash escapes in quoted
+`name` and `filename` values before publishing them to rules or comparing
+duplicates. Repeating `name` or `filename` with different decoded values
+in one part triggers a parse failure. Multiple Content-Disposition headers
+in one part and malformed quoting also trigger a parse failure. A quoted
+parameter value may be followed by parenthesized MIME comments. Send upload
+filenames in `filename`. The extended parameter `filename*` triggers a parse
+failure even when an ordinary `filename` is also present. Separate parts may
+share a field name. Quoted boundary values are supported.
 
 Excess query arguments return HTTP 400. Request header count, header size and
 cookie count limits return 431. Request input size, body structure and inspected

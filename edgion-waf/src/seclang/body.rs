@@ -133,6 +133,24 @@ pub(super) struct BodyEntry {
     pub xml_attribute: bool,
 }
 
+impl BodyEntry {
+    fn admitted(
+        accounting: &mut BodyAccounting,
+        collection: CollectionKind,
+        name: Option<BodyField<'_>>,
+        value: BodyField<'_>,
+        xml_attribute: bool,
+    ) -> Result<Self, BodyError> {
+        accounting.push(collection, name.map(|field| field.decoded_len), value.decoded_len)?;
+        Ok(Self {
+            collection,
+            name: name.map(BodyField::materialize).transpose()?,
+            value: value.materialize()?,
+            xml_attribute,
+        })
+    }
+}
+
 pub(super) struct BodyPublication {
     pub entries: Vec<BodyEntry>,
     pub retained_bytes: usize,
@@ -529,15 +547,46 @@ impl BodyBuilder {
         value: &[u8],
         xml_attribute: bool,
     ) -> Result<(), BodyError> {
-        self.accounting.push(collection, name.map(<[u8]>::len), value.len())?;
-        self.entries.try_reserve(1).map_err(|_| BodyError::Allocation)?;
-        self.entries.push(BodyEntry {
+        self.push_fields(
             collection,
-            name: name.map(try_copy).transpose()?,
-            value: try_copy(value)?,
+            name.map(BodyField::plain),
+            BodyField::plain(value),
             xml_attribute,
-        });
+        )
+    }
+
+    fn push_fields(
+        &mut self,
+        collection: CollectionKind,
+        name: Option<BodyField<'_>>,
+        value: BodyField<'_>,
+        xml_attribute: bool,
+    ) -> Result<(), BodyError> {
+        let entry = BodyEntry::admitted(&mut self.accounting, collection, name, value, xml_attribute)?;
+        self.append_entry(entry)
+    }
+
+    fn append_entry(&mut self, entry: BodyEntry) -> Result<(), BodyError> {
+        self.entries.try_reserve(1).map_err(|_| BodyError::Allocation)?;
+        self.entries.push(entry);
         Ok(())
+    }
+
+    fn push_part_member(&mut self, first_header: usize, member: MultipartMember<'_>) -> Result<(), BodyError> {
+        let name = self
+            .entries
+            .get(first_header)
+            .and_then(|entry| entry.name.as_deref())
+            .ok_or(MALFORMED_DISPOSITION)?;
+        let name = BodyField::plain(name);
+        let (collection, key, value) = match member {
+            MultipartMember::Header(line) => (CollectionKind::MultipartPartHeaders, Some(name), BodyField::plain(line)),
+            MultipartMember::Argument(content) => (CollectionKind::Args, Some(name), BodyField::plain(content)),
+            MultipartMember::ArgumentName => (CollectionKind::ArgsNames, Some(name), name),
+            MultipartMember::FileFieldName => (CollectionKind::FilesNames, None, name),
+        };
+        let entry = BodyEntry::admitted(&mut self.accounting, collection, key, value, false)?;
+        self.append_entry(entry)
     }
 
     fn finish(self) -> Result<BodyPublication, BodyError> {
@@ -647,6 +696,13 @@ fn parse_multipart(input: &[u8], content_type: Option<&[u8]>, builder: &mut Body
     })
 }
 
+enum MultipartMember<'a> {
+    Header(&'a [u8]),
+    Argument(&'a [u8]),
+    ArgumentName,
+    FileFieldName,
+}
+
 fn parse_multipart_part(part: &[u8], builder: &mut BodyBuilder) -> Result<usize, BodyError> {
     builder.charge_work(part.len())?;
     let Some(separator) = find_bytes(part, b"\r\n\r\n") else {
@@ -683,16 +739,26 @@ fn parse_multipart_part(part: &[u8], builder: &mut BodyBuilder) -> Result<usize,
     }
     let (field_name, filename) = disposition.ok_or(malformed)?;
     let field_name = field_name.ok_or(malformed)?;
-    for line in headers.split(|byte| *byte == b'\n') {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        builder.push(CollectionKind::MultipartPartHeaders, Some(field_name), line, false)?;
+    let mut lines = headers
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    let first = lines.next().ok_or(malformed)?;
+    let first_header = builder.entries.len();
+    builder.push_fields(
+        CollectionKind::MultipartPartHeaders,
+        Some(field_name),
+        BodyField::plain(first),
+        false,
+    )?;
+    for line in lines {
+        builder.push_part_member(first_header, MultipartMember::Header(line))?;
     }
     if let Some(filename) = filename {
-        builder.push(CollectionKind::Files, None, filename, false)?;
-        builder.push(CollectionKind::FilesNames, None, field_name, false)?;
+        builder.push_fields(CollectionKind::Files, None, filename, false)?;
+        builder.push_part_member(first_header, MultipartMember::FileFieldName)?;
     } else {
-        builder.push(CollectionKind::Args, Some(field_name), content, false)?;
-        builder.push(CollectionKind::ArgsNames, Some(field_name), field_name, false)?;
+        builder.push_part_member(first_header, MultipartMember::Argument(content))?;
+        builder.push_part_member(first_header, MultipartMember::ArgumentName)?;
     }
     Ok(content.len())
 }
@@ -771,35 +837,79 @@ fn is_header_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }
 
-type DispositionParameters<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
+/// Borrow bytes until publication admits their decoded size. A shorter decoded
+/// length marks a validated quoted string containing backslash pairs.
+#[derive(Clone, Copy, Debug)]
+struct BodyField<'a> {
+    source: &'a [u8],
+    decoded_len: usize,
+}
+
+impl<'a> BodyField<'a> {
+    fn plain(source: &'a [u8]) -> Self {
+        Self {
+            source,
+            decoded_len: source.len(),
+        }
+    }
+
+    fn decoded(self) -> impl Iterator<Item = u8> + 'a {
+        let escaped = self.decoded_len != self.source.len();
+        let mut bytes = self.source.iter().copied();
+        std::iter::from_fn(move || match bytes.next()? {
+            b'\\' if escaped => bytes.next(),
+            byte => Some(byte),
+        })
+    }
+
+    fn materialize(self) -> Result<Vec<u8>, BodyError> {
+        if self.decoded_len == self.source.len() {
+            return try_copy(self.source);
+        }
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(self.decoded_len)
+            .map_err(|_| BodyError::Allocation)?;
+        output.extend(self.decoded());
+        Ok(output)
+    }
+}
+
+impl PartialEq for BodyField<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        if self.decoded_len != other.decoded_len {
+            return false;
+        }
+        if self.source.len() == self.decoded_len && other.source.len() == other.decoded_len {
+            return self.source == other.source;
+        }
+        self.decoded().eq(other.decoded())
+    }
+}
+
+type DispositionParameters<'a> = (Option<BodyField<'a>>, Option<BodyField<'a>>);
+
+const MALFORMED_DISPOSITION: BodyError = BodyError::Malformed {
+    processor: BodyProcessorSelection::Multipart,
+};
 
 fn disposition_parameters(value: &[u8]) -> Result<DispositionParameters<'_>, BodyError> {
-    let Some(mut cursor) = memchr::memchr(b';', value).and_then(|index| index.checked_add(1)) else {
-        return Ok((None, None));
-    };
+    let (_, mut parameters) = split_once(value, b';');
     let mut field_name = None;
     let mut filename = None;
-    while cursor <= value.len() {
-        let start = cursor;
-        let mut quoted = false;
-        let mut escaped = false;
-        while cursor < value.len() {
-            let byte = value[cursor];
-            if escaped {
-                escaped = false;
-            } else if quoted && byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                quoted = !quoted;
-            } else if byte == b';' && !quoted {
-                break;
+    while !parameters.is_empty() {
+        let end = memchr::memchr2(b'=', b';', parameters).unwrap_or(parameters.len());
+        let tail = &parameters[end..];
+        let mut name = parameters[..end].trim_ascii_start();
+        if tail.starts_with(b"=") {
+            while let [prefix @ .., b' ' | b'\t'] = name {
+                name = prefix;
             }
-            cursor += 1;
+        } else {
+            name = name.trim_ascii_end();
         }
-        let parameter = &value[start..cursor];
-        let (mut name, value) = split_once(trim_ascii(parameter), b'=');
-        while let [prefix @ .., b' ' | b'\t'] = name {
-            name = prefix;
+        if name.contains(&b'"') || name.eq_ignore_ascii_case(b"filename*") {
+            return Err(MALFORMED_DISPOSITION);
         }
         let destination = if name.eq_ignore_ascii_case(b"name") {
             Some(&mut field_name)
@@ -808,25 +918,80 @@ fn disposition_parameters(value: &[u8]) -> Result<DispositionParameters<'_>, Bod
         } else {
             None
         };
+        let value = if let Some(after_equals) = tail.strip_prefix(b"=") {
+            let (value, rest) = take_disposition_value(after_equals)?;
+            parameters = rest;
+            value
+        } else {
+            parameters = tail.strip_prefix(b";").unwrap_or_default();
+            BodyField::plain(&[])
+        };
         if let Some(destination) = destination {
-            let value = trim_ascii(value);
-            let value = if value.len() >= 2 && value.first() == Some(&b'"') && value.last() == Some(&b'"') {
-                &value[1..value.len() - 1]
-            } else {
-                value
-            };
-            if destination.replace(value).is_some_and(|previous| previous != value) {
-                return Err(BodyError::Malformed {
-                    processor: BodyProcessorSelection::Multipart,
-                });
+            if destination.as_ref().is_some_and(|previous| previous != &value) {
+                return Err(MALFORMED_DISPOSITION);
             }
+            *destination = Some(value);
         }
-        if cursor == value.len() {
-            break;
-        }
-        cursor += 1;
     }
     Ok((field_name, filename))
+}
+
+fn take_disposition_value(input: &[u8]) -> Result<(BodyField<'_>, &[u8]), BodyError> {
+    let input = input.trim_ascii_start();
+    let Some(quoted) = input.strip_prefix(b"\"") else {
+        let (value, rest) = split_once(input, b';');
+        if value.contains(&b'"') {
+            return Err(MALFORMED_DISPOSITION);
+        }
+        return Ok((BodyField::plain(value.trim_ascii_end()), rest));
+    };
+    let mut pairs = 0;
+    let mut start = 0;
+    loop {
+        let marker = start + memchr::memchr2(b'"', b'\\', &quoted[start..]).ok_or(MALFORMED_DISPOSITION)?;
+        if quoted[marker] == b'"' {
+            let tail = skip_disposition_comments(&quoted[marker + 1..])?;
+            let rest = if tail.is_empty() {
+                tail
+            } else {
+                tail.strip_prefix(b";").ok_or(MALFORMED_DISPOSITION)?
+            };
+            let value = BodyField {
+                source: &quoted[..marker],
+                decoded_len: marker - pairs,
+            };
+            return Ok((value, rest));
+        }
+        if marker + 1 == quoted.len() {
+            return Err(MALFORMED_DISPOSITION);
+        }
+        pairs += 1;
+        start = marker + 2;
+    }
+}
+
+// A MIME comment after a quoted parameter is outside its value. Scan nested
+// comments iteratively so neither nesting nor quoted pairs consume stack.
+fn skip_disposition_comments(mut tail: &[u8]) -> Result<&[u8], BodyError> {
+    loop {
+        tail = tail.trim_ascii_start();
+        let Some(comment) = tail.strip_prefix(b"(") else {
+            return Ok(tail);
+        };
+        let mut depth = 1usize;
+        let mut bytes = comment.iter();
+        while depth != 0 {
+            match bytes.next().ok_or(MALFORMED_DISPOSITION)? {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                b'\\' => {
+                    bytes.next().ok_or(MALFORMED_DISPOSITION)?;
+                }
+                _ => {}
+            }
+        }
+        tail = bytes.as_slice();
+    }
 }
 
 fn multipart_boundary(content_type: Option<&[u8]>) -> Option<&[u8]> {

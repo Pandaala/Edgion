@@ -593,7 +593,7 @@ SecRule REQBODY_ERROR "@eq 1" "id:10001,phase:2,deny,status:422"
 网关对已确认的解析失败返回 400，请求不会到达上游。DetectionOnly 记录命中并继续转发。
 Full 检查因策略截断时，Continue 跳过依赖此变量的整条规则。显式 Prefix 模式会在配置校验时拒绝此目标。
 
-完整检查 multipart 表单时，同一部件包含多个 Content-Disposition 头，或其 name、filename 参数各自出现相互冲突的值，都会触发解析失败。不同部件可以使用相同字段名，boundary 参数也可以带引号。
+完整检查 multipart 表单时，WAF 会先解开带引号的 `name` 和 `filename` 值中的反斜杠转义，再将名称提供给规则或比较重复参数。同一部件中，若 `name` 或 `filename` 重复出现且解码后的值不同，解析就会失败。多个 Content-Disposition 头或引号格式错误也会触发解析失败。带引号的参数值后可以有圆括号包围的 MIME 注释。上传文件请使用 `filename` 指定文件名。只要出现扩展参数 `filename*`，即使同时提供了普通 `filename`，也会触发解析失败。不同部件可以使用相同字段名，boundary 参数也可以带引号。
 
 查询参数数量超限返回 HTTP 400。
 请求头数量、请求头大小或 Cookie 数量超限返回 431。请求输入大小、请求体结构、

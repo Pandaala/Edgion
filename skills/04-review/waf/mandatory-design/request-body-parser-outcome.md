@@ -18,6 +18,22 @@ Coraza initializes a per-transaction scalar, sets it on processor failure and ev
 | Full policy cutoff | Preserve the existing priority of an already definitive parser failure. A latched JSON syntax failure checks all source bytes already observed against the lexical source limit on either completion path. Otherwise reject at the configured cutoff or skip whole body-dependent units under Continue. |
 | Independent limits, storage or transport failures | Preserve existing typed failures and status mapping. |
 
+For waf5-04, multipart Content-Disposition parsing resolves quoted pairs
+before comparing duplicate identities and publishing field or file names.
+Field identities borrow the source until entry and decoded-byte admission, then
+decode directly into the retained entry. Later entries in the part copy the
+first published header's decoded field name. Part-header values keep the original
+header bytes. Parenthesized MIME comments after a quoted parameter are skipped,
+including nested comments and quoted pairs within a comment. Malformed quoting,
+unterminated trailing comments and any
+`filename*` parameter produce the typed multipart syntax error, including
+when both filename forms occur. This is Edgion's receiver policy for an
+extension [RFC 7578 section 4.2](https://www.rfc-editor.org/rfc/rfc7578#section-4.2)
+prohibits senders from using. The body unit tests
+`multipart_quoted_pairs_publish_decoded_identities_and_original_headers` and
+`multipart_malformed_quotes_and_extended_filename_fail_parsing` cover these
+outcomes. Revisit if the receiver gains an extended filename policy.
+
 Review of waf5-01 confirmed that DetectionOnly discards structured fields from the failed body,
 including fields parsed before the error. Query arguments remain available in `ARGS`,
 and `REQUEST_BODY` follows the transaction's raw visibility policy. Rules can match

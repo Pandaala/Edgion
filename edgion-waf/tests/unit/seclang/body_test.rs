@@ -325,11 +325,11 @@ fn multipart_disposition_keeps_semicolons_inside_quoted_parameters() {
     let disposition = b"form-data; name=\"prefix&amp;suffix\"; filename=\"safe.txt\"";
     assert_eq!(
         disposition_parameters(disposition).unwrap().0,
-        Some(b"prefix&amp;suffix".as_slice())
+        Some(BodyField::plain(b"prefix&amp;suffix"))
     );
     assert_eq!(
         disposition_parameters(disposition).unwrap().1,
-        Some(b"safe.txt".as_slice())
+        Some(BodyField::plain(b"safe.txt"))
     );
 }
 
@@ -957,7 +957,11 @@ fn numeric_publication_metadata_owns_decimal_boundary_values() {
 #[test]
 fn multipart_disposition_accepts_consistent_values_and_tolerant_grammar() {
     let check = |input: &[u8], name: Option<&[u8]>, filename: Option<&[u8]>| {
-        assert_eq!(disposition_parameters(input), Ok((name, filename)));
+        let (field, file) = disposition_parameters(input).unwrap();
+        assert_eq!(
+            (field, file),
+            (name.map(BodyField::plain), filename.map(BodyField::plain))
+        );
     };
     check(b"form-data", None, None);
     check(b"form-data;", None, None);
@@ -972,13 +976,121 @@ fn multipart_disposition_accepts_consistent_values_and_tolerant_grammar() {
     check(b"form-data; name =a; filename=x", Some(b"a"), Some(b"x"));
     check(b"form-data; NaMe= a ; FILENAME= x ", Some(b"a"), Some(b"x"));
     check(br#"form-data; name="a;b"; filename="x;y""#, Some(b"a;b"), Some(b"x;y"));
-    check(br#"form-data; name="a\";b"; filename=x"#, Some(br#"a\";b"#), Some(b"x"));
+    check(br#"form-data; name="a\";b"; filename=x"#, Some(br#"a";b"#), Some(b"x"));
     check(
-        br#"form-data; filename=x; name="open;tail"#,
-        Some(br#""open;tail"#),
-        Some(b"x"),
+        br#"form-data; name="a\b"; name=ab; ignored="x\";y"; filename="a\\b"; filename=a\b"#,
+        Some(b"ab"),
+        Some(br"a\b"),
     );
-    check(b"form-data; filename=x; name=\"open\\", Some(b"\"open\\"), Some(b"x"));
+}
+
+#[test]
+fn multipart_quoted_pairs_publish_decoded_identities_and_original_headers() {
+    let body = concat!(
+        "--edge\r\nX-Note: first\r\nContent-Disposition: form-data; name=\"part\\;one\"\r\n\r\nnote\r\n",
+        "--edge\r\nContent-Disposition: form-data; name=\"part\\;two\"; filename=\"draft\\\"2.txt\"\r\n\r\nfile\r\n",
+        "--edge--\r\n"
+    );
+    let published = multipart_edge_publication(body.as_bytes()).unwrap();
+    assert_eq!(
+        values(&published, CollectionKind::Args),
+        [(Some(b"part;one".as_slice()), b"note".as_slice())]
+    );
+    assert_eq!(
+        values(&published, CollectionKind::ArgsNames),
+        [(Some(b"part;one".as_slice()), b"part;one".as_slice())]
+    );
+    assert_eq!(
+        values(&published, CollectionKind::FilesNames),
+        [(None, b"part;two".as_slice())]
+    );
+    assert_eq!(
+        values(&published, CollectionKind::Files),
+        [(None, b"draft\"2.txt".as_slice())]
+    );
+    assert_eq!(
+        values(&published, CollectionKind::MultipartPartHeaders),
+        [
+            (Some(b"part;one".as_slice()), b"X-Note: first".as_slice()),
+            (
+                Some(b"part;one".as_slice()),
+                br#"Content-Disposition: form-data; name="part\;one""#.as_slice()
+            ),
+            (
+                Some(b"part;two".as_slice()),
+                br#"Content-Disposition: form-data; name="part\;two"; filename="draft\"2.txt""#.as_slice()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn multipart_malformed_quotes_and_extended_filename_fail_parsing() {
+    for value in [
+        br#"form-data; name="open;tail"#.as_slice(),
+        br#"form-data; name=a; filename="open\"#,
+        br#"form-data; name="open\""#,
+        br#"form-data; name="closed"tail"#,
+        br#"form-data; name="closed" (unfinished"#,
+        br#"form-data; name="closed" (unfinished\"#,
+        br#"form-data; name="closed" (complete)tail"#,
+        br#"form-data; name="closed" (complete); filename*=utf-8''note.txt"#,
+        br#"form-data; name=a; filename*=utf-8''note.txt"#,
+        br#"form-data; name=a; FILENAME*=utf-8''note.txt; filename=note.txt"#,
+        br#"form-data; name=a; filename=note.txt; filename*=utf-8''note.txt"#,
+    ] {
+        assert_eq!(
+            disposition_parameters(value),
+            Err(BodyError::Malformed {
+                processor: BodyProcessorSelection::Multipart,
+            })
+        );
+    }
+}
+
+#[test]
+fn multipart_comments_after_quoted_parameters_preserve_field_identity() {
+    let body = concat!(
+        "--edge\r\n",
+        "Content-Disposition: form-data; ext=\"info\" (outer (inner); \\) end) (second); ext=other; ",
+        "name=\"part(one)\" (field note); filename=\"draft.txt\" (file note)\r\n\r\nfile\r\n--edge--\r\n"
+    );
+    let published = multipart_edge_publication(body.as_bytes()).unwrap();
+    assert_eq!(
+        values(&published, CollectionKind::FilesNames),
+        [(None, b"part(one)".as_slice())]
+    );
+    assert_eq!(
+        values(&published, CollectionKind::Files),
+        [(None, b"draft.txt".as_slice())]
+    );
+}
+
+#[test]
+fn multipart_quoted_field_uses_decoded_name_limit() {
+    let body = RequestBody::new(
+        bytes::Bytes::from_static(
+            b"--edge\r\nContent-Disposition: form-data; name=\"a\\;b\"\r\n\r\nnote\r\n--edge--\r\n",
+        ),
+        BodyProcessorSelection::Multipart,
+    );
+    let publish = |max_name_bytes| {
+        build_publication(
+            &body,
+            Some(b"multipart/form-data; boundary=edge"),
+            0,
+            BodyLimits {
+                max_name_bytes,
+                ..BodyLimits::default()
+            },
+        )
+    };
+    let admitted = publish(3).unwrap();
+    assert_eq!(
+        values(&admitted, CollectionKind::Args),
+        [(Some(b"a;b".as_slice()), b"note".as_slice())]
+    );
+    assert!(matches!(publish(2), Err(BodyError::NameByteLimit { limit: 2 })));
 }
 
 #[test]
@@ -989,6 +1101,8 @@ fn conflicting_multipart_identity_is_malformed() {
         b"form-data; name=; name=b",
         b"form-data; name=a; filename=x; NAME \t=b",
         b"form-data; filename\t=x; name=a; filename=y",
+        br#"form-data; name="a\b"; name=ac"#,
+        br#"form-data; name=a; filename=ac; filename="a\b""#,
     ] {
         assert_eq!(
             disposition_parameters(value),
