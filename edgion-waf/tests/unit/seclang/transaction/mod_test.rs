@@ -6788,6 +6788,48 @@ fn rule_200002_records_parse_failures_and_enforces_only_in_on_mode() {
 }
 
 #[test]
+fn json_number_overflow_preserves_its_spelling_and_sibling_fields() {
+    let rules = generation(concat!(
+        "SecRule ARGS:json.n \"@rx .\" \"id:100,phase:2,pass,setvar:'tx.number=%{MATCHED_VAR}'\"\n",
+        "SecRule ARGS:json.label \"@streq sample\" \"id:101,phase:2,pass\"\n",
+        "SecRule REQBODY_ERROR \"@streq 0\" \"id:102,phase:2,pass\"\n",
+    ));
+    // Exercise a spelling longer than the checker's finite-number formatting buffer.
+    let number = format!("-1E+{}", "9".repeat(80));
+    let source = bytes::Bytes::from(format!(r#"{{"label":"sample","n":{number}}}"#));
+    for mode in [RuleEngineMode::On, RuleEngineMode::DetectionOnly] {
+        for streamed in [false, true] {
+            let mut tx = Transaction::new_with_policy(
+                &rules,
+                request(&[], b"/"),
+                RuntimeLimits::default(),
+                EvaluationMode::Accelerated,
+                mode,
+                RuleCheckPolicy::default(),
+            )
+            .unwrap();
+            tx.execute_request_headers().unwrap();
+            if streamed {
+                let mut stream = tx.start_json_inspection(JsonInspectionLimits::default(), None).unwrap();
+                for chunk in source.chunks(5) {
+                    stream.feed(chunk).unwrap();
+                }
+                stream.complete(source.len()).unwrap();
+                stream.finish(None).unwrap();
+            } else {
+                tx.publish_request_body(RequestBody::new(source.clone(), BodyProcessorSelection::Json))
+                    .unwrap();
+            }
+            assert!(tx.request_body_error().is_none());
+            let outcome = tx.execute_request_body().unwrap();
+            let ids: Vec<_> = outcome.findings().iter().map(|finding| finding.rule_id()).collect();
+            assert_eq!(ids, [100, 101, 102]);
+            assert_eq!(tx.tx_value(b"number"), Some(number.as_bytes()));
+        }
+    }
+}
+
+#[test]
 fn reqbody_error_reports_the_completed_processor_result_per_request() {
     use BodyProcessorSelection::{Json, Multipart, Raw, UrlEncoded, Xml};
     let rules = generation(concat!(

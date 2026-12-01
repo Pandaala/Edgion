@@ -25,8 +25,8 @@ impl fmt::Debug for JsonNumber {
 
 impl JsonNumber {
     /// The caller has already accepted the complete spelling with the JSON
-    /// number grammar FSM. This function is not a standalone syntax validator.
-    pub(super) fn from_validated_lexeme(raw: &str) -> Result<Self, ()> {
+    /// number grammar FSM. None means the magnitude overflows binary64.
+    pub(super) fn from_validated_lexeme(raw: &str) -> Result<Option<Self>, ()> {
         if memchr::memchr3(b'.', b'e', b'E', raw.as_bytes()).is_none() {
             let negative = raw.starts_with('-');
             let digits = if negative { &raw.as_bytes()[1..] } else { raw.as_bytes() };
@@ -35,9 +35,9 @@ impl JsonNumber {
             });
             if let Some(magnitude) = magnitude {
                 if !negative {
-                    return Ok(Self {
+                    return Ok(Some(Self {
                         repr: Representation::Unsigned(magnitude),
-                    });
+                    }));
                 }
                 if magnitude != 0 && magnitude <= (1u64 << 63) {
                     let signed = if magnitude == (1u64 << 63) {
@@ -45,19 +45,19 @@ impl JsonNumber {
                     } else {
                         -(magnitude as i64)
                     };
-                    return Ok(Self {
+                    return Ok(Some(Self {
                         repr: Representation::Signed(signed),
-                    });
+                    }));
                 }
             }
         }
         let value = raw.parse::<f64>().map_err(|_| ())?;
         if !value.is_finite() {
-            return Err(());
+            return Ok(None);
         }
-        Ok(Self {
+        Ok(Some(Self {
             repr: Representation::FloatBits(value.to_bits()),
-        })
+        }))
     }
 
     pub(super) fn write_canonical(self, output: &mut impl Write) -> std::io::Result<()> {

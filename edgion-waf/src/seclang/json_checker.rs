@@ -763,12 +763,17 @@ impl<R: Copy> Reducer<R> {
                 let mut number = SmallText::new();
                 let (value, kind) = match token {
                     JsonStreamToken::String(value) => (value.as_bytes(), JsonScalarKind::String),
-                    JsonStreamToken::Number { value, .. } => {
-                        value
-                            .write_canonical(&mut number)
-                            .map_err(|_| JsonCheckerError::Arithmetic)?;
-                        self.budget.work(number.len)?;
-                        (number.bytes(), JsonScalarKind::Number)
+                    JsonStreamToken::Number { raw, value } => {
+                        let text = if let Some(value) = value {
+                            value
+                                .write_canonical(&mut number)
+                                .map_err(|_| JsonCheckerError::Arithmetic)?;
+                            number.bytes()
+                        } else {
+                            raw.as_bytes()
+                        };
+                        self.budget.work(text.len())?;
+                        (text, JsonScalarKind::Number)
                     }
                     JsonStreamToken::Boolean(value) => (
                         if value { &b"true"[..] } else { &b"false"[..] },

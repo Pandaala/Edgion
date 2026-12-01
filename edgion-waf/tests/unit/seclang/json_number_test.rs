@@ -1,7 +1,11 @@
 use super::*;
 
+fn finite(raw: &str) -> JsonNumber {
+    JsonNumber::from_validated_lexeme(raw).unwrap().expect("finite number")
+}
+
 fn canonical(raw: &str) -> String {
-    let number = JsonNumber::from_validated_lexeme(raw).unwrap();
+    let number = finite(raw);
     let mut output = Vec::new();
     number.write_canonical(&mut output).unwrap();
     String::from_utf8(output).unwrap()
@@ -35,7 +39,7 @@ fn float_profile_uses_explicit_correct_rounding_vectors() {
         ("2.4703282292062328e-324", 1, "5e-324"),
         ("1.7976931348623157e308", 0x7fefffffffffffff, "1.7976931348623157e+308"),
     ] {
-        let number = JsonNumber::from_validated_lexeme(raw).unwrap();
+        let number = finite(raw);
         assert!(
             matches!(number.repr, Representation::FloatBits(actual) if actual == bits),
             "{raw}"
@@ -45,7 +49,7 @@ fn float_profile_uses_explicit_correct_rounding_vectors() {
 }
 
 #[test]
-fn signed_zero_extreme_exponents_and_nonfinite_rejection() {
+fn extreme_exponents_distinguish_signed_zero_from_overflow() {
     for raw in [
         "-0",
         "-0.0",
@@ -55,20 +59,20 @@ fn signed_zero_extreme_exponents_and_nonfinite_rejection() {
         "-0e-99999999999999999999999999999",
         "-1e-99999999999999999999999999999",
     ] {
-        let number = JsonNumber::from_validated_lexeme(raw).unwrap();
+        let number = finite(raw);
         assert!(matches!(number.repr, Representation::FloatBits(0x8000000000000000)));
         assert_eq!(canonical(raw), "-0.0");
     }
     assert_eq!(canonical("0e99999999999999999999999999999"), "0.0");
     assert_eq!(canonical("1E0"), "1.0");
     for raw in ["1e309", "-1e309", "1E309", "-1E309", "1e99999999999999999999999999999"] {
-        assert!(JsonNumber::from_validated_lexeme(raw).is_err());
+        assert_eq!(JsonNumber::from_validated_lexeme(raw), Ok(None));
     }
 }
 
 #[test]
 fn numeric_debug_redacts_payload_and_output_storage_is_bounded() {
-    let number = JsonNumber::from_validated_lexeme("123456789").unwrap();
+    let number = finite("123456789");
     assert_eq!(format!("{number:?}"), "JsonNumber { .. }");
     let mut buffer = [0; 2];
     assert!(number.write_canonical(&mut &mut buffer[..]).is_err());

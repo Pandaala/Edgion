@@ -111,7 +111,6 @@ fn fixtures() -> Vec<Vec<u8>> {
         "18446744073709551616",
         "-9223372036854775809",
         "1.7976931348623157e308",
-        "1e309",
         "[]",
         "{}",
         "[0,true,false,null,{},[]]",
@@ -278,7 +277,8 @@ fn deterministic_random_documents_mutations_and_partitions_match_reference() {
             let whole = tokenize(&[input], JsonStreamLimits::default());
             assert_eq!(
                 whole.0.is_ok(),
-                serde_json::from_slice::<serde_json::Value>(input).is_ok(),
+                std::str::from_utf8(input)
+                    .is_ok_and(|text| serde_json::from_str::<&serde_json::value::RawValue>(text).is_ok()),
                 "{input:?}"
             );
             assert_same_semantics(&tokenize(&chunks, JsonStreamLimits::default()), &whole);
@@ -372,7 +372,7 @@ fn syntax_escape_utf8_number_and_incomplete_errors_are_typed_and_sticky() {
         (b"[1,]".as_slice(), JsonStreamError::Syntax),
         (br#""\x""#.as_slice(), JsonStreamError::Escape),
         (&[b'"', 0xff, b'"'], JsonStreamError::Utf8),
-        (b"1e400", JsonStreamError::Number),
+        (b"1e+x", JsonStreamError::Number),
         (b"[", JsonStreamError::Incomplete),
     ] {
         let mut stream = JsonStream::new(JsonStreamLimits::default());
@@ -541,13 +541,13 @@ fn long_fraction_and_exponent_tokens_match_reference_across_partitions_and_raw_l
     ];
     for source in sources {
         let bytes = source.as_bytes();
-        let expected = serde_json::from_slice::<serde_json::Value>(bytes).is_ok();
         let limits = JsonStreamLimits {
             max_raw_token_bytes: bytes.len(),
             ..JsonStreamLimits::default()
         };
         let baseline = tokenize(&[bytes], limits);
-        assert_eq!(baseline.0.is_ok(), expected);
+        baseline.0.unwrap();
+        assert_eq!(baseline.1, [OwnedToken::Number(source.clone())]);
         for split in [0, 1, 2, bytes.len() / 2, bytes.len() - 1, bytes.len()] {
             assert_eq!(tokenize(&[&bytes[..split], &bytes[split..]], limits), baseline);
         }
@@ -567,15 +567,13 @@ fn long_fraction_and_exponent_tokens_match_reference_across_partitions_and_raw_l
         assert_eq!(failure.2.retained_bytes, 0);
         let chunks: Vec<&[u8]> = bytes.chunks(17).collect();
         assert_eq!(tokenize(&chunks, shorter_limit), failure);
-        if expected {
-            // Extend an otherwise accepted spelling by exactly one valid digit.
-            let extended = format!("{source}0");
-            assert!(serde_json::from_str::<serde_json::Value>(&extended).is_ok());
-            assert_eq!(
-                tokenize(&[extended.as_bytes()], limits).0,
-                Err(limit_error(JsonStreamLimit::RawTokenBytes, bytes.len()))
-            );
-        }
+        // Extend an otherwise accepted spelling by exactly one valid digit.
+        let extended = format!("{source}0");
+        assert!(serde_json::from_str::<&serde_json::value::RawValue>(&extended).is_ok());
+        assert_eq!(
+            tokenize(&[extended.as_bytes()], limits).0,
+            Err(limit_error(JsonStreamLimit::RawTokenBytes, bytes.len()))
+        );
     }
 }
 
@@ -688,6 +686,8 @@ fn typed_numbers_preserve_raw_spelling_and_value_at_every_split() {
         "-9223372036854775808",
         "9007199254740993.0",
         "2.4703282292062328e-324",
+        "1e309",
+        "-1E+999",
     ] {
         let expected = JsonNumber::from_validated_lexeme(raw).unwrap();
         for split in 0..=raw.len() {
@@ -738,14 +738,12 @@ fn number_completion_preserves_conversion_event_and_sink_failure_order() {
                 let result = stream
                     .feed(JsonStreamInput::Data(body.as_bytes()), &mut sink)
                     .and_then(|()| stream.feed(JsonStreamInput::Complete, &mut sink));
-                let expected = if raw == "1e400" {
-                    JsonStreamError::Number
-                } else if max_events == 0 {
+                let expected = if max_events == 0 {
                     limit_error(JsonStreamLimit::Events, 0)
                 } else {
                     JsonStreamError::SinkRejected
                 };
-                let expected_calls = usize::from(raw == "123" && max_events == 1);
+                let expected_calls = usize::from(max_events == 1);
                 assert_eq!(result, Err(expected));
                 assert_eq!(calls, expected_calls);
                 assert_eq!(stream.usage().events, expected_calls);

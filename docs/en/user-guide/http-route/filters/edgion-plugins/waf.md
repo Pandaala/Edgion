@@ -532,6 +532,10 @@ validation and the error identifies the field, supplied value and maximum.
 The source-byte limit comes from the effective inspection window.
 Legacy `document`, `plan` and `facts` fields are rejected.
 
+If a valid JSON number overflows double precision, rules receive its exact
+spelling. For example, `{"n":-1E+999}` exposes `-1E+999` as `ARGS:json.n`.
+Other fields remain available under the same inspection limits.
+
 The Gateway feeds actual capture chunks to the checker and proves bounded
 completion before Phase 2. Cached bodies use bounded immutable snapshot chunks;
 JSON-only spilled bodies need no complete materialization. The checker

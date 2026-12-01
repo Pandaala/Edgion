@@ -6,6 +6,20 @@ knowledge_type: regression-guards
 
 # JSON inspection uses one grammar pass and bounded selected retention
 
+## JSON numbers outside the finite binary64 range
+
+In waf5-03, numeric conversion classified overflow as malformed JSON and discarded
+the document's structured results. After grammar validation, the checker now uses
+the borrowed number spelling when conversion overflows. It charges the full text
+length to structure work and passes those bytes to ordinary scalar accounting.
+Checked integers and finite floats, including underflow to signed zero, retain
+their canonical rule text. Invalid syntax and inspection limits retain their own
+errors. Revisit this boundary if the numeric representation or scalar budgets change.
+
+The transaction test `json_number_overflow_preserves_its_spelling_and_sibling_fields`
+checks the exact rule value, a sibling field and `REQBODY_ERROR` for snapshot and
+chunked input in On and DetectionOnly modes.
+
 ## Explicit profile ceilings
 
 For `waf-json-inspection-budget-ceilings`, explicit plugin profiles previously

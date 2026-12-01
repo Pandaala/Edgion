@@ -68,7 +68,8 @@ impl fmt::Debug for JsonStreamInput<'_> {
 
 /// Payloads are borrowed only for the synchronous callback; consumers must not
 /// treat them as final document publications. Number spelling is preserved;
-/// its value uses checked integers or correctly rounded finite binary64.
+/// its optional value uses checked integers or correctly rounded finite binary64.
+/// A number that overflows binary64 has only its raw spelling.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JsonStreamToken<'a> {
     ObjectStart,
@@ -77,7 +78,7 @@ pub enum JsonStreamToken<'a> {
     ArrayEnd,
     Key(&'a str),
     String(&'a str),
-    Number { raw: &'a str, value: JsonNumber },
+    Number { raw: &'a str, value: Option<JsonNumber> },
     Boolean(bool),
     Null,
 }

@@ -392,6 +392,10 @@ Phase 1 结果保留，访问日志以 `inspection_stop.admitted_bytes` 和 `ins
 超过上限的配置会被拒绝，错误信息包含字段名、填写值和允许的最大值。
 源字节数上限由实际检查窗口决定。旧字段 `document`、`plan` 和 `facts` 会被拒绝。
 
+合法 JSON 数字超出双精度浮点数的范围时，规则可以读取它的原始拼写。
+例如，`{"n":-1E+999}` 中的 `ARGS:json.n` 取值为 `-1E+999`。
+同一对象的其他字段也会继续接受检查，所有字段仍受现有检查预算约束。
+
 The Gateway feeds actual capture chunks to the checker and proves bounded
 completion before Phase 2. Cached bodies use bounded immutable snapshot chunks;
 JSON-only spilled bodies need no complete materialization. The checker
