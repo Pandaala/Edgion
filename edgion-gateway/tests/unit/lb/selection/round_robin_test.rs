@@ -108,6 +108,20 @@ fn distribution_respects_weights() {
 }
 
 #[test]
+fn rebuild_starts_at_the_sampled_weighted_slot_and_wraps() {
+    let backends = [make_backend_weighted(1, 2), make_backend(2)];
+    for (start, expected) in [(0, [0, 0, 1]), (1, [0, 1, 0]), (2, [1, 0, 0])] {
+        let selector = RoundRobinSelector::build_with_start(&backends, |slots| {
+            assert_eq!(slots, 0..3);
+            start
+        });
+        for index in expected {
+            assert_eq!(selector.select(1, |_| true).unwrap().addr, backends[index].addr);
+        }
+    }
+}
+
+#[test]
 fn zero_weight_treated_as_one() {
     // weight = 0 should be normalized to 1, so the backend still appears.
     let backends = vec![make_backend_weighted(1, 0), make_backend_weighted(2, 0)];
@@ -148,15 +162,11 @@ fn weighted_fallback_starts_after_actual_primary() {
         make_backend_weighted(2, 1),
         make_backend_weighted(3, 1),
     ];
-    let selector = RoundRobinSelector::build(&backends);
+    let selector = RoundRobinSelector::build_with_start(&backends, |_| 2);
 
-    // Advance to cursor 2. Its weighted primary is still backend 0, while
+    // At cursor 2 the weighted primary is still backend 0, while
     // cursor % backend_count is 2. Anchoring fallback to the raw cursor
     // would recheck backend 0 and miss healthy backend 1 within two tries.
-    for _ in 0..2 {
-        selector.select(1, |_| true).expect("warm-up pick must succeed");
-    }
-
     let primary = backends[0].addr.clone();
     let healthy = backends[1].addr.clone();
     let primary_checks = Cell::new(0usize);
@@ -180,11 +190,8 @@ fn max_iterations_caps_fallback_search() {
     // lone healthy backend must NOT be reached when the first weighted
     // pick is unhealthy.
     let backends: Vec<Backend> = (1..=4).map(make_backend).collect();
-    let selector = RoundRobinSelector::build(&backends);
+    let selector = RoundRobinSelector::build_with_start(&backends, |_| 0);
     let healthy = backends[2].addr.clone();
-    // Force the first counter pick to land on a non-healthy backend by
-    // exhausting until counter % 4 == 0 (backends[0]).
-    // counter starts at 0 → idx 0 (unhealthy). Fallback does nothing.
     let picked = selector.select(1, |b| b.addr == healthy);
     assert!(
         picked.is_none(),
@@ -303,7 +310,7 @@ fn backends_accessor_returns_sorted_unique_list() {
 
 #[test]
 fn primary_and_fallback_borrow_selector_storage() {
-    let selector = RoundRobinSelector::build(&[make_backend_weighted(1, 3), make_backend(2)]);
+    let selector = RoundRobinSelector::build_with_start(&[make_backend_weighted(1, 3), make_backend(2)], |_| 0);
     let primary = selector.select(2, |_| true).unwrap();
     assert!(std::ptr::eq(primary, &selector.backends[0]));
     // The next weighted pick is still index zero, so rejecting it exercises fallback.

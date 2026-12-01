@@ -16,6 +16,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Service endpoint round-robin starting position](regression-guards/service-round-robin-start-position.md)
 - [ARCH-016 — BackendRef selector generation ownership](regression-guards/backend-ref-selector-generation-ownership.md)
 
 - [Service degrade selection Counter ownership and lifecycle](regression-guards/degrade-selection-counter-ownership.md)

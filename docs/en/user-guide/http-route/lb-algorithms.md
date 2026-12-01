@@ -67,6 +67,7 @@ spec:
 
 ### RoundRobin (default)
 
+- Each Gateway replica chooses a random starting position when it builds or rebuilds a Service endpoint rotation. Subsequent selections advance in order.
 - Weighted round-robin: a higher `weight` on a backendRef receives proportionally more traffic.
 - Lock-free O(1) selection with backend health filtering and fallback to healthy endpoints.
 - Weight is interpreted as a **ratio** — only the relative proportion between backends matters, not the absolute magnitude. `[2, 4]` behaves identically to `[1, 2]`. Very large weights are reduced (by GCD) and, if still large, scaled down proportionally, so the effective ratio resolution is about 1/10,000 (0.01%). This only affects splits finer than that, far below any practical canary configuration.

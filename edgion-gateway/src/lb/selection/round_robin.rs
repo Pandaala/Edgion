@@ -71,6 +71,10 @@ pub struct RoundRobinSelector {
 impl RoundRobinSelector {
     /// Build from a slice of backends. Weight < 1 is treated as 1.
     pub fn build(backends: &[Backend]) -> Self {
+        Self::build_with_start(backends, rand::random_range)
+    }
+
+    fn build_with_start(backends: &[Backend], pick_start: impl FnOnce(std::ops::Range<usize>) -> usize) -> Self {
         let backends = if backends.len() > u16::MAX as usize {
             let total = backends.len();
             record_rr_selector_truncated();
@@ -98,10 +102,12 @@ impl RoundRobinSelector {
             }
         }
 
+        // Start replicas at independent positions when discovery rebuilds their selectors.
+        let start = if total_len > 1 { pick_start(0..total_len) } else { 0 };
         RoundRobinSelector {
             backends: sorted.into_boxed_slice(),
             weighted: weighted.into_boxed_slice(),
-            counter: AtomicUsize::new(0),
+            counter: AtomicUsize::new(start),
         }
     }
 
