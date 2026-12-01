@@ -127,8 +127,11 @@ regex restores the count and the dropped-rule diagnostic on matching parents.
 A mismatched parent has its own rejection. The two
 `attached_count_uses_evaluated_gateway` worker tests passed through final filter
 repair with the previous parent status carried into each update. The Controller
-library suite passed (2,159 passed, seven ignored). Traffic behavior for unsupported filter targets
-is tracked [separately](../../../../tasks/todo/route-unsupported-extensionref-request-outcome.md).
+library suite passed (2,159 passed, seven ignored). The
+[DanglingExtensionRef suite](../../../../edgion-tests/src/client/suites/http_route/dangling_extension_ref/dangling_extension_ref.rs)
+checks Route status for an unsupported filter kind. Its HTTP 500 assertion covers
+a missing plugin of a supported kind. The request outcome for an unsupported
+kind remains open under `route-unsupported-extensionref-request-outcome`.
 
 Focused unit coverage exercises the shared decision matrix; HTTP and gRPC
 rule/backendRef status; delegation-child filtering; generic Gateway 500
