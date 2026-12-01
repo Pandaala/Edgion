@@ -264,9 +264,14 @@ impl PassiveEjectionState {
         state.open_until.take_if(|until| Instant::now() >= *until).is_some()
     }
 
-    /// Clear consecutive-failure state after a normal successful credential request.
-    /// Explicit cooldowns belong to the provider and survive unrelated
-    /// in-flight successes until their half-open probe completes.
+    /// Reset all consecutive failure counters and clear any failure-ejection
+    /// window immediately. Returns true if a failure-ejection window was removed.
+    /// An explicit provider cooldown and its half-open probe lease are preserved.
+    ///
+    /// AI credential requests and plugin outbound health use this operation,
+    /// including when active probes reach the plugin's healthy threshold.
+    /// Service endpoint completions use `record_service_success` to preserve
+    /// a failure-ejection window until its deadline.
     pub fn record_success(&self) -> bool {
         let mut state = self.inner.lock();
         let was_open = state.open_until.take().is_some();

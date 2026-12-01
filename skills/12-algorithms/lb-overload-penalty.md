@@ -9,7 +9,7 @@ status: proposed
 > **Prerequisite landed 2026-09-04.** The time-decayed Peak-EWMA estimator ships, and with it
 > the score-side primitive this design needs — now named `observe_peak_only` (store only if it
 > would raise the estimate; no timestamp advance otherwise). It already has one production
-> caller: the 5xx / retryable-status path in `lb::sample`. **No 429 caller exists** — the
+> caller: the 5xx / retryable-status path in `lb::sample`. **The 429-specific penalty is proposed** — the
 > `Retry-After` parse and clamps, the `UpstreamInfo` switch, and the CRD field remain to be
 > written. See `tasks/todo/retry-after-backend-selection-penalty.md`.
 
@@ -28,22 +28,19 @@ The store primitive ships as `observe_peak_only`, with exactly one production ca
 5xx / route-retryable path in `lb::sample::record_response_sample`, which prevents a
 fast-failing backend from acquiring the best score (see [lb-peak-ewma.md](lb-peak-ewma.md)).
 
-That caller already covers a **429 listed in the route's `retry.codes`** — such a 429 is
-classified as not-useful-work and can no longer lower a score. What is still missing is the
-429-specific *penalty*: honouring `Retry-After`, the bounded clamp, and the per-Service switch.
-Without it the signal is merely neutral rather than counted backwards, and for a 429 that is
-**not** in `retry.codes` the gap remains:
+For **latency scoring**, a 429 listed in the route's `retry.codes` contributes its measured
+time to response headers only if it raises the estimate. An unlisted 429 contributes a
+normal sample, so a fast rejection can lower the estimate. The proposed per-Service
+penalty would use a bounded synthetic sample for a qualifying response.
 
-- `FailureClass::from_http_status`
-  (`edgion-gateway/src/backends/outlier_detection/state.rs:18-26`) returns `None` below 500, so
-  a 429 reaches `record_success_by_addr` in `pg_upstream_response_filter.rs` (the generic outlier block) and is
-  recorded as a **success** for outlier detection. `PassiveEjectionState::record_success`
-  (`state.rs:256`) then zeroes `app_failures` / `gateway_failures` /
-  `local_origin_failures` **and clears `open_until`**. An endpoint alternating 503 and 429
-  therefore never accumulates `consecutive_errors` and can never be ejected: its 429s actively
-  protect it from the mechanism that should remove it.
-- The `Ewma` policy records the attempt's elapsed time with no status input, so a fast 429
-  also lowers the latency score.
+For **Service outlier detection**, a 429 counts as a success regardless of `retry.codes`.
+In `pg_upstream_response_filter.rs`, `FailureClass::from_http_status(429)` returns `None`.
+The filter calls `OutlierDetectionStore::record_success_for_backend_with_token`; for a
+current endpoint and policy, the store calls `PassiveEjectionState::record_service_success`
+on the endpoint's existing state. This resets `app_failures`, `gateway_failures`, and
+`local_origin_failures`. Before the ejection threshold, a 429 therefore breaks a run of
+failures. During an active ejection, a late 429 from an in-flight request preserves
+`open_until`, so the endpoint serves out its cooldown.
 
 The AI path is the precedent, not the model: `edgion-gateway/src/ai/runtime/credential_outlier.rs`
 applies a bounded `Retry-After` cooldown, but its identity is `(backend key, credential alias)`
@@ -184,7 +181,7 @@ absolute and the `default_rtt`-relative forms, so it is not evidence for either.
 
 ### Qualifying responses
 
-| Response | Penalized | Why |
+| Response | Proposed score penalty | Why |
 |---|---|---|
 | `429`, with or without `Retry-After` | Yes | The only status whose meaning is "you are sending too much". A bare 429 is still an unambiguous overload statement, and most real servers do not send the header — penalizing only hinted 429s would make the feature inert against the majority of backends. |
 | `503` **with a valid `Retry-After`** | Yes | RFC 9110 §15.6.4 pairs exactly this with load shedding. See [Why 503 needs a graded signal too](#why-503-needs-a-graded-signal-too). |
@@ -192,13 +189,13 @@ absolute and the `default_rtt`-relative forms, so it is not evidence for either.
 | Other `4xx` | No | Client errors. Not endpoint state. |
 | gRPC `RESOURCE_EXHAUSTED` (status 8) | Not in v1 | Linkerd penalizes it. Deferred — see [Known limitations](#known-limitations) item 5. |
 
-### Companion change: 429 must become neutral for outlier detection
+### Proposed companion change for Service outlier detection
 
-Because a 429 currently calls `record_success` and thereby clears `open_until` and every
-failure counter, adding the penalty without also fixing this leaves the endpoint *better*
-protected from ejection than before. The same change must make 429 record **neither** success
-nor failure for outlier detection. This is one branch, and it is the natural companion to
-"429 is not a health verdict, it is a score input".
+Today, a 429 interrupts a run of failures before ejection and preserves any active
+cooldown. The proposal would make a 429 neutral for Service outlier detection by skipping
+both success and failure recording. For example, with a threshold of two gateway failures,
+the second 503 in `503, 429, 503` would reach the threshold. Today it starts a new count.
+The proposed latency penalty would affect the endpoint's score independently.
 
 ### Why 503 needs a graded signal too
 

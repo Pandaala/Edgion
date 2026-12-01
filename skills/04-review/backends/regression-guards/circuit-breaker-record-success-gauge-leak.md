@@ -22,6 +22,19 @@ the ejection once. Policy changes also clear active ejections. Retirement
 settles the gauge while freezing eligibility for retained selections. The
 coordinator rejects completions from a superseded policy or membership.
 
+The shared `PassiveEjectionState::record_success` clears a failure-ejection
+window immediately and preserves any explicit provider cooldown. AI credential
+success and plugin outbound health use it, including active-probe recovery at
+the healthy threshold. Using it for a Service endpoint completion would reopen
+the endpoint early (gw-infra-04 follow-up, `passive-ejection-success-rustdoc`).
+
+An upstream HTTP 429 follows this Service success path before route retry handling,
+including when the route lists 429 in `retry.codes`. It breaks a run of failures before
+the threshold and preserves an active ejection after the threshold. The
+[overload penalty proposal](../../../12-algorithms/lb-overload-penalty.md) describes
+neutral 429 accounting as a possible change (gw-infra-04 follow-up,
+`lb-overload-proposal-service-429-ejection`).
+
 The historical g7-006 Issue A fix recovered a gauge when removing an ejected
 hash entry. That execution wrapper and drain path are removed under ARCH-018;
 entry removal is no longer the normal success contract. Preserve the balance
