@@ -24,6 +24,7 @@ description: edgion-gateway data plane architecture — Pingora integration, rou
 | [07-backends.md](07-backends.md) | Backend discovery + health check | Modify Service/EndpointSlice discovery, health checks, Backend policies |
 | [08-observe.md](08-observe.md) | Observability | AccessLog zero-copy output, Prometheus metrics, protocol logs |
 | [09-link-sys.md](09-link-sys.md) | LinkSys external system integration | ES/Redis/Etcd/Webhook/LocalFile client management, DataSender implementation |
+| [Managed outbound destination health](managed-outbound-health.md) | Plugin and Webhook destination health | Review timed ejection, active recovery, and retry admission |
 | [10-runtime-store.md](10-runtime-store.md) | Runtime stores | Gateway/Listener configuration storage, ArcSwap lock-free read pattern |
 | [11-conf-handler-guidelines.md](11-conf-handler-guidelines.md) | ConfHandler development guidelines | Implement / modify full_set / partial_update for ConfHandler |
 | [12-edgion-plugin-dev.md](12-edgion-plugin-dev.md) | HTTP plugin development guide | Develop a new EdgionPlugin |

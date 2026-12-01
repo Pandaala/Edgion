@@ -39,56 +39,69 @@ fn dest_for(health: &OutboundHealth, target: SocketAddr) -> Arc<DestHealth> {
 fn fail_endpoint(health: &OutboundHealth, target: SocketAddr, times: u32) {
     let dest = dest_for(health, target);
     for _ in 0..times {
-        let pick = admit(&dest).expect("endpoint must be admitted while failing it");
-        health.record(pick, AttemptOutcome::Failure);
+        assert!(dest.is_usable());
+        health.record(&dest, AttemptOutcome::Failure);
     }
 }
 
 #[test]
-fn passive_only_static_ejection_is_time_bounded_with_one_probe() {
+fn passive_expiry_restores_concurrent_admission_and_starts_a_new_streak() {
     let health = OutboundHealth::new(HealthTarget::Static("http://10.0.0.1:80".into()), Some(&passive(2, 50)));
-    let pick = health.pick(&[]).unwrap();
-    health.record(pick, AttemptOutcome::Failure);
-    assert!(health.pick(&[]).is_ok(), "one failure stays below the threshold");
-    let pick = health.pick(&[]).unwrap();
-    health.record(pick, AttemptOutcome::Failure);
+    for _ in 0..2 {
+        let dest = health.pick(&[]).unwrap();
+        health.record(&dest, AttemptOutcome::Failure);
+    }
     assert_eq!(health.pick(&[]).err(), Some(PickError::Unhealthy));
 
-    // Without backoff configuration the ejection still expires.
     health.pool.state.expire_deadlines_for_test();
-    let probe = health.pick(&[]).unwrap();
-    assert!(probe.probe.is_some(), "the expired window admits a half-open probe");
-    assert_eq!(
-        health.pick(&[]).err(),
-        Some(PickError::Unhealthy),
-        "only one probe is admitted per window"
-    );
-    health.record(probe, AttemptOutcome::Success);
-    let pick = health.pick(&[]).unwrap();
-    assert!(pick.probe.is_none());
-    assert!(health.all_usable_for_test());
+    let first = health.pick(&[]).unwrap();
+    let second = health
+        .pick(&[])
+        .expect("expiry permits another call before the first completes");
+    health.record(&first, AttemptOutcome::Failure);
+    assert!(health.pick(&[]).is_ok(), "a new failure streak starts at zero");
+    health.record(&second, AttemptOutcome::Failure);
+    assert_eq!(health.pick(&[]).err(), Some(PickError::Unhealthy));
+    assert_eq!(health.pool.state.num_ejections(), 2);
 }
 
 #[test]
-fn failed_probe_reopens_and_dropped_probe_releases_lease() {
+fn expiry_leaves_an_actively_unhealthy_destination_unavailable() {
     let health = OutboundHealth::new(HealthTarget::Static("http://10.0.0.1:80".into()), Some(&passive(1, 50)));
-    let pick = health.pick(&[]).unwrap();
-    health.record(pick, AttemptOutcome::Failure);
+    let dest = health.pick(&[]).unwrap();
+    let check = active(2, 1);
+    health.record(&dest, AttemptOutcome::Failure);
+    health.record_active(&dest, &check, false);
     health.pool.state.expire_deadlines_for_test();
-
-    let probe = health.pick(&[]).unwrap();
-    drop(probe);
-    let probe = health.pick(&[]).expect("a dropped probe releases its lease");
-    assert!(probe.probe.is_some());
-    health.record(probe, AttemptOutcome::Failure);
+    health.record_active(&dest, &check, true);
     assert_eq!(health.pick(&[]).err(), Some(PickError::Unhealthy));
-    assert_eq!(health.pool.state.num_ejections(), 2);
+    health.record_active(&dest, &check, true);
+    assert!(health.pick(&[]).is_ok());
+}
 
-    // An ignored outcome is no verdict: the lease is released, state unchanged.
-    health.pool.state.expire_deadlines_for_test();
-    let probe = health.pick(&[]).unwrap();
-    health.record(probe, AttemptOutcome::Ignore);
-    assert!(health.pick(&[]).unwrap().probe.is_some());
+#[test]
+fn late_success_after_active_recovery_preserves_a_new_ejection() {
+    let health = OutboundHealth::new(HealthTarget::Static("http://10.0.0.1:80".into()), Some(&passive(1, 50)));
+    let late = health.pick(&[]).unwrap();
+    health.record(&health.pick(&[]).unwrap(), AttemptOutcome::Failure);
+    health.record_active(&late, &active(1, 1), true);
+    health.record(&health.pick(&[]).unwrap(), AttemptOutcome::Failure);
+    health.record(&late, AttemptOutcome::Success);
+    assert_eq!(health.pick(&[]).err(), Some(PickError::Unhealthy));
+}
+
+#[test]
+fn untouched_expired_destination_releases_pool_ejection_capacity() {
+    let health = pool(&[addr(1), addr(2)], Some(&passive(1, 50)));
+    let first = dest_for(&health, addr(1));
+    let second = dest_for(&health, addr(2));
+    fail_endpoint(&health, addr(1), 1);
+    health.record(&second, AttemptOutcome::Failure);
+    assert!(second.is_usable(), "the active deadline consumes the only slot");
+    first.state.expire_deadlines_for_test();
+    health.record(&second, AttemptOutcome::Failure);
+    assert!(!second.is_usable(), "an expired deadline cannot consume a slot");
+    assert!(first.is_usable());
 }
 
 #[test]
@@ -100,7 +113,7 @@ fn success_resets_the_consecutive_counter() {
         AttemptOutcome::Failure,
     ] {
         let pick = health.pick(&[]).unwrap();
-        health.record(pick, outcome);
+        health.record(&pick, outcome);
     }
     assert!(health.all_usable_for_test());
 }
@@ -110,7 +123,7 @@ fn without_passive_config_failures_never_eject() {
     let health = OutboundHealth::new(HealthTarget::Static("http://10.0.0.1:80".into()), None);
     for _ in 0..10 {
         let pick = health.pick(&[]).unwrap();
-        health.record(pick, AttemptOutcome::Failure);
+        health.record(&pick, AttemptOutcome::Failure);
     }
     assert!(health.all_usable_for_test());
     assert!(health.count_timeout());
@@ -134,8 +147,8 @@ fn one_bad_endpoint_is_ejected_without_failing_the_pool() {
     fail_endpoint(&health, addr(1), 2);
     for _ in 0..9 {
         let pick = health.pick(&[]).unwrap();
-        assert_ne!(pick.dest().addr(), Some(addr(1)), "the ejected endpoint is skipped");
-        assert!(pick.dest().url().starts_with("http://10.0.0."));
+        assert_ne!(pick.addr(), Some(addr(1)), "the ejected endpoint is skipped");
+        assert!(pick.url().starts_with("http://10.0.0."));
     }
 }
 
@@ -150,7 +163,7 @@ fn max_ejection_percent_caps_ejected_endpoints() {
         .current()
         .dests
         .iter()
-        .filter(|dest| dest.state.is_open())
+        .filter(|dest| dest.state.is_failure_ejected())
         .count();
     assert_eq!(open, 2, "50% of four endpoints may be ejected");
     assert!(health.pick(&[]).is_ok());
@@ -168,7 +181,7 @@ fn retry_pick_avoids_tried_endpoints_until_none_remain() {
     let endpoints = [addr(1), addr(2)];
     let health = pool(&endpoints, None);
     for _ in 0..4 {
-        assert_eq!(health.pick(&[addr(1)]).unwrap().dest().addr(), Some(addr(2)));
+        assert_eq!(health.pick(&[addr(1)]).unwrap().addr(), Some(addr(2)));
     }
     let both = [addr(1), addr(2)];
     assert!(
@@ -179,7 +192,7 @@ fn retry_pick_avoids_tried_endpoints_until_none_remain() {
     // An ejected untried endpoint is not a substitute.
     let health = pool(&endpoints, Some(&passive(1, 0)));
     fail_endpoint(&health, addr(2), 1);
-    assert_eq!(health.pick(&[addr(1)]).unwrap().dest().addr(), Some(addr(1)));
+    assert_eq!(health.pick(&[addr(1)]).unwrap().addr(), Some(addr(1)));
 }
 
 #[test]
@@ -190,10 +203,10 @@ fn active_verdicts_are_per_endpoint_and_lift_passive_ejection() {
     let first = dest_for(&health, addr(1));
 
     health.record_active(&first, &probe, false);
-    assert!(health.pick(&[addr(2)]).unwrap().dest().addr() == Some(addr(1)));
+    assert!(health.pick(&[addr(2)]).unwrap().addr() == Some(addr(1)));
     health.record_active(&first, &probe, false);
     for _ in 0..4 {
-        assert_eq!(health.pick(&[]).unwrap().dest().addr(), Some(addr(2)));
+        assert_eq!(health.pick(&[]).unwrap().addr(), Some(addr(2)));
     }
 
     // Recovery needs the healthy threshold; it also clears a passive ejection.
@@ -203,6 +216,7 @@ fn active_verdicts_are_per_endpoint_and_lift_passive_ejection() {
     assert_eq!(health.pick(&[]).err(), Some(PickError::Unhealthy));
     health.record_active(&first, &probe, true);
     health.record_active(&second, &probe, true);
+    assert!(!second.is_usable(), "one active success is below the healthy threshold");
     health.record_active(&second, &probe, true);
     assert!(health.all_usable_for_test());
 }
@@ -216,7 +230,7 @@ fn unsafe_endpoints_are_skipped_and_reported_as_no_endpoint() {
 
     let health = pool(&[loopback, addr(9)], None);
     for _ in 0..3 {
-        assert_eq!(health.pick(&[]).unwrap().dest().addr(), Some(addr(9)));
+        assert_eq!(health.pick(&[]).unwrap().addr(), Some(addr(9)));
     }
     assert_eq!(pool(&[], None).pick(&[]).err(), Some(PickError::NoEndpoint));
 }
@@ -240,16 +254,15 @@ fn churn_carries_state_of_remaining_endpoints_and_prunes_departed_ones() {
 fn authority_attempts_and_retries_only_observe_active_pool_health() {
     let health = pool(&[addr(1), addr(2)], Some(&passive(1, 50)));
     let first = health.pick_pool().unwrap();
-    let retry = first.without_probe();
-    health.record(first, AttemptOutcome::Failure);
-    health.record(retry.readmit().unwrap(), AttemptOutcome::Failure);
-    assert!(!health.pool.failures_pending.load(Ordering::Acquire));
+    health.record(&first, AttemptOutcome::Failure);
+    health.record(&health.pick_pool().unwrap(), AttemptOutcome::Failure);
+    assert!(first.is_usable());
     let in_flight = health.pick_pool().unwrap();
 
     let check = active(1, 1);
     health.record_active(health.pool(), &check, false);
-    health.record(in_flight, AttemptOutcome::Success);
-    assert!(retry.readmit().is_none());
+    health.record(&in_flight, AttemptOutcome::Success);
+    assert!(!first.is_usable());
     assert_eq!(health.pick_pool().err(), Some(PickError::Unhealthy));
     assert!(health.pick(&[]).is_ok());
     health.record_active(health.pool(), &check, true);

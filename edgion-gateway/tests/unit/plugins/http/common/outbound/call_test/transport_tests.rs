@@ -948,6 +948,24 @@ async fn failing_pool_endpoint_is_ejected_while_the_pool_keeps_serving() {
     assert_ne!(requests[0].url.host_str(), requests[1].url.host_str());
 }
 
+#[tokio::test(start_paused = true)]
+async fn retry_uses_current_membership_after_backoff() {
+    let mut client = pool_client(&[endpoint(1)], None);
+    client.retry = Some(tests_retry(100));
+    let transport = FakeTransport::new([FakeStep::error(FakeError::Connect)]);
+    let session = session("GET", "/retry");
+    let mut request = Box::pin(call(&client, &session, &transport, 4096));
+    tokio::select! {
+        _ = &mut request => panic!("unexpected completion before retry"),
+        _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+    }
+    assert_eq!(transport.count(), 1);
+    client.health.set_endpoints_for_test(&[]);
+
+    assert!(matches!(request.await, Err(OutboundCallError::Connect)));
+    assert_eq!(transport.count(), 1);
+}
+
 #[tokio::test]
 async fn count_timeout_false_keeps_timed_out_destination_usable() {
     for (count_timeout, expect_unhealthy) in [(true, true), (false, false)] {

@@ -553,8 +553,8 @@ pub struct ActiveHealthCheck {
 ///
 /// Health is tracked per destination: each ready endpoint of a Service-pool
 /// target, or the single destination of a URL / ClusterIP target. A failing
-/// destination is ejected for a bounded time and then admits one half-open
-/// probe; ejection never latches until a configuration change.
+/// destination is ejected for a bounded time. At expiry it can receive
+/// concurrent calls again if active health permits.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PassiveHealthCheck {

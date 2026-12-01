@@ -10,10 +10,10 @@ knowledge_type: superseded
 
 Inactive. `should_halfopen_probe`, the `HealthState` atomics (`healthy`,
 `passive_failures`, `last_halfopen`, `backoff_sec`) and the optional
-`passive.backoff` block were removed by gw-plug3-01 (2026-11-07). Managed
-outbound recovery now uses the canonical `PassiveEjectionState` half-open lease
-per destination. Do not apply the former CAS or zero-interval conclusions to
-current code. See
+`passive.backoff` block were removed by gw-plug3-01 (2026-11-07). Its
+successor initially used a half-open lease per destination. Managed outbound
+calls now resume ordinary concurrent admission when the passive deadline
+expires, subject to active health. See
 [managed outbound per-destination health](../../link-sys/regression-guards/managed-outbound-per-destination-health.md).
 
 ## Historical evidence
@@ -27,5 +27,6 @@ omitted, motivated the replacement.
 
 ## Residual constraint
 
-Recovery admission must remain a single-winner lease per destination; a
-generation-checked lease (`HalfOpenProbe`) now provides it.
+During cooldown, overlapping request completions must preserve the current
+deadline. Expiry releases passive capacity independently of which request
+next selects the destination.

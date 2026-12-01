@@ -1,8 +1,8 @@
-//! Metric-free passive-ejection state shared by backend endpoints and AI credentials.
+//! Metric-free passive-ejection state shared by backend endpoints, managed outbound calls and AI credentials.
 
 use super::config::OutlierDetectionResolved;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use parking_lot::Mutex;
 use std::time::{Duration, Instant};
@@ -40,31 +40,12 @@ impl FailureClass {
 #[derive(Debug, Default)]
 struct State {
     app_failures: u32,
-    gateway_failures: u32,
     local_origin_failures: u32,
-    /// Consecutive-failure ejection window. Service endpoints recover at expiry.
-    open_until: Option<Instant>,
     /// Explicit provider cooldown. An unrelated in-flight success must not
     /// cancel it; only a generation-valid half-open success closes it.
     explicit_cooldown_until: Option<Instant>,
     num_ejections: u32,
     generation: u64,
-}
-
-impl State {
-    fn reset_failure_counters(&mut self) {
-        self.app_failures = 0;
-        self.gateway_failures = 0;
-        self.local_origin_failures = 0;
-    }
-
-    fn effective_open_until(&self) -> Option<Instant> {
-        match (self.open_until, self.explicit_cooldown_until) {
-            (Some(failure), Some(explicit)) => Some(failure.max(explicit)),
-            (Some(until), None) | (None, Some(until)) => Some(until),
-            (None, None) => None,
-        }
-    }
 }
 
 /// Result of recording a failure.
@@ -117,6 +98,35 @@ impl Drop for HalfOpenProbe {
     }
 }
 
+/// Monotonic nanoseconds since a process-local origin, plus one so zero means
+/// available. The range exceeds the maximum configured GEP-2257 duration.
+#[derive(Default)]
+struct FailureDeadline(AtomicU64);
+
+static DEADLINE_ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+impl FailureDeadline {
+    fn get(&self) -> Option<Instant> {
+        let nanos = self.0.load(Ordering::Acquire).checked_sub(1)?;
+        DEADLINE_ORIGIN.checked_add(Duration::from_nanos(nanos))
+    }
+
+    fn set(&self, deadline: Instant) {
+        let nanos = deadline.saturating_duration_since(*DEADLINE_ORIGIN).as_nanos();
+        let encoded = u64::try_from(nanos).unwrap_or(u64::MAX).saturating_add(1);
+        self.0.store(encoded, Ordering::Release);
+    }
+
+    // Callers serialize writes under the passive state lock.
+    fn clear(&self) -> bool {
+        if self.0.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        self.0.store(0, Ordering::Release);
+        true
+    }
+}
+
 /// A bounded, panic-safe Closed/Open/HalfOpen passive-ejection state machine.
 ///
 /// This type deliberately emits no metrics and knows no resource identity.
@@ -126,6 +136,10 @@ impl Drop for HalfOpenProbe {
 pub struct PassiveEjectionState {
     config: Option<OutlierDetectionResolved>,
     inner: Mutex<State>,
+    // Writers hold inner. Timed admission reads this deadline directly.
+    failure_deadline: FailureDeadline,
+    // Written under inner; ordinary outbound successes can skip a clean streak.
+    gateway_failures: AtomicU32,
     probe_in_flight: AtomicBool,
 }
 
@@ -134,6 +148,8 @@ impl PassiveEjectionState {
         Arc::new(Self {
             config,
             inner: Mutex::new(State::default()),
+            failure_deadline: FailureDeadline::default(),
+            gateway_failures: AtomicU32::new(0),
             probe_in_flight: AtomicBool::new(false),
         })
     }
@@ -142,12 +158,37 @@ impl PassiveEjectionState {
         self.config.as_ref()
     }
 
+    fn effective_open_until(&self, state: &State) -> Option<Instant> {
+        self.failure_deadline.get().max(state.explicit_cooldown_until)
+    }
+
+    fn reset_failure_counters(&self, state: &mut State) {
+        state.app_failures = 0;
+        self.gateway_failures.store(0, Ordering::Relaxed);
+        state.local_origin_failures = 0;
+    }
+
+    fn threshold_reached(&self, state: &State, config: &OutlierDetectionResolved) -> bool {
+        state.app_failures >= config.consecutive_errors
+            || self.gateway_failures.load(Ordering::Relaxed) >= config.consecutive_gateway_errors
+            || state.local_origin_failures >= config.consecutive_local_origin_failures
+    }
+
+    /// Timed admission and pool arbitration read the same authoritative deadline.
+    pub(crate) fn is_failure_ejected(&self) -> bool {
+        match self.failure_deadline.get() {
+            None => false,
+            Some(until) if Instant::now() < until => true,
+            Some(_) => self.legacy_ejection_status().0,
+        }
+    }
+
     /// Admit a normal request or acquire the sole half-open probe after the
     /// open window expires.
     pub fn admit(self: &Arc<Self>) -> EjectionAdmission {
         let (generation, expired) = {
             let state = self.inner.lock();
-            match state.effective_open_until() {
+            match self.effective_open_until(&state) {
                 None => return EjectionAdmission::Closed,
                 Some(until) => (state.generation, Instant::now() >= until),
             }
@@ -167,8 +208,8 @@ impl PassiveEjectionState {
         let valid = {
             let state = self.inner.lock();
             state.generation == generation
-                && state
-                    .effective_open_until()
+                && self
+                    .effective_open_until(&state)
                     .is_some_and(|until| Instant::now() >= until)
         };
         if !valid {
@@ -202,18 +243,19 @@ impl PassiveEjectionState {
     pub(crate) fn record_failure_candidate(&self, class: FailureClass) -> Option<FailureCandidate> {
         let config = self.config.as_ref()?;
         let mut state = self.inner.lock();
-        if state.effective_open_until().is_some() {
+        if self.effective_open_until(&state).is_some() {
             return None;
         }
         match class {
             FailureClass::Application => state.app_failures = state.app_failures.saturating_add(1),
-            FailureClass::Gateway => state.gateway_failures = state.gateway_failures.saturating_add(1),
+            FailureClass::Gateway => {
+                let failures = self.gateway_failures.load(Ordering::Relaxed);
+                self.gateway_failures
+                    .store(failures.saturating_add(1), Ordering::Relaxed);
+            }
             FailureClass::LocalOrigin => state.local_origin_failures = state.local_origin_failures.saturating_add(1),
         }
-        let threshold_reached = state.app_failures >= config.consecutive_errors
-            || state.gateway_failures >= config.consecutive_gateway_errors
-            || state.local_origin_failures >= config.consecutive_local_origin_failures;
-        threshold_reached.then_some(FailureCandidate {
+        self.threshold_reached(&state, config).then_some(FailureCandidate {
             generation: state.generation,
         })
     }
@@ -229,15 +271,15 @@ impl PassiveEjectionState {
             return FailureTransition::None;
         };
         let mut state = self.inner.lock();
-        let threshold_reached = state.app_failures >= config.consecutive_errors
-            || state.gateway_failures >= config.consecutive_gateway_errors
-            || state.local_origin_failures >= config.consecutive_local_origin_failures;
-        if state.generation != candidate.generation || state.effective_open_until().is_some() || !threshold_reached {
+        if state.generation != candidate.generation
+            || self.effective_open_until(&state).is_some()
+            || !self.threshold_reached(&state, config)
+        {
             return FailureTransition::None;
         }
         state.num_ejections = state.num_ejections.saturating_add(1);
         let duration = ejection_duration(config, state.num_ejections);
-        state.open_until = Some(instant_deadline(duration));
+        self.failure_deadline.set(instant_deadline(duration));
         state.generation = state.generation.wrapping_add(1);
         self.probe_in_flight.store(false, Ordering::Release);
         FailureTransition::Opened
@@ -259,23 +301,51 @@ impl PassiveEjectionState {
     /// Record a Service success and report whether its ejection deadline elapsed.
     pub(crate) fn record_service_success(&self) -> bool {
         let mut state = self.inner.lock();
-        state.reset_failure_counters();
+        self.reset_failure_counters(&mut state);
         state.generation = state.generation.wrapping_add(1);
-        state.open_until.take_if(|until| Instant::now() >= *until).is_some()
+        if self.failure_deadline.get().is_some_and(|until| Instant::now() >= until) {
+            self.failure_deadline.clear();
+            return true;
+        }
+        false
+    }
+
+    /// Timed outbound calls use one failure streak. Settle an expired deadline
+    /// on completion so a new streak starts at zero even after an idle period.
+    pub(crate) fn record_timed_failure_candidate(&self) -> Option<FailureCandidate> {
+        if self.is_failure_ejected() {
+            return None;
+        }
+        self.record_failure_candidate(FailureClass::Gateway)
+    }
+
+    pub(crate) fn record_timed_success(&self) {
+        if self.gateway_failures.load(Ordering::Relaxed) != 0 {
+            self.record_service_success();
+        }
+    }
+
+    /// Only an active probe reaching its healthy threshold can end a timed
+    /// ejection early. A probe against a healthy destination preserves its streak.
+    pub(crate) fn recover_timed_ejection(&self) {
+        let mut state = self.inner.lock();
+        if self.failure_deadline.clear() {
+            self.reset_failure_counters(&mut state);
+            state.generation = state.generation.wrapping_add(1);
+        }
     }
 
     /// Reset all consecutive failure counters and clear any failure-ejection
     /// window immediately. Returns true if a failure-ejection window was removed.
     /// An explicit provider cooldown and its half-open probe lease are preserved.
     ///
-    /// AI credential requests and plugin outbound health use this operation,
-    /// including when active probes reach the plugin's healthy threshold.
+    /// AI credential requests use this operation.
     /// Service endpoint completions use `record_service_success` to preserve
     /// a failure-ejection window until its deadline.
     pub fn record_success(&self) -> bool {
         let mut state = self.inner.lock();
-        let was_open = state.open_until.take().is_some();
-        state.reset_failure_counters();
+        let was_open = self.failure_deadline.clear();
+        self.reset_failure_counters(&mut state);
         // An explicit cooldown owns its half-open generation. A success from a
         // request dispatched before that cooldown must neither invalidate the
         // active probe nor release its exclusive lease.
@@ -289,22 +359,22 @@ impl PassiveEjectionState {
     /// Whether the target is in Open or HalfOpen. This quiet inspection is for
     /// wrapper arbitration and cleanup; it does not acquire a probe.
     pub fn is_open(&self) -> bool {
-        self.inner.lock().effective_open_until().is_some()
+        self.effective_open_until(&self.inner.lock()).is_some()
     }
 
     /// Compatibility read for existing Service selection. It preserves the
     /// historical automatic recovery until Service callsites retain probe guards.
     pub fn legacy_ejection_status(&self) -> (bool, bool) {
         let mut state = self.inner.lock();
-        let Some(until) = state.effective_open_until() else {
+        let Some(until) = self.effective_open_until(&state) else {
             return (false, false);
         };
         if Instant::now() < until {
             return (true, false);
         }
-        state.open_until = None;
+        self.failure_deadline.clear();
         state.explicit_cooldown_until = None;
-        state.reset_failure_counters();
+        self.reset_failure_counters(&mut state);
         state.generation = state.generation.wrapping_add(1);
         self.probe_in_flight.store(false, Ordering::Release);
         (false, true)
@@ -324,8 +394,7 @@ impl PassiveEjectionState {
     /// completion lock before releasing or freezing eligibility.
     pub(crate) fn legacy_ejection_remaining(&self) -> Option<Duration> {
         let state = self.inner.lock();
-        state
-            .effective_open_until()
+        self.effective_open_until(&state)
             .map(|until| until.saturating_duration_since(Instant::now()))
     }
 
@@ -340,8 +409,8 @@ impl PassiveEjectionState {
     pub(crate) fn expire_deadlines_for_test(&self) {
         let mut state = self.inner.lock();
         let expired = Instant::now();
-        if state.open_until.is_some() {
-            state.open_until = Some(expired);
+        if self.failure_deadline.get().is_some() {
+            self.failure_deadline.set(expired);
         }
         if state.explicit_cooldown_until.is_some() {
             state.explicit_cooldown_until = Some(expired);
@@ -354,16 +423,17 @@ impl PassiveEjectionState {
             return;
         }
         if success {
-            state.open_until = None;
+            self.failure_deadline.clear();
             state.explicit_cooldown_until = None;
-            state.reset_failure_counters();
+            self.reset_failure_counters(&mut state);
         } else if let Some(config) = self.config.as_ref() {
             state.num_ejections = state.num_ejections.saturating_add(1);
-            state.open_until = Some(instant_deadline(ejection_duration(config, state.num_ejections)));
+            self.failure_deadline
+                .set(instant_deadline(ejection_duration(config, state.num_ejections)));
             if let Some(class) = class {
                 match class {
                     FailureClass::Application => state.app_failures = 1,
-                    FailureClass::Gateway => state.gateway_failures = 1,
+                    FailureClass::Gateway => self.gateway_failures.store(1, Ordering::Relaxed),
                     FailureClass::LocalOrigin => state.local_origin_failures = 1,
                 }
             }

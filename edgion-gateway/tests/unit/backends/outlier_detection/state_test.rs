@@ -133,3 +133,14 @@ fn stale_failure_candidate_cannot_reopen_after_success() {
     assert_eq!(state.finish_failure(candidate, true), FailureTransition::None);
     assert!(matches!(state.admit(), EjectionAdmission::Closed));
 }
+
+#[test]
+fn closed_failure_reset_invalidates_candidates_from_the_previous_streak() {
+    let state = PassiveEjectionState::new(Some(config()));
+    let previous = state.record_failure_candidate(FailureClass::Gateway).unwrap();
+    state.record_timed_success();
+    let current = state.record_failure_candidate(FailureClass::Gateway).unwrap();
+
+    assert_eq!(state.finish_failure(previous, true), FailureTransition::None);
+    assert_eq!(state.finish_failure(current, true), FailureTransition::Opened);
+}

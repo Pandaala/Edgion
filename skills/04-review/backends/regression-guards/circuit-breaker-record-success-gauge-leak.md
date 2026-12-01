@@ -23,9 +23,10 @@ settles the gauge while freezing eligibility for retained selections. The
 coordinator rejects completions from a superseded policy or membership.
 
 The shared `PassiveEjectionState::record_success` clears a failure-ejection
-window immediately and preserves any explicit provider cooldown. AI credential
-success and plugin outbound health use it, including active-probe recovery at
-the healthy threshold. Using it for a Service endpoint completion would reopen
+window immediately and preserves any explicit provider cooldown for AI
+credentials. Plugin completions and active health checks follow the
+[managed outbound health rule](../../link-sys/regression-guards/managed-outbound-per-destination-health.md).
+Using `record_success` for a Service endpoint completion would reopen
 the endpoint early (gw-infra-04 follow-up, `passive-ejection-success-rustdoc`).
 
 An upstream HTTP 429 follows this Service success path before route retry handling,

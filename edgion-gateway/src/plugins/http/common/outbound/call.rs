@@ -20,7 +20,7 @@ use crate::backends::policy::backend_traffic::authority::render_authority_in;
 use crate::backends::policy::backend_traffic::store::get_backend_traffic_policy_store;
 
 use super::client::ManagedOutboundClient;
-use super::health::{AttemptOutcome, Pick, PickError};
+use super::health::{AttemptOutcome, PickError};
 use super::request::{sync_outbound_body_framing, OutboundRequestDiagnostics};
 use crate::link_sys::template::TemplateContext;
 use crate::plugins::runtime::PluginSession;
@@ -58,7 +58,7 @@ impl std::fmt::Debug for OutboundResponse {
 /// caller receives it as `Ok(OutboundResponse { status, .. })`.
 #[derive(Debug)]
 pub enum OutboundCallError {
-    /// The client is currently marked unhealthy and not in half-open state.
+    /// All dialable destinations are currently unhealthy.
     Unhealthy,
     /// The outbound rate limit was exhausted.
     RateLimited,
@@ -74,6 +74,15 @@ pub enum OutboundCallError {
     /// (see `AuthorityError`). The call is aborted rather than falling back to
     /// the IP-based base URL, which would silently reach the wrong vhost.
     AuthorityRejected,
+}
+
+impl From<PickError> for OutboundCallError {
+    fn from(error: PickError) -> Self {
+        match error {
+            PickError::NoEndpoint => Self::Connect,
+            PickError::Unhealthy => Self::Unhealthy,
+        }
+    }
 }
 
 impl std::fmt::Display for OutboundCallError {
@@ -124,8 +133,8 @@ fn finalize_request(
 ///
 /// 1. **Health gate** — selects one usable destination (a ready endpoint of a
 ///    Service pool, or the single static destination). Ejected or actively
-///    unhealthy destinations are skipped; an ejected one whose window expired
-///    admits one half-open probe. With no usable destination the call returns
+///    unhealthy destinations are skipped. Expiry restores normal selection
+///    subject to active health. With no usable destination the call returns
 ///    `Err(Unhealthy)` immediately.
 /// 2. **Rate gate** — if a rate counter is configured and the quota is
 ///    exhausted, returns `Err(RateLimited)` immediately.
@@ -329,15 +338,11 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
     // An authority call dials through the pinned resolver and the client pool,
     // so it cannot choose an endpoint; it is gated by the pool-level destination.
     // Every other call selects one usable destination.
-    let pick = if authority.is_some() {
+    let mut destination = if authority.is_some() {
         client.health.pick_pool()
     } else {
         client.health.pick(&[])
-    }
-    .map_err(|error| match error {
-        PickError::NoEndpoint => OutboundCallError::Connect,
-        PickError::Unhealthy => OutboundCallError::Unhealthy,
-    })?;
+    }?;
 
     // ── 3. Rate gate ──────────────────────────────────────────────────────────
     if let Some(ref counter) = client.rate {
@@ -356,10 +361,10 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
             Cow::Owned(replace_url_host(&base, authority))
         }
         None => {
-            let url = pick.dest().url();
+            let url = destination.url();
             // Service endpoints were classified when the destination was built;
             // a static URL keeps its literal-address guard at dial time.
-            if pick.dest().addr().is_none() {
+            if destination.addr().is_none() {
                 client.check_dial_url(url).map_err(|_| OutboundCallError::Connect)?;
             }
             Cow::Borrowed(url)
@@ -398,10 +403,9 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
     // Retries move to another endpoint when the destination is one endpoint of
     // a Service pool (Envoy `previous_hosts`). Static and authority calls keep
     // their single destination.
-    let template_addr = pick.dest().addr();
+    let template_addr = destination.addr();
     let retarget = authority.is_none() && template_addr.is_some();
     let mut tried: smallvec::SmallVec<[std::net::SocketAddr; 4]> = smallvec::SmallVec::new();
-    let mut current = Some(pick);
 
     // ── 5. Execute with retry ─────────────────────────────────────────────────
     let max_attempts = 1 + client.retry.as_ref().map_or(0, |r| r.max_retries);
@@ -421,27 +425,21 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
                     .unwrap_or_else(|| compute_retry_delay_ms(attempt, retry));
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
-            let mut next = None;
             if retarget {
-                if let Some(addr) = current.as_ref().and_then(|pick| pick.dest().addr()) {
+                if let Some(addr) = destination.addr() {
                     tried.push(addr);
                 }
-                next = client.health.pick(&tried).ok();
-            }
-            // Without another usable endpoint the retry stays on the previous
-            // destination, but only if it is still admitted: a destination the
-            // previous attempt ejected is not retried.
-            let Some(next) = next.or_else(|| current.as_ref().and_then(Pick::readmit)) else {
+                destination = client.health.pick(&tried)?;
+            } else if !destination.is_usable() {
                 return Err(OutboundCallError::Unhealthy);
-            };
-            current = Some(next);
+            }
         }
 
         let Some(mut req) = request_for_attempt(&mut template_req, max_attempts - attempt) else {
             return Err(OutboundCallError::Connect);
         };
         if retarget {
-            if let Some(addr) = current.as_ref().and_then(|pick| pick.dest().addr()) {
+            if let Some(addr) = destination.addr() {
                 if Some(addr) != template_addr {
                     retarget_request(&mut req, addr);
                 }
@@ -459,7 +457,7 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
                 // constructed directly in tests.
                 let retry_on_timeout = client.retry.as_ref().and_then(|r| r.retry_on_timeout).unwrap_or(false);
                 let should_retry = client.retry.is_some() && retry_on_timeout;
-                record_attempt(client, &mut current, timeout_outcome(client));
+                client.health.record(&destination, timeout_outcome(client));
                 if !should_retry || attempt + 1 >= max_attempts {
                     return Err(OutboundCallError::Timeout);
                 }
@@ -479,7 +477,7 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
                 } else {
                     AttemptOutcome::Failure
                 };
-                record_attempt(client, &mut current, outcome);
+                client.health.record(&destination, outcome);
                 if !should_retry || attempt + 1 >= max_attempts {
                     let err = if e.is_timeout() {
                         OutboundCallError::Timeout
@@ -531,7 +529,7 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
                 if status_retry && attempt + 1 < max_attempts {
                     // Every attempt is a fact about its destination, so a
                     // retried attempt also feeds passive health.
-                    record_attempt(client, &mut current, status_outcome(client, status));
+                    client.health.record(&destination, status_outcome(client, status));
                     continue;
                 }
 
@@ -544,7 +542,6 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
                         // The size cap is a local limit, not evidence that the
                         // destination is unhealthy: ejecting endpoints for it
                         // would remove healthy pods and still fail the call.
-                        record_attempt(client, &mut current, AttemptOutcome::Ignore);
                         return Err(OutboundCallError::ResponseTooLarge);
                     }
                 }
@@ -558,13 +555,12 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
                         } else {
                             AttemptOutcome::Failure
                         };
-                        record_attempt(client, &mut current, outcome);
+                        client.health.record(&destination, outcome);
                         return Err(OutboundCallError::Connect);
                     }
                 };
                 if truncated {
                     // Same local-limit rationale as the content-length pre-check above.
-                    record_attempt(client, &mut current, AttemptOutcome::Ignore);
                     return Err(OutboundCallError::ResponseTooLarge);
                 }
                 let completed = OutboundResponse {
@@ -585,7 +581,7 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
 
                 if body_retry && attempt + 1 < max_attempts {
                     // Passive health keys off status only.
-                    record_attempt(client, &mut current, status_outcome(client, status));
+                    client.health.record(&destination, status_outcome(client, status));
                     continue;
                 }
 
@@ -597,7 +593,7 @@ async fn outbound_call_with_body_using<T: OutboundTransport>(
                 }
 
                 // Terminal response: passive health keys off status only.
-                record_attempt(client, &mut current, status_outcome(client, status));
+                client.health.record(&destination, status_outcome(client, status));
 
                 return Ok(completed);
             }
@@ -725,16 +721,6 @@ fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap, now: std::time::Sy
 
 #[cfg(test)]
 include!("../../../../../tests/support/plugins/http/common/outbound/call_test/618_function_item.rs");
-
-/// Record one attempt's passive outcome and keep its destination (without a
-/// probe lease) as the default destination of the next attempt.
-fn record_attempt(client: &ManagedOutboundClient, current: &mut Option<Pick>, outcome: AttemptOutcome) {
-    if let Some(pick) = current.take() {
-        let next = pick.without_probe();
-        client.health.record(pick, outcome);
-        *current = Some(next);
-    }
-}
 
 /// Passive outcome of a timeout, honoring `countTimeout`.
 fn timeout_outcome(client: &ManagedOutboundClient) -> AttemptOutcome {

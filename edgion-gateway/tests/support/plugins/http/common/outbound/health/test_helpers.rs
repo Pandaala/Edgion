@@ -13,13 +13,17 @@ impl OutboundHealth {
             },
             passive,
         );
-        let config = health.passive.as_ref().map(|p| p.resolved.clone());
-        let dests = carry_over(&[], addrs.to_vec(), "http", config.as_ref());
-        health.snapshot.store(Arc::new(DestSnapshot {
+        health.set_endpoints_for_test(addrs);
+        health
+    }
+
+    pub(crate) fn set_endpoints_for_test(&self, addrs: &[SocketAddr]) {
+        let config = self.passive.as_ref().map(|p| &p.resolved);
+        let dests = carry_over(&self.snapshot.load().dests, addrs.to_vec(), "http", config);
+        self.snapshot.store(Arc::new(DestSnapshot {
             section: None,
             dests: Arc::from(dests),
         }));
-        health
     }
 
     /// Mark every current destination actively unhealthy.
@@ -32,7 +36,6 @@ impl OutboundHealth {
 
     /// Whether every current destination (and the pool) is fully usable.
     pub(crate) fn all_usable_for_test(&self) -> bool {
-        let usable = |dest: &DestHealth| !dest.active_down.load(Ordering::Acquire) && !dest.state.is_open();
-        usable(&self.pool) && self.current().dests.iter().all(|dest| usable(dest))
+        self.pool.is_usable() && self.current().dests.iter().all(|dest| dest.is_usable())
     }
 }

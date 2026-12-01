@@ -1023,16 +1023,18 @@ destination is usable, the call fails fast as unhealthy.
 
 - **Passive** ejects a destination after `unhealthyThreshold` consecutive
   failures. Listed failure statuses, transport errors and (when `countTimeout`
-  is true) timeouts all advance the same counter; a success resets it. A response
-  above `maxResponseBytes` is not counted against the destination. Ejection
-  always ends: after `ejectionTime × ejection count` (capped by
-  `maxEjectionTime`) one half-open request probes the destination; success
-  restores it, failure ejects it again for longer. At most `maxEjectionPercent`
-  of a pool is ejected at once, but at least one destination may always be
-  ejected.
+  is true) timeouts all advance the same counter. An ordinary success breaks
+  the failure streak. A response above `maxResponseBytes` is a local limit and
+  leaves the counter unchanged. Ejection lasts `ejectionTime × ejection count`,
+  capped by `maxEjectionTime`. Calls already in flight can finish during this
+  cooldown. Their results leave its deadline unchanged.
+  At expiry, the destination can receive concurrent calls again if active health
+  permits. If it still fails, several calls may reach it before a new streak
+  reaches the ejection threshold. The pool cap (`maxEjectionPercent`) counts
+  only current ejections and always allows at least one destination to be ejected.
 - **Active** probes every destination each interval. A destination with
   `unhealthyThreshold` consecutive probe failures is skipped until it reaches
-  `healthyThreshold` consecutive successes. Active success also lifts a passive
+  `healthyThreshold` consecutive successes. Reaching this threshold also lifts a passive
   ejection. Active and passive are independent signals, so an active check
   whose path is healthy while real calls fail can repeatedly lift a passive
   ejection.
