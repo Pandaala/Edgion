@@ -7,7 +7,8 @@ mod corpus;
 mod profile;
 
 use bytes::Bytes;
-use edgion_resources::resources::edgion_config_data::WafRuleSelection;
+use edgion_resources::resources::edgion_config_data::WafTagQuery;
+use edgion_resources::resources::edgion_plugins::WafConfig;
 use edgion_waf::seclang::{
     BodyProcessorSelection, CompiledGeneration, EvaluationMode, RequestBody, RequestHead, RequestHeader,
     RuleCheckPolicy, RuleEngineMode, RuntimeLimits, Transaction,
@@ -123,6 +124,64 @@ fn raw_magic(generation: &CompiledGeneration) -> bool {
         .any(|finding| finding.rule_id() == 944200)
 }
 
+fn set_selection(config: &mut WafConfig, profile_name: &str, yaml: &str) {
+    let profiles = &mut config.resolved_policy.as_mut().unwrap().profiles;
+    profiles.get_mut(profile_name).unwrap().rule_selection = yaml_serde::from_str(yaml).unwrap();
+}
+
+#[test]
+fn supported_profiles_require_infrastructure_when_include_is_present() {
+    let package = profile::load().unwrap();
+    for name in ["standard", "strict"] {
+        let mut config = profile::config(&package, name).unwrap();
+        set_selection(&mut config, name, "include: {tag: attack-sqli}");
+        let error = config.compile_generation().expect_err("incomplete CRS accepted");
+        assert!(error.contains("ruleSelection.include"), "{name}: {error}");
+    }
+
+    let mut config = profile::config(&package, "standard").unwrap();
+    set_selection(&mut config, "standard", "include: true\nexclude: {ruleId: 949110}");
+    let error = config.compile_generation().expect_err("missing blocking unit accepted");
+    assert!(
+        error.contains("ruleSelection.include") && error.contains("949110"),
+        "{error}"
+    );
+
+    set_selection(&mut config, "standard", "include: {not: {ruleId: 942100}}");
+    let generation = config.compile_generation().unwrap();
+    assert_eq!(generation.rule_unit_count(), 566);
+    assert!(generation.rule_units().all(|unit| unit.id() != 942100));
+    assert!(generation.rule_units().any(|unit| unit.id() == 949110));
+
+    set_selection(&mut config, "standard", "exclude: {ruleId: 949110}");
+    let generation = config.compile_generation().unwrap();
+    assert!(generation.rule_units().all(|unit| unit.id() != 949110));
+}
+
+#[test]
+fn local_inventory_checks_the_supported_pair_by_contents() {
+    let package = profile::load().unwrap();
+    let tuning = profile::tuning("standard").unwrap();
+    let resources = [
+        serde_json::from_value(profile::bundle_resource("renamed-tuning", &tuning)).unwrap(),
+        serde_json::from_value(profile::bundle_resource("renamed-core", &package.core)).unwrap(),
+    ];
+    let selection = yaml_serde::from_str("include: {tag: attack-sqli}").unwrap();
+    let report = WafConfig::inspect_local_bundles(&resources, &selection, WafTagQuery::Selected, 0).unwrap();
+    assert_eq!(report.failure, Some("missing_crs_infrastructure"));
+    assert_eq!(report.missing_required_rule_id, Some(900990));
+    assert_eq!(report.baseline_compilation_passed, Some(true));
+    assert_eq!(report.selected_compilation_passed, Some(false));
+    assert_eq!(report.planned_selected_unit_count, Some(60));
+    assert_eq!(report.selected_unit_count, None);
+    assert_eq!(report.membership_basis, Some("semanticPlan"));
+
+    // An individually supplied tuning bundle is a custom composition.
+    let report = WafConfig::inspect_local_bundles(&resources[..1], &selection, WafTagQuery::Selected, 0).unwrap();
+    assert_eq!(report.failure, None);
+    assert_eq!(report.selected_unit_count, Some(0));
+}
+
 #[test]
 fn language_examples_have_exact_digest_bound_omissions_and_retained_attack_coverage() {
     assert_eq!(
@@ -142,15 +201,7 @@ fn language_examples_have_exact_digest_bound_omissions_and_retained_attack_cover
         assert_eq!(baseline_ids.len(), 567);
         for (document, omissions) in [(JAVA, PHP_OMISSIONS), (PHP, JAVA_OMISSIONS)] {
             let mut configured = config.clone();
-            let selected = yaml_serde::from_str::<WafRuleSelection>(document).unwrap();
-            configured
-                .resolved_policy
-                .as_mut()
-                .unwrap()
-                .profiles
-                .get_mut(profile_name)
-                .unwrap()
-                .rule_selection = selected;
+            set_selection(&mut configured, profile_name, document);
             let generation = configured.compile_generation().unwrap();
             let expected = baseline_ids
                 .iter()

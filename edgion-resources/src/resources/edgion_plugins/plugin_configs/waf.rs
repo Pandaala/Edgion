@@ -16,7 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::resources::edgion_config_data::{
-    EdgionConfigDataRef, PreparedWafPolicySelections, WafPolicyData, WafRuleBundleData, WafSelectionSummary,
+    waf_crs_selection::CrsSelectionAdmission, EdgionConfigDataRef, MissingCrsInfrastructure,
+    PreparedWafPolicySelections, WafPolicyData, WafRuleBundleData, WafSelectionSummary,
 };
 pub use crate::resources::edgion_config_data::{WafBundleRef, WafProfile};
 use crate::resources::edgion_plugins::PluginValidation;
@@ -51,6 +52,16 @@ pub enum WafBundleResolutionKind {
     Denied,
     Invalid,
     DigestMismatch,
+    MissingCrsInfrastructure(MissingCrsInfrastructure),
+}
+
+impl std::fmt::Display for WafBundleResolutionKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingCrsInfrastructure(error) => std::fmt::Display::fmt(error, f),
+            other => write!(f, "{other:?}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -557,10 +568,17 @@ impl WafSupportFailure {
 
 enum WafCompileFailure {
     Config(String),
+    MissingCrsInfrastructure(MissingCrsInfrastructure),
     Frontend(FrontendError),
     Prefix(&'static str),
     Json(JsonInspectionUnsupported),
     Xml(XmlInspectionUnsupported),
+}
+
+impl From<MissingCrsInfrastructure> for WafCompileFailure {
+    fn from(error: MissingCrsInfrastructure) -> Self {
+        Self::MissingCrsInfrastructure(error)
+    }
 }
 
 fn capability_name(capability: UnavailableCapability) -> (&'static str, &'static str) {
@@ -1127,6 +1145,16 @@ impl WafConfig {
             .resolved_policy
             .as_ref()
             .ok_or_else(|| WafCompileFailure::Config("policyRef has not been resolved".to_string()))?;
+        if let Some(error) = self
+            .resolution_errors
+            .iter()
+            .find(|error| matches!(error.kind, WafBundleResolutionKind::MissingCrsInfrastructure(_)))
+        {
+            return Err(WafCompileFailure::Config(format!(
+                "WafPolicy profile {}: {}",
+                error.profile, error.kind
+            )));
+        }
         let selected = self
             .selected_profile
             .as_deref()
@@ -1169,9 +1197,14 @@ impl WafConfig {
         indices: &[usize],
         resolved: &[WafResolvedBundleRef<'_>],
         selections: &PreparedWafPolicySelections,
-    ) -> Result<WafCompilation, String> {
+    ) -> Result<WafCompilation, WafBundleResolutionKind> {
         self.compile_resolved_candidate_detailed(policy, selected, owner_namespace, indices, resolved, selections)
-            .map_err(Self::compile_failure_message)
+            .map_err(|failure| match failure {
+                WafCompileFailure::MissingCrsInfrastructure(error) => {
+                    WafBundleResolutionKind::MissingCrsInfrastructure(error)
+                }
+                _ => WafBundleResolutionKind::Invalid,
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1310,6 +1343,10 @@ impl WafConfig {
             .map_err(WafCompileFailure::Config)?
         {
             let live_bytes = selections.live_bytes() - selection.owned_bytes() + adapter_bytes;
+            let admission = CrsSelectionAdmission::for_bundles(
+                &profile.rule_selection,
+                resolved.iter().map(|bundle| bundle.digest),
+            );
             let (bundle, summary) = compile_rule_bundles_with_selection(
                 &sources,
                 "",
@@ -1317,7 +1354,11 @@ impl WafConfig {
                 FrontendLimits::default(),
                 selection,
                 live_bytes,
-                |generation| self.validate_body_generation(generation),
+                |generation, budget| {
+                    self.validate_body_generation(generation)
+                        .map_err(WafSelectionCompileError::Admission)?;
+                    admission.validate(generation, budget)
+                },
                 None,
             )
             .map_err(|error| match error {
@@ -1418,7 +1459,7 @@ impl WafConfig {
         }
         match self.compile_generation_detailed() {
             Ok(_) => report.strict_validation_passed = true,
-            Err(WafCompileFailure::Config(_)) => {
+            Err(WafCompileFailure::Config(_) | WafCompileFailure::MissingCrsInfrastructure(_)) => {
                 report.failure = Some(WafSupportFailure::new("invalid_config", "Correct WAF configuration"))
             }
             Err(WafCompileFailure::Frontend(error)) => report.failure = Some(frontend_failure(&error)),
@@ -1453,6 +1494,7 @@ impl WafConfig {
     fn compile_failure_message(error: WafCompileFailure) -> String {
         match error {
             WafCompileFailure::Config(message) => message,
+            WafCompileFailure::MissingCrsInfrastructure(error) => error.to_string(),
             WafCompileFailure::Frontend(error) => format!("WAF rules are not executable: {error}"),
             WafCompileFailure::Prefix(message) => message.to_string(),
             WafCompileFailure::Xml(finding) => format!(

@@ -8800,6 +8800,60 @@ async fn waf_static_selection_reuses_optional_trials_and_refreshes_policy_only_u
 }
 
 #[tokio::test]
+async fn waf_optional_crs_core_rejection_publishes_required_tuning_with_partial_status() {
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/waf/crs-4.25.1-supported-v1/generated");
+    let load = |name: &str| std::fs::read(directory.join(name)).unwrap();
+    let plugin: EdgionPlugins = yaml_serde::from_slice(&load("EdgionPlugins_crs-supported.yaml")).unwrap();
+    let load_data = |name: &str| -> EdgionConfigData {
+        yaml_serde::from_slice(&load(&format!("EdgionConfigData_crs-supported-{name}.yaml"))).unwrap()
+    };
+    let mut policy = load_data("policy");
+    let ConfigEntry::WafPolicy(data) = &mut policy.spec.data else {
+        panic!("expected the shipped CRS policy")
+    };
+    data.profiles.remove("strict");
+    let standard = data.profiles.get_mut("standard").unwrap();
+    assert_eq!(standard.bundle_refs[1].target.name, "crs-supported-core");
+    standard.bundle_refs[1].optional = true;
+    standard.rule_selection = yaml_serde::from_str("include: {tag: attack-sqli}").unwrap();
+
+    let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
+    let resources = [policy, load_data("standard"), load_data("core")];
+    runtime.edgion_config_data_store.replace_all(
+        resources
+            .into_iter()
+            .map(|resource| {
+                let key = format!("edgion-default/{}", resource.metadata.name.as_deref().unwrap());
+                (key, resource)
+            })
+            .collect(),
+    );
+    let handler = EdgionPluginsHandler::new();
+    let ProcessResult::Continue(mut parsed) = handler.parse(plugin, &ctx).await else {
+        panic!("expected parsed WAF configuration")
+    };
+    let waf = parsed.spec.waf.as_ref().unwrap();
+    assert_eq!(waf.selected_profile.as_deref(), Some("standard"));
+    assert_eq!(waf.resolved_ref_indices, [0]);
+    let bundles = waf.resolved_bundles.as_ref().unwrap();
+    assert_eq!(bundles.len(), 1);
+    assert_eq!(bundles[0].identity, "edgion-default/crs-supported-standard");
+    assert_eq!(waf.compile_generation().unwrap().rule_unit_count(), 0);
+
+    handler.update_status(&mut parsed, &ctx, &[]);
+    let conditions = &parsed.status.as_ref().unwrap().as_local().unwrap().conditions;
+    let condition = |name: &str| conditions.iter().find(|condition| condition.type_ == name).unwrap();
+    assert_eq!(condition("Accepted").status, "True");
+    let partial = condition("PartiallyInvalid");
+    assert_eq!(partial.status, "True");
+    assert!(partial.message.contains("optional bundleRefs[1]"));
+    assert!(partial
+        .message
+        .contains("ruleSelection.include must retain supported CRS infrastructure rule 900990"));
+}
+
+#[tokio::test]
 async fn merged_waf_denied_policy_preserves_denial_before_invalid_selections() {
     let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
     let (mut owner, mut policy, _) = waf_identity_fixture();

@@ -883,7 +883,7 @@ fn selection_path_checks_the_peak_after_scanning_before_syntax() {
             limits,
             &selection,
             0,
-            |_| Ok::<(), ()>(()),
+            |_, _| Ok::<(), WafSelectionCompileError<()>>(()),
             None,
         )
     };

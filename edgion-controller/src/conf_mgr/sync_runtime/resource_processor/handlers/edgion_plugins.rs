@@ -501,6 +501,18 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         if let Some(waf) = ep.spec.waf.as_ref() {
             for error in &waf.resolution_errors {
                 resolved_errors.push(match error.kind {
+                    WafBundleResolutionKind::MissingCrsInfrastructure(missing) => {
+                        ResolvedRefsError::EdgionConfigDataInvalid {
+                            namespace: waf
+                                .policy_ref
+                                .namespace
+                                .clone()
+                                .or_else(|| ep.metadata.namespace.clone())
+                                .unwrap_or_else(|| "default".into()),
+                            name: waf.policy_ref.name.clone(),
+                            detail: format!("WafPolicy profile {}: {missing}", error.profile),
+                        }
+                    }
                     WafBundleResolutionKind::Denied => ResolvedRefsError::RefNotPermitted {
                         from_namespace: waf.owner_namespace.clone().unwrap_or_else(|| "default".to_string()),
                         from_kind: "EdgionConfigData",
@@ -867,7 +879,7 @@ fn resolve_waf_bundles(ep: &mut EdgionPlugins, ctx: &HandlerContext) {
                                      bundles: &[TrialBundle<'_>]| {
                 aggregate_trials += 1;
                 if aggregate_trials > 64 {
-                    return Err("WAF aggregate trial limit exceeded".to_string());
+                    return Err(WafBundleResolutionKind::Invalid);
                 }
                 let views: Vec<_> = bundles
                     .iter()
@@ -882,11 +894,19 @@ fn resolve_waf_bundles(ep: &mut EdgionPlugins, ctx: &HandlerContext) {
                 waf.compile_resolved_candidate(&policy, &profile_name, &policy_namespace, indices, &views, &selections)
             };
             let required_result = compile_trial(waf, &required_indices, &required_bundles);
-            if required_result.is_err() {
-                let reference = &policy.profiles[&profile_name].bundle_refs[0];
+            if let Err(kind) = required_result {
+                let index = match kind {
+                    WafBundleResolutionKind::MissingCrsInfrastructure(missing) => required_bundles
+                        .iter()
+                        .zip(&required_indices)
+                        .find_map(|(bundle, index)| missing.belongs_to_bundle(&bundle.digest).then_some(*index))
+                        .unwrap_or(0),
+                    _ => 0,
+                };
+                let reference = &policy.profiles[&profile_name].bundle_refs[index];
                 errors.push(WafBundleResolutionError {
                     profile: profile_name.clone(),
-                    index: 0,
+                    index,
                     namespace: reference
                         .target
                         .namespace
@@ -894,7 +914,7 @@ fn resolve_waf_bundles(ep: &mut EdgionPlugins, ctx: &HandlerContext) {
                         .unwrap_or(&policy_namespace)
                         .to_string(),
                     name: reference.target.name.clone(),
-                    kind: WafBundleResolutionKind::Invalid,
+                    kind,
                 });
             } else {
                 let mut summary = required_result.ok().and_then(|compiled| compiled.selection_summary);
@@ -904,14 +924,22 @@ fn resolve_waf_bundles(ep: &mut EdgionPlugins, ctx: &HandlerContext) {
                     let position = trial_indices.partition_point(|previous| *previous < index);
                     trial_indices.insert(position, index);
                     trial_bundles.insert(position, bundle);
-                    if let Ok(result) = compile_trial(waf, &trial_indices, &trial_bundles) {
-                        summary = result.selection_summary;
-                        required_indices = trial_indices;
-                        required_bundles = trial_bundles;
-                    } else if waf.resolution_warnings.len() < 16 {
-                        waf.resolution_warnings.push(format!(
-                            "waf profile {profile_name} optional bundleRefs[{index}] skipped: compile failed"
-                        ));
+                    match compile_trial(waf, &trial_indices, &trial_bundles) {
+                        Ok(result) => {
+                            summary = result.selection_summary;
+                            required_indices = trial_indices;
+                            required_bundles = trial_bundles;
+                        }
+                        Err(kind) if waf.resolution_warnings.len() < 16 => {
+                            let reason = match kind {
+                                WafBundleResolutionKind::MissingCrsInfrastructure(missing) => missing.to_string(),
+                                _ => "compile failed".into(),
+                            };
+                            waf.resolution_warnings.push(format!(
+                                "waf profile {profile_name} optional bundleRefs[{index}] skipped: {reason}"
+                            ));
+                        }
+                        Err(_) => {}
                     }
                 }
                 // Keep only the accepted positions for inactive profiles. Retaining
@@ -934,7 +962,7 @@ fn resolve_waf_bundles(ep: &mut EdgionPlugins, ctx: &HandlerContext) {
     for (name, errors) in failures {
         if waf.resolution_warnings.len() < 16 {
             waf.resolution_warnings
-                .push(format!("waf profile {name} unavailable: {:?}", errors[0].kind));
+                .push(format!("waf profile {name} unavailable: {}", errors[0].kind));
         }
     }
     let selected = if usable.contains_key(&desired_profile) {

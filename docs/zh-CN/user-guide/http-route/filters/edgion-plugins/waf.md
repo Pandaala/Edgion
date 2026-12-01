@@ -117,6 +117,17 @@ Tag 按字面值精确匹配，区分大小写；不支持通配符、正则、�
 无匹配 tag 和有效的空选择允许发布，Accepted 消息给出固定的数量摘要；
 它们不会单独触发 `PartiallyInvalid`。修改选择条件会热更新规则，进行中的请求保留旧代际。
 
+使用随附的 CRS 4.25.1 supported-v1 核心规则包及其 standard 或 strict 调优包时，
+显式配置 `include` 必须保留版本设置、调优、初始化、严格级别控制、分数汇总、阻断和报告规则。
+校验检查应用 `exclude` 后的最终结果。例如，仅选择某类攻击的 tag 会移除将分数转换为拒绝动作的规则。
+随附策略将这两个引用都设为必需。选择结果缺少必需的基础设施规则时，诊断会指出首个缺失的规则 ID。
+默认 profile 无效时，Controller 会拒绝更新。如果选中的是已配置的非默认 profile，且该 profile 未通过这项校验，Controller 会回退到有效的默认 profile。
+如果把其中一个引用设为可选，且加入该包才触发校验失败，Controller 会跳过这个引用。
+即使剩余组合选中了零条规则，同一个 profile 仍可能以 `Accepted=True`、`PartiallyInvalid=True` 发布。
+拦截依赖这对规则包时，请将两个引用都设为必需。需要缩小检测范围时，可参考下方已审计的排除示例。
+校验按内容摘要识别这对规则包，资源重命名或加入其他规则包后仍然生效。
+未包含这对规则包的组合，以及仅配置 `exclude` 的选择，沿用原有语义。
+
 语言 profile 必须以整个后端栈的可信清单为依据。不要简单排除所有 `language-php` 或
 `language-java`：部分规则还保护通用路径、SSRF 或跨语言攻击。
 仓库 `config/waf/crs-4.25.1-supported-v1/language-selection-examples/` 提供按指定 CRS

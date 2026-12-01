@@ -38,9 +38,9 @@ fn compile(source: &str, selected: &str) -> (Vec<u64>, WafSelectionSummary, usiz
         FrontendLimits::default(),
         &program,
         0,
-        |_| {
+        |_, _| {
             admissions += 1;
-            Ok::<_, ()>(())
+            Ok::<_, WafSelectionCompileError<()>>(())
         },
         None,
     )
@@ -203,9 +203,9 @@ fn strict_baseline_rejects_excluded_bad_regex_asset_and_body_admission() {
                 FrontendLimits::default(),
                 &program,
                 0,
-                |_| {
+                |_, _| {
                     admissions += 1;
-                    Ok::<_, ()>(())
+                    Ok::<_, WafSelectionCompileError<()>>(())
                 },
                 None
             ),
@@ -231,7 +231,7 @@ fn strict_baseline_rejects_excluded_bad_regex_asset_and_body_admission() {
             FrontendLimits::default(),
             &program,
             0,
-            |_| Err("body admission"),
+            |_, _| Err(WafSelectionCompileError::Admission("body admission")),
             None
         ),
         Err(WafSelectionCompileError::Admission("body admission"))
@@ -274,7 +274,7 @@ fn excluded_illegal_child_tag_still_fails_the_original_frontend() {
             FrontendLimits::default(),
             &program,
             0,
-            |_| Ok::<_, ()>(()),
+            |_, _| Ok::<_, WafSelectionCompileError<()>>(()),
             None
         ),
         Err(WafSelectionCompileError::Frontend(
@@ -299,9 +299,10 @@ fn cumulative_budget_can_reject_after_the_baseline_was_admitted() {
         phrase_assets: &[],
     }];
     let program = selection("{\"exclude\":{\"tag\":\"drop\"}}").prepare().unwrap();
-    let compile = |cap| {
+    let compile = |cap, admission_records| {
         let mut limits = FrontendLimits::default();
         limits.compiler.max_group_key_record_comparisons = cap;
+        let mut attempted = 0;
         let mut admitted = 0;
         let result = compile_rule_bundles_with_selection(
             &bundles,
@@ -310,29 +311,55 @@ fn cumulative_budget_can_reject_after_the_baseline_was_admitted() {
             limits,
             &program,
             0,
-            |_| {
+            |_, budget| {
+                attempted += 1;
+                budget
+                    .charge_records(admission_records)
+                    .map_err(crate::seclang::FrontendError::from)?;
                 admitted += 1;
-                Ok::<_, ()>(())
+                Ok::<_, WafSelectionCompileError<()>>(())
             },
             None,
         );
-        (admitted, result)
+        (attempted, admitted, result)
     };
     // 153 records for selection and other compiler stages, three for baseline
     // body classification (two units, one member), two for the selected pass.
     let exact = 153 + 3 + 2;
-    let (admitted, result) = compile(exact);
+    let (_, admitted, result) = compile(exact, 0);
     assert_eq!(admitted, 2);
     assert!(result.unwrap().0.into_parts().0.requires_complete_request_body());
-    let (admitted, result) = compile(exact - 1);
+    let (_, admitted, result) = compile(exact - 1, 0);
     assert_eq!(admitted, 1);
     assert!(matches!(result, Err(WafSelectionCompileError::Frontend(
         crate::seclang::FrontendError::Compiler(CompilerError::GroupKeyRecordComparisonLimit { limit })
     )) if limit == exact - 1));
+    // Both admissions draw from the same allowance as the two compiler passes.
+    let admission_records = 200;
+    for (limit, completed) in [(admission_records, 0), (exact + 2 * admission_records - 1, 1)] {
+        let (attempted, admitted, result) = compile(limit, admission_records);
+        assert_eq!(attempted, completed + 1);
+        assert_eq!(admitted, completed);
+        assert!(matches!(result, Err(WafSelectionCompileError::Frontend(
+            crate::seclang::FrontendError::Compiler(CompilerError::GroupKeyRecordComparisonLimit { limit: reported })
+        )) if reported == limit));
+    }
+    let (_, admitted, result) = compile(1_000, admission_records);
+    assert!(result.is_ok());
+    assert_eq!(admitted, 2);
     let mut limits = FrontendLimits::default();
     limits.compiler.max_compilation_peak_bytes = program.owned_bytes() - 1;
     assert!(matches!(
-        compile_rule_bundles_with_selection(&bundles, "", context(), limits, &program, 0, |_| Ok::<_, ()>(()), None),
+        compile_rule_bundles_with_selection(
+            &bundles,
+            "",
+            context(),
+            limits,
+            &program,
+            0,
+            |_, _| Ok::<_, WafSelectionCompileError<()>>(()),
+            None
+        ),
         Err(WafSelectionCompileError::Frontend(
             crate::seclang::FrontendError::Compiler(CompilerError::PeakByteLimit { .. })
         ))

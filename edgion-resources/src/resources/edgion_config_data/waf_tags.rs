@@ -84,6 +84,8 @@ pub struct WafTagReport<'a> {
     pub offset: usize,
     pub next_offset: Option<usize>,
     pub failure: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_required_rule_id: Option<u64>,
 }
 
 impl<'a> WafTagReport<'a> {
@@ -114,6 +116,7 @@ impl<'a> WafTagReport<'a> {
             offset,
             next_offset: None,
             failure: None,
+            missing_required_rule_id: None,
         }
     }
 
@@ -459,6 +462,10 @@ pub fn inspect_local_waf_tags<'a>(
         report.failure = Some("resource_limit");
         return report;
     }
+    let admission = super::waf_crs_selection::CrsSelectionAdmission::for_bundles(
+        selection,
+        report.bundles.iter().map(|bundle| bundle.digest.as_str()),
+    );
     let mut observer = Observer {
         report: &mut report,
         query,
@@ -483,7 +490,7 @@ pub fn inspect_local_waf_tags<'a>(
         FrontendLimits::default(),
         &program,
         REPORT_HEAP_BOUND + adapter_bytes + selection.validate().map_or(0, |stats| stats.owned_bytes),
-        |_| Ok::<_, std::convert::Infallible>(()),
+        |generation, budget| admission.validate::<super::MissingCrsInfrastructure>(generation, budget),
         Some(&mut observer),
     );
     if let Err(error) = result {
@@ -499,7 +506,10 @@ pub fn inspect_local_waf_tags<'a>(
                 "bundle_expansion_failed"
             }
             WafSelectionCompileError::Frontend(_) => "strict_compilation_failed",
-            WafSelectionCompileError::Admission(never) => match never {},
+            WafSelectionCompileError::Admission(missing) => {
+                report.missing_required_rule_id = Some(missing.0);
+                "missing_crs_infrastructure"
+            }
         });
         if !report.inventory_complete {
             report.summary = None;

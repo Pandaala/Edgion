@@ -957,7 +957,7 @@ fn compatibility_owned_bytes(report: &CompatibilityReport) -> Result<usize, Comp
         .ok_or(CompilerError::PreflightArithmetic)
 }
 
-/// A strict compilation or the consuming plugin's body-admission failure.
+/// A strict compilation failure or rejection by the consuming admission policy.
 #[derive(Debug)]
 pub enum WafSelectionCompileError<E> {
     Frontend(FrontendError),
@@ -983,7 +983,7 @@ pub trait WafRuleSelectionObserver {
     fn compilation_passed(&mut self, _baseline: bool) {}
 }
 
-/// Metadata inspection shares the compiler's cumulative work budget.
+/// Metadata inspection and generation admission share the compiler's cumulative work budget.
 pub struct WafRuleMetadataBudget<'a> {
     work: &'a mut super::compiler::CanonicalWork,
     limits: CompilerLimits,
@@ -1016,7 +1016,7 @@ pub fn compile_rule_bundles_with_selection<E>(
     limits: FrontendLimits,
     selection: &super::PreparedWafRuleSelection,
     selection_live_bytes: usize,
-    mut admit: impl FnMut(&CompiledGeneration) -> Result<(), E>,
+    mut admit: impl FnMut(&CompiledGeneration, &mut WafRuleMetadataBudget<'_>) -> Result<(), WafSelectionCompileError<E>>,
     mut observer: Option<&mut dyn WafRuleSelectionObserver>,
 ) -> Result<(CompiledBundle, super::WafSelectionSummary), WafSelectionCompileError<E>> {
     use super::compiler::{compile_validated_with_budget, CanonicalWork};
@@ -1097,7 +1097,13 @@ pub fn compile_rule_bundles_with_selection<E>(
     }
     let baseline = compile_validated_with_budget(validated, Some(&mut assets), limits.compiler, peak.bytes, &mut work)
         .map_err(|error| assets.comparisons.map_exhausted(error))?;
-    admit(&baseline).map_err(WafSelectionCompileError::Admission)?;
+    admit(
+        &baseline,
+        &mut WafRuleMetadataBudget {
+            work: &mut work,
+            limits: limits.compiler,
+        },
+    )?;
     if let Some(observer) = observer.as_mut() {
         observer.compilation_passed(true);
     }
@@ -1135,7 +1141,13 @@ pub fn compile_rule_bundles_with_selection<E>(
         compile_validated_with_budget(validated, Some(&mut assets), limits.compiler, peak.bytes, &mut work)
             .map_err(|error| assets.comparisons.map_exhausted(error))?;
     generation.include_compilation_peak(baseline_peak);
-    admit(&generation).map_err(WafSelectionCompileError::Admission)?;
+    admit(
+        &generation,
+        &mut WafRuleMetadataBudget {
+            work: &mut work,
+            limits: limits.compiler,
+        },
+    )?;
     if let Some(observer) = observer.as_mut() {
         observer.compilation_passed(false);
     }

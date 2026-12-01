@@ -123,7 +123,9 @@ worker, exhaust memory, or crash the worker, i.e. a denial of service for every 
   [accepted budget scope](../intentional-design/ordinary-rule-work-budget-scope.md) and the
   [chain accounting guard](../regression-guards/chain-ordinary-work-accumulates-per-unit.md).
 - Operator rule sets are semi-trusted: compile-time limits protect Controller availability, not
-  confidentiality. A rule set can still express a WAF that blocks nothing (see `waf4-02`).
+  confidentiality. A rule set can still express a WAF that blocks nothing. The
+  [supported CRS include guard](../regression-guards/static-tag-selection-before-compilation.md)
+  covers the shipped package's enforcement infrastructure.
 - Gateway-side status codes and panic handling belong to the Gateway. The
   [full-mode cutoff contract](../../http-body/regression-guards/waf-prefix-before-dispatch.md#explicit-full-mode-policy-cutoff)
   covers `waf-01`. See also `waf-05` and `waf-06`.

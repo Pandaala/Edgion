@@ -141,12 +141,27 @@ async fn run_supported_segment(ctx: &ScenarioCtx) -> Result<()> {
             ("to_supported_detection", "supported-detection", "strict", true),
             ("to_supported_on", "supported-restored", "strict", false),
             ("to_supported_standard", "supported-standard", "standard", false),
-            ("to_supported_on", "supported-recovered", "strict", false),
         ] {
             ctx.apply_dir(&format!("updates/{dir}")).await?;
             ctx.wait_phase(SCENARIO, phase, Duration::from_secs(60)).await?;
             assert_supported_publication(ctx, profile, detection).await?;
         }
+        let policy_path = ctx.resolve("updates/to_supported_on/EdgionConfigData_waf-policy.yaml");
+        let mut policy: Value = yaml_serde::from_str(&tokio::fs::read_to_string(&policy_path).await?)?;
+        policy["spec"]["data"]["config"]["profiles"]["standard"]["ruleSelection"] =
+            serde_json::json!({"include": {"tag": "attack-sqli"}});
+        let before = publication_generations(ctx).await?;
+        let [retained] = before.as_slice() else {
+            anyhow::bail!("expected one published standard CRS generation, found {before:?}");
+        };
+        let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
+        crate::dynamic::apply::apply_yaml_documents(&client, &policy_path, &yaml_serde::to_string(&policy)?).await?;
+        wait_rejected_generation(ctx, "ruleSelection.include", retained, &before).await?;
+        ctx.assert_phase(SCENARIO, "supported-standard").await?;
+        ctx.apply_dir("updates/to_supported_on").await?;
+        ctx.wait_phase(SCENARIO, "supported-recovered", Duration::from_secs(60))
+            .await?;
+        assert_supported_publication(ctx, "strict", false).await?;
         run_expensive_policy_updates(ctx, SCENARIO).await?;
         let before = publication_generations(ctx).await?;
         ctx.apply_dir("updates/to_supported_invalid").await?;
@@ -419,13 +434,13 @@ async fn wait_tampered_bundle_processed(ctx: &ScenarioCtx, prior_generations: &[
         .context("tampered WAF bundle did not reach Controller and Gateway"))
 }
 
-async fn wait_invalid_json_processed(
+async fn wait_rejected_generation(
     ctx: &ScenarioCtx,
     expected_error: &str,
-    retained_v1: &str,
+    retained: &str,
     before: &[String],
 ) -> Result<()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let mut last = None;
     while tokio::time::Instant::now() < deadline {
         let result = async {
@@ -444,12 +459,12 @@ async fn wait_invalid_json_processed(
             }
             let current = publication_generations(ctx).await?;
             ensure!(
-                current.iter().any(|id| id == retained_v1),
-                "Gateway publisher lost the valid JSON generation {retained_v1}"
+                current.iter().any(|id| id == retained),
+                "Gateway publisher lost the valid WAF generation {retained}"
             );
             ensure!(
                 current.iter().any(|id| !before.contains(id)),
-                "invalid JSON candidate has not reached the Gateway publisher"
+                "rejected WAF candidate has not reached the Gateway publisher"
             );
             Ok::<(), anyhow::Error>(())
         }
@@ -460,7 +475,7 @@ async fn wait_invalid_json_processed(
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    Err(last.unwrap_or_else(|| anyhow::anyhow!("invalid JSON candidate was not observed")))
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("rejected WAF candidate was not observed")))
 }
 
 static PHASES: &[PhaseSuite] = &[
@@ -683,7 +698,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             anyhow::bail!("expected one published JSON V1 generation, found {v1_generations:?}");
         };
         ctx.apply_dir("updates/to_json_invalid").await?;
-        wait_invalid_json_processed(
+        wait_rejected_generation(
             &ctx,
             "requestBody.json is only valid with full inspection",
             retained_v1,
@@ -694,7 +709,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             .await?;
         let before_over_ceiling = publication_generations(&ctx).await?;
         ctx.apply_dir("updates/to_json_over_ceiling").await?;
-        wait_invalid_json_processed(
+        wait_rejected_generation(
             &ctx,
             "requestBody.json.structure.maxMembers value 65537 exceeds maximum 65536",
             retained_v1,

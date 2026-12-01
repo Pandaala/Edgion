@@ -24,6 +24,8 @@ pub mod key_list;
 pub mod region_route;
 pub mod request_access_url_allow_list;
 pub mod selector;
+pub(crate) mod waf_crs_selection;
+pub use waf_crs_selection::MissingCrsInfrastructure;
 pub mod waf_policy;
 pub mod waf_rule_bundle;
 pub mod waf_tags;

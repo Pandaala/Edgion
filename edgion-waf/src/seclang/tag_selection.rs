@@ -100,6 +100,10 @@ pub enum WafSelectionError {
 }
 
 impl WafRuleSelection {
+    pub const fn has_include(&self) -> bool {
+        self.include.is_some()
+    }
+
     pub const fn is_empty(&self) -> bool {
         self.include.is_none() && self.exclude.is_none()
     }

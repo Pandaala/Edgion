@@ -140,6 +140,25 @@ empty selections may publish; Accepted messages contain fixed numeric summaries.
 They do not independently trigger `PartiallyInvalid`. Updating only selection
 conditions hot-reloads the rules; in-flight requests retain their previous generation.
 
+For the shipped CRS 4.25.1 supported-v1 core paired with its standard or strict
+tuning bundle, an explicit `include` must retain the setup, tuning, initialization,
+paranoia-level gates, score aggregation, blocking evaluation and reporting rules.
+Admission checks the final selection after `exclude`. For example, including
+only an attack-family tag drops the rules that turn a score into a denial.
+The shipped policy marks both bundle references as required. If the selection
+omits required infrastructure rules, the diagnostic identifies the first missing rule ID.
+An invalid default profile rejects the update. If the configured non-default profile
+you selected fails this check, the Controller falls back to the valid default.
+If you mark a member of the pair optional
+and adding it causes this check to fail, the Controller skips that reference.
+The same profile can publish with `Accepted=True` and `PartiallyInvalid=True`,
+even if its remaining selection contains no rules. Keep both references required
+when enforcement depends on the pair. Use the audited exclusion examples below
+to narrow detections.
+The check uses the bundle content digests, so it also applies when resources are
+renamed or other bundles are added. Selections without this pair and exclude-only
+selections retain their original semantics.
+
 Choose language profiles from a trusted inventory of the entire serving stack.
 Do not simply exclude every `language-php` or `language-java` rule: some also
 protect generic paths, SSRF or attacks crossing language boundaries. The repository's
