@@ -10,7 +10,7 @@
 该功能用于防止级联故障，保护上游服务，与主动健康检查互补。
 
 **失败事件**拆分为三个独立计数器：连续**应用层** 5xx（任意 ≥500 且不是 502/503/504）、连续**上游网关**失败（后端返回 502/503/504）、连续**本地源**失败（连接失败/超时、TLS 握手超时、连接重置——网关根本没拿到可用的 HTTP 响应）。任意一个计数器达到阈值都会逐出该端点。
-**成功事件**（非 5xx 响应）会重置全部连续失败计数。
+**成功事件**（非 5xx 响应）会重置全部连续失败计数。如果端点被驱逐后才收到在途请求的成功响应，该端点仍会被隔离到冷却期结束。
 
 异常点检测通过挂载到目标 `Service` 的 `EdgionBackendTrafficPolicy` 资源的 `spec.outlierDetection` 字段配置。同一个 `EdgionBackendTrafficPolicy` 还承载了同一 Service 的[主动健康检查](./health-check.md)与[负载均衡算法](../lb-algorithms.md)；三者的完整 schema 参考见 [full schema reference](https://github.com/Pandaala/Edgion/blob/main/skills/02-features/03-resources/20-edgion-backend-traffic-policy.md)（英文）。
 

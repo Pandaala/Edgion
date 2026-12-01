@@ -247,8 +247,9 @@ impl OutlierDetectionStore {
             identity,
             &token.policy_identity,
             |runtime, _active_endpoint_count| {
-                endpoint.record_success();
-                runtime.clear_outlier_ejected();
+                if endpoint.record_service_success() {
+                    runtime.clear_outlier_ejected();
+                }
             },
         );
     }

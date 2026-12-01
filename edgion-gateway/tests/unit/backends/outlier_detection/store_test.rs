@@ -325,21 +325,31 @@ fn test_remove_service_clears_state() {
 }
 
 #[test]
-fn test_record_success_on_ejected_does_not_leak_gauge() {
+fn in_flight_success_preserves_ejection_and_gauge_until_expiry() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
         let store = Fixture::new();
-        store.set_service_config("default/svc1", Some(make_config(1, 1, 30, 300, 0)));
-        store.record_failure("default/svc1", 0, FailureClass::Gateway);
-        assert!(store.is_ejected("default/svc1", 0));
-        assert_gauge(&handle, "default/svc1", 1);
-        store.record_success("default/svc1", 0);
-        assert!(!store.is_ejected("default/svc1", 0));
-        assert_eq!(store.endpoint("default/svc1", 0).num_ejections(), 1);
-        assert_gauge(&handle, "default/svc1", 0);
-        store.record_success("default/svc1", 0);
-        assert_gauge(&handle, "default/svc1", 0);
+        let key = "default/svc1";
+        store.set_service_config(key, Some(make_config(1, 1, 30, 300, 0)));
+        let backend = store.backend(key, 0);
+        let token = store.capture_completion_token(&backend).unwrap();
+        let success = || store.record_success_for_backend_in(&store.coordinator, &backend, &token);
+        store.record_failure(key, 0, FailureClass::Gateway);
+        success();
+        let endpoint = store.endpoint(key, 0);
+        assert!(endpoint.is_open());
+        assert!(store.is_ejected(key, 0));
+        assert_gauge(&handle, key, 1);
+
+        store.expire_runtime(key, 0);
+        success();
+        assert!(!endpoint.is_open());
+        assert_gauge(&handle, key, 0);
+        assert!(!store.is_ejected(key, 0));
+        success();
+        assert_gauge(&handle, key, 0);
+        assert_eq!(endpoint.num_ejections(), 1);
     });
 }
 

@@ -266,10 +266,10 @@ the coordinator's current active endpoint count; callers supply no count.
 Zero percent disables arbitration. A positive percentage permits at least one
 ejection, including single-endpoint Services.
 
-Success resets counters and clears runtime ejection while retaining passive
-backoff history. Cooldown is linear base duration times ejection count, capped
-by the maximum. Lazy runtime selection recovery and failure-completion expiry
-close passive state and runtime eligibility together. The coordinator runtime
+Service success resets consecutive failure counters and preserves any active
+ejection deadline. Cooldown is linear base duration times ejection count, capped
+by the maximum. Selection or a request completion that observes expiry clears
+both passive state and the runtime gate while retaining backoff history. The coordinator runtime
 owns exactly-once recovery gauge settlement; retirement settles the gauge but
 freezes detached eligibility. No response/transport or AI half-open ownership
 changes follow from this Service wrapper removal.

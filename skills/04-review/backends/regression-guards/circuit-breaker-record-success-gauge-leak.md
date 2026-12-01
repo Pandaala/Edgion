@@ -7,27 +7,32 @@ closed: 2026-05-29
 knowledge_type: regression-guards
 ---
 
-# Success settles Service outlier gauges once
+# Service ejection lasts through cooldown and settles its gauge once
 
-Current Service completion uses `record_success_for_backend_with_token` and
-coordinator-validated `record_success_for_backend_in`. It resets an existing
-passive state's counters, retains its ejection/backoff history, and calls
-`EndpointRuntimeState::clear_outlier_ejected`. Success, policy changes and
-cooldown recovery release the endpoint's gauge contribution only when its
-ejection flag changes from true to false. Retirement clears the contribution
-of an endpoint still ejected after freezing, preserving the flag for retained
-selections. Late policy or membership completions cannot change either value.
+Service completion tokens identify the policy that applied at selection. A
+request selected before ejection can report success during the same policy
+generation. Previously, that completion cleared both the passive deadline and
+the runtime selection gate, sending new traffic back early (gw-infra-04).
+
+Under the coordinator's endpoint completion lock, `record_service_success`
+resets consecutive failure counters and retains backoff history. An active
+deadline keeps the selection gate, the ejection-cap reservation and the gauge
+contribution in place. Selection or a completion that observes expiry releases
+the ejection once. Policy changes also clear active ejections. Retirement
+settles the gauge while freezing eligibility for retained selections. The
+coordinator rejects completions from a superseded policy or membership.
 
 The historical g7-006 Issue A fix recovered a gauge when removing an ejected
 hash entry. That execution wrapper and drain path are removed under ARCH-018;
 entry removal is no longer the normal success contract. Preserve the balance
 invariant, not the obsolete `ejected_at`/entry-removal recipe.
 
-`test_record_success_on_ejected_does_not_leak_gauge` now drives actual
-identity/token APIs and checks a local recorder's gauge 1 -> 0 -> 0 while
-asserting retained backoff. Lazy cooldown and policy/retirement tests assert
-same once-only settlement. These synchronous metric assertions do not claim
-coverage of thread-local recorders on concurrent worker threads.
+`in_flight_success_preserves_ejection_and_gauge_until_expiry` captures a real
+completion token before ejection. It checks the passive state, selection gate
+and gauge after a late success, then advances the test deadlines and verifies
+once-only settlement and retained backoff. Separate tests cover selection-led
+expiry, policy replacement and retirement. The metric assertions use a local
+recorder and a deterministic completion order.
 
 Re-evaluate whenever runtime settlement or completion fencing changes.
 Source: outlier_detection/store.rs and discovery/coordinator.rs.

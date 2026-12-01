@@ -10,7 +10,7 @@ The circuit breaker (outlier detection) tracks consecutive failures for each bac
 This feature is used to prevent cascading failures and protect upstream services, complementing active health checks.
 
 **Failure events** are split into three independent counters: consecutive **application** 5xx (any status ≥500 that is not 502/503/504), consecutive **upstream-origin gateway** failures (backend returned 502/503/504), and consecutive **local-origin** failures (connect failure/timeout, TLS-handshake timeout, transport reset — the gateway never got a usable HTTP response). Any one counter reaching its threshold ejects the endpoint.
-**Success events** (non-5xx responses) reset the consecutive failure counts.
+**Success events** (non-5xx responses) reset the consecutive failure counts. If an in-flight request succeeds after the endpoint has been ejected, the endpoint stays ejected until its cooldown expires.
 
 Outlier detection is configured via the `spec.outlierDetection` section of an `EdgionBackendTrafficPolicy` resource attached to the target `Service`. `EdgionBackendTrafficPolicy` also carries [active health checks](./health-check.md) and the [load balancing algorithm](../lb-algorithms.md) for the same Service; see the [full schema reference](https://github.com/Pandaala/Edgion/blob/main/skills/02-features/03-resources/20-edgion-backend-traffic-policy.md) for all three sections together.
 

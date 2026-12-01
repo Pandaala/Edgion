@@ -38,7 +38,7 @@ before applying a decision to current code.
 - [Circuit-Breaker Integration Ejection State Is Self-Cleaning — FIXED](regression-guards/circuit-breaker-integration-ejection-state-self-cleaning.md)
 - [Circuit Breaker — Local-Origin Failure Dimension Split — IMPLEMENTED](regression-guards/circuit-breaker-local-origin-split.md)
 - [Circuit Breaker record_failure total_endpoints == 0 Bypass — FIXED](regression-guards/circuit-breaker-record-failure-zero-total-endpoints.md)
-- [Circuit Breaker record_success Gauge Leak — FIXED](regression-guards/circuit-breaker-record-success-gauge-leak.md)
+- [Service ejection cooldown and gauge settlement](regression-guards/circuit-breaker-record-success-gauge-leak.md)
 - [backends-F017 — ClusterIP backend address handles IPv6 (no manual brackets)](regression-guards/clusterip-ipv6-no-brackets.md)
 - [backends-F014 — Consistent-hash query-arg match decodes percent/plus-encoded param names](regression-guards/consistent-hash-arg-percent-encoded-name.md)
 - [ctrl-02 — AI target limits preserve existing Service policy behavior — FIXED](regression-guards/ebtp-ai-target-limits-preserve-service-fanout.md)

@@ -42,7 +42,7 @@ struct State {
     app_failures: u32,
     gateway_failures: u32,
     local_origin_failures: u32,
-    /// Consecutive-failure ejection window. An in-flight success may clear it.
+    /// Consecutive-failure ejection window. Service endpoints recover at expiry.
     open_until: Option<Instant>,
     /// Explicit provider cooldown. An unrelated in-flight success must not
     /// cancel it; only a generation-valid half-open success closes it.
@@ -52,6 +52,12 @@ struct State {
 }
 
 impl State {
+    fn reset_failure_counters(&mut self) {
+        self.app_failures = 0;
+        self.gateway_failures = 0;
+        self.local_origin_failures = 0;
+    }
+
     fn effective_open_until(&self) -> Option<Instant> {
         match (self.open_until, self.explicit_cooldown_until) {
             (Some(failure), Some(explicit)) => Some(failure.max(explicit)),
@@ -250,15 +256,21 @@ impl PassiveEjectionState {
         self.probe_in_flight.store(false, Ordering::Release);
     }
 
-    /// Clear consecutive-failure state after a normal successful request.
+    /// Record a Service success and report whether its ejection deadline elapsed.
+    pub(crate) fn record_service_success(&self) -> bool {
+        let mut state = self.inner.lock();
+        state.reset_failure_counters();
+        state.generation = state.generation.wrapping_add(1);
+        state.open_until.take_if(|until| Instant::now() >= *until).is_some()
+    }
+
+    /// Clear consecutive-failure state after a normal successful credential request.
     /// Explicit cooldowns belong to the provider and survive unrelated
     /// in-flight successes until their half-open probe completes.
     pub fn record_success(&self) -> bool {
         let mut state = self.inner.lock();
         let was_open = state.open_until.take().is_some();
-        state.app_failures = 0;
-        state.gateway_failures = 0;
-        state.local_origin_failures = 0;
+        state.reset_failure_counters();
         // An explicit cooldown owns its half-open generation. A success from a
         // request dispatched before that cooldown must neither invalidate the
         // active probe nor release its exclusive lease.
@@ -287,9 +299,7 @@ impl PassiveEjectionState {
         }
         state.open_until = None;
         state.explicit_cooldown_until = None;
-        state.app_failures = 0;
-        state.gateway_failures = 0;
-        state.local_origin_failures = 0;
+        state.reset_failure_counters();
         state.generation = state.generation.wrapping_add(1);
         self.probe_in_flight.store(false, Ordering::Release);
         (false, true)
@@ -341,9 +351,7 @@ impl PassiveEjectionState {
         if success {
             state.open_until = None;
             state.explicit_cooldown_until = None;
-            state.app_failures = 0;
-            state.gateway_failures = 0;
-            state.local_origin_failures = 0;
+            state.reset_failure_counters();
         } else if let Some(config) = self.config.as_ref() {
             state.num_ejections = state.num_ejections.saturating_add(1);
             state.open_until = Some(instant_deadline(ejection_duration(config, state.num_ejections)));
