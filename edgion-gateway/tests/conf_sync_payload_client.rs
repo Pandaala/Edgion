@@ -12,17 +12,23 @@ use edgion_common::conf_sync::payload::MAX_MESSAGE_BYTES;
 use edgion_common::conf_sync::proto::config_sync_server::{ConfigSync, ConfigSyncServer};
 use edgion_common::conf_sync::proto::*;
 use edgion_gateway::conf_sync::conf_client::{current_reload_generation, ConfigSyncClient};
+use edgion_resources::rate_limit_local_config::get_gateway_instance_count;
+use futures::StreamExt;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Certificate, Identity, ServerTlsConfig};
 use tonic::{Request, Response, Status};
 
 const RESPONSE_BYTES: usize = 5 * 1024 * 1024;
+const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(2);
 type RpcStream<T> = Pin<Box<dyn futures::Stream<Item = Result<T, Status>> + Send>>;
 
 struct Peer {
     id: &'static str,
     serving: AtomicBool,
+    reject_next_probe: AtomicBool,
+    delay_next_handshake: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -31,7 +37,7 @@ struct PeerService(Arc<Peer>);
 #[tonic::async_trait]
 impl ConfigSync for PeerService {
     async fn get_server_info(&self, _: Request<ServerInfoRequest>) -> Result<Response<ServerInfoResponse>, Status> {
-        if !self.0.serving.load(Ordering::SeqCst) {
+        if self.0.reject_next_probe.swap(false, Ordering::SeqCst) || !self.0.serving.load(Ordering::SeqCst) {
             return Err(Status::unavailable("test peer unavailable"));
         }
         Ok(Response::new(ServerInfoResponse {
@@ -54,9 +60,18 @@ impl ConfigSync for PeerService {
         &self,
         _: Request<WatchServerMetaRequest>,
     ) -> Result<Response<Self::WatchServerMetaStream>, Status> {
-        Err(Status::unimplemented(
-            "metadata lifecycle is outside this transport test",
-        ))
+        let id = self.0.id;
+        let events = futures::stream::iter([1, 2]).then(move |count| async move {
+            if count == 2 {
+                tokio::time::sleep(2 * TRANSPORT_TIMEOUT).await;
+            }
+            Ok(ServerMetaEvent {
+                server_id: id.into(),
+                gateway_instance_count: count,
+                ..Default::default()
+            })
+        });
+        Ok(Response::new(Box::pin(events.chain(futures::stream::pending()))))
     }
 }
 
@@ -70,9 +85,15 @@ impl Drop for ServerTask {
 async fn serve(peer: Arc<Peer>, ca: &str, cert: &str, key: &str) -> (String, ServerTask) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
-    let incoming = futures::stream::unfold(listener, |listener| async {
-        let socket = listener.accept().await.map(|(socket, _)| socket);
-        Some((socket, listener))
+    let accepting = peer.clone();
+    let incoming = TcpListenerStream::new(listener).then(move |socket| {
+        let delay = accepting.delay_next_handshake.swap(false, Ordering::SeqCst);
+        async move {
+            if delay {
+                tokio::time::sleep(2 * TRANSPORT_TIMEOUT).await;
+            }
+            socket
+        }
     });
     let tls = ServerTlsConfig::new()
         .identity(Identity::from_pem(cert, key))
@@ -131,18 +152,48 @@ async fn large_messages_survive_initial_recovery_and_tls_reload_clients() {
     let a = Arc::new(Peer {
         id: "peer-a",
         serving: AtomicBool::new(true),
+        reject_next_probe: AtomicBool::new(false),
+        delay_next_handshake: AtomicBool::new(false),
     });
     let b = Arc::new(Peer {
         id: "peer-b",
         serving: AtomicBool::new(true),
+        reject_next_probe: AtomicBool::new(false),
+        delay_next_handshake: AtomicBool::new(false),
     });
     let (a_addr, _a_server) = serve(a.clone(), &ca, &cert, &key).await;
     let (b_addr, _b_server) = serve(b.clone(), &ca, &cert, &key).await;
+    // A fresh connection to the same address can authenticate with the installed
+    // identity even while its file is missing. A TLS reload still rejects it.
+    let single = Arc::new(
+        ConfigSyncClient::new(
+            vec![b_addr.clone()],
+            "single-address".into(),
+            Duration::from_secs(5),
+            &security,
+        )
+        .await
+        .unwrap(),
+    );
+    let validity = single.installed_cert_validity().unwrap();
+    std::fs::remove_file(&key_path).unwrap();
+    let initial_generation = current_reload_generation();
+    assert!(single.reload_client_tls().await.is_err());
+    b.reject_next_probe.store(true, Ordering::SeqCst);
+    let info = tokio::time::timeout(Duration::from_secs(12), single.bootstrap_server_info())
+        .await
+        .expect("single-address bootstrap must redial with its loaded mTLS identity")
+        .unwrap();
+    assert_response(&info, b.id);
+    assert!(initial_generation.is_cancelled());
+    assert_eq!(single.installed_cert_validity(), Some(validity));
+    std::fs::write(&key_path, &key).unwrap();
+
     let client = Arc::new(
         ConfigSyncClient::new(
             vec![a_addr, b_addr],
             "payload-client-test".into(),
-            Duration::from_secs(5),
+            TRANSPORT_TIMEOUT,
             &security,
         )
         .await
@@ -170,4 +221,21 @@ async fn large_messages_survive_initial_recovery_and_tls_reload_clients() {
     client.reload_client_tls().await.unwrap();
     assert!(generation.is_cancelled());
     assert_response(&client.get_server_info().await.unwrap(), next.id);
+
+    // Both peers can serve. Reload gives WatchServerMeta a fresh connection
+    // to the current peer, whose next TLS handshake exceeds the client budget.
+    old.serving.store(true, Ordering::SeqCst);
+    next.delay_next_handshake.store(true, Ordering::SeqCst);
+    client.reload_client_tls().await.unwrap();
+    let generation = current_reload_generation();
+    let config = client.get_config_client();
+    let _session = ServerTask(tokio::spawn(client.run_leader_session()));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while config.current_server_id() != old.id || get_gateway_instance_count() != 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("metadata must move to the other peer and deliver an update after the handshake budget");
+    assert!(generation.is_cancelled());
 }

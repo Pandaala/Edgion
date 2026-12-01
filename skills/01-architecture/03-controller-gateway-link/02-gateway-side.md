@@ -22,7 +22,9 @@ This prevents a meta reconnect from mixing an old address with a new handle or t
 1. **Channel preparation**: prepare a lazy tonic channel for the initially shuffled
    Controller address (default port :12151); this does not establish remote readiness
 2. **GetServerInfo**: fetch `server_id`, `supported_kinds` within the bounded startup
-   retry budget; failed multi-address startup uses the same candidate recovery as runtime
+   retry budget of 20 attempts. After the first failure, probe a fresh candidate
+   and install the channel that returned its server info. With one address,
+   retry that address after two seconds. With several, use normal failed-lap backoff.
 3. **Per-kind loops**: concurrently start one loop for every supported kind that has a Gateway cache
 4. **List then Watch**: each loop resets its cache from one List snapshot, marks it ready, then
    Watches from the returned `sync_version`

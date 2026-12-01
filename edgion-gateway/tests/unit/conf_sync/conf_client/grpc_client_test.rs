@@ -27,13 +27,6 @@ fn skip_tls_security() -> ConfSyncSecurityConfig {
     }
 }
 
-fn installed_transport(installed: &super::InstalledChannel) -> super::PreparedClient {
-    super::PreparedClient {
-        client: installed.client.clone(),
-        validity: installed.validity,
-    }
-}
-
 #[test]
 fn rotation_decision_matrix() {
     use super::{rotate_decision, RotateDecision};
@@ -68,8 +61,8 @@ async fn committed_candidate_changes_generation_and_rejects_duplicate() {
         not_after: 20,
     };
     let handle = super::PreparedClient {
-        client: old.client.clone(),
         validity: Some(validity),
+        ..old.transport.clone()
     };
     assert!(client
         .channels
@@ -115,7 +108,7 @@ async fn same_address_after_full_lap_still_recycles_generation() {
     assert_eq!(index, old.index);
     assert!(client
         .channels
-        .commit(old.clone(), index, revision, installed_transport(&old))
+        .commit(old.clone(), index, revision, old.transport.clone())
         .await
         .unwrap()
         .is_some());
@@ -149,8 +142,8 @@ async fn publication_finishes_after_caller_abort_and_notifies_last() {
     };
     let caller = tokio::spawn(async move {
         let prepared = super::PreparedClient {
-            client: expected.client.clone(),
             validity: Some(validity),
+            ..expected.transport.clone()
         };
         manager.commit(expected.clone(), index, revision, prepared).await
     });
@@ -165,7 +158,7 @@ async fn publication_finishes_after_caller_abort_and_notifies_last() {
     assert!(client.channels.is_current(&old));
     assert_eq!(
         client.installed_cert_validity(),
-        old.validity,
+        old.transport.validity,
         "pending cache publication must retain old expiry"
     );
     assert!(!old.generation.is_cancelled(), "notification must wait for every cache");
@@ -200,12 +193,18 @@ async fn local_tls_failure_does_not_skip_candidate_or_publish() {
     });
     let old = client.channels.installed.load_full();
     assert!(matches!(
-        client.recover_step(old.clone()).await.unwrap(),
+        client
+            .recover_step(old.clone(), super::ProbeMode::AddressListTraversal)
+            .await
+            .unwrap(),
         super::RecoveryOutcome::Retry { local: true, .. }
     ));
     let ticket = client.channels.swap_lock.lock().await.candidate();
     assert!(matches!(
-        client.recover_step(old.clone()).await.unwrap(),
+        client
+            .recover_step(old.clone(), super::ProbeMode::AddressListTraversal)
+            .await
+            .unwrap(),
         super::RecoveryOutcome::Retry { local: true, .. }
     ));
     assert_eq!(client.channels.swap_lock.lock().await.candidate(), ticket);
@@ -274,7 +273,7 @@ async fn queued_tls_reload_rebuilds_committed_address_and_fences_old_probe() {
     let expected = old.clone();
     let commit = tokio::spawn(async move {
         manager
-            .commit(expected.clone(), index, revision, installed_transport(&expected))
+            .commit(expected.clone(), index, revision, expected.transport.clone())
             .await
     });
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -297,10 +296,10 @@ async fn queued_tls_reload_rebuilds_committed_address_and_fences_old_probe() {
     assert_ne!(installed.address, old.address);
     assert!(old.generation.is_cancelled());
     assert!(!installed.generation.is_cancelled());
-    assert_eq!(installed.validity, Some(expected_validity));
+    assert_eq!(installed.transport.validity, Some(expected_validity));
     assert!(client
         .channels
-        .commit(old.clone(), index, revision, installed_transport(&old))
+        .commit(old.clone(), index, revision, old.transport.clone())
         .await
         .unwrap()
         .is_none());

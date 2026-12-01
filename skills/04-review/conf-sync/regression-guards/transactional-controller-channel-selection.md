@@ -72,6 +72,37 @@ Gateway retains applied config during disconnection and probe failures; after
 publication, the per-kind loops obtain fresh snapshots. An all-serve replica
 continues its existing serving epoch across Lease transfer.
 
+### Single-address bootstrap
+
+`conf-sync-single-address-bootstrap-handoff` exposed the same transport pinning
+before the first successful `GetServerInfo`. The single-address bootstrap branch
+cloned the installed client after each rejection. A responsive, withdrawn peer
+could therefore consume all 20 attempts even after a new peer became reachable.
+This applies to any configuration center behind the configured address.
+
+Bootstrap probes the initial channel once. After failure it prepares a fresh
+candidate for each retry and uses the shared generation-checked publisher to
+install the exact channel that returned server info. Single-address startup
+waits two seconds before each retry and redials with the installed endpoint's
+compiled TLS connector and leaf validity. This uses the loaded identity even
+if the certificate mount changes. A reload still validates new material before
+publication, and its newer generation supersedes an in-flight candidate.
+The first attempt and all retries share a budget of 20. Multi-address and
+established-session recovery keep their failed-lap pacing.
+
+The `conf_sync_failover` wire test checks that a responsive, unavailable peer
+receives 20 probes on successive new connections. The Kubernetes handoff test's
+`--scenario cold-start` checks that the original Gateway synchronizes with B
+and applies a later route edit alongside a fresh control Gateway.
+The `conf_sync_payload_client` mTLS test removes the key file after initial
+construction. Reload fails, then a rejected first probe is followed by a
+successful redial carrying the installed identity and its original validity.
+
+On 2026-12-01 both wire tests passed. In the OrbStack cold-start scenario,
+the previous image exhausted all 20 attempts while the control Gateway served
+B's updated redirect. With the corrected Gateway, the original process reached
+B and both Gateways applied the subsequent redirect change.
+
 Owning code: `edgion-gateway/src/conf_sync/conf_client/{grpc_client,rotation,mod}.rs`
 and the narrow bootstrap caller in `edgion-gateway/src/cli/mod.rs`. Controller
 service eligibility is implemented by `ConfigSyncGrpcServer::get_server()` and

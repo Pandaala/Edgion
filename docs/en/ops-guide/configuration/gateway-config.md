@@ -183,6 +183,16 @@ Every configured address is checked for valid gRPC URI syntax at startup. An
 invalid entry fails startup even if another entry is usable; fix the address list
 before restarting. This check does not require the remote endpoints to be online.
 
+With one address, a new Gateway waits two seconds after a failed startup probe
+and retries the same address on a fresh connection. It makes up to 20 attempts,
+including the first. Once a Controller answers `GetServerInfo` successfully,
+the Gateway uses that connection for synchronization. This also lets a Service
+direct the next attempt to a new leader.
+
+The Gateway allows 10 seconds for each Controller TLS handshake. If it
+expires, normal retry and failover apply. An established configuration
+subscription can remain idle beyond this interval.
+
 Unavailable candidates do not replace the installed channel. Recovery walks the
 address list, including the original address, and backs off after complete failed
 remote laps. Local certificate/channel preparation errors preserve the candidate

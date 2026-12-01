@@ -24,7 +24,7 @@ are explicit `ResourceExhausted`; no rule text is truncated or partially publish
 
 - The previous initial and recovery `ConfigSyncClientService::new` paths inherited
   Tonic 0.12.3's 4 MiB receive limit despite valid larger WAF resources and batches.
-  `configured_client` now owns initial/recovery/TLS-reload receive configuration.
+  `PreparedClient::connect` owns initial, recovery and TLS-reload receive configuration.
 - ListResponse and WatchResponse carry byte data, encoding and uncompressed size.
   The shared decoder validates the encoding, exact length, incremental output and
   Zstd window; it rejects truncated frames, trailing data and concatenated frames.

@@ -7,6 +7,7 @@ use edgion_common::conf_sync::proto::config_sync_server::{ConfigSync, ConfigSync
 use edgion_common::conf_sync::proto::*;
 use edgion_gateway::conf_sync::conf_client::ConfigSyncClient;
 use edgion_resources::ResourceKind;
+use futures::TryStreamExt;
 use parking_lot::Mutex;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -27,6 +28,7 @@ struct Peer {
     block_info: AtomicBool,
     release_info: Notify,
     info_calls: Mutex<Vec<SocketAddr>>,
+    accepted_connections: AtomicUsize,
     rejected: AtomicUsize,
     meta_starts: AtomicUsize,
     changed: watch::Sender<usize>,
@@ -44,6 +46,7 @@ impl Peer {
             block_info: AtomicBool::new(false),
             release_info: Notify::new(),
             info_calls: Mutex::new(Vec::new()),
+            accepted_connections: AtomicUsize::new(0),
             rejected: AtomicUsize::new(0),
             meta_starts: AtomicUsize::new(0),
             changed: watch::channel(0).0,
@@ -176,6 +179,10 @@ fn serve_incoming(
     incoming: impl futures::Stream<Item = std::io::Result<tokio::net::TcpStream>> + Send + 'static,
 ) -> Task {
     Task(tokio::spawn(async move {
+        let accepting_peer = peer.clone();
+        let incoming = incoming.inspect_ok(move |_| {
+            accepting_peer.accepted_connections.fetch_add(1, Ordering::SeqCst);
+        });
         tonic::transport::Server::builder()
             .add_service(ConfigSyncServer::new(PeerService(peer)))
             .serve_with_incoming(incoming)
@@ -288,6 +295,25 @@ async fn verified_candidate_reuses_connection_and_recovers_sessions() {
     drop(session);
     single_service_reselects_peer(&security).await;
     stalled_unary_body_is_bounded(&security).await;
+    single_address_bootstrap_exhausts_budget(&security).await;
+}
+
+async fn single_address_bootstrap_exhausts_budget(security: &ConfSyncSecurityConfig) {
+    let peer = Peer::new("unavailable");
+    peer.serving.store(false, Ordering::SeqCst);
+    let (address, _server) = serve(peer.clone()).await;
+    let client = ConfigSyncClient::new(vec![address], "cold-start".into(), Duration::from_secs(2), security)
+        .await
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    let error = tokio::time::timeout(Duration::from_secs(60), client.bootstrap_server_info())
+        .await
+        .expect("single-address bootstrap must finish its retry budget")
+        .unwrap_err();
+    assert!(error.to_string().contains("after 20 attempts"));
+    assert!(start.elapsed() >= Duration::from_secs(19 * 2));
+    assert_eq!(peer.calls(), 20);
+    assert_eq!(peer.accepted_connections.load(Ordering::SeqCst), 20);
 }
 
 async fn single_service_reselects_peer(security: &ConfSyncSecurityConfig) {

@@ -13,7 +13,7 @@ use edgion_resources::ResourceKind;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use tonic::transport::{Channel, ClientTlsConfig};
+use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 use tracing;
 use uuid::Uuid;
 
@@ -68,16 +68,27 @@ fn mark_confsync_connected() {
 /// A candidate's handle and certificate metadata always travel together.
 #[derive(Clone)]
 struct PreparedClient {
+    endpoint: Endpoint,
     client: ConfigSyncClientService<Channel>,
     validity: Option<LeafValidity>,
+}
+
+impl PreparedClient {
+    fn connect(endpoint: Endpoint, validity: Option<LeafValidity>) -> Self {
+        let client = ConfigSyncClientService::new(endpoint.connect_lazy()).max_decoding_message_size(MAX_MESSAGE_BYTES);
+        Self {
+            endpoint,
+            client,
+            validity,
+        }
+    }
 }
 
 /// One coherent installed transport generation. Candidates never mutate it.
 struct InstalledChannel {
     address: String,
     index: usize,
-    client: ConfigSyncClientService<Channel>,
-    validity: Option<LeafValidity>,
+    transport: PreparedClient,
     generation: Arc<CancellationToken>,
 }
 
@@ -107,8 +118,7 @@ impl ChannelManager {
         let installed = Arc::new(InstalledChannel {
             address,
             index,
-            client: prepared.client,
-            validity: prepared.validity,
+            transport: prepared,
             generation: generation.clone(),
         });
         self.installed.store(installed.clone());
@@ -144,6 +154,12 @@ enum RecoveryOutcome {
     Installed(ServerInfoResponse),
     Retry { error: anyhow::Error, local: bool },
     Superseded,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeMode {
+    SingleAddressBootstrap,
+    AddressListTraversal,
 }
 
 /// gRPC conf_client for ConfigSync service.
@@ -295,13 +311,12 @@ impl ConfigSyncClient {
         };
 
         // connect_lazy returns a Channel immediately; connection happens on first request.
-        let channel = build_channel(&uri, timeout, tls_config_opt)?;
-        let client = configured_client(channel);
+        let transport = PreparedClient::connect(build_endpoint(&uri, timeout, tls_config_opt)?, validity);
 
         // Set gRPC client for all caches via unified dispatch.
         // Uses ResourceKind exhaustive match internally, so adding a new kind
         // without handling it here will cause a compile error.
-        config_client.set_all_grpc_clients(client.clone()).await;
+        config_client.set_all_grpc_clients(transport.client.clone()).await;
 
         // Install the initial (never-cancelled) reload-generation token, shared
         // with the process-global so the per-kind watch loops observe the same one.
@@ -312,8 +327,7 @@ impl ConfigSyncClient {
             installed: ArcSwap::from_pointee(InstalledChannel {
                 address: initial_addr,
                 index: 0,
-                client,
-                validity,
+                transport,
                 generation,
             }),
             config_client: config_client.clone(),
@@ -333,7 +347,7 @@ impl ConfigSyncClient {
 
     /// Probe a replacement without disturbing the installed channel. Both the
     /// installed snapshot and traversal ticket fence asynchronous results.
-    async fn recover_step(&self, expected: Arc<InstalledChannel>) -> anyhow::Result<RecoveryOutcome> {
+    async fn recover_step(&self, expected: Arc<InstalledChannel>, mode: ProbeMode) -> anyhow::Result<RecoveryOutcome> {
         if !self.channels.is_current(&expected) {
             return Ok(RecoveryOutcome::Superseded);
         }
@@ -348,7 +362,10 @@ impl ConfigSyncClient {
                 index,
                 revision,
                 rotator.address(index).to_owned(),
-                rotator.take_lap_delay(),
+                match mode {
+                    ProbeMode::SingleAddressBootstrap => Some(Duration::from_secs(2)),
+                    ProbeMode::AddressListTraversal => rotator.take_lap_delay(),
+                },
             )
         };
         if let Some(delay) = delay {
@@ -358,10 +375,18 @@ impl ConfigSyncClient {
                 _ = tokio::time::sleep(delay) => {}
             }
         }
-        let prepared = tokio::select! {
-            biased;
-            _ = expected.generation.cancelled() => return Ok(RecoveryOutcome::Superseded),
-            result = prepare_client(&address, self.use_tls, self.timeout, self.client_tls.as_ref()) => result,
+        let prepared = match mode {
+            // Redial the installed identity. Loading a different identity from disk
+            // belongs to TLS reload and must pass its separate validation policy.
+            ProbeMode::SingleAddressBootstrap => Ok(PreparedClient::connect(
+                expected.transport.endpoint.clone(),
+                expected.transport.validity,
+            )),
+            ProbeMode::AddressListTraversal => tokio::select! {
+                biased;
+                _ = expected.generation.cancelled() => return Ok(RecoveryOutcome::Superseded),
+                result = prepare_client(&address, self.use_tls, self.timeout, self.client_tls.as_ref()) => result,
+            },
         };
         let mut prepared = match prepared {
             Ok(client) => client,
@@ -402,11 +427,18 @@ impl ConfigSyncClient {
     /// the twenty attempts; successful candidate info is returned without redial.
     pub async fn bootstrap_server_info(&self) -> anyhow::Result<ServerInfoResponse> {
         const MAX_ATTEMPTS: usize = 20;
+        // A stable address may lead to a different peer on each new connection.
+        // Keep the single-address startup cadence while probing fresh transports.
+        let mode = if self.single_address {
+            ProbeMode::SingleAddressBootstrap
+        } else {
+            ProbeMode::AddressListTraversal
+        };
         let mut failed: Option<Arc<InstalledChannel>> = None;
         let mut last_error = anyhow::anyhow!("No conf_sync controller attempt completed");
-        for attempt in 0..MAX_ATTEMPTS {
+        for _ in 0..MAX_ATTEMPTS {
             if let Some(expected) = failed.clone() {
-                match self.recover_step(expected.clone()).await? {
+                match self.recover_step(expected.clone(), mode).await? {
                     RecoveryOutcome::Installed(info) => return Ok(info),
                     RecoveryOutcome::Superseded => {
                         failed = None;
@@ -423,7 +455,7 @@ impl ConfigSyncClient {
                 }
             } else {
                 let installed = self.channels.installed.load_full();
-                let mut handle = installed.client.clone();
+                let mut handle = installed.transport.client.clone();
                 let result = tokio::select! {
                     biased;
                     _ = installed.generation.cancelled() => continue,
@@ -434,14 +466,8 @@ impl ConfigSyncClient {
                     Ok(_) => continue,
                     Err(error) => {
                         last_error = error.into();
-                        if self.channels.is_current(&installed) && !self.single_address {
-                            failed = Some(installed.clone());
-                        }
-                        if self.single_address && attempt + 1 < MAX_ATTEMPTS {
-                            tokio::select! {
-                                _ = installed.generation.cancelled() => {}
-                                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                            }
+                        if self.channels.is_current(&installed) {
+                            failed = Some(installed);
                         }
                     }
                 }
@@ -483,7 +509,7 @@ impl ConfigSyncClient {
     /// Read the certificate metadata belonging to the installed Channel.
     /// A disk replacement or uncommitted candidate cannot change this value.
     pub fn installed_cert_validity(&self) -> Option<LeafValidity> {
-        self.channels.installed.load().validity
+        self.channels.installed.load().transport.validity
     }
 
     /// Get server information including endpoint mode and supported resource kinds
@@ -491,7 +517,7 @@ impl ConfigSyncClient {
         // Read the current handle through the ArcSwap and clone it out (the
         // service wraps a cheaply-cloneable Channel); do not hold the guard.
         let installed = self.channels.installed.load_full();
-        let mut handle = installed.client.clone();
+        let mut handle = installed.transport.client.clone();
         let info = tokio::select! {
             biased;
             _ = installed.generation.cancelled() => return Err(tonic::Status::cancelled("Controller channel replaced")),
@@ -555,7 +581,7 @@ impl ConfigSyncClient {
             let installed = self.channels.installed.load_full();
             let addr = installed.address.clone();
             let gen_token = installed.generation.clone();
-            let mut handle = installed.client.clone();
+            let mut handle = installed.transport.client.clone();
             // A demoted leader actively closes the stream with no switch event
             // (Plan A per-term token); distinguishes "leader gone" from blips.
             let mut demoted_close = false;
@@ -734,7 +760,10 @@ impl ConfigSyncClient {
                     // etcd-mode reload into a dwell-less address flap.
                     delivered.remove(&addr);
                     loop {
-                        match self.recover_step(installed.clone()).await {
+                        match self
+                            .recover_step(installed.clone(), ProbeMode::AddressListTraversal)
+                            .await
+                        {
                             Ok(RecoveryOutcome::Installed(_) | RecoveryOutcome::Superseded) => break,
                             Ok(RecoveryOutcome::Retry { error, local }) => {
                                 tracing::warn!(component = "grpc_client", error = %error, "conf_sync candidate unavailable");
@@ -841,23 +870,13 @@ async fn prepare_client(
         }
         None => (None, None),
     };
-    Ok(PreparedClient {
-        client: configured_client(build_channel(&build_grpc_uri(address, use_tls), timeout, tls)?),
-        validity,
-    })
+    let endpoint = build_endpoint(&build_grpc_uri(address, use_tls), timeout, tls)?;
+    Ok(PreparedClient::connect(endpoint, validity))
 }
 
-/// Every initial, recovery and TLS-reload handle uses the same payload budget.
-fn configured_client(channel: Channel) -> ConfigSyncClientService<Channel> {
-    ConfigSyncClientService::new(channel).max_decoding_message_size(MAX_MESSAGE_BYTES)
-}
-
-/// Build a lazily-connected gRPC [`Channel`] for `uri` with the shared keepalive
-/// tuning, optionally applying `tls`. Extracted from `new()` so `reload_client_tls`
-/// rebuilds the channel identically. `connect_lazy` defers the actual dial to the
-/// first request, so this never blocks or fails on an unreachable server.
-fn build_channel(uri: &str, timeout: Duration, tls: Option<ClientTlsConfig>) -> anyhow::Result<Channel> {
-    let mut endpoint = tonic::transport::Endpoint::from_shared(uri.to_string())
+/// Keep the connection settings and compiled TLS connector together for redials.
+fn build_endpoint(uri: &str, timeout: Duration, tls: Option<ClientTlsConfig>) -> anyhow::Result<Endpoint> {
+    let mut endpoint = Endpoint::from_shared(uri.to_string())
         .map_err(|e| anyhow::anyhow!("Invalid gRPC URI '{}': {}", uri, e))?
         .timeout(timeout)
         .connect_timeout(timeout)
@@ -867,11 +886,11 @@ fn build_channel(uri: &str, timeout: Duration, tls: Option<ClientTlsConfig>) -> 
 
     if let Some(tls) = tls {
         endpoint = endpoint
-            .tls_config(tls)
+            .tls_config(tls.timeout(timeout))
             .map_err(|e| anyhow::anyhow!("Failed to configure client TLS: {}", e))?;
     }
 
-    Ok(endpoint.connect_lazy())
+    Ok(endpoint)
 }
 
 /// Build the gRPC URI with the appropriate scheme based on TLS setting.

@@ -59,7 +59,7 @@ before applying a decision to current code.
 
 ## Review evidence
 
-- [`conf_sync` watch handshake IS bounded by the endpoint-level timeout (h2-grpc-06)](review-evidence/conf-sync-watch-endpoint-timeout.md)
+- [Gateway conf_sync connection and Watch timeouts (h2-grpc-06)](review-evidence/conf-sync-watch-endpoint-timeout.md)
 - [Common LB Module False-Positive Scenarios](review-evidence/lb-false-positives.md)
 - [RwLock `.unwrap()` Review Decision Rule](review-evidence/rwlock-unwrap-rule.md)
 
