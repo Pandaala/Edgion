@@ -52,6 +52,10 @@ Service 发生变更（例如端口重命名）时，所有引用该 Service 的
 
 如果引用的 Service 或端口无法解析（名称错误、缺少 ReferenceGrant，或没有就绪的端点），路由的 `ResolvedRefs` 状态会反映故障，对该后端的请求返回 5xx。修复引用后，一旦端点可用，Gateway 会自动恢复。
 
+HTTPRoute 和 GRPCRoute 执行常规引用校验时，`ResolvedRefs.reason` 取自所有引用中优先级最高的错误。诊断超过 32,768 个字符时，消息会按顺序保留能容纳的完整条目，并在末尾以 `omitted diagnostics: N` 标明省略条数。选取原因时仍会考虑被省略的错误。
+
+在 Kubernetes 中，如果后端策略的祖先准入结果尚待发布，或所选策略无法将某个父 Gateway 纳入祖先列表，Controller 会将该父级的条件更新为 `ResolvedRefs=False`，原因为 `PolicyAncestorLimit`。这条策略诊断最多占 1,024 字节。
+
 ## 跨命名空间引用
 
 引用其他命名空间的 Service 需要在 **Service 所在命名空间**中创建 ReferenceGrant。若没有该授权，即使 Service 存在，引用也会被拒绝：

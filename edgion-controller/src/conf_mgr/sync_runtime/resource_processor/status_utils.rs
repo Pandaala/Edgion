@@ -567,6 +567,42 @@ pub fn partially_invalid_condition(entry_message: Option<String>, observed_gener
     }
 }
 
+/// Format whole diagnostics within the Kubernetes Condition.message maxLength (Unicode characters).
+fn resolved_refs_message(errors: &[ResolvedRefsError]) -> String {
+    const MAX_CHARS: usize = 32_768;
+    const SEPARATOR: &str = "; ";
+    let mut diagnostics = Vec::new();
+    let mut chars = 0;
+    for error in errors {
+        let diagnostic = error.message();
+        let separator_chars = if diagnostics.is_empty() { 0 } else { SEPARATOR.len() };
+        let next_chars = chars + separator_chars + diagnostic.chars().count();
+        if next_chars > MAX_CHARS {
+            break;
+        }
+        diagnostics.push(diagnostic);
+        chars = next_chars;
+    }
+
+    if diagnostics.len() < errors.len() {
+        // Make room for the exact omission count, including its separator.
+        loop {
+            let summary = format!("omitted diagnostics: {}", errors.len() - diagnostics.len());
+            if diagnostics.is_empty() || chars + SEPARATOR.len() + summary.len() <= MAX_CHARS {
+                diagnostics.push(summary);
+                break;
+            }
+            if let Some(last) = diagnostics.pop() {
+                chars -= last.chars().count();
+                if !diagnostics.is_empty() {
+                    chars -= SEPARATOR.len();
+                }
+            }
+        }
+    }
+    diagnostics.join(SEPARATOR)
+}
+
 /// Create standard "ResolvedRefs" condition based on typed validation errors
 pub fn resolved_refs_condition(errors: &[ResolvedRefsError], observed_generation: Option<i64>) -> Condition {
     if errors.is_empty() {
@@ -578,7 +614,7 @@ pub fn resolved_refs_condition(errors: &[ResolvedRefsError], observed_generation
         )
     } else {
         let reason = pick_resolved_refs_reason(errors);
-        let message = errors.iter().map(|e| e.message()).collect::<Vec<_>>().join("; ");
+        let message = resolved_refs_message(errors);
         condition_false(condition_types::RESOLVED_REFS, reason, message, observed_generation)
     }
 }

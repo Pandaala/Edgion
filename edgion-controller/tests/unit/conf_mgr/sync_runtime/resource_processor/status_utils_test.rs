@@ -227,6 +227,57 @@ fn test_resolved_refs_condition_message_joins_multiple() {
 }
 
 #[test]
+fn resolved_refs_message_preserves_exact_fit_in_unicode_characters() {
+    let first = ResolvedRefsError::BackendNotFound {
+        namespace: "app".into(),
+        name: "one".into(),
+    };
+    let second = |name: String| ResolvedRefsError::SecretNotFound {
+        namespace: "app".into(),
+        name,
+    };
+    let padding = 32_768 - first.message().len() - "; ".len() - second(String::new()).message().len();
+    let name = "é".repeat(padding);
+    let expected = format!("{}; {}", first.message(), second(name.clone()).message());
+    assert_eq!(resolved_refs_message(&[first.clone(), second(name.clone())]), expected);
+    assert_eq!(
+        resolved_refs_message(&[first.clone(), second(name + "é")]),
+        format!("{}; omitted diagnostics: 1", first.message())
+    );
+}
+
+#[test]
+fn resolved_refs_message_counts_whole_diagnostics_and_keeps_the_highest_priority_reason() {
+    let first = ResolvedRefsError::BackendNotFound {
+        namespace: "app".into(),
+        name: "one".into(),
+    };
+    let large = ResolvedRefsError::BackendNotFound {
+        namespace: "app".into(),
+        name: format!("{}; two", "π".repeat(32_700)),
+    };
+    let mut errors = vec![first.clone(), large];
+    errors.extend(vec![first.clone(); 8]);
+    errors.push(ResolvedRefsError::InvalidKind {
+        kind: "Unknown".into(),
+        name: "last".into(),
+    });
+    let condition = resolved_refs_condition(&errors, Some(7));
+    assert_eq!(
+        condition.message,
+        format!("{}; omitted diagnostics: 10", first.message())
+    );
+    assert_eq!(condition.reason, "InvalidKind");
+    assert_eq!(condition.observed_generation, Some(7));
+
+    let oversized = ResolvedRefsError::BackendNotFound {
+        namespace: "app".into(),
+        name: "π".repeat(32_768),
+    };
+    assert_eq!(resolved_refs_message(&[oversized]), "omitted diagnostics: 1");
+}
+
+#[test]
 fn test_set_parent_conditions_no_errors() {
     let mut conditions = Vec::new();
     set_parent_conditions(&mut conditions, &[], Some(1));

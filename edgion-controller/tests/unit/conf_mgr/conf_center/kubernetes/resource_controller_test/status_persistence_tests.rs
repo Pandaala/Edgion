@@ -77,6 +77,160 @@ fn scope(cluster: bool) -> ApiScope {
 }
 
 #[tokio::test]
+async fn resolved_refs_message_fits_both_route_status_patches() {
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::{
+        GatewayClassHandler, GatewayClassOwnership, GatewayHandler, GrpcRouteHandler, HttpRouteHandler, ServiceHandler,
+    };
+    use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::KubernetesStatusIdentity;
+    use crate::conf_mgr::SchemaValidator;
+
+    const OWNER: &str = "example.com/edge";
+    let namespace = "n".repeat(63);
+    let runtime = Arc::new(ControllerRuntime::default());
+    runtime.set_status_identity(KubernetesStatusIdentity {
+        controller_name: OWNER.into(),
+    });
+    let ownership = || GatewayClassOwnership::new(OWNER.into());
+    register_route_dependency(
+        &runtime,
+        "GatewayClass",
+        GatewayClassHandler::new(ownership()),
+        json!({
+            "metadata": {"name": "edge", "uid": "class-uid"}, "spec": {"controllerName": OWNER}
+        }),
+    )
+    .await;
+    register_route_dependency(
+        &runtime,
+        "Gateway",
+        GatewayHandler::new(Some(ownership()), None),
+        json!({
+            "metadata": {"namespace": namespace, "name": "edge", "uid": "gateway-uid"},
+            "spec": {"gatewayClassName": "edge", "listeners": [{"name": "web", "protocol": "HTTP", "port": 80}]}
+        }),
+    )
+    .await;
+    runtime
+        .processor_registry
+        .register(Arc::new(ResourceProcessor::<Service>::new(
+            "Service",
+            8,
+            Arc::new(ServiceHandler::new()),
+            runtime.clone(),
+        )));
+    let crds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/crd");
+    let validator = SchemaValidator::from_crd_dir(&crds).unwrap();
+    check_route_status_patch::<HTTPRoute>(&runtime, &namespace, HttpRouteHandler::new(OWNER.into()), &validator).await;
+    check_route_status_patch::<GRPCRoute>(&runtime, &namespace, GrpcRouteHandler::new(OWNER.into()), &validator).await;
+    runtime.reset();
+}
+
+async fn register_route_dependency<K>(
+    runtime: &Arc<ControllerRuntime>,
+    kind: &'static str,
+    handler: impl ProcessorHandler<K> + 'static,
+    source: Value,
+) where
+    K: ResourceMeta + Resource + Clone + Debug + Serialize,
+{
+    let obj: K = serde_json::from_value(source).unwrap();
+    let raw = Arc::new(LocalRawStore::new());
+    raw.upsert(make_resource_key(&obj), Arc::new(obj.clone()));
+    let processor = Arc::new(ResourceProcessor::new(kind, 8, Arc::new(handler), runtime.clone()));
+    processor.set_raw_store(raw);
+    runtime.processor_registry.register(processor.clone());
+    processor.on_init_apply(obj, None).await;
+}
+
+async fn check_route_status_patch<K>(
+    runtime: &Arc<ControllerRuntime>,
+    namespace: &str,
+    handler: impl ProcessorHandler<K> + 'static,
+    validator: &crate::conf_mgr::SchemaValidator,
+) where
+    K: ResourceMeta + Resource<DynamicType = ()> + Clone + Debug + Serialize,
+{
+    let kind = K::kind_name();
+    let processor = Arc::new(ResourceProcessor::new(kind, 8, Arc::new(handler), runtime.clone()));
+    let rules: Vec<_> = (0..16)
+        .map(|rule| {
+            let backends: Vec<_> = (0..16)
+                .map(|backend| json!({"name": format!("svc{:0>60}", rule * 16 + backend), "port": 80}))
+                .collect();
+            json!({"backendRefs": backends})
+        })
+        .collect();
+    let (client, state) = api_client(json!({
+        "apiVersion": "gateway.networking.k8s.io/v1", "kind": kind,
+        "metadata": {"namespace": namespace, "name": "route", "uid": "route-uid", "resourceVersion": "1", "generation": 1},
+        "spec": {"parentRefs": [{"name": "edge"}], "rules": rules}
+    }));
+
+    for (generation, accepted, reason, count) in [(1, "True", "Accepted", 1), (2, "False", "UnsupportedValue", 0)] {
+        let source = {
+            let mut state = state.lock();
+            if generation == 2 {
+                state.object["metadata"]["generation"] = json!(generation);
+                state.object["metadata"]["resourceVersion"] = json!("updated");
+                for rule in state.object["spec"]["rules"].as_array_mut().unwrap() {
+                    rule["filters"] = json!([{"type": "ExtensionRef", "extensionRef": {
+                        "group": "example.com", "kind": "Unsupported", "name": "filter"
+                    }}]);
+                }
+            }
+            state.object.clone()
+        };
+        run_init_apply_once(
+            serde_json::from_value(source).unwrap(),
+            &processor,
+            &client,
+            &scope(false),
+            &None,
+            None,
+            &None,
+            kind,
+            "init",
+        )
+        .await;
+        let state = state.lock();
+        assert_eq!(state.requests.len(), generation);
+        let status = &state.requests.last().unwrap().1["status"];
+        assert_eq!(status, &state.object["status"]);
+        validator
+            .validate_gateway_source("gateway.networking.k8s.io", "v1", kind, &state.object)
+            .unwrap();
+        let parents = status["parents"].as_array().unwrap();
+        assert_eq!(parents.len(), 1);
+        assert_eq!(parents[0]["controllerName"], "example.com/edge");
+        assert_eq!(parents[0]["parentRef"]["name"], "edge");
+        let conditions = parents[0]["conditions"].as_array().unwrap();
+        let condition = |name: &str| conditions.iter().find(|c| c["type"] == name).unwrap();
+        assert_eq!(condition("Accepted")["status"], accepted);
+        assert_eq!(condition("Accepted")["reason"], reason);
+        assert_eq!(condition("Accepted")["observedGeneration"], generation);
+        let resolved = condition("ResolvedRefs");
+        assert_eq!(resolved["status"], "False");
+        assert_eq!(resolved["reason"], "BackendNotFound");
+        assert_eq!(resolved["observedGeneration"], generation);
+        let message = resolved["message"].as_str().unwrap();
+        assert!(message.chars().count() <= 32_768);
+        let mut entries = message.split("; ");
+        for index in 0..219 {
+            let expected = format!("Service '{namespace}/svc{index:0>60}' not found");
+            assert_eq!(entries.next(), Some(expected.as_str()), "{kind} diagnostic {index}");
+        }
+        assert_eq!(entries.next(), Some("omitted diagnostics: 37"));
+        assert_eq!(entries.next(), None);
+        assert_eq!(
+            runtime
+                .attached_route_tracker
+                .count_for_listener(&format!("{namespace}/edge"), "web"),
+            count
+        );
+    }
+}
+
+#[tokio::test]
 async fn gateway_class_beta_status_uses_selected_path_and_original_rv() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::{GatewayClassHandler, GatewayClassOwnership};
     use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::KubernetesStatusIdentity;

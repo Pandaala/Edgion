@@ -52,6 +52,10 @@ A Service change (such as a port rename) automatically triggers reprocessing of 
 
 If a referenced Service or port cannot be resolved (wrong name, missing ReferenceGrant, or no ready endpoints), the route's `ResolvedRefs` condition reflects the failure and requests to that backend return a 5xx. Fix the reference and the Gateway recovers automatically once endpoints become available.
 
+For ordinary HTTPRoute and GRPCRoute reference checks, `ResolvedRefs.reason` reflects the highest-priority error across all references. If the diagnostics exceed 32,768 characters, the message keeps the first complete entries that fit and ends with `omitted diagnostics: N`. Omitted errors still count when choosing the reason.
+
+In Kubernetes, if a backend policy's ancestor admission decision is pending publication or the selected policy cannot accept a parent Gateway as an ancestor, the Controller replaces that parent's condition with `ResolvedRefs=False`, reason `PolicyAncestorLimit`. Its policy diagnostic is limited to 1,024 bytes.
+
 ## Cross-Namespace References
 
 Referencing a Service in another namespace requires a ReferenceGrant created in the **Service's** namespace. Without it, the reference is rejected even if the Service exists:

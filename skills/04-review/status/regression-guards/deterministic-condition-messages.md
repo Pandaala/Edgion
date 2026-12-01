@@ -28,6 +28,30 @@ See [status management](../../../01-architecture/01-controller/10-status-managem
 
 ## Verification and limits
 
+### Route reference diagnostics
+
+For `route-resolved-refs-condition-message-limit`, the [shared ResolvedRefs formatter](../../../../edgion-controller/src/conf_mgr/sync_runtime/resource_processor/status_utils.rs)
+keeps the original diagnostic order and joins every message that fits. On overflow it retains
+the longest prefix of whole diagnostics that fits alongside the exact omitted count. The
+[Route CRDs](../../../../config/crd/gateway-api/gateway-api-standard-v1.6.2.yaml) limit each condition message to
+32,768 Unicode characters, including separators and the summary. The reason still comes from
+the complete error list. A single oversized diagnostic can therefore produce only the count.
+
+Previously a single owned HTTPRoute or GRPCRoute parent could produce 38,142 characters of
+missing-Service diagnostics. A schema violation in that field prevents publication of the
+entire status patch, including the current generation's parent acceptance. This boundary is
+independent of the [parent list capacity decision](../intentional-design/route-parent-status-overflow.md).
+
+`resolved_refs_message_fits_both_route_status_patches` exercises the two Route processors,
+their Kubernetes merge patches and the vendored schemas. It covers missing Services alone
+and with every rule rejected. Formatter tests cover an exact multibyte fit, overflow,
+diagnostic boundaries and reason priority when an error is omitted. All three tests passed
+with `cargo test -p edgion-controller --lib resolved_refs_message`. The patch test applies
+the wire payload in memory and validates the merged object against the repository schema.
+Revisit if the vendored message limit or the shared diagnostic ordering changes.
+
+### Gateway listener conflict diagnostics
+
 - `ListenerPortManager::tests::conflict_messages_are_stable_across_registration_order`
   checks exact sorted messages across replacement/insertion orders and cleanup.
 - `GatewayHandler` test
