@@ -106,6 +106,7 @@ class Scenario:
         pod = deployment["spec"]["template"]
         pod.update(apiVersion="v1", kind="Pod")
         pod["metadata"]["name"] = name
+        pod["metadata"]["labels"]["edgion.io/test-replica"] = name
         pod["spec"]["restartPolicy"] = "Never"
         # The bound volume is ReadWriteOnce; keep all three readers on the bootstrap node.
         job_pod = json.loads(self.kubectl("get", "pod", "-l", "job-name=edgion-proxy-cert-bootstrap",
@@ -198,7 +199,14 @@ class Scenario:
         members = logs.count("Gateway client registered") - logs.count("Gateway client unregistered")
         return starts, members
 
-    def execute(self):
+    def change_redirect_and_verify(self, hostname, server_id, gateways):
+        self.kubectl("patch", "httproute", "route", "--type=json", "-p", json.dumps([{
+            "op": "replace", "path": "/spec/rules/0/filters/0/requestRedirect/hostname", "value": hostname}]))
+        for pod, (admin, traffic) in gateways.items():
+            wait_for(lambda: self.server_id(admin) == server_id and self.route(traffic, hostname),
+                     f"{pod} serves the changed redirect to {hostname}", 60)
+
+    def start_controllers(self):
         self.provision()
         self.create({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "handoff-admin"},
                      "stringData": {"token": self.token}})
@@ -207,6 +215,10 @@ class Scenario:
         a, probe = self.forward("a", [12152, 12153])
         first = wait_for(lambda: self.server_id(a), "A publishes its epoch", 120)
         self.pod("controller", "b")
+        return a, probe, first
+
+    def execute(self):
+        a, probe, first = self.start_controllers()
         self.pod("gateway", "gateway")
         self.kubectl("wait", "--for=condition=Ready", "pod/gateway", "--timeout=120s")
         gw, traffic = self.forward("gateway", [12160, ROUTE_PORT])
@@ -235,19 +247,85 @@ class Scenario:
         assert lease["metadata"]["annotations"]["edgion.io/leader-term"] != old_term
         second = wait_for(lambda: self.server_id(b), "B serves a valid server ID", 60)
         assert second != first
-        self.kubectl("patch", "httproute", "route", "--type=json", "-p", json.dumps([{
-            "op": "replace", "path": "/spec/rules/0/filters/0/requestRedirect/hostname",
-            "value": "after.example.org"}]))
         expected = second if self.mode == "leader-only" else first
-        wait_for(lambda: self.server_id(gw) == expected and self.route(traffic, "after.example.org"),
-                 "same Gateway serves the changed route from the expected Controller", 60)
         if self.mode == "leader-only":
             wait_for(lambda: self.sessions("b")[1] == 1, "metadata session reached B")
-        else:
+        wait_for(lambda: self.server_id(gw) == expected and self.route(traffic, "before.example.org"),
+                 "original Gateway serves the old redirect after leadership transfer", 60)
+        self.change_redirect_and_verify("after.example.org", expected, {"gateway": (gw, traffic)})
+        if self.mode == "all-serve":
             assert self.server_id(a) == first and self.sessions("a") == (starts, 1)
             assert self.sessions("b") == (0, 0), "all-serve follower unnecessarily reconnected"
         assert original == {name: self.identity(name) for name in original}, "A process restarted during handoff"
         print(f"PASS {self.mode}: A={first} B={second} Gateway={expected}, old and new routes verified", flush=True)
+
+    def cold_start(self):
+        _, probe, first = self.start_controllers()
+        original = {name: self.identity(name) for name in ("a", "b")}
+        term_a = self.get("lease", LEASE)["metadata"]["annotations"]["edgion.io/leader-term"]
+        service = self.get("service", "edgion-controller")["spec"]
+        selector = service["selector"]
+
+        # Hold the routing window open until the cold Gateway has connected to A.
+        # Only this test-owned Service is affected. TCP and mTLS stay end to end.
+        def select_endpoints(labels, publish_unready):
+            self.kubectl("patch", "service", "edgion-controller", "--type=json", "-p", json.dumps([
+                {"op": "replace", "path": "/spec/selector", "value": labels},
+                {"op": "add", "path": "/spec/publishNotReadyAddresses", "value": publish_unready},
+            ]))
+
+        select_endpoints({"edgion.io/test-replica": "a"}, True)
+        self.change_holder("a", "test-gap")
+        wait_for(lambda: self.request(probe, "/ready")[0] == 503 and self.endpoints() == {"a"},
+                 "A withdrew its provider while the Service still points to A")
+        self.pod("gateway", "gateway")
+        original["gateway"] = self.identity("gateway")
+        gateway_ip = self.get("pod", "gateway")["status"]["podIP"]
+
+        def gateway_connected_to_a():
+            sockets = self.kubectl("exec", "a", "--", "ss", "-Hnt", "state", "established", "sport = :12151")
+            return any(line.split()[-1].rsplit(":", 1)[0].strip("[]").removeprefix("::ffff:") == gateway_ip
+                       for line in sockets.splitlines())
+
+        wait_for(gateway_connected_to_a, "cold Gateway opened its gRPC transport to withdrawn A")
+        assert self.sessions("a") == (0, 0), "Gateway already established a metadata session on A"
+        self.change_holder("test-gap", "b")
+        select_endpoints(selector, service.get("publishNotReadyAddresses", False))
+        wait_for(lambda: self.endpoints() == {"b"}, "only B is eligible behind the original Service", 90)
+        lease = self.get("lease", LEASE)
+        assert lease["spec"]["holderIdentity"] == "b"
+        assert lease["metadata"]["annotations"]["edgion.io/leader-term"] != term_a
+        b, = self.forward("b", [12152])
+        second = wait_for(lambda: self.server_id(b), "B serves configuration")
+        assert first != second
+
+        # A fresh client is a control for Service, certificate and route readiness.
+        self.pod("gateway", "control")
+
+        def verify_sync(pod, hostname):
+            def ready():
+                obj = self.get("pod", pod)
+                status = obj["status"]["containerStatuses"][0]
+                if "terminated" in status["state"]:
+                    failure = next((line for line in self.kubectl("logs", pod).splitlines()
+                                    if "Failed to obtain controller server info" in line), "")
+                    raise AssertionError(f"{pod} exited during bootstrap (B={second}): {failure}")
+                return status["ready"]
+
+            wait_for(ready, f"{pod} completes cold startup with B", 120)
+            admin, traffic = self.forward(pod, [12160, ROUTE_PORT])
+            wait_for(lambda: self.server_id(admin) == second and self.route(traffic, hostname),
+                     f"{pod} serves B's HTTPRoute redirect to {hostname}")
+            return admin, traffic
+
+        gateways = {"control": verify_sync("control", "before.example.org")}
+        self.change_redirect_and_verify("after.example.org", second, gateways)
+        print(f"Cold handoff: first connection reached A={first}; control applied a route update from B={second}",
+              flush=True)
+        gateways["gateway"] = verify_sync("gateway", "after.example.org")
+        self.change_redirect_and_verify("updated-again.example.org", second, gateways)
+        assert original == {name: self.identity(name) for name in original}, "A test process was replaced"
+        print(f"PASS cold-start: original Gateway synchronized with B={second} and applied a later update", flush=True)
 
 
 def main():
@@ -255,12 +333,17 @@ def main():
     parser.add_argument("--context", required=True)
     parser.add_argument("--image", required=True, help="Isolated test image built from the checkout under test")
     parser.add_argument("--pull-policy", choices=["IfNotPresent", "Always", "Never"], default="IfNotPresent")
+    parser.add_argument("--scenario", choices=["serving", "cold-start"], default="serving",
+                        help="Run both already-serving HA modes, or inject handoff during single-address bootstrap")
     args = parser.parse_args()
-    for mode in ("leader-only", "all-serve"):
+    for mode in (("leader-only",) if args.scenario == "cold-start" else ("leader-only", "all-serve")):
         with ExitStack() as stack:
             scenario = Scenario(args, mode, stack)
-            print(f"Starting {mode} in {scenario.name}", flush=True)
-            scenario.execute()
+            print(f"Starting {args.scenario} {mode} in {scenario.name}", flush=True)
+            if args.scenario == "cold-start":
+                scenario.cold_start()
+            else:
+                scenario.execute()
 
 
 if __name__ == "__main__":

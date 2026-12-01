@@ -158,6 +158,27 @@ kubectl --context <exact-kubectl-context> -n default get lease edgion-k8s-integr
 kubectl --context <exact-kubectl-context> -n default delete lease edgion-k8s-integration
 ```
 
+## Controller leader handoff
+
+Run the standalone test on a cluster with the Gateway API and Edgion CRDs,
+a default storage class, and an isolated integration image built from the
+checkout under test. Each run creates its own namespace, Lease and ClusterIP.
+
+```bash
+python3 edgion-tests/k8s/scripts/test_leader_handoff.py --context <context> --image <isolated-image>
+python3 edgion-tests/k8s/scripts/test_leader_handoff.py --context <context> --image <isolated-image> --scenario cold-start
+```
+
+The default run transfers leadership with an already-serving Gateway in both
+HA modes. After the expected metadata session and original HTTP redirect are
+visible, the test changes the HTTPRoute and checks the new Location on the
+same Gateway. The cold-start case keeps A reachable after it withdraws, verifies
+that the original Gateway opened a TCP connection to A, then transfers the
+Lease to B and restores normal Service selection. A control Gateway verifies
+the original redirect and then a route update from B. After the original
+Gateway also serves the updated route, a second edit must change the redirect
+on both Gateways. The original processes must survive the handoff.
+
 ## Notes
 
 - Default deploy manifest path is `edgion-tests/k8s/kubernetes` (self-contained).
