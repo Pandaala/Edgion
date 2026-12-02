@@ -86,6 +86,7 @@ retains its independent grouped credential resolver.
 | Resource | Field | Resolver |
 |------|------|----------|
 | `LinkSys` (Redis / Etcd) | `spec.config.auth.secretRef` | `BasicAuthResolver` |
+| `LinkSys` (Redis Sentinel discovery) | `spec.config.topology.sentinel.auth.secretRef` | `BasicAuthResolver` |
 | `LinkSys` (Elasticsearch) | `spec.config.auth` (tagged enum) | `BasicAuth` / `EsApiKey` / `Bearer` |
 | `LinkSys` (all providers) | `spec.config.tls.certs.secretRef` | `TlsCertsResolver` |
 | `EdgionAcme` | `spec.privateKeySecretRef` | `AcmeAccountResolver` |

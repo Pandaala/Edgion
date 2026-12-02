@@ -1,6 +1,7 @@
 //! Provider-owned LinkSys auth, bootstrap and enabled TLS reference loans.
 
 use super::owned::{topology_revision, TopologyLoan};
+use k8s_openapi::api::core::v1::Secret;
 use serde::Serialize;
 use std::mem::{discriminant, Discriminant};
 use std::sync::Arc;
@@ -27,6 +28,7 @@ pub(super) enum Provider {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(super) enum Role {
     Auth,
+    SentinelAuth,
     Active,
     Previous,
     Connection,
@@ -102,6 +104,11 @@ fn visit<'a>(config: &'a SystemConfig, visitor: &mut impl FnMut(Atom<'a>)) {
             secret(
                 Role::Auth,
                 config.auth.as_ref().map(|auth| &auth.slot.secret_ref),
+                visitor,
+            );
+            secret(
+                Role::SentinelAuth,
+                config.active_sentinel_auth().map(|auth| &auth.slot.secret_ref),
                 visitor,
             );
             tls(config.tls.as_ref(), visitor);
@@ -341,28 +348,41 @@ impl PreparedLinkSysReferences {
     pub fn resolved_auth_secret<'owner>(
         &self,
         owner: &'owner LinkSys,
-    ) -> Result<Option<&'owner k8s_openapi::api::core::v1::Secret>, ReferenceError> {
+    ) -> Result<Option<&'owner Secret>, ReferenceError> {
+        self.checked_auth_material(owner, Role::Auth)
+    }
+
+    pub fn resolved_redis_sentinel_auth_secret<'owner>(
+        &self,
+        owner: &'owner LinkSys,
+    ) -> Result<Option<&'owner Secret>, ReferenceError> {
+        self.checked_auth_material(owner, Role::SentinelAuth)
+    }
+
+    fn checked_auth_material<'owner>(
+        &self,
+        owner: &'owner LinkSys,
+        role: Role,
+    ) -> Result<Option<&'owner Secret>, ReferenceError> {
         let bound = self.bind(owner)?;
-        let secret = match &owner.spec.config {
-            SystemConfig::Redis(config) => config.auth.as_ref().and_then(|auth| auth.slot.secret.as_ref()),
-            SystemConfig::Etcd(config) => config.auth.as_ref().and_then(|auth| auth.slot.secret.as_ref()),
-            SystemConfig::Elasticsearch(config) => config.auth.as_ref().and_then(|auth| match auth {
+        let slot = match (role, &owner.spec.config) {
+            (Role::SentinelAuth, SystemConfig::Redis(config)) => config.active_sentinel_auth().map(|auth| &auth.slot),
+            (Role::Auth, SystemConfig::Redis(config)) => config.auth.as_ref().map(|auth| &auth.slot),
+            (Role::Auth, SystemConfig::Etcd(config)) => config.auth.as_ref().map(|auth| &auth.slot),
+            (Role::Auth, SystemConfig::Elasticsearch(config)) => config.auth.as_ref().map(|auth| match auth {
                 ElasticsearchAuth::Basic { slot }
                 | ElasticsearchAuth::ApiKey { slot }
-                | ElasticsearchAuth::Bearer { slot } => slot.secret.as_ref(),
+                | ElasticsearchAuth::Bearer { slot } => slot,
             }),
-            SystemConfig::Kafka(config) => config.sasl.as_ref().and_then(|auth| auth.password.secret.as_ref()),
-            SystemConfig::Otlp(config) => config.auth.as_ref().and_then(|auth| auth.slot.secret.as_ref()),
-            SystemConfig::Webhook(_)
-            | SystemConfig::HttpDns(_)
-            | SystemConfig::CredentialSource(_)
-            | SystemConfig::Unsupported => None,
+            (Role::Auth, SystemConfig::Kafka(config)) => config.sasl.as_ref().map(|auth| &auth.password),
+            (Role::Auth, SystemConfig::Otlp(config)) => config.auth.as_ref().map(|auth| &auth.slot),
+            _ => None,
         };
-        let Some(secret) = secret else {
+        let Some(secret) = slot.and_then(|slot| slot.secret.as_ref()) else {
             return Ok(None);
         };
         let references = bound.references()?;
-        let token = references.auth_secret().ok_or(ReferenceError::StaleBinding)?;
+        let token = references.single(role).ok_or(ReferenceError::StaleBinding)?;
         let reference = token.validated()?;
         super::owned::validate_secret_metadata(reference, secret)?;
         Ok(Some(secret))
@@ -544,6 +564,9 @@ impl LinkSysReferences<'_> {
     }
     pub fn auth_secret(&self) -> Option<ReferenceToken<'_>> {
         self.single(Role::Auth)
+    }
+    pub fn redis_sentinel_auth_secret(&self) -> Option<ReferenceToken<'_>> {
+        self.single(Role::SentinelAuth)
     }
     pub fn active_bootstrap_secret(&self) -> Option<ReferenceToken<'_>> {
         self.single(Role::Active)

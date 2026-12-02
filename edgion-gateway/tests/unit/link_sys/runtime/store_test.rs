@@ -1129,6 +1129,35 @@ async fn pending_and_invalid_credentials_never_admit_any_persistent_provider() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn sentinel_credentials_gate_redis_admission_independently() {
+    use edgion_resources::resources::link_sys::redis::{RedisSentinel, RedisTopology, RedisTopologyMode};
+    for (material, admitted) in [
+        (InjectedSecret::Missing, false),
+        (InjectedSecret::MalformedForInvalid, false),
+        (InjectedSecret::Valid, true),
+    ] {
+        let mut resource = create_redis_linksys("test", "link", material);
+        let SystemConfig::Redis(cfg) = &mut resource.spec.config else {
+            unreachable!()
+        };
+        cfg.endpoints.clear();
+        cfg.topology = Some(RedisTopology {
+            mode: RedisTopologyMode::Sentinel,
+            sentinel: Some(RedisSentinel {
+                master_name: "primary".into(),
+                sentinels: vec!["localhost:26379".into()],
+                auth: cfg.auth.take(),
+            }),
+            cluster: None,
+        });
+        let registry = RuntimeRegistry::new();
+        let data = one(resource);
+        registry.apply(&data, &HashSet::new(), &data, false, false);
+        assert_eq!(registry.get("test/link").is_some(), admitted);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn pending_same_kind_retains_owner_but_changed_kind_removes_it() {
     let ready = resources(InjectedSecret::Valid);
     let pending = resources(InjectedSecret::Missing);

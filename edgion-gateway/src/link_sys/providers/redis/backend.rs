@@ -88,7 +88,10 @@ impl MemberPool {
     }
 }
 
-use super::{resolver::RedisEgressResolver, transport::Transport};
+use super::{
+    resolver::RedisEgressResolver,
+    transport::{Peer, Transport},
+};
 use edgion_resources::resources::link_sys::redis::RedisTopologyMode;
 use redis::cluster_routing::{RoutingInfo, SingleNodeRoutingInfo};
 
@@ -151,7 +154,7 @@ impl RedisBackend {
         let _publication = self.publication.lock();
         self.retired.store(true, Ordering::Release);
     }
-    pub async fn establish(&self, resolver: RedisEgressResolver) -> RedisResult<()> {
+    pub async fn establish(&self, resolver: RedisEgressResolver) -> Result<(), InitializationError> {
         let epoch = self.establish_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         let snapshot = match self.transport.mode {
             RedisTopologyMode::Cluster => {
@@ -195,7 +198,11 @@ impl RedisBackend {
                 let attempts = stream::iter((0..missing).map(|_| {
                     let resolver = resolver.clone();
                     let primary = &primary;
-                    async move { self.transport.connect(&primary.0, primary.1, false, resolver).await }
+                    async move {
+                        self.transport
+                            .connect(&primary.0, primary.1, Peer::Data, resolver)
+                            .await
+                    }
                 }))
                 .buffer_unordered(64)
                 .collect::<Vec<_>>()
@@ -203,7 +210,7 @@ impl RedisBackend {
                 let (dialed, dial_error) = split_dial_results(attempts);
                 connections.extend(dialed);
                 if connections.is_empty() {
-                    return Err(dial_error.unwrap_or_else(unavailable));
+                    return Err(dial_error.unwrap_or(InitializationError::Unavailable));
                 }
                 Snapshot::Pool {
                     pool: MemberPool::new(connections),
@@ -214,11 +221,11 @@ impl RedisBackend {
         };
         let _publication = self.publication.lock();
         if self.retired.load(Ordering::Acquire) || self.establish_epoch.load(Ordering::Acquire) != epoch {
-            return Err(unavailable());
+            return Err(InitializationError::Unavailable);
         }
         if let Snapshot::Cluster { primaries, .. } = &snapshot {
             if primaries.is_empty() {
-                return Err(unavailable());
+                return Err(InitializationError::Unavailable);
             }
         }
         *self.coverage.lock() = match &snapshot {
@@ -267,7 +274,7 @@ impl RedisBackend {
         let mut attempts = stream::iter(candidates.into_iter().map(|(host, port)| {
             let resolver = resolver.clone();
             async move {
-                let mut connection = self.transport.connect(&host, port, false, resolver).await?;
+                let mut connection = self.transport.connect(&host, port, Peer::Data, resolver).await?;
                 let value = redis::cmd("CLUSTER").arg("SLOTS").query_async(&mut connection).await?;
                 parse_primaries(value, &host)
             }
@@ -283,7 +290,7 @@ impl RedisBackend {
         Err(last_error)
     }
 
-    async fn discover(&self, resolver: RedisEgressResolver) -> RedisResult<((String, u16), Vec<(String, u16)>)> {
+    async fn discover(&self, resolver: RedisEgressResolver) -> Result<(Endpoint, Vec<Endpoint>), InitializationError> {
         let master = self.transport.master.clone().ok_or_else(unavailable)?;
         let snapshot = self.snapshot.load_full();
         let learned = match snapshot.as_deref() {
@@ -303,9 +310,9 @@ impl RedisBackend {
         }
         let (votes, vote_error) = split_dial_results(results);
         if votes.is_empty() {
-            return Err(vote_error.unwrap_or_else(unavailable));
+            return Err(vote_error.unwrap_or(InitializationError::Unavailable));
         }
-        tally_sentinel_votes(votes).ok_or_else(unavailable)
+        tally_sentinel_votes(votes).ok_or(InitializationError::Unavailable)
     }
 
     async fn sentinel_vote(
@@ -314,22 +321,34 @@ impl RedisBackend {
         port: u16,
         master: &str,
         resolver: RedisEgressResolver,
-    ) -> RedisResult<SentinelVote> {
-        let mut sentinel = self.transport.connect(host, port, true, resolver.clone()).await?;
-        let sentinel_id: String = redis::cmd("SENTINEL").arg("MYID").query_async(&mut sentinel).await?;
+    ) -> Result<SentinelVote, InitializationError> {
+        let mut sentinel = self
+            .transport
+            .connect(host, port, Peer::Sentinel, resolver.clone())
+            .await
+            .map_err(InitializationError::from_sentinel)?;
+        let sentinel_id: String = redis::cmd("SENTINEL")
+            .arg("MYID")
+            .query_async(&mut sentinel)
+            .await
+            .map_err(InitializationError::from_sentinel)?;
         if sentinel_id.is_empty() {
-            return Err(unavailable());
+            return Err(InitializationError::Unavailable);
         }
         let address: Vec<String> = redis::cmd("SENTINEL")
             .arg("get-master-addr-by-name")
             .arg(master)
             .query_async(&mut sentinel)
-            .await?;
+            .await
+            .map_err(InitializationError::from_sentinel)?;
         let primary = parse_address(&address)?;
-        let mut connection = self.transport.connect(&primary.0, primary.1, false, resolver).await?;
+        let mut connection = self
+            .transport
+            .connect(&primary.0, primary.1, Peer::Data, resolver)
+            .await?;
         let role: Value = redis::cmd("ROLE").query_async(&mut connection).await?;
         if !is_master(&role) {
-            return Err(unavailable());
+            return Err(InitializationError::Unavailable);
         }
         let learned = match redis::cmd("SENTINEL")
             .arg("sentinels")
@@ -392,7 +411,10 @@ impl RedisBackend {
             let Err(error) = &result else { break };
             result = match cluster_retry(error)? {
                 Some(ClusterRetry::Redirect { host, port, asking }) => {
-                    let mut direct = self.transport.connect(&host, port, false, resolver.clone()).await?;
+                    let mut direct = self
+                        .transport
+                        .connect(&host, port, Peer::Data, resolver.clone())
+                        .await?;
                     if asking {
                         // This fresh connection is private to the redirected command.
                         let reply: Value = redis::cmd("ASKING").query_async(&mut direct).await?;
@@ -744,34 +766,54 @@ fn cluster_retry(error: &redis::RedisError) -> RedisResult<Option<ClusterRetry>>
     Ok(Some(ClusterRetry::Redirect { host, port, asking }))
 }
 
-/// A certificate rejection, recognized from the dependency's error text. The
-/// text itself is never surfaced; callers map this to a fixed class.
-pub(super) fn is_tls_verification_error(error: &redis::RedisError) -> bool {
-    let detail = error.to_string().to_ascii_lowercase();
-    detail.contains("certificate")
-        || detail.contains("webpki")
-        || detail.contains("unknownissuer")
-        || detail.contains("notvalidforname")
+/// Fixed public diagnostics, ordered by priority when simultaneous dials fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, thiserror::Error)]
+pub(super) enum InitializationError {
+    #[error("Redis initialization failed")]
+    Unavailable,
+    #[error("Redis Sentinel authentication failed")]
+    SentinelAuthentication,
+    #[error("Redis TLS verification failed")]
+    TlsVerification,
 }
 
-/// Keep successful dials and one representative failure: the first TLS
-/// verification failure if any, otherwise the first failure. Completion order
-/// varies, so preferring the actionable TLS class keeps the result stable. The
-/// failure feeds only the fixed initialization classifier, never a log.
-pub(super) fn split_dial_results<T>(results: Vec<RedisResult<T>>) -> (Vec<T>, Option<redis::RedisError>) {
+impl From<redis::RedisError> for InitializationError {
+    fn from(error: redis::RedisError) -> Self {
+        let detail = error.to_string().to_ascii_lowercase();
+        if detail.contains("certificate")
+            || detail.contains("webpki")
+            || detail.contains("unknownissuer")
+            || detail.contains("notvalidforname")
+        {
+            Self::TlsVerification
+        } else {
+            Self::Unavailable
+        }
+    }
+}
+
+impl InitializationError {
+    pub(super) fn from_sentinel(error: redis::RedisError) -> Self {
+        if error.kind() == redis::ErrorKind::AuthenticationFailed
+            || matches!(error.code(), Some("NOAUTH" | "WRONGPASS"))
+        {
+            Self::SentinelAuthentication
+        } else {
+            error.into()
+        }
+    }
+}
+
+pub(super) fn split_dial_results<T>(
+    results: Vec<Result<T, impl Into<InitializationError>>>,
+) -> (Vec<T>, Option<InitializationError>) {
     let mut ok = Vec::with_capacity(results.len());
-    let mut representative: Option<redis::RedisError> = None;
+    let mut representative = None;
     for result in results {
         match result {
             Ok(value) => ok.push(value),
             Err(error) => {
-                let replace = match &representative {
-                    None => true,
-                    Some(kept) => !is_tls_verification_error(kept) && is_tls_verification_error(&error),
-                };
-                if replace {
-                    representative = Some(error);
-                }
+                representative = representative.max(Some(error.into()));
             }
         }
     }

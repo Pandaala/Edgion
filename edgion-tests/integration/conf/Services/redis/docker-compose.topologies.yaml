@@ -1,11 +1,11 @@
-# Test-only unauthenticated fixtures, exposed on host loopback exclusively.
+# Test fixtures, exposed on host loopback exclusively.
 services:
   redis-topologies:
     image: redis:7-alpine
     ports:
       - "127.0.0.1:16400-16405:16400-16405"
-      - "127.0.0.1:16410-16412:16410-16412"
-      - "127.0.0.1:16420-16421:16420-16421"
+      - "127.0.0.1:16410-16414:16410-16414"
+      - "127.0.0.1:16420-16422:16420-16422"
     volumes:
       - ./start-topologies.sh:/start-topologies.sh:ro
     entrypoint: ["sh", "/start-topologies.sh"]

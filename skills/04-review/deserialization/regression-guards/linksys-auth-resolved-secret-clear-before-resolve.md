@@ -18,9 +18,11 @@ generated schema but does not prevent serde input. Without clear-before-resolve,
 an operator-authored or stale `secret` survives a missing, denied, or invalid
 `secretRef` and can be consumed by the Gateway despite `ResolvedRefs=False`.
 
-The canonical clear belongs in `drive_standard`, immediately before
-`AuthSpec::resolve`, so Redis, Etcd, Elasticsearch, Kafka, and future standard
-auth providers share one boundary.
+After binding the actual owner, the Controller calls `clear_materials` before
+borrowing or resolving its references in `resolve_for_spec`.
+Redis clears both data-node and nested Sentinel Secret slots,
+including material carried in an inactive Sentinel block. Each configured active
+role can receive only the result of its own authorized resolution.
 
 ## Fix suggestions not accepted
 

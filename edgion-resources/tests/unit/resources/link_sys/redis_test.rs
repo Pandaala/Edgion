@@ -181,6 +181,7 @@ fn redis_endpoint_contract_enforces_topology_cardinality_and_active_fields() {
             sentinel: Some(RedisSentinel {
                 master_name: "mymaster".into(),
                 sentinels: vec!["redis://sentinel-1:26379".into(), "sentinel-2:26379".into()],
+                auth: None,
             }),
             cluster: None,
         }),
@@ -204,6 +205,7 @@ fn redis_endpoint_contract_enforces_topology_cardinality_and_active_fields() {
             sentinel: Some(RedisSentinel {
                 master_name: " ".into(),
                 sentinels: Vec::new(),
+                auth: None,
             }),
             cluster: Some(RedisCluster { max_redirects: None }),
         }),

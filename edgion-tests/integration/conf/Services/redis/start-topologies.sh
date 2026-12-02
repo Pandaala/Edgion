@@ -28,6 +28,24 @@ sentinel announce-port $port
 CONFIG
     redis-server "$config" --sentinel --daemonize yes
  done
+# A password-protected primary monitored by anonymous and ACL-protected
+# Sentinels. Distinct monitor names keep their discovery groups independent.
+redis-server --port 16422 --bind 0.0.0.0 --requirepass fixture-data --save '' --daemonize yes
+for port in 16413 16414; do
+    config="/tmp/redis-topologies/sentinel-$port.conf"
+    cat > "$config" <<CONFIG
+port $port
+bind 0.0.0.0
+protected-mode no
+sentinel monitor auth-$port 127.0.0.1 16422 1
+sentinel auth-pass auth-$port fixture-data
+CONFIG
+    if [ "$port" = 16414 ]; then
+        echo 'user default off' >> "$config"
+        echo 'user discovery on >fixture-discovery +@all allkeys allchannels' >> "$config"
+    fi
+    redis-server "$config" --sentinel --daemonize yes
+done
 attempt=0
 until redis-cli -p 16400 ping >/dev/null 2>&1 \
     && redis-cli -p 16401 ping >/dev/null 2>&1 \

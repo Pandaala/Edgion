@@ -341,25 +341,47 @@ fn disabled_tls_ignores_unused_ca_and_verify() {
         .equal_runtime(&fingerprint_redis(&right).unwrap()));
 }
 
+fn sentinel_ls(master: &str) -> LinkSys {
+    let mut ls = redis_ls(vec![], Some("10"));
+    if let SystemConfig::Redis(cfg) = &mut ls.spec.config {
+        cfg.topology = Some(RedisTopology {
+            mode: RedisTopologyMode::Sentinel,
+            sentinel: Some(RedisSentinel {
+                auth: None,
+                master_name: master.to_string(),
+                sentinels: vec!["redis://sentinel.example:26379".to_string()],
+            }),
+            cluster: None,
+        });
+    }
+    ls
+}
+
 #[test]
 fn sentinel_master_name_is_rebuild() {
-    fn sentinel_ls(master: &str) -> LinkSys {
-        let mut ls = redis_ls(vec![], None);
-        if let SystemConfig::Redis(cfg) = &mut ls.spec.config {
-            cfg.topology = Some(RedisTopology {
-                mode: RedisTopologyMode::Sentinel,
-                sentinel: Some(RedisSentinel {
-                    master_name: master.to_string(),
-                    sentinels: vec!["redis://sentinel.example:26379".to_string()],
-                }),
-                cluster: None,
-            });
-        }
-        ls
-    }
     assert!(!fingerprint_redis(&sentinel_ls("mymaster"))
         .unwrap()
         .equal_runtime(&fingerprint_redis(&sentinel_ls("other")).unwrap()));
+}
+
+#[test]
+fn rotating_only_sentinel_credentials_breaks_same_rv_reuse() {
+    let fingerprint = |password: &[u8]| {
+        let mut ls = with_password(sentinel_ls("primary"), password);
+        let SystemConfig::Redis(cfg) = &mut ls.spec.config else {
+            unreachable!()
+        };
+        let mut sentinel_auth = cfg.auth.take().unwrap();
+        sentinel_auth.slot.secret_ref.name = "sentinel-creds".into();
+        sentinel_auth.slot.secret.as_mut().unwrap().metadata.name = Some("sentinel-creds".into());
+        cfg.topology.as_mut().unwrap().sentinel.as_mut().unwrap().auth = Some(sentinel_auth);
+        fingerprint_redis(&with_password(ls, b"unchanged-data-password")).unwrap()
+    };
+    let initial = fingerprint(b"initial");
+    let rotated = fingerprint(b"rotated");
+    assert!(initial.equal_runtime(&fingerprint(b"initial")));
+    assert!(!initial.equal_runtime(&rotated));
+    assert!(!initial.rv_skip_allows_reuse(&rotated));
 }
 
 #[test]

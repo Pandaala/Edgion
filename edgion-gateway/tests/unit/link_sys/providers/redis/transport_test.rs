@@ -20,7 +20,7 @@ fn build_transport(crd: &RedisClientConfig, auth: &CredentialState<BasicAuthMate
     );
     owner.metadata.namespace = Some("mapping".into());
     let prepared = PreparedRedisTls::from_link_sys(Arc::new(owner))?;
-    Transport::new(crd, auth, prepared.redis_tls_material()?)
+    Transport::new(crd, auth, &no_auth(), prepared.redis_tls_material()?)
 }
 
 /// Create a minimal RedisClientConfig for testing
@@ -122,6 +122,7 @@ fn test_build_server_config_sentinel() {
         topology: Some(RedisTopology {
             mode: RedisTopologyMode::Sentinel,
             sentinel: Some(RedisSentinel {
+                auth: None,
                 master_name: "mymaster".to_string(),
                 sentinels: vec!["sentinel-1:26379".to_string()],
             }),
@@ -141,6 +142,7 @@ fn sentinel_endpoints_accept_redis_schemes() {
             topology: Some(RedisTopology {
                 mode: RedisTopologyMode::Sentinel,
                 sentinel: Some(RedisSentinel {
+                    auth: None,
                     master_name: "mymaster".to_string(),
                     sentinels: vec!["rediss://sentinel-1:26379".to_string()],
                 }),
@@ -201,8 +203,52 @@ fn test_config_auth_mapping() {
         password: "p".to_string(),
     });
     let config = build_transport(&crd, &state).unwrap();
-    assert_eq!(config.settings.username(), Some("u"));
-    assert_eq!(config.settings.password(), Some("p"));
+    assert_eq!(config.data_settings.username(), Some("u"));
+    assert_eq!(config.data_settings.password(), Some("p"));
+}
+
+#[test]
+fn sentinel_dials_use_only_their_own_credentials_and_database_zero() {
+    let mut crd = crd_with_secret_ref();
+    crd.endpoints.clear();
+    crd.db = Some(3);
+    crd.topology = Some(
+        serde_json::from_value(serde_json::json!({
+            "mode": "sentinel", "sentinel": {"masterName": "primary", "sentinels": ["watcher"]}
+        }))
+        .unwrap(),
+    );
+    let data = CredentialState::Resolved(BasicAuthMaterial {
+        username: Some("data".into()),
+        password: "data-password".into(),
+    });
+    let anonymous = Transport::new(&crd, &data, &no_auth(), None).unwrap();
+    let peer = anonymous.info("watcher", 26379, Peer::Sentinel).unwrap();
+    assert_eq!(peer.redis_settings().username(), None);
+    assert_eq!(peer.redis_settings().password(), None);
+    assert_eq!(peer.redis_settings().db(), 0);
+
+    crd.topology.as_mut().unwrap().sentinel.as_mut().unwrap().auth = crd.auth.clone();
+    let independent = CredentialState::Resolved(BasicAuthMaterial {
+        username: Some("watcher".into()),
+        password: "watcher-password".into(),
+    });
+    let transport = Transport::new(&crd, &data, &independent, None).unwrap();
+    let peer = transport.info("watcher", 26379, Peer::Sentinel).unwrap();
+    let primary = transport.info("primary", 6379, Peer::Data).unwrap();
+    assert_eq!(peer.redis_settings().username(), Some("watcher"));
+    assert_eq!(peer.redis_settings().password(), Some("watcher-password"));
+    assert_eq!(peer.redis_settings().db(), 0);
+    assert_eq!(primary.redis_settings().username(), Some("data"));
+    assert_eq!(primary.redis_settings().password(), Some("data-password"));
+    assert_eq!(primary.redis_settings().db(), 3);
+    for state in [
+        CredentialState::Pending,
+        CredentialState::Invalid(InvalidReason::ReferenceIdentity),
+        no_auth(),
+    ] {
+        assert!(Transport::new(&crd, &data, &state, None).is_err());
+    }
 }
 
 /// Regression guard: auth configured in CRD but state is `Pending` must
@@ -261,8 +307,8 @@ fn test_config_auth_password_only_material_is_accepted() {
         password: "pw".to_string(),
     });
     let config = build_transport(&crd, &state).unwrap();
-    assert_eq!(config.settings.username(), None);
-    assert_eq!(config.settings.password(), Some("pw"));
+    assert_eq!(config.data_settings.username(), None);
+    assert_eq!(config.data_settings.password(), Some("pw"));
 }
 
 #[test]
@@ -272,7 +318,7 @@ fn test_config_db_mapping() {
         ..minimal_config(vec!["redis://localhost:6379".to_string()])
     };
     let config = build_transport(&crd, &no_auth()).unwrap();
-    assert_eq!(config.settings.db(), 3);
+    assert_eq!(config.data_settings.db(), 3);
 }
 
 #[test]
@@ -426,6 +472,7 @@ fn mixed_sentinel_endpoint_transports_are_rejected_without_explicit_tls() {
         topology: Some(RedisTopology {
             mode: RedisTopologyMode::Sentinel,
             sentinel: Some(RedisSentinel {
+                auth: None,
                 master_name: "mymaster".to_string(),
                 sentinels: vec![
                     "rediss://sentinel-1:26380".to_string(),

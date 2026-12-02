@@ -46,7 +46,7 @@ spec:
                           type: string
                           description: "Authentication type (elasticsearch style); omit for redis/etcd/otlp simple secretRef auth"
                           enum: ["basic", "apiKey", "bearer", "hmac"]
-                        secretRef:
+                        secretRef: &authSecretRef
                           type: object
                           description: "Secret reference for credentials (required)"
                           required: ["name"]
@@ -199,6 +199,12 @@ spec:
                               description: "One or more Redis Sentinel endpoints"
                               items:
                                 type: string
+                            auth:
+                              type: object
+                              description: "Credentials for Sentinel connections. Omit for anonymous access."
+                              required: ["secretRef"]
+                              properties:
+                                secretRef: *authSecretRef
                         cluster:
                           type: object
                           x-kubernetes-preserve-unknown-fields: true

@@ -4,6 +4,7 @@ use crate::link_sys::credential::CredentialState;
 use edgion_resources::resources::link_sys::redis::RedisClientConfig;
 use edgion_resources::resources::link_sys::redis::RedisPool;
 
+use super::super::backend::{split_dial_results, InitializationError};
 use super::*;
 
 #[test]
@@ -13,21 +14,44 @@ fn tls_verification_failure_stays_a_fixed_class() {
         "invalid peer certificate: UnknownIssuer",
     ));
     assert_eq!(
-        initialization_failure_message(&certificate),
+        InitializationError::from(certificate).to_string(),
         "Redis TLS verification failed"
     );
     let refused = redis::RedisError::from(std::io::Error::new(
         std::io::ErrorKind::ConnectionRefused,
         "connection refused",
     ));
-    assert_eq!(initialization_failure_message(&refused), "Redis initialization failed");
+    assert_eq!(
+        InitializationError::from(refused).to_string(),
+        "Redis initialization failed"
+    );
 }
 
-fn unavailable_error() -> redis::RedisError {
-    redis::RedisError::from(std::io::Error::new(
-        std::io::ErrorKind::NotConnected,
-        "Redis unavailable",
-    ))
+#[test]
+fn sentinel_authentication_class_is_specific_to_the_source_peer() {
+    let auth_error = redis::RedisError::from((redis::ErrorKind::AuthenticationFailed, "server detail"));
+    let no_auth = redis::parse_redis_value(b"-NOAUTH Authentication required.\r\n")
+        .unwrap()
+        .extract_error()
+        .unwrap_err();
+    for error in [auth_error, no_auth] {
+        assert_eq!(
+            InitializationError::from(error.clone()),
+            InitializationError::Unavailable
+        );
+        assert_eq!(
+            InitializationError::from_sentinel(error).to_string(),
+            "Redis Sentinel authentication failed"
+        );
+    }
+    let no_perm = redis::parse_redis_value(b"-NOPERM command denied\r\n")
+        .unwrap()
+        .extract_error()
+        .unwrap_err();
+    assert_eq!(
+        InitializationError::from_sentinel(no_perm),
+        InitializationError::Unavailable
+    );
 }
 
 #[test]
@@ -49,19 +73,16 @@ fn dial_split_prefers_tls_failure_for_classification() {
         vec![Err(certificate()), Err(refused())],
         vec![Err(refused()), Err(certificate())],
     ] {
-        let (ok, error) = super::super::backend::split_dial_results::<u8>(results);
+        let (ok, error) = split_dial_results::<u8>(results);
         assert!(ok.is_empty());
-        assert_eq!(
-            initialization_failure_message(&error.unwrap()),
-            "Redis TLS verification failed"
-        );
+        assert_eq!(error.unwrap().to_string(), "Redis TLS verification failed");
     }
-    let (_, error) = super::super::backend::split_dial_results::<u8>(vec![Err(refused()), Err(unavailable_error())]);
-    assert!(
-        error.unwrap().to_string().contains("connection refused"),
-        "otherwise the first failure is kept"
-    );
-    let (ok, error) = super::super::backend::split_dial_results(vec![Ok(1_u8), Err(certificate())]);
+    let auth = InitializationError::SentinelAuthentication;
+    let offline = InitializationError::Unavailable;
+    for errors in [vec![Err(offline), Err(auth)], vec![Err(auth), Err(offline)]] {
+        assert_eq!(split_dial_results::<u8>(errors).1, Some(auth));
+    }
+    let (ok, error) = split_dial_results(vec![Ok(1_u8), Err(certificate())]);
     assert_eq!(ok, vec![1]);
     assert!(error.is_some());
 }

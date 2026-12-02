@@ -1,9 +1,17 @@
 //! Canonical redis-rs connection construction; no other module creates sockets.
 use super::resolver::RedisEgressResolver;
+use crate::link_sys::credential::{require_basic_material, CredentialState};
 use edgion_common::link_sys_core::outbound_tls::RedisTlsMaterial;
+use edgion_resources::credentials::materials::BasicAuthMaterial;
 use edgion_resources::resources::link_sys::redis::{RedisClientConfig, RedisTopologyMode, REDIS_DEFAULT_POOL_SIZE};
 use redis::{ConnectionAddr, IntoConnectionInfo, RedisConnectionInfo, RedisResult};
 use std::time::Duration;
+
+#[derive(Clone, Copy)]
+pub(super) enum Peer {
+    Data,
+    Sentinel,
+}
 
 pub(super) struct Transport {
     pub endpoints: Vec<(String, u16)>,
@@ -13,16 +21,33 @@ pub(super) struct Transport {
     pub max_redirects: u32,
     pub command_timeout: Duration,
     pub connect_timeout: Duration,
-    settings: RedisConnectionInfo,
+    data_settings: RedisConnectionInfo,
+    sentinel_settings: RedisConnectionInfo,
     tls: Option<redis::TlsCertificates>,
+}
+
+fn connection_settings(
+    configured: bool,
+    auth: &CredentialState<BasicAuthMaterial>,
+    provider: &'static str,
+) -> anyhow::Result<RedisConnectionInfo> {
+    let mut settings = RedisConnectionInfo::default();
+    if configured {
+        let material = require_basic_material(auth, provider)?
+            .ok_or_else(|| anyhow::anyhow!("{provider} credentials are unavailable"))?;
+        settings = settings.set_password(&material.password);
+        if let Some(username) = &material.username {
+            settings = settings.set_username(username);
+        }
+    }
+    Ok(settings)
 }
 
 impl Transport {
     pub fn new(
         config: &RedisClientConfig,
-        auth: &crate::link_sys::credential::CredentialState<
-            edgion_resources::credentials::materials::BasicAuthMaterial,
-        >,
+        data_auth: &CredentialState<BasicAuthMaterial>,
+        sentinel_auth: &CredentialState<BasicAuthMaterial>,
         tls: Option<RedisTlsMaterial>,
     ) -> anyhow::Result<Self> {
         let errors = config.validation_errors();
@@ -33,15 +58,6 @@ impl Transport {
             .into_iter()
             .map(|endpoint| (endpoint.host, endpoint.port))
             .collect();
-        let mut settings = RedisConnectionInfo::default().set_db(i64::from(config.db.unwrap_or(0)));
-        if config.auth.is_some() {
-            let material = crate::link_sys::credential::require_basic_material(auth, "Redis")?
-                .ok_or_else(|| anyhow::anyhow!("Redis credentials are unavailable"))?;
-            settings = settings.set_password(&material.password);
-            if let Some(username) = &material.username {
-                settings = settings.set_username(username);
-            }
-        }
         Ok(Self {
             endpoints,
             mode: config
@@ -67,7 +83,13 @@ impl Transport {
                 .unwrap_or(5),
             command_timeout: config.command_timeout().map_err(anyhow::Error::msg)?,
             connect_timeout: config.connect_timeout().map_err(anyhow::Error::msg)?,
-            settings,
+            data_settings: connection_settings(config.auth.is_some(), data_auth, "Redis")?
+                .set_db(i64::from(config.db.unwrap_or(0))),
+            sentinel_settings: connection_settings(
+                config.active_sentinel_auth().is_some(),
+                sentinel_auth,
+                "Redis Sentinel",
+            )?,
             tls: tls.map(|tls| redis::TlsCertificates {
                 root_cert: Some(tls.root_pem),
                 client_tls: tls.client_identity.map(|(client_cert, key)| redis::ClientTlsConfig {
@@ -78,7 +100,7 @@ impl Transport {
         })
     }
 
-    fn info(&self, host: &str, port: u16, sentinel: bool) -> RedisResult<redis::ConnectionInfo> {
+    fn info(&self, host: &str, port: u16, peer: Peer) -> RedisResult<redis::ConnectionInfo> {
         let address = if self.tls.is_some() {
             ConnectionAddr::TcpTls {
                 host: host.to_owned(),
@@ -89,10 +111,9 @@ impl Transport {
         } else {
             ConnectionAddr::Tcp(host.to_owned(), port)
         };
-        let settings = if sentinel {
-            self.settings.clone().set_db(0)
-        } else {
-            self.settings.clone()
+        let settings = match peer {
+            Peer::Sentinel => self.sentinel_settings.clone(),
+            Peer::Data => self.data_settings.clone(),
         };
         Ok(address
             .into_connection_info()?
@@ -104,10 +125,10 @@ impl Transport {
         &self,
         host: &str,
         port: u16,
-        sentinel: bool,
+        peer: Peer,
         resolver: RedisEgressResolver,
     ) -> RedisResult<redis::aio::MultiplexedConnection> {
-        let info = self.info(host, port, sentinel)?;
+        let info = self.info(host, port, peer)?;
         let client = match &self.tls {
             Some(tls) => redis::Client::build_with_tls(info, tls.clone())?,
             None => redis::Client::open(info)?,
@@ -126,7 +147,7 @@ impl Transport {
     ) -> RedisResult<redis::cluster_async::ClusterConnection> {
         let seeds = initial_nodes
             .iter()
-            .map(|(host, port)| self.info(host, *port, false))
+            .map(|(host, port)| self.info(host, *port, Peer::Data))
             .collect::<RedisResult<Vec<_>>>()?;
         let mut builder = redis::cluster::ClusterClientBuilder::new(seeds)
             .retries(0)

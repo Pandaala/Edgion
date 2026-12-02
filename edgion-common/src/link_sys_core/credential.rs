@@ -168,8 +168,11 @@ pub fn checked_auth_secret(ls: &LinkSys) -> Result<Option<&Secret>, ReferenceErr
     PreparedLinkSysReferences::from_link_sys(ls).resolved_auth_secret(ls)
 }
 
-fn state_from_auth_secret<R: SecretMaterialResolver>(ls: &LinkSys, resolver: &R) -> CredentialState<R::Material> {
-    let secret = match checked_auth_secret(ls) {
+fn state_from_auth_secret<R: SecretMaterialResolver>(
+    checked: Result<Option<&Secret>, ReferenceError>,
+    resolver: &R,
+) -> CredentialState<R::Material> {
+    let secret = match checked {
         Ok(Some(secret)) => secret,
         Ok(None) => return CredentialState::Pending,
         Err(_) => return CredentialState::Invalid(InvalidReason::ReferenceIdentity),
@@ -199,7 +202,18 @@ pub fn basic_state(ls: &LinkSys) -> CredentialState<BasicAuthMaterial> {
     if !has_auth {
         return CredentialState::NotRequired;
     }
-    state_from_auth_secret(ls, &BasicAuthResolver)
+    state_from_auth_secret(checked_auth_secret(ls), &BasicAuthResolver)
+}
+
+/// Credential state for Sentinel discovery, independent of data-node authentication.
+pub fn redis_sentinel_basic_state(ls: &LinkSys) -> CredentialState<BasicAuthMaterial> {
+    match &ls.spec.config {
+        SystemConfig::Redis(config) if config.active_sentinel_auth().is_some() => {
+            let secret = PreparedLinkSysReferences::from_link_sys(ls).resolved_redis_sentinel_auth_secret(ls);
+            state_from_auth_secret(secret, &BasicAuthResolver)
+        }
+        _ => CredentialState::NotRequired,
+    }
 }
 
 /// Credential state for Elasticsearch / OTLP / Kafka auth.
@@ -213,23 +227,27 @@ pub fn resolved_state(ls: &LinkSys) -> CredentialState<ResolvedCredential> {
         SystemConfig::Elasticsearch(es) => match es.auth.as_ref() {
             None => CredentialState::NotRequired,
             Some(ElasticsearchAuth::Basic { .. }) => {
-                state_from_auth_secret(ls, &BasicAuthResolver).map(ResolvedCredential::Basic)
+                state_from_auth_secret(checked_auth_secret(ls), &BasicAuthResolver).map(ResolvedCredential::Basic)
             }
             Some(ElasticsearchAuth::ApiKey { .. }) => {
-                state_from_auth_secret(ls, &EsApiKeyResolver).map(ResolvedCredential::EsApiKey)
+                state_from_auth_secret(checked_auth_secret(ls), &EsApiKeyResolver).map(ResolvedCredential::EsApiKey)
             }
             Some(ElasticsearchAuth::Bearer { .. }) => {
-                state_from_auth_secret(ls, &BearerResolver).map(ResolvedCredential::Bearer)
+                state_from_auth_secret(checked_auth_secret(ls), &BearerResolver).map(ResolvedCredential::Bearer)
             }
         },
         SystemConfig::Otlp(otlp) => match &otlp.auth {
             None => CredentialState::NotRequired,
-            Some(_) => state_from_auth_secret(ls, &OtlpBearerResolver).map(ResolvedCredential::Bearer),
+            Some(_) => {
+                state_from_auth_secret(checked_auth_secret(ls), &OtlpBearerResolver).map(ResolvedCredential::Bearer)
+            }
         },
         SystemConfig::Webhook(_) => CredentialState::NotRequired,
         SystemConfig::Kafka(kafka) => match kafka.sasl.as_ref() {
             None => CredentialState::NotRequired,
-            Some(_) => state_from_auth_secret(ls, &BasicAuthResolver).map(ResolvedCredential::Basic),
+            Some(_) => {
+                state_from_auth_secret(checked_auth_secret(ls), &BasicAuthResolver).map(ResolvedCredential::Basic)
+            }
         },
         _ => CredentialState::NotRequired,
     }

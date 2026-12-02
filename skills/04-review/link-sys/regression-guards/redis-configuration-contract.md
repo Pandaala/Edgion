@@ -42,6 +42,26 @@ TRYAGAIN. ASKING must succeed on the same private connection before the
 redirected command is sent. TRYAGAIN waits briefly and routes again using the
 key. CLUSTERDOWN, other server errors and ambiguous I/O do not enter this loop.
 
+## Sentinel authentication
+
+`new-03-redis-sentinel-credentials-coupled-to-data-node-auth`: discovery used
+to copy the data-node connection settings and reset only the database. An
+anonymous or separately authenticated Sentinel could reject the data-node
+password before casting a vote, preventing initial publication.
+
+The Gateway uses `topology.sentinel.auth.secretRef` for configured and learned
+Sentinels (database 0), and top-level `auth.secretRef` for the primary role
+check and data connections (configured database). Omitting a role's `auth`
+selects anonymous access for that role. Each carried Secret must match its own
+reference. A configured unavailable credential blocks construction, and rotating
+either credential changes the Redis client material fingerprint.
+
+All 12 real Redis topology scenarios passed for this change. They include an
+authenticated primary behind anonymous and independently authenticated Sentinels.
+After a live Sentinel ACL password change, the old client failed rediscovery and
+a client constructed with the rotated Secret succeeded. The fixture exercises
+Gateway dialing directly.
+
 ## Removed configuration
 
 Redis does not expose `retry`, `pool.minIdle`, separate `timeout.read` and

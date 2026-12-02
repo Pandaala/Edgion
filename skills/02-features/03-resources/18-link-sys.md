@@ -151,7 +151,7 @@ spec:
 - Cluster `maxRedirects` defaults to 5 and accepts 0-64. The `cluster` block is optional when the default is sufficient.
 - Redis retries connection establishment with fixed bounded exponential backoff, but does not transparently replay an ordinary command after an ambiguous connection failure.
 - Redis logging and metrics are owned by the Gateway binary; Redis has no per-connector observability block or arbitrary metric labels.
-- `auth` uses `BasicAuthResolver`: the Secret must provide at least `password`; `username` is optional (Redis 6+ ACL).
+- `auth.secretRef` supplies data-node credentials. `topology.sentinel.auth.secretRef` supplies credentials for Sentinel discovery. Each Secret uses `BasicAuthResolver`, with a required `password` and optional ACL `username`. Omitting either `auth` selects an anonymous connection for that role. Both fields can explicitly reference the same Secret.
 - redis-rs resolves every configured, reconnect, Sentinel-discovered, and Cluster-discovered dial through the canonical Gateway `EgressResolver` with `ResolverSpec::System`. This happens per connection attempt, not per Redis command. Loopback/link-local/unspecified addresses are rejected in production; private/unique-local addresses follow the Gateway-wide `outbound_egress_block_private` setting. Redis has no resource-level override, and answers live in the shared egress DNS answer cache with `outbound_egress_dns_cache_ttl_ms` as their fallback freshness (classification runs on every use).
 
 ### `type: etcd`
@@ -644,7 +644,7 @@ Cluster hash slot; cross-slot operations do not fan out.
 Health uses active PING/ROLE probes at a nominal five-second cadence. Scheduling
 and probe duration add latency; coverage may conservatively exclude unvisited
 primaries. System TLS trust uses the process OS CA bundle. Configure explicit CA
-references for private CAs. Sentinel nodes share data-node credentials. Published
+references for private CAs. Published
 Cluster recovery dials the current known primaries together with the configured
 seeds. A new generation must establish real connectivity before ordinary
 replacement; failed ordinary updates retain the last published generation.

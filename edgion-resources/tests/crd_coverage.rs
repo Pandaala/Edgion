@@ -1099,6 +1099,14 @@ fn linksys_auth_reference_fields_survive_kubernetes_pruning() {
         auth["properties"].get("secret").is_none(),
         "resolved credentials must stay schema-excluded"
     );
+    let sentinel = &crd["properties"]["config"]["properties"]["topology"]["properties"]["sentinel"];
+    let sentinel_auth = &sentinel["properties"]["auth"];
+    assert_eq!(
+        sentinel_auth["properties"]["secretRef"],
+        auth["properties"]["secretRef"]
+    );
+    assert_eq!(sentinel_auth["required"], serde_json::json!(["secretRef"]));
+    assert!(sentinel_auth["properties"].get("secret").is_none());
     assert!(crd["properties"]["type"].get("enum").is_none());
 
     // Unsupported fields must reach the same typed validation in Kubernetes,

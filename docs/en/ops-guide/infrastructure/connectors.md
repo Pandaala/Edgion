@@ -4,6 +4,8 @@
 >
 > `wellKnownCACertificates: System` (and an omitted CA) now means the OS CA bundle at a fixed path (the first existing of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt` and `/etc/ssl/cert.pem`) for backend TLS and every Gateway outbound client. Outbound clients no longer use a compiled-in Mozilla root list, and the Gateway refuses to start without a usable bundle. Install `ca-certificates` in custom images and reference private CAs with `caCertificateRefs`. See the [release note](../../release-notes/2026-11-10-system-ca-trust.md).
 
+> **Redis Sentinel upgrade (v0.1.0).** If Sentinel requires the same credentials as Redis data nodes, add the existing Secret reference to `topology.sentinel.auth.secretRef`. Omitting this field now selects anonymous Sentinel discovery.
+
 > **🔌 Edgion extension**
 > 
 > Connectors are external-system integrations defined by the `LinkSys` CRD (`edgion.io/v1`); they are not part of standard Gateway API.
@@ -276,7 +278,7 @@ spec:
 |-----------|------|---------|-------------|
 | `endpoints` | Array\<String\> | topology-dependent | Redis endpoints: exactly one in standalone mode, at least one in cluster mode, and omitted/empty in sentinel mode. |
 | `db` | Integer | none | Database index (0–255). The Redis server must expose the selected database. |
-| `auth` | Object | none | Authentication. When present, `auth.secretRef` is required. The Secret must provide `password`; `username` is optional (Redis 6+ ACL). |
+| `auth` | Object | none | Data-node authentication. When present, `auth.secretRef` is required. The Secret must provide `password`; `username` is optional (Redis 6+ ACL). |
 | `tls` | Object | none | TLS configuration; see [TLS](#tls). |
 
 ### Connection pool and timeouts
@@ -302,6 +304,7 @@ callers must decide whether repeating their operation is safe.
 | `topology.cluster` | Object | none | Optional Cluster routing configuration. |
 | `topology.sentinel.masterName` | String | **Required** | Master name monitored by Sentinel. |
 | `topology.sentinel.sentinels` | Array\<String\> | **Required** | Sentinel addresses (`host:port`). A missing port defaults to `26379`. |
+| `topology.sentinel.auth.secretRef` | Object | none | Secret for Sentinel discovery. Requires `password` and optionally accepts an ACL `username`. Omit `auth` for anonymous discovery. |
 | `topology.cluster.maxRedirects` | Integer | `5` | Maximum additional attempts per command, shared by MOVED, ASK and TRYAGAIN (0–64). Zero returns the first error. |
 
 When `topology` is omitted, the connector runs in standalone mode. When
@@ -345,13 +348,14 @@ importing node after ASKING. TRYAGAIN waits briefly before routing the command a
 unknown write outcomes fail immediately. Multi-key commands must stay in one Cluster hash slot; cross-slot operations do not fan out.
 Health uses active PING/ROLE probes at a nominal five-second cadence. Scheduling and probe duration add latency.
 System TLS trust uses the Gateway System CA bundle (the OS CA bundle at a fixed path). For a private CA, configure an explicit CA reference.
-Sentinel publishes the address confirmed as master by a unique plurality of reachable sentinels; a tie does not publish. Each Sentinel votes once, identified by its run ID (`SENTINEL MYID`, Redis 6.2+), even when it is reachable by both a configured name and a learned IP; a Sentinel that does not answer `SENTINEL MYID` casts no vote. Sentinel nodes share data-node credentials. After publication, Cluster recovery dials the current known
+Sentinel publishes the address confirmed as master by a unique plurality of reachable sentinels; a tie does not publish. Each Sentinel votes once, identified by its run ID (`SENTINEL MYID`, Redis 6.2+), even when it is reachable by both a configured name and a learned IP; a Sentinel that does not answer `SENTINEL MYID` casts no vote. After publication, Cluster recovery dials the current known
 primaries as well as the configured seeds, so losing the original seed does not prevent topology refresh.
 A new generation must establish real connectivity before ordinary replacement. Forced refresh keeps retire-first behavior.
 
-> **Note**: `topology.sentinel.password` (a Sentinel-specific password separate from Redis node auth) has been removed — it was a runtime no-op and was never consumed by the connector. If you have an existing CR that includes a `password:` field under `topology.sentinel`, the Kubernetes API server will silently prune it on re-apply; it does not cause a parse error.
-
 #### Example: Sentinel high availability
+
+The obsolete inline `topology.sentinel.password` field is ignored. Put the
+password in the Secret referenced by `topology.sentinel.auth.secretRef`.
 
 ```yaml
 apiVersion: edgion.io/v1
@@ -369,6 +373,9 @@ spec:
       mode: sentinel
       sentinel:
         masterName: mymaster
+        auth:
+          secretRef:
+            name: sentinel-auth
         sentinels:
           - "sentinel-1:26379"
           - "sentinel-2:26379"

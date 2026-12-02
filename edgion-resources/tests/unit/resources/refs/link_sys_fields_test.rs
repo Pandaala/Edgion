@@ -190,6 +190,74 @@ fn auth_owner(provider: &str, variant: &str) -> LinkSys {
     link_sys(provider, config)
 }
 
+#[test]
+fn redis_sentinel_auth_binds_the_active_role_and_checks_its_own_material() {
+    let mut owner = link_sys(
+        "redis",
+        json!({
+            "auth": {"secretRef": {"name":"data"}, "secret":{"metadata":{"name":"data","namespace":"links"}}},
+            "topology":{"mode":"sentinel","sentinel":{
+                "masterName":"master","sentinels":["peer"],
+                "auth":{"secretRef":{"name":"discovery","namespace":"other","group":"core"},
+                        "secret":{"metadata":{"name":"discovery","namespace":"other"}}}
+            }}
+        }),
+    );
+    let prepared = PreparedLinkSysReferences::from_link_sys(&owner);
+    let binding = prepared.bind(&owner).unwrap();
+    let references = binding.references().unwrap();
+    let token = references.redis_sentinel_auth_secret().unwrap();
+    let target = token.validated().unwrap().target();
+    assert_eq!(target.group_kind().group(), "");
+    assert_eq!(target.scope().namespace(), Some("other"));
+    assert_eq!(target.name(), "discovery");
+    assert_eq!(
+        prepared
+            .resolved_auth_secret(&owner)
+            .unwrap()
+            .unwrap()
+            .metadata
+            .name
+            .as_deref(),
+        Some("data")
+    );
+    assert_eq!(
+        prepared
+            .resolved_redis_sentinel_auth_secret(&owner)
+            .unwrap()
+            .unwrap()
+            .metadata
+            .name
+            .as_deref(),
+        Some("discovery")
+    );
+
+    let SystemConfig::Redis(config) = &mut owner.spec.config else {
+        unreachable!()
+    };
+    config.sentinel_auth_mut().unwrap().slot.secret = config.auth.as_ref().unwrap().slot.secret.clone();
+    assert_eq!(
+        prepared.resolved_redis_sentinel_auth_secret(&owner).unwrap_err(),
+        ReferenceError::StaleBinding
+    );
+    assert!(prepared.resolved_auth_secret(&owner).unwrap().is_some());
+
+    let SystemConfig::Redis(config) = &mut owner.spec.config else {
+        unreachable!()
+    };
+    config.topology.as_mut().unwrap().mode = crate::resources::link_sys::redis::RedisTopologyMode::Cluster;
+    assert!(matches!(prepared.bind(&owner), Err(ReferenceError::StaleBinding)));
+    let inactive = PreparedLinkSysReferences::from_link_sys(&owner);
+    assert!(inactive
+        .bind(&owner)
+        .unwrap()
+        .references()
+        .unwrap()
+        .redis_sentinel_auth_secret()
+        .is_none());
+    assert!(inactive.resolved_redis_sentinel_auth_secret(&owner).unwrap().is_none());
+}
+
 fn auth_slot_mut(owner: &mut LinkSys) -> &mut crate::resources::common::SecretSlot {
     match &mut owner.spec.config {
         SystemConfig::Redis(c) => &mut c.auth.as_mut().unwrap().slot,

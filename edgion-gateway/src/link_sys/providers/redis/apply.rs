@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use edgion_common::link_sys_core::outbound_tls::PreparedRedisTls;
+use edgion_resources::credentials::materials::BasicAuthMaterial;
 use edgion_resources::resources::link_sys::redis::{
     RedisClientConfig, RedisTopologyMode, RedisTransport, REDIS_DEFAULT_POOL_SIZE,
 };
@@ -102,7 +103,8 @@ fn fingerprint_redis_fields(
     hash_rebuild_fields(&mut rebuild, cfg)?;
 
     let mut secret = FingerprintHasher::new();
-    hash_auth_material(&mut secret, ls);
+    hash_auth_material(&mut secret, credential::basic_state(ls));
+    hash_auth_material(&mut secret, credential::redis_sentinel_basic_state(ls));
     hash_tls_material(&mut secret, cfg.tls.as_ref());
     inherited(&mut secret);
 
@@ -188,8 +190,8 @@ fn transport_tag(transport: RedisTransport) -> u8 {
     }
 }
 
-fn hash_auth_material(h: &mut FingerprintHasher, ls: &LinkSys) {
-    match credential::basic_state(ls) {
+fn hash_auth_material(h: &mut FingerprintHasher, state: CredentialState<BasicAuthMaterial>) {
+    match state {
         CredentialState::NotRequired => h.tag(0),
         CredentialState::Pending => h.tag(1),
         CredentialState::Invalid(_) => h.tag(2),

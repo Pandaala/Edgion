@@ -434,6 +434,7 @@ struct SpecResolution {
 #[derive(Default)]
 struct ProviderResolution {
     auth: Option<Secret>,
+    redis_sentinel_auth: Option<Secret>,
     tls: Option<ResolvedTls>,
     templates: Option<ResolvedSecrets>,
     spec: SpecResolution,
@@ -474,19 +475,31 @@ fn drive_standard<A: AuthSpec>(
     references: &LinkSysReferences<'_>,
 ) -> ProviderResolution {
     let mut result = ProviderResolution::default();
-    if let Some(auth) = auth {
-        match references.auth_secret() {
-            Some(token) => match auth.resolve(ctx, owner, token) {
-                Ok(authorized) => result.auth = Some(authorized.secret),
-                Err(error) => result.spec.errors.push(error),
-            },
-            None => result.spec.errors.push(ResolvedRefsError::InvalidReference {
-                error: ReferenceError::StaleBinding,
-            }),
-        }
-    }
+    result.auth = resolve_auth(ctx, owner, auth, references.auth_secret(), &mut result.spec.errors);
     resolve_provider_tls(ctx, owner, references, &mut result);
     result
+}
+
+fn resolve_auth<A: AuthSpec>(
+    ctx: &HandlerContext,
+    owner: &ResourceRef,
+    auth: Option<&A>,
+    token: Option<ReferenceToken<'_>>,
+    errors: &mut Vec<ResolvedRefsError>,
+) -> Option<Secret> {
+    let auth = auth?;
+    let result = token
+        .ok_or(ResolvedRefsError::InvalidReference {
+            error: ReferenceError::StaleBinding,
+        })
+        .and_then(|token| auth.resolve(ctx, owner, token));
+    match result {
+        Ok(authorized) => Some(authorized.secret),
+        Err(error) => {
+            errors.push(error);
+            None
+        }
+    }
 }
 
 fn resolve_provider_tls(
@@ -519,6 +532,7 @@ fn clear_materials(config: &mut SystemConfig) {
     match config {
         SystemConfig::Redis(value) => {
             auth(value.auth.as_mut());
+            auth(value.sentinel_auth_mut());
             tls(value.tls.as_mut());
         }
         SystemConfig::Etcd(value) => {
@@ -565,6 +579,7 @@ fn apply_materials(config: &mut SystemConfig, mut result: ProviderResolution) ->
     match config {
         SystemConfig::Redis(value) => {
             auth(value.auth.as_mut(), result.auth);
+            auth(value.sentinel_auth_mut(), result.redis_sentinel_auth);
             tls(value.tls.as_mut(), result.tls);
         }
         SystemConfig::Etcd(value) => {
@@ -652,7 +667,17 @@ async fn resolve_for_spec(
             }
         };
         match binding.config() {
-            SystemConfig::Redis(value) => drive_standard(ctx, owner, value.auth.as_ref(), &references),
+            SystemConfig::Redis(value) => {
+                let mut result = drive_standard(ctx, owner, value.auth.as_ref(), &references);
+                result.redis_sentinel_auth = resolve_auth(
+                    ctx,
+                    owner,
+                    value.active_sentinel_auth(),
+                    references.redis_sentinel_auth_secret(),
+                    &mut result.spec.errors,
+                );
+                result
+            }
             SystemConfig::Etcd(value) => drive_standard(ctx, owner, value.auth.as_ref(), &references),
             SystemConfig::Elasticsearch(value) => drive_standard(ctx, owner, value.auth.as_ref(), &references),
             SystemConfig::Kafka(value) => drive_standard(ctx, owner, value.sasl.as_ref(), &references),

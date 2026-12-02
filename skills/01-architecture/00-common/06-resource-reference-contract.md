@@ -107,7 +107,8 @@ GatewayClass `parametersRef`, ReferenceGrant `from[]`/`to[]`, EdgionTls
 Only these custom fields accept literal `core` as the empty group:
 
 - **Secret**: EdgionBackend `ai.credentialPool.credentials[].secretRef`;
-  LinkSys `config.auth.secretRef` (redis, etcd, elasticsearch, otlp), kafka
+  LinkSys `config.auth.secretRef` (redis, etcd, elasticsearch, otlp), Redis
+  `config.topology.sentinel.auth.secretRef`, kafka
   `config.sasl.password.secretRef`, OAuth2 credential source
   `provider.clientAuthentication.{active,previous}SecretRef`; EdgionPlugins
   BasicAuth/KeyAuth/HmacAuth `secretGroups[].secretRefs[]`, JwtAuth

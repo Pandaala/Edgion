@@ -502,6 +502,68 @@ async fn test_redis_auth_happy_path() {
 }
 
 #[tokio::test]
+async fn redis_sentinel_secret_rotates_and_clears_on_grant_revocation() {
+    use edgion_common::link_sys_core::credential::{basic_state, redis_sentinel_basic_state, CredentialState};
+    use serde_json::json;
+
+    let (ctx, runtime) = make_ctx(HashMap::from([make_secret(
+        "app",
+        "data",
+        &[("password", b"data-password")],
+    )]));
+    let mut resource = make_redis_link_sys("app", "redis", "data", None);
+    let SystemConfig::Redis(config) = &mut resource.spec.config else {
+        panic!("expected Redis")
+    };
+    config.endpoints.clear();
+    config.topology = Some(
+        serde_json::from_value(json!({
+            "mode": "sentinel", "sentinel": {"masterName": "primary", "sentinels": ["sentinel"],
+                "auth": {"secretRef": {"name": "discovery", "namespace": "shared"}}}
+        }))
+        .unwrap(),
+    );
+    let grant = serde_json::from_value(json!({
+        "metadata": {"name": "allow", "namespace": "shared"},
+        "spec": {"from": [{"group": "edgion.io", "kind": "LinkSys", "namespace": "app"}],
+            "to": [{"group": "", "kind": "Secret", "name": "discovery"}]}
+    }))
+    .unwrap();
+    runtime.ref_grant_store.upsert("shared/allow".into(), Arc::new(grant));
+    let handler = LinkSysHandler::new();
+    let owner = ResourceRef::new(ResourceKind::LinkSys, Some("app".into()), "redis".into());
+    for password in ["discovery-v1", "discovery-v2"] {
+        runtime.secret_store.update(
+            HashMap::from([make_secret("shared", "discovery", &[("password", password.as_bytes())])]),
+            &Default::default(),
+        );
+        let ProcessResult::Continue(parsed) = handler.parse(resource, &ctx).await else {
+            panic!("expected Redis to continue")
+        };
+        assert_eq!(
+            find_cond(&parsed, condition_types::RESOLVED_REFS).unwrap().status,
+            "True"
+        );
+        assert!(matches!(basic_state(&parsed), CredentialState::Resolved(m) if m.password == "data-password"));
+        assert!(matches!(redis_sentinel_basic_state(&parsed), CredentialState::Resolved(m) if m.password == password));
+        assert!(ctx.secret_ref_manager().get_refs("shared/discovery").contains(&owner));
+        assert!(runtime.cross_ns_ref_mgr.get_refs("shared").contains(&owner));
+        resource = parsed;
+    }
+    runtime.ref_grant_store.remove("shared/allow");
+    let ProcessResult::Continue(parsed) = handler.parse(resource, &ctx).await else {
+        panic!("expected unresolved Redis to continue")
+    };
+    assert_eq!(
+        find_cond(&parsed, condition_types::RESOLVED_REFS).unwrap().reason,
+        condition_reasons::REF_NOT_PERMITTED
+    );
+    assert!(matches!(basic_state(&parsed), CredentialState::Resolved(m) if m.password == "data-password"));
+    assert!(matches!(redis_sentinel_basic_state(&parsed), CredentialState::Pending));
+    assert!(ctx.secret_ref_manager().get_refs("shared/discovery").contains(&owner));
+}
+
+#[tokio::test]
 async fn test_secret_not_found_clears_injected_secret_and_returns_pending() {
     let (ctx, _runtime) = make_ctx(HashMap::new());
     let handler = LinkSysHandler::new();

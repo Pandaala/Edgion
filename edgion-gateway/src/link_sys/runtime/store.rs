@@ -455,6 +455,7 @@ fn apply_entry(entries: &mut RuntimeMap, counts: &mut ProviderCounts, key: &str,
     match &resource.spec.config {
         SystemConfig::Redis(_) => {
             let (ready, _, _) = credential_readiness(resource, credential::basic_state);
+            let ready = ready && credential::redis_sentinel_basic_state(resource).is_buildable();
             if let Some(entry) = existing {
                 if let ProviderRuntime::Redis(runner) = &entry.provider {
                     if ready {

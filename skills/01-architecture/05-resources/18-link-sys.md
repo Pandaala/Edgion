@@ -344,6 +344,8 @@ default target requires returned namespace `default`, never omitted metadata.
 
 ## Non-TLS auth material correspondence
 
+Redis Sentinel discovery uses its own active `topology.sentinel.auth.secretRef`. The Controller tracks, authorizes, and resolves this field independently of the data-node `auth.secretRef`. Gateway checks each carried Secret against its own field and includes both credential roles in readiness and client replacement.
+
 Cold Redis/Etcd Basic, Elasticsearch Basic/API-key/Bearer, Kafka SASL and OTLP
 Bearer consumers validate carried Secret metadata against their actual prepared
 LinkSys auth field before parsing. The finite resolved_auth_secret method returns

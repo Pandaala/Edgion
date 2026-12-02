@@ -42,7 +42,7 @@ pub struct RedisClientConfig {
     #[serde(default)]
     pub endpoints: Vec<String>,
 
-    /// Authentication configuration
+    /// Credentials for Redis data nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<RedisAuth>,
 
@@ -68,6 +68,19 @@ pub struct RedisClientConfig {
 }
 
 impl RedisClientConfig {
+    pub fn active_sentinel_auth(&self) -> Option<&RedisAuth> {
+        let topology = self.topology.as_ref()?;
+        if topology.mode != RedisTopologyMode::Sentinel {
+            return None;
+        }
+        topology.sentinel.as_ref()?.auth.as_ref()
+    }
+
+    /// Includes inactive blocks so Controller reconciliation clears all carried material.
+    pub fn sentinel_auth_mut(&mut self) -> Option<&mut RedisAuth> {
+        self.topology.as_mut()?.sentinel.as_mut()?.auth.as_mut()
+    }
+
     pub fn validation_errors(&self) -> Vec<String> {
         let mut errors = Vec::new();
 
@@ -384,6 +397,10 @@ pub struct RedisSentinel {
 
     /// Sentinel endpoints
     pub sentinels: Vec<String>,
+
+    /// Credentials for Sentinel connections. Omission selects anonymous access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<RedisAuth>,
 }
 
 /// Redis Cluster configuration

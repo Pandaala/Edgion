@@ -57,7 +57,8 @@ impl RedisLinkClient {
             anyhow::bail!("Redis construction requires an actual Redis owner");
         };
         let auth = crate::link_sys::credential::basic_state(candidate.tls.owner());
-        let transport = Transport::new(config, &auth, candidate.tls.redis_tls_material()?)?;
+        let sentinel_auth = crate::link_sys::credential::redis_sentinel_basic_state(candidate.tls.owner());
+        let transport = Transport::new(config, &auth, &sentinel_auth, candidate.tls.redis_tls_material()?)?;
         Ok(Self {
             backend: Arc::new(RedisBackend::new(transport)),
             name: name.to_owned(),
@@ -103,10 +104,7 @@ impl RedisLinkClient {
         self.resolver
             .set(resolver.clone())
             .map_err(|_| anyhow::anyhow!("Redis already initialized"))?;
-        self.backend
-            .establish(resolver.clone())
-            .await
-            .map_err(|error| anyhow::anyhow!(initialization_failure_message(&error)))?;
+        self.backend.establish(resolver.clone()).await?;
         anyhow::ensure!(
             self.backend.probe(resolver.clone()).await,
             "Redis initialization health check failed"
@@ -267,16 +265,6 @@ pub(super) fn cluster_primaries_changed(before: Option<&[(String, u16)]>, after:
         set
     };
     normalize(before) != normalize(after)
-}
-
-/// Keep dial failures fixed. A certificate rejection is distinguishable from a
-/// plaintext or refused connection without copying the peer address into the log.
-pub(super) fn initialization_failure_message(error: &redis::RedisError) -> &'static str {
-    if super::backend::is_tls_verification_error(error) {
-        "Redis TLS verification failed"
-    } else {
-        "Redis initialization failed"
-    }
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use edgion_gateway::link_sys::providers::redis::RedisLinkClient;
 use edgion_resources::resources::link_sys::LinkSys;
 use serde_json::json;
@@ -84,6 +85,88 @@ async fn sentinel_operations_and_shutdown() {
         "masterName": "edgion-primary", "sentinels": ["127.0.0.1:16410", "127.0.0.1:16411", "127.0.0.1:16412"]
     }}, "pool": {"size": 2}}))
     .await;
+}
+
+fn resolved_auth(name: &str, username: Option<&str>, password: &str) -> serde_json::Value {
+    let mut data = json!({"password": STANDARD.encode(password)});
+    if let Some(username) = username {
+        data["username"] = json!(STANDARD.encode(username));
+    }
+    json!({
+        "secretRef": {"name": name},
+        "secret": {"metadata": {"namespace": "test", "name": name}, "data": data}
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires docker-compose.topologies.yaml"]
+async fn sentinel_auth_is_independent_of_primary_auth() {
+    let _serial = TOPOLOGY_LOCK.lock().await;
+    for port in [16413, 16414] {
+        let mut config = json!({
+            "auth": resolved_auth("data", None, "fixture-data"),
+            "db": 2,
+            "pool": {"size": 1},
+            "topology": {"mode": "sentinel", "sentinel": {
+                "masterName": format!("auth-{port}"), "sentinels": [format!("127.0.0.1:{port}")]
+            }}
+        });
+        if port == 16414 {
+            let rejected = client(config.clone());
+            let error = rejected.init_for_test().await.unwrap_err();
+            assert_eq!(error.to_string(), "Redis Sentinel authentication failed");
+            config["topology"]["sentinel"]["auth"] = resolved_auth("discovery", Some("discovery"), "fixture-discovery");
+        }
+        exercise(config).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires docker-compose.topologies.yaml"]
+async fn sentinel_password_rotation_is_used_on_rediscovery() {
+    let _serial = TOPOLOGY_LOCK.lock().await;
+    init_crypto();
+    let configure_user = |password_rule| {
+        fixture_command(
+            16414,
+            &[
+                "--user",
+                "discovery",
+                "-a",
+                "fixture-discovery",
+                "ACL",
+                "SETUSER",
+                "rotating",
+                "reset",
+                "on",
+                password_rule,
+                "+@all",
+                "allkeys",
+                "allchannels",
+            ],
+        );
+    };
+    let generation = |password| {
+        client(json!({
+            "auth": resolved_auth("data", None, "fixture-data"),
+            "pool": {"size": 1},
+            "topology": {"mode": "sentinel", "sentinel": {
+                "masterName": "auth-16414", "sentinels": ["127.0.0.1:16414"],
+                "auth": resolved_auth("sentinel", Some("rotating"), password)
+            }}
+        }))
+    };
+
+    configure_user(">fixture-first");
+    let original = generation("fixture-first");
+    original.init_for_test().await.unwrap();
+    configure_user(">fixture-second");
+    assert!(original.reestablish_for_test().await.is_err());
+    let replacement = generation("fixture-second");
+    replacement.init_for_test().await.unwrap();
+    replacement.reestablish_for_test().await.unwrap();
+    original.shutdown().await.unwrap();
+    replacement.shutdown().await.unwrap();
 }
 
 #[tokio::test]
