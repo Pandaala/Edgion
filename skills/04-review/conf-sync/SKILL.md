@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Gateway resource subscriptions are selected at startup](intentional-design/gateway-subscriptions-at-startup.md)
+
 - [In-flight List during FS or etcd retirement](intentional-design/in-flight-list-at-retirement.md)
 
 - [ConfCenter etcd Abstraction Boundary — Audited Design Tradeoff](intentional-design/conf-center-etcd-abstraction.md)
