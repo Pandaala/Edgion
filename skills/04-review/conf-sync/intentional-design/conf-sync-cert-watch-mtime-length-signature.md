@@ -62,8 +62,9 @@ and advanced the watcher's periodic timer after a real not-before boundary
 without another file edit or dial. The `conf_sync_cert_expiry`, `conf_sync_failover`
 and `conf_sync_payload_client` integration targets also passed.
 
-The deployment verifier's P2.2 check compares each Gateway's loaded expiry with
-the current client leaf Secret after the P2.1 renewal. A successful startup
+The deployment verifier's P2.2 check uses the
+[installed expiry and renewal evidence](../regression-guards/installed-certificate-expiry.md#verification-and-re-evaluation)
+to check each Gateway after P2.1 observes a serial change. A successful startup
 reconciliation already emits a reload log, so that log alone cannot establish
 that a later renewal was loaded. Shell syntax and isolated two-pod metric
 checks passed for both matching expiries and one stale replica. These checks

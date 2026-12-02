@@ -21,7 +21,7 @@
 #   verify_conf_sync_certs.sh --all               # both phases
 #   verify_conf_sync_certs.sh --check <id>        # a single check, e.g. --check P2.4
 #
-# Idempotent and safe to re-run. Each check is independent where possible.
+# P2.2 requires a serial change observed by P2.1 in the same run (--phase2 or --all).
 # ============================================================================
 set -euo pipefail
 
@@ -709,7 +709,10 @@ run_phase1() {
 # PHASE 2 CHECKS
 # ===========================================================================
 
+rotation_observed=0
+
 p2_1() {  # lifetime rotation at short TTL
+  rotation_observed=0
   step "P2.1 lifetime-policy rotation at forced short TTL"
   apply_rotation "$(cat <<'EOF'
     policy: lifetime
@@ -720,6 +723,10 @@ p2_1() {  # lifetime rotation at short TTL
 EOF
 )" fresh || { record P2.1 FAIL "config apply failed"; return; }
   local serial_before; serial_before="$(leaf_serial)"
+  if [[ -z "$serial_before" ]]; then
+    record P2.1 FAIL "could not read the client leaf serial before rotation"
+    return
+  fi
   local gw_snap_before; gw_snap_before="$(gw_restart_snapshot)"
   info "waiting up to 8m for lifetime rotation (trigger ~= age 6m with 5m backdate)..."
   if wait_for_ctrl_log "conf_sync_cert_rotated" 480; then
@@ -727,6 +734,7 @@ EOF
     local serial_after; serial_after="$(leaf_serial)"
     local gw_snap_after; gw_snap_after="$(gw_restart_snapshot)"
     if [[ -n "$serial_after" && "$serial_after" != "$serial_before" ]]; then
+      rotation_observed=1
       local disruption="none"
       [[ "$gw_snap_before" != "$gw_snap_after" ]] && disruption="gw-restart-detected"
       if [[ "$disruption" == none ]]; then
@@ -735,7 +743,7 @@ EOF
         record P2.1 FAIL "rotation happened but gateway restarted (${disruption})"
       fi
     else
-      record P2.1 FAIL "rotation logged but leaf serial unchanged"
+      record P2.1 FAIL "rotation logged but no change in client leaf serial could be confirmed"
     fi
   else
     record P2.1 FAIL "no conf_sync_cert_rotated within 8m"
@@ -744,6 +752,10 @@ EOF
 
 p2_2() {  # gateway picks up rotated client leaf
   step "P2.2 gateway loads rotated credentials for future connections"
+  if (( ! rotation_observed )); then
+    record P2.2 SKIP "requires a client leaf serial change observed by P2.1 in the same run (--phase2 or --all)"
+    return
+  fi
   # P2.1 checks the serial change. Match the new leaf's expiry on each Gateway;
   # a startup reconciliation log or a healthy stream using the old leaf can
   # appear before the replacement is installed for future dials.
@@ -1168,4 +1180,6 @@ main() {
   print_summary
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

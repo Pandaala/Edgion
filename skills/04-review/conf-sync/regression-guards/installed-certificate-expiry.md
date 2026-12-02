@@ -82,6 +82,19 @@ or change trust-root bundle membership and chain policy.
 
 ## Verification and re-evaluation
 
+The deployment verifier formerly allowed matching startup expiries to pass P2.2
+(`conf-sync-require-observed-renewal-for-verification`). P2.2 now requires P2.1
+to observe two different, nonempty client leaf serials in the same run. Without
+that evidence it reports SKIP, including for standalone `--check P2.2`. A Gateway
+restart can fail P2.1 after the serial change and still allow P2.2 to check the
+installed expiry on every pod.
+
+The [shell regression test](../../../../cicd/checks/tests/conf_sync_renewal_verifier_test.sh)
+passed with simulated Secret reads and pod metrics for missing rotation evidence,
+a witnessed renewal, a Gateway restart, and one stale replica. P2.2 samples one
+target expiry. Convergence across further Secret updates during the scrape is
+tracked separately as `conf-sync-verify-renewal-across-generations`.
+
 At the 2026-10-05 checkpoint, `edgion-gateway/tests/conf_sync_cert_expiry.rs` drove production initialization,
 TLS reload and the real in-process metrics router through stalled reload, mismatched
 key rejection, successful replacement and vanished files. It also covers missing
