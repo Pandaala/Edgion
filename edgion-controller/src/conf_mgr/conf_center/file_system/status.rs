@@ -78,11 +78,13 @@ impl FileSystemStatusHandler {
             if let Some(spec_path) = reg.winner_of(&rkey) {
                 return Self::status_path(&spec_path);
             }
-            tracing::warn!(
+            // A delete normally reaches status cleanup after the watcher has
+            // removed the winner. Reads and first writes use this path too.
+            tracing::trace!(
                 component = "fs_status",
                 kind = kind,
                 key = key,
-                "Status write fell back to default path: registry has no winner (race or pre-init?)"
+                "Using canonical status path without a registered spec path"
             );
         }
         // Fallback layout MUST match what `FileSystemStorage` writes for new resources

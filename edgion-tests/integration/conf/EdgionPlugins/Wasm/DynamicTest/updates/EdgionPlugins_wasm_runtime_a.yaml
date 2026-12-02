@@ -14,5 +14,7 @@ spec:
           string: "http://127.0.0.1:30040"
         failOpen: false
         timeoutMs: 1000
-        calloutAllowlist: []
+        # Exercise origin denial while the SDK's dispatch hostcall is available.
+        calloutAllowlist:
+          - "http://unused.invalid:80"
         calloutTimeoutMs: 3000

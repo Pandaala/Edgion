@@ -214,7 +214,14 @@ load_directory_recursive() {
         -not -path "*/DynamicTest/delete/*" | sort)
     
     if [ -z "$files" ]; then
-        log_warn "$suite_name: configfile"
+        case "$suite_name" in
+            */DynamicTest)
+                log_info "$suite_name: no static configuration to preload"
+                ;;
+            *)
+                log_warn "$suite_name: no YAML configuration files found"
+                ;;
+        esac
         return 0
     fi
     

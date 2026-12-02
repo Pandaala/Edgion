@@ -157,7 +157,10 @@ test executable to `target/debug/<test name>` (or the coverage target equivalent
 ignored test to the `for ignored_test in ...` list in `prepare.sh` and to the artifact list in
 `integration/scripts/README.md`; a guard test in `test_client.rs` compares the two. Non-coverage
 preparation normalizes `CARGO_TARGET_DIR` to the project-local
-`target/` directory so every child resolves the same paths. Execution phases invoke those stable
+`target/` directory so every child resolves the same paths. On Apple Silicon, debug integration
+binaries use optimization level 1 to fit Apple's compact unwind table. Debug assertions and symbols
+remain enabled. Set `CARGO_PROFILE_DEV_OPT_LEVEL` to override this default.
+Execution phases invoke those stable
 paths directly. `--no-prepare` is therefore
 strictly build-free: a missing artifact is an immediate infrastructure failure, never a late Cargo
 invocation. The aggregate ACME child uses `--no-build`; a directly invoked ACME script may build

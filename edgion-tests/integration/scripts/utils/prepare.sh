@@ -72,6 +72,13 @@ main() {
     echo -e "Profile: ${EDGION_TEST_PROFILE}"
     local profile_args=()
     if [ "$EDGION_TEST_PROFILE" = release ]; then profile_args=(--release); fi
+    local binary_profile_args=("${profile_args[@]}")
+    if [ "$(uname -sm)" = "Darwin arm64" ] && [ "$EDGION_TEST_PROFILE" = debug ] && \
+        [ "${EDGION_COVERAGE:-0}" != 1 ] && [ -z "${CARGO_PROFILE_DEV_OPT_LEVEL+x}" ]; then
+        # Unoptimized product binaries exceed the 24-bit DWARF offset in
+        # Apple's compact unwind table. Keep dev assertions and debug symbols.
+        binary_profile_args+=(--config 'profile.dev.opt-level=1')
+    fi
     
     cd "$PROJECT_ROOT"
 
@@ -102,7 +109,7 @@ main() {
     # once and guarantees that --no-prepare child jobs consume a coherent set
     # of binaries from the same source revision.
     log_section "Build integration binaries"
-    if ! cargo build "${profile_args[@]}" \
+    if ! cargo build "${binary_profile_args[@]}" \
         -p edgion-controller --bin edgion-controller \
         -p edgion-gateway --bin edgion-gateway \
         -p edgion-cli --bin edgion-cli \

@@ -10,3 +10,6 @@ spec:
     endpoints:
       - "redis://127.0.0.1:16379"
     db: 0
+    auth:
+      secretRef:
+        name: ls-status-redis-auth

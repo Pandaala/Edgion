@@ -39,6 +39,7 @@ pub const MAX_RETAINED_ABI_OPS: usize = 200_000;
 /// one plugin adds at most 3,072 request and about 4,096 response names, which
 /// keeps a single plugin below 6,554 together with downstream request headers
 /// or an HTTP/1 upstream response.
+#[cfg(feature = "wasm")]
 pub const MAX_HEADER_WRITES_PER_PHASE: usize = 1024;
 
 /// Per-call cap on the header pairs a guest passes to `proxy_http_call`,
@@ -51,6 +52,7 @@ pub const MAX_HEADER_WRITES_PER_PHASE: usize = 1024;
 /// its displacement-danger state. The retention budgets above admit tens of
 /// thousands of small pairs, so they cannot bound names on their own. 1024
 /// matches the callout response header bound (`validate_response_headers`).
+#[cfg(feature = "wasm")]
 pub const MAX_CALLOUT_REQUEST_HEADER_PAIRS: usize = 1024;
 
 /// Max guest linear-memory size (bytes) enforced by the Store `ResourceLimiter`

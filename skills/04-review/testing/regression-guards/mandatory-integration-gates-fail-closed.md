@@ -130,8 +130,8 @@ response-future error fails the case with a fixed operation diagnostic.
 The selected fixture admits only HTTPRoute and has an empty native gRPC table.
 Its native request falls through to HTTP lookup; the gRPC-aware HTTP lookup miss
 returns HTTP 200, exactly one `content-type: application/grpc`, and exactly one
-`grpc-status: 5`. Status12 describes a different populated-native-table miss and
-is not accepted here. Missing, duplicate, malformed or unrelated metadata fails.
+`grpc-status: 12` (`UNIMPLEMENTED`). The assertion rejects the former status 5
+as well as missing, duplicate, malformed or unrelated metadata.
 Successful backend responses and unavailable-backend errors are not alternate
 denial outcomes.
 

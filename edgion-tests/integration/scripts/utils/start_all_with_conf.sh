@@ -690,7 +690,7 @@ start_controller() {
         --work-dir "${WORK_DIR}"
         --conf-dir "$CONFIG_DIR"
         --grpc-listen "0.0.0.0:${CONTROLLER_GRPC_PORT}"
-        --admin-listen "0.0.0.0:${CONTROLLER_ADMIN_PORT}"
+        --admin-listen "127.0.0.1:${CONTROLLER_ADMIN_PORT}"
         --test-mode
     )
     python3 "${SCRIPT_DIR}/restart_controller.py" --start "$WORK_DIR" "${controller_args[@]}" \
@@ -749,7 +749,7 @@ start_gateway() {
         --work-dir "${WORK_DIR}" \
         --server-addr "${CONF_SYNC_SCHEME}://127.0.0.1:${CONTROLLER_GRPC_PORT}" \
         --integration-testing-mode \
-        --admin-listen "0.0.0.0:${GATEWAY_ADMIN_PORT}" \
+        --admin-listen "127.0.0.1:${GATEWAY_ADMIN_PORT}" \
         > "${LOG_DIR}/gateway.log" 2>&1 &
     
     local pid=$!
@@ -1011,12 +1011,11 @@ get_suites_to_load() {
                         has_subdir=true
                         local subdir_name=$(basename "$subdir")
 
-                        # OTLP owns a standalone process topology. Its TLS listener
-                        # overlaps HTTPRoute/Delegation on port 31932, so only load
-                        # these fixtures when explicitly requested via --suites.
-                        if [ "$resource_name/$subdir_name" = "LinkSys/Otlp" ]; then
-                            continue
-                        fi
+                        # These suites start their own external services. Loading
+                        # their clients here starts retries against absent servers.
+                        case "$resource_name/$subdir_name" in
+                            LinkSys/Etcd|LinkSys/Elasticsearch|LinkSys/EsBackfill|LinkSys/Kafka|LinkSys/Otlp) continue ;;
+                        esac
                         
                         # Checkdirectory
                         local has_deep_subdir=false

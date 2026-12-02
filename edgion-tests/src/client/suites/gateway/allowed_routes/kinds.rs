@@ -29,11 +29,11 @@ fn validate_kind_denial(
     {
         return Err("Expected exactly one application/grpc content-type for kind denial");
     }
-    // This fixture has no admitted native routes: its HTTP lookup miss maps to
-    // NOT_FOUND, not the UNIMPLEMENTED produced by a populated native table.
+    // This listener admits only HTTPRoute. The native gRPC request also misses
+    // the HTTPRoute lookup, so the gateway returns UNIMPLEMENTED.
     let mut grpc_statuses = headers.get_all("grpc-status").iter();
-    if grpc_statuses.next().map(|value| value.as_bytes()) != Some(b"5") || grpc_statuses.next().is_some() {
-        return Err("Expected exactly one grpc-status 5 for kind denial");
+    if grpc_statuses.next().map(|value| value.as_bytes()) != Some(b"12") || grpc_statuses.next().is_some() {
+        return Err("Expected exactly one grpc-status 12 for kind denial");
     }
     // h2 requires received EOS and an empty pending receive queue. No response
     // DATA or trailers may remain; a later send-half reset preserves this EOS.
@@ -134,7 +134,7 @@ impl AllowedRoutesKindsTestSuite {
                     match probe_kind_denial(&ctx).await {
                         Ok(()) => TestResult::passed_with_message(
                             start.elapsed(),
-                            "GRPCRoute returned the completed native NOT_FOUND kind-denial response".to_string(),
+                            "Gateway returned the completed native UNIMPLEMENTED response".to_string(),
                         ),
                         Err(message) => TestResult::failed(start.elapsed(), message.to_string()),
                     }

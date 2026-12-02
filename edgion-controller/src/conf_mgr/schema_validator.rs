@@ -335,18 +335,21 @@ impl SchemaValidator {
         if let Some(source) = canonical_sources().find(|source| source.kind == kind.as_str()) {
             return self.validate_gateway_source(GROUP, source.version, source.kind, value);
         }
-        match self.validators.get(&kind) {
-            Some(validator) => validate_schema(validator, value),
-            None => {
-                // No schema: warn but continue (fail-open by design)
-                tracing::warn!(
-                    component = "schema_validator",
-                    kind = ?kind,
-                    "No schema available, skipping validation"
-                );
-                Ok(())
-            }
+        if let Some(validator) = self.validators.get(&kind) {
+            return validate_schema(validator, value);
         }
+        // Kubernetes built-ins have no CRD schema in the local bundle.
+        if !matches!(
+            kind,
+            ResourceKind::Service | ResourceKind::EndpointSlice | ResourceKind::Secret | ResourceKind::ConfigMap
+        ) {
+            tracing::warn!(
+                component = "schema_validator",
+                kind = ?kind,
+                "No schema available, skipping validation"
+            );
+        }
+        Ok(())
     }
 
     /// Validate the authored source document, before typed serde or version bumps.

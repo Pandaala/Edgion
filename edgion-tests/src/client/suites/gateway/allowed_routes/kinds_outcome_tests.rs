@@ -4,12 +4,12 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 fn denial_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert("content-type", HeaderValue::from_static("application/grpc"));
-    headers.insert("grpc-status", HeaderValue::from_static("5"));
+    headers.insert("grpc-status", HeaderValue::from_static("12"));
     headers
 }
 
 #[test]
-fn arch338_accepts_only_completed_empty_native_not_found() {
+fn arch338_accepts_only_completed_empty_native_unimplemented() {
     let headers = denial_headers();
     assert_eq!(validate_kind_denial(StatusCode::OK, &headers, true), Ok(()));
     assert_eq!(
@@ -64,11 +64,23 @@ fn arch338_rejects_missing_duplicate_and_unrelated_grpc_statuses() {
     let mut missing = denial_headers();
     missing.remove("grpc-status");
     let mut duplicate = denial_headers();
-    duplicate.append("grpc-status", HeaderValue::from_static("5"));
+    duplicate.append("grpc-status", HeaderValue::from_static("12"));
     let mut conflicting = denial_headers();
     conflicting.append("grpc-status", HeaderValue::from_static("14"));
     let mut candidates = vec![missing, duplicate, conflicting];
-    for value in ["", "0", "1", "4", "7", "12", "13", "14", "05", "5, 14", "NOT_FOUND"] {
+    for value in [
+        "",
+        "0",
+        "1",
+        "4",
+        "5",
+        "7",
+        "13",
+        "14",
+        "012",
+        "12, 14",
+        "UNIMPLEMENTED",
+    ] {
         let mut headers = denial_headers();
         headers.insert("grpc-status", HeaderValue::from_static(value));
         candidates.push(headers);
@@ -79,7 +91,7 @@ fn arch338_rejects_missing_duplicate_and_unrelated_grpc_statuses() {
     for headers in candidates {
         assert_eq!(
             validate_kind_denial(StatusCode::OK, &headers, true),
-            Err("Expected exactly one grpc-status 5 for kind denial")
+            Err("Expected exactly one grpc-status 12 for kind denial")
         );
     }
 }

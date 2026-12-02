@@ -2325,15 +2325,14 @@ async fn tick_callout_denied_by_allowlist() {
             let mut config = file_config(f.path());
             config.plugin_config = Some(WasmRawConfig::string(server.uri()));
             let mgr = WasmVmManager::new_for_test();
-            // Dispatch IS armed, but for a different origin than the guest targets.
-            let runtime = actual_runtime(
-                &mgr,
-                &config,
+            for denied_grant in [
+                CalloutGrant::none(),
                 grant(vec!["http://allowed.example.com".to_string()], 1000),
-            );
-
-            let entry = runtime.get_or_load().await.expect("loads");
-            assert!(wait_shared_key(&entry, "df").await, "guest must observe the denial");
+            ] {
+                let runtime = actual_runtime(&mgr, &config, denied_grant);
+                let entry = runtime.get_or_load().await.expect("loads");
+                assert!(wait_shared_key(&entry, "df").await, "guest must observe the denial");
+            }
             assert!(
                 server.received_requests().await.unwrap().is_empty(),
                 "no callout may reach a non-allowlisted origin"

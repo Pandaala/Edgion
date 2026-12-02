@@ -135,7 +135,7 @@ pub fn map_writer_error(e: ConfWriterError) -> StatusCode {
         ConfWriterError::SourceTimeout => StatusCode::GATEWAY_TIMEOUT,
         ConfWriterError::SourceBusy => StatusCode::TOO_MANY_REQUESTS,
         ConfWriterError::NotFound(msg) => {
-            tracing::warn!(
+            tracing::debug!(
                 component = "unified_api",
                 error = %msg,
                 "Resource not found"
