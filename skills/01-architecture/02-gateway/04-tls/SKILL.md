@@ -12,7 +12,9 @@ minimum, shared cold `CipherPolicy`, and existing numeric `CurvePolicy`.
 `CompiledEdgionTls` uses the same cipher compiler. Absent ciphers inherit;
 explicit `[]` means backend defaults; a rendered CString or rejection remains
 immutable. Resources/Controller validate NUL and curve syntax without linking
-BoringSSL. The strict backend cipher setter validates effective expressions.
+BoringSSL. The Gateway checks EGC cipher expressions at publication and retains
+the same owner's last valid cipher setting on an invalid update. Without a valid
+predecessor, inherited handshakes fail closed. Local overrides take precedence.
 
 The early callback first selects the native, EdgionTls or exact frontend-mTLS
 overlay identity, then applies policy once through `apply_selected_downstream_policy`.

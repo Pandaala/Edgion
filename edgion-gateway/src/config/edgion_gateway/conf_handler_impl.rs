@@ -5,6 +5,7 @@ use crate::plugins::runtime::conditions::ip_refs::IpConditionCompiler;
 use crate::request_body::ResolvedRequestBodyConfig;
 use crate::routes::http::proxy_http::preflight_handler::ResolvedPreflightPolicy;
 use crate::routes::http::proxy_http::ParsedTimeouts;
+use crate::tls::downstream_policy::{CipherPolicy, DownstreamTlsPolicy};
 use arc_swap::ArcSwap;
 use edgion_common::conf_sync::traits::ConfHandler;
 use edgion_common::dns::resolver_select::{candidate_from_egc_default, ResolverCandidate};
@@ -55,7 +56,7 @@ impl Default for ResolvedL4Timeouts {
 /// in-flight requests retain their captured values across hot reloads.
 #[derive(Clone)]
 pub struct ResolvedGatewayConfig {
-    pub(crate) downstream_tls: crate::tls::downstream_policy::DownstreamTlsPolicy,
+    pub(crate) downstream_tls: DownstreamTlsPolicy,
     pub waf_expensive_checks: bool,
     pub request_body: ResolvedRequestBodyConfig,
     pub remote_ip_header: http::HeaderName,
@@ -87,6 +88,10 @@ impl std::fmt::Debug for ResolvedGatewayConfig {
 impl ResolvedGatewayConfig {
     /// Compile runtime policy on the configuration publication path only.
     pub fn resolve(config: &EdgionGatewayConfig) -> Self {
+        Self::resolve_with_previous(config, None)
+    }
+
+    fn resolve_with_previous(config: &EdgionGatewayConfig, previous: Option<&CipherPolicy>) -> Self {
         let errors = config.spec.validate_forwarded_headers();
         let remote_ip_header = if errors.is_empty() {
             config
@@ -140,10 +145,19 @@ impl ResolvedGatewayConfig {
             );
             fallback
         };
+        let mut downstream_tls = DownstreamTlsPolicy::compile(config.spec.downstream_tls.as_ref());
+        if let CipherPolicy::Reject(reason) = &downstream_tls.ciphers {
+            let retained = previous.filter(|policy| !matches!(policy, CipherPolicy::Reject(_)));
+            tracing::error!(
+                config = %config.name_any(), reason, previous_ciphers_retained = retained.is_some(),
+                "Rejected EdgionGatewayConfig downstream TLS cipher configuration"
+            );
+            if let Some(policy) = retained {
+                downstream_tls.ciphers = policy.clone();
+            }
+        }
         Self {
-            downstream_tls: crate::tls::downstream_policy::DownstreamTlsPolicy::compile(
-                config.spec.downstream_tls.as_ref(),
-            ),
+            downstream_tls,
             request_body: ResolvedRequestBodyConfig::resolve(&config.spec.request_body),
             waf_expensive_checks: config.spec.waf.expensive_checks,
             remote_ip_header,
@@ -171,7 +185,7 @@ impl ResolvedGatewayConfig {
 impl Default for ResolvedGatewayConfig {
     fn default() -> Self {
         Self {
-            downstream_tls: crate::tls::downstream_policy::DownstreamTlsPolicy::default(),
+            downstream_tls: DownstreamTlsPolicy::default(),
             request_body: ResolvedRequestBodyConfig::default(),
             waf_expensive_checks: GatewayWafConfig::default().expensive_checks,
             remote_ip_header: default_remote_ip_header(),
@@ -267,6 +281,7 @@ impl ResolvedDnsResolverDefault {
     }
 }
 
+#[derive(Default)]
 struct EdgionGatewayConfigSnapshot {
     configs: HashMap<String, Arc<EdgionGatewayConfig>>,
     runtime_configs: HashMap<String, Arc<ResolvedGatewayConfig>>,
@@ -274,7 +289,10 @@ struct EdgionGatewayConfigSnapshot {
 }
 
 impl EdgionGatewayConfigSnapshot {
-    fn new(configs: HashMap<String, Arc<EdgionGatewayConfig>>) -> Self {
+    fn new(
+        configs: HashMap<String, Arc<EdgionGatewayConfig>>,
+        runtime_configs: HashMap<String, Arc<ResolvedGatewayConfig>>,
+    ) -> Self {
         let mut dns_owners: Vec<&String> = configs
             .iter()
             .filter(|(_, config)| config.spec.dns_resolver.is_some())
@@ -295,10 +313,6 @@ impl EdgionGatewayConfigSnapshot {
             .and_then(|key| configs.get(*key))
             .map(|owner| ResolvedDnsResolverDefault::resolve(owner))
             .map(Arc::new);
-        let runtime_configs = configs
-            .values()
-            .map(|config| (config.name_any(), Arc::new(ResolvedGatewayConfig::resolve(config))))
-            .collect();
         Self {
             configs,
             runtime_configs,
@@ -306,8 +320,15 @@ impl EdgionGatewayConfigSnapshot {
         }
     }
 
-    fn empty() -> Self {
-        Self::new(HashMap::new())
+    fn resolve_update(&self, key: &str, config: &EdgionGatewayConfig) -> Arc<ResolvedGatewayConfig> {
+        // Reconnects and coalesced updates may replace the object at a key.
+        let previous = self
+            .configs
+            .get(key)
+            .filter(|old| old.metadata.uid == config.metadata.uid)
+            .and_then(|_| self.runtime_configs.get(key))
+            .map(|runtime| &runtime.downstream_tls.ciphers);
+        Arc::new(ResolvedGatewayConfig::resolve_with_previous(config, previous))
     }
 }
 
@@ -318,7 +339,7 @@ impl EdgionGatewayConfigSnapshot {
 /// sizes, the upstream RemoteIp header, and the preflight policy are resolved
 /// while constructing the snapshot, never per request.
 static EDGION_GATEWAY_CONFIG_STORE: std::sync::LazyLock<ArcSwap<EdgionGatewayConfigSnapshot>> =
-    std::sync::LazyLock::new(|| ArcSwap::from_pointee(EdgionGatewayConfigSnapshot::empty()));
+    std::sync::LazyLock::new(|| ArcSwap::from_pointee(EdgionGatewayConfigSnapshot::default()));
 
 /// Serialize snapshot read-modify-write cycles and listener binding.
 ///
@@ -383,9 +404,10 @@ pub fn bind_gateway_config(name: Option<&str>) -> Arc<GatewayConfigHandle> {
 /// Atomicity is per EGC, not across resources or the raw-resource/admin view.
 fn publish_snapshot(
     configs: HashMap<String, Arc<EdgionGatewayConfig>>,
+    runtime_configs: HashMap<String, Arc<ResolvedGatewayConfig>>,
     bindings: &mut HashMap<String, Weak<GatewayConfigHandle>>,
 ) {
-    let snapshot = Arc::new(EdgionGatewayConfigSnapshot::new(configs));
+    let snapshot = Arc::new(EdgionGatewayConfigSnapshot::new(configs, runtime_configs));
     bindings.retain(|name, weak| {
         let Some(handle) = weak.upgrade() else {
             return false;
@@ -564,7 +586,12 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
         );
         let configs = data.clone();
         let outbound_tls_changed = recompute_global_config(&configs);
-        publish_snapshot(configs, &mut bindings);
+        let previous = EDGION_GATEWAY_CONFIG_STORE.load();
+        let runtime_configs = configs
+            .iter()
+            .map(|(key, config)| (key.clone(), previous.resolve_update(key, config)))
+            .collect();
+        publish_snapshot(configs, runtime_configs, &mut bindings);
         drop(bindings);
         if outbound_tls_changed {
             crate::link_sys::get_global_link_sys_store().rebuild_clients();
@@ -585,7 +612,9 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
             .map(|(key, value)| (key.clone(), Arc::clone(value)))
             .collect();
         let mut bindings = EDGION_GATEWAY_CONFIG_WRITE_LOCK.lock();
-        let mut configs = EDGION_GATEWAY_CONFIG_STORE.load_full().configs.clone();
+        let previous = EDGION_GATEWAY_CONFIG_STORE.load_full();
+        let mut configs = previous.configs.clone();
+        let mut runtime_configs = previous.runtime_configs.clone();
 
         if !add.is_empty() {
             tracing::info!(
@@ -595,6 +624,7 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
             );
             for (key, config) in add {
                 tracing::debug!(key = %key, name = %config.name_any(), "EdgionGatewayConfig added");
+                runtime_configs.insert(key.clone(), Arc::new(ResolvedGatewayConfig::resolve(&config)));
                 configs.insert(key, config);
             }
         }
@@ -607,6 +637,7 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
             );
             for (key, config) in update {
                 tracing::debug!(key = %key, name = %config.name_any(), "EdgionGatewayConfig updated");
+                runtime_configs.insert(key.clone(), previous.resolve_update(&key, &config));
                 if configs.insert(key.clone(), config).is_none() {
                     tracing::warn!(key = %key, "EdgionGatewayConfig update: key not found in store, inserting");
                 }
@@ -621,6 +652,7 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
             );
             for key in &remove {
                 tracing::debug!(key = %key, "EdgionGatewayConfig removed");
+                runtime_configs.remove(key);
                 if configs.remove(key).is_none() {
                     tracing::debug!(key = %key, "EdgionGatewayConfig remove: key not found in store");
                 }
@@ -631,7 +663,7 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
         // result is deterministic across instances and the delete path restores
         // the default once no config carries the field.
         let outbound_tls_changed = recompute_global_config(&configs);
-        publish_snapshot(configs, &mut bindings);
+        publish_snapshot(configs, runtime_configs, &mut bindings);
         drop(bindings);
         if outbound_tls_changed {
             crate::link_sys::get_global_link_sys_store().rebuild_clients();

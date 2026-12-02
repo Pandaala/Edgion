@@ -10,9 +10,9 @@ knowledge_type: intentional-design
 
 ## Conclusion
 
-`CompressEvent.events: HashMap<String, Vec<ResourceChange>>` (`edgion-gateway/src/conf_sync/cache_client/cache_data.rs`) accumulates one `Vec` element per event for a key inside the 100ms `BATCH_DEBOUNCE` window. A present key is classified with one `any()` scan. An add qualifies for every kind; an observed delete also qualifies for Service and EndpointSlice so that discovery recognizes a recreation. The per-key storage and scan cost are `O(event_count)` on the configuration path.
+`CompressEvent.events: HashMap<String, Vec<ResourceChange>>` (`edgion-gateway/src/conf_sync/cache_client/cache_data.rs`) accumulates one `Vec` element per event for a key inside the 100ms `BATCH_DEBOUNCE` window. A present key is classified with one `any()` scan. An add qualifies for every kind. An observed delete also qualifies for Service, EndpointSlice and EdgionGatewayConfig, so recreation retires prior discovery state or cipher history. The per-key storage and scan cost are `O(event_count)` on the configuration path.
 
-The original proposal to replace the history with a flag was closed won't-fix on 2026-05-21. Any future compact representation must also preserve observed discovery deletions.
+The original proposal to replace the history with a flag was closed won't-fix on 2026-05-21. Any future compact representation must also preserve the observed deletions used by these handlers.
 
 ## Core Rationale
 

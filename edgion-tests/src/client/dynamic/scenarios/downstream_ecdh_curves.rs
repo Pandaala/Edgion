@@ -129,6 +129,7 @@ async fn policy_handshake(ctx: &TestContext, host: &str, aes256: bool, tls13: bo
 #[derive(Clone, Copy)]
 enum PolicyGeneration {
     Minimum,
+    InvalidCipher,
     Override,
     Removed,
 }
@@ -141,7 +142,7 @@ impl TestSuite for PolicySuite {
         let generation = self.0;
         vec![TestCase::new(
             "negotiated_defaults",
-            "Minimum and exact cipher defaults, per-identity replacement and removal",
+            "Minimum and exact cipher defaults, invalid updates, per-identity replacement and removal",
             move |ctx| {
                 Box::pin(async move {
                     let start = Instant::now();
@@ -156,7 +157,10 @@ impl TestSuite for PolicySuite {
                             );
                             for aes256 in [false, true] {
                                 let expected = match generation {
-                                    PolicyGeneration::Minimum => local && !aes256,
+                                    PolicyGeneration::Minimum => local && aes256,
+                                    // The new minimum allows native TLS 1.2. Both
+                                    // identities still inherit the old AES256 list.
+                                    PolicyGeneration::InvalidCipher => aes256,
                                     PolicyGeneration::Override => aes256 == local,
                                     PolicyGeneration::Removed => true,
                                 };
@@ -182,6 +186,9 @@ impl TestSuite for PolicySuite {
 }
 fn policy() -> Box<dyn TestSuite> {
     Box::new(PolicySuite(PolicyGeneration::Minimum))
+}
+fn invalid_cipher() -> Box<dyn TestSuite> {
+    Box::new(PolicySuite(PolicyGeneration::InvalidCipher))
 }
 fn policy_override() -> Box<dyn TestSuite> {
     Box::new(PolicySuite(PolicyGeneration::Override))
@@ -259,6 +266,10 @@ static PHASES: &[PhaseSuite] = &[
         factory: policy,
     },
     PhaseSuite {
+        name: "invalid_cipher",
+        factory: invalid_cipher,
+    },
+    PhaseSuite {
         name: "override",
         factory: policy_override,
     },
@@ -314,7 +325,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.apply_dir("updates_grouped/removed").await?;
             ctx.wait_phase(SCENARIO, "removed", CONVERGENCE).await?;
             retained_http(&mut retained, 200).await?;
-            for phase in ["policy", "override", "policy_removed"] {
+            for phase in ["policy", "invalid_cipher", "override", "policy_removed"] {
                 ctx.apply_dir(&format!("updates_grouped/{phase}")).await?;
                 ctx.wait_phase(SCENARIO, phase, CONVERGENCE).await?;
                 retained_http(&mut retained, 200).await?;

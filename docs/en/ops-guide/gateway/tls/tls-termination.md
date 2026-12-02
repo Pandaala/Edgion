@@ -25,11 +25,13 @@ subsets retain their order, while `X25519` rejects the handshake. Cipher overrid
 never bypass this curve restriction. Without active FIPS policy, absent curves
 use backend defaults. Empty, duplicate or unsupported curve lists are invalid.
 
-Invalid effective cipher policy fails closed; it never falls back to broader
-suites. A valid local cipher override can mask an invalid inherited cipher list.
-Controller validation checks transport-safe syntax, while Gateway BoringSSL
-validates cipher expressions when applying the effective policy. Updates rejected
-before publication retain the previously admitted generation.
+The Gateway checks explicit EGC cipher expressions with BoringSSL when it receives
+the configuration. If an update is invalid, the Gateway logs the rejection and
+keeps the last valid cipher setting for that EGC. Other fields in the update take
+effect. Each Gateway keeps this history in memory. On first load, including after
+a restart, an invalid default rejects new handshakes that inherit it. A valid
+local EdgionTls override still applies. Controller `Accepted=True` alone does
+not verify that BoringSSL accepts the expression.
 
 New handshakes capture one EGC generation and apply effective settings before
 protocol negotiation. Established TLS connections keep their negotiated state.

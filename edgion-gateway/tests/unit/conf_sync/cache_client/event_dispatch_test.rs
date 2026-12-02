@@ -71,6 +71,36 @@ fn sync_observation_tracks_complete_batches_and_watch_lifetime() {
 }
 
 #[test]
+fn compressed_watch_recreation_resets_uidless_downstream_cipher_history() {
+    use crate::config::{bind_gateway_config, create_edgion_gateway_config_handler};
+    use crate::tls::downstream_policy::CipherPolicy;
+    let _guard = crate::backends::degrade_threshold::GLOBAL_STORE_TEST_LOCK.lock();
+    let cache = Arc::new(RwLock::new(CacheData::new()));
+    cache
+        .write()
+        .set_conf_processor_for_test(create_edgion_gateway_config_handler());
+    let handle = bind_gateway_config(Some("cipher-watch"));
+    let event = |change: &str, cipher: &str| {
+        serde_json::json!({
+            "type": change,
+            "data": {"metadata": {"name": "cipher-watch"}, "spec": {"downstreamTls": {"ciphers": [cipher]}}}
+        })
+    };
+    let dispatch = |events: Vec<serde_json::Value>, version| {
+        apply_generic_watch_payload(&cache, &serde_json::to_string(&events).unwrap(), version).unwrap();
+        assert!(CacheData::flush_compressed_events_for_test(&cache));
+    };
+    dispatch(vec![event("add", "HIGH")], 1);
+    dispatch(vec![event("update", "BAD-CIPHER")], 2);
+    assert!(
+        matches!(&handle.load().downstream_tls.ciphers, CipherPolicy::Explicit(value) if value.to_bytes() == b"HIGH")
+    );
+    dispatch(vec![event("delete", "HIGH"), event("update", "BAD-CIPHER")], 3);
+    assert!(matches!(handle.load().downstream_tls.ciphers, CipherPolicy::Reject(_)));
+    dispatch(vec![event("delete", "BAD-CIPHER")], 4);
+}
+
+#[test]
 fn compressed_watch_recreation_retires_uidless_discovery_sources() {
     use crate::backends::discovery::{
         create_ep_slice_handler, create_service_handler, HealthPolicyIdentity, ServiceDiscoveryCoordinator,

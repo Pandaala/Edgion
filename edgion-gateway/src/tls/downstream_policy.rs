@@ -16,16 +16,26 @@ pub(crate) enum CipherPolicy {
 
 impl CipherPolicy {
     pub(crate) fn compile(ciphers: Option<&[String]>) -> Self {
+        Self::compile_with(ciphers, |_| Ok(()))
+    }
+
+    fn compile_with(ciphers: Option<&[String]>, validate: impl FnOnce(&str) -> Result<(), &'static str>) -> Self {
         if let Err(reason) = validate_cipher_list(ciphers) {
             return Self::Reject(reason);
         }
         match ciphers {
             None => Self::Inherit,
             Some([]) => Self::BackendDefault,
-            Some(values) => match CString::new(values.join(":")) {
-                Ok(value) => Self::Explicit(value),
-                Err(_) => Self::Reject("ciphers must not contain NUL bytes"),
-            },
+            Some(values) => {
+                let expression = values.join(":");
+                if let Err(reason) = validate(&expression) {
+                    return Self::Reject(reason);
+                }
+                match CString::new(expression) {
+                    Ok(value) => Self::Explicit(value),
+                    Err(_) => Self::Reject("ciphers must not contain NUL bytes"),
+                }
+            }
         }
     }
 
@@ -70,10 +80,23 @@ pub(crate) struct DownstreamTlsPolicy {
 
 impl DownstreamTlsPolicy {
     pub(crate) fn compile(config: Option<&DownstreamTlsConfig>) -> Self {
+        let configured = config.and_then(|config| config.ciphers.as_deref());
+        // Both strict setters use the same BoringSSL parser. The scratch
+        // context only validates class defaults before publication.
+        #[cfg(feature = "boringssl")]
+        let ciphers = CipherPolicy::compile_with(configured, |expression| {
+            use boring::ssl::{SslContext, SslMethod};
+            SslContext::builder(SslMethod::tls())
+                .map_err(|_| "cipher validation context unavailable")?
+                .set_strict_cipher_list(expression)
+                .map_err(|_| "cipher config rejected")
+        });
+        #[cfg(not(feature = "boringssl"))]
+        let ciphers = CipherPolicy::compile(configured);
         Self {
             curves: CurvePolicy::compile(config.map_or(Ok(None), DownstreamTlsConfig::curves)),
             min_tls_version: config.and_then(|config| config.min_tls_version),
-            ciphers: CipherPolicy::compile(config.and_then(|config| config.ciphers.as_deref())),
+            ciphers,
         }
     }
 

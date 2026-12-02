@@ -13,7 +13,9 @@ minimum, shared cold `CipherPolicy`, and existing numeric `CurvePolicy`.
 `CompiledEdgionTls` uses the same cipher compiler. Absent ciphers inherit;
 explicit `[]` means backend defaults; a rendered CString or rejection remains
 immutable. Resources/Controller validate NUL and curve syntax without linking
-BoringSSL. The strict backend cipher setter validates effective expressions.
+BoringSSL. The Gateway checks EGC cipher expressions at publication and retains
+the same owner's last valid cipher setting on an invalid update. Without a valid
+predecessor, inherited handshakes fail closed. Local overrides take precedence.
 
 The early callback first selects the native, EdgionTls or exact frontend-mTLS
 overlay identity, then applies policy once through `apply_selected_downstream_policy`.
@@ -62,8 +64,9 @@ setter errors and actual TLS1.2/TLS1.3 negotiation over in-memory transports.
 native/EdgionTls SNI names, valid EGC updates, HTTP400 rejection of malformed
 updates with the previous generation retained, field removal, recovery and
 an established TLS connection. Test existence is not evidence of a live pass;
-fresh results belong to the implementation verification record. Malformed runtime
-generation rejection is covered by unit tests, not injected by the dynamic scenario.
+fresh results belong to the implementation verification record. Unit tests cover
+malformed curve generations that reach the Gateway. The dynamic scenario also
+exercises invalid EGC cipher expressions and recovery through real negotiation.
 
 Existing sessions do not renegotiate. The physical listener keeps its startup
 owner's EGC handle even when another class shares that socket. GatewayClass

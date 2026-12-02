@@ -68,7 +68,7 @@ fn make_config_with_l4_timeouts(name: &str, connect: &str, idle: &str) -> Edgion
 
 fn clear_store() {
     let mut bindings = EDGION_GATEWAY_CONFIG_WRITE_LOCK.lock();
-    publish_snapshot(HashMap::new(), &mut bindings);
+    publish_snapshot(HashMap::new(), HashMap::new(), &mut bindings);
 }
 
 #[test]
@@ -1563,10 +1563,10 @@ fn dns_invalid_winner_does_not_select_inline_or_another_egc() {
         other.spec.dns_resolver = Some(
             serde_json::from_value(serde_json::json!({"servers":["192.0.2.2"],"fallbackRefreshSeconds":30})).unwrap(),
         );
-        let snapshot = EdgionGatewayConfigSnapshot::new(HashMap::from([
-            ("a".into(), Arc::new(first.clone())),
-            ("b".into(), Arc::new(other)),
-        ]));
+        let snapshot = EdgionGatewayConfigSnapshot::new(
+            HashMap::from([("a".into(), Arc::new(first.clone())), ("b".into(), Arc::new(other))]),
+            HashMap::new(),
+        );
         let selected = snapshot.dns_resolver_default.unwrap();
         assert!(selected.candidate().is_none(), "{case}");
         assert_eq!(selected.cache_policy().fallback_ttl(), Duration::from_secs(17));
@@ -1735,9 +1735,56 @@ fn downstream_defaults_publish_atomically_and_restore_after_deletion() {
     assert_eq!(retained.downstream_tls.min_tls_version, Some(TlsVersion::Tls12));
     assert!(matches!(retained.downstream_tls.ciphers, CipherPolicy::Explicit(_)));
     assert_eq!(handle.load().downstream_tls.min_tls_version, Some(TlsVersion::Tls13));
-    assert!(matches!(handle.load().downstream_tls.ciphers, CipherPolicy::Reject(_)));
+    assert!(
+        matches!(&handle.load().downstream_tls.ciphers, CipherPolicy::Explicit(value) if value.to_bytes() == b"HIGH")
+    );
     handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from(["tls-defaults".into()]));
     assert!(handle.load().downstream_tls.min_tls_version.is_none());
     assert!(matches!(handle.load().downstream_tls.ciphers, CipherPolicy::Inherit));
+    clear_store();
+}
+
+#[cfg(feature = "boringssl")]
+#[test]
+fn downstream_cipher_retention_follows_live_owner_across_relist_and_recreation() {
+    use edgion_resources::resources::downstream_tls::DownstreamTlsConfig;
+    let _guard = TEST_MUTEX.lock();
+    clear_store();
+    let handler = EdgionGatewayConfigHandler;
+    let handle = bind_gateway_config(Some("cipher-owner"));
+    let config = |uid: &str, ciphers: Option<&[&str]>| {
+        let mut config = make_config("cipher-owner");
+        config.metadata.uid = Some(uid.into());
+        config.spec.downstream_tls = Some(DownstreamTlsConfig {
+            ciphers: ciphers.map(|names| names.iter().map(|name| (*name).into()).collect()),
+            ..Default::default()
+        });
+        HashMap::from([("cipher-owner".into(), Arc::new(config))])
+    };
+    let typo = Some(["HIGH", "NOT-A-CIPHER"].as_slice());
+    for ciphers in [None, Some([].as_slice()), Some(["HIGH"].as_slice())] {
+        handler.full_set(&config("first", ciphers));
+        handler.full_set(&config("first", typo));
+        handler.partial_update(HashMap::new(), config("first", typo), HashSet::new());
+        match ciphers {
+            None => assert!(matches!(handle.load().downstream_tls.ciphers, CipherPolicy::Inherit)),
+            Some([]) => assert!(matches!(
+                handle.load().downstream_tls.ciphers,
+                CipherPolicy::BackendDefault
+            )),
+            _ => assert!(
+                matches!(&handle.load().downstream_tls.ciphers, CipherPolicy::Explicit(value) if value.to_bytes() == b"HIGH")
+            ),
+        }
+    }
+    handler.full_set(&config("replacement", typo));
+    assert!(matches!(handle.load().downstream_tls.ciphers, CipherPolicy::Reject(_)));
+    handler.full_set(&config("replacement", Some(&[])));
+    handler.partial_update(config("replacement", typo), HashMap::new(), HashSet::new());
+    assert!(matches!(handle.load().downstream_tls.ciphers, CipherPolicy::Reject(_)));
+    handler.full_set(&config("replacement", None));
+    handler.full_set(&HashMap::new());
+    handler.full_set(&config("replacement", typo));
+    assert!(matches!(handle.load().downstream_tls.ciphers, CipherPolicy::Reject(_)));
     clear_store();
 }

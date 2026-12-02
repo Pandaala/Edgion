@@ -199,14 +199,17 @@ impl<T: ResourceMeta> CacheData<T> {
         let mut update = HashMap::new();
         let mut remove = HashSet::new();
 
-        // Controller runtime creates arrive as updates. Discovery needs a witnessed
-        // delete to retire the old source even if the replacement has no UID.
-        let discovery_source = matches!(T::resource_kind(), ResourceKind::Service | ResourceKind::EndpointSlice);
+        // Controller runtime creates arrive as updates. Preserve recreation for
+        // handlers that carry discovery state or cipher policy across updates.
+        let reset_on_delete = matches!(
+            T::resource_kind(),
+            ResourceKind::Service | ResourceKind::EndpointSlice | ResourceKind::EdgionGatewayConfig
+        );
         for (key, events) in event_infos {
             if let Some(resource) = cache.data.get(&key).cloned() {
                 let is_add = events.iter().any(|event| {
                     matches!(event, ResourceChange::InitAdd | ResourceChange::EventAdd)
-                        || (discovery_source && *event == ResourceChange::EventDelete)
+                        || (reset_on_delete && *event == ResourceChange::EventDelete)
                 });
 
                 if is_add {

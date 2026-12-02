@@ -11,6 +11,30 @@ knowledge_type: regression-guards
 
 ## Current boundary
 
+**new-01 (EGC cipher update).** The Controller checks transport-safe syntax.
+The Gateway tests each explicit EGC cipher expression on a scratch BoringSSL
+context before publishing it. The context and connection strict setters use
+the same backend parser. A failed update logs a configuration error and keeps
+only the previous effective cipher setting, including inheritance or explicit
+backend defaults. Minimum version, curves and other fields advance normally.
+Full snapshots and incremental updates can use the predecessor at the same key
+and UID (including UID-less resources). Explicit adds, delivered removal, a different
+UID and process startup begin without cipher history. The compressed Watch path
+dispatches delete followed by update as an add. A full relist without a delivered
+removal cannot distinguish a UID-less recreation from an update at the same key.
+A bad first setting seals
+rejection for identities that inherit it. A later valid update replaces it.
+Local EdgionTls cipher expressions retain their existing strict handshake check.
+
+The EGC publication tests cover predecessor identity, repeated rejection and
+the absent/empty distinction. In the new-01 verification run, the
+`DownstreamEcdhCurves` dynamic scenario failed at the invalid update on the
+previous Gateway binary and passed on the fixed binary. After the invalid update,
+both identities negotiated the previous TLS 1.2 suite. The lower minimum enabled
+TLS 1.2 for the native identity. A valid correction changed the native suite, and the
+established connection continued serving. Revisit the publication check if
+the two BoringSSL setters acquire different semantics.
+
 Cipher policy is now resolved and applied once in `select_certificate_callback`,
 after selecting the serving identity and before protocol negotiation. EGC defaults
 and EdgionTls overrides share `CipherPolicy` preparation and the strict backend setter.
