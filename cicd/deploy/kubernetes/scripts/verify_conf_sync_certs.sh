@@ -760,13 +760,13 @@ p2_2() {  # gateway picks up rotated client leaf
   # a startup reconciliation log or a healthy stream using the old leaf can
   # appear before the replacement is installed for future dials.
   local leaf="${TMPDIR_WORK}/p2-2-client.crt" expected pods pod deadline
-  secret_field "$LEAF_SECRET" client.crt > "$leaf"
-  if ! expected="$(cert_notafter "$leaf" | python3 -c 'import ssl, sys; print(ssl.cert_time_to_seconds(sys.stdin.read().strip()))' 2>/dev/null)"; then
-    record P2.2 FAIL "could not read the current client certificate expiry from the leaf Secret"
-    return
-  fi
   deadline=$((SECONDS + 120))
   while (( SECONDS < deadline )); do
+    secret_field "$LEAF_SECRET" client.crt > "$leaf"
+    if ! expected="$(cert_notafter "$leaf" | python3 -c 'import ssl, sys; print(ssl.cert_time_to_seconds(sys.stdin.read().strip()))' 2>/dev/null)"; then
+      sleep 5
+      continue
+    fi
     pods="$(gw_pods)" || pods=""
     if [[ -n "$pods" ]]; then
       local all_match=1
@@ -777,14 +777,14 @@ p2_2() {  # gateway picks up rotated client leaf
           break
         fi
       done <<< "$pods"
-      if (( all_match )); then
+      if (( all_match )) && secret_field "$LEAF_SECRET" client.crt | cmp -s "$leaf" -; then
         record P2.2 PASS "every Gateway reports the current client certificate expiry (${expected})"
         return
       fi
     fi
     sleep 5
   done
-  record P2.2 FAIL "did not observe client expiry ${expected} on every Gateway through the pod metrics proxy within 120s"
+  record P2.2 FAIL "did not observe every Gateway reporting the current client certificate expiry within 120s"
 }
 
 p2_3() {  # scheduled window semantics

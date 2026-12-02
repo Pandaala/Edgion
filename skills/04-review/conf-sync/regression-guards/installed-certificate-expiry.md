@@ -91,9 +91,13 @@ installed expiry on every pod.
 
 The [shell regression test](../../../../cicd/checks/tests/conf_sync_renewal_verifier_test.sh)
 passed with simulated Secret reads and pod metrics for missing rotation evidence,
-a witnessed renewal, a Gateway restart, and one stale replica. P2.2 samples one
-target expiry. Convergence across further Secret updates during the scrape is
-tracked separately as `conf-sync-verify-renewal-across-generations`.
+a witnessed renewal, a Gateway restart, and one stale replica.
+For `conf-sync-verify-renewal-across-generations`, P2.2 refreshes the target
+leaf each polling round and confirms identical Secret certificate bytes after
+all pod samples match. A slow replica can skip an intermediate generation.
+The regression also covers a successor with an earlier expiry and a Secret
+change during a matching scrape. Pod metrics distinguish expiries only;
+certificates with equal expiries cannot be distinguished on the pod side.
 
 At the 2026-10-05 checkpoint, `edgion-gateway/tests/conf_sync_cert_expiry.rs` drove production initialization,
 TLS reload and the real in-process metrics router through stalled reload, mismatched
