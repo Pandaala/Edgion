@@ -407,6 +407,7 @@ conf_sync_security:
 **原地续签 Gateway 客户端证书。** 当前 Gateway 的 `ca` 文件中，第一个 PEM 块必须是直接签发新客户端叶证书的 CA 证书。该 CA 的主体名称须与叶证书的签发者名称匹配，且其公钥须能验证叶证书的签名。若首块是中间 CA 的上级根证书，或直接签发者排在证书包后面，校验都会失败。满足条件时，将当前路径下的 `cert` 和 `key` 替换为已生效的新证书和匹配私钥。健康的 Watch 流继续使用已有连接，新建 TLS 连接会使用校验通过的新证书。
 
 刷新失败时，Gateway 将 `edgion_system_error_state{component="conf_sync_client",reason="cert_reload_invalid"}` 置为 `1`。文件监听器刷新失败时还会记录 `conf_sync client cert reload rejected; keeping previous identity`。此时已有 Watch 仍可能正常，重连也可在旧叶证书过期前使用缓存身份。若新证书持续被拒绝，旧证书过期后就无法新建连接。
+每五分钟的巡检会重试失败的刷新，包括新建连接时首次发现的错误。文件恢复可用后，即使修改时间和大小都没变，刷新成功也会清零该指标。
 
 **客户端与服务端使用不同签发方。** 如果 CA A 签发 Gateway 客户端证书，而 Gateway 的 `ca` 文件只包含用于验证 Controller 的 CA B，请在旧叶证书过期前完成以下步骤。
 

@@ -23,6 +23,22 @@ tonic reconnects to the same address. A successful credential refresh leaves
 active Watch and metadata streams open. The Controller's file watcher and its
 trust-generation handling remain separate. Its auto-CA mode uses identity sync.
 
+### Gateway withdrawal of Controller trust
+
+For `conf-sync-retire-withdrawn-controller-trust`, the accepted policy is to
+authenticate the Controller at the physical TLS handshake. When a valid refresh
+removes a CA, `ClientTls::for_dial` supplies the updated trust configuration to
+subsequent dials. An established HTTP/2 connection can still deliver Watch
+updates and carry new RPCs until it closes, even if the removed CA was its
+peer's only trust anchor. This preserves live configuration sync across changes
+to the local trust bundle.
+
+The same policy applies to a failover candidate that completed its handshake
+before withdrawal. `ChannelManager::commit` can install that connection after
+withdrawal if the installed channel and address-selection revision still match.
+Revisit this decision if Gateway-local withdrawal must take effect on live
+sessions or if promotion requires a fresh authentication decision.
+
 ## Rationale and evidence
 
 The 2026-09-04 decision accepted a missed metadata-only-indistinguishable update
@@ -36,8 +52,12 @@ different misses even when the mount's metadata changed:
 - The watcher attempted B before its validity window, retained A on failure and
   nevertheless marked B as processed. Later checks skipped the now-valid B.
 
-The Gateway reconciles after registering watches. After rejection it retries on
-the five-minute tick even when the observed signature remains unchanged. The
+The Gateway reconciles after registering watches. The five-minute tick retries
+an unchanged signature when the latest credential refresh failed. The watcher
+and each physical dial update this per-client state under the same refresh lock.
+A dial that uses cached credentials still records the failed file refresh.
+A successful refresh from either path clears the retry state and the error gauge.
+Same-signature directory events do not trigger these retries. The
 physical dial checks again even if B has the same metadata as A.
 `ClientTls` compares a digest of the three length-prefixed inputs to reuse its
 installed TLS configuration when the bytes match, and checks the leaf's time
@@ -75,3 +95,8 @@ did not run a live Kubernetes deployment.
 - `conf-sync-cert-watch-content-signature` (2026-09-04): retained metadata filtering.
 - `conf-sync-client-cert-watcher-baseline`: corrected startup reconciliation and
   retry of temporarily invalid credentials. Ordinary renewal preserves healthy streams.
+- `conf-sync-retry-dial-detected-cert-errors`: a watcher-local retry flag missed
+  dial-only failures. The real mTLS rotation test covers an unreadable key,
+  successful cached handshake, same-signature restoration and gauge recovery on
+  the original stream. The watcher wakeup test covers directory noise while a
+  retry is pending.

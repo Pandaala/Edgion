@@ -452,6 +452,10 @@ impl ConfigSyncClient {
             .await
     }
 
+    pub(super) fn tls_refresh_failed(&self) -> bool {
+        self.client_tls.as_ref().is_some_and(|tls| tls.last_refresh_failed())
+    }
+
     /// Get a reference to the `ConfigClient`.
     pub fn get_config_client(&self) -> Arc<ConfigClient> {
         self.config_client.clone()

@@ -108,6 +108,7 @@ pub(super) struct ClientTls {
     // Serialize reads as well as publication: a slow older read must never
     // reinstall an older identity after a newer refresh has completed.
     refresh_lock: Mutex<()>,
+    last_refresh_failed: AtomicBool,
 }
 
 impl ClientTls {
@@ -121,11 +122,16 @@ impl ClientTls {
             paths,
             installed: ArcSwap::from_pointee(identity),
             refresh_lock: Mutex::new(()),
+            last_refresh_failed: AtomicBool::new(false),
         })
     }
 
     pub(super) fn validity(&self) -> LeafValidity {
         self.installed.load().validity
+    }
+
+    pub(super) fn last_refresh_failed(&self) -> bool {
+        self.last_refresh_failed.load(Ordering::Relaxed)
     }
 
     async fn read_current(&self) -> Result<Arc<Identity>> {
@@ -146,6 +152,7 @@ impl ClientTls {
     async fn refresh_identity(&self) -> Result<Arc<Identity>> {
         let _guard = self.refresh_lock.lock().await;
         let result = self.read_current().await;
+        self.last_refresh_failed.store(result.is_err(), Ordering::Relaxed);
         if result.is_ok() {
             clear_system_error(components::CONF_SYNC_CLIENT, reasons::CERT_RELOAD_INVALID);
         } else {

@@ -423,6 +423,9 @@ If refresh fails, the Gateway sets
 A rejected watcher refresh also logs `conf_sync client cert reload rejected; keeping previous identity`.
 An existing Watch can stay healthy, and a reconnect can still use the cached
 leaf until it expires. After expiry, a new connection fails while the replacement is rejected.
+The five-minute check retries a failed refresh, including one first detected on
+a new connection. Once the files are usable again, a successful refresh clears
+the gauge even if the files have the same modification times and sizes.
 
 **Separate issuers.** If CA A signs Gateway client certificates and the Gateway's
 `ca` file contains only CA B for verifying the Controller, renew before the old leaf expires:

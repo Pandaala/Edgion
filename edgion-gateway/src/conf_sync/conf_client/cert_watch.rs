@@ -38,6 +38,18 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 /// kubelet remount race (spec §6 T4).
 const RESTAT_INTERVAL: Duration = Duration::from_secs(300);
 
+#[derive(Clone, Copy)]
+enum Wakeup {
+    DirectoryEvent,
+    Periodic,
+}
+
+impl Wakeup {
+    fn should_reload(self, signature_changed: bool, last_refresh_failed: bool) -> bool {
+        signature_changed || (matches!(self, Self::Periodic) && last_refresh_failed)
+    }
+}
+
 /// The three file paths backing the active conf_sync client TLS identity.
 #[derive(Debug, Clone)]
 pub struct CertPaths {
@@ -142,13 +154,13 @@ pub fn spawn_client_cert_watcher(client: Arc<ConfigSyncClient>, paths: CertPaths
         // A mount may have rotated after the client loaded its initial identity.
         // Reconcile once after registering the watches, even on a quiet mount.
         let mut last_sig = stat_signature(&watched).ok();
-        let mut retry = !do_reload(&client).await;
+        do_reload(&client).await;
         let mut restat = tokio::time::interval(RESTAT_INTERVAL);
         restat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         restat.tick().await;
 
         loop {
-            let periodic = tokio::select! {
+            let wakeup = tokio::select! {
                 _ = shutdown.cancelled() => break,
                 ev = rx.recv() => {
                     // Unreachable-but-harmless: `_tx_keepalive` above keeps a sender
@@ -159,15 +171,15 @@ pub fn spawn_client_cert_watcher(client: Arc<ConfigSyncClient>, paths: CertPaths
                     // 2s debounce: coalesce the burst from an atomic Secret swap.
                     tokio::time::sleep(DEBOUNCE).await;
                     while rx.try_recv().is_ok() {}
-                    false
+                    Wakeup::DirectoryEvent
                 }
-                _ = restat.tick() => true,
+                _ = restat.tick() => Wakeup::Periodic,
             };
             let signature = stat_signature(&watched).ok();
             // Directory noise cannot accelerate retries of a rejected version.
-            if signature != last_sig || (periodic && retry) {
+            if wakeup.should_reload(signature != last_sig, client.tls_refresh_failed()) {
                 last_sig = signature;
-                retry = !do_reload(&client).await;
+                do_reload(&client).await;
             }
         }
     });
@@ -175,7 +187,7 @@ pub fn spawn_client_cert_watcher(client: Arc<ConfigSyncClient>, paths: CertPaths
 
 /// Run one reload attempt; log INFO on success, WARN + mark the system error on
 /// failure (keeping the current channel).
-async fn do_reload(client: &ConfigSyncClient) -> bool {
+async fn do_reload(client: &ConfigSyncClient) {
     match client.reload_client_tls().await {
         Ok(()) => {
             tracing::info!(
@@ -183,7 +195,6 @@ async fn do_reload(client: &ConfigSyncClient) -> bool {
                 event = "conf_sync_cert_reloaded",
                 "conf_sync client cert reloaded from disk"
             );
-            true
         }
         Err(e) => {
             tracing::warn!(
@@ -191,7 +202,6 @@ async fn do_reload(client: &ConfigSyncClient) -> bool {
                 error = %e,
                 "conf_sync client cert reload rejected; keeping previous identity"
             );
-            false
         }
     }
 }

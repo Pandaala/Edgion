@@ -44,6 +44,16 @@ async fn reload_decision_validates_before_applying() {
 }
 
 #[test]
+fn unchanged_signature_retries_only_on_periodic_wakeup_after_failure() {
+    for refresh_failed in [true, false] {
+        assert!(!Wakeup::DirectoryEvent.should_reload(false, refresh_failed));
+        assert_eq!(Wakeup::Periodic.should_reload(false, refresh_failed), refresh_failed);
+        assert!(Wakeup::DirectoryEvent.should_reload(true, refresh_failed));
+        assert!(Wakeup::Periodic.should_reload(true, refresh_failed));
+    }
+}
+
+#[test]
 fn restat_detects_mtime_or_len_change() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("f");

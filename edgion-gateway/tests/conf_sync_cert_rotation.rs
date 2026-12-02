@@ -9,12 +9,11 @@ use std::time::Duration;
 use edgion_common::conf_sync::config::{ConfSyncSecurityConfig, ConfSyncTlsConfig};
 use edgion_common::conf_sync::proto::config_sync_server::{ConfigSync, ConfigSyncServer};
 use edgion_common::conf_sync::proto::*;
-use edgion_common::observe::system_metrics::{names, reasons};
 use edgion_gateway::conf_sync::conf_client::cert_watch::{spawn_client_cert_watcher, CertPaths};
 use edgion_gateway::conf_sync::conf_client::{current_reload_generation, ConfigSyncClient};
 use edgion_resources::rate_limit_local_config::get_gateway_instance_count;
 use futures::TryStreamExt;
-use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+use metrics_exporter_prometheus::PrometheusBuilder;
 use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa, Issuer, KeyPair};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -153,9 +152,15 @@ fn watch_files(client: &Arc<ConfigSyncClient>, tls: &ConfSyncTlsConfig) -> Cance
 #[tokio::test]
 async fn regular_renewal_preserves_watch_and_every_real_dial_selects_current_material() {
     rustls::crypto::ring::default_provider().install_default().unwrap();
-    let recorder = DebuggingRecorder::new();
-    let metrics = recorder.snapshotter();
-    recorder.install().unwrap();
+    let recorder = PrometheusBuilder::new().build_recorder();
+    let metrics = recorder.handle();
+    metrics::set_global_recorder(recorder).unwrap();
+    let reload_gauge_is = |expected: u8| {
+        let sample = format!(
+            r#"edgion_system_error_state{{component="conf_sync_client",reason="cert_reload_invalid"}} {expected}"#
+        );
+        metrics.render().lines().any(|line| line == sample)
+    };
     let now = OffsetDateTime::now_utc();
     let start = now - time::Duration::days(1);
     let mut ca_params = CertificateParams::default();
@@ -175,6 +180,11 @@ async fn regular_renewal_preserves_watch_and_every_real_dial_selects_current_mat
         ca: dir.path().join("ca.pem").to_str().unwrap().into(),
         skip_tls: false,
     };
+    // Renaming the symlink target later makes the key unreadable even as root,
+    // without generating a rename notification in the watched directory.
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("active.key");
+    std::os::unix::fs::symlink(&key, tls.key_path()).unwrap();
     std::fs::write(tls.ca_path(), ca.pem()).unwrap();
     original.write(&tls);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -266,17 +276,7 @@ async fn regular_renewal_preserves_watch_and_every_real_dial_selects_current_mat
     let quiet = Leaf::issue(&issuer, not_before, now + time::Duration::days(50));
     quiet.write(&tls);
     let shutdown = watch_files(&idle, &tls);
-    wait_until(|| {
-        metrics.snapshot().into_vec().iter().any(|(key, _, _, value)| {
-            key.key().name() == names::SYSTEM_ERROR_STATE
-                && key
-                    .key()
-                    .labels()
-                    .any(|label| label.key() == "reason" && label.value() == reasons::CERT_RELOAD_INVALID)
-                && matches!(value, DebugValue::Gauge(level) if **level == 1.0)
-        })
-    })
-    .await;
+    wait_until(|| reload_gauge_is(1)).await;
     assert_eq!(idle.installed_cert_validity().unwrap().not_after, future.not_after);
     wait_until(|| OffsetDateTime::now_utc() >= not_before).await;
     assert_eq!(idle.installed_cert_validity().unwrap().not_after, future.not_after);
@@ -285,6 +285,33 @@ async fn regular_renewal_preserves_watch_and_every_real_dial_selects_current_mat
     tokio::time::resume();
     wait_until(|| idle.installed_cert_validity().unwrap().not_after == quiet.not_after).await;
     assert!(matches!(sockets.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    assert!(reload_gauge_is(0));
+
+    // The watcher has reconciled successfully. Only the first physical dial
+    // encounters the missing key and authenticates with its cached identity.
+    let original_meta = std::fs::metadata(&key).unwrap();
+    let saved = keys.path().join("saved.key");
+    std::fs::rename(&key, &saved).unwrap();
+    assert_peer_identity(&idle, &quiet).await;
+    let _socket = take_only_socket(&mut sockets);
+    assert!(reload_gauge_is(1));
+    let session = tokio::spawn(idle.clone().run_leader_session());
+    let watch = tokio::time::timeout(DEADLINE, opened.recv()).await.unwrap().unwrap();
+    send_on_watch(&watch, 4).await;
+    std::fs::rename(saved, &key).unwrap();
+    let restored = std::fs::metadata(&key).unwrap();
+    assert_eq!(restored.len(), original_meta.len());
+    assert_eq!(restored.modified().unwrap(), original_meta.modified().unwrap());
+
+    assert!(reload_gauge_is(1));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(300)).await;
+    tokio::time::resume();
+    wait_until(|| reload_gauge_is(0)).await;
+    send_on_watch(&watch, 5).await;
+    assert!(matches!(opened.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    assert!(matches!(sockets.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    session.abort();
     shutdown.cancel();
     server.abort();
 }
