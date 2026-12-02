@@ -211,7 +211,11 @@ a reconnect to the same Controller address, reads the certificate, key and CA
 from the active paths. A valid replacement is used on that connection even if
 the filesystem watcher missed the update. If the replacement is incomplete or
 not yet valid, the Gateway can use its previously validated identity while it
-is still valid. The next connection checks the files again.
+is still valid. The next connection checks the files again. In-place renewal
+requires the first PEM block in the active `ca` file to be the direct issuer
+of the renewed client leaf. If that file trusts only a separate Controller CA,
+stage the renewed credentials and restart Gateways one replica at a time.
+See [Certificate Rotation](../infrastructure/mtls.md#certificate-rotation) for the per-replica check.
 
 ### System CA bundle (startup prerequisite)
 

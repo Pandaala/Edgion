@@ -382,8 +382,12 @@ the selected entry or changing its paths requires a restart.
   reads the configured certificate, key and CA. This includes redialing the same
   Controller and probing a failover address. Opening another RPC on an existing
   HTTP/2 connection reuses the identity authenticated at its original handshake.
-- **Invalid replacements.** A dial checks leaf validity, chain and key match
-  before adopting a replacement. A previously validated identity can still be
+- **Invalid replacements.** A refresh checks leaf validity and key match and
+  requires the first PEM block in `ca` to be the direct issuer certificate
+  of the client leaf (issuer DN and signature). Startup permits separate client
+  and server issuers. When `ca` contains only the server CA in that deployment,
+  follow the [rolling Gateway renewal procedure](../../../docs/en/ops-guide/infrastructure/mtls.md#certificate-rotation).
+  A previously installed identity can still be
   used within its validity window. Without usable credentials the dial fails.
   The next dial checks again, so a new leaf delivered before its validity window
   can be used after it becomes valid without another write to the mount.

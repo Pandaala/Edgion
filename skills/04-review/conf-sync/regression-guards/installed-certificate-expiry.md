@@ -64,8 +64,12 @@ The common client validity parser selects the first `CERTIFICATE` PEM block.
 PEM decoder failures use fixed diagnostics rather than input-derived markers.
 At Gateway startup this allows leading unrelated PEM blocks and uses the
 configured trust roots to authenticate the Controller. The Controller verifies
-the offered client chain, which may have a different issuer. Replacements pass
-the existing stricter shared identity validator described below.
+the offered client chain, which may have a different issuer. On refresh,
+`validate_identity` verifies the leaf issuer DN and signature directly against
+the first CA PEM block. With a client leaf from A and only server CA B in the
+Gateway trust file, a renewed A-signed leaf is rejected. The installed expiry
+still describes the old leaf. The [rolling renewal procedure](../../../../docs/en/ops-guide/infrastructure/mtls.md#certificate-rotation)
+therefore checks the staged leaf and a successful post-restart List on each replica.
 
 ARCH-075 narrows the shared reload/provision gate to require CERTIFICATE labels
 on the first decoded leaf and CA PEM blocks. A relabeled certificate prefix must
@@ -120,4 +124,9 @@ plaintext can acquire a client expiry series.
 ## Resolution references
 
 - `conf-sync-client-expiry-watch-installed-identity` — installed identity reporting, 2026-10-05.
+- `conf-sync-document-split-issuer-client-renewal` — corrected the operator procedure.
+  The Gateway `client_tls` unit tests cover split-issuer startup and expired fallback;
+  the shared validator tests cover wrong-CA rejection. These exercise local
+  selection and validation. Revisit the procedure if startup or refresh changes
+  how it selects the client issuer.
 - `D0018` — campaign pointer to the original installed-identity investigation.

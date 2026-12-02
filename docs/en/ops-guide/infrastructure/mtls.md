@@ -410,11 +410,34 @@ monitoring.
 
 ### Certificate Rotation
 
-For a routine Gateway client renewal, replace the files at the active paths.
-Healthy Watch streams continue using their established TLS connection. The
-next TLS connection uses the validated replacement, including a reconnect to
-the same Controller. Changing the Controller trust root revokes connections
-authenticated under the old root.
+**In-place Gateway client renewal.** The first PEM block in the active Gateway
+`ca` file must be the CA certificate that directly signed the renewed client
+leaf. Its subject must match the leaf's issuer and its public key must verify
+the signature. A root above an intermediate, or the issuer later in the bundle,
+does not satisfy this check. When this condition holds, replace the active
+`cert` and matching `key` with a currently valid pair. Healthy Watch streams
+stay open. New TLS connections use the replacement after validation.
+
+If refresh fails, the Gateway sets
+`edgion_system_error_state{component="conf_sync_client",reason="cert_reload_invalid"}` to `1`.
+A rejected watcher refresh also logs `conf_sync client cert reload rejected; keeping previous identity`.
+An existing Watch can stay healthy, and a reconnect can still use the cached
+leaf until it expires. After expiry, a new connection fails while the replacement is rejected.
+
+**Separate issuers.** If CA A signs Gateway client certificates and the Gateway's
+`ca` file contains only CA B for verifying the Controller, renew before the old leaf expires:
+
+1. Stage the renewed A-signed client chain and matching key at the active paths.
+   Check that each replica sees the renewed leaf (compare its SHA-256 fingerprint)
+   and that its `ca` file still contains B. The Controller must trust the client chain from A.
+2. Restart one Gateway replica. At startup it loads the staged client identity and
+   uses B to authenticate the Controller. The Controller verifies the offered client chain.
+3. In that replica's **post-restart** logs, confirm mTLS is enabled and look for
+   `List completed, starting watch` from a synchronized resource kind. This successful
+   RPC on the new process verifies a fresh authenticated connection. Continue with
+   the next replica only after this check passes.
+
+Changing the Controller trust root revokes connections authenticated under the old root.
 
 To stage two named sets for a switch with rollback:
 

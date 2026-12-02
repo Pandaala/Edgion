@@ -404,8 +404,16 @@ conf_sync_security:
 
 ### 证书轮换
 
-Gateway 客户端证书正常续期时，替换当前路径下的文件即可。健康的 Watch 流继续使用已有
-TLS 连接。下一次新建 TLS 连接时会使用校验通过的新证书，重连同一个 Controller 时也一样。
+**原地续签 Gateway 客户端证书。** 当前 Gateway 的 `ca` 文件中，第一个 PEM 块必须是直接签发新客户端叶证书的 CA 证书。该 CA 的主体名称须与叶证书的签发者名称匹配，且其公钥须能验证叶证书的签名。若首块是中间 CA 的上级根证书，或直接签发者排在证书包后面，校验都会失败。满足条件时，将当前路径下的 `cert` 和 `key` 替换为已生效的新证书和匹配私钥。健康的 Watch 流继续使用已有连接，新建 TLS 连接会使用校验通过的新证书。
+
+刷新失败时，Gateway 将 `edgion_system_error_state{component="conf_sync_client",reason="cert_reload_invalid"}` 置为 `1`。文件监听器刷新失败时还会记录 `conf_sync client cert reload rejected; keeping previous identity`。此时已有 Watch 仍可能正常，重连也可在旧叶证书过期前使用缓存身份。若新证书持续被拒绝，旧证书过期后就无法新建连接。
+
+**客户端与服务端使用不同签发方。** 如果 CA A 签发 Gateway 客户端证书，而 Gateway 的 `ca` 文件只包含用于验证 Controller 的 CA B，请在旧叶证书过期前完成以下步骤。
+
+1. 将 A 续签的客户端证书链和匹配私钥放到当前配置的路径。逐副本比对叶证书的 SHA-256 指纹，确认每个副本都能读到新证书，且 `ca` 文件仍包含 B。Controller 必须信任 A 签发的客户端证书链。
+2. 先重启一个 Gateway 副本。新进程在启动时加载已就位的客户端身份，用 B 验证 Controller；Controller 验证 Gateway 提供的客户端证书链。
+3. 查看**该副本本次启动后**的日志，确认已启用 mTLS，并找到某个同步资源类型的 `List completed, starting watch`。这条日志表示新进程已通过新建的双向认证连接成功获取配置。确认后再重启下一个副本。
+
 Controller 更换信任根时会撤销使用旧根认证的连接。
 
 如果要预置两套命名证书，切换后仍可回滚：
