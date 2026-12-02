@@ -178,18 +178,26 @@ impl OutboundHealth {
         else {
             return self.snapshot.load_full();
         };
-        let section = get_roundrobin_store().ready_section_for_port(service_key, *port);
-        let snapshot = self.snapshot.load_full();
-        if same_section(&section, &snapshot.section) {
-            return snapshot;
-        }
-        self.rebuild(section, scheme)
+        self.service_snapshot(scheme, || {
+            get_roundrobin_store().ready_section_for_port(service_key, *port)
+        })
     }
 
-    /// Cold path: rebuild destinations for a newly published section,
-    /// carrying over state of endpoints that are still present.
-    fn rebuild(&self, section: Option<Arc<ResolvedServiceSection>>, scheme: &str) -> Arc<DestSnapshot> {
+    fn service_snapshot(
+        &self,
+        scheme: &str,
+        mut ready_section: impl FnMut() -> Option<Arc<ResolvedServiceSection>>,
+    ) -> Arc<DestSnapshot> {
+        {
+            let observed = ready_section();
+            let snapshot = self.snapshot.load_full();
+            if same_section(&observed, &snapshot.section) {
+                return snapshot;
+            }
+        }
         let _guard = self.rebuild_lock.lock();
+        // Another caller may have published a newer snapshot since the first read.
+        let section = ready_section();
         let previous = self.snapshot.load_full();
         if same_section(&section, &previous.section) {
             return previous;
@@ -278,7 +286,7 @@ impl OutboundHealth {
             return;
         }
         let _guard = self.eject_lock.lock();
-        let snapshot = self.snapshot.load_full();
+        let snapshot = self.current();
         let total = snapshot.dests.len().max(1);
         let maximum = ((total as u64 * u64::from(percent) / 100) as usize).max(1);
         let open = snapshot

@@ -911,7 +911,7 @@ Webhook 连接器（以及共用同一个 `ExternalHttpConnection` 的 ForwardAu
 
 健康状态**按目的地**跟踪：`Service` / `ServiceEndpointSlice` 目标的每个就绪端点各算一个目的地，URL 或 `ServiceClusterIp` 目标只有一个目的地。故障端点会被跳过，其余端点继续服务；重试会换到另一个可用端点。没有任何可用目的地时，调用立即以不健康失败。
 
-- **被动检查**：目的地连续失败 `unhealthyThreshold` 次后被摘除。列出的失败状态码、传输错误以及超时（`countTimeout` 为 true 时）共用同一个计数器。普通调用成功会中断连续失败计数；响应超过 `maxResponseBytes` 属于本地限制，不影响计数。冷却时长为 `ejectionTime × 摘除次数`，上限为 `maxEjectionTime`。摘除前已发出的调用可以在冷却期间完成，其结果不会改变截止时间。冷却到期后，只要主动检查允许，该目的地就可以重新接收并发请求。如果故障仍然存在，可能有多个请求在连续失败再次达到阈值前到达。池的摘除比例上限（`maxEjectionPercent`）只统计仍在冷却的目的地，并且至少允许摘除一个。
+- **被动检查**：目的地连续失败 `unhealthyThreshold` 次后被摘除。列出的失败状态码、传输错误以及超时（`countTimeout` 为 true 时）共用同一个计数器。普通调用成功会中断连续失败计数；响应超过 `maxResponseBytes` 属于本地限制，不影响计数。冷却时长为 `ejectionTime × 摘除次数`，上限为 `maxEjectionTime`。摘除前已发出的调用可以在冷却期间完成，其结果不会改变截止时间。冷却到期后，只要主动检查允许，该目的地就可以重新接收并发请求。如果故障仍然存在，可能有多个请求在连续失败再次达到阈值前到达。对于 Service 池，网关按此时本机可见的就绪端点计算摘除上限（`maxEjectionPercent`），至少允许摘除一个端点。只有仍在冷却的端点占用名额。缩容时已有的冷却继续生效，因此已摘除的比例可能暂时超过上限。
 - **主动检查**：每个周期探测所有目的地。连续 `unhealthyThreshold` 次探测失败的目的地会被跳过，直到连续 `healthyThreshold` 次成功。达到该健康阈值也会提前解除被动摘除。主动与被动是相互独立的信号，因此如果探测路径正常而真实调用失败，主动检查可能反复解除被动摘除。
 - **上游 authority**：如果 `Service` 目标的 EdgionBackendTrafficPolicy 设置了 `upstreamAuthority`，调用通过客户端连接池拨号，无法按调用选择端点。被动健康检查会忽略这类调用及其重试的结果。主动探测达到阈值时可将整个池标记为不可用或恢复可用。配置了 `healthCheckHost` 时，主动探测使用该主机名。
 
@@ -927,7 +927,7 @@ Webhook 连接器（以及共用同一个 `ExternalHttpConnection` 的 ForwardAu
 | `healthCheck.passive.countTimeout` | Boolean | `true` | 将超时计为失败。连接错误及其他传输错误始终计入。 |
 | `healthCheck.passive.ejectionTime` | Duration | `5s` | 基础摘除时间（GEP-2257，至少 `1s`），乘以该目的地的摘除次数。 |
 | `healthCheck.passive.maxEjectionTime` | Duration | `60s`，若 `ejectionTime` 更大则取其值 | 摘除时间的上限。小于 `ejectionTime` 时会被提高到 `ejectionTime`。 |
-| `healthCheck.passive.maxEjectionPercent` | Integer | `50` | 同一时间最多摘除的目的地百分比（0-100）。`0` 表示不设上限。 |
+| `healthCheck.passive.maxEjectionPercent` | Integer | `50` | 决定是否新增一次摘除时使用的比例上限（0-100）。`0` 表示不设上限。 |
 
 ### 示例
 

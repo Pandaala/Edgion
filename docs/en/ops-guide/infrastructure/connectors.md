@@ -1030,8 +1030,11 @@ destination is usable, the call fails fast as unhealthy.
   cooldown. Their results leave its deadline unchanged.
   At expiry, the destination can receive concurrent calls again if active health
   permits. If it still fails, several calls may reach it before a new streak
-  reaches the ejection threshold. The pool cap (`maxEjectionPercent`) counts
-  only current ejections and always allows at least one destination to be ejected.
+  reaches the ejection threshold. For a Service pool, the gateway applies
+  `maxEjectionPercent` to the ready endpoints it sees at that point, allowing
+  at least one ejection. Only endpoints still in cooldown count toward the cap.
+  Scaling down preserves existing cooldowns, so the
+  ejected share can temporarily exceed the cap.
 - **Active** probes every destination each interval. A destination with
   `unhealthyThreshold` consecutive probe failures is skipped until it reaches
   `healthyThreshold` consecutive successes. Reaching this threshold also lifts a passive
@@ -1056,7 +1059,7 @@ destination is usable, the call fails fast as unhealthy.
 | `healthCheck.passive.countTimeout` | Boolean | `true` | Count timeouts as failures. Connect and other transport errors always count. |
 | `healthCheck.passive.ejectionTime` | Duration | `5s` | Base ejection time (GEP-2257, at least `1s`), multiplied by the destination's ejection count. |
 | `healthCheck.passive.maxEjectionTime` | Duration | `60s` or `ejectionTime` if larger | Upper bound of the scaled ejection time. A smaller value is raised to `ejectionTime`. |
-| `healthCheck.passive.maxEjectionPercent` | Integer | `50` | Maximum percent (0-100) of a target's destinations ejected at once. `0` disables the cap. |
+| `healthCheck.passive.maxEjectionPercent` | Integer | `50` | Percentage limit (0-100) applied when granting a new ejection. `0` disables the cap. |
 
 ### Examples
 

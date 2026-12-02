@@ -27,7 +27,9 @@ For attempts with an attributable destination:
   (`unhealthyThreshold`, admitted `>= 1`). An ordinary success breaks the
   streak. Alternating 503 / timeout / 500 can therefore eject a destination.
 - `maxEjectionPercent` (default 50, `0` = no cap, minimum one ejectable) bounds
-  ejection against the current ready set. Arbitration counts current deadlines.
+  each new ejection against the locally published ready set at arbitration.
+  Shrinking the set preserves existing cooldowns on surviving endpoints.
+  Arbitration counts current deadlines.
   An untouched endpoint with an expired deadline has already released capacity.
 - `countTimeout: false` stops tokio-deadline, reqwest and body-read timeouts
   from counting. Connect/transport and other body-stream errors always count. A
@@ -57,7 +59,10 @@ and [Kong Upstream health checks](https://developer.konghq.com/gateway/traffic-c
 Request selection is lock-free for closed destinations: an `ArcSwap` snapshot
 is rebuilt only when the published `ResolvedServiceSection` `Arc` for the Service
 port changes (`EpSliceStore::ready_section_for_port`), carrying over state of
-remaining endpoints and pruning departed ones. Admission and percentage
+remaining endpoints and pruning departed ones. Before publishing a replacement,
+the writer reloads the locally published section under the rebuild lock. A late
+picker, probe or failure report can then reuse a newer snapshot built by another
+caller, including its endpoints' cooldowns. Admission and percentage
 arbitration use the same passive deadline. An ordinary completion has no
 separate admission flag to clear.
 
@@ -110,6 +115,14 @@ clients, or when outbound health moves out of the client (gw-plugrt-02).
 - `plugin-outbound-passive-ejection-late-success`: an ordinary completion used
   to clear a cooldown before its deadline. The current contract preserves the
   deadline even when a previously admitted request succeeds.
+- `plugin-outbound-ejection-cap-after-shrink`: using the last pick or probe's
+  snapshot allowed a late failure to eject both survivors of a four-to-two
+  shrink at a 50% cap. The `shrink_before_failure` and `shrink_after_ejection`
+  tests publish EndpointSlice updates on opposite sides of the ejection decision.
+- `plugin-outbound-stale-endpoint-snapshot`: a reader that observed A could
+  republish A after a different caller selected X. The next lookup then gave X
+  a fresh health object. The regression resumes the old read and checks that X
+  keeps the same health object and stays out of rotation during its cooldown.
 - `plugin-outbound-probe-recovery-admission-mirror`: a stale half-open probe
   could temporarily mark a newly ejected destination available. Timed recovery
   removed the request lease and its separately published admission flag.

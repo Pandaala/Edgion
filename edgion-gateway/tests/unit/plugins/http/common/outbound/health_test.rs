@@ -177,6 +177,131 @@ fn max_ejection_percent_caps_ejected_endpoints() {
 }
 
 #[test]
+fn shrink_before_failure_uses_the_smaller_ejection_cap() {
+    with_ready_endpoints(&[1, 2, 3, 4], |health, publish| {
+        let first = dest_for(health, addr(1));
+        let in_flight = dest_for(health, addr(2));
+        health.record(&first, AttemptOutcome::Failure);
+        publish(&[1, 2]);
+        health.record(&in_flight, AttemptOutcome::Failure);
+
+        assert!(first.state.is_failure_ejected());
+        assert!(!in_flight.state.is_failure_ejected());
+        assert_eq!(health.pick(&[]).unwrap().addr(), Some(addr(2)));
+    });
+}
+
+#[test]
+fn shrink_after_ejection_preserves_existing_cooldowns() {
+    with_ready_endpoints(&[1, 2, 3, 4], |health, publish| {
+        fail_endpoint(health, addr(1), 1);
+        fail_endpoint(health, addr(2), 1);
+        publish(&[1, 2]);
+
+        assert_eq!(health.pick(&[]).err(), Some(PickError::Unhealthy));
+        assert!(dest_for(health, addr(1)).state.is_failure_ejected());
+        assert!(dest_for(health, addr(2)).state.is_failure_ejected());
+    });
+}
+
+const SERVICE_KEY: &str = "outbound-shrink/pool";
+
+#[test]
+fn stale_section_read_cannot_replace_an_ejected_destination() {
+    for eject_before_resume in [true, false] {
+        with_ready_endpoints(&[1], |health, publish| {
+            let ready_section = || get_roundrobin_store().ready_section_for_port(SERVICE_KEY, Some(8080));
+            // Pause one reader after it observes A. A second request selects X.
+            let mut observed_a = Some(ready_section().unwrap());
+            publish(&[2]);
+            let x = health.pick(&[]).unwrap();
+            assert_eq!(x.addr(), Some(addr(2)));
+            if eject_before_resume {
+                health.record(&x, AttemptOutcome::Failure);
+            }
+
+            // Resume the old read. Any decision to publish must recheck discovery under the lock.
+            let resumed = health.service_snapshot("http", || {
+                observed_a.take().or_else(|| {
+                    assert!(health.rebuild_lock.is_locked());
+                    ready_section()
+                })
+            });
+            if !eject_before_resume {
+                health.record(&x, AttemptOutcome::Failure);
+            }
+            assert_eq!(health.pick(&[]).err(), Some(PickError::Unhealthy));
+            assert!(matches!(&*resumed.dests, [dest] if Arc::ptr_eq(dest, &x)));
+        });
+    }
+}
+
+fn with_ready_endpoints(initial: &[u8], test: impl FnOnce(&OutboundHealth, &dyn Fn(&[u8]))) {
+    use crate::backends::degrade_threshold::GLOBAL_STORE_TEST_LOCK;
+    use crate::backends::discovery::get_service_discovery_coordinator;
+    use k8s_openapi::api::discovery::v1::{Endpoint, EndpointPort, EndpointSlice};
+    use std::collections::{HashMap, HashSet};
+
+    const SLICE_KEY: &str = "outbound-shrink/pool-slice";
+
+    let _guard = GLOBAL_STORE_TEST_LOCK.lock();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let coordinator = get_service_discovery_coordinator();
+            coordinator.update_endpoint_slices(HashMap::new(), HashMap::new(), HashSet::from([SLICE_KEY.into()]));
+            coordinator.update_services(HashMap::new(), HashMap::new(), HashSet::from([SERVICE_KEY.into()]));
+        }
+    }
+    let _cleanup = Cleanup;
+    let publish = |endpoints: &[u8]| {
+        let slice = EndpointSlice {
+            metadata: kube::api::ObjectMeta {
+                namespace: Some("outbound-shrink".into()),
+                name: Some("pool-slice".into()),
+                labels: Some(
+                    [(
+                        edgion_resources::constants::labels::k8s::SERVICE_NAME.into(),
+                        "pool".into(),
+                    )]
+                    .into(),
+                ),
+                ..Default::default()
+            },
+            address_type: "IPv4".into(),
+            endpoints: endpoints
+                .iter()
+                .map(|&i| Endpoint {
+                    addresses: vec![addr(i).ip().to_string()],
+                    ..Default::default()
+                })
+                .collect(),
+            ports: Some(vec![EndpointPort {
+                port: Some(8080),
+                ..Default::default()
+            }]),
+        };
+        get_roundrobin_store().update_data_only(
+            HashMap::new(),
+            HashMap::from([(SLICE_KEY.into(), slice)]),
+            &HashSet::new(),
+        );
+    };
+    publish(initial);
+    let mut policy = passive(1, 50);
+    policy.ejection_time = "5m".into();
+    let health = OutboundHealth::new(
+        HealthTarget::Service {
+            service_key: SERVICE_KEY.into(),
+            port: Some(8080),
+            scheme: "http",
+        },
+        Some(&policy),
+    );
+    test(&health, &publish);
+}
+
+#[test]
 fn retry_pick_avoids_tried_endpoints_until_none_remain() {
     let endpoints = [addr(1), addr(2)];
     let health = pool(&endpoints, None);
