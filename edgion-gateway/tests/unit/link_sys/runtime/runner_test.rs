@@ -410,6 +410,28 @@ async fn forced_rebuild_retires_live_client_before_failed_replacement_and_recove
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn synchronous_revocation_fences_held_handle_and_shuts_it_down_once_after_replay() {
+    let link = redis_ls("revoke", "redis://up:6379", "1");
+    let first = FakeOwner::build("runner/revoke", &link).unwrap();
+    let runner = PersistentRunner::<FakeOwner>::spawn_with_published("runner/revoke".into(), first.clone());
+    let connecting = FakeOwner::build("runner/revoke", &link).unwrap();
+    let old_gen = runner.desired.borrow().gen;
+    runner.post_revoking_if(DesiredState::NotReady, false, |_| true);
+    assert!(first.retired.load(Ordering::Acquire));
+    assert!(matches!(publish(&runner, &connecting, old_gen), LoopExit::Aborted));
+    assert!(runner.current().is_none());
+    assert_eq!(first.shutdowns.load(Ordering::Relaxed), 0);
+    runner.post_not_ready(false);
+    wait_until(|| first.shutdowns.load(Ordering::Relaxed) == 1).await;
+    runner.post_ready(Arc::new(link), false);
+    wait_until(|| runner.current().is_some()).await;
+    assert!(!Arc::ptr_eq(&first, &runner.current().unwrap()));
+    runner.begin_delete();
+    runner.await_join().await;
+    assert_eq!(first.shutdowns.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn forced_not_ready_survives_ordinary_replay_and_retires_live_client() {
     let link = redis_ls("force-not-ready", "redis://up:6379", "1");
     let first = FakeOwner::build("runner/force-not-ready", &link).unwrap();

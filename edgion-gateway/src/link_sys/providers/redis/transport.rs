@@ -24,6 +24,7 @@ pub(super) struct Transport {
     data_settings: RedisConnectionInfo,
     sentinel_settings: RedisConnectionInfo,
     tls: Option<redis::TlsCertificates>,
+    allow_name_mismatch: bool,
 }
 
 fn connection_settings(
@@ -90,6 +91,7 @@ impl Transport {
                 sentinel_auth,
                 "Redis Sentinel",
             )?,
+            allow_name_mismatch: tls.as_ref().is_some_and(|tls| !tls.verify_hostname),
             tls: tls.map(|tls| redis::TlsCertificates {
                 root_cert: Some(tls.root_pem),
                 client_tls: tls.client_identity.map(|(client_cert, key)| redis::ClientTlsConfig {
@@ -98,6 +100,10 @@ impl Transport {
                 }),
             }),
         })
+    }
+
+    pub(super) fn uses_chain_only_tls(&self) -> bool {
+        self.allow_name_mismatch
     }
 
     fn info(&self, host: &str, port: u16, peer: Peer) -> RedisResult<redis::ConnectionInfo> {
@@ -121,6 +127,22 @@ impl Transport {
             .set_tcp_settings(redis::io::tcp::TcpSettings::default().set_nodelay(true)))
     }
 
+    fn direct_client(&self, info: redis::ConnectionInfo) -> RedisResult<redis::Client> {
+        let Some(tls) = &self.tls else {
+            return redis::Client::open(info);
+        };
+        if !self.allow_name_mismatch {
+            return redis::Client::build_with_tls(info, tls.clone());
+        }
+
+        // build_with_tls replaces the address's TLS parameters. Set the name
+        // policy on its parsed roots and client identity before opening the socket.
+        let parsed = redis::Client::build_with_tls(info.addr().clone(), tls.clone())?;
+        let mut address = parsed.get_connection_info().addr().clone();
+        address.set_danger_accept_invalid_hostnames(true);
+        redis::Client::open(info.set_addr(address))
+    }
+
     pub async fn connect(
         &self,
         host: &str,
@@ -129,10 +151,7 @@ impl Transport {
         resolver: RedisEgressResolver,
     ) -> RedisResult<redis::aio::MultiplexedConnection> {
         let info = self.info(host, port, peer)?;
-        let client = match &self.tls {
-            Some(tls) => redis::Client::build_with_tls(info, tls.clone())?,
-            None => redis::Client::open(info)?,
-        };
+        let client = self.direct_client(info)?;
         let config = redis::AsyncConnectionConfig::new()
             .set_dns_resolver(resolver)
             .set_connection_timeout(Some(self.connect_timeout))
@@ -156,7 +175,9 @@ impl Transport {
             .response_timeout(self.command_timeout)
             .overall_response_timeout(Some(self.command_timeout));
         if let Some(tls) = &self.tls {
-            builder = builder.certs(tls.clone());
+            builder = builder
+                .certs(tls.clone())
+                .danger_accept_invalid_hostnames(self.allow_name_mismatch);
         }
         builder.build()?.get_async_connection().await
     }

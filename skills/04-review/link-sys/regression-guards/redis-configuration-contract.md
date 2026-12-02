@@ -98,7 +98,9 @@ them, and client identity uses the same ownership proof. Disabled references
 remain inert. The test-util actual-owner fixture uses the production path.
 
 Ordinary preparation/build failure retains the prior published client for new
-lookups/calls under the existing custom LinkSys lifecycle. Forced refresh retires
+lookups/calls under the existing custom LinkSys lifecycle. Restoring hostname
+verification retires a name-unchecked generation even on a failed update (see
+[Redis TLS endpoint identity](../intentional-design/redis-tls-endpoint-identity.md)). Forced refresh retires
 that publication first and remains pending until a replacement publishes. A
 proof failure cannot retire an ordinary zero-live publication through plan_apply.
 Etcd, Elasticsearch, Kafka and OTLP candidates have since moved to the same

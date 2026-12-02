@@ -9,6 +9,24 @@ fn minimal_config() -> RedisClientConfig {
         pool: None,
         topology: None,
         tls: None,
+        tls_verify_hostname: None,
+    }
+}
+
+#[test]
+fn redis_tls_hostname_verification_defaults_to_strict_and_round_trips() {
+    for setting in [None, Some(true), Some(false)] {
+        let mut config = serde_json::json!({ "endpoints": ["rediss://redis.example"] });
+        if let Some(value) = setting {
+            config["tlsVerifyHostname"] = value.into();
+        }
+        let parsed: RedisClientConfig = serde_json::from_value(config).unwrap();
+        assert_eq!(parsed.verify_hostname(), setting.unwrap_or(true));
+        let serialized = serde_json::to_value(parsed).unwrap();
+        assert_eq!(
+            serialized.get("tlsVerifyHostname").map(|v| v.as_bool().unwrap()),
+            setting
+        );
     }
 }
 

@@ -114,6 +114,7 @@ fn create_redis_linksys(namespace: &str, name: &str, inject: InjectedSecret) -> 
                 pool: None,
                 topology: None,
                 tls: None,
+                tls_verify_hostname: None,
             }),
         },
         status: None,
@@ -445,6 +446,53 @@ async fn redis_relist_and_pending_update_preserve_published_generation() {
     drop(registry);
     assert!(runner.current().is_none());
     runner.await_join().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn redis_hostname_tightening_unpublishes_before_readiness_or_preparation() {
+    for (full, incoming_hostname) in [(true, None), (false, Some(true))] {
+        let registry = RuntimeRegistry::new();
+        let mut relaxed = create_redis_linksys("test", "link", InjectedSecret::Valid);
+        let SystemConfig::Redis(config) = &mut relaxed.spec.config else {
+            unreachable!()
+        };
+        config.tls_verify_hostname = Some(false);
+        config.tls = Some(
+            serde_json::from_value(serde_json::json!({
+                "enabled":true,"verify":true,"validation":{"wellKnownCACertificates":"System"}
+            }))
+            .unwrap(),
+        );
+        let candidate = RedisApply::prepare(Arc::new(relaxed.clone())).unwrap();
+        let client = RedisApply::build("test/link", &candidate).unwrap();
+        let runner = PersistentRunner::<RedisApply>::spawn_with_published("test/link".into(), client.clone());
+        registry.install(
+            "test/link",
+            Some(RuntimeEntry::new(ProviderRuntime::Redis(runner.clone()))),
+        );
+
+        let replay = one(relaxed.clone());
+        registry.apply(&replay, &HashSet::new(), &replay, full, false);
+        assert!(Arc::ptr_eq(&client, &runner.current().unwrap()));
+        let SystemConfig::Redis(config) = &mut relaxed.spec.config else {
+            unreachable!()
+        };
+        config.tls_verify_hostname = incoming_hostname;
+        if full {
+            config.auth.as_mut().unwrap().slot.secret = None;
+        } else {
+            config.endpoints.clear();
+        }
+        let strict = one(relaxed);
+        registry.apply(&strict, &HashSet::new(), &strict, full, false);
+        // The runner has not been polled since the update.
+        assert!(runner.current().is_none());
+        assert!(!client.published_health().report_if_published(|| {}));
+        tokio::task::yield_now().await;
+        assert!(runner.current().is_none());
+        drop(registry);
+        runner.await_join().await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

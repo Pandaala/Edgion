@@ -139,6 +139,7 @@ async fn standalone_untrusted_certificate_reports_tls_verification_failure() {
         pool: Some(RedisPool { size: Some(2) }),
         topology: None,
         tls: None,
+        tls_verify_hostname: None,
     };
     let client =
         RedisLinkClient::from_test_config("test/untrusted-redis", &config, &CredentialState::NotRequired).unwrap();
@@ -203,6 +204,7 @@ fn uninitialized_pool_has_no_connected_member() {
         pool: Some(RedisPool { size: Some(2) }),
         topology: None,
         tls: None,
+        tls_verify_hostname: None,
     };
     let client = RedisLinkClient::from_test_config("test/redis", &config, &CredentialState::NotRequired).unwrap();
 
@@ -222,6 +224,7 @@ async fn init_installs_egress_resolver_before_redis_connects() {
         pool: Some(RedisPool { size: Some(1) }),
         topology: None,
         tls: None,
+        tls_verify_hostname: None,
     };
     let client =
         RedisLinkClient::from_test_config("test/blocked-redis", &config, &CredentialState::NotRequired).unwrap();

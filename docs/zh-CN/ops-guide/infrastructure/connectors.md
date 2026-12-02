@@ -185,7 +185,7 @@ tls:
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `enabled` | Boolean | `false` | 为连接启用 TLS。对于已隐含 TLS 的 URL（`https://`、`rediss://`），此字段仅添加自定义 CA / 客户端证书处理。 |
-| `verify` | Boolean | `true` | TLS 块启用时验证对端证书。`verify: false` 由运维人员负责，启动时记录 WARN。Redis、Etcd 和 OTLP 拒绝启用块中的 `verify: false`，其 SDK 无跳过验证 API。 |
+| `verify` | Boolean | `true` | TLS 块启用时验证对端证书。支持 `verify: false` 的提供方会在启动时记录 WARN。Redis、Etcd 和 OTLP 要求验证证书，拒绝启用块中的 `verify: false`。 |
 | `validation` | Object | none | 可选信任锚配置。省略则使用该连接器所在进程（Gateway 或 Controller）的 System CA 包：固定路径的 OS CA 包（按顺序取 `/etc/ssl/certs/ca-certificates.crt`、`/etc/pki/tls/certs/ca-bundle.crt`、`/etc/ssl/cert.pem` 中第一个存在的文件）。在 Gateway 中与后端 TLS 共用；Controller 侧的使用方（HTTPDNS 后台解析、OAuth2 凭据源）使用 Controller 镜像的 CA 包。 |
 | `validation.caCertificateRefs` | Array | none | CA 证书 Secret 引用列表（每项：`{ kind: Secret, name, namespace }`）。Secret 须包含 `ca.crt` 键。LinkSys 仅支持 `kind: Secret`。自定义 CA **替换** System 根证书。 |
 | `validation.wellKnownCACertificates` | String | none | 显式使用所在进程的 System CA 包。允许值：`System`。 |
@@ -256,6 +256,7 @@ spec:
 | `db` | Integer | none | 数据库索引（0–255）；Redis 服务端必须提供所选数据库。 |
 | `auth` | Object | none | 数据节点认证配置。存在时 `auth.secretRef` 必填。Secret 需提供 `password`；`username` 可选（Redis 6+ ACL）。 |
 | `tls` | Object | none | TLS 配置；详见 [TLS](#tls)。 |
+| `tlsVerifyHostname` | Boolean | `true` | 验证 Redis 服务端证书是否匹配拨号使用的域名或 IP，适用于此 Redis LinkSys 的所有 TLS 连接。 |
 
 ### 连接池与超时
 
@@ -297,11 +298,16 @@ Redis duration 使用 Gateway API 格式，例如 `500ms`、`3s` 或 `10s`。连
 
 ### 发现节点后的 TLS 身份校验
 
-Edgion 为每条 Redis TLS 连接校验证书链和连接使用的节点地址，包括其他 Sentinel、切主后的新主节点和 Cluster 重定向目标。
+默认情况下，Edgion 为每条 Redis TLS 连接校验证书链和连接使用的节点地址，包括其他 Sentinel、切主后的新主节点和 Cluster 重定向目标。
 使用域名连接时，证书的 DNS SAN 必须匹配该域名；Pod 重建导致 DNS 解析到新的 IP，不影响名称匹配。
 使用 IP 连接时，证书的 IP SAN 必须包含该 IP。即使已信任私有 CA，也需要匹配节点地址。
 省略 `tls.validation.subjectAltNames` 时仍执行上述校验。Redis LinkSys 会拒绝
-`tls.validation.hostname`，也不支持只校验证书链。
+`tls.validation.hostname`。
+
+如果服务发现只能返回 IP，而证书只包含域名，可在该 Redis LinkSys 上设置 `spec.config.tlsVerifyHostname: false`。
+此时，受信任 CA 为其他服务签发的有效服务端证书也可能被接受，因此这类部署宜使用 Redis 专用 CA。
+证书链、有效期和已配置的客户端认证仍然生效。此选项不会为明文连接启用 TLS。
+改回 `true` 或删除字段时，Gateway 会先停用旧的宽松客户端，再尝试严格校验；如果节点证书仍不匹配，这条连接可能暂时不可用。
 
 节点 IP 会变化时，为每个节点分配稳定域名，确保 Gateway 能通过该域名访问对应节点，且节点证书覆盖该域名。
 初始连接地址和服务发现返回的地址都需要配置：

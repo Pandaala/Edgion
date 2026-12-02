@@ -18,7 +18,7 @@ fn empty() -> Arc<GlobalOutboundTlsSnapshot> {
 
 fn hash(prepared: &PreparedRedisTls) -> [u8; 32] {
     let mut hasher = FingerprintHasher::new();
-    prepared.hash_inheritance(&mut hasher);
+    prepared.hash_effective_tls(&mut hasher);
     hasher.finish()
 }
 
@@ -223,4 +223,25 @@ fn redis_pem_material_distinguishes_plaintext_from_default_trust() {
     // Default trust is the explicit process System bundle, never redis-rs's own store.
     assert_eq!(material.root_pem.as_slice(), crate::system_trust::system_trust().pem());
     assert!(material.client_identity.is_none());
+    assert!(material.verify_hostname);
+}
+
+#[test]
+fn redis_chain_only_policy_applies_only_when_the_resource_uses_tls() {
+    for (endpoint, enabled, expected) in [
+        ("redis://redis.example", false, None),
+        ("redis://redis.example", true, Some(false)),
+        ("rediss://redis.example", false, Some(false)),
+    ] {
+        let mut resource = owner(endpoint, Some(serde_json::json!({"enabled": enabled})));
+        let SystemConfig::Redis(config) = &mut Arc::make_mut(&mut resource).spec.config else {
+            unreachable!();
+        };
+        config.tls_verify_hostname = Some(false);
+        let material = PreparedRedisTls::with_snapshot(resource, empty())
+            .unwrap()
+            .redis_tls_material()
+            .unwrap();
+        assert_eq!(material.map(|tls| tls.verify_hostname), expected);
+    }
 }

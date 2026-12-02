@@ -15,7 +15,9 @@ and OTLP, an ordinary update whose consumed runtime material is unchanged
 reuses the published client generation. A material change starts a replacement:
 the runner retires a generation with no live connections before attempting a
 new one, or keeps a generation with live connections until a new one initializes
-and publishes successfully, then retires the old one. Webhook prepares before
+and publishes successfully, then retires the old one. Redis retires a client
+that accepts certificate name mismatches as soon as strict name verification
+is requested (see [endpoint identity](../intentional-design/redis-tls-endpoint-identity.md)). Webhook prepares before
 publication in the unified table and skips equal-fingerprint preparation. Delete
 unpublishes and signals asynchronous shutdown; it does not await every old handle.
 Changing provider type may temporarily leave no client. Neither retirement nor deletion promises

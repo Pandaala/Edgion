@@ -16,7 +16,8 @@ use edgion_resources::resources::link_sys::{LinkSys, SystemConfig};
 /// ```
 pub struct PreparedRedisTls {
     input: PreparedLinkSysTls,
-    uses_tls: bool,
+    /// None for plaintext. TLS consumes the actual owner's Redis-local name policy.
+    verify_hostname: Option<bool>,
 }
 
 /// Canonical Redis TLS material. Do not derive Debug: the identity is secret.
@@ -25,6 +26,7 @@ pub struct RedisTlsMaterial {
     /// default store when none are passed, which would be a second `System`.
     pub root_pem: Vec<u8>,
     pub client_identity: Option<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>)>,
+    pub verify_hostname: bool,
 }
 
 impl PreparedRedisTls {
@@ -54,7 +56,8 @@ impl PreparedRedisTls {
                 Ok(())
             })?;
         }
-        Ok(Self { input, uses_tls })
+        let verify_hostname = uses_tls.then(|| config.verify_hostname());
+        Ok(Self { input, verify_hostname })
     }
 
     pub fn owner(&self) -> &LinkSys {
@@ -62,16 +65,17 @@ impl PreparedRedisTls {
     }
 
     pub fn uses_tls(&self) -> bool {
-        self.uses_tls
+        self.verify_hostname.is_some()
     }
 
-    /// Pure identity for consumed inherited axes; never resolves PEM or audits.
-    pub fn hash_inheritance(&self, hasher: &mut FingerprintHasher) {
+    /// Hash the active Redis name policy and inherited TLS axes without resolving PEM.
+    pub fn hash_effective_tls(&self, hasher: &mut FingerprintHasher) {
+        hasher.opt_bool(self.verify_hostname);
         let SystemConfig::Redis(config) = &self.input.owner().spec.config else {
             unreachable!("prepared Redis provider is immutable")
         };
         let empty = OutboundTlsLocal::default();
-        let policy = self.uses_tls.then(|| {
+        let policy = self.uses_tls().then(|| {
             config
                 .tls
                 .as_ref()
@@ -83,9 +87,9 @@ impl PreparedRedisTls {
 
     /// Resolve and validate once against this prepared ownership generation.
     pub fn redis_tls_material(&self) -> anyhow::Result<Option<RedisTlsMaterial>> {
-        if !self.uses_tls {
+        let Some(verify_hostname) = self.verify_hostname else {
             return Ok(None);
-        }
+        };
         self.input.with_tls_selection(|proof, defaults| {
             let resolved = super::resolve_validated_outbound_tls_audited(proof, false, "Redis", defaults)
                 .map_err(|error| anyhow::anyhow!("Redis TLS configuration error: {error:?}"))?;
@@ -105,6 +109,7 @@ impl PreparedRedisTls {
             Ok(Some(RedisTlsMaterial {
                 root_pem,
                 client_identity: resolved.client_identity.clone(),
+                verify_hostname,
             }))
         })
     }

@@ -65,9 +65,18 @@ pub struct RedisClientConfig {
     /// TLS configuration
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsConfig>,
+
+    /// Match each TLS server certificate against the configured or discovered
+    /// DNS name or IP. Defaults to true. False still verifies the certificate chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_verify_hostname: Option<bool>,
 }
 
 impl RedisClientConfig {
+    pub fn verify_hostname(&self) -> bool {
+        self.tls_verify_hostname.unwrap_or(true)
+    }
+
     pub fn active_sentinel_auth(&self) -> Option<&RedisAuth> {
         let topology = self.topology.as_ref()?;
         if topology.mode != RedisTopologyMode::Sentinel {

@@ -146,6 +146,7 @@ spec:
 - Endpoint forms are `host`, `host:port`, `[IPv6]`, `[IPv6]:port`, `redis://host[:port]`, and `rediss://host[:port]`; the default port is 6379. User information, non-root paths, queries, fragments, unknown schemes, and port 0 are rejected without echoing the submitted value in status or logs.
 - Standalone mode requires exactly one top-level `endpoints` item. Cluster mode requires one or more top-level items. Sentinel mode requires top-level `endpoints` to be absent/empty and uses one or more `topology.sentinel.sentinels` items instead. Inactive topology subobjects are rejected.
 - Every active endpoint is parsed all-or-nothing. Without `tls.enabled=true`, the active list cannot mix `rediss://` with plaintext `redis://`/scheme-less entries. Explicit TLS applies to the complete redis-rs topology and permits mixed spelling.
+- Redis-only `spec.config.tlsVerifyHostname` defaults to true for every TLS peer, including Sentinel, discovered Cluster nodes and redirects. Explicit false accepts name mismatches while retaining CA and certificate validity checks and the configured client identity. It has no effect on plaintext transport. Tightening to true, including by omitting the field, retires a published name-unchecked client before replacement.
 - `pool.size` is the target standalone/Sentinel connection count in the range 1-64 (default 8); Cluster ignores it.
 - `timeout.connect` and `timeout.command` use GEP-2257 durations. Their defaults are `5s`; the maxima are `10s` and `30s`, respectively.
 - Cluster `maxRedirects` defaults to 5 and accepts 0-64. The `cluster` block is optional when the default is sufficient.
@@ -186,7 +187,7 @@ spec:
 ```
 
 - `auth` likewise uses `BasicAuthResolver` (username + password, both typically required for etcd).
-- Both Redis and Etcd clients always verify (`verify: false` is rejected at startup — the SDK has no skip-verify API). For a private CA, use `validation.caCertificateRefs` pointing to a Secret with a `ca.crt` key.
+- Both Redis and Etcd require certificate-chain verification and reject `verify: false`. For a private CA, use `validation.caCertificateRefs` pointing to a Secret with a `ca.crt` key.
 
 ### `type: elasticsearch`
 
@@ -648,7 +649,8 @@ references for private CAs. Published
 Cluster recovery dials the current known primaries together with the configured
 seeds. A new generation must establish real connectivity before ordinary
 replacement; failed ordinary updates retain the last published generation.
-Forced refresh keeps retire-first behavior.
+Re-enabling Redis hostname verification retires a name-unchecked client immediately.
+Forced refresh also keeps retire-first behavior.
 
 ### Address families and complete answers
 

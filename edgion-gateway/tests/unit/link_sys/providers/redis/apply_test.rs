@@ -15,6 +15,31 @@ fn fingerprint_redis(owner: &LinkSys) -> anyhow::Result<RuntimeFingerprint> {
 }
 
 #[test]
+fn hostname_verification_invalidates_same_rv_reuse_only_for_tls() {
+    use edgion_common::link_sys_core::outbound_tls::GlobalOutboundTlsSnapshot;
+
+    let defaults = Arc::new(GlobalOutboundTlsSnapshot::from_configs([]));
+    for endpoint in ["rediss://redis.example:6380", "redis://redis.example:6379"] {
+        let fingerprint = |verify_hostname| {
+            let mut link = redis_ls(vec![endpoint], Some("42"));
+            let SystemConfig::Redis(config) = &mut link.spec.config else {
+                unreachable!()
+            };
+            config.tls_verify_hostname = verify_hostname;
+            let prepared = PreparedRedisTls::with_snapshot(Arc::new(link), defaults.clone()).unwrap();
+            fingerprint_redis_prepared(&prepared).unwrap()
+        };
+        let default = fingerprint(None);
+        let strict = fingerprint(Some(true));
+        let relaxed = fingerprint(Some(false));
+        assert!(strict.equal_runtime(&default));
+        let plaintext = endpoint.starts_with("redis://");
+        assert_eq!(strict.equal_runtime(&relaxed), plaintext);
+        assert_eq!(strict.rv_skip_allows_reuse(&relaxed), plaintext);
+    }
+}
+
+#[test]
 fn actual_redis_candidate_rejects_invalid_same_rv_source_and_pairs_before_planning() {
     use edgion_common::link_sys_core::outbound_tls::GlobalOutboundTlsSnapshot;
     let defaults = Arc::new(GlobalOutboundTlsSnapshot::from_configs([]));
@@ -127,6 +152,7 @@ fn redis_ls(endpoints: Vec<&str>, rv: Option<&str>) -> LinkSys {
                 pool: None,
                 topology: None,
                 tls: None,
+                tls_verify_hostname: None,
             }),
         },
         status: None,

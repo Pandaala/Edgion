@@ -33,6 +33,7 @@ fn minimal_config(endpoints: Vec<String>) -> RedisClientConfig {
         pool: None,
         topology: None,
         tls: None,
+        tls_verify_hostname: None,
     }
 }
 

@@ -6,6 +6,9 @@ services:
       - "127.0.0.1:16400-16405:16400-16405"
       - "127.0.0.1:16410-16414:16410-16414"
       - "127.0.0.1:16420-16422:16420-16422"
+      # TLS listeners opened by the hostname verification scenario.
+      - "127.0.0.1:16500-16505:16500-16505"
+      - "127.0.0.1:16520-16521:16520-16521"
     volumes:
       - ./start-topologies.sh:/start-topologies.sh:ro
     entrypoint: ["sh", "/start-topologies.sh"]

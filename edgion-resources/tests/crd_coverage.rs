@@ -1127,6 +1127,16 @@ fn linksys_auth_reference_fields_survive_kubernetes_pruning() {
 }
 
 #[test]
+fn linksys_redis_hostname_verification_has_no_cross_provider_crd_default() {
+    let crd = crd_section("link_sys_crd.yaml", "spec");
+    let field = &crd["properties"]["config"]["properties"]["tlsVerifyHostname"];
+    assert_eq!(field["type"], "boolean");
+    // Kubernetes shares this schema across every LinkSys provider. Only Redis
+    // should default the setting, when it consumes the optional field.
+    assert!(field.get("default").is_none());
+}
+
+#[test]
 fn linksys_removed_redis_fields_survive_kubernetes_pruning_for_advisory_reporting() {
     let crd = crd_section("link_sys_crd.yaml", "spec");
     let config = &crd["properties"]["config"];

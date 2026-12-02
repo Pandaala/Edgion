@@ -10,7 +10,7 @@
 //!
 //! The resolver handles global-default inheritance and CA material resolution.
 //! `verify=false` is honored when the provider supports it (operator responsibility)
-//! and rejected only when the provider's SDK has no skip-verify API.
+//! and rejected by providers that require certificate-chain verification.
 
 use anyhow::{Context, Result};
 use rustls::pki_types::{

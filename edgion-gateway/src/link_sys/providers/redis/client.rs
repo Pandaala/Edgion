@@ -73,6 +73,9 @@ impl RedisLinkClient {
     pub(crate) fn runtime_fingerprint(&self) -> &RuntimeFingerprint {
         &self.fingerprint
     }
+    pub(crate) fn uses_chain_only_tls(&self) -> bool {
+        self.backend.transport.uses_chain_only_tls()
+    }
     pub(crate) fn connection_coverage(&self) -> ConnectionCoverage {
         let (live, configured) = *self.backend.coverage.lock();
         ConnectionCoverage { live, configured }

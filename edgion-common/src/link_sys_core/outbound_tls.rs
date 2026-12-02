@@ -425,10 +425,9 @@ pub fn set_outbound_global_default(cfg: Arc<GlobalOutboundTlsSnapshot>) -> bool 
 /// When an operator explicitly sets `verify=false` (and no SAN policy overrides
 /// it), it is honored without an environment check — the operator owns this
 /// decision. A WARN is emitted at configuration-load time as an audit trail.
-/// `verify=false` is rejected ONLY when `provider_can_disable == false` (a
-/// technical SDK-capability fact: e.g. etcd-client and the rustls Redis
-/// connector have no skip-verify API, so honoring the request would silently
-/// still verify).
+/// Providers that require certificate-chain verification pass
+/// `provider_can_disable = false`. Redis also does so when its endpoint-name
+/// check is disabled.
 ///
 /// # Errors
 ///

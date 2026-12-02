@@ -20,7 +20,7 @@ use crate::link_sys::providers::kafka::{KafkaApply, KafkaLinkClient};
 use crate::link_sys::providers::otlp::{OtlpApply, OtlpLinkClient};
 use crate::link_sys::providers::redis::{RedisApply, RedisLinkClient};
 use crate::link_sys::providers::webhook::{WebhookCandidate, WebhookLinkClient};
-use crate::link_sys::runtime::runner::PersistentRunner;
+use crate::link_sys::runtime::runner::{DesiredState, PersistentRunner};
 use crate::link_sys::LinkSysHealth;
 use crate::observe::metrics::registry::{record_link_sys_health, record_link_sys_redis_connections};
 
@@ -453,16 +453,21 @@ fn apply_entry(entries: &mut RuntimeMap, counts: &mut ProviderCounts, key: &str,
         return;
     }
     match &resource.spec.config {
-        SystemConfig::Redis(_) => {
+        SystemConfig::Redis(config) => {
             let (ready, _, _) = credential_readiness(resource, credential::basic_state);
             let ready = ready && credential::redis_sentinel_basic_state(resource).is_buildable();
             if let Some(entry) = existing {
                 if let ProviderRuntime::Redis(runner) = &entry.provider {
-                    if ready {
-                        runner.post_ready(Arc::new(resource.clone()), forced);
+                    let desired = if ready {
+                        DesiredState::Ready {
+                            link: Arc::new(resource.clone()),
+                        }
                     } else {
-                        runner.post_not_ready(forced);
-                    }
+                        DesiredState::NotReady
+                    };
+                    runner.post_revoking_if(desired, forced, |live| {
+                        config.verify_hostname() && live.uses_chain_only_tls()
+                    });
                 }
             } else if ready {
                 let runner = PersistentRunner::<RedisApply>::spawn(key.to_string());

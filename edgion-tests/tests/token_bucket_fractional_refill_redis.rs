@@ -55,6 +55,7 @@ fn redis_config() -> (RedisClientConfig, CredentialState<BasicAuthMaterial>) {
         pool: Some(RedisPool { size: Some(1) }),
         topology: None,
         tls: None,
+        tls_verify_hostname: None,
     };
     let auth = CredentialState::Resolved(BasicAuthMaterial {
         username: None,

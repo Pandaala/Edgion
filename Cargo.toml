@@ -149,7 +149,9 @@ cookie = "0.18.1"
 # `tls-rustls-webpki-roots` only selects redis-rs's unused default store: Edgion always
 # passes explicit roots (custom CA or the process System trust, see edgion_common::system_trust),
 # and the native-certs default would reload the OS store on every connection config.
-redis = { version = "1.8.1", default-features = false, features = ["aio", "tokio-comp", "tokio-rustls-comp", "tls-rustls-webpki-roots", "cluster-async"] }
+# tls-rustls-insecure exposes the separate hostname-check switch. All Redis dials
+# keep ConnectionAddr::TcpTls.insecure=false, including with tlsVerifyHostname=false.
+redis = { version = "1.8.1", default-features = false, features = ["aio", "tokio-comp", "tokio-rustls-comp", "tls-rustls-webpki-roots", "tls-rustls-insecure", "cluster-async"] }
 etcd-client = { version = "0.21.1", features = ["tls"] }
 
 rskafka = { version = "0.6", default-features = false, features = ["transport-tls"] }

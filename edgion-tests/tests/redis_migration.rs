@@ -9,6 +9,9 @@ use edgion_gateway::link_sys::providers::redis::RedisLinkClient;
 use edgion_resources::resources::link_sys::LinkSys;
 use serde_json::json;
 
+#[path = "redis_migration/tls.rs"]
+mod tls;
+
 /// Several scenarios fail over, stop nodes or move slots on the shared
 /// fixture, so every scenario holds this lock regardless of `--test-threads`.
 /// `tokio::sync::Mutex` does not poison, so one failed scenario cannot wedge
@@ -331,13 +334,8 @@ impl Drop for DropProxy {
 }
 
 fn fixture_output(port: u16, args: &[&str]) -> std::process::Output {
-    std::process::Command::new("docker")
+    topology_compose()
         .args([
-            "compose",
-            "-p",
-            "edgion-redis-migration",
-            "-f",
-            TOPOLOGY_COMPOSE,
             "exec",
             "-T",
             "redis-topologies",
@@ -350,6 +348,12 @@ fn fixture_output(port: u16, args: &[&str]) -> std::process::Output {
         .args(args)
         .output()
         .unwrap()
+}
+
+fn topology_compose() -> std::process::Command {
+    let mut command = std::process::Command::new("docker");
+    command.args(["compose", "-p", "edgion-redis-migration", "-f", TOPOLOGY_COMPOSE]);
+    command
 }
 
 fn fixture_command(port: u16, args: &[&str]) -> String {
@@ -658,13 +662,13 @@ struct MigratingSlot<'a> {
     source: u16,
     importing: u16,
     slot: String,
-    keys: [&'a str; 2],
+    keys: &'a [&'a str],
 }
 
 impl Drop for MigratingSlot<'_> {
     fn drop(&mut self) {
         let mut failed = false;
-        for key in self.keys {
+        for &key in self.keys {
             failed |= !fixture_output(self.source, &["-c", "DEL", key]).status.success();
         }
         for port in [self.source, self.importing] {
@@ -766,7 +770,7 @@ async fn cluster_migration_follows_ask_retries_tryagain_and_preserves_uncertain_
         source,
         importing,
         slot: slot.to_string(),
-        keys: [&staying, &moving],
+        keys: &[&staying, &moving],
     };
     for key in migration.keys {
         fixture_command(source, &["SET", key, "0", "EX", "120"]);

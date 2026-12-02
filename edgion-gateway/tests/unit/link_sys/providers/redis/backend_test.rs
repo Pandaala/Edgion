@@ -325,6 +325,34 @@ fn cluster_publication_stays_usable_until_its_own_probe() {
     assert_eq!(cluster_published_coverage(0), (0, 0));
 }
 
+#[tokio::test]
+async fn retired_probe_sends_no_commands_on_a_held_pool() {
+    use crate::link_sys::credential::CredentialState;
+    use tokio::io::AsyncReadExt;
+
+    let (stream, mut peer) = tokio::io::duplex(256);
+    let settings = redis::RedisConnectionInfo::default().set_skip_set_lib_name();
+    let (connection, driver) = MultiplexedConnection::new_with_config(&settings, stream, Default::default())
+        .await
+        .unwrap();
+    let driver = tokio::spawn(driver);
+    let config = serde_json::from_value(serde_json::json!({"endpoints":["redis.example:6379"]})).unwrap();
+    let no_auth = CredentialState::NotRequired;
+    let backend = RedisBackend::new(Transport::new(&config, &no_auth, &no_auth, None).unwrap());
+    backend.snapshot.store(Some(Arc::new(Snapshot::Pool {
+        pool: MemberPool::new(vec![connection]),
+        primary: ("redis.example".into(), 6379),
+        learned: Vec::new(),
+    })));
+    backend.retire();
+    let view = backend.probe_view(super::super::resolver::redis_rs_resolver()).await;
+    assert!(!view.healthy && view.observed.is_none());
+    drop(backend);
+    driver.abort();
+    let mut byte = [0];
+    assert_eq!(peer.read(&mut byte).await.unwrap(), 0, "retired pool sent a command");
+}
+
 #[test]
 fn superseded_probe_does_not_mark_the_new_generation_unhealthy_or_recovering() {
     let record = record_probe(false, false, 1, (0, 3), true, ProbeRecovery::UnreachableOrTopology);

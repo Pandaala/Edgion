@@ -450,7 +450,12 @@ impl RedisBackend {
     /// still owns that generation, so a caller cannot treat a newer pool's
     /// coverage as PINGs this call performed.
     pub async fn probe_view(&self, _resolver: RedisEgressResolver) -> ProbeView {
-        let Some(snapshot) = self.snapshot.load_full() else {
+        // A held client can still have a snapshot while shutdown joins its tasks.
+        let Some(snapshot) = self
+            .snapshot
+            .load_full()
+            .filter(|_| !self.retired.load(Ordering::Acquire))
+        else {
             return ProbeView {
                 healthy: false,
                 observed: None,

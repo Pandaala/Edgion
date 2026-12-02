@@ -116,6 +116,7 @@ impl Fixture {
             auth: None,
             topology: None,
             tls: None,
+            tls_verify_hostname: None,
         };
         let auth = if let Some(password) = &self.password {
             config.auth = Some(RedisAuth {

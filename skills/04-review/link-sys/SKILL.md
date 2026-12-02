@@ -11,7 +11,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
-- [Redis TLS verifies each configured or announced endpoint](intentional-design/redis-tls-endpoint-identity.md)
+- [Redis TLS endpoint matching and the per-connector exception](intentional-design/redis-tls-endpoint-identity.md)
 - [Provider-owned runtime and simple removal](intentional-design/provider-owned-runtime-and-simple-removal.md)
 
 - [Best-effort log delivery during Gateway process exit](intentional-design/process-exit-log-delivery-best-effort.md)

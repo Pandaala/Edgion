@@ -77,6 +77,7 @@ fn make_redis_link_sys(ns: &str, name: &str, secret_name: &str, secret_ns: Optio
                 pool: None,
                 topology: None,
                 tls: None,
+                tls_verify_hostname: None,
             }),
         },
         status: None,
@@ -893,6 +894,7 @@ async fn test_no_auth_configured() {
                 pool: None,
                 topology: None,
                 tls: None,
+                tls_verify_hostname: None,
             }),
         },
         status: None,
@@ -1015,6 +1017,7 @@ async fn test_redis_tls_secret_ref_resolution() {
             resolved_ca_certificates: None,
             resolved_client_certificate: None,
         }),
+        tls_verify_hostname: None,
     });
 
     let ls = match handler.parse(ls, &ctx).await {
@@ -1110,6 +1113,7 @@ async fn test_auth_and_tls_both_fail_collects_both_errors() {
             resolved_ca_certificates: None,
             resolved_client_certificate: None,
         }),
+        tls_verify_hostname: None,
     });
 
     let ls = match handler.parse(ls, &ctx).await {
@@ -1446,6 +1450,7 @@ async fn redis_with_san_rejected_phase1() {
                 timeout: None,
                 pool: None,
                 topology: None,
+                tls_verify_hostname: None,
             }),
         },
         status: None,
@@ -1571,6 +1576,7 @@ async fn redis_ca_only_no_san_accepted() {
                 timeout: None,
                 pool: None,
                 topology: None,
+                tls_verify_hostname: None,
             }),
         },
         status: None,

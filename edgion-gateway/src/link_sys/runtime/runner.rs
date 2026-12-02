@@ -70,7 +70,7 @@ pub struct PersistentRunner<O: ApplyOwner> {
     /// Serializes publication with delete; desired's watch guard serializes posts with publication.
     publication: Mutex<()>,
     join: Mutex<Option<JoinHandle<()>>>,
-    /// Generations unpublished by delete; the loop must quit all of them.
+    /// Generations synchronously revoked by a policy change or delete, awaiting shutdown.
     orphan: Mutex<Vec<Arc<O::Client>>>,
     /// Retiring generation task. Delete joins it before the runner exits.
     retire: Mutex<Option<RetireTask>>,
@@ -118,22 +118,31 @@ impl<O: ApplyOwner> PersistentRunner<O> {
     }
 
     pub fn post_ready(&self, link: Arc<LinkSys>, forced: bool) {
-        self.desired.send_modify(|desired| {
-            desired.gen = desired.gen.saturating_add(1);
-            if forced {
-                desired.force_gen = desired.gen;
-            }
-            desired.state = DesiredState::Ready { link };
-        });
+        self.post(DesiredState::Ready { link }, forced);
     }
 
     pub fn post_not_ready(&self, forced: bool) {
+        self.post(DesiredState::NotReady, forced);
+    }
+
+    /// Compare and revoke under the same lock as publication. The new desired
+    /// generation also fences an incompatible candidate still initializing.
+    pub fn post_revoking_if(&self, state: DesiredState, forced: bool, revoke: impl FnOnce(&O::Client) -> bool) {
+        let _publication = self.publication.lock();
+        let revoked = self.current().as_deref().is_some_and(revoke);
+        if revoked {
+            self.unpublish_into_orphan();
+        }
+        self.post(state, forced || revoked);
+    }
+
+    fn post(&self, state: DesiredState, forced: bool) {
         self.desired.send_modify(|desired| {
             desired.gen = desired.gen.saturating_add(1);
             if forced {
                 desired.force_gen = desired.gen;
             }
-            desired.state = DesiredState::NotReady;
+            desired.state = state;
         });
     }
 
@@ -243,6 +252,7 @@ async fn run_loop<O: ApplyOwner>(
         // including when the latest resource is not ready. Ordinary updates
         // retain the existing handover behavior.
         if snapshot.force_gen > fulfilled_force_gen {
+            shutdown_orphans::<O>(&runner).await;
             if let Some(live) = runner.current() {
                 replace_now::<O>(&runner, live).await;
             }
@@ -513,17 +523,15 @@ async fn replace_now<O: ApplyOwner>(runner: &PersistentRunner<O>, live: Arc<O::C
     {
         let _publication = runner.publication.lock();
         let loaded = runner.current.load_full();
-        if loaded.as_ref().as_ref().is_some_and(|c| Arc::ptr_eq(c, &live)) {
-            PublishedHealth::transition_publication(O::published_health(&live), None, || {
-                runner.current.store(Arc::new(None));
-            });
+        if !loaded.as_ref().as_ref().is_some_and(|c| Arc::ptr_eq(c, &live)) {
+            // A synchronous revocation or delete already owns its shutdown.
+            return;
         }
+        PublishedHealth::transition_publication(O::published_health(&live), None, || {
+            runner.current.store(Arc::new(None));
+        });
+        O::mark_retired(&live);
     }
-    if runner.shutdown.is_cancelled() {
-        push_orphan(runner, live);
-        return;
-    }
-    O::mark_retired(&live);
     O::shutdown(live).await;
 }
 
@@ -552,8 +560,15 @@ async fn join_retire<O: ApplyOwner>(runner: &PersistentRunner<O>) {
 }
 
 async fn finish_delete<O: ApplyOwner>(runner: &PersistentRunner<O>) {
-    runner.unpublish_into_orphan();
+    {
+        let _publication = runner.publication.lock();
+        runner.unpublish_into_orphan();
+    }
     join_retire::<O>(runner).await;
+    shutdown_orphans::<O>(runner).await;
+}
+
+async fn shutdown_orphans<O: ApplyOwner>(runner: &PersistentRunner<O>) {
     let orphans = std::mem::take(&mut *runner.orphan.lock());
     for client in orphans {
         O::shutdown(client).await;

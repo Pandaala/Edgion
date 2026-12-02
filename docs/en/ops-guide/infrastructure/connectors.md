@@ -203,7 +203,7 @@ tls:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `enabled` | Boolean | `false` | Enable TLS for the connection. For URLs that already imply TLS (`https://`, `rediss://`), this only adds custom CA / client-certificate handling. |
-| `verify` | Boolean | `true` | Verify the peer TLS certificate when the block is enabled. `verify: false` is honored (operator responsibility); a WARN is logged at startup. Redis, Etcd and OTLP reject `verify: false` in enabled blocks — their SDKs have no skip-verify API. |
+| `verify` | Boolean | `true` | Verify the peer TLS certificate when the block is enabled. Providers that honor `verify: false` log a startup WARN. Redis, Etcd and OTLP require certificate verification and reject `verify: false` in enabled blocks. |
 | `validation` | Object | none | Optional trust anchor configuration. Omit to use the System CA bundle of the consuming process (Gateway or Controller): the OS CA bundle at a fixed path (the first existing of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt` and `/etc/ssl/cert.pem`). In the Gateway it is shared with backend TLS; Controller-side consumers (the HTTPDNS background resolver and the OAuth2 credential source) use the Controller image bundle. |
 | `validation.caCertificateRefs` | Array | none | List of CA certificate Secret refs (each: `{ kind: Secret, name, namespace }`). The Secret must have a `ca.crt` key. For LinkSys, only `kind: Secret` is supported in this release. A custom CA **replaces** the System roots. |
 | `validation.wellKnownCACertificates` | String | none | Explicitly use the System CA bundle of the consuming process. Allowed value: `System`. |
@@ -278,6 +278,7 @@ spec:
 | `db` | Integer | none | Database index (0–255). The Redis server must expose the selected database. |
 | `auth` | Object | none | Data-node authentication. When present, `auth.secretRef` is required. The Secret must provide `password`; `username` is optional (Redis 6+ ACL). |
 | `tls` | Object | none | TLS configuration; see [TLS](#tls). |
+| `tlsVerifyHostname` | Boolean | `true` | Match the Redis server certificate to the DNS name or IP used to connect. Applies to all TLS connections for this Redis LinkSys. |
 
 ### Connection pool and timeouts
 
@@ -324,13 +325,24 @@ permits mixed endpoint spelling.
 
 ### TLS identity for discovered nodes
 
-Edgion verifies the certificate chain and the address used for each Redis TLS
+By default, Edgion verifies the certificate chain and the address used for each Redis TLS
 connection, including Sentinel peers, a newly elected primary and Cluster
 redirect targets. A DNS endpoint needs a matching DNS SAN, even when DNS resolves
 it to a different IP after rescheduling. An IP endpoint needs that IP in an IP
 SAN. Trusting a private CA still requires an address match. Leaving
 `tls.validation.subjectAltNames` unset uses this standard check. Redis LinkSys
-rejects `tls.validation.hostname` and has no chain-only verification mode.
+rejects `tls.validation.hostname`.
+
+If discovery must return IPs and the certificates contain only DNS names, set
+`spec.config.tlsVerifyHostname: false` on this Redis LinkSys. With this setting,
+any otherwise valid server certificate from the configured trust roots can
+authenticate a peer, including one issued for a different service. Prefer a
+dedicated Redis CA for this deployment. Certificate chain, validity and optional
+client authentication still apply. This option does not enable TLS on a
+plaintext connection. To restore endpoint matching, set the field to `true`
+or remove it. The Gateway retires the old name-unchecked client before trying
+the stricter configuration. The link can be unavailable until all required
+peers present matching certificates.
 
 For nodes with changing IPs, give each node a stable DNS name that the Gateway
 can resolve to that node and that its certificate covers. Configure the seed

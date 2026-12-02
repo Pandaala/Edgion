@@ -92,7 +92,7 @@ impl ApplyOwner for RedisApply {
 
 fn fingerprint_redis_fields(
     ls: &LinkSys,
-    inherited: impl FnOnce(&mut FingerprintHasher),
+    hash_effective_tls: impl FnOnce(&mut FingerprintHasher),
 ) -> anyhow::Result<RuntimeFingerprint> {
     let SystemConfig::Redis(cfg) = &ls.spec.config else {
         anyhow::bail!("fingerprint_redis called with a non-Redis LinkSys");
@@ -106,7 +106,7 @@ fn fingerprint_redis_fields(
     hash_auth_material(&mut secret, credential::basic_state(ls));
     hash_auth_material(&mut secret, credential::redis_sentinel_basic_state(ls));
     hash_tls_material(&mut secret, cfg.tls.as_ref());
-    inherited(&mut secret);
+    hash_effective_tls(&mut secret);
 
     Ok(RuntimeFingerprint::from_parts(
         rebuild.finish(),
@@ -116,7 +116,7 @@ fn fingerprint_redis_fields(
 }
 
 fn fingerprint_redis_prepared(prepared: &PreparedRedisTls) -> anyhow::Result<RuntimeFingerprint> {
-    fingerprint_redis_fields(prepared.owner(), |hasher| prepared.hash_inheritance(hasher))
+    fingerprint_redis_fields(prepared.owner(), |hasher| prepared.hash_effective_tls(hasher))
 }
 
 fn hash_rebuild_fields(h: &mut FingerprintHasher, cfg: &RedisClientConfig) -> anyhow::Result<()> {

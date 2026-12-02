@@ -46,5 +46,8 @@ init proves connectivity before the persistent runner can publish. Ordinary fail
 replacement retains the old publication; forced refresh
 keeps its explicit retire-first semantics. Shutdown cancels and joins background
 owners and releases connections; request cancellation never authorizes replay.
+A new all-members probe on a held, retired client must return before sending
+any Redis command. A probe already in flight checks retirement again before
+publishing its observations.
 
 Re-evaluate when changing publication, probing, recovery or connection ownership.

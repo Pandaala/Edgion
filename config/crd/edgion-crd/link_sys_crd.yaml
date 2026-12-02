@@ -170,6 +170,9 @@ spec:
                       description: "Provider timeout configuration"
                       x-kubernetes-preserve-unknown-fields: true
                     # Redis specific
+                    tlsVerifyHostname:
+                      type: boolean
+                      description: "Redis only. Match each TLS peer certificate to its endpoint DNS name or IP (default true). Certificate chain verification is always required."
                     db:
                       type: integer
                       description: "Redis database number (0-255)"
