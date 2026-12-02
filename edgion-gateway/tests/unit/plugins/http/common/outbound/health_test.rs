@@ -363,16 +363,19 @@ fn unsafe_endpoints_are_skipped_and_reported_as_no_endpoint() {
 #[test]
 fn churn_carries_state_of_remaining_endpoints_and_prunes_departed_ones() {
     let config = passive(1, 0).resolve();
-    let previous = carry_over(&[], vec![addr(1), addr(2)], "https", Some(&config));
-    let next = carry_over(&previous, vec![addr(2), addr(3)], "https", Some(&config));
-    assert_eq!(next.len(), 2);
-    assert!(
-        Arc::ptr_eq(&next[0], &previous[1]),
-        "a remaining endpoint keeps its state"
+    let previous = carry_over(&[], vec![addr(2), addr(3), addr(5), addr(6)], "https", Some(&config));
+    let loopback = SocketAddr::from(([127, 0, 0, 1], 8080));
+    let expected = vec![addr(1), addr(2), addr(4), addr(6), loopback];
+    let next = carry_over(&previous, expected.clone(), "https", Some(&config));
+    assert_eq!(
+        next.iter().map(|dest| dest.addr().unwrap()).collect::<Vec<_>>(),
+        expected
     );
-    assert_eq!(next[1].addr(), Some(addr(3)));
-    assert_eq!(next[1].url(), "https://10.0.0.3:8080");
-    assert!(next.iter().all(|dest| dest.addr() != Some(addr(1))));
+    assert!(Arc::ptr_eq(&next[1], &previous[0]));
+    assert!(Arc::ptr_eq(&next[3], &previous[3]));
+    assert!(next[2].dial_allowed);
+    assert_eq!(next[2].url(), "https://10.0.0.4:8080");
+    assert!(!next[4].dial_allowed);
 }
 
 #[test]

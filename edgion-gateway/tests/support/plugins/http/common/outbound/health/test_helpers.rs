@@ -19,7 +19,10 @@ impl OutboundHealth {
 
     pub(crate) fn set_endpoints_for_test(&self, addrs: &[SocketAddr]) {
         let config = self.passive.as_ref().map(|p| &p.resolved);
-        let dests = carry_over(&self.snapshot.load().dests, addrs.to_vec(), "http", config);
+        let mut addrs = addrs.to_vec();
+        addrs.sort_unstable();
+        addrs.dedup();
+        let dests = carry_over(&self.snapshot.load().dests, addrs, "http", config);
         self.snapshot.store(Arc::new(DestSnapshot {
             section: None,
             dests: Arc::from(dests),

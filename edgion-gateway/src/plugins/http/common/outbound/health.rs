@@ -346,26 +346,30 @@ fn carry_over(
     scheme: &str,
     config: Option<&OutlierDetectionResolved>,
 ) -> Vec<Arc<DestHealth>> {
+    // Discovery publishes unique sockets in address order, which each snapshot preserves.
+    let mut remaining = previous;
     addrs
         .into_iter()
         .map(|addr| {
-            previous
-                .iter()
-                .find(|dest| dest.addr == Some(addr))
-                .cloned()
-                .unwrap_or_else(|| {
-                    let allowed = validate_endpoint_backend_addr(
-                        &pingora_core::protocols::l4::socket::SocketAddr::Inet(addr),
-                        false,
-                    )
+            while let Some((dest, rest)) = remaining.split_first() {
+                match dest.addr.cmp(&Some(addr)) {
+                    std::cmp::Ordering::Less => remaining = rest,
+                    std::cmp::Ordering::Equal => {
+                        remaining = rest;
+                        return Arc::clone(dest);
+                    }
+                    std::cmp::Ordering::Greater => break,
+                }
+            }
+            let allowed =
+                validate_endpoint_backend_addr(&pingora_core::protocols::l4::socket::SocketAddr::Inet(addr), false)
                     .is_ok();
-                    Arc::new(DestHealth::new(
-                        Some(addr),
-                        format!("{scheme}://{addr}"),
-                        allowed,
-                        config.cloned(),
-                    ))
-                })
+            Arc::new(DestHealth::new(
+                Some(addr),
+                format!("{scheme}://{addr}"),
+                allowed,
+                config.cloned(),
+            ))
         })
         .collect()
 }

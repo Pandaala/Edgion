@@ -108,6 +108,13 @@ endpoints, churn carry-over, authority pool) and
 `PassiveEjectionState` semantics change, when authority mode gains per-endpoint
 clients, or when outbound health moves out of the client (gw-plugrt-02).
 
+For `plugin-outbound-quadratic-health-state-carry-over`, discovery groups
+sockets by ordered address and the ready-slot projection preserves that order.
+Snapshot inheritance advances through both generations once under the rebuild
+lock. The churn unit test checks output order, retained object identity, removal
+and dial validation of new addresses. Revisit the merge if discovery changes
+its ordering or uniqueness contract.
+
 ## Resolution references
 
 - `plugin-outbound-ejection-duration-precision`: `PassiveHealthCheck::resolve` floors the base and cap independently before scaling. The `test_passive_ejection_rounds_durations_down_to_seconds` resolver test checks that `1500ms` and `2500ms` yield a one-second base and a two-second cap.
