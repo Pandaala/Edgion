@@ -295,6 +295,26 @@ Redis duration 使用 Gateway API 格式，例如 `500ms`、`3s` 或 `10s`。连
 表示 TLS，`redis://` 和无 scheme 形式表示明文。显式 TLS 作用于整个 redis-rs 客户端，
 因此允许 endpoint 采用混合拼写。
 
+### 发现节点后的 TLS 身份校验
+
+Edgion 为每条 Redis TLS 连接校验证书链和连接使用的节点地址，包括其他 Sentinel、切主后的新主节点和 Cluster 重定向目标。
+使用域名连接时，证书的 DNS SAN 必须匹配该域名；Pod 重建导致 DNS 解析到新的 IP，不影响名称匹配。
+使用 IP 连接时，证书的 IP SAN 必须包含该 IP。即使已信任私有 CA，也需要匹配节点地址。
+省略 `tls.validation.subjectAltNames` 时仍执行上述校验。Redis LinkSys 会拒绝
+`tls.validation.hostname`，也不支持只校验证书链。
+
+节点 IP 会变化时，为每个节点分配稳定域名，确保 Gateway 能通过该域名访问对应节点，且节点证书覆盖该域名。
+初始连接地址和服务发现返回的地址都需要配置：
+
+- **Sentinel（Redis 6.2+）**：启用 `sentinel resolve-hostnames yes` 和 `sentinel announce-hostnames yes`。
+  在 `sentinel monitor` 中使用主节点域名。每个数据节点都将 `replica-announce-ip` 设为自己的域名，包括切主后可能成为副本的当前主节点。
+  每个 Sentinel 也将 `sentinel announce-ip` 设为自己的域名。Redis、Sentinel 和 Gateway 都要能解析各自使用的域名。
+  查看 `SENTINEL sentinels <master-name>` 和
+  `SENTINEL get-master-addr-by-name <master-name>`，并在切主后确认返回的新主节点域名。
+- **Cluster（Redis 7+）**：每个节点将 `cluster-announce-hostname` 设为自己的域名，并设置
+  `cluster-preferred-endpoint-type hostname`。检查 `CLUSTER SLOTS` 返回的首选地址，以及 `MOVED`、`ASK`
+  返回的重定向地址。会把连接分发到任意节点的负载均衡服务名无法标识某个槽位的目标节点。
+
 ### DNS 与出站流量策略
 
 Redis 端点由 Gateway 在 redis-rs 建立连接时解析，而不是由 Controller 预先解析，也不会在每条

@@ -322,6 +322,34 @@ transport: `rediss://` is TLS, while `redis://` and scheme-less forms are
 plaintext. Explicit TLS applies to the complete redis-rs client and therefore
 permits mixed endpoint spelling.
 
+### TLS identity for discovered nodes
+
+Edgion verifies the certificate chain and the address used for each Redis TLS
+connection, including Sentinel peers, a newly elected primary and Cluster
+redirect targets. A DNS endpoint needs a matching DNS SAN, even when DNS resolves
+it to a different IP after rescheduling. An IP endpoint needs that IP in an IP
+SAN. Trusting a private CA still requires an address match. Leaving
+`tls.validation.subjectAltNames` unset uses this standard check. Redis LinkSys
+rejects `tls.validation.hostname` and has no chain-only verification mode.
+
+For nodes with changing IPs, give each node a stable DNS name that the Gateway
+can resolve to that node and that its certificate covers. Configure the seed
+addresses **and** the addresses returned by discovery:
+
+- **Sentinel (Redis 6.2+):** Enable `sentinel resolve-hostnames yes` and
+  `sentinel announce-hostnames yes`. Use a hostname in `sentinel monitor`,
+  set `replica-announce-ip` on every data node (including today's primary,
+  which can become a replica) and `sentinel announce-ip` on each Sentinel to
+  that instance's hostname. Redis, Sentinel and the Gateway must all be able
+  to resolve the names they use. Check
+  `SENTINEL sentinels <master-name>` and `SENTINEL get-master-addr-by-name <master-name>`,
+  including the primary returned after failover.
+- **Cluster (Redis 7+):** On each node set `cluster-announce-hostname` to its
+  own hostname and `cluster-preferred-endpoint-type hostname`. Check the
+  preferred endpoints in `CLUSTER SLOTS` and the addresses in `MOVED` and
+  `ASK` replies. A load-balanced service name that can reach any node is
+  unsuitable as an individual slot owner's address.
+
 ### DNS and egress policy
 
 Redis endpoints are resolved by the Gateway when redis-rs opens a connection, not by the Controller and
