@@ -3025,12 +3025,22 @@ fn selector_union_counts_work_and_first_discovery_order_are_exact() {
 
 #[test]
 fn target_exclusions_require_an_applicable_positive_base() {
-    for (initial, exclusion) in [("ARGS", "!ARGS:any"), ("ARGS:name", "!ARGS:name")] {
+    for (initial, exclusion) in [
+        ("ARGS", "!ARGS:any"),
+        ("ARGS:name", "!ARGS:name"),
+        ("REQUEST_HEADERS:X-Label", "!REQUEST_HEADERS:x-label"),
+        ("TX:Label", "!TX:label"),
+    ] {
         let text =
             format!("SecRule {initial} \"@eq 1\" \"id:1,phase:2,pass\"\nSecRuleUpdateTargetById 1 {exclusion}\n");
         assert!(with_validated(&text, crs_validation_context(), ValidationLimits::default(), |_| (),).is_ok());
     }
-    for (initial, exclusion) in [("ARGS:name", "!ARGS:other"), ("&ARGS", "!ARGS")] {
+    for (initial, exclusion) in [
+        ("ARGS:name", "!ARGS:other"),
+        ("ARGS:name", "!ARGS:NAME"),
+        (r"REQUEST_HEADERS:/^\D$/", r"!REQUEST_HEADERS:/^\d$/"),
+        ("&ARGS", "!ARGS"),
+    ] {
         let text =
             format!("SecRule {initial} \"@eq 1\" \"id:1,phase:2,pass\"\nSecRuleUpdateTargetById 1 {exclusion}\n");
         assert!(matches!(

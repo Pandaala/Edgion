@@ -1411,7 +1411,7 @@ fn head_value_validation_preserves_all_bytes_ordinals_and_error_order() {
                 assert_eq!(
                     request_result
                         .unwrap()
-                        .first_named(CollectionKind::RequestHeaders, b"X", false),
+                        .first_named(CollectionKind::RequestHeaders, b"X"),
                     Some(value.as_slice())
                 );
                 assert_eq!(response_result.unwrap().entries[2].value, value);
@@ -6638,6 +6638,61 @@ fn selection_snapshot(
 }
 
 #[test]
+fn header_name_regex_selectors_share_case_rules_across_phases_and_exclusions() {
+    let generation = generation(concat!(
+        "SecRule &REQUEST_HEADERS:/^X-Label$/ \"@eq 2\" \"id:1,phase:1,pass\"\n",
+        "SecRule REQUEST_HEADERS_NAMES:/^X-Label$/ \"@streq x-label\" \"id:2,phase:1,pass\"\n",
+        "SecRule REQUEST_HEADERS|!REQUEST_HEADERS:/^X-Label$/ \"@streq Label\" \"id:3,phase:1,pass\"\n",
+        "SecRule &ARGS_GET:/^X-Label$/ \"@eq 0\" \"id:4,phase:1,pass\"\n",
+        "SecRule REQUEST_HEADERS:/^X-Label$/ \"@streq label\" \"id:5,phase:1,pass\"\n",
+        "SecAction \"id:6,phase:1,pass,ctl:ruleRemoveTargetByTag=labels;RESPONSE_HEADERS:/^X-Label$/\"\n",
+        "SecRule RESPONSE_HEADERS:/^X-Label$/ \"@streq Label\" \"id:7,phase:3,pass\"\n",
+        "SecRule RESPONSE_HEADERS \"@streq Label\" \"id:8,phase:3,pass,tag:labels\"\n",
+        "SecRule RESPONSE_HEADERS \"@streq Keep\" \"id:9,phase:3,pass,tag:labels\"\n",
+    ));
+    let headers = [
+        RequestHeader::new(b"x-label", b"Label"),
+        RequestHeader::new(b"X-LABEL", b"Label"),
+    ];
+    let mut tx = Transaction::new(
+        &generation,
+        request(&headers, b"/?x-label=Label"),
+        RuntimeLimits::default(),
+    )
+    .unwrap();
+    let request_outcome = tx.execute_request_headers().unwrap();
+    assert_eq!(
+        request_outcome
+            .findings()
+            .iter()
+            .map(|f| f.rule_id())
+            .collect::<Vec<_>>(),
+        [1, 2, 4, 6]
+    );
+
+    tx.publish_request_body(RequestBody::new(
+        bytes::Bytes::new(),
+        super::super::super::BodyProcessorSelection::Raw,
+    ))
+    .unwrap();
+    tx.execute_request_body().unwrap();
+    let headers = [
+        ResponseHeader::new(b"x-label", b"Label"),
+        ResponseHeader::new(b"Other", b"Keep"),
+    ];
+    tx.publish_response_head(ResponseHead::new(200, &headers)).unwrap();
+    let response_outcome = tx.execute_response_headers().unwrap();
+    assert_eq!(
+        response_outcome
+            .findings()
+            .iter()
+            .map(|f| f.rule_id())
+            .collect::<Vec<_>>(),
+        [7, 9]
+    );
+}
+
+#[test]
 fn direct_tx_selection_matches_the_generic_cursor_order_counts_and_exclusions() {
     let generation = generation(concat!(
         "SecAction \"id:1,phase:1,pass,nolog,setvar:tx.v_a=1,setvar:tx.V_B=2,setvar:tx.other=3,setvar:tx.v_c=4\"\n",
@@ -6686,7 +6741,9 @@ fn direct_tx_selection_matches_the_generic_cursor_order_counts_and_exclusions() 
             b"TX:V_B".as_slice(),
             b"TX:v_c",
             b"TX:other",
+            b"REQUEST_HEADERS:X-Dup",
             b"REQUEST_HEADERS:x-dup",
+            b"REQUEST_HEADERS:X-Dz",
             b"ARGS_GET:B",
             b"ARGS_GET:c",
         ]

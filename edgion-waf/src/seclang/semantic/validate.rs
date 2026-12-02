@@ -1146,7 +1146,11 @@ fn target_base_matches(
             location: candidate.location,
         });
     }
-    Ok(left == right)
+    Ok(if base.selector_kind == SelectorKind::Literal {
+        base.collection.names_equal(left.as_bytes(), right.as_bytes())
+    } else {
+        left == right
+    })
 }
 
 fn mark_reachable_regex_targets(

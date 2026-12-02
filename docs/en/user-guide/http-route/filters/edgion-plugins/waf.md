@@ -437,6 +437,12 @@ exhaustion follows the normal WAF runtime failure policy.
 To exclude a scalar such as `REQBODY_ERROR` from a tagged rule, specify the
 whole target. A literal or regex selector on a scalar is rejected at compile time.
 
+In `REQUEST_HEADERS`, `REQUEST_HEADERS_NAMES`, and `RESPONSE_HEADERS`, literal
+and regex selectors match header names ignoring ASCII case by default. For
+example, `REQUEST_HEADERS:/^Content-/` selects `content-type`. This applies
+to counts and exclusions, including `ctl:ruleRemoveTargetByTag`. Operators
+such as `@streq` still compare the selected value with their usual case rules.
+
 Put these directives in a referenced WafRuleBundle member and set
 `requestBody.inspection: full` on the WAF plugin:
 

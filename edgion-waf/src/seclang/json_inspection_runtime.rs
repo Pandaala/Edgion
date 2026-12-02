@@ -140,7 +140,7 @@ impl<'generation> Transaction<'generation> {
         Ok(if requested == BodyProcessorSelection::Auto {
             processor_from_content_type(
                 self.request
-                    .first_named(CollectionKind::RequestHeaders, b"content-type", true),
+                    .first_named(CollectionKind::RequestHeaders, b"content-type"),
             )
         } else {
             requested

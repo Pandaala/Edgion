@@ -548,7 +548,7 @@ fn macro_value<'request>(
 ) -> Result<Option<&'request [u8]>, RuntimeError> {
     Ok(match source {
         MacroSource::Args => {
-            if let Some(value) = request.first_named(CollectionKind::Args, key, false) {
+            if let Some(value) = request.first_named(CollectionKind::Args, key) {
                 Some(value)
             } else if let Some(results) = request
                 .body
@@ -570,7 +570,7 @@ fn macro_value<'request>(
                 None
             }
         }
-        MacroSource::RequestHeaders => request.first_named(CollectionKind::RequestHeaders, key, true),
+        MacroSource::RequestHeaders => request.first_named(CollectionKind::RequestHeaders, key),
         MacroSource::RemoteAddr => request.first_value(CollectionKind::RemoteAddr),
         MacroSource::RequestLine => request.first_value(CollectionKind::RequestLine),
         MacroSource::Tx => tx

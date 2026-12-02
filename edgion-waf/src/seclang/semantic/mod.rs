@@ -208,6 +208,23 @@ registry_enum!(CollectionKind {
     ResponseStatus => "RESPONSE_STATUS", Tx => "TX", UniqueId => "UNIQUE_ID", Xml => "XML", ReqbodyError => "REQBODY_ERROR",
 });
 
+impl CollectionKind {
+    pub(super) fn names_ignore_ascii_case(self) -> bool {
+        matches!(
+            self,
+            Self::RequestHeaders | Self::RequestHeadersNames | Self::ResponseHeaders | Self::Tx
+        )
+    }
+
+    pub(super) fn names_equal(self, left: &[u8], right: &[u8]) -> bool {
+        if self.names_ignore_ascii_case() {
+            left.eq_ignore_ascii_case(right)
+        } else {
+            left == right
+        }
+    }
+}
+
 registry_enum!(OperatorKind {
     BeginsWith => "beginsWith", Contains => "contains", DetectSqli => "detectSQLi", DetectXss => "detectXSS",
     EndsWith => "endsWith", Eq => "eq", Ge => "ge", Gt => "gt", IpMatch => "ipMatch", Lt => "lt", Pm => "pm",

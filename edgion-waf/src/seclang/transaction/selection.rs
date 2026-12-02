@@ -604,19 +604,7 @@ fn selector_matches(
             let Some(name) = name else {
                 return Ok(false);
             };
-            Ok(
-                if matches!(
-                    collection,
-                    CollectionKind::RequestHeaders
-                        | CollectionKind::RequestHeadersNames
-                        | CollectionKind::ResponseHeaders
-                        | CollectionKind::Tx
-                ) {
-                    name.eq_ignore_ascii_case(expected)
-                } else {
-                    name == expected
-                },
-            )
+            Ok(collection.names_equal(name, expected))
         }
         CompiledTargetSelector::Path(path) => {
             let path = generation_bytes(&generation.target_bytes, path)?;

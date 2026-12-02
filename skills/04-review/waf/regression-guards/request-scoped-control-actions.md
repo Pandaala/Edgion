@@ -33,6 +33,15 @@ its collection differs from the selected value, then charges selector work
 for matching collections. Unsupported XML exclusion paths are rejected during
 compilation; the runtime implements only `/*` and `//@*`.
 Target exclusions use the same collection selector eligibility as rule targets.
+A literal or regex selector on `REQUEST_HEADERS`, `REQUEST_HEADERS_NAMES`,
+or `RESPONSE_HEADERS` matches the field name ignoring ASCII case by default.
+Both ordinary targets and request-local exclusions compile regexes using
+`CollectionKind::names_ignore_ascii_case`; the selector program interner keys
+on this mode as well as the source. Literal lookups and static target-update
+exclusion validation use the same collection policy. Regex source identity
+remains byte-exact during validation. Preserve the supplied names, value
+bytes, duplicate order, and the case-sensitive defaults for argument and
+cookie keys. `MULTIPART_PART_HEADERS` is keyed by the form field name.
 A phase-1 control may exclude a whole scalar consumed by a later tagged rule.
 The raw streaming path rejects active controls because it cannot honor the
 full transaction semantics.
@@ -48,6 +57,11 @@ also cover XML attributes, phase legality, limits, and concurrent requests.
 
 The implementation was checked on 2026-09-24 with targeted WAF transaction
 tests and independent review of XML path rejection and control work charging.
+For `waf5-07`, `header_name_regex_selectors_share_case_rules_across_phases_and_exclusions`
+covers request and response selection, counts and exclusions, argument keys
+and value comparison. `target_exclusions_require_an_applicable_positive_base`
+covers literal header-name equivalence and exact regex source comparison.
+The WAF library test run passed 938 tests with six ignored.
 Re-evaluate this conclusion if the supported action list, body
 publication order, chain staging, target selector semantics, runtime budget,
 or Gateway streaming bypass changes. The production acceptance JSON remains a
@@ -55,6 +69,10 @@ nine-case baseline; the dynamic control reload extends the Gateway scenario
 without changing that frozen corpus.
 
 ## Resolution references
+
+- `waf5-07`: regular targets and request-local exclusions previously enabled
+  case-insensitive regex compilation only for TX. Header selectors now follow
+  the same case policy as literal header lookups.
 
 - `waf-request-scoped-control-actions`: selected controls added to strict
   compilation and request-local transaction execution on 2026-09-24.

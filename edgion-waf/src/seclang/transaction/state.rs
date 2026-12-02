@@ -455,15 +455,10 @@ impl RequestState<'_> {
         Ok(&self.collections[collection_index(collection)])
     }
 
-    pub(super) fn first_named(&self, collection: CollectionKind, key: &[u8], ascii_insensitive: bool) -> Option<&[u8]> {
+    pub(super) fn first_named(&self, collection: CollectionKind, key: &[u8]) -> Option<&[u8]> {
         let head = self.collection_records(collection).ok()?.iter().find_map(|record| {
             let name = self.bytes_at(record.name?);
-            let matched = if ascii_insensitive {
-                name.eq_ignore_ascii_case(key)
-            } else {
-                name == key
-            };
-            matched.then(|| self.bytes_at(record.value))
+            collection.names_equal(name, key).then(|| self.bytes_at(record.value))
         });
         head.or_else(|| {
             self.body.as_ref()?.materialized()?.entries.iter().find_map(|entry| {
@@ -471,12 +466,7 @@ impl RequestState<'_> {
                     return None;
                 }
                 let name = entry.name.as_deref()?;
-                let matched = if ascii_insensitive {
-                    name.eq_ignore_ascii_case(key)
-                } else {
-                    name == key
-                };
-                matched.then_some(entry.value.as_slice())
+                collection.names_equal(name, key).then_some(entry.value.as_slice())
             })
         })
     }

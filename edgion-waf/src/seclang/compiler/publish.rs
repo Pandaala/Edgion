@@ -260,7 +260,7 @@ impl CompiledGeneration {
                             kind: CompilerInvariant::InvalidByteRange,
                         }
                     })?;
-                    let regex = if *collection == CollectionKind::Tx {
+                    let regex = if collection.names_ignore_ascii_case() {
                         work.compile_ascii_case_insensitive_boolean_regex(pattern, action.location, true)?
                     } else {
                         work.compile_boolean_regex(pattern, action.location, true)?

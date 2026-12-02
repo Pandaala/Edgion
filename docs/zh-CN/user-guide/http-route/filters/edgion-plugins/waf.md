@@ -350,6 +350,10 @@ XSS 检测不会新增捕获，也不会覆盖已有的 `TX.0`。取反匹配不
 
 从带标签的规则中排除 `REQBODY_ERROR` 等标量时，直接填写变量名。对标量指定字面量或正则选择器会在编译时被拒绝。
 
+在 `REQUEST_HEADERS`、`REQUEST_HEADERS_NAMES` 和 `RESPONSE_HEADERS` 中，字面量和正则选择器匹配头名时默认忽略 ASCII 大小写。
+例如，`REQUEST_HEADERS:/^Content-/` 可以选中 `content-type`。计数、排除以及 `ctl:ruleRemoveTargetByTag` 也遵循此规则。
+选中目标后，`@streq` 等操作符按各自的大小写规则比较值。
+
 将这些指令放入 profile 引用的 WafRuleBundle 成员中，并在 WAF 插件中设置
 `requestBody.inspection: full`：
 

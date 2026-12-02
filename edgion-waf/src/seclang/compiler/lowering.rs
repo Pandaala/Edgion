@@ -537,7 +537,7 @@ impl<'source> MatcherState<'source> {
                     if target_ids[identity] != usize::MAX {
                         continue;
                     }
-                    let ascii_case_insensitive = target.collection() == CollectionKind::Tx;
+                    let ascii_case_insensitive = target.collection().names_ignore_ascii_case();
                     let program_id = selector_interner.compile_with(
                         body.text(),
                         ascii_case_insensitive,

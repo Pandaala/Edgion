@@ -73,7 +73,7 @@ impl<'generation> Transaction<'generation> {
         }
         let content_type = self
             .request
-            .first_named(CollectionKind::RequestHeaders, b"content-type", true);
+            .first_named(CollectionKind::RequestHeaders, b"content-type");
         let head_args_combined_size = self
             .request
             .first_value(CollectionKind::ArgsCombinedSize)
