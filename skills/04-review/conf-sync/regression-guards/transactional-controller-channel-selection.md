@@ -37,8 +37,12 @@ The correction uses these boundaries:
 - Local TLS/channel preparation does not consume a candidate. Actual failed remote
   attempts advance the search while leaving installed clients untouched. Traversal
   eventually revisits the original address, so its recovery remains discoverable.
-  Every immutable address is URI-syntax-checked at startup to avoid indefinite
-  local retries behind a permanently malformed later candidate.
+  Every immutable address is URI-syntax-checked before shuffling. With mTLS,
+  startup and the physical connector also use the same Rustls server-name parser.
+  Previously a URI-valid name such as `bad..example` could enter the list and
+  stall recovery because its permanent name error retained the candidate.
+  Startup identifies the invalid list index before an auto-CA credential retry
+  or network probe (`conf-sync-validate-tls-names-before-failover`).
 - Failed-lap pauses are consumed once per completed lap and capped with jitter.
   Successful candidate probes do not erase failure history; a current session's
   first valid metadata event does. Thus info-success/meta-failure cannot bypass
@@ -129,6 +133,17 @@ concerns stream response headers, not a complete unary response body; it cannot
 replace the candidate probe's complete-response deadline.
 
 ## Verification and re-evaluation
+
+The Gateway tests `invalid_controller_tls_name_fails_before_auto_ca_waits_for_certs`,
+`file_tls_rejects_invalid_name_in_address_list`,
+`startup_accepts_tls_dns_and_ip_endpoints`, and
+`explicit_plaintext_accepts_uri_without_valid_tls_name` cover local startup
+validation. Auto-CA checks both positions in a two-address list. Manual mTLS
+checks the invalid entry's original index with usable credentials. Valid DNS,
+IPv4 and bracketed IPv6 endpoints pass initialization. Peer certificate
+verification still occurs during the handshake. The focused Gateway library run
+passed all 39 tests, including the existing same-candidate credential retries.
+Both wire tests, `conf_sync_failover` and `conf_sync_payload_client`, also passed.
 
 The December 2026 handoff tests cover both sides of the serving boundary:
 

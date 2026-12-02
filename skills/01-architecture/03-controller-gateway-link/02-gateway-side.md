@@ -49,8 +49,9 @@ The probe is a point-in-time readiness observation, not a leadership lease.
 
 Candidate traversal and the installed address are different state. A local TLS or
 channel-construction error preserves the candidate and retries with a bounded pause.
-All immutable configured URI strings are syntax-checked at startup, preventing a
-permanently malformed later candidate from blocking traversal after startup.
+Before shuffling the list, the Gateway checks every configured URI and, for mTLS,
+parses its host with the dialer's TLS server-name parser. An invalid TLS name
+fails initialization before an auto-CA credential retry or a remote probe.
 An actual failed remote RPC advances traversal, including a later revisit of the
 original address, without replacing any installed client. Full failed remote laps
 receive capped jittered backoff. A successful unary probe does not reset the failure

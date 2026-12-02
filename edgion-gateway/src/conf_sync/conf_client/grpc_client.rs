@@ -1,6 +1,7 @@
-use super::client_tls::ClientTls;
+use super::client_tls::{tls_server_name, ClientTls};
 use crate::conf_sync::conf_client::rotation::EndpointRotator;
 use crate::conf_sync::conf_client::ConfigClient;
+use anyhow::Context;
 use arc_swap::ArcSwap;
 use edgion_common::cert_util::LeafValidity;
 use edgion_common::conf_sync::config::ConfSyncSecurityConfig;
@@ -27,6 +28,10 @@ const FIRST_MSG_DEADLINE: Duration = Duration::from_secs(10);
 /// meta event (spec §7.4 H2): a controller reload is indistinguishable from a
 /// follower by status code, and one dwell absorbs it.
 const DWELL: Duration = Duration::from_secs(3);
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid conf_sync TLS server name in gateway.server_addrs[{0}]")]
+pub(crate) struct InvalidControllerTlsName(usize);
 
 /// What the coordinator does after a failed attempt on the current address
 /// (spec §7.4 H2). Pure so it is unit-testable without a live server.
@@ -192,25 +197,21 @@ impl ConfigSyncClient {
             gateway_uid,
         ));
 
-        // Shuffled per gateway (spec §7.5); the initial channel points at the
-        // rotator's current address.
-        let rotator = EndpointRotator::new(server_addrs.clone());
-        let initial_addr = rotator.address(0).to_owned();
-        let single_address = rotator.is_single();
-        // URI syntax is immutable configuration. Reject it at startup rather
-        // than permanently retrying a malformed candidate during recovery.
-        for address in &server_addrs {
-            tonic::transport::Endpoint::from_shared(build_grpc_uri(
-                address,
-                security.resolve_active_tls().is_some_and(|tls| !tls.skip_tls),
-            ))?;
-        }
-
         let tls_config = security.resolve_active_tls();
         let use_tls = tls_config.is_some_and(|t| !t.skip_tls);
+        for (index, address) in server_addrs.iter().enumerate() {
+            let endpoint = Endpoint::from_shared(build_grpc_uri(address, use_tls))?;
+            if use_tls {
+                tls_server_name(endpoint.uri()).with_context(|| InvalidControllerTlsName(index))?;
+            }
+        }
 
+        let server_addr_count = server_addrs.len();
+        let rotator = EndpointRotator::new(server_addrs);
+        let initial_addr = rotator.address(0).to_owned();
+        let single_address = rotator.is_single();
         tracing::info!(
-            server_addr_count = server_addrs.len(),
+            server_addr_count,
             initial_addr = %initial_addr,
             tls_enabled = use_tls,
             "Initializing gRPC client with lazy connection"

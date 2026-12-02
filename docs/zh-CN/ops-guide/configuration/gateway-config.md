@@ -173,8 +173,10 @@ Gateway 采用**三端口模型**：
 leader-only 部署要求节点是能够提供服务的 leader，all-serve 部署可使用任意就绪副本。
 服务资格由 Controller 执行检查；探测成功不代表获得领导权租约，也不保证后续流一定成功。
 
-启动时会检查全部地址的 gRPC URI 语法。即使其他地址可用，无效地址也会导致启动失败；
-修正地址列表后再启动。此项检查不要求远端节点在线。
+Gateway 启动时会检查 `server_addrs` 中每个地址的 gRPC URI 语法。
+启用 mTLS 时，每个地址的主机部分还必须是合法的 TLS 服务端名称，例如
+`controller.example`、`127.0.0.1` 或 `[::1]`。如果任一项含有 `bad..example`
+这样的无效名称，Gateway 会在连接任何 Controller 之前报错并终止启动。
 
 只配置一个地址时，新启动的 Gateway 探测失败后会等待 2 秒，再向同一地址建立新连接。
 连同首次探测在内最多尝试 20 次。Controller 成功响应 `GetServerInfo` 后，Gateway

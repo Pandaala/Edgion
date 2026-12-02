@@ -157,6 +157,7 @@ impl EdgionGatewayCli {
                 .await
                 {
                     Ok(client) => return Ok(client),
+                    Err(e) if e.is::<crate::conf_sync::conf_client::InvalidControllerTlsName>() => return Err(e),
                     Err(e) if attempt < MAX_ATTEMPTS => {
                         tracing::warn!(
                             component = "grpc_client",

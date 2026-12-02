@@ -179,9 +179,10 @@ require the serving leader, while all-serve deployments may use any ready replic
 The Controller enforces this eligibility; a successful probe does not reserve its
 leadership or guarantee that the following stream will succeed.
 
-Every configured address is checked for valid gRPC URI syntax at startup. An
-invalid entry fails startup even if another entry is usable; fix the address list
-before restarting. This check does not require the remote endpoints to be online.
+At startup the Gateway checks the gRPC URI syntax of every address in `server_addrs`.
+With mTLS enabled, each host must also be a valid TLS server name, such as
+`controller.example`, `127.0.0.1`, or `[::1]`. An invalid name such as
+`bad..example` fails startup before the Gateway contacts any Controller.
 
 With one address, a new Gateway waits two seconds after a failed startup probe
 and retries the same address on a fresh connection. It makes up to 20 attempts,

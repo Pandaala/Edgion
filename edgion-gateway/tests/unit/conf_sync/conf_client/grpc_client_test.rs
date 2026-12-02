@@ -241,6 +241,43 @@ async fn malformed_uri_anywhere_fails_before_shuffle_selection() {
     }
 }
 
+#[tokio::test]
+async fn file_tls_rejects_invalid_name_in_address_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let security = file_tls(dir.path(), time::OffsetDateTime::now_utc() + time::Duration::days(1));
+    let addresses = vec![DUMMY_ADDR.into(), "bad..example:12151".into()];
+    let Err(error) = ConfigSyncClient::new(addresses, "t".into(), Duration::from_secs(1), &security).await else {
+        panic!("file-backed mTLS accepted an invalid Controller name");
+    };
+    assert_eq!(
+        error.to_string(),
+        "invalid conf_sync TLS server name in gateway.server_addrs[1]"
+    );
+}
+
+#[tokio::test]
+async fn startup_accepts_tls_dns_and_ip_endpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let security = file_tls(dir.path(), time::OffsetDateTime::now_utc() + time::Duration::days(1));
+    for address in ["https://controller.example", "127.0.0.1:12151", "http://[::1]:12151"] {
+        ConfigSyncClient::new(vec![address.into()], "t".into(), Duration::from_secs(1), &security)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn explicit_plaintext_accepts_uri_without_valid_tls_name() {
+    ConfigSyncClient::new(
+        vec!["bad..example:12151".into()],
+        "t".into(),
+        Duration::from_secs(1),
+        &skip_tls_security(),
+    )
+    .await
+    .unwrap();
+}
+
 fn file_tls(dir: &std::path::Path, expires: time::OffsetDateTime) -> ConfSyncSecurityConfig {
     use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
     let ca_key = KeyPair::generate().unwrap();

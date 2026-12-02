@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use config_client::ConfigClient;
 pub use grpc_client::ConfigSyncClient;
+pub(crate) use grpc_client::InvalidControllerTlsName;
 
 /// Process-global generation token for the installed Controller channel.
 ///

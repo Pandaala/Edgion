@@ -111,6 +111,15 @@ pub(super) struct ClientTls {
     last_refresh_failed: AtomicBool,
 }
 
+pub(super) fn tls_server_name(uri: &Uri) -> Result<ServerName<'_>> {
+    let host = uri.host().context("missing conf_sync endpoint hostname")?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    ServerName::try_from(host).context("invalid conf_sync TLS server name")
+}
+
 impl ClientTls {
     pub(super) async fn load(config: &ConfSyncTlsConfig) -> Result<Self> {
         config.validate()?;
@@ -197,12 +206,7 @@ impl ClientTls {
         );
         parts.scheme = Some(Scheme::HTTPS);
         let origin = Uri::from_parts(parts)?;
-        let host = origin.host().context("missing conf_sync endpoint hostname")?;
-        let host = host
-            .strip_prefix('[')
-            .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(host);
-        let server_name = ServerName::try_from(host.to_owned()).context("invalid conf_sync TLS server name")?;
+        let server_name = tls_server_name(&origin)?.to_owned();
         let mut http = HttpConnector::new();
         http.enforce_http(false);
         http.set_nodelay(endpoint.get_tcp_nodelay());
