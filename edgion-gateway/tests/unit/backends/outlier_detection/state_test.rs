@@ -16,27 +16,25 @@ fn config() -> OutlierDetectionResolved {
 fn exactly_one_half_open_probe_is_admitted() {
     let state = PassiveEjectionState::new(Some(config()));
     state.open_for(Duration::ZERO);
-    let barrier = Arc::new(Barrier::new(8));
-    let admitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let handles: Vec<_> = (0..8)
+    const CONTENDERS: usize = 8;
+    let barrier = Arc::new(Barrier::new(CONTENDERS));
+    let handles: Vec<_> = (0..CONTENDERS)
         .map(|_| {
             let state = Arc::clone(&state);
             let barrier = Arc::clone(&barrier);
-            let admitted = Arc::clone(&admitted);
             std::thread::spawn(move || {
                 barrier.wait();
-                if let EjectionAdmission::Probe(probe) = state.admit() {
-                    admitted.fetch_add(1, Ordering::Relaxed);
-                    std::thread::sleep(Duration::from_millis(20));
-                    drop(probe);
-                }
+                state.admit()
             })
         })
         .collect();
-    for handle in handles {
-        handle.join().unwrap();
-    }
-    assert_eq!(admitted.load(Ordering::Relaxed), 1);
+    // Keep the winning lease alive until every contender has attempted admission.
+    let admissions: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+    let probes = admissions
+        .iter()
+        .filter(|admission| matches!(admission, EjectionAdmission::Probe(_)))
+        .count();
+    assert_eq!(probes, 1);
 }
 
 #[test]

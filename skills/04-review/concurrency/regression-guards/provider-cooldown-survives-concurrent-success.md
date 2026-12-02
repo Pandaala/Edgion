@@ -43,7 +43,17 @@ With admission under one lock, the first point where the second cooldown can
 intervene is after the first claim has captured its generation. The same
 comparison then rejected the third caller and applied the second probe's success.
 
+## Single-probe admission
+
+`exactly_one_half_open_probe_is_admitted` collects every contender's admission
+result before counting probes. This keeps the winning lease alive even if a
+contender runs late. Holding the lease for a fixed sleep allowed a late caller
+to acquire it again and made two sequential admissions look like a violation.
+`dropped_probe_releases_without_verdict` separately verifies reacquisition
+after the lease is dropped.
+
 ## Resolution references
 
 - `gw-07` — 2026-08-09.
 - `ai-credential-stale-half-open-probe-lease` — cross-generation probe admission.
+- `outlier-half-open-probe-test-scheduling` — same-generation probe exclusivity.
