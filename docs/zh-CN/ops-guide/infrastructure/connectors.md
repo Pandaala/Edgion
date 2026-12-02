@@ -4,8 +4,6 @@
 >
 > `wellKnownCACertificates: System`（以及未配置 CA）现在指固定路径的 OS CA 包（按顺序取 `/etc/ssl/certs/ca-certificates.crt`、`/etc/pki/tls/certs/ca-bundle.crt`、`/etc/ssl/cert.pem` 中第一个存在的文件），后端 TLS 与 Gateway 所有出向客户端共用。出向客户端不再使用编译进程序的 Mozilla 根证书列表；找不到可用的 CA 包时 Gateway 拒绝启动。自定义镜像请安装 `ca-certificates`，私有 CA 请用 `caCertificateRefs` 引用。详见[发布说明](../../release-notes/2026-11-10-system-ca-trust.md)。
 
-> **Redis Sentinel 升级说明（v0.1.0）**：如果 Sentinel 和 Redis 数据节点使用相同凭据，请在 `topology.sentinel.auth.secretRef` 中也填写原有 Secret 引用。省略此字段时，Gateway 将匿名连接 Sentinel。
-
 > **🔌 Edgion 扩展**
 >
 > 连接器由 `LinkSys` CRD（`edgion.io/v1`）定义，用于集成外部系统，不属于标准 Gateway API 规范。
@@ -314,9 +312,6 @@ redis-rs 建立连接前会立即对每个解析地址分类。生产模式始�
 `pool.size` 只作用于 standalone 和 Sentinel。Cluster 使用一个多路复用拓扑客户端并忽略该字段。一次操作共用 `timeout.command` 总期限；执行结果未知时不重放。迁槽期间，ASK 仅将当前命令发送到临时目标节点，并在同一连接上先执行 ASKING。TRYAGAIN 短暂退避后按键重新路由。CLUSTERDOWN 直接返回错误。多键命令必须位于同一个 Cluster hash slot，跨 slot 操作不会拆分到多个节点。健康检查以名义 5 秒周期主动发送 PING/ROLE，调度和探测耗时会额外增加检测延迟。系统信任使用 Gateway 的 System CA 包（固定路径的 OS CA 包）；私有 CA 请显式配置 CA 引用。Sentinel 发布在可达 Sentinel 中获得唯一相对多数、且 ROLE 确认为 master 的地址；票数并列时这一轮不发布。每个 Sentinel 按其 run ID（`SENTINEL MYID`，需 Redis 6.2+）只计一票，即使它同时可通过配置的域名和学习到的 IP 访问；不响应 `SENTINEL MYID` 的 Sentinel 不计票。客户端发布后，Cluster 恢复会同时拨号当前已知主节点和配置的 seed，因此摘掉最初的 seed 不会阻止拓扑刷新。新一代必须先建立真实连接，普通替换才会生效。强制刷新仍先退役旧实例。
 
 #### 示例：Sentinel 高可用
-
-旧字段 `topology.sentinel.password` 会被忽略。请将密码放入 Secret，通过
-`topology.sentinel.auth.secretRef` 引用。
 
 ```yaml
 apiVersion: edgion.io/v1

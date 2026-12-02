@@ -4,8 +4,6 @@
 >
 > `wellKnownCACertificates: System` (and an omitted CA) now means the OS CA bundle at a fixed path (the first existing of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt` and `/etc/ssl/cert.pem`) for backend TLS and every Gateway outbound client. Outbound clients no longer use a compiled-in Mozilla root list, and the Gateway refuses to start without a usable bundle. Install `ca-certificates` in custom images and reference private CAs with `caCertificateRefs`. See the [release note](../../release-notes/2026-11-10-system-ca-trust.md).
 
-> **Redis Sentinel upgrade (v0.1.0).** If Sentinel requires the same credentials as Redis data nodes, add the existing Secret reference to `topology.sentinel.auth.secretRef`. Omitting this field now selects anonymous Sentinel discovery.
-
 > **🔌 Edgion extension**
 > 
 > Connectors are external-system integrations defined by the `LinkSys` CRD (`edgion.io/v1`); they are not part of standard Gateway API.
@@ -353,9 +351,6 @@ primaries as well as the configured seeds, so losing the original seed does not 
 A new generation must establish real connectivity before ordinary replacement. Forced refresh keeps retire-first behavior.
 
 #### Example: Sentinel high availability
-
-The obsolete inline `topology.sentinel.password` field is ignored. Put the
-password in the Secret referenced by `topology.sentinel.auth.secretRef`.
 
 ```yaml
 apiVersion: edgion.io/v1
