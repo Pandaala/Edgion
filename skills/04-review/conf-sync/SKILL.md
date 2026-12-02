@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [In-flight List during FS or etcd retirement](intentional-design/in-flight-list-at-retirement.md)
+
 - [ConfCenter etcd Abstraction Boundary — Audited Design Tradeoff](intentional-design/conf-center-etcd-abstraction.md)
 - [Generic `SimpleMapConfHandler<T>` Extraction — Declined](intentional-design/conf-handler-simple-map-pattern.md)
 - [Certificate file signatures and Gateway TLS dials](intentional-design/conf-sync-cert-watch-mtime-length-signature.md)
