@@ -1055,8 +1055,9 @@ destination is usable, the call fails fast as unhealthy.
   failures. Listed failure statuses, transport errors and (when `countTimeout`
   is true) timeouts all advance the same counter. An ordinary success breaks
   the failure streak. A response above `maxResponseBytes` is a local limit and
-  leaves the counter unchanged. Ejection lasts `ejectionTime × ejection count`,
-  capped by `maxEjectionTime`. Calls already in flight can finish during this
+  leaves the counter unchanged. The gateway rounds `ejectionTime` and `maxEjectionTime` down to whole seconds
+  before multiplying the base by the ejection count and applying the cap.
+  For example, `1500ms` and `2500ms` give a first cooldown of `1s` and subsequent cooldowns of `2s`. Calls already in flight can finish during this
   cooldown. Their results leave its deadline unchanged.
   At expiry, the destination can receive concurrent calls again if active health
   permits. If it still fails, several calls may reach it before a new streak

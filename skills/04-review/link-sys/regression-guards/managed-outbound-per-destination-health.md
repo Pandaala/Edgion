@@ -110,6 +110,8 @@ clients, or when outbound health moves out of the client (gw-plugrt-02).
 
 ## Resolution references
 
+- `plugin-outbound-ejection-duration-precision`: `PassiveHealthCheck::resolve` floors the base and cap independently before scaling. The `test_passive_ejection_rounds_durations_down_to_seconds` resolver test checks that `1500ms` and `2500ms` yield a one-second base and a two-second cap.
+
 - gw-plug3-01 (2026-11-07, feature-10-28): single latching circuit per pool,
   dead `countTimeout`, retries pinned to the failed endpoint — fixed.
 - `plugin-outbound-passive-ejection-late-success`: an ordinary completion used

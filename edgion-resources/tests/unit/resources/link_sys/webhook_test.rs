@@ -466,6 +466,15 @@ maxEjectionPercent: 0
 }
 
 #[test]
+fn test_passive_ejection_rounds_durations_down_to_seconds() {
+    let passive: PassiveHealthCheck = yaml_serde::from_str("ejectionTime: 1500ms\nmaxEjectionTime: 2500ms").unwrap();
+    assert_eq!(passive.validate(), None);
+    let resolved = passive.resolve();
+    assert_eq!(resolved.ejection_seconds, 1);
+    assert_eq!(resolved.max_ejection_seconds, 2);
+}
+
+#[test]
 fn test_passive_ejection_validation_rejects_bad_values() {
     let parse = |yaml: &str| -> PassiveHealthCheck { yaml_serde::from_str(yaml).unwrap() };
     assert!(parse("unhealthyThreshold: 0")

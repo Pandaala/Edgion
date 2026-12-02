@@ -12,7 +12,7 @@ one destination. Service authority-mode calls use their pool's active verdict.
 | Selection or retry | Skip an actively unhealthy destination or one with a passive deadline in the future. If all dialable destinations are unavailable, return `Unhealthy`. |
 | Ordinary success | Break the consecutive failure streak. A success arriving during cooldown preserves the deadline. |
 | Counted failure | Outside cooldown, advance one streak across configured statuses, transport errors and counted timeouts. At threshold, apply the existing pool ejection cap. During cooldown, keep the existing deadline. |
-| Ejection | Set a monotonic deadline using the configured base time multiplied by the ejection count, capped at the configured maximum. |
+| Ejection | Round the configured base and maximum down to whole seconds and raise the maximum to at least the base. Set a monotonic deadline using the base multiplied by the ejection count, capped at that maximum. |
 | Deadline reached | Resume normal concurrent selection immediately, subject to active health. Start the next failure streak from zero and retain the backoff count. Expired deadlines consume no pool ejection capacity, even before another request selects the destination. |
 | Active probe | Apply its configured consecutive thresholds. Reaching the healthy threshold also permits early passive recovery. |
 | Cancellation or local limit | Leave passive health unchanged. |
