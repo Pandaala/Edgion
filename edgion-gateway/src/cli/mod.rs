@@ -132,7 +132,7 @@ impl EdgionGatewayCli {
         // fails fast, before the auto_ca retry loop.
         security.ensure_transport_configured()?;
 
-        // Certificate expiry is sampled from the installed Channel at scrape
+        // Certificate expiry is sampled from the installed dial credentials at scrape
         // time. Until installation succeeds, the retry diagnostics below expose
         // missing auto-CA material without claiming a disk certificate is active.
 
@@ -747,11 +747,7 @@ impl EdgionGatewayCli {
         // and skip_tls have nothing to reload. Flipping `active` remains restart-bound.
         if let Some(tls) = config.conf_sync_security.resolve_active_tls().filter(|t| !t.skip_tls) {
             use crate::conf_sync::conf_client::cert_watch::{spawn_client_cert_watcher, CertPaths};
-            let paths = CertPaths {
-                cert: tls.cert_path(),
-                key: tls.key_path(),
-                ca: tls.ca_path(),
-            };
+            let paths = CertPaths::from(tls);
             // Process-lifetime watcher: the gateway exits the process on shutdown,
             // so a never-cancelled token is sufficient here.
             let shutdown = tokio_util::sync::CancellationToken::new();

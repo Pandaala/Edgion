@@ -29,6 +29,7 @@ struct Peer {
     serving: AtomicBool,
     reject_next_probe: AtomicBool,
     delay_next_handshake: AtomicBool,
+    accepted_socket: parking_lot::Mutex<Option<std::net::TcpStream>>,
 }
 
 #[derive(Clone)]
@@ -88,6 +89,11 @@ async fn serve(peer: Arc<Peer>, ca: &str, cert: &str, key: &str) -> (String, Ser
     let accepting = peer.clone();
     let incoming = TcpListenerStream::new(listener).then(move |socket| {
         let delay = accepting.delay_next_handshake.swap(false, Ordering::SeqCst);
+        let socket = socket.and_then(|socket| {
+            let socket = socket.into_std()?;
+            *accepting.accepted_socket.lock() = Some(socket.try_clone()?);
+            tokio::net::TcpStream::from_std(socket)
+        });
         async move {
             if delay {
                 tokio::time::sleep(2 * TRANSPORT_TIMEOUT).await;
@@ -154,12 +160,14 @@ async fn large_messages_survive_initial_recovery_and_tls_reload_clients() {
         serving: AtomicBool::new(true),
         reject_next_probe: AtomicBool::new(false),
         delay_next_handshake: AtomicBool::new(false),
+        accepted_socket: Default::default(),
     });
     let b = Arc::new(Peer {
         id: "peer-b",
         serving: AtomicBool::new(true),
         reject_next_probe: AtomicBool::new(false),
         delay_next_handshake: AtomicBool::new(false),
+        accepted_socket: Default::default(),
     });
     let (a_addr, _a_server) = serve(a.clone(), &ca, &cert, &key).await;
     let (b_addr, _b_server) = serve(b.clone(), &ca, &cert, &key).await;
@@ -213,20 +221,25 @@ async fn large_messages_survive_initial_recovery_and_tls_reload_clients() {
     drop(recovered);
 
     // Replace the identity with a distinct valid key and certificate. The real
-    // reload entry point validates files and publishes a freshly built client.
+    // reload entry point validates files without retiring the current channel.
     let (renewed_cert, renewed_key) = leaf(&issuer);
     std::fs::write(&cert_path, renewed_cert).unwrap();
     std::fs::write(&key_path, renewed_key).unwrap();
     let generation = current_reload_generation();
     client.reload_client_tls().await.unwrap();
-    assert!(generation.is_cancelled());
+    assert!(!generation.is_cancelled());
     assert_response(&client.get_server_info().await.unwrap(), next.id);
 
-    // Both peers can serve. Reload gives WatchServerMeta a fresh connection
+    // Both peers can serve. A network disconnect forces a fresh connection
     // to the current peer, whose next TLS handshake exceeds the client budget.
     old.serving.store(true, Ordering::SeqCst);
     next.delay_next_handshake.store(true, Ordering::SeqCst);
-    client.reload_client_tls().await.unwrap();
+    next.accepted_socket
+        .lock()
+        .take()
+        .unwrap()
+        .shutdown(std::net::Shutdown::Both)
+        .unwrap();
     let generation = current_reload_generation();
     let config = client.get_config_client();
     let _session = ServerTask(tokio::spawn(client.run_leader_session()));

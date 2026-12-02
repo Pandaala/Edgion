@@ -205,10 +205,13 @@ configuration. Each resource kind updates when synchronization with the new
 leader supplies its snapshot. In `all-serve` mode a replica continues serving
 its subscribers across a Lease transfer.
 
-Certificate reload rebuilds the currently installed address with validated local
-material, even when the Controller is unreachable. A concurrent probe made against
-an older connection generation cannot overwrite that reload. No additional health
-RPC, persistent standby fleet, or operator setting is required.
+A normal renewal of the Gateway's conf_sync client certificate leaves healthy
+connections and their Watch streams open. Every new TLS connection, including
+a reconnect to the same Controller address, reads the certificate, key and CA
+from the active paths. A valid replacement is used on that connection even if
+the filesystem watcher missed the update. If the replacement is incomplete or
+not yet valid, the Gateway can use its previously validated identity while it
+is still valid. The next connection checks the files again.
 
 ### System CA bundle (startup prerequisite)
 

@@ -29,14 +29,18 @@ async fn reload_decision_validates_before_applying() {
     std::fs::write(dir.path().join("client.crt"), &cert).unwrap();
     std::fs::write(dir.path().join("client.key"), &key).unwrap();
     std::fs::write(dir.path().join("ca.crt"), &ca).unwrap();
-    let paths = CertPaths {
-        cert: dir.path().join("client.crt"),
-        key: dir.path().join("client.key"),
-        ca: dir.path().join("ca.crt"),
+    let paths = edgion_common::conf_sync::config::ConfSyncTlsConfig {
+        name: None,
+        cert: dir.path().join("client.crt").to_str().unwrap().into(),
+        key: dir.path().join("client.key").to_str().unwrap().into(),
+        ca: dir.path().join("ca.crt").to_str().unwrap().into(),
+        skip_tls: false,
     };
-    assert!(read_and_validate(&paths).await.is_ok());
+    let tls = super::super::client_tls::ClientTls::load(&paths).await.unwrap();
+    let installed = tls.validity();
     std::fs::write(dir.path().join("client.crt"), "garbage").unwrap();
-    assert!(read_and_validate(&paths).await.is_err());
+    assert!(tls.refresh().await.is_err());
+    assert_eq!(tls.validity(), installed);
 }
 
 #[test]

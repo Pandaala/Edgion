@@ -74,11 +74,11 @@ connections would add steady-state churn.
    serve again. TCP reachability alone does not qualify a candidate.
 4. Retain bounded probe deadlines and retry backoff, including repeated
    info-success/meta-failure. Do not run network probes under the publication
-   lock. A stale probe racing TLS reload or another successful publication
-   must not overwrite the newer transport or certificates. Install cache
+   lock. A stale probe racing another successful channel publication
+   must not overwrite the newer transport. Install cache
    clients before cancelling their old generation. Preserve existing bootstrap
-   behavior, multi-address selection, same-process server-ID notifications and
-   TLS reload through the shared publisher.
+   behavior, multi-address selection and same-process server-ID notifications.
+   Candidates use the same validated dial credentials as installed channels.
 5. Disconnection, probe failure and channel replacement alone must never
    clear applied routes or mark a synchronized cache empty. Preserve per-kind
    List-before-Watch and its current generation checks. A successful empty

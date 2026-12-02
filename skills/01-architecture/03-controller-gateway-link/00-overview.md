@@ -213,9 +213,10 @@ candidate; it does not order all Kubernetes CA changes or other producers' input
 **Hot reload, both ends, no process restarts.** Controller: an owned TCP accept loop
 feeds tonic `serve_with_incoming_shutdown` from one immutable identity-and-revocation-token ArcSwap snapshot, so the
 listener is never rebound and each handshake receives a matched verifier and token
-(`conf_sync/conf_server/{tls_identity,grpc_server,cert_watch}.rs`). Gateway: a `notify`
-file-watch (+ 5-min re-stat backstop) rebuilds the client Channel and cancels old streams
-via a generation token (`conf_sync/conf_client/{grpc_client,cert_watch}.rs`).
+(`conf_sync/conf_server/{tls_identity,grpc_server,cert_watch}.rs`). On the Gateway,
+the file watcher prepares credentials for future connections. Each physical TLS dial
+also checks the active files, including tonic's automatic reconnects on an existing
+Channel. Ordinary certificate renewal leaves healthy connections and Watch streams open.
 
 **Rotation vs. re-key — the security hinge.** Certificates are consumed exactly once, at
 handshake, so swapping the client-CA verifier governs only *future* handshakes.
@@ -361,9 +362,9 @@ hatch belongs only to conf_sync; federation continues to require real mTLS.
 | Component | File | Key function |
 |------|------|---------|
 | Validate-before-swap gate | `edgion-common/src/grpc_tls.rs` | `validate_identity()` |
-| File-mode client TLS | `edgion-common/src/grpc_tls.rs` | `load_client_tls()` |
+| Shared tonic client configuration | `edgion-common/src/grpc_tls.rs` | `load_client_tls()` |
 | conf_sync server (accept loop + identity swap) | `edgion-controller/src/conf_sync/conf_server/{grpc_server,tls_identity,cert_watch}.rs` | `serve_with_shutdown(listener, security, tls_handle, ..)`, `ServerIdentityHandle`, `TrustScopedStream` |
-| conf_sync client (hot reload) | `edgion-gateway/src/conf_sync/conf_client/{grpc_client,cert_watch}.rs` | `new(..)`, `reload_client_tls()` |
+| conf_sync client (file refresh and dial) | `edgion-gateway/src/conf_sync/conf_client/{grpc_client,cert_watch,client_tls}.rs` | `ConfigSyncClient::new`, `reload_client_tls`, `ClientTls` |
 | auto-CA lifecycle | `edgion-controller/src/services/conf_sync_ca/{ca,secret_io,provision,rotation,identity_sync,cert_util}.rs` | `provision()`, `rotation` reconciler, `identity_sync` reconciler |
 | Controller CLI wiring | `edgion-controller/src/cli/mod.rs` | `start_services(..)` provisions, sets `global_handle`, starts `identity_sync` unconditionally; `rotation` is wired via `rotation::init` and *started* by the ConfMgr leadership callback (`center.rs`) |
 | Gateway CLI | `edgion-gateway/src/cli/mod.rs` | `create_config_sync_client()` passes `&config.conf_sync_security` |

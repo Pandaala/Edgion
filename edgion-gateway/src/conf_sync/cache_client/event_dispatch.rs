@@ -522,7 +522,7 @@ where
 
             let mut is_first_iteration = true;
             // Set when the reload-generation token cancelled the previous cycle
-            // (cert reload or leader rotation). The channel swap is deliberate
+            // after Controller channel replacement. The swap is deliberate
             // and already complete, so the next cycle must relist IMMEDIATELY at
             // the initial backoff — sleeping at the current backoff (up to 32s)
             // here is what would stretch a failover's per-kind resync tail past
@@ -706,13 +706,13 @@ where
 
                     // gen_token was captured at the top of the outer cycle (before the
                     // list-clone) so it governs both the list and this watch. When the
-                    // client TLS channel is hot-reloaded the token is cancelled,
+                    // Controller channel is replaced the token is cancelled,
                     // breaking us out of the message loop so the outer loop re-clones
                     // the (already-swapped) new channel and re-lists.
                     loop {
                         let watch_msg = tokio::select! {
                             _ = gen_token.cancelled() => {
-                                tracing::info!(kind = T::kind_name(), "channel reinstalled (TLS reload or rotation), breaking watch to reconnect");
+                                tracing::info!(kind = T::kind_name(), "Controller channel replaced, breaking watch to reconnect");
                                 generation_reloaded = true;
                                 break 'watch_block;
                             }
@@ -834,8 +834,8 @@ where
 }
 
 /// Pre-list wait decision (spec §7.2 item 5): `None` = the previous cycle ended
-/// because the reload-generation token was cancelled (cert reload / leader
-/// rotation) — the channel swap is deliberate and complete, so relist
+/// because Controller channel replacement cancelled the generation token.
+/// The channel swap is deliberate and complete, so relist
 /// immediately and reset the backoff; `Some(secs)` = a real failure, sleep the
 /// current backoff (plus jitter at the call site).
 fn resync_wait_secs(generation_reloaded: bool, backoff_secs: u64) -> Option<u64> {

@@ -9,14 +9,16 @@ knowledge_type: regression-guards
 ## Conclusion and scope
 
 Gateway `edgion_conf_sync_cert_expiry_timestamp_seconds{side="client"}` reports the
-certificate configured on the installed conf_sync Channel, not the current contents
-of its certificate file. `/metrics` samples preprocessed validity and calls the
+certificate installed for new conf_sync TLS dials. Healthy connections can outlive
+a renewal and continue under their original authenticated session. `/metrics`
+samples preprocessed validity and calls the
 existing shared reporter through `GatewayMetrics`. No certificate I/O, PEM parsing,
 new metric family, or separate Gateway expiry polling task is involved in a scrape.
 
-`PreparedClient` keeps the Channel and `Option<LeafValidity>` together through
-initialization, recovery and TLS reload. `InstalledChannel` publishes them in one
-ArcSwap snapshot. Failed, stale or uncommitted candidates cannot advance the gauge.
+The Gateway publishes validated dial credentials together with their leaf validity.
+A rejected or partially read candidate cannot advance the gauge. Replacing a file
+alone does not publish new validity. The file watcher and the physical dial path
+can install a valid replacement, even while a pre-renewal Watch continues.
 Explicit plaintext has no validity and no client-expiry series. Initialization
 failure remains visible through startup errors and auto-CA retry diagnostics, with
 no expiry claimed before a transport is installed.
@@ -41,7 +43,7 @@ and [graded rules](../../../00-design-rules.md) for unified mechanisms, secret s
 atomic related state and Gateway metrics ownership.
 
 Current sources: `edgion-common/src/{cert_util,grpc_tls,tls_validation}.rs`,
-`edgion-gateway/src/conf_sync/conf_client/grpc_client.rs`,
+`edgion-gateway/src/conf_sync/conf_client/{grpc_client,client_tls}.rs`,
 `edgion-gateway/src/observe/metrics/{api,registry}.rs`, and the compiled serving
 identity consumers in `runtime/matching/tls.rs` and `tls/`.
 
@@ -55,41 +57,39 @@ also unnecessary. Absolute installed expiry remains constant while Prometheus
 Controller reporting remains hourly from its live server identity; Gateway severity
 transition logs now occur on scrapes. Prometheus absence/target-health monitoring is
 needed when scrapes do not happen; this metric does not implement monitoring itself.
-The accepted file-watcher `(mtime, length)` trigger, existing failover fencing and
-publication order, and certificate validation policy remain unchanged. Common client
-TLS loading returns validity together with its existing config; the federation
-caller discards the metadata and retains its transport behavior.
+The [file-watcher decision](../intentional-design/conf-sync-cert-watch-mtime-length-signature.md)
+describes proactive reload and the independent physical dial check.
 
-Client metadata follows tonic's rustls loader: the first `CERTIFICATE` PEM block
-supplies validity, even when other PEM labels precede it. PEM decoder failures use
-fixed diagnostics rather than input-derived markers. This does not broaden the
-shared reload/provision validator's accepted inputs or change Controller metadata
-selection; mixed-prefix loading coverage applies to initial client construction.
+The common client validity parser selects the first `CERTIFICATE` PEM block.
+PEM decoder failures use fixed diagnostics rather than input-derived markers.
+At Gateway startup this allows leading unrelated PEM blocks and uses the
+configured trust roots to authenticate the Controller. The Controller verifies
+the offered client chain, which may have a different issuer. Replacements pass
+the existing stricter shared identity validator described below.
 
 ARCH-075 narrows the shared reload/provision gate to require CERTIFICATE labels
 on the first decoded leaf and CA PEM blocks. A relabeled certificate prefix must
 not validate while rustls skips it and installs a different leaf. Fixed label
 diagnostics contain no supplied marker or material. Accepted normal leaf-first
-chains retain first-block validation and Controller metadata selection; initial
-client mixed-prefix loading still selects its first CERTIFICATE. Invalid reloads
+chains retain first-block validation and Controller metadata selection. Invalid reloads
 leave the installed identity, validity, serial and trust token unchanged. This
 restriction does not adopt the historical validator-only selector migration below
 or change trust-root bundle membership and chain policy.
 
 ## Verification and re-evaluation
 
-The new `edgion-gateway/tests/conf_sync_cert_expiry.rs` drives production initialization,
+At the 2026-10-05 checkpoint, `edgion-gateway/tests/conf_sync_cert_expiry.rs` drove production initialization,
 TLS reload and the real in-process metrics router through stalled reload, mismatched
 key rejection, successful replacement and vanished files. It also covers missing
 auto-CA material and explicit plaintext. Channels stay lazy: this test does not prove
 remote mTLS handshakes or filesystem notification delivery.
 
-Existing publication tests now assert pending/cancelled publication and stale-result
+The publication tests at that checkpoint asserted pending/cancelled publication and stale-result
 metadata boundaries. EdgionTls retention tests assert compiled identity and validity
 remain together. Shared validity tests cover inclusive bounds and saturated remaining
 time, first-CERTIFICATE selection and sanitized malformed-PEM errors.
 
-Fresh verification on 2026-10-05:
+Historical verification on 2026-10-05:
 
 - Common library filters: `cert_util::tests` 6 passed, `tls_validation::` 35 passed,
   `grpc_tls::` 5 passed, `conf_sync::cert_expiry_watch::` 20 passed.
@@ -112,11 +112,12 @@ Fresh verification on 2026-10-05:
 No full workspace test suite, filesystem-notify scenario or shared
 Gateway/Controller end-to-end run is claimed.
 
-Re-evaluate if the Channel identity can mutate independently of its installed
-snapshot, scrape sources change, startup begins serving metrics before identity
-installation, TLS mode becomes reloadable, or candidate publication gains new paths.
+The Channel and dial credential lifetimes diverged under
+`conf-sync-client-cert-watcher-baseline`. Re-evaluate if TLS credentials and
+validity can be published independently again, the scrape source changes, or
+plaintext can acquire a client expiry series.
 
 ## Resolution references
 
-- `conf-sync-client-expiry-watch-installed-identity` — corrected in this run.
+- `conf-sync-client-expiry-watch-installed-identity` — installed identity reporting, 2026-10-05.
 - `D0018` — campaign pointer to the original installed-identity investigation.

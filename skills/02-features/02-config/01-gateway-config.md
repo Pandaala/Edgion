@@ -375,35 +375,23 @@ startup):
 The Gateway does not gain any new configuration surface from
 `conf_sync_security.rotation` (that block is Controller-only — see the
 [Controller config doc](./00-controller-config.md#conf_sync_securityrotation--conf_sync-auto-ca-cert-rotation)).
-Hot reload watches the cert/key/ca paths in the selected
-`conf_sync_security.certs` entry:
+The selected `conf_sync_security.certs` entry supplies the active paths. Switching
+the selected entry or changing its paths requires a restart.
 
-- **In-place file replacement is now hot-reloaded.** The Gateway watches the parent
-  directories of the configured `cert`/`key`/`ca` paths (not the file inodes, since a
-  Kubernetes Secret mount swaps files via an atomic `..data` symlink flip). A 2-second
-  debounce coalesces the burst of filesystem events from that swap, so a rotated cert
-  is picked up roughly ~2 seconds after the files land on disk.
-- **Validate-before-swap.** On change, the new cert/key/ca are read and run through the
-  same `validate_identity` check used at startup (leaf validity window, chain to CA, key
-  match). On success, every consumer of the old gRPC channel is repointed at the new
-  one. On failure, the current channel is kept untouched — a corrupt or mismatched
-  write never severs the control-plane connection — and a
-  `WARN` + `cert_reload_invalid` system-error mark is logged.
-- **5-minute re-stat backstop.** Independent of the filesystem watcher, a periodic
-  mtime/length re-stat catches inotify events dropped during a kubelet remount race
-  (cheap, and removes the "watcher silently dead" failure mode). If the watcher itself
-  cannot be established (construction failure, or an unwatchable cert directory), the
-  watcher task does **not** exit: it marks the latching
-  `edgion_system_error_state{reason="cert_watch_failed"}` gauge, logs an ERROR, and keeps
-  running in backstop-only mode — reloads then land within 5 minutes instead of ~2 seconds.
-  Ticket-level, not an outage; see the
-  [Controller config alerting section](./00-controller-config.md).
-- **The reload deliberately interrupts conf_sync streams for a few seconds — this is
-  control-plane only, with zero data-plane impact.** Dropping the old gRPC channel does
-  not by itself abort in-flight server-streaming responses, so a successful reload
-  actively cancels a reload-generation token that the watch/meta loops select on; those
-  loops break, reconnect on the newly-installed channel, and re-list. Expect a brief
-  (seconds-long) gap in conf_sync resource sync — proxied traffic is unaffected.
+- **Normal renewal keeps healthy streams open.** Every new physical TLS connection
+  reads the configured certificate, key and CA. This includes redialing the same
+  Controller and probing a failover address. Opening another RPC on an existing
+  HTTP/2 connection reuses the identity authenticated at its original handshake.
+- **Invalid replacements.** A dial checks leaf validity, chain and key match
+  before adopting a replacement. A previously validated identity can still be
+  used within its validity window. Without usable credentials the dial fails.
+  The next dial checks again, so a new leaf delivered before its validity window
+  can be used after it becomes valid without another write to the mount.
+- **Proactive reload.** A parent-directory watcher observes Kubernetes Secret
+  swaps and coalesces events for two seconds. A five-minute backstop handles
+  missed notifications and retries rejected material. If directory watching is
+  unavailable, `edgion_system_error_state{reason="cert_watch_failed"}` latches.
+  New connections still check the files directly.
 - **Cold start in auto-CA mode has a bounded retry.** With configured paths but files
   not yet mounted, Gateway client TLS initialization retries 20 times at 2-second
   intervals (within the startup-probe budget). It never downgrades to plaintext. If the

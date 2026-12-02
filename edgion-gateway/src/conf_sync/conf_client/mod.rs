@@ -1,4 +1,5 @@
 pub mod cert_watch;
+mod client_tls;
 mod config_client;
 mod grpc_client;
 mod rotation;
@@ -10,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 pub use config_client::ConfigClient;
 pub use grpc_client::ConfigSyncClient;
 
-/// Process-global "reload generation" token for the conf_sync client TLS.
+/// Process-global generation token for the installed Controller channel.
 ///
 /// The per-kind watch loops (`cache_client::event_dispatch`) have no handle to
 /// the owning [`ConfigSyncClient`], so they read the current generation token
@@ -24,7 +25,7 @@ static RELOAD_GENERATION: LazyLock<arc_swap::ArcSwap<CancellationToken>> =
 
 /// Load the current reload-generation token. Watch loops capture this once per
 /// reconnect cycle and select on `token.cancelled()` to break out promptly when
-/// the client TLS channel is hot-reloaded.
+/// a replacement Controller channel is published.
 pub fn current_reload_generation() -> Arc<CancellationToken> {
     RELOAD_GENERATION.load_full()
 }

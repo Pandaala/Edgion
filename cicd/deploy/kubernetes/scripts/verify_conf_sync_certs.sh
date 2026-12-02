@@ -297,15 +297,6 @@ wait_for_ctrl_log() {
   return 1
 }
 
-wait_for_gw_log() {
-  local pattern="$1" timeout="${2:-120}" waited=0
-  while (( waited < timeout )); do
-    [[ -n "$(gw_log_grep "$pattern")" ]] && return 0
-    sleep 5; waited=$((waited+5))
-  done
-  return 1
-}
-
 admin_token() { secret_field "$ADMIN_SECRET" token; }
 
 # pf_start <pod> <local-port> -> starts a background port-forward to the admin
@@ -752,17 +743,36 @@ EOF
 }
 
 p2_2() {  # gateway picks up rotated client leaf
-  step "P2.2 gateway picks up rotated leaf (reload + reconnect)"
-  # Depends on a rotation having just happened (P2.1). Look for the gateway
-  # reload event within kubelet-sync + debounce window.
-  info "waiting up to 120s for gateway conf_sync_cert_reloaded..."
-  if wait_for_gw_log "conf_sync_cert_reloaded" 120; then
-    local gw_ready
-    gw_ready="$(kc get deploy "$GW_DEPLOY" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || echo 0)"
-    record P2.2 PASS "gateway logged conf_sync_cert_reloaded; Ready=${gw_ready}"
-  else
-    record P2.2 FAIL "gateway did not log conf_sync_cert_reloaded within 120s"
+  step "P2.2 gateway loads rotated credentials for future connections"
+  # P2.1 checks the serial change. Match the new leaf's expiry on each Gateway;
+  # a startup reconciliation log or a healthy stream using the old leaf can
+  # appear before the replacement is installed for future dials.
+  local leaf="${TMPDIR_WORK}/p2-2-client.crt" expected pods pod deadline
+  secret_field "$LEAF_SECRET" client.crt > "$leaf"
+  if ! expected="$(cert_notafter "$leaf" | python3 -c 'import ssl, sys; print(ssl.cert_time_to_seconds(sys.stdin.read().strip()))' 2>/dev/null)"; then
+    record P2.2 FAIL "could not read the current client certificate expiry from the leaf Secret"
+    return
   fi
+  deadline=$((SECONDS + 120))
+  while (( SECONDS < deadline )); do
+    pods="$(gw_pods)" || pods=""
+    if [[ -n "$pods" ]]; then
+      local all_match=1
+      while read -r pod; do
+        if ! kc --request-timeout=5s get --raw "/api/v1/namespaces/${NS}/pods/${pod}:12090/proxy/metrics" \
+          | awk -v expected="$expected" '$1 ~ /^edgion_conf_sync_cert_expiry_timestamp_seconds\{/ && $1 ~ /[,{]side="client"[,}]/ && $2 + 0 == expected { found=1 } END { exit !found }'; then
+          all_match=0
+          break
+        fi
+      done <<< "$pods"
+      if (( all_match )); then
+        record P2.2 PASS "every Gateway reports the current client certificate expiry (${expected})"
+        return
+      fi
+    fi
+    sleep 5
+  done
+  record P2.2 FAIL "did not observe client expiry ${expected} on every Gateway through the pod metrics proxy within 120s"
 }
 
 p2_3() {  # scheduled window semantics

@@ -13,7 +13,7 @@ before applying a decision to current code.
 
 - [ConfCenter etcd Abstraction Boundary — Audited Design Tradeoff](intentional-design/conf-center-etcd-abstraction.md)
 - [Generic `SimpleMapConfHandler<T>` Extraction — Declined](intentional-design/conf-handler-simple-map-pattern.md)
-- [conf_sync File-Mode Cert Watch Keeps `(mtime, length)` — ACCEPTED-TRADEOFF](intentional-design/conf-sync-cert-watch-mtime-length-signature.md)
+- [Certificate file signatures and Gateway TLS dials](intentional-design/conf-sync-cert-watch-mtime-length-signature.md)
 - [Cross-kind config updates are not atomic — HTTPRoute -> EdgionPlugins ExtensionRef torn-state window — ACCEPTED-TRADEOFF (bounded, self-healing, fail-closed; matches Envoy/Istio default baseline)](intentional-design/cross-kind-config-not-atomic-extensionref-torn-state.md)
 - [No cross-kind dependency ordering — routes can be applied before their backends arrive — ACCEPTED-TRADEOFF (matches Envoy/Istio default baseline)](intentional-design/cross-kind-dependency-ordering-not-enforced.md)
 - [No cross-resource-kind snapshot atomicity for the data-plane push (controller/push side) — ACCEPTED-TRADEOFF](intentional-design/cross-kind-push-no-snapshot-atomicity-controller-side.md)

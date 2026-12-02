@@ -1,4 +1,4 @@
-use crate::conf_sync::conf_client::cert_watch::CertPaths;
+use super::client_tls::ClientTls;
 use crate::conf_sync::conf_client::rotation::EndpointRotator;
 use crate::conf_sync::conf_client::ConfigClient;
 use arc_swap::ArcSwap;
@@ -10,10 +10,11 @@ use edgion_common::conf_sync::proto::{ServerInfoRequest, ServerInfoResponse, Wat
 use edgion_resources::rate_limit_local_config::set_gateway_instance_count;
 use edgion_resources::resources::refs::gateway_process_locator::{GatewayProcessLocator, GatewayProcessLocatorError};
 use edgion_resources::ResourceKind;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
+use tonic::transport::{Channel, Endpoint};
 use tracing;
 use uuid::Uuid;
 
@@ -65,30 +66,11 @@ fn mark_confsync_connected() {
     );
 }
 
-/// A candidate's handle and certificate metadata always travel together.
-#[derive(Clone)]
-struct PreparedClient {
-    endpoint: Endpoint,
-    client: ConfigSyncClientService<Channel>,
-    validity: Option<LeafValidity>,
-}
-
-impl PreparedClient {
-    fn connect(endpoint: Endpoint, validity: Option<LeafValidity>) -> Self {
-        let client = ConfigSyncClientService::new(endpoint.connect_lazy()).max_decoding_message_size(MAX_MESSAGE_BYTES);
-        Self {
-            endpoint,
-            client,
-            validity,
-        }
-    }
-}
-
 /// One coherent installed transport generation. Candidates never mutate it.
 struct InstalledChannel {
     address: String,
     index: usize,
-    transport: PreparedClient,
+    client: ConfigSyncClientService<Channel>,
     generation: Arc<CancellationToken>,
 }
 
@@ -109,16 +91,16 @@ impl ChannelManager {
         &self,
         address: String,
         index: usize,
-        prepared: PreparedClient,
+        client: ConfigSyncClientService<Channel>,
         rotator: &mut EndpointRotator,
     ) -> Arc<InstalledChannel> {
         let old = self.installed.load_full();
-        self.config_client.set_all_grpc_clients(prepared.client.clone()).await;
+        self.config_client.set_all_grpc_clients(client.clone()).await;
         let generation = Arc::new(CancellationToken::new());
         let installed = Arc::new(InstalledChannel {
             address,
             index,
-            transport: prepared,
+            client,
             generation: generation.clone(),
         });
         self.installed.store(installed.clone());
@@ -133,7 +115,7 @@ impl ChannelManager {
         expected: Arc<InstalledChannel>,
         index: usize,
         revision: u64,
-        prepared: PreparedClient,
+        prepared: ConfigSyncClientService<Channel>,
     ) -> anyhow::Result<Option<Arc<InstalledChannel>>> {
         let manager = self.clone();
         // Dropping this JoinHandle does not abort a partially completed commit.
@@ -168,8 +150,7 @@ pub struct ConfigSyncClient {
     channels: Arc<ChannelManager>,
     client_id: String,
     client_name: String,
-    client_tls: Option<CertPaths>,
-    use_tls: bool,
+    client_tls: Option<Arc<ClientTls>>,
     timeout: Duration,
     single_address: bool,
 }
@@ -227,7 +208,6 @@ impl ConfigSyncClient {
 
         let tls_config = security.resolve_active_tls();
         let use_tls = tls_config.is_some_and(|t| !t.skip_tls);
-        let uri = build_grpc_uri(&initial_addr, use_tls);
 
         tracing::info!(
             server_addr_count = server_addrs.len(),
@@ -245,12 +225,7 @@ impl ConfigSyncClient {
             );
         }
 
-        // Resolve the TLS material (if any) and capture the cert paths for the
-        // file-mode cert watcher. `client_tls_reload` stays `None` for plaintext
-        // and `skip_tls` — there is nothing to hot-reload in those modes.
-        let mut client_tls_reload: Option<CertPaths> = None;
-        let mut validity = None;
-        let tls_config_opt: Option<ClientTlsConfig> = if let Some(tls) = tls_config {
+        let client_tls = if let Some(tls) = tls_config {
             if tls.skip_tls {
                 // Explicit emergency escape hatch — plaintext even when auto_ca is on.
                 // auto_ca's contract is "always mTLS", so a skip_tls override of it is a
@@ -272,15 +247,9 @@ impl ConfigSyncClient {
                 );
                 None
             } else {
-                let (client_tls, loaded_validity) = edgion_common::grpc_tls::load_client_tls(tls).await?;
-                validity = Some(loaded_validity);
+                let client_tls = ClientTls::load(tls).await?;
                 tracing::info!(component = "grpc_client", "conf_sync mTLS enabled for gRPC client");
-                client_tls_reload = Some(CertPaths {
-                    cert: tls.cert_path(),
-                    key: tls.key_path(),
-                    ca: tls.ca_path(),
-                });
-                Some(client_tls)
+                Some(Arc::new(client_tls))
             }
         } else {
             // resolve_active_tls() == None. validate() already rejected the
@@ -311,12 +280,12 @@ impl ConfigSyncClient {
         };
 
         // connect_lazy returns a Channel immediately; connection happens on first request.
-        let transport = PreparedClient::connect(build_endpoint(&uri, timeout, tls_config_opt)?, validity);
+        let client = prepare_client(&initial_addr, timeout, client_tls.as_ref(), None)?;
 
         // Set gRPC client for all caches via unified dispatch.
         // Uses ResourceKind exhaustive match internally, so adding a new kind
         // without handling it here will cause a compile error.
-        config_client.set_all_grpc_clients(transport.client.clone()).await;
+        config_client.set_all_grpc_clients(client.clone()).await;
 
         // Install the initial (never-cancelled) reload-generation token, shared
         // with the process-global so the per-kind watch loops observe the same one.
@@ -327,7 +296,7 @@ impl ConfigSyncClient {
             installed: ArcSwap::from_pointee(InstalledChannel {
                 address: initial_addr,
                 index: 0,
-                transport,
+                client,
                 generation,
             }),
             config_client: config_client.clone(),
@@ -338,8 +307,7 @@ impl ConfigSyncClient {
             channels,
             client_id,
             client_name,
-            client_tls: client_tls_reload,
-            use_tls,
+            client_tls,
             timeout,
             single_address,
         })
@@ -375,33 +343,25 @@ impl ConfigSyncClient {
                 _ = tokio::time::sleep(delay) => {}
             }
         }
-        let prepared = match mode {
-            // Redial the installed identity. Loading a different identity from disk
-            // belongs to TLS reload and must pass its separate validation policy.
-            ProbeMode::SingleAddressBootstrap => Ok(PreparedClient::connect(
-                expected.transport.endpoint.clone(),
-                expected.transport.validity,
-            )),
-            ProbeMode::AddressListTraversal => tokio::select! {
-                biased;
-                _ = expected.generation.cancelled() => return Ok(RecoveryOutcome::Superseded),
-                result = prepare_client(&address, self.use_tls, self.timeout, self.client_tls.as_ref()) => result,
-            },
-        };
-        let mut prepared = match prepared {
-            Ok(client) => client,
-            Err(error) => {
-                let rotator = self.channels.swap_lock.lock().await;
-                if !self.channels.is_current(&expected) || !rotator.matches(index, revision) {
-                    return Ok(RecoveryOutcome::Superseded);
+        // Only a failed remote attempt consumes this address. A probe can time
+        // out while its connector is still waiting for the local certificate
+        // mount, before a socket or a transport error even exists.
+        let peer_attempted = self.client_tls.as_ref().map(|_| Arc::new(AtomicBool::new(false)));
+        let mut prepared =
+            match prepare_client(&address, self.timeout, self.client_tls.as_ref(), peer_attempted.clone()) {
+                Ok(client) => client,
+                Err(error) => {
+                    let rotator = self.channels.swap_lock.lock().await;
+                    if !self.channels.is_current(&expected) || !rotator.matches(index, revision) {
+                        return Ok(RecoveryOutcome::Superseded);
+                    }
+                    return Ok(RecoveryOutcome::Retry { error, local: true });
                 }
-                return Ok(RecoveryOutcome::Retry { error, local: true });
-            }
-        };
+            };
         let result = tokio::select! {
             biased;
             _ = expected.generation.cancelled() => return Ok(RecoveryOutcome::Superseded),
-            result = request_server_info(&mut prepared.client, self.timeout) => result,
+            result = request_server_info(&mut prepared, self.timeout) => result,
         };
         match result {
             Ok(info) => match self.channels.commit(expected, index, revision, prepared).await? {
@@ -413,10 +373,15 @@ impl ConfigSyncClient {
                 if !self.channels.is_current(&expected) || !rotator.matches(index, revision) {
                     return Ok(RecoveryOutcome::Superseded);
                 }
-                rotator.note_failure();
+                let local = peer_attempted
+                    .as_ref()
+                    .is_some_and(|started| !started.load(Ordering::Acquire));
+                if !local {
+                    rotator.note_failure();
+                }
                 Ok(RecoveryOutcome::Retry {
                     error: error.into(),
-                    local: false,
+                    local,
                 })
             }
         }
@@ -455,7 +420,7 @@ impl ConfigSyncClient {
                 }
             } else {
                 let installed = self.channels.installed.load_full();
-                let mut handle = installed.transport.client.clone();
+                let mut handle = installed.client.clone();
                 let result = tokio::select! {
                     biased;
                     _ = installed.generation.cancelled() => continue,
@@ -478,27 +443,13 @@ impl ConfigSyncClient {
         )))
     }
 
-    /// Reload local identity independently of remote availability. Selecting the
-    /// address, validating files, and publishing are serialized with rotation.
-    pub async fn reload_client_tls(self: &Arc<Self>) -> anyhow::Result<()> {
-        let paths = self
-            .client_tls
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("conf_sync client TLS reload is not configured (plaintext/skip_tls)"))?;
-        let manager = self.channels.clone();
-        let use_tls = self.use_tls;
-        let timeout = self.timeout;
-        tokio::spawn(async move {
-            let mut rotator = manager.swap_lock.lock().await;
-            let installed = manager.installed.load_full();
-            let client = prepare_client(&installed.address, use_tls, timeout, Some(&paths)).await?;
-            manager
-                .publish_locked(installed.address.clone(), installed.index, client, &mut rotator)
-                .await;
-            Ok::<_, anyhow::Error>(())
-        })
-        .await
-        .map_err(|error| anyhow::anyhow!("conf_sync TLS publisher failed: {error}"))?
+    /// Prepare the identity for future handshakes without disturbing healthy streams.
+    pub async fn reload_client_tls(&self) -> anyhow::Result<()> {
+        self.client_tls
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("conf_sync client TLS reload is not configured (plaintext/skip_tls)"))?
+            .refresh()
+            .await
     }
 
     /// Get a reference to the `ConfigClient`.
@@ -506,10 +457,9 @@ impl ConfigSyncClient {
         self.config_client.clone()
     }
 
-    /// Read the certificate metadata belonging to the installed Channel.
-    /// A disk replacement or uncommitted candidate cannot change this value.
+    /// The identity installed in the dialer. Established sockets may predate it.
     pub fn installed_cert_validity(&self) -> Option<LeafValidity> {
-        self.channels.installed.load().transport.validity
+        self.client_tls.as_ref().map(|tls| tls.validity())
     }
 
     /// Get server information including endpoint mode and supported resource kinds
@@ -517,7 +467,7 @@ impl ConfigSyncClient {
         // Read the current handle through the ArcSwap and clone it out (the
         // service wraps a cheaply-cloneable Channel); do not hold the guard.
         let installed = self.channels.installed.load_full();
-        let mut handle = installed.transport.client.clone();
+        let mut handle = installed.client.clone();
         let info = tokio::select! {
             biased;
             _ = installed.generation.cancelled() => return Err(tonic::Status::cancelled("Controller channel replaced")),
@@ -555,7 +505,7 @@ impl ConfigSyncClient {
     /// - a clean stream end WITHOUT a switch event is a demoted leader actively
     ///   closing its streams (the per-term token) → rotate immediately;
     /// - a `switch_event` (server_id change: a reload) and a generation cancel
-    ///   (cert reload / rotation elsewhere) reconnect immediately on the
+    ///   (Controller channel replaced elsewhere) reconnect immediately on the
     ///   current channel — never a rotation;
     /// - with one configured address, probe that same address on a fresh
     ///   transport: a leader Service can now route new connections to a new pod.
@@ -576,12 +526,12 @@ impl ConfigSyncClient {
             tracing::info!("Starting WatchServerMeta stream...");
 
             // Load the address, handle, and generation token per reconnect
-            // iteration so a hot TLS reload or a rotation is picked up on the
+            // iteration so a Controller channel replacement is picked up on the
             // very next connect.
             let installed = self.channels.installed.load_full();
             let addr = installed.address.clone();
             let gen_token = installed.generation.clone();
-            let mut handle = installed.transport.client.clone();
+            let mut handle = installed.client.clone();
             // A demoted leader actively closes the stream with no switch event
             // (Plan A per-term token); distinguishes "leader gone" from blips.
             let mut demoted_close = false;
@@ -607,7 +557,7 @@ impl ConfigSyncClient {
                     // server-switch signal from the server side (Stage A); reconnect immediately.
                     let mut stream_server_id: Option<String> = None;
                     let mut server_switched = false;
-                    // Set when the TLS reload token cancels this stream; like a server
+                    // Set when channel replacement cancels this stream; like a server
                     // switch it reconnects immediately (on the new channel), no backoff.
                     let mut reloaded = false;
 
@@ -622,7 +572,7 @@ impl ConfigSyncClient {
                             biased;
                             _ = gen_token.cancelled() => {
                                 tracing::info!(
-                                    "WatchServerMeta: channel reinstalled (TLS reload or rotation), reconnecting"
+                                    "WatchServerMeta: Controller channel replaced, reconnecting"
                                 );
                                 reloaded = true;
                                 break;
@@ -856,41 +806,25 @@ async fn request_server_info(
         .map(|response| response.into_inner())
 }
 
-async fn prepare_client(
+fn prepare_client(
     address: &str,
-    use_tls: bool,
     timeout: Duration,
-    paths: Option<&CertPaths>,
-) -> anyhow::Result<PreparedClient> {
-    let (tls, validity) = match paths {
-        Some(paths) => {
-            let (cert, key, ca) = super::cert_watch::read_and_validate(paths).await?;
-            let (tls, validity) = edgion_common::grpc_tls::client_tls_from_pems(cert, key, ca)?;
-            (Some(tls), Some(validity))
-        }
-        None => (None, None),
-    };
-    let endpoint = build_endpoint(&build_grpc_uri(address, use_tls), timeout, tls)?;
-    Ok(PreparedClient::connect(endpoint, validity))
-}
-
-/// Keep the connection settings and compiled TLS connector together for redials.
-fn build_endpoint(uri: &str, timeout: Duration, tls: Option<ClientTlsConfig>) -> anyhow::Result<Endpoint> {
-    let mut endpoint = Endpoint::from_shared(uri.to_string())
-        .map_err(|e| anyhow::anyhow!("Invalid gRPC URI '{}': {}", uri, e))?
+    tls: Option<&Arc<ClientTls>>,
+    peer_attempted: Option<Arc<AtomicBool>>,
+) -> anyhow::Result<ConfigSyncClientService<Channel>> {
+    // The custom connector owns TLS and supplies the HTTPS request origin.
+    let endpoint = Endpoint::from_shared(build_grpc_uri(address, false))?
         .timeout(timeout)
         .connect_timeout(timeout)
         .http2_keep_alive_interval(Duration::from_secs(10))
         .keep_alive_timeout(Duration::from_secs(5))
         .keep_alive_while_idle(true);
 
-    if let Some(tls) = tls {
-        endpoint = endpoint
-            .tls_config(tls.timeout(timeout))
-            .map_err(|e| anyhow::anyhow!("Failed to configure client TLS: {}", e))?;
-    }
-
-    Ok(endpoint)
+    let channel = match tls {
+        Some(tls) => tls.connect(endpoint, peer_attempted)?,
+        None => endpoint.connect_lazy(),
+    };
+    Ok(ConfigSyncClientService::new(channel).max_decoding_message_size(MAX_MESSAGE_BYTES))
 }
 
 /// Build the gRPC URI with the appropriate scheme based on TLS setting.

@@ -510,9 +510,9 @@ and the negative checks below; deleting Secrets is not instantaneous revocation.
   client-CA verifier that authenticates gateways — on its own 60s tick
   (`identity_sync.rs`); that is what makes the re-key actually revoke under
   `ha_mode: all-serve`, and it is what the script's per-controller proofs assert.
-  Gateways self-heal via the existing Secret-mount hot-reload path (kubelet sync
-  + the 2s debounce, ≤ ~2min total to fully propagate) — **no process restarts
-  required, on either side**.
+  Once kubelet updates the mounted Secret, new Gateway TLS connections load the
+  replacement directly. The proactive watcher also prepares it after the two-second
+  debounce. Both sides recover in process.
 
   **Rotation does not disturb live sessions; a re-key does — and that is the point.**
   A certificate is consumed once, at handshake, so a routine leaf rotation (same trust
@@ -550,7 +550,9 @@ and the negative checks below; deleting Secrets is not instantaneous revocation.
   - Every controller pod serves a leaf chaining to the new root **and rejects the old
     client key** (see the script's per-controller proofs; a pod that still accepts the
     old key has not revoked anything).
-  - Gateway log shows `conf_sync_cert_reloaded` followed by a successful reconnect.
+  - Each Gateway reconnects after the Controller closes the old trust generation.
+    The Gateway's `conf_sync_cert_reloaded` event records local credential
+    preparation. Use the established conf_sync stream to verify remote acceptance.
   - No gateway is stuck at `edgion_system_error_state{reason="confsync_disconnected"} == 1`
     (one that is has not reconnected to the controller and is serving stale config —
     grep that pod's controller-side `conf_sync TLS handshake failed` WARN for the
@@ -562,8 +564,9 @@ and the negative checks below; deleting Secrets is not instantaneous revocation.
   CA and both leaves externally (e.g. `edgion-cli gen-certs`), then replace the
   files on **both** sides. Order doesn't matter much, but do it promptly: the
   mismatch window between replacing one side and the other is exactly the
-  handshake-failure window. Hot reload picks up each side's replacement within
-  ~2s once written.
+  handshake-failure window. The Controller's watcher normally sees its replacement
+  after the two-second debounce. Each new Gateway TLS connection checks the active
+  certificate files, including during an ongoing reconnect.
 - **Do NOT use the manual-rotate API for compromise response.** It goes through
   the (possibly compromised) control plane, and for `scope=ca` it performs the
   same-key renewal described above — a new window, not a new key, so it revokes

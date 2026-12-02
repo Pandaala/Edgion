@@ -196,6 +196,7 @@ memmap2 = { workspace = true, optional = true }
 rustix = { version = "1.1", features = ["fs"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 edgion-common = { workspace = true, features = ["test-util"] }
 wat.workspace = true
 h2.workspace = true

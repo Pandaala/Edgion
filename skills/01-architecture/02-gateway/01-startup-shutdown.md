@@ -43,8 +43,8 @@ environment token warns and falls through; it never silently becomes `off`. See
    `ConfigClient`.
 4. Fetch Controller `ServerInfo`, initialize the test-mode globals, and start resource watches for
    the advertised kinds plus the server-metadata watch.
-5. For an active file-backed mTLS identity, start the conf-sync certificate watcher so in-place
-   Secret/cert renewal rebuilds the client channel without changing the active transport mode.
+5. For an active file-backed mTLS identity, start the conf-sync certificate watcher to prepare
+   renewed credentials for future dials. Each new TLS connection also checks the active files.
 
 The config-independent security contract is documented with the sync subsystem; do not add a
 plaintext example to this startup guide.

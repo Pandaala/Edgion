@@ -15,11 +15,11 @@
 //!
 //! Cold-start behavior is unchanged: absent cert files at boot still fail
 //! `ConfigSyncClient::new()` (no tolerance is added). This watcher only reloads
-//! an already-configured, successfully-started TLS channel.
+//! the identity used for future handshakes.
 //!
 //! Reload is validate-before-swap: a corrupt or mismatched replacement is
-//! rejected (`validate_identity`) and the previously-installed channel is kept,
-//! so a bad write never severs the control-plane connection.
+//! rejected and the previously installed identity is kept. Refreshing local
+//! credentials never retires an established connection.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -52,17 +52,6 @@ impl CertPaths {
     }
 }
 
-/// Read the cert/key/CA files and validate the identity (leaf validity + chain
-/// to CA + key match) before it is used to build a new channel. Returns the raw
-/// PEM bytes on success so the caller can reuse them without a second read.
-pub(crate) async fn read_and_validate(paths: &CertPaths) -> anyhow::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
-    let cert = tokio::fs::read(&paths.cert).await?;
-    let key = tokio::fs::read(&paths.key).await?;
-    let ca = tokio::fs::read(&paths.ca).await?;
-    edgion_common::grpc_tls::validate_identity(&cert, &key, &ca)?;
-    Ok((cert, key, ca))
-}
-
 /// Per-file `(mtime, len)` signature used by the periodic re-stat backstop to
 /// detect a change even if the inotify event was dropped.
 pub(crate) fn stat_signature(paths: &[PathBuf]) -> std::io::Result<Vec<(SystemTime, u64)>> {
@@ -70,24 +59,6 @@ pub(crate) fn stat_signature(paths: &[PathBuf]) -> std::io::Result<Vec<(SystemTi
         .iter()
         .map(|p| std::fs::metadata(p).map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len())))
         .collect()
-}
-
-/// Pure reload decision: reload only when the on-disk signature actually moved.
-///
-/// Both the notify-event arm and the re-stat backstop arm gate on this, so a
-/// no-op filesystem event never triggers a channel rebuild (which would cancel
-/// every conf_sync watch stream), and a quiet re-stat interval is free.
-///
-/// `None` means "could not stat" (mount vanished). present→missing and
-/// missing→present therefore both count as a change, while missing→missing does
-/// not — a vanished mount is reported once, not re-attempted every interval.
-///
-/// Kept byte-identical to the controller's twin in
-/// `edgion-controller/src/conf_sync/conf_server/cert_watch.rs`; the two crates
-/// cannot share it, so they are deliberately duplicated rather than allowed to
-/// drift into two different comparison shapes.
-fn signature_changed(last: &Option<Vec<(SystemTime, u64)>>, now: &Option<Vec<(SystemTime, u64)>>) -> bool {
-    last != now
 }
 
 /// Mark the latching `cert_watch_failed` system error: the filesystem watcher is
@@ -101,7 +72,7 @@ fn mark_watch_failed() {
 }
 
 /// Spawn a background task that watches the parent directories of `paths`'
-/// cert/key/CA files and hot-reloads the client TLS channel on change,
+/// cert/key/CA files and refreshes credentials for future handshakes on change,
 /// debounced by [`DEBOUNCE`], with a [`RESTAT_INTERVAL`] re-stat backstop.
 /// Stops when `shutdown` is cancelled. On reload failure the current channel is
 /// kept (WARN + `CERT_RELOAD_INVALID` system-error mark).
@@ -168,14 +139,16 @@ pub fn spawn_client_cert_watcher(client: Arc<ConfigSyncClient>, paths: CertPaths
         }
 
         let watched = paths.all();
+        // A mount may have rotated after the client loaded its initial identity.
+        // Reconcile once after registering the watches, even on a quiet mount.
         let mut last_sig = stat_signature(&watched).ok();
+        let mut retry = !do_reload(&client).await;
         let mut restat = tokio::time::interval(RESTAT_INTERVAL);
-        // The first tick fires immediately; consume it so the backstop only
-        // compares against the baseline after a full interval.
+        restat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         restat.tick().await;
 
         loop {
-            tokio::select! {
+            let periodic = tokio::select! {
                 _ = shutdown.cancelled() => break,
                 ev = rx.recv() => {
                     // Unreachable-but-harmless: `_tx_keepalive` above keeps a sender
@@ -186,29 +159,15 @@ pub fn spawn_client_cert_watcher(client: Arc<ConfigSyncClient>, paths: CertPaths
                     // 2s debounce: coalesce the burst from an atomic Secret swap.
                     tokio::time::sleep(DEBOUNCE).await;
                     while rx.try_recv().is_ok() {}
-                    // Gate on the same stat-signature comparison as the backstop
-                    // below: a successful reload cancels every conf_sync watch
-                    // stream and rebuilds the channel, so a no-op filesystem event
-                    // (e.g. a directory metadata touch that isn't a content
-                    // change) must not trigger a full reconnect storm.
-                    let now_sig = stat_signature(&watched).ok();
-                    if signature_changed(&last_sig, &now_sig) {
-                        do_reload(&client).await;
-                        last_sig = now_sig;
-                    } else {
-                        tracing::debug!(component = "grpc_client", "conf_sync client cert event with unchanged signature; skipping reload");
-                    }
+                    false
                 }
-                _ = restat.tick() => {
-                    // Backstop: reload only when the on-disk signature changed,
-                    // so a quiet interval never churns the channel.
-                    let now_sig = stat_signature(&watched).ok();
-                    if signature_changed(&last_sig, &now_sig) {
-                        tracing::info!(component = "grpc_client", "conf_sync client cert re-stat detected a change; reloading");
-                        do_reload(&client).await;
-                        last_sig = now_sig;
-                    }
-                }
+                _ = restat.tick() => true,
+            };
+            let signature = stat_signature(&watched).ok();
+            // Directory noise cannot accelerate retries of a rejected version.
+            if signature != last_sig || (periodic && retry) {
+                last_sig = signature;
+                retry = !do_reload(&client).await;
             }
         }
     });
@@ -216,7 +175,7 @@ pub fn spawn_client_cert_watcher(client: Arc<ConfigSyncClient>, paths: CertPaths
 
 /// Run one reload attempt; log INFO on success, WARN + mark the system error on
 /// failure (keeping the current channel).
-async fn do_reload(client: &Arc<ConfigSyncClient>) {
+async fn do_reload(client: &ConfigSyncClient) -> bool {
     match client.reload_client_tls().await {
         Ok(()) => {
             tracing::info!(
@@ -224,21 +183,15 @@ async fn do_reload(client: &Arc<ConfigSyncClient>) {
                 event = "conf_sync_cert_reloaded",
                 "conf_sync client cert reloaded from disk"
             );
-            edgion_common::observe::system_metrics::clear_system_error(
-                edgion_common::observe::system_metrics::components::CONF_SYNC_CLIENT,
-                edgion_common::observe::system_metrics::reasons::CERT_RELOAD_INVALID,
-            );
+            true
         }
         Err(e) => {
             tracing::warn!(
                 component = "grpc_client",
                 error = %e,
-                "conf_sync client cert reload rejected; keeping previous channel"
+                "conf_sync client cert reload rejected; keeping previous identity"
             );
-            edgion_common::observe::system_metrics::mark_system_error(
-                edgion_common::observe::system_metrics::components::CONF_SYNC_CLIENT,
-                edgion_common::observe::system_metrics::reasons::CERT_RELOAD_INVALID,
-            );
+            false
         }
     }
 }

@@ -56,14 +56,7 @@ async fn committed_candidate_changes_generation_and_rejects_duplicate() {
         rotation.begin_search(old.index);
         rotation.candidate()
     };
-    let validity = edgion_common::cert_util::LeafValidity {
-        not_before: 10,
-        not_after: 20,
-    };
-    let handle = super::PreparedClient {
-        validity: Some(validity),
-        ..old.transport.clone()
-    };
+    let handle = old.client.clone();
     assert!(client
         .channels
         .commit(old.clone(), index, revision, handle.clone())
@@ -74,7 +67,7 @@ async fn committed_candidate_changes_generation_and_rejects_duplicate() {
     assert_eq!(new.index, index);
     assert!(old.generation.is_cancelled());
     assert!(!new.generation.is_cancelled());
-    assert_eq!(client.installed_cert_validity(), Some(validity));
+    assert_eq!(client.installed_cert_validity(), None);
     assert!(client
         .channels
         .commit(old, index, revision, handle)
@@ -83,8 +76,8 @@ async fn committed_candidate_changes_generation_and_rejects_duplicate() {
         .is_none());
     assert_eq!(
         client.installed_cert_validity(),
-        Some(validity),
-        "stale publication cannot replace expiry metadata"
+        None,
+        "plaintext channel publication cannot install TLS credentials"
     );
 }
 
@@ -108,7 +101,7 @@ async fn same_address_after_full_lap_still_recycles_generation() {
     assert_eq!(index, old.index);
     assert!(client
         .channels
-        .commit(old.clone(), index, revision, old.transport.clone())
+        .commit(old.clone(), index, revision, old.client.clone())
         .await
         .unwrap()
         .is_some());
@@ -136,16 +129,10 @@ async fn publication_finishes_after_caller_abort_and_notifies_last() {
     *cache_guard = None;
     let manager = client.channels.clone();
     let expected = old.clone();
-    let validity = edgion_common::cert_util::LeafValidity {
-        not_before: 10,
-        not_after: 20,
-    };
     let caller = tokio::spawn(async move {
-        let prepared = super::PreparedClient {
-            validity: Some(validity),
-            ..expected.transport.clone()
-        };
-        manager.commit(expected.clone(), index, revision, prepared).await
+        manager
+            .commit(expected.clone(), index, revision, expected.client.clone())
+            .await
     });
     // The publisher holds the swap lock while it waits for our cache lock.
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -158,7 +145,7 @@ async fn publication_finishes_after_caller_abort_and_notifies_last() {
     assert!(client.channels.is_current(&old));
     assert_eq!(
         client.installed_cert_validity(),
-        old.transport.validity,
+        None,
         "pending cache publication must retain old expiry"
     );
     assert!(!old.generation.is_cancelled(), "notification must wait for every cache");
@@ -172,25 +159,23 @@ async fn publication_finishes_after_caller_abort_and_notifies_last() {
     assert_eq!(installed.index, index);
     assert!(!installed.generation.is_cancelled());
     assert!(cache.grpc_client.read().await.is_some());
-    assert_eq!(client.installed_cert_validity(), Some(validity));
+    assert_eq!(client.installed_cert_validity(), None);
 }
 
 #[tokio::test]
 async fn local_tls_failure_does_not_skip_candidate_or_publish() {
-    let mut client = ConfigSyncClient::new(
+    let dir = tempfile::tempdir().unwrap();
+    let expires = time::OffsetDateTime::now_utc() - time::Duration::days(1);
+    let security = file_tls(dir.path(), expires);
+    let client = ConfigSyncClient::new(
         vec!["127.0.0.1:1".into(), "127.0.0.1:2".into()],
         "t".into(),
         Duration::from_secs(1),
-        &skip_tls_security(),
+        &security,
     )
     .await
     .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    client.client_tls = Some(super::CertPaths {
-        cert: dir.path().join("missing-cert"),
-        key: dir.path().join("missing-key"),
-        ca: dir.path().join("missing-ca"),
-    });
+    std::fs::remove_file(security.certs[0].key_path()).unwrap();
     let old = client.channels.installed.load_full();
     assert!(matches!(
         client
@@ -213,6 +198,36 @@ async fn local_tls_failure_does_not_skip_candidate_or_publish() {
 }
 
 #[tokio::test]
+async fn timeout_waiting_for_local_credentials_keeps_remote_candidate() {
+    let dir = tempfile::tempdir().unwrap();
+    let security = file_tls(dir.path(), time::OffsetDateTime::now_utc() + time::Duration::days(1));
+    let client = ConfigSyncClient::new(
+        vec!["127.0.0.1:1".into(), "127.0.0.1:2".into()],
+        "t".into(),
+        Duration::from_millis(50),
+        &security,
+    )
+    .await
+    .unwrap();
+    let _pending = client.client_tls.as_ref().unwrap().hold_refresh().await;
+    let old = client.channels.installed.load_full();
+    let ticket = {
+        let mut rotator = client.channels.swap_lock.lock().await;
+        rotator.begin_search(old.index);
+        rotator.candidate()
+    };
+    assert!(matches!(
+        client
+            .recover_step(old.clone(), super::ProbeMode::AddressListTraversal)
+            .await
+            .unwrap(),
+        super::RecoveryOutcome::Retry { local: true, .. }
+    ));
+    assert_eq!(client.channels.swap_lock.lock().await.candidate(), ticket);
+    assert!(!old.generation.is_cancelled());
+}
+
+#[tokio::test]
 async fn malformed_uri_anywhere_fails_before_shuffle_selection() {
     for addresses in [
         vec![DUMMY_ADDR.into(), "[invalid".into()],
@@ -226,41 +241,46 @@ async fn malformed_uri_anywhere_fails_before_shuffle_selection() {
     }
 }
 
-#[tokio::test]
-async fn queued_tls_reload_rebuilds_committed_address_and_fences_old_probe() {
+fn file_tls(dir: &std::path::Path, expires: time::OffsetDateTime) -> ConfSyncSecurityConfig {
     use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let dir = tempfile::tempdir().unwrap();
     let ca_key = KeyPair::generate().unwrap();
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let ca = params.self_signed(&ca_key).unwrap();
     let issuer = Issuer::from_ca_cert_pem(&ca.pem(), ca_key).unwrap();
     let key = KeyPair::generate().unwrap();
-    let cert = CertificateParams::new(vec!["localhost".into()])
-        .unwrap()
-        .signed_by(&key, &issuer)
-        .unwrap();
-    let expected_validity = edgion_common::cert_util::parse_leaf_validity(cert.pem()).unwrap();
-    let paths = super::CertPaths {
-        cert: dir.path().join("cert.pem"),
-        key: dir.path().join("key.pem"),
-        ca: dir.path().join("ca.pem"),
+    let mut leaf = CertificateParams::new(vec!["localhost".into()]).unwrap();
+    leaf.not_after = expires;
+    let cert = leaf.signed_by(&key, &issuer).unwrap();
+    let tls = ConfSyncTlsConfig {
+        name: None,
+        cert: dir.join("cert.pem").to_str().unwrap().into(),
+        key: dir.join("key.pem").to_str().unwrap().into(),
+        ca: dir.join("ca.pem").to_str().unwrap().into(),
+        skip_tls: false,
     };
-    std::fs::write(&paths.cert, cert.pem()).unwrap();
-    std::fs::write(&paths.key, key.serialize_pem()).unwrap();
-    std::fs::write(&paths.ca, ca.pem()).unwrap();
-    let mut client = ConfigSyncClient::new(
+    std::fs::write(tls.cert_path(), cert.pem()).unwrap();
+    std::fs::write(tls.key_path(), key.serialize_pem()).unwrap();
+    std::fs::write(tls.ca_path(), ca.pem()).unwrap();
+    ConfSyncSecurityConfig {
+        certs: vec![tls],
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn cert_refresh_is_independent_of_pending_address_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let expires = time::OffsetDateTime::now_utc() + time::Duration::days(1);
+    let security = file_tls(dir.path(), expires);
+    let client = ConfigSyncClient::new(
         vec!["localhost:1".into(), "localhost:2".into()],
         "t".into(),
         Duration::from_secs(1),
-        &skip_tls_security(),
+        &security,
     )
     .await
     .unwrap();
-    client.client_tls = Some(paths);
-    client.use_tls = true;
-    let client = std::sync::Arc::new(client);
     let old = client.channels.installed.load_full();
     let (index, revision) = {
         let mut rotator = client.channels.swap_lock.lock().await;
@@ -273,7 +293,7 @@ async fn queued_tls_reload_rebuilds_committed_address_and_fences_old_probe() {
     let expected = old.clone();
     let commit = tokio::spawn(async move {
         manager
-            .commit(expected.clone(), index, revision, expected.transport.clone())
+            .commit(expected.clone(), index, revision, expected.client.clone())
             .await
     });
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -283,23 +303,34 @@ async fn queued_tls_reload_rebuilds_committed_address_and_fences_old_probe() {
     })
     .await
     .unwrap();
-    let reloader = client.clone();
-    let reload = tokio::spawn(async move { reloader.reload_client_tls().await });
+    let renewed = expires + time::Duration::days(1);
+    file_tls(dir.path(), renewed);
+    tokio::time::timeout(Duration::from_secs(2), client.reload_client_tls())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!old.generation.is_cancelled());
+    assert_eq!(
+        client.installed_cert_validity().unwrap().not_after,
+        renewed.unix_timestamp()
+    );
     drop(cache_guard);
     assert!(commit.await.unwrap().unwrap().is_some());
-    reload.await.unwrap().unwrap();
     let installed = client.channels.installed.load_full();
     assert_eq!(
         installed.index, index,
-        "reload must rebuild the address committed ahead of it"
+        "credential refresh must preserve the selected address"
     );
     assert_ne!(installed.address, old.address);
     assert!(old.generation.is_cancelled());
     assert!(!installed.generation.is_cancelled());
-    assert_eq!(installed.transport.validity, Some(expected_validity));
+    assert_eq!(
+        client.installed_cert_validity().unwrap().not_after,
+        renewed.unix_timestamp()
+    );
     assert!(client
         .channels
-        .commit(old.clone(), index, revision, old.transport.clone())
+        .commit(old.clone(), index, revision, old.client.clone())
         .await
         .unwrap()
         .is_none());

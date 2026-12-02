@@ -12,8 +12,7 @@ The Gateway connects to the Controller's gRPC service via `ConfigSyncClient`, re
 Manages the gRPC connection to the Controller; handles List/Watch calls, version tracking, and reconnection.
 
 The client separates the installed connection from candidate recovery. The installed
-snapshot combines address, address-list index, service handle, certificate validity,
-and reload generation.
+snapshot combines address, address-list index, service handle and channel generation.
 The channel manager owns its publication boundary and the candidate traversal state.
 This prevents a meta reconnect from mixing an old address with a new handle or token.
 
@@ -32,7 +31,7 @@ This prevents a meta reconnect from mixing an old address with a new handle or t
 
 ### Reconnection mechanism
 
-Initial, recovery and certificate-reload clients share the same finite receive
+Initial and recovery clients share the same finite receive
 budget from `conf_sync::payload`. List and Watch decode the explicit payload
 encoding and exact uncompressed length before JSON parsing. Unknown encodings,
 oversized output, corrupt/truncated Zstd frames, extra frames and trailing bytes
@@ -62,7 +61,7 @@ replica's HTTP/2 connection is still healthy.
 
 Network probing holds no swap lock and has a deadline covering the complete unary
 response. Its result carries the installed snapshot identity and a selection revision;
-publication rejects stale results after a TLS reload, another commit, or another
+publication rejects stale results after another commit or another
 candidate transition. Meta processing likewise ignores results from retired generations.
 
 Publication is a finite, cancellation-safe operation on the channel manager. It
@@ -72,21 +71,19 @@ cancelled cannot stop the operation between cache replacements. This orders chan
 publication and watcher notification; it does not make configuration across resource
 kinds atomic or retract a callback that already applied an event.
 
-Certificate reload selects the current address within the same publication boundary,
-validates local material, and publishes the new identity without depending on remote
-availability. An old candidate probe cannot reinstall a pre-reload identity. The
-file watcher's accepted `(mtime, length)` trigger policy is unchanged.
+Every new physical TLS connection checks the active files, including a transport
+redial inside an existing tonic Channel. The watcher can independently install
+validated credentials for the next dial while the peer is unreachable. Neither
+operation selects a Controller address. Ordinary renewal leaves healthy Watch and
+metadata streams on their established connection. An incomplete or premature
+replacement can fall back to a still-valid, previously validated identity.
 
-Certificate validity is parsed from the same bytes used to build each initial,
-recovery, or reload Channel. A `PreparedClient` carries both the handle and
-`LeafValidity` through probing and publication. `/metrics` reads the installed
-snapshot and invokes the shared expiry reporter through `GatewayMetrics`; it never
-reads the mounted Secret files. Rejected or stalled reloads keep the old expiry,
-and a stale candidate cannot publish its metadata. Explicit plaintext carries no
-certificate validity and exports no client-expiry series. Auto-CA initialization
-failures remain observable through the existing retry diagnostics before an
-identity is installed. Prometheus compares the exported timestamp with `time()`;
-no independent Gateway expiry polling task is needed.
+`/metrics` reads the preprocessed `LeafValidity` of the identity installed for
+new dials through `GatewayMetrics`. An established connection may still carry a
+session authenticated with the previous certificate. A rejected candidate leaves
+the reported expiry alone. Scrapes perform no file I/O or PEM parsing. Explicit
+plaintext exports no client-expiry series. Auto-CA initialization failures remain
+observable through the existing retry diagnostics.
 
 ConfigSyncClient triggers a reconnection in the following situations:
 

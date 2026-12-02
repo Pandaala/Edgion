@@ -12,7 +12,7 @@ Gateway conf-sync separates the installed connection from the search for a
 replacement. `InstalledChannel` groups address, address-list index, service handle,
 and reload generation. Candidate traversal is owned by `EndpointRotator` under the
 channel manager's publication lock; it is not evidence that an address is installed.
-Certificate metadata now belongs to the same installed snapshot; see
+File-backed credentials have their own publication boundary; see
 [installed certificate expiry](installed-certificate-expiry.md) for the current
 scrape-time reporting contract. The verification below is historical evidence
 for channel selection, not fresh verification of that later correction.
@@ -44,14 +44,14 @@ The correction uses these boundaries:
   first valid metadata event does. Thus info-success/meta-failure cannot bypass
   backoff. Local preparation retries have an independent bounded pause.
 - A candidate carries both installed-snapshot identity and selection revision.
-  Commit and failure accounting reject stale or duplicate results, including a
-  probe finishing after TLS reload. The complete unary response has a deadline;
+  Commit and failure accounting reject stale or duplicate results from another
+  selection or channel generation. The complete unary response has a deadline;
   the network round-trip holds no swap lock.
 - Publication updates cache clients before installing the new snapshot and global
   token, then cancels the old generation. A finite spawned publisher finishes even
   if its awaiting caller is cancelled; task failure is not reported as success.
-- TLS reload selects the current address within the publication boundary and
-  installs validated local material independently of remote availability.
+- TLS credential refresh installs material for future dials independently of
+  remote availability. It leaves address selection and healthy streams alone.
 - Installing a newly probed channel bumps the generation even when its address
   equals the old address. In particular, a stable Kubernetes Service address
   may select a different Controller on each new transport connection.
@@ -83,10 +83,9 @@ This applies to any configuration center behind the configured address.
 Bootstrap probes the initial channel once. After failure it prepares a fresh
 candidate for each retry and uses the shared generation-checked publisher to
 install the exact channel that returned server info. Single-address startup
-waits two seconds before each retry and redials with the installed endpoint's
-compiled TLS connector and leaf validity. This uses the loaded identity even
-if the certificate mount changes. A reload still validates new material before
-publication, and its newer generation supersedes an in-flight candidate.
+waits two seconds before each retry. Each physical TLS dial checks the current
+mount and can fall back to an already validated identity within its validity
+window. A credential refresh alone does not retire a healthy channel.
 The first attempt and all retries share a budget of 20. Multi-address and
 established-session recovery keep their failed-lap pacing.
 
@@ -122,8 +121,8 @@ probe because it registers the Gateway and affects instance counts.
 This is channel-publication consistency, not atomic configuration publication
 across resource kinds. Already applied callbacks are not retracted. Existing
 [per-kind relist backoff](../../concurrency/intentional-design/relist-backoff-on-server-switch-intentional.md)
-and the accepted [certificate metadata signature](../intentional-design/conf-sync-cert-watch-mtime-length-signature.md)
-remain separate mechanisms and are unchanged.
+and [certificate refresh](../intentional-design/conf-sync-cert-watch-mtime-length-signature.md)
+remain separate mechanisms.
 
 The historical [watch endpoint timeout evidence](../../concurrency/review-evidence/conf-sync-watch-endpoint-timeout.md)
 concerns stream response headers, not a complete unary response body; it cannot

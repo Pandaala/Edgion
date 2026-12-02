@@ -404,7 +404,11 @@ conf_sync_security:
 
 ### 证书轮换
 
-在保留回滚能力的前提下轮换证书：
+Gateway 客户端证书正常续期时，替换当前路径下的文件即可。健康的 Watch 流继续使用已有
+TLS 连接。下一次新建 TLS 连接时会使用校验通过的新证书，重连同一个 Controller 时也一样。
+Controller 更换信任根时会撤销使用旧根认证的连接。
+
+如果要预置两套命名证书，切换后仍可回滚：
 
 1. 生成新证书集：`edgion-cli gen-certs --cert-name secondary ...`
 2. 在 Controller 和 Gateway 的 YAML 中添加 `secondary` 条目，保持 `active: primary` 不变

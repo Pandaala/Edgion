@@ -410,7 +410,13 @@ monitoring.
 
 ### Certificate Rotation
 
-To rotate certificates without losing rollback capability:
+For a routine Gateway client renewal, replace the files at the active paths.
+Healthy Watch streams continue using their established TLS connection. The
+next TLS connection uses the validated replacement, including a reconnect to
+the same Controller. Changing the Controller trust root revokes connections
+authenticated under the old root.
+
+To stage two named sets for a switch with rollback:
 
 1. Generate a new cert set: `edgion-cli gen-certs --cert-name secondary ...`
 2. Add the `secondary` entry to both Controller and Gateway YAML, keeping `active: primary`
