@@ -804,6 +804,11 @@ remoteIp 按缺失值处理；已存在但内容为空的命名变量仍是空�
 和匹配 HTTP/gRPC 路由元数据，拒绝直接读取 header/query/cookie/path/URI/method
 以及 secretRef。应通过可信策略设置 ctx；仅把不可信请求头复制进 ctx 并不会建立信任。
 
+如果同一 Service 上有 BackendTLSPolicy 的 `validation.hostname` 超出该模式，
+目标已全部解析的流量策略会在对应 Gateway 上显示 `Accepted=False`，原因为 `Invalid`。修正主机名、
+删除 TLS 策略或将其改绑到其他 Service 都会自动触发重新校验。最后一个冲突消除且
+其他检查均通过后，流量策略恢复生效资格。
+
 #### 路径覆盖
 
 当 `request.path.allowOverride: true` 时，消费方插件可传入 `pathOverride` 在调用时替换整个路径。当 `allowOverride` 为 `false`（默认）或省略 `path` 块时，消费方发送的任何 `pathOverride` 都被**忽略**。这让 webhook 资源掌控自身的面貌，同时在作者主动允许时支持按调用的路径。

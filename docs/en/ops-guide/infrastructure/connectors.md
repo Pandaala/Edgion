@@ -919,6 +919,12 @@ timeout templates. Direct header/query/cookie/path/URI/method variables and
 secretRef are rejected. Populate ctx through trusted policy; merely copying an
 untrusted header into ctx does not establish trust.
 
+If a BackendTLSPolicy on the same Service declares a `validation.hostname`
+outside the pattern, a traffic policy whose targets are resolved reports
+`Accepted=False` with reason `Invalid` for its Gateway. Correcting the hostname, deleting the TLS policy,
+or moving it to another Service automatically revalidates the traffic policy.
+It becomes eligible again when the last conflict clears and its other checks pass.
+
 #### Path override
 
 When `request.path.allowOverride: true`, a consuming plugin may pass `pathOverride` to replace the entire path at call time. When `allowOverride` is `false` (the default) or the `path` block is omitted, any `pathOverride` the consumer sends is **ignored**. This keeps the webhook resource in control of its own surface while still allowing per-call paths where the author opts in.

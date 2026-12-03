@@ -32,10 +32,6 @@ use edgion_resources::resources::edgion_backend_traffic_policy::{
 use edgion_resources::ResourceKind;
 use k8s_openapi::jiff::Timestamp;
 
-fn btp_target_base_key(key: &str) -> &str {
-    key.split("::").next().unwrap_or(key)
-}
-
 #[derive(Default)]
 struct PolicyTargetEvaluation {
     target: Option<PolicyTargetKey>,
@@ -79,41 +75,6 @@ fn should_requeue_siblings(
     new_timestamp: Option<Timestamp>,
 ) -> bool {
     old_target_keys != new_target_keys || old_timestamp != new_timestamp
-}
-
-/// Requeue every `EdgionBackendTrafficPolicy` that depends on one of this BackendTLSPolicy's
-/// target Services, so a BackendTLSPolicy add/edit/delete re-evaluates the EBTP
-/// `upstreamAuthority` cross-object admission rule (`edgion_backend_traffic_policy.rs::validate`)
-/// instead of leaving a stale `Accepted`/`Conflicted` status. Without this edge, EBTP is only
-/// requeued by its own object change, an EBTP sibling, or a Service change — never by the
-/// BackendTLSPolicy it cross-references — so the rule is order-dependent (only catches an
-/// out-of-pattern hostname if the EBTP happens to reconcile again for an unrelated reason) and
-/// fails open on the canonical "apply the offending BackendTLSPolicy after the EBTP already
-/// exists" ops sequence.
-///
-/// `EdgionBackendTrafficPolicyHandler::parse` registers each EBTP into
-/// `ctx.runtime().edgion_backend_traffic_policy.target_mgr()` under
-/// its typed `PolicyTargetKey` identity (`"/Service/ns/svc"` for a core Service). This function
-/// looks up that same key per targetRef; section names on the BackendTLSPolicy side are irrelevant
-/// to the EBTP index.
-///
-/// Note: an EBTP only enters that index when its own spec is locally valid (see `spec_valid` in
-/// `edgion_backend_traffic_policy.rs::parse`) — a spec-invalid EBTP is already `Accepted=False`
-/// and intentionally does not participate.
-async fn requeue_dependent_ebtps(policy: &BackendTLSPolicy, ctx: &HandlerContext) {
-    for field in BackendTlsPolicyTargets::from_policy(policy).fields() {
-        let Ok(target_key) = field.canonical_key() else {
-            continue;
-        };
-        for ebtp_ref in ctx
-            .runtime()
-            .edgion_backend_traffic_policy
-            .target_mgr()
-            .get_refs(&target_key.to_string())
-        {
-            ctx.requeue(ebtp_ref.kind_str(), ebtp_ref.resource_key()).await;
-        }
-    }
 }
 
 /// BackendTLSPolicy handler
@@ -395,24 +356,6 @@ impl BackendTlsPolicyHandler {
             }
         }
 
-        // Notify EBTPs for targets dropped by retargeting or by loss of
-        // eligibility. Conflict keys are typed target identities plus an
-        // optional section suffix, so their base is directly reusable by the
-        // EBTP target index.
-        let new_base: std::collections::HashSet<&str> =
-            new_target_keys.iter().map(|key| btp_target_base_key(key)).collect();
-        let ebtp_target_mgr = ctx.runtime().edgion_backend_traffic_policy.target_mgr();
-        for dropped_target in old_target_keys
-            .iter()
-            .map(|key| btp_target_base_key(key))
-            .filter(|key| !new_base.contains(key))
-            .collect::<std::collections::HashSet<&str>>()
-        {
-            for ebtp_ref in ebtp_target_mgr.get_refs(dropped_target) {
-                ctx.requeue(ebtp_ref.kind_str(), ebtp_ref.resource_key()).await;
-            }
-        }
-
         ProcessResult::Continue(btp)
     }
 
@@ -451,11 +394,6 @@ impl BackendTlsPolicyHandler {
         for sibling in siblings {
             ctx.requeue(sibling.kind_str(), sibling.resource_key()).await;
         }
-
-        // Requeue dependent EdgionBackendTrafficPolicies — deleting the offending
-        // BackendTLSPolicy must clear a stale Accepted=False on the EBTP, otherwise the
-        // rejection outlives the object that caused it.
-        requeue_dependent_ebtps(policy, ctx).await;
     }
 
     fn update_policy_status(
@@ -706,23 +644,6 @@ impl BackendTlsPolicyHandler {
         }
     }
 
-    async fn on_change_policy(&self, policy: &BackendTLSPolicy, ctx: &HandlerContext) {
-        // Sibling requeue is handled in parse_policy() (only when targetRefs
-        // actually change), so nothing to do here for siblings. Unconditionally
-        // requeuing siblings in both parse and on_change was causing A→B→A→B
-        // ping-pong cycles between conflicting policies.
-        //
-        // Dependent EdgionBackendTrafficPolicies are different: `on_change` fires
-        // unconditionally on every successful create/update (see
-        // `ProcessorHandler::on_change` doc), which is exactly the trigger needed to
-        // re-evaluate the `upstreamAuthority` cross-object rule whenever this
-        // BackendTLSPolicy's targetRefs or `validation.hostname` may have changed —
-        // there is no separate diff/dedup gate to hook into, and requeuing on every
-        // change cannot ping-pong because EBTP's own `parse`/`on_change` never write
-        // back into `backend_tls_policy`'s state.
-        requeue_dependent_ebtps(policy, ctx).await;
-    }
-
     /// Resolve the Gateway ancestors for a BackendTLSPolicy.
     ///
     /// Chain: BTP.targetRef(Service) -> ServiceRefManager(service->routes) -> GatewayRouteIndex(route->gateways)
@@ -770,10 +691,6 @@ impl ProcessorHandler<BackendTLSPolicy> for BackendTlsPolicyHandler {
 
     async fn parse(&self, btp: BackendTLSPolicy, ctx: &HandlerContext) -> ProcessResult<BackendTLSPolicy> {
         self.parse_policy(btp, ctx).await
-    }
-
-    async fn on_change(&self, btp: &BackendTLSPolicy, ctx: &HandlerContext) {
-        self.on_change_policy(btp, ctx).await;
     }
 
     async fn on_delete(&self, btp: &BackendTLSPolicy, ctx: &HandlerContext) {

@@ -177,6 +177,10 @@ impl<T> EventStore<T> {
         self.data.keys().cloned().collect()
     }
 
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&String, &T)> {
+        self.data.iter()
+    }
+
     /// Return the number of stored resources (O(1)).
     pub fn len(&self) -> usize {
         self.data.len()

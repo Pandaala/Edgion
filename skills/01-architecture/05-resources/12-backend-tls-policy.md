@@ -39,9 +39,12 @@ BackendTLSPolicy is a Gateway API standard policy resource used to configure ups
    - Use the bound Secret pipeline, then populate `spec.resolved_client_certificate` after the owner loan ends
    - Status and cold Gateway publication share typed reference/material pairing; missing or mismatched material cannot satisfy another field
 
-### on_change
+### Published hostname changes
 
-Sibling requeue occurs during parse, gated on eligible target or timestamp changes. The on_change hook notifies dependent EBTPs; it does not unconditionally requeue TLS siblings.
+After publication or withdrawal, the Controller compares the previous and current
+Service targets and validation hostname. Traffic policies whose authority
+diagnostics may change are requeued through their declared Service subscriptions.
+See the [Service requeue rules](../01-controller/06-requeue-mechanism.md#3-servicerefmanager).
 
 ### on_delete
 

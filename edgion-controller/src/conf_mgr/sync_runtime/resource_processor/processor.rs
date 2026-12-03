@@ -264,6 +264,10 @@ pub trait ProcessorObj: Send + Sync {
     /// external response.
     fn get_cached_any(&self, key: &str) -> Option<Arc<dyn Any + Send + Sync>>;
 
+    /// Project fields from one published snapshot without cloning resource or Secret bodies.
+    /// The visitor runs under the cache read lock and must not call back into the processor.
+    fn visit_cached(&self, visit: &mut dyn FnMut(&str, &dyn Any));
+
     /// Enqueue a key for immediate processing (original events, init revalidation)
     async fn requeue(&self, key: String);
 
@@ -939,7 +943,7 @@ where
                 // object just published above, never the previous cache value.
                 if publish {
                     self.handler.after_publish(&obj_for_result, ctx).await;
-                    super::handlers::policy_ancestor_admission::notify_policy_ancestor_change(
+                    super::handlers::policy_ancestor_admission::notify_policy_change(
                         previous_policy
                             .as_ref()
                             .map(|value| value as &(dyn std::any::Any + Send + Sync)),
@@ -1008,7 +1012,7 @@ where
             // 3. Requeue consumers only after they can observe the absence of
             // this exact generation in ServerCache.
             self.handler.after_unpublish(cached_obj, ctx).await;
-            super::handlers::policy_ancestor_admission::notify_policy_ancestor_change(
+            super::handlers::policy_ancestor_admission::notify_policy_change(
                 Some(cached_obj as &(dyn std::any::Any + Send + Sync)),
                 None,
                 ctx,
@@ -1142,6 +1146,10 @@ where
         self.cache
             .get_by_key(key)
             .map(|resource| Arc::new(resource) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn visit_cached(&self, visit: &mut dyn FnMut(&str, &dyn Any)) {
+        self.cache.visit_resources(|key, resource| visit(key, resource));
     }
 }
 

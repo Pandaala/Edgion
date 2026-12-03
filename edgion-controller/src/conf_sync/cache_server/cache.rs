@@ -81,6 +81,12 @@ impl<T: ResourceMeta + Resource + Send + Sync> ServerCache<T> {
         store_guard.keys()
     }
 
+    pub(crate) fn visit_resources(&self, mut visit: impl FnMut(&str, &T)) {
+        for (key, resource) in self.store.read().entries() {
+            visit(key, resource);
+        }
+    }
+
     /// Number of resources currently stored (O(1)).
     pub fn len(&self) -> usize {
         let store_guard = self.store.read();

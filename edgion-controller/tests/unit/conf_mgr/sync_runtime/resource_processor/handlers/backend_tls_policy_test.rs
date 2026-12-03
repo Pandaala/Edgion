@@ -393,86 +393,6 @@ async fn parse_policy_requeues_siblings_when_winner_replaced_with_newer_timestam
     ));
 }
 
-/// Locks the coalescing guarantee for BackendTLSPolicy -> EdgionBackendTrafficPolicy:
-/// a delete->recreate that retargets the policy to a different Service must
-/// requeue the EBTPs bound to the DROPPED target Service, even though
-/// `on_delete_policy` never runs. `on_change_policy`'s `requeue_dependent_ebtps`
-/// only sees the current targetRefs, so the dropped target's EBTPs rely on the
-/// return-delta requeue added to `parse_policy`.
-#[tokio::test]
-async fn parse_policy_requeues_dropped_target_ebtps_on_retarget() {
-    use crate::conf_mgr::sync_runtime::resource_processor::ResourceProcessor;
-    use edgion_resources::prelude_resources::EdgionBackendTrafficPolicy;
-
-    struct EbtpNoop;
-    #[async_trait::async_trait]
-    impl ProcessorHandler<EdgionBackendTrafficPolicy> for EbtpNoop {}
-
-    let runtime = Arc::new(ControllerRuntime::default());
-
-    // Register an EBTP processor so ctx.requeue("EdgionBackendTrafficPolicy", ...)
-    // has an observable queue.
-    let ebtp_processor = Arc::new(ResourceProcessor::<EdgionBackendTrafficPolicy>::new(
-        "EdgionBackendTrafficPolicy",
-        100,
-        Arc::new(EbtpNoop),
-        runtime.clone(),
-    ));
-    runtime.processor_registry.register(ebtp_processor.clone());
-
-    // An EBTP depends on ns/svc-a, registered under its typed Service key.
-    let ebtp_ref = ResourceRef::new(
-        ResourceKind::EdgionBackendTrafficPolicy,
-        Some("ns".to_string()),
-        "ebtp-a".to_string(),
-    );
-    runtime
-        .edgion_backend_traffic_policy
-        .target_mgr()
-        .add_ref(service_target_key("ns", "svc-a").to_string(), ebtp_ref.clone());
-
-    let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
-    let handler = BackendTlsPolicyHandler::default();
-
-    // Generation 1: BTP targets svc-a.
-    let _ = handler
-        .parse_policy(make_btp("ns", "btp1", "svc-a", "2024-01-01T00:00:00+00:00"), &ctx)
-        .await;
-    while tokio::time::timeout(
-        std::time::Duration::from_millis(500),
-        ebtp_processor.workqueue().dequeue(),
-    )
-    .await
-    .is_ok()
-    {}
-
-    // Coalesced delete->recreate: the worker only sees generation 2, now
-    // targeting svc-b (svc-a dropped). on_delete_policy never runs. The EBTP
-    // on the dropped svc-a must still be requeued.
-    let _ = handler
-        .parse_policy(make_btp("ns", "btp1", "svc-b", "2024-02-01T00:00:00+00:00"), &ctx)
-        .await;
-
-    let mut seen = std::collections::HashSet::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < deadline && !seen.contains("ns/ebtp-a") {
-        if let Ok(Some(item)) = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            ebtp_processor.workqueue().dequeue(),
-        )
-        .await
-        {
-            seen.insert(item.key.clone());
-            ebtp_processor.workqueue().done(&item.key);
-        }
-    }
-    assert!(
-        seen.contains("ns/ebtp-a"),
-        "EBTP on dropped target svc-a was not requeued; seen: {:?}",
-        seen
-    );
-}
-
 #[test]
 fn get_siblings_returns_other_policies_targeting_same_service() {
     let runtime = ControllerRuntime::default();
@@ -502,124 +422,253 @@ fn get_siblings_returns_other_policies_targeting_same_service() {
     assert_eq!(siblings_of_winner, vec![sibling]);
 }
 
-// -------- Critical 2 regression: BackendTLSPolicy change/delete requeues the
-// -------- dependent EdgionBackendTrafficPolicy --------
-
-/// Build a minimal, spec-locally-valid EdgionBackendTrafficPolicy targeting
-/// `namespace/service` and register it into the target-conflict index via
-/// `EdgionBackendTrafficPolicyHandler::parse` — mirroring what a real EBTP reconcile does
-/// (`edgion_backend_traffic_policy.rs::parse` registers a valid spec under
-/// the typed `PolicyTargetKey` identity).
-async fn register_ebtp_target(namespace: &str, name: &str, service: &str, ctx: &HandlerContext) {
-    use crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionBackendTrafficPolicyHandler;
-    use edgion_resources::prelude_resources::EdgionBackendTrafficPolicy;
+mod traffic_policy_recovery {
+    use super::*;
+    use crate::conf_mgr::sync_runtime::resource_processor::{
+        handlers::EdgionBackendTrafficPolicyHandler, LocalRawStore, RawStore, ResourceProcessor,
+    };
+    use edgion_resources::{EdgionBackendTrafficPolicy, ResourceMeta};
     use serde_json::json;
-
-    let ebtp: EdgionBackendTrafficPolicy = serde_json::from_value(json!({
-        "apiVersion": "edgion.io/v1",
-        "kind": "EdgionBackendTrafficPolicy",
-        "metadata": { "name": name, "namespace": namespace },
-        "spec": { "targetRefs": [ { "kind": "Service", "name": service } ] },
-    }))
-    .expect("valid EdgionBackendTrafficPolicy JSON");
-    let _ = EdgionBackendTrafficPolicyHandler::new("test.edgion.io/controller".to_string())
-        .parse(ebtp, ctx)
-        .await;
-}
-
-/// CRITICAL regression test: applying/changing a BackendTLSPolicy must requeue every
-/// EdgionBackendTrafficPolicy that targets the same Service. Without this edge, the EBTP
-/// `upstreamAuthority` cross-object admission rule — which runs only inside EBTP's own
-/// `validate()` — is order-dependent: applying the offending BackendTLSPolicy AFTER the
-/// EBTP already exists (the canonical ops sequence this rule is meant to catch) would
-/// otherwise never re-trigger the EBTP's reconcile, leaving a stale `Accepted=True` forever.
-#[tokio::test]
-async fn backend_tls_policy_change_requeues_dependent_ebtp() {
-    use crate::conf_mgr::sync_runtime::resource_processor::ResourceProcessor;
-    use edgion_resources::prelude_resources::EdgionBackendTrafficPolicy;
     use std::sync::atomic::Ordering;
+    use std::time::Duration;
 
-    let (ctx, rt) = make_ctx();
+    struct Worker<K: ResourceMeta + kube::Resource + Clone + std::fmt::Debug + serde::Serialize> {
+        processor: Arc<ResourceProcessor<K>>,
+        source: Arc<LocalRawStore<K>>,
+    }
 
-    // Register an EdgionBackendTrafficPolicy processor so `ctx.requeue("EdgionBackendTrafficPolicy", ..)`
-    // has somewhere to land; its workqueue metrics are the test's observation point.
-    let ebtp_proc = Arc::new(ResourceProcessor::<EdgionBackendTrafficPolicy>::new(
-        "EdgionBackendTrafficPolicy",
-        128,
-        Arc::new(
-            crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionBackendTrafficPolicyHandler::new(
-                "test.edgion.io/controller".to_string(),
+    impl<K: ResourceMeta + kube::Resource + Clone + std::fmt::Debug + serde::Serialize> Worker<K> {
+        fn new(runtime: &Arc<ControllerRuntime>, handler: impl ProcessorHandler<K> + 'static) -> Self {
+            let processor = Arc::new(ResourceProcessor::new(
+                K::kind_name(),
+                32,
+                Arc::new(handler),
+                runtime.clone(),
+            ));
+            let source = Arc::new(LocalRawStore::new());
+            processor.set_raw_store(source.clone());
+            runtime.processor_registry.register(processor.clone());
+            Self { processor, source }
+        }
+
+        async fn apply(&self, resource: K) {
+            let key = resource.key_name();
+            self.source.upsert(key.clone(), Arc::new(resource));
+            self.processor.on_event_key(key).await;
+        }
+
+        async fn delete(&self, key: &str) {
+            self.source.remove(key);
+            self.processor.on_event_key(key.to_string()).await;
+        }
+
+        async fn step(&self) -> String {
+            let queue = self.processor.workqueue();
+            let item = tokio::time::timeout(Duration::from_secs(3), queue.dequeue())
+                .await
+                .expect("expected policy work item")
+                .unwrap();
+            let source = self.source.get(&item.key).map(|resource| (*resource).clone());
+            self.processor
+                .process_work_item(&item.key, source, None, item.trigger_chain)
+                .await;
+            queue.done(&item.key);
+            item.key
+        }
+
+        fn scheduled(&self) -> u64 {
+            self.processor
+                .workqueue()
+                .metrics()
+                .delayed_total
+                .load(Ordering::Relaxed)
+        }
+    }
+
+    fn workers() -> (Worker<BackendTLSPolicy>, Worker<EdgionBackendTrafficPolicy>) {
+        let runtime = Arc::new(ControllerRuntime::default());
+        // A stable forwarding Route reaches both Services through the same Gateway.
+        let route = ResourceRef::new(ResourceKind::HTTPRoute, Some("ns".into()), "route".into());
+        for service in ["ns/a", "ns/b", "ns/other"] {
+            runtime.service_ref_mgr.add_ref(service.into(), route.clone());
+        }
+        runtime.gateway_route_index.update_route(
+            ResourceKind::HTTPRoute,
+            "ns/route",
+            &[serde_json::from_value(json!({"name": "gateway"})).unwrap()],
+            "ns",
+        );
+        (
+            Worker::new(&runtime, BackendTlsPolicyHandler::default()),
+            Worker::new(
+                &runtime,
+                EdgionBackendTrafficPolicyHandler::new("edgion.io/gateway-controller".into()),
             ),
-        ),
-        rt.clone(),
-    ));
-    rt.processor_registry.register(ebtp_proc.clone());
+        )
+    }
 
-    register_ebtp_target("ns", "ebtp", "payments", &ctx).await;
+    fn traffic_policy(name: &str, services: &[&str], authority: bool) -> EdgionBackendTrafficPolicy {
+        let targets: Vec<_> = services
+            .iter()
+            .map(|service| json!({"kind": "Service", "name": service}))
+            .collect();
+        serde_json::from_value(json!({
+            "metadata": {"namespace": "ns", "name": name, "generation": 1},
+            "spec": {
+                "targetRefs": targets,
+                "upstreamAuthority": authority.then(|| json!({"pattern": "*.sandbox.internal", "template": "${ctx:tenant}.sandbox.internal"})),
+            }
+        })).unwrap()
+    }
 
-    assert_eq!(
-        ebtp_proc.workqueue().metrics().delayed_total.load(Ordering::Relaxed),
-        0,
-        "sanity: nothing requeued yet"
-    );
+    fn assert_accepted(worker: &Worker<EdgionBackendTrafficPolicy>, key: &str, expected: bool) {
+        let policy = worker.processor.get(key).expect("published traffic policy");
+        assert_eq!(
+            policy.spec.resolved_target_class,
+            expected.then_some(ResolvedPolicyTargetClass::Service)
+        );
+        let status = policy.spec.current_status.expect("published ancestor status");
+        let ancestor = status
+            .ancestors
+            .iter()
+            .find(|entry| entry.ancestor_ref.name == "gateway" && entry.ancestor_ref.namespace.as_deref() == Some("ns"))
+            .expect("Gateway ancestor");
+        let condition = ancestor
+            .conditions
+            .iter()
+            .find(|cond| cond.type_ == "Accepted")
+            .unwrap();
+        let (state, reason) = if expected {
+            ("True", "Accepted")
+        } else {
+            ("False", "Invalid")
+        };
+        assert_eq!(
+            (condition.status.as_str(), condition.reason.as_str()),
+            (state, reason),
+            "{}",
+            condition.message
+        );
+    }
 
-    // Apply a BackendTLSPolicy targeting the same Service, THEN drive on_change (mirrors
-    // the reconcile pipeline: parse() followed unconditionally by on_change()).
-    let handler = BackendTlsPolicyHandler::default();
-    let btp = make_btp("ns", "tls", "payments", "2026-01-01T00:00:00+00:00");
-    let _ = handler.parse(btp.clone(), &ctx).await;
-    handler.on_change(&btp, &ctx).await;
+    #[tokio::test]
+    async fn rejected_policy_recovers_only_after_the_last_tls_conflict_is_removed() {
+        let (tls, traffic) = workers();
+        traffic.apply(traffic_policy("traffic", &["a"], true)).await;
+        assert_eq!(traffic.step().await, "ns/traffic");
+        assert_accepted(&traffic, "ns/traffic", true);
 
-    assert_eq!(
-        ebtp_proc.workqueue().metrics().delayed_total.load(Ordering::Relaxed),
-        1,
-        "BackendTLSPolicy on_change must requeue the dependent EdgionBackendTrafficPolicy"
-    );
-}
+        let mut first = make_btp("ns", "first", "a", "2026-01-01T00:00:00Z");
+        let mut second = make_btp("ns", "second", "a", "2026-01-02T00:00:00Z");
+        second.spec.target_refs[0].section_name = Some("https".into());
+        for source in [first.clone(), second] {
+            let key = source.key_name();
+            tls.apply(source).await;
+            assert_eq!(tls.step().await, key);
+            assert_eq!(traffic.step().await, "ns/traffic");
+            assert_accepted(&traffic, "ns/traffic", false);
+        }
 
-/// CRITICAL regression test: deleting a BackendTLSPolicy must requeue every
-/// EdgionBackendTrafficPolicy that targeted the same Service, otherwise a stale
-/// `Accepted=False` (from the now-removed offending hostname) outlives the object that
-/// caused it.
-#[tokio::test]
-async fn backend_tls_policy_delete_requeues_dependent_ebtp() {
-    use crate::conf_mgr::sync_runtime::resource_processor::ResourceProcessor;
-    use edgion_resources::prelude_resources::EdgionBackendTrafficPolicy;
-    use std::sync::atomic::Ordering;
+        tls.delete("ns/second").await;
+        assert_eq!(tls.step().await, "ns/second");
+        assert_eq!(traffic.step().await, "ns/traffic");
+        assert_accepted(&traffic, "ns/traffic", false);
 
-    let (ctx, rt) = make_ctx();
+        first.spec.validation.hostname = "valid.sandbox.internal".into();
+        tls.apply(first.clone()).await;
+        assert_eq!(tls.step().await, "ns/first");
+        assert_eq!(traffic.step().await, "ns/traffic");
+        assert_accepted(&traffic, "ns/traffic", true);
 
-    let ebtp_proc = Arc::new(ResourceProcessor::<EdgionBackendTrafficPolicy>::new(
-        "EdgionBackendTrafficPolicy",
-        128,
-        Arc::new(
-            crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionBackendTrafficPolicyHandler::new(
-                "test.edgion.io/controller".to_string(),
-            ),
-        ),
-        rt.clone(),
-    ));
-    rt.processor_registry.register(ebtp_proc.clone());
+        // This TLS source update is still waiting for its own worker. A concurrent
+        // traffic reconcile can only observe the previously published hostname.
+        let mut transient = first.clone();
+        transient.spec.validation.hostname = "unpublished.other.com".into();
+        tls.apply(transient).await;
+        traffic.processor.on_event_key("ns/traffic".into()).await;
+        assert_eq!(traffic.step().await, "ns/traffic");
+        assert_accepted(&traffic, "ns/traffic", true);
 
-    register_ebtp_target("ns", "ebtp", "payments", &ctx).await;
+        // Replace the queued TLS update. Both published hostnames match the pattern.
+        let scheduled = traffic.scheduled();
+        first.spec.validation.hostname = "replacement.sandbox.internal".into();
+        tls.apply(first.clone()).await;
+        assert_eq!(tls.step().await, "ns/first");
+        assert_eq!(traffic.scheduled(), scheduled);
 
-    let handler = BackendTlsPolicyHandler::default();
-    let btp = make_btp("ns", "tls", "payments", "2026-01-01T00:00:00+00:00");
-    let _ = handler.parse(btp.clone(), &ctx).await;
+        first.spec.validation.hostname = "stale.other.com".into();
+        tls.apply(first).await;
+        assert_eq!(tls.step().await, "ns/first");
+        assert_eq!(traffic.step().await, "ns/traffic");
+        assert_accepted(&traffic, "ns/traffic", false);
 
-    assert_eq!(
-        ebtp_proc.workqueue().metrics().delayed_total.load(Ordering::Relaxed),
-        0,
-        "sanity: parse() alone (no on_delete yet) must not requeue the EBTP"
-    );
+        tls.delete("ns/first").await;
+        assert_eq!(tls.step().await, "ns/first");
+        assert_eq!(traffic.step().await, "ns/traffic");
+        assert_accepted(&traffic, "ns/traffic", true);
+    }
 
-    handler.on_delete(&btp, &ctx).await;
+    #[tokio::test]
+    async fn coalesced_tls_retarget_revalidates_policies_on_old_and_new_services() {
+        let (tls, traffic) = workers();
+        for name in ["a", "b", "other"] {
+            traffic.apply(traffic_policy(name, &[name], true)).await;
+            assert_eq!(traffic.step().await, format!("ns/{name}"));
+        }
+        let mut source = make_btp("ns", "tls", "a", "2026-01-01T00:00:00Z");
+        tls.apply(source.clone()).await;
+        assert_eq!(tls.step().await, "ns/tls");
+        assert_eq!(traffic.step().await, "ns/a");
+        assert_accepted(&traffic, "ns/a", false);
+        assert_accepted(&traffic, "ns/b", true);
 
-    assert_eq!(
-        ebtp_proc.workqueue().metrics().delayed_total.load(Ordering::Relaxed),
-        1,
-        "BackendTLSPolicy on_delete must requeue the dependent EdgionBackendTrafficPolicy"
-    );
+        let scheduled = traffic.scheduled();
+        tls.delete("ns/tls").await;
+        source.metadata.uid = Some("recreated".into());
+        source.spec.target_refs[0].name = "b".into();
+        tls.apply(source).await;
+        assert_eq!(tls.processor.workqueue().len(), 1);
+        assert_eq!(tls.step().await, "ns/tls");
+        assert_eq!(traffic.scheduled() - scheduled, 2);
+        let mut seen = [traffic.step().await, traffic.step().await];
+        seen.sort();
+        assert_eq!(seen, ["ns/a", "ns/b"]);
+        assert_accepted(&traffic, "ns/a", true);
+        assert_accepted(&traffic, "ns/b", false);
+        assert_accepted(&traffic, "ns/other", true);
+    }
+
+    #[tokio::test]
+    async fn tls_notifications_skip_unaffected_subscribers_and_metadata_only_changes() {
+        let (tls, traffic) = workers();
+        let mut source = make_btp("ns", "tls", "a", "2026-01-01T00:00:00Z");
+        tls.apply(source.clone()).await;
+        assert_eq!(tls.step().await, "ns/tls");
+        // The multi-target policy starts invalid and is subscribed to both sides of the retarget.
+        // The plain policy on the same Service does not consume TLS hostnames.
+        for policy in [
+            traffic_policy("both", &["a", "b"], true),
+            traffic_policy("plain", &["a"], false),
+        ] {
+            let key = policy.key_name();
+            traffic.apply(policy).await;
+            assert_eq!(traffic.step().await, key);
+        }
+        assert_accepted(&traffic, "ns/both", false);
+        assert_accepted(&traffic, "ns/plain", true);
+        let scheduled = traffic.scheduled();
+        source.metadata.resource_version = Some("2".into());
+        tls.apply(source.clone()).await;
+        assert_eq!(tls.step().await, "ns/tls");
+        assert_eq!(traffic.scheduled(), scheduled);
+
+        source.spec.target_refs[0].name = "b".into();
+        tls.apply(source).await;
+        assert_eq!(tls.step().await, "ns/tls");
+        assert_eq!(traffic.scheduled() - scheduled, 1);
+        assert_eq!(traffic.step().await, "ns/both");
+        assert_accepted(&traffic, "ns/both", false);
+    }
 }
 
 #[tokio::test]

@@ -678,7 +678,7 @@ fn invalid_spec_is_accepted_false_invalid() {
 #[tokio::test]
 async fn backend_tls_hostname_outside_pattern_is_rejected() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::BackendTlsPolicyHandler;
-    use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, ResourceProcessor};
+    use crate::conf_mgr::sync_runtime::resource_processor::ResourceProcessor;
     use edgion_resources::prelude_resources::BackendTLSPolicy;
 
     let (ctx, rt) = make_ctx();
@@ -695,13 +695,6 @@ async fn backend_tls_hostname_outside_pattern_is_rejected() {
     ));
     rt.processor_registry.register(btls_proc.clone());
 
-    // `backend_tls_hostnames_for_service` mirrors `RuntimeDelegationLookup::get_route`
-    // (http_route.rs): `list_keys()`/visibility come from the ServerCache (`save`),
-    // but the typed value comes from the raw store (`get_raw_any`), so both must be
-    // populated for the lookup to see the fixture.
-    let btls_raw = Arc::new(LocalRawStore::<BackendTLSPolicy>::new());
-    btls_proc.set_raw_store(btls_raw.clone());
-
     let btls: BackendTLSPolicy = serde_json::from_value(json!({
         "apiVersion": "gateway.networking.k8s.io/v1",
         "kind": "BackendTLSPolicy",
@@ -712,7 +705,6 @@ async fn backend_tls_hostname_outside_pattern_is_rejected() {
         },
     }))
     .expect("valid BackendTLSPolicy JSON");
-    btls_raw.upsert("ns/tls".to_string(), Arc::new(btls.clone()));
     btls_proc.save(btls, None);
 
     let mut p = make_policy("p", "sandbox-gw", "2026-01-01T00:00:00Z");
@@ -754,7 +746,6 @@ async fn backend_tls_hostname_outside_pattern_is_rejected() {
         },
     }))
     .expect("valid BackendTLSPolicy JSON");
-    btls_raw.upsert("ns/tls".to_string(), Arc::new(btls_ok.clone()));
     btls_proc.save(btls_ok, None);
     assert!(handler.validate(&p, &ctx).is_empty());
 }
@@ -766,7 +757,7 @@ async fn backend_tls_hostname_outside_pattern_is_rejected() {
 #[tokio::test]
 async fn backend_tls_policy_with_non_core_group_targetref_is_ignored() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::BackendTlsPolicyHandler;
-    use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, ResourceProcessor};
+    use crate::conf_mgr::sync_runtime::resource_processor::ResourceProcessor;
     use edgion_resources::prelude_resources::BackendTLSPolicy;
 
     let (ctx, rt) = make_ctx();
@@ -782,9 +773,6 @@ async fn backend_tls_policy_with_non_core_group_targetref_is_ignored() {
     ));
     rt.processor_registry.register(btls_proc.clone());
 
-    let btls_raw = Arc::new(LocalRawStore::<BackendTLSPolicy>::new());
-    btls_proc.set_raw_store(btls_raw.clone());
-
     // Non-core group targetRef with a hostname that WOULD be rejected if it were
     // considered — proves the group filter, not just an absent-target coincidence.
     let btls: BackendTLSPolicy = serde_json::from_value(json!({
@@ -797,7 +785,6 @@ async fn backend_tls_policy_with_non_core_group_targetref_is_ignored() {
         },
     }))
     .expect("valid BackendTLSPolicy JSON");
-    btls_raw.upsert("ns/tls".to_string(), Arc::new(btls.clone()));
     btls_proc.save(btls, None);
 
     let mut p = make_policy("p", "sandbox-gw", "2026-01-01T00:00:00Z");
@@ -830,7 +817,7 @@ async fn backend_tls_policy_with_non_core_group_targetref_is_ignored() {
 #[tokio::test]
 async fn cross_object_validation_cannot_be_bypassed_by_forged_empty_errors() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::BackendTlsPolicyHandler;
-    use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, ResourceProcessor};
+    use crate::conf_mgr::sync_runtime::resource_processor::ResourceProcessor;
     use edgion_resources::prelude_resources::BackendTLSPolicy;
 
     let (ctx, rt) = make_ctx();
@@ -848,8 +835,6 @@ async fn cross_object_validation_cannot_be_bypassed_by_forged_empty_errors() {
         rt.clone(),
     ));
     rt.processor_registry.register(btls_proc.clone());
-    let btls_raw = Arc::new(LocalRawStore::<BackendTLSPolicy>::new());
-    btls_proc.set_raw_store(btls_raw.clone());
     let btls: BackendTLSPolicy = serde_json::from_value(json!({
         "apiVersion": "gateway.networking.k8s.io/v1",
         "kind": "BackendTLSPolicy",
@@ -860,7 +845,6 @@ async fn cross_object_validation_cannot_be_bypassed_by_forged_empty_errors() {
         },
     }))
     .expect("valid BackendTLSPolicy JSON");
-    btls_raw.upsert("ns/tls".to_string(), Arc::new(btls.clone()));
     btls_proc.save(btls, None);
 
     // Two EBTPs on the same Service, both with `upstreamAuthority`; `older` is the
@@ -1377,15 +1361,10 @@ async fn invalid_identity_withdraws_whole_policy_but_keeps_valid_recovery_target
 #[test]
 fn bare_tls_owner_participates_in_default_service_authority_validation() {
     let policy = serde_json::from_value(json!({"metadata":{"name":"bare"},"spec":{"targetRefs":[{"group":"","kind":"Service","name":"backend"}],"validation":{"hostname":"backend.example","wellKnownCACertificates":"System"}}})).unwrap();
-    let records = vec![BackendTlsPolicyRecord {
-        key: "bare".into(),
-        policy: Arc::new(policy),
-    }];
-    assert_eq!(
-        backend_tls_hostnames_for_service("default", "backend", &records),
-        [("bare", "backend.example")]
-    );
-    assert!(backend_tls_hostnames_for_service("other", "backend", &records).is_empty());
+    let services: Vec<_> = authority_services(&policy).collect();
+    assert_eq!(services.len(), 1);
+    assert_eq!(services[0].namespace, "default");
+    assert_eq!(services[0].name, "backend");
 }
 
 #[tokio::test]

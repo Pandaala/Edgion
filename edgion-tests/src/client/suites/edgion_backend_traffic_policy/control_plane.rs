@@ -1,5 +1,6 @@
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use async_trait::async_trait;
+use edgion_resources::resources::common::ParentReference;
 use serde::Deserialize;
 use serde_json::Value;
 use std::future::Future;
@@ -337,6 +338,32 @@ async fn cleanup_services(ctx: &TestContext, names: &[&str]) {
     }
 }
 
+async fn wait_authority_policy(
+    client: &reqwest::Client,
+    path: &str,
+    gateway: &ParentReference,
+    status: &str,
+    reason: &str,
+    class: Option<&str>,
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let body = gw_get_json(client, path).await?;
+        let policy = &body["data"];
+        let observed_class = policy.pointer("/spec/resolvedTargetClass").and_then(Value::as_str);
+        let condition = crate::dynamic::status::has_condition(policy, KIND, gateway, "Accepted", status, Some(reason));
+        if body["success"] == true && matches!(condition, Ok(true)) && observed_class == class {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "Expected Accepted={status}/{reason} and class {class:?} for {path}; observed match {condition:?}, class {observed_class:?}"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 impl EdgionBackendTrafficPolicyTestSuite {
     // (3) LB algorithm selection: each LB type resolves into the gateway
     // store's lb_policies map, and a service with no policy has no entry
@@ -491,6 +518,75 @@ impl EdgionBackendTrafficPolicyTestSuite {
                 })
             },
         )
+    }
+
+    fn test_recovery_after_tls_policy_delete() -> TestCase {
+        TestCase::new(
+            "recovery_after_tls_policy_delete",
+            "Deleting the conflicting TLS policy restores the existing traffic policy on its Gateway",
+            |ctx: TestContext| {
+                Box::pin(async move {
+                    use serde_json::json;
+
+                    let start = Instant::now();
+                    let client = admin_client();
+                    let namespace = "edgion-test";
+                    let gateway = ParentReference {
+                        group: None,
+                        kind: None,
+                        namespace: Some(namespace.into()),
+                        name: "http-test-gateway".into(),
+                        section_name: None,
+                        port: None,
+                    };
+                    let name = format!("ebtp-recover-{}", uuid::Uuid::new_v4().simple());
+                    let metadata = json!({ "name": name, "namespace": namespace });
+                    let target = json!({ "group": "", "kind": "Service", "name": name });
+                    let path = format!("/configclient/{KIND}?namespace={namespace}&name={name}");
+
+                    let mut cleanup = Vec::new();
+                    let outcome: Result<(), String> = async {
+                        for (api_version, kind, spec) in [
+                            ("v1", "Service", json!({ "ports": [{ "port": 8080 }] })),
+                            ("gateway.networking.k8s.io/v1", "HTTPRoute", json!({
+                                "parentRefs": [{ "name": gateway.name }],
+                                "hostnames": [format!("{name}.example.com")],
+                                "rules": [{ "backendRefs": [{ "name": name, "port": 8080 }] }]
+                            })),
+                            ("gateway.networking.k8s.io/v1", "BackendTLSPolicy", json!({
+                                "targetRefs": [target],
+                                "validation": { "hostname": "wrong.example.com", "wellKnownCACertificates": "System" }
+                            })),
+                            ("edgion.io/v1", KIND, json!({
+                                "targetRefs": [target],
+                                "upstreamAuthority": { "pattern": "*.sandbox.internal", "template": "${ctx:tenant}.sandbox.internal" }
+                            })),
+                        ] {
+                            let resource = json!({ "apiVersion": api_version, "kind": kind, "metadata": metadata, "spec": spec });
+                            cleanup.push(kind);
+                            ctx.apply_yaml(&resource.to_string()).await?;
+                        }
+                        wait_authority_policy(&client, &path, &gateway, "False", "Invalid", None).await?;
+                        ctx.delete_resource("BackendTLSPolicy", namespace, &name).await?;
+                        cleanup.retain(|kind| *kind != "BackendTLSPolicy");
+                        wait_authority_policy(&client, &path, &gateway, "True", "Accepted", Some("service")).await
+                    }
+                    .await;
+                    let mut errors: Vec<_> = outcome.err().into_iter().collect();
+                    for kind in cleanup.into_iter().rev() {
+                        if let Err(error) = ctx.delete_resource(kind, namespace, &name).await {
+                            errors.push(format!("cleanup {kind}/{namespace}/{name} failed: {error}"));
+                        }
+                    }
+                    if errors.is_empty() {
+                        TestResult::passed(start.elapsed())
+                    } else {
+                        TestResult::failed(start.elapsed(), errors.join("; "))
+                    }
+                })
+            },
+        )
+        .with_timeout(Duration::from_secs(90))
     }
 
     // (5) Hot reload: create applies, edit re-applies, delete clears the store.
@@ -726,6 +822,7 @@ impl TestSuite for EdgionBackendTrafficPolicyTestSuite {
         vec![
             Self::test_lb_store_mapping(),
             Self::test_conflict_oldest_wins_and_promotion(),
+            Self::test_recovery_after_tls_policy_delete(),
             Self::test_hot_reload_create_edit_delete(),
             Self::test_full_policy_roundtrips_via_configclient(),
             Self::test_resync_service_churn(),

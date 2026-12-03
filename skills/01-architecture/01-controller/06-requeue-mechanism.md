@@ -66,6 +66,7 @@ existing dependency-before-proof-read barrier for the same publication race.
 | Direction | Trigger | Target resources | Mechanism |
 |---|---|---|---|
 | Service → dependents | Service publication or withdrawal | Routes, mirror-enabled EdgionPlugins and backend policies registered for the Service | `service_event_refs` collects owners using forwarding and mirror keys and deduplicates them |
+| BackendTLSPolicy → EdgionBackendTrafficPolicy | A published Service gains, loses or changes a TLS validation hostname | Declared Service subscribers whose authority pattern rejects the old or new hostname | Compare the old and new TLS policy after publication or withdrawal. Include rejected traffic policies and enqueue each affected owner once. |
 | Route → backend policies | Forwarding targets or parent Gateway keys changed | BackendTLSPolicy and EdgionBackendTrafficPolicy on affected Service or EdgionBackend targets | With the same nonempty parents, notify targets added or removed. With different parents, notify targets on either side. Two empty parent sets, mirror references and listener sections contribute no change in ancestry. |
 
 **Key files**:

@@ -34,7 +34,7 @@ async fn policy_ancestor_fanout_is_change_gated_and_includes_dropped_targets() {
     let mut old: BackendTLSPolicy=serde_json::from_value(json!({"metadata":{"namespace":"apps","name":"policy"},"spec":{"targetRefs":[{"group":"","kind":"Service","name":"old"}],"validation":{"hostname":"backend.example","wellKnownCACertificates":"System"}}})).unwrap();
     let mut new = old.clone();
     new.spec.target_refs[0].name = "new".into();
-    notify_policy_ancestor_change(Some(&old), Some(&new), &ctx).await;
+    notify_policy_change(Some(&old), Some(&new), &ctx).await;
     let queue = routes.workqueue();
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     assert_eq!(queue.len(), 2);
@@ -46,7 +46,7 @@ async fn policy_ancestor_fanout_is_change_gated_and_includes_dropped_targets() {
     assert_eq!(keys, BTreeSet::from(["apps/new-route".into(), "apps/old-route".into()]));
     old = new.clone();
     new.metadata.resource_version = Some("status-echo".into());
-    notify_policy_ancestor_change(Some(&old), Some(&new), &ctx).await;
+    notify_policy_change(Some(&old), Some(&new), &ctx).await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     assert!(queue.is_empty());
     new.spec.prepared_ancestor_admission = Some(
@@ -54,9 +54,9 @@ async fn policy_ancestor_fanout_is_change_gated_and_includes_dropped_targets() {
             "apps/gateway".into(),
         ]),
     );
-    notify_policy_ancestor_change(Some(&old), Some(&new), &ctx).await;
+    notify_policy_change(Some(&old), Some(&new), &ctx).await;
     assert_eq!(queue.dequeue().await.unwrap().key, "apps/new-route");
-    notify_policy_ancestor_change(Some(&new), None, &ctx).await;
+    notify_policy_change(Some(&new), None, &ctx).await;
     assert_eq!(queue.dequeue().await.unwrap().key, "apps/new-route");
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     assert!(queue.is_empty());

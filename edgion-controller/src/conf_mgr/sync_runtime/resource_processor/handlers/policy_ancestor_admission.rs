@@ -54,11 +54,16 @@ fn signature(value: Option<&(dyn Any + Send + Sync)>) -> Option<(Value, BTreeSet
     None
 }
 
-pub(crate) async fn notify_policy_ancestor_change(
+pub(crate) async fn notify_policy_change(
     old: Option<&(dyn Any + Send + Sync)>,
     new: Option<&(dyn Any + Send + Sync)>,
     ctx: &HandlerContext,
 ) {
+    let old_tls = old.and_then(|p| p.downcast_ref::<BackendTLSPolicy>());
+    let new_tls = new.and_then(|p| p.downcast_ref::<BackendTLSPolicy>());
+    if old_tls.is_some() || new_tls.is_some() {
+        super::edgion_backend_traffic_policy::requeue_authority_consumers(old_tls, new_tls, ctx).await;
+    }
     let old = signature(old);
     let new = signature(new);
     if old == new {

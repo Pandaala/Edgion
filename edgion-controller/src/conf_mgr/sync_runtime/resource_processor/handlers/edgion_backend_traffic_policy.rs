@@ -78,8 +78,7 @@ use edgion_resources::resources::upstream_authority::host_matches_pattern;
 use edgion_resources::ResourceKind;
 use k8s_openapi::api::core::v1::Service;
 use k8s_openapi::jiff::Timestamp;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashSet};
 
 /// EdgionBackendTrafficPolicy-specific condition reasons.
 ///
@@ -120,62 +119,113 @@ fn should_requeue_siblings(
     old_target_keys != new_target_keys || old_timestamp != new_timestamp
 }
 
-/// A single BackendTLSPolicy's resource key, targetRefs, and `validation.hostname`,
-/// snapshotted once per `validate()` call.
-struct BackendTlsPolicyRecord {
-    key: String,
-    policy: Arc<BackendTLSPolicy>,
+/// The exact set of declared Service targets used by the cross-policy hostname rule.
+fn authority_services(policy: &BackendTLSPolicy) -> impl Iterator<Item = PolicyTargetKey> + '_ {
+    BackendTlsPolicyTargets::from_policy(policy)
+        .fields()
+        .filter_map(|field| field.canonical_key().ok())
+        .filter(|target| target.target_kind == PolicyTargetKind::Service)
 }
 
-/// Load every canonical v1 BackendTLSPolicy visible in the processor registry.
-///
-/// Empty when no BackendTLSPolicy processor is registered (test runtimes).
-///
-/// Mirrors `route_utils::service_exists`'s cross-kind cache lookup shape: reach the
-/// BackendTLSPolicy processor through the type-erased `ProcessorObj` in
-/// `ctx.runtime().processor_registry`, then `list_keys()` + `get_raw_any(..).downcast()` per key
-/// (the registry has no typed "list all values" accessor — see `route_utils::lookup_gateway` for
-/// the single-key form of the same pattern). Hoisted out of the per-targetRef loop in `validate()`
-/// so the registry lookup and the full `list_keys()` scan happen once per `validate()` call, not
-/// once per `EdgionBackendTrafficPolicy` targetRef.
-fn load_backend_tls_policies(ctx: &HandlerContext) -> Vec<BackendTlsPolicyRecord> {
+/// An invalid traffic policy still subscribes to its Services. Only authority consumers
+/// on Services whose hostname input changed need to run the cross-policy check again.
+pub(super) async fn requeue_authority_consumers(
+    old: Option<&BackendTLSPolicy>,
+    new: Option<&BackendTLSPolicy>,
+    ctx: &HandlerContext,
+) {
+    let kind = ResourceKind::EdgionBackendTrafficPolicy.as_str();
+    let Some(processor) = ctx.runtime().processor_registry.get(kind) else {
+        return;
+    };
+    let old_services: HashSet<_> = old.into_iter().flat_map(authority_services).collect();
+    let new_services: HashSet<_> = new.into_iter().flat_map(authority_services).collect();
+    let old_host = old.map(|p| p.spec.validation.hostname.as_str());
+    let new_host = new.map(|p| p.spec.validation.hostname.as_str());
+    let mut consumers = HashSet::new();
+    for service in old_services.union(&new_services) {
+        let before = old_host.filter(|_| old_services.contains(service));
+        let after = new_host.filter(|_| new_services.contains(service));
+        if before == after {
+            continue;
+        }
+        let service_key = format!("{}/{}", service.namespace, service.name);
+        for owner in ctx.runtime().service_ref_mgr.get_refs(&service_key) {
+            if owner.kind != ResourceKind::EdgionBackendTrafficPolicy {
+                continue;
+            }
+            let key = owner.resource_key();
+            let Some(policy) = processor
+                .get_raw_any(&key)
+                .and_then(|p| p.downcast::<EdgionBackendTrafficPolicy>().ok())
+            else {
+                continue;
+            };
+            if let Some(authority) = &policy.spec.upstream_authority {
+                // A changed offending hostname also changes the Invalid diagnostic.
+                if before
+                    .into_iter()
+                    .chain(after)
+                    .any(|host| !host_matches_pattern(host, &authority.pattern))
+                {
+                    consumers.insert(key);
+                }
+            }
+        }
+    }
+    for key in consumers {
+        ctx.requeue(kind, key).await;
+    }
+}
+
+fn check_tls_authority(
+    namespace: &str,
+    targets: &[PolicyTargetKey],
+    pattern: &str,
+    ctx: &HandlerContext,
+    errors: &mut Vec<String>,
+) {
+    let service_names: HashSet<&str> = targets
+        .iter()
+        .filter(|target| target.target_kind == PolicyTargetKind::Service)
+        .map(|target| target.name.as_str())
+        .collect();
+    if service_names.is_empty() {
+        return;
+    }
     let Some(processor) = ctx.runtime().processor_registry.get("BackendTLSPolicy") else {
-        return Vec::new();
+        return;
     };
 
-    processor
-        .list_keys()
-        .into_iter()
-        .filter_map(|key| {
-            let any = processor.get_raw_any(&key)?;
-            let b = any.downcast::<BackendTLSPolicy>().ok()?;
-            Some(BackendTlsPolicyRecord { key, policy: b })
-        })
-        .collect()
-}
-
-/// Every `(policy key, validation.hostname)` pair for BackendTLSPolicies in `records` that
-/// target `namespace/service` via an exact standard core-group `Service` targetRef.
-fn backend_tls_hostnames_for_service<'a>(
-    namespace: &str,
-    service: &str,
-    records: &'a [BackendTlsPolicyRecord],
-) -> Vec<(&'a str, &'a str)> {
-    records
-        .iter()
-        .filter(|record| {
-            BackendTlsPolicyTargets::from_policy(&record.policy)
-                .fields()
-                .any(|field| {
-                    field.canonical_key().is_ok_and(|target| {
-                        target.target_kind == PolicyTargetKind::Service
-                            && target.namespace == namespace
-                            && target.name == service
-                    })
-                })
-        })
-        .map(|record| (record.key.as_str(), record.policy.spec.validation.hostname.as_str()))
-        .collect()
+    // A raw hostname can be coalesced away without ever producing a publication delta.
+    // Project just the matching fields under the cache read lock, then validate outside it.
+    let mut records = Vec::new();
+    processor.visit_cached(&mut |key, value| {
+        let Some(policy) = value.downcast_ref::<BackendTLSPolicy>() else {
+            return;
+        };
+        if policy.metadata.namespace.as_deref().unwrap_or("default") != namespace {
+            return;
+        }
+        let services: BTreeSet<_> = authority_services(policy)
+            .map(|service| service.name)
+            .filter(|name| service_names.contains(name.as_str()))
+            .collect();
+        if !services.is_empty() {
+            records.push((key.to_owned(), policy.spec.validation.hostname.clone(), services));
+        }
+    });
+    let start = errors.len();
+    for (key, hostname, services) in records {
+        if !host_matches_pattern(&hostname, pattern) {
+            for service in services {
+                errors.push(format!(
+                    "BackendTLSPolicy {key} validation.hostname '{hostname}' on Service {namespace}/{service} is outside upstreamAuthority.pattern '{pattern}'"
+                ));
+            }
+        }
+    }
+    errors[start..].sort_unstable();
 }
 
 fn raw_service_exists(target: &PolicyTargetKey, ctx: &HandlerContext) -> bool {
@@ -196,8 +246,6 @@ fn evaluate_policy(p: &EdgionBackendTrafficPolicy, ctx: &HandlerContext) -> Poli
         errors: p.spec.get_validation_errors(),
         ..PolicyEvaluation::default()
     };
-    let namespace = p.metadata.namespace.as_deref().unwrap_or("default");
-
     let mut invalid_identity = false;
     for field in BackendTrafficPolicyTargets::from_policy(p).fields() {
         match field.canonical_key() {
@@ -214,21 +262,13 @@ fn evaluate_policy(p: &EdgionBackendTrafficPolicy, ctx: &HandlerContext) -> Poli
     }
 
     if let Some(authority) = &p.spec.upstream_authority {
-        let records = load_backend_tls_policies(ctx);
-        for target in evaluation
-            .targets
-            .iter()
-            .filter(|target| target.target_kind == PolicyTargetKind::Service)
-        {
-            for (key, hostname) in backend_tls_hostnames_for_service(namespace, &target.name, &records) {
-                if !host_matches_pattern(hostname, &authority.pattern) {
-                    evaluation.errors.push(format!(
-                        "BackendTLSPolicy {} validation.hostname '{}' on Service {}/{} is outside upstreamAuthority.pattern '{}'",
-                        key, hostname, namespace, target.name, authority.pattern
-                    ));
-                }
-            }
-        }
+        check_tls_authority(
+            p.metadata.namespace.as_deref().unwrap_or("default"),
+            &evaluation.targets,
+            &authority.pattern,
+            ctx,
+            &mut evaluation.errors,
+        );
     }
 
     let mut class = None;
