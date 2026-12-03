@@ -65,11 +65,16 @@ fn response_cache_listener_tls_tracks_serving_material_and_source_identity() {
         .data
         .as_mut()
         .unwrap()
-        .get_mut("tls.crt")
-        .unwrap()
-        .0
-        .push(2);
-    assert_ne!(initial, fingerprint(&gateway));
+        .insert("ca.crt".into(), k8s_openapi::ByteString(vec![2]));
+    assert_eq!(initial, fingerprint(&gateway));
+    for field in ["tls.crt", "tls.key"] {
+        let mut changed = gateway.clone();
+        let data = certificate(&mut changed).data.as_mut().unwrap();
+        data.get_mut(field).unwrap().0.push(2);
+        assert_ne!(initial, fingerprint(&changed), "rotated {field}");
+        certificate(&mut changed).data.as_mut().unwrap().remove(field);
+        assert_ne!(initial, fingerprint(&changed), "missing {field}");
+    }
 }
 
 #[test]

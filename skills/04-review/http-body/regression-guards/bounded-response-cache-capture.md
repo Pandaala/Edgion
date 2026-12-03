@@ -126,8 +126,11 @@ Gateway traffic inputs despite changes to per-listener attached-route counts,
 condition timestamps or the sync version. A repeated shared-listener conflict
 can refresh condition timestamps while preserving the same admission decision.
 The current Gateway and listener views still publish. Compare resolved TLS
-material as well as the references. A change under the same Secret name must
-retire old entries and fence in-flight fills. Keep the fallback TLS identity
+material as well as the references. For a listener's serving Secret, only
+`tls.crt` and `tls.key` supply the keypair. Rotating either must retire old
+entries and fence in-flight fills. An extra `ca.crt` in that Secret does not
+affect the keypair. Frontend client CA references are tracked separately.
+Keep the fallback TLS identity
 installed during a repeat full sync. Recheck the fingerprint when changing
 the Gateway schema or introducing a new input to cache replay.
 The request-filter gateway republication test exercises hits after both callbacks

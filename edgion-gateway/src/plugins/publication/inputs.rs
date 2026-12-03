@@ -82,6 +82,17 @@ impl GatewayInput {
     }
 }
 
+fn serving_keypair_fingerprint(secret: &k8s_openapi::api::core::v1::Secret) -> Option<[u8; 32]> {
+    use edgion_common::link_sys_core::fingerprint::FingerprintHasher;
+    use edgion_resources::constants::secret_keys::tls::{CERT, KEY};
+
+    let data = secret.data.as_ref()?;
+    let mut digest = FingerprintHasher::new();
+    digest.bytes(&data.get(CERT)?.0);
+    digest.bytes(&data.get(KEY)?.0);
+    Some(digest.finish())
+}
+
 /// Compare traffic inputs on the cold path. The store retains only the digest,
 /// including when the Gateway carries resolved TLS identity material.
 fn gateway_cache_fingerprint(gateway: &Gateway) -> Option<[u8; 32]> {
@@ -134,7 +145,7 @@ fn gateway_cache_fingerprint(gateway: &Gateway) -> Option<[u8; 32]> {
                             let secret = r
                                 .secret
                                 .as_ref()
-                                .map(|s| (&s.metadata.name, &s.metadata.namespace, secret_data_fingerprint(s)));
+                                .map(|s| (&s.metadata.name, &s.metadata.namespace, serving_keypair_fingerprint(s)));
                             (r.index, &r.source, &r.error, secret)
                         })
                         .collect::<Vec<_>>()
