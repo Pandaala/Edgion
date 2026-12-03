@@ -11,8 +11,6 @@ before applying a decision to current code.
 
 ## Mandatory design
 
-- [Bounded public-origin ResponseCache ownership](regression-guards/bounded-response-cache-capture.md)
-
 - [Explicit Request-Body Prebuffering for Late Reads](mandatory-design/explicit-request-body-prebuffer-for-late-read.md)
 - [BF-01 — Request-Body Policy Uses an Atomic EGC Snapshot](mandatory-design/request-body-policy-egc-hot-reload.md)
 
@@ -26,6 +24,8 @@ before applying a decision to current code.
 - [HTTP/1 close after a response-stage local reply is a feature gap](intentional-design/response-local-reply-h1-close-is-feature.md)
 
 ## Regression guards
+
+- [Bounded public-origin ResponseCache ownership](regression-guards/bounded-response-cache-capture.md)
 
 - [Process-wide retained request-body storage budget](regression-guards/request-body-aggregate-budget.md)
 

@@ -26,7 +26,7 @@ use crate::runtime::store::listener_gateway_info::{
     gateway_listener_entries, http_attachment_keys, GatewayInfoIndex, ListenerEntry,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GatewayListener {
     pub port: i32,
     pub key: ListenerKey,
@@ -37,6 +37,7 @@ pub(crate) struct GatewayListener {
 
 #[derive(Clone, Debug)]
 pub(crate) struct GatewayInput {
+    cache_fingerprint: Option<[u8; 32]>,
     pub class_name: String,
     pub http_keys: Vec<String>,
     pub connection_key: Option<String>,
@@ -58,12 +59,114 @@ impl GatewayInput {
             })
             .collect();
         Self {
+            cache_fingerprint: gateway_cache_fingerprint(gateway),
             class_name: gateway.spec.gateway_class_name.clone(),
             http_keys,
             connection_key,
             listeners,
         }
     }
+    pub(super) fn same_response_cache_inputs(&self, other: &Self) -> bool {
+        self.cache_fingerprint.is_some()
+            && self.cache_fingerprint == other.cache_fingerprint
+            && self.http_keys == other.http_keys
+            && self.connection_key == other.connection_key
+            && self.listeners.len() == other.listeners.len()
+            && self.listeners.iter().zip(&other.listeners).all(|(left, right)| {
+                let a = &left.entry.info;
+                let b = &right.entry.info;
+                a.require_sni_host_match.unwrap_or(false) == b.require_sni_host_match.unwrap_or(false)
+                    && a.dns_lookup_family == b.dns_lookup_family
+                    && a.dns_resolver_candidate == b.dns_resolver_candidate
+            })
+    }
+}
+
+/// Compare traffic inputs on the cold path. The store retains only the digest,
+/// including when the Gateway carries resolved TLS identity material.
+fn gateway_cache_fingerprint(gateway: &Gateway) -> Option<[u8; 32]> {
+    use crate::tls::secret_data_fingerprint;
+    use edgion_resources::resources::gateway::{
+        gateway_listener_has_shared_policy_conflict, gateway_listener_is_explicitly_ineligible, GatewayTLSConfig,
+    };
+    use edgion_resources::resources::refs::gateway_tls_fields::GatewayTlsRefs;
+    use sha2::{Digest, Sha256};
+
+    let meta = &gateway.metadata;
+    let spec = &gateway.spec;
+    let references = GatewayTlsRefs::from_gateway(gateway);
+    let backend_identity = references.backend_client().and_then(|field| {
+        field
+            .backend_client_material()
+            .ok()?
+            .material()
+            .map(secret_data_fingerprint)
+    });
+    let mut digest = Sha256::new();
+    serde_json::to_writer(
+        &mut digest,
+        &(
+            &meta.uid,
+            &meta.creation_timestamp,
+            &meta.deletion_timestamp,
+            &spec.gateway_class_name,
+            &spec.resolved_inbound_proxy_protocol,
+            spec.tls.as_ref().and_then(|tls| tls.frontend.as_ref()),
+            backend_identity,
+        ),
+    )
+    .ok()?;
+    for listener in spec.listeners.iter().flatten() {
+        let name = &listener.name;
+        let tls = listener.tls.as_ref().map(
+            |GatewayTLSConfig {
+                 mode,
+                 certificate_refs,
+                 options,
+                 resolved_certificate_refs,
+                 frontend_validation,
+                 resolved_frontend_ca_refs,
+                 frontend_matcher_eligibility,
+             }| {
+                let certificates = resolved_certificate_refs.as_deref().map(|refs| {
+                    refs.iter()
+                        .map(|r| {
+                            let secret = r
+                                .secret
+                                .as_ref()
+                                .map(|s| (&s.metadata.name, &s.metadata.namespace, secret_data_fingerprint(s)));
+                            (r.index, &r.source, &r.error, secret)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                (
+                    mode,
+                    certificate_refs,
+                    options,
+                    certificates,
+                    frontend_validation,
+                    resolved_frontend_ca_refs,
+                    frontend_matcher_eligibility,
+                )
+            },
+        );
+        serde_json::to_writer(
+            &mut digest,
+            &(
+                name,
+                &listener.protocol,
+                edgion_resources::resources::gateway::HttpServiceDeclaration::from_gateway(gateway, &listener.protocol),
+                edgion_resources::listener_key::resolve_listener_addr(gateway, listener.port),
+                &listener.hostname,
+                &listener.allowed_routes,
+                tls,
+                gateway_listener_is_explicitly_ineligible(gateway, name),
+                gateway_listener_has_shared_policy_conflict(gateway, name),
+            ),
+        )
+        .ok()?;
+    }
+    Some(digest.finalize().into())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

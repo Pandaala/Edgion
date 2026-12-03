@@ -17,6 +17,12 @@ use crate::plugins::runtime::traits::session::MockPluginSession;
 use crate::plugins::runtime::traits::test_helpers::setup_header_mocks;
 use crate::plugins::runtime::{PluginLog, PluginRuntime, RequestFilter};
 
+impl PluginPublisher {
+    pub(crate) fn replace_gateways(&self, incoming: HashMap<String, GatewayInput>) {
+        self.replace_gateways_after_deletes(incoming, &|_| false);
+    }
+}
+
 impl PluginScope {
     pub(crate) fn http(&self, key: &str) -> Option<Arc<CompiledPlugins>> {
         self.http.get(key).cloned()

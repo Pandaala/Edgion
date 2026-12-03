@@ -5,7 +5,17 @@
 - **Scope**: large-direction
 - **Location**: `edgion-gateway/src/plugins/publication/publisher.rs:158-166` (`change`), `:196-337` (all input callbacks), `:353-356` (`set_http` no-op return), `:385-414` (`update_gateways` unchanged check), `:416-506` (`scope_plan`), `:508-730` (`compose`, esp. `:520`, `:532`, `:626-631`, `:680-728`); `edgion-gateway/src/response_cache/storage.rs:240-258` (`Store::advance_epoch`, `entries.clear()` at `:250`), `:628-668` (key already frames runtime identities)
 
-## Summary
+## Remaining scope
+
+Gateway full and incremental updates with unchanged traffic inputs now preserve
+the process response cache (gw-infra-05). The remaining investigation covers
+other publisher inputs, unrelated route changes, and composition cost. In
+particular, warm two independent routes and verify whether publishing a change
+to one forces the other to revisit origin. Preserve policy and origin
+invalidation and prevent late stale fills when narrowing the affected scope.
+The original observations and line numbers below predate the Gateway exception.
+
+## Original summary
 `PluginPublisher::change` unconditionally recomposes the entire publication and calls
 `response_cache::advance_epoch()`, which clears every cached response in the process. This happens for
 every delivered input event of any kind (HTTPRoute, GRPCRoute, TCP/UDP/TLS routes, Gateway, GatewayClass,
@@ -75,7 +85,7 @@ Recommendation: (1) immediately (small, safe), then (2); (3) when route counts g
 
 ## Related findings
 
-- gw-infra-05 (response-cache hit-ratio analysis; this finding is one of its causes).
+- [Concurrent cold misses](../todo/response-cache-concurrent-misses.md) are tracked separately.
 
 ## Verification (independent)
 

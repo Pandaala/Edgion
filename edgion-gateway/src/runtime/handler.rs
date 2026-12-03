@@ -78,6 +78,10 @@ fn is_dedicated_gateway(gateway: &Gateway) -> bool {
 
 impl ConfHandler<Gateway> for GatewayHandler {
     fn full_set(&self, data: &HashMap<String, Arc<Gateway>>) {
+        self.full_set_after_deletes(data, &|_| false);
+    }
+
+    fn full_set_after_deletes(&self, data: &HashMap<String, Arc<Gateway>>, was_deleted: &dyn Fn(&str) -> bool) {
         let dedicated: HashSet<String> = data
             .iter()
             .filter(|(_, gateway)| is_dedicated_gateway(gateway))
@@ -110,7 +114,10 @@ impl ConfHandler<Gateway> for GatewayHandler {
             let global_store = get_global_gateway_store();
             let mut store = global_store.write();
             for old in store.list_gateways() {
-                get_global_gateway_backend_tls_store().remove(&old.key_name());
+                let key = old.key_name();
+                if !data.contains_key(&key) {
+                    get_global_gateway_backend_tls_store().remove(&key);
+                }
             }
             store.clear();
 
@@ -127,9 +134,6 @@ impl ConfHandler<Gateway> for GatewayHandler {
 
                 update_gateway_backend_tls_store(key, gateway);
 
-                // store was just cleared and `data` keys are unique by HashMap construction,
-                // so a duplicate-key error from add_gateway is unreachable here. Use the
-                // idempotent update_gateway to avoid carrying a dead warn branch.
                 store.update_gateway((**gateway).clone());
             }
 
@@ -169,7 +173,7 @@ impl ConfHandler<Gateway> for GatewayHandler {
         crate::routes::grpc::get_global_grpc_route_managers().refresh_delegation_gateways();
         // Full listener entries and scoped policy publish together, including
         // same-key SNI/DNS changes that do not rebuild route tables.
-        crate::plugins::publication::global_publisher().replace_gateways(
+        crate::plugins::publication::global_publisher().replace_gateways_after_deletes(
             data.iter()
                 .map(|(key, gateway)| {
                     (
@@ -178,6 +182,7 @@ impl ConfHandler<Gateway> for GatewayHandler {
                     )
                 })
                 .collect(),
+            was_deleted,
         );
         crate::ai::reconcile_all_adaptive_plugin_dependents();
         if self.gateway_scope.is_none() {
@@ -234,7 +239,9 @@ impl ConfHandler<Gateway> for GatewayHandler {
                 )
             })
             .collect();
-        let policy_removed = remove.clone();
+        // A compressed add starts a new lifetime even if its final value
+        // matches the previous UID-less Gateway. Forget it before the upsert.
+        let policy_reset: HashSet<_> = remove.iter().chain(add.keys()).cloned().collect();
         if !add.is_empty() || !update.is_empty() || !remove.is_empty() {
             let prospective = prospective_gateway_snapshot(&add, &update, &remove);
             if matches!(
@@ -388,7 +395,7 @@ impl ConfHandler<Gateway> for GatewayHandler {
         }
         // GatewayInput carries the canonical full listener entries; index and
         // scope change in one publication even when physical keys are unchanged.
-        crate::plugins::publication::global_publisher().update_gateways(policy_inputs, &policy_removed);
+        crate::plugins::publication::global_publisher().update_gateways(policy_inputs, &policy_reset);
         crate::ai::reconcile_all_adaptive_plugin_dependents();
         if self.gateway_scope.is_none() {
             self.shared.replace(dedicated);

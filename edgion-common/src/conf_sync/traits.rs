@@ -40,11 +40,17 @@ pub trait ConfHandler<T>: Send + Sync {
     /// Full resource set, called during initial sync or complete refresh.
     fn full_set(&self, data: &HashMap<String, Arc<T>>);
 
+    /// A relist can supersede a pending watch batch. Stateful handlers may
+    /// need to retire an earlier incarnation even if its key is present again.
+    fn full_set_after_deletes(&self, data: &HashMap<String, Arc<T>>, _was_deleted: &dyn Fn(&str) -> bool) {
+        self.full_set(data);
+    }
+
     /// Handle partial configuration updates (add/update/remove)
     /// - add/update: final values for present keys; either may replace a key
     ///   already held by the handler. Compression classifies a present key as
     ///   add when its event history contains an add, including delete-to-add.
-    ///   Service and EndpointSlice also dispatch as add when a present key's
+    ///   Service, EndpointSlice, EdgionGatewayConfig and Gateway dispatch as add when a present key's
     ///   batch contains a delete, preserving source identity boundaries.
     /// - remove: keys of resources to be removed
     ///
@@ -60,6 +66,10 @@ where
 {
     fn full_set(&self, data: &HashMap<String, Arc<T>>) {
         self.deref().full_set(data)
+    }
+
+    fn full_set_after_deletes(&self, data: &HashMap<String, Arc<T>>, was_deleted: &dyn Fn(&str) -> bool) {
+        self.deref().full_set_after_deletes(data, was_deleted)
     }
 
     fn partial_update(&self, add: HashMap<String, Arc<T>>, update: HashMap<String, Arc<T>>, remove: HashSet<String>) {

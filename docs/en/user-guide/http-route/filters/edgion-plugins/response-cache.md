@@ -216,8 +216,14 @@ Sensitive, hop-by-hop, framing and managed tracing headers cannot be added throu
 
 ## Reloads and failures
 
-Configuration publication broadly invalidates visible entries and fences pending
-fills. A response exceeding its bound still forwards normally and is discarded
+Each process keeps its cache across a Gateway resync or requeue with unchanged
+traffic configuration, including an update to a listener's attached route count,
+an operational annotation, or metadata on the same certificate Secret.
+Existing entries keep their original expiry and in-flight fills can finish.
+An observed deletion or a changed Gateway UID starts a new cache lifetime even under the same name.
+Adding or removing a Gateway, changing its traffic configuration (including its
+resolved upstream client certificate), or publishing route or plugin changes
+retires the process cache and fences pending fills. A response exceeding its bound still forwards normally and is discarded
 from cache. Cancellation, origin body error or trailers discard pending fills.
 Corrupt stored metadata evicts the matching entry before ordinary origin fallback.
 After response headers commit, transport errors follow the selected response;

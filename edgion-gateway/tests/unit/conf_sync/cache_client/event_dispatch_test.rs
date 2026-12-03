@@ -100,6 +100,71 @@ fn compressed_watch_recreation_resets_uidless_downstream_cipher_history() {
     dispatch(vec![event("delete", "BAD-CIPHER")], 4);
 }
 
+#[tokio::test]
+async fn response_cache_compressed_watch_recreation_retires_uidless_gateway() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "conf_sync::cache_client::event_dispatch::tests",
+        "response_cache_compressed_watch_recreation_retires_uidless_gateway",
+        "EDGION_CACHE_GATEWAY_RECREATE_CHILD",
+        "run",
+        || async {
+            crate::response_cache::initialize(&Default::default()).unwrap();
+            let cache = Arc::new(RwLock::new(CacheData::new()));
+            cache
+                .write()
+                .set_conf_processor_for_test(crate::runtime::create_gateway_handler());
+            let gateway = serde_json::json!({
+                "kind":"Gateway", "apiVersion":"gateway.networking.k8s.io/v1",
+                "metadata":{"name":"edge","namespace":"watch-recreate"},
+                "spec":{"gatewayClassName":"class"}
+            });
+            let receive = |changes: &[&str], first_version| {
+                let events: Vec<_> = changes
+                    .iter()
+                    .zip(first_version..)
+                    .map(|(change, sv)| serde_json::json!({"type":change,"sync_version":sv,"data":gateway}))
+                    .collect();
+                apply_generic_watch_payload(
+                    &cache,
+                    &serde_json::to_string(&events).unwrap(),
+                    first_version + events.len() as u64 - 1,
+                )
+                .unwrap();
+            };
+            let flush = || assert!(CacheData::flush_compressed_events_for_test(&cache));
+            let epoch = || {
+                crate::plugins::publication::global_publisher()
+                    .snapshot()
+                    .cache_epoch
+                    .clone()
+            };
+            receive(&["update"], 1);
+            flush();
+            let before = epoch();
+            receive(&["update"], 2);
+            flush();
+            assert!(before.is_active());
+            assert_eq!(before.id, epoch().id);
+            receive(&["delete", "update"], 3);
+            flush();
+            assert!(!before.is_active());
+            let recreated = epoch();
+            assert!(recreated.is_active());
+
+            // A full list can arrive before the watched deletion is dispatched.
+            receive(&["delete"], 5);
+            let list = serde_json::to_vec(&[gateway]).unwrap();
+            publish_list_payload(&cache, &list, 6, "reconnected").unwrap();
+            assert!(!recreated.is_active());
+            let relisted = epoch();
+            assert!(relisted.is_active());
+            publish_list_payload(&cache, &list, 7, "reconnected").unwrap();
+            assert_eq!(relisted.id, epoch().id);
+        },
+    )
+    .await;
+}
+
 #[test]
 fn compressed_watch_recreation_retires_uidless_discovery_sources() {
     use crate::backends::discovery::{

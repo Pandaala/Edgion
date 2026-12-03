@@ -82,10 +82,14 @@ impl<T: ResourceMeta> CacheData<T> {
             .map(|resource| (resource.key_name(), Arc::new(resource)))
             .collect();
         self.sync_version = sync_version;
-        if let Some(ref handler) = self.handler {
-            handler.processor.full_set(&self.data);
-        }
         if let Some(ref mut handler) = self.handler {
+            handler.processor.full_set_after_deletes(&self.data, &|key| {
+                handler
+                    .compressed_events
+                    .events
+                    .get(key)
+                    .is_some_and(|events| events.contains(&ResourceChange::EventDelete))
+            });
             handler.compressed_events.clear();
         }
     }
@@ -200,10 +204,13 @@ impl<T: ResourceMeta> CacheData<T> {
         let mut remove = HashSet::new();
 
         // Controller runtime creates arrive as updates. Preserve recreation for
-        // handlers that carry discovery state or cipher policy across updates.
+        // handlers that carry discovery, cipher policy or cached responses across updates.
         let reset_on_delete = matches!(
             T::resource_kind(),
-            ResourceKind::Service | ResourceKind::EndpointSlice | ResourceKind::EdgionGatewayConfig
+            ResourceKind::Service
+                | ResourceKind::EndpointSlice
+                | ResourceKind::EdgionGatewayConfig
+                | ResourceKind::Gateway
         );
         for (key, events) in event_infos {
             if let Some(resource) = cache.data.get(&key).cloned() {

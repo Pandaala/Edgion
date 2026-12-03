@@ -252,7 +252,7 @@ impl HostnameSpecificity {
 
 /// A single Listener's pre-built matching info.
 /// Combines GatewayInfo (identity/metrics) with the Listener's hostname + allowedRoutes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ListenerEntry {
     /// Declared Gateway listener port, retained independently of the physical key.
     pub port: i32,

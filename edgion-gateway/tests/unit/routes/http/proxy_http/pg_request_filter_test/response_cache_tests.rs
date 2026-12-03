@@ -192,6 +192,18 @@ impl RequestFixture {
     }
 
     fn with_attachments(request_plugins: serde_json::Value, rules: serde_json::Value, inherited: bool) -> Self {
+        Self::build(request_plugins, rules, inherited).0
+    }
+
+    fn build(
+        request_plugins: serde_json::Value,
+        rules: serde_json::Value,
+        inherited: bool,
+    ) -> (
+        Self,
+        crate::plugins::publication::PluginPublisher,
+        edgion_resources::Gateway,
+    ) {
         use crate::plugins::publication::{
             inputs::{GatewayInput, RouteInput},
             PluginPublisher,
@@ -288,16 +300,20 @@ impl RequestFixture {
         );
         let publication = publisher.snapshot().http_listener(&key);
         let store = ListenerGatewayInfoStore::new();
-        store.rebuild(&[gateway]);
+        store.rebuild(std::slice::from_ref(&gateway));
         let index = store.get_index(&key);
         assert!(index.get("cache-c0/gateway", "http").is_some());
         let guard = TestListenerIndexGuard::install(key, index);
-        Self {
-            proxy,
-            owner,
-            publication,
-            _index: guard,
-        }
+        (
+            Self {
+                proxy,
+                owner,
+                publication,
+                _index: guard,
+            },
+            publisher,
+            gateway,
+        )
     }
 
     async fn request(
@@ -763,6 +779,115 @@ impl RequestFixture {
         assert!(reply.ends_with("hello"));
         hit
     }
+}
+
+#[tokio::test]
+async fn response_cache_gateway_republication_preserves_hits_until_identity_rotation() {
+    use crate::plugins::publication::inputs::GatewayInput;
+    use edgion_resources::ResourceMeta;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::http::proxy_http::pg_request_filter::response_cache_tests",
+        "response_cache_gateway_republication_preserves_hits_until_identity_rotation",
+        "EDGION_CACHE_GATEWAY_RELOAD_CHILD",
+        "run",
+        || async {
+            crate::response_cache::initialize(&Default::default()).unwrap();
+            let _origin = BoundOriginFixture::new();
+            let (mut fixture, publisher, mut gateway) = RequestFixture::build(
+                json!([{"type":"ResponseCache","config":{"sharePublicGet":true}}]),
+                json!([{"filters":[{"type":"ExtensionRef","extensionRef":{
+                    "group":"edgion.io","kind":"EdgionPlugins","name":"request-policy"}}],
+                    "backendRefs":[{"name":"origin","port":8080}]}]),
+                false,
+            );
+            let inputs = |gateway: &edgion_resources::Gateway| {
+                HashMap::from([(gateway.key_name(), GatewayInput::from_gateway(gateway))])
+            };
+            let tls = |cert: &str| {
+                serde_json::from_value(json!({"backend":{
+                    "clientCertificateRef":{"name":"client"},
+                    "resolvedClientCertificate":{"metadata":{"namespace":"cache-c0","name":"client"},
+                        "data":{"tls.crt":cert}}
+                }}))
+                .unwrap()
+            };
+            gateway.spec.tls = Some(tls("YQ=="));
+            publisher.replace_gateways(inputs(&gateway));
+            let header = ("content-type", "text/plain");
+            fixture.publication = publisher.snapshot().http_listener(&fixture.proxy.listener_key);
+            assert!(!fixture.public_request("/catalog", "", header).await);
+            for full in [false, true] {
+                let status = gateway.spec.current_status.as_mut().unwrap();
+                status.listeners.as_mut().unwrap()[0].attached_routes += 1;
+                gateway.status = Some(status.clone());
+                gateway.metadata.resource_version = Some(format!("rv-{full}"));
+                gateway
+                    .metadata
+                    .labels
+                    .get_or_insert_default()
+                    .insert("owner".into(), full.to_string());
+                gateway
+                    .metadata
+                    .annotations
+                    .get_or_insert_default()
+                    .insert("example.org/ticket".into(), full.to_string());
+                let annotations = gateway.metadata.annotations.get_or_insert_default();
+                annotations.insert(
+                    "edgion.io/https-redirect-port".into(),
+                    if full { "8443" } else { "443" }.into(),
+                );
+                annotations.insert("edgion.io/require-sni-host-match".into(), "false".into());
+                let metrics_key = format!("reload-{full}");
+                annotations.insert("edgion.io/metrics-test-key".into(), metrics_key.clone());
+                let secret = gateway
+                    .spec
+                    .tls
+                    .as_mut()
+                    .unwrap()
+                    .backend
+                    .as_mut()
+                    .unwrap()
+                    .resolved_client_certificate
+                    .as_mut()
+                    .unwrap();
+                secret.metadata.resource_version = Some(format!("secret-{full}"));
+                secret
+                    .metadata
+                    .annotations
+                    .get_or_insert_default()
+                    .insert("example.org/ticket".into(), full.to_string());
+                edgion_resources::resource::meta::set_sync_version(&mut gateway.metadata, 10 + u64::from(full));
+                if full {
+                    publisher.replace_gateways(inputs(&gateway));
+                } else {
+                    publisher.update_gateways(inputs(&gateway), &Default::default());
+                }
+                fixture.publication = publisher.snapshot().http_listener(&fixture.proxy.listener_key);
+                assert_eq!(
+                    fixture
+                        .publication
+                        .index
+                        .get("cache-c0/gateway", "http")
+                        .unwrap()
+                        .info
+                        .metrics_test_key
+                        .as_deref(),
+                    Some(metrics_key.as_str())
+                );
+                assert!(fixture.public_request("/catalog", "", header).await);
+            }
+            let previous_index = fixture.publication.index.clone();
+            gateway.spec.tls = Some(tls("Yg=="));
+            publisher.update_gateways(inputs(&gateway), &Default::default());
+            fixture.publication = publisher.snapshot().http_listener(&fixture.proxy.listener_key);
+            assert!(Arc::ptr_eq(&previous_index, &fixture.publication.index));
+            assert!(!fixture.public_request("/catalog", "", header).await);
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

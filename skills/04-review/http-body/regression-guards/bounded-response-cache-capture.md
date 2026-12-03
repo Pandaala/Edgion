@@ -1,3 +1,7 @@
+---
+knowledge_type: regression-guards
+---
+
 # Bounded public-origin response cache
 
 ResponseCache is explicitly nominated by a cold-compiled HTTPRoute rule request plugin and
@@ -109,13 +113,40 @@ on the same rule partition by the selected maxTtl, including milliseconds, so a
 shorter policy cannot replay an object retained under a longer policy. See the
 [public GET specification](../../../01-architecture/02-gateway/response-cache-public-get.md)
 for the operator guarantee and regression boundaries. This implements the
-request-sharing and capacity portions of gw-infra-05. Coalescing and publication scope remain
-open in the [original finding](../../../../tasks/improve-issues/gw-infra-05-response-cache-hit-ratio-structurally-capped.md).
+request-sharing and capacity portions of gw-infra-05.
 
 Contextual upstream-authority templates bypass before lookup; eligible literal
 templates reuse canonical bounded rendering and actual consumed-result stamps.
 Actual discovery/TLS/traffic/authority reports must match the expected contract
 before fill and commit, without new selection or snapshot reload for reporting.
+
+For gw-infra-05, Gateway full and delta updates previously retired the process
+cache unconditionally. The publisher now preserves an active epoch on equivalent
+Gateway traffic inputs despite changes to per-listener attached-route counts,
+condition timestamps or the sync version. A repeated shared-listener conflict
+can refresh condition timestamps while preserving the same admission decision.
+The current Gateway and listener views still publish. Compare resolved TLS
+material as well as the references. A change under the same Secret name must
+retire old entries and fence in-flight fills. Keep the fallback TLS identity
+installed during a repeat full sync. Recheck the fingerprint when changing
+the Gateway schema or introducing a new input to cache replay.
+The request-filter gateway republication test exercises hits after both callbacks
+and a miss after rotation. It changes bookkeeping on both the Gateway and the
+certificate Secret and checks that a backend-only rotation can reuse the listener
+index. The compressed watch regression sends delete and update for an identical
+UID-less Gateway in one batch and checks that the former epoch is inactive.
+A full list that supersedes a pending delete must also retire that epoch before
+forgetting the watch history.
+Keep this test at the watch decoder because a direct handler call bypasses
+the coalescing boundary. The storage reload test covers pending fills and
+same-name replacement. The [loopback Gateway reload regression](../../../../edgion-tests/integration/scripts/integration/test_response_cache_gateway_reload.py)
+waits for a request to emit a test label from the new listener before checking
+origin attempts. The operational annotation case failed with the earlier
+Gateway binary and passed with the corrected one; the SNI change produced one
+new origin response and the next request hit. Seeing a newer raw resource
+version alone can precede runtime publication.
+[Other publication changes](../../../../tasks/improve-issues/gw-plugrt-01-publisher-every-event-flushes-response-cache-and-recomposes-world.md)
+and [concurrent cold misses](../../../../tasks/todo/response-cache-concurrent-misses.md) remain open.
 
 Publisher retirement atomically clears visibility and fences pending writers.
 Install the replacement publication and release its writer lock before reclaiming

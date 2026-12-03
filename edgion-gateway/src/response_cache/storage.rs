@@ -42,6 +42,16 @@ pub(crate) struct PublicationEpoch {
 }
 
 impl PublicationEpoch {
+    fn active_guard(&self) -> Option<&Arc<Epoch>> {
+        self.guard
+            .as_ref()
+            .filter(|epoch| self.id != 0 && epoch.active.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active_guard().is_some()
+    }
+
     pub(crate) fn is_initialized(&self) -> bool {
         self.guard.is_some()
     }
@@ -92,11 +102,7 @@ pub(crate) fn nominate(
     let Some(token) = ctx.listener_publication().map(|view| &view.cache_epoch) else {
         return Admission::Bypassed;
     };
-    let Some(epoch) = token
-        .guard
-        .as_ref()
-        .filter(|epoch| token.id != 0 && epoch.active.load(Ordering::Acquire))
-    else {
+    let Some(epoch) = token.active_guard() else {
         return Admission::Bypassed;
     };
     let Some(lease) = Lease::acquire(&store.ledger, std::mem::size_of::<RequestState>() + 16, false) else {

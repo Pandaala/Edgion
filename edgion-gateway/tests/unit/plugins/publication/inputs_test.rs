@@ -33,6 +33,46 @@ fn attaches_to(input: &RouteInput, key: &str, source: &Gateway) -> bool {
 }
 
 #[test]
+fn response_cache_listener_tls_tracks_serving_material_and_source_identity() {
+    let mut gateway = gateway();
+    let listener = &mut gateway.spec.listeners.as_mut().unwrap()[0];
+    listener.protocol = "HTTPS".into();
+    listener.tls = Some(serde_json::from_value(json!({
+        "certificateRefs":[{"name":"server"}],
+        "resolvedCertificateRefs":[{"index":0, "source":{"group":"","kind":"Secret","namespace":"apps","name":"server"},
+            "secret":{"metadata":{"namespace":"apps","name":"server"},"data":{"tls.crt":"YQ==","tls.key":"aw=="}}}]
+    })).unwrap());
+    let fingerprint = |g: &Gateway| gateway_cache_fingerprint(g).unwrap();
+    let initial = fingerprint(&gateway);
+    fn certificate(g: &mut Gateway) -> &mut k8s_openapi::api::core::v1::Secret {
+        g.spec.listeners.as_mut().unwrap()[0]
+            .tls
+            .as_mut()
+            .unwrap()
+            .resolved_certificate_refs
+            .as_mut()
+            .unwrap()[0]
+            .secret
+            .as_mut()
+            .unwrap()
+    }
+    certificate(&mut gateway).metadata.resource_version = Some("next".into());
+    assert_eq!(initial, fingerprint(&gateway));
+    certificate(&mut gateway).metadata.name = Some("wrong-source".into());
+    assert_ne!(initial, fingerprint(&gateway));
+    certificate(&mut gateway).metadata.name = Some("server".into());
+    certificate(&mut gateway)
+        .data
+        .as_mut()
+        .unwrap()
+        .get_mut("tls.crt")
+        .unwrap()
+        .0
+        .push(2);
+    assert_ne!(initial, fingerprint(&gateway));
+}
+
+#[test]
 fn gateway_projection_preserves_annotation_and_serving_listener_contracts() {
     let mut gateway = gateway();
     gateway.metadata.annotations = Some(std::collections::BTreeMap::from([

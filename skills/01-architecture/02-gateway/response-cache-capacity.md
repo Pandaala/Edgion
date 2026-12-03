@@ -50,6 +50,13 @@ budget for one insertion. Inspect at most 32 candidates per insertion, before
 changing the index. Bypass a fill if it cannot fit within that work.
 Failed concurrent-fill admission preserves visible entries. Removing an entry from the index releases visibility
 immediately; an outstanding reader retains the object's charge until drop.
+Full and incremental Gateway publications reuse the active process epoch when their
+traffic inputs are equal. Attached-route counts, operational labels and annotations,
+and certificate Secret bookkeeping can change while the Gateway view advances.
+A delete followed by recreation in the same watch batch starts a new lifetime,
+including for local Gateways without a UID. A different resolved upstream identity,
+listener admission or other traffic input retires the epoch. Other publisher
+inputs retain their conservative retirement behavior.
 Replacement, conditional removal of corrupt/expired entries and epoch retirement
 preserve identity and ordering under concurrency. Expired entries never replay.
 

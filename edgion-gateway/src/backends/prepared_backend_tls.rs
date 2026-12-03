@@ -1,6 +1,7 @@
 //! Immutable native TLS preparation owned by configuration generations.
 
 use crate::tls::runtime::backend::cert_extractor::extract_sans_from_ssl;
+use crate::tls::secret_data_fingerprint;
 use crate::tls::validation::backend_san::{validate_backend_sans, BackendSanValidationResult};
 use edgion_common::startup::catch_redacted_panic;
 use edgion_resources::constants::secret_keys::tls::{CA_CERT, CERT, KEY};
@@ -11,7 +12,6 @@ use k8s_openapi::api::core::v1::Secret;
 use pingora_core::protocols::tls::{CaType, HandshakeCompleteHook};
 use pingora_core::tls::{pkey::PKey, x509::X509};
 use pingora_core::utils::tls::CertKey;
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub(super) struct PreparedBackendTls {
@@ -156,25 +156,6 @@ pub(super) fn build_ca_chain(policy: &BackendTLSPolicy) -> Result<Option<Arc<CaT
     } else {
         Ok(Some(Arc::new(ca_chain.into_boxed_slice())))
     }
-}
-
-fn secret_data_fingerprint(secret: &k8s_openapi::api::core::v1::Secret) -> [u8; 32] {
-    let mut digest = Sha256::new();
-    if let Some(data) = secret.data.as_ref() {
-        let mut keys: Vec<_> = data.keys().collect();
-        keys.sort();
-        digest.update((keys.len() as u64).to_be_bytes());
-        for key in keys {
-            digest.update((key.len() as u64).to_be_bytes());
-            digest.update(key.as_bytes());
-            let value = &data[key].0;
-            digest.update((value.len() as u64).to_be_bytes());
-            digest.update(value);
-        }
-    } else {
-        digest.update(0u64.to_be_bytes());
-    }
-    digest.finalize().into()
 }
 
 #[cfg(test)]

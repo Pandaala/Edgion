@@ -598,7 +598,7 @@ pub struct ListenerStatus {
 
 /// Effective startup behavior of an HTTP-family physical service.
 /// This is a comparison helper, not an operator or transport field.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum HttpServiceDeclaration {
     Http { enable_http2: bool },
     Redirect { https_port: u16 },

@@ -156,11 +156,22 @@ impl PluginPublisher {
     /// Lock order is route rebuild -> publisher, never the reverse. Nothing
     /// below reads ClientCache, a route manager or another runtime store.
     fn change(&self, edit: impl FnOnce(&mut Inputs)) {
+        self.publish(|state| {
+            edit(state);
+            true
+        });
+    }
+
+    fn publish(&self, edit: impl FnOnce(&mut Inputs) -> bool) {
         let mut state = self.state.lock();
-        edit(&mut state);
+        let invalidate_cache = edit(&mut state);
         let previous = self.publication.load_full();
         let mut next = state.compose(&previous);
-        let (epoch, retired_cache) = crate::response_cache::advance_epoch();
+        let (epoch, retired_cache) = if invalidate_cache || !previous.cache_epoch.is_active() {
+            crate::response_cache::advance_epoch()
+        } else {
+            (previous.cache_epoch.clone(), Default::default())
+        };
         next.stamp_cache_epoch(epoch);
         self.publication.store(Arc::new(next));
         drop(state);
@@ -180,19 +191,29 @@ impl PluginPublisher {
         GatewayClass
     );
 
-    pub fn replace_gateways(&self, incoming: HashMap<String, GatewayInput>) {
-        self.change(|state| {
-            state.gateways.retain(|key, _| incoming.contains_key(key));
-            state.gateway_versions.retain(|key, _| incoming.contains_key(key));
-            state.update_gateways(incoming);
-        });
+    pub fn replace_gateways_after_deletes(
+        &self,
+        incoming: HashMap<String, GatewayInput>,
+        was_deleted: &dyn Fn(&str) -> bool,
+    ) {
+        self.publish_gateways(incoming, |key, batch| !batch.contains_key(key) || was_deleted(key));
     }
 
-    pub fn update_gateways(&self, incoming: HashMap<String, GatewayInput>, removed: &HashSet<String>) {
-        self.change(|state| {
-            state.gateways.retain(|key, _| !removed.contains(key));
-            state.gateway_versions.retain(|key, _| !removed.contains(key));
-            state.update_gateways(incoming);
+    pub fn update_gateways(&self, incoming: HashMap<String, GatewayInput>, reset: &HashSet<String>) {
+        self.publish_gateways(incoming, |key, _| reset.contains(key));
+    }
+
+    fn publish_gateways(
+        &self,
+        incoming: HashMap<String, GatewayInput>,
+        forget: impl Fn(&str, &HashMap<String, GatewayInput>) -> bool,
+    ) {
+        self.publish(|state| {
+            let previous_count = state.gateways.len();
+            state.gateways.retain(|key, _| !forget(key, &incoming));
+            state.gateway_versions.retain(|key, _| state.gateways.contains_key(key));
+            let retired = previous_count != state.gateways.len();
+            state.update_gateways(incoming) || retired
         });
     }
 
@@ -385,28 +406,18 @@ impl Inputs {
         }
     }
 
-    fn update_gateways(&mut self, incoming: HashMap<String, GatewayInput>) {
+    fn update_gateways(&mut self, incoming: HashMap<String, GatewayInput>) -> bool {
+        let mut invalidate_cache = false;
         for (key, gateway) in incoming {
-            let unchanged = self.gateways.get(&key).is_some_and(|old| {
-                old.class_name == gateway.class_name
-                    && old.http_keys == gateway.http_keys
-                    && old.connection_key == gateway.connection_key
-                    && old.listeners.len() == gateway.listeners.len()
-                    && old.listeners.iter().zip(&gateway.listeners).all(|(a, b)| {
-                        a.key == b.key
-                            && a.port == b.port
-                            && a.entry.info == b.entry.info
-                            && a.name == b.name
-                            && a.hostname == b.hostname
-                            && a.entry.allowed_routes == b.entry.allowed_routes
-                    })
-            });
-            if !unchanged {
+            let previous = self.gateways.get(&key);
+            invalidate_cache |= previous.is_none_or(|old| !gateway.same_response_cache_inputs(old));
+            if previous.is_none_or(|old| old.listeners != gateway.listeners) {
                 let id = self.id();
                 self.gateway_versions.insert(key.clone(), id);
-                self.gateways.insert(key, gateway);
             }
+            self.gateways.insert(key, gateway);
         }
+        invalidate_cache
     }
 
     fn scope_plan(

@@ -307,7 +307,9 @@ impl PluginPublication {
             return;
         }
         for view in self.http_listeners.values_mut() {
-            *view = view.with_cache_epoch(&epoch);
+            if epoch.id == 0 || view.cache_epoch.id != epoch.id {
+                *view = view.with_cache_epoch(&epoch);
+            }
         }
         self.cache_epoch = epoch;
     }

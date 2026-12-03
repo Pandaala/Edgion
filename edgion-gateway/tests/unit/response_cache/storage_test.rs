@@ -574,6 +574,90 @@ fn standing_epoch_refusal_aliases_then_replacement_charges_distinct_retired_guar
     assert!(std::mem::size_of::<Epoch>() + 16 <= epoch_control_bytes());
 }
 
+#[tokio::test]
+async fn response_cache_inflight_fills_follow_gateway_full_and_delta_reload() {
+    use crate::plugins::publication::global_publisher;
+    use edgion_resources::{Gateway, ResourceMeta};
+    use std::collections::HashMap;
+    crate::test_subprocess::assert_in_subprocess_async(
+        "response_cache::storage::tests",
+        "response_cache_inflight_fills_follow_gateway_full_and_delta_reload",
+        "EDGION_CACHE_GATEWAY_FILL_CHILD",
+        "run",
+        || async {
+            initialize(&Default::default()).unwrap();
+            let handler = crate::runtime::create_gateway_handler();
+            let mut gateway: Gateway = crate::test_current_status::from_value(serde_json::json!({
+                "metadata":{"namespace":"apps","name":"edge","uid":"one"},
+                "spec":{"gatewayClassName":"class","listeners":[{"name":"http","port":18600,"protocol":"HTTP"}]}
+            }))
+            .unwrap();
+            let conflict = serde_json::json!({
+                "type":"Accepted","status":"False","reason":"SharedListenerPolicyConflict",
+                "message":"Conflicting listener policies","lastTransitionTime":"2026-01-01T00:00:00Z"
+            });
+            gateway.spec.current_status = Some(
+                serde_json::from_value(serde_json::json!({
+                    "conditions":[conflict],
+                    "listeners":[{"name":"http","attachedRoutes":0,"supportedKinds":[],"conditions":[conflict]}]
+                }))
+                .unwrap(),
+            );
+            let batch = |g: &Gateway| HashMap::from([(g.key_name(), Arc::new(g.clone()))]);
+            handler.full_set(&batch(&gateway));
+            let token = global_publisher().snapshot().cache_epoch.clone();
+            let store = process_store().unwrap();
+            let start_fill = |key| {
+                let mut state =
+                    RequestState::arm(Arc::clone(store), Arc::clone(token.guard.as_ref().unwrap()), key).unwrap();
+                let head = response();
+                state.capture(&head, Instant::now());
+                state.push(Some(&Bytes::from_static(b"ok")), true);
+                assert!(state.seal_pending_headers(&head));
+                assert!(state.prepare_publication(Some(&head)));
+                state
+            };
+            let mut kept = start_fill([1; 32]);
+            let mut retired = start_fill([2; 32]);
+            let status = gateway.spec.current_status.as_mut().unwrap();
+            let listener = &mut status.listeners.as_mut().unwrap()[0];
+            listener.attached_routes += 1;
+            for c in [&mut listener.conditions[0], &mut status.conditions.as_mut().unwrap()[0]] {
+                c.last_transition_time = "2026-01-02T00:00:00Z".into();
+            }
+            handler.partial_update(HashMap::new(), batch(&gateway), Default::default());
+            handler.full_set(&batch(&gateway));
+            assert_eq!(global_publisher().snapshot().cache_epoch.id, token.id);
+            kept.publish();
+            assert_eq!(kept.lookup().unwrap().body.as_ref(), b"ok");
+
+            // A fresh incarnation under the same key fences both old readers and writers.
+            gateway.metadata.uid = Some("two".into());
+            handler.full_set(&batch(&gateway));
+            retired.publish();
+            assert!(!token.is_active());
+            assert!(kept.lookup().is_none());
+            assert_eq!(store.stats().3, 0);
+
+            let rejected = global_publisher().snapshot().cache_epoch.clone();
+            let decision = &mut gateway
+                .spec
+                .current_status
+                .as_mut()
+                .unwrap()
+                .listeners
+                .as_mut()
+                .unwrap()[0]
+                .conditions[0];
+            decision.status = "True".into();
+            decision.reason = "Accepted".into();
+            handler.partial_update(HashMap::new(), batch(&gateway), Default::default());
+            assert!(!rejected.is_active());
+        },
+    )
+    .await;
+}
+
 #[test]
 fn retired_tree_releases_its_charge_independently_of_old_publication_guards() {
     let (store, old, mut state) = fixture(8);
