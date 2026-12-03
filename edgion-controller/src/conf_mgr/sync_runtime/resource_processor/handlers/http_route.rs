@@ -6,17 +6,14 @@ use edgion_resources::resources::refs::route_fields::{HttpRouteMirrorRefs, Mirro
 use std::collections::HashSet;
 
 use super::super::ref_grant::validate_http_route_if_enabled;
-use super::route_backend_refs::{self, BackendDependencyReceipt};
+use super::route_backend_refs;
 use super::route_delegation::{
     child_entry_verdict, edge_message, http_child_rules, http_delegation_facts, parent_named_target_errors,
     resolve_child_keys, route_exists, sync_http_delegation_graph, ChildEntryVerdict, HttpDelegationFacts,
     DELEGATION_ACCEPTED, INVALID_PARENT_REFS,
 };
 use super::route_terminal::{populate_terminal_rule_identities, root_auth};
-use super::{
-    remove_from_attached_route_tracker, remove_from_gateway_route_index, requeue_backend_policies_for_backend_targets,
-    requeue_backend_policies_for_services, update_gateway_route_index,
-};
+use super::{remove_from_attached_route_tracker, remove_from_gateway_route_index, update_gateway_route_index};
 use crate::conf_mgr::sync_runtime::resource_processor::{
     condition_reasons, condition_true, condition_types, set_parent_conditions_full, update_condition, AcceptedError,
     HandlerContext, ProcessResult, ProcessorHandler, ResolvedRefsError, ResourceRef,
@@ -92,25 +89,6 @@ impl HttpRouteHandler {
         )
     }
 
-    /// Register Service backend references for cross-resource requeue.
-    ///
-    /// Only the route's own authored backendRefs register: delegated children
-    /// register their own dependencies. Parse already cleared the old set
-    /// before mirror authorization; add forwarding edges without clearing the
-    /// mirror edges registered there.
-    fn register_service_refs(route: &HTTPRoute, ctx: &HandlerContext, old: HashSet<String>) -> Vec<String> {
-        let backend_refs_list: Vec<BackendDependencyReceipt> = HttpRouteBackendRefs::from_route(route)
-            .map(|references| route_backend_refs::collect_dependencies(references.authored()))
-            .unwrap_or_default();
-
-        super::route_utils::finish_service_refs(
-            &Self::create_resource_ref(route),
-            &backend_refs_list,
-            old,
-            ctx.runtime(),
-        )
-    }
-
     /// Register all EdgionPlugins ExtensionRefs for plugin-change requeue.
     ///
     /// BackendRef filters participate because a referenced generation that
@@ -130,36 +108,6 @@ impl HttpRouteHandler {
             }
         }
     }
-
-    /// Replace this route's EdgionBackend dependency set and return the
-    /// old/new union plus the removed subset. The union is needed because an
-    /// EBTP attached to either side may change the route's Gateway ancestors.
-    fn register_backend_refs(route: &HTTPRoute, ctx: &HandlerContext) -> BackendRefDelta {
-        let resource_ref = Self::create_resource_ref(route);
-        let manager = &ctx.runtime().backend_ref_mgr;
-        let old: HashSet<String> = manager.clear_value_refs(&resource_ref).into_iter().collect();
-        let receipts: Vec<BackendDependencyReceipt> = HttpRouteBackendRefs::from_route(route)
-            .map(|references| route_backend_refs::collect_dependencies(references.authored()))
-            .unwrap_or_default();
-        let new: HashSet<String> = receipts
-            .iter()
-            .filter_map(|receipt| receipt.backend_key().map(str::to_string))
-            .collect();
-        for key in &new {
-            manager.add_ref(key.clone(), resource_ref.clone());
-        }
-        let mut affected: Vec<String> = old.union(&new).cloned().collect();
-        affected.sort_unstable();
-        let mut dropped: Vec<String> = old.difference(&new).cloned().collect();
-        dropped.sort_unstable();
-        BackendRefDelta { affected, dropped }
-    }
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct BackendRefDelta {
-    affected: Vec<String>,
-    dropped: Vec<String>,
 }
 
 impl Default for HttpRouteHandler {
@@ -202,7 +150,6 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
         _ctx.secret_ref_manager().clear_value_refs(&grant_owner);
         _ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&grant_owner);
         _ctx.runtime().plugin_ref_mgr.clear_value_refs(&grant_owner);
-        let old_services = super::route_utils::begin_service_refs(&grant_owner, _ctx.runtime());
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default").to_string();
         let route_ns = route_ns.as_str();
 
@@ -213,7 +160,6 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
             // the processor's should_publish=false transition.
             route.spec.resolved_listeners = None;
             route.spec.resolved_hostnames = None;
-            requeue_backend_policies_for_services(&old_services.iter().cloned().collect::<Vec<_>>(), _ctx).await;
             // A withdrawn source leaves the delegation graph.
             let route_key = format!("{route_ns}/{}", route.metadata.name.as_deref().unwrap_or(""));
             let graph = &_ctx.runtime().http_route_delegation_graph;
@@ -246,6 +192,11 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
         // Terminal identity is controller-owned transport metadata, stamped on
         // the route's own rules for every route.
         populate_terminal_rule_identities(&mut route);
+
+        let receipts = HttpRouteBackendRefs::from_route(&route)
+            .map(|references| route_backend_refs::collect_dependencies(references.authored()))
+            .unwrap_or_default();
+        super::route_utils::register_route_backend_refs(&grant_owner, &receipts, _ctx.runtime());
 
         let mirror_decisions = HttpRouteMirrorRefs::from_route(&route)
             .map(|refs| {
@@ -301,20 +252,6 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
         // Register before protocol filtering so a rule removed later retains
         // the dependency that can make it eligible again on a later reconcile.
         Self::register_plugin_refs(&route, _ctx);
-
-        let backend_ref_delta = Self::register_backend_refs(&route, _ctx);
-        requeue_backend_policies_for_backend_targets(&backend_ref_delta.affected, _ctx).await;
-        tracing::debug!(
-            route = %format!("{route_ns}/{}", route.metadata.name.as_deref().unwrap_or("")),
-            dropped_backends = ?backend_ref_delta.dropped,
-            "Replaced HTTPRoute EdgionBackend references"
-        );
-
-        // Register Service backend references for cross-resource requeue, then
-        // requeue BTPs bound to any Service dropped from backendRefs (the apply
-        // path otherwise only requeues BTPs for the route's current backends).
-        let dropped_service_keys = Self::register_service_refs(&route, _ctx, old_services);
-        requeue_backend_policies_for_services(&dropped_service_keys, _ctx).await;
 
         // Register dependencies before reading backend source facts.
         populate_ai_admission(&mut route, _ctx.runtime());
@@ -380,7 +317,6 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
             ctx.runtime(),
         );
         ctx.requeue_changed_gateways(dropped_gateways).await;
-        super::requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
         // Delegation requeues (declared parents, target children, level
         // dependents) are issued by `parse` from the delegation graph. Parents
         // naming a newly created route refresh their `ResolvedRefs`, for
@@ -396,9 +332,7 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
 
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
         let route_name = route.metadata.name.as_deref().unwrap_or("");
-        super::requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
-        let removed_backend_targets = ctx.runtime().backend_ref_mgr.clear_value_refs(&resource_ref);
-        requeue_backend_policies_for_backend_targets(&removed_backend_targets, ctx).await;
+        ctx.runtime().backend_ref_mgr.clear_value_refs(&resource_ref);
         ctx.runtime().service_ref_mgr.clear_value_refs(&resource_ref);
 
         remove_from_gateway_route_index(ResourceKind::HTTPRoute, route_ns, route_name, ctx.runtime());

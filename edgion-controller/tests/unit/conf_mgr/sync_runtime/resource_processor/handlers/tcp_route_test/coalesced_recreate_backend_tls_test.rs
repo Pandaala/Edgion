@@ -1,26 +1,15 @@
-//! Locks the coalescing guarantee for route -> BackendTLSPolicy: a
-//! delete->recreate that drops a backend Service must requeue the
-//! BackendTLSPolicies bound to that dropped Service, even though
-//! handler.on_delete never runs (the workqueue coalesces by key). The apply
-//! path's `requeue_backend_policies_for_owner` only sees the route's
-//! CURRENT backends, so the dropped Service's BTPs rely on the return-delta
-//! requeue added to `register_service_backend_refs`.
+//! Route lifecycle tests for backend policy ancestors and stale dependency cleanup.
 
 use super::TcpRouteHandler;
 use crate::conf_mgr::sync_runtime::resource_processor::{
-    HandlerContext, ProcessorHandler, ResourceProcessor, ResourceRef,
+    handlers::BackendTlsPolicyHandler, LocalRawStore, RawStore, ResourceProcessor,
 };
-use crate::conf_mgr::sync_runtime::workqueue::TriggerChain;
 use crate::conf_mgr::ControllerRuntime;
 use edgion_resources::prelude_resources::{BackendTLSPolicy, TCPRoute};
 use edgion_resources::resources::tcp_route::{TCPBackendRef, TCPRouteRule, TCPRouteSpec};
 use edgion_resources::ResourceKind;
 use kube::api::ObjectMeta;
 use std::sync::Arc;
-
-struct BtpNoop;
-#[async_trait::async_trait]
-impl ProcessorHandler<BackendTLSPolicy> for BtpNoop {}
 
 fn tcp_route_with_backend(svc: &str) -> TCPRoute {
     TCPRoute {
@@ -53,67 +42,94 @@ fn tcp_route_with_backend(svc: &str) -> TCPRoute {
 
 #[tokio::test]
 async fn coalesced_recreate_requeues_btp_on_dropped_backend_service() {
-    let runtime = Arc::new(ControllerRuntime::default());
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
 
-    // Register a BackendTLSPolicy processor so ctx.requeue("BackendTLSPolicy", ...)
-    // has an observable queue.
-    let btp_processor = Arc::new(ResourceProcessor::<BackendTLSPolicy>::new(
+    let runtime = Arc::new(ControllerRuntime::default());
+    let policies = Arc::new(ResourceProcessor::new(
         "BackendTLSPolicy",
-        100,
-        Arc::new(BtpNoop),
+        16,
+        Arc::new(BackendTlsPolicyHandler::default()),
         runtime.clone(),
     ));
-    runtime.processor_registry.register(btp_processor.clone());
+    runtime.processor_registry.register(policies.clone());
+    let policy: BackendTLSPolicy = serde_json::from_value(json!({
+        "metadata": {"name": "policy", "namespace": "default"},
+        "spec": {
+            "targetRefs": [{"group": "", "kind": "Service", "name": "svc-a", "sectionName": "https"}],
+            "validation": {"hostname": "app.example.com", "wellKnownCACertificates": "System"}
+        }
+    }))
+    .unwrap();
+    policies.on_init_apply(policy.clone(), None).await;
+    let routes = ResourceProcessor::new("TCPRoute", 16, Arc::new(TcpRouteHandler::default()), runtime);
+    let raw = Arc::new(LocalRawStore::new());
+    routes.set_raw_store(raw.clone());
+    let mut route = tcp_route_with_backend("svc-a");
+    let key = "default/r1";
+    let queue = policies.workqueue();
 
-    // A BackendTLSPolicy targets default/svc-a. `parse_policy` registers the
-    // target dependency in `service_ref_mgr` unconditionally — before the target
-    // or the CA refs are known to resolve — so registering only there also
-    // covers a policy whose refs never resolve.
-    let btp_ref = ResourceRef::new(
-        ResourceKind::BackendTLSPolicy,
-        Some("default".to_string()),
-        "btp-a".to_string(),
-    );
-    runtime
-        .service_ref_mgr
-        .add_ref("default/svc-a".to_string(), btp_ref.clone());
-
-    let handler = TcpRouteHandler::default();
-    let ctx = HandlerContext::new(None, None, TriggerChain::default(), 3, 20, runtime.clone());
-
-    // Generation 1: route backends svc-a.
-    let _ = handler.parse(tcp_route_with_backend("svc-a"), &ctx).await;
-    // Drain any requeues generation 1 produced.
-    while tokio::time::timeout(
-        std::time::Duration::from_millis(500),
-        btp_processor.workqueue().dequeue(),
-    )
-    .await
-    .is_ok()
-    {}
-
-    // Coalesced delete->recreate: the worker only ever sees generation 2 (svc-b).
-    // on_delete never runs. The BTP on the dropped svc-a must still be requeued.
-    let _ = handler.parse(tcp_route_with_backend("svc-b"), &ctx).await;
-
-    let mut seen = std::collections::HashSet::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < deadline && !seen.contains("default/btp-a") {
-        if let Ok(Some(item)) = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            btp_processor.workqueue().dequeue(),
-        )
-        .await
-        {
-            seen.insert(item.key.clone());
-            btp_processor.workqueue().done(&item.key);
+    for (parents, backend, expected) in [
+        (vec![], "svc-a", None),
+        (vec!["edge-a"], "svc-a", Some(vec!["edge-a"])),
+        (vec!["edge-a", "edge-b"], "svc-a", Some(vec!["edge-a", "edge-b"])),
+        (vec!["edge-b"], "svc-a", Some(vec!["edge-b"])),
+        (vec!["edge-b"], "svc-b", Some(vec![])),
+    ] {
+        let before = queue.metrics().delayed_total.load(Ordering::Relaxed);
+        route.spec.parent_refs = Some(
+            parents
+                .iter()
+                .map(|name| serde_json::from_value(json!({"name":name})).unwrap())
+                .collect(),
+        );
+        route.spec.rules.as_mut().unwrap()[0].backend_refs.as_mut().unwrap()[0].name = backend.into();
+        if backend == "svc-b" {
+            // Delete and recreate before dequeue. The worker only observes the new backend.
+            raw.remove(key);
+            routes.on_event_key(key.into()).await;
+            route.metadata.uid = Some("replacement".into());
+        }
+        raw.upsert(key.into(), Arc::new(route.clone()));
+        routes.on_event_key(key.into()).await;
+        assert_eq!(routes.workqueue().len(), 1);
+        let item = routes.workqueue().dequeue().await.unwrap();
+        routes
+            .process_work_item(
+                &item.key,
+                raw.get(&item.key).map(|r| (*r).clone()),
+                None,
+                item.trigger_chain,
+            )
+            .await;
+        routes.workqueue().done(&item.key);
+        assert_eq!(
+            queue.metrics().delayed_total.load(Ordering::Relaxed) - before,
+            u64::from(expected.is_some())
+        );
+        if let Some(ancestors) = expected {
+            let item = tokio::time::timeout(Duration::from_secs(3), queue.dequeue())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(item.key, "default/policy");
+            policies
+                .process_work_item(&item.key, Some(policy.clone()), None, item.trigger_chain)
+                .await;
+            queue.done(&item.key);
+            let published = policies.get("default/policy").unwrap();
+            let names: Vec<_> = published
+                .status
+                .as_ref()
+                .unwrap()
+                .ancestors
+                .iter()
+                .map(|a| a.ancestor_ref.name.as_str())
+                .collect();
+            assert_eq!(names, ancestors);
         }
     }
-    assert!(
-        seen.contains("default/btp-a"),
-        "BackendTLSPolicy on dropped backend svc-a was not requeued; seen: {:?}",
-        seen
-    );
 }
 
 #[tokio::test]

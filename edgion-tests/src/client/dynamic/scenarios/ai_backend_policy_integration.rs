@@ -1142,6 +1142,30 @@ async fn run_inner(ctx: &ScenarioCtx) -> Result<()> {
     assert_upstream_abort(ctx, &bases).await?;
     assert_normal_eos(ctx).await?;
 
+    // Only the Route changes. Both policies must lose their Gateway ancestor
+    // on deletion and recover it when the same Route key is recreated.
+    ctx.test_ctx
+        .delete_resource("HTTPRoute", NS, ROUTE)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let policies = [
+        ("BackendTLSPolicy", TLS_POLICY),
+        ("EdgionBackendTrafficPolicy", TRAFFIC_POLICY),
+    ];
+    for (kind, name) in policies {
+        wait_for(&format!("{kind}/{name} clears its last ancestor"), || async {
+            let policy = controller_resource(ctx, kind, name).await?;
+            Ok(policy
+                .pointer("/status/ancestors")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty))
+        })
+        .await?;
+    }
+    apply(ctx, &route_yaml(false)).await?;
+    for (kind, name) in policies {
+        wait_condition(ctx, kind, name, "Accepted", "True", Some("Accepted")).await?;
+    }
     status_boundaries(ctx, &bases).await
 }
 

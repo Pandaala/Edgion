@@ -1,53 +1,4 @@
 use super::*;
-use crate::conf_mgr::sync_runtime::resource_processor::BidirectionalRefManager;
-
-fn btp_ref(ns: &str, name: &str) -> ResourceRef {
-    ResourceRef::new(ResourceKind::BackendTLSPolicy, Some(ns.to_string()), name.to_string())
-}
-
-/// `btp_refs_for_service` returns the BackendTLSPolicies registered under a
-/// Service key and nothing else. Routes and EBTPs register under the same
-/// keys, so the kind filter is what keeps a route from requeuing itself.
-#[test]
-fn btp_refs_for_service_returns_only_backend_tls_policies() {
-    let mgr: SecretRefManager = BidirectionalRefManager::with_component("test");
-
-    let policy = btp_ref("ns", "btp-a");
-    let other_policy = btp_ref("ns", "btp-b");
-    mgr.add_ref("ns/svc".to_string(), policy.clone());
-    mgr.add_ref("ns/svc".to_string(), other_policy.clone());
-    mgr.add_ref(
-        "ns/svc".to_string(),
-        ResourceRef::new(ResourceKind::HTTPRoute, Some("ns".to_string()), "route".to_string()),
-    );
-    mgr.add_ref(
-        "ns/svc".to_string(),
-        ResourceRef::new(
-            ResourceKind::EdgionBackendTrafficPolicy,
-            Some("ns".to_string()),
-            "ebtp".to_string(),
-        ),
-    );
-
-    let mut got: Vec<String> = btp_refs_for_service(&mgr, "ns/svc")
-        .iter()
-        .map(|r| r.resource_key())
-        .collect();
-    got.sort();
-
-    assert_eq!(got, vec!["ns/btp-a", "ns/btp-b"]);
-}
-
-/// A Service with no BTP targets yields no refs, and a same-prefix Service
-/// name must not over-match.
-#[test]
-fn btp_refs_for_service_no_match_is_empty() {
-    let mgr: SecretRefManager = BidirectionalRefManager::with_component("test");
-    mgr.add_ref("ns/svc".to_string(), btp_ref("ns", "btp-a"));
-
-    assert!(btp_refs_for_service(&mgr, "ns/nomatch").is_empty());
-    assert!(btp_refs_for_service(&mgr, "ns/svc-other").is_empty());
-}
 
 /// The shared ancestor resolver walks Service -> Routes (service_ref_mgr)
 /// -> Gateways (gateway_route_index), maps each gateway to the target
@@ -168,27 +119,6 @@ fn typed_ancestor_resolver_separates_same_named_service_and_backend() {
         resolve_policy_ancestor_gateways_for_targets(&[service_target.clone(), ai_target.clone()], "ns/policy", &ctx);
     assert_eq!(map["ns/service-gw"], BTreeSet::from([service_target]));
     assert_eq!(map["ns/ai-gw"], BTreeSet::from([ai_target]));
-}
-
-/// `ebtp_refs_for_service` returns only EdgionBackendTrafficPolicy refs
-/// registered under a Service key. Routes register under the same keys and
-/// MUST be excluded — requeuing them from a route-change path would make a
-/// route requeue itself (an infinite route->route loop).
-#[test]
-fn ebtp_refs_for_service_filters_out_route_refs() {
-    let mgr = BidirectionalRefManager::with_component("test_service_ref");
-    let policy = ResourceRef::new(
-        ResourceKind::EdgionBackendTrafficPolicy,
-        Some("ns".to_string()),
-        "p1".to_string(),
-    );
-    let route = ResourceRef::new(ResourceKind::HTTPRoute, Some("ns".to_string()), "r1".to_string());
-    mgr.add_ref("ns/svc".to_string(), policy.clone());
-    mgr.add_ref("ns/svc".to_string(), route);
-
-    let refs = ebtp_refs_for_service(&mgr, "ns/svc");
-    assert_eq!(refs, vec![policy]);
-    assert!(ebtp_refs_for_service(&mgr, "ns/other").is_empty());
 }
 
 #[test]

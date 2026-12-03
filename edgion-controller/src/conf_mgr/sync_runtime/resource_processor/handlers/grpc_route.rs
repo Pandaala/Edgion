@@ -13,10 +13,7 @@ use super::route_delegation::{
     child_entry_verdict, edge_message, parent_named_target_errors, resolve_child_keys, route_exists,
     sync_delegation_graph, ChildEntryVerdict, GrpcDelegationFacts, DELEGATION_ACCEPTED, INVALID_PARENT_REFS,
 };
-use super::{
-    remove_from_attached_route_tracker, remove_from_gateway_route_index, requeue_backend_policies_for_owner,
-    requeue_backend_policies_for_services, update_gateway_route_index,
-};
+use super::{remove_from_attached_route_tracker, remove_from_gateway_route_index, update_gateway_route_index};
 use crate::conf_mgr::sync_runtime::resource_processor::{
     condition_reasons, condition_true, condition_types, set_parent_conditions_full, update_condition, AcceptedError,
     HandlerContext, ProcessResult, ProcessorHandler, ResourceRef,
@@ -102,12 +99,12 @@ impl GrpcRouteHandler {
     ///
     /// Only the route's own authored backendRefs register: delegated children
     /// register their own dependencies.
-    fn register_service_refs(route: &GRPCRoute, ctx: &HandlerContext) -> Vec<String> {
+    fn register_service_refs(route: &GRPCRoute, ctx: &HandlerContext) {
         let backend_refs_list: Vec<BackendDependencyReceipt> = GrpcRouteBackendRefs::from_route(route)
             .map(|references| route_backend_refs::collect_dependencies(references.authored()))
             .unwrap_or_default();
 
-        super::route_utils::register_service_backend_refs(
+        super::route_utils::register_route_backend_refs(
             &Self::create_resource_ref(route),
             &backend_refs_list,
             ctx.runtime(),
@@ -199,11 +196,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         // previously withdrawn rule.
         Self::register_plugin_refs(&route, _ctx);
 
-        // Register Service backend references, then requeue BTPs bound to any
-        // Service dropped from backendRefs (the apply path otherwise only
-        // requeues BTPs for the route's current backends).
-        let dropped_service_keys = Self::register_service_refs(&route, _ctx);
-        requeue_backend_policies_for_services(&dropped_service_keys, _ctx).await;
+        Self::register_service_refs(&route, _ctx);
 
         // Delegation graph (§5.2). An ordinary route costs one participant
         // probe; participants update their edges and requeue the routes whose
@@ -262,7 +255,6 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             ctx.runtime(),
         );
         ctx.requeue_changed_gateways(dropped_gateways).await;
-        requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
 
         // Delegation requeues (declared parents, target children, level
         // dependents) are issued by `parse` from the delegation graph. Parents
@@ -278,7 +270,6 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
 
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
         let route_name = route.metadata.name.as_deref().unwrap_or("");
-        requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
         super::route_utils::clear_service_backend_refs(&resource_ref, ctx.runtime());
 
         remove_from_gateway_route_index(ResourceKind::GRPCRoute, route_ns, route_name, ctx.runtime());

@@ -49,6 +49,7 @@ use edgion_resources::ResourceMeta;
 
 use super::context::HandlerContext;
 use super::handler::{ProcessResult, ProcessorHandler};
+use super::handlers::RoutePolicyInputs;
 use super::make_resource_key;
 use super::raw_store::RawStore;
 use super::{status_observation, status_ownership, status_pipeline};
@@ -575,7 +576,11 @@ where
             }
             (None, Some(cached)) => {
                 // Object deleted from store but exists in cache -> delete
+                let inputs = RoutePolicyInputs::capture(&cached, &self.runtime);
                 self.process_delete(&cached, &ctx).await;
+                if let Some(inputs) = inputs {
+                    inputs.requeue_changes(&ctx).await;
+                }
                 WorkItemResult::Deleted { key: key.to_string() }
             }
             (None, None) => {
@@ -638,9 +643,17 @@ where
             ns = %namespace,
             rv,
         );
-        self.process_resource_inner(obj, ctx, is_init, existing_status_json)
+        let inputs = RoutePolicyInputs::capture(&obj, &self.runtime);
+        let result = self
+            .process_resource_inner(obj, ctx, is_init, existing_status_json)
             .instrument(span)
-            .await
+            .await;
+        // This also covers withdrawal through process_delete and early exits
+        // after parse or status derivation already changed the live indexes.
+        if let Some(inputs) = inputs {
+            inputs.requeue_changes(ctx).await;
+        }
+        result
     }
 
     async fn process_resource_inner(

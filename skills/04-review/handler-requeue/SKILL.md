@@ -24,7 +24,7 @@ before applying a decision to current code.
 ## Regression guards
 
 - [Backend tls winner single snapshot](regression-guards/backend-tls-winner-single-snapshot.md)
-- [Route→BTP Requeue Helpers Miss sectionName-Keyed Target Registrations — FIXED](regression-guards/btp-section-key-requeue-gap.md)
+- [Route changes that wake backend policies, including section-scoped targets](regression-guards/btp-section-key-requeue-gap.md)
 - [Controller-derived Fields Use the Processed Cache](regression-guards/controller-derived-fields-use-processed-cache.md)
 - [BackendTLSPolicy Requeues Use the EBTP Typed Service Key](regression-guards/ebtp-typed-service-key-btp-requeue.md)
 - [Merge-patch cannot clear skip-serialized status lists — FIXED (routes) / AUDITED (rest)](regression-guards/status-list-merge-patch-tombstone.md)

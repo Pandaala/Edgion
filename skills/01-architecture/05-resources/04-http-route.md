@@ -270,8 +270,9 @@ Authored loans alone authorize core Service targets; effective loans compile col
 Gateway Service/section keys and carry no Grant authority. Each route resolves its
 own mirror slots. Valid Service and Grant-namespace recovery edges register before
 authorization under that route's actual ResourceRef. An invalid mirror owner, union, target, name, namespace or port contributes no
-new mirror dependency or mirror-target lookup. HTTP parse clears Service roles once after snapshotting old forwarding
-targets; final forwarding registration adds to surviving child mirror edges.
+new mirror dependency or mirror-target lookup. HTTP parse preserves unchanged forwarding
+edges while replacing the mirror dependencies. Valid child mirror edges survive even when
+delegation drops the rule.
 
 An omitted metadata namespace remains omitted in the dependency owner and worker
 wake key. `default` applies to target semantics and GatewayRouteIndex lookup only.

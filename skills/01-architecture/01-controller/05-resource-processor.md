@@ -147,7 +147,7 @@ Handler coverage follows `edgion-resources/src/resource/defs.rs` and
 
 | Module | Purpose |
 |---|---|
-| `route_utils` | Common route logic: Service backend reference registration (`register_service_backend_refs`), parentRef parsing |
+| `route_utils` | Shared Route logic for forwarding backend references (`register_route_backend_refs`) and parentRef parsing |
 | `hostname_resolution` | Hostname resolution: hostname intersection between Route and Gateway Listener |
 
 ## Reference Managers

@@ -36,10 +36,8 @@
 //! cache publication; unchanged signatures stop the Route/Policy return wave):
 //! - Service or EdgionBackend appear/disappear requeues every policy ref
 //!   registered under the corresponding typed dependency key.
-//! - Route change -> `requeue_backend_policies_for_owner` /
-//!   `requeue_backend_policies_for_services` (in `handlers/mod.rs`) requeue
-//!   policies bound to the route's backend Services, so ancestor Gateways
-//!   re-resolve.
+//! - Changes to a Route's forwarding targets or parent Gateways requeue the
+//!   policies whose target-to-Gateway relationships may have changed.
 //! - Sibling policy change (same typed target) -> `parse`'s
 //!   `should_requeue_siblings` gate.
 

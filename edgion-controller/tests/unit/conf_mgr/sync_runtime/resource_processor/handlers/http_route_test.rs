@@ -1106,13 +1106,16 @@ async fn backend_and_plugin_reverse_refs_replace_old_dependencies() {
     );
 
     let second = route_with("models-b", false);
-    let delta = HttpRouteHandler::register_backend_refs(&second, &ctx);
-    assert_eq!(
-        delta.dropped,
-        vec!["edgion.io/EdgionBackend/infra/models-a".to_string()]
-    );
-    assert_eq!(delta.affected.len(), 2);
     HttpRouteHandler::default().parse(second, &ctx).await;
+    assert_eq!(
+        ctx.runtime().backend_ref_mgr.get_dependencies(&route_ref.key()),
+        vec!["edgion.io/EdgionBackend/infra/models-b".to_string()]
+    );
+    assert!(ctx
+        .runtime()
+        .backend_ref_mgr
+        .get_refs("edgion.io/EdgionBackend/infra/models-a")
+        .is_empty());
     assert!(ctx
         .runtime()
         .plugin_ref_mgr

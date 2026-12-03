@@ -4,10 +4,7 @@
 
 use super::super::ref_grant::validate_tls_route_if_enabled;
 use super::route_backend_refs;
-use super::{
-    remove_from_attached_route_tracker, remove_from_gateway_route_index, requeue_backend_policies_for_owner,
-    requeue_backend_policies_for_services, update_gateway_route_index,
-};
+use super::{remove_from_attached_route_tracker, remove_from_gateway_route_index, update_gateway_route_index};
 use crate::conf_mgr::sync_runtime::resource_processor::{
     set_parent_conditions_full, AcceptedError, HandlerContext, ProcessResult, ProcessorHandler, ResourceRef,
 };
@@ -36,13 +33,12 @@ impl TlsRouteHandler {
     }
 
     /// Register Service backend references for cross-resource requeue.
-    /// Returns the Service keys dropped from backendRefs by this update.
-    fn register_service_refs(route: &TLSRoute, ctx: &HandlerContext) -> Vec<String> {
+    fn register_service_refs(route: &TLSRoute, ctx: &HandlerContext) {
         let backend_refs_list = TlsRouteBackendRefs::from_route(route)
             .map(|references| route_backend_refs::collect_dependencies(references.authored()))
             .unwrap_or_default();
 
-        super::route_utils::register_service_backend_refs(
+        super::route_utils::register_route_backend_refs(
             &Self::create_resource_ref(route),
             &backend_refs_list,
             ctx.runtime(),
@@ -94,11 +90,7 @@ impl TlsRouteHandler {
             );
         }
         Self::record_cross_ns_refs(&route, ctx);
-        // Register Service backend references, then requeue BTPs bound to any
-        // Service dropped from backendRefs (the apply path otherwise only
-        // requeues BTPs for the route's current backends).
-        let dropped_service_keys = Self::register_service_refs(&route, ctx);
-        requeue_backend_policies_for_services(&dropped_service_keys, ctx).await;
+        Self::register_service_refs(&route, ctx);
 
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
         let decisions = TlsRouteBackendRefs::from_route(&route)
@@ -170,7 +162,6 @@ impl TlsRouteHandler {
             ctx.runtime(),
         );
         ctx.requeue_changed_gateways(dropped_gateways).await;
-        requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
     }
 
     async fn on_delete_route(&self, route: &TLSRoute, ctx: &HandlerContext) {
@@ -179,7 +170,6 @@ impl TlsRouteHandler {
 
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
         let route_name = route.metadata.name.as_deref().unwrap_or("");
-        requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
         super::route_utils::clear_service_backend_refs(&resource_ref, ctx.runtime());
 
         remove_from_gateway_route_index(ResourceKind::TLSRoute, route_ns, route_name, ctx.runtime());

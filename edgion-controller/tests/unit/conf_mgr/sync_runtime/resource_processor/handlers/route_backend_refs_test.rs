@@ -62,8 +62,7 @@ fn same_namespace_skips_authority_reads_and_receipts_preserve_duplicate_ports() 
     assert_eq!(receipts[1].slot.backend(), 1);
     assert_eq!(receipts[0].source_kind, ResourceKind::HTTPRoute);
     assert_eq!(receipts[0].source_name, "owner");
-    let dropped = super::super::route_utils::register_service_backend_refs(&owner, &receipts, &runtime);
-    assert!(dropped.is_empty());
+    super::super::route_utils::register_route_backend_refs(&owner, &receipts, &runtime);
     assert_eq!(runtime.service_ref_mgr.get_refs("default/service"), vec![owner.clone()]);
     assert!(runtime.cross_ns_ref_mgr.get_refs("default").is_empty());
 }
@@ -420,6 +419,12 @@ async fn remaining_route_workers_preserve_raw_owner_through_service_lifecycle() 
                     runtime.service_ref_mgr.add_ref(format!("default/{target}"),ResourceRef::new(ResourceKind::EdgionBackendTrafficPolicy,Some("default".into()),format!("ebtp-{target}")));
                 }
                 runtime.service_ref_mgr.add_ref(super::super::super::service_ref::mirror_service_key("default","mirror-only"),owner.clone());
+                // A fresh source event may change weights without changing any policy ancestor.
+                let scheduled = || [btp.workqueue(), ebtp.workqueue()].map(|queue| queue.metrics().delayed_total.load(Ordering::Relaxed));
+                let before_weight = scheduled();
+                route.spec.rules.as_mut().unwrap()[0].backend_refs.as_mut().unwrap()[0].weight=Some(2);
+                raw.upsert(key.clone(),Arc::new(route.clone())); routes.on_event_key(key.clone()).await; step!(routes,raw,key);
+                assert_eq!(scheduled(), before_weight, "{} weight-only change", $kind.as_str());
                 // Two source events coalesce; only the latest recreated UID is loaded.
                 raw.remove(&key); routes.on_event_key(key.clone()).await;
                 route.metadata.uid=Some("coalesced".into()); route.metadata.generation=Some(5);

@@ -4,10 +4,7 @@
 
 use super::super::ref_grant::validate_udp_route_if_enabled;
 use super::route_backend_refs;
-use super::{
-    remove_from_attached_route_tracker, remove_from_gateway_route_index, requeue_backend_policies_for_owner,
-    requeue_backend_policies_for_services, update_gateway_route_index,
-};
+use super::{remove_from_attached_route_tracker, remove_from_gateway_route_index, update_gateway_route_index};
 use crate::conf_mgr::sync_runtime::resource_processor::{
     set_parent_conditions_full, AcceptedError, HandlerContext, ProcessResult, ProcessorHandler, ResourceRef,
 };
@@ -36,13 +33,12 @@ impl UdpRouteHandler {
     }
 
     /// Register Service backend references for cross-resource requeue.
-    /// Returns the Service keys dropped from backendRefs by this update.
-    fn register_service_refs(route: &UDPRoute, ctx: &HandlerContext) -> Vec<String> {
+    fn register_service_refs(route: &UDPRoute, ctx: &HandlerContext) {
         let backend_refs_list = UdpRouteBackendRefs::from_route(route)
             .map(|references| route_backend_refs::collect_dependencies(references.authored()))
             .unwrap_or_default();
 
-        super::route_utils::register_service_backend_refs(
+        super::route_utils::register_route_backend_refs(
             &Self::create_resource_ref(route),
             &backend_refs_list,
             ctx.runtime(),
@@ -92,11 +88,7 @@ impl ProcessorHandler<UDPRoute> for UdpRouteHandler {
         // Record cross-namespace references for revalidation when ReferenceGrant changes
         Self::record_cross_ns_refs(&route, _ctx);
 
-        // Register Service backend references for cross-resource requeue, then
-        // requeue BTPs bound to any Service dropped from backendRefs (the apply
-        // path otherwise only requeues BTPs for the route's current backends).
-        let dropped_service_keys = Self::register_service_refs(&route, _ctx);
-        requeue_backend_policies_for_services(&dropped_service_keys, _ctx).await;
+        Self::register_service_refs(&route, _ctx);
 
         // Mark denied cross-namespace references
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
@@ -178,7 +170,6 @@ impl ProcessorHandler<UDPRoute> for UdpRouteHandler {
             ctx.runtime(),
         );
         ctx.requeue_changed_gateways(dropped_gateways).await;
-        requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
     }
 
     async fn on_delete(&self, route: &UDPRoute, ctx: &HandlerContext) {
@@ -187,7 +178,6 @@ impl ProcessorHandler<UDPRoute> for UdpRouteHandler {
 
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
         let route_name = route.metadata.name.as_deref().unwrap_or("");
-        requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
         super::route_utils::clear_service_backend_refs(&resource_ref, ctx.runtime());
 
         remove_from_gateway_route_index(ResourceKind::UDPRoute, route_ns, route_name, ctx.runtime());

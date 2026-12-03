@@ -83,118 +83,184 @@ async fn coalesced_recreate_requeues_dropped_parent_gateway() {
 
 #[tokio::test]
 async fn coalesced_service_ai_retarget_requeues_dropped_policies_and_restores_mirror_role() {
-    use crate::conf_mgr::sync_runtime::resource_processor::service_ref::{
-        forwarding_service_dependencies, mirror_service_key,
-    };
-    use crate::conf_mgr::sync_runtime::resource_processor::{ProcessResult, ResourceRef};
-    use edgion_resources::{EdgionBackendTrafficPolicy, ResourceKind};
-    struct PolicyNoop;
+    use crate::conf_mgr::sync_runtime::resource_processor::service_ref::mirror_service_key;
+    use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, RawStore, ResourceRef};
+    use crate::conf_mgr::sync_runtime::workqueue::Workqueue;
+    use edgion_resources::{BackendTLSPolicy, EdgionBackendTrafficPolicy, ResourceKind};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    struct Observer;
     #[async_trait::async_trait]
-    impl ProcessorHandler<EdgionBackendTrafficPolicy> for PolicyNoop {}
+    impl ProcessorHandler<EdgionBackendTrafficPolicy> for Observer {}
+    #[async_trait::async_trait]
+    impl ProcessorHandler<BackendTLSPolicy> for Observer {}
+
+    async fn assert_notifications(queue: &Workqueue, before: u64, expected: &[&str]) {
+        let scheduled = queue.metrics().delayed_total.load(Ordering::Relaxed) - before;
+        assert_eq!(scheduled, expected.len() as u64, "expected {expected:?}");
+        let mut seen = BTreeSet::new();
+        for _ in expected {
+            let item = tokio::time::timeout(Duration::from_secs(3), queue.dequeue())
+                .await
+                .unwrap()
+                .unwrap();
+            seen.insert(item.key.clone());
+            queue.done(&item.key);
+        }
+        assert_eq!(seen, expected.iter().map(|name| format!("default/{name}")).collect());
+    }
+
     let runtime = Arc::new(ControllerRuntime::default());
     let policies = Arc::new(ResourceProcessor::<EdgionBackendTrafficPolicy>::new(
         "EdgionBackendTrafficPolicy",
         16,
-        Arc::new(PolicyNoop),
+        Arc::new(Observer),
+        runtime.clone(),
+    ));
+    let tls = Arc::new(ResourceProcessor::<BackendTLSPolicy>::new(
+        "BackendTLSPolicy",
+        16,
+        Arc::new(Observer),
         runtime.clone(),
     ));
     runtime.processor_registry.register(policies.clone());
-    let service_policy = ResourceRef::new(
-        ResourceKind::EdgionBackendTrafficPolicy,
-        Some("default".into()),
-        "service-policy".into(),
-    );
-    let ai_policy = ResourceRef::new(
-        ResourceKind::EdgionBackendTrafficPolicy,
-        Some("default".into()),
-        "ai-policy".into(),
-    );
-    runtime
-        .service_ref_mgr
-        .add_ref("default/service".into(), service_policy);
-    runtime
-        .backend_ref_mgr
-        .add_ref("edgion.io/EdgionBackend/default/models".into(), ai_policy);
-    let ctx = HandlerContext::new(None, None, Default::default(), 3, 20, runtime.clone());
-    let handler = HttpRouteHandler::default();
-    let owner = ResourceRef::new(ResourceKind::HTTPRoute, Some("default".into()), "route".into());
-    let route = |ai: bool| -> HTTPRoute {
-        serde_json::from_value(serde_json::json!({
-            "metadata":{"name":"route","namespace":"default"},
-            "spec":{"rules":[{"backendRefs":[if ai {
-                serde_json::json!({"group":"edgion.io","kind":"EdgionBackend","name":"models"})
-            }else{serde_json::json!({"name":"service","port":80})}],
-                "filters":[{"type":"RequestMirror","requestMirror":{"backendRef":{"name":"mirror","port":8080}}}]
-            }]}
-        }))
-        .unwrap()
-    };
-    assert!(matches!(
-        handler.parse(route(false), &ctx).await,
-        ProcessResult::Continue(_)
-    ));
-    assert_eq!(
-        forwarding_service_dependencies(&runtime.service_ref_mgr, &owner.key()),
-        vec!["default/service"]
-    );
-    assert_eq!(
+    runtime.processor_registry.register(tls.clone());
+    let policy = |kind, name: &str| ResourceRef::new(kind, Some("default".into()), name.into());
+    let traffic = ResourceKind::EdgionBackendTrafficPolicy;
+    let ai_key = "edgion.io/EdgionBackend/default/models";
+    for (target, name) in [
+        ("models", "service"),
+        ("common", "common"),
+        ("models", "shared"),
+        ("mirror-a", "mirror"),
+        ("mirror-b", "mirror"),
+    ] {
         runtime
             .service_ref_mgr
-            .get_refs(&mirror_service_key("default", "mirror")),
-        vec![owner.clone()]
-    );
-    assert!(matches!(
-        handler.parse(route(true), &ctx).await,
-        ProcessResult::Continue(_)
-    ));
-    let mut seen = std::collections::HashSet::new();
-    while seen.len() < 2 {
-        let item = tokio::time::timeout(std::time::Duration::from_secs(3), policies.workqueue().dequeue())
-            .await
-            .expect("retarget must requeue both affected policies")
-            .expect("queue remains open");
-        seen.insert(item.key.clone());
-        policies.workqueue().done(&item.key);
+            .add_ref(format!("default/{target}"), policy(traffic, name));
     }
-    assert_eq!(
-        seen,
-        std::collections::HashSet::from(["default/service-policy".into(), "default/ai-policy".into()])
-    );
-    assert!(forwarding_service_dependencies(&runtime.service_ref_mgr, &owner.key()).is_empty());
-    assert_eq!(
-        runtime
-            .service_ref_mgr
-            .get_refs(&mirror_service_key("default", "mirror")),
-        vec![owner.clone()]
-    );
-    assert!(runtime
+    for name in ["ai", "shared"] {
+        runtime.backend_ref_mgr.add_ref(ai_key.into(), policy(traffic, name));
+    }
+    runtime
         .backend_ref_mgr
-        .get_refs("edgion.io/EdgionBackend/default/models")
-        .contains(&owner));
-    assert!(matches!(
-        handler.parse(route(false), &ctx).await,
-        ProcessResult::Continue(_)
+        .add_ref(ai_key.into(), policy(ResourceKind::BackendTLSPolicy, "tls"));
+    let routes = Arc::new(ResourceProcessor::new(
+        "HTTPRoute",
+        16,
+        Arc::new(HttpRouteHandler::default()),
+        runtime.clone(),
     ));
-    let item = tokio::time::timeout(std::time::Duration::from_secs(3), policies.workqueue().dequeue())
-        .await
-        .expect("dropped AI policy must requeue")
+    runtime.processor_registry.register(routes.clone());
+    let raw = Arc::new(LocalRawStore::new());
+    routes.set_raw_store(raw.clone());
+    let key = "default/route";
+    let owner = ResourceRef::new(ResourceKind::HTTPRoute, Some("default".into()), "route".into());
+
+    // The Service and EdgionBackend deliberately have the same name. Only changes
+    // to their forwarding relationship with a Gateway affect the corresponding policy.
+    let gateway = json!([{"name":"edge", "sectionName":"http"}]);
+    let section = json!([{"name":"edge", "sectionName":"https"}]);
+    let additional = json!([{"name":"edge", "sectionName":"https"}, {"name":"extra"}]);
+    let no_gateways = json!([]);
+    for (target, parents, mirror, affected, tls_affected) in [
+        (
+            "Service",
+            &gateway,
+            "mirror-a",
+            vec!["service", "shared", "common"],
+            false,
+        ),
+        ("Service", &section, "mirror-b", vec![], false),
+        (
+            "EdgionBackend",
+            &section,
+            "mirror-b",
+            vec!["ai", "service", "shared"],
+            true,
+        ),
+        ("EdgionBackend", &section, "mirror-b", vec![], false),
+        (
+            "EdgionBackend",
+            &additional,
+            "mirror-b",
+            vec!["ai", "shared", "common"],
+            true,
+        ),
+        ("", &additional, "mirror-b", vec!["ai", "shared"], true),
+        ("", &no_gateways, "mirror-b", vec!["common"], false),
+        ("Service", &no_gateways, "mirror-b", vec![], false),
+        // Early subscription can expose the old target to the newly added parent.
+        (
+            "EdgionBackend",
+            &section,
+            "mirror-b",
+            vec!["ai", "shared", "common", "service"],
+            true,
+        ),
+    ] {
+        let mut rules = vec![json!({"backendRefs":[{"name":"common","port":80}],
+            "filters":[{"type":"RequestMirror","requestMirror":{"backendRef":{"name":mirror,"port":80}}}]})];
+        if target == "Service" {
+            rules.push(json!({"backendRefs":[{"name":"models","port":80}]}));
+        } else if target == "EdgionBackend" {
+            rules.push(json!({"backendRefs":[{"group":"edgion.io","kind":"EdgionBackend","name":"models"}]}));
+        }
+        let uid = if target == "Service" { "old" } else { "replacement" };
+        let route = serde_json::from_value(json!({
+            "metadata":{"name":"route","namespace":"default","uid":uid},
+            "spec":{"parentRefs":parents,"rules":rules}
+        }))
         .unwrap();
-    assert_eq!(item.key, "default/ai-policy");
-    policies.workqueue().done(&item.key);
-    assert!(!runtime
-        .backend_ref_mgr
-        .get_refs("edgion.io/EdgionBackend/default/models")
-        .contains(&owner));
-    assert_eq!(
-        forwarding_service_dependencies(&runtime.service_ref_mgr, &owner.key()),
-        vec!["default/service"]
-    );
-    assert_eq!(
-        runtime
-            .service_ref_mgr
-            .get_refs(&mirror_service_key("default", "mirror")),
-        vec![owner]
-    );
+        let traffic_queue = policies.workqueue();
+        let tls_queue = tls.workqueue();
+        let before = traffic_queue.metrics().delayed_total.load(Ordering::Relaxed);
+        let tls_before = tls_queue.metrics().delayed_total.load(Ordering::Relaxed);
+        if raw.get(key).is_some_and(|r| r.metadata.uid.as_deref() != Some(uid)) {
+            raw.remove(key);
+            routes.on_event_key(key.into()).await;
+        }
+        raw.upsert(key.into(), Arc::new(route));
+        routes.on_event_key(key.into()).await;
+        assert_eq!(routes.workqueue().len(), 1);
+        let item = routes.workqueue().dequeue().await.unwrap();
+        routes
+            .process_work_item(
+                &item.key,
+                raw.get(&item.key).map(|r| (*r).clone()),
+                None,
+                item.trigger_chain,
+            )
+            .await;
+        routes.workqueue().done(&item.key);
+        assert_eq!(
+            routes.workqueue().metrics().delayed_total.load(Ordering::Relaxed),
+            0,
+            "a Route sharing the target must never be requeued as a policy"
+        );
+        assert_notifications(&traffic_queue, before, &affected).await;
+        assert_notifications(&tls_queue, tls_before, if tls_affected { &["tls"] } else { &[] }).await;
+        assert_eq!(
+            runtime.service_ref_mgr.get_refs("default/models").contains(&owner),
+            target == "Service"
+        );
+        assert_eq!(
+            runtime.backend_ref_mgr.get_refs(ai_key).contains(&owner),
+            target == "EdgionBackend"
+        );
+        for candidate in ["mirror-a", "mirror-b"] {
+            assert_eq!(
+                runtime
+                    .service_ref_mgr
+                    .get_refs(&mirror_service_key("default", candidate))
+                    .contains(&owner),
+                candidate == mirror
+            );
+        }
+    }
 }
 
 #[tokio::test]

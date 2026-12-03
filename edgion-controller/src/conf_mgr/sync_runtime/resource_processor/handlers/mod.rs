@@ -68,12 +68,12 @@ pub use tcp_route::TcpRouteHandler;
 pub use tls_route::TlsRouteHandler;
 pub use udp_route::UdpRouteHandler;
 
-use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ResourceRef, SecretRefManager};
+use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ResourceRef};
 use crate::conf_mgr::ControllerRuntime;
 use edgion_resources::resources::common::ParentReference;
 use edgion_resources::resources::edgion_backend_traffic_policy::{PolicyTargetKey, PolicyTargetKind};
 use edgion_resources::ResourceKind;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Remove a Route's listener counts and return the Gateways to refresh.
 pub(crate) fn remove_from_attached_route_tracker(
@@ -119,48 +119,6 @@ pub(crate) fn remove_from_gateway_route_index(
     runtime.gateway_route_index.remove_route(route_kind, &route_key);
 }
 
-/// BackendTLSPolicy refs registered under a Service key.
-///
-/// `parse_policy` registers every BackendTLSPolicy in `service_ref_mgr` under
-/// its canonical target Service key *before* checking whether the target or the
-/// CA refs resolve, so this also covers a policy whose refs are broken — it
-/// still publishes ancestor status, and that status must stay fresh when the
-/// target's routes or Gateways change. Do NOT use the conflict index
-/// (`backend_tls_policy.target_mgr()`) here: it deliberately admits only
-/// policies eligible for arbitration, so a policy with an unresolvable CA would
-/// never be requeued and its ancestors would freeze at whatever the route index
-/// held the first time it was processed.
-///
-/// Filtering by kind is load-bearing: routes and EBTPs register under the same
-/// keys, and requeuing a route from its own change path would loop forever.
-fn btp_refs_for_service(service_ref_mgr: &SecretRefManager, service_key: &str) -> Vec<ResourceRef> {
-    service_ref_mgr
-        .get_refs(service_key)
-        .into_iter()
-        .filter(|r| r.kind == ResourceKind::BackendTLSPolicy)
-        .collect()
-}
-
-/// EdgionBackendTrafficPolicy refs registered under a Service key.
-///
-/// EBTP `parse` registers every policy (valid or not) in `service_ref_mgr`
-/// under its target Service keys, so this covers invalid policies too —
-/// their per-ancestor `Accepted=False` status must also stay fresh.
-/// Filtering by kind is load-bearing: routes register under the same keys,
-/// and requeuing a route from its own change path would loop forever.
-fn ebtp_refs_for_service(service_ref_mgr: &SecretRefManager, service_key: &str) -> Vec<ResourceRef> {
-    ebtp_refs_for_target(service_ref_mgr, service_key)
-}
-
-/// EdgionBackendTrafficPolicy refs registered under any canonical target key.
-fn ebtp_refs_for_target(target_ref_mgr: &SecretRefManager, target_key: &str) -> Vec<ResourceRef> {
-    target_ref_mgr
-        .get_refs(target_key)
-        .into_iter()
-        .filter(|r| r.kind == ResourceKind::EdgionBackendTrafficPolicy)
-        .collect()
-}
-
 /// Resolve the ancestor Gateways for typed EBTP targets.
 ///
 /// Service targets walk the existing Service reference manager. AI targets
@@ -198,103 +156,80 @@ pub(crate) fn resolve_policy_ancestor_gateways_for_targets(
     map
 }
 
-/// Requeue backend policies (BackendTLSPolicy + EdgionBackendTrafficPolicy)
-/// bound to backend Services of this route.
-///
-/// When a route changes, any backend policy targeting its backend Services
-/// needs to re-resolve its ancestor Gateways (the route may have changed
-/// parentRefs).
-///
-/// Chain: Route → ServiceRefManager(reverse: route→services) → {BackendTLSPolicyTargetManager, service_ref_mgr}(forward: service→policies)
-pub(crate) async fn requeue_backend_policies_for_owner(route_ref: &ResourceRef, ctx: &HandlerContext) {
-    let service_keys = crate::conf_mgr::sync_runtime::resource_processor::service_ref::forwarding_service_dependencies(
-        &ctx.runtime().service_ref_mgr,
-        &route_ref.key(),
-    );
-
-    for service_key in &service_keys {
-        for btp_ref in btp_refs_for_service(&ctx.runtime().service_ref_mgr, service_key) {
-            tracing::debug!(
-                route = %route_ref.resource_key(),
-                btp = %btp_ref.resource_key(),
-                service = %service_key,
-                "Requeuing BackendTLSPolicy due to route change"
-            );
-            ctx.requeue(btp_ref.kind_str(), btp_ref.resource_key()).await;
-        }
-
-        for ebtp_ref in ebtp_refs_for_service(&ctx.runtime().service_ref_mgr, service_key) {
-            tracing::debug!(
-                route = %route_ref.resource_key(),
-                policy = %ebtp_ref.resource_key(),
-                service = %service_key,
-                "Requeuing EdgionBackendTrafficPolicy due to route change"
-            );
-            ctx.requeue(ebtp_ref.kind_str(), ebtp_ref.resource_key()).await;
-        }
-    }
-
-    let backend_target_keys = ctx.runtime().backend_ref_mgr.get_dependencies(&route_ref.key());
-    requeue_backend_policies_for_backend_targets(&backend_target_keys, ctx).await;
+/// The exact Route relationships read by the policy ancestor resolver. Capture them
+/// before parse subscribes to new parents and compare after the indexes converge.
+pub(super) struct RoutePolicyInputs {
+    owner: ResourceRef,
+    parents: HashSet<String>,
+    services: HashSet<String>,
+    backends: HashSet<String>,
 }
 
-/// Requeue EBTPs bound to typed EdgionBackend targets.
-///
-/// Callers pass the union of old/new route target keys so parentRef,
-/// delegation, and backend replacement all refresh affected ancestors.
-pub(crate) async fn requeue_backend_policies_for_backend_targets(backend_target_keys: &[String], ctx: &HandlerContext) {
-    for target_key in backend_target_keys {
-        for policy_ref in ctx
-            .runtime()
-            .backend_ref_mgr
-            .get_refs(target_key)
-            .into_iter()
-            .filter(|resource_ref| {
-                matches!(
-                    resource_ref.kind,
-                    ResourceKind::BackendTLSPolicy | ResourceKind::EdgionBackendTrafficPolicy
-                )
-            })
-        {
-            tracing::debug!(
-                policy = %policy_ref.resource_key(),
-                backend = %target_key,
-                "Requeuing EdgionBackendTrafficPolicy due to route backend target change"
-            );
-            ctx.requeue(policy_ref.kind_str(), policy_ref.resource_key()).await;
+impl RoutePolicyInputs {
+    pub(super) fn capture<K: kube::Resource + edgion_resources::ResourceMeta>(
+        obj: &K,
+        runtime: &ControllerRuntime,
+    ) -> Option<Self> {
+        let kind = K::resource_kind();
+        if !kind.is_gateway_api_route() {
+            return None;
+        }
+        let meta = obj.meta();
+        let owner = ResourceRef::new(kind, meta.namespace.clone(), meta.name.clone().unwrap_or_default());
+        Some(Self::read(owner, runtime))
+    }
+
+    fn read(owner: ResourceRef, runtime: &ControllerRuntime) -> Self {
+        let owner_key = owner.key();
+        let route_key = format!("{}/{}", owner.namespace.as_deref().unwrap_or("default"), owner.name);
+        let parents = runtime
+            .gateway_route_index
+            .get_gateways_for_route(owner.kind, &route_key);
+        let services = super::service_ref::forwarding_service_dependencies(&runtime.service_ref_mgr, &owner_key);
+        let backends = if owner.kind == ResourceKind::HTTPRoute {
+            runtime.backend_ref_mgr.get_dependencies(&owner_key)
+        } else {
+            Vec::new()
+        };
+        Self {
+            owner,
+            parents: parents.into_iter().collect(),
+            services: services.into_iter().collect(),
+            backends: backends.into_iter().collect(),
         }
     }
-}
 
-/// Requeue backend policies (BackendTLSPolicy + EdgionBackendTrafficPolicy)
-/// bound to Services this route no longer references.
-///
-/// Companion to `requeue_backend_policies_for_owner`: that helper reads the
-/// route's *current* backend Services (the apply path re-registers them in
-/// `parse` before `on_change` runs), so a Service dropped from backendRefs would
-/// never have its policies requeued to re-resolve ancestor Gateways. Feed it the
-/// dropped Service keys returned by `register_service_backend_refs`.
-pub(crate) async fn requeue_backend_policies_for_services(dropped_service_keys: &[String], ctx: &HandlerContext) {
-    if dropped_service_keys.is_empty() {
-        return;
-    }
-    for service_key in dropped_service_keys {
-        for btp_ref in btp_refs_for_service(&ctx.runtime().service_ref_mgr, service_key) {
-            tracing::debug!(
-                btp = %btp_ref.resource_key(),
-                service = %service_key,
-                "Requeuing BackendTLSPolicy: route dropped this backend Service"
-            );
-            ctx.requeue(btp_ref.kind_str(), btp_ref.resource_key()).await;
+    pub(super) async fn requeue_changes(self, ctx: &HandlerContext) {
+        let runtime = ctx.runtime();
+        let current = Self::read(self.owner, runtime);
+        if self.parents.is_empty() && current.parents.is_empty() {
+            return;
         }
-
-        for ebtp_ref in ebtp_refs_for_service(&ctx.runtime().service_ref_mgr, service_key) {
-            tracing::debug!(
-                policy = %ebtp_ref.resource_key(),
-                service = %service_key,
-                "Requeuing EdgionBackendTrafficPolicy: route dropped this backend Service"
-            );
-            ctx.requeue(ebtp_ref.kind_str(), ebtp_ref.resource_key()).await;
+        let parents_changed = self.parents != current.parents;
+        let mut policies = HashSet::new();
+        for (old, new, manager) in [
+            (&self.services, &current.services, &runtime.service_ref_mgr),
+            (&self.backends, &current.backends, &runtime.backend_ref_mgr),
+        ] {
+            // Include unresolved policies that never entered the conflict index.
+            let collect_policies = |target: &String| {
+                policies.extend(manager.get_refs(target).into_iter().filter(|r| {
+                    matches!(
+                        r.kind,
+                        ResourceKind::BackendTLSPolicy | ResourceKind::EdgionBackendTrafficPolicy
+                    )
+                }));
+            };
+            if parents_changed {
+                // Policies may have observed either target set while parse was
+                // subscribed to both old and new parents.
+                old.union(new).for_each(collect_policies);
+            } else {
+                old.symmetric_difference(new).for_each(collect_policies);
+            }
+        }
+        for policy in policies {
+            ctx.requeue(policy.kind_str(), policy.resource_key()).await;
         }
     }
 }

@@ -825,56 +825,43 @@ pub fn update_tracker_accepted_only(
         .update_route(route_kind, &route_key, attachments)
 }
 
-/// Register Service backend references for a route.
-///
-/// Tracks which Services this route depends on, so that when a Service
-/// changes, the route is requeued to re-evaluate its ResolvedRefs status.
-///
-/// Returns the Service keys the route no longer references (dropped by this
-/// update). The caller MUST requeue backend policies (BackendTLSPolicy and
-/// EdgionBackendTrafficPolicy) bound to those Services via
-/// `requeue_backend_policies_for_services`: a coalesced delete->recreate
-/// skips `on_delete`'s requeue for the previous generation, and even a plain
-/// update that drops a backend Service would otherwise never notify that
-/// Service's policies to re-resolve their ancestor Gateways.
-pub(super) fn register_service_backend_refs(
-    resource_ref: &crate::conf_mgr::sync_runtime::resource_processor::ResourceRef,
-    backend_refs: &[super::route_backend_refs::BackendDependencyReceipt],
+/// Replace the Route's authored forwarding edges before reading its dependencies.
+pub(super) fn register_route_backend_refs(
+    owner: &ResourceRef,
+    receipts: &[super::route_backend_refs::BackendDependencyReceipt],
     runtime: &ControllerRuntime,
-) -> Vec<String> {
-    let old = begin_service_refs(resource_ref, runtime);
-    finish_service_refs(resource_ref, backend_refs, old, runtime)
+) {
+    // On HTTPRoute, this also drops the previous mirror edges. Mirror authorization
+    // registers the new generation's distinct keys before reading each Service.
+    replace_target_refs(
+        &runtime.service_ref_mgr,
+        owner,
+        receipts.iter().filter_map(|r| r.service_key()),
+    );
+    if owner.kind == ResourceKind::HTTPRoute {
+        replace_target_refs(
+            &runtime.backend_ref_mgr,
+            owner,
+            receipts.iter().filter_map(|r| r.backend_key()),
+        );
+    }
 }
 
-pub(super) fn begin_service_refs(
-    resource_ref: &crate::conf_mgr::sync_runtime::resource_processor::ResourceRef,
-    runtime: &ControllerRuntime,
-) -> HashSet<String> {
-    let manager = &runtime.service_ref_mgr;
-    let old = crate::conf_mgr::sync_runtime::resource_processor::service_ref::forwarding_service_dependencies(
-        manager,
-        &resource_ref.key(),
-    )
-    .into_iter()
-    .collect();
-    manager.clear_value_refs(resource_ref);
-    old
-}
-
-pub(super) fn finish_service_refs(
-    resource_ref: &crate::conf_mgr::sync_runtime::resource_processor::ResourceRef,
-    backend_refs: &[super::route_backend_refs::BackendDependencyReceipt],
-    old: HashSet<String>,
-    runtime: &ControllerRuntime,
-) -> Vec<String> {
-    let mut current = HashSet::new();
-    for receipt in backend_refs {
-        if let Some(key) = receipt.service_key() {
-            runtime.service_ref_mgr.add_ref(key.to_string(), resource_ref.clone());
-            current.insert(key.to_string());
+fn replace_target_refs<'a>(
+    manager: &super::super::SecretRefManager,
+    owner: &ResourceRef,
+    desired: impl Iterator<Item = &'a str>,
+) {
+    let mut to_add: HashSet<&str> = desired.collect();
+    for key in manager.get_dependencies(&owner.key()) {
+        // A concurrently reconciling policy must always see retained forwarding edges.
+        if !to_add.remove(key.as_str()) {
+            manager.remove_ref(&key, owner);
         }
     }
-    old.difference(&current).cloned().collect()
+    for key in to_add {
+        manager.add_ref(key.to_string(), owner.clone());
+    }
 }
 
 /// Clear Service backend references for a deleted route.

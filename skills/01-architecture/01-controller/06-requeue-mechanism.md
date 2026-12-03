@@ -66,11 +66,12 @@ existing dependency-before-proof-read barrier for the same publication race.
 | Direction | Trigger | Target resources | Mechanism |
 |---|---|---|---|
 | Service → dependents | Service publication or withdrawal | Routes, mirror-enabled EdgionPlugins and backend policies registered for the Service | `service_event_refs` collects owners using forwarding and mirror keys and deduplicates them |
+| Route → backend policies | Forwarding targets or parent Gateway keys changed | BackendTLSPolicy and EdgionBackendTrafficPolicy on affected Service or EdgionBackend targets | With the same nonempty parents, notify targets added or removed. With different parents, notify targets on either side. Two empty parent sets, mirror references and listener sections contribute no change in ancestry. |
 
 **Key files**:
 - `service_ref.rs` — ServiceRefManager (alias for `BidirectionalRefManager<ResourceRef>`)
 - `handlers/service.rs` — requeue dependents after the Service enters or leaves the published cache
-- `route_utils.rs` — `register_service_backend_refs()`, called from every route Handler's parse()
+- `handlers/route_utils.rs` — `register_route_backend_refs()` updates forwarding edges during Route parsing
 
 ### 4. CrossNamespaceRefManager
 

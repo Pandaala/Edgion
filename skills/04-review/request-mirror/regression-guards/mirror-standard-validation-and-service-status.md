@@ -50,8 +50,8 @@ the canonical `namespace/name` key. Service events merge the
 two roles and deduplicate consumers. Backend policy ancestor discovery continues
 to read only forwarding keys because RequestMirror does not support
 BackendTLSPolicy; a mirror target must not become a false policy ancestor.
-Apply reconciliation clears all prior keys before registering the current
-generation, and delete clears the resource's keys. Service requeue runs from
+Apply replaces the previous generation's dependencies and delete clears the
+resource's keys. Unchanged Route forwarding edges stay visible throughout apply. Service requeue runs from
 `after_publish` and `after_unpublish`, so dependent status evaluation observes
 the newly published Service or its confirmed absence rather than the preceding
 cache generation. HTTPRoute mirror and forwarding dependencies use the actual
@@ -64,8 +64,8 @@ normalization, but did not prove that the resulting key could load the actual
 namespace-less source from RawStore; R3b corrects that limitation.
 
 R4a extends this raw-owner correction to forwarding Service dependencies of
-GRPCRoute, TCPRoute, TLSRoute and UDPRoute. It reuses the existing owner policy
-notifier and clear-before-add helpers; semantic Gateway ancestry still defaults
+GRPCRoute, TCPRoute, TLSRoute and UDPRoute. That change used the then-current owner policy
+notifier and clear-before-add helpers. Semantic Gateway ancestry still defaults
 the namespace. At R4a closure the shared worker matrix checked both namespace forms, current
 UID/generation, Service and EndpointSlice events, ordinary same-UID Service
 updates with changed resource version and port mapping, coalesced retargeting, deletion,
@@ -140,9 +140,8 @@ validation. Literal `core` is not an alias. Invalid descriptors register no new
 Service or Grant-namespace dependency and perform no presence query; clearing
 old generation dependencies remains necessary.
 
-HTTP parse snapshots old forwarding targets and clears Service roles once before
-mirror authorization. Final forwarding registration is additive, preserving valid
-child mirror recovery edges even when the child rule is dropped. Dropped forwarding
+HTTP parse replaces mirror dependencies independently of forwarding edges. Valid
+child mirror recovery edges survive even when the child rule is dropped. Dropped forwarding
 targets still wake policies, and role-qualified mirrors remain excluded from policy
 ancestors. The absent-Service versus denied-Service status priority is unchanged:
 a narrow cached-presence boolean after authorization may select BackendNotFound

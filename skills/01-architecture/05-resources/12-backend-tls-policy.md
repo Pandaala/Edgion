@@ -61,7 +61,7 @@ Use synthetic PolicyAncestorStatus (because BackendTLSPolicy's target is a Servi
 - `ResolvedRefs`: validates the kind/group of all caCertificateRefs, whether the CA Secret/ConfigMap is resolved, and whether the client-certificate Secret exists and contains tls.crt and tls.key
 - Does not set Programmed/Ready Condition (would require data-plane feedback, not currently supported by the architecture)
 
-**Fixed**: `ancestorRef` now performs a `Service → Route → Gateway` three-step lookup via ServiceRefManager + GatewayRouteIndex and correctly points to the associated Gateway. Route on_change/on_delete automatically requeues the related BackendTLSPolicy to keep ancestor state consistent.
+Policy ancestors come from forwarding Routes and their indexed parent Gateway keys. Service and EdgionBackend use separate target indexes. A Route changing parents wakes policies for all its old and current forwarding targets. With the same nonempty parents, only added or removed targets wake their policies. A Route with no parents before or after the update contributes no ancestors.
 
 ### Conflict detection mechanism
 
