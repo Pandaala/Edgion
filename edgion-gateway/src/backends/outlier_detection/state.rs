@@ -41,6 +41,8 @@ impl FailureClass {
 struct State {
     app_failures: u32,
     local_origin_failures: u32,
+    // A cap denial leaves the streak pending until a later attempt can open it.
+    first_threshold_class: Option<FailureClass>,
     /// Explicit provider cooldown. An unrelated in-flight success must not
     /// cancel it; only a generation-valid half-open success closes it.
     explicit_cooldown_until: Option<Instant>,
@@ -62,6 +64,7 @@ pub enum FailureTransition {
 #[derive(Debug)]
 pub(crate) struct FailureCandidate {
     generation: u64,
+    pub(super) class: FailureClass,
 }
 
 /// Admission result for a target using half-open recovery.
@@ -165,6 +168,7 @@ impl PassiveEjectionState {
         state.app_failures = 0;
         self.gateway_failures.store(0, Ordering::Relaxed);
         state.local_origin_failures = 0;
+        state.first_threshold_class = None;
     }
 
     fn threshold_reached(&self, state: &State, config: &OutlierDetectionResolved) -> bool {
@@ -228,8 +232,13 @@ impl PassiveEjectionState {
             }
             FailureClass::LocalOrigin => state.local_origin_failures = state.local_origin_failures.saturating_add(1),
         }
-        self.threshold_reached(&state, config).then_some(FailureCandidate {
+        if !self.threshold_reached(&state, config) {
+            return None;
+        }
+        let class = *state.first_threshold_class.get_or_insert(class);
+        Some(FailureCandidate {
             generation: state.generation,
+            class,
         })
     }
 

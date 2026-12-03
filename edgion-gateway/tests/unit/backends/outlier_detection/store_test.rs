@@ -246,6 +246,115 @@ fn test_max_ejection_percent() {
 }
 
 #[test]
+fn percent_cap_releases_expired_ejection_while_active_health_still_rejects_endpoint() {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, || {
+        let mut store = Fixture::new();
+        let key = "default/svc1";
+        Arc::make_mut(store.slices.get_mut(key).unwrap()).endpoints.truncate(2);
+        store.coordinator.replace_endpoint_slices(&store.slices);
+        store.set_service_config(key, Some(make_config(1, 1, 30, 300, 50)));
+        let active = store.coordinator.runtime_cell(key).unwrap().snapshot();
+        assert_eq!(active.entries.len(), 2);
+        let a = &active.entries[store.backend(key, 0).runtime_identity().unwrap().as_ref()];
+        store.record_failure(key, 0, FailureClass::Gateway);
+        a.set_health_eligible(false);
+        store.record_failure(key, 1, FailureClass::Gateway);
+        assert!(!store.is_ejected(key, 1));
+        assert_gauge(&handle, key, 1);
+
+        a.expire_outlier_deadlines_for_test();
+        store.record_failure(key, 1, FailureClass::Gateway);
+        assert!(store.is_ejected(key, 1));
+        // Check settlement before any eligibility read or completion on A.
+        assert_gauge(&handle, key, 1);
+        assert!(!store.endpoint(key, 0).is_open());
+        assert!(!a.health_eligible());
+        assert!(!a.outlier_ejected());
+        store.record_success(key, 0);
+        assert_gauge(&handle, key, 1);
+
+        store.expire_runtime(key, 1);
+        assert!(!store.is_ejected(key, 1));
+        store.record_success(key, 1);
+        assert_gauge(&handle, key, 0);
+    });
+}
+
+#[test]
+fn cap_denial_preserves_the_failure_class_that_reached_threshold() {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let assert_one_ejection = |class: &str| {
+        let label = format!("class=\"{class}\"");
+        let metrics = handle.render();
+        assert!(
+            metrics.lines().any(|line| {
+                line.starts_with("edgion_circuit_breaker_ejections_total{")
+                    && line.contains(&label)
+                    && line.ends_with("} 1")
+            }),
+            "{metrics}"
+        );
+    };
+    metrics::with_local_recorder(&recorder, || {
+        let store = Fixture::new();
+        let key = "default/svc1";
+        store.set_service_config(key, Some(make_config(2, 2, 30, 300, 25)));
+        for _ in 0..2 {
+            store.record_failure(key, 0, FailureClass::Application);
+        }
+        for _ in 0..2 {
+            store.record_failure(key, 1, FailureClass::Gateway);
+        }
+        assert!(!store.is_ejected(key, 1));
+        store.expire_runtime(key, 0);
+        store.record_failure(key, 1, FailureClass::LocalOrigin);
+        assert!(store.is_ejected(key, 1));
+        assert_one_ejection("gateway");
+
+        store.expire_runtime(key, 1);
+        for _ in 0..2 {
+            store.record_failure(key, 1, FailureClass::LocalOrigin);
+        }
+        assert!(store.is_ejected(key, 1));
+        assert_one_ejection("local_origin");
+    });
+}
+
+#[test]
+fn pending_candidate_cannot_settle_ejection_from_replacement_policy() {
+    let store = Fixture::new();
+    let key = "default/svc1";
+    store.set_service_config(key, Some(make_config(1, 1, 30, 300, 50)));
+    let old = Arc::clone(store.services.get(key).unwrap().value());
+    let b = store.backend(key, 1);
+    std::thread::scope(|scope| {
+        let hold = old.eject_lock.lock();
+        let pending = scope.spawn(|| store.record_failure(key, 1, FailureClass::Gateway));
+        // Registration occurs under B's completion lock. Replacement must
+        // wait for candidate creation, while the Service lock delays its scan.
+        let timeout = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !old
+            .identity_endpoints
+            .contains_key(b.runtime_identity().unwrap().as_ref())
+        {
+            assert!(std::time::Instant::now() < timeout, "candidate did not register");
+            std::thread::yield_now();
+        }
+        store.set_service_config(key, Some(make_config(1, 1, 60, 300, 50)));
+        store.record_failure(key, 0, FailureClass::Gateway);
+        store.expire_runtime(key, 0);
+        drop(hold);
+        pending.join().unwrap();
+    });
+    assert!(store.endpoint(key, 0).is_open());
+    assert!(!store.is_ejected(key, 1));
+    assert!(!store.is_ejected(key, 0));
+}
+
+#[test]
 fn percent_arbitration_runs_only_for_ejection_candidates() {
     let store = Fixture::new();
     store.set_service_config("default/svc1", Some(make_config(3, 3, 30, 300, 50)));
@@ -260,6 +369,15 @@ fn percent_arbitration_runs_only_for_ejection_candidates() {
     store.record_failure("default/svc1", 0, FailureClass::Gateway);
     assert_eq!(service.percent_arbitrations.load(Ordering::Relaxed), 1);
     assert!(store.is_ejected("default/svc1", 0));
+    let active = store.coordinator.runtime_cell("default/svc1").unwrap().snapshot();
+    let mut visited = 0;
+    let marked = service.marked_ejections(|identity| {
+        visited += 1;
+        active.entries.get(identity)
+    });
+    assert_eq!(active.entries.len(), 4);
+    assert_eq!(visited, 1);
+    assert_eq!(marked.len(), 1);
 
     store.record_failure("default/svc1", 0, FailureClass::Gateway);
     assert_eq!(service.percent_arbitrations.load(Ordering::Relaxed), 1);

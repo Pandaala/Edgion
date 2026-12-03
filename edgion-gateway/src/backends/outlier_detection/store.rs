@@ -1,8 +1,11 @@
 use super::config::OutlierDetectionResolved;
-use super::state::{FailureClass, FailureTransition, PassiveEjectionState};
-use crate::backends::discovery::{get_service_discovery_coordinator, OutlierPolicyIdentity};
+use super::state::{FailureCandidate, FailureClass, FailureTransition, PassiveEjectionState};
+use crate::backends::discovery::{
+    get_service_discovery_coordinator, EndpointRuntimeState, OutlierPolicyIdentity, ServiceRuntimeSnapshot,
+};
 use crate::lb::{EndpointRuntimeIdentity, LbBackend};
 use dashmap::DashMap;
+use smallvec::SmallVec;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +46,41 @@ impl ServiceCbState {
             #[cfg(test)]
             percent_arbitrations: AtomicUsize::new(0),
         })
+    }
+
+    /// Collect before taking any peer completion lock: failure registration
+    /// takes that lock before accessing an identity-map shard.
+    fn marked_ejections<'a>(
+        &self,
+        mut member: impl FnMut(&EndpointRuntimeIdentity) -> Option<&'a Arc<EndpointRuntimeState>>,
+    ) -> SmallVec<[&'a EndpointRuntimeState; 8]> {
+        self.identity_endpoints
+            .iter()
+            .filter_map(|entry| {
+                let peer = member(entry.key())?;
+                peer.marked_outlier_ejected().then_some(peer.as_ref())
+            })
+            .collect()
+    }
+
+    fn ejection_cap_reached(&self, active: &ServiceRuntimeSnapshot) -> bool {
+        let max = ((active.entries.len() as u64 * self.config.max_ejection_percent as u64 / 100) as usize).max(1);
+        self.marked_ejections(|identity| active.entries.get(identity))
+            .into_iter()
+            .filter(|peer| peer.reconcile_outlier_ejection(Some(&self.policy_identity)))
+            .take(max)
+            .count()
+            == max
+    }
+}
+
+fn open_candidate(runtime: &EndpointRuntimeState, endpoint: Arc<PassiveEjectionState>, candidate: FailureCandidate) {
+    let class = candidate.class;
+    if endpoint.finish_failure(candidate, true) == FailureTransition::Opened {
+        if let Some(remaining) = endpoint.legacy_ejection_remaining() {
+            runtime.set_outlier_ejected_for(remaining, endpoint);
+            crate::observe::metrics::record_cb_ejection(&runtime.identity.service_key, class.metric_label());
+        }
     }
 }
 
@@ -156,12 +194,12 @@ impl OutlierDetectionStore {
         if !Arc::ptr_eq(&svc.policy_identity, &token.policy_identity) {
             return;
         }
-        let _ = coordinator.with_current_outlier_endpoint(
+        let pending = coordinator.with_current_outlier_endpoint(
             service_key,
             membership,
             identity,
             &token.policy_identity,
-            |runtime, total| {
+            |runtime, active| {
                 // Register only after the Coordinator has established that this
                 // exact identity is still active. A late completion must not
                 // recreate retired outlier state after activation revoked it.
@@ -180,33 +218,33 @@ impl OutlierDetectionStore {
                 if endpoint.expire_legacy_ejection() {
                     runtime.clear_outlier_ejected();
                 }
-                let Some(candidate) = endpoint.record_failure_candidate(class) else {
-                    return;
-                };
-                let transition = if svc.config.max_ejection_percent == 0 {
-                    endpoint.finish_failure(candidate, true)
-                } else {
-                    // Candidate revalidation, percent check, and the open commit
-                    // share one service-policy lock. Dropping this guard before
-                    // finish_failure lets concurrent identities over-eject.
-                    let _guard = svc.eject_lock.lock();
-                    #[cfg(test)]
-                    svc.percent_arbitrations.fetch_add(1, Ordering::Relaxed);
-                    let max = ((total as u64 * svc.config.max_ejection_percent as u64 / 100) as usize).max(1);
-                    let currently_ejected = svc
-                        .identity_endpoints
-                        .iter()
-                        .filter(|entry| entry.value().is_open())
-                        .take(max)
-                        .count();
-                    endpoint.finish_failure(candidate, currently_ejected < max)
-                };
-                if transition == FailureTransition::Opened {
-                    if let Some(remaining) = endpoint.legacy_ejection_remaining() {
-                        runtime.set_outlier_ejected_for(remaining, endpoint);
-                        crate::observe::metrics::record_cb_ejection(service_key, class.metric_label());
-                    }
+                let candidate = endpoint.record_failure_candidate(class)?;
+                if svc.config.max_ejection_percent == 0 {
+                    open_candidate(runtime, endpoint, candidate);
+                    return None;
                 }
+                Some((endpoint, candidate, Arc::clone(active)))
+            },
+        );
+        let Some((endpoint, candidate, active)) = pending.flatten() else {
+            return;
+        };
+
+        // Acquire the Service lock with no endpoint lock held. Each expiry and
+        // the final open can then take one endpoint lock at a time.
+        let _guard = svc.eject_lock.lock();
+        #[cfg(test)]
+        svc.percent_arbitrations.fetch_add(1, Ordering::Relaxed);
+        if svc.ejection_cap_reached(&active) {
+            return;
+        }
+        coordinator.with_current_outlier_endpoint(
+            service_key,
+            membership,
+            identity,
+            &token.policy_identity,
+            |runtime, _| {
+                open_candidate(runtime, endpoint, candidate);
             },
         );
     }
@@ -246,7 +284,7 @@ impl OutlierDetectionStore {
             membership,
             identity,
             &token.policy_identity,
-            |runtime, _active_endpoint_count| {
+            |runtime, _| {
                 if endpoint.record_service_success() {
                     runtime.clear_outlier_ejected();
                 }

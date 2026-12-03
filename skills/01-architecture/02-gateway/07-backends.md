@@ -260,15 +260,23 @@ cannot register retired state or change a replacement socket occupant.
 
 Application, gateway and local-origin failures have independent counters.
 Endpoint-local failure accounting returns before service arbitration unless a
-threshold is reached. Candidates enter the service percent mutex, scan the one
-identity map, and revalidate/commit under that same guard. The denominator is
-the coordinator's current active endpoint count; callers supply no count.
+threshold is reached. Capped candidates release the endpoint lock and take the
+service percent mutex. They look up registered failure identities in the captured
+membership and collect the runtime entries marked ejected. After releasing the
+identity-map guards, they settle those peers under each peer's completion lock
+and policy identity. The same
+service guard covers revalidation of the candidate and the final open. The
+denominator is the size of that membership.
 Zero percent disables arbitration. A positive percentage permits at least one
 ejection, including single-endpoint Services.
 
+The first failure class to reach its threshold in a streak labels the eventual
+ejection, including when the cap temporarily denies a slot. Resetting the
+failure counters also clears that class for the next streak.
+
 Service success resets consecutive failure counters and preserves any active
 ejection deadline. Cooldown is linear base duration times ejection count, capped
-by the maximum. Selection or a request completion that observes expiry clears
+by the maximum. Selection, completion or cap arbitration that observes expiry clears
 both passive state and the runtime gate while retaining backoff history. The coordinator runtime
 owns exactly-once recovery gauge settlement; retirement settles the gauge but
 freezes detached eligibility. No response/transport or AI half-open ownership

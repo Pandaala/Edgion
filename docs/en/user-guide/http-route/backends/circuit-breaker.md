@@ -65,9 +65,9 @@ The three failure counters are independent — this mirrors Envoy's `splitExtern
 2. A success response is received on a backend endpoint → all consecutive failure counts reset to zero
 3. Any class's consecutive failure count reaches its threshold → the endpoint is ejected
 4. During ejection, load balancing selection skips the endpoint
-5. After the backoff-scaled ejection duration elapses → the endpoint automatically recovers and rejoins the selection pool
+5. Once the cooldown expires, normal selection can use the endpoint again if active health checks also allow it. If the Service enters load-balancer degrade mode, selection can send traffic to endpoints rejected by either check.
 
-`maxEjectionPercent` prevents all endpoints from being ejected simultaneously. For example, with a setting of 50%, at most 1 out of 2 endpoints can be ejected.
+With `maxEjectionPercent: 50` and two endpoints, only one can be passively ejected at a time. If A's cooldown has expired and B reaches its failure threshold, B can use the slot even while active health checks still reject A.
 
 ## Interaction with Retries
 

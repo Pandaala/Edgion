@@ -357,6 +357,14 @@ struct EndpointCompletionState {
     outlier_policy: Option<Arc<OutlierPolicyIdentity>>,
 }
 
+impl EndpointCompletionState {
+    fn has_outlier_policy(&self, policy: &Arc<OutlierPolicyIdentity>) -> bool {
+        self.outlier_policy
+            .as_ref()
+            .is_some_and(|current| current.generation == policy.generation && Arc::ptr_eq(current, policy))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct OutlierPolicyIdentity {
     pub generation: u64,
@@ -399,6 +407,11 @@ impl EndpointRuntimeState {
         self.health_eligible.load(Ordering::Acquire)
     }
 
+    /// Quiet inspection for cap arbitration. A marked endpoint can be expired.
+    pub(crate) fn marked_outlier_ejected(&self) -> bool {
+        self.outlier_ejected.load(Ordering::Acquire)
+    }
+
     #[inline]
     pub fn outlier_ejected(&self) -> bool {
         if !self.attached.load(Ordering::Acquire) {
@@ -409,15 +422,20 @@ impl EndpointRuntimeState {
             return self.outlier_ejected.load(Ordering::Acquire);
         }
 
-        // Expiry is a cold edge of the selection path. Serialize it with
-        // completion writes so the passive state, runtime gate, gauge, and
-        // percent-arbitration view cross the cooldown boundary together.
-        let _completion = self.completion_lock.lock();
-        let until = self.outlier_until_millis.load(Ordering::Acquire);
-        if !self.attached.load(Ordering::Acquire) {
-            return self.outlier_ejected.load(Ordering::Acquire);
+        self.reconcile_outlier_ejection(None)
+    }
+
+    /// Settle an attached endpoint against its authoritative deadline. Retired
+    /// endpoints retain the eligibility they had when their writes were fenced.
+    pub(crate) fn reconcile_outlier_ejection(&self, expected_policy: Option<&Arc<OutlierPolicyIdentity>>) -> bool {
+        if !self.marked_outlier_ejected() {
+            return false;
         }
-        if !self.outlier_ejected.load(Ordering::Acquire) || until == 0 || runtime_now_millis() < until {
+        let completion = self.completion_lock.lock();
+        if expected_policy.is_some_and(|policy| !completion.has_outlier_policy(policy)) {
+            return false;
+        }
+        if !self.attached.load(Ordering::Acquire) {
             return self.outlier_ejected.load(Ordering::Acquire);
         }
         self.reconcile_outlier_locked()
@@ -829,7 +847,7 @@ impl ServiceDiscoveryCoordinator {
             service_key,
             membership_identity,
             endpoint_identity,
-            |state, completion, _active_endpoint_count| {
+            |state, completion, _| {
                 let Some(current_policy) = completion.health_policy.as_ref() else {
                     return false;
                 };
@@ -861,17 +879,13 @@ impl ServiceDiscoveryCoordinator {
         membership_identity: u64,
         endpoint_identity: &EndpointRuntimeIdentity,
         policy: &Arc<OutlierPolicyIdentity>,
-        apply: impl FnOnce(&EndpointRuntimeState, usize) -> R,
+        apply: impl FnOnce(&EndpointRuntimeState, &Arc<ServiceRuntimeSnapshot>) -> R,
     ) -> Option<R> {
         self.with_current_endpoint_locked(
             service_key,
             membership_identity,
             endpoint_identity,
-            |state, completion, active_endpoint_count| {
-                let current = completion.outlier_policy.as_ref()?;
-                (current.generation == policy.generation && Arc::ptr_eq(current, policy))
-                    .then(|| apply(state, active_endpoint_count))
-            },
+            |state, completion, active| completion.has_outlier_policy(policy).then(|| apply(state, active)),
         )?
     }
 
@@ -880,7 +894,7 @@ impl ServiceDiscoveryCoordinator {
         service_key: &str,
         membership_identity: u64,
         endpoint_identity: &EndpointRuntimeIdentity,
-        apply: impl FnOnce(&EndpointRuntimeState, &mut EndpointCompletionState, usize) -> R,
+        apply: impl FnOnce(&EndpointRuntimeState, &mut EndpointCompletionState, &Arc<ServiceRuntimeSnapshot>) -> R,
     ) -> Option<R> {
         let generation = self.load_generation();
         let service = generation.available(service_key)?;
@@ -900,7 +914,7 @@ impl ServiceDiscoveryCoordinator {
             reached.wait();
             resume.wait();
         }
-        Some(apply(state, &mut completion, active.entries.len()))
+        Some(apply(state, &mut completion, &active))
     }
 
     pub fn replace_services(&self, data: &HashMap<String, Arc<Service>>) {

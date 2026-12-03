@@ -10,7 +10,7 @@ pub use coordinator::{
     ServiceRuntimeSnapshot, ServiceSectionInvalid, ServiceSectionKey, ServiceSectionOutcome, ServiceSelectorGeneration,
     ServiceUnavailableReason,
 };
-pub(crate) use coordinator::{HealthPolicyIdentity, OutlierPolicyIdentity};
+pub(crate) use coordinator::{EndpointRuntimeState, HealthPolicyIdentity, OutlierPolicyIdentity};
 pub use dns_cache::{upstream_dns_cache, DEFAULT_DNS_CACHE_TTL};
 pub use dns_table::{dns_endpoint_table, DnsEndpointTable, DnsEndpointTableStats, DnsRefreshPolicy};
 pub use endpoint_slice::{create_ep_slice_handler, get_roundrobin_store, EpSliceStore};

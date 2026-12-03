@@ -89,9 +89,9 @@ accepted for this existing path, not declared fixed or made a general exemption.
 and calls `reconcile_outlier_locked`, which reads the authoritative passive deadline
 through `PassiveEjectionState::legacy_ejection_status` under its state mutex.
 This keeps passive recovery, the runtime gate, gauge accounting,
-and retirement coordinated. A competing failure completion can hold the endpoint
-lock while waiting for `ServiceCbState::eject_lock` and scanning endpoint states
-for percent arbitration. Waiting time is therefore not proven short. Ordinary
+and retirement coordinated. A capped failure candidate releases its endpoint lock
+before taking `ServiceCbState::eject_lock`. Arbitration can contend with selection
+while reconciling an ejected endpoint under its completion lock. Ordinary
 healthy and unexpired eligibility reads avoid this recovery lock.
 
 `record_cb_rejection` and `record_cb_recovery` in

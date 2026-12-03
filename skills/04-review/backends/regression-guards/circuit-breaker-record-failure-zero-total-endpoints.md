@@ -11,8 +11,8 @@ knowledge_type: regression-guards
 
 Current Service failure completion accepts an actual backend and captured policy
 token. The coordinator verifies endpoint identity and membership under the
-endpoint completion lock, then supplies `current.entries.len()` to the single
-identity arbitration branch. An empty/absent membership rejects the completion
+endpoint completion lock, then supplies the runtime snapshot used to count
+members and live ejections. An empty/absent membership rejects the completion
 before identity-state registration; callers cannot supply a stale or zero count.
 Concurrent admitted candidates serialize the cap check and final open under the
 service ejection mutex. Positive percentages retain the minimum-one allowance.
