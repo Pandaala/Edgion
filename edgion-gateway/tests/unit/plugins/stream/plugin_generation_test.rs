@@ -1,5 +1,6 @@
 use super::*;
 use crate::plugins::stream::{StreamContext, StreamLayer, StreamPluginResult};
+use edgion_resources::diagnostic::IpListUnavailable;
 use edgion_resources::resources::plugin_policy::PluginPolicyConfig;
 
 const CONNECTION: StreamStages = StreamStages {
@@ -106,7 +107,7 @@ async fn denied_and_unreferenced_stages_never_construct_entries() {
     assert!(
         matches!(
             tls_view.tls_route_plugin_runtime.run(&tls_ctx).await,
-            StreamPluginResult::Allow
+            StreamPluginResult::AllowWithIpListWarning(IpListUnavailable::Missing)
         ),
         "unavailable optional deny reference preserves this source's default-Allow forwarding"
     );
@@ -393,7 +394,7 @@ async fn tls_acl_legacy_wire_generation_replaces_valid_and_clean_recovers() {
     };
     assert!(matches!(
         held.tls_route_plugin_runtime.run(&context).await,
-        StreamPluginResult::Allow
+        StreamPluginResult::AllowWithIpListWarning(IpListUnavailable::Missing)
     ));
     for payload in [serde_json::Value::Null, serde_json::json!([])] {
         let mut invalid = value.clone();
@@ -409,12 +410,12 @@ async fn tls_acl_legacy_wire_generation_replaces_valid_and_clean_recovers() {
         assert_eq!(rejected_generation.cached_entry_count(), 0);
         assert!(matches!(
             held.tls_route_plugin_runtime.run(&context).await,
-            StreamPluginResult::Allow
+            StreamPluginResult::AllowWithIpListWarning(IpListUnavailable::Missing)
         ));
         let recovered = StreamPluginGeneration::new(clean.clone()).compile(&policy, stages);
         assert!(matches!(
             recovered.tls_route_plugin_runtime.run(&context).await,
-            StreamPluginResult::Allow
+            StreamPluginResult::AllowWithIpListWarning(IpListUnavailable::Missing)
         ));
     }
 }

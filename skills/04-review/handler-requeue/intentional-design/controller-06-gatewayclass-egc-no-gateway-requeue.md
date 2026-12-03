@@ -33,7 +33,7 @@ with the previously published class, including on dependency-driven requeues.
 First publication, a changed input or withdrawal scans Gateway `raw_keys`,
 selects matching `gatewayClassName`, and calls `ctx.requeue` after the cache mutation.
 EGC changes requeue owned raw classes that currently select that EGC. On its
-first publication or withdrawal the EGC also wakes their raw Gateways directly.
+first publication or withdrawal the EGC also wakes raw Gateways whose published class selects it. A raw class can temporarily select another EGC while a class edit is queued.
 Scanning processed keys would omit previously rejected Gateways and break
 missing-class recovery. The existing single queue/worker and dirty-key behavior
 handle unpublication while a Gateway is already being processed. No API IO,

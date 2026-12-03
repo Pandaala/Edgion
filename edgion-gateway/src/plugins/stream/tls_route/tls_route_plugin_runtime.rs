@@ -131,13 +131,17 @@ impl TlsRoutePluginRuntime {
 
     /// Execute all plugins in order. Returns Deny on first deny, otherwise Allow.
     pub async fn run(&self, ctx: &TlsRouteContext<'_>) -> StreamPluginResult {
+        let mut warning = None;
         for plugin in &self.plugins {
             match plugin.on_tls_route(ctx).await {
-                StreamPluginResult::Allow => continue,
+                StreamPluginResult::Allow => {}
+                StreamPluginResult::AllowWithIpListWarning(reason) => {
+                    warning.get_or_insert(reason);
+                }
                 denied => return denied,
             }
         }
-        StreamPluginResult::Allow
+        warning.map_or(StreamPluginResult::Allow, StreamPluginResult::AllowWithIpListWarning)
     }
 
     pub fn plugin_count(&self) -> usize {

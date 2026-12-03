@@ -49,9 +49,7 @@ Do not infer that every `EdgionConfigDataRef` needs a Gateway typed index.
   The former duplicate-overlay index had no production caller and was removed;
   that historical removal does not prohibit useful configuration-time proofs.
 
-Controller reverse-reference tracking and dependent requeues are complementary:
-they refresh referring resource status and resolved configuration, but do not
-replace the Gateway's deliberately live Selector, IpList, or overlay lookup.
+Controller reverse references refresh status and resolved fields for dependencies such as Selectors and overlays. Ordinary IpList target changes publish the target alone. Grant changes requeue the referring owner to rebind its read authority. GatewayClass independently observes global RealIp trust availability for deployment-local status.
 
 ## Rationale and evidence
 
@@ -155,7 +153,7 @@ IpList permission decision with fixed EP/ESP source and ConfigData target roles.
 An omitted owner namespace resolves targets in `default`; reverse dependencies and
 raw source/cache/rate identities retain the original resource key. Invalid target
 slots have no read, Grant query or dependency. Authored allow intent survives a
-filtered external set; deny-only failed external sets are dropped. Invalid owning
+filtered external set. An unavailable deny matcher is skipped for the current decision and can recover on a later snapshot. Invalid owning
 bindings reject reference-bearing construction independently of target availability.
 Existing disabled-entry policy and structural config validation remain unchanged.
 
@@ -179,7 +177,7 @@ reject, and order, side, presence and owner gates remain unchanged. Controller
 material and denial updates remain outside authored topology. This does not
 replace the preparation/binding mechanism or claim allocation-free traversal.
 
-The Gateway retains only canonical target keys in the compiled plugin. It continues
+The Gateway stores each canonical target key and its verified read scope in the compiled plugin. It continues
 to capture one immutable ConfigData snapshot per decision, preserving atomic IpList
 updates and live content refresh for pinned plugin generations. Selector and other
 ConfigData target roles are not migrated by this change.

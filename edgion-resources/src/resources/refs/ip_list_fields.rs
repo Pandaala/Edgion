@@ -933,6 +933,9 @@ impl PreparedIpListReferences {
                         return Err(ReferenceError::StaleBinding);
                     };
                     config.refs.clear_read_metadata();
+                    if stage != 0 {
+                        continue;
+                    }
                     BoundIpListFieldMut::Acl(BoundIpListRefsMut {
                         config: &mut config.refs,
                         root,

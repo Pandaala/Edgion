@@ -31,11 +31,10 @@ impl EdgionGatewayConfigHandler {
         let Some(name) = egc.metadata.name.as_deref() else {
             return;
         };
-        let classes = self.ownership.classes_using_config(ctx, |config| config == name);
-        if existence_changed && !classes.is_empty() {
-            super::gateway_class::requeue_class_gateways(ctx, |name| classes.iter().any(|class| class == name)).await;
+        if existence_changed {
+            self.ownership.requeue_gateways_using_config(ctx, name).await;
         }
-        for class in classes {
+        for class in self.ownership.classes_using_config(ctx, |config| config == name) {
             ctx.requeue("GatewayClass", class).await;
         }
     }

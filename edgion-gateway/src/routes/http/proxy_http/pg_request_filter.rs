@@ -329,7 +329,10 @@ pub async fn request_filter(
             return Ok(true);
         }
     }
-    super::pg_early_request_filter::initialize_gateway_request_ids(session, ctx).await?;
+    if super::pg_early_request_filter::initialize_gateway_request_ids(session, ctx).await? {
+        let _ = terminate_with_fallback(session, ctx, &edgion_http.server_header_opts).await;
+        return Ok(true);
+    }
 
     // Step 1.5: Handle preflight requests (before plugin execution)
     let preflight_policy = ctx.preflight_policy;

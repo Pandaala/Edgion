@@ -106,7 +106,7 @@ requeues dropped parents after attachment counts change. EdgionTls also register
 | Direction | Trigger | Target resources | Mechanism |
 |---|---|---|---|
 | EdgionGatewayConfig → GatewayClass | EGC create/update/delete, or any EGC reprocess (incl. dependency-driven requeues) | Owned raw GatewayClasses that select this EGC | Requeue each matching class after publication or withdrawal so it re-resolves `parametersRef` |
-| EdgionGatewayConfig → Gateway | First EGC publication or withdrawal | Raw Gateways using a matching class | Re-evaluate shared listener admission, which requires the selected EGC to be published |
+| EdgionGatewayConfig → Gateway | First EGC publication or withdrawal | Raw Gateways whose published class selects this EGC | Re-evaluate shared listener admission, which requires the selected EGC to be published |
 | Post-init | `trigger_gatewayclass_params_revalidation()` | All GatewayClasses | One-shot run covering the case where a GatewayClass is processed before its EGC during init |
 
 **Key files**:
@@ -150,7 +150,7 @@ Call sites:
 | ConfigMap | yes | yes | requeues resources that depend on referenced ConfigMap data |
 | EndpointSlice | no | no | conf_sync relays the slice to Gateway backend discovery |
 | GatewayClass | after_publish | after_unpublish | requeues matching raw Gateways on publication, withdrawal, incarnation or parameter-selection changes |
-| EdgionGatewayConfig | yes | yes | requeues selecting owned raw classes and wakes their Gateways when published existence changes (path 6) |
+| EdgionGatewayConfig | yes | yes | requeues selecting owned raw classes and wakes Gateways using the published class selection when EGC existence changes (path 6) |
 
 > Kubernetes Gateway eligibility reads raw class ownership and the matching published class UID. Shared listener admission also reads the published class selection and EGC existence. Class status alone affects neither input. Listener reconstruction and data-plane policy updates follow the lifecycle of their own conf_sync resource. See `skills/04-review/handler-requeue/intentional-design/controller-06-gatewayclass-egc-no-gateway-requeue.md`.
 

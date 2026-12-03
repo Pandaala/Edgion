@@ -21,6 +21,7 @@ does not exempt a connection-path event from this rule.
 
 Both TLS proxies call the shared dispatch before connecting upstream. Stage-2
 allow/deny events use `tls route plugin allowed` / `tls route plugin denied`.
+On a final allow, the log also retains the first bounded reason for an unavailable deny list. A later denial supersedes that warning.
 A missing resource or a nonempty Stage-1-only attachment fails closed with a
 diagnostic in `err_log`. An empty Stage-2 runtime adds no plugin event.
 The stage contract and its regression evidence live in

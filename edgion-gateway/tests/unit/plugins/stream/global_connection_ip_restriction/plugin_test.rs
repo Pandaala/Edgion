@@ -1,6 +1,7 @@
 use super::*;
 use crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store;
 use crate::plugins::stream::stream_plugin_trait::StreamLayer;
+use edgion_resources::diagnostic::IpListUnavailable;
 use edgion_resources::resources::edgion_config_data::{
     ConfigEntry, EdgionConfigData, EdgionConfigDataRef, EdgionConfigDataSpec, IpGroup, IpListData, Selector,
 };
@@ -462,7 +463,7 @@ async fn owning_gcir_selector_invalid_slot_uses_base_and_invalid_owner_rejects()
         let context = StreamContext::new("198.51.100.9".parse().unwrap(), 18501, StreamLayer::Stage1, 1);
         assert!(matches!(
             plugin.on_connection(&context).await,
-            StreamPluginResult::Allow
+            StreamPluginResult::AllowWithIpListWarning(IpListUnavailable::Missing)
         ));
         let mut owner = owner;
         owner.metadata.namespace = Some(String::new());

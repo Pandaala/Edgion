@@ -1,4 +1,5 @@
 use super::*;
+use edgion_resources::diagnostic::IpListUnavailable;
 use edgion_resources::resources::edgion_plugins::IpRestrictionConfig;
 use edgion_resources::resources::plugin_policy::{PluginPolicyConfig, PolicyActionKind};
 use std::net::IpAddr;
@@ -45,10 +46,7 @@ async fn test_from_empty_entries() {
     assert_eq!(rt.plugin_count(), 0);
 }
 
-/// A structurally valid IpRestriction config (validate_and_init requires at
-/// least one of allow/deny/allowRefs/denyRefs) that denies an unrelated
-/// range and default-allows everything else — so `make_ctx()`'s
-/// 127.0.0.1 client passes through when the plugin actually runs.
+/// An unavailable deny list allows the connection under the default action and reports the missing dependency.
 fn ip_restriction_entry() -> TlsRoutePluginEntry {
     let config: IpRestrictionConfig = serde_json::from_value(serde_json::json!({
         "denyRefs":[{"name":"unrelated-blocked-range"}],"defaultAction":"allow"
@@ -101,7 +99,10 @@ async fn standalone_entries_are_allowed() {
     assert_eq!(runtime.plugin_count(), 1);
     let rsc = crate::Rsc::new("TLSRoute", "default", "test-route");
     let ctx = make_ctx(&rsc);
-    assert!(matches!(runtime.run(&ctx).await, StreamPluginResult::Allow));
+    assert!(matches!(
+        runtime.run(&ctx).await,
+        StreamPluginResult::AllowWithIpListWarning(IpListUnavailable::Missing)
+    ));
 }
 
 struct BorrowIdentityPlugin {

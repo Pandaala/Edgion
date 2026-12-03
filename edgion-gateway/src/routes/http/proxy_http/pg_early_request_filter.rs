@@ -1,4 +1,5 @@
 use super::EdgionHttpProxy;
+use crate::plugins::runtime::EarlyRequestIdOutcome;
 use crate::EdgionHttpContext;
 use pingora_core::modules::http::grpc_web::GrpcWebBridge;
 use pingora_proxy::Session;
@@ -38,13 +39,13 @@ async fn initialize_request_ids_with_publisher(
     publisher: &crate::plugins::publication::PluginPublisher,
 ) -> pingora_core::Result<()> {
     pin_listener_publication(proxy, ctx, publisher);
-    if ctx.global_request_ids_initialized {
+    if ctx.plugin_terminated() || ctx.global_request_ids_initialized {
         return Ok(());
     }
     ctx.request_info.trace_id.initialize(&session.req_header().headers);
     ctx.request_info.trace_id.reconcile_request(session.req_header_mut());
     super::pg_request_filter::capture_tls_metadata(session, ctx);
-    initialize_scoped_request_ids(session, ctx).await
+    initialize_gateway_request_ids(session, ctx).await.map(|_| ())
 }
 
 pub(super) fn capture_matched_scope(ctx: &mut EdgionHttpContext) -> pingora_core::Result<()> {
@@ -68,13 +69,9 @@ fn unavailable_policy() -> Box<pingora_core::Error> {
 pub(super) async fn initialize_gateway_request_ids(
     session: &mut Session,
     ctx: &mut EdgionHttpContext,
-) -> pingora_core::Result<()> {
-    initialize_scoped_request_ids(session, ctx).await
-}
-
-async fn initialize_scoped_request_ids(session: &mut Session, ctx: &mut EdgionHttpContext) -> pingora_core::Result<()> {
+) -> pingora_core::Result<bool> {
     let Some(owner) = ctx.plugin_scope().cloned() else {
-        return Ok(());
+        return Ok(false);
     };
     if !owner.scope.available {
         return Err(unavailable_policy());
@@ -87,33 +84,30 @@ async fn initialize_scoped_request_ids(session: &mut Session, ctx: &mut EdgionHt
     }
     let global = ctx.resolved_global_plugins();
     let gateway = ctx.resolved_gateway_plugins();
-    for runtime in global
-        .iter()
-        .flat_map(|plugins| plugins.iter())
-        .chain(gateway.iter().flat_map(|plugins| plugins.iter()))
-    {
+    for runtime in global.iter().chain(gateway.iter()).flat_map(|plugins| plugins.iter()) {
         runtime.run_preflight_gate(session, ctx).await;
         if ctx.plugin_terminated() {
-            return Ok(());
+            return Ok(true);
         }
     }
-    if !ctx.global_request_ids_initialized {
-        ctx.global_request_ids_initialized = true;
-        for runtime in global.iter().flat_map(|plugins| plugins.iter()) {
-            if !runtime.run_early_request_ids(session, ctx).await {
-                return Err(invalid_request_id_attachment());
+    for plugins in [
+        global.filter(|_| !ctx.global_request_ids_initialized),
+        gateway.filter(|_| !ctx.gateway_request_ids_initialized),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for runtime in plugins.iter() {
+            match runtime.run_early_request_ids(session, ctx).await {
+                EarlyRequestIdOutcome::Continue => {}
+                EarlyRequestIdOutcome::Terminated => return Ok(true),
+                EarlyRequestIdOutcome::InvalidAttachment => return Err(invalid_request_id_attachment()),
             }
         }
     }
-    if !ctx.gateway_request_ids_initialized {
-        ctx.gateway_request_ids_initialized = true;
-        for runtime in gateway.iter().flat_map(|plugins| plugins.iter()) {
-            if !runtime.run_early_request_ids(session, ctx).await {
-                return Err(invalid_request_id_attachment());
-            }
-        }
-    }
-    Ok(())
+    ctx.global_request_ids_initialized = true;
+    ctx.gateway_request_ids_initialized = true;
+    Ok(false)
 }
 
 #[inline]

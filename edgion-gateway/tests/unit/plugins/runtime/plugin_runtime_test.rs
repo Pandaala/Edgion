@@ -3733,6 +3733,18 @@ async fn preflight_gate_checks_response_only_ip_dependency_before_cors_shortcut_
         }
         let mut session = session_from_request(b"OPTIONS / HTTP/1.1\r\nHost: test\r\nOrigin: https://app.example\r\nAccess-Control-Request-Method: GET\r\n\r\n").await;
         let mut ctx = EdgionHttpContext::default();
+        let mut early_session = session_from_request(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n").await;
+        let early = runtime
+            .run_early_request_ids(&mut early_session, &mut EdgionHttpContext::default())
+            .await;
+        assert_eq!(
+            early,
+            if ready {
+                EarlyRequestIdOutcome::Continue
+            } else {
+                EarlyRequestIdOutcome::Terminated
+            }
+        );
         runtime.run_preflight_gate(&mut session, &mut ctx).await;
         assert_eq!(ctx.plugin_terminated(), !ready);
         assert_eq!(

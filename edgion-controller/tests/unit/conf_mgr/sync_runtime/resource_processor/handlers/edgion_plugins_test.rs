@@ -503,6 +503,25 @@ async fn bound_condition_and_standalone_hmac_validate_before_dependencies_and_pr
 }
 
 #[tokio::test]
+async fn disabled_acl_only_reports_reference_errors_in_its_request_stage() {
+    for (stage, expected) in [("requestPlugins", "False"), ("upstreamResponseFilterPlugins", "True")] {
+        let (ctx, _) = make_ctx_with_secrets(HashMap::new());
+        let ep = serde_json::from_value(serde_json::json!({
+            "metadata":{"name":"inactive","namespace":"apps"},
+            "spec":{(stage):[{"type":"IpRestriction","enable":false,"config":{"allowRefs":[{"name":""}]}}]}
+        }))
+        .unwrap();
+        let ProcessResult::Continue(mut parsed) = EdgionPluginsHandler.parse(ep, &ctx).await else {
+            panic!("unexpected skip")
+        };
+        EdgionPluginsHandler.update_status(&mut parsed, &ctx, &[]);
+        let status = parsed.status.as_ref().unwrap().as_local().unwrap();
+        let condition = status.conditions.iter().find(|c| c.type_ == "ResolvedRefs").unwrap();
+        assert_eq!(condition.status, expected, "{stage}");
+    }
+}
+
+#[tokio::test]
 async fn bound_conditions_clear_disabled_and_wrong_stage_restriction_and_effective_rap() {
     use edgion_resources::resources::edgion_plugins::plugin_configs::Condition;
     use edgion_resources::resources::refs::condition_fields::PreparedConditionReferences;

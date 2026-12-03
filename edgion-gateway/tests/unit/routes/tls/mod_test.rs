@@ -271,6 +271,31 @@ fn compile_stage_view(
 }
 
 #[tokio::test]
+async fn tls_route_logs_unavailable_deny_list_only_on_degraded_allow() {
+    let mut resource: EdgionStreamPlugins = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"policy","namespace":"tls-stage-contract"},"spec":{}
+    }))
+    .unwrap();
+    let unavailable: TlsRoutePluginEntry =
+        yaml_serde::from_str("type: IpRestriction\nconfig:\n  denyRefs: [{name: absent-deny}]\n").unwrap();
+    for denied in [false, true] {
+        resource.spec.tls_route_plugins = Some(vec![unavailable.clone(), stage2_entry(denied)]);
+        let view = compile_stage_view(&resource, "tls-route", None);
+        for mode in [TlsRouteMode::Terminated, TlsRouteMode::Passthrough] {
+            let mut ctx = TlsContext::new(443, "127.0.0.1".into(), 50000, "127.0.0.1".into(), 50000);
+            let allowed =
+                run_tls_route_plugins(Some("tls-stage-contract/policy"), Some(&view), &mut ctx, 443, mode).await;
+            assert_eq!(allowed, !denied);
+            assert_eq!(ctx.err_log.is_some(), denied);
+            assert_eq!(
+                ctx.log.as_ref().is_some_and(|log| log.contains("IpListMissing")),
+                allowed
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn tls_route_stage_contract_survives_generations_and_scope_policy() {
     let mut resource: EdgionStreamPlugins = yaml_serde::from_str(
         "apiVersion: edgion.io/v1\nkind: EdgionStreamPlugins\nmetadata: {name: policy, namespace: tls-stage-contract}\nspec: {}\n",

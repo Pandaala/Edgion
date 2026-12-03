@@ -67,6 +67,8 @@ edgion-gateway/src/plugins/stream/
 - The context is `StreamContext`.
 - Return value:
   - `StreamPluginResult::Allow`
+  - `AllowWithIpListWarning` permits the connection after an unavailable deny list. TLSRoute retains the first warning if the chain permits the connection.
+  - `DenyIpList` rejects the connection with a bounded IpList reason.
   - `StreamPluginResult::Deny(Cow<'static, str>)`: fixed reasons borrow string literals; dynamically formatted reasons remain owned.
 - Typical binding sites:
   - Gateway listener level for Pingora `Service` listeners: `listener_builder.rs`. UDP listeners are separate Tokio tasks and do not use this `ConnectionFilter`.

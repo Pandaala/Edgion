@@ -389,47 +389,6 @@ fn inactive_acl_sites_clear_imported_authority_across_stages() {
     );
     assert!(!refs.is_supported());
     let mut cleared_owner = owner.clone();
-    for plugin in cleared_owner
-        .spec
-        .request_plugins
-        .iter_mut()
-        .flatten()
-        .map(|e| &mut e.plugin)
-        .chain(
-            cleared_owner
-                .spec
-                .upstream_response_filter_plugins
-                .iter_mut()
-                .flatten()
-                .map(|e| &mut e.plugin),
-        )
-        .chain(
-            cleared_owner
-                .spec
-                .upstream_response_body_filter_plugins
-                .iter_mut()
-                .flatten()
-                .map(|e| &mut e.plugin),
-        )
-        .chain(
-            cleared_owner
-                .spec
-                .upstream_response_plugins
-                .iter_mut()
-                .flatten()
-                .map(|e| &mut e.plugin),
-        )
-    {
-        let EdgionPlugin::IpRestriction(config) = plugin else {
-            panic!("expected actual ACL field")
-        };
-        let reference = &mut config.refs.allow_refs.as_mut().unwrap()[0];
-        reference.ref_denied = Some(RefDenied {
-            target_namespace: "default".into(),
-            target_name: reference.name.clone(),
-            reason: None,
-        });
-    }
     let prepared = PreparedIpListReferences::from_plugins(&cleared_owner);
     prepared
         .visit_plugins_mut(&mut cleared_owner, |field| {
@@ -439,6 +398,21 @@ fn inactive_acl_sites_clear_imported_authority_across_stages() {
             refs.set_read_scopes(IpListSide::Allow, &[IpReadScope::Denied]).unwrap();
         })
         .unwrap();
+    let mut wire = serde_json::to_value(&cleared_owner).unwrap();
+    let proof = wire["spec"]["requestPlugins"][0]["config"]["resolvedAllowRefs"].clone();
+    assert!(proof.is_object());
+    let stages = [
+        "requestPlugins",
+        "upstreamResponseFilterPlugins",
+        "upstreamResponseBodyFilterPlugins",
+        "upstreamResponsePlugins",
+    ];
+    for stage in stages {
+        let config = &mut wire["spec"][stage][0]["config"];
+        config["resolvedAllowRefs"] = proof.clone();
+        config["allowRefs"][0]["refDenied"] = json!({"targetNamespace":"default","targetName":"stale"});
+    }
+    let mut cleared_owner = serde_json::from_value(wire).unwrap();
     let mut visited = 0;
     prepared
         .visit_plugins_mut(&mut cleared_owner, |field| {
@@ -451,7 +425,13 @@ fn inactive_acl_sites_clear_imported_authority_across_stages() {
             visited += 1;
         })
         .unwrap();
-    assert_eq!(visited, 4);
+    assert_eq!(visited, 1);
+    let wire = serde_json::to_value(&cleared_owner).unwrap();
+    for stage in stages {
+        let config = &wire["spec"][stage][0]["config"];
+        assert!(config["allowRefs"][0]["refDenied"].is_null());
+        assert!(config["resolvedAllowRefs"].is_null());
+    }
     let owner:EdgionStreamPlugins=serde_json::from_value(json!({"metadata":{"name":"inactive"},"spec":{
         "plugins":[{"type":"IpRestriction","enable":false,"config":{"allowRefs":[{"name":"connection"}]}},
             {"type":"GlobalConnectionIpRestriction","enable":false,"config":{"enable":true,"activeProfile":"base","profiles":{"base":{"allowRefs":[{"name":"outer-gcir"}]}}}},

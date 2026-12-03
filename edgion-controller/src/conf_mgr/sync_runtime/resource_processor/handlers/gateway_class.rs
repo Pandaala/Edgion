@@ -232,6 +232,25 @@ impl GatewayClassOwnership {
             .collect()
     }
 
+    /// Shared listener admission reads the published class even during a coalesced retarget.
+    pub(super) async fn requeue_gateways_using_config(&self, ctx: &HandlerContext, config: &str) {
+        let Some(classes) = ctx.runtime().processor_registry.get("GatewayClass") else {
+            return;
+        };
+        let mut selected = std::collections::HashSet::new();
+        classes.visit_cached(&mut |key, resource| {
+            if resource
+                .downcast_ref::<GatewayClass>()
+                .is_some_and(|class| self.matches(class) && selected_config(class) == Ok(Some(config)))
+            {
+                selected.insert(key.to_owned());
+            }
+        });
+        if !selected.is_empty() {
+            requeue_class_gateways(ctx, |class| selected.contains(class)).await;
+        }
+    }
+
     pub(super) fn matches(&self, gc: &GatewayClass) -> bool {
         gc.spec.controller_name == self.controller_name
     }

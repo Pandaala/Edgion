@@ -12,6 +12,8 @@ use edgion_resources::resources::edgion_plugins::{AccessDecision, DefaultAction}
 pub enum StreamPluginResult {
     /// Allow the connection to proceed
     Allow,
+    /// Allowed after skipping a deny list. A later denial supersedes this warning.
+    AllowWithIpListWarning(IpListUnavailable),
     /// Deny with a borrowed fixed reason or an owned dynamic reason.
     Deny(Cow<'static, str>),
     /// Deny because a live IP list could not be read. Safe for connection logs.
@@ -54,7 +56,9 @@ pub(crate) fn access_decision_to_stream_result(
     on_deny: impl FnOnce(),
 ) -> StreamPluginResult {
     match outcome.decision {
-        AccessDecision::AllowByGroup(_) => StreamPluginResult::Allow,
+        AccessDecision::AllowByGroup(_) | AccessDecision::Default(DefaultAction::Allow) => outcome
+            .unavailable
+            .map_or(StreamPluginResult::Allow, StreamPluginResult::AllowWithIpListWarning),
         AccessDecision::DenyByGroup(g) => {
             on_deny();
             StreamPluginResult::Deny(format!("ip:deny:group={}", g).into())
@@ -66,7 +70,6 @@ pub(crate) fn access_decision_to_stream_result(
                 None => StreamPluginResult::Deny("ip:deny:not-in-allow".into()),
             }
         }
-        AccessDecision::Default(DefaultAction::Allow) => StreamPluginResult::Allow,
         AccessDecision::Default(DefaultAction::Deny) => {
             on_deny();
             StreamPluginResult::Deny("ip:deny:default".into())

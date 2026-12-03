@@ -517,6 +517,47 @@ async fn early_global_generation_and_missing_reference_stay_pinned_and_deny() {
 }
 
 #[tokio::test]
+async fn gateway_request_id_initialization_signals_a_live_list_loss_after_first_preflight() {
+    use edgion_common::conf_sync::traits::ConfHandler;
+    use std::collections::{HashMap, HashSet};
+    let owner = serde_json::from_value(serde_json::json!({
+        "metadata":{"namespace":"early-id-test","name":"live-gate"},
+        "spec":{"upstreamResponseFilterPlugins":[{"type":"ResponseHeaderModifier","config":{"set":[]},
+            "conditions":{"run":{"allOf":[{"type":"remoteIpMatch","ipRefs":[{"name":"id-gate-list"}]}]}}}]}
+    }))
+    .unwrap();
+    let store = crate::plugins::http::PluginStore::new();
+    store.replace_all(HashMap::from([(
+        "early-id-test/live-gate".into(),
+        crate::plugins::http::compile_plugins(&owner),
+    )]));
+    let keys = ["early-id-test/live-gate"];
+    configure_owners(&store, &[], false, &keys);
+    let lists = crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store();
+    let key = "early-id-test/id-gate-list";
+    let list = serde_json::from_value(serde_json::json!({
+        "metadata":{"namespace":"early-id-test","name":"id-gate-list"},
+        "spec":{"data":{"type":"IpList","config":{"items":[]}}}
+    }))
+    .unwrap();
+    lists.insert_raw_for_test(key, Arc::new(list));
+    let mut session = session_from_request(b"OPTIONS / HTTP/1.1\r\nHost: test\r\n\r\n").await;
+    let mut ctx = EdgionHttpContext::default();
+    initialize_request_ids_with_publisher(&id_proxy(), &mut session, &mut ctx, store.publisher())
+        .await
+        .unwrap();
+    assert!(!ctx.plugin_terminated());
+    assert!(ctx.gateway_request_ids_initialized);
+    lists.partial_update(HashMap::new(), HashMap::new(), HashSet::from([key.to_owned()]));
+    assert!(initialize_gateway_request_ids(&mut session, &mut ctx).await.unwrap());
+    assert!(ctx
+        .diagnostics
+        .contains_error(edgion_resources::EdgionErrorCode::IpListUnavailable(
+            edgion_resources::diagnostic::IpListUnavailable::Missing
+        )));
+}
+
+#[tokio::test]
 async fn deferred_gateway_owner_pins_hits_and_misses_when_first_known() {
     let store = crate::plugins::http::PluginStore::new();
     store.replace_all(std::collections::HashMap::from([(
@@ -535,7 +576,7 @@ async fn deferred_gateway_owner_pins_hits_and_misses_when_first_known() {
     assert!(!session.req_header().headers.contains_key("x-gateway-first-id"));
     ctx.gateway_info = Some(id_gateway(&keys));
     capture_matched_scope(&mut ctx).unwrap();
-    initialize_gateway_request_ids(&mut session, &mut ctx).await.unwrap();
+    assert!(initialize_gateway_request_ids(&mut session, &mut ctx).await.unwrap());
     // gw-core-02: the missing Gateway target is pinned as a fail-closed
     // placeholder and denies the request.
     assert!(ctx.plugin_terminated());
@@ -823,7 +864,7 @@ async fn shared_listener_captures_owner_policy_before_owner_is_selected() {
     configure_owners(&store, &[], true, &keys);
     ctx.gateway_info = Some(id_gateway(&keys));
     capture_matched_scope(&mut ctx).unwrap();
-    initialize_gateway_request_ids(&mut session, &mut ctx).await.unwrap();
+    assert!(!initialize_gateway_request_ids(&mut session, &mut ctx).await.unwrap());
     assert!(session.req_header().headers.contains_key("x-pinned-id"));
     assert!(!session.req_header().headers.contains_key("x-new-id"));
     assert!(Arc::ptr_eq(
@@ -1002,8 +1043,8 @@ async fn retired_manager_identity_preserves_physical_listener_boundary() {
                 let response = response.response_written().unwrap();
                 if request_grpc {
                     assert_eq!(response.status, StatusCode::OK);
-                    assert_eq!(response.headers.get("grpc-status").unwrap(), "5");
-                    assert_eq!(ctx.request_info.grpc_status(), Some(5));
+                    assert_eq!(response.headers.get("grpc-status").unwrap(), "12");
+                    assert_eq!(ctx.request_info.grpc_status(), Some(12));
                 } else {
                     assert_eq!(response.status, StatusCode::NOT_FOUND);
                 }

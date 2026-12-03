@@ -304,8 +304,11 @@ pub(super) async fn run_tls_route_plugins(
             tls_runtime.run(&tls_ctx).await
         };
         let reason = match result {
-            StreamPluginResult::Allow => {
+            StreamPluginResult::Allow | StreamPluginResult::AllowWithIpListWarning(_) => {
                 ctx.push_log("tls route plugin allowed");
+                if let StreamPluginResult::AllowWithIpListWarning(reason) = result {
+                    ctx.push_log(reason.code());
+                }
                 return true;
             }
             StreamPluginResult::Deny(reason) => reason,

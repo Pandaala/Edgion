@@ -248,7 +248,7 @@ impl StreamPluginRuntime {
     pub async fn run(&self, ctx: &StreamContext) -> StreamPluginResult {
         for plugin in &self.plugins {
             match plugin.on_connection(ctx).await {
-                StreamPluginResult::Allow => continue,
+                StreamPluginResult::Allow | StreamPluginResult::AllowWithIpListWarning(_) => continue,
                 denied => return denied,
             }
         }

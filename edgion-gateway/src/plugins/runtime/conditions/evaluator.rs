@@ -54,10 +54,14 @@ impl MatchState {
 
     /// Keep the first live dependency failure even if another leaf only reports a generic unresolved reference.
     fn retain_uncertainty(&mut self, next: Self) {
-        match (*self, next) {
-            (Self::Unresolved(Some(_)), _) => {}
-            (_, Self::Unresolved(_)) | (Self::False, Self::IncompleteMiss(_)) => *self = next,
-            _ => {}
+        let replace = match next {
+            Self::Unresolved(Some(_)) => !matches!(self, Self::Unresolved(Some(_))),
+            Self::IncompleteMiss(_) => matches!(self, Self::False | Self::Unresolved(None)),
+            Self::Unresolved(None) => matches!(self, Self::True | Self::False),
+            Self::True | Self::False => false,
+        };
+        if replace {
+            *self = next;
         }
     }
 }
@@ -407,6 +411,25 @@ impl CompiledConditionSet {
         }
     }
 
+    fn ip_dependencies_available(&self, session: &dyn PluginSession) -> bool {
+        if !self.has_ip {
+            return true;
+        }
+        let available = |condition: &CompiledCondition| match &condition.predicate {
+            CompiledPredicate::Ip { refs, .. } => {
+                !condition.unresolved && refs.as_ref().is_some_and(|refs| refs.check(session).is_ok())
+            }
+            _ => true,
+        };
+        match &self.kind {
+            CompiledSetKind::AllOf(group) => group.predicates.iter().all(available),
+            CompiledSetKind::AnyOf(clauses) => clauses.iter().all(|clause| match clause {
+                CompiledAnyOfClause::Condition(condition) => available(condition),
+                CompiledAnyOfClause::AllOf(group) => group.predicates.iter().all(available),
+            }),
+        }
+    }
+
     pub(crate) fn requires_config_data_view(&self) -> bool {
         self.has_ip
     }
@@ -657,25 +680,10 @@ impl CompiledPluginConditions {
     }
 
     pub(crate) fn evaluate(&self, session: &dyn PluginSession) -> EvaluationResult {
-        self.evaluate_with_skip(session, |state| state == MatchState::True)
-    }
-
-    /// An unavailable IP skip predicate cannot authorize rendering an observation.
-    pub(crate) fn evaluate_dye(&self, session: &dyn PluginSession) -> EvaluationResult {
-        self.evaluate_with_skip(session, |state| {
-            matches!(state, MatchState::True | MatchState::Unresolved(Some(_)))
-        })
-    }
-
-    fn evaluate_with_skip(
-        &self,
-        session: &dyn PluginSession,
-        skip: impl FnOnce(MatchState) -> bool,
-    ) -> EvaluationResult {
         if self
             .skip
             .as_ref()
-            .is_some_and(|set| skip(set.evaluate(session, None, false).state))
+            .is_some_and(|set| set.evaluate(session, None, false).state == MatchState::True)
         {
             return EvaluationResult::Skip;
         }
@@ -687,6 +695,19 @@ impl CompiledPluginConditions {
             return EvaluationResult::Skip;
         }
         EvaluationResult::Run
+    }
+
+    /// Preflight this observation's IP dependencies before a boolean shortcut can mask one.
+    pub(crate) fn evaluate_dye(&self, session: &dyn PluginSession) -> EvaluationResult {
+        if [&self.skip, &self.run]
+            .into_iter()
+            .flatten()
+            .all(|set| set.ip_dependencies_available(session))
+        {
+            self.evaluate(session)
+        } else {
+            EvaluationResult::Skip
+        }
     }
 
     pub(crate) fn evaluate_detail<'a>(

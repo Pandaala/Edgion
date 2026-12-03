@@ -3502,6 +3502,12 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
         "newly constructible owner cannot preempt the running peer"
     );
     assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 1);
+    // The class worker coalesces A -> B -> A while the published A disappears.
+    let published = class_raw.get("pending").unwrap();
+    let mut intermediate = (*published).clone();
+    intermediate.spec.parameters_ref.as_mut().unwrap().name = "other".into();
+    class_raw.upsert("pending".into(), Arc::new(intermediate));
+    classes.on_event_key("pending".into()).await;
     config_raw.remove("missing");
     configs.on_event_key("missing".into()).await;
     let item = configs.workqueue().dequeue().await.unwrap();
@@ -3510,6 +3516,8 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
         .await;
     configs.workqueue().done(&item.key);
     assert!(configs.get("missing").is_none());
+    class_raw.upsert("pending".into(), published);
+    classes.on_event_key("pending".into()).await;
     drain_dependents().await;
     assert!(is_accepted("healthy"));
     assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 0);

@@ -28,6 +28,8 @@ metadata:
 
 同一注解适用于 `TCPRoute`、`TLSRoute`、`UDPRoute` 以及 Gateway 监听器级别，但不同协议的附件生命周期不同。在 `UDPRoute` 上，由于 UDP 没有 TLS 握手，只会在接纳新会话时执行连接上下文运行时（`spec.plugins`）。Gateway 级附件不覆盖 UDP 监听器，因为 UDP 监听器不使用 Pingora `Service` 或监听器 `ConnectionFilter`；要保护 UDP 会话接入，应把资源直接附加到 `UDPRoute`。TLSRoute 只执行 `spec.tlsRoutePlugins`；引用非空的 Stage-1-only 资源会拒绝连接。详见 [TLSRoute 阶段契约](../../dev-guide/stream-plugin-development.md#tlsroute-阶段契约)。
 
+TLSRoute 在终止和透传两种模式下都会在放行连接的日志中记录首个不可用拒绝列表的原因。如果后续插件拒绝连接，日志记录最终的拒绝原因。
+
 ## 支持的插件
 
 | 类型 | 配置对象 | 说明 |

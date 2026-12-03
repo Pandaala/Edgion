@@ -207,6 +207,13 @@ pub struct PluginRuntime {
     invalid_early_request_id: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum EarlyRequestIdOutcome {
+    Continue,
+    Terminated,
+    InvalidAttachment,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RequestIdPhase {
     Normal,
@@ -3257,13 +3264,21 @@ impl PluginRuntime {
             .await;
     }
 
-    pub(crate) async fn run_early_request_ids(&self, s: &mut Session, ctx: &mut EdgionHttpContext) -> bool {
+    pub(crate) async fn run_early_request_ids(
+        &self,
+        s: &mut Session,
+        ctx: &mut EdgionHttpContext,
+    ) -> EarlyRequestIdOutcome {
         if self.invalid_early_request_id || (self.has_request_id && !self.invalid_plugins.is_empty()) {
-            return false;
+            return EarlyRequestIdOutcome::InvalidAttachment;
         }
         self.run_request_plugins_impl(&self.request_plugins, s, ctx, false, RequestIdPhase::Early, None)
             .await;
-        !ctx.plugin_terminated()
+        if ctx.plugin_terminated() {
+            EarlyRequestIdOutcome::Terminated
+        } else {
+            EarlyRequestIdOutcome::Continue
+        }
     }
 
     pub(crate) async fn run_request_plugins_after_early_ids(&self, s: &mut Session, ctx: &mut EdgionHttpContext) {

@@ -46,6 +46,8 @@ Pingora's `Service` or listener `ConnectionFilter`; attach the resource directly
 to `UDPRoute` instead. TLSRoute executes only `spec.tlsRoutePlugins`; a nonempty
 Stage-1-only resource fails closed. See the [TLSRoute stage contract](../../dev-guide/stream-plugin-development.md#tlsroute-stage-contract).
 
+In both TLSRoute modes, an admitted connection records the first unavailable deny-list reason in its connection log. If a later plugin rejects the connection, the log records that denial.
+
 ## Supported plugins
 
 | Type | Config object | Description |

@@ -29,7 +29,7 @@ pub use dye_plan::{CompiledDyePlan, CompiledDyeRule};
 pub use gateway_api_filters::RequestHeaderModifierFilter;
 pub use log::{EdgionPluginsLog, PluginLog, StageLogs};
 pub use plugin_runtime::PluginRuntime;
-pub(crate) use plugin_runtime::{InvalidUpdatePolicy, WafCandidate};
+pub(crate) use plugin_runtime::{EarlyRequestIdOutcome, InvalidUpdatePolicy, WafCandidate};
 pub(crate) use prepared_header::PreparedHeader;
 pub use session_adapter::PingoraSessionAdapter;
 pub use traits::{

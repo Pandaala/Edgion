@@ -801,6 +801,33 @@ async fn only_a_denied_incomplete_ip_union_reports_the_bounded_cause() {
     }
 }
 
+#[tokio::test]
+async fn supplemental_any_of_retains_missing_ip_reason_with_an_unresolved_secret() {
+    use serde_json::json;
+    let ip = json!({"type":"directPeerIpMatch","ipRefs":[{"name":"missing"}]});
+    let secret = json!({"type":"secretMatch","key":{"type":"header","name":"X-Auth"},
+                        "secretRef":{"name":"missing"},"secretKey":"token"});
+    for leaves in [[&ip, &secret], [&secret, &ip]] {
+        let config = serde_json::from_value(json!({
+            "defaultProfile":"main","profiles":{"main":{"requiredRuleGroups":[{
+                "name":"g","anyOfRules":[{"name":"peer","type":"directPeerIp","config":{
+                    "ipRefs":[{"name":"all-networks"}],"conditions":{"anyOf":leaves}
+                }}]
+            }]}}
+        }))
+        .unwrap();
+        let plugin = RequestAccessPolicy::create(&config, "default", None);
+        let mut session = ip_session();
+        session.expect_direct_peer_ip().return_const("192.0.2.10".to_string());
+        let mut log = PluginLog::new("RequestAccessPolicy");
+        assert!(matches!(
+            plugin.run_request(&mut session, &mut log).await,
+            PluginRunningResult::ErrResponse { status: 403, .. }
+        ));
+        assert!(log.contains("IpListMissing"));
+    }
+}
+
 // Build the same effective owning sidecars as Controller expansion before binding.
 impl RequestAccessPolicy {
     pub(crate) fn create(

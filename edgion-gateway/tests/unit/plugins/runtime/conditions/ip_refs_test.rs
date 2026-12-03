@@ -318,6 +318,40 @@ fn missing_skip_only_dye_list_suppresses_the_observation_until_recovery() {
 }
 
 #[test]
+fn dye_requires_its_ip_lists_even_when_another_leaf_decides_the_set() {
+    use crate::plugins::runtime::conditions::{CompiledPluginConditions, EvaluationResult};
+    let ip = json!({"type":"remoteIpMatch","ipRefs":[{"name":"networks"}]});
+    for (action, operator, negate) in [("skip", "allOf", false), ("run", "anyOf", true)] {
+        let header = json!({"type":"keyExist","key":{"type":"header","name":"X-Marker"},"negate":negate});
+        for leaves in [[&header, &ip], [&ip, &header]] {
+            let owner: EdgionPlugins = serde_json::from_value(json!({
+                "metadata":{"name":"dye","namespace":"default"},"spec":{"requestPlugins":[{
+                    "type":"Mock","config":{"status":200},"dye":{"response":[{"name":"X-Source",
+                        "conditions":{(action):{(operator):leaves}}
+                    }]}
+                }]}
+            }))
+            .unwrap();
+            let compiler = IpConditionCompiler::new(&owner).unwrap();
+            let rule = &owner.spec.request_plugins.as_ref().unwrap()[0]
+                .dye
+                .as_ref()
+                .unwrap()
+                .response[0];
+            let conditions = CompiledPluginConditions::with_ip(rule.conditions.as_ref().unwrap(), Some(&compiler));
+            let store = EdgionConfigDataStore::new();
+            for expected in [EvaluationResult::Skip, EvaluationResult::Run] {
+                let mut session = session(&store);
+                session.expect_remote_ip().return_const("198.51.100.7".to_string());
+                session.expect_request_header_map().return_const(http::HeaderMap::new());
+                assert_eq!(conditions.evaluate_dye(&session), expected);
+                publish(&store, "default", "192.0.2.0/24", "Namespace");
+            }
+        }
+    }
+}
+
+#[test]
 fn generic_unresolved_sibling_cannot_hide_a_missing_dye_ip_dependency() {
     use crate::plugins::runtime::conditions::{CompiledPluginConditions, EvaluationResult};
     let ip = json!({"type":"remoteIpMatch","ipRefs":[{"name":"missing"}]});
