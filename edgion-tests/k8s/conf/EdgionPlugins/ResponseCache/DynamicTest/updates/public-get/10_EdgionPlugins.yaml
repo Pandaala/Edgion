@@ -1,0 +1,11 @@
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: response-cache-dynamic
+  namespace: edgion-default
+spec:
+  requestPlugins:
+    - type: ResponseCache
+      config:
+        maxTtl: 60s
+        sharePublicGet: true

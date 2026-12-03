@@ -46,6 +46,7 @@ Gateway 对经过该资源的请求返回 HTTP 500，包括热更新为非法值
 | [graphql-rate-limit.md](graphql-rate-limit.md) | 静态 SDL 查询成本与 Redis 预算限流 |
 | [graphql-guard.md](graphql-guard.md) | 独立的查询形状、introspection 防护与可选 SDL 成本阈值 |
 | [graphql-safelist.md](graphql-safelist.md) | GraphQL 完整文档白名单 |
+| [response-cache.md](response-cache.md) | 由业务路由启用的响应缓存与匿名公开 GET 共享 |
 | [header-cert-auth.md](header-cert-auth.md) | 请求头/证书认证 |
 | [hmac-auth.md](hmac-auth.md) | HMAC 签名验证 |
 | [ip-restriction.md](ip-restriction.md) | IP 黑白名单 |

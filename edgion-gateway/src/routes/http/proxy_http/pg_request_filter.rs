@@ -680,7 +680,12 @@ pub(super) async fn run_route_request_plugins(session: &mut Session, ctx: &mut E
             return;
         }
     }
+    ctx.response_cache_route_stage = ctx.route_unit.is_some()
+        && ctx.grpc_route_unit.is_none()
+        && ctx.delegated.is_none()
+        && !ctx.is_grpc_route_matched;
     leaf.run_request_plugins(session, ctx).await;
+    ctx.response_cache_route_stage = false;
 }
 
 fn unit_has_native_cors(unit: &crate::routes::http::HttpRouteRuleUnit) -> bool {

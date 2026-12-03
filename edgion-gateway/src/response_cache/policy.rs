@@ -66,37 +66,40 @@ fn ows(value: &[u8]) -> &[u8] {
     value.trim_ascii_start().trim_ascii_end()
 }
 
-/// Recognize only the reviewed two-directive contract, never a general HTTP parser.
-pub(super) fn public_max_age(value: &[u8]) -> Option<Duration> {
-    if value.iter().any(|b| matches!(b, b'\r' | b'\n' | b'\x0b' | b'\x0c')) {
+/// Both profiles require explicit public freshness. Only anonymous shared GET
+/// admits an additional shared-cache lifetime.
+fn public_max_age(value: &[u8], public_get: bool) -> Option<Duration> {
+    if value.len() > MAX_METADATA || value.iter().any(|b| matches!(b, b'\r' | b'\n' | b'\x0b' | b'\x0c')) {
         return None;
     }
-    let mut directives = value.split(|b| *b == b',');
-    let first = ows(directives.next()?);
-    let second = ows(directives.next()?);
-    if directives.next().is_some() {
-        return None;
+    let mut public = false;
+    let mut max_age = None;
+    let mut shared_age = None;
+    for directive in value.split(|b| *b == b',').map(ows) {
+        if directive.eq_ignore_ascii_case(b"public") && !public {
+            public = true;
+            continue;
+        }
+        let mut pair = directive.splitn(2, |b| *b == b'=');
+        let name = ows(pair.next()?);
+        let seconds = decimal(ows(pair.next()?))?;
+        if name.eq_ignore_ascii_case(b"max-age") && max_age.is_none() {
+            max_age = Some(seconds);
+        } else if public_get && name.eq_ignore_ascii_case(b"s-maxage") && shared_age.is_none() {
+            shared_age = Some(seconds);
+        } else {
+            return None;
+        }
     }
-    let age = if first.eq_ignore_ascii_case(b"public") {
-        second
-    } else if second.eq_ignore_ascii_case(b"public") {
-        first
-    } else {
-        return None;
-    };
-    let position = age.iter().position(|b| *b == b'=')?;
-    if !ows(&age[..position]).eq_ignore_ascii_case(b"max-age") {
-        return None;
-    }
-    let seconds = decimal(ows(&age[position + 1..]))?;
-    (seconds != 0).then(|| Duration::from_secs(seconds))
+    let seconds = shared_age.or(max_age)?;
+    (public && seconds != 0).then(|| Duration::from_secs(seconds))
 }
 
-pub(super) fn supported_headers(response: &ResponseHeader) -> bool {
-    supported_header_lifetime(response).is_some()
+pub(super) fn supported_headers(response: &ResponseHeader, public_get: bool) -> bool {
+    supported_header_lifetime(response, public_get).is_some()
 }
 
-fn supported_header_lifetime(response: &ResponseHeader) -> Option<Duration> {
+fn supported_header_lifetime(response: &ResponseHeader, public_get: bool) -> Option<Duration> {
     if !(response.status.as_u16() == 200
         && response.headers.len() <= MAX_FIELDS
         && [
@@ -118,7 +121,7 @@ fn supported_header_lifetime(response: &ResponseHeader) -> Option<Duration> {
     {
         return None;
     }
-    singleton(&response.headers, "cache-control").and_then(public_max_age)
+    public_max_age(singleton(&response.headers, "cache-control")?, public_get)
 }
 
 struct ParsedOriginHeaders {
@@ -127,8 +130,8 @@ struct ParsedOriginHeaders {
     age: u64,
 }
 
-fn parse_origin_headers(response: &ResponseHeader) -> Option<ParsedOriginHeaders> {
-    let lifetime = supported_header_lifetime(response)?;
+fn parse_origin_headers(response: &ResponseHeader, public_get: bool) -> Option<ParsedOriginHeaders> {
+    let lifetime = supported_header_lifetime(response, public_get)?;
     let date = httpdate::parse_http_date(std::str::from_utf8(singleton(&response.headers, "date")?).ok()?).ok()?;
     let mut ages = response.headers.get_all("age").iter();
     let age = match ages.next() {
@@ -144,8 +147,8 @@ fn parse_origin_headers(response: &ResponseHeader) -> Option<ParsedOriginHeaders
 }
 
 /// Revalidate stored origin metadata without recalculating its captured freshness.
-pub(super) fn valid_origin_headers(response: &ResponseHeader) -> bool {
-    parse_origin_headers(response).is_some()
+pub(super) fn valid_origin_headers(response: &ResponseHeader, public_get: bool) -> bool {
+    parse_origin_headers(response, public_get).is_some()
 }
 
 impl Freshness {
@@ -155,8 +158,9 @@ impl Freshness {
         header_at: Instant,
         received_wall: SystemTime,
         max_ttl: Duration,
+        public_get: bool,
     ) -> Option<Self> {
-        let ParsedOriginHeaders { lifetime, date, age } = parse_origin_headers(response)?;
+        let ParsedOriginHeaders { lifetime, date, age } = parse_origin_headers(response, public_get)?;
         let lifetime = lifetime.min(max_ttl);
         let apparent_age = received_wall.duration_since(date).unwrap_or(Duration::ZERO);
         let corrected_age = Duration::from_secs(age).checked_add(header_at.saturating_duration_since(request_at))?;

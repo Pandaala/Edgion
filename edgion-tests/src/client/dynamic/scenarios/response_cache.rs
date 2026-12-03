@@ -20,6 +20,12 @@ fn body_filter() -> Box<dyn TestSuite> {
 fn target() -> Box<dyn TestSuite> {
     Box::new(ResponseCacheDynamicSuite { phase: "target" })
 }
+fn public_get() -> Box<dyn TestSuite> {
+    Box::new(ResponseCacheDynamicSuite { phase: "public-get" })
+}
+fn detached() -> Box<dyn TestSuite> {
+    Box::new(ResponseCacheDynamicSuite { phase: "detached" })
+}
 fn deleted() -> Box<dyn TestSuite> {
     Box::new(ResponseCacheDynamicSuite { phase: "deleted" })
 }
@@ -45,6 +51,14 @@ static PHASES: &[PhaseSuite] = &[
         factory: target,
     },
     PhaseSuite {
+        name: "public-get",
+        factory: public_get,
+    },
+    PhaseSuite {
+        name: "detached",
+        factory: detached,
+    },
+    PhaseSuite {
         name: "deleted",
         factory: deleted,
     },
@@ -65,6 +79,10 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
         ctx.assert_phase(SCENARIO, "reenabled").await?;
         ctx.apply_dir("updates/target").await?;
         ctx.assert_phase(SCENARIO, "target").await?;
+        ctx.apply_dir("updates/public-get").await?;
+        ctx.assert_phase(SCENARIO, "public-get").await?;
+        ctx.apply_dir("updates/detach").await?;
+        ctx.assert_phase(SCENARIO, "detached").await?;
         ctx.delete_resources("delete/resources_to_delete.txt").await?;
         ctx.wait_phase(SCENARIO, "deleted", Duration::from_secs(20)).await?;
         Ok(())

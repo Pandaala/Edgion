@@ -2092,6 +2092,10 @@ pub struct EdgionHttpContext {
     /// Optional bounded cache owner; absent until explicit request policy admission.
     pub(crate) response_cache: Option<Box<crate::response_cache::RequestState>>,
     pub(crate) response_cache_bypassed: bool,
+    /// Only the matched, non-delegated HTTP rule may nominate a cache policy.
+    pub(crate) response_cache_route_stage: bool,
+    /// First observation of the raw request, before modules and request plugins.
+    pub(crate) public_cache_ingress: Option<bool>,
     pub(crate) response_cache_graphql_proof: std::sync::OnceLock<crate::response_cache::GraphqlProof>,
     /// One immutable EGC generation captured at the start of this request.
     pub(crate) egc: Arc<crate::config::ResolvedGatewayConfig>,
@@ -2594,6 +2598,10 @@ impl EdgionHttpContext {
     /// None means not captured; an absent listener is pinned as the cold empty view.
     pub(crate) fn listener_publication(&self) -> Option<&Arc<crate::plugins::publication::HttpListenerPublication>> {
         self.plugin_execution.publication.as_ref()
+    }
+
+    pub(crate) fn public_cache_anonymous_get(&self) -> bool {
+        self.public_cache_ingress == Some(true)
     }
 
     pub(crate) fn capture_listener_publication(
@@ -3307,6 +3315,8 @@ impl EdgionHttpContext {
             egc,
             response_cache: None,
             response_cache_bypassed: false,
+            response_cache_route_stage: false,
+            public_cache_ingress: None,
             response_cache_graphql_proof: std::sync::OnceLock::new(),
             downstream_keepalive_initialized: false,
             start_time: Instant::now(),

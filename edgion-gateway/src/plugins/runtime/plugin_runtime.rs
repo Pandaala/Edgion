@@ -353,7 +353,7 @@ impl PluginRuntime {
             cache_capabilities: if failed || !errors.is_empty() {
                 super::entry_bundle::CacheCapabilities {
                     safe: false,
-                    credential_headers: Vec::new(),
+                    ..Default::default()
                 }
             } else {
                 self.cache_capabilities
@@ -3098,10 +3098,6 @@ impl PluginRuntime {
         self.cache_identity
     }
 
-    pub(crate) fn cache_capabilities(&self) -> &super::entry_bundle::CacheCapabilities {
-        &self.cache_capabilities
-    }
-
     pub(crate) fn cache_safe(&self) -> bool {
         self.cache_identity != 0
             && self.cache_capabilities.safe
@@ -3114,6 +3110,10 @@ impl PluginRuntime {
             && !self.has_upstream_jump_plugin
             && !self.has_grpc_transcoder
             && !self.has_graphql_operation_router
+    }
+
+    pub(crate) fn permits_cache_request(&self, headers: &http::HeaderMap, public_get: bool) -> bool {
+        self.cache_safe() && self.cache_capabilities.permits_request(headers, public_get)
     }
 
     pub(crate) fn requires_complete_request_body(&self) -> bool {

@@ -6,8 +6,9 @@
 
 ## Quick start
 
-The origin must return an explicit `Cache-Control: public, max-age=...` response
-with valid freshness metadata. Add the plugin to a route with one Service backend:
+The origin must return an explicitly public response with valid freshness
+metadata. Attach the plugin to the HTTPRoute rule for the intended endpoint,
+with one Service backend. Global and Gateway attachments do not enable caching.
 
 ```yaml
 apiVersion: edgion.io/v1
@@ -61,12 +62,14 @@ The origin handles range and conditional request semantics.
 | --- | --- | --- | --- |
 | `maxTtl` | Duration | `60s` | Upper freshness limit; positive and at most 24 hours. Origin freshness may shorten it. |
 | `graphqlQueries` | Boolean | `false` | Permit validated finite POST GraphQL queries using the final raw body identity. |
-| `vary` | Header KeyGet list | `[]` | At most 16 non-sensitive header selectors; also represents absent values for origin Vary. |
+| `sharePublicGet` | Boolean | `false` | Allow anonymous clients on this rule to share an explicitly public GET representation across client addresses. |
+| `vary` | Header KeyGet list | `[]` | Up to 16 explicit, non-sensitive header names. Missing header values are supported. A wildcard is invalid. |
 
 Unknown configuration fields reject validation. Physical process limits belong
 to the Gateway's local `response_cache` configuration, rather than this plugin.
 Defaults retain at most 64 entries with 1 MiB bodies, 16 KiB metadata, 16 MiB
-concurrent pending fills and 128 MiB total cache ownership. Admission refusal
+concurrent pending fills and 128 MiB total cache ownership. These defaults are
+also the current physical maxima for each Gateway process. Admission refusal
 continues ordinary origin forwarding.
 
 ## Common configuration scenarios
@@ -93,7 +96,9 @@ spec:
 
 The following policy supports an origin `Vary: x-public-language`, including the
 absence of that header. Effective end-to-end headers already distinguish values;
-the selector explicitly represents absence. Unsupported Vary values bypass cache.
+the selector explicitly represents absence. With `sharePublicGet: true`, only
+declared header dimensions participate in variation. Unsupported Vary values
+bypass cache.
 
 ```yaml
 apiVersion: edgion.io/v1
@@ -110,6 +115,46 @@ spec:
           - type: header
             name: x-public-language
 ```
+
+### Share a public catalog across clients
+
+Attach this entry only to the catalog rule. The business must guarantee that
+every anonymous caller for the same target and declared header values receives
+the same origin representation. Include every header used for negotiation. If
+prices depend on client IP, an undeclared experiment or a proprietary session
+token, keep address-sensitive caching or attach the plugin to a narrower rule.
+
+```yaml
+requestPlugins:
+  - type: ResponseCache
+    config:
+      sharePublicGet: true
+      maxTtl: 60s
+      vary:
+        - type: header
+          name: Accept-Language
+```
+
+The origin must send one valid `Date` field and one `Cache-Control` field
+containing `public` and either or both of `max-age` and `s-maxage`. Each
+directive may appear once. Additional directives or an `Expires` field bypass storage.
+
+For example, an origin responding with `Cache-Control: public, max-age=10,
+s-maxage=30` and `Vary: Accept-Language` can supply the same English catalog
+to different anonymous clients for up to 30 seconds, subject to its current age.
+The shared lifetime takes precedence over max-age, including when it is zero.
+Another language, a different query, or a sibling rule cannot use that entry.
+Missing, empty and repeated header values remain distinct. A wildcard or an
+undeclared Vary bypasses storage. X-Forwarded-For and the configured RemoteIp
+header cannot be used for public variation because the proxy writes them later.
+
+Requests with credentials and routes running authentication or opaque DSL
+plugins bypass public GET sharing. TLS connections configured for required or
+optional client certificates also bypass sharing. Each eligible
+request still passes current access and quota checks. Only completed finite
+200 responses with supported public freshness enter the cache. Omitting
+`sharePublicGet` keeps address-sensitive GET behavior. The option does not
+change the identity of validated GraphQL POSTs.
 
 ### Validated GraphQL queries
 

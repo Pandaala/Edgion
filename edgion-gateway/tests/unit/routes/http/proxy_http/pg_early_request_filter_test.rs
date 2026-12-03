@@ -40,6 +40,65 @@ async fn session_from_request_with_grpc_web(raw_request: &[u8]) -> Session {
     session
 }
 
+#[tokio::test]
+async fn response_cache_public_get_raw_admission_needs_a_bodyless_anonymous_request() {
+    let mut clean = session_from_request(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n").await;
+    assert!(raw_public_get(&mut clean, false));
+    assert!(!raw_public_get(&mut clean, true), "HTTPS requires handshake evidence");
+    for request in [
+        "POST / HTTP/1.1\r\nHost: test\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\nx",
+        "GET / HTTP/1.1\r\nHost: test\r\nX-Auth-Token: credential\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: test\r\nIf-None-Match: *\r\n\r\n",
+    ] {
+        let mut session = session_from_request(request.as_bytes()).await;
+        assert!(!raw_public_get(&mut session, false));
+    }
+}
+
+#[tokio::test]
+async fn response_cache_public_get_early_reentry_preserves_ineligible_ingress() {
+    let store = crate::plugins::http::PluginStore::new();
+    configure_owners(&store, &[], false, &[]);
+    let proxy = id_proxy();
+    let scope = store.publisher().snapshot().gateway("early-id-test/gateway").unwrap();
+    let mut view = crate::plugins::publication::HttpListenerPublication::fixture_for_scope(scope);
+    Arc::get_mut(&mut view).unwrap().has_public_get_route = true;
+    let mut ctx = EdgionHttpContext::new();
+    ctx.capture_listener_publication(view);
+    let mut session = session_from_request(b"GET / HTTP/1.1\r\nHost: test\r\nCookie: session=1\r\n\r\n").await;
+    early_request_filter(&proxy, &mut session, &mut ctx).await.unwrap();
+    assert_eq!(ctx.public_cache_ingress, Some(false));
+    session.req_header_mut().remove_header(&http::header::COOKIE);
+    early_request_filter(&proxy, &mut session, &mut ctx).await.unwrap();
+    assert_eq!(ctx.public_cache_ingress, Some(false));
+}
+
+#[test]
+fn response_cache_public_get_tls_requires_completed_non_mtls_handshake() {
+    let mut meta = crate::TlsConnMeta {
+        ts: 0,
+        start_at: std::time::Instant::now(),
+        handshake_complete_time: None,
+        port: Some(443),
+        tls_id: None,
+        sni: None,
+        log: None,
+        matched: None,
+        err_log: None,
+        client_cert_info: None,
+        is_mtls: false,
+    };
+    assert!(!anonymous_tls(&meta));
+    meta.handshake_complete_time = Some(0);
+    assert!(anonymous_tls(&meta));
+    meta.is_mtls = true;
+    assert!(
+        !anonymous_tls(&meta),
+        "certificate exposure is optional on an mTLS connection"
+    );
+}
+
 async fn normal_listener_wire_request_count(request_limit: u32, request_cap: usize) -> (usize, String) {
     use pingora_proxy::ProxyHttp;
 

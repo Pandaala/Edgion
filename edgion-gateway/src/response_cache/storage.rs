@@ -69,7 +69,7 @@ pub(crate) fn nominate(
     store: &Arc<Store>,
 ) -> crate::plugins::runtime::traits::session::ResponseCacheIntentAdmission {
     use crate::plugins::runtime::traits::session::ResponseCacheIntentAdmission as Admission;
-    if !ctx.request_info.in_request_body_stage || ctx.response_cache_bypassed {
+    if !ctx.response_cache_route_stage || !ctx.request_info.in_request_body_stage || ctx.response_cache_bypassed {
         return Admission::Bypassed;
     }
     if let Some(state) = &ctx.response_cache {
@@ -98,6 +98,7 @@ pub(crate) fn nominate(
         epoch: Arc::clone(epoch),
         key: [0; 32],
         key_ready: false,
+        public_get: false,
         header_certificate: None,
         intent: Some(Arc::clone(policy)),
         max_ttl: policy.max_ttl,
@@ -306,6 +307,7 @@ pub(super) struct Entry {
     arena: Vec<u8>,
     metadata: Vec<u8>,
     pub(super) freshness: Freshness,
+    public_get: bool,
     vary: super::key::VaryCertificate,
     _lease: Lease,
 }
@@ -330,7 +332,7 @@ impl Entry {
         }
         // Stored fields must still form the raw public-origin contract. A
         // syntactically valid HeaderMap alone does not establish integrity.
-        if !policy::valid_origin_headers(&header) {
+        if !policy::valid_origin_headers(&header, self.public_get) {
             return None;
         }
         Some(header)
@@ -350,7 +352,7 @@ impl Entry {
                 }
             }
         }
-        policy::supported_headers(header)
+        policy::supported_headers(header, self.public_get)
             && names.into_iter().zip(stored).all(|(name, expected)| {
                 let mut actual = header.headers.get_all(name).iter();
                 let first = actual.next().map(|value| value.as_bytes());
@@ -435,13 +437,14 @@ impl Pending {
         request_at: Instant,
         max_ttl: Duration,
         certificate: Option<&super::key::HeaderCertificate>,
+        public_get: bool,
     ) -> Option<Self> {
         let vary = super::key::VaryCertificate::parse(&header.headers)?;
         if certificate.map_or(!vary.is_empty(), |certificate| !certificate.permits(&vary)) {
             return None;
         }
         let now = Instant::now();
-        let freshness = Freshness::from_headers(header, request_at, now, SystemTime::now(), max_ttl)?;
+        let freshness = Freshness::from_headers(header, request_at, now, SystemTime::now(), max_ttl, public_get)?;
         freshness.remaining(now)?;
         let mut size = 0usize;
         for (name, value) in &header.headers {
@@ -479,6 +482,7 @@ impl Pending {
                 arena,
                 metadata,
                 freshness,
+                public_get,
                 vary,
                 _lease: lease,
             },
@@ -508,6 +512,7 @@ pub(crate) struct RequestState {
     max_ttl: Duration,
     intent: Option<Arc<crate::plugins::http::response_cache::ResponseCachePolicy>>,
     key_ready: bool,
+    public_get: bool,
     header_certificate: Option<super::key::HeaderCertificate>,
     expected_origin: Option<super::key::OriginStamp>,
     expected_authority: Option<[u8; 32]>,
@@ -526,7 +531,18 @@ fn frame_request_target(
     key: &mut super::key::Builder,
     header: &pingora_http::RequestHeader,
     ctx: &crate::EdgionHttpContext,
+    public_get: bool,
 ) -> Option<()> {
+    if public_get {
+        // Pingora may preserve a wire target that differs from the logical
+        // route or a deferred query rewrite. Partition both representations.
+        if !header.raw_path_is_utf8() {
+            return None;
+        }
+        key.frame(header.uri.scheme_str().unwrap_or("").as_bytes())?;
+        key.frame(header.raw_path())?;
+        key.number(u64::from(ctx.query().is_some()))?;
+    }
     key.frame(header.method.as_str().as_bytes())?;
     key.frame(ctx.path().as_bytes())?;
     key.frame(ctx.query().unwrap_or("").as_bytes())
@@ -546,10 +562,17 @@ impl RequestState {
         if self.key_ready {
             return Some(());
         }
-        if !super::policy::request_is_eligible(&session.req_header().headers) {
+        let policy = self.intent.as_ref()?;
+        let public_get = policy.share_public_get && session.req_header().method == http::Method::GET;
+        let headers = &session.req_header().headers;
+        let eligible = if public_get {
+            ctx.public_cache_anonymous_get() && super::public_get_headers_eligible(headers)
+        } else {
+            super::policy::request_is_eligible(headers)
+        };
+        if !eligible {
             return None;
         }
-        let policy = self.intent.as_ref()?;
         if !self.epoch.active.load(Ordering::Acquire) || self.origin_invalid {
             return None;
         }
@@ -621,6 +644,16 @@ impl RequestState {
             return None;
         }
         let mut key = Builder::new();
+        key.number(u64::from(public_get))?;
+        // Conditional entries on the same rule can select different freshness limits.
+        key.number(u64::try_from(policy.max_ttl.as_millis()).ok()?)?;
+        if public_get {
+            let listener = ctx.listener_publication()?.index.listener_key.as_ref()?;
+            let gateway = ctx.gateway_info.as_ref()?;
+            key.frame(listener.as_ref().as_bytes())?;
+            key.frame(gateway.gateway_key().as_bytes())?;
+            key.frame(gateway.listener_name.as_deref()?.as_bytes())?;
+        }
         key.number(u64::from(authority.is_some()))?;
         if let Some(authority) = authority.as_ref() {
             key.frame(authority.as_bytes())?;
@@ -631,36 +664,24 @@ impl RequestState {
         for group in [global.as_deref(), gateway.as_deref()] {
             key.number(group.map_or(0, |group| group.len()) as u64)?;
             for runtime in group.into_iter().flatten() {
-                if !runtime.cache_safe() {
+                if !runtime.permits_cache_request(&session.req_header().headers, public_get) {
                     return None;
-                }
-                for header in &runtime.cache_capabilities().credential_headers {
-                    if session.req_header().headers.contains_key(header) {
-                        return None;
-                    }
                 }
                 key.number(runtime.cache_identity())?;
             }
         }
-        if !route.plugin_runtime.cache_safe() {
+        if !route
+            .plugin_runtime
+            .permits_cache_request(&session.req_header().headers, public_get)
+        {
             return None;
-        }
-        for header in &route.plugin_runtime.cache_capabilities().credential_headers {
-            if session.req_header().headers.contains_key(header) {
-                return None;
-            }
         }
         key.number(route.plugin_runtime.cache_identity())?;
         key.number(refs.as_ref().map_or(0, |refs| refs.len()) as u64)?;
         for runtime in refs.as_deref().into_iter().flatten() {
             let runtime = runtime.as_ref()?;
-            if !runtime.cache_safe() {
+            if !runtime.permits_cache_request(&session.req_header().headers, public_get) {
                 return None;
-            }
-            for header in &runtime.cache_capabilities().credential_headers {
-                if session.req_header().headers.contains_key(header) {
-                    return None;
-                }
             }
             key.number(runtime.cache_identity())?;
         }
@@ -668,7 +689,7 @@ impl RequestState {
             return None;
         }
         let header = session.req_header();
-        frame_request_target(&mut key, header, ctx)?;
+        frame_request_target(&mut key, header, ctx, public_get)?;
         let mut hosts = header.headers.get_all("host").iter();
         let host = hosts.next();
         if hosts.next().is_some() {
@@ -687,15 +708,19 @@ impl RequestState {
                 .map_or("", |authority| authority.as_str())
                 .as_bytes(),
         )?;
-        key.frame(ctx.request_info.remote_ip.as_bytes())?;
-        key.frame(ctx.request_info.downstream_peer_ip.as_bytes())?;
-        key.frame(ctx.request_info.x_forwarded_for.as_deref().unwrap_or("").as_bytes())?;
-        key.frame(ctx.egc.remote_ip_header.as_str().as_bytes())?;
-        let header_certificate = key.headers(
-            &header.headers,
-            &ctx.request_info.trace_id,
-            edgion_common::test_mode::is_integration_testing_mode(),
-        )?;
+        let header_certificate = if public_get {
+            super::key::HeaderCertificate::default()
+        } else {
+            key.frame(ctx.request_info.remote_ip.as_bytes())?;
+            key.frame(ctx.request_info.downstream_peer_ip.as_bytes())?;
+            key.frame(ctx.request_info.x_forwarded_for.as_deref().unwrap_or("").as_bytes())?;
+            key.frame(ctx.egc.remote_ip_header.as_str().as_bytes())?;
+            key.headers(
+                &header.headers,
+                &ctx.request_info.trace_id,
+                edgion_common::test_mode::is_integration_testing_mode(),
+            )?
+        };
         // The bounded header-name owner lives in its already admitted Box,
         // never in an ordinary request's suspended async future.
         self.header_certificate = Some(header_certificate);
@@ -746,7 +771,7 @@ impl RequestState {
                 key.frame(&profile)?;
             }
         }
-        if !policy.vary.is_empty() {
+        if public_get || !policy.vary.is_empty() {
             let exclusions = Exclusions::parse(
                 &session.req_header().headers,
                 &ctx.request_info.trace_id,
@@ -756,21 +781,26 @@ impl RequestState {
                 let edgion_resources::common::KeyGet::Header { name } = source else {
                     return None;
                 };
-                if exclusions.contains(name) {
+                if exclusions.contains(name)
+                    || (public_get && (name == "x-forwarded-for" || name == ctx.egc.remote_ip_header.as_str()))
+                {
                     return None;
                 }
                 key.frame(name.as_bytes())?;
                 self.header_certificate.as_mut()?.add(name)?;
-                let value = session
-                    .req_header()
-                    .headers
-                    .get(name)
-                    .and_then(|value| value.to_str().ok());
-                key.number(u64::from(value.is_some()))?;
-                key.frame(value.unwrap_or("").as_bytes())?;
+                let headers = &session.req_header().headers;
+                if public_get {
+                    key.header_values(headers.get_all(name))?;
+                } else {
+                    // All present raw values were already hashed by Builder::headers.
+                    let value = headers.get(name).and_then(|value| value.to_str().ok());
+                    key.number(u64::from(value.is_some()))?;
+                    key.frame(value.unwrap_or("").as_bytes())?;
+                }
             }
         }
         self.key = key.finish();
+        self.public_get = public_get;
         self.expected_origin = Some(OriginStamp {
             discovery,
             traffic,
@@ -858,6 +888,7 @@ impl RequestState {
                 request_at,
                 self.max_ttl,
                 self.header_certificate.as_ref(),
+                self.public_get,
             );
         }
     }

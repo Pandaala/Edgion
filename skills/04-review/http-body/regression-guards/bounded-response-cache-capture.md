@@ -1,6 +1,6 @@
 # Bounded public-origin response cache
 
-ResponseCache is explicitly nominated by a cold-compiled request plugin and
+ResponseCache is explicitly nominated by a cold-compiled HTTPRoute rule request plugin and
 bound once after ordinary request plugins/body policy succeed. Authentication
 and quota denial precede lookup. Runtime certificates include response companions
 and preserve unsafe classification across conditions, reuse and policy masking.
@@ -95,6 +95,19 @@ access_log are excluded; arbitrary x-* headers remain material. Vary can refer
 only to represented fields. Header-name certificate hashes retain the same domain
 prefix and ASCII-lowercased byte stream; bounded stack chunks batch digest updates
 without changing normalization, admission limits or certificate identity.
+These address and header identity rules apply to conservative GET and GraphQL.
+The route-owned `sharePublicGet` profile for anonymous GET instead certifies only
+explicitly declared variant dimensions. It separates the native request target,
+physical and logical listener, rule, and origin, rejects credential-bearing
+traffic at ingress and at bind, and refuses authentication and opaque DSL chains.
+Its explicit public freshness also recognizes s-maxage. Conditional cache entries
+on the same rule partition by the selected maxTtl, including milliseconds, so a
+shorter policy cannot replay an object retained under a longer policy. See the
+[public GET specification](../../../01-architecture/02-gateway/response-cache-public-get.md)
+for the operator guarantee and regression boundaries. This implements the
+request-sharing portion of gw-infra-05. Capacity and publication scope remain
+open in the [original finding](../../../../tasks/improve-issues/gw-infra-05-response-cache-hit-ratio-structurally-capped.md).
+
 Contextual upstream-authority templates bypass before lookup; eligible literal
 templates reuse canonical bounded rendering and actual consumed-result stamps.
 Actual discovery/TLS/traffic/authority reports must match the expected contract

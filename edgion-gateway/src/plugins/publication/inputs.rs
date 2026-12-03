@@ -317,13 +317,10 @@ impl RouteInput {
             check_allowed_routes(&entry.allowed_routes, &self.namespace, self.kind.as_str(), gateway_ns)
         };
         match &self.attachments {
-            RouteAttachments::Granted(grants) => grants.iter().any(|grant| {
-                grant.gateway_key == gateway_key
-                    && indices
-                        .get(&grant.key)
-                        .and_then(|index| index.granted_listener(gateway_key, &grant.name, &grant.policy))
-                        .is_some_and(|entry| allowed(entry, entry.info.namespace().unwrap_or("default")))
-            }),
+            RouteAttachments::Granted(_) => self
+                .granted_listeners(indices, |key| key == gateway_key)
+                .next()
+                .is_some(),
             RouteAttachments::Stream { parents, listeners } => parents.iter().any(|parent| {
                 parent.gateway_key == gateway_key
                     && gateway.listeners.iter().any(|listener| {
@@ -333,6 +330,33 @@ impl RouteInput {
                     })
             }),
         }
+    }
+
+    /// Direct, accepted HTTP/gRPC grants that still match live Listener policy.
+    pub(super) fn granted_listeners<'a>(
+        &'a self,
+        indices: &'a HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
+        select: impl Fn(&str) -> bool + 'a,
+    ) -> impl Iterator<Item = (&'a ListenerKey, &'a str)> {
+        let grants = match &self.attachments {
+            RouteAttachments::Granted(grants) => grants.as_slice(),
+            RouteAttachments::Stream { .. } => &[],
+        };
+        grants.iter().filter_map(move |grant| {
+            if !select(&grant.gateway_key) {
+                return None;
+            }
+            let entry = indices
+                .get(&grant.key)?
+                .granted_listener(&grant.gateway_key, &grant.name, &grant.policy)?;
+            check_allowed_routes(
+                &entry.allowed_routes,
+                &self.namespace,
+                self.kind.as_str(),
+                entry.info.namespace().unwrap_or("default"),
+            )
+            .then_some((&grant.key, grant.gateway_key.as_str()))
+        })
     }
 }
 

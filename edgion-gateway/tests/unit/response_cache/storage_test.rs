@@ -497,6 +497,7 @@ impl RequestState {
             max_ttl: Duration::from_secs(60),
             intent: None,
             key_ready: true,
+            public_get: false,
             header_certificate: None,
             expected_origin: None,
             expected_authority: None,
@@ -918,7 +919,7 @@ fn contract_scans_preserve_first_fields_and_reject_every_malformed_suffix() {
     }
     fn reference(entry: &Entry, header: &ResponseHeader, names: &[&str]) -> bool {
         fields(&entry.metadata).all(|field| field.is_ok())
-            && policy::supported_headers(header)
+            && policy::supported_headers(header, entry.public_get)
             && names.iter().all(|name| {
                 let mut actual = header.headers.get_all(*name).iter();
                 let first = actual.next().map(|value| value.as_bytes());
@@ -1125,7 +1126,7 @@ fn request_target_key_uses_logical_query_before_transport_barrier() {
     ctx.request_query.remove_current_names(&["token"]).unwrap();
     let key = |header: &pingora_http::RequestHeader, context: &crate::EdgionHttpContext| {
         let mut builder = super::super::key::Builder::new();
-        frame_request_target(&mut builder, header, context).unwrap();
+        frame_request_target(&mut builder, header, context, false).unwrap();
         builder.finish()
     };
     let mut clean = crate::EdgionHttpContext::new();
@@ -1137,4 +1138,59 @@ fn request_target_key_uses_logical_query_before_transport_barrier() {
     assert_ne!(key(&stale, &ctx), key(&clean_header, &clean));
     assert_eq!(stale.uri.query(), Some("token=secret&keep=1"));
     assert!(ctx.request_query.projection_is_dirty());
+}
+
+#[test]
+fn public_get_key_partitions_wire_target_and_logical_query() {
+    let mut ctx = crate::EdgionHttpContext::new();
+    ctx.request_info.normalized_current_path = "/catalog".into();
+    ctx.request_query.capture(None).unwrap();
+    let key = |target: &[u8], ctx: &crate::EdgionHttpContext| {
+        let header = pingora_http::RequestHeader::build("GET", target, None).unwrap();
+        let mut builder = super::super::key::Builder::new();
+        frame_request_target(&mut builder, &header, ctx, true)?;
+        Some(builder.finish())
+    };
+    let plain = key(b"/catalog", &ctx).unwrap();
+    assert_ne!(key(b"//catalog", &ctx), Some(plain));
+    assert_ne!(key(b"/catalog?", &ctx), Some(plain));
+    assert_eq!(key(b"/catalog?q=\xff", &ctx), None);
+    ctx.request_query.replace_raw(Some("page=2".into())).unwrap();
+    assert_ne!(key(b"/catalog", &ctx), Some(plain));
+}
+
+#[test]
+fn public_get_freshness_profile_survives_seal_publication_and_lookup() {
+    let (_store, _epoch, mut state) = fixture(16);
+    state.max_ttl = Duration::from_secs(30);
+    let mut header = response();
+    header
+        .insert_header("cache-control", "s-maxage=45, public, max-age=1")
+        .unwrap();
+    header.insert_header("age", "3").unwrap();
+
+    state.capture(&header, Instant::now());
+    assert!(state.pending.is_none(), "conservative mode refuses s-maxage");
+    state.public_get = true;
+    state.capture(&header, Instant::now());
+    state.push(Some(&Bytes::from_static(b"catalog")), true);
+    assert!(state.seal_pending_headers(&header));
+    assert!(state.prepare_publication(Some(&header)));
+    state.publish();
+    let hit = state.lookup().expect("decode must use the admitted public GET profile");
+    assert_eq!(hit.entry.freshness.lifetime, Duration::from_secs(30));
+    assert!(hit.entry.freshness.initial_age >= Duration::from_secs(3));
+    assert_eq!(&hit.body[..], b"catalog");
+
+    state.capture(&header, Instant::now());
+    let mut changed = header.clone();
+    changed
+        .insert_header("cache-control", "public, max-age=60, s-maxage=0")
+        .unwrap();
+    assert!(
+        !state.seal_pending_headers(&changed),
+        "the final header must still match"
+    );
+    state.capture(&changed, Instant::now());
+    assert!(state.pending.is_none(), "max-age cannot override zero s-maxage");
 }

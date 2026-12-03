@@ -346,13 +346,17 @@ impl Builder {
         for name in names[..count].iter().flatten() {
             certificate.add(name.as_str())?;
             self.frame(name.as_str().as_bytes())?;
-            let values = headers.get_all(*name);
-            self.number(values.iter().count() as u64)?;
-            for value in values {
-                self.frame(value.as_bytes())?;
-            }
+            self.header_values(headers.get_all(*name))?;
         }
         Some(certificate)
+    }
+
+    pub(super) fn header_values(&mut self, values: http::header::GetAll<'_, http::HeaderValue>) -> Option<()> {
+        self.number(values.iter().count() as u64)?;
+        for value in values {
+            self.frame(value.as_bytes())?;
+        }
+        Some(())
     }
 
     pub(super) fn finish(self) -> [u8; 32] {

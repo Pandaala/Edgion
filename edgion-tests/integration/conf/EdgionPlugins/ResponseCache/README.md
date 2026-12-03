@@ -18,7 +18,10 @@ is checked separately. Reqwest text collection does not prove terminal trailers.
 DynamicTest uses distinct resource names, hostname and the
 `response-cache-dynamic` ingress tag. Phases disable and reenable caching, add a
 valid response-body BandwidthLimit companion, replace the existing EndpointSlice
-target with port 30002, and perform real HTTPRoute deletion. Updates must become
+target with port 30002, activate anonymous public GET sharing across distinct
+forwarded client addresses, detach the route rule's cache filter, and perform
+real HTTPRoute deletion. The detached rule still reaches the same origin on
+each request. Plugin updates must become
 Accepted=True before their behavior is assessed. Invalid updates retain the
 predecessor and are not an invalidation proof.
 

@@ -12,6 +12,7 @@ use std::time::Duration;
 /// Construction and fields remain internal; it exposes no store or mutable context.
 pub struct ResponseCachePolicy {
     pub(crate) max_ttl: Duration,
+    pub(crate) share_public_get: bool,
     pub(crate) graphql_queries: bool,
     pub(crate) vary: Vec<KeyGet>,
 }
@@ -22,13 +23,16 @@ impl ResponseCachePolicy {
         let max_ttl = config.validate_and_init()?;
         Ok(Arc::new(Self {
             max_ttl,
+            share_public_get: config.share_public_get,
             graphql_queries: config.graphql_queries,
             vary: config.vary,
         }))
     }
 
     pub(crate) fn equivalent(&self, other: &Self) -> bool {
-        self.max_ttl == other.max_ttl && self.graphql_queries == other.graphql_queries
+        self.max_ttl == other.max_ttl
+            && self.share_public_get == other.share_public_get
+            && self.graphql_queries == other.graphql_queries
             && self.vary.len() == other.vary.len()
             && self.vary.iter().zip(&other.vary).all(|(left, right)| {
                 matches!((left, right), (KeyGet::Header { name: left }, KeyGet::Header { name: right }) if left == right)

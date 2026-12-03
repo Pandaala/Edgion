@@ -412,3 +412,5 @@ precede publication. No response BodyStorage or whole-response plugin API exists
 Hits execute the current source-independent response onion and retain decoded
 header/body leases through Session and downstream slice lifetimes. See the
 [owning guard](../../04-review/http-body/regression-guards/bounded-response-cache-capture.md).
+The [public GET sharing specification](response-cache-public-get.md) defines
+rule-owned activation, anonymous request eligibility and declared variation.

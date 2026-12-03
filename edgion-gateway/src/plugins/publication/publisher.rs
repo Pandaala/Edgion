@@ -798,6 +798,23 @@ impl Inputs {
             next.gateways.insert(key.clone(), gateway_scope);
         }
         let empty = HttpListenerPublication::empty();
+        // Project only directly granted public rules onto their serving listeners.
+        // Delegation children contribute plugin demand to every GatewayClass, but
+        // that demand alone cannot authorize cache nomination.
+        let mut public_get_owners: HashMap<&ListenerKey, HashSet<&str>> = HashMap::new();
+        let gateway_scopes = &next.gateways;
+        for input in self.routes.values() {
+            let Some(route) = &input.http_route else { continue };
+            let source = Arc::as_ptr(route) as usize;
+            for (listener, owner) in input.granted_listeners(&next.indices, move |key| {
+                gateway_scopes
+                    .get(key)
+                    .and_then(|gateway| gateway.scope.rules.get(&source))
+                    .is_some_and(|admission| admission.public_get)
+            }) {
+                public_get_owners.entry(listener).or_default().insert(owner);
+            }
+        }
         for (listener, keys) in &next.listeners {
             let (http_manager, http) = self
                 .http_tables
@@ -831,6 +848,7 @@ impl Inputs {
                     keys.iter()
                         .filter_map(|key| next.gateways.get(key).map(|view| (key.clone(), Arc::clone(view))))
                         .collect(),
+                    public_get_owners.get(listener),
                 )
             });
             next.http_listeners.insert(listener.clone(), view);
@@ -901,14 +919,21 @@ fn rule_admission(
     let count = route.spec.rules.as_ref().map_or(0, |rules| rules.len());
     let mut allowed = vec![false; count];
     let mut graphql_allowed = vec![false; count];
+    let mut public_get = false;
     let Ok(references) = HttpRouteExtensionRefs::from_route(route) else {
         return RuleAdmission {
             source: Arc::downgrade(route),
             allowed,
             graphql_allowed,
+            public_get,
         };
     };
     for (index, rule) in effective_http_rules(route) {
+        let delegating = rule
+            .backend_refs
+            .iter()
+            .flatten()
+            .any(edgion_resources::HTTPBackendRef::is_route_delegation_ref);
         let mut graphql_plugins = Vec::new();
         let mut graphql_sources = Vec::new();
         let mut active_count = 0;
@@ -936,20 +961,19 @@ fn rule_admission(
                         .flatten()
                         .filter(|entry| entry.is_enabled())
                     {
-                        if let EdgionPlugin::AiProxy(config) = &entry.plugin {
-                            active_count += 1;
-                            configs.push(config);
+                        match &entry.plugin {
+                            EdgionPlugin::AiProxy(config) => {
+                                active_count += 1;
+                                configs.push(config);
+                            }
+                            EdgionPlugin::ResponseCache(config) => public_get |= config.share_public_get && !delegating,
+                            _ => {}
                         }
                     }
                 }
                 None => missing = Some(key),
             }
         }
-        let delegating = rule
-            .backend_refs
-            .iter()
-            .flatten()
-            .any(edgion_resources::HTTPBackendRef::is_route_delegation_ref);
         graphql_allowed[index] = edgion_resources::plugin_configs::graphql_router_rule_binding_error(
             rule,
             namespace,
@@ -980,6 +1004,7 @@ fn rule_admission(
         source: Arc::downgrade(route),
         allowed,
         graphql_allowed,
+        public_get,
     }
 }
 

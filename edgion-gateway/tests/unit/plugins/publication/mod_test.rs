@@ -2009,6 +2009,7 @@ impl super::HttpListenerPublication {
             (empty.grpc_manager.clone(), empty.grpc.clone()),
             empty.index.clone(),
             HashMap::from([(scope.gateway_key.clone(), scope)]),
+            None,
         )
     }
 }
@@ -2505,6 +2506,46 @@ fn child_ai_admission_per_scope() {
         !scope(&publisher, "apps/b").ai_rule(&child, 0),
         "scope b bypasses AiProxy, so the child AI rule is not admitted there"
     );
+}
+
+#[test]
+fn response_cache_public_get_ingress_hint_follows_direct_listener_grants() {
+    let publisher = publisher();
+    publisher.update_gateways(
+        HashMap::from([
+            ("apps/b".into(), gateway("b", "a", 18080, None)),
+            ("apps/c".into(), gateway("c", "a", 18081, None)),
+        ]),
+        &HashSet::new(),
+    );
+    let mut source = (*plugin("none", true)).clone();
+    source.spec.request_plugins = Some(
+        serde_json::from_value(json!([
+            {"type": "ResponseCache", "config": {"sharePublicGet": true}}
+        ]))
+        .unwrap(),
+    );
+    publisher.replace_http_plugins(HashMap::from([("apps/plugins".into(), Arc::new(source))]));
+
+    let shared = ListenerKey("0.0.0.0:18080/HTTP".into());
+    let other = ListenerKey("0.0.0.0:18081/HTTP".into());
+    let child = delegation_child(json!([{
+        "filters": [plugins_extension_ref()], "backendRefs": [{"name": "service", "port": 80}]
+    }]));
+    let mut direct = route();
+    Arc::make_mut(&mut direct).spec.rules.as_mut().unwrap()[0].filters =
+        Some(serde_json::from_value(json!([plugins_extension_ref()])).unwrap());
+    publish_http(&publisher, &[&direct, &child]);
+    let before = publisher.snapshot().http_listener(&shared);
+    assert!(before.has_public_get_route);
+    assert!(before.select_gateway("apps/a").unwrap().has_public_get_route);
+    assert!(!before.select_gateway("apps/b").unwrap().has_public_get_route);
+    assert!(!publisher.snapshot().http_listener(&other).has_public_get_route);
+
+    publish_http(&publisher, &[&child]);
+    assert!(!publisher.snapshot().http_listener(&shared).has_public_get_route);
+    assert!(!publisher.snapshot().http_listener(&other).has_public_get_route);
+    assert!(before.has_public_get_route);
 }
 
 #[test]

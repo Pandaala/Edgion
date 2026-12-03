@@ -9,6 +9,7 @@ fn response_cache_real_adapter_admits_once_and_conflicts_stay_bypassed() {
     let mut harness = Harness::new(1024);
     let mut ctx = EdgionHttpContext::default();
     ctx.request_info.in_request_body_stage = true;
+    ctx.response_cache_route_stage = true;
     harness.capture_publication(&mut ctx);
     let baseline = harness.totals().0;
     let (_, stream) = tokio::io::duplex(4096);
@@ -59,6 +60,7 @@ fn response_cache_missing_publication_and_missing_process_store_allocate_no_inte
     let harness = Harness::new(1024);
     let mut ctx = EdgionHttpContext::default();
     ctx.request_info.in_request_body_stage = true;
+    ctx.response_cache_route_stage = true;
     let (_, stream) = tokio::io::duplex(4096);
     let mut session = Session::new_h1(Box::new(stream));
     let policy = ResponseCachePolicy::compile(&ResponseCacheConfig::default()).unwrap();

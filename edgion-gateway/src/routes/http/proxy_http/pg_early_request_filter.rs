@@ -21,15 +21,23 @@ pub(super) async fn initialize_request_ids(
     initialize_request_ids_with_publisher(proxy, session, ctx, crate::plugins::publication::global_publisher()).await
 }
 
+fn pin_listener_publication(
+    proxy: &EdgionHttpProxy,
+    ctx: &mut EdgionHttpContext,
+    publisher: &crate::plugins::publication::PluginPublisher,
+) {
+    if ctx.listener_publication().is_none() {
+        ctx.capture_listener_publication(publisher.snapshot().http_listener(&proxy.listener_key));
+    }
+}
+
 async fn initialize_request_ids_with_publisher(
     proxy: &EdgionHttpProxy,
     session: &mut Session,
     ctx: &mut EdgionHttpContext,
     publisher: &crate::plugins::publication::PluginPublisher,
 ) -> pingora_core::Result<()> {
-    if ctx.listener_publication().is_none() {
-        ctx.capture_listener_publication(publisher.snapshot().http_listener(&proxy.listener_key));
-    }
+    pin_listener_publication(proxy, ctx, publisher);
     if ctx.global_request_ids_initialized {
         return Ok(());
     }
@@ -172,9 +180,38 @@ pub async fn early_request_filter(
     // WebSocket precedence and leaving native gRPC and ordinary HTTP inert.
     classify_and_initialize_grpc_web(session, ctx);
 
+    // The later request_filter hook can also initialize IDs, but only this raw
+    // callback can establish anonymous admission before Pingora module edits.
+    pin_listener_publication(edgion_http, ctx, crate::plugins::publication::global_publisher());
+    if ctx.public_cache_ingress.is_none() && ctx.listener_publication().is_some_and(|view| view.has_public_get_route) {
+        ctx.public_cache_ingress = Some(raw_public_get(session, edgion_http.is_https_listener));
+    }
     initialize_request_ids(edgion_http, session, ctx).await?;
 
     Ok(())
+}
+
+fn raw_public_get(session: &mut Session, https: bool) -> bool {
+    if session.req_header().method != http::Method::GET
+        || session.as_downstream_mut().request_headers_end_stream() != Some(true)
+        || !crate::response_cache::public_get_headers_eligible(&session.req_header().headers)
+    {
+        return false;
+    }
+    match session
+        .as_downstream()
+        .digest()
+        .and_then(|digest| digest.ssl_digest.as_ref())
+    {
+        Some(ssl) => ssl.cert_digest.is_empty() && ssl.extension.get::<crate::TlsConnMeta>().is_some_and(anonymous_tls),
+        None => !https,
+    }
+}
+
+fn anonymous_tls(meta: &crate::TlsConnMeta) -> bool {
+    // The no-SslCtx handshake fallback has no completion timestamp and cannot
+    // attest to peer authentication, even though its is_mtls defaults to false.
+    meta.handshake_complete_time.is_some() && !meta.is_mtls && meta.client_cert_info.is_none()
 }
 
 #[cfg(test)]

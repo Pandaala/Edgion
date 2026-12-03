@@ -483,24 +483,33 @@ struct DynamicMissReceipt {
     origin: Option<(u64, Vec<u8>)>,
 }
 impl DynamicMissReceipt {
-    fn pending_target_endpoints(
-        &mut self,
+    fn pending_publication(
+        &self,
         phase: &str,
-        status: u16,
+        reply: &Reply,
         log: &crate::access_log_client::AccessLogEntry,
         before: u64,
         after: u64,
     ) -> bool {
-        let pending = phase == "target"
-            && self.origin.is_none()
-            && status == 503
-            && log.status_code() == Some(503)
-            && log.has_diagnostic("error", "BackendEndpointSliceNotFoundByRoundRobinDefault")
-            && before == after;
-        if pending {
-            self.origin = None;
+        if self.origin.is_some() || before != after || log.status_code() != Some(u64::from(reply.status)) {
+            return false;
         }
-        pending
+        match (phase, reply.status) {
+            ("target", 503) => log.has_diagnostic("error", "BackendEndpointSliceNotFoundByRoundRobinDefault"),
+            ("public-get", 401) => {
+                let stage = &log.data["stage_logs"][0];
+                let owner = &stage["edgion_plugins"][0];
+                let plugin = &owner["logs"][0];
+                reply.body == b"401 Unauthorized - Missing API key"
+                    && log.route_name() == Some("response-cache-dynamic")
+                    && log.data.get("backend_context").is_some_and(serde_json::Value::is_null)
+                    && stage["stage"] == "request_filters"
+                    && owner["name"] == "response-cache-dynamic"
+                    && plugin["name"] == "KeyAuth"
+                    && plugin["log"][0] == "Deny no key"
+            }
+            _ => false,
+        }
     }
 
     fn observe(&mut self, cached: bool, body: &[u8], port: u16, activity: DynamicActivity) -> Result<bool> {
@@ -542,9 +551,11 @@ fn dynamic_profile_matches(controller: &serde_json::Value, gateway: &serde_json:
             .as_array()
             .and_then(|entries| entries.iter().find(|entry| entry["type"] == "ResponseCache"));
         let cache_ok = cache.is_some_and(|entry| {
+            let public_get = matches!(phase, "public-get" | "detached");
             entry["enable"].as_bool().unwrap_or(true) == (phase != "disabled")
                 && entry["config"]["maxTtl"] == "60s"
-                && entry["config"]["graphqlQueries"] == true
+                && entry["config"]["graphqlQueries"].as_bool().unwrap_or(false) != public_get
+                && entry["config"]["sharePublicGet"].as_bool().unwrap_or(false) == public_get
         });
         let body = resource["spec"]["upstreamResponseBodyFilterPlugins"].as_array();
         let body_ok = if phase == "body-filter" {
@@ -623,8 +634,9 @@ async fn dynamic_contract(ctx: &TestContext, phase: &str) -> Result<()> {
         }
         return require_origin(ctx, id, 30002, before).await;
     }
-    let cached = !matches!(phase, "disabled" | "body-filter");
-    let port = if phase == "target" { 30002 } else { 30001 };
+    let public_get = matches!(phase, "public-get" | "detached");
+    let cached = !matches!(phase, "disabled" | "body-filter" | "detached");
+    let port = if phase == "target" || public_get { 30002 } else { 30001 };
     // Every invocation is one transition: the two reenabled transitions never share this owner.
     let mut receipt = DynamicMissReceipt::default();
     loop {
@@ -633,14 +645,18 @@ async fn dynamic_contract(ctx: &TestContext, phase: &str) -> Result<()> {
             continue;
         }
         let before = origin_count(ctx, id, port).await?;
-        let reply = probe(ctx, host, id, target, None, true, None).await?;
+        // Every miss advances the next client address. A cache keyed by XFF can
+        // never pass the cross-client check by warming both sides of a pair.
+        let address = std::net::Ipv6Addr::from((0x2001_0db8_u128 << 96) | u128::from(before)).to_string();
+        let extra = public_get.then_some(("x-forwarded-for", address.as_str()));
+        let reply = probe(ctx, host, id, target, None, !public_get, extra).await?;
         let log = ctx
             .access_log_client()
             .get_access_log_with_retry(&reply.marker, 15, 200)
             .await?;
         let after = origin_count(ctx, id, port).await?;
-        // EndpointSlice and rebuilt route publications can arrive independently.
-        if receipt.pending_target_endpoints(phase, reply.status, &log, before, after) {
+        // EndpointSlice and route-runtime publication can trail the raw resource view.
+        if receipt.pending_publication(phase, &reply, &log, before, after) {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         }
@@ -700,6 +716,12 @@ mod tests {
     use super::*;
     #[test]
     fn target_endpoint_convergence_requires_exact_failure_before_a_new_origin_receipt() {
+        let reply = |status| Reply {
+            status,
+            headers: Default::default(),
+            body: Vec::new(),
+            marker: String::new(),
+        };
         let log = |status, kind: &str, code: &str| crate::access_log_client::AccessLogEntry {
             data: serde_json::json!({
                 "request_info": {"status": status},
@@ -709,23 +731,23 @@ mod tests {
         let code = "BackendEndpointSliceNotFoundByRoundRobinDefault";
         let missing = log(503, "error", code);
         let mut receipt = DynamicMissReceipt::default();
-        assert!(receipt.pending_target_endpoints("target", 503, &missing, 4, 4));
+        assert!(receipt.pending_publication("target", &reply(503), &missing, 4, 4));
         assert!(receipt.origin.is_none());
         for phase in ["initial", "disabled", "reenabled", "body-filter", "deleted"] {
-            assert!(!receipt.pending_target_endpoints(phase, 503, &missing, 4, 4));
+            assert!(!receipt.pending_publication(phase, &reply(503), &missing, 4, 4));
         }
         for status in [200, 404, 500, 502, 504] {
-            assert!(!receipt.pending_target_endpoints("target", status, &missing, 4, 4));
-            assert!(!receipt.pending_target_endpoints("target", 503, &log(status, "error", code), 4, 4));
+            assert!(!receipt.pending_publication("target", &reply(status), &missing, 4, 4));
+            assert!(!receipt.pending_publication("target", &reply(503), &log(status, "error", code), 4, 4));
         }
-        assert!(!receipt.pending_target_endpoints("target", 503, &log(503, "info", code), 4, 4));
-        assert!(!receipt.pending_target_endpoints("target", 503, &log(503, "error", "InternalError"), 4, 4));
+        assert!(!receipt.pending_publication("target", &reply(503), &log(503, "info", code), 4, 4));
+        assert!(!receipt.pending_publication("target", &reply(503), &log(503, "error", "InternalError"), 4, 4));
         let absent = crate::access_log_client::AccessLogEntry {
             data: serde_json::json!({"request_info": {"status": 503}}),
         };
-        assert!(!receipt.pending_target_endpoints("target", 503, &absent, 4, 4));
-        assert!(!receipt.pending_target_endpoints("target", 503, &missing, 4, 5));
-        assert!(!receipt.pending_target_endpoints("target", 503, &missing, 4, 3));
+        assert!(!receipt.pending_publication("target", &reply(503), &absent, 4, 4));
+        assert!(!receipt.pending_publication("target", &reply(503), &missing, 4, 5));
+        assert!(!receipt.pending_publication("target", &reply(503), &missing, 4, 3));
 
         let body = |ordinal| format!("public cache fixture backend 30002 origin {ordinal}").into_bytes();
         let activity = |before, after, upstreams, age| DynamicActivity {
@@ -736,17 +758,70 @@ mod tests {
         };
         // A transient response and a pre-existing hit cannot prove a new target miss.
         assert!(!receipt.observe(true, &body(4), 30002, activity(4, 4, 0, true)).unwrap());
-        assert!(receipt.pending_target_endpoints("target", 503, &missing, 4, 4));
+        assert!(receipt.pending_publication("target", &reply(503), &missing, 4, 4));
         assert!(!receipt
             .observe(true, &body(5), 30002, activity(4, 5, 1, false))
             .unwrap());
         // After the actual target miss, another 503 must fail the status assertion.
-        assert!(!receipt.pending_target_endpoints("target", 503, &missing, 5, 5));
+        assert!(!receipt.pending_publication("target", &reply(503), &missing, 5, 5));
         assert!(!receipt.observe(true, &body(4), 30002, activity(5, 5, 0, true)).unwrap());
         assert!(!receipt
             .observe(true, &body(5), 30002, activity(5, 5, 0, false))
             .unwrap());
         assert!(receipt.observe(true, &body(5), 30002, activity(5, 5, 0, true)).unwrap());
+    }
+
+    #[test]
+    fn public_get_convergence_only_retries_the_predecessor_key_auth_before_a_new_miss() {
+        let mut receipt = DynamicMissReceipt::default();
+        let mut reply = Reply {
+            status: 401,
+            headers: Default::default(),
+            body: b"401 Unauthorized - Missing API key".to_vec(),
+            marker: String::new(),
+        };
+        let log = crate::access_log_client::AccessLogEntry {
+            data: serde_json::json!({
+                "request_info": {"status": 401},
+                "match_info": [{"rsc": {"name": "response-cache-dynamic"}}],
+                "backend_context": null,
+                "stage_logs": [{"stage": "request_filters", "edgion_plugins": [{
+                    "name": "response-cache-dynamic", "logs": [{"name": "KeyAuth", "log": ["Deny no key"]}]
+                }]}]
+            }),
+        };
+        assert!(receipt.pending_publication("public-get", &reply, &log, 3, 3));
+        assert!(!receipt.pending_publication("detached", &reply, &log, 3, 3));
+        assert!(!receipt.pending_publication("public-get", &reply, &log, 3, 4));
+        for (pointer, replacement) in [
+            ("/request_info/status", serde_json::json!(403)),
+            ("/match_info/0/rsc/name", serde_json::json!("another-route")),
+            ("/backend_context", serde_json::json!({"upstreams": [{}]})),
+            (
+                "/stage_logs/0/edgion_plugins/0/name",
+                serde_json::json!("another-policy"),
+            ),
+            (
+                "/stage_logs/0/edgion_plugins/0/logs/0/name",
+                serde_json::json!("AnotherPlugin"),
+            ),
+            (
+                "/stage_logs/0/edgion_plugins/0/logs/0/log/0",
+                serde_json::json!("Deny bad key"),
+            ),
+        ] {
+            let mut different = log.clone();
+            *different.data.pointer_mut(pointer).unwrap() = replacement;
+            assert!(
+                !receipt.pending_publication("public-get", &reply, &different, 3, 3),
+                "{pointer}"
+            );
+        }
+        reply.body.clear();
+        assert!(!receipt.pending_publication("public-get", &reply, &log, 3, 3));
+        reply.body = b"401 Unauthorized - Missing API key".to_vec();
+        receipt.origin = Some((3, Vec::new()));
+        assert!(!receipt.pending_publication("public-get", &reply, &log, 3, 3));
     }
 
     #[test]
@@ -837,6 +912,11 @@ mod tests {
         assert!(dynamic_profile_matches(&body, &body, "body-filter"));
         assert!(!dynamic_profile_matches(&body, &safe, "body-filter"));
         assert!(!dynamic_profile_matches(&body, &body, "reenabled"));
+        let mut public = safe.clone();
+        public["spec"]["requestPlugins"][0]["config"] = serde_json::json!({"maxTtl":"60s","sharePublicGet":true});
+        assert!(dynamic_profile_matches(&public, &public, "public-get"));
+        assert!(dynamic_profile_matches(&public, &public, "detached"));
+        assert!(!dynamic_profile_matches(&safe, &public, "public-get"));
     }
 
     #[test]

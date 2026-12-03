@@ -103,10 +103,12 @@ async fn response_cache_first_actual_tail_binding_and_consumed_peer_fill_then_hi
                 ctx.capture_listener_publication(fixture.publication.clone());
                 ctx.capture_plugin_scope(fixture.owner.clone());
                 ctx.request_info.in_request_body_stage = true;
+                ctx.response_cache_route_stage = true;
                 assert_eq!(
                     crate::response_cache::nominate(&mut ctx, &policy, cache.local_store()),
                     crate::plugins::runtime::traits::session::ResponseCacheIntentAdmission::Admitted
                 );
+                ctx.response_cache_route_stage = false;
                 let before = cache.lookup_count();
                 let handled = request_filter(&fixture.proxy, &mut session, &mut ctx).await.unwrap();
                 assert_eq!(
@@ -186,6 +188,10 @@ impl RequestFixture {
     }
 
     fn with_rules(request_plugins: serde_json::Value, rules: serde_json::Value) -> Self {
+        Self::with_attachments(request_plugins, rules, false)
+    }
+
+    fn with_attachments(request_plugins: serde_json::Value, rules: serde_json::Value, inherited: bool) -> Self {
         use crate::plugins::publication::{
             inputs::{GatewayInput, RouteInput},
             PluginPublisher,
@@ -200,7 +206,7 @@ impl RequestFixture {
         use serde_json::json;
         use std::collections::HashMap;
         let key = ListenerKey::new("0.0.0.0:18599".parse().unwrap(), "HTTP");
-        let gateway: Gateway = crate::test_current_status::from_value(json!({
+        let mut gateway: Gateway = crate::test_current_status::from_value(json!({
             "metadata":{"namespace":"cache-c0", "name":"gateway"},
             "spec":{"gatewayClassName":"cache-c0", "listeners":[{"name":"http", "port":18599, "protocol":"HTTP"}]}
         }))
@@ -210,8 +216,21 @@ impl RequestFixture {
             "parametersRef":{"group":"edgion.io", "kind":"EdgionGatewayConfig", "name":"cache-c0"}}
         }))
         .unwrap();
-        let config: EdgionGatewayConfig =
+        let mut config: EdgionGatewayConfig =
             serde_json::from_value(json!({"metadata":{"name":"cache-c0"},"spec":{}})).unwrap();
+        if inherited {
+            config.spec.global_plugins_ref = Some(
+                serde_json::from_value(json!([
+                    {"namespace":"cache-c0","name":"request-policy"}
+                ]))
+                .unwrap(),
+            );
+            gateway
+                .metadata
+                .annotations
+                .get_or_insert_with(Default::default)
+                .insert("edgion.io/edgion-plugins".into(), "request-policy".into());
+        }
         let mut plugins: EdgionPlugins = serde_json::from_value(json!({
             "metadata":{"namespace":"cache-c0", "name":"request-policy"}, "spec":{"requestPlugins":request_plugins}
         }))
@@ -631,10 +650,12 @@ impl RequestFixture {
         ctx.capture_listener_publication(self.publication.clone());
         ctx.capture_plugin_scope(self.owner.clone());
         ctx.request_info.in_request_body_stage = true;
+        ctx.response_cache_route_stage = true;
         assert_eq!(
             crate::response_cache::nominate(&mut ctx, policy, cache.local_store()),
             crate::plugins::runtime::traits::session::ResponseCacheIntentAdmission::Admitted
         );
+        ctx.response_cache_route_stage = false;
         let handled = request_filter(&self.proxy, &mut session, &mut ctx).await.unwrap();
         (session, ctx, client, handled)
     }
@@ -648,7 +669,15 @@ impl RequestFixture {
     }
 
     async fn finish_selected_origin(&self, cache: &Harness, session: &mut Session, ctx: &mut EdgionHttpContext) {
-        let mut header = cache.response();
+        self.finish_response(session, ctx, cache.response()).await;
+    }
+
+    async fn finish_response(
+        &self,
+        session: &mut Session,
+        ctx: &mut EdgionHttpContext,
+        mut header: pingora_http::ResponseHeader,
+    ) {
         header.insert_header("content-length", "5").unwrap();
         self.proxy
             .upstream_response_filter(session, &mut header, ctx)
@@ -671,6 +700,200 @@ impl RequestFixture {
         session.write_response_body(body, true).await.unwrap();
         self.proxy.logging(session, None, ctx).await;
     }
+
+    async fn public_request(&self, path: &str, headers: &str, origin_header: (&str, &str)) -> bool {
+        self.public_request_from([192, 0, 2, 1], path, headers, origin_header)
+            .await
+    }
+
+    async fn public_request_from(&self, ip: [u8; 4], path: &str, headers: &str, origin_header: (&str, &str)) -> bool {
+        use pingora_core::protocols::{l4::socket::SocketAddr, SocketDigest};
+
+        let (mut client, server) = tokio::io::duplex(16 * 1024);
+        let wire = format!("GET {path} HTTP/1.1\r\nHost: cache-c0.example.test\r\n{headers}\r\n");
+        client.write_all(wire.as_bytes()).await.unwrap();
+        let mut session = Session::new_h1(Box::new(server));
+        // The duplex stream has no OS socket. Supply the accept-time addresses
+        // through Pingora's digest so the production metadata path sees both.
+        #[cfg(unix)]
+        let socket = SocketDigest::from_raw_fd(-1);
+        #[cfg(windows)]
+        let socket = SocketDigest::from_raw_socket(!0);
+        let peer = SocketAddr::Inet((ip, 12345).into());
+        socket.peer_addr.set(Some(peer.clone())).unwrap();
+        socket.raw_peer_addr.set(Some(peer)).unwrap();
+        session.as_downstream_mut().digest_mut().unwrap().socket_digest = Some(Arc::new(socket));
+        session.read_request().await.unwrap();
+        let mut ctx = self.proxy.new_ctx();
+        Arc::make_mut(&mut ctx.egc).remote_ip_header = http::HeaderName::from_static("x-test-client-address");
+        ctx.capture_listener_publication(Arc::clone(&self.publication));
+        self.proxy.early_request_filter(&mut session, &mut ctx).await.unwrap();
+        let hit = self.proxy.request_filter(&mut session, &mut ctx).await.unwrap();
+        let expected_ip = std::net::Ipv4Addr::from(ip).to_string();
+        assert_eq!(ctx.request_info.downstream_peer_ip, expected_ip);
+        assert_eq!(ctx.request_info.remote_ip, expected_ip);
+        assert!(ctx.route_unit.is_some());
+        assert!(
+            !session.req_header().headers.contains_key("cookie"),
+            "fixture strips Cookie before lookup"
+        );
+        assert!(
+            !session.req_header().headers.contains_key("x-c0-key"),
+            "fixture consumes the configured KeyAuth credential"
+        );
+        if hit {
+            assert_eq!(ctx.try_cnt, 0);
+            assert!(session.response_written().unwrap().headers.contains_key("age"));
+        } else {
+            self.proxy.upstream_peer(&mut session, &mut ctx).await.unwrap();
+            let mut header = pingora_http::ResponseHeader::build(200, Some(5)).unwrap();
+            header
+                .insert_header("date", httpdate::fmt_http_date(std::time::SystemTime::now()))
+                .unwrap();
+            header.insert_header("cache-control", "public,s-maxage=60").unwrap();
+            header
+                .insert_header(origin_header.0.to_owned(), origin_header.1)
+                .unwrap();
+            self.finish_response(&mut session, &mut ctx, header).await;
+        }
+        assert_eq!(session.response_written().unwrap().status.as_u16(), 200);
+        drop(session);
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.ends_with("hello"));
+        hit
+    }
+}
+
+#[tokio::test]
+async fn response_cache_public_get_requires_direct_rule_and_isolates_declared_variations() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::http::proxy_http::pg_request_filter::response_cache_tests",
+        "response_cache_public_get_requires_direct_rule_and_isolates_declared_variations",
+        "EDGION_R0001_ISOLATED_TEST_CHILD",
+        "response_cache_public_get_requires_direct_rule_and_isolates_declared_variations",
+        || async {
+            use serde_json::json;
+            crate::response_cache::initialize(&Default::default()).unwrap();
+            let _origin = BoundOriginFixture::new();
+            let backend = json!([{"name":"origin","port":8080}]);
+            let fixture = RequestFixture::with_attachments(
+                json!([
+                    {"type":"RequestHeaderModifier","config":{"remove":["cookie"]}},
+                    {"type":"ResponseCache","config":{"sharePublicGet":true,
+                        "vary":[{"type":"header","name":"accept-language"}]}}
+                ]),
+                json!([
+                    {"matches":[{"path":{"type":"Exact","value":"/catalog"}}],
+                     "filters":[{"type":"ExtensionRef","extensionRef":{
+                         "group":"edgion.io","kind":"EdgionPlugins","name":"request-policy"}}],"backendRefs":backend},
+                    {"matches":[{"path":{"type":"Exact","value":"/me"}}],"backendRefs":backend}
+                ]),
+                true,
+            );
+            assert!(fixture
+                .owner
+                .scope
+                .resolved_globals
+                .as_ref()
+                .is_some_and(|items| items.len() == 1));
+            assert!(fixture
+                .owner
+                .resolved_http
+                .as_ref()
+                .is_some_and(|items| items.len() == 1));
+            let vary = ("vary", "accept-language");
+            for (ip, xff, hit) in [
+                ([192, 0, 2, 1], "198.51.100.1", false),
+                ([192, 0, 2, 2], "198.51.100.2", true),
+            ] {
+                let headers = format!("Accept-Language: en\r\nX-Forwarded-For: {xff}\r\n");
+                assert_eq!(fixture.public_request_from(ip, "/catalog", &headers, vary).await, hit);
+            }
+            for (header, hit) in [
+                ("Accept-Language: es\r\n", false),
+                ("Accept-Language: en\r\nAccept-Language: es\r\n", false),
+                ("Accept-Language: es\r\nAccept-Language: en\r\n", false),
+                ("Accept-Language: en\r\nAccept-Language: es\r\n", true),
+                ("", false),
+                ("Accept-Language:\r\n", false),
+                ("", true),
+                ("Accept-Language: en\r\nCookie: cart=1\r\n", false),
+                ("Accept-Language: en\r\nAuthorization: Bearer example\r\n", false),
+            ] {
+                assert_eq!(fixture.public_request("/catalog", header, vary).await, hit);
+            }
+            for _ in 0..2 {
+                assert!(
+                    !fixture.public_request("/me", "", vary).await,
+                    "global and Gateway references alone"
+                );
+                assert!(
+                    !fixture
+                        .public_request("/catalog?private", "", ("cache-control", "private"))
+                        .await
+                );
+                assert!(
+                    !fixture
+                        .public_request("/catalog?cookie", "", ("set-cookie", "cart=1"))
+                        .await
+                );
+                assert!(
+                    !fixture
+                        .public_request("/catalog?unknown", "X-Origin: present\r\n", ("vary", "x-origin"))
+                        .await
+                );
+            }
+            drop(fixture);
+            let with_auth = RequestFixture::new(json!([
+                {"type":"KeyAuth","config":{"keySources":[{"type":"header","name":"x-c0-key"}],
+                    "hideCredentials":true,"upstreamHeaderFields":[],
+                    "resolvedKeys":{"allowed":{"headers":{}, "group":"c0"}}}},
+                {"type":"ResponseCache","config":{"sharePublicGet":true}}
+            ]));
+            for _ in 0..2 {
+                assert!(
+                    !with_auth
+                        .public_request("/catalog", "X-C0-Key: allowed\r\n", ("content-type", "text/plain"))
+                        .await
+                );
+            }
+            drop(with_auth);
+            let has_short_header = json!({"allOf":[{"type":"keyExist","key":{"type":"header","name":"x-short-ttl"}}]});
+            let by_ttl = RequestFixture::new(json!([
+                {"type":"ResponseCache","alias":"long","conditions":{"skip":has_short_header},
+                 "config":{"sharePublicGet":true,"maxTtl":"4500ms"}},
+                {"type":"ResponseCache","alias":"short","conditions":{"run":has_short_header},
+                 "config":{"sharePublicGet":true,"maxTtl":"4100ms"}}
+            ]));
+            for (headers, expected_hit) in [
+                ("", false),
+                ("X-Short-TTL: 1\r\n", false),
+                ("X-Short-TTL: 1\r\n", true),
+                ("", true),
+            ] {
+                assert_eq!(
+                    by_ttl
+                        .public_request("/catalog", headers, ("content-type", "text/plain"))
+                        .await,
+                    expected_hit
+                );
+            }
+            drop(by_ttl);
+            let late_header = RequestFixture::new(json!([
+                {"type":"ResponseCache","config":{"sharePublicGet":true,
+                    "vary":[{"type":"header","name":"x-test-client-address"}]}}
+            ]));
+            for _ in 0..2 {
+                assert!(
+                    !late_header
+                        .public_request("/catalog", "", ("vary", "x-test-client-address"))
+                        .await
+                );
+            }
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

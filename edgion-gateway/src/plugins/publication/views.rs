@@ -2,7 +2,7 @@
 
 use crate::routes::grpc::{DomainGrpcRouteRules, GrpcPortRouteManager};
 use crate::routes::http::routes_mgr::{DomainRouteRules, HttpPortRouteManager};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Weak};
 
 use edgion_resources::resources::edgion_plugins::AccessLogExternField;
@@ -23,6 +23,8 @@ pub(crate) struct HttpListenerPublication {
     pub(super) grpc_manager: Weak<GrpcPortRouteManager>,
     pub index: Arc<GatewayInfoIndex>,
     owners: ListenerOwners,
+    /// Cold hint for raw ingress inspection before logical Gateway selection.
+    pub(crate) has_public_get_route: bool,
     pub(crate) cache_epoch: crate::response_cache::PublicationEpoch,
 }
 
@@ -43,6 +45,7 @@ impl HttpListenerPublication {
                 grpc: Arc::new(DomainGrpcRouteRules::new()),
                 index: Arc::new(GatewayInfoIndex::from_entries(None, Vec::new())),
                 owners: ListenerOwners::Empty,
+                has_public_get_route: false,
                 cache_epoch: crate::response_cache::PublicationEpoch::default(),
             })
         });
@@ -55,7 +58,9 @@ impl HttpListenerPublication {
         (grpc_manager, grpc): (Weak<GrpcPortRouteManager>, Arc<DomainGrpcRouteRules>),
         index: Arc<GatewayInfoIndex>,
         gateways: HashMap<String, Arc<GatewayScope>>,
+        public_get_owners: Option<&HashSet<&str>>,
     ) -> Arc<Self> {
+        let has_public_get_route = public_get_owners.is_some();
         let owners = match gateways.len() {
             0 => ListenerOwners::Empty,
             1 => ListenerOwners::Unique(gateways.into_values().next().expect("one gateway")),
@@ -69,6 +74,7 @@ impl HttpListenerPublication {
                             http: Arc::clone(&http),
                             grpc: Arc::clone(&grpc),
                             index: Arc::clone(&index),
+                            has_public_get_route: public_get_owners.is_some_and(|owners| owners.contains(key.as_str())),
                             owners: ListenerOwners::Unique(scope),
                             cache_epoch: crate::response_cache::PublicationEpoch::default(),
                         });
@@ -84,6 +90,7 @@ impl HttpListenerPublication {
             grpc,
             index,
             owners,
+            has_public_get_route,
             cache_epoch: crate::response_cache::PublicationEpoch::default(),
         })
     }
@@ -108,6 +115,7 @@ impl HttpListenerPublication {
             grpc_manager: self.grpc_manager.clone(),
             index: Arc::clone(&self.index),
             owners,
+            has_public_get_route: self.has_public_get_route,
             cache_epoch: epoch.clone(),
         })
     }
@@ -175,6 +183,7 @@ pub(crate) struct RuleAdmission {
     pub source: Weak<HTTPRoute>,
     pub allowed: Vec<bool>,
     pub graphql_allowed: Vec<bool>,
+    pub(super) public_get: bool,
 }
 
 pub(crate) struct PluginScope {

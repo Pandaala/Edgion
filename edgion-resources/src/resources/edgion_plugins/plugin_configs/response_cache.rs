@@ -17,6 +17,9 @@ pub struct ResponseCacheConfig {
     #[serde(default = "default_ttl")]
     #[schemars(pattern(crate::duration::GEP2257_PATTERN))]
     pub max_ttl: String,
+    /// Share anonymous GET responses across clients on the attached HTTPRoute rule.
+    #[serde(default)]
+    pub share_public_get: bool,
     #[serde(default)]
     pub graphql_queries: bool,
     #[serde(default)]
@@ -28,6 +31,7 @@ impl Default for ResponseCacheConfig {
     fn default() -> Self {
         Self {
             max_ttl: default_ttl(),
+            share_public_get: false,
             graphql_queries: false,
             vary: Vec::new(),
         }
@@ -63,7 +67,9 @@ impl PluginValidation for ResponseCacheConfig {
             let KeyGet::Header { name } = source else {
                 return Some("ResponseCache vary requires Header sources".into());
             };
-            if !crate::gwapi_types::is_valid_header_token(name)
+            if name == "*"
+                || !crate::gwapi_types::is_valid_header_token(name)
+                || (self.share_public_get && name.eq_ignore_ascii_case("x-forwarded-for"))
                 || crate::response_header_policy::is_protected_response_header(name)
                 || super::access_log_extern::is_blocked(super::access_log_extern::LogExtSource::Header, name)
                 || ["host", "traceparent", "tracestate", "x-trace-id"]

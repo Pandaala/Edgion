@@ -30,6 +30,7 @@ pub(crate) type EntryDemand = HashSet<EntrySlot>;
 #[derive(Clone)]
 pub(crate) struct CacheCapabilities {
     pub safe: bool,
+    pub(super) opaque_request_script: bool,
     pub credential_headers: Vec<String>,
 }
 
@@ -37,6 +38,7 @@ impl Default for CacheCapabilities {
     fn default() -> Self {
         Self {
             safe: true,
+            opaque_request_script: false,
             credential_headers: Vec::new(),
         }
     }
@@ -60,8 +62,11 @@ impl CacheCapabilities {
                 | EdgionPlugin::RequestId(_)
                 | EdgionPlugin::Cors(_)
                 | EdgionPlugin::CtxSet(_)
-                | EdgionPlugin::GraphqlGuard(_)
-                | EdgionPlugin::Dsl(_) => true,
+                | EdgionPlugin::GraphqlGuard(_) => true,
+                EdgionPlugin::Dsl(_) => {
+                    certificate.opaque_request_script = true;
+                    true
+                }
                 EdgionPlugin::KeyAuth(config) => {
                     let safe = config.hide_credentials
                         && config.anonymous.is_none()
@@ -96,11 +101,19 @@ impl CacheCapabilities {
 
     pub(crate) fn combine(&mut self, other: &Self) {
         self.safe &= other.safe;
+        self.opaque_request_script |= other.opaque_request_script;
         for name in &other.credential_headers {
             if !self.credential_headers.contains(name) {
                 self.credential_headers.push(name.clone());
             }
         }
+    }
+
+    pub(super) fn permits_request(&self, headers: &http::HeaderMap, public_get: bool) -> bool {
+        if public_get {
+            return self.credential_headers.is_empty() && !self.opaque_request_script;
+        }
+        !self.credential_headers.iter().any(|name| headers.contains_key(name))
     }
 }
 
