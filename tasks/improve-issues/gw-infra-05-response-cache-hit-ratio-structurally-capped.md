@@ -5,7 +5,16 @@
 - **Scope**: large-direction
 - **Location**: `edgion-gateway/src/plugins/publication/publisher.rs:159-164` (`PluginPublisher::change`), `response_cache/storage.rs:47-52,240-258` (`advance_epoch`), `storage.rs:432-490` (`Pending::create`), `cli/config.rs:258-322` (`ResponseCacheLimits` default/`validate`), `response_cache/policy.rs:22-34,70-104,106-130` (`request_is_eligible`, `public_max_age`, `supported_header_lifetime`), `response_cache/lifecycle.rs:62-74` (`prepare_hit`)
 
-## Summary
+## Current scope
+
+The [capacity contract](../../skills/01-architecture/02-gateway/response-cache-capacity.md)
+addresses the 64-entry ceiling and fixed-size resident allocations. The
+[public GET contract](../../skills/01-architecture/02-gateway/response-cache-public-get.md)
+addresses explicit cross-client sharing and shared freshness. This finding
+remains open for publication-wide invalidation and concurrent misses. The
+observations and proposed fixes below describe the original implementation.
+
+## Original summary
 The response cache has strict correctness bounds but cannot work as a cache at scale.
 (1) Every plugin publication clears the whole process cache. That includes any Gateway, HTTPRoute, GRPCRoute,
 stream route, EdgionPlugins, GatewayClass or EdgionGatewayConfig change anywhere in the cluster.

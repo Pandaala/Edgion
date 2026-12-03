@@ -13,7 +13,7 @@ pub(super) fn response() -> ResponseHeader {
 }
 
 pub(super) fn fixture(cap: usize) -> (Arc<Store>, Arc<Epoch>, Box<RequestState>) {
-    let store = Store::new(2, cap, 8 * 1024 * 1024, 2 * 1024 * 1024);
+    let store = Store::new(cap, 8 * 1024 * 1024, 2 * 1024 * 1024);
     let epoch = store.epoch();
     let state = RequestState::arm(Arc::clone(&store), Arc::clone(&epoch), [7; 32]).unwrap();
     (store, epoch, state)

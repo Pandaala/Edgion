@@ -15,6 +15,12 @@ the bounded test-server observation interface. A negotiated direct H1 trailer
 probe finishes before resetting the owned count; Gateway declared-trailer bypass
 is checked separately. Reqwest text collection does not prove terminal trailers.
 
+The capacity case has its own `response-cache-capacity` origin counter and
+a fresh `x-cache-vary` value per run. It warms 256 distinct small responses
+and checks each object's body and Age on replay. The first pass must add
+exactly 256 origin attempts and the second must add zero. Both passes share
+a 45-second deadline within the route and origin's 60-second freshness limit.
+
 DynamicTest uses distinct resource names, hostname and the
 `response-cache-dynamic` ingress tag. Phases disable and reenable caching, add a
 valid response-body BandwidthLimit companion, replace the existing EndpointSlice

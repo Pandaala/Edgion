@@ -585,13 +585,15 @@ async fn start_http_server(port: u16) -> Result<()> {
 // Fixed fixture slots are owned by one sequential static case or dynamic
 // scenario. Reset is a linearizable swap, not an in-flight request barrier.
 const CACHE_FIXTURE_HEADER: &str = "x-response-cache-fixture";
-const CACHE_FIXTURE_IDS: [&str; 4] = [
+const CACHE_FIXTURE_IDS: [&str; 5] = [
     "response-cache-static",
     "response-cache-dynamic",
     "dsl-query-lookup-static",
     "dsl-query-lookup-dynamic",
+    "response-cache-capacity",
 ];
-static CACHE_ORIGIN_COUNTS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+static CACHE_ORIGIN_COUNTS: [std::sync::atomic::AtomicU64; CACHE_FIXTURE_IDS.len() * 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; CACHE_FIXTURE_IDS.len() * 2];
 
 fn cache_fixture_id(value: &str) -> Option<usize> {
     CACHE_FIXTURE_IDS.iter().position(|id| *id == value)
@@ -814,6 +816,12 @@ async fn cache_finite_origin(Extension(address): Extension<String>, request: Axu
             format!("public cache fixture backend {port} origin {}", ordinal.0).into_response()
         }
         "finite" => format!("public cache fixture backend {port}").into_response(),
+        key if key.starts_with("capacity-") => {
+            let Ok(object) = key["capacity-".len()..].parse::<u8>() else {
+                return cache_fixture_error(http::StatusCode::BAD_REQUEST);
+            };
+            format!("public cache object {object}").into_response()
+        }
         "empty" => Bytes::new().into_response(),
         "no-store" => "public non-cache fixture".into_response(),
         "trailer" | "empty-trailer" => {

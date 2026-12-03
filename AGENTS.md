@@ -410,12 +410,13 @@ Details, verified consumer lists, and exemptions: `skills/01-architecture/00-com
 
 ### In-process cache selection
 
-Edgion currently has two shared in-process cache implementations. Choose by semantics, not preference:
+Choose the cache index by its capacity and invalidation requirements.
 
-- Use `edgion_algo::cache::ShardedLruCache` when a caller needs explicit removal/invalidation or strict replacement behavior.
+- Use `edgion_algo::cache::ShardedLruCache` for count-bounded caches with explicit invalidation or strict replacement.
+- Use `edgion_algo::cache::DemandLru` for the byte-budgeted ResponseCache. Its owner accounts for memory and chooses victims in recency order. See the [capacity contract](skills/01-architecture/02-gateway/response-cache-capacity.md).
 - Use Pingora's unchanged `TinyUfo` through `TinyUfoTtlCache` only for high-cardinality, admission-friendly data where eviction is acceptable and no per-key deletion is required. Its currently approved use is positive OIDC introspection results.
 
-Do not add another cache implementation or broaden TinyUFO usage without documenting why these two cannot satisfy the required semantics.
+Any additional cache implementation or broader TinyUFO use requires a documented gap in the existing choices.
 
 1. Outbound HTTP clients are built via `build_outbound_client` (`edgion-common/src/link_sys_core/http_client.rs`); a bare `reqwest::Client::builder()` outside tests is a bug.
 2. Outbound TLS (CA/mTLS/verify) resolves through the canonical `outbound_tls` resolver — including non-reqwest dialers (tonic, the `ldap_auth` tokio-rustls connector, redis-rs, rskafka).

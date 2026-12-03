@@ -2,6 +2,33 @@ use super::policy::MAX_FIELDS;
 use super::*;
 use crate::response_cache::tests::{fixture, response};
 
+// Observe real LRU lookups in gateway callback tests without a production counter.
+#[derive(Default)]
+pub(super) struct EntryIndex {
+    inner: DemandLru<Key, Arc<Entry>>,
+    lookups: u64,
+}
+
+impl std::ops::Deref for EntryIndex {
+    type Target = DemandLru<Key, Arc<Entry>>;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for EntryIndex {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl EntryIndex {
+    pub(super) fn get(&mut self, key: &Key) -> Option<&Arc<Entry>> {
+        self.lookups += 1;
+        self.inner.get(key)
+    }
+}
+
 #[test]
 fn capture_and_reader_slices_allocate_nothing_and_charge_unused_capacity() {
     let (store, epoch, mut state) = fixture(1024);
@@ -19,7 +46,7 @@ fn capture_and_reader_slices_allocate_nothing_and_charge_unused_capacity() {
     assert_eq!(pending.entry.arena.as_ptr(), pointer);
     assert_eq!(pending.entry.arena.capacity(), 1024);
     assert_eq!(pending.entry.arena.len(), 6);
-    assert_eq!(store.stats().1, 1024 + MAX_METADATA + ENTRY_CONTROL);
+    assert_eq!(store.stats().1, 1024 + pending.entry.metadata.len() + ENTRY_CONTROL);
     assert!(state.seal_pending_headers(&header));
     assert!(state.prepare_publication(Some(&header)));
     state.publish();
@@ -151,7 +178,7 @@ fn sealed_fill_without_eos_is_refused_at_publication() {
 
 #[test]
 fn pending_or_control_refusal_allocates_no_unadmitted_owner() {
-    let store = Store::new(1, 1024, 128 * 1024, 0);
+    let store = Store::new(1024, 128 * 1024, 0);
     let epoch = store.epoch();
     let mut state = RequestState::arm(Arc::clone(&store), Arc::clone(&epoch), [1; 32]).unwrap();
     let before = store.stats().0;
@@ -160,7 +187,7 @@ fn pending_or_control_refusal_allocates_no_unadmitted_owner() {
     assert_eq!(allocations, 0);
     assert!(state.pending.is_none());
     assert_eq!(store.stats().0, before);
-    let tight = Store::new(1, 8, 8192 + std::mem::size_of::<Epoch>() + 16, 16 * 1024);
+    let tight = Store::new(8, STORE_CONTROL + epoch_control_bytes(), 16 * 1024);
     let epoch = tight.epoch();
     let (refused, allocations) = crate::test_allocation_counter::count_allocations(|| {
         RequestState::arm(Arc::clone(&tight), Arc::clone(&epoch), [2; 32])
@@ -186,18 +213,17 @@ fn header_decode_and_owner_wrapper_requested_capacity_fit_precharged_work() {
     state.push(None, true);
     assert!(state.seal_pending_headers(&header));
     assert!(state.prepare_publication(Some(&header)));
-    let before = state.pending.as_ref().unwrap().entry.arena.as_ptr();
     let (_, stats) = crate::test_allocation_counter::count_allocation_stats(|| state.publish());
-    assert!(stats.requested_bytes <= ENTRY_CONTROL);
+    assert!(stats.requested_bytes <= INDEX_NODE + ENTRY_CONTROL);
     let (hit, stats) = crate::test_allocation_counter::count_allocation_stats(|| state.lookup().unwrap());
     assert!(stats.requested_bytes <= HEADER_WORK + READER_CONTROL);
     assert!(hit.header.headers.capacity() >= MAX_FIELDS);
-    assert!(std::mem::size_of::<Entry>() + 16 <= ENTRY_CONTROL);
+    assert!(std::mem::size_of::<Entry>() + 16 <= ENTRY_CONTROL - INDEX_ENTRY);
     assert!(std::mem::size_of::<Reader>() + 128 <= READER_CONTROL);
     assert_eq!(
-        hit.entry.arena.as_ptr(),
-        before,
-        "publication moves the arena without a body copy"
+        hit.entry.arena.capacity(),
+        0,
+        "empty responses release the capture arena"
     );
     assert_eq!(store.stats().2, 1);
 }
@@ -205,7 +231,7 @@ fn header_decode_and_owner_wrapper_requested_capacity_fit_precharged_work() {
 #[test]
 fn suspended_intents_and_hit_header_refusal_preserve_exact_capacity_ledger() {
     let control = std::mem::size_of::<RequestState>() + 16;
-    let store = Store::new(1, 8, 8192 + std::mem::size_of::<Epoch>() + 16 + control * 3, 32768);
+    let store = Store::new(8, STORE_CONTROL + epoch_control_bytes() + control * 3, 32768);
     let epoch = store.epoch();
     let intents: Vec<_> = (0..3)
         .map(|_| RequestState::arm(store.clone(), epoch.clone(), [1; 32]).unwrap())
@@ -217,7 +243,11 @@ fn suspended_intents_and_hit_header_refusal_preserve_exact_capacity_ledger() {
     drop(intents);
     assert!(RequestState::arm(store, epoch, [2; 32]).is_some());
 
-    let store = Store::new(1, 8, 32768, 32768);
+    let store = Store::new(
+        8,
+        STORE_CONTROL + epoch_control_bytes() + INDEX_DRAIN_CONTROL + 12 * 1024,
+        32768,
+    );
     let epoch = store.epoch();
     let mut state = RequestState::arm(store.clone(), epoch, [1; 32]).unwrap();
     let header = response();
@@ -227,6 +257,7 @@ fn suspended_intents_and_hit_header_refusal_preserve_exact_capacity_ledger() {
     assert!(state.prepare_publication(Some(&header)));
     state.publish();
     let before = store.stats();
+    assert_eq!(before.3, 1, "the header decode is refused on a resident entry");
     let (hit, calls) = crate::test_allocation_counter::count_allocations(|| state.lookup());
     assert!(
         hit.is_none(),
@@ -237,16 +268,16 @@ fn suspended_intents_and_hit_header_refusal_preserve_exact_capacity_ledger() {
 }
 
 #[test]
-fn default_pending_budget_admits_fifteen_full_arenas_and_refuses_sixteenth() {
-    let store = Store::new(64, MAX_BODY, 128 * 1024 * 1024, 16 * 1024 * 1024);
+fn default_pending_budget_bounds_full_arenas_before_allocation() {
+    let store = Store::from_limits(&Default::default()).unwrap();
     let epoch = store.epoch();
     let header = response();
     let mut writers = Vec::new();
-    for number in 0..16 {
+    for number in 0..32 {
         let mut state = RequestState::arm(store.clone(), epoch.clone(), [number; 32]).unwrap();
         let (_, allocations) =
             crate::test_allocation_counter::count_allocations(|| state.capture(&header, Instant::now()));
-        if number == 15 {
+        if number == 31 {
             assert!(state.pending.is_none());
             assert_eq!(allocations, 0);
         } else {
@@ -254,7 +285,8 @@ fn default_pending_budget_admits_fifteen_full_arenas_and_refuses_sixteenth() {
         }
         writers.push(state);
     }
-    assert_eq!(store.stats().1, 15 * (MAX_BODY + MAX_METADATA + ENTRY_CONTROL));
+    let metadata = writers[0].pending.as_ref().unwrap().entry.metadata.len();
+    assert_eq!(store.stats().1, 31 * (MAX_BODY + metadata + ENTRY_CONTROL));
     drop(writers);
     assert_eq!(store.stats().1, 0);
 }
@@ -313,15 +345,20 @@ fn metadata_and_reader_control_refusals_allocate_nothing_and_release_work_reserv
     assert_eq!(allocations, 0);
     assert!(state.pending.is_none());
 
-    let base = 8192
-        + std::mem::size_of::<Epoch>()
-        + 16
+    let header = response();
+    let metadata: usize = header
+        .headers
+        .iter()
+        .map(|(name, value)| 6 + name.as_str().len() + value.len())
+        .sum();
+    let base = STORE_CONTROL
+        + epoch_control_bytes()
+        + INDEX_DRAIN_CONTROL
         + std::mem::size_of::<RequestState>()
         + 16
-        + 8
-        + MAX_METADATA
+        + metadata
         + ENTRY_CONTROL;
-    let store = Store::new(1, 8, base + HEADER_WORK + READER_CONTROL - 1, 32768);
+    let store = Store::new(8, base + HEADER_WORK + READER_CONTROL - 1, 32768);
     let epoch = store.epoch();
     let mut state = RequestState::arm(store.clone(), epoch, [3; 32]).unwrap();
     let header = response();
@@ -382,7 +419,7 @@ fn corrupt_body_bound_and_excess_metadata_fields_are_rejected_before_replay() {
         assert!(state.seal_pending_headers(&header));
         assert!(state.prepare_publication(Some(&header)));
         state.publish();
-        let mut entry = store.entries.remove(&[7; 32]).unwrap();
+        let mut entry = store.index.lock().entries.remove(&[7; 32]).unwrap();
         let corrupt = Arc::get_mut(&mut entry).unwrap();
         if corrupt_body {
             corrupt.arena.reserve_exact(MAX_BODY + 1);
@@ -391,7 +428,7 @@ fn corrupt_body_bound_and_excess_metadata_fields_are_rejected_before_replay() {
                 corrupt.metadata.extend_from_slice(&[0, 1, 0, 0, 0, 1, b'x', b'a']);
             }
         }
-        store.entries.insert([7; 32], entry, Some(Duration::from_secs(60)));
+        store.index.lock().entries.insert([7; 32], entry);
         assert!(state.lookup().is_none());
         assert_eq!(store.stats().0, baseline);
         assert_eq!(store.stats().3, 0);
@@ -407,7 +444,7 @@ fn stale_reader_corruption_veto_cannot_remove_a_newer_replacement() {
     assert!(state.seal_pending_headers(&header));
     assert!(state.prepare_publication(Some(&header)));
     state.publish();
-    let old = store.entries.get(&[7; 32]).unwrap();
+    let old = Arc::clone(store.index.lock().entries.get(&[7; 32]).unwrap());
     state.capture(&header, Instant::now());
     state.push(Some(&Bytes::from_static(b"new")), true);
     assert!(state.seal_pending_headers(&header));
@@ -420,68 +457,41 @@ fn stale_reader_corruption_veto_cannot_remove_a_newer_replacement() {
 
 impl Store {
     pub(in crate::response_cache) fn publication_epoch(&self) -> PublicationEpoch {
-        self.advance_epoch()
+        self.advance_epoch().0
     }
 
     pub(in crate::response_cache) fn lookup_count(&self) -> u64 {
-        let stats = self.entries.stats();
-        stats.hits + stats.misses + stats.expirations
+        self.index.lock().entries.lookups
     }
 
     pub(in crate::response_cache) fn corrupt_tail(&self, tail: &[u8]) {
-        let mut entry = self.entries.remove(&[7; 32]).unwrap();
-        let entry_mut = Arc::get_mut(&mut entry).unwrap();
-        assert!(entry_mut.metadata.len() + tail.len() <= entry_mut.metadata.capacity());
-        entry_mut.metadata.extend_from_slice(tail);
-        self.entries.insert([7; 32], entry, Some(Duration::from_secs(60)));
+        let mut index = self.index.lock();
+        let mut entry = index.entries.remove(&[7; 32]).unwrap();
+        Arc::get_mut(&mut entry).unwrap().metadata.extend_from_slice(tail);
+        index.entries.insert([7; 32], entry);
     }
 
-    pub(in crate::response_cache) fn new(
-        entries: usize,
-        body_cap: usize,
-        limit: usize,
-        pending_limit: usize,
-    ) -> Arc<Self> {
-        assert!(entries > 0 && body_cap > 0 && body_cap <= MAX_BODY);
-        // Local fixtures retain the historical one-shard index reservation;
-        // the standing epoch adds its full control charge to infrastructure.
-        let base = entries * 4096 + 4096;
-        let infrastructure = base + epoch_control_bytes();
-        assert!(limit >= infrastructure);
-        let ledger = Arc::new(Ledger {
-            total: AtomicUsize::new(base),
-            pending: AtomicUsize::new(0),
-            readers: AtomicUsize::new(0),
-            limit,
-            pending_limit,
-        });
-        let initial = Epoch::admit(&ledger, false).unwrap();
-        Arc::new(Self {
-            entries: ShardedLruCache::new(entries, 1),
-            fence: Mutex::new(initial),
-            ledger,
-            infrastructure,
-            body_cap,
-            metadata_cap: MAX_METADATA,
-        })
+    pub(in crate::response_cache) fn new(body_cap: usize, limit: usize, pending_limit: usize) -> Arc<Self> {
+        Self::with_limits(limit, pending_limit, body_cap).unwrap()
     }
+
     pub(in crate::response_cache) fn epoch(&self) -> Arc<Epoch> {
-        let holder = self.fence.lock();
-        assert!(self.entries.is_empty());
-        holder.active.store(true, Ordering::Release);
-        Arc::clone(&holder)
+        let index = self.index.lock();
+        assert!(index.entries.is_empty());
+        index.epoch.active.store(true, Ordering::Release);
+        Arc::clone(&index.epoch)
     }
     pub(in crate::response_cache) fn retire(&self, epoch: &Epoch) {
-        let _guard = self.fence.lock();
+        let mut index = self.index.lock();
         epoch.active.store(false, Ordering::Release);
-        self.entries.clear();
+        drop(index.detach());
     }
     pub(in crate::response_cache) fn stats(&self) -> (usize, usize, usize, usize, usize) {
         (
             self.ledger.total.load(Ordering::Acquire),
             self.ledger.pending.load(Ordering::Acquire),
             self.ledger.readers.load(Ordering::Acquire),
-            self.entries.len(),
+            self.index.lock().entries.len(),
             self.infrastructure,
         )
     }
@@ -521,14 +531,14 @@ impl RequestState {
 
 #[test]
 fn standing_epoch_refusal_aliases_then_replacement_charges_distinct_retired_guard() {
-    let store = Store::new(1, 8, 128 * 1024, 32768);
+    let store = Store::new(8, 128 * 1024, 32768);
     let baseline = store.infrastructure;
-    let old = store.advance_epoch();
+    let old = store.publication_epoch();
     assert_ne!(old.id, 0);
     assert!(old.guard.as_ref().unwrap().active.load(Ordering::Acquire));
     assert_eq!(store.stats().0, baseline);
     let pressure = Lease::acquire(&store.ledger, store.ledger.limit - baseline, false).unwrap();
-    let (refused, calls) = crate::test_allocation_counter::count_allocations(|| store.advance_epoch());
+    let (refused, calls) = crate::test_allocation_counter::count_allocations(|| store.publication_epoch());
     assert_eq!(calls, 0, "refusal allocates no epoch owner");
     assert_ne!(refused.id, old.id);
     assert!(Arc::ptr_eq(
@@ -538,7 +548,7 @@ fn standing_epoch_refusal_aliases_then_replacement_charges_distinct_retired_guar
     assert!(!old.guard.as_ref().unwrap().active.load(Ordering::Acquire));
     drop(pressure);
     assert_eq!(store.stats().0, baseline, "aliases are not distinct allocations");
-    let replacement = store.advance_epoch();
+    let replacement = store.publication_epoch();
     assert_ne!(replacement.id, refused.id);
     assert!(!Arc::ptr_eq(
         old.guard.as_ref().unwrap(),
@@ -552,7 +562,7 @@ fn standing_epoch_refusal_aliases_then_replacement_charges_distinct_retired_guar
     let first_clone = replacement.clone();
     let second_clone = replacement.clone();
     assert_eq!(store.stats().0, baseline);
-    let later = store.advance_epoch();
+    let later = store.publication_epoch();
     assert_eq!(store.stats().0, baseline + epoch_control_bytes());
     drop(replacement);
     drop(first_clone);
@@ -562,6 +572,81 @@ fn standing_epoch_refusal_aliases_then_replacement_charges_distinct_retired_guar
     drop(later);
     assert_eq!(store.stats().0, baseline, "holder retains exactly one standing owner");
     assert!(std::mem::size_of::<Epoch>() + 16 <= epoch_control_bytes());
+}
+
+#[test]
+fn retired_tree_releases_its_charge_independently_of_old_publication_guards() {
+    let (store, old, mut state) = fixture(8);
+    let body = Bytes::from_static(b"12345678");
+    publish_body(&mut state, 1, &body);
+    let weight = store.index.lock().visible_bytes;
+    drop(state);
+    let baseline = store.infrastructure;
+    assert_eq!(store.stats().0, baseline + INDEX_DRAIN_CONTROL + weight);
+
+    let (current, retired) = store.advance_epoch();
+    let epoch = current.guard.as_ref().unwrap();
+    assert!(epoch.active.load(Ordering::Acquire));
+    assert!(!old.active.load(Ordering::Acquire));
+    assert_eq!(store.stats().3, 0);
+    let mut next = RequestState::arm(store.clone(), epoch.clone(), numbered_key(1)).unwrap();
+    assert!(next.lookup().is_none());
+    publish_body(&mut next, 1, &body);
+    assert_eq!(
+        next.lookup().unwrap().body,
+        body,
+        "new index can serve before old tree reclamation"
+    );
+    drop(next);
+    let before = store.stats().0;
+    drop(retired);
+    assert_eq!(store.stats().0, before - INDEX_DRAIN_CONTROL - weight);
+
+    store.index.lock().remove(&numbered_key(1));
+    assert_eq!(store.stats().0, baseline + epoch_control_bytes());
+    drop(old);
+    assert_eq!(store.stats().0, baseline);
+}
+
+#[test]
+fn held_empty_publications_pay_only_for_the_epoch_guards() {
+    let store = Store::from_limits(&crate::cli::config::ResponseCacheLimits { total_bytes: 16 << 20 }).unwrap();
+    let guards: Vec<_> = (0..512).map(|_| store.publication_epoch()).collect();
+    assert!(guards
+        .last()
+        .unwrap()
+        .guard
+        .as_ref()
+        .unwrap()
+        .active
+        .load(Ordering::Acquire));
+    let distinct_retired = guards.len() - 1;
+    assert_eq!(
+        store.stats().0,
+        store.infrastructure + distinct_retired * epoch_control_bytes()
+    );
+    assert!(store.stats().0 < 1024 * 1024);
+    drop(guards);
+    assert_eq!(store.stats().0, store.infrastructure);
+}
+
+#[test]
+fn first_insert_requires_tree_control_before_allocating_the_root() {
+    let (store, _, mut state) = fixture(8);
+    let mut header = response();
+    header.insert_header("content-length", "8").unwrap();
+    state.capture(&header, Instant::now());
+    state.push(Some(&Bytes::from_static(b"12345678")), true);
+    assert!(state.seal_pending_headers(&header));
+    assert!(state.prepare_publication(Some(&header)));
+    let available = store.ledger.limit - store.stats().0;
+    let pressure = Lease::acquire(&store.ledger, available - (INDEX_DRAIN_CONTROL - 1), false).unwrap();
+    let (_, calls) = crate::test_allocation_counter::count_allocations(|| state.publish());
+    assert_eq!(calls, 0);
+    assert_eq!(store.stats().3, 0);
+    drop(pressure);
+    drop(state);
+    assert_eq!(store.stats().0, store.infrastructure);
 }
 
 #[test]
@@ -579,7 +664,7 @@ fn refused_epoch_publication_clears_entries_and_fences_private_pending_commit() 
     assert!(state.seal_pending_headers(&header));
     assert!(state.prepare_publication(Some(&header)));
     let pressure = Lease::acquire(&store.ledger, store.ledger.limit - store.stats().0, false).unwrap();
-    let (token, calls) = crate::test_allocation_counter::count_allocations(|| store.advance_epoch());
+    let (token, calls) = crate::test_allocation_counter::count_allocations(|| store.publication_epoch());
     assert_eq!(calls, 0);
     assert!(!token.guard.as_ref().unwrap().active.load(Ordering::Acquire));
     assert!(!old.active.load(Ordering::Acquire));
@@ -760,16 +845,25 @@ fn response_cache_vary_requires_hashed_header_certificate_and_decode_integrity()
 #[test]
 fn response_cache_startup_store_empty_baseline_includes_actual_index_and_standing_epoch_capacity() {
     let limits = crate::cli::config::ResponseCacheLimits::default();
-    let infrastructure = limits.validate().unwrap();
+    let infrastructure = STORE_CONTROL + epoch_control_bytes();
     let (store, allocation) =
         crate::test_allocation_counter::count_allocation_stats(|| Store::from_limits(&limits).unwrap());
     assert!(allocation.requested_bytes <= infrastructure);
     assert_eq!(store.stats(), (infrastructure, 0, 0, 0, infrastructure));
-    assert!(!store.fence.lock().active.load(Ordering::Acquire));
+    assert!(!store.index.lock().epoch.active.load(Ordering::Acquire));
     assert_eq!(store.body_cap, MAX_BODY);
-    assert_eq!(store.metadata_cap, MAX_METADATA);
+    if isize::BITS >= 64 {
+        let large = crate::cli::config::ResponseCacheLimits { total_bytes: 2 << 30 };
+        let (large_store, large_alloc) =
+            crate::test_allocation_counter::count_allocation_stats(|| Store::from_limits(&large).unwrap());
+        assert_eq!(large_store.stats(), store.stats());
+        assert_eq!(
+            large_alloc, allocation,
+            "the index is demand allocated at either ceiling"
+        );
+    }
     let mut invalid = limits;
-    invalid.pending_bytes = invalid.total_bytes;
+    invalid.total_bytes = 1;
     let (refused, calls) = crate::test_allocation_counter::count_allocations(|| Store::from_limits(&invalid));
     assert!(refused.is_err());
     assert_eq!(calls, 0, "invalid physical limits fail before owner allocation");
@@ -1193,4 +1287,281 @@ fn public_get_freshness_profile_survives_seal_publication_and_lookup() {
     );
     state.capture(&changed, Instant::now());
     assert!(state.pending.is_none(), "max-age cannot override zero s-maxage");
+}
+
+fn numbered_key(id: u32) -> Key {
+    let mut key = [0; 32];
+    key[..4].copy_from_slice(&id.to_be_bytes());
+    key
+}
+
+fn publish_body(state: &mut RequestState, id: u32, body: &Bytes) {
+    state.key = numbered_key(id);
+    let header = response();
+    state.capture(&header, Instant::now());
+    state.push(Some(body), true);
+    assert!(state.seal_pending_headers(&header));
+    assert!(state.prepare_publication(Some(&header)));
+    state.publish();
+}
+
+#[test]
+fn cached_body_owns_exact_capacity_and_compaction_precharges_the_copy() {
+    let cap = 2048;
+    let (store, _, mut state) = fixture(cap);
+    let header = response();
+    state.capture(&header, Instant::now());
+    let charge = store.stats().1;
+    let metadata = state.pending.as_ref().unwrap().entry.metadata.len();
+    assert_eq!(charge, cap + metadata + ENTRY_CONTROL);
+    let body = Bytes::from_static(b"hello");
+    state.push(Some(&body), true);
+    assert!(state.seal_pending_headers(&header));
+    assert!(state.prepare_publication(Some(&header)));
+    state.publish();
+    let before = store.stats();
+    let hit = state.lookup().unwrap();
+    assert_eq!(hit.entry.arena.capacity(), body.len());
+    assert_eq!(hit.entry.metadata.capacity(), metadata);
+    assert_eq!(hit.entry._lease.amount, ENTRY_CONTROL + metadata + body.len());
+    drop(hit);
+    assert_eq!(before, store.stats());
+
+    // There is room to capture and publish a full buffer, but the pending
+    // allowance is one byte short of the peak required to compact a short one.
+    let store = Store::new(cap, 1024 * 1024, charge + body.len() - 1);
+    let epoch = store.epoch();
+    let mut state = RequestState::arm(store.clone(), epoch, numbered_key(1)).unwrap();
+    let full_body = Bytes::from(vec![0; cap]);
+    state.capture(&header, Instant::now());
+    let original = state.pending.as_ref().unwrap().entry.arena.as_ptr();
+    state.push(Some(&full_body), true);
+    assert!(state.seal_pending_headers(&header));
+    assert!(state.prepare_publication(Some(&header)));
+    state.publish();
+    let hit = state.lookup().unwrap();
+    assert_eq!(
+        hit.entry.arena.as_ptr(),
+        original,
+        "an exact buffer moves into the index"
+    );
+    drop(hit);
+    let before = store.stats();
+    publish_body(&mut state, 1, &body);
+    assert_eq!(store.stats(), before, "refused compaction releases the entire writer");
+    assert_eq!(state.lookup().unwrap().body, full_body, "previous entry still visible");
+}
+
+#[test]
+fn byte_lru_promotes_hits_and_reader_pins_survive_eviction() {
+    let cap = 48 * 1024;
+    let store = Store::new(cap, 512 * 1024, 128 * 1024);
+    let epoch = store.epoch();
+    let mut state = RequestState::arm(store.clone(), epoch.clone(), numbered_key(0)).unwrap();
+    let body = Bytes::from(vec![0; cap]);
+    publish_body(&mut state, 0, &body);
+    publish_body(&mut state, 1, &body);
+    let hit = state.lookup().unwrap();
+    let pinned = hit.body.slice(0..5);
+    let weight = hit.entry._lease.amount;
+    drop(hit);
+    state.key = numbered_key(0);
+    drop(state.lookup().unwrap());
+    let capacity = u32::try_from(store.visible_limit / weight).unwrap();
+    for id in 2..=capacity {
+        publish_body(&mut state, id, &body);
+    }
+    let index = store.index.lock();
+    assert_eq!(index.entries.len(), capacity as usize);
+    assert!(
+        index.entries.peek(&numbered_key(1)).is_none(),
+        "older pinned data is evicted"
+    );
+    assert!(
+        index.entries.peek(&numbered_key(0)).is_some(),
+        "hit promoted the other key"
+    );
+    assert_eq!(index.visible_bytes, capacity as usize * weight);
+    drop(index);
+    let before = store.stats();
+    assert_eq!(before.1, 0);
+    assert_eq!(before.2, 1);
+    assert_eq!(&pinned[..], &[0; 5]);
+    drop(pinned);
+    assert_eq!(store.stats().0, before.0 - weight - READER_CONTROL);
+}
+
+#[test]
+fn bounded_eviction_refuses_oversized_replacement_without_removing_victims() {
+    let cap = 96 * 1024;
+    let store = Store::new(cap, 1024 * 1024, 256 * 1024);
+    let epoch = store.epoch();
+    let mut state = RequestState::arm(store.clone(), epoch.clone(), numbered_key(0)).unwrap();
+    let small = Bytes::from_static(b"x");
+    publish_body(&mut state, 0, &small);
+    let weight = store.index.lock().visible_bytes;
+    let count = u32::try_from(store.visible_limit / weight).unwrap();
+    for id in 1..count {
+        publish_body(&mut state, id, &small);
+    }
+    let before = store.stats();
+    let large = Bytes::from(vec![1; cap]);
+    publish_body(&mut state, 0, &large);
+    assert_eq!(before, store.stats(), "planning failed before any deletion");
+    assert_eq!(
+        store.index.lock().entries.iter_lru().next().unwrap().0,
+        &numbered_key(0)
+    );
+    assert_eq!(state.lookup().unwrap().body, small);
+
+    // A replacement can be oldest in the victim prefix. Preserve it, charge
+    // only its size increase, and evict the next least recent as required.
+    let increment = Bytes::from(vec![2; weight * 2]);
+    publish_body(&mut state, 1, &increment);
+    assert_eq!(state.lookup().unwrap().body, increment);
+    let index = store.index.lock();
+    assert!(index.entries.peek(&numbered_key(0)).is_some());
+    assert!(index.entries.peek(&numbered_key(2)).is_none());
+    assert!(index.visible_bytes <= store.visible_limit);
+    assert_eq!(
+        index.visible_bytes,
+        index
+            .entries
+            .iter_lru()
+            .map(|(_, entry)| entry._lease.amount)
+            .sum::<usize>()
+    );
+}
+
+#[test]
+fn concurrent_fills_share_one_pending_budget_and_roll_back_on_cancellation() {
+    const WRITERS: usize = 12;
+    let store = Store::from_limits(&crate::cli::config::ResponseCacheLimits { total_bytes: 16 << 20 }).unwrap();
+    let epoch = store.epoch();
+    let start = std::sync::Barrier::new(WRITERS);
+    let writers: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..WRITERS)
+            .map(|id| {
+                let (store, epoch, start) = (store.clone(), epoch.clone(), &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let mut state = RequestState::arm(store, epoch, numbered_key(id as u32)).unwrap();
+                    state.capture(&response(), Instant::now());
+                    state
+                })
+            })
+            .collect();
+        workers.into_iter().map(|worker| worker.join().unwrap()).collect()
+    });
+    assert_eq!(writers.iter().filter(|state| state.pending.is_some()).count(), 3);
+    let (total, pending, _, entries, _) = store.stats();
+    assert!(total <= store.ledger.limit && pending <= store.ledger.pending_limit);
+    assert_eq!(entries, 0);
+    drop(writers);
+    let base = store.infrastructure;
+    assert_eq!(store.stats(), (base, 0, 0, 0, base));
+}
+
+#[test]
+fn index_root_and_per_entry_allowances_cover_tree_growth() {
+    let value = Arc::new(());
+    let mut index = DemandLru::new();
+    let mut bytes = 0;
+    for id in 0..8192 {
+        let (_, allocation) = crate::test_allocation_counter::count_allocation_stats(|| {
+            index.insert(numbered_key(id), value.clone());
+        });
+        bytes += allocation.requested_bytes;
+        assert!(bytes <= INDEX_NODE + index.len() * INDEX_ENTRY);
+    }
+}
+
+#[test]
+fn known_lengths_admit_overlapping_small_fills_and_publish_the_reserved_buffer() {
+    let store = Store::from_limits(&crate::cli::config::ResponseCacheLimits { total_bytes: 16 << 20 }).unwrap();
+    let epoch = store.epoch();
+    let mut header = response();
+    header.insert_header("content-length", "5").unwrap();
+    let mut writers = Vec::new();
+    for id in 0..64 {
+        let mut state = RequestState::arm(store.clone(), epoch.clone(), numbered_key(id)).unwrap();
+        state.capture(&header, Instant::now());
+        assert_eq!(state.pending.as_ref().unwrap().entry.arena.capacity(), 5);
+        writers.push(state);
+    }
+    let metadata = writers[0].pending.as_ref().unwrap().entry.metadata.capacity();
+    assert_eq!(store.stats().1, 64 * (ENTRY_CONTROL + metadata + 5));
+    let mut writer = writers.pop().unwrap();
+    drop(writers);
+    let buffer = writer.pending.as_ref().unwrap().entry.arena.as_ptr();
+    writer.push(Some(&Bytes::from_static(b"he")), false);
+    writer.push(Some(&Bytes::from_static(b"llo")), true);
+    assert!(writer.seal_pending_headers(&header));
+    assert!(writer.prepare_publication(Some(&header)));
+    writer.publish();
+    let hit = writer.lookup().unwrap();
+    assert_eq!(hit.body.as_ref(), b"hello");
+    assert_eq!(hit.entry.arena.as_ptr(), buffer);
+    assert_eq!(store.stats().1, 0);
+}
+
+#[test]
+fn invalid_or_unfulfillable_content_length_discards_only_the_fill() {
+    let (store, _, mut state) = fixture(8);
+    let baseline = store.stats();
+    for (length, duplicate, chunked) in [
+        ("9", false, false), // Over the per-object cap.
+        ("+5", false, false),
+        ("5, 5", false, false),
+        ("18446744073709551616", false, false),
+        ("5", true, false),
+        ("5", false, true),
+    ] {
+        let mut header = response();
+        header.insert_header("content-length", length).unwrap();
+        if duplicate {
+            header.append_header("content-length", length).unwrap();
+        }
+        if chunked {
+            header.insert_header("transfer-encoding", "chunked").unwrap();
+        }
+        let (_, calls) = crate::test_allocation_counter::count_allocations(|| state.capture(&header, Instant::now()));
+        assert_eq!(calls, 0);
+        assert!(state.pending.is_none());
+        assert_eq!(store.stats(), baseline);
+    }
+
+    let mut header = response();
+    header.insert_header("content-length", "5").unwrap();
+    for body in [b"abc".as_slice(), b"abcdef"] {
+        state.capture(&header, Instant::now());
+        assert!(state.pending.is_some());
+        state.push(Some(&Bytes::from_static(body)), true);
+        assert!(state.pending.is_none());
+        assert_eq!(store.stats(), baseline);
+    }
+    header.insert_header("content-length", "0").unwrap();
+    state.capture(&header, Instant::now());
+    assert_eq!(state.pending.as_ref().unwrap().entry.arena.capacity(), 0);
+    state.push(None, true);
+    assert!(state.seal_pending_headers(&header));
+    assert!(state.prepare_publication(Some(&header)));
+    state.publish();
+    assert!(state.lookup().unwrap().body.is_empty());
+}
+
+#[test]
+fn fill_expired_during_final_delivery_skips_compaction() {
+    let (store, _, mut state) = fixture(1024);
+    let baseline = store.stats();
+    let header = response();
+    state.capture(&header, Instant::now());
+    state.push(Some(&Bytes::from_static(b"hi")), true);
+    assert!(state.seal_pending_headers(&header));
+    assert!(state.prepare_publication(Some(&header)));
+    let mut pending = state.take_pending().unwrap();
+    pending.entry.freshness.lifetime = Duration::ZERO;
+    let (_, calls) = crate::test_allocation_counter::count_allocations(|| state.publish_pending(pending));
+    assert_eq!(calls, 0, "expired bytes must not be copied");
+    assert_eq!(store.stats(), baseline);
 }

@@ -863,39 +863,30 @@ fn gateway_config_deserializes_fips_policy() {
 }
 
 #[test]
-fn response_cache_restart_limits_include_standing_epoch_and_reject_partial_population_budget() {
-    let limits = ResponseCacheLimits::default();
-    let infrastructure = limits.validate().unwrap();
-    assert_eq!(
-        infrastructure,
-        limits.max_entries * 4096 + limits.shards * 4096 + 4096 + crate::response_cache::epoch_control_bytes()
-    );
-    let mut reduced = ResponseCacheLimits {
-        max_entries: 2,
-        shards: 1,
-        max_body_bytes: 64,
-        max_metadata_bytes: 256,
-        total_bytes: 65536,
-        pending_bytes: 16384,
-    };
-    let infrastructure = reduced.validate().unwrap();
-    let exact = infrastructure
-        + reduced.max_entries * (reduced.max_body_bytes + reduced.max_metadata_bytes + 1024)
-        + reduced.pending_bytes;
-    reduced.total_bytes = exact;
-    assert!(reduced.validate().is_ok());
-    reduced.total_bytes -= 1;
-    assert!(reduced.validate().is_err());
-    reduced.total_bytes = 65536;
-    reduced.shards = 3;
-    assert!(reduced.validate().is_err());
-    reduced.shards = 1;
-    reduced.max_body_bytes = 0;
-    assert!(reduced.validate().is_err());
-    reduced.max_body_bytes = 64;
-    reduced.pending_bytes = usize::MAX;
-    assert!(reduced.validate().is_err());
-    assert!(yaml_serde::from_str::<EdgionGatewayConfig>("response_cache:\n  unknown: 1\n").is_err());
+fn response_cache_restart_budget_parses_from_the_gateway_file() {
+    let parse = |yaml: &str| yaml_serde::from_str::<EdgionGatewayConfig>(yaml);
+    let default = parse("{}").unwrap().response_cache;
+    assert_eq!(default.total_bytes, 128 * 1024 * 1024);
+    assert!(default.validate().is_ok());
+    let configured = parse("response_cache: { total_bytes: 2147483648 }")
+        .unwrap()
+        .response_cache;
+    assert_eq!(configured.total_bytes, 2147483648);
+    assert_eq!(configured.validate().is_ok(), usize::BITS > 32);
+    for size in [0, (16 << 20) - 1, usize::MAX] {
+        assert!(ResponseCacheLimits { total_bytes: size }.validate().is_err());
+    }
+    assert!(ResponseCacheLimits { total_bytes: 16 << 20 }.validate().is_ok());
+    for field in [
+        "max_entries",
+        "shards",
+        "max_body_bytes",
+        "max_metadata_bytes",
+        "pending_bytes",
+        "unknown",
+    ] {
+        assert!(parse(&format!("response_cache: {{ {field}: 1 }}")).is_err(), "{field}");
+    }
 }
 
 #[test]

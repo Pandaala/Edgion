@@ -1,25 +1,37 @@
-//! Canonical count LRU plus independent capacity and pending-owner accounting.
+//! Process-wide byte admission and demand-allocated response recency index.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
-use edgion_algo::cache::ShardedLruCache;
+use edgion_algo::cache::DemandLru;
 use parking_lot::Mutex;
 use pingora_http::ResponseHeader;
 
 use super::policy::{self, Freshness, MAX_BODY, MAX_METADATA};
 
 pub(super) type Key = [u8; 32];
-const ENTRY_CONTROL: usize = 1024;
+// Covers the Store/Ledger allocations and Arc headers.
+const STORE_CONTROL: usize = 4096;
+const INDEX_NODE: usize = 2048;
+// The supported B-tree stores up to 11 pairs and non-root internal nodes have
+// at least 6 children. During destruction a partially drained path can
+// remain allocated after its values have dropped their per-entry charges.
+// Cover a full path for any addressable entry count, plus the root and split.
+const INDEX_DRAIN_CONTROL: usize = INDEX_NODE * (2 + usize::MAX.ilog(6) as usize);
+// DemandLru's B-tree controls for this fixed key/value layout; see the index
+// allocation test. An entry keeps this conservative allowance even while pinned.
+const INDEX_ENTRY: usize = 512;
+const ENTRY_CONTROL: usize = 1024 + INDEX_ENTRY;
+const MAX_EVICTIONS: usize = 32;
 const READER_CONTROL: usize = 1024;
 const HEADER_WORK: usize = MAX_METADATA * 2 + policy::MAX_FIELDS * 512;
 
 static STORE: OnceLock<Arc<Store>> = OnceLock::new();
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn epoch_control_bytes() -> usize {
+fn epoch_control_bytes() -> usize {
     std::mem::size_of::<Epoch>() + 16
 }
 
@@ -40,15 +52,12 @@ pub(crate) fn current_epoch() -> PublicationEpoch {
         .get()
         .map_or_else(PublicationEpoch::default, |store| PublicationEpoch {
             id: 0,
-            guard: Some(Arc::clone(&store.fence.lock())),
+            guard: Some(Arc::clone(&store.index.lock().epoch)),
         })
 }
 
-pub(crate) fn advance_epoch() -> PublicationEpoch {
-    let Some(store) = STORE.get() else {
-        return PublicationEpoch::default();
-    };
-    store.advance_epoch()
+pub(crate) fn advance_epoch() -> (PublicationEpoch, RetiredIndex) {
+    STORE.get().map_or_else(Default::default, |store| store.advance_epoch())
 }
 
 pub(crate) fn initialize(limits: &crate::cli::config::ResponseCacheLimits) -> Result<(), &'static str> {
@@ -131,7 +140,7 @@ pub(crate) fn snapshot_stats() -> Stats {
         infrastructure_bytes: store.infrastructure,
         allocated_bytes: store.ledger.total.load(Ordering::Acquire),
         pending_bytes: store.ledger.pending.load(Ordering::Acquire),
-        entries: store.entries.len(),
+        entries: store.index.lock().entries.len(),
         reader_pins: store.ledger.readers.load(Ordering::Acquire),
     })
 }
@@ -174,6 +183,14 @@ impl Lease {
         })
     }
 
+    fn refund(&mut self, amount: usize) {
+        self.amount -= amount;
+        if self.pending {
+            self.ledger.pending.fetch_sub(amount, Ordering::AcqRel);
+        }
+        self.ledger.total.fetch_sub(amount, Ordering::AcqRel);
+    }
+
     fn publish(&mut self) {
         if self.pending {
             self.ledger.pending.fetch_sub(self.amount, Ordering::AcqRel);
@@ -206,63 +223,151 @@ impl Epoch {
     }
 }
 
+#[cfg(not(test))]
+type EntryIndex = DemandLru<Key, Arc<Entry>>;
+#[cfg(test)]
+use tests::EntryIndex;
+
+struct Index {
+    entries: EntryIndex,
+    // Fields drop in declaration order. Keep the tree charged through its destruction.
+    tree_control: Option<Lease>,
+    visible_bytes: usize,
+    epoch: Arc<Epoch>,
+}
+
+/// The publisher owns the detached tree until it has exposed the new generation.
+#[derive(Default)]
+pub(crate) struct RetiredIndex {
+    _entries: EntryIndex,
+    _tree_control: Option<Lease>,
+}
+
+impl Index {
+    fn detach(&mut self) -> RetiredIndex {
+        self.visible_bytes = 0;
+        RetiredIndex {
+            _entries: std::mem::take(&mut self.entries),
+            _tree_control: self.tree_control.take(),
+        }
+    }
+
+    fn remove(&mut self, key: &Key) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.visible_bytes -= entry._lease.amount;
+            if self.entries.is_empty() {
+                // BTreeMap can retain an empty root after its last removal.
+                self.entries.clear();
+                self.tree_control = None;
+            }
+        }
+    }
+
+    // Check bounded victims before mutating visibility. Credit a replacement
+    // exactly once even when its previous value appears in the LRU prefix.
+    fn insert(&mut self, key: Key, mut entry: Entry, visible_limit: usize) {
+        let previous = self.entries.peek(&key).map_or(0, |old| old._lease.amount);
+        let Some(room) = visible_limit.checked_sub(entry._lease.amount) else {
+            return;
+        };
+        let mut excess = (self.visible_bytes - previous).saturating_sub(room);
+        let mut victims = 0;
+        if excess > 0 {
+            for (candidate, old) in self.entries.iter_lru().take(MAX_EVICTIONS) {
+                if candidate != &key {
+                    excess = excess.saturating_sub(old._lease.amount);
+                    victims += 1;
+                    if excess == 0 {
+                        break;
+                    }
+                }
+            }
+            if excess > 0 {
+                return;
+            }
+        }
+        // Insert also promotes an existing key beyond the victim prefix.
+        // The global lease already covers both allocations during replacement.
+        if self.tree_control.is_none() {
+            let Some(control) = Lease::acquire(&entry._lease.ledger, INDEX_DRAIN_CONTROL, false) else {
+                return;
+            };
+            self.tree_control = Some(control);
+        }
+        entry._lease.publish();
+        self.visible_bytes = self.visible_bytes - previous + entry._lease.amount;
+        self.entries.insert(key, Arc::new(entry));
+        for _ in 0..victims {
+            let oldest = self.entries.pop_lru().expect("victims remain under the index lock");
+            self.visible_bytes -= oldest._lease.amount;
+        }
+    }
+}
+
 pub(crate) struct Store {
-    entries: ShardedLruCache<Key, Arc<Entry>>,
-    fence: Mutex<Arc<Epoch>>,
+    index: Mutex<Index>,
     ledger: Arc<Ledger>,
     infrastructure: usize,
     body_cap: usize,
-    metadata_cap: usize,
+    visible_limit: usize,
 }
 
 impl Store {
     fn from_limits(limits: &crate::cli::config::ResponseCacheLimits) -> Result<Arc<Self>, &'static str> {
-        let infrastructure = limits.validate()?;
-        // Fixed infrastructure reserves the canonical index's worst-case
-        // capacity before any containers or epoch control owner are allocated.
+        limits.validate()?;
+        Self::with_limits(limits.total_bytes, limits.total_bytes / 4, MAX_BODY)
+    }
+
+    fn with_limits(limit: usize, pending_limit: usize, body_cap: usize) -> Result<Arc<Self>, &'static str> {
         let ledger = Arc::new(Ledger {
-            total: AtomicUsize::new(infrastructure - epoch_control_bytes()),
+            total: AtomicUsize::new(STORE_CONTROL),
             pending: AtomicUsize::new(0),
             readers: AtomicUsize::new(0),
-            limit: limits.total_bytes,
-            pending_limit: limits.pending_bytes,
+            limit,
+            pending_limit,
         });
-        let initial = Epoch::admit(&ledger, false).ok_or("response_cache initial epoch admission failed")?;
+        let epoch = Epoch::admit(&ledger, false).ok_or("response_cache initial epoch admission failed")?;
         Ok(Arc::new(Self {
-            entries: ShardedLruCache::new(limits.max_entries, limits.shards),
-            fence: Mutex::new(initial),
+            index: Mutex::new(Index {
+                epoch,
+                entries: EntryIndex::default(),
+                tree_control: None,
+                visible_bytes: 0,
+            }),
             ledger,
-            infrastructure,
-            body_cap: limits.max_body_bytes,
-            metadata_cap: limits.max_metadata_bytes,
+            infrastructure: STORE_CONTROL + epoch_control_bytes(),
+            body_cap,
+            visible_limit: limit - limit.div_ceil(4),
         }))
     }
 
-    fn advance_epoch(&self) -> PublicationEpoch {
+    fn advance_epoch(&self) -> (PublicationEpoch, RetiredIndex) {
         let id = NEXT_EPOCH
             .try_update(Ordering::AcqRel, Ordering::Acquire, |old| old.checked_add(1))
             .ok()
             .map(|old| old + 1);
-        // Admission precedes Arc allocation and the retirement fence. Refusal
-        // still retires/clears, retaining the one inactive standing owner.
         let candidate = id.and_then(|_| Epoch::admit(&self.ledger, true));
-        let mut holder = self.fence.lock();
-        holder.active.store(false, Ordering::Release);
-        self.entries.clear();
-        if let Some(candidate) = candidate {
-            *holder = candidate;
+        let mut index = self.index.lock();
+        index.epoch.active.store(false, Ordering::Release);
+        if let Some(epoch) = candidate {
+            index.epoch = epoch;
         }
-        PublicationEpoch {
+        let retired = index.detach();
+        let token = PublicationEpoch {
             id: id.unwrap_or(0),
-            guard: Some(Arc::clone(&holder)),
-        }
+            guard: Some(Arc::clone(&index.epoch)),
+        };
+        (token, retired)
     }
 
     pub(super) fn lookup(&self, key: &Key, epoch: &Epoch) -> Option<Hit> {
-        if !epoch.active.load(Ordering::Acquire) {
-            return None;
-        }
-        let entry = self.entries.get(key)?;
+        let entry = {
+            let mut index = self.index.lock();
+            if !epoch.active.load(Ordering::Acquire) {
+                return None;
+            }
+            Arc::clone(index.entries.get(key)?)
+        };
         if entry.freshness.remaining(Instant::now()).is_none() {
             self.remove_if_current(key, &entry);
             return None;
@@ -291,19 +396,19 @@ impl Store {
     }
 
     fn remove_if_current(&self, key: &Key, expected: &Arc<Entry>) {
-        let _guard = self.fence.lock();
-        if self
+        let mut index = self.index.lock();
+        if index
             .entries
-            .get(key)
-            .is_some_and(|current| Arc::ptr_eq(&current, expected))
+            .peek(key)
+            .is_some_and(|current| Arc::ptr_eq(current, expected))
         {
-            self.entries.remove(key);
+            index.remove(key);
         }
     }
 }
 
 pub(super) struct Entry {
-    /// Capacity is the admitted body cap; length is the number of body bytes written.
+    /// Capture reserves the declared length or the body cap. Published capacity equals the stored length.
     arena: Vec<u8>,
     metadata: Vec<u8>,
     pub(super) freshness: Freshness,
@@ -426,6 +531,7 @@ pub(crate) struct Hit {
 
 pub(super) struct Pending {
     entry: Entry,
+    has_declared_length: bool,
     complete: bool,
     pretransport_sealed: bool,
 }
@@ -453,22 +559,24 @@ impl Pending {
                 .checked_add(name.as_str().len())?
                 .checked_add(value.len())?;
         }
-        if store.body_cap > MAX_BODY || size > store.metadata_cap || header.headers.contains_key("connection") {
+        if store.body_cap > MAX_BODY || size > MAX_METADATA || header.headers.contains_key("connection") {
             return None;
         }
-        let amount = store
-            .body_cap
-            .checked_add(store.metadata_cap)?
-            .checked_add(ENTRY_CONTROL)?;
+        let declared_length = policy::declared_body_length(&header.headers).ok()?;
+        let capacity = declared_length.unwrap_or(store.body_cap);
+        if capacity > store.body_cap {
+            return None;
+        }
+        let amount = capacity.checked_add(size)?.checked_add(ENTRY_CONTROL)?;
         let lease = Lease::acquire(&store.ledger, amount, true)?;
         let mut arena = Vec::new();
-        arena.try_reserve_exact(store.body_cap).ok()?;
-        if arena.capacity() != store.body_cap {
+        arena.try_reserve_exact(capacity).ok()?;
+        if arena.capacity() != capacity {
             return None;
         }
         let mut metadata = Vec::new();
-        metadata.try_reserve_exact(store.metadata_cap).ok()?;
-        if metadata.capacity() != store.metadata_cap {
+        metadata.try_reserve_exact(size).ok()?;
+        if metadata.capacity() != size {
             return None;
         }
         for (name, value) in &header.headers {
@@ -486,16 +594,39 @@ impl Pending {
                 vary,
                 _lease: lease,
             },
+            has_declared_length: declared_length.is_some(),
             complete: false,
             pretransport_sealed: false,
         })
+    }
+
+    /// Compact only after clean completion. Both backing allocations coexist
+    /// briefly, so the prospective copy must pass total and pending admission.
+    fn compact_body(&mut self) -> Option<()> {
+        let old_capacity = self.entry.arena.capacity();
+        let len = self.entry.arena.len();
+        if len != old_capacity {
+            let lease = &mut self.entry._lease;
+            let temporary = Lease::acquire(&lease.ledger, len, true)?;
+            let mut compact = Vec::new();
+            compact.try_reserve_exact(len).ok()?;
+            if compact.capacity() != len {
+                return None;
+            }
+            compact.extend_from_slice(&self.entry.arena);
+            self.entry.arena = compact;
+            lease.refund(old_capacity - len);
+            drop(temporary);
+        }
+        Some(())
     }
 
     /// Copy only; all backing capacity was admitted before body callbacks started.
     fn push(&mut self, bytes: Option<&Bytes>, eos: bool) -> bool {
         let bytes = bytes.map_or(&[][..], Bytes::as_ref);
         let arena = &mut self.entry.arena;
-        if self.complete || bytes.len() > arena.capacity() - arena.len() {
+        let remaining = arena.capacity() - arena.len();
+        if self.complete || bytes.len() > remaining || (eos && self.has_declared_length && bytes.len() != remaining) {
             return false;
         }
         // Bounded by the pre-reserved capacity, so this never reallocates.
@@ -956,15 +1087,17 @@ impl RequestState {
     }
 
     pub(super) fn publish_pending(&mut self, mut pending: Pending) {
-        let _guard = self.store.fence.lock();
-        if !pending.complete || !self.epoch.active.load(Ordering::Acquire) {
+        if !pending.complete
+            || !self.epoch.active.load(Ordering::Acquire)
+            || pending.entry.freshness.remaining(Instant::now()).is_none()
+            || pending.compact_body().is_none()
+        {
             return;
         }
-        let Some(ttl) = pending.entry.freshness.remaining(Instant::now()) else {
-            return;
-        };
-        pending.entry._lease.publish();
-        self.store.entries.insert(self.key, Arc::new(pending.entry), Some(ttl));
+        let mut index = self.store.index.lock();
+        if self.epoch.active.load(Ordering::Acquire) && pending.entry.freshness.remaining(Instant::now()).is_some() {
+            index.insert(self.key, pending.entry, self.store.visible_limit);
+        }
     }
 }
 

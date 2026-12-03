@@ -65,12 +65,27 @@ The origin handles range and conditional request semantics.
 | `sharePublicGet` | Boolean | `false` | Allow anonymous clients on this rule to share an explicitly public GET representation across client addresses. |
 | `vary` | Header KeyGet list | `[]` | Up to 16 explicit, non-sensitive header names. Missing header values are supported. A wildcard is invalid. |
 
-Unknown configuration fields reject validation. Physical process limits belong
-to the Gateway's local `response_cache` configuration, rather than this plugin.
-Defaults retain at most 64 entries with 1 MiB bodies, 16 KiB metadata, 16 MiB
-concurrent pending fills and 128 MiB total cache ownership. These defaults are
-also the current physical maxima for each Gateway process. Admission refusal
-continues ordinary origin forwarding.
+### Gateway process memory budget
+
+Set one byte budget in the local Gateway configuration and restart the process.
+For example, a Pod with a 10 GiB memory limit can give its cache 2 GiB:
+
+```yaml
+response_cache:
+  total_bytes: 2147483648
+```
+
+The default is 128 MiB and the minimum is 16 MiB. Each replica allocates on
+demand. All enabled routes in the process share this pool. The number of
+responses it can hold depends on their retained size. Completed responses are
+limited to 1 MiB of body and 16 KiB of metadata each. The budget includes
+in-flight writes, index overhead and objects still being sent to clients.
+Under pressure each insertion considers up to 32 least-recently-used entries.
+If those entries free too little space, the cache skips the insertion. A large
+response can therefore continue going to origin when small objects fill the
+cache. Size this budget alongside the Pod's
+other memory needs. In pre-release configs using the old count, shard or
+per-buffer settings, remove those fields and set only `total_bytes`.
 
 ## Common configuration scenarios
 

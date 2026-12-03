@@ -406,11 +406,14 @@ and [review guard](../../04-review/routing/regression-guards/graphql-operation-r
 `response_cache` owns an optional private cache for selected finite public origin
 responses. A request-stage plugin nominates immutable intent; the canonical
 request tail binds final inputs after authentication, quota and body handling.
-Ordinary responses still stream. Header-stage admission reserves the full bounded
-arena and metadata before chunk copies; typed EOS and bounded native finish
+Ordinary responses still stream. Header-stage admission reserves the declared
+body length or the bounded maximum, plus serialized metadata, before chunk copies.
+Typed EOS and bounded native finish
 precede publication. No response BodyStorage or whole-response plugin API exists.
 Hits execute the current source-independent response onion and retain decoded
 header/body leases through Session and downstream slice lifetimes. See the
 [owning guard](../../04-review/http-body/regression-guards/bounded-response-cache-capture.md).
 The [public GET sharing specification](response-cache-public-get.md) defines
 rule-owned activation, anonymous request eligibility and declared variation.
+The [process memory budget](response-cache-capacity.md) covers physical ownership,
+compaction, LRU eviction and reader lifetimes.

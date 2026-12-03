@@ -66,6 +66,19 @@ fn ows(value: &[u8]) -> &[u8] {
     value.trim_ascii_start().trim_ascii_end()
 }
 
+/// Only a single unambiguous origin length can size a private capture.
+pub(super) fn declared_body_length(headers: &HeaderMap) -> Result<Option<usize>, ()> {
+    let mut lengths = headers.get_all(http::header::CONTENT_LENGTH).iter();
+    let Some(value) = lengths.next() else {
+        return Ok(None);
+    };
+    if lengths.next().is_some() || headers.contains_key(http::header::TRANSFER_ENCODING) {
+        return Err(());
+    }
+    let length = decimal(ows(value.as_bytes())).ok_or(())?;
+    Ok(Some(usize::try_from(length).map_err(|_| ())?))
+}
+
 /// Both profiles require explicit public freshness. Only anonymous shared GET
 /// admits an additional shared-cache lifetime.
 fn public_max_age(value: &[u8], public_get: bool) -> Option<Duration> {

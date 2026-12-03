@@ -28,6 +28,14 @@ is a bug" rule also gets a line there.
 
 ---
 
+## Cache indexes
+
+The count-bounded strict LRU in `edgion-algo` preallocates its slots. ResponseCache
+uses the same crate's on-demand strict LRU because it budgets bytes, evicts
+specific least-recent entries and requires conditional removal. TinyUFO does
+not support that removal contract. The Gateway owns the [memory ledger and
+publication rules](../02-gateway/response-cache-capacity.md).
+
 ## Outbound & egress
 
 ### 1. Outbound HTTP client construction — Unified

@@ -160,8 +160,11 @@ impl PluginPublisher {
         edit(&mut state);
         let previous = self.publication.load_full();
         let mut next = state.compose(&previous);
-        next.stamp_cache_epoch(crate::response_cache::advance_epoch());
+        let (epoch, retired_cache) = crate::response_cache::advance_epoch();
+        next.stamp_cache_epoch(epoch);
         self.publication.store(Arc::new(next));
+        drop(state);
+        drop(retired_cache);
     }
 
     source_callbacks!(

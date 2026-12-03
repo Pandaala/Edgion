@@ -12,20 +12,24 @@ header-presence admission check; ordinary origin handling owns their semantics.
 Real-tail repeated requests against a populated cache must show zero additional
 LRU lookups, no pending capture lease, and successful ordinary origin dispatch.
 
-The cache owns one private preadmitted arena, not response BodyStorage. Defaults
-are 1 MiB per arena, 16 KiB/64 fields metadata, 16 MiB concurrent pending and
-128 MiB total process ownership. Body callbacks copy bounded chunks without
-allocation or tracing. Overflow, errors, cancellation and trailers discard the
-private fill while the origin response keeps its ordinary forwarding behavior.
-The arena is reserved with `try_reserve_exact(body_cap)` but never zero-filled
-(finding cache-01): its capacity is the admitted cap and its length is the
-written body. `push` rejects any chunk that exceeds the remaining capacity and
-then appends with `extend_from_slice`, which therefore never reallocates; there
-is no separate used-length field, and decode rejects capacity above `MAX_BODY`.
-Ledger charge stays capacity-based. A `resize` to the cap would memset up to
-1 MiB and fault in every page per captured miss; do not reintroduce it.
-Evidence: `storage_test.rs` `arena_starts_empty_and_body_bounds_hold_without_reallocation`
-and the existing zero-allocation push test.
+Each admitted miss owns one private bounded capture arena. Its body callbacks copy
+chunks without allocating or tracing. Reserve capacity without zero-filling
+(finding cache-01). A single valid Content-Length sizes the arena exactly and
+must match the body at EOS. Unknown lengths use the bounded full-size arena.
+Already expired fills bypass compaction. Overflow, errors, cancellation and trailers discard the
+private fill while origin forwarding continues. Store only the serialized
+metadata capacity and charge any compacted body together with the old buffer
+while copying. A reader can retain the resulting entry after its index removal.
+Use the [process budget specification](../../../01-architecture/02-gateway/response-cache-capacity.md)
+for process, visible, pending, transient and index bounds. Re-evaluate this
+contract on changes to buffer growth or allocator ownership.
+
+The real Gateway case `response_cache_process_capacity` warms 256 distinct
+objects, then reads each one again. Both passes verify object identity.
+The first pass must add 256 origin attempts, the second zero, and every replay
+must carry Age. The storage tests separately cover compaction refusal, bounded
+victim selection, reader pins and equal empty-store allocation at 128 MiB and 2 GiB.
+
 Seal the actual final onion header at the canonical response_head_will_commit
 boundary, before transport preparation. The seal requires the exact captured
 Cache-Control, Date and Age contract. Terminal publication retains all integrity,
@@ -61,7 +65,7 @@ completeness guard refuses it, with and without an H2 reset error); and
 `response_cache_tests.rs`
 `actual_typed_header_only_terminal_publishes_but_trailer_boundary_discards`.
 
-The index is canonical ShardedLru. Admission precedes owned metadata/header/body
+The process-wide recency index is `edgion_algo::cache::DemandLru`. Admission precedes owned metadata/header/body
 allocations. Decoded hit headers remain charged until context teardown because
 Session may retain response_written. Bytes::from_owner keeps arena/control leases
 alive through retained slices after eviction/replacement. Strict metadata decode
@@ -105,7 +109,7 @@ on the same rule partition by the selected maxTtl, including milliseconds, so a
 shorter policy cannot replay an object retained under a longer policy. See the
 [public GET specification](../../../01-architecture/02-gateway/response-cache-public-get.md)
 for the operator guarantee and regression boundaries. This implements the
-request-sharing portion of gw-infra-05. Capacity and publication scope remain
+request-sharing and capacity portions of gw-infra-05. Coalescing and publication scope remain
 open in the [original finding](../../../../tasks/improve-issues/gw-infra-05-response-cache-hit-ratio-structurally-capped.md).
 
 Contextual upstream-authority templates bypass before lookup; eligible literal
@@ -114,6 +118,9 @@ Actual discovery/TLS/traffic/authority reports must match the expected contract
 before fill and commit, without new selection or snapshot reload for reporting.
 
 Publisher retirement atomically clears visibility and fences pending writers.
+Install the replacement publication and release its writer lock before reclaiming
+the old index. The index owns its destruction allowance through its final drop.
+An old listener view only needs its small epoch charge after reclamation.
 An admitted current epoch guard is standing infrastructure even when the index
 is empty. Arc clones do not add charges. Successful replacement can leave a
 distinct retired guard pinned by requests; refusal can retain the same inactive

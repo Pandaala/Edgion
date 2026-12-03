@@ -48,10 +48,10 @@ placeholders — write the entry when you next touch that code.
 | Algorithm | Source | Doc |
 |---|---|---|
 | Sharded LRU (explicit invalidation semantics) | `edgion-algo/src/cache/` | not yet written |
+| On-demand LRU (byte-budgeted ResponseCache) | `edgion-algo/src/cache/demand_lru.rs` | [Capacity and eviction](../01-architecture/02-gateway/response-cache-capacity.md) |
 | TinyUFO + TTL (admission-friendly, no per-key delete) | `edgion-gateway/src/cache/tiny_ufo.rs` | not yet written |
 
-The selection rule between these two is a 🔴 design rule, not a preference — see the
-in-process cache selection section of [../00-design-rules.md](../00-design-rules.md).
+See [In-process cache selection](../../AGENTS.md#in-process-cache-selection) for the required selection rules.
 
 ### Matching
 

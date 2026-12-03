@@ -813,29 +813,27 @@ See [LinkSys DataSender ownership](../../01-architecture/02-gateway/09-link-sys.
 
 ## Local `response_cache` physical limits
 
-The Gateway file configuration has one strict `response_cache` object. These are
-process physical bounds; EdgionPlugins supplies logical TTL/query/vary policy.
-There is no separate cache CLI or environment override. Defaults are:
+The restart-only `response_cache.total_bytes` limit covers the cache owned by one
+Gateway process. All route attachments in that process use the same budget; each
+replica has its own. The default is 134217728 (128 MiB). For a 2 GiB budget set:
 
 ```yaml
 response_cache:
-  max_entries: 64
-  shards: 16
-  max_body_bytes: 1048576
-  max_metadata_bytes: 16384
-  total_bytes: 134217728
-  pending_bytes: 16777216
+  total_bytes: 2147483648
 ```
 
-Bounds must be positive, satisfy canonical sharded LRU constraints and fit the
-admitted index/epoch infrastructure plus configured population/pending capacity.
-Unsupported sizes fail startup. Budget refusal bypasses optional caching.
-Diagnostic statistics are numeric: allocated/infrastructure/pending bytes, entries
-and reader pins. Empty index does not imply zero allocated bytes: admitted index
-and current epoch remain standing infrastructure. After retirement and release,
-allocated minus infrastructure, pending bytes, entries and reader pins reach zero.
-Arc aliases do not add memory charges; distinct pinned retired guards do.
+Set an integer byte count from 16 MiB through `isize::MAX`. Unknown settings
+are rejected. The cache allocates on demand. Routes activate caching through
+their own ResponseCache plugin. Object body and metadata limits are 1 MiB and
+16 KiB respectively. Concurrent captures and temporary copies can use up to a
+quarter of the total. Visible entries can use up to three quarters, with LRU
+eviction under pressure. Buffers pinned by retired readers remain charged until
+released. Refused cache work continues normal forwarding.
 
+Statistics report allocated, infrastructure and pending bytes, entries and reader
+pins. Once retired indexes, requests and readers release their ownership and the
+active cache is empty, allocated bytes return to standing infrastructure. See the
+[capacity contract](../../01-architecture/02-gateway/response-cache-capacity.md).
 
 ## Wasm resource admission
 

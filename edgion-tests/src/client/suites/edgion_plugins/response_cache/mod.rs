@@ -8,11 +8,13 @@ use std::time::Duration;
 use std::time::Instant;
 
 pub(crate) const ORIGIN_FIXTURE_HEADER: &str = "x-response-cache-fixture";
-const FIXTURE_IDS: [&str; 4] = [
+const CAPACITY_FIXTURE_ID: &str = "response-cache-capacity";
+const FIXTURE_IDS: [&str; 5] = [
     "response-cache-static",
     "response-cache-dynamic",
     "dsl-query-lookup-static",
     "dsl-query-lookup-dynamic",
+    CAPACITY_FIXTURE_ID,
 ];
 
 fn validate_origin_target(id: &str, port: u16) -> Result<()> {
@@ -208,9 +210,9 @@ struct Reply {
 }
 
 fn append_probe_chunk(bytes: &mut Vec<u8>, chunk: &[u8], id: &str, status: u16) -> Result<()> {
-    // Successful finite dynamic replies have the small miss-receipt bound.
+    // Successful capacity objects and dynamic miss receipts fit in 128 bytes.
     // Ordinary error pages retain the existing bounded generic policy.
-    let limit = if id == "response-cache-dynamic" && status == 200 {
+    let limit = if matches!(id, "response-cache-dynamic" | CAPACITY_FIXTURE_ID) && status == 200 {
         128
     } else {
         1048577 + 4096
@@ -245,8 +247,11 @@ async fn probe(
         request = request
             .header("host", host)
             .header(ORIGIN_FIXTURE_HEADER, id)
-            .header("access_log", "test_store")
             .header("traceparent", crate::access_log_client::traceparent_for_marker(&marker));
+        // The 512 capacity probes use the origin counter and do not query stored logs.
+        if id != CAPACITY_FIXTURE_ID {
+            request = request.header("access_log", "test_store");
+        }
         if credential {
             request = request.header("x-response-cache-key", "test-response-cache-key");
         }
@@ -429,24 +434,73 @@ async fn static_contract(ctx: &TestContext) -> Result<()> {
     Ok(())
 }
 
+async fn capacity_contract(ctx: &TestContext) -> Result<()> {
+    use futures::{stream, StreamExt, TryStreamExt};
+
+    let id = CAPACITY_FIXTURE_ID;
+    let host = "response-cache.example.com";
+    // A repeated invocation must establish its own 256 misses even on a warm Gateway.
+    let batch = uuid::Uuid::new_v4().to_string();
+    let before = origin_count(ctx, id, 30001).await?;
+    let after_warmup = add_count(before, 256)?;
+    for replay in [false, true] {
+        stream::iter(0..=u8::MAX)
+            .map(Ok)
+            .try_for_each_concurrent(8, |object| {
+                let batch = &batch;
+                async move {
+                    let target = format!("/cache?variant=capacity-{object}");
+                    let reply = probe(ctx, host, id, &target, None, true, Some(("x-cache-vary", batch))).await?;
+                    if reply.status != 200
+                        || reply.body != format!("public cache object {object}").as_bytes()
+                        || reply.headers.contains_key("age") != replay
+                    {
+                        bail!("capacity object {object} returned an unexpected response (replay={replay})");
+                    }
+                    Ok(())
+                }
+            })
+            .await?;
+        require_origin(ctx, id, 30001, after_warmup).await?;
+    }
+    Ok(())
+}
+
 impl TestSuite for ResponseCacheTestSuite {
     fn name(&self) -> &str {
         "ResponseCache Tests"
     }
     fn test_cases(&self) -> Vec<TestCase> {
-        vec![TestCase::new(
-            "response_cache_static_contract",
-            "Sequential public origin, denial, raw GraphQL and bounded bypass contract",
-            |ctx| {
-                Box::pin(async move {
-                    let start = Instant::now();
-                    match static_contract(&ctx).await {
-                        Ok(()) => TestResult::passed(start.elapsed()),
-                        Err(error) => TestResult::failed(start.elapsed(), error.to_string()),
-                    }
-                })
-            },
-        )]
+        vec![
+            TestCase::new(
+                "response_cache_static_contract",
+                "Sequential public origin, denial, raw GraphQL and bounded bypass contract",
+                |ctx| {
+                    Box::pin(async move {
+                        let start = Instant::now();
+                        match static_contract(&ctx).await {
+                            Ok(()) => TestResult::passed(start.elapsed()),
+                            Err(error) => TestResult::failed(start.elapsed(), error.to_string()),
+                        }
+                    })
+                },
+            ),
+            TestCase::new(
+                "response_cache_process_capacity",
+                "256 distinct small responses survive a complete warmup and replay without additional origin attempts",
+                |ctx| {
+                    Box::pin(async move {
+                        let start = Instant::now();
+                        match capacity_contract(&ctx).await {
+                            Ok(()) => TestResult::passed(start.elapsed()),
+                            Err(error) => TestResult::failed(start.elapsed(), error.to_string()),
+                        }
+                    })
+                },
+            )
+            // Both passes must finish within the origin and route's 60-second lifetime.
+            .with_timeout(Duration::from_secs(45)),
+        ]
     }
 }
 

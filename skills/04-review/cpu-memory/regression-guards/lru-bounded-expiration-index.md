@@ -131,7 +131,7 @@ benchmark claim.
 | One FIFO per distinct TTL value (memcached/nginx style) | Rejected | Zero-allocation over the existing node pool and correctly sorted *within* a TTL class, but correctness of the "earliest deadline" query depends on TTL cardinality staying small, which the `insert(key, value, ttl)` API does not enforce. A single intrusive TTL list is worse still — it is sorted only if all entries share one TTL, otherwise insertion degenerates to an O(n) position search. |
 | Hierarchical/hashed timer wheel | Rejected | Not because it implies a background task — a hashed wheel can be advanced lazily on the request path. It loses because it has no exact "earliest deadline" query, needs cascading logic, and sizes its bucket array by time horizon rather than by capacity. |
 | Do nothing; rely on the capacity ceiling | Rejected | The ceiling is `MAX_LRU_CACHE_CAPACITY = 65_536` total across shards with a default of 1024, so the real pre-fix worst case was a ~65K-node walk and the typical case ~1K — smaller than the benchmark headline, but still a full scan under the shard mutex on a path reachable per request. |
-| Add a third shared cache implementation, or move this cache onto TinyUFO | Rejected | Forbidden by the in-process cache selection rule (`AGENTS.md` / `CLAUDE.md`, "In-process cache selection"); this cache exists precisely because explicit invalidation and strict replacement are required. |
+| Add another cache implementation for count-bounded expiry, or move this cache onto TinyUFO | Rejected | The count-bounded cache already provides explicit invalidation and strict replacement. Byte-budgeted ResponseCache has a separate [on-demand index contract](../../../01-architecture/02-gateway/response-cache-capacity.md). |
 | Prune while a free slot already exists | Rejected | `alloc_index` returns immediately while `free_head` is `Some`, so pruning there is pure overhead. |
 
 ## Invariant To Check On Re-Review
@@ -175,7 +175,7 @@ Two coverage notes for whoever re-reviews:
 - Replace the index with a *lazy versioned* min-heap. (An *indexed* heap is a different and
   legitimate proposal — see the alternatives table.)
 - Restore a "prune everything on every insert" pass, or prune when a free slot already exists.
-- Add a third shared cache implementation, or move this cache onto TinyUFO.
+- Add another implementation for this count-bounded cache, or move it onto TinyUFO.
 - Add a metric or a WARN for index desync — the failure is benign, operator-unactionable, and this
   path forbids `tracing::` calls; the observability-restraint rule cuts against it.
 
@@ -199,8 +199,8 @@ Re-open this decision only if:
 - `edgion-algo/tests/benches/lru_expiration.rs` — capacity-scaled insertion benchmark
   (1K / 16K / 256K x live / mixed-expiration / update-heavy), CSV on stdout. Percentiles are over
   individual inserts; `expiration_index_payload_bytes` is payload, not resident size.
-- `AGENTS.md` / `CLAUDE.md`, section "In-process cache selection" — the rule assigning explicit
-  invalidation and strict replacement to `ShardedLruCache`.
+- `AGENTS.md` / `CLAUDE.md`, section "In-process cache selection" — the rule assigning count-bounded
+  caching with explicit invalidation and strict replacement to `ShardedLruCache`.
 - `skills/00-design-rules.md` line 163 — the graceful-degrade rule that forbids
   `debug_assert!(false, ...)` here.
 - `skills/04-review/cpu-memory/superseded/oidc-access-token-cache-ttl-only.md` — historical: the cache TTL
