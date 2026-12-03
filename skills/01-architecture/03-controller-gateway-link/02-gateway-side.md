@@ -98,6 +98,8 @@ ConfigSyncClient triggers a reconnection in the following situations:
 
 Each per-kind retry always performs List before Watch and therefore does not resume from a retained
 pre-disconnect cache version. `GetServerInfo` is not rerun for every per-kind retry.
+Each unary List has its own complete-response deadline from `gateway.conf_sync_list_timeout`.
+Expiration enters the same per-kind backoff before any replacement snapshot is published.
 Generic List decode failure retains existing configuration and retries; readiness
 means initial configuration is available, not that it matches the newest server
 state. EdgionBackend retains its stricter withdrawal behavior. See

@@ -12,6 +12,7 @@ use kube::{Resource, ResourceExt};
 use parking_lot::RwLock;
 use rand::Rng;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tonic::transport::Channel;
 
@@ -448,6 +449,7 @@ where
         log_context: &str,
         expected_server_id: &str,
         generation: &CancellationToken,
+        list_timeout: Duration,
     ) -> Result<ListResult, tonic::Status> {
         let list_request = tonic::Request::new(edgion_common::conf_sync::proto::ListRequest {
             key: gateway_class_key.to_string(),
@@ -455,7 +457,10 @@ where
             expected_server_id: expected_server_id.to_string(),
         });
 
-        let response = client.list(list_request).await?;
+        // The endpoint timer stops at response headers. Bound the unary body and trailers as well.
+        let response = tokio::time::timeout(list_timeout, client.list(list_request))
+            .await
+            .map_err(|_| tonic::Status::deadline_exceeded("Configuration List timed out"))??;
         let list_data = response.into_inner();
         let data = decode_transport_payload(
             cache_data,
@@ -506,7 +511,7 @@ where
     }
 
     /// Start watching resources from the gRPC conf server.
-    pub async fn start_watch(&self) -> Result<(), tonic::Status> {
+    pub async fn start_watch(&self, list_timeout: Duration) -> Result<(), tonic::Status> {
         let grpc_client = self.grpc_client.clone();
         let cache_data = self.cache_data.clone();
         let client_id = self.client_id.clone();
@@ -606,12 +611,14 @@ where
                 // dead/rotated-away peer does not burn its full timeout before the
                 // next cycle picks up the new channel (spec §7.2 item 5).
                 let list_outcome = tokio::select! {
+                    // Prefer an immediate relist on the new channel if the old List also expires.
+                    biased;
                     _ = gen_token.cancelled() => {
                         tracing::info!(kind = T::kind_name(), "channel reinstalled during list; relisting on the new channel");
                         generation_reloaded = true;
                         continue;
                     }
-                    r = Self::list_and_reset(&mut client, "", &cache_data, "watch relist", "", &gen_token) => r,
+                    r = Self::list_and_reset(&mut client, "", &cache_data, "watch relist", "", &gen_token, list_timeout) => r,
                 };
                 let (from_version, current_server_id) = match list_outcome {
                     Ok(list_result) => {

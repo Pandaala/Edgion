@@ -33,6 +33,7 @@ before applying a decision to current code.
 - [Installed certificate expiry and shared validity](regression-guards/installed-certificate-expiry.md)
 
 - [Bounded List and Watch payload compression](regression-guards/bounded-payload-compression.md)
+- [Complete per-kind List response deadline](regression-guards/list-response-deadline.md)
 - [Watch batch reuse](regression-guards/watch-batch-reuse.md)
 
 - [Initial resource documents are consumed by phase](regression-guards/initial-documents-consumed-by-phase.md)

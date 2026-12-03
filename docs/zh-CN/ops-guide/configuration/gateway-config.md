@@ -160,6 +160,7 @@ Gateway 采用**三端口模型**：
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `server_addrs` | `Array<String>` | **必填** | Controller conf_sync gRPC 地址列表，如 `["http://127.0.0.1:12151"]`。单地址部署在恢复期间可以向同一地址建立新连接。多地址部署还可探测其他 Controller。见 [Controller 故障切换](#controller-故障切换)。CLI 的 `--server-addr` 可重复传递 |
+| `conf_sync_list_timeout` | 时长 | `30s` | 接收一个资源类型的完整 List 响应（含响应体和 trailers）的总时限。请求发出后，Gateway 等待响应头另有 10 秒上限。如果响应头在 10 秒内到达，但大快照传完时经常超过总时限，可调大此值。使用正时长，例如 `15s` 或 `1m`。超时后 Gateway 保留已发布的路由，退避后重试。此配置在启动时读取，仅用于 List。 |
 | `admin_listen` | `String` | `127.0.0.1:12001` | Admin API 监听地址，默认绑 loopback（`127.0.0.1:12001`）——敏感端点（`/configclient`、`/api/v1/server-info`）不对集群暴露。远程访问请使用 `kubectl port-forward pod/<name> 12001:12001`。 |
 | `probe_listen` | `String` | `0.0.0.0:12000` | 存活/就绪探针监听地址，绑定所有接口以便 kubelet 通过 Pod IP 访问。仅提供 `/health` 和 `/ready`，不加入 gateway Service。 |
 | `geoip` | `GeoIpConfig` | *(空——未设置 `db_path`)* | GeoIP 数据库与更新器配置，供 `GeoIpLocation` 插件使用（HTTP `EdgionPlugin` 和 L4 `EdgionStreamPlugin` 共用同一套配置结构）。**必须嵌套在 `gateway:` 下**——完整字段参考及必读的坑见 [GeoIP 地理限制](../gateway/geoip.md)。 |

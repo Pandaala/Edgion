@@ -332,6 +332,11 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub server_addrs: Vec<String>,
 
+    /// Total time allowed to receive one per-kind conf_sync List response.
+    #[arg(skip = default_conf_sync_list_timeout())]
+    #[serde(default = "default_conf_sync_list_timeout")]
+    pub conf_sync_list_timeout: String,
+
     /// Process-local IP used for Gateway listener sockets. External Gateway
     /// addresses belong to the Service or load balancer, never to this bind.
     #[arg(long = "bind-ip", value_name = "IP")]
@@ -482,6 +487,19 @@ fn default_outbound_egress_dns_cache_ttl_ms() -> u64 {
     5_000
 }
 
+fn default_conf_sync_list_timeout() -> String {
+    "30s".into()
+}
+
+impl GatewayConfig {
+    pub(crate) fn list_timeout(&self) -> Result<std::time::Duration> {
+        let timeout = edgion_resources::duration::parse_duration(&self.conf_sync_list_timeout)
+            .context("Invalid gateway.conf_sync_list_timeout")?;
+        anyhow::ensure!(!timeout.is_zero(), "gateway.conf_sync_list_timeout must be positive");
+        Ok(timeout)
+    }
+}
+
 fn default_outbound_http2_max_header_list_size() -> u32 {
     edgion_common::link_sys_core::http_client::DEFAULT_OUTBOUND_HTTP2_MAX_HEADER_LIST_SIZE
 }
@@ -509,6 +527,7 @@ impl Default for GatewayConfig {
     fn default() -> Self {
         Self {
             server_addrs: Vec::new(),
+            conf_sync_list_timeout: default_conf_sync_list_timeout(),
             bind_ip: None,
             admin_listen: None,
             probe_listen: None,

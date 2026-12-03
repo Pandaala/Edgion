@@ -9,6 +9,22 @@ fn unknown_paths(yaml: &str) -> UnknownConfigFields {
 }
 
 #[test]
+fn conf_sync_list_timeout_defaults_and_requires_a_positive_duration() {
+    use std::time::Duration;
+
+    let (defaults, _) = deserialize_process_config("gateway: {}").unwrap();
+    assert_eq!(defaults.gateway.list_timeout().unwrap(), Duration::from_secs(30));
+    let parse = |value: &str| {
+        let (config, _) = deserialize_process_config(&format!("gateway:\n  conf_sync_list_timeout: {value}"))?;
+        config.gateway.list_timeout()
+    };
+    assert_eq!(parse("1500ms").unwrap(), Duration::from_millis(1500));
+    for invalid in ["0s", "30", "forever"] {
+        assert!(parse(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn clean_process_config_has_no_unknown_fields() {
     let yaml = r#"
 gateway:

@@ -241,6 +241,7 @@ behavior and are configured per Gateway process; there is no
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `server_addrs` | `Array<String>` | **Required** | Controller gRPC addresses. Single-address reconnect or multi-address candidate failover; see [Gateway-side recovery](../../01-architecture/03-controller-gateway-link/02-gateway-side.md). |
+| `conf_sync_list_timeout` | GEP-2257 duration | `30s` | Positive deadline for receiving a complete per-kind List RPC. Read once at startup. Applies to the initial List and every relist. |
 | `bind_ip` | `IP address` | `0.0.0.0` | Local traffic listener IP. Use an address owned by this Pod or host. `Gateway.spec.addresses` remains the external ingress address and does not determine this bind. CLI: `--bind-ip`. |
 
 | `admin_listen` | `String` | `127.0.0.1:12001` | Admin API listen address. Defaults to loopback — sensitive endpoints not reachable cluster-wide. Remote access: `kubectl port-forward pod/<name> 12001:12001`. |

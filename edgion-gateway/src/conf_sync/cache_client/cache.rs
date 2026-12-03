@@ -5,6 +5,7 @@ use edgion_resources::ResourceMeta;
 use kube::Resource;
 use parking_lot::RwLock;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock as AsyncRwLock;
 use tonic::transport::Channel;
 
@@ -28,7 +29,7 @@ pub trait DynClientCache: Send + Sync {
     async fn set_grpc_client_dyn(&self, client: ConfigSyncClientService<Channel>);
 
     /// Start watching resources from gRPC server
-    async fn start_watch_dyn(&self) -> Result<(), tonic::Status>;
+    async fn start_watch_dyn(&self, list_timeout: Duration) -> Result<(), tonic::Status>;
 
     /// Human-readable kind name (e.g., "HTTPRoute"). Forwarded from `T::kind_name()`,
     /// so it stays in lockstep with the resource's `ResourceMeta` impl.
@@ -173,8 +174,8 @@ where
         self.set_grpc_client(client).await;
     }
 
-    async fn start_watch_dyn(&self) -> Result<(), tonic::Status> {
-        self.start_watch().await
+    async fn start_watch_dyn(&self, list_timeout: Duration) -> Result<(), tonic::Status> {
+        self.start_watch(list_timeout).await
     }
 
     fn kind_name_dyn(&self) -> &'static str {

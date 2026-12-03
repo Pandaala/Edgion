@@ -186,7 +186,7 @@ async fn compressed_list_watch_and_corrupt_watch_relist_publish_through_gateway_
     cache
         .set_grpc_client(ConfigSyncClient::new(channel).max_decoding_message_size(MAX_MESSAGE_BYTES))
         .await;
-    cache.start_watch().await.unwrap();
+    cache.start_watch(Duration::from_secs(30)).await.unwrap();
     receive(&mut list_rx).await;
     assert!(!cache.is_ready());
     assert!(cache.is_empty());

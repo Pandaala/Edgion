@@ -752,7 +752,11 @@ impl ConfigSyncClient {
     /// - If a kind resolves to a cache that exists on Gateway: start watch.
     /// - If a kind resolves but has no Gateway cache (Secret, ReferenceGrant): skip.
     /// - If a kind string is completely unknown: warn and skip (forward compat).
-    pub async fn start_watch_kinds(&mut self, supported_kinds: &[String]) -> Result<(), tonic::Status> {
+    pub async fn start_watch_kinds(
+        &mut self,
+        supported_kinds: &[String],
+        list_timeout: Duration,
+    ) -> Result<(), tonic::Status> {
         let mut effective_kinds = supported_kinds.to_vec();
         for required in [
             "GatewayClass".to_string(),
@@ -780,7 +784,7 @@ impl ConfigSyncClient {
             };
 
             match self.config_client.get_dyn_cache(kind) {
-                Some(cache) => match cache.start_watch_dyn().await {
+                Some(cache) => match cache.start_watch_dyn(list_timeout).await {
                     Ok(_) => {
                         tracing::info!(kind = %kind_name, "Watch started successfully");
                     }

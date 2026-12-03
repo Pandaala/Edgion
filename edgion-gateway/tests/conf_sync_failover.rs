@@ -358,7 +358,7 @@ async fn single_service_reselects_peer(security: &ConfSyncSecurityConfig) {
         assert_eq!(cached[0]["spec"]["rules"][0]["backendRefs"][0]["name"], peer.id);
     };
     a.release_route_list.notify_one();
-    routes.start_watch_dyn().await.unwrap();
+    routes.start_watch_dyn(Duration::from_secs(30)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), a.route_watch_started.notified())
         .await
         .expect("the Gateway must apply A's route before handoff");

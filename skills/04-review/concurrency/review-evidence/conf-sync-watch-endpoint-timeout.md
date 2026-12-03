@@ -21,6 +21,8 @@ Each limit applies to its own phase. An established Watch may remain idle
 beyond the handshake timeout. The metadata stream has its own first-event
 deadline. The unary `GetServerInfo` probe separately bounds its complete
 response, including the body.
+The [per-kind List deadline](../../conf-sync/regression-guards/list-response-deadline.md)
+also covers the complete unary response and has its own Gateway setting.
 
 ## Evidence and limits
 

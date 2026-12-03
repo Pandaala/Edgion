@@ -418,6 +418,7 @@ impl EdgionGatewayCli {
     /// `run` so the top-level error can be logged while the log `WorkerGuard` is
     /// still alive (see `run`).
     fn run_after_logging(&self, runtime: tokio::runtime::Runtime, config: EdgionGatewayConfig) -> Result<()> {
+        let list_timeout = config.gateway.list_timeout()?;
         // Production guard: the `--integration-testing-mode` flag activates
         // production-unsafe subsystems (test-only admin routes, in-memory
         // access-log storage, per-request metric labels, loopback upstreams).
@@ -728,7 +729,7 @@ impl EdgionGatewayCli {
             armed: true,
         };
         runtime
-            .block_on(sync_client.start_watch_kinds(&server_info.supported_kinds))
+            .block_on(sync_client.start_watch_kinds(&server_info.supported_kinds, list_timeout))
             .map_err(|e| anyhow!("Failed to start watching resources: {}", e))?;
         tracing::info!(
             supported_kinds = ?server_info.supported_kinds,
