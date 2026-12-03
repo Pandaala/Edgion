@@ -112,7 +112,7 @@ pub struct TlsCertMatcher {
 - Uses `edgion_algo::matcher::rfc6125_hostname::lookup` for exact and single-label wildcard matches, the same algorithm as `Rfc6125HostnameMatcher::get`.
 - Uses `ArcSwap` for lock-free reads. The match call (`match_sni`) runs inside the TLS handshake callback and must return quickly.
 - Global singleton: `TLS_CERT_MATCHER` (`LazyLock<Arc<TlsCertMatcher>>`), shared with the global TLS store.
-- Includes only valid certificates with bounded dimensions. Physical listener slots use `resolved_listeners`; the separate exact attachment index uses resolved Gateway attachment proofs and rejects complete groups above 64 candidates.
+- Includes only valid certificates with bounded dimensions. Physical listener slots use `resolved_listeners`; the separate exact attachment index uses the Gateway namespace, name, listener section and physical key and rejects complete groups above 64 candidates.
 
 ### GatewayTlsMatcher
 

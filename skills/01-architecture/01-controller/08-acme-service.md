@@ -42,7 +42,7 @@ User creates/updates EdgionAcme
 ### Detailed Steps
 
 1. **Resource intake**: the user creates or updates an EdgionAcme resource; it enters the Workqueue → ResourceProcessor pipeline
-2. **Handler processing**: the EdgionAcme Handler validates configuration, resolves the account credential and `challenge.gatewayRef`, publishes Controller-owned HTTP listener attachments, and updates `Accepted`/`ResolvedRefs`. It compares UID/generation, ResolvedRefs, and the resolved listener proof with the previous processed cache, then notifies the service from `after_publish` when authority may have changed. Delete and authoritative denial also notify so an active attempt can retire. Status-only echoes do not reset the retry budget. See the [notification guard](../../04-review/acme/regression-guards/resource-change-notification-gating.md).
+2. **Handler processing**: the EdgionAcme Handler validates configuration, resolves the account credential and `challenge.gatewayRef`, publishes Controller-owned HTTP listener attachments, and updates `Accepted`/`ResolvedRefs`. It compares UID/generation, ResolvedRefs, and the resolved listener selection with the previous processed cache, then notifies the service from `after_publish` when authority may have changed. Delete and authoritative denial also notify so an active attempt can retire. Status-only echoes do not reset the retry budget. See the [notification guard](../../04-review/acme/regression-guards/resource-change-notification-gating.md).
 3. **Actor scheduler**: the Kubernetes leader's AcmeService owns one state entry per resource. It coalesces duplicate commands, keeps at most one active attempt, one pending trigger, and one earliest deadline per key, and runs Kubernetes/CA work outside the resource workqueue. Before CA work starts, it persists an attempt reservation in `status.scheduler`.
 4. **Domain validation**: performs proof of domain ownership using HTTP-01
 5. **Certificate issuance**: once validation passes, the ACME server issues the certificate; the client downloads the certificate chain and private key
@@ -77,7 +77,7 @@ The ACME service runs only on the Leader node. Reasons:
 
 On leadership change, `stop_acme_service` cancels the actor, startup scan, and
 active attempts. Each admitted attempt captures the service generation, source
-UID/generation, serving proof, a unique attempt ID, and the current Lease UID,
+UID/generation, selected listeners, a unique attempt ID, and the current Lease UID,
 holder, term, and transition count. The guard re-reads both the Lease and source
 resource before every externally visible write or irreversible ACME operation.
 Cancellation also interrupts long ACME polls and propagation waits.
@@ -88,12 +88,10 @@ separate Kubernetes operations. Target writes use the target UID/resourceVersion
 when it already exists, and every following operation revalidates authority.
 After issuance, publication failures are retried with the certificate retained
 in memory, so they do not create another CA order in the same service run.
-Publishing that Secret can refresh the selected Gateway's proof. Once a
-certificate is issued, resource notifications no longer cancel it blindly:
-each write requires fresh converged eligibility and the same Gateway UID/spec
-generation and listener identity/key set. Proof epoch and digest changes caused
-by certificate reload are accepted; ownership denial, source replacement, and
-actual selection changes still retire the attempt.
+After issuance each write revalidates eligibility and the same selected Gateway
+namespace, name, listener names and physical keys. The output Secret can reload
+on those listeners. Ownership denial, source replacement and changes to the
+selected listeners retire the attempt.
 Transient Lease/source read failures wait inside the operation guard, retaining
 the current order or registered account credentials until authority is known.
 
@@ -141,7 +139,7 @@ The renewal/retry queue is distinct from the resource Workqueue.
 `challenge.gatewayRef` authorizes only the selected plain-HTTP listeners. The
 handler resolves `sectionName` and `port` against the Controller-published
 Gateway, checks cross-namespace `ReferenceGrant`, and transports bounded
-`ResolvedListenerAttachment` values over conf-sync. `allowedRoutes` does not
+`RouteListenerAttachment` values over conf-sync. `allowedRoutes` does not
 apply because EdgionAcme is not a Route.
 
 Every service command, including startup, Admin, renewal, and retry work,

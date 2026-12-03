@@ -1,7 +1,7 @@
 use super::common::ParentReference;
 
 crate::redact::impl_redacted_debug!(ClientAuthConfig, EdgionTlsSpec);
-use super::gateway::SecretObjectReference;
+use super::gateway::{RouteListenerGrant, SecretObjectReference};
 use super::http_route::RouteParentStatus;
 use crate::constants::annotations;
 use crate::constants::secret_keys::tls::{CERT, KEY};
@@ -158,7 +158,7 @@ impl ClientAuthConfig {
     }
 }
 
-#[derive(CustomResource, Serialize, Deserialize, JsonSchema)]
+#[derive(CustomResource, Clone, Serialize, Deserialize, JsonSchema)]
 #[kube(
     group = "edgion.io",
     version = "v1",
@@ -224,21 +224,15 @@ pub struct EdgionTlsSpec {
     #[schemars(skip)]
     pub resolved_listeners: Option<Vec<ListenerKey>>,
 
-    /// Controller-captured logical attachment identities for each resolved
+    /// Controller-authorized listener identities for each resolved
     /// Gateway listener. The physical `ListenerKey` alone is insufficient when
     /// several Gateways share an address: the data plane uses this complete
     /// identity to prevent an EdgionTls from overlaying another Gateway's
-    /// frontend client-auth policy after a collision or config generation swap.
+    /// frontend client-auth policy on a shared listener. An explicit Namespace
+    /// selector carries the policy the Controller evaluated against labels.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     #[schemars(skip)]
-    pub resolved_listener_attachments: Option<Vec<ResolvedListenerAttachment>>,
-
-    /// Gateway-local exact attachment lookup compiled before matcher publication.
-    /// It is never serialized; conf-sync transports the ordered attachment vector
-    /// and the data plane warms this index on its cold configuration path.
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub resolved_listener_attachment_index: std::sync::OnceLock<std::collections::HashSet<ResolvedListenerAttachment>>,
+    pub resolved_listener_attachments: Option<Vec<RouteListenerGrant>>,
 
     /// Operator log labels resolved from `metadata` (annotations / labels) at
     /// `pre_parse` time, attached to `rsc.labels` in `ssl.log`. Pure in-process
@@ -249,81 +243,6 @@ pub struct EdgionTlsSpec {
     #[serde(skip)]
     #[schemars(skip)]
     pub resolved_log_labels: Option<std::sync::Arc<std::collections::BTreeMap<String, String>>>,
-}
-
-impl Clone for EdgionTlsSpec {
-    fn clone(&self) -> Self {
-        Self {
-            current_status: self.current_status.clone(),
-            parent_refs: self.parent_refs.clone(),
-            hosts: self.hosts.clone(),
-            secret_ref: self.secret_ref.clone(),
-            client_auth: self.client_auth.clone(),
-            min_tls_version: self.min_tls_version,
-            ciphers: self.ciphers.clone(),
-            secret: self.secret.clone(),
-            resolved_listeners: self.resolved_listeners.clone(),
-            resolved_listener_attachments: self.resolved_listener_attachments.clone(),
-            // A clone may be mutated into another conf-sync generation. Never
-            // carry a compiled index across that generation boundary.
-            resolved_listener_attachment_index: Default::default(),
-            resolved_log_labels: self.resolved_log_labels.clone(),
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
-#[serde(rename_all = "camelCase")]
-pub struct ResolvedListenerAttachment {
-    pub gateway_namespace: String,
-    pub gateway_name: String,
-    pub listener_name: String,
-    pub listener_key: ListenerKey,
-    pub gateway_proof: GatewayAttachmentProof,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
-#[serde(rename_all = "camelCase")]
-pub struct GatewayAttachmentProof {
-    pub instance: String,
-    pub generation: i64,
-    pub epoch: String,
-    pub attachment_digest: String,
-}
-
-impl EdgionTlsSpec {
-    pub fn warm_listener_attachment_index(&self) {
-        let _ = self.resolved_listener_attachment_index.get_or_init(|| {
-            self.resolved_listener_attachments
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .cloned()
-                .collect()
-        });
-    }
-
-    pub fn has_resolved_listener_attachment(&self, attachment: &ResolvedListenerAttachment) -> bool {
-        self.resolved_listener_attachment_index
-            .get()
-            .is_some_and(|index| index.contains(attachment))
-    }
-}
-
-impl GatewayAttachmentProof {
-    pub fn is_resolved(&self) -> bool {
-        fn valid_token(value: &str) -> bool {
-            !value.is_empty() && value != "unresolved"
-        }
-        valid_token(&self.instance)
-            && valid_token(&self.epoch)
-            && self.generation >= 0
-            && self.attachment_digest.len() == 64
-            && self
-                .attachment_digest
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    }
 }
 
 /// EdgionTlsStatus describes the status of the EdgionTls resource

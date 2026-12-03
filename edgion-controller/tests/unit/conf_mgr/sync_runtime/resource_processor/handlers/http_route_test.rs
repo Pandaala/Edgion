@@ -93,7 +93,10 @@ async fn sectionless_http_grants_are_scoped_to_the_eligible_sibling_on_each_refr
         handler.update_status(&mut parsed, &ctx, &[]);
         let grants = &parsed.spec.resolved_listener_grants;
         assert_eq!(grants.len(), usize::from(listener.is_some()));
-        assert_eq!(grants.first().map(|grant| grant.listener_name.as_str()), listener);
+        assert_eq!(
+            grants.first().map(|grant| grant.attachment.listener_name.as_str()),
+            listener
+        );
         assert_eq!(
             parsed.spec.resolved_listeners.as_deref().map(<[_]>::len),
             listener.map(|_| 1)

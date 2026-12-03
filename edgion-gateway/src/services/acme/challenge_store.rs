@@ -13,7 +13,6 @@ use crate::runtime::store::GatewayInfoIndex;
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use edgion_resources::resources::edgion_acme::{EdgionAcme, MAX_ACME_RESOLVED_ATTACHMENTS};
-use edgion_resources::resources::edgion_tls::GatewayAttachmentProof;
 use edgion_resources::ListenerKey;
 use parking_lot::RwLock;
 use std::cmp::Ordering;
@@ -27,12 +26,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// `key_authorization` is stored as `Bytes` so the request hot path can return
 /// it via cheap refcount-bumping clones instead of allocating a fresh `String`
 /// per lookup hit. Downstream writes the body as `Bytes` regardless.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CompiledAcmeAttachment {
     listener_key: ListenerKey,
     gateway_key: Arc<str>,
     listener_name: Arc<str>,
-    gateway_proof: GatewayAttachmentProof,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,7 +97,6 @@ impl AcmeChallengeStore {
                 || attachment.gateway_name.is_empty()
                 || attachment.listener_name.is_empty()
                 || attachment.listener_key.protocol() != "HTTP"
-                || !attachment.gateway_proof.is_resolved()
             {
                 return Vec::new();
             }
@@ -107,10 +104,9 @@ impl AcmeChallengeStore {
                 listener_key: attachment.listener_key.clone(),
                 gateway_key: Arc::from(format!("{}/{}", attachment.gateway_namespace, attachment.gateway_name)),
                 listener_name: Arc::from(attachment.listener_name.as_str()),
-                gateway_proof: attachment.gateway_proof.clone(),
             });
         }
-        attachments.sort_by(compiled_attachment_cmp);
+        attachments.sort_unstable();
         attachments.dedup();
         let attachments: Arc<[CompiledAcmeAttachment]> = Arc::from(attachments);
         let resource_key: Arc<str> = Arc::from(resource_key);
@@ -359,21 +355,6 @@ impl AcmeChallengeStore {
     }
 }
 
-fn compiled_attachment_cmp(left: &CompiledAcmeAttachment, right: &CompiledAcmeAttachment) -> Ordering {
-    left.listener_key
-        .cmp(&right.listener_key)
-        .then_with(|| left.gateway_key.cmp(&right.gateway_key))
-        .then_with(|| left.listener_name.cmp(&right.listener_name))
-        .then_with(|| left.gateway_proof.instance.cmp(&right.gateway_proof.instance))
-        .then_with(|| left.gateway_proof.generation.cmp(&right.gateway_proof.generation))
-        .then_with(|| left.gateway_proof.epoch.cmp(&right.gateway_proof.epoch))
-        .then_with(|| {
-            left.gateway_proof
-                .attachment_digest
-                .cmp(&right.gateway_proof.attachment_digest)
-        })
-}
-
 fn challenge_entry_cmp(left: &ChallengeEntry, right: &ChallengeEntry) -> Ordering {
     left.resource_key
         .cmp(&right.resource_key)
@@ -394,9 +375,6 @@ fn attachment_matches(
     let Some(live) = gateway_index.get(&attachment.gateway_key, &attachment.listener_name) else {
         return false;
     };
-    if live.gateway_proof.as_ref() != Some(&attachment.gateway_proof) {
-        return false;
-    }
     live.hostname
         .as_deref()
         .is_none_or(|hostname| hostname_matches_listener(host, hostname))

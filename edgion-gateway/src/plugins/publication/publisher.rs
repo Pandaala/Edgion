@@ -395,14 +395,7 @@ impl Inputs {
                     && old.listeners.iter().zip(&gateway.listeners).all(|(a, b)| {
                         a.key == b.key
                             && a.port == b.port
-                            && a.entry.gateway_proof == b.entry.gateway_proof
-                            && a.entry.info.namespace() == b.entry.info.namespace()
-                            && a.entry.info.gateway_name() == b.entry.info.gateway_name()
-                            && a.entry.info.metrics_test_key == b.entry.info.metrics_test_key
-                            && a.entry.info.metrics_test_type == b.entry.info.metrics_test_type
-                            && a.entry.info.require_sni_host_match == b.entry.info.require_sni_host_match
-                            && a.entry.info.dns_resolver_candidate == b.entry.info.dns_resolver_candidate
-                            && a.entry.info.plugin_store_keys == b.entry.info.plugin_store_keys
+                            && a.entry.info == b.entry.info
                             && a.name == b.name
                             && a.hostname == b.hostname
                             && a.entry.allowed_routes == b.entry.allowed_routes

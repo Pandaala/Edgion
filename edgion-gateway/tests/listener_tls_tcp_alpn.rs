@@ -105,19 +105,6 @@ fn tls_to_tcp_builder_does_not_advertise_http_alpn() {
         }))
         .unwrap(),
     );
-    // This transport fixture supplies a processed Controller publication proof;
-    // it does not exercise Controller admission or attachment-digest generation.
-    gateway.spec.resolved_attachment_proof = Some(edgion_resources::resources::edgion_tls::GatewayAttachmentProof {
-        instance: gateway.metadata.uid.clone().expect("fixture Gateway UID"),
-        generation: gateway.metadata.generation.expect("fixture Gateway generation"),
-        epoch: "alpn-test-controller-publication".into(),
-        attachment_digest: "a".repeat(64),
-    });
-    let attachment_proof = edgion_resources::resources::gateway::gateway_attachment_proof(&gateway);
-    assert!(
-        attachment_proof.is_resolved(),
-        "fixture must carry a resolved publication proof"
-    );
     let class: edgion_resources::GatewayClass = serde_json::from_value(serde_json::json!({
         "metadata": {"name": "alpn-test-class"},
         "spec": {"controllerName": "edgion.io/gateway-controller"}
@@ -152,15 +139,15 @@ fn tls_to_tcp_builder_does_not_advertise_http_alpn() {
         ..Default::default()
     });
     tls.spec.resolved_listeners = Some(vec![listener_key.clone()]);
-    tls.spec.resolved_listener_attachments = Some(vec![
-        edgion_resources::resources::edgion_tls::ResolvedListenerAttachment {
+    tls.spec.resolved_listener_attachments = Some(vec![edgion_resources::resources::gateway::RouteListenerGrant {
+        attachment: edgion_resources::resources::common::RouteListenerAttachment {
             gateway_namespace: "alpn-test".into(),
             gateway_name: "gateway".into(),
             listener_name: "tls".into(),
             listener_key: listener_key.clone(),
-            gateway_proof: attachment_proof,
         },
-    ]);
+        policy_digest: None,
+    }]);
     let validation = edgion_gateway::tls::validation::cert::validate_cert(&tls);
     assert!(
         validation.is_valid,
@@ -201,8 +188,8 @@ fn tls_to_tcp_builder_does_not_advertise_http_alpn() {
     assert!(
         get_global_tls_store()
             .snapshot()
-            .match_eligible_sni(&listener_key, "test.example.com", |attachment| {
-                gateway_snapshot.listener_is_eligible(attachment)
+            .match_eligible_sni(&listener_key, "test.example.com", |ns, grant| {
+                gateway_snapshot.listener_is_eligible(ns, grant)
             })
             .is_some(),
         "published identity must satisfy the handshake's current Gateway attachment eligibility"

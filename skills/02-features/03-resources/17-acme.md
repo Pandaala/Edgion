@@ -145,7 +145,7 @@ status:
       expireAt: 1700000000
 ```
 
-`activeChallenges` is written by `AcmeService` via the `/status` subresource SSA (with a dedicated fieldManager `edgion-acme-challenges`). The Gateway serves a token only when its domain, expiry, physical listener, logical Gateway/listener, and current attachment proof all match. Non-empty only while HTTP-01 is in flight. Operators must not write it manually.
+`activeChallenges` is written by `AcmeService` via the `/status` subresource SSA (with a dedicated fieldManager `edgion-acme-challenges`). The Gateway serves a token only when its domain, expiry, physical listener and current logical Gateway/listener all match. Non-empty only while HTTP-01 is in flight. Operators must not write it manually.
 
 **AcmeCertPhase enum**:
 

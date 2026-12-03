@@ -26,7 +26,7 @@ It does not compare generation or require `Accepted=True`.
 Raw ownership alone can authorize a briefly owned incarnation which disappears
 before its class worker ever publishes it. The published-UID requirement closes
 that coalescing hole. Losing eligibility uses the processor's normal deletion
-path to clear refs, listener registrations, cached Gateway and attachment proof.
+path to clear refs, listener registrations and cached Gateway.
 
 The class worker compares the new incarnation and validated parameter selection
 with the previously published class, including on dependency-driven requeues.

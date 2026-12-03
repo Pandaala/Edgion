@@ -590,7 +590,12 @@ async fn requeue_selector_gateways(runtime: Arc<ControllerRuntime>) {
                     .gateway_route_index
                     .get_routes_for_gateway(&key)
                     .into_iter()
-                    .filter(|(kind, _)| matches!(kind, ResourceKind::HTTPRoute | ResourceKind::GRPCRoute)),
+                    .filter(|(kind, _)| {
+                        matches!(
+                            kind,
+                            ResourceKind::HTTPRoute | ResourceKind::GRPCRoute | ResourceKind::EdgionTls
+                        )
+                    }),
             );
             runtime.processor_registry.requeue("Gateway", key).await;
         }

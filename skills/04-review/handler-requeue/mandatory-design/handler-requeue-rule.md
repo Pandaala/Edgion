@@ -12,7 +12,7 @@ knowledge_type: mandatory-design
 
 **Any `ProcessorHandler` that calls `lookup_gateway()` in `parse()` MUST also:**
 
-1. Maintain `GatewayRouteIndex` dependencies on apply: ordinary Routes finalize their edge set in `on_change`; EdgionTls registers in `parse` before its proof lookup
+1. Maintain `GatewayRouteIndex` dependencies on apply: ordinary Routes finalize their edge set in `on_change`; EdgionTls registers in `parse` before reading the published Gateway
 2. Implement cleanup in `on_delete()` with `remove_from_gateway_route_index()`
 
 Without this, when the handler processes a resource before its Gateway exists,
@@ -25,7 +25,7 @@ Gateway read, so publication cannot miss a dependency while that read is in
 flight. HTTPRoute, GRPCRoute, TCPRoute, UDPRoute and TLSRoute add new edges in
 parse and keep exact replacement in `on_change`: dropped parents must be
 requeued only after `update_status`
-updates their attachment counts. EdgionTls registers before its proof lookup.
+updates their attachment counts. EdgionTls registers before reading the published Gateway.
 
 For `ctrl-proc-01`, check both sides of the [requeue mechanism](../../../01-architecture/01-controller/06-requeue-mechanism.md):
 
@@ -94,7 +94,7 @@ rereads. The etcd test exercises controller methods without a running server.
 | `http_route.rs` | Yes (via hostname_resolution) | Yes |
 | `grpc_route.rs` | Yes (via hostname_resolution) | Yes |
 | `tls_route.rs` | Yes | Yes |
-| `edgion_tls.rs` | Yes | Registered in parse before proof lookup; on_change has no index work |
+| `edgion_tls.rs` | Yes | Registered in parse before the published Gateway lookup; on_change has no index work |
 | `tcp_route.rs` | Yes (via resolve_route_listener_attachments) | Yes |
 | `udp_route.rs` | Yes (via resolve_route_listener_attachments) | Yes |
 

@@ -48,7 +48,6 @@ fn edgion_tls_with_secrets() -> EdgionTls {
             secret: Some(tls_secret(b"LEAF-PRIVATE-KEY")),
             resolved_listeners: None,
             resolved_listener_attachments: None,
-            resolved_listener_attachment_index: Default::default(),
             resolved_log_labels: None,
         },
         status: None,

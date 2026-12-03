@@ -10,8 +10,7 @@ knowledge_type: regression-guards
 
 An active HTTP-01 token is not global serving authority. The Gateway may return
 its key authorization only when token, challenge domain, exclusive expiry,
-physical `ListenerKey`, logical Gateway/listener identity, listener hostname,
-and current `GatewayAttachmentProof` all match one immutable challenge
+physical `ListenerKey`, logical Gateway/listener identity, and listener hostname all match one immutable challenge
 snapshot.
 
 ## Controller contract
@@ -24,8 +23,7 @@ Controller-published Gateway, accepts plain `HTTP` listeners, applies
 canonical `ReferenceGrantStore` for cross-namespace references.
 
 Secret, cross-namespace, and Gateway reverse dependencies are replaced on
-apply and cleared on delete. Every Gateway publication epoch requeues
-`EdgionAcme` proof consumers.
+apply and cleared on delete. Gateway listener changes and withdrawal requeue the registered dependents after the cache transition. An equivalent republication preserves the attachment.
 
 Every AcmeService command passes the processed-generation eligibility gate.
 UID, generation, current `Accepted`/`ResolvedRefs`, resolved attachments, and a
@@ -35,7 +33,7 @@ per key and service generation and does not consume issuance retries.
 ## Active attempt fencing
 
 Every attempt carries a service generation, unique attempt ID, admitted source
-UID/generation, serving proof, and Kubernetes Lease fence. The attempt guard
+UID/generation, selected listeners, and Kubernetes Lease fence. The attempt guard
 re-reads the Lease and source resource and reuses this eligibility gate before
 ACME side effects, account persistence, certificate Secret/EdgionTls writes,
 lifecycle status, and active challenge publication or clearing. Long waits and
@@ -43,12 +41,11 @@ CA polls also observe cooperative cancellation.
 
 Lifecycle, challenge, and scheduler SSA include the checked source
 UID/resourceVersion. Existing derived targets include their own UID and
-resourceVersion. A ResourceChanged command cancels pre-issuance work after proof,
-condition, generation, or identity changes. After issuance, each write accepts
-a fresh proof only for the same Gateway UID/spec generation and selected
-listener identities/keys; its digest may change when the issued Secret reloads.
-The live eligibility gate still rejects ownership/condition denial and source
-replacement. A stale attempt cannot clear a
+resourceVersion. A ResourceChanged command cancels pre-issuance work after changes to the selected listeners, conditions, or source identity/generation.
+Each write checks the currently eligible listener selection. Reloading a Gateway
+at the same namespaced name with the same eligible listener name and physical
+key preserves that selection. Denied ownership, an ineligible condition, or
+replacement of the EdgionAcme source retires the attempt. A stale attempt cannot clear a
 successor's challenge state or publish terminal status into it. Rejected cleanup
 may leave the stale token until its bounded expiry.
 
@@ -111,7 +108,7 @@ subresource.
 ## Re-evaluation triggers
 
 - A new ACME challenge type or HTTPS-based serving mode is proposed.
-- `ResolvedListenerAttachment`, `GatewayAttachmentProof`, or Gateway listener
+- `RouteListenerAttachment` or Gateway listener
   publication changes.
 - Challenge tokens move to another snapshot/store or lookup moves after route
   selection.
@@ -124,10 +121,15 @@ subresource.
 - `edgion-controller/src/services/acme/service.rs`
 - `edgion-gateway/src/services/acme/challenge_store.rs`
 - `edgion-gateway/src/routes/http/proxy_http/pg_request_filter.rs`
-- Dynamic scenario `Gateway/AcmeGatewayRefOwnership/DynamicTest`: selected A,
+- Dynamic scenario `Gateway/AcmeGatewayRefOwnership/DynamicTest`: rename and
+  restore the selected listener on A while leaving EdgionAcme unchanged,
   retarget B, unresolvable `gatewayRef` (`updates/remove`), then delete+create
   with `expireAt` in the past (`updates/expire`). The expired phase waits until
   the Gateway `configclient` snapshot shows `expireAt=1` before accepting
-  dual 404, so post-delete emptiness cannot pass as expiry.
+  dual 404, so post-delete emptiness cannot pass as expiry. On 2026-12-03 the
+  dynamic scenario passed twice consecutively against the same running
+  FileSystem Controller and Gateway, including restoration of the original
+  challenge and listener after each run.
+- `gateway-attachment-proof-republication` (ctrl-proc-01): TLS and HTTP-01 refer to logical Gateway/listener names and the physical key across Gateway publications.
 - D0026, 2026-09-14.
 - `acme-gatewayref-removal-retains-serving-owner`, 2026-09-16.

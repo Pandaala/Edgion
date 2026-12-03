@@ -1,7 +1,7 @@
 //! Unit tests for `tls.rs` (see `super`).
 use super::*;
 use edgion_resources::constants::secret_keys::tls::{CA_CERT, CERT as TLS_CERT, KEY as TLS_KEY};
-use edgion_resources::resources::edgion_tls::{GatewayAttachmentProof, ResolvedListenerAttachment};
+use edgion_resources::resources::common::RouteListenerAttachment;
 use edgion_resources::resources::gateway::{
     FrontendCACertificateRef, FrontendCASourceIdentity, FrontendCASourceKind, FrontendTLSValidation,
     FrontendValidationMode, GatewaySpec, GatewayTLSConfig, GatewayTlsMode, Listener, ResolvedFrontendCAReference,
@@ -35,7 +35,6 @@ fn create_test_gateway(name: &str, namespace: &str, listeners: Vec<Listener>) ->
             infrastructure: None,
             default_scope: None,
             resolved_inbound_proxy_protocol: Default::default(),
-            resolved_attachment_proof: None,
         },
         status: None,
     })
@@ -541,20 +540,12 @@ fn test_rebuild_from_gateways() {
         Some("example.com"),
         Some(make_tls_config("test-cert", Some("default"))),
     );
-    let proof = GatewayAttachmentProof {
-        instance: "gateway-uid".to_string(),
-        generation: 7,
-        epoch: "resource-version-9".to_string(),
-        attachment_digest: "a".repeat(64),
-    };
-    let mut gateway = create_test_gateway("test-gw", "default", vec![listener]);
-    gateway.spec.resolved_attachment_proof = Some(proof.clone());
-    let expected_attachment = ResolvedListenerAttachment {
+    let gateway = create_test_gateway("test-gw", "default", vec![listener]);
+    let expected_attachment = RouteListenerAttachment {
         gateway_namespace: "default".to_string(),
         gateway_name: "test-gw".to_string(),
         listener_name: "https".to_string(),
         listener_key: key.clone(),
-        gateway_proof: proof,
     };
 
     matcher.rebuild_from_gateways(&[gateway]);
@@ -1322,12 +1313,6 @@ fn test_programmed_false_does_not_shadow_valid_listener() {
 
 #[test]
 fn native_gateway_tls_omitted_namespace_compiles_complete_material_and_exact_attachment() {
-    let proof = GatewayAttachmentProof {
-        instance: "native-owner".into(),
-        generation: 8,
-        epoch: "epoch-8".into(),
-        attachment_digest: "c".repeat(64),
-    };
     for (owner_namespace, material_namespace, raw_namespace, valid) in [
         (None, "default", Some("default"), true),
         (None, "default", None, true),
@@ -1373,7 +1358,6 @@ fn native_gateway_tls_omitted_namespace_compiles_complete_material_and_exact_att
             vec![create_test_listener("https", Some("server.example.com"), Some(tls))],
         );
         gateway.metadata.namespace = owner_namespace.map(str::to_string);
-        gateway.spec.resolved_attachment_proof = Some(proof.clone());
         let matcher = GatewayTlsMatcher::new();
         matcher.rebuild_from_gateways(&[gateway]);
         let entry = matcher
@@ -1381,7 +1365,6 @@ fn native_gateway_tls_omitted_namespace_compiles_complete_material_and_exact_att
             .unwrap();
         assert_eq!(entry.attachment.gateway_namespace, owner_namespace.unwrap_or("default"));
         assert_eq!(entry.attachment.listener_key, test_listener_key(443));
-        assert_eq!(entry.attachment.gateway_proof, proof);
         assert_eq!(entry.compiled_serving_certificates.is_some(), valid);
         assert_eq!(entry.compiled_frontend_ca_store.is_some(), valid);
         if valid {
@@ -1393,28 +1376,27 @@ fn native_gateway_tls_omitted_namespace_compiles_complete_material_and_exact_att
 }
 
 #[test]
-fn logical_tls_membership_ignores_proof_echo_and_withdraws_rejected_owner() {
+fn logical_tls_membership_survives_republication_and_withdraws_rejected_owner() {
     let matcher = GatewayTlsMatcher::new();
     let mut gateway = create_test_gateway("owner", "default", vec![create_test_listener("https", None, None)]);
-    let mut attachment = ResolvedListenerAttachment {
+    let attachment = RouteListenerAttachment {
         gateway_namespace: "default".into(),
         gateway_name: "owner".into(),
         listener_name: "https".into(),
         listener_key: test_listener_key(443),
-        gateway_proof: GatewayAttachmentProof {
-            instance: "old".into(),
-            generation: 1,
-            epoch: "boot:1".into(),
-            attachment_digest: "a".repeat(64),
-        },
     };
     matcher.rebuild_from_gateways(std::slice::from_ref(&gateway));
     let pinned = matcher.snapshot();
-    assert!(pinned.listener_is_eligible(&attachment));
+    let grant = RouteListenerGrant {
+        attachment,
+        policy_digest: None,
+    };
+    assert!(pinned.listener_is_eligible("default", &grant));
     assert_eq!(matcher.stats().eligible_listener_count, 1);
     assert_eq!(matcher.stats().eligible_listener_keys.len(), 1);
-    attachment.gateway_proof.epoch = "boot:2".into();
-    assert!(matcher.snapshot().listener_is_eligible(&attachment));
+    gateway.metadata.generation = Some(2);
+    matcher.rebuild_from_gateways(std::slice::from_ref(&gateway));
+    assert!(matcher.snapshot().listener_is_eligible("default", &grant));
     let accepted = &mut gateway
         .spec
         .current_status
@@ -1427,8 +1409,8 @@ fn logical_tls_membership_ignores_proof_echo_and_withdraws_rejected_owner() {
     accepted.status = "False".into();
     accepted.reason = "SharedListenerPolicyConflict".into();
     matcher.rebuild_from_gateways(std::slice::from_ref(&gateway));
-    assert!(!matcher.snapshot().listener_is_eligible(&attachment));
-    assert!(pinned.listener_is_eligible(&attachment));
+    assert!(!matcher.snapshot().listener_is_eligible("default", &grant));
+    assert!(pinned.listener_is_eligible("default", &grant));
     assert_eq!(matcher.stats().eligible_listener_count, 0);
     assert!(matcher.stats().eligible_listener_keys.is_empty());
     gateway.spec.listeners.as_mut().unwrap()[0].protocol = "HTTP".into();
@@ -1541,20 +1523,14 @@ fn gateway_session_context_follows_compiled_serving_certificate() {
 /// gw-infra-01: every input of the Gateway digest flips it on its own.
 #[test]
 fn gateway_session_context_encodes_every_policy_input() {
-    let attachment = ResolvedListenerAttachment {
+    let attachment = RouteListenerAttachment {
         gateway_namespace: "default".to_string(),
         gateway_name: "gw".to_string(),
         listener_name: "https".to_string(),
         listener_key: test_listener_key(443),
-        gateway_proof: GatewayAttachmentProof {
-            instance: "uid".to_string(),
-            generation: 1,
-            epoch: "1".to_string(),
-            attachment_digest: "a".repeat(64),
-        },
     };
     let (chain, other_chain, ca, other_ca) = ([1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]);
-    let id = |attachment: &ResolvedListenerAttachment,
+    let id = |attachment: &RouteListenerAttachment,
               serving: Option<&[[u8; 32]]>,
               outcome: FrontendMtlsOutcome,
               ca: Option<&[u8; 32]>| gateway_session_context(attachment, serving, outcome, ca);
@@ -1562,7 +1538,7 @@ fn gateway_session_context_encodes_every_policy_input() {
     let reference = id(&attachment, Some(&[chain]), strict, Some(&ca));
     assert_eq!(reference, id(&attachment, Some(&[chain]), strict, Some(&ca)));
 
-    let edited = |change: &dyn Fn(&mut ResolvedListenerAttachment)| {
+    let edited = |change: &dyn Fn(&mut RouteListenerAttachment)| {
         let mut attachment = attachment.clone();
         change(&mut attachment);
         id(&attachment, Some(&[chain]), strict, Some(&ca))

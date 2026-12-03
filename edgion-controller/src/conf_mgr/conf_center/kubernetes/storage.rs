@@ -429,11 +429,7 @@ impl KubernetesStorage {
             // The canonical type also carries controller-only conf_sync fields.
             // Kubernetes CRUD sends only operator fields from the source wire.
             if let Some(spec) = value.get_mut("spec").and_then(Value::as_object_mut) {
-                for field in [
-                    "currentStatus",
-                    "resolvedInboundProxyProtocol",
-                    "resolvedAttachmentProof",
-                ] {
+                for field in ["currentStatus", "resolvedInboundProxyProtocol"] {
                     spec.remove(field);
                 }
                 if let Some(backend) = spec

@@ -1,11 +1,13 @@
-use super::cert_matcher::{AttachmentMatchSlot, TlsCertMatcher, TlsCertMatcherSnapshot, MAX_ATTACHMENT_CANDIDATES};
+use super::cert_matcher::{
+    AttachmentCandidate, AttachmentMatchSlot, TlsCertMatcher, TlsCertMatcherSnapshot, MAX_ATTACHMENT_CANDIDATES,
+};
 use super::compiled_tls::CompiledEdgionTls;
 use crate::tls::validation::cert::{validate_cert, CertValidationResult};
 use edgion_algo::matcher::rfc6125_hostname::canonical_key;
 use edgion_resources::listener_key::ListenerKey;
-use edgion_resources::resources::edgion_tls::ResolvedListenerAttachment;
+use edgion_resources::resources::common::RouteListenerAttachment;
 use edgion_resources::EdgionTls;
-use rpds::{HashTrieMapSync as PersistentHashMap, HashTrieSetSync as PersistentHashSet};
+use rpds::HashTrieMapSync as PersistentHashMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
@@ -170,7 +172,7 @@ pub(super) struct ListenerBucket {
 }
 
 pub(super) struct AttachmentBucket {
-    candidates: PersistentHashSet<String>,
+    candidates: PersistentHashMap<String, AttachmentCandidate>,
     pub(super) slot: AttachmentMatchSlot,
 }
 
@@ -179,7 +181,7 @@ pub(super) struct AttachmentBucket {
 pub(super) struct TlsSnapshotData {
     entries: TlsEntries,
     pub(super) listeners: PersistentHashMap<ListenerKey, Arc<ListenerBucket>>,
-    pub(super) attachments: PersistentHashMap<ResolvedListenerAttachment, Arc<AttachmentBucket>>,
+    pub(super) attachments: PersistentHashMap<RouteListenerAttachment, Arc<AttachmentBucket>>,
     invalid_count: usize,
 }
 
@@ -230,19 +232,18 @@ impl TlsStore {
         let dimensions_valid = dimensions_are_bounded(&tls);
         warn_cert_advisories(key, &tls);
         let tls = compile_allowed_sans_for_runtime(tls);
-        // SAN preparation clones the spec and resets its derived attachment
-        // index. Warm only the final resource that will reach the matcher.
-        if dimensions_valid {
-            tls.spec.warm_listener_attachment_index();
-        }
         let validation = validate_cert(&tls);
         if !validation.is_valid {
             if let Some(existing) = previous.filter(|entry| dimensions_valid && entry.validation.is_valid) {
-                if existing.rejected_active {
+                let retained = retain_authorized_certificate(&existing.compiled, &tls);
+                if existing.rejected_active && Arc::ptr_eq(&existing.compiled, &retained) {
                     return existing.clone();
                 }
-                record_rejected(key, &validation);
+                if !existing.rejected_active {
+                    record_rejected(key, &validation);
+                }
                 let mut kept = (**existing).clone();
+                kept.compiled = retained;
                 kept.rejected_active = true;
                 return Arc::new(kept);
             }
@@ -389,12 +390,40 @@ impl TlsStore {
     }
 }
 
+/// Keep a usable predecessor only on its still-authorized listeners. An invalid
+/// update may withdraw individual parents but cannot attach the old key to new ones.
+fn retain_authorized_certificate(previous: &Arc<CompiledEdgionTls>, incoming: &EdgionTls) -> Arc<CompiledEdgionTls> {
+    let old = previous
+        .tls
+        .spec
+        .resolved_listener_attachments
+        .as_deref()
+        .unwrap_or_default();
+    let grants = incoming
+        .spec
+        .resolved_listener_attachments
+        .as_deref()
+        .unwrap_or_default();
+    if old.is_empty() || old == grants {
+        return previous.clone();
+    }
+    let authorized: HashMap<_, _> = grants.iter().map(|grant| (&grant.attachment, grant)).collect();
+    let retained: Vec<_> = old
+        .iter()
+        .filter_map(|grant| authorized.get(&grant.attachment).copied().cloned())
+        .collect();
+    if retained == old {
+        return previous.clone();
+    }
+    Arc::new(previous.with_listener_grants(retained))
+}
+
 type HostChanges = HashMap<String, Option<Arc<CompiledEdgionTls>>>;
 
 #[derive(Default)]
 struct IndexDeltas {
     listeners: HashMap<ListenerKey, HashMap<String, HostChanges>>,
-    attachments: HashMap<ResolvedListenerAttachment, HashMap<String, bool>>,
+    attachments: HashMap<RouteListenerAttachment, HashMap<String, Option<AttachmentCandidate>>>,
 }
 
 impl IndexDeltas {
@@ -416,14 +445,14 @@ impl IndexDeltas {
             }
         }
         if let Some(attachments) = &tls.spec.resolved_listener_attachments {
-            for attachment in attachments
-                .iter()
-                .filter(|attachment| attachment.gateway_proof.is_resolved())
-            {
-                self.attachments
-                    .entry(attachment.clone())
-                    .or_default()
-                    .insert(key.to_string(), present);
+            for grant in attachments {
+                self.attachments.entry(grant.attachment.clone()).or_default().insert(
+                    key.to_string(),
+                    present.then(|| AttachmentCandidate {
+                        certificate: entry.compiled.clone(),
+                        selector_digest: grant.policy_digest,
+                    }),
+                );
             }
         }
     }
@@ -483,10 +512,10 @@ impl TlsSnapshotData {
             let mut candidates = self
                 .attachments
                 .get(&attachment)
-                .map_or_else(PersistentHashSet::new_sync, |bucket| bucket.candidates.clone());
-            for (key, present) in changes {
-                if present {
-                    candidates.insert_mut(key);
+                .map_or_else(PersistentHashMap::new_sync, |bucket| bucket.candidates.clone());
+            for (key, candidate) in changes {
+                if let Some(candidate) = candidate {
+                    candidates.insert_mut(key, candidate);
                 } else {
                     candidates.remove_mut(&key);
                 }
@@ -510,11 +539,8 @@ impl TlsSnapshotData {
                 }
                 AttachmentMatchSlot::Overflow
             } else {
-                let mut ordered: Vec<_> = candidates
-                    .iter()
-                    .filter_map(|key| self.entries.get(key).map(|entry| entry.compiled.clone()))
-                    .collect();
-                ordered.sort_by(edgion_tls_precedence);
+                let mut ordered: Vec<_> = candidates.values().cloned().collect();
+                ordered.sort_by(|a, b| edgion_tls_precedence(&a.certificate, &b.certificate));
                 AttachmentMatchSlot::Ready(Arc::from(ordered))
             };
             self.attachments

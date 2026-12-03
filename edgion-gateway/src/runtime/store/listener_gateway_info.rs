@@ -25,8 +25,7 @@ use edgion_common::dns::resolver_select::candidate_from_dns_owner;
 use edgion_common::dns::DnsLookupFamily;
 use edgion_resources::constants::annotations::edgion as annotations;
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
-use edgion_resources::resources::edgion_tls::GatewayAttachmentProof;
-use edgion_resources::resources::gateway::{gateway_attachment_proof, gateway_listener_is_explicitly_ineligible};
+use edgion_resources::resources::gateway::gateway_listener_is_explicitly_ineligible;
 use edgion_resources::resources::gateway::{AllowedRoutes, ListenerPolicyDigest};
 use edgion_resources::resources::refs::dns_fields::DnsResolverOwner;
 use edgion_resources::resources::refs::plugin_attachment_fields::{HttpPluginAttachments, PluginAttachmentKey};
@@ -258,10 +257,6 @@ pub struct ListenerEntry {
     /// Declared Gateway listener port, retained independently of the physical key.
     pub port: i32,
     pub info: Arc<GatewayInfo>,
-    /// Proof for the projected Gateway generation that produced this listener.
-    /// `None` is used by non-authoritative synthetic indices and cannot
-    /// authorize ACME challenge serving.
-    pub gateway_proof: Option<GatewayAttachmentProof>,
     /// Listener hostname constraint (None = catch-all)
     pub hostname: Option<String>,
     /// AllowedRoutes from the Listener spec (for kind/namespace filtering)
@@ -372,7 +367,6 @@ pub(crate) fn gateway_listener_entries(gateway: &Gateway) -> Vec<(ListenerKey, L
         let entry = ListenerEntry {
             port: listener.port,
             info: Arc::clone(&gi),
-            gateway_proof: Some(gateway_attachment_proof(gateway)),
             hostname: listener.hostname.clone(),
             allowed_routes: listener.allowed_routes.clone(),
         };

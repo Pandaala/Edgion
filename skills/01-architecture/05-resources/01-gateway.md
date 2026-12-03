@@ -24,7 +24,7 @@ The raw referenced GatewayClass must match that name, and its nonempty UID must 
 GatewayClass already published in this deployment's processed cache. Missing, unwatched,
 foreign or not-yet-published class incarnations fail closed. Generation and `Accepted`
 are not ownership gates. Losing eligibility uses the processor's ordinary deletion path
-to withdraw the Gateway, its references, listener registrations and attachment proof.
+to withdraw the Gateway, its references and listener registrations.
 FileSystem/etcd supply no ownership gate and retain their unscoped Gateway handling.
 
 GatewayClass publication/unpublication requeues matching raw Gateways, including those

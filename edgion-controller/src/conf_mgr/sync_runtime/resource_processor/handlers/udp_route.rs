@@ -132,8 +132,12 @@ impl ProcessorHandler<UDPRoute> for UdpRouteHandler {
                 parent_refs,
                 route_ns,
             );
-            let attachments =
-                super::route_utils::resolve_route_listener_attachments(parent_refs, route_ns, _ctx.runtime());
+            let attachments = super::route_utils::resolve_route_listener_attachments(
+                parent_refs,
+                route_ns,
+                ResourceKind::UDPRoute,
+                _ctx.runtime(),
+            );
             if !attachments.is_empty() {
                 let mut keys: Vec<_> = attachments
                     .iter()

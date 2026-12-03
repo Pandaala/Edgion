@@ -16,17 +16,16 @@ not by using the EdgionAcme CR as a lock:
 2. Every attempt captures and repeatedly validates the current Kubernetes Lease
    fence: Lease UID, holder identity, leader term, and transition count. It also
    validates service generation, source UID/generation, deletion, processed
-   generation, conditions, and live listener proof.
+   generation, conditions, and the currently eligible listener selection.
 3. `status.scheduler`, owned only by `edgion-acme-scheduler`, persists the source
    generation, attempt ID, consumed attempt count, attempt start, and next retry.
    The reservation must succeed before any CA operation begins.
 
-The handler emits resource-change notifications for proof changes, authoritative
+The handler emits resource-change notifications for listener selection changes, authoritative
 denial, and delete. A resource notification cancels pre-issuance work and leaves
 one pending recheck. Once a certificate has been returned, it remains in memory
-while publication revalidates source identity, ownership, and the same Gateway
-UID/spec generation and listener identity/key set. A converged replacement proof
-may change its epoch/digest because the issued Secret itself reloads the Gateway.
+while publication revalidates source identity, ownership, and the same set of named Gateway listeners and physical keys. Reloading the
+issued Secret preserves an otherwise unchanged selection.
 Admin commands take pending priority and alone reset the
 budget without requiring a new spec generation.
 
@@ -139,7 +138,7 @@ SSA deletion behavior.
 - `edgion-resources/src/resources/edgion_acme.rs`
 - `config/crd/edgion-crd/edgion_acme_crd.yaml`
 
-The in-memory Kubernetes transport tests cover Secret-publication proof feedback,
+The in-memory Kubernetes transport tests cover Gateway republication during a Secret write,
 operation-guard transient reads and cancellation, exhausted interrupted-attempt
 terminal-write retries, and existing-account Secret conflicts (concurrent valid
 credentials, still-empty target, replacement UID, and corrupt credentials).

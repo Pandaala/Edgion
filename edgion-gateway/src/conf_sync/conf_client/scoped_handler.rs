@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 
 use edgion_common::conf_sync::traits::ConfHandler;
 use edgion_resources::prelude_resources::{EdgionAcme, EdgionTls, GRPCRoute, HTTPRoute, TCPRoute, TLSRoute, UDPRoute};
-use edgion_resources::resources::common::ParentReference;
+use edgion_resources::resources::common::{ParentReference, RouteListenerAttachment};
 
 pub(super) trait ScopedResource: Clone + Send + Sync + 'static {
     fn project_for_gateway(&self, scope: &str) -> Option<Self>;
@@ -275,8 +275,30 @@ macro_rules! impl_http_route_scope {
 impl_http_route_scope!(HTTPRoute);
 impl_http_route_scope!(GRPCRoute);
 
-macro_rules! impl_l4_route_scope {
-    ($ty:ty) => {
+fn retain_listener_keys<T>(
+    entries: &mut Option<Vec<T>>,
+    attachment: fn(&T) -> &RouteListenerAttachment,
+    keep: impl Fn(&str) -> bool,
+) -> Option<Vec<edgion_resources::ListenerKey>> {
+    let entries = entries.as_mut()?;
+    entries.retain(|entry| {
+        let listener = attachment(entry);
+        keep(&format!("{}/{}", listener.gateway_namespace, listener.gateway_name))
+    });
+    if entries.is_empty() {
+        return None;
+    }
+    let mut keys: Vec<_> = entries
+        .iter()
+        .map(|entry| attachment(entry).listener_key.clone())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    Some(keys)
+}
+
+macro_rules! impl_listener_attachment_scope {
+    ($ty:ty, $attachment:expr) => {
         impl ScopedResource for $ty {
             fn project_for_shared(&self, dedicated: &HashSet<String>) -> Option<Self> {
                 let mut projected = self.clone();
@@ -284,22 +306,11 @@ macro_rules! impl_l4_route_scope {
                 if !retain_shared_parents(&mut projected.spec.parent_refs, namespace, dedicated) {
                     return None;
                 }
-                let attachments = projected.spec.resolved_listener_attachments.as_mut()?;
-                attachments.retain(|attachment| {
-                    !dedicated.contains(&format!(
-                        "{}/{}",
-                        attachment.gateway_namespace, attachment.gateway_name
-                    ))
-                });
-                if attachments.is_empty() {
-                    return None;
-                }
-                let mut keys: Vec<_> = attachments
-                    .iter()
-                    .map(|attachment| attachment.listener_key.clone())
-                    .collect();
-                keys.sort();
-                keys.dedup();
+                let keys = retain_listener_keys(
+                    &mut projected.spec.resolved_listener_attachments,
+                    $attachment,
+                    |key| !dedicated.contains(key),
+                )?;
                 projected.spec.resolved_listeners = Some(keys);
                 Some(projected)
             }
@@ -309,19 +320,11 @@ macro_rules! impl_l4_route_scope {
                 if !retain_parent_refs(&mut projected.spec.parent_refs, namespace, scope) {
                     return None;
                 }
-                let attachments = projected.spec.resolved_listener_attachments.as_mut()?;
-                attachments.retain(|attachment| {
-                    format!("{}/{}", attachment.gateway_namespace, attachment.gateway_name) == scope
-                });
-                if attachments.is_empty() {
-                    return None;
-                }
-                let mut keys: Vec<_> = attachments
-                    .iter()
-                    .map(|attachment| attachment.listener_key.clone())
-                    .collect();
-                keys.sort();
-                keys.dedup();
+                let keys = retain_listener_keys(
+                    &mut projected.spec.resolved_listener_attachments,
+                    $attachment,
+                    |key| key == scope,
+                )?;
                 projected.spec.resolved_listeners = Some(keys);
                 Some(projected)
             }
@@ -329,8 +332,9 @@ macro_rules! impl_l4_route_scope {
     };
 }
 
-impl_l4_route_scope!(TCPRoute);
-impl_l4_route_scope!(UDPRoute);
+impl_listener_attachment_scope!(TCPRoute, |attachment| attachment);
+impl_listener_attachment_scope!(UDPRoute, |attachment| attachment);
+impl_listener_attachment_scope!(EdgionTls, |grant| &grant.attachment);
 
 impl ScopedResource for TLSRoute {
     fn project_for_shared(&self, dedicated: &HashSet<String>) -> Option<Self> {
@@ -354,52 +358,6 @@ impl ScopedResource for TLSRoute {
         let listeners = projected.spec.resolved_listeners.as_mut()?;
         listeners.retain(|listener| format!("{}/{}", listener.gateway_namespace, listener.gateway_name) == scope);
         (!listeners.is_empty()).then_some(projected)
-    }
-}
-
-impl ScopedResource for EdgionTls {
-    fn project_for_shared(&self, dedicated: &HashSet<String>) -> Option<Self> {
-        let mut projected = self.clone();
-        let namespace = self.metadata.namespace.as_deref().unwrap_or("default");
-        if !retain_shared_parents(&mut projected.spec.parent_refs, namespace, dedicated) {
-            return None;
-        }
-        let attachments = projected.spec.resolved_listener_attachments.as_mut()?;
-        attachments.retain(|attachment| {
-            !dedicated.contains(&format!("{}/{}", attachment.gateway_namespace, attachment.gateway_name))
-        });
-        if attachments.is_empty() {
-            return None;
-        }
-        let mut keys: Vec<_> = attachments
-            .iter()
-            .map(|attachment| attachment.listener_key.clone())
-            .collect();
-        keys.sort();
-        keys.dedup();
-        projected.spec.resolved_listeners = Some(keys);
-        Some(projected)
-    }
-    fn project_for_gateway(&self, scope: &str) -> Option<Self> {
-        let mut projected = self.clone();
-        let namespace = self.metadata.namespace.as_deref().unwrap_or("default");
-        if !retain_parent_refs(&mut projected.spec.parent_refs, namespace, scope) {
-            return None;
-        }
-        let attachments = projected.spec.resolved_listener_attachments.as_mut()?;
-        attachments
-            .retain(|attachment| format!("{}/{}", attachment.gateway_namespace, attachment.gateway_name) == scope);
-        if attachments.is_empty() {
-            return None;
-        }
-        let mut keys: Vec<_> = attachments
-            .iter()
-            .map(|attachment| attachment.listener_key.clone())
-            .collect();
-        keys.sort();
-        keys.dedup();
-        projected.spec.resolved_listeners = Some(keys);
-        Some(projected)
     }
 }
 

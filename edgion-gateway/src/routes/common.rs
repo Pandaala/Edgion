@@ -237,24 +237,25 @@ pub(crate) fn compile_listener_grants(
         .enumerate()
         .filter(|(_, grant)| {
             let port = grant
+                .attachment
                 .listener_key
                 .as_ref()
                 .rsplit_once('/')
                 .and_then(|(addr, _)| addr.parse::<std::net::SocketAddr>().ok())
                 .map(|addr| i32::from(addr.port()));
             accepted_refs.iter().any(|parent| {
-                parent.name == grant.gateway_name
-                    && parent.namespace.as_deref().unwrap_or(route_namespace) == grant.gateway_namespace
+                parent.name == grant.attachment.gateway_name
+                    && parent.namespace.as_deref().unwrap_or(route_namespace) == grant.attachment.gateway_namespace
                     && parent.port.is_none_or(|required| Some(required) == port)
                     && parent
                         .section_name
                         .as_ref()
-                        .is_none_or(|section| section == &grant.listener_name)
+                        .is_none_or(|section| section == &grant.attachment.listener_name)
             })
         })
         .filter(|(_, grant)| grant.policy_digest.is_some())
         .map(|(grant_index, grant)| CompiledListenerGrant {
-            gateway_key: format_gateway_key(&grant.gateway_namespace, &grant.gateway_name),
+            gateway_key: format_gateway_key(&grant.attachment.gateway_namespace, &grant.attachment.gateway_name),
             grant_index,
         })
         .collect()
@@ -270,12 +271,12 @@ pub(crate) fn match_listener_grants<'a>(
     let key = index.listener_key.as_ref()?;
     compiled_grants.iter().find_map(|compiled| {
         let grant = projected.get(compiled.grant_index)?;
-        if &grant.listener_key != key {
+        if &grant.attachment.listener_key != key {
             return None;
         }
         let entry = index.granted_listener(
             &compiled.gateway_key,
-            &grant.listener_name,
+            &grant.attachment.listener_name,
             grant.policy_digest.as_ref()?,
         )?;
         if !index.listener_owns_hostname(entry, hostname) {

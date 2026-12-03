@@ -1,16 +1,24 @@
 use super::compiled_tls::CompiledEdgionTls;
 use super::tls_store::TlsSnapshotData;
+use crate::runtime::matching::tls::TlsNamespacePolicy;
 use arc_swap::ArcSwap;
 use edgion_algo::matcher::rfc6125_hostname::{lookup, matches};
 use edgion_resources::listener_key::ListenerKey;
-use edgion_resources::resources::edgion_tls::ResolvedListenerAttachment;
+use edgion_resources::resources::common::RouteListenerAttachment;
+use edgion_resources::resources::gateway::{ListenerPolicyDigest, RouteListenerGrant};
 use std::sync::{Arc, LazyLock};
 
 static EMPTY_TLS_CANDIDATES: LazyLock<Arc<[Arc<CompiledEdgionTls>]>> = LazyLock::new(|| Arc::from(Vec::new()));
 pub(crate) const MAX_ATTACHMENT_CANDIDATES: usize = 64;
 
-pub(crate) enum AttachmentMatchSlot {
-    Ready(Arc<[Arc<CompiledEdgionTls>]>),
+#[derive(Clone)]
+pub(super) struct AttachmentCandidate {
+    pub(super) certificate: Arc<CompiledEdgionTls>,
+    pub(super) selector_digest: Option<ListenerPolicyDigest>,
+}
+
+pub(super) enum AttachmentMatchSlot {
+    Ready(Arc<[AttachmentCandidate]>),
     Overflow,
 }
 
@@ -37,7 +45,7 @@ impl TlsCertMatcherSnapshot {
         &self,
         key: &ListenerKey,
         sni: &str,
-        eligible: impl Fn(&ResolvedListenerAttachment) -> bool,
+        eligible: impl Fn(&str, &RouteListenerGrant) -> bool,
     ) -> Option<Arc<CompiledEdgionTls>> {
         let bucket = self.data.listeners.get(key)?;
         lookup(sni, |host| {
@@ -49,25 +57,45 @@ impl TlsCertMatcherSnapshot {
                         .resolved_listener_attachments
                         .iter()
                         .flatten()
-                        .any(|attachment| &attachment.listener_key == key && eligible(attachment))
+                        .any(|grant| {
+                            &grant.attachment.listener_key == key
+                                && eligible(candidate.tls.metadata.namespace.as_deref().unwrap_or("default"), grant)
+                        })
                 })
             })
         })
         .cloned()
     }
 
-    pub fn match_attachment_sni(
+    pub(crate) fn match_authorized_attachment_sni(
         &self,
-        attachment: &ResolvedListenerAttachment,
+        attachment: &RouteListenerAttachment,
         sni: &str,
+        policy: TlsNamespacePolicy,
     ) -> Option<Arc<CompiledEdgionTls>> {
         let AttachmentMatchSlot::Ready(candidates) = &self.data.attachments.get(attachment)?.slot else {
             return None;
         };
         candidates
             .iter()
-            .find(|candidate| candidate.tls.spec.hosts.iter().any(|host| matches(host, sni)))
-            .cloned()
+            .find(|candidate| {
+                let tls = &candidate.certificate.tls;
+                policy.allows(
+                    &attachment.gateway_namespace,
+                    tls.metadata.namespace.as_deref().unwrap_or("default"),
+                    candidate.selector_digest,
+                ) && tls.spec.hosts.iter().any(|host| matches(host, sni))
+            })
+            .map(|candidate| candidate.certificate.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn match_attachment_sni(
+        &self,
+        attachment: &RouteListenerAttachment,
+        sni: &str,
+    ) -> Option<Arc<CompiledEdgionTls>> {
+        self.match_authorized_attachment_sni(attachment, sni, TlsNamespacePolicy::All)
     }
 }
 
@@ -109,7 +137,7 @@ impl TlsCertMatcher {
     #[cfg(test)]
     pub fn match_attachment_sni(
         &self,
-        attachment: &ResolvedListenerAttachment,
+        attachment: &RouteListenerAttachment,
         sni: &str,
     ) -> Option<Arc<CompiledEdgionTls>> {
         self.snapshot().match_attachment_sni(attachment, sni)

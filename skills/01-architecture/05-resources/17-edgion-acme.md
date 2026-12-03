@@ -120,7 +120,7 @@ ACME certificate issuance is handled by an independent background Service:
 | EdgionAcme → Secret | Secret | `spec.privateKeySecretRef` + `AcmeAccountResolver` | ACME account private key (`accountCredentials`), written by `AcmeService` on first registration; protected by `Zeroizing<String>` |
 | EdgionAcme → Secret | Secret | create/update (SSA) | Issued certificate (`tls.crt` / `tls.key` / `ca.crt`) is written into `storage.secretName` |
 | EdgionAcme ← SecretRefManager | Secret | cascading requeue | Reprocess on changes to the account Secret |
-| EdgionAcme → Gateway | Gateway | `GatewayRouteIndex` + resolved attachment proof | Reprocess on listener, ownership, publication-proof, or deletion changes |
+| EdgionAcme → Gateway | Gateway | `GatewayRouteIndex` + selected listeners | Reprocess on listener or ownership changes and Gateway withdrawal |
 | EdgionAcme → ReferenceGrant | ReferenceGrant | `CrossNsRefManager` | Required for a cross-namespace `gatewayRef`; changes re-resolve the attachment |
 | EdgionAcme → Gateway/EdgionTls | indirect | via the certificate Secret | The issued certificate Secret is referenced by Gateway/EdgionTls |
 
@@ -146,4 +146,4 @@ storage namespace, and auto parentRefs remain distinct from HTTP-01 gatewayRef.
 
 HTTP-01 resolution receives the actual owner and uses canonical parent defaults;
 it does not add name grammar, change sectionName/port conjunction, allowedRoutes,
-Grant policy or live Controller-published Gateway proof requirements.
+Grant policy or the requirement to resolve against a published, owned Gateway.

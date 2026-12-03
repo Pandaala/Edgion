@@ -137,10 +137,19 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
         runtime.clone(),
     ));
     runtime.processor_registry.register(http_routes.clone());
+    let tls = Arc::new(ResourceProcessor::new(
+        "EdgionTls",
+        10,
+        Arc::new(EdgionTlsHandler::default()),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(tls.clone());
+    tls.on_init_done();
     let parents = [serde_json::from_value(serde_json::json!({"name":"gateway", "namespace":"a"})).unwrap()];
     for kind in [
         edgion_resources::ResourceKind::HTTPRoute,
         edgion_resources::ResourceKind::GRPCRoute,
+        edgion_resources::ResourceKind::EdgionTls,
     ] {
         runtime.gateway_route_index.update_route(kind, "b/route", &parents, "b");
     }
@@ -212,6 +221,12 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
         .unwrap();
     assert_eq!(item.key, "b/route");
     http_routes.workqueue().done(&item.key);
+    let item = tokio::time::timeout(Duration::from_secs(5), tls.workqueue().dequeue())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.key, "b/route");
+    tls.workqueue().done(&item.key);
     // The raw edit has not been published. It can disappear before the
     // Gateway worker runs, so the Namespace event must wake the route itself.
     let mut pending = gateway.clone();
@@ -235,6 +250,12 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
         .unwrap();
     assert_eq!(item.key, "b/route");
     http_routes.workqueue().done(&item.key);
+    let item = tokio::time::timeout(Duration::from_secs(5), tls.workqueue().dequeue())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.key, "b/route");
+    tls.workqueue().done(&item.key);
     raw.upsert("a/gateway".into(), Arc::new(gateway));
     assert!(runtime.namespace_store.get("b").is_none());
     shutdown.shutdown();

@@ -196,8 +196,7 @@ fn process_locator_controls_edgion_tls_parent_projection_without_changing_parent
                 "hosts":["example.com"], "secretRef":{"name":"certificate"},
                 "parentRefs":[{"name":name}],
                 "resolvedListenerAttachments":[{
-                    "gatewayNamespace":namespace,"gatewayName":name,"listenerName":"https","listenerKey":"0.0.0.0:443/HTTPS",
-                    "gatewayProof":{"instance":"gateway-uid","generation":1,"epoch":"epoch","attachmentDigest":"digest"}
+                    "gatewayNamespace":namespace,"gatewayName":name,"listenerName":"https","listenerKey":"0.0.0.0:443/HTTPS"
                 }]
             }
         })).unwrap();

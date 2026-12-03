@@ -218,9 +218,7 @@ impl ProcessorHandler<EdgionAcme> for EdgionAcmeHandler {
         // Resolved Secret bytes are intentionally NOT attached to the in-memory
         // resource — AcmeService re-fetches via the Kubernetes API.
 
-        // Scheduling observes identity, eligibility, and the exact serving
-        // proof. The service retires pre-issuance work on proof changes, while
-        // issued certificates can continue under a refreshed equivalent selection.
+        // Wake the scheduler when source identity, eligibility, or selected listeners change.
         acme.spec.notify_after_publish = previous.as_ref().is_none_or(|previous| {
             previous.metadata.uid != acme.metadata.uid
                 || previous.metadata.generation != acme.metadata.generation
@@ -346,10 +344,6 @@ fn gateway_ref_error_condition(error: &AcmeGatewayRefError, generation: Option<i
         AcmeGatewayRefError::TooManyListeners => (
             condition_reasons::INVALID,
             "Referenced Gateway exceeds the HTTP-01 listener attachment limit".to_string(),
-        ),
-        AcmeGatewayRefError::UnresolvedGateway => (
-            condition_reasons::NO_MATCHING_PARENT,
-            "Referenced Gateway does not have a current Controller attachment proof".to_string(),
         ),
     };
     condition_false(condition_types::RESOLVED_REFS, reason, message, generation)

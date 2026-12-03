@@ -119,7 +119,7 @@ are present, both must match. A cross-namespace reference requires a
 `ReferenceGrant` from `edgion.io/EdgionAcme` to
 `gateway.networking.k8s.io/Gateway`; `allowedRoutes` is unrelated.
 
-The Controller publishes the token in `status.activeChallenges`; the Gateway answers `http://<domain>/.well-known/acme-challenge/<token>` only while the challenge, selected listener, and current Gateway generation all match, then stops intercepting that path.
+The Controller publishes the token in `status.activeChallenges`; the Gateway answers `http://<domain>/.well-known/acme-challenge/<token>` only for an unexpired challenge on its selected HTTP listener, with a matching domain and token, then stops intercepting that path.
 
 ### Renewal
 

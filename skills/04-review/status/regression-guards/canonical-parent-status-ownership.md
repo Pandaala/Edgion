@@ -59,7 +59,7 @@ in finalization using the handler's configured controller name; full native
 FS/etcd history still retains foreign entries.
 
 EdgionTls gains currentStatus, but not resolvedStatusController or a Route
-acceptance filter: its certificate validation and attachment-proof checks remain
+acceptance filter: its certificate validation and listener attachment checks remain
 independent. GatewayClass is not a new Route compilation dependency.
 Worker/status-IO ownership remains unchanged. Kubernetes serving resolution now
 requires an owned raw Gateway and a matching published nonempty UID/class, shared

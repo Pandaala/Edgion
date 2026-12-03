@@ -102,7 +102,7 @@ pub(super) fn clear_current_status<T: 'static>(obj: &mut T) {
 }
 
 /// Snapshot the working native status without round-tripping a compiled spec.
-/// This runs before transport finalization so Gateway proofs use current status.
+/// Transport finalization may read the captured current status.
 pub(super) fn capture_current_status<T: 'static>(obj: &mut T) {
     let obj = obj as &mut dyn Any;
     macro_rules! native {

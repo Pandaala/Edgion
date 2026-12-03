@@ -6,7 +6,7 @@
 //! controller restart. All state is held as struct fields (compiler-tracked).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use edgion_resources::resources::route_delegation::RouteKindName;
@@ -115,8 +115,6 @@ pub struct ControllerRuntime {
     /// True when this replica is the sole credential publisher (leader-only or
     /// a non-Kubernetes single-process center). False under Kubernetes all-serve.
     single_publisher: AtomicBool,
-    gateway_attachment_epoch: AtomicU64,
-    gateway_attachment_boot_nonce: String,
     /// Optional conf_writer injected by the ConfCenter implementation.
     /// Used by handlers to auto-create resources (e.g., EdgionConfigData for RegionRoute).
     /// None until the ConfCenter calls `set_conf_writer()`.
@@ -159,8 +157,6 @@ impl ControllerRuntime {
             credential_memory: CredentialMemoryStore::new(),
             managed_credentials_supported: AtomicBool::new(true),
             single_publisher: AtomicBool::new(true),
-            gateway_attachment_epoch: AtomicU64::new(1),
-            gateway_attachment_boot_nonce: uuid::Uuid::new_v4().to_string(),
             conf_writer: RwLock::new(None),
         }
     }
@@ -187,14 +183,6 @@ impl ControllerRuntime {
 
     pub fn single_publisher(&self) -> bool {
         self.single_publisher.load(Ordering::Acquire)
-    }
-
-    pub fn next_gateway_attachment_epoch(&self) -> u64 {
-        self.gateway_attachment_epoch.fetch_add(1, Ordering::AcqRel)
-    }
-
-    pub fn gateway_attachment_boot_nonce(&self) -> &str {
-        &self.gateway_attachment_boot_nonce
     }
 
     /// Inject a conf_writer so handlers can auto-create resources.

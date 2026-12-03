@@ -1,9 +1,9 @@
 use super::{
-    assigned_service_addresses, build_gateway_attachment_proof, classify_dedicated_addresses, compute_supported_kinds,
-    dedicated_gateway_service_name, derive_gateway_addresses, gateway_service_lookup_candidates,
-    has_all_ca_refs_invalid, requested_addresses_match_assigned, resolve_inbound_proxy_protocol,
-    validate_gateway_dns_resolver_ref, validate_gateway_plugin_ref, validate_gateway_stream_plugin_ref,
-    validate_listener_resolved_refs, DedicatedAddressState, GatewayHandler,
+    assigned_service_addresses, classify_dedicated_addresses, compute_supported_kinds, dedicated_gateway_service_name,
+    derive_gateway_addresses, gateway_service_lookup_candidates, has_all_ca_refs_invalid,
+    requested_addresses_match_assigned, resolve_inbound_proxy_protocol, validate_gateway_dns_resolver_ref,
+    validate_gateway_plugin_ref, validate_gateway_stream_plugin_ref, validate_listener_resolved_refs,
+    DedicatedAddressState, GatewayHandler,
 };
 use crate::conf_mgr::sync_runtime::resource_processor::{
     frontend_ca_ref::{FrontendCaSourceKey, FrontendCaSourceKind},
@@ -19,7 +19,7 @@ use edgion_resources::resources::gateway::{
     FrontendMatcherEligibility, FrontendTLSValidation, FrontendValidationMode, GatewayBackendTLS, GatewayFrontendTLS,
     GatewayFrontendTLSDefault, GatewayFrontendTLSPerPort, GatewaySpec, GatewaySpecTLS, GatewayTLSConfig,
     GatewayTlsMode, Listener as GatewayListener, ResolvedFrontendCAReference, ResolvedServingCertificateReference,
-    RouteGroupKind, RouteNamespaces, ServingCertificateSourceIdentity,
+    RouteGroupKind, ServingCertificateSourceIdentity,
 };
 use edgion_resources::resources::proxy_protocol::{
     CanonicalProxyProtocolTrustPolicy, ProxyProtocolConfigErrorCode, ProxyProtocolPolicySourceKind,
@@ -309,7 +309,6 @@ fn make_test_gateway(ns: &str) -> Gateway {
             infrastructure: None,
             default_scope: None,
             resolved_inbound_proxy_protocol: Default::default(),
-            resolved_attachment_proof: None,
         },
         status: None,
     }
@@ -1859,184 +1858,6 @@ async fn oversized_raw_listener_vector_is_revoked_before_traversal() {
     );
 }
 
-#[test]
-fn attachment_proof_excludes_private_key_and_metadata_noise() {
-    let mut gateway = make_test_gateway("gw-ns");
-    gateway.metadata.name = Some("gateway".to_string());
-    gateway.metadata.uid = Some("uid-1".to_string());
-    gateway.metadata.generation = Some(7);
-    gateway.metadata.resource_version = Some("11".to_string());
-    gateway.spec.listeners = Some(vec![GatewayListener {
-        name: "https".to_string(),
-        hostname: Some("example.com".to_string()),
-        port: 443,
-        protocol: "HTTPS".to_string(),
-        tls: Some(GatewayTLSConfig {
-            mode: Some(GatewayTlsMode::Terminate),
-            certificate_refs: Some(vec![SecretObjectReference {
-                group: None,
-                kind: None,
-                namespace: None,
-                name: "server".to_string(),
-            }]),
-            options: None,
-            resolved_certificate_refs: Some(vec![ResolvedServingCertificateReference {
-                index: 0,
-                source: ServingCertificateSourceIdentity {
-                    group: String::new(),
-                    kind: "Secret".to_string(),
-                    namespace: "gw-ns".to_string(),
-                    name: "server".to_string(),
-                },
-                secret: Some(Secret {
-                    data: Some(BTreeMap::from([
-                        ("tls.crt".to_string(), ByteString(b"public-cert".to_vec())),
-                        ("tls.key".to_string(), ByteString(b"private-key-one".to_vec())),
-                    ])),
-                    ..Default::default()
-                }),
-                error: None,
-            }]),
-            frontend_validation: None,
-            resolved_frontend_ca_refs: None,
-            frontend_matcher_eligibility: None,
-        }),
-        allowed_routes: None,
-    }]);
-
-    let first = build_gateway_attachment_proof(&gateway, "boot-a", 10);
-    gateway.spec.tls = Some(GatewaySpecTLS {
-        backend: Some(GatewayBackendTLS {
-            resolved_client_certificate_error: None,
-            client_certificate_ref: Some(SecretObjectReference {
-                group: None,
-                kind: None,
-                namespace: None,
-                name: "backend-client".to_string(),
-            }),
-            resolved_client_certificate: Some(Secret {
-                data: Some(BTreeMap::from([(
-                    "tls.key".to_string(),
-                    ByteString(b"unrelated-backend-private-key".to_vec()),
-                )])),
-                ..Default::default()
-            }),
-        }),
-        frontend: None,
-    });
-    let backend_tls_changed = build_gateway_attachment_proof(&gateway, "boot-a", 10);
-    assert_eq!(
-        first.attachment_digest, backend_tls_changed.attachment_digest,
-        "unrelated Gateway backend TLS must not churn attachment proof"
-    );
-    let restarted = build_gateway_attachment_proof(&gateway, "boot-b", 10);
-    assert_eq!(
-        first.instance, restarted.instance,
-        "Kubernetes UID remains authoritative"
-    );
-    assert_ne!(
-        first.epoch, restarted.epoch,
-        "controller restarts must create a new proof epoch"
-    );
-    assert_eq!(first.attachment_digest, restarted.attachment_digest);
-
-    let mut local_gateway = gateway.clone();
-    local_gateway.metadata.uid = None;
-    let local_first = build_gateway_attachment_proof(&local_gateway, "boot-a", 10);
-    let local_restarted = build_gateway_attachment_proof(&local_gateway, "boot-b", 10);
-    assert_ne!(local_first.instance, local_restarted.instance);
-    assert_ne!(local_first.epoch, local_restarted.epoch);
-    assert_eq!(local_first.attachment_digest, local_restarted.attachment_digest);
-    gateway.metadata.resource_version = Some("99".to_string());
-    gateway.spec.listeners.as_mut().unwrap()[0]
-        .tls
-        .as_mut()
-        .unwrap()
-        .resolved_certificate_refs
-        .as_mut()
-        .unwrap()[0]
-        .secret
-        .as_mut()
-        .unwrap()
-        .data
-        .as_mut()
-        .unwrap()
-        .insert("tls.key".to_string(), ByteString(b"private-key-two".to_vec()));
-    let private_key_changed = build_gateway_attachment_proof(&gateway, "boot-a", 10);
-    assert_eq!(first.attachment_digest, private_key_changed.attachment_digest);
-    assert_eq!(first.instance, "uid-1");
-    assert_eq!(first.generation, 7);
-
-    gateway.spec.listeners.as_mut().unwrap()[0]
-        .tls
-        .as_mut()
-        .unwrap()
-        .resolved_certificate_refs
-        .as_mut()
-        .unwrap()[0]
-        .secret
-        .as_mut()
-        .unwrap()
-        .data
-        .as_mut()
-        .unwrap()
-        .insert("tls.crt".to_string(), ByteString(b"new-public-cert".to_vec()));
-    let public_cert_changed = build_gateway_attachment_proof(&gateway, "boot-a", 10);
-    assert_ne!(first.attachment_digest, public_cert_changed.attachment_digest);
-
-    gateway.spec.listeners.as_mut().unwrap()[0]
-        .tls
-        .as_mut()
-        .unwrap()
-        .frontend_matcher_eligibility = Some(FrontendMatcherEligibility::StrictReject);
-    let final_eligibility_changed = build_gateway_attachment_proof(&gateway, "boot-a", 10);
-    assert_ne!(
-        public_cert_changed.attachment_digest, final_eligibility_changed.attachment_digest,
-        "final derived admission/transport outcome must be proof-bound"
-    );
-
-    gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = Some(AllowedRoutes {
-        namespaces: Some(RouteNamespaces {
-            from: Some("Same".to_string()),
-            selector: None,
-        }),
-        kinds: None,
-    });
-    let authorization_changed = build_gateway_attachment_proof(&gateway, "boot-a", 10);
-    assert_ne!(
-        final_eligibility_changed.attachment_digest, authorization_changed.attachment_digest,
-        "allowedRoutes attachment authorization must be proof-bound"
-    );
-
-    gateway.spec.resolved_attachment_proof = Some(authorization_changed.clone());
-    assert_eq!(
-        edgion_resources::resources::gateway::gateway_attachment_proof(&gateway),
-        authorization_changed,
-        "the downstream projection must expose the exact finalized proof"
-    );
-}
-
-#[test]
-fn delete_recreate_of_same_gateway_spec_receives_new_authoritative_epoch() {
-    let runtime = Arc::new(ControllerRuntime::default());
-    let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime);
-    let handler = GatewayHandler::new(None, None);
-    let mut gateway = make_test_gateway("gw-ns");
-    gateway.metadata.name = Some("gateway".to_string());
-    gateway.metadata.uid = Some("uid-1".to_string());
-    gateway.metadata.generation = Some(1);
-
-    handler.finalize_transport(&mut gateway, &ctx);
-    let first = gateway.spec.resolved_attachment_proof.take().unwrap();
-    handler.finalize_transport(&mut gateway, &ctx);
-    let recreated = gateway.spec.resolved_attachment_proof.as_ref().unwrap();
-
-    assert_eq!(first.instance, recreated.instance);
-    assert_eq!(first.generation, recreated.generation);
-    assert_eq!(first.attachment_digest, recreated.attachment_digest);
-    assert_ne!(first.epoch, recreated.epoch);
-}
-
 #[tokio::test]
 async fn attachment_dependency_barrier_covers_publish_unpublish_and_same_key_recreate() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::edgion_tls::EdgionTlsHandler;
@@ -2072,9 +1893,9 @@ async fn attachment_dependency_barrier_covers_publish_unpublish_and_same_key_rec
         tls: None,
         allowed_routes: None,
     }]);
-    gateway_handler.finalize_transport(&mut gateway, &ctx);
-    let first_proof = gateway.spec.resolved_attachment_proof.clone().unwrap();
-    gateway_processor.save(gateway.clone(), None);
+    let raw = Arc::new(crate::conf_mgr::sync_runtime::resource_processor::LocalRawStore::new());
+    raw.upsert("test-ns/gateway".into(), Arc::new(gateway.clone()));
+    gateway_processor.set_raw_store(raw);
 
     let tls = EdgionTls {
         metadata: kube::core::ObjectMeta {
@@ -2105,25 +1926,18 @@ async fn attachment_dependency_barrier_covers_publish_unpublish_and_same_key_rec
             secret: None,
             resolved_listeners: None,
             resolved_listener_attachments: None,
-            resolved_listener_attachment_index: Default::default(),
             resolved_log_labels: None,
         },
         status: None,
     };
 
-    // Cache-before-edge: parse first installs the dependency, then reads
-    // the already-published authoritative Gateway generation.
-    let parsed = match tls_handler.parse(tls.clone(), &ctx).await {
-        ProcessResult::Continue(parsed) => parsed,
-        ProcessResult::Skip { reason } => panic!("unexpected skip: {reason}"),
+    // Register against the raw Gateway before it has been published.
+    let ProcessResult::Continue(unpublished) = tls_handler.parse(tls.clone(), &ctx).await else {
+        panic!("unpublished parent must leave EdgionTls unbound");
     };
-    assert_eq!(
-        parsed.spec.resolved_listener_attachments.as_ref().unwrap()[0].gateway_proof,
-        first_proof
-    );
+    assert!(unpublished.spec.resolved_listener_attachments.is_none());
 
-    // Edge-before-hook: the post-publish hook reads the real reverse index
-    // and queues the registered consumer only after cache publication.
+    gateway_processor.save(gateway.clone(), None);
     gateway_handler.after_publish(&gateway, &ctx).await;
     let queued = tokio::time::timeout(std::time::Duration::from_secs(1), tls_processor.workqueue().dequeue())
         .await
@@ -2131,6 +1945,22 @@ async fn attachment_dependency_barrier_covers_publish_unpublish_and_same_key_rec
         .unwrap();
     assert_eq!(queued.key, "test-ns/tls");
     tls_processor.workqueue().done(&queued.key);
+
+    let ProcessResult::Continue(parsed) = tls_handler.parse(tls.clone(), &ctx).await else {
+        panic!("published parent must resolve");
+    };
+    let first = parsed.spec.resolved_listener_attachments.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].attachment.listener_name, "https");
+    assert_eq!(first[0].attachment.listener_key.as_ref(), "0.0.0.0:443/HTTPS");
+
+    let delayed = &tls_processor.workqueue().metrics().delayed_total;
+    let scheduled = delayed.load(std::sync::atomic::Ordering::Relaxed);
+    gateway.metadata.generation = Some(2);
+    gateway_processor.save(gateway.clone(), None);
+    gateway_handler.after_publish(&gateway, &ctx).await;
+    assert!(tls_processor.workqueue().is_empty());
+    assert_eq!(delayed.load(std::sync::atomic::Ordering::Relaxed), scheduled);
 
     gateway_processor.remove("test-ns/gateway", None);
     gateway_handler.after_unpublish(&gateway, &ctx).await;
@@ -2141,9 +1971,12 @@ async fn attachment_dependency_barrier_covers_publish_unpublish_and_same_key_rec
     assert_eq!(deleted.key, "test-ns/tls");
     tls_processor.workqueue().done(&deleted.key);
 
-    gateway_handler.finalize_transport(&mut gateway, &ctx);
-    let recreated_proof = gateway.spec.resolved_attachment_proof.clone().unwrap();
-    assert_ne!(first_proof.epoch, recreated_proof.epoch);
+    let ProcessResult::Continue(withdrawn) = tls_handler.parse(tls.clone(), &ctx).await else {
+        panic!("withdrawn parent must leave EdgionTls unbound");
+    };
+    assert!(withdrawn.spec.resolved_listener_attachments.is_none());
+
+    gateway.metadata.uid = Some("uid-2".into());
     gateway_processor.save(gateway.clone(), None);
     gateway_handler.after_publish(&gateway, &ctx).await;
     let recreated = tokio::time::timeout(std::time::Duration::from_secs(1), tls_processor.workqueue().dequeue())
@@ -2156,10 +1989,7 @@ async fn attachment_dependency_barrier_covers_publish_unpublish_and_same_key_rec
         ProcessResult::Continue(parsed) => parsed,
         ProcessResult::Skip { reason } => panic!("unexpected skip: {reason}"),
     };
-    assert_eq!(
-        reparsed.spec.resolved_listener_attachments.as_ref().unwrap()[0].gateway_proof,
-        recreated_proof
-    );
+    assert_eq!(reparsed.spec.resolved_listener_attachments.unwrap(), first);
 }
 
 fn make_gateway_with_plugin_annotation(ns: &str, annotation_value: &str) -> Gateway {

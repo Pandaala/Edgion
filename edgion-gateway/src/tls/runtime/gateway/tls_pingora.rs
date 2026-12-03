@@ -4,13 +4,13 @@ use crate::runtime::matching::tls::{CompiledServingCertificate, SessionContextId
 use crate::runtime::matching::{FrontendMtlsOutcome, GatewayTlsEntry};
 use crate::tls::runtime::backend::cert_extractor::extract_client_cert_info;
 use crate::tls::runtime::backend::set_mtls_verify_callback;
-use crate::tls::store::cert_matcher::get_tls_cert_matcher;
+use crate::tls::store::cert_matcher::{get_tls_cert_matcher, TlsCertMatcherSnapshot};
 use crate::tls::store::compiled_tls::CompiledEdgionTls;
 use crate::{MatchedInfo, Rsc, TlsConnMeta};
 use anyhow::anyhow;
 use anyhow::Result;
 use edgion_resources::listener_key::ListenerKey;
-use edgion_resources::resources::edgion_tls::{ClientAuthConfig, ClientAuthMode, EdgionTls};
+use edgion_resources::resources::edgion_tls::{ClientAuthConfig, ClientAuthMode};
 use edgion_resources::ResourceMeta;
 #[cfg(feature = "boringssl")]
 use foreign_types::{ForeignType, ForeignTypeRef};
@@ -507,23 +507,16 @@ fn install_session_context(ssl: &mut SslRef, id: &SessionContextId) -> std::resu
     }
 }
 
-fn edgion_tls_attaches_to_gateway(candidate: &EdgionTls, gateway: &GatewayTlsEntry) -> bool {
-    if !gateway.attachment.gateway_proof.is_resolved() {
-        return false;
-    }
-    candidate.spec.has_resolved_listener_attachment(&gateway.attachment)
-}
-
 fn select_gateway_edgion_tls_overlay(
-    candidate: Option<Arc<CompiledEdgionTls>>,
+    certificates: &TlsCertMatcherSnapshot,
     gateway: &GatewayTlsEntry,
+    sni: &str,
 ) -> std::result::Result<Option<Arc<CompiledEdgionTls>>, ()> {
-    let Some(candidate) = candidate else {
+    let Some(candidate) =
+        certificates.match_authorized_attachment_sni(&gateway.attachment, sni, gateway.namespace_policy)
+    else {
         return Ok(None);
     };
-    if !edgion_tls_attaches_to_gateway(&candidate.tls, gateway) {
-        return Ok(None);
-    }
     if candidate.tls.spec.client_auth.is_some() {
         return Err(());
     }
@@ -597,10 +590,7 @@ impl TlsCallback {
                         log_ssl(&ssl_ctx.meta);
                         return Err(SelectCertError::ERROR);
                     }
-                    let Ok(exact_overlay) = select_gateway_edgion_tls_overlay(
-                        et_matcher_snapshot.match_attachment_sni(&gw.attachment, sni),
-                        &gw,
-                    ) else {
+                    let Ok(exact_overlay) = select_gateway_edgion_tls_overlay(&et_matcher_snapshot, &gw, sni) else {
                         ssl_ctx.meta.err_log = Some("frontend mTLS conflict".to_string());
                         log_ssl(&ssl_ctx.meta);
                         return Err(SelectCertError::ERROR);
@@ -608,7 +598,7 @@ impl TlsCallback {
                     ssl_ctx.gateway_edgion_tls_overlay = exact_overlay;
                     ssl_ctx.matched_gateway_tls = Some(gw);
                 } else if let Some(et) = et_matcher_snapshot
-                    .match_eligible_sni(&lk, sni, |attachment| gateway_snapshot.listener_is_eligible(attachment))
+                    .match_eligible_sni(&lk, sni, |ns, grant| gateway_snapshot.listener_is_eligible(ns, grant))
                 {
                     ssl_ctx.meta.is_mtls = et.tls.is_mtls_enabled();
                     ssl_ctx.matched_edgion_tls = Some(et);

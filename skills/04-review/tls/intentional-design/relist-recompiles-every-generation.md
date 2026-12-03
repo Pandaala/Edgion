@@ -52,11 +52,7 @@ Both obvious identity keys were checked against current code and do not work:
   path that does not stamp, two different generations both read `0`; matching on
   that would reuse stale compiled credentials and keep serving a rotated-away
   certificate.
-- **`PartialEq` is not available on the resource.** `EdgionTlsSpec` derives
-  `CustomResource, Serialize, Deserialize, JsonSchema` only, and the spec tree
-  holds runtime-only cache state with no meaningful equality —
-  `resolved_listener_attachment_index: OnceLock<HashSet<..>>` and the compiled
-  SAN matchers (`AllowedSan::compiled`, which may hold a regex) inside `client_auth.allowed_sans`.
+- **`PartialEq` is not available on the resource.** `EdgionTlsSpec` contains compiled SAN matchers (`AllowedSan::compiled`, which may hold a regex) inside `client_auth.allowed_sans`.
 
 A correct memoization would need a fingerprint over the real compilation inputs
 (`tls.crt` / `tls.key` / `ca.crt` bytes plus `spec.ciphers`), and that

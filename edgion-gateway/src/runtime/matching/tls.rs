@@ -27,10 +27,11 @@ use edgion_common::cert_util::LeafValidity;
 use edgion_common::link_sys_core::fingerprint::FingerprintHasher;
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
 use edgion_resources::prelude_resources::Gateway;
-use edgion_resources::resources::edgion_tls::ResolvedListenerAttachment;
+use edgion_resources::resources::common::RouteListenerAttachment;
+use edgion_resources::resources::gateway::{AllowedRoutes, ListenerPolicyDigest, RouteListenerGrant};
 use edgion_resources::resources::gateway::{
-    gateway_attachment_proof, FrontendCASourceKind, FrontendMatcherEligibility, FrontendTLSValidation,
-    ResolvedFrontendCAReference, ResolvedServingCertificateReference, SecretObjectReference,
+    FrontendCASourceKind, FrontendMatcherEligibility, FrontendTLSValidation, ResolvedFrontendCAReference,
+    ResolvedServingCertificateReference, SecretObjectReference,
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use kube::ResourceExt;
@@ -47,7 +48,8 @@ const MAX_COLLISION_PARTICIPANTS: usize = 64;
 pub struct GatewayTlsEntry {
     /// Complete immutable logical attachment key, compiled on matcher rebuild
     /// and borrowed directly by the handshake path.
-    pub attachment: ResolvedListenerAttachment,
+    pub attachment: RouteListenerAttachment,
+    pub(crate) namespace_policy: TlsNamespacePolicy,
     /// Gateway `metadata.creationTimestamp` — primary tiebreak key when two
     /// Gateways collide on the same hostname (oldest wins, per the Gateway API
     /// route-conflict convention; mirrors `BackendTLSPolicyStore` precedence).
@@ -133,7 +135,7 @@ pub(crate) fn der_list_digest<'a>(ders: impl ExactSizeIterator<Item = &'a [u8]>)
 /// pairs `StrictEffective` with a CA digest (a CA failure compiles to
 /// `StrictReject`); the absent-digest marker only keeps the encoding total.
 fn gateway_session_context(
-    attachment: &ResolvedListenerAttachment,
+    attachment: &RouteListenerAttachment,
     serving_chain_digests: Option<&[[u8; 32]]>,
     outcome: FrontendMtlsOutcome,
     frontend_ca_digest: Option<&[u8; 32]>,
@@ -189,9 +191,10 @@ impl GatewayTlsEntry {
     /// Test fixture: an entry with no serving certificates or CA store whose
     /// session context is derived exactly as the matcher derives it.
     #[cfg(test)]
-    pub(crate) fn for_test(attachment: ResolvedListenerAttachment, frontend_mtls: FrontendMtlsOutcome) -> Self {
+    pub(crate) fn for_test(attachment: RouteListenerAttachment, frontend_mtls: FrontendMtlsOutcome) -> Self {
         let mut entry = Self {
             attachment,
+            namespace_policy: TlsNamespacePolicy::Same,
             gateway_creation_ts: None,
             certificate_refs: Vec::new(),
             compiled_serving_certificates: None,
@@ -500,10 +503,39 @@ fn compile_serving_certificates(
     Some(Arc::from(certificates))
 }
 
+/// Selector grants are resolved by the Controller, which owns Namespace labels.
+/// Same and All can be checked directly against the current listener and TLS owner.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TlsNamespacePolicy {
+    Same,
+    All,
+    Selector(Option<ListenerPolicyDigest>),
+}
+
+impl TlsNamespacePolicy {
+    fn new(policy: Option<&AllowedRoutes>) -> Self {
+        let from = policy
+            .and_then(|value| value.namespaces.as_ref())
+            .and_then(|ns| ns.from.as_deref());
+        match from {
+            Some("All") => Self::All,
+            Some("Selector") => Self::Selector(ListenerPolicyDigest::for_namespace_selector(policy)),
+            _ => Self::Same,
+        }
+    }
+
+    pub(crate) fn allows(self, gateway_ns: &str, tls_ns: &str, digest: Option<ListenerPolicyDigest>) -> bool {
+        match self {
+            Self::Same => gateway_ns == tls_ns,
+            Self::All => true,
+            Self::Selector(expected) => expected.is_some() && expected == digest,
+        }
+    }
+}
+
 /// Combined matcher data atomically swapped via `ArcSwap`.
-type ListenerMembership = HashMap<String, HashMap<String, HashMap<String, std::collections::HashSet<ListenerKey>>>>;
 struct TlsMatcherData {
-    eligible_listeners: ListenerMembership,
+    eligible_listeners: HashMap<RouteListenerAttachment, TlsNamespacePolicy>,
     /// Hostname-based matcher: listener_key -> (hostname/SNI -> entries)
     listener_map: HashMap<ListenerKey, Rfc6125HostnameMatcher<Vec<Arc<GatewayTlsEntry>>>>,
     /// Catch-all fallback: listener_key -> entries (listeners without hostname)
@@ -529,15 +561,13 @@ pub struct GatewayTlsMatcherSnapshot {
     data: Option<Arc<TlsMatcherData>>,
 }
 impl GatewayTlsMatcherSnapshot {
-    pub fn listener_is_eligible(&self, attachment: &ResolvedListenerAttachment) -> bool {
-        attachment.gateway_proof.is_resolved()
-            && self
-                .data
-                .as_ref()
-                .and_then(|data| data.eligible_listeners.get(attachment.gateway_namespace.as_str()))
-                .and_then(|gateways| gateways.get(attachment.gateway_name.as_str()))
-                .and_then(|listeners| listeners.get(attachment.listener_name.as_str()))
-                .is_some_and(|keys| keys.contains(&attachment.listener_key))
+    pub fn listener_is_eligible(&self, tls_namespace: &str, grant: &RouteListenerGrant) -> bool {
+        self.data
+            .as_ref()
+            .and_then(|data| data.eligible_listeners.get(&grant.attachment))
+            .is_some_and(|policy| {
+                policy.allows(&grant.attachment.gateway_namespace, tls_namespace, grant.policy_digest)
+            })
     }
     pub fn match_sni(&self, key: &ListenerKey, sni: &str) -> Option<Arc<GatewayTlsEntry>> {
         let data = self.data.as_ref()?;
@@ -670,7 +700,7 @@ impl GatewayTlsMatcher {
     pub fn rebuild_from_gateways(&self, gateways: &[Gateway]) {
         let mut listener_map: HashMap<ListenerKey, Rfc6125HostnameMatcher<Vec<Arc<GatewayTlsEntry>>>> = HashMap::new();
         let mut fallback_listener_map: HashMap<ListenerKey, Vec<Arc<GatewayTlsEntry>>> = HashMap::new();
-        let mut eligible_listeners = ListenerMembership::new();
+        let mut eligible_listeners = HashMap::new();
         let mut hostname_entry_count = 0usize;
         let mut fallback_entry_count = 0usize;
         let mut listener_count = 0usize;
@@ -694,26 +724,31 @@ impl GatewayTlsMatcher {
                 );
                 continue;
             }
-            let gateway_proof = gateway_attachment_proof(gateway);
 
             for listener in listeners {
-                if matches!(listener.protocol.as_str(), "HTTPS" | "TLS")
+                let tls_listener = matches!(listener.protocol.as_str(), "HTTPS" | "TLS");
+                if !tls_listener && listener.tls.is_none() {
+                    continue;
+                }
+                let namespace_policy = TlsNamespacePolicy::new(listener.allowed_routes.as_ref());
+                if tls_listener
                     && !edgion_resources::resources::gateway::gateway_listener_is_explicitly_ineligible(
                         gateway,
                         &listener.name,
                     )
                 {
-                    eligible_listeners
-                        .entry(gateway_namespace.clone())
-                        .or_default()
-                        .entry(gateway_name.clone())
-                        .or_default()
-                        .entry(listener.name.clone())
-                        .or_default()
-                        .insert(ListenerKey::new(
-                            resolve_listener_addr(gateway, listener.port),
-                            &listener.protocol,
-                        ));
+                    eligible_listeners.insert(
+                        RouteListenerAttachment {
+                            gateway_namespace: gateway_namespace.clone(),
+                            gateway_name: gateway_name.clone(),
+                            listener_name: listener.name.clone(),
+                            listener_key: ListenerKey::new(
+                                resolve_listener_addr(gateway, listener.port),
+                                &listener.protocol,
+                            ),
+                        },
+                        namespace_policy,
+                    );
                 }
                 // Skip listeners without TLS config
                 let Some(tls_config) = &listener.tls else {
@@ -783,12 +818,11 @@ impl GatewayTlsMatcher {
                     compiled_serving.is_some(),
                 );
 
-                let attachment = ResolvedListenerAttachment {
+                let attachment = RouteListenerAttachment {
                     gateway_namespace: gateway_namespace.clone(),
                     gateway_name: gateway_name.clone(),
                     listener_name: listener.name.clone(),
                     listener_key: listener_key.clone(),
-                    gateway_proof: gateway_proof.clone(),
                 };
                 let session_context = gateway_session_context(
                     &attachment,
@@ -798,6 +832,7 @@ impl GatewayTlsMatcher {
                 );
                 let entry = Arc::new(GatewayTlsEntry {
                     attachment,
+                    namespace_policy,
                     gateway_creation_ts: gateway.metadata.creation_timestamp.clone(),
                     certificate_refs: cert_refs,
                     compiled_serving_certificates: compiled_serving,
@@ -898,14 +933,15 @@ impl GatewayTlsMatcher {
                 all_keys.extend(d.fallback_listener_map.keys());
                 let mut eligible_listener_keys = d
                     .eligible_listeners
-                    .iter()
-                    .flat_map(|(namespace, gateways)| {
-                        gateways.iter().flat_map(move |(gateway, listeners)| {
-                            listeners.iter().flat_map(move |(listener, keys)| {
-                                keys.iter()
-                                    .map(move |key| format!("{namespace}/{gateway}/{listener}/{key}"))
-                            })
-                        })
+                    .keys()
+                    .map(|attachment| {
+                        format!(
+                            "{}/{}/{}/{}",
+                            attachment.gateway_namespace,
+                            attachment.gateway_name,
+                            attachment.listener_name,
+                            attachment.listener_key
+                        )
                     })
                     .collect::<Vec<_>>();
                 eligible_listener_keys.sort();

@@ -42,8 +42,9 @@ and single-label wildcard semantics. Other resource stores retain their represen
   matchable additionally requires bounded attachment dimensions. Statistics count
   validation.is_valid, not matcher admission.
 - Invalid updates can retain the old valid resource and set rejected_active.
-  Rejected hosts/listeners never enter indexes. Repeated rejection shares the
-  entry; a valid update clears the flag and rearms rejection logging.
+  Previously valid hostnames and TLS policy remain usable only on still-authorized
+  listeners. A repeated rejection with identical grants shares the entry. A valid
+  update clears the flag and rearms rejection logging.
 - Add denotes a new generation and cannot inherit a deleted certificate.
   Overlapping direct-call batches retain sequential add, update, remove semantics:
   update may retain an add from that batch; remove wins finally.
@@ -66,32 +67,18 @@ and single-label wildcard semantics. Other resource stores retain their represen
 
 ## Verification and re-evaluation
 
-### Final-resource attachment prewarming
+### Exact overlay selection after SAN compilation
 
-Re-review finding CAND-P1-1 exposed a preexisting publication-order defect:
-regular-expression SAN compilation clones EdgionTlsSpec, whose Clone resets
-resolved_listener_attachment_index. Warming the input before compilation left
-the final published resource unwarmed, even though the exact matcher indexed
-its serialized attachment vector. The handshake's non-lazy identity recheck
-then skipped the dual-client-auth conflict rejection required by
-skills/01-architecture/02-gateway/04-tls/01-downstream-tls.md.
+For CAND-P1-1, a former per-resource index could be lost when SAN compilation
+cloned the spec. The TLS matcher snapshot now owns the only exact attachment
+index. Full, add and update publications use the final compiled entry for each
+logical Gateway/listener and physical key. The handshake selects by that key
+and SNI, checks the current listener namespace policy, then rejects conflicting
+client-auth declarations. Explicit Namespace selectors reuse the selector digest
+from the Controller's grant. Same and All are evaluated directly.
 
-When the Gateway also had usable serving certificateRefs, this retained its
-frontend policy but omitted the conflicting EdgionTls SAN policy. Gateway CA
-verification was not bypassed. Without Gateway serving certificates, the later
-empty certificate set still failed closed.
-
-validated_entry now compiles SAN expressions before warming the final resource.
-The handshake getter remains non-lazy. The regression test
-published_regex_san_preserves_attachment_and_rejects_dual_client_auth publishes
-a real certificate with a regex SAN through full, add, and update paths, then
-passes the exact matcher result into the real overlay selector without manual
-prewarming. Each phase must reject dual client-auth. This is in-process coverage,
-not a cross-process TLS handshake test.
-
-Fresh follow-up verification: cargo test -p edgion-gateway --lib tls:: passed
-192 tests, including this regression. Independent review of the final fixture
-and production ordering returned LGTM.
+Revisit if another owner begins caching attachment membership separately or
+if certificate selection or client-auth conflict handling changes.
 
 ### Incremental-publication verification history
 

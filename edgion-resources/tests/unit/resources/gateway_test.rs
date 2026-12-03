@@ -80,7 +80,6 @@ fn test_gateway_serialization() {
             infrastructure: None,
             default_scope: None,
             resolved_inbound_proxy_protocol: ResolvedInboundProxyProtocol::Disabled,
-            resolved_attachment_proof: None,
         },
         status: None,
     };
@@ -434,10 +433,12 @@ fn route_listener_grants_do_not_repeat_the_policy_on_the_wire() {
     })).unwrap();
     assert!(serde_json::to_vec(&policy).unwrap().len() > 64 * 1024);
     let grant = |policy| RouteListenerGrant {
-        gateway_namespace: "infra".into(),
-        gateway_name: "public".into(),
-        listener_name: "web".into(),
-        listener_key: crate::ListenerKey("0.0.0.0:443/HTTPS".into()),
+        attachment: RouteListenerAttachment {
+            gateway_namespace: "infra".into(),
+            gateway_name: "public".into(),
+            listener_name: "web".into(),
+            listener_key: crate::ListenerKey("0.0.0.0:443/HTTPS".into()),
+        },
         policy_digest: ListenerPolicyDigest::from_policy(policy),
     };
     let default = serde_json::to_value(grant(None)).unwrap();

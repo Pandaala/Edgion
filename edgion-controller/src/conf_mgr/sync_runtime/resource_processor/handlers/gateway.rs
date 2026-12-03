@@ -561,7 +561,6 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
     }
 
     async fn parse(&self, mut g: Gateway, ctx: &HandlerContext) -> ProcessResult<Gateway> {
-        g.spec.resolved_attachment_proof = None;
         if let Some(backend) = g.spec.tls.as_mut().and_then(|tls| tls.backend.as_mut()) {
             backend.resolved_client_certificate = None;
             backend.resolved_client_certificate_error = None;
@@ -722,16 +721,10 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         ProcessResult::Continue(g)
     }
 
-    fn finalize_transport(&self, gateway: &mut Gateway, ctx: &HandlerContext) {
+    fn finalize_transport(&self, gateway: &mut Gateway, _ctx: &HandlerContext) {
         gateway.spec.allowed_listeners = None;
         gateway.spec.infrastructure = None;
         gateway.spec.default_scope = None;
-        let epoch = ctx.runtime().next_gateway_attachment_epoch();
-        gateway.spec.resolved_attachment_proof = Some(build_gateway_attachment_proof(
-            gateway,
-            ctx.runtime().gateway_attachment_boot_nonce(),
-            epoch,
-        ));
     }
 
     async fn after_publish(&self, gateway: &Gateway, ctx: &HandlerContext) {
@@ -767,16 +760,6 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         }
         if let Some(routes) = route_index.update_listener_config_and_collect_routes(&gateway_key, gateway) {
             for (route_kind, route_key) in routes {
-                if !matches!(route_kind, ResourceKind::EdgionTls | ResourceKind::EdgionAcme) {
-                    ctx.requeue(route_kind.as_str(), route_key).await;
-                }
-            }
-        }
-        // EdgionTls and EdgionAcme consume the publication proof and must
-        // refresh on every epoch, even when listener routing inputs did not
-        // otherwise change.
-        for (route_kind, route_key) in route_index.get_routes_for_gateway(&gateway_key) {
-            if matches!(route_kind, ResourceKind::EdgionTls | ResourceKind::EdgionAcme) {
                 ctx.requeue(route_kind.as_str(), route_key).await;
             }
         }
@@ -1960,94 +1943,6 @@ fn resolve_frontend_ca_bytes(
         outcome.ca_certificate = Some(ByteString(value));
     }
     outcome
-}
-
-fn build_gateway_attachment_proof(
-    gateway: &Gateway,
-    boot_nonce: &str,
-    epoch: u64,
-) -> edgion_resources::resources::edgion_tls::GatewayAttachmentProof {
-    // Hash an explicit attachment-only projection. In particular, include
-    // allowedRoutes because it controls whether an EdgionTls parent may attach,
-    // while excluding Gateway backend TLS and every private-key byte.
-    let listeners = gateway
-        .spec
-        .listeners
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|listener| {
-            let tls = listener.tls.as_ref().map(|tls| {
-                let serving = tls
-                    .resolved_certificate_refs
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|outcome| {
-                        let certificate_sha256 = outcome
-                            .secret
-                            .as_ref()
-                            .and_then(|secret| secret.data.as_ref())
-                            .and_then(|data| data.get(edgion_resources::constants::secret_keys::tls::CERT))
-                            .map(|value| format!("{:x}", Sha256::digest(&value.0)));
-                        serde_json::json!({
-                            "index": outcome.index,
-                            "source": outcome.source,
-                            "certificateSha256": certificate_sha256,
-                            "error": outcome.error,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let frontend_ca = tls
-                    .resolved_frontend_ca_refs
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|outcome| {
-                        serde_json::json!({
-                            "index": outcome.index,
-                            "source": outcome.source,
-                            "certificateSha256": outcome.ca_certificate.as_ref()
-                                .map(|value| format!("{:x}", Sha256::digest(&value.0))),
-                            "error": outcome.error,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                serde_json::json!({
-                    "mode": tls.mode,
-                    "certificateRefs": tls.certificate_refs,
-                    "options": tls.options,
-                    "servingOutcomes": serving,
-                    "frontendValidation": tls.frontend_validation,
-                    "frontendCaOutcomes": frontend_ca,
-                    "frontendMatcherEligibility": tls.frontend_matcher_eligibility,
-                })
-            });
-            serde_json::json!({
-                "name": listener.name,
-                "hostname": listener.hostname,
-                "port": listener.port,
-                "protocol": listener.protocol,
-                "allowedRoutes": listener.allowed_routes,
-                "tls": tls,
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut digest = Sha256::new();
-    digest.update(b"edgion.gateway-attachment-proof.v1\0");
-    digest.update(serde_json::to_vec(&(gateway.spec.addresses.as_ref(), listeners)).unwrap_or_default());
-    let attachment_digest = format!("{:x}", digest.finalize());
-    let instance = gateway
-        .metadata
-        .uid
-        .clone()
-        .unwrap_or_else(|| format!("local-instance-{boot_nonce}-{epoch}"));
-    edgion_resources::resources::edgion_tls::GatewayAttachmentProof {
-        instance,
-        generation: gateway.metadata.generation.unwrap_or_default(),
-        epoch: format!("controller-{boot_nonce}-{epoch}"),
-        attachment_digest,
-    }
 }
 
 fn derive_gateway_addresses(

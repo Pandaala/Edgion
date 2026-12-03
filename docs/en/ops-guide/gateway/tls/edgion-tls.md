@@ -141,7 +141,8 @@ and, for `OtherName`, the configured OID. Regexes compile at configuration load
 under a 1,024-byte source limit and 1 MiB program/DFA limits. An invalid or
 uncompiled entry in the active allowlist rejects the client. An invalid
 configuration update may retain the previous valid TLS configuration, including
-its mTLS policy, under the existing last-known-good rules.
+its mTLS policy, on listeners that still authorize the certificate. Removing a
+listener attachment withdraws it even while the previous certificate is in use.
 
 #### `clientAuth.mode` values
 

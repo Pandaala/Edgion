@@ -57,9 +57,9 @@ pub fn is_core_api_group(group: &str) -> bool {
     group.is_empty() || group == "core"
 }
 
-/// Controller-resolved route attachment used to preserve Gateway identity
-/// when distinct Gateway processes listen on the same local port.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Ord, PartialOrd)]
+/// Controller-resolved identity shared by stream routes and ACME challenges.
+/// Gateway and listener names distinguish owners sharing one physical listener.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Ord, PartialOrd)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteListenerAttachment {
     pub gateway_namespace: String,

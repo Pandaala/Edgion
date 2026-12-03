@@ -28,22 +28,21 @@ ConfigMap, plugin/config-data references, and other runtime-owned indexes.
 | Direction | Trigger | Target resources | Mechanism |
 |---|---|---|---|
 | Gateway → Routes | Published listener attachment inputs changed, or Gateway was unpublished | Registered Route kinds | `after_publish` atomically compares associated listener records and collects dependents; `after_unpublish` clears the record and requeues dependents |
-| Gateway → EdgionTls | Every publication/unpublication | EdgionTls | Refresh the controller-owned attachment proof after the cache transition |
+| Gateway → EdgionTls / EdgionAcme | Listener inputs change or Gateway is withdrawn | Registered TLS and ACME resources | Recompute attachments against the published Gateway |
 | Route → Gateway | Accepted listener attachments change, or a Gateway parent is dropped | Affected Gateways | Refresh listener counts and clean up former parents after replacing the route's dependencies |
 | Post-init | `trigger_gateway_route_revalidation()` | All routes registered in the index | One-shot run that covers the case where Gateway arrives before Route |
 
-**Registration rule**: a Handler that resolves Gateway dependencies must maintain the GatewayRouteIndex on apply and remove its edges on delete. Ordinary Route handlers finalize their edges in `on_change`; EdgionTls installs its exact edges in `parse` before proof lookup.
+**Registration rule**: a Handler that resolves Gateway dependencies must maintain the GatewayRouteIndex on apply and remove its edges on delete. Ordinary Route handlers finalize their edges in `on_change`; EdgionTls installs its exact edges in `parse` before reading the published Gateway.
 
 HTTPRoute, GRPCRoute, TCPRoute, UDPRoute and TLSRoute register new parent edges before reading Gateway
 snapshots. Their normal `on_change` still replaces the complete edge set and
-requeues dropped parents after attachment counts change. EdgionTls uses its
-existing dependency-before-proof-read barrier for the same publication race.
+requeues dropped parents after attachment counts change. EdgionTls also registers before its first Gateway read.
 
 **Key files**:
 - `gateway_route_index.rs` — forward/reverse index + associated listener routing-input records
 - `handlers/gateway.rs` — after_publish/after_unpublish: update comparison records and requeue routes after cache publication/removal
 - `handlers/{http_route,grpc_route,tcp_route,udp_route,tls_route}.rs` — register eligible parents in parse, then finalize index edges in on_change
-- `handlers/edgion_tls.rs` — parse: register before proof lookup; on_change has no index work
+- `handlers/edgion_tls.rs` — parse: register before reading the published Gateway; on_change has no index work
 
 ### 2. SecretRefManager
 
@@ -165,9 +164,8 @@ Call sites:
 
 Route ↔ Gateway is one important bidirectional relationship:
 
-- **Gateway after_publish → requeue Routes**: triggered only when associated Listener routing inputs change. Records include logical name, optional hostname, physical key, raw port/protocol and allowedRoutes; metadata, status, proof epochs and TLS credentials are excluded. Unpublish clears the record and requeues dependents.
+- **Gateway after_publish → requeue Routes**: triggered only when associated Listener routing inputs change. Records include logical name, optional hostname, physical key, raw port/protocol, allowedRoutes and the listener eligibility used by HTTP-01. Unpublish clears the record and requeues dependents.
 - **Route → Gateway**: requeue Gateways whose accepted listener attachments changed, plus dropped Gateway parents on dependency replacement. Reprocessing a Route with the same parents and accepted attachments leaves the Gateway queue untouched.
-- **Gateway → EdgionTls**: the existing proof-consumer path refreshes every publication epoch independently of the ordinary Route change gate.
 
 Route delegation can also requeue parents and children of the same kind (target
 children, declared parents, and level dependents, at most four hops; a cycle

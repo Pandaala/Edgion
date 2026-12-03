@@ -80,7 +80,7 @@ DashMap entry and route-unit cache guards are released first. The only nested
 order is family rebuild mutex -> publisher mutex. Publisher composition never
 loads managers or other stores, and no writer holds both family rebuild mutexes.
 Gateway-driven rebuilds follow the same order. Complete Gateway entries use the
-canonical listener projection, including metrics, SNI, DNS and attachment proof;
+canonical listener projection, including metrics, SNI and DNS;
 same-key metadata changes participate in cold equality and index reuse.
 
 A request retains one publication Arc in its existing plugin-state pointer slot,

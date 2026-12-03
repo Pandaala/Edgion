@@ -88,7 +88,6 @@ fn index() -> GatewayInfoIndex {
                     None,
                     None,
                 )),
-                gateway_proof: None,
                 hostname: None,
                 allowed_routes: None,
             },

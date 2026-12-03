@@ -437,6 +437,21 @@ fn test_hostnames_intersect_both_wildcards() {
     assert!(!hostnames_intersect("*.bar.com", "*.foo.com"));
 }
 
+fn listener_allows_route_namespace(
+    allowed_routes: &Option<AllowedRoutes>,
+    route_ns: &str,
+    gateway_ns: &str,
+    runtime: &ControllerRuntime,
+) -> bool {
+    namespace_allowed_by_policy(
+        allowed_routes,
+        &RouteNamespace::new(route_ns),
+        gateway_ns,
+        runtime,
+        false,
+    )
+}
+
 #[test]
 fn test_ns_policy_none_defaults_to_same() {
     let runtime = crate::conf_mgr::ControllerRuntime::default();

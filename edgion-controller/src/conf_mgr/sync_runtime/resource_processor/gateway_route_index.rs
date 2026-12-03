@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 
 use edgion_resources::listener_key::resolve_listener_addr;
 use edgion_resources::resources::common::ParentReference;
-use edgion_resources::resources::gateway::AllowedRoutes;
+use edgion_resources::resources::gateway::{gateway_listener_is_explicitly_ineligible, AllowedRoutes};
 use edgion_resources::{Gateway, ListenerKey, ResourceKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -50,7 +50,7 @@ struct Inner {
 #[derive(Default)]
 struct GatewayRouteConfig {
     listeners: Option<Vec<ListenerRouteConfig>>,
-    /// Stable incarnation identity, never the per-publication proof epoch.
+    /// Published Gateway and GatewayClass UIDs.
     ownership: Option<(String, String)>,
 }
 
@@ -137,8 +137,7 @@ impl Inner {
     }
 }
 
-/// Only inputs consumed by route attachment resolution. Never retain TLS
-/// credentials, publication proofs, or status in the requeue comparison.
+/// Inputs consumed by Route, EdgionTls, and HTTP-01 attachment resolution.
 #[derive(Debug, PartialEq)]
 struct ListenerRouteConfig {
     name: String,
@@ -147,6 +146,7 @@ struct ListenerRouteConfig {
     port: i32,
     protocol: String,
     allowed_routes: Option<AllowedRoutes>,
+    http_challenge_eligible: bool,
 }
 
 impl ListenerRouteConfig {
@@ -163,6 +163,8 @@ impl ListenerRouteConfig {
                 port: listener.port,
                 protocol: listener.protocol.clone(),
                 allowed_routes: listener.allowed_routes.clone(),
+                http_challenge_eligible: listener.protocol == "HTTP"
+                    && !gateway_listener_is_explicitly_ineligible(gateway, &listener.name),
             })
             .collect();
         listeners.sort_by(|a, b| a.name.cmp(&b.name));
@@ -214,9 +216,7 @@ impl GatewayRouteIndex {
         Some(inner.collect_routes_for_gateway(gateway_key))
     }
 
-    /// Record the published Gateway/class incarnation without feeding status or
-    /// proof-epoch echoes back into the route queues. Clearing a lost proof is a
-    /// real transition too. The record shares listener-config cleanup ownership.
+    /// Notify on a change of Gateway or class ownership, including its loss.
     pub fn update_publication_ownership(&self, gateway_key: &str, ownership: Option<(String, String)>) -> bool {
         let mut inner = self.inner.write();
         let entry = inner.gateway_listeners.entry(gateway_key.to_string()).or_default();

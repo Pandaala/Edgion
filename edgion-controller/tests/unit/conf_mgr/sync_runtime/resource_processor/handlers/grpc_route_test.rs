@@ -63,10 +63,14 @@ async fn sectionless_root_grants_follow_namespace_labels_on_shared_listener() {
         assert_eq!(grants.len(), usize::from(active));
         if let Some(grant) = grants.first() {
             assert_eq!(
-                (&*grant.gateway_namespace, &*grant.gateway_name, &*grant.listener_name),
+                (
+                    &*grant.attachment.gateway_namespace,
+                    &*grant.attachment.gateway_name,
+                    &*grant.attachment.listener_name
+                ),
                 ("infra", "gateway", "named")
             );
-            assert_eq!(grant.listener_key.0, "0.0.0.0:80/HTTP");
+            assert_eq!(grant.attachment.listener_key.0, "0.0.0.0:80/HTTP");
             assert!(grant.policy_digest.is_some());
         }
         let parents = &parsed.status.as_ref().unwrap().parents;

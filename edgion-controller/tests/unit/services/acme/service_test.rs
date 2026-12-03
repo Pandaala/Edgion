@@ -6,7 +6,6 @@ use crate::conf_mgr::sync_runtime::resource_processor::{ProcessorHandler, Resour
 use edgion_resources::prelude_resources::Gateway;
 use edgion_resources::resources::common::SecretObjectReference;
 use edgion_resources::resources::edgion_acme::AcmeExternalAccountBinding;
-use edgion_resources::resources::edgion_tls::GatewayAttachmentProof;
 use edgion_resources::resources::gateway::{GatewaySpec, Listener};
 use http::{Response, StatusCode};
 use kube::client::Body;
@@ -24,7 +23,7 @@ struct NoopAcmeHandler;
 #[async_trait::async_trait]
 impl ProcessorHandler<EdgionAcme> for NoopAcmeHandler {}
 
-fn test_gateway(proof_epoch: &str) -> Gateway {
+fn test_gateway() -> Gateway {
     Gateway {
         metadata: kube::api::ObjectMeta {
             namespace: Some("default".to_string()),
@@ -54,12 +53,6 @@ fn test_gateway(proof_epoch: &str) -> Gateway {
             infrastructure: None,
             default_scope: None,
             resolved_inbound_proxy_protocol: Default::default(),
-            resolved_attachment_proof: Some(GatewayAttachmentProof {
-                instance: "test-instance".to_string(),
-                generation: 1,
-                epoch: proof_epoch.to_string(),
-                attachment_digest: "a".repeat(64),
-            }),
         },
         status: None,
     }
@@ -94,14 +87,7 @@ spec:
 
 fn eligibility_runtime(processed: &mut EdgionAcme) -> Arc<ControllerRuntime> {
     let runtime = Arc::new(ControllerRuntime::default());
-    let gateway_processor = Arc::new(ResourceProcessor::<Gateway>::new(
-        "Gateway",
-        8,
-        Arc::new(NoopGatewayHandler),
-        runtime.clone(),
-    ));
-    gateway_processor.save(test_gateway("1"), None);
-    runtime.processor_registry.register(gateway_processor);
+    publish_test_gateway(&runtime, test_gateway());
 
     processed.spec.resolved_listener_attachments =
         Some(resolve_acme_listener_attachments(processed, &runtime).expect("test Gateway attachment must resolve"));
@@ -133,7 +119,7 @@ fn eligibility_runtime(processed: &mut EdgionAcme) -> Arc<ControllerRuntime> {
 }
 
 fn test_attempt(client: Client, acme: EdgionAcme, runtime: Arc<ControllerRuntime>, generation: u64) -> AcmeAttempt {
-    let serving_attachments = admitted_serving_attachments("default/test", &runtime).unwrap_or_default();
+    let serving_attachments = resolve_acme_listener_attachments(&acme, &runtime).unwrap_or_default();
     AcmeAttempt {
         attempt_id: "test-attempt".to_string(),
         client,
@@ -171,7 +157,7 @@ async fn certificate_publication_rechecks_authority_between_writes() {
     // publication or between its writes. No live CA or sleeps are needed.
     for (scenario, expected_paths) in [
         (
-            "proof-feedback",
+            "gateway-republish",
             vec![
                 "/api/v1/namespaces/default/secrets/certificate",
                 "/apis/edgion.io/v1/namespaces/default/edgiontls/acme-test",
@@ -281,8 +267,10 @@ async fn certificate_publication_rechecks_authority_between_writes() {
                         let value: serde_json::Value =
                             serde_json::from_slice(&body.collect_bytes().await.unwrap()).unwrap();
                         recorded.lock().push((parts.uri.path().to_string(), value.clone()));
-                        if scenario == "proof-feedback" && parts.uri.path().ends_with("/secrets/certificate") {
-                            refresh_test_serving_proof(&feedback_runtime);
+                        if scenario == "gateway-republish" && parts.uri.path().ends_with("/secrets/certificate") {
+                            let mut gateway = test_gateway();
+                            gateway.metadata.resource_version = Some("22".into());
+                            publish_test_gateway(&feedback_runtime, gateway);
                         }
                         if parts.uri.path().ends_with("/status") {
                             let mut response = serde_json::to_value(current).unwrap();
@@ -304,7 +292,6 @@ async fn certificate_publication_rechecks_authority_between_writes() {
         );
         let api = Api::namespaced(client.clone(), "default");
         let attempt = test_attempt(client.clone(), acme, runtime, capture.generation);
-        attempt.certificate_issued.store(true, Ordering::Release);
         let result = publish_certificate(
             &client,
             &api,
@@ -318,7 +305,7 @@ async fn certificate_publication_rechecks_authority_between_writes() {
         .await;
         assert_eq!(
             result.is_ok(),
-            matches!(scenario, "current" | "proof-feedback"),
+            matches!(scenario, "current" | "gateway-republish"),
             "{scenario}: {result:?}"
         );
         let writes = writes.lock();
@@ -332,41 +319,14 @@ async fn certificate_publication_rechecks_authority_between_writes() {
     }
 }
 
-fn refresh_test_serving_proof(runtime: &Arc<ControllerRuntime>) {
-    let gateway = Arc::new(ResourceProcessor::<Gateway>::new(
+fn publish_test_gateway(runtime: &Arc<ControllerRuntime>, gateway: Gateway) {
+    let processor = Arc::new(ResourceProcessor::<Gateway>::new(
         "Gateway",
         8,
         Arc::new(NoopGatewayHandler),
         runtime.clone(),
     ));
-    let mut refreshed = test_gateway("certificate-reload");
-    refreshed
-        .spec
-        .resolved_attachment_proof
-        .as_mut()
-        .unwrap()
-        .attachment_digest = "b".repeat(64);
-    gateway.save(refreshed, None);
-    runtime.processor_registry.register(gateway);
-    let mut processed = runtime
-        .processor_registry
-        .get("EdgionAcme")
-        .unwrap()
-        .get_cached_any("default/test")
-        .unwrap()
-        .downcast::<EdgionAcme>()
-        .unwrap()
-        .as_ref()
-        .clone();
-    processed.spec.resolved_listener_attachments =
-        Some(resolve_acme_listener_attachments(&processed, runtime).unwrap());
-    let processor = Arc::new(ResourceProcessor::<EdgionAcme>::new(
-        "EdgionAcme",
-        8,
-        Arc::new(NoopAcmeHandler),
-        runtime.clone(),
-    ));
-    processor.save(processed, None);
+    processor.save(gateway, None);
     runtime.processor_registry.register(processor);
 }
 
@@ -670,7 +630,7 @@ async fn retired_attempt_cannot_publish_challenges_or_failure() {
 }
 
 #[tokio::test]
-async fn admitted_attempt_rejects_a_new_serving_proof() {
+async fn admitted_attempt_survives_gateway_republication_but_rejects_a_new_listener_selection() {
     let _guard = ACME_TEST_MUTEX.lock().await;
     let capture = NotificationCapture::install();
     let acme = test_acme();
@@ -695,16 +655,20 @@ async fn admitted_attempt_rejects_a_new_serving_proof() {
     );
     let attempt = test_attempt(client.clone(), acme.clone(), runtime.clone(), capture.generation);
 
-    let replacement_gateway = Arc::new(ResourceProcessor::<Gateway>::new(
-        "Gateway",
-        8,
-        Arc::new(NoopGatewayHandler),
-        runtime.clone(),
+    let api = Api::namespaced(client, "default");
+    let mut gateway = test_gateway();
+    gateway.metadata.generation = Some(2);
+    publish_test_gateway(&runtime, gateway.clone());
+    assert!(attempt.current_resource_typed(&api).await.is_ok());
+
+    gateway.spec.listeners.as_mut().unwrap()[0].port = 8080;
+    publish_test_gateway(&runtime, gateway);
+    assert!(matches!(
+        attempt.current_resource_typed(&api).await,
+        Err(AttemptAuthorityError::Uncertain(_))
     ));
-    replacement_gateway.save(test_gateway("2"), None);
-    runtime.processor_registry.register(replacement_gateway);
     processed.spec.resolved_listener_attachments =
-        Some(resolve_acme_listener_attachments(&processed, &runtime).expect("replacement proof must resolve"));
+        Some(resolve_acme_listener_attachments(&processed, &runtime).expect("replacement listener must resolve"));
     let replacement_acme = Arc::new(ResourceProcessor::<EdgionAcme>::new(
         "EdgionAcme",
         8,
@@ -714,27 +678,10 @@ async fn admitted_attempt_rejects_a_new_serving_proof() {
     replacement_acme.save(processed, None);
     runtime.processor_registry.register(replacement_acme);
 
-    let api = Api::namespaced(client, "default");
     assert!(matches!(
         attempt.current_resource_typed(&api).await,
         Err(AttemptAuthorityError::Lost(_))
     ));
-    attempt.certificate_issued.store(true, Ordering::Release);
-    assert!(attempt.current_resource_typed(&api).await.is_ok());
-    let current = admitted_serving_attachments("default/test", &runtime).unwrap();
-    for change in ["gateway-uid", "gateway-generation", "listener", "selection"] {
-        let mut changed = current.clone();
-        match change {
-            "gateway-uid" => changed[0].gateway_proof.instance = "replacement".into(),
-            "gateway-generation" => changed[0].gateway_proof.generation += 1,
-            "listener" => changed[0].listener_name = "other".into(),
-            _ => changed.clear(),
-        }
-        assert!(
-            !same_serving_selection(&attempt.serving_attachments, &changed),
-            "{change}"
-        );
-    }
 }
 
 #[tokio::test]
@@ -1046,7 +993,7 @@ async fn eab_secret_defaults_and_explicit_core_targets_keep_the_secret_lookup() 
         let runtime = eligibility_runtime(&mut processed);
         assert_eq!(
             evaluate_issuance_eligibility(&raw, "default/test", &runtime),
-            EligibilityDecision::Eligible
+            EligibilityDecision::Eligible(processed.spec.resolved_listener_attachments.unwrap())
         );
         let calls = Arc::new(AtomicU64::new(0));
         let captured = calls.clone();
@@ -1078,13 +1025,13 @@ async fn eab_secret_defaults_and_explicit_core_targets_keep_the_secret_lookup() 
 }
 
 #[tokio::test]
-async fn issuance_eligibility_requires_matching_processed_generation_and_live_proof() {
+async fn issuance_eligibility_requires_matching_source_and_live_listeners() {
     let raw = test_acme();
     let mut processed = raw.clone();
     let runtime = eligibility_runtime(&mut processed);
     assert_eq!(
         evaluate_issuance_eligibility(&raw, "default/test", &runtime),
-        EligibilityDecision::Eligible
+        EligibilityDecision::Eligible(processed.spec.resolved_listener_attachments.unwrap())
     );
 
     let mut replaced_raw = raw.clone();
@@ -1092,20 +1039,6 @@ async fn issuance_eligibility_requires_matching_processed_generation_and_live_pr
     assert_eq!(
         evaluate_issuance_eligibility(&replaced_raw, "default/test", &runtime),
         EligibilityDecision::Transient
-    );
-
-    let replacement = Arc::new(ResourceProcessor::<Gateway>::new(
-        "Gateway",
-        8,
-        Arc::new(NoopGatewayHandler),
-        runtime.clone(),
-    ));
-    replacement.save(test_gateway("2"), None);
-    runtime.processor_registry.register(replacement);
-    assert_eq!(
-        evaluate_issuance_eligibility(&raw, "default/test", &runtime),
-        EligibilityDecision::Transient,
-        "a proof-only Gateway publication must invalidate stale processed authority"
     );
 
     let missing = Arc::new(ResourceProcessor::<Gateway>::new(
@@ -1121,7 +1054,7 @@ async fn issuance_eligibility_requires_matching_processed_generation_and_live_pr
         "a projected-Gateway publication gap must retain a convergence check"
     );
 
-    let mut no_http_gateway = test_gateway("3");
+    let mut no_http_gateway = test_gateway();
     let listener = no_http_gateway
         .spec
         .listeners
@@ -1506,7 +1439,7 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
             Arc::new(NoopGatewayHandler),
             runtime.clone(),
         ));
-        let mut gateway = test_gateway("1");
+        let mut gateway = test_gateway();
         gateway.metadata.namespace = Some(namespace.clone());
         gateways.save(gateway, None);
         runtime.processor_registry.register(gateways);
@@ -1607,10 +1540,7 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
             "unused-default",
         );
         let api = Api::namespaced(client.clone(), &namespace);
-        let key = format!("{namespace}/issuer");
-        let mut attempt = test_attempt(client.clone(), acme, runtime.clone(), capture.generation);
-        attempt.serving_attachments = admitted_serving_attachments(&key, &runtime).unwrap();
-        attempt.certificate_issued.store(true, Ordering::Release);
+        let attempt = test_attempt(client.clone(), acme, runtime, capture.generation);
         let result = publish_certificate(
             &client,
             &api,

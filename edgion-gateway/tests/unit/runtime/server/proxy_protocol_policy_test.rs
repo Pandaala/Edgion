@@ -24,7 +24,6 @@ fn gateway(name: &str, port: i32, state: ResolvedInboundProxyProtocol) -> Gatewa
             infrastructure: None,
             default_scope: None,
             resolved_inbound_proxy_protocol: state,
-            resolved_attachment_proof: None,
         },
     );
     gateway.metadata.namespace = Some("default".to_string());

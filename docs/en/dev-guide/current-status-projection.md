@@ -45,7 +45,7 @@ result; suppressed persistence must not erase both views. No processed spec is
 serialized/deserialized to change either status field. Wire-only null tombstones
 remain confined to the persistence payload after the cache object is prepared.
 
-Current status must be ready for Gateway attachment-proof finalization. Route
+Gateway listener selection uses the Controller's current status. Route
 current status must be filtered using the Controller-authored identity, including
 FS/etcd; incoming identity fields cannot establish ownership. Finalization runs
 once. Cache readers inside the Controller must use the local view where their

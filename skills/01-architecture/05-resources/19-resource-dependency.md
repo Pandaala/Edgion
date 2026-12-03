@@ -47,7 +47,7 @@ flowchart LR
     subgraph GatewayDeps
         GW[Gateway] -- "on_change requeue\ngateway_route_index" --> Routes4["Route family\n(verifies listener match)"]
         GW -- "parentRef" --> EdgionTls2[EdgionTls]
-        GW -- "gatewayRef / proof epoch" --> EdgionAcme2[EdgionAcme]
+        GW -- "gatewayRef / listener changes" --> EdgionAcme2[EdgionAcme]
         Routes4 -- "on_change requeue" --> GW
     end
 
@@ -74,7 +74,7 @@ flowchart LR
 | **CrossNsRefManager** | Gateway / Route family / Service / EdgionAcme / LinkSys / EdgionPlugins / EdgionStreamPlugins (clear-before-add and register applicable cross-ns references during parse; EGC clears obsolete registrations but its administrative material selection adds no Grant source) | ReferenceGrantHandler (look up dependents on on_change) |
 | **EdgionConfigDataRefManager** | Gateway and plugin resources (clear-before-add during parse) | EdgionConfigData handler (requeue dependents on apply/delete) |
 | **ProxyProtocolListenerPolicyManager** | Gateway (atomic whole-Gateway contribution replacement) | Gateway handler (requeue only peers affected by a net physical-listener declaration change) |
-| **GatewayRouteIndex** | Route family / EdgionTls / EdgionAcme (write on reconcile) | GatewayHandler (requeue route and attachment-proof consumers), BackendTLSPolicy (read in resolve_ancestor_gateways) |
+| **GatewayRouteIndex** | Route family / EdgionTls / EdgionAcme (write on reconcile) | GatewayHandler (refresh registered routes, TLS attachments and ACME selections), BackendTLSPolicy (read in resolve_ancestor_gateways) |
 | **DelegationGraph** (`http_route_delegation_graph`, participants only) | HTTPRoute (`sync_http_delegation_graph` during parse: own delegating targets + masks, declared route-kind parents, root flag, minimum level) | HTTPRoute (parse requeues target children, declared parents and level dependents; on_change `parents_naming` and on_delete `on_route_deleted` requeue affected participants; update_status reads confirmed edges and levels for child entries and parent `BackendNotFound`/`RefNotPermitted`; child `resolved_delegation_keys` from `confirmed_keys`) |
 | **DelegationGraph** (`grpc_route_delegation_graph`, second instance, same type, `kind: GRPCRoute` keys) | GRPCRoute (same as HTTPRoute) | GRPCRoute (same as HTTPRoute) |
 | **BackendTLSPolicyTargetManager** | BackendTLSPolicy (register targetRef during parse) | BackendTLSPolicy (conflict detection in update_status) |

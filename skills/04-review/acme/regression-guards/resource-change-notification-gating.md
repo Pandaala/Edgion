@@ -28,10 +28,9 @@ during parse could let the service consume a recovery notification while its
 eligibility gate still sees the previous authoritative denial, losing recovery.
 Corrupt credentials and unresolved Gateways still publish their condition and
 notify after publication. The actor's eligibility check refuses replacement work,
-while the notification cancels pre-issuance work admitted under the old proof.
-After issuance, the retained certificate's publication gate distinguishes a
-fresh proof for the same serving selection from revoked authority; this avoids
-restarting issuance after the output Secret reloads the Gateway. Deletes also
+while the notification cancels pre-issuance work admitted under the previous selection.
+After issuance, the retained certificate's publication gate rechecks live eligibility and the selected listeners. Reloading the output
+Secret on the same listeners allows publication to continue. Deletes also
 notify so the next authority check rejects the removed source.
 
 Notification gating introduces no API call. Startup scanning and explicit Admin
@@ -49,7 +48,7 @@ retry retain independent commands; the actor coalesces all command sources.
 - This does not simulate an API server or live certificate issuance. The status
   echo test deliberately withholds computed conditions to model CAS rejection;
   the generic persistence tests separately exercise actual conflict responses.
-- Secret dependency requeues and listener-proof comparison cover serving changes
+- Secret dependency requeues and listener attachment comparison cover serving changes
   and the corrupt-credential and credential-recovery transitions. The gate compares
   the `resolved_refs_identity` status/reason pair, so a change in either member
   requests a notification: valid/corrupt flips the status, while a denial-to-corrupt

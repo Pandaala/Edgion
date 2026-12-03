@@ -1,32 +1,18 @@
 use super::*;
 use crate::runtime::gateway_info::GatewayInfo;
 use crate::runtime::store::listener_gateway_info::ListenerEntry;
+use edgion_resources::resources::common::RouteListenerAttachment;
 use edgion_resources::resources::edgion_acme::ActiveHttpChallenge;
-use edgion_resources::resources::edgion_tls::ResolvedListenerAttachment;
-
-fn test_proof() -> GatewayAttachmentProof {
-    GatewayAttachmentProof {
-        instance: "controller-a".to_string(),
-        generation: 1,
-        epoch: "epoch-a".to_string(),
-        attachment_digest: "a".repeat(64),
-    }
-}
 
 fn test_listener_key() -> ListenerKey {
     ListenerKey("0.0.0.0:80/HTTP".to_string())
 }
 
-fn test_gateway_index(proof: Option<GatewayAttachmentProof>) -> GatewayInfoIndex {
-    test_gateway_index_for("gw", "http", None, proof)
+fn test_gateway_index() -> GatewayInfoIndex {
+    test_gateway_index_for("gw", "http", None)
 }
 
-fn test_gateway_index_for(
-    gateway_name: &str,
-    listener_name: &str,
-    hostname: Option<&str>,
-    proof: Option<GatewayAttachmentProof>,
-) -> GatewayInfoIndex {
+fn test_gateway_index_for(gateway_name: &str, listener_name: &str, hostname: Option<&str>) -> GatewayInfoIndex {
     GatewayInfoIndex::from_entries_for_test(vec![(
         format!("default/{gateway_name}"),
         ListenerEntry {
@@ -42,7 +28,6 @@ fn test_gateway_index_for(
                 None,
                 None,
             )),
-            gateway_proof: proof,
             hostname: hostname.map(str::to_string),
             allowed_routes: None,
         },
@@ -51,24 +36,11 @@ fn test_gateway_index_for(
 
 impl AcmeChallengeStore {
     fn lookup(&self, token: &str, host: &str) -> Option<Bytes> {
-        self.lookup_for_listener(
-            &test_listener_key(),
-            &test_gateway_index(Some(test_proof())),
-            token,
-            host,
-            host,
-        )
+        self.lookup_for_listener(&test_listener_key(), &test_gateway_index(), token, host, host)
     }
 
     fn lookup_at_epoch_seconds(&self, token: &str, host: &str, now: u64) -> Option<Bytes> {
-        self.lookup_for_listener_at_epoch_seconds(
-            &test_listener_key(),
-            &test_gateway_index(Some(test_proof())),
-            token,
-            host,
-            host,
-            now,
-        )
+        self.lookup_for_listener_at_epoch_seconds(&test_listener_key(), &test_gateway_index(), token, host, host, now)
     }
 }
 
@@ -93,13 +65,7 @@ fn make_acme(challenges: Vec<ActiveHttpChallenge>) -> EdgionAcme {
                 "gatewayNamespace": "default",
                 "gatewayName": "gw",
                 "listenerName": "http",
-                "listenerKey": "0.0.0.0:80/HTTP",
-                "gatewayProof": {
-                    "instance": "controller-a",
-                    "generation": 1,
-                    "epoch": "epoch-a",
-                    "attachmentDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
+                "listenerKey": "0.0.0.0:80/HTTP"
             }],
         },
         "status": {
@@ -114,15 +80,13 @@ fn make_acme_for(
     gateway_name: &str,
     listener_name: &str,
     listener_key: ListenerKey,
-    proof: GatewayAttachmentProof,
 ) -> EdgionAcme {
     let mut acme = make_acme(challenges);
-    acme.spec.resolved_listener_attachments = Some(vec![ResolvedListenerAttachment {
+    acme.spec.resolved_listener_attachments = Some(vec![RouteListenerAttachment {
         gateway_namespace: "default".to_string(),
         gateway_name: gateway_name.to_string(),
         listener_name: listener_name.to_string(),
         listener_key,
-        gateway_proof: proof,
     }]);
     acme
 }
@@ -364,7 +328,7 @@ fn test_partial_update_replaces_resource_tokens() {
 fn partial_update_drops_token_when_attachments_or_challenges_are_revoked() {
     let store = AcmeChallengeStore::new();
     let listener_key = test_listener_key();
-    let index = test_gateway_index(Some(test_proof()));
+    let index = test_gateway_index();
     let ft = future_time();
     let key = "default/acme".to_string();
     let serving = make_acme(vec![challenge(
@@ -508,10 +472,9 @@ fn test_concurrent_reads_during_snapshot_updates() {
 }
 
 #[test]
-fn lookup_requires_physical_logical_proof_and_hostname_ownership() {
+fn lookup_requires_physical_logical_and_hostname_ownership() {
     let store = AcmeChallengeStore::new();
     let listener_key = test_listener_key();
-    let proof = test_proof();
     let mut data = HashMap::new();
     data.insert(
         "default/acme".to_string(),
@@ -520,12 +483,11 @@ fn lookup_requires_physical_logical_proof_and_hostname_ownership() {
             "gw",
             "http",
             listener_key.clone(),
-            proof.clone(),
         ),
     );
     store.full_set(&data);
 
-    let matching = test_gateway_index_for("gw", "http", Some("*.example.com"), Some(proof.clone()));
+    let matching = test_gateway_index_for("gw", "http", Some("*.example.com"));
     assert_eq!(
         store.lookup_for_listener(&listener_key, &matching, "owned", "API.Example.com", "api.example.com",),
         Some(Bytes::from_static(b"authorization"))
@@ -540,7 +502,7 @@ fn lookup_requires_physical_logical_proof_and_hostname_ownership() {
         )
         .is_none());
 
-    let wrong_gateway = test_gateway_index_for("other", "http", None, Some(proof.clone()));
+    let wrong_gateway = test_gateway_index_for("other", "http", None);
     assert!(store
         .lookup_for_listener(
             &listener_key,
@@ -550,7 +512,7 @@ fn lookup_requires_physical_logical_proof_and_hostname_ownership() {
             "api.example.com",
         )
         .is_none());
-    let wrong_listener = test_gateway_index_for("gw", "other", None, Some(proof.clone()));
+    let wrong_listener = test_gateway_index_for("gw", "other", None);
     assert!(store
         .lookup_for_listener(
             &listener_key,
@@ -560,19 +522,7 @@ fn lookup_requires_physical_logical_proof_and_hostname_ownership() {
             "api.example.com",
         )
         .is_none());
-    let stale = test_gateway_index_for(
-        "gw",
-        "http",
-        None,
-        Some(GatewayAttachmentProof {
-            generation: 2,
-            ..proof.clone()
-        }),
-    );
-    assert!(store
-        .lookup_for_listener(&listener_key, &stale, "owned", "api.example.com", "api.example.com",)
-        .is_none());
-    let wrong_hostname = test_gateway_index_for("gw", "http", Some("other.example.com"), Some(proof));
+    let wrong_hostname = test_gateway_index_for("gw", "http", Some("other.example.com"));
     assert!(store
         .lookup_for_listener(
             &listener_key,
@@ -598,7 +548,7 @@ fn lookup_requires_physical_logical_proof_and_hostname_ownership() {
 fn conflicting_authorizations_fail_closed_but_identical_authorizations_coexist() {
     let store = AcmeChallengeStore::new();
     let listener_key = test_listener_key();
-    let index = test_gateway_index(Some(test_proof()));
+    let index = test_gateway_index();
     let ft = future_time();
     let mut data = HashMap::new();
     for (resource, authorization) in [("a", "same"), ("b", "same")] {
@@ -627,7 +577,7 @@ fn conflicting_authorizations_fail_closed_but_identical_authorizations_coexist()
 fn token_candidate_overflow_fails_closed_and_partial_removal_recovers() {
     let store = AcmeChallengeStore::new();
     let listener_key = test_listener_key();
-    let index = test_gateway_index(Some(test_proof()));
+    let index = test_gateway_index();
     let ft = future_time();
     let mut data = HashMap::new();
     for i in 0..MAX_ACME_TOKEN_CANDIDATES {

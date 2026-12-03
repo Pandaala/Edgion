@@ -140,13 +140,13 @@ impl RouteInput {
                     .into_iter()
                     .filter_map(|compiled| {
                         let grant = &projected[compiled.grant_index];
-                        if !listeners.contains(&grant.listener_key) {
+                        if !listeners.contains(&grant.attachment.listener_key) {
                             return None;
                         }
                         Some(ListenerGrant {
                             gateway_key: compiled.gateway_key,
-                            name: grant.listener_name.clone(),
-                            key: grant.listener_key.clone(),
+                            name: grant.attachment.listener_name.clone(),
+                            key: grant.attachment.listener_key.clone(),
                             policy: grant.policy_digest?,
                         })
                     })

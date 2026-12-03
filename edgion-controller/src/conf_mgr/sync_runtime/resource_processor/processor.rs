@@ -837,7 +837,7 @@ where
                     persisted_status = None;
                 }
                 // The local decision is transported separately from the complete
-                // API history. Gateway proof finalization consumes this projection.
+                // API history before finalizing transport fields.
                 status_pipeline::capture_current_status(&mut parsed_obj);
                 self.handler.finalize_transport(&mut parsed_obj, ctx);
                 status_pipeline::filter_current_route_status(&mut parsed_obj);
@@ -939,7 +939,7 @@ where
                     self.save(parsed_obj, None);
                 }
 
-                // Consumers of controller-owned proofs must observe the exact
+                // Dependent handlers must observe the exact
                 // object just published above, never the previous cache value.
                 if publish {
                     self.handler.after_publish(&obj_for_result, ctx).await;

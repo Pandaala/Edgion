@@ -23,6 +23,7 @@ use crate::runtime::matching::tls::{
 use crate::tls::downstream_policy::CipherPolicy;
 use edgion_resources::resources::allowed_san::{AllowedSanMatch, AllowedSanType};
 use edgion_resources::resources::edgion_tls::{ClientAuthMode, EdgionTls};
+use edgion_resources::resources::gateway::RouteListenerGrant;
 use pingora_core::tls::pkey::PKey;
 use pingora_core::tls::x509::store::{X509Store, X509StoreBuilder};
 use pingora_core::tls::x509::X509;
@@ -56,6 +57,27 @@ pub struct CompiledEdgionTls {
 }
 
 impl CompiledEdgionTls {
+    /// Restrict a last-known-good certificate to the Controller's remaining grants.
+    /// Its cryptographic identity and effective handshake settings stay pinned.
+    pub(super) fn with_listener_grants(&self, grants: Vec<RouteListenerGrant>) -> Self {
+        let mut tls = self.tls.as_ref().clone();
+        let mut listeners: Vec<_> = grants
+            .iter()
+            .map(|grant| grant.attachment.listener_key.clone())
+            .collect();
+        listeners.sort_unstable();
+        listeners.dedup();
+        tls.spec.resolved_listeners = Some(listeners);
+        tls.spec.resolved_listener_attachments = Some(grants);
+        Self {
+            tls: Arc::new(tls),
+            identity: self.identity.clone(),
+            client_ca_store: self.client_ca_store.clone(),
+            operator_cipher: self.operator_cipher.clone(),
+            session_context: self.session_context,
+        }
+    }
+
     /// Compile the handshake-ready state for a resource that will reach the
     /// matcher.
     pub fn compile(tls: Arc<EdgionTls>) -> Self {

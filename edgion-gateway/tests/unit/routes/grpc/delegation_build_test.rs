@@ -131,7 +131,6 @@ fn index(port: u16) -> GatewayInfoIndex {
                     None,
                     None,
                 )),
-                gateway_proof: None,
                 hostname: None,
                 allowed_routes: None,
             },

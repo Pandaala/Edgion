@@ -30,8 +30,7 @@ or "keep a separate blocked D0027 todo" are **not accepted**.
 **1. The ownership contract must be tested at its D0026 owner.**
 
 `spec.challenge.gatewayRef` is now resolved to Controller-owned listener
-attachments. Pre-route interception validates the receiving listener and live
-Gateway proof in addition to Host/token/expiry. Regression coverage must evolve
+attachments. Pre-route interception validates the receiving listener and its current Gateway identity in addition to Host/token/expiry. Regression coverage must evolve
 with that shared ownership contract, not as a detached D0027 task.
 
 **2. The missing coverage is D0026's acceptance, not a second finding.**

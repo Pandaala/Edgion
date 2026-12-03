@@ -185,9 +185,6 @@ impl Fixture {
             present
         );
         assert_eq!(self.runtime.listener_port_manager.stats().1, usize::from(present));
-        if present {
-            assert!(self.gateways.get(KEY).unwrap().spec.resolved_attachment_proof.is_some());
-        }
     }
 }
 
@@ -199,14 +196,12 @@ async fn missing_class_recovers_and_delete_recreate_revokes_side_effects() {
     f.class_event(CLASS, Some(class(OWNER, CLASS, "first"))).await;
     assert!(matches!(f.gateway_turn(false).await, WorkItemResult::Processed { .. }));
     f.assert_published(true);
-    let old_proof = f.gateways.get(KEY).unwrap().spec.resolved_attachment_proof;
     f.class_event(CLASS, None).await;
     assert!(matches!(f.gateway_turn(false).await, WorkItemResult::Deleted { .. }));
     f.assert_published(false);
     f.class_event(CLASS, Some(class(OWNER, CLASS, "second"))).await;
     assert!(matches!(f.gateway_turn(false).await, WorkItemResult::Processed { .. }));
     f.assert_published(true);
-    assert_ne!(f.gateways.get(KEY).unwrap().spec.resolved_attachment_proof, old_proof);
 }
 
 #[tokio::test]
@@ -557,7 +552,7 @@ async fn one_selected_class_still_publishes_multiple_gateways() {
     f.gateway_turn(false).await;
     f.gateway_turn(false).await;
     for key in [KEY, "apps/second"] {
-        assert!(f.gateways.get(key).unwrap().spec.resolved_attachment_proof.is_some());
+        assert!(f.gateways.get(key).is_some());
     }
     assert!(f.gateways.workqueue().is_empty());
 }

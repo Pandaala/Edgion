@@ -49,7 +49,6 @@ fn make_https_gateway(ns: &str, name: &str) -> Gateway {
             infrastructure: None,
             default_scope: None,
             resolved_inbound_proxy_protocol: Default::default(),
-            resolved_attachment_proof: None,
         },
         status: None,
     }
@@ -84,6 +83,62 @@ fn make_ctx_with_gateways(gateways: &[(&str, &str)]) -> HandlerContext {
     HandlerContext::new(None, None, TriggerChain::default(), 3, 20, runtime)
 }
 
+#[tokio::test]
+async fn edgion_tls_only_stamps_authorized_namespace_selectors() {
+    use edgion_resources::resources::gateway::ListenerPolicyDigest;
+    use serde_json::json;
+
+    let runtime = Arc::new(crate::conf_mgr::ControllerRuntime::default());
+    let processor = Arc::new(ResourceProcessor::<Gateway>::new(
+        "Gateway",
+        16,
+        Arc::new(NoopHandler),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(processor.clone());
+    let mut gateway = make_https_gateway("infra", "edge");
+    let parent: ParentReference = serde_json::from_value(json!({"namespace":"infra","name":"edge"})).unwrap();
+    let resolve = |namespace| {
+        super::super::route_utils::resolve_edgion_tls_grants(std::slice::from_ref(&parent), namespace, &runtime)
+    };
+    let selector = json!({"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":"blue"}}},
+        "kinds":[{"kind":"HTTPRoute"}]});
+    for (policy, namespace, allowed, scoped) in [
+        (serde_json::Value::Null, "infra", true, false),
+        (json!({"namespaces":{"from":"Same"}}), "apps", false, false),
+        (json!({"namespaces":{"from":"All"}}), "apps", true, false),
+        (json!({"namespaces":{"from":"Selector"}}), "infra", false, false),
+        (selector.clone(), "apps", false, false),
+        // Offline resolution with no observed Namespace falls back to the Gateway namespace.
+        (selector.clone(), "infra", true, true),
+    ] {
+        let policy = serde_json::from_value(policy).unwrap();
+        gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = policy;
+        processor.save(gateway.clone(), None);
+        let grants = resolve(namespace);
+        assert_eq!(grants.len(), usize::from(allowed));
+        assert_eq!(grants.first().and_then(|grant| grant.policy_digest).is_some(), scoped);
+    }
+    // Selector authorization depends on labels. Route kinds do not restrict EdgionTls.
+    let digest = ListenerPolicyDigest::for_namespace_selector(
+        gateway.spec.listeners.as_ref().unwrap()[0].allowed_routes.as_ref(),
+    )
+    .unwrap();
+    for (team, permitted) in [("blue", true), ("red", false)] {
+        runtime.namespace_store.upsert(
+            serde_json::from_value(json!({
+                "metadata":{"name":"apps", "labels":{"team":team}}
+            }))
+            .unwrap(),
+        );
+        let grants = resolve("apps");
+        assert_eq!(
+            grants.first().map(|grant| grant.policy_digest),
+            permitted.then_some(Some(digest))
+        );
+    }
+}
+
 fn make_tls(parent_refs: Option<Vec<ParentReference>>, secret_name: &str) -> EdgionTls {
     EdgionTls {
         metadata: ObjectMeta {
@@ -108,7 +163,6 @@ fn make_tls(parent_refs: Option<Vec<ParentReference>>, secret_name: &str) -> Edg
             secret: None,
             resolved_listeners: None,
             resolved_listener_attachments: None,
-            resolved_listener_attachment_index: Default::default(),
             resolved_log_labels: None,
         },
         status: None,

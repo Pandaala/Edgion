@@ -1134,13 +1134,6 @@ async fn acme_account_secret_events_recover_bare_material_and_ambiguity_without_
             runtime.clone(),
         ));
         let mut gateway: Gateway = serde_json::from_value(serde_json::json!({"metadata":{"name":"edge","namespace":"default","generation":1},"spec":{"gatewayClassName":"edgion","listeners":[{"name":"http","port":80,"protocol":"HTTP"}]}})).unwrap();
-        gateway.spec.resolved_attachment_proof =
-            Some(edgion_resources::resources::edgion_tls::GatewayAttachmentProof {
-                instance: "test-instance".into(),
-                generation: 1,
-                epoch: "1".into(),
-                attachment_digest: "a".repeat(64),
-            });
         gateway.spec.current_status = Some(serde_json::from_value(serde_json::json!({"listeners":[{"name":"http","supportedKinds":[],"attachedRoutes":0,"conditions":[]}]})).unwrap());
         gateways.save(gateway, None);
         runtime.processor_registry.register(gateways);

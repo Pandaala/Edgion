@@ -102,10 +102,12 @@ pub(crate) fn listener_grant(
     key: edgion_resources::ListenerKey,
 ) -> edgion_resources::resources::gateway::RouteListenerGrant {
     edgion_resources::resources::gateway::RouteListenerGrant {
-        gateway_namespace: namespace.to_string(),
-        gateway_name: gateway.to_string(),
-        listener_name: listener.to_string(),
-        listener_key: key,
+        attachment: edgion_resources::resources::common::RouteListenerAttachment {
+            gateway_namespace: namespace.to_string(),
+            gateway_name: gateway.to_string(),
+            listener_name: listener.to_string(),
+            listener_key: key,
+        },
         policy_digest: edgion_resources::resources::gateway::ListenerPolicyDigest::from_policy(None),
     }
 }

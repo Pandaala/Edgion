@@ -35,7 +35,6 @@ fn make_etls(namespace: &str, name: &str, ts: Option<Time>) -> Arc<EdgionTls> {
             secret: None,
             resolved_listeners: None,
             resolved_listener_attachments: None,
-            resolved_listener_attachment_index: Default::default(),
             resolved_log_labels: None,
         },
         status: None,
@@ -100,7 +99,6 @@ fn make_valid_tls(ns: &str, name: &str, hosts: &[&str]) -> Arc<EdgionTls> {
             }),
             resolved_listeners: Some(vec![listener_key]),
             resolved_listener_attachments: None,
-            resolved_listener_attachment_index: Default::default(),
             resolved_log_labels: None,
         },
         status: None,
@@ -154,7 +152,6 @@ fn make_invalid_tls(ns: &str, name: &str, hosts: &[&str]) -> Arc<EdgionTls> {
             }),
             resolved_listeners: Some(vec![listener_key]),
             resolved_listener_attachments: None,
-            resolved_listener_attachment_index: Default::default(),
             resolved_log_labels: None,
         },
         status: None,
@@ -186,6 +183,73 @@ fn invalid_update_retains_last_known_good() {
     let retained = store.snapshot().data.entries["ns/foo"].compiled.clone();
     assert!(Arc::ptr_eq(&installed, &retained));
     assert_eq!(retained.identity.as_ref().unwrap().validity, validity);
+}
+
+#[test]
+fn invalid_certificate_retains_only_still_authorized_listeners_on_full_and_delta() {
+    let mut revoked = attachment(443);
+    revoked.listener_name = "old".into();
+    let kept = attachment(443);
+    let mut added = attachment(443);
+    added.listener_name = "new".into();
+    let host = "shared.example.com";
+    for full in [false, true] {
+        let store = TlsStore::new();
+        let mut good = make_valid_tls("ns", "foo", &[host]);
+        Arc::make_mut(&mut good).spec.resolved_listener_attachments =
+            Some(vec![grant(revoked.clone()), grant(kept.clone())]);
+        store.replace_all_tls(HashMap::from([("ns/foo".into(), good)]));
+        let old = store.snapshot();
+        let mut bad = make_invalid_tls("ns", "foo", &[host]);
+        Arc::make_mut(&mut bad).spec.resolved_listener_attachments =
+            Some(vec![grant(kept.clone()), grant(added.clone())]);
+        if full {
+            store.replace_all_tls(HashMap::from([("ns/foo".into(), bad)]));
+        } else {
+            publish_update(&store, "foo", bad);
+        }
+
+        assert!(old.match_attachment_sni(&revoked, host).is_some());
+        let current = store.snapshot();
+        for (owner, authorized) in [(&kept, true), (&revoked, false), (&added, false)] {
+            assert_eq!(current.match_attachment_sni(owner, host).is_some(), authorized);
+            assert_eq!(
+                current
+                    .match_eligible_sni(&owner.listener_key, host, |_, grant| grant.attachment == *owner)
+                    .is_some(),
+                authorized
+            );
+        }
+        let before = &old.data.entries["ns/foo"].compiled;
+        let after = &current.data.entries["ns/foo"].compiled;
+        assert!(store.is_rejected_active("ns/foo"));
+        assert_eq!(before.session_context, after.session_context);
+        assert!(Arc::ptr_eq(
+            before.identity.as_ref().unwrap(),
+            after.identity.as_ref().unwrap()
+        ));
+
+        // A repeated invalid publication can revoke the last grant as well.
+        let bad = make_invalid_tls("ns", "foo", &[host]);
+        if full {
+            store.replace_all_tls(HashMap::from([("ns/foo".into(), bad)]));
+        } else {
+            publish_update(&store, "foo", bad);
+        }
+        let withdrawn = store.snapshot();
+        assert!(withdrawn.match_attachment_sni(&kept, host).is_none());
+        assert!(withdrawn
+            .match_eligible_sni(&kept.listener_key, host, |_, _| true)
+            .is_none());
+
+        let mut good = make_valid_tls("ns", "foo", &[host]);
+        Arc::make_mut(&mut good).spec.resolved_listener_attachments = Some(vec![grant(added.clone())]);
+        publish_update(&store, "foo", good);
+        let recovered = store.snapshot();
+        assert!(!store.is_rejected_active("ns/foo"));
+        assert!(recovered.match_attachment_sni(&added, host).is_some());
+        assert!(recovered.match_attachment_sni(&kept, host).is_none());
+    }
 }
 
 #[test]
@@ -226,20 +290,14 @@ fn invalid_attachment_dimensions_revoke_old_matcher_generation_then_repair() {
 
 #[test]
 fn overflowing_exact_attachment_omits_entire_group_independent_of_input_order() {
-    use edgion_resources::resources::edgion_tls::{GatewayAttachmentProof, ResolvedListenerAttachment};
+    use edgion_resources::resources::common::RouteListenerAttachment;
 
     let listener = ListenerKey::new("0.0.0.0:443".parse().unwrap(), "HTTPS");
-    let attachment = ResolvedListenerAttachment {
+    let attachment = RouteListenerAttachment {
         gateway_namespace: "ns".to_string(),
         gateway_name: "gateway".to_string(),
         listener_name: "https".to_string(),
         listener_key: listener.clone(),
-        gateway_proof: GatewayAttachmentProof {
-            instance: "uid-1".to_string(),
-            generation: 1,
-            epoch: "boot:1".to_string(),
-            attachment_digest: "a".repeat(64),
-        },
     };
     let shared = make_valid_tls("ns", "template", &["shared.example.com"]);
     let unique = make_valid_tls("ns", "winner", &["unique.example.com"]);
@@ -247,14 +305,14 @@ fn overflowing_exact_attachment_omits_entire_group_independent_of_input_order() 
         .map(|index| {
             let mut tls = (*shared).clone();
             tls.metadata.name = Some(format!("shared-{index}"));
-            tls.spec.resolved_listener_attachments = Some(vec![attachment.clone()]);
+            tls.spec.resolved_listener_attachments = Some(vec![grant(attachment.clone())]);
             (format!("ns/shared-{index}"), Arc::new(tls))
         })
         .collect::<Vec<_>>();
     let mut highest_precedence_unique = (*unique).clone();
     highest_precedence_unique.metadata.name = Some("aaa-oldest".to_string());
     highest_precedence_unique.metadata.creation_timestamp = Some(Time("2000-01-01T00:00:00Z".parse().unwrap()));
-    highest_precedence_unique.spec.resolved_listener_attachments = Some(vec![attachment.clone()]);
+    highest_precedence_unique.spec.resolved_listener_attachments = Some(vec![grant(attachment.clone())]);
     resources.push(("ns/aaa-oldest".to_string(), Arc::new(highest_precedence_unique)));
 
     for ordered in [resources.clone(), resources.into_iter().rev().collect()] {
@@ -464,19 +522,19 @@ fn listener(port: u16) -> ListenerKey {
     ListenerKey::new(format!("0.0.0.0:{port}").parse().unwrap(), "HTTPS")
 }
 
-fn attachment(port: u16) -> ResolvedListenerAttachment {
-    use edgion_resources::resources::edgion_tls::GatewayAttachmentProof;
-    ResolvedListenerAttachment {
+fn grant(attachment: RouteListenerAttachment) -> edgion_resources::resources::gateway::RouteListenerGrant {
+    edgion_resources::resources::gateway::RouteListenerGrant {
+        attachment,
+        policy_digest: None,
+    }
+}
+
+fn attachment(port: u16) -> RouteListenerAttachment {
+    RouteListenerAttachment {
         gateway_namespace: "ns".to_string(),
         gateway_name: "gateway".to_string(),
         listener_name: "https".to_string(),
         listener_key: listener(port),
-        gateway_proof: GatewayAttachmentProof {
-            instance: "uid-1".to_string(),
-            generation: 1,
-            epoch: "boot:1".to_string(),
-            attachment_digest: "a".repeat(64),
-        },
     }
 }
 
@@ -576,13 +634,13 @@ fn one_snapshot_never_mixes_entries_listener_and_attachment_generations() {
     let old_attachment = attachment(443);
     let new_attachment = attachment(8443);
     let mut old = make_valid_tls("ns", "moving", &["old.example.com"]);
-    Arc::get_mut(&mut old).unwrap().spec.resolved_listener_attachments = Some(vec![old_attachment.clone()]);
+    Arc::get_mut(&mut old).unwrap().spec.resolved_listener_attachments = Some(vec![grant(old_attachment.clone())]);
     store.replace_all_tls(HashMap::from([("ns/moving".to_string(), old.clone())]));
     let before = store.snapshot();
     let mut new = make_valid_tls("ns", "moving", &["new.example.com"]);
     let spec = &mut Arc::get_mut(&mut new).unwrap().spec;
     spec.resolved_listeners = Some(vec![listener(8443)]);
-    spec.resolved_listener_attachments = Some(vec![new_attachment.clone()]);
+    spec.resolved_listener_attachments = Some(vec![grant(new_attachment.clone())]);
     publish_update(&store, "moving", new.clone());
     let after = store.snapshot();
     assert!(Arc::ptr_eq(&before.data.entries["ns/moving"].compiled.tls, &old));
@@ -748,7 +806,7 @@ fn exact_attachment_overflow_recovers_without_scanning_unrelated_candidates() {
         .map(|index| {
             let mut tls = (*template).clone();
             tls.metadata.name = Some(format!("cert-{index:02}"));
-            tls.spec.resolved_listener_attachments = Some(vec![exact.clone(), exact.clone()]);
+            tls.spec.resolved_listener_attachments = Some(vec![grant(exact.clone()), grant(exact.clone())]);
             // Duplicate resolved listeners must not create self-collisions.
             tls.spec.resolved_listeners = Some(vec![listener(443), listener(443)]);
             (format!("ns/cert-{index:02}"), Arc::new(tls))
@@ -773,7 +831,7 @@ fn exact_attachment_overflow_recovers_without_scanning_unrelated_candidates() {
 
     let mut extra = (*template).clone();
     extra.metadata.name = Some("overflow".to_string());
-    extra.spec.resolved_listener_attachments = Some(vec![exact.clone()]);
+    extra.spec.resolved_listener_attachments = Some(vec![grant(exact.clone())]);
     publish_update(&store, "overflow", Arc::new(extra));
     let overflow = store.snapshot();
     assert_eq!(
@@ -820,7 +878,7 @@ fn exact_attachment_lookup_is_not_shadowed_by_more_than_64_unrelated_candidates(
         .collect();
     let mut overlay = (*template).clone();
     overlay.metadata.name = Some("overlay".to_string());
-    overlay.spec.resolved_listener_attachments = Some(vec![exact.clone()]);
+    overlay.spec.resolved_listener_attachments = Some(vec![grant(exact.clone())]);
     let overlay = Arc::new(overlay);
     resources.insert("ns/overlay".to_string(), overlay.clone());
     store.replace_all_tls(resources);
@@ -1210,6 +1268,28 @@ fn server_identity_lkg_and_ca_identity_revocation_keep_distinct_generations() {
 }
 
 #[test]
+fn exact_overlay_skips_an_ineligible_higher_precedence_certificate() {
+    use crate::runtime::matching::tls::TlsNamespacePolicy;
+    let store = TlsStore::new();
+    let target = attachment(443);
+    let host = "shared.example.com";
+    let mut cross_ns = make_valid_tls("a", "first", &[host]);
+    let mut local = make_valid_tls("ns", "second", &[host]);
+    for tls in [&mut cross_ns, &mut local] {
+        Arc::make_mut(tls).spec.resolved_listener_attachments = Some(vec![grant(target.clone())]);
+    }
+    store.replace_all_tls(HashMap::from([
+        ("a/first".into(), cross_ns),
+        ("ns/second".into(), local),
+    ]));
+    let snapshot = store.snapshot();
+    for (policy, name) in [(TlsNamespacePolicy::All, "first"), (TlsNamespacePolicy::Same, "second")] {
+        let selected = snapshot.match_authorized_attachment_sni(&target, host, policy).unwrap();
+        assert_eq!(selected.tls.metadata.name.as_deref(), Some(name));
+    }
+}
+
+#[test]
 fn eligible_certificate_lookup_skips_withdrawn_slot_and_uses_rfc_wildcard_fallback() {
     let store = TlsStore::new();
     let mut first = make_valid_tls("ns", "a", &["shared.example.com"]);
@@ -1218,7 +1298,7 @@ fn eligible_certificate_lookup_skips_withdrawn_slot_and_uses_rfc_wildcard_fallba
     for (tls, owner) in [(&mut first, "a"), (&mut second, "b"), (&mut wildcard, "c")] {
         let mut bound = attachment(443);
         bound.gateway_name = owner.into();
-        Arc::get_mut(tls).unwrap().spec.resolved_listener_attachments = Some(vec![bound]);
+        Arc::get_mut(tls).unwrap().spec.resolved_listener_attachments = Some(vec![grant(bound)]);
     }
     store.replace_all_tls(HashMap::from([
         ("ns/a".into(), first),
@@ -1227,7 +1307,9 @@ fn eligible_certificate_lookup_skips_withdrawn_slot_and_uses_rfc_wildcard_fallba
     ]));
     let snapshot = store.snapshot();
     let key = listener(443);
-    let choose = |owner: &str, sni: &str| snapshot.match_eligible_sni(&key, sni, |bound| bound.gateway_name == owner);
+    let choose = |owner: &str, sni: &str| {
+        snapshot.match_eligible_sni(&key, sni, |_, grant| grant.attachment.gateway_name == owner)
+    };
     assert_eq!(
         choose("b", "shared.example.com").unwrap().tls.metadata.name.as_deref(),
         Some("b")
@@ -1238,7 +1320,7 @@ fn eligible_certificate_lookup_skips_withdrawn_slot_and_uses_rfc_wildcard_fallba
     );
     assert!(choose("c", "deep.shared.example.com").is_none());
     assert!(snapshot
-        .match_eligible_sni(&key, "shared.example.com", |_| false)
+        .match_eligible_sni(&key, "shared.example.com", |_, _| false)
         .is_none());
     assert_eq!(
         store.entry_count(),

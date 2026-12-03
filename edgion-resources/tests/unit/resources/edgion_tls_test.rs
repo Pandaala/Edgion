@@ -20,7 +20,6 @@ fn create_tls(hosts: Vec<&str>) -> EdgionTls {
             secret: None,
             resolved_listeners: None,
             resolved_listener_attachments: None,
-            resolved_listener_attachment_index: Default::default(),
             resolved_log_labels: None,
         },
         status: None,
@@ -137,7 +136,6 @@ fn test_yaml_serialization_produces_camel_case() {
             secret: None,
             resolved_listeners: None,
             resolved_listener_attachments: None,
-            resolved_listener_attachment_index: Default::default(),
             resolved_log_labels: None,
         },
         status: None,
@@ -513,51 +511,6 @@ fn test_resolved_log_labels_skipped_in_serialization() {
         !json.contains("resolvedLogLabels") && !json.contains("resolved_log_labels"),
         "resolved_log_labels must be serde(skip): {json}"
     );
-}
-
-#[test]
-fn gateway_attachment_proof_requires_complete_strict_shape() {
-    use crate::resources::edgion_tls::GatewayAttachmentProof;
-
-    let valid = GatewayAttachmentProof {
-        instance: "uid-1".to_string(),
-        generation: 0,
-        epoch: "boot-1:7".to_string(),
-        attachment_digest: "a".repeat(64),
-    };
-    assert!(valid.is_resolved());
-
-    for invalid in [
-        GatewayAttachmentProof {
-            instance: String::new(),
-            ..valid.clone()
-        },
-        GatewayAttachmentProof {
-            instance: "unresolved".to_string(),
-            ..valid.clone()
-        },
-        GatewayAttachmentProof {
-            generation: -1,
-            ..valid.clone()
-        },
-        GatewayAttachmentProof {
-            epoch: String::new(),
-            ..valid.clone()
-        },
-        GatewayAttachmentProof {
-            attachment_digest: "a".repeat(63),
-            ..valid.clone()
-        },
-        GatewayAttachmentProof {
-            attachment_digest: "A".repeat(64),
-            ..valid
-        },
-    ] {
-        assert!(
-            !invalid.is_resolved(),
-            "handcrafted proof must be rejected: {invalid:?}"
-        );
-    }
 }
 
 #[test]

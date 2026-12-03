@@ -116,7 +116,7 @@ spec:
 `edgion.io/EdgionAcme` 引用 `gateway.networking.k8s.io/Gateway`；
 `allowedRoutes` 不适用于 EdgionAcme。
 
-Controller 将 token 发布到 `status.activeChallenges`；仅当校验、所选监听器和当前 Gateway 代次都匹配时，Gateway 才响应 `http://<domain>/.well-known/acme-challenge/<token>`，校验结束后停止拦截该路径。
+Controller 将 token 发布到 `status.activeChallenges`；仅当挑战尚未过期、域名和 token 匹配、且请求到达选定的 HTTP 监听器时，Gateway 才响应 `http://<domain>/.well-known/acme-challenge/<token>`，校验结束后停止拦截该路径。
 
 ### 续期与重试（renewal）
 

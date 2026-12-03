@@ -2,7 +2,7 @@
 //!
 //! Provides a global store for Kubernetes Namespace objects, populated by a
 //! lightweight K8s Namespace watcher. Used by Selector namespace policy
-//! evaluation in `route_utils::listener_allows_route_namespace()`.
+//! evaluation in Controller listener attachment resolution.
 //!
 //! Design mirrors `SecretStore`: global `LazyLock`, `RwLock<HashMap>`,
 //! controller-only (never synced to Gateway).

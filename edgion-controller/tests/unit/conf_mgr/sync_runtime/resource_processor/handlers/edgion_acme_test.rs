@@ -7,11 +7,11 @@ use crate::conf_mgr::ControllerRuntime;
 use crate::services::acme::service::{NotificationCapture, ACME_TEST_MUTEX};
 use edgion_resources::prelude_resources::Gateway;
 use edgion_resources::resources::common::ParentReference;
+use edgion_resources::resources::common::RouteListenerAttachment;
 use edgion_resources::resources::common::SecretObjectReference;
 use edgion_resources::resources::edgion_acme::{
     AcmeCertPhase, AcmeChallenge, AcmeExternalAccountBinding, AcmeStorageConfig, ActiveHttpChallenge, EdgionAcmeStatus,
 };
-use edgion_resources::resources::edgion_tls::{GatewayAttachmentProof, ResolvedListenerAttachment};
 use edgion_resources::resources::gateway::{GatewaySpec, GatewayStatus, Listener, ListenerStatus};
 use edgion_resources::resources::{ReferenceGrant, ReferenceGrantFrom, ReferenceGrantSpec, ReferenceGrantTo};
 use edgion_resources::ListenerKey;
@@ -88,12 +88,6 @@ fn make_gateway(namespace: &str, name: &str, listeners: Vec<Listener>) -> Gatewa
             infrastructure: None,
             default_scope: None,
             resolved_inbound_proxy_protocol: Default::default(),
-            resolved_attachment_proof: Some(GatewayAttachmentProof {
-                instance: "test-instance".to_string(),
-                generation: 1,
-                epoch: "1".to_string(),
-                attachment_digest: "a".repeat(64),
-            }),
         },
         status: None,
     }
@@ -240,8 +234,7 @@ async fn status_echoes_with_unpersisted_conditions_do_not_notify_again() {
         Arc::new(NoopGatewayHandler),
         runtime.clone(),
     ));
-    let mut gateway = make_gateway("default", "gw", vec![listener("http", 80, "HTTP")]);
-    gateway.spec.resolved_attachment_proof.as_mut().unwrap().epoch = "new-publication".to_string();
+    let gateway = make_gateway("default", "gw", vec![listener("http", 8080, "HTTP")]);
     gateway_processor.save(gateway, None);
     runtime.processor_registry.register(gateway_processor);
 
@@ -832,7 +825,7 @@ async fn test_cross_namespace_gateway_requires_exact_reference_grant() {
 }
 
 #[tokio::test]
-async fn gateway_proof_publication_requeues_acme_consumers() {
+async fn gateway_requeues_acme_when_http_listener_eligibility_changes() {
     let runtime = Arc::new(ControllerRuntime::default());
     let acme_processor = Arc::new(ResourceProcessor::<EdgionAcme>::new(
         ResourceKind::EdgionAcme.as_str(),
@@ -855,14 +848,33 @@ async fn gateway_proof_publication_requeues_acme_consumers() {
         "default",
     );
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime);
-    GatewayHandler::new(None, None)
-        .after_publish(&make_gateway("default", "gw", vec![listener("http", 80, "HTTP")]), &ctx)
-        .await;
-    let queued = tokio::time::timeout(std::time::Duration::from_secs(1), acme_processor.workqueue().dequeue())
+    let handler = GatewayHandler::new(None, None);
+    let mut gateway = make_gateway("default", "gw", vec![listener("http", 80, "HTTP")]);
+    let queue = acme_processor.workqueue();
+    handler.after_publish(&gateway, &ctx).await;
+    let queued = tokio::time::timeout(std::time::Duration::from_secs(1), queue.dequeue())
         .await
-        .expect("proof consumer must be requeued")
-        .expect("ACME workqueue must remain open");
+        .unwrap()
+        .unwrap();
     assert_eq!(queued.key, "default/ownership");
+    queue.done(&queued.key);
+
+    let delayed = &queue.metrics().delayed_total;
+    let scheduled = delayed.load(std::sync::atomic::Ordering::Relaxed);
+    gateway.metadata.generation = Some(2);
+    handler.after_publish(&gateway, &ctx).await;
+    assert!(queue.is_empty());
+    assert_eq!(delayed.load(std::sync::atomic::Ordering::Relaxed), scheduled);
+
+    // Only the derived status changes; the ACME worker must observe withdrawal.
+    gateway.spec.current_status = None;
+    handler.after_publish(&gateway, &ctx).await;
+    let queued = tokio::time::timeout(std::time::Duration::from_secs(1), queue.dequeue())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued.key, "default/ownership");
+    queue.done(&queued.key);
 }
 
 #[tokio::test]
@@ -1085,17 +1097,11 @@ async fn parse_unresolvable_gateway_ref_clears_stale_attachments_and_keeps_activ
     acme.spec.notify_after_publish = true;
     let AcmeChallenge::Http01 { gateway_ref } = &mut acme.spec.challenge;
     gateway_ref.name = "missing".to_string();
-    acme.spec.resolved_listener_attachments = Some(vec![ResolvedListenerAttachment {
+    acme.spec.resolved_listener_attachments = Some(vec![RouteListenerAttachment {
         gateway_namespace: "default".to_string(),
         gateway_name: "gw".to_string(),
         listener_name: "http".to_string(),
         listener_key: ListenerKey("0.0.0.0:80/HTTP".to_string()),
-        gateway_proof: GatewayAttachmentProof {
-            instance: "test-instance".to_string(),
-            generation: 1,
-            epoch: "1".to_string(),
-            attachment_digest: "a".repeat(64),
-        },
     }]);
     acme.status = Some(EdgionAcmeStatus {
         active_challenges: vec![ActiveHttpChallenge {

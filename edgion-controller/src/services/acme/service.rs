@@ -52,11 +52,12 @@ use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::acme_is
 use crate::conf_mgr::{ControllerRuntime, LeaderFence, LeaderFenceValidation, LeaderHandle};
 use edgion_common::time::now_rfc3339;
 use edgion_resources::duration::parse_duration;
+use edgion_resources::resources::common::RouteListenerAttachment;
 use edgion_resources::resources::edgion_acme::{
     AcmeCertPhase, AcmeSchedulerStatus, ActiveHttpChallenge, EdgionAcme, EdgionAcmeStatus,
     MAX_ACME_RESOLVED_ATTACHMENTS,
 };
-use edgion_resources::resources::edgion_tls::{EdgionTls, ResolvedListenerAttachment};
+use edgion_resources::resources::edgion_tls::EdgionTls;
 use edgion_resources::resources::refs::acme_fields::AcmeRefs;
 
 // ============================================================================
@@ -714,11 +715,11 @@ async fn check_resource(
     if acme.metadata.deletion_timestamp.is_some() {
         return CheckOutcome::Deleted;
     }
-    match evaluate_issuance_eligibility(&acme, key, &runtime) {
-        EligibilityDecision::Eligible => {}
+    let serving_attachments = match evaluate_issuance_eligibility(&acme, key, &runtime) {
+        EligibilityDecision::Eligible(attachments) => attachments,
         EligibilityDecision::AuthoritativelyIneligible => return CheckOutcome::Idle,
         EligibilityDecision::Transient => return CheckOutcome::Recheck(ELIGIBILITY_RECHECK_DELAY, trigger),
-    }
+    };
 
     let Some(resource_generation) = acme.metadata.generation else {
         return CheckOutcome::Recheck(ELIGIBILITY_RECHECK_DELAY, trigger);
@@ -739,9 +740,6 @@ async fn check_resource(
             None => return CheckOutcome::Recheck(CONTROL_PLANE_RECHECK_DELAY, trigger),
         },
         None => None,
-    };
-    let Some(serving_attachments) = admitted_serving_attachments(key, &runtime) else {
-        return CheckOutcome::Recheck(ELIGIBILITY_RECHECK_DELAY, trigger);
     };
     let attempt = AcmeAttempt {
         attempt_id: Uuid::new_v4().to_string(),
@@ -959,9 +957,9 @@ async fn run_attempt(plan: &AttemptPlan) -> AttemptOutcome {
     AttemptOutcome::Success(renewal_delay)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum EligibilityDecision {
-    Eligible,
+    Eligible(Vec<RouteListenerAttachment>),
     AuthoritativelyIneligible,
     Transient,
 }
@@ -1027,23 +1025,14 @@ fn evaluate_issuance_eligibility(raw: &EdgionAcme, key: &str, runtime: &Controll
     let Some(processed_attachments) = processed.spec.resolved_listener_attachments.as_deref() else {
         return EligibilityDecision::AuthoritativelyIneligible;
     };
-    if processed_attachments.is_empty()
-        || processed_attachments.len() > MAX_ACME_RESOLVED_ATTACHMENTS
-        || processed_attachments
-            .iter()
-            .any(|attachment| !attachment.gateway_proof.is_resolved())
-    {
+    if processed_attachments.is_empty() || processed_attachments.len() > MAX_ACME_RESOLVED_ATTACHMENTS {
         return EligibilityDecision::AuthoritativelyIneligible;
     }
 
     let live_attachments = match resolve_acme_listener_attachments(raw, runtime) {
         Ok(attachments) => attachments,
-        // A projected Gateway can disappear briefly while a publication epoch
-        // changes. Resource notifications and all other trigger sources retain
-        // one convergence check until the processed proof catches up.
-        Err(AcmeGatewayRefError::ParentNotFound { .. } | AcmeGatewayRefError::UnresolvedGateway) => {
-            return EligibilityDecision::Transient;
-        }
+        // The Gateway may not have reached the published cache yet.
+        Err(AcmeGatewayRefError::ParentNotFound { .. }) => return EligibilityDecision::Transient,
         // Invalid operator input or a currently denied/unsupported live target
         // is authoritative. Its dependency requeue will notify again if the
         // condition later becomes eligible.
@@ -1059,36 +1048,7 @@ fn evaluate_issuance_eligibility(raw: &EdgionAcme, key: &str, runtime: &Controll
         return EligibilityDecision::Transient;
     }
 
-    EligibilityDecision::Eligible
-}
-
-fn admitted_serving_attachments(key: &str, runtime: &ControllerRuntime) -> Option<Vec<ResolvedListenerAttachment>> {
-    runtime
-        .processor_registry
-        .get("EdgionAcme")?
-        .get_cached_any(key)?
-        .downcast::<EdgionAcme>()
-        .ok()?
-        .spec
-        .resolved_listener_attachments
-        .clone()
-}
-
-/// After issuance, a Gateway certificate reload may change its digest and epoch.
-/// Keep the selected listener set and Gateway UID/spec generation fixed, while
-/// eligibility independently requires the new proof to be fully published/live.
-fn same_serving_selection(previous: &[ResolvedListenerAttachment], current: &[ResolvedListenerAttachment]) -> bool {
-    previous.len() == current.len()
-        && previous.iter().all(|old| {
-            current.iter().any(|new| {
-                old.gateway_namespace == new.gateway_namespace
-                    && old.gateway_name == new.gateway_name
-                    && old.listener_name == new.listener_name
-                    && old.listener_key == new.listener_key
-                    && old.gateway_proof.instance == new.gateway_proof.instance
-                    && old.gateway_proof.generation == new.gateway_proof.generation
-            })
-        })
+    EligibilityDecision::Eligible(live_attachments)
 }
 
 // ============================================================================
@@ -1103,7 +1063,7 @@ struct AcmeAttempt {
     runtime: Arc<ControllerRuntime>,
     leader: Option<LeaderHandle>,
     leader_fence: Option<LeaderFence>,
-    serving_attachments: Vec<ResolvedListenerAttachment>,
+    serving_attachments: Vec<RouteListenerAttachment>,
     certificate_issued: Arc<AtomicBool>,
     generation: u64,
     cancel: CancellationToken,
@@ -1218,7 +1178,13 @@ impl AcmeAttempt {
             )));
         }
         match evaluate_issuance_eligibility(&current, &key, &self.runtime) {
-            EligibilityDecision::Eligible => {}
+            EligibilityDecision::Eligible(attachments) => {
+                if attachments != self.serving_attachments {
+                    return Err(AttemptAuthorityError::Lost(anyhow::anyhow!(
+                        "ACME serving listeners changed"
+                    )));
+                }
+            }
             EligibilityDecision::AuthoritativelyIneligible => {
                 return Err(AttemptAuthorityError::Lost(anyhow::anyhow!(
                     "ACME serving authority was revoked"
@@ -1229,19 +1195,6 @@ impl AcmeAttempt {
                     "ACME serving authority is not yet converged"
                 )))
             }
-        }
-        let current_attachments = admitted_serving_attachments(&key, &self.runtime);
-        let attachments_match = current_attachments.as_deref().is_some_and(|current| {
-            if self.certificate_issued.load(Ordering::Acquire) {
-                same_serving_selection(&self.serving_attachments, current)
-            } else {
-                current == self.serving_attachments
-            }
-        });
-        if !attachments_match {
-            return Err(AttemptAuthorityError::Lost(anyhow::anyhow!(
-                "ACME serving proof changed"
-            )));
         }
         self.validate_leader_typed().await?;
         Ok(current)
@@ -1465,9 +1418,8 @@ async fn execute_http01_flow(
         .complete_http01_order(order_ctx, &acme.spec.domains, &acme.spec.key_type, attempt)
         .await;
 
-    // Secret publication can requeue this Gateway and rotate its proof epoch.
-    // Preserve the issued certificate through that feedback while every write
-    // still validates the source and the semantic serving selection.
+    // Keep an issued certificate through resource notifications. Each write
+    // still revalidates ownership, conditions and the admitted listeners.
     if cert_result.is_ok() {
         attempt.certificate_issued.store(true, Ordering::Release);
     }

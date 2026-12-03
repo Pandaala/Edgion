@@ -46,7 +46,6 @@
                                 None,
                                 Vec::new(),
                                 None, None)),
-                            gateway_proof: None,
                             hostname: hostname.map(str::to_owned),
                             allowed_routes: None,
                         },
@@ -196,7 +195,7 @@
         let exact_route = contract_route("exact-route-on-wildcard", vec!["api.example.com"], "/");
         let mut wildcard_route = contract_route("wildcard-route-on-exact", vec!["*.example.com"], "/");
         wildcard_route.spec.parent_refs.as_mut().unwrap()[0].name = "exact-owner".into();
-        wildcard_route.spec.resolved_listener_grants[0].gateway_name = "exact-owner".into();
+        wildcard_route.spec.resolved_listener_grants[0].attachment.gateway_name = "exact-owner".into();
         wildcard_route.spec.current_status.as_mut().unwrap().parents[0]
             .parent_ref
             .name = "exact-owner".into();

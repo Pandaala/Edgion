@@ -4,9 +4,8 @@ use super::{
 };
 use crate::runtime::matching::tls::{der_list_digest, SessionContextId};
 use crate::runtime::matching::{FrontendMtlsOutcome, GatewayTlsEntry};
-use edgion_resources::resources::edgion_tls::{
-    ClientAuthConfig, ClientAuthMode, EdgionTls, EdgionTlsSpec, ResolvedListenerAttachment,
-};
+use edgion_resources::resources::common::RouteListenerAttachment;
+use edgion_resources::resources::edgion_tls::{ClientAuthConfig, ClientAuthMode, EdgionTls, EdgionTlsSpec};
 use edgion_resources::resources::gateway::SecretObjectReference;
 use edgion_resources::ListenerKey;
 use kube::api::ObjectMeta;
@@ -53,12 +52,6 @@ fn serving_chain(prefix: &str, leaf_key: &rcgen::KeyPair) -> ServingChainFixture
         chain_pem: format!("{}{}", leaf.pem(), intermediate.pem()),
         root: boring::x509::X509::from_der(root.der()).unwrap(),
     }
-}
-
-/// Wrap a fixture resource without compiling secret-bearing state, for the
-/// pure attachment/precedence assertions that never touch the identity.
-fn uncompiled(tls: Arc<EdgionTls>) -> Arc<CompiledEdgionTls> {
-    Arc::new(CompiledEdgionTls::not_compiled(tls))
 }
 
 /// Wrap a fixture resource through the real publication-time compiler, so
@@ -148,12 +141,6 @@ fn compiled_certificate_validity_bounds_are_inclusive() {
 
 fn overlay_fixture(attached_gateway: &str, client_auth: bool) -> (Arc<EdgionTls>, GatewayTlsEntry) {
     let listener_key = ListenerKey::new("0.0.0.0:443".parse::<SocketAddr>().unwrap(), "HTTPS");
-    let gateway_proof = edgion_resources::resources::edgion_tls::GatewayAttachmentProof {
-        instance: "gateway-uid".to_string(),
-        generation: 7,
-        epoch: "resource-version-9".to_string(),
-        attachment_digest: "a".repeat(64),
-    };
     let tls = Arc::new(EdgionTls {
         metadata: ObjectMeta {
             namespace: Some("default".to_string()),
@@ -182,25 +169,25 @@ fn overlay_fixture(attached_gateway: &str, client_auth: bool) -> (Arc<EdgionTls>
             ciphers: None,
             secret: None,
             resolved_listeners: Some(vec![listener_key.clone()]),
-            resolved_listener_attachments: Some(vec![ResolvedListenerAttachment {
-                gateway_namespace: "default".to_string(),
-                gateway_name: attached_gateway.to_string(),
-                listener_name: "https".to_string(),
-                listener_key: listener_key.clone(),
-                gateway_proof: gateway_proof.clone(),
+            resolved_listener_attachments: Some(vec![edgion_resources::resources::gateway::RouteListenerGrant {
+                attachment: RouteListenerAttachment {
+                    gateway_namespace: "default".to_string(),
+                    gateway_name: attached_gateway.to_string(),
+                    listener_name: "https".to_string(),
+                    listener_key: listener_key.clone(),
+                },
+                policy_digest: None,
             }]),
-            resolved_listener_attachment_index: Default::default(),
             resolved_log_labels: None,
         },
         status: None,
     });
     let gateway = GatewayTlsEntry::for_test(
-        ResolvedListenerAttachment {
+        RouteListenerAttachment {
             gateway_namespace: "default".to_string(),
             gateway_name: "winner".to_string(),
             listener_name: "https".to_string(),
             listener_key,
-            gateway_proof,
         },
         FrontendMtlsOutcome::StrictEffective,
     );
@@ -208,44 +195,129 @@ fn overlay_fixture(attached_gateway: &str, client_auth: bool) -> (Arc<EdgionTls>
 }
 
 #[test]
-fn gateway_overlay_requires_exact_attachment_and_rejects_dual_client_auth() {
-    let (exact, gateway) = overlay_fixture("winner", false);
-    assert!(
-        select_gateway_edgion_tls_overlay(Some(uncompiled(exact.clone())), &gateway)
-            .unwrap()
-            .is_none()
-    );
-    exact.spec.warm_listener_attachment_index();
-    assert!(
-        select_gateway_edgion_tls_overlay(Some(uncompiled(exact.clone())), &gateway)
-            .unwrap()
-            .is_some()
-    );
+fn frontend_tls_reuses_edgion_certificate_when_gateway_is_republished() {
+    use crate::runtime::matching::tls::GatewayTlsMatcher;
+    use crate::tls::store::TlsStore;
+    use std::collections::HashMap;
 
-    let (mismatch, _) = overlay_fixture("other", false);
-    mismatch.spec.warm_listener_attachment_index();
-    assert!(select_gateway_edgion_tls_overlay(Some(uncompiled(mismatch)), &gateway)
+    let cert = rcgen::generate_simple_self_signed(vec!["example.com".into()]).unwrap();
+    let mut tls = edgion_tls_identity(cert.cert.pem(), cert.signing_key.serialize_pem());
+    Arc::make_mut(&mut tls)
+        .spec
+        .resolved_listener_attachments
+        .as_mut()
+        .unwrap()[0]
+        .attachment
+        .gateway_namespace = "infra".into();
+    let listener_key = tls.spec.resolved_listeners.as_ref().unwrap()[0].clone();
+    let certificates = TlsStore::new();
+    certificates.replace_all_tls(HashMap::from([("default/tls".into(), tls.clone())]));
+    let initial = certificates.snapshot();
+
+    let mut gateway: edgion_resources::Gateway = crate::test_current_status::from_value(serde_json::json!({
+        "metadata": {"namespace": "infra", "name": "winner"},
+        "spec": {"gatewayClassName": "test", "listeners": [{
+            "name": "https", "protocol": "HTTPS", "port": 443, "hostname": "example.com",
+            "allowedRoutes": {"namespaces":{"from":"All"}},
+            "tls": {
+                "frontendMatcherEligibility": "RequireExactEdgionTlsCertificate",
+                "frontendValidation": {
+                    "mode": "AllowInsecureFallback",
+                    "caCertificateRefs": [{"group": "", "kind": "Secret", "name": "ca"}]
+                }
+            }
+        }]}
+    }))
+    .unwrap();
+    let gateways = GatewayTlsMatcher::new();
+    for generation in [1, 2] {
+        gateway.metadata.generation = Some(generation);
+        gateways.rebuild_from_gateways(std::slice::from_ref(&gateway));
+        let entry = gateways.match_sni(&listener_key, "example.com").unwrap();
+        assert_eq!(entry.frontend_mtls, FrontendMtlsOutcome::InsecureFallback);
+        assert!(select_gateway_edgion_tls_overlay(&initial, &entry, "example.com")
+            .unwrap()
+            .is_some());
+    }
+    let check = |snapshot: &crate::tls::store::cert_matcher::TlsCertMatcherSnapshot, expected| {
+        let current = gateways.snapshot();
+        let entry = current.match_sni(&listener_key, "example.com").unwrap();
+        assert_eq!(
+            select_gateway_edgion_tls_overlay(snapshot, &entry, "example.com")
+                .unwrap()
+                .is_some(),
+            expected
+        );
+        assert_eq!(
+            snapshot
+                .match_eligible_sni(&listener_key, "example.com", |ns, grant| current
+                    .listener_is_eligible(ns, grant))
+                .is_some(),
+            expected
+        );
+    };
+    // Owner in default, listener in infra: a delayed TLS publication cannot
+    // continue using All after the live listener switches to the default Same.
+    gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = None;
+    gateways.rebuild_from_gateways(std::slice::from_ref(&gateway));
+    check(&initial, false);
+    let selector = |value| {
+        serde_json::from_value(serde_json::json!({
+            "namespaces": {"from":"Selector", "selector":{"matchLabels":{"team":value}}}
+        }))
+        .unwrap()
+    };
+    let select_a = selector("a");
+    let select_b = selector("b");
+    let publish_tls = |policy| {
+        let mut updated = (*tls).clone();
+        updated.spec.resolved_listener_attachments.as_mut().unwrap()[0].policy_digest =
+            edgion_resources::resources::gateway::ListenerPolicyDigest::for_namespace_selector(Some(policy));
+        certificates.replace_all_tls(HashMap::from([("default/tls".into(), Arc::new(updated))]));
+        certificates.snapshot()
+    };
+    let tls_a = publish_tls(&select_a);
+    check(&tls_a, false);
+    gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = Some(select_a.clone());
+    gateways.rebuild_from_gateways(std::slice::from_ref(&gateway));
+    check(&initial, false);
+    check(&tls_a, true);
+    let mut kinds_only = select_a.clone();
+    kinds_only.kinds = Some(vec![edgion_resources::resources::gateway::RouteGroupKind {
+        group: None,
+        kind: "HTTPRoute".into(),
+    }]);
+    gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = Some(kinds_only);
+    gateways.rebuild_from_gateways(std::slice::from_ref(&gateway));
+    check(&tls_a, true);
+    let tls_b = publish_tls(&select_b);
+    check(&tls_b, false);
+    gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = Some(select_b);
+    gateways.rebuild_from_gateways(std::slice::from_ref(&gateway));
+    check(&tls_a, false);
+    check(&tls_b, true);
+    let mut missing_selector = selector("b");
+    missing_selector.namespaces.as_mut().unwrap().selector = None;
+    gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = Some(missing_selector);
+    gateways.rebuild_from_gateways(std::slice::from_ref(&gateway));
+    check(&initial, false);
+    check(&tls_b, false);
+    gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = Some(selector("b"));
+    gateway.spec.listeners.as_mut().unwrap()[0].name = "replacement".into();
+    gateway
+        .spec
+        .current_status
+        .as_mut()
+        .unwrap()
+        .listeners
+        .as_mut()
+        .unwrap()[0]
+        .name = "replacement".into();
+    gateways.rebuild_from_gateways(&[gateway]);
+    let replacement = gateways.match_sni(&listener_key, "example.com").unwrap();
+    assert!(select_gateway_edgion_tls_overlay(&tls_b, &replacement, "example.com")
         .unwrap()
         .is_none());
-
-    let (conflict, _) = overlay_fixture("winner", true);
-    conflict.spec.warm_listener_attachment_index();
-    assert!(select_gateway_edgion_tls_overlay(Some(uncompiled(conflict)), &gateway).is_err());
-
-    let mut stale_value = exact.as_ref().clone();
-    stale_value.spec.resolved_listener_attachments.as_mut().unwrap()[0]
-        .gateway_proof
-        .epoch = "stale-resource-version".to_string();
-    let stale = Arc::new(stale_value);
-    stale.spec.warm_listener_attachment_index();
-    assert!(select_gateway_edgion_tls_overlay(Some(uncompiled(stale)), &gateway)
-        .unwrap()
-        .is_none());
-
-    let selected = select_gateway_edgion_tls_overlay(Some(uncompiled(exact.clone())), &gateway)
-        .unwrap()
-        .unwrap();
-    assert!(Arc::ptr_eq(&selected.tls, &exact));
 }
 
 #[test]
@@ -300,8 +372,14 @@ fn published_regex_san_preserves_attachment_and_rejects_dual_client_auth() {
             _ => unreachable!(),
         }
         assert!(store.get_validation_status("default/tls").unwrap().is_valid);
-        let published = store
-            .snapshot()
+        let snapshot = store.snapshot();
+        let mut other = gateway.attachment.clone();
+        other.gateway_name = "other".into();
+        assert!(snapshot.match_attachment_sni(&other, "example.com").is_none());
+        other = gateway.attachment.clone();
+        other.listener_key = ListenerKey::new("127.0.0.1:443".parse().unwrap(), "HTTPS");
+        assert!(snapshot.match_attachment_sni(&other, "example.com").is_none());
+        let published = snapshot
             .match_attachment_sni(&gateway.attachment, "example.com")
             .expect("valid published certificate must match its exact attachment");
         let san = &published
@@ -314,9 +392,8 @@ fn published_regex_san_preserves_attachment_and_rejects_dual_client_auth() {
             .as_ref()
             .unwrap()[0];
         assert!(san.compiled.is_some(), "SAN must compile during {phase}");
-        // Do not manually warm the candidate: publication owns this cache.
         assert!(
-            select_gateway_edgion_tls_overlay(Some(published), &gateway).is_err(),
+            select_gateway_edgion_tls_overlay(&snapshot, &gateway, "example.com").is_err(),
             "dual client-auth must reject after {phase} publication"
         );
     }
@@ -1089,10 +1166,7 @@ fn selected_policy_negotiates_native_edgion_and_overlay_with_pinned_generation()
                     gateway.refresh_session_context_for_test(None);
                     let gateway = Arc::new(gateway);
                     if source == "overlay" {
-                        identity.tls.spec.warm_listener_attachment_index();
-                        selected.gateway_edgion_tls_overlay =
-                            select_gateway_edgion_tls_overlay(Some(identity), &gateway).unwrap();
-                        assert!(selected.gateway_edgion_tls_overlay.is_some());
+                        selected.gateway_edgion_tls_overlay = Some(identity);
                     }
                     selected.matched_gateway_tls = Some(gateway);
                 }

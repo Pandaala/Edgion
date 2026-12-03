@@ -78,7 +78,6 @@ fn make_gateway(listener_name: &str, conditions: Vec<Condition>) -> Gateway {
             infrastructure: None,
             default_scope: None,
             resolved_inbound_proxy_protocol: Default::default(),
-            resolved_attachment_proof: None,
         },
         status: Some(GatewayStatus {
             addresses: None,
@@ -228,7 +227,6 @@ fn test_not_programmed_no_status() {
             infrastructure: None,
             default_scope: None,
             resolved_inbound_proxy_protocol: Default::default(),
-            resolved_attachment_proof: None,
         },
         status: None,
     };
@@ -350,28 +348,6 @@ fn flat_and_index_share_the_same_gateway_info() {
     assert!(Arc::ptr_eq(&flat[0], &indexed.info));
     assert_eq!(flat[0].gateway_key(), "default/test-gw");
     assert_eq!(flat[0].gateway_key().as_ptr(), indexed.info.gateway_key().as_ptr());
-}
-
-#[test]
-fn index_carries_the_gateway_attachment_proof_from_the_same_snapshot() {
-    let store = ListenerGatewayInfoStore::new();
-    let mut gateway = make_gateway(
-        "https",
-        vec![make_condition("Accepted", "True"), make_condition("Programmed", "True")],
-    );
-    let proof = GatewayAttachmentProof {
-        instance: "controller-a".to_string(),
-        generation: 7,
-        epoch: "epoch-a".to_string(),
-        attachment_digest: "a".repeat(64),
-    };
-    gateway.spec.resolved_attachment_proof = Some(proof.clone());
-    store.rebuild(&[gateway]);
-
-    let key = ListenerKey::new("0.0.0.0:443".parse().unwrap(), "HTTPS");
-    let index = store.get_index(&key);
-    let entry = index.get("default/test-gw", "https").unwrap();
-    assert_eq!(entry.gateway_proof.as_ref(), Some(&proof));
 }
 
 #[test]
@@ -549,7 +525,6 @@ fn specificity_entry(gateway: &str, listener: &str, hostname: Option<&str>) -> (
     let entry = ListenerEntry {
         port: 443,
         info: Arc::clone(&info),
-        gateway_proof: None,
         hostname: hostname.map(str::to_string),
         allowed_routes: None,
     };

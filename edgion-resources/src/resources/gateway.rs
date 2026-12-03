@@ -13,7 +13,7 @@ use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::common::Condition;
+use super::common::{Condition, RouteListenerAttachment};
 use super::proxy_protocol::ResolvedInboundProxyProtocol;
 use super::refs::ReferenceError;
 
@@ -23,28 +23,40 @@ pub const MAX_GATEWAY_LISTENERS: usize = 64;
 pub const MAX_GATEWAY_FRONTEND_PER_PORT: usize = 64;
 
 /// One logical listener that accepted a Gateway parent reference.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteListenerGrant {
-    pub gateway_namespace: String,
-    pub gateway_name: String,
-    pub listener_name: String,
-    pub listener_key: crate::ListenerKey,
-    /// A missing proof never authorizes dispatch, including for default policies.
+    #[serde(flatten)]
+    pub attachment: RouteListenerAttachment,
+    /// HTTP/gRPC route dispatch binds the entire allowedRoutes policy. EdgionTls
+    /// needs a policy digest only for a Controller-evaluated Namespace selector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_digest: Option<ListenerPolicyDigest>,
 }
 
 /// SHA-256 of the listener namespace/kind policy, encoded as 64 hex digits on the wire.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct ListenerPolicyDigest([u8; 32]);
 
 impl ListenerPolicyDigest {
     pub fn from_policy(policy: Option<&AllowedRoutes>) -> Option<Self> {
+        Self::from_value(serde_json::to_value(policy).ok()?)
+    }
+
+    /// EdgionTls resolves Namespace selectors in the Controller. A change to
+    /// unrelated listener settings does not invalidate that selection.
+    pub fn for_namespace_selector(policy: Option<&AllowedRoutes>) -> Option<Self> {
+        let namespaces = policy?.namespaces.as_ref()?;
+        if namespaces.from.as_deref() != Some("Selector") {
+            return None;
+        }
+        Self::from_value(namespaces.selector.clone()?)
+    }
+
+    fn from_value(mut value: serde_json::Value) -> Option<Self> {
         use sha2::{Digest, Sha256};
 
-        let mut value = serde_json::to_value(policy).ok()?;
         value.sort_all_objects();
         let mut hash = Sha256::new();
         serde_json::to_writer(&mut hash, &value).ok()?;
@@ -119,10 +131,6 @@ pub struct GatewaySpec {
     #[serde(default)]
     #[schemars(skip)]
     pub resolved_inbound_proxy_protocol: ResolvedInboundProxyProtocol,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    pub resolved_attachment_proof: Option<super::edgion_tls::GatewayAttachmentProof>,
 }
 
 /// Standard v1beta1 Gateway source. Shared nested types preserve the complete
@@ -168,24 +176,10 @@ impl From<GatewayBeta> for Gateway {
                 infrastructure: beta.spec.infrastructure,
                 default_scope: beta.spec.default_scope,
                 resolved_inbound_proxy_protocol: ResolvedInboundProxyProtocol::default(),
-                resolved_attachment_proof: None,
             },
             status: beta.status,
         }
     }
-}
-
-pub fn gateway_attachment_proof(gateway: &Gateway) -> super::edgion_tls::GatewayAttachmentProof {
-    gateway
-        .spec
-        .resolved_attachment_proof
-        .clone()
-        .unwrap_or_else(|| super::edgion_tls::GatewayAttachmentProof {
-            instance: "unresolved".to_string(),
-            generation: -1,
-            epoch: "unresolved".to_string(),
-            attachment_digest: "unresolved".to_string(),
-        })
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]

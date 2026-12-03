@@ -6,8 +6,7 @@
 use super::common::Condition;
 
 crate::redact::impl_redacted_debug!(ActiveHttpChallenge);
-use super::common::{ParentReference, SecretObjectReference};
-use super::edgion_tls::ResolvedListenerAttachment;
+use super::common::{ParentReference, RouteListenerAttachment, SecretObjectReference};
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -252,7 +251,7 @@ pub struct EdgionAcmeSpec {
     /// is recomputed on every reconcile and is never operator-authored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
-    pub resolved_listener_attachments: Option<Vec<ResolvedListenerAttachment>>,
+    pub resolved_listener_attachments: Option<Vec<RouteListenerAttachment>>,
 
     /// Per-reconcile Controller notification intent, consumed after cache publication.
     /// Never accepted from input or included in the CRD/conf-sync schema.

@@ -29,7 +29,7 @@ EdgionTls is Edgion's custom-extension resource that provides richer TLS certifi
 2. **Clear stale references**: clear records for this EdgionTls in SecretRefManager
 3. **Resolve server-side certificate Secret**: borrow `EdgionTlsRefs::server`, register valid pending dependencies, authorize through canonical bound acquisition before local-store reads, and populate the scrubbed transport slot
 4. **Resolve CA certificate Secret (mTLS)**: if `spec.client_auth.ca_secret_ref` is configured, similarly register and resolve the CA Secret, populating `client_auth.ca_secret`
-5. **Capture listener attachment identity**: each resolved listener carries Gateway namespace/name, listener section name, `ListenerKey`, and the exact resolved Gateway proof in `resolved_listener_attachments`. The Gateway TLS callback requires an exact same-generation identity match before an EdgionTls certificate may overlay a standard Gateway frontend-validation winner.
+5. **Capture listener attachment identity**: `resolved_listener_attachments` holds `RouteListenerGrant` records with Gateway namespace/name, listener section name and `ListenerKey`. The Gateway checks the current allowed namespace on certificate selection. Only explicit namespace selectors need a digest of the selector evaluated by the Controller. The Gateway TLS callback requires an exact listener identity match before an EdgionTls certificate may overlay a standard Gateway frontend-validation winner.
 6. **Resolve resolved_listeners**: resolve `Vec<ListenerKey>` from parentRef; at most 2,048 resolved attachments are admitted, bounding the cold attachment×host index to 32,768 entries.
 
 ### publication barrier
@@ -78,6 +78,6 @@ Common certificate admission proves the server pair before parsing. Cold Gateway
 identity compilation repeats that proof for direct callers; cold mTLS compilation
 proves the present CA pair independently after its Terminate early return. No
 wire field, new parser or handshake-time reference check is added. Server failure
-and absent required CA reference follow whole-generation LKG; valid server and successful remaining `validate_cert` checks with
+and absent required CA reference retain the previous certificate and client-auth policy only on still-authorized listeners; valid server and successful remaining `validate_cert` checks with
 present invalid/unresolved CA publish a failing current trust generation. See
 `skills/04-review/tls/intentional-design/last-known-good-follows-resource-key.md`.

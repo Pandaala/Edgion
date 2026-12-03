@@ -41,7 +41,7 @@ Gateway refresh must preserve these associations too. `GatewayRouteIndex`
 compares records containing each listener's name, optional hostname, resolved
 physical key, raw port/protocol and allowedRoutes. Independently sorted hostname
 and port arrays miss renames and hostname exchanges, leaving exact TLS parents
-stale. Records exclude metadata, status, proof epochs and TLS credentials.
+stale. Listener eligibility also governs HTTP-01 selection. TLS credential bytes and status timestamps do not identify attachments.
 The Gateway handler detects changes and requeues dependents in `after_publish`,
 after readers can observe the new cache value. `after_unpublish` clears the
 record and requeues dependents before recreation; dependency edges remain.

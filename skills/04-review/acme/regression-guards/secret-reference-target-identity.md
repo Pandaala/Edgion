@@ -98,7 +98,7 @@ Valid account references retain their existing ReferenceGrant check and
 does not establish EAB authorization parity, change account data syntax,
 or prove a credential disclosure or cross-namespace bypass. It also does not
 change Gateway token serving: active challenge status remains governed by the
-existing listener-proof and expiry rules, while the Controller denies new work.
+selected HTTP listener, domain and expiry rules, while the Controller denies new work.
 The shared custom core alias does not override these strict ACME fields. Generated
 certificate Secret and auto-EdgionTls outputs now have a separate finite checked
 view of the actual attempt owner. Both active identities are preflighted before

@@ -292,12 +292,15 @@ async fn check_attached_count<R>(
             .iter()
             .any(|c| c.type_ == "Accepted" && c.status == accepted));
         assert_eq!(
-            grants.iter().map(|g| g.listener_name.as_str()).collect::<Vec<_>>(),
+            grants
+                .iter()
+                .map(|g| g.attachment.listener_name.as_str())
+                .collect::<Vec<_>>(),
             names
         );
         assert!(grants
             .iter()
-            .all(|g| g.policy_digest.is_some() && g.listener_key.0 == "0.0.0.0:8080/HTTP"));
+            .all(|g| g.policy_digest.is_some() && g.attachment.listener_key.0 == "0.0.0.0:8080/HTTP"));
         let listeners = gateways.get(GATEWAY).unwrap().status.unwrap().listeners.unwrap();
         assert_eq!(
             listeners
@@ -612,7 +615,10 @@ async fn equivalent_gateway_parents_use_one_evaluation_per_route() {
                 accepted
             );
             assert_eq!(
-                grants.iter().map(|g| g.listener_name.as_str()).collect::<Vec<_>>(),
+                grants
+                    .iter()
+                    .map(|g| g.attachment.listener_name.as_str())
+                    .collect::<Vec<_>>(),
                 if count == 1 { vec!["web"] } else { vec![] }
             );
             assert_eq!(runtime.attached_route_tracker.count_for_listener(GATEWAY, "web"), count);
@@ -705,7 +711,7 @@ async fn route_grants_share_namespace_labels_across_parents_and_refresh_on_next_
                 };
                 let actual: Vec<_> = grants
                     .iter()
-                    .map(|g| (g.gateway_name.as_str(), g.listener_name.as_str()))
+                    .map(|g| (g.attachment.gateway_name.as_str(), g.attachment.listener_name.as_str()))
                     .collect();
                 let expected: Vec<_> = expected
                     .into_iter()
@@ -1037,34 +1043,14 @@ async fn listener_identity_refreshes_after_publish_and_unpublish() {
         [("named".into(), "0.0.0.0:8443/TLS".into(), vec!["b.example.com".into()])]
     );
 
-    let epoch = fixture
-        .gateways
-        .get(GATEWAY)
-        .unwrap()
-        .spec
-        .resolved_attachment_proof
-        .unwrap()
-        .epoch
-        .clone();
     let count = fixture.route_requeues();
     gateway.metadata.generation = Some(2);
     gateway.metadata.resource_version = Some("99".into());
     fixture.process_gateway(Some(gateway.clone()), true).await;
-    assert_ne!(
-        fixture
-            .gateways
-            .get(GATEWAY)
-            .unwrap()
-            .spec
-            .resolved_attachment_proof
-            .unwrap()
-            .epoch,
-        epoch
-    );
     assert_eq!(
         fixture.route_requeues(),
         count,
-        "metadata/status/proof must not schedule TLSRoute"
+        "metadata/status updates must not schedule TLSRoute"
     );
 
     fixture.update(None, true).await;

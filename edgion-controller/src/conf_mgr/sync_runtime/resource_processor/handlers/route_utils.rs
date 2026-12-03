@@ -18,8 +18,8 @@ use crate::conf_mgr::ControllerRuntime;
 use edgion_algo::matcher::radix_hostname::RadixHostnamePatternRef;
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
 use edgion_resources::prelude_resources::{EdgionPlugins, Gateway};
+use edgion_resources::resources::common::RouteListenerAttachment;
 use edgion_resources::resources::common::{ParentReference, RefDenied};
-use edgion_resources::resources::edgion_tls::ResolvedListenerAttachment;
 use edgion_resources::resources::gateway::{AllowedRoutes, Listener, ListenerPolicyDigest, RouteListenerGrant};
 use edgion_resources::resources::http_route::RouteParentStatus;
 use edgion_resources::resources::refs::route_fields::{RouteExtensionField, RouteExtensionLookup, RouteFilterSlot};
@@ -47,19 +47,17 @@ pub(crate) enum AcmeGatewayRefError {
     NoMatchingListener,
     NoHttpListener,
     TooManyListeners,
-    UnresolvedGateway,
 }
 
 /// Resolve an EdgionAcme `gatewayRef` to Controller-owned HTTP listeners.
 ///
 /// Unlike Route attachment resolution, this deliberately ignores
 /// `allowedRoutes`, Route kinds, and Route hostname intersection. EdgionAcme is
-/// not a Route. Only the projected Gateway cache is authoritative here: raw
-/// Gateways have no resolved attachment proof and cannot mint serving rights.
+/// not a Route. Only a published Gateway can supply a serving attachment.
 pub(crate) fn resolve_acme_listener_attachments(
     acme: &edgion_resources::EdgionAcme,
     runtime: &ControllerRuntime,
-) -> Result<Vec<ResolvedListenerAttachment>, AcmeGatewayRefError> {
+) -> Result<Vec<RouteListenerAttachment>, AcmeGatewayRefError> {
     let edgion_resources::resources::edgion_acme::AcmeChallenge::Http01 { gateway_ref } = &acme.spec.challenge;
     let parent = gateway_ref.canonical_identity(acme.metadata.namespace.as_deref());
     if !parent.is_gateway() {
@@ -93,11 +91,6 @@ pub(crate) fn resolve_acme_listener_attachments(
             name: parent.name.to_string(),
         }
     })?;
-    let proof = edgion_resources::resources::gateway::gateway_attachment_proof(&gateway);
-    if !proof.is_resolved() {
-        return Err(AcmeGatewayRefError::UnresolvedGateway);
-    }
-
     let listeners = gateway.spec.listeners.as_deref().unwrap_or_default();
     if listeners.len() > edgion_resources::resources::gateway::MAX_GATEWAY_LISTENERS {
         return Err(AcmeGatewayRefError::TooManyListeners);
@@ -123,12 +116,11 @@ pub(crate) fn resolve_acme_listener_attachments(
     let mut attachments: Vec<_> = selected
         .into_iter()
         .filter(|listener| listener.protocol == "HTTP")
-        .map(|listener| ResolvedListenerAttachment {
+        .map(|listener| RouteListenerAttachment {
             gateway_namespace: gateway_namespace.to_string(),
             gateway_name: parent.name.to_string(),
             listener_name: listener.name.clone(),
             listener_key: ListenerKey::new(resolve_listener_addr(&gateway, listener.port), &listener.protocol),
-            gateway_proof: proof.clone(),
         })
         .collect();
     if attachments.is_empty() {
@@ -137,14 +129,7 @@ pub(crate) fn resolve_acme_listener_attachments(
     if attachments.len() > edgion_resources::resources::edgion_acme::MAX_ACME_RESOLVED_ATTACHMENTS {
         return Err(AcmeGatewayRefError::TooManyListeners);
     }
-    attachments.sort_by(|a, b| {
-        (&a.gateway_namespace, &a.gateway_name, &a.listener_name, &a.listener_key).cmp(&(
-            &b.gateway_namespace,
-            &b.gateway_name,
-            &b.listener_name,
-            &b.listener_key,
-        ))
-    });
+    attachments.sort();
     attachments.dedup();
     Ok(attachments)
 }
@@ -335,25 +320,6 @@ impl<'a> RouteNamespace<'a> {
             labels: OnceCell::new(),
         }
     }
-}
-
-/// Check if a listener's namespace policy allows a route from the given namespace.
-///
-/// Per Gateway API spec, the default (no AllowedRoutes or no namespaces field)
-/// is "Same" — only routes from the same namespace as the Gateway are allowed.
-pub fn listener_allows_route_namespace(
-    allowed_routes: &Option<AllowedRoutes>,
-    route_ns: &str,
-    gateway_ns: &str,
-    runtime: &ControllerRuntime,
-) -> bool {
-    namespace_allowed_by_policy(
-        allowed_routes,
-        &RouteNamespace::new(route_ns),
-        gateway_ns,
-        runtime,
-        false,
-    )
 }
 
 fn namespace_allowed_by_policy(
@@ -606,10 +572,15 @@ pub(super) fn route_parent_grants(
                     return;
                 };
                 grants.push(RouteListenerGrant {
-                    gateway_namespace: parent_ns.to_owned(),
-                    gateway_name: parent_ref.name.clone(),
-                    listener_name: listener.name.clone(),
-                    listener_key: ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol),
+                    attachment: RouteListenerAttachment {
+                        gateway_namespace: parent_ns.to_owned(),
+                        gateway_name: parent_ref.name.clone(),
+                        listener_name: listener.name.clone(),
+                        listener_key: ListenerKey::new(
+                            resolve_listener_addr(gateway, listener.port),
+                            &listener.protocol,
+                        ),
+                    },
                     policy_digest: Some(policy_digest),
                 });
             }
@@ -623,12 +594,15 @@ pub(super) fn listener_keys_for_grants(grants: &mut Vec<RouteListenerGrant>) -> 
     let mut seen = HashSet::new();
     grants.retain(|grant| {
         seen.insert((
-            grant.gateway_namespace.clone(),
-            grant.gateway_name.clone(),
-            grant.listener_name.clone(),
+            grant.attachment.gateway_namespace.clone(),
+            grant.attachment.gateway_name.clone(),
+            grant.attachment.listener_name.clone(),
         ))
     });
-    let mut keys: Vec<_> = grants.iter().map(|grant| grant.listener_key.clone()).collect();
+    let mut keys: Vec<_> = grants
+        .iter()
+        .map(|grant| grant.attachment.listener_key.clone())
+        .collect();
     keys.sort_unstable();
     keys.dedup();
     (!keys.is_empty()).then_some(keys)
@@ -884,34 +858,42 @@ pub fn lookup_gateway(namespace: &str, name: &str, runtime: &ControllerRuntime) 
     processor.get_raw_any(&key)?.downcast::<Gateway>().ok()
 }
 
-/// Preserve Gateway ownership alongside the local listener key for TCP/UDP
-/// route projection into a dedicated data-plane process.
+/// Resolve the logical Gateway and listener selected by each parent reference.
 pub fn resolve_route_listener_attachments(
     parent_refs: &[ParentReference],
     route_namespace: &str,
+    kind: ResourceKind,
     runtime: &ControllerRuntime,
-) -> Vec<edgion_resources::resources::common::RouteListenerAttachment> {
-    use edgion_resources::resources::common::RouteListenerAttachment;
-    let (_, attachments) = resolve_listeners_inner(
+) -> Vec<RouteListenerAttachment> {
+    let mut attachments = resolve_parent_listeners(parent_refs, route_namespace, kind, runtime, |_, attachment| {
+        Some(attachment)
+    });
+    attachments.sort();
+    attachments.dedup();
+    attachments
+}
+
+/// Resolve the namespace authorization attached to an EdgionTls server certificate.
+pub fn resolve_edgion_tls_grants(
+    parent_refs: &[ParentReference],
+    namespace: &str,
+    runtime: &ControllerRuntime,
+) -> Vec<RouteListenerGrant> {
+    let mut grants = resolve_parent_listeners(
         parent_refs,
-        route_namespace,
-        Some(route_namespace),
+        namespace,
+        ResourceKind::EdgionTls,
         runtime,
-        None,
-        false,
+        |listener, attachment| {
+            Some(RouteListenerGrant {
+                attachment,
+                policy_digest: ListenerPolicyDigest::for_namespace_selector(listener.allowed_routes.as_ref()),
+            })
+        },
     );
-    let mut result: Vec<RouteListenerAttachment> = attachments
-        .into_iter()
-        .map(|attachment| RouteListenerAttachment {
-            gateway_namespace: attachment.gateway_namespace,
-            gateway_name: attachment.gateway_name,
-            listener_name: attachment.listener_name,
-            listener_key: attachment.listener_key,
-        })
-        .collect();
-    result.sort();
-    result.dedup();
-    result
+    grants.sort_unstable_by(|left, right| left.attachment.cmp(&right.attachment));
+    grants.dedup();
+    grants
 }
 
 /// Resolve TLSRoute hostnames independently for each exact listener attachment.
@@ -925,25 +907,22 @@ pub fn resolve_tls_listener_hostnames(
     if hostnames.is_empty() {
         return Vec::new();
     }
-    let (listener_hosts, attachments) =
-        resolve_listeners_inner(parent_refs, route_namespace, Some(route_namespace), runtime, None, true);
-    let mut resolved = Vec::new();
-    for (attachment, listener_host) in attachments.into_iter().zip(listener_hosts) {
-        if attachment.listener_key.protocol() != "TLS" {
-            continue;
-        }
-        let effective = compute_tls_hostnames(hostnames, listener_host.as_deref());
-        if effective.is_empty() {
-            continue;
-        }
-        resolved.push(ResolvedTlsListener {
-            listener_key: attachment.listener_key,
-            gateway_namespace: attachment.gateway_namespace,
-            gateway_name: attachment.gateway_name,
-            listener_name: attachment.listener_name,
-            hostnames: effective,
-        });
-    }
+    let mut resolved = resolve_parent_listeners(
+        parent_refs,
+        route_namespace,
+        ResourceKind::TLSRoute,
+        runtime,
+        |listener, attachment| {
+            let effective = compute_tls_hostnames(hostnames, listener.hostname.as_deref());
+            (!effective.is_empty()).then_some(ResolvedTlsListener {
+                listener_key: attachment.listener_key,
+                gateway_namespace: attachment.gateway_namespace,
+                gateway_name: attachment.gateway_name,
+                listener_name: attachment.listener_name,
+                hostnames: effective,
+            })
+        },
+    );
     resolved.sort_by(|a, b| {
         (&a.listener_key, &a.gateway_namespace, &a.gateway_name, &a.listener_name).cmp(&(
             &b.listener_key,
@@ -956,48 +935,15 @@ pub fn resolve_tls_listener_hostnames(
     resolved
 }
 
-/// Resolve complete Gateway listener attachment identities for EdgionTls.
-pub fn resolve_listener_attachments(
+fn resolve_parent_listeners<T>(
     parent_refs: &[ParentReference],
     route_namespace: &str,
-    fallback_namespace: Option<&str>,
+    kind: ResourceKind,
     runtime: &ControllerRuntime,
-) -> Vec<ResolvedListenerAttachment> {
-    let (_, mut attachments) = resolve_listeners_inner(
-        parent_refs,
-        route_namespace,
-        fallback_namespace,
-        runtime,
-        Some(edgion_resources::resources::edgion_tls::MAX_EDGION_TLS_RESOLVED_ATTACHMENTS),
-        false,
-    );
-    // Raw-store Gateways intentionally carry no controller instance proof.
-    // They remain usable for ordinary route status/listener-key resolution,
-    // but must never mint an EdgionTls overlay attachment. The Gateway
-    // on-change path requeues EdgionTls after the projected object is cached.
-    attachments.retain(|attachment| attachment.gateway_proof.is_resolved());
-    attachments.sort_by(|a, b| {
-        (&a.gateway_namespace, &a.gateway_name, &a.listener_name, &a.listener_key).cmp(&(
-            &b.gateway_namespace,
-            &b.gateway_name,
-            &b.listener_name,
-            &b.listener_key,
-        ))
-    });
-    attachments.dedup();
-    attachments
-}
-
-fn resolve_listeners_inner(
-    parent_refs: &[ParentReference],
-    route_namespace: &str,
-    fallback_namespace: Option<&str>,
-    runtime: &ControllerRuntime,
-    attachment_limit: Option<usize>,
-    tls_route: bool,
-) -> (Vec<Option<String>>, Vec<ResolvedListenerAttachment>) {
-    let mut listener_hostnames: Vec<Option<String>> = Vec::new();
-    let mut listener_attachments = Vec::new();
+    mut project: impl FnMut(&Listener, RouteListenerAttachment) -> Option<T>,
+) -> Vec<T> {
+    let namespace = RouteNamespace::new(route_namespace);
+    let mut resolved = Vec::new();
 
     for parent_ref in parent_refs {
         // Only Gateway parentRefs bind to listeners. Delegation parentRefs
@@ -1008,16 +954,11 @@ fn resolve_listeners_inner(
             continue;
         }
 
-        let gw_ns = parent_ref
-            .namespace
-            .as_deref()
-            .or(fallback_namespace)
-            .unwrap_or("default");
+        let gw_ns = parent_ref.namespace.as_deref().unwrap_or(route_namespace);
 
         let Some(gateway) = serving_gateway(gw_ns, &parent_ref.name, runtime).or_else(|| {
-            runtime
-                .status_identity()
-                .is_none()
+            // Only ordinary offline routes may resolve against an unpublished source.
+            (kind != ResourceKind::EdgionTls && runtime.status_identity().is_none())
                 .then(|| lookup_gateway(gw_ns, &parent_ref.name, runtime))
                 .flatten()
         }) else {
@@ -1060,23 +1001,23 @@ fn resolve_listeners_inner(
         );
 
         let mut collect = |l: &edgion_resources::resources::gateway::Listener| {
-            if tls_route && (l.protocol != "TLS" || !listener_supports_route_kind(l, "TLSRoute")) {
+            if kind == ResourceKind::TLSRoute && (l.protocol != "TLS" || !listener_supports_route_kind(l, "TLSRoute")) {
                 return;
             }
-            if attachment_limit.is_some_and(|limit| listener_attachments.len() > limit) {
+            if kind == ResourceKind::EdgionTls
+                && (!matches!(l.protocol.as_str(), "HTTPS" | "TLS")
+                    || resolved.len() > edgion_resources::resources::edgion_tls::MAX_EDGION_TLS_RESOLVED_ATTACHMENTS)
+            {
                 return;
             }
-            if listener_allows_route_namespace(&l.allowed_routes, route_namespace, gw_ns, runtime) {
-                let addr = resolve_listener_addr(&gateway, l.port);
-                let listener_key = ListenerKey::new(addr, &l.protocol);
-                listener_hostnames.push(l.hostname.clone());
-                listener_attachments.push(ResolvedListenerAttachment {
+            if namespace_allowed_by_policy(&l.allowed_routes, &namespace, gw_ns, runtime, false) {
+                let attachment = RouteListenerAttachment {
                     gateway_namespace: gw_ns.to_string(),
                     gateway_name: parent_ref.name.clone(),
                     listener_name: l.name.clone(),
-                    listener_key,
-                    gateway_proof: edgion_resources::resources::gateway::gateway_attachment_proof(&gateway),
-                });
+                    listener_key: ListenerKey::new(resolve_listener_addr(&gateway, l.port), &l.protocol),
+                };
+                resolved.extend(project(l, attachment));
             }
         };
 
@@ -1102,7 +1043,7 @@ fn resolve_listeners_inner(
         }
     }
 
-    (listener_hostnames, listener_attachments)
+    resolved
 }
 
 /// Project one TLS attachment; an unrestricted listener preserves the route names.

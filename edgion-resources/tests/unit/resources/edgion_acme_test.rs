@@ -1,5 +1,4 @@
 use super::*;
-use crate::resources::edgion_tls::GatewayAttachmentProof;
 
 #[test]
 fn test_http01_yaml_deserialization() {
@@ -263,17 +262,11 @@ spec:
 "#;
     let mut acme: EdgionAcme = yaml_serde::from_str(yaml).expect("test resource must deserialize");
     acme.spec.notify_after_publish = true;
-    acme.spec.resolved_listener_attachments = Some(vec![ResolvedListenerAttachment {
+    acme.spec.resolved_listener_attachments = Some(vec![RouteListenerAttachment {
         gateway_namespace: "default".to_string(),
         gateway_name: "gw".to_string(),
         listener_name: "http".to_string(),
         listener_key: crate::ListenerKey::new("0.0.0.0:80".parse().expect("test listener address must parse"), "HTTP"),
-        gateway_proof: GatewayAttachmentProof {
-            instance: "instance".to_string(),
-            generation: 1,
-            epoch: "1".to_string(),
-            attachment_digest: "a".repeat(64),
-        },
     }]);
     let encoded = serde_json::to_vec(&acme).expect("transport resource must serialize");
     let decoded: EdgionAcme = serde_json::from_slice(&encoded).expect("transport resource must deserialize");

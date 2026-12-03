@@ -172,7 +172,6 @@ impl ProcessorHandler<EdgionTls> for EdgionTlsHandler {
         tls.spec.secret = None;
         tls.spec.resolved_listeners = None;
         tls.spec.resolved_listener_attachments = None;
-        tls.spec.resolved_listener_attachment_index = Default::default();
         if let Some(client_auth) = tls.spec.client_auth.as_mut() {
             client_auth.ca_secret = None;
         }
@@ -252,21 +251,8 @@ impl ProcessorHandler<EdgionTls> for EdgionTlsHandler {
             auth.ca_secret = ca;
         }
 
-        // 3. Resolve listener keys from parentRefs for per-listener route isolation.
-        // Defensive filter: EdgionTls only makes sense on HTTPS/TLS listeners.
-        // A Gateway is not expected to mix TLS-capable and non-TLS listeners, but
-        // we keep this local check so the resolved spec stays clean even if upstream
-        // Gateway validation ever lets a mixed configuration through.
         if let Some(parent_refs) = &tls.spec.parent_refs {
-            let attachments: Vec<_> = super::route_utils::resolve_listener_attachments(
-                parent_refs,
-                resource_ns,
-                tls.metadata.namespace.as_deref(),
-                ctx.runtime(),
-            )
-            .into_iter()
-            .filter(|attachment| matches!(attachment.listener_key.protocol(), "HTTPS" | "TLS"))
-            .collect();
+            let attachments = super::route_utils::resolve_edgion_tls_grants(parent_refs, resource_ns, ctx.runtime());
             if attachments.len() > edgion_resources::resources::edgion_tls::MAX_EDGION_TLS_RESOLVED_ATTACHMENTS {
                 tracing::warn!(
                     edgion_tls = %resource_ref.key(),
@@ -278,7 +264,7 @@ impl ProcessorHandler<EdgionTls> for EdgionTlsHandler {
             }
             let mut listener_keys: Vec<_> = attachments
                 .iter()
-                .map(|attachment| attachment.listener_key.clone())
+                .map(|grant| grant.attachment.listener_key.clone())
                 .collect();
             listener_keys.sort_unstable();
             listener_keys.dedup();

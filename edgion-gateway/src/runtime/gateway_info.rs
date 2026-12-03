@@ -21,7 +21,7 @@ use std::fmt;
 /// Note: Listener configuration (hostname, allowedRoutes) is resolved through
 /// `ListenerGatewayInfoStore::GatewayInfoIndex`, which is rebuilt on every
 /// Gateway change to support hot-reload.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct GatewayInfo {
     /// Gateway namespace (None for cluster-scoped or default namespace)
     namespace: Option<String>,

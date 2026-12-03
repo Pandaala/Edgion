@@ -626,7 +626,7 @@ fn check_root_plugin_demand(change: ListenerChange) {
     let dispatches = |publisher: &PluginPublisher, policy, hostname: &str| {
         let grant = web_grant(Some(policy));
         let snapshot = publisher.snapshot();
-        let index = snapshot.listener_index(&grant.listener_key).unwrap();
+        let index = snapshot.listener_index(&grant.attachment.listener_key).unwrap();
         let compiled = CompiledListenerGrant {
             gateway_key: "apps/a".into(),
             grant_index: 0,
@@ -642,12 +642,12 @@ fn check_root_plugin_demand(change: ListenerChange) {
                 ("apps/b".into(), gateway("b", "a", 18080, None)),
             ]));
             let route_input = |grant: RouteListenerGrant, hostname: &str| {
-                let name = grant.gateway_name.clone();
+                let name = grant.attachment.gateway_name.clone();
                 let route = json!({
                     "kind": kind.as_str(), "metadata": {"namespace": "apps", "name": name},
                     "spec": {
                         "resolvedStatusController": "edgion.io/gateway-controller",
-                        "hostnames": [hostname], "parentRefs": [{"name": name}], "resolvedListeners": [grant.listener_key],
+                        "hostnames": [hostname], "parentRefs": [{"name": name}], "resolvedListeners": [grant.attachment.listener_key],
                         "resolvedListenerGrants": [grant], "rules": [{"filters": [plugins_extension_ref()]}]
                     }
                 });
@@ -662,7 +662,7 @@ fn check_root_plugin_demand(change: ListenerChange) {
             let mut routes = HashMap::from([("apps/a".into(), route_input(web_grant(Some(&old)), "a.example"))]);
             if shared {
                 let mut other = web_grant(None);
-                other.gateway_name = "b".into();
+                other.attachment.gateway_name = "b".into();
                 routes.insert("apps/b".into(), route_input(other, "shared.example"));
             }
             publisher.replace_routes(kind, routes);
@@ -1963,12 +1963,6 @@ fn same_listener_key_updates_complete_gateway_entry_and_reuses_unchanged_view() 
         "spec":{"gatewayClassName":"a","listeners":[{"name":"web","protocol":"HTTP","port":18080}]}
     }))
     .unwrap();
-    source.spec.resolved_attachment_proof = Some(edgion_resources::GatewayAttachmentProof {
-        instance: "controller-a".into(),
-        generation: 7,
-        epoch: "epoch-a".into(),
-        attachment_digest: "a".repeat(64),
-    });
     publisher.update_gateways(
         HashMap::from([("apps/a".into(), GatewayInput::from_gateway(&source))]),
         &HashSet::new(),
@@ -1980,7 +1974,6 @@ fn same_listener_key_updates_complete_gateway_entry_and_reuses_unchanged_view() 
     assert_eq!(entry.info.require_sni_host_match, Some(true));
     assert!(entry.info.metrics_test_type.is_some());
     assert!(entry.info.dns_resolver_candidate.is_some());
-    assert_ne!(entry.gateway_proof, old.gateway_proof);
     assert!(
         old.info.metrics_test_key.is_none(),
         "the captured index remains immutable"
@@ -1990,6 +1983,19 @@ fn same_listener_key_updates_complete_gateway_entry_and_reuses_unchanged_view() 
         &HashSet::new(),
     );
     assert!(Arc::ptr_eq(&after, &publisher.snapshot().http_listener(&key)));
+    source.metadata.annotations.as_mut().unwrap().insert(
+        edgion_resources::constants::annotations::edgion::DNS_LOOKUP_FAMILY.into(),
+        "ipv6Only".into(),
+    );
+    publisher.update_gateways(
+        HashMap::from([("apps/a".into(), GatewayInput::from_gateway(&source))]),
+        &HashSet::new(),
+    );
+    let family = publisher.snapshot().http_listener(&key);
+    assert_eq!(
+        family.index.get("apps/a", "web").unwrap().info.dns_lookup_family,
+        Some(Ok(edgion_resources::resources::common::DnsLookupFamily::Ipv6Only))
+    );
     source.spec.listeners.as_mut().unwrap()[0].port = 18081;
     publisher.replace_gateways(HashMap::from([("apps/a".into(), GatewayInput::from_gateway(&source))]));
     assert!(publisher.snapshot().http_listener(&key).index.is_empty());
