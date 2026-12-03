@@ -32,7 +32,12 @@ pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn expand(
     let owner_key = format!("{}:{}", resource_ref.kind_str(), resource_ref.resource_key());
     let count = ep.spec.request_plugins.as_ref().map_or(0, Vec::len);
     for index in 0..count {
-        if !ep.spec.request_plugins.as_ref().expect("current entry")[index].is_enabled() {
+        let entry = &mut ep.spec.request_plugins.as_mut().expect("current entry")[index];
+        if !entry.is_enabled() {
+            if let EdgionPlugin::RequestAccessPolicy(config) = &mut entry.plugin {
+                config.resolved_profiles = None;
+                config.resolution_warnings.clear();
+            }
             continue;
         }
         let Some(entry) = HttpConfigDataEntry::from_plugins(ep, index) else {
@@ -185,10 +190,7 @@ fn register_ref(field: &ConfigDataField<'_>, owner_key: &str, resource_ref: &Res
     }
 }
 
-pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn push_warning(
-    warnings: &mut Vec<String>,
-    warning: String,
-) {
+fn push_warning(warnings: &mut Vec<String>, warning: String) {
     if warnings.len() < MAX_RESOLUTION_WARNINGS {
         warnings.push(warning);
     }

@@ -248,11 +248,11 @@ async fn standalone_generation_default_target_live_updates_and_disabled_owner_po
         };
         assert!(matches!(
             pinned.stream_plugin_runtime.run(&context).await,
-            StreamPluginResult::Deny(_)
+            StreamPluginResult::DenyIpList(edgion_resources::diagnostic::IpListUnavailable::Missing)
         ));
         assert!(matches!(
             pinned.tls_route_plugin_runtime.run(&tls).await,
-            StreamPluginResult::Deny(_)
+            StreamPluginResult::DenyIpList(edgion_resources::diagnostic::IpListUnavailable::Missing)
         ));
         for (cidr, expected) in [("198.51.100.8/32", true), ("203.0.113.8/32", false)] {
             seed(name, cidr);

@@ -3,6 +3,7 @@ use super::MatchState;
 use crate::plugins::common::ip_acl::CompiledIpAcl;
 use crate::plugins::runtime::edgion_config_data::EdgionConfigDataSnapshot;
 use crate::plugins::runtime::PluginSession;
+use edgion_resources::diagnostic::IpListUnavailable;
 use edgion_resources::refs::condition_fields::{BoundIpAccess, IpExecutionRole, PreparedConditionReferences};
 use edgion_resources::refs::ip_list_fields::{BoundGeoIpAccess, PreparedIpListReferences};
 use edgion_resources::refs::{ReferenceError, ReferenceToken};
@@ -21,11 +22,6 @@ pub struct IpListReadKey {
     pub(crate) scope: IpReadScope,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IpListAvailability {
-    Available,
-    Unavailable,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileSelection {
     Selected(usize),
     Unavailable,
@@ -36,51 +32,87 @@ pub enum ProfileSelection {
 pub(crate) struct BoundIpPredicate {
     keys: Vec<IpListReadKey>,
     role: IpExecutionRole,
-    invalid: bool,
-    has_denied_scope: bool,
+    binding_error: Option<IpListUnavailable>,
 }
 impl BoundIpPredicate {
     fn new(keys: Vec<IpListReadKey>, role: IpExecutionRole, invalid: bool) -> Self {
-        let has_denied_scope = keys.iter().any(|key| key.scope == IpReadScope::Denied);
+        let binding_error = if invalid {
+            Some(IpListUnavailable::Invalid)
+        } else if role != IpExecutionRole::Partial && keys.iter().any(|key| key.scope == IpReadScope::Denied) {
+            Some(IpListUnavailable::Forbidden)
+        } else {
+            None
+        };
         Self {
             keys,
             role,
-            invalid,
-            has_denied_scope,
+            binding_error,
         }
     }
     pub(crate) fn required(&self) -> bool {
         self.role == IpExecutionRole::Required
     }
-    fn available_by(&self, mut read: impl FnMut(&IpListReadKey) -> IpListAvailability) -> bool {
-        !self.invalid
-            && !self.has_denied_scope
-            && self.keys.iter().all(|key| read(key) == IpListAvailability::Available)
+    fn check_by(
+        &self,
+        mut read: impl FnMut(&IpListReadKey) -> Result<(), IpListUnavailable>,
+    ) -> Result<(), IpListUnavailable> {
+        if let Some(reason) = self.binding_error {
+            return Err(reason);
+        }
+        self.keys.iter().try_for_each(&mut read)
     }
-    pub(crate) fn available(&self, session: &dyn PluginSession) -> bool {
-        self.available_by(|key| session.ip_list_availability(key))
+    pub(crate) fn check(&self, session: &dyn PluginSession) -> Result<(), IpListUnavailable> {
+        self.check_by(|key| session.ip_list_matches(key, None).map(|_| ()))
     }
-    pub(crate) fn available_in(&self, view: &EdgionConfigDataSnapshot) -> bool {
-        self.available_by(|key| view.ip_list_availability(key))
-    }
-    fn contains_by(&self, ip: IpAddr, mut read: impl FnMut(&IpListReadKey, IpAddr) -> Option<bool>) -> bool {
-        self.keys.iter().any(|key| read(key, ip) == Some(true))
+    pub(crate) fn check_in(&self, view: &EdgionConfigDataSnapshot) -> Result<(), IpListUnavailable> {
+        self.check_by(|key| view.ip_list(key).map(|_| ()))
     }
     pub(crate) fn contains(&self, session: &dyn PluginSession, ip: IpAddr) -> bool {
-        self.contains_by(ip, |key, ip| session.ip_list_contains(key, ip))
+        self.keys
+            .iter()
+            .any(|key| session.ip_list_matches(key, Some(ip)) == Ok(true))
     }
     pub(crate) fn contains_in(&self, view: &EdgionConfigDataSnapshot, ip: IpAddr) -> bool {
-        self.contains_by(ip, |key, ip| view.ip_list_contains(key, ip))
+        self.keys
+            .iter()
+            .any(|key| view.ip_list(key).is_ok_and(|matcher| matcher.contains(&ip)))
     }
     pub(crate) fn evaluate(&self, session: &dyn PluginSession, ip: Option<IpAddr>, negate: bool) -> MatchState {
-        if self.invalid {
-            return MatchState::Unresolved;
-        }
-        let partial = self.role == IpExecutionRole::Partial;
-        if !partial && !self.available(session) {
-            return MatchState::Unresolved;
-        }
-        let matched = ip.is_some_and(|ip| self.contains(session, ip));
+        let matched = if self.role == IpExecutionRole::Partial {
+            if let Some(reason) = self.binding_error {
+                return MatchState::Unresolved(Some(reason));
+            }
+            let mut first_error = None;
+            let matched = ip.is_some_and(|ip| {
+                self.keys
+                    .iter()
+                    .any(|key| match session.ip_list_matches(key, Some(ip)) {
+                        Ok(matched) => matched,
+                        Err(reason) => {
+                            first_error.get_or_insert(reason);
+                            false
+                        }
+                    })
+            });
+            if !matched && !negate {
+                if let Some(reason) = first_error {
+                    return MatchState::IncompleteMiss(reason);
+                }
+            }
+            matched
+        } else {
+            let mut matched = false;
+            let result = self.check_by(|key| {
+                // After a match, remaining slots still have to be available.
+                let candidate = if matched { None } else { ip };
+                matched |= session.ip_list_matches(key, candidate)?;
+                Ok(())
+            });
+            if let Err(reason) = result {
+                return MatchState::Unresolved(Some(reason));
+            }
+            matched
+        };
         if matched != negate {
             MatchState::True
         } else {
@@ -180,14 +212,7 @@ impl<'owner> IpConditionCompiler<'owner> {
         if invalid && role == IpExecutionRole::Trust {
             return Err(ReferenceError::UnsupportedTarget);
         }
-        let keys = compile_keys(
-            proof.as_deref(),
-            role,
-            leaf.references()?
-                .zip(&config.ip_refs)
-                .map(|(token, reference)| (token, reference.ref_denied.is_some())),
-            &mut invalid,
-        )?;
+        let keys = compile_keys(proof.as_deref(), role, leaf.references()?, &mut invalid)?;
         Ok((
             config as *const IpReferenceSet as usize,
             Arc::new(BoundIpPredicate::new(keys, role, invalid)),
@@ -210,11 +235,11 @@ impl<'owner> IpConditionCompiler<'owner> {
 pub(crate) fn compile_keys<'a>(
     proof: Option<&[IpReadScope]>,
     role: IpExecutionRole,
-    tokens: impl Iterator<Item = (ReferenceToken<'a>, bool)>,
+    tokens: impl Iterator<Item = ReferenceToken<'a>>,
     invalid: &mut bool,
 ) -> Result<Vec<IpListReadKey>, ReferenceError> {
     let mut keys = Vec::new();
-    for (index, (token, denied)) in tokens.enumerate() {
+    for (index, token) in tokens.enumerate() {
         match token.validated() {
             Ok(bound) => {
                 let scope = proof.map(|scopes| scopes[index]).unwrap_or_else(|| {
@@ -230,7 +255,7 @@ pub(crate) fn compile_keys<'a>(
                         bound.target().scope().namespace().unwrap_or_default(),
                         bound.target().name()
                     ),
-                    scope: if denied { IpReadScope::Denied } else { scope },
+                    scope,
                 });
             }
             Err(error) if role == IpExecutionRole::Trust => return Err(error),
@@ -249,9 +274,7 @@ pub(crate) fn compile_geo_leaf(leaf: &BoundGeoIpAccess<'_>) -> Result<Arc<BoundI
     let keys = compile_keys(
         proof.as_deref(),
         IpExecutionRole::Required,
-        leaf.references()?
-            .zip(&leaf.config().ip_refs)
-            .map(|(token, reference)| (token, reference.ref_denied.is_some())),
+        leaf.references()?,
         &mut invalid,
     )?;
     if invalid {

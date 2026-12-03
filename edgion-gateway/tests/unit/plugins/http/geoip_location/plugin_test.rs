@@ -69,13 +69,10 @@ fn session_with_ips(direct_peer_ip: &'static str, remote_ip: &'static str) -> Mo
     let store = crate::plugins::runtime::edgion_config_data::EdgionConfigDataStore::new();
     edgion_common::conf_sync::traits::ConfHandler::full_set(&store, &geo_data());
     let view = std::sync::Arc::new(store.capture_snapshot());
-    let available = view.clone();
     let mut s = MockPluginSession::new();
     s.expect_ensure_config_data_view().return_const(());
-    s.expect_ip_list_availability()
-        .returning(move |key| available.ip_list_availability(key));
-    s.expect_ip_list_contains()
-        .returning(move |key, ip| view.ip_list_contains(key, ip));
+    s.expect_ip_list_matches()
+        .returning(move |key, ip| view.ip_list_matches(key, ip));
     s.expect_ctx().return_const(ctx);
     s.expect_direct_peer_ip().return_const(direct_peer_ip.to_string());
     s.expect_remote_ip().return_const(remote_ip.to_string());
@@ -326,17 +323,17 @@ async fn unavailable_ref_precedes_mmdb_fail_open_and_direct_invocation_returns_4
     let mut session = MockPluginSession::new();
     session.expect_ensure_config_data_view().times(1).return_const(());
     session
-        .expect_ip_list_availability()
-        .returning(move |key| view.ip_list_availability(key));
+        .expect_ip_list_matches()
+        .withf(|_, ip| ip.is_none())
+        .returning(move |key, ip| view.ip_list_matches(key, ip));
     session.expect_ctx().times(0);
-    session.expect_ip_list_contains().times(0);
     session.expect_set_response_header().returning(|_, _| Ok(()));
     let mut log = PluginLog::new("GeoIpLocation");
     assert!(matches!(
         plugin.run_request(&mut session, &mut log).await,
         PluginRunningResult::ErrResponse { status: 403, .. }
     ));
-    assert_eq!(log.render_for_test(), "err: refs:unavailable fail-closed");
+    assert_eq!(log.render_for_test(), "err: IpListMissing");
 }
 
 #[tokio::test]
@@ -391,16 +388,12 @@ async fn parsed_addresses_are_requested_only_by_cidr_rules() {
         let store = crate::plugins::runtime::edgion_config_data::EdgionConfigDataStore::new();
         edgion_common::conf_sync::traits::ConfHandler::full_set(&store, &geo_data());
         let view = std::sync::Arc::new(store.capture_snapshot());
-        let available = view.clone();
         let mut session = MockPluginSession::new();
         session.expect_ctx().return_const(ctx);
         session.expect_ensure_config_data_view().return_const(());
         session
-            .expect_ip_list_availability()
-            .returning(move |key| available.ip_list_availability(key));
-        session
-            .expect_ip_list_contains()
-            .returning(move |key, ip| view.ip_list_contains(key, ip));
+            .expect_ip_list_matches()
+            .returning(move |key, ip| view.ip_list_matches(key, ip));
         session
             .expect_direct_peer_ip()
             .times(usize::from(direct_cidr))

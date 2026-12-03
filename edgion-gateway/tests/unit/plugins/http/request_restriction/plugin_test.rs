@@ -559,14 +559,10 @@ async fn ip_and_path_in_one_group() {
     )]));
     let view = std::sync::Arc::new(store.capture_snapshot());
     let wire = |session: &mut MockPluginSession| {
-        let availability = view.clone();
-        session
-            .expect_ip_list_availability()
-            .returning(move |key| availability.ip_list_availability(key));
         let contains = view.clone();
         session
-            .expect_ip_list_contains()
-            .returning(move |key, ip| contains.ip_list_contains(key, ip));
+            .expect_ip_list_matches()
+            .returning(move |key, ip| contains.ip_list_matches(key, ip));
     };
 
     let mut hit = MockPluginSession::new();

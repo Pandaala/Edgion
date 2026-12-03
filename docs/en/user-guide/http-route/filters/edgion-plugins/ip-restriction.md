@@ -94,7 +94,7 @@ A published typed invalid policy generation replaces the previous executable pol
 
 A normal policy denial returns the configured final status and a JSON object with a `message` member. Default status is 403. The body is prepared during configuration construction.
 
-ACL access logs intentionally retain the matched group: `deny:group=blocked` or `allow:group=office`. Whitelist misses use `deny:not-in-allow`; default decisions use `allow:default` or `deny:default`. This is the documented ACL diagnostic exception; credential authentication failures must not expose credential-group identity.
+If the HTTP ACL permits a matched allow group after skipping an unavailable deny list, the access log retains both the group and the bounded list failure. ACL access logs identify matched groups with `deny:group=blocked` or `allow:group=office`. Whitelist misses use `deny:not-in-allow`; default decisions use `allow:default` or `deny:default`. This is the documented ACL diagnostic exception; credential authentication failures must not expose credential-group identity.
 
 ## Stream policies
 

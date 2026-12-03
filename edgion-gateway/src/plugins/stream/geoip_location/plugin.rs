@@ -49,19 +49,12 @@ pub struct GeoIpLocationStreamPlugin {
 }
 
 impl GeoIpLocationStreamPlugin {
-    /// Bind actual owning CIDR references before normalizing the private geographic
-    /// rule copy. L4 rejects RemoteIp through the shared admission validator.
+    /// Validate the private geographic rule copy and bind the original CIDR fields.
     pub fn from_bound(entry: BoundGeoIpEntry<'_>) -> Result<Self, String> {
-        if let Some(error) = entry.config().check_fields(true) {
-            return Err(error);
-        }
-        let authored = entry.config();
+        let mut config = entry.config().clone();
+        config.validate_and_init(true)?;
         let refs = CompiledGeoIpRefs::from_stream(entry)
             .map_err(|_| "GeoIpLocation owning IP references are invalid".to_string())?;
-        let mut config = authored.clone();
-        config
-            .validate_and_init(true)
-            .map_err(|e| format!("GeoIpLocation config validation failed: {e}"))?;
         let needs_facts = config.source_needs_geo_facts(GeoRuleSource::DirectPeerIp);
         CompiledGeoIpRefs::sanitize(&mut config);
         Ok(Self {
@@ -80,9 +73,9 @@ impl StreamPlugin for GeoIpLocationStreamPlugin {
 
     async fn on_connection(&self, ctx: &StreamContext) -> StreamPluginResult {
         let view = self.refs.has_refs().then(capture_global_edgion_config_data_snapshot);
-        if view.as_ref().is_some_and(|view| !self.refs.available_in(view)) {
+        if let Some(reason) = view.as_ref().and_then(|view| self.refs.check_in(view).err()) {
             record_geoip_denied(ctx.layer, "ref_unavailable");
-            return StreamPluginResult::Deny("geo:deny:ref_unavailable".into());
+            return StreamPluginResult::DenyIpList(reason);
         }
         // No parse-only branch here: `check_fields(true)` rejects a rule-less
         // L4 config at admission, because there is no L4 access log for a

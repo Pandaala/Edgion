@@ -102,6 +102,13 @@ impl<'de> Deserialize<'de> for IpReferenceSet {
 }
 
 impl IpReferenceSet {
+    pub(crate) fn clear_read_metadata(&mut self) {
+        self.resolved_refs = None;
+        for reference in &mut self.ip_refs {
+            reference.ref_denied = None;
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.invalid_input {
             return Err("Inline IP collections and unknown IP fields are not supported; use ipRefs".into());

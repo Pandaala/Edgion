@@ -54,7 +54,10 @@ macro_rules! for_each_provider_core_resource {
         $cb!(ConfigMap, ConfigMapHandler::new());
         $cb!(ReferenceGrant, ReferenceGrantHandler::new());
         $cb!(Service, ServiceHandler::new());
-        $cb!(EdgionConfigData, EdgionConfigDataHandler::new());
+        $cb!(
+            EdgionConfigData,
+            EdgionConfigDataHandler::new(GatewayClassOwnership::new($controller_name.to_string()))
+        );
     };
 }
 
@@ -86,7 +89,10 @@ macro_rules! for_each_dependent_resource {
             EdgionBackendTrafficPolicyHandler::new($controller_name.to_string())
         );
         // Cluster-scoped dependent
-        $cb!(EdgionGatewayConfig, EdgionGatewayConfigHandler::new());
+        $cb!(
+            EdgionGatewayConfig,
+            EdgionGatewayConfigHandler::new(GatewayClassOwnership::new($controller_name.to_string()))
+        );
     };
 }
 

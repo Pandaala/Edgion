@@ -8,16 +8,12 @@ knowledge_type: intentional-design
 
 ## Current decision
 
-GatewayClass publication and unpublication requeue referencing raw Gateways for
-**ownership admission and withdrawal**. The historical blanket statement that
-GatewayClass-to-Gateway requeues are a no-op is superseded: Kubernetes Gateway
-eligibility now reads the class owner and published incarnation.
-
-The retained boundary is narrower: a Gateway requeue does not propagate
-GatewayClass `Accepted` or EGC parameter errors into Gateway conditions, and does
-not reconstruct live data-plane listeners. EGC has no direct Gateway requeue.
-Its existing EGC-to-GatewayClass notification remains relevant to parametersRef
-validation and may indirectly trigger an ownership recheck.
+Kubernetes Gateway ownership depends on the class owner and published incarnation.
+Shared listener admission also depends on the published class's parameter selection
+and its selected EGC's published existence. Changes to either input wake matching
+raw Gateways after publication or withdrawal. Class status-only changes leave the
+Gateway queue untouched. The class continues to own parameter diagnostics, while
+data-plane consumers own listener reconstruction and runtime policy updates.
 
 ## Ownership mechanism
 
@@ -32,8 +28,12 @@ before its class worker ever publishes it. The published-UID requirement closes
 that coalescing hole. Losing eligibility uses the processor's normal deletion
 path to clear refs, listener registrations, cached Gateway and attachment proof.
 
-`GatewayClassHandler::{after_publish,after_unpublish}` scan Gateway `raw_keys`,
-select matching `gatewayClassName`, and call `ctx.requeue` after the cache mutation.
+The class worker compares the new incarnation and validated parameter selection
+with the previously published class, including on dependency-driven requeues.
+First publication, a changed input or withdrawal scans Gateway `raw_keys`,
+selects matching `gatewayClassName`, and calls `ctx.requeue` after the cache mutation.
+EGC changes requeue owned raw classes that currently select that EGC. On its
+first publication or withdrawal the EGC also wakes their raw Gateways directly.
 Scanning processed keys would omit previously rejected Gateways and break
 missing-class recovery. The existing single queue/worker and dirty-key behavior
 handle unpublication while a Gateway is already being processed. No API IO,
@@ -58,7 +58,7 @@ consequence of adding an ownership dependency.
 
 ## Evidence and re-evaluation
 
-Implementation: `handlers/{gateway,gateway_class}.rs` and the contextual
+Implementation: `handlers/{gateway,gateway_class,edgion_gateway_config}.rs` and the contextual
 eligibility/deletion path in `resource_processor/processor.rs`.
 Controller-local coverage: `edgion-controller/tests/unit/conf_mgr/sync_runtime/resource_processor/handlers/mod_test/gateway_ownership_tests.rs` checks
 missing/deleted/recreated classes, independent owners/classes, namespace filtering,
@@ -66,7 +66,12 @@ unpublished raw incarnations, UID/generation/Accepted boundaries, in-flight
 unpublication, cleanup and repeated status echoes. These tests do not start a
 Kubernetes server or prove convergence for overlapping independently elected writers.
 
-Verified on 2026-09-21 for this ownership correction: 796 resource-processor tests
+The `trust_list_changes_only_notify_current_consuming_classes_when_the_diagnostic_changes`
+regression checks class-only diagnostic requeues, selection changes and UID replacement.
+The `shared_admission_ignores_unconstructible_class_and_recovers_through_published_config_queues`
+regression checks shared listener admission after EGC publication and withdrawal.
+
+Historical verification on 2026-09-21 for the original ownership correction: 796 resource-processor tests
 (including seven ownership/publication regressions), 20 Kubernetes resource-controller
 tests, and `cargo check -p edgion-controller --all-targets` passed. Formatting,
 agent-doc validation and `git diff --check` passed. Independent read-only final review

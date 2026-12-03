@@ -12,6 +12,6 @@ restarting either binary.
 The same topology also checks live IpList consumers. `condition-refs-live-gate`
 uses an ordinary entry condition and `condition-refs-live-rap` uses positive RAP
 membership. Only the IpList changes: initial 418/200, content update 200/403,
-delete 500/403, restore 418/200. The scenario preserves the existing Secret phases
+delete, disable or replace with a wrong type 500/403, and restore 418/200 after each mutation. The scenario preserves the existing Secret phases
 and restores both shared resources after success or failure. Each YAML file contains
 one resource; no plugin publication is needed for the IpList content phases.

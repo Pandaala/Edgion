@@ -14,11 +14,9 @@ pub struct EdgionConfigDataRef {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
-    /// Controller-set cross-namespace denial marker. When `Some`, this ref lacks a
-    /// permitting `ReferenceGrant` (and the target is not `visibility: Cluster`); the
-    /// gateway withholds its matcher (deny-all fail-closed for allowRefs). Not
-    /// operator-facing — excluded from the CRD via `schemars(skip)`; serialized for
-    /// conf_sync so the gateway sees it.
+    /// Controller denial marker for ConfigData consumers such as selectors.
+    /// IpList consumers clear this imported metadata during binding and use
+    /// their ordered read scopes plus current list visibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub ref_denied: Option<crate::resources::common::RefDenied>,

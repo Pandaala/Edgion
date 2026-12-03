@@ -350,7 +350,10 @@ async fn missing_ref_precedes_mmdb_fail_open_and_has_only_the_reference_metric_r
     let result = metrics::with_local_recorder(&recorder, || {
         futures::FutureExt::now_or_never(plugin.on_connection(&stream_ctx("8.8.8.8"))).unwrap()
     });
-    assert!(matches!(result,StreamPluginResult::Deny(reason)if reason=="geo:deny:ref_unavailable"));
+    assert!(matches!(
+        result,
+        StreamPluginResult::DenyIpList(edgion_resources::diagnostic::IpListUnavailable::Missing)
+    ));
     let rendered = handle.render();
     assert!(rendered.contains("reason=\"ref_unavailable\""));
     assert!(!rendered.contains("reason=\"db_unavailable\"") && !rendered.contains("reason=\"lookup_failed\""));

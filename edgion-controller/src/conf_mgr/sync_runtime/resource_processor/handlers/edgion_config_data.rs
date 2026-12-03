@@ -10,6 +10,7 @@
 //! - On update_status: set `Accepted` (from preparse errors) and `ResolvedRefs`
 //!   (from ref resolution) conditions per Gateway API conventions.
 
+use super::gateway_class::{notify_trusted_list_change, GatewayClassOwnership};
 use crate::conf_mgr::sync_runtime::resource_processor::ref_grant::decide_edgion_config_data_ref;
 use crate::conf_mgr::sync_runtime::resource_processor::status_utils::{
     condition_false, condition_reasons, condition_true, condition_types, partially_invalid_condition, update_condition,
@@ -29,11 +30,13 @@ use edgion_resources::ResourceKind;
 /// processor registered in the processor registry.
 const SELF_KIND: &str = "EdgionConfigData";
 
-pub struct EdgionConfigDataHandler;
+pub struct EdgionConfigDataHandler {
+    class_ownership: GatewayClassOwnership,
+}
 
 impl EdgionConfigDataHandler {
-    pub fn new() -> Self {
-        Self
+    pub fn new(class_ownership: GatewayClassOwnership) -> Self {
+        Self { class_ownership }
     }
 
     fn self_ref_key(ed: &EdgionConfigData) -> String {
@@ -137,12 +140,6 @@ fn bounded_ref_errors(errors: &[String]) -> String {
     message
 }
 
-impl Default for EdgionConfigDataHandler {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Requeue resources that reference this EdgionConfigData.
 ///
 /// Every registered consumer is requeued so it picks up changed data.
@@ -203,9 +200,8 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
             ed.metadata.namespace.as_deref(),
             ed.metadata.name.as_deref().unwrap_or(""),
         );
-        ctx.runtime()
-            .edgion_config_data_store
-            .update([(key, ed.clone())].into_iter().collect(), &Default::default());
+        let previous = ctx.runtime().edgion_config_data_store.insert(key, ed.clone());
+        notify_trusted_list_change(previous.as_ref(), Some(&ed), &self.class_ownership, ctx).await;
 
         ProcessResult::Continue(ed)
     }
@@ -219,9 +215,8 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
             ed.metadata.namespace.as_deref(),
             ed.metadata.name.as_deref().unwrap_or(""),
         );
-        ctx.runtime()
-            .edgion_config_data_store
-            .update(Default::default(), &[key.clone()].into_iter().collect());
+        let previous = ctx.runtime().edgion_config_data_store.remove(&key);
+        notify_trusted_list_change(previous.as_ref(), None, &self.class_ownership, ctx).await;
 
         // Clear outgoing policy refs, then requeue all resources that referenced this object.
         ctx.runtime()
@@ -345,3 +340,7 @@ mod unknown_fields_tests;
 #[cfg(test)]
 #[path = "../../../../../tests/unit/conf_mgr/sync_runtime/resource_processor/handlers/edgion_config_data_test/dependency_requeue_tests.rs"]
 mod dependency_requeue_tests;
+
+#[cfg(test)]
+#[path = "../../../../../tests/support/conf_mgr/sync_runtime/resource_processor/handlers/edgion_config_data.rs"]
+mod test_support;

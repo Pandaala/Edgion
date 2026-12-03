@@ -67,7 +67,11 @@ impl RequestFilter for IpRestriction {
         session.ensure_config_data_view();
         let ip = self.get_source_ip(session);
         // The scalar outcome ends all immutable session borrows before response-write await.
-        let decision = session.ip_acl_decision(&self.acl, ip);
+        let outcome = session.ip_acl_decision(&self.acl, ip);
+        if let Some(reason) = outcome.unavailable {
+            plugin_log.push_err(reason.code());
+        }
+        let decision = outcome.decision;
         let should_deny = if ip.is_none() {
             let deny = !matches!(decision, AccessDecision::Default(DefaultAction::Allow));
             plugin_log.push(if deny {

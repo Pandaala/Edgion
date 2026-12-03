@@ -102,21 +102,20 @@ existing dependency-before-proof-read barrier for the same publication race.
 
 ### 6. EdgionGatewayConfig → GatewayClass (params revalidation)
 
-**Purpose**: keep the GatewayClass `ResolvedRefs` / `Accepted` conditions in sync with whether the `EdgionGatewayConfig` named by `parametersRef` exists (controller-07) and with this deployment's view of that EGC's references (ctrl-proc2-02). Secret/ConfigMap, EdgionConfigData (IpList) and EdgionPlugins changes requeue the registered EGC through their own reference managers, which then requeues the classes here.
+**Purpose**: keep the GatewayClass `ResolvedRefs` / `Accepted` conditions in sync with whether the `EdgionGatewayConfig` named by `parametersRef` exists (controller-07) and with this deployment's view of that EGC's references (ctrl-proc2-02). Secret/ConfigMap and EdgionPlugins changes requeue the registered EGC. A change in the availability diagnostic for a global trusted IpList directly requeues only currently referencing owned classes.
 
 | Direction | Trigger | Target resources | Mechanism |
 |---|---|---|---|
-| EdgionGatewayConfig → GatewayClass | EGC create/update/delete, or any EGC reprocess (incl. dependency-driven requeues) | GatewayClass | `EdgionGatewayConfigHandler::{after_publish,after_unpublish}` requeue **all** GatewayClasses (brute-force; cardinality ~1–3) so each re-resolves `parametersRef` |
+| EdgionGatewayConfig → GatewayClass | EGC create/update/delete, or any EGC reprocess (incl. dependency-driven requeues) | Owned raw GatewayClasses that select this EGC | Requeue each matching class after publication or withdrawal so it re-resolves `parametersRef` |
+| EdgionGatewayConfig → Gateway | First EGC publication or withdrawal | Raw Gateways using a matching class | Re-evaluate shared listener admission, which requires the selected EGC to be published |
 | Post-init | `trigger_gatewayclass_params_revalidation()` | All GatewayClasses | One-shot run covering the case where a GatewayClass is processed before its EGC during init |
 
 **Key files**:
-- `handlers/edgion_gateway_config.rs` — after_publish/after_unpublish: `requeue_all_gateway_classes()`
+- `handlers/edgion_gateway_config.rs` — post-publication notifications in `notify_config_classes()`
 - `handlers/gateway_class.rs` — `update_status()` resolves `parametersRef` existence via the processor registry
 - `ref_grant/revalidation_listener.rs` — `trigger_gatewayclass_params_revalidation()`
 
-> This is **EGC → GatewayClass**, distinct from the still-rejected **EGC → Gateway** requeue (see the
-> note below). The GatewayClass handler now derives status from the EGC, so the requeue is no longer
-> a no-op — exactly the re-evaluation trigger anticipated by the controller-06 finding.
+Class notification uses the raw selection to include classes still being published or retargeted. The Gateway worker reads published objects when admitting a shared listener, so the existence notification follows the EGC cache mutation.
 
 ## Post-Init Revalidation (CachesReady)
 
@@ -151,15 +150,10 @@ Call sites:
 | ReferenceGrant | yes | yes | CrossNsRevalidationListener |
 | ConfigMap | yes | yes | requeues resources that depend on referenced ConfigMap data |
 | EndpointSlice | no | no | conf_sync relays the slice to Gateway backend discovery |
-| GatewayClass | after_publish | after_unpublish | requeues matching raw Gateways for ownership admission/withdrawal; also target of EdgionGatewayConfig (path 6) |
-| EdgionGatewayConfig | yes | yes | requeues all GatewayClasses (path 6); still no requeue toward Gateway (see note) |
+| GatewayClass | after_publish | after_unpublish | requeues matching raw Gateways on publication, withdrawal, incarnation or parameter-selection changes |
+| EdgionGatewayConfig | yes | yes | requeues selecting owned raw classes and wakes their Gateways when published existence changes (path 6) |
 
-> **Ownership is a real GatewayClass → Gateway dependency:** Kubernetes Gateway eligibility
-> reads raw class ownership and the matching published class UID. Class publication and
-> unpublication therefore requeue matching **raw** Gateway keys after the cache mutation.
-> This is not parametersRef-status propagation or listener reconstruction. EGC still has
-> no direct Gateway requeue; parameter consumers on the data plane retain their own lifecycle.
-> See `skills/04-review/handler-requeue/intentional-design/controller-06-gatewayclass-egc-no-gateway-requeue.md`.
+> Kubernetes Gateway eligibility reads raw class ownership and the matching published class UID. Shared listener admission also reads the published class selection and EGC existence. Class status alone affects neither input. Listener reconstruction and data-plane policy updates follow the lifecycle of their own conf_sync resource. See `skills/04-review/handler-requeue/intentional-design/controller-06-gatewayclass-egc-no-gateway-requeue.md`.
 
 ## Cycle Safety
 

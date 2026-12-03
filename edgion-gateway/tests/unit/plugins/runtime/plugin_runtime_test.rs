@@ -3643,8 +3643,18 @@ fn required_ip_preflight_covers_short_circuit_outer_skip_and_every_stage_on_reta
         let mut session = MockPluginSession::new();
         session.expect_ensure_config_data_view().times(1).return_const(());
         session
-            .expect_ip_list_availability()
-            .returning(move |key| view.ip_list_availability(key));
+            .expect_ip_list_matches()
+            .withf(|_, ip| ip.is_none())
+            .returning(move |key, ip| view.ip_list_matches(key, ip));
+        session
+            .expect_record_error()
+            .with(mockall::predicate::eq(
+                edgion_resources::EdgionErrorCode::IpListUnavailable(
+                    edgion_resources::diagnostic::IpListUnavailable::Missing,
+                ),
+            ))
+            .times(usize::from(missing.is_some()))
+            .return_const(());
         assert_eq!(
             runtime.ip_dependencies_available(&mut session),
             missing.is_none(),
@@ -3695,6 +3705,42 @@ async fn cold_reject_and_policy_block_precede_live_ip_dependency_attribution() {
         let result = first.run_request(&mut session, &mut log).await;
         assert!(
             matches!(result, PluginRunningResult::ErrResponse { status, .. } if status == if block {451} else {500})
+        );
+    }
+}
+
+#[tokio::test]
+async fn preflight_gate_checks_response_only_ip_dependency_before_cors_shortcut_and_recovers() {
+    let owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"only-response","namespace":"preflight-ip-gate"},"spec":{"upstreamResponseFilterPlugins":[{
+            "type":"ResponseHeaderModifier","config":{"set":[]},"conditions":{"run":{"allOf":[{"type":"remoteIpMatch","ipRefs":[{"name":"net"}]}]}}
+        }]}
+    })).unwrap();
+    let compiled = crate::plugins::http::compile_plugins(&owner);
+    assert!(compiled.is_activatable, "{:?}", compiled.preparse_errors);
+    let runtime = &compiled.plugin_runtime;
+    assert!(runtime.request_plugins.is_empty());
+    assert_eq!(runtime.required_ip.len(), 1);
+    let store = crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store();
+    for ready in [false, true] {
+        if ready {
+            let data = serde_json::from_value(serde_json::json!({
+                "metadata":{"name":"net","namespace":"preflight-ip-gate"},
+                "spec":{"data":{"type":"IpList","config":{"items":[]}}}
+            }))
+            .unwrap();
+            store.insert_raw_for_test("preflight-ip-gate/net", Arc::new(data));
+        }
+        let mut session = session_from_request(b"OPTIONS / HTTP/1.1\r\nHost: test\r\nOrigin: https://app.example\r\nAccess-Control-Request-Method: GET\r\n\r\n").await;
+        let mut ctx = EdgionHttpContext::default();
+        runtime.run_preflight_gate(&mut session, &mut ctx).await;
+        assert_eq!(ctx.plugin_terminated(), !ready);
+        assert_eq!(
+            ctx.diagnostics
+                .contains_error(edgion_resources::EdgionErrorCode::IpListUnavailable(
+                    edgion_resources::diagnostic::IpListUnavailable::Missing
+                )),
+            !ready
         );
     }
 }
@@ -3752,8 +3798,18 @@ fn geo_required_inventory_precedes_outer_skip_and_content_only_recovery() {
         let mut session = MockPluginSession::new();
         session.expect_ensure_config_data_view().times(1).return_const(());
         session
-            .expect_ip_list_availability()
-            .returning(move |key| view.ip_list_availability(key));
+            .expect_ip_list_matches()
+            .withf(|_, ip| ip.is_none())
+            .returning(move |key, ip| view.ip_list_matches(key, ip));
+        session
+            .expect_record_error()
+            .with(mockall::predicate::eq(
+                edgion_resources::EdgionErrorCode::IpListUnavailable(
+                    edgion_resources::diagnostic::IpListUnavailable::Missing,
+                ),
+            ))
+            .times(usize::from(!ready))
+            .return_const(());
         assert_eq!(runtime.ip_dependencies_available(&mut session), ready);
         assert!(Arc::ptr_eq(&runtime, &compiled.plugin_runtime));
     }
@@ -3848,7 +3904,7 @@ async fn acl_and_required_condition_share_actual_dispatch_adapter_snapshot() {
         adapter.ensure_config_data_view();
         assert!(key.contains(&adapter, ip));
         assert!(matches!(
-            adapter.ip_acl_decision(&acl, Some(ip)),
+            adapter.ip_acl_decision(&acl, Some(ip)).decision,
             AccessDecision::AllowByGroup(_)
         ));
     }
@@ -3856,7 +3912,7 @@ async fn acl_and_required_condition_share_actual_dispatch_adapter_snapshot() {
     assert!(runtime.ip_dependencies_available(&mut next));
     assert!(!key.contains(&next, ip));
     assert!(matches!(
-        next.ip_acl_decision(&acl, Some(ip)),
+        next.ip_acl_decision(&acl, Some(ip)).decision,
         AccessDecision::DenyByWhitelistMiss
     ));
 }

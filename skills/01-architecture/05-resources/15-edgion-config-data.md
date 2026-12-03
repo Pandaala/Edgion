@@ -174,9 +174,8 @@ Namespace-visible targets require an exact grant from `gateway.networking.k8s.io
 - Looks up resources referencing this EdgionConfigData via `EdgionConfigDataRefManager` and requeues them.
   Consumers include Gateway inbound PROXY policies, EdgionPlugins (via `clusterRegionRef` in `RegionRouteConfig`
   and `WafConfig.policyRef`, plugin `activeProfileRef`, and WafPolicy bundle refs) and EdgionStreamPlugins
-  (via `activeProfileRef` in `GlobalConnectionIpRestrictionConfig`). Also requeues EdgionPlugins and
-  EdgionStreamPlugins that reference this object as an `IpList` via `allowRefs`/`denyRefs` in
-  IpRestriction configs or GCIR per-profile `ProfileRules`.
+  (via `activeProfileRef` in `GlobalConnectionIpRestrictionConfig`). Runtime IP slots create no entry in this manager.
+  A change in the global RealIp diagnostic directly requeues the owned classes that reference the target.
 
 ### on_delete
 
@@ -193,7 +192,7 @@ Namespace-visible targets require an exact grant from `gateway.networking.k8s.io
 | Condition | Semantics |
 |-----------|-----------|
 | `Accepted` | Spec passes preparse validation. For `IpList`, always `True` even when entries are bad (partial-good). |
-| `ResolvedRefs` | WafPolicy owns bundle references: required failures set its own `ResolvedRefs=False` (`RefNotPermitted` or `InvalidEdgionConfigDataRef`); other ConfigData variants have no such outgoing bundle references. Note: `IpList` variants are ref targets — when `allowRefs`/`denyRefs` in IpRestriction (HTTP/L4/TLS-route) or GCIR per-profile fail to resolve an `IpList`, `ResolvedRefs=False` is set on the *referring* EdgionPlugins/EdgionStreamPlugins, not on the `IpList` EdgionConfigData itself. |
+| `ResolvedRefs` | WafPolicy owns bundle references: required failures set its own `ResolvedRefs=False` (`RefNotPermitted` or `InvalidEdgionConfigDataRef`); other ConfigData variants have no such outgoing bundle references. Runtime IpList availability is evaluated at the Gateway. A deployment-owned class additionally reports unavailable global RealIp trust targets. |
 | `PartiallyInvalid` | **`IpList`**: `status=True`/`reason=RuleInvalid` (with message listing bad entries) when `collect_entry_errors` finds invalid CIDRs, empty groups, duplicate group names, invalid group names, or cross-group duplicate CIDRs (keep-first). `status=False`/`reason=AllRulesValid` when clean. `Accepted` stays `True`; partial-good entries are admitted and the rest still compile. **WafPolicy** also reports optional bundle failures through `PartiallyInvalid`; required failures belong to `ResolvedRefs`. |
 | `UnknownConfigFields` | Present as `True/UnknownFieldsDetected` when a typed payload contains keys the generated schema does not recognize; removed entirely after a clean reapply. Advisory for ordinary data variants. `ProxyProtocolTrust` and `WafRuleBundle` reject unknown config fields through `Accepted=False` as well. |
 
@@ -206,8 +205,8 @@ The request checks only that proof's maximum hash bound against its configured m
 full endpoint, interval, or failover-graph validation or copying the region table.
 
 HTTP, connection, TLS-route and global-connection IpRestriction capture one
-ConfigData snapshot for a decision and borrow referenced matchers lazily through
-`ip_list_matchers`. They preserve configured source order without constructing a temporary matcher-reference collection.
+ConfigData snapshot for a decision. The snapshot lookup yields a borrowed matcher or a bounded reason for missing, forbidden, wrong-type, disabled or invalid input. ACLs consume matchers lazily through
+`EdgionConfigDataSnapshot::ip_list`. They preserve configured source order without constructing a temporary matcher-reference collection.
 GCIR Selector and selected profile matchers use that same snapshot. Matcher borrows
 belong to the snapshot generation; key slices are needed only during iteration.
 This removes union projections, not all allocations from the surrounding plugin path.
@@ -275,10 +274,10 @@ Full analysis and the decision to keep it that way:
 |-----------|-----------|
 | EdgionConfigData ← EdgionPlugins | `clusterRegionRef` in `RegionRouteConfig` → `ClusterRegionSetting`; EP `ResolvedRefs` reflects resolution; cross-ns requires a `ReferenceGrant` or `visibility: Cluster` |
 | EdgionConfigData ← EdgionPlugins | `WafConfig.policyRef` → `WafPolicy`; plugin `activeProfileRef` → `Selector`; policy profile `bundleRefs` → `WafRuleBundle`. Controller tracks every reference, chooses one profile from the selector, fixed `activeProfile`, or policy default, and embeds its accepted uncompiled bundles for Gateway revalidation. Required bundle failures invalidate a profile; explicit optional references may be skipped with `PartiallyInvalid`. Selector failures fall back to the validated default profile. |
-| EdgionConfigData ← EdgionPlugins | `RequestAccessPolicy.activeProfileRef` → `Selector`; IP rules/conditions → `IpList`; URL rules → `RequestAccessUrlAllowList` | Selector failures affect `ResolvedRefs`; optional IP/URL data failures, including cross-ns denial, are omitted individually and reported through `PartiallyInvalid`. All refs use the shared reverse index and cross-namespace requeue path. |
+| EdgionConfigData ← EdgionPlugins | `RequestAccessPolicy.activeProfileRef` → `Selector`; IP rules/conditions → `IpList`; URL rules → `RequestAccessUrlAllowList`. Selector failures affect `ResolvedRefs`, and optional URL import failures affect `PartiallyInvalid`. The Gateway skips unavailable optional IP lists during matching. |
 | EdgionConfigData ← EdgionStreamPlugins | `activeProfileRef` in `GlobalConnectionIpRestrictionConfig` → `Selector`; ESP `ResolvedRefs` reflects resolution; cross-ns requires a `ReferenceGrant` or `visibility: Cluster` |
-| EdgionConfigData ← {EdgionPlugins, EdgionStreamPlugins} | `allowRefs`/`denyRefs` in IpRestriction (HTTP/L4/TLS-route) or GCIR per-profile `ProfileRules` → `IpList`; referrer `ResolvedRefs` reflects resolution (missing/disabled/wrong-type → `ResolvedRefs=False`; cross-ns without grant/visibility → `RefNotPermitted`) |
-| EdgionConfigData → {EdgionPlugins, EdgionStreamPlugins} | `EdgionConfigDataRefManager` requeue on change/delete |
+| EdgionConfigData ← {EdgionPlugins, EdgionStreamPlugins} | `allowRefs`/`denyRefs` in IpRestriction (HTTP/L4/TLS-route) or GCIR per-profile `ProfileRules` → `IpList`; the Controller binds read authority and the Gateway checks current visibility, type and enablement |
+| EdgionConfigData → {EdgionPlugins, EdgionStreamPlugins} | `EdgionConfigDataRefManager` requeues owners of Controller-resolved dependencies on change/delete. Runtime IpList slots have no target subscription. |
 
 > The old `ServiceRegionRoute → ClusterRegionRoute` PM→PM chain and `clusterRef` indirection were
 > removed in the S3 refactor. RegionRoute logic now lives entirely in `EdgionPlugins` base config.
@@ -324,9 +323,9 @@ unconditionally — this is the permissive/legacy mode (behavior before this fea
 
 ### Data-Plane Semantics When a Cross-Namespace Ref Is Denied
 
-When a cross-ns ref is not permitted, the controller marks it `ref_denied` on the
-`EdgionConfigDataRef` struct. The conf_sync payload carries `ref_denied` to the gateway, which
-withholds that ref at runtime:
+Runtime IP slots carry an owner- and position-bound read scope. Without a matching Grant,
+a valid cross-namespace slot can still read a currently Cluster-visible list. Other ConfigData
+reference roles retain their Controller-resolved denial markers.
 
 | Ref type | Denied behavior |
 |----------|-----------------|
@@ -337,8 +336,7 @@ withholds that ref at runtime:
 
 ### Status Conditions on the Referrer
 
-`ResolvedRefs=False` is set on the **referrer** (`EdgionPlugins`, `EdgionStreamPlugins`, or the WafPolicy `EdgionConfigData`) — not on
-the EdgionConfigData target itself:
+For Controller-resolved dependencies such as Selectors and required WAF bundles, these reasons appear on the referring resource. A live IpList target changing availability leaves the referring plugin status unchanged.
 
 | Reason | Meaning |
 |--------|---------|
@@ -351,7 +349,7 @@ Setting `visibility: Cluster` allows **all current and future namespaces** to re
 EdgionConfigData with no per-grant audit trail. This is convenient for globally shared data
 (shared blocklists, cluster-wide region tables) but bypasses namespace isolation entirely. To
 revoke cluster-wide access, flip `visibility` back to `Namespace`; any existing cross-ns refs
-without a matching `ReferenceGrant` then immediately resolve as `RefNotPermitted`.
+without a matching `ReferenceGrant` lose read access. Live IpList consumers enforce the new visibility as soon as the updated snapshot is published.
 
 ### Example: Shared IpList Published as Cluster-Wide
 

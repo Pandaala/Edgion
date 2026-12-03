@@ -28,13 +28,9 @@ fn publish(store: &EdgionConfigDataStore, namespace: &str, cidr: &str, visibilit
 fn session(store: &EdgionConfigDataStore) -> MockPluginSession {
     let view = Arc::new(store.capture_snapshot());
     let mut session = MockPluginSession::new();
-    let availability = view.clone();
     session
-        .expect_ip_list_availability()
-        .returning(move |key| availability.ip_list_availability(key));
-    session
-        .expect_ip_list_contains()
-        .returning(move |key, ip| view.ip_list_contains(key, ip));
+        .expect_ip_list_matches()
+        .returning(move |key, ip| view.ip_list_matches(key, ip));
     session
 }
 
@@ -44,7 +40,10 @@ fn actual_owner_live_membership_and_missing_recovery_keep_the_same_predicate() {
     let predicate = predicate(&owner);
     let store = EdgionConfigDataStore::new();
     let ip = Some("192.0.2.1".parse().unwrap());
-    assert_eq!(predicate.evaluate(&session(&store), ip, true), MatchState::Unresolved);
+    assert_eq!(
+        predicate.evaluate(&session(&store), ip, true),
+        MatchState::Unresolved(Some(IpListUnavailable::Missing))
+    );
     publish(&store, "default", "192.0.2.0/24", "Namespace");
     let held = session(&store);
     assert_eq!(predicate.evaluate(&held, ip, false), MatchState::True);
@@ -56,7 +55,7 @@ fn actual_owner_live_membership_and_missing_recovery_keep_the_same_predicate() {
     );
     assert_eq!(predicate.evaluate(&session(&store), ip, false), MatchState::False);
     store.full_set(&HashMap::new());
-    assert!(!predicate.available(&session(&store)));
+    assert!(predicate.check(&session(&store)).is_err());
     publish(&store, "default", "192.0.2.0/24", "Namespace");
     assert_eq!(predicate.evaluate(&session(&store), ip, false), MatchState::True);
 }
@@ -68,12 +67,18 @@ fn absent_cross_namespace_proof_cannot_read_a_new_private_target_or_visibility_f
     let store = EdgionConfigDataStore::new();
     let ip = Some("192.0.2.1".parse().unwrap());
     publish(&store, "target", "192.0.2.0/24", "Namespace");
-    assert_eq!(predicate.evaluate(&session(&store), ip, true), MatchState::Unresolved);
+    assert_eq!(
+        predicate.evaluate(&session(&store), ip, true),
+        MatchState::Unresolved(Some(IpListUnavailable::Forbidden))
+    );
     publish(&store, "target", "192.0.2.0/24", "Cluster");
     let held = session(&store);
     assert_eq!(predicate.evaluate(&held, ip, false), MatchState::True);
     publish(&store, "target", "192.0.2.0/24", "Namespace");
-    assert_eq!(predicate.evaluate(&session(&store), ip, false), MatchState::Unresolved);
+    assert_eq!(
+        predicate.evaluate(&session(&store), ip, false),
+        MatchState::Unresolved(Some(IpListUnavailable::Forbidden))
+    );
     assert_eq!(predicate.evaluate(&held, ip, false), MatchState::True);
 }
 
@@ -90,47 +95,43 @@ fn denied_scope_stays_unavailable_until_the_owner_is_recompiled() {
     .unwrap();
     let prepared = PreparedConditionReferences::from_plugins(&owner);
     prepared
-        .visit_ip_mut(
-            &mut owner,
-            |mut leaf, _| {
-                leaf.set_read_scopes(&[IpReadScope::SameNamespace, IpReadScope::Denied])
-                    .unwrap()
-            },
-            |_, _| {},
-        )
+        .visit_ip_mut(&mut owner, |mut leaf| {
+            leaf.set_read_scopes(&[IpReadScope::SameNamespace, IpReadScope::Denied])
+                .unwrap()
+        })
         .unwrap();
     let denied = predicate(&owner);
     let store = EdgionConfigDataStore::new();
-    assert!(!denied.available(&session(&store)));
+    assert!(denied.check(&session(&store)).is_err());
     publish(&store, "default", "192.0.2.0/24", "Namespace");
     let held = store.capture_snapshot();
-    assert!(!denied.available_in(&held));
+    assert!(denied.check_in(&held).is_err());
     let reads = std::cell::Cell::new(0);
-    assert!(!denied.available_by(|key| {
-        reads.set(reads.get() + 1);
-        held.ip_list_availability(key)
-    }));
+    assert!(denied
+        .check_by(|key| {
+            reads.set(reads.get() + 1);
+            held.ip_list(key).map(|_| ())
+        })
+        .is_err());
     assert_eq!(reads.get(), 0, "immutable denied scope needs no snapshot reads");
     assert_eq!(
         denied.evaluate(&session(&store), Some("192.0.2.1".parse().unwrap()), true),
-        MatchState::Unresolved
+        MatchState::Unresolved(Some(IpListUnavailable::Forbidden))
     );
     store.full_set(&HashMap::new());
-    assert!(!denied.available_in(&held));
-    assert!(!denied.available(&session(&store)));
+    assert!(denied.check_in(&held).is_err());
+    assert!(denied.check(&session(&store)).is_err());
     publish(&store, "default", "192.0.2.0/24", "Cluster");
-    assert!(!denied.available(&session(&store)));
+    assert!(denied.check(&session(&store)).is_err());
 
     prepared
-        .visit_ip_mut(
-            &mut owner,
-            |mut leaf, _| leaf.set_read_scopes(&[IpReadScope::SameNamespace; 2]).unwrap(),
-            |_, _| {},
-        )
+        .visit_ip_mut(&mut owner, |mut leaf| {
+            leaf.set_read_scopes(&[IpReadScope::SameNamespace; 2]).unwrap()
+        })
         .unwrap();
-    assert!(predicate(&owner).available(&session(&store)));
+    assert!(predicate(&owner).check(&session(&store)).is_ok());
     assert!(
-        !denied.available(&session(&store)),
+        denied.check(&session(&store)).is_err(),
         "retained owner keeps its denied scope"
     );
 }
@@ -140,11 +141,9 @@ fn stale_permission_stamp_and_unbound_clone_are_not_usable() {
     let mut owner = owner("default", "default");
     let prepared = PreparedConditionReferences::from_plugins(&owner);
     prepared
-        .visit_ip_mut(
-            &mut owner,
-            |mut leaf, _| leaf.set_read_scopes(&[IpReadScope::SameNamespace]).unwrap(),
-            |_, _| {},
-        )
+        .visit_ip_mut(&mut owner, |mut leaf| {
+            leaf.set_read_scopes(&[IpReadScope::SameNamespace]).unwrap()
+        })
         .unwrap();
     let compiler = IpConditionCompiler::new(&owner).unwrap();
     let entries = owner.spec.request_plugins.as_ref().unwrap();
@@ -188,7 +187,10 @@ fn optional_rap_empty_union_keeps_primary_positive_and_secondary_negation() {
     let store = EdgionConfigDataStore::new();
     let session = session(&store);
     let ip = Some("192.0.2.1".parse().unwrap());
-    assert_eq!(predicates[0].evaluate(&session, ip, false), MatchState::False);
+    assert_eq!(
+        predicates[0].evaluate(&session, ip, false),
+        MatchState::IncompleteMiss(IpListUnavailable::Missing)
+    );
     assert_eq!(predicates[1].evaluate(&session, ip, true), MatchState::True);
 }
 
@@ -207,14 +209,10 @@ fn optional_rap_denied_sibling_preserves_usable_membership() {
     .unwrap();
     let prepared = PreparedConditionReferences::from_plugins(&owner);
     prepared
-        .visit_ip_mut(
-            &mut owner,
-            |mut leaf, _| {
-                leaf.set_read_scopes(&[IpReadScope::SameNamespace, IpReadScope::Denied])
-                    .unwrap()
-            },
-            |_, _| {},
-        )
+        .visit_ip_mut(&mut owner, |mut leaf| {
+            leaf.set_read_scopes(&[IpReadScope::SameNamespace, IpReadScope::Denied])
+                .unwrap()
+        })
         .unwrap();
     let compiler = IpConditionCompiler::new(&owner).unwrap();
     assert!(compiler.required().is_empty());
@@ -230,7 +228,10 @@ fn optional_rap_denied_sibling_preserves_usable_membership() {
     assert_eq!(predicate.evaluate(&session(&store), ip, false), MatchState::True);
     assert_eq!(predicate.evaluate(&session(&store), ip, true), MatchState::False);
     store.full_set(&HashMap::new());
-    assert_eq!(predicate.evaluate(&session(&store), ip, false), MatchState::False);
+    assert_eq!(
+        predicate.evaluate(&session(&store), ip, false),
+        MatchState::IncompleteMiss(IpListUnavailable::Missing)
+    );
     assert_eq!(predicate.evaluate(&session(&store), ip, true), MatchState::True);
 }
 
@@ -240,20 +241,16 @@ fn positive_scope_proofs_keep_identity_and_current_target_state_gates() {
         let mut owner = owner("source", "target");
         let prepared = PreparedConditionReferences::from_plugins(&owner);
         prepared
-            .visit_ip_mut(
-                &mut owner,
-                |mut leaf, _| leaf.set_read_scopes(&[scope]).unwrap(),
-                |_, _| {},
-            )
+            .visit_ip_mut(&mut owner, |mut leaf| leaf.set_read_scopes(&[scope]).unwrap())
             .unwrap();
         let predicate = predicate(&owner);
         let store = EdgionConfigDataStore::new();
         publish(&store, "target", "192.0.2.0/24", "Namespace");
-        assert!(predicate.available(&session(&store)));
+        assert!(predicate.check(&session(&store)).is_ok());
         let data = serde_json::from_value(json!({"metadata":{"name":"networks","namespace":"target"},"spec":{"data":{"type":"Selector","config":{"active":"main"}}}})).unwrap();
         store.full_set(&HashMap::from([("target/networks".into(), Arc::new(data))]));
         assert!(
-            !predicate.available(&session(&store)),
+            predicate.check(&session(&store)).is_err(),
             "authorization cannot bypass type"
         );
         publish(&store, "target", "192.0.2.0/24", "Namespace");
@@ -261,7 +258,7 @@ fn positive_scope_proofs_keep_identity_and_current_target_state_gates() {
         data.spec.enable = false;
         store.full_set(&HashMap::from([("target/networks".into(), Arc::new(data))]));
         assert!(
-            !predicate.available(&session(&store)),
+            predicate.check(&session(&store)).is_err(),
             "authorization cannot bypass disabled targets"
         );
     }
@@ -272,17 +269,81 @@ fn a_matching_slot_stamp_cannot_forge_same_namespace_read_scope() {
     let mut owner = owner("source", "target");
     let prepared = PreparedConditionReferences::from_plugins(&owner);
     prepared
-        .visit_ip_mut(
-            &mut owner,
-            |mut leaf, _| {
-                assert!(leaf.set_read_scopes(&[IpReadScope::SameNamespace]).is_err());
-                leaf.set_read_scopes(&[IpReadScope::ClusterOnly]).unwrap();
-                leaf.config_mut().resolved_refs.as_mut().unwrap().slots[0].scope = IpReadScope::SameNamespace;
-            },
-            |_, _| {},
-        )
+        .visit_ip_mut(&mut owner, |mut leaf| {
+            assert!(leaf.set_read_scopes(&[IpReadScope::SameNamespace]).is_err());
+            leaf.set_read_scopes(&[IpReadScope::ClusterOnly]).unwrap();
+        })
         .unwrap();
+    let mut transported = serde_json::to_value(owner).unwrap();
+    let scope = transported
+        .pointer_mut("/spec/requestPlugins/0/conditions/run/allOf/0/resolvedRefs/slots/0/scope")
+        .unwrap();
+    *scope = json!("sameNamespace");
+    let owner = serde_json::from_value(transported).unwrap();
     assert!(IpConditionCompiler::new(&owner).is_err());
+}
+
+#[test]
+fn missing_skip_only_dye_list_suppresses_the_observation_until_recovery() {
+    use crate::plugins::runtime::conditions::{CompiledPluginConditions, EvaluationResult};
+    let owner: EdgionPlugins = serde_json::from_value(json!({
+        "metadata":{"name":"observer","namespace":"default"},"spec":{"requestPlugins":[{
+            "type":"Mock","config":{"status":200},"dye":{"response":[{"name":"X-Source","conditions":{
+                "skip":{"allOf":[{"type":"remoteIpMatch","ipRefs":[{"name":"networks"}]}]}
+            }}]}
+        }]}
+    }))
+    .unwrap();
+    let compiler = IpConditionCompiler::new(&owner).unwrap();
+    assert!(compiler.required().is_empty());
+    let rule = &owner.spec.request_plugins.as_ref().unwrap()[0]
+        .dye
+        .as_ref()
+        .unwrap()
+        .response[0];
+    let conditions = CompiledPluginConditions::with_ip(rule.conditions.as_ref().unwrap(), Some(&compiler));
+    let store = EdgionConfigDataStore::new();
+    for (cidr, expected) in [
+        (None, EvaluationResult::Skip),
+        (Some("192.0.2.0/24"), EvaluationResult::Run),
+        (Some("198.51.100.0/24"), EvaluationResult::Skip),
+    ] {
+        if let Some(cidr) = cidr {
+            publish(&store, "default", cidr, "Namespace");
+        }
+        let mut session = session(&store);
+        session.expect_remote_ip().return_const("198.51.100.7".to_string());
+        assert_eq!(conditions.evaluate_dye(&session), expected);
+    }
+}
+
+#[test]
+fn generic_unresolved_sibling_cannot_hide_a_missing_dye_ip_dependency() {
+    use crate::plugins::runtime::conditions::{CompiledPluginConditions, EvaluationResult};
+    let ip = json!({"type":"remoteIpMatch","ipRefs":[{"name":"missing"}]});
+    let secret = json!({"type":"secretMatch","key":{"type":"header","name":"X-Auth"},"secretRef":{"name":"missing"},"secretKey":"token"});
+    for mode in ["allOf", "anyOf"] {
+        for leaves in [[&ip, &secret], [&secret, &ip]] {
+            let owner: EdgionPlugins = serde_json::from_value(json!({
+                "metadata":{"name":"observer","namespace":"default"},"spec":{"requestPlugins":[{
+                    "type":"Mock","config":{"status":200},"dye":{"response":[{"name":"X-Source",
+                        "conditions":{"skip":{(mode):leaves}}
+                    }]}
+                }]}
+            }))
+            .unwrap();
+            let compiler = IpConditionCompiler::new(&owner).unwrap();
+            let rule = &owner.spec.request_plugins.as_ref().unwrap()[0]
+                .dye
+                .as_ref()
+                .unwrap()
+                .response[0];
+            let conditions = CompiledPluginConditions::with_ip(rule.conditions.as_ref().unwrap(), Some(&compiler));
+            let mut session = session(&EdgionConfigDataStore::new());
+            session.expect_remote_ip().return_const("198.51.100.7".to_string());
+            assert_eq!(conditions.evaluate_dye(&session), EvaluationResult::Skip);
+        }
+    }
 }
 
 #[test]

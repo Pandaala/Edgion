@@ -94,6 +94,6 @@ IpList 内容、启用状态、类型或可见性变化，会影响后续判定�
 
 普通策略拒绝返回配置的最终状态和包含 message 的 JSON，默认状态为 403，响应体在冷构造阶段预备。
 
-ACL 日志保留命中组：deny:group=blocked 或 allow:group=office；白名单未命中记录 deny:not-in-allow，默认动作记录 allow:default / deny:default。这是 ACL 的明确诊断例外，不适用于凭证认证失败日志。
+若 HTTP ACL 跳过不可用的拒绝列表后命中放行组，访问日志会同时保留命中的组和列表读取失败的原因。ACL 日志保留命中组：deny:group=blocked 或 allow:group=office；白名单未命中记录 deny:not-in-allow，默认动作记录 allow:default / deny:default。这是 ACL 的明确诊断例外，不适用于凭证认证失败日志。
 
 L4 IpRestriction、TLS-route IpRestriction 与 GCIR 的每个 profile 都只配置 allowRefs / denyRefs。GCIR 仍拥有具名标量策略与可选 Selector 动态选型，IP 集合通过 IpList 实时读取。参见 [Stream 插件](../../../tcp-route/stream-plugins.md)。

@@ -227,7 +227,7 @@ deployments' observations.
   - `realIp.trustedIpRefs` IpList missing, not an enabled IpList, or (with ReferenceGrant
     validation enabled) not Cluster-visible:
     forwarded headers are ignored for the class (no trusted list applies while any one is
-    unavailable), so the client IP is the direct peer.
+    unavailable), so the effective downstream peer supplies the client IP. Changes in list availability refresh the class condition even when the Gateway receives no traffic. CIDR-only edits take effect at the Gateway without a class or EGC refresh.
   - `outboundTls` CA Secret or ConfigMap missing (or a ConfigMap without `ca.crt`), or client
     certificate Secret missing: inherited outbound TLS fails closed (unless another
     EdgionGatewayConfig also declares CA refs; that CA conflict falls back to system roots).

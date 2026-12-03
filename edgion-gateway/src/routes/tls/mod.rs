@@ -303,16 +303,16 @@ pub(super) async fn run_tls_route_plugins(
             };
             tls_runtime.run(&tls_ctx).await
         };
-        return match result {
+        let reason = match result {
             StreamPluginResult::Allow => {
                 ctx.push_log("tls route plugin allowed");
-                true
+                return true;
             }
-            StreamPluginResult::Deny(reason) => {
-                ctx.err_log = Some(format!("tls route plugin denied: {reason}"));
-                false
-            }
+            StreamPluginResult::Deny(reason) => reason,
+            StreamPluginResult::DenyIpList(reason) => reason.code().into(),
         };
+        ctx.err_log = Some(format!("tls route plugin denied: {reason}"));
+        return false;
     }
 
     true

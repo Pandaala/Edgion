@@ -983,13 +983,13 @@ fn body_evaluate_stays_silent() {
     assert_eq!(skip.evaluate(&session), EvaluationResult::Skip);
 }
 
-fn live_ip_test_session(cidr: &str) -> MockPluginSession {
+fn live_ip_test_session(cidrs: &[&str]) -> MockPluginSession {
     use crate::plugins::runtime::edgion_config_data::EdgionConfigDataStore;
     use edgion_common::conf_sync::traits::ConfHandler;
     let store = EdgionConfigDataStore::new();
     let data = serde_json::from_value(serde_json::json!({
         "metadata":{"name":"test-networks","namespace":"default"},
-        "spec":{"data":{"type":"IpList","config":{"items":[{"name":"main","cidrs":[cidr]}]}}}
+        "spec":{"data":{"type":"IpList","config":{"items":[{"name":"main","cidrs":cidrs}]}}}
     }))
     .unwrap();
     store.full_set(&std::collections::HashMap::from([(
@@ -998,13 +998,9 @@ fn live_ip_test_session(cidr: &str) -> MockPluginSession {
     )]));
     let view = std::sync::Arc::new(store.capture_snapshot());
     let mut session = MockPluginSession::new();
-    let availability = view.clone();
     session
-        .expect_ip_list_availability()
-        .returning(move |key| availability.ip_list_availability(key));
-    session
-        .expect_ip_list_contains()
-        .returning(move |key, ip| view.ip_list_contains(key, ip));
+        .expect_ip_list_matches()
+        .returning(move |key, ip| view.ip_list_matches(key, ip));
     session
 }
 
@@ -1022,10 +1018,10 @@ fn direct_peer_ip_match_in_run_is_reachable() {
         .as_ref()
         .unwrap();
     let compiled = CompiledPluginConditions::with_ip(conditions, Some(&compiler));
-    let mut hit = live_ip_test_session("10.0.0.0/8");
+    let mut hit = live_ip_test_session(&["10.0.0.0/8"]);
     hit.expect_direct_peer_ip().return_const("10.1.2.3".to_string());
     assert_eq!(compiled.evaluate(&hit), EvaluationResult::Run);
-    let mut miss = live_ip_test_session("10.0.0.0/8");
+    let mut miss = live_ip_test_session(&["10.0.0.0/8"]);
     miss.expect_direct_peer_ip().return_const("203.0.113.1".to_string());
     assert_eq!(compiled.evaluate(&miss), EvaluationResult::Skip);
 }
@@ -1232,7 +1228,7 @@ fn unresolved_references_never_match_when_negated() {
         let set = ConditionSet::all_of(vec![condition]);
         let compiled = CompiledConditionSet::new(&set, "unbound", None);
         assert!(compiled.has_unresolved_refs());
-        assert_eq!(compiled.evaluate(&session, None, false).state, MatchState::Unresolved);
+        assert_eq!(compiled.evaluate(&session, None, false).state, MatchState::UNRESOLVED);
     }
 }
 
@@ -1243,8 +1239,8 @@ fn resolved_empty_ip_union_is_not_unresolved() {
         "spec":{"requestPlugins":[{"type":"RequestAccessPolicy","config":{
             "defaultProfile":"main","profiles":{},"resolvedProfiles":{"main":{"requiredRuleGroups":[{
                 "name":"clients","anyOfRules":[{"name":"peer","type":"directPeerIp","config":{
-                    "ipRefs":[{"name":"empty"}],"conditions":{"allOf":[{
-                        "type":"remoteIpMatch","ipRefs":[{"name":"empty"}],"negate":true
+                    "ipRefs":[{"name":"test-networks"}],"conditions":{"allOf":[{
+                        "type":"remoteIpMatch","ipRefs":[{"name":"test-networks"}],"negate":true
                     }]}
                 }}]
             }]}}
@@ -1254,7 +1250,7 @@ fn resolved_empty_ip_union_is_not_unresolved() {
     let compiler = IpConditionCompiler::new(&owner).unwrap();
     let prepared =
         edgion_resources::resources::refs::condition_fields::PreparedConditionReferences::from_plugins(&owner);
-    let session = live_ip_test_session("192.0.2.0/24");
+    let session = live_ip_test_session(&[]);
     let mut predicates = Vec::new();
     prepared
         .visit_ip(&owner, |leaf| predicates.push(compiler.bind(leaf.config()).unwrap()))
@@ -1368,7 +1364,7 @@ fn actual_owner_mixed_ip_and_uninitialized_regex_leaves_compile_at_every_consume
     .unwrap();
     let compiler = IpConditionCompiler::new(&owner).unwrap();
     let prepared = PreparedConditionReferences::from_plugins(&owner);
-    let mut session = live_ip_test_session("10.0.0.0/8");
+    let mut session = live_ip_test_session(&["10.0.0.0/8"]);
     session.expect_direct_peer_ip().return_const("10.1.2.3".into());
     session.expect_get_path().return_const("/admin".into());
     let mut ip_count = 0;
@@ -1390,7 +1386,7 @@ fn actual_owner_mixed_ip_and_uninitialized_regex_leaves_compile_at_every_consume
         serde_json::from_value(json!({"type":"keyMatch","key":{"type":"path"},"regex":["["]})).unwrap();
     let invalid = CompiledCondition::compile(&invalid, "invalid".into(), None, None);
     assert!(invalid.unresolved);
-    assert_eq!(invalid.evaluate_sync(&session), MatchState::Unresolved);
+    assert_eq!(invalid.evaluate_sync(&session), MatchState::UNRESOLVED);
 }
 
 #[test]

@@ -88,7 +88,7 @@ pub use edgion_plugins::{
     BasicAuthTestSuite, BodyDynamicCappedTestSuite, BodyDynamicInitialTestSuite, BodyDynamicRejectedTestSuite,
     BodyDynamicUpdateTestSuite, BodyPluginsTestSuite, CanaryHotSwapFinalTestSuite, CanaryHotSwapInitialTestSuite,
     CanaryTestSuite, ConditionRefsDynamicDeletedTestSuite, ConditionRefsDynamicInitialTestSuite,
-    ConditionRefsDynamicUpdatedTestSuite, ConditionRefsLiveIpDeletedTestSuite, ConditionRefsLiveIpInitialTestSuite,
+    ConditionRefsDynamicUpdatedTestSuite, ConditionRefsLiveIpInitialTestSuite, ConditionRefsLiveIpUnavailableTestSuite,
     ConditionRefsLiveIpUpdatedTestSuite, ConditionRefsRealIpGlobalFallbackTestSuite,
     ConditionRefsRealIpPluginFallbackTestSuite, ConditionRefsRealIpTrustedTestSuite, CorsPluginTestSuite,
     CredentialInjectorDynamicDeletedTestSuite, CredentialInjectorDynamicInitialTestSuite,

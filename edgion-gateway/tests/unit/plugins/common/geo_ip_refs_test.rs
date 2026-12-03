@@ -36,10 +36,10 @@ fn actual_owner_retained_grid_tracks_content_and_holds_one_generation_across_sou
     let grid = Arc::new(compiled(&owner));
     let held_grid = grid.clone();
     let store = EdgionConfigDataStore::new();
-    assert!(!grid.available_in(&store.capture_snapshot()));
+    assert!(grid.check_in(&store.capture_snapshot()).is_err());
     publish(&store, data("clients", &["192.0.2.0/24"], true, "Namespace"));
     let held = store.capture_snapshot();
-    assert!(grid.available_in(&held));
+    assert!(grid.check_in(&held).is_ok());
     assert!(grid.contains_in(&held, GeoRuleSide::Allow, 0, 0, "192.0.2.1".parse().unwrap()));
     assert!(grid.contains_in(&held, GeoRuleSide::Deny, 0, 1, "10.1.2.3".parse().unwrap()));
     publish(&store, data("clients", &["198.51.100.0/24"], true, "Namespace"));
@@ -53,9 +53,9 @@ fn actual_owner_retained_grid_tracks_content_and_holds_one_generation_across_sou
         "192.0.2.1".parse().unwrap()
     ));
     store.full_set(&HashMap::new());
-    assert!(!grid.available_in(&store.capture_snapshot()));
+    assert!(grid.check_in(&store.capture_snapshot()).is_err());
     publish(&store, data("clients", &["192.0.2.0/24"], true, "Namespace"));
-    assert!(grid.available_in(&store.capture_snapshot()));
+    assert!(grid.check_in(&store.capture_snapshot()).is_ok());
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn all_refs_are_required_even_when_an_earlier_rule_or_union_member_matches() {
         std::collections::HashSet::from(["default/other".into()]),
     );
     let view = store.capture_snapshot();
-    assert!(!grid.available_in(&view));
+    assert!(grid.check_in(&view).is_err());
     assert!(
         grid.contains_in(&view, GeoRuleSide::Allow, 0, 0, "192.0.2.1".parse().unwrap()),
         "membership alone is not admission; completeness runs first"
@@ -86,7 +86,7 @@ fn central_partial_good_empty_and_identity_states_are_distinct() {
         &store,
         data("clients", &["invalid-cidr", "192.0.2.0/24"], true, "Namespace"),
     );
-    assert!(grid.available_in(&store.capture_snapshot()));
+    assert!(grid.check_in(&store.capture_snapshot()).is_ok());
     assert!(grid.contains_in(
         &store.capture_snapshot(),
         GeoRuleSide::Allow,
@@ -103,7 +103,7 @@ fn central_partial_good_empty_and_identity_states_are_distinct() {
         "192.0.2.1".parse().unwrap()
     ));
     publish(&store, data("clients", &["invalid-cidr"], true, "Namespace"));
-    assert!(grid.available_in(&store.capture_snapshot()));
+    assert!(grid.check_in(&store.capture_snapshot()).is_ok());
     assert!(!grid.contains_in(
         &store.capture_snapshot(),
         GeoRuleSide::Allow,
@@ -112,9 +112,9 @@ fn central_partial_good_empty_and_identity_states_are_distinct() {
         "192.0.2.1".parse().unwrap()
     ));
     publish(&store, data("clients", &[], false, "Namespace"));
-    assert!(!grid.available_in(&store.capture_snapshot()));
+    assert!(grid.check_in(&store.capture_snapshot()).is_err());
     publish(&store, data("wrong-name", &["192.0.2.0/24"], true, "Namespace"));
-    assert!(!grid.available_in(&store.capture_snapshot()));
+    assert!(grid.check_in(&store.capture_snapshot()).is_err());
     let wrong = Arc::new(
         serde_json::from_value(
             json!({"metadata":{"name":"clients","namespace":"default"},"spec":{"data":{"type":"Misc","config":{}}}}),
@@ -122,7 +122,7 @@ fn central_partial_good_empty_and_identity_states_are_distinct() {
         .unwrap(),
     );
     publish(&store, wrong);
-    assert!(!grid.available_in(&store.capture_snapshot()));
+    assert!(grid.check_in(&store.capture_snapshot()).is_err());
 }
 
 #[test]
@@ -190,7 +190,10 @@ fn geo_cross_namespace_proofs_check_current_visibility_and_disabled_validation_k
         if let Some(policy) = policy {
             let prepared = PreparedIpListReferences::from_plugins(&owner);
             prepared
-                .visit_geo_plugins_mut(&mut owner, |mut leaf| {
+                .visit_plugins_mut(&mut owner, |field| {
+                    let edgion_resources::refs::ip_list_fields::BoundIpListFieldMut::Geo(mut leaf) = field else {
+                        return;
+                    };
                     if leaf.is_supported() {
                         leaf.set_read_scopes(&vec![policy; leaf.config().ip_refs.len()])
                             .unwrap();
@@ -213,19 +216,22 @@ fn geo_cross_namespace_proofs_check_current_visibility_and_disabled_validation_k
         };
         store.full_set(&generation("Cluster", false));
         let held = store.capture_snapshot();
-        assert!(grid.available_in(&held));
+        assert!(grid.check_in(&held).is_ok());
         store.full_set(&generation("Namespace", false));
         assert_eq!(
-            grid.available_in(&store.capture_snapshot()),
+            grid.check_in(&store.capture_snapshot()).is_ok(),
             matches!(
                 policy,
                 Some(IpReadScope::GrantAuthorized | IpReadScope::ValidationDisabled)
             )
         );
-        assert!(grid.available_in(&held), "held public generation remains consistent");
+        assert!(
+            grid.check_in(&held).is_ok(),
+            "held public generation remains consistent"
+        );
         store.full_set(&generation("Cluster", true));
         assert!(
-            !grid.available_in(&store.capture_snapshot()),
+            grid.check_in(&store.capture_snapshot()).is_err(),
             "validation flag never skips identity"
         );
     }

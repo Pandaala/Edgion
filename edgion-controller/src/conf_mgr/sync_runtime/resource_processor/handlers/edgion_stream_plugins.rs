@@ -13,12 +13,8 @@ use crate::observe::unknown_fields_registry::bounded_unknown_field_paths;
 use edgion_resources::ResourceKind;
 
 use super::config_data_ref_mark::{denial_marker, resolve_field};
-#[cfg(test)]
-use edgion_resources::prelude_resources::EdgionConfigData;
 use edgion_resources::prelude_resources::EdgionStreamPlugins;
 use edgion_resources::refs::config_data_fields::StreamConfigDataEntry;
-#[cfg(test)]
-use edgion_resources::resources::edgion_config_data::ConfigEntry;
 use edgion_resources::resources::edgion_plugins::PluginValidation;
 use edgion_resources::resources::edgion_stream_plugins::{
     EdgionStreamPlugin, EdgionStreamPluginsStatus, TlsRouteStreamPlugin,
@@ -76,15 +72,6 @@ impl EdgionStreamPluginsHandler {
             };
             config.active_profile_ref.as_mut().expect("current field").ref_denied = denied;
         }
-        super::ip_list_refs::mark_stream(esp, ctx);
-    }
-
-    /// Collect `(namespace, name)` for every IpList referenced by `allow_refs`/`deny_refs` on
-    /// the L4 `IpRestriction`, each GCIR profile, and the TLS-route `IpRestriction`. Namespace
-    /// defaults to the effective ESP namespace. Sorted, de-duplicated dependency pairs
-    /// retain stable registration order across GCIR profile map iteration.
-    fn iter_ip_list_refs(esp: &EdgionStreamPlugins) -> Vec<(String, String)> {
-        super::ip_list_refs::stream_pairs(esp)
     }
 }
 
@@ -192,32 +179,22 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
     }
 
     async fn parse(&self, mut esp: EdgionStreamPlugins, ctx: &HandlerContext) -> ProcessResult<EdgionStreamPlugins> {
+        ctx.clear_ip_binding_errors();
         // Rebuild outgoing EdgionConfigData refs from scratch so that an edit that removes
         // a GCIR entry correctly drops its old ref.
         let self_ref = Self::self_ref_key(&esp);
         ctx.runtime().edgion_config_data_refs.clear_refs_from(&self_ref);
-        for (ed_ns, ed_name) in Self::iter_gcir_refs(&esp) {
-            let ed_key = EdgionConfigDataStore::make_key(Some(&ed_ns), &ed_name);
-            ctx.runtime().edgion_config_data_refs.add_ref(ed_key, self_ref.clone());
-        }
-        for (ed_ns, ed_name) in Self::iter_ip_list_refs(&esp) {
-            let ed_key = EdgionConfigDataStore::make_key(Some(&ed_ns), &ed_name);
-            ctx.runtime().edgion_config_data_refs.add_ref(ed_key, self_ref.clone());
-        }
-
-        // Grant-change revalidation: register cross-ns EdgionConfigData ref target namespaces
-        // into the namespace-keyed cross_ns_ref_mgr (mirrors http_route::record_cross_ns_refs).
-        // When a ReferenceGrant in a target namespace changes, the CrossNsRevalidationListener
-        // requeues this ESP so ref_denied markers and status are recomputed.
         let resource_ref = ResourceRef::new(
             ResourceKind::EdgionStreamPlugins,
             esp.metadata.namespace.clone(),
             esp.metadata.name.clone().unwrap_or_default(),
         );
-        let esp_ns = esp.metadata.namespace.as_deref().unwrap_or("default").to_string();
+        let esp_ns = esp.metadata.namespace.as_deref().unwrap_or("default");
         let cross_mgr = &ctx.runtime().cross_ns_ref_mgr;
         cross_mgr.clear_value_refs(&resource_ref);
-        for (target_ns, _name) in Self::iter_gcir_refs(&esp).chain(Self::iter_ip_list_refs(&esp)) {
+        for (target_ns, name) in Self::iter_gcir_refs(&esp) {
+            let key = EdgionConfigDataStore::make_key(Some(&target_ns), &name);
+            ctx.runtime().edgion_config_data_refs.add_ref(key, self_ref.clone());
             if target_ns != esp_ns {
                 cross_mgr.add_ref(target_ns, resource_ref.clone());
             }
@@ -225,6 +202,7 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
 
         // Mark cross-namespace EdgionConfigData refs as denied when no ReferenceGrant permits them.
         Self::mark_config_data_ref_denials(&mut esp, ctx);
+        super::ip_list_refs::bind_stream(&mut esp, &resource_ref, ctx);
         ProcessResult::Continue(esp)
     }
 
@@ -267,14 +245,13 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
 
         // ResolvedRefs: each GlobalConnectionIpRestriction activeProfileRef must
         // resolve to an existing EdgionConfigData of the `Selector` variant.
-        // IpList allow_refs/deny_refs (L4, GCIR-per-profile, TLS-route) are also checked.
         let mut resolved_errors = resolve_refs(esp, ctx);
-        resolved_errors.extend(resolve_ip_list_refs(esp, ctx));
+        ctx.append_ip_binding_errors(&mut resolved_errors);
         let resolved_refs = if resolved_errors.is_empty() {
             condition_true(
                 condition_types::RESOLVED_REFS,
                 condition_reasons::RESOLVED_REFS,
-                "All references resolved",
+                "Controller reference checks passed",
                 generation,
             )
         } else {
@@ -309,13 +286,6 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
             generation,
         );
     }
-}
-
-/// Recompute current canonical identity, availability and permission for every standalone
-/// IpList slot. Each slot contributes at most one diagnostic; persisted denial markers are
-/// not status authority. GCIR profile names are sorted, preserving deterministic order.
-fn resolve_ip_list_refs(esp: &EdgionStreamPlugins, ctx: &HandlerContext) -> Vec<ResolvedRefsError> {
-    super::ip_list_refs::stream_errors(esp, ctx)
 }
 
 /// Requeue all Gateways that reference this EdgionStreamPlugins via

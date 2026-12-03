@@ -179,9 +179,9 @@ live_ip_suite!(
     403
 );
 live_ip_suite!(
-    ConditionRefsLiveIpDeletedTestSuite,
-    "Condition References Dynamic - IpList Deleted",
-    "condition_refs_live_ip_deleted",
+    ConditionRefsLiveIpUnavailableTestSuite,
+    "Condition References Dynamic - IpList Unavailable",
+    "condition_refs_live_ip_unavailable",
     500,
     403
 );

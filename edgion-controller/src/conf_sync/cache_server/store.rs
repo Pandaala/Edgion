@@ -173,6 +173,10 @@ impl<T> EventStore<T> {
         Ok((json, self.sync_version))
     }
 
+    pub(super) fn contains_key(&self, key: &str) -> bool {
+        self.data.contains_key(key)
+    }
+
     pub fn keys(&self) -> Vec<String> {
         self.data.keys().cloned().collect()
     }

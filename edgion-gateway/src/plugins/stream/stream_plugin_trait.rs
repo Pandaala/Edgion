@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use std::borrow::Cow;
 use std::net::IpAddr;
 
+use edgion_resources::diagnostic::IpListUnavailable;
 use edgion_resources::resources::edgion_plugins::{AccessDecision, DefaultAction};
 
 /// Result of stream plugin execution
@@ -13,6 +14,8 @@ pub enum StreamPluginResult {
     Allow,
     /// Deny with a borrowed fixed reason or an owned dynamic reason.
     Deny(Cow<'static, str>),
+    /// Deny because a live IP list could not be read. Safe for connection logs.
+    DenyIpList(IpListUnavailable),
 }
 
 /// Execution layer for a stream plugin chain.
@@ -46,8 +49,11 @@ impl StreamLayer {
 /// stream IP-restriction call sites — any future format change applies in one
 /// place and downstream consumers parsing deny reasons (metrics labels, audit
 /// logs) stay in sync.
-pub(crate) fn access_decision_to_stream_result(decision: AccessDecision, on_deny: impl FnOnce()) -> StreamPluginResult {
-    match decision {
+pub(crate) fn access_decision_to_stream_result(
+    outcome: crate::plugins::common::ip_acl::IpAclDecision,
+    on_deny: impl FnOnce(),
+) -> StreamPluginResult {
+    match outcome.decision {
         AccessDecision::AllowByGroup(_) => StreamPluginResult::Allow,
         AccessDecision::DenyByGroup(g) => {
             on_deny();
@@ -55,7 +61,10 @@ pub(crate) fn access_decision_to_stream_result(decision: AccessDecision, on_deny
         }
         AccessDecision::DenyByWhitelistMiss => {
             on_deny();
-            StreamPluginResult::Deny("ip:deny:not-in-allow".into())
+            match outcome.unavailable {
+                Some(reason) => StreamPluginResult::DenyIpList(reason),
+                None => StreamPluginResult::Deny("ip:deny:not-in-allow".into()),
+            }
         }
         AccessDecision::Default(DefaultAction::Allow) => StreamPluginResult::Allow,
         AccessDecision::Default(DefaultAction::Deny) => {

@@ -7,7 +7,6 @@ use crate::conf_mgr::sync_runtime::resource_processor::{
     accepted_condition, condition_false, condition_types, update_condition, HandlerContext, ProcessResult,
     ProcessorHandler, ResourceRef,
 };
-use crate::config::is_reference_grant_validation_enabled;
 use edgion_resources::prelude_resources::EdgionGatewayConfig;
 use edgion_resources::refs::condition_fields::PreparedConditionReferences;
 use edgion_resources::resources::edgion_gateway_config::EdgionGatewayConfigStatus;
@@ -15,33 +14,30 @@ use edgion_resources::resources::refs::egc_tls_fields::PreparedEgcTlsReferences;
 use edgion_resources::resources::refs::plugin_attachment_fields::HttpPluginAttachments;
 use edgion_resources::ResourceKind;
 
-use super::san_guard;
+use super::{gateway_class::GatewayClassOwnership, san_guard};
 
-/// Requeue every GatewayClass so its ResolvedRefs/Accepted conditions are recomputed after an
-/// EdgionGatewayConfig change or delete. GatewayClass cardinality is tiny, so a brute-force
-/// requeue-all is cheap and avoids a dedicated bidirectional ref-tracking subsystem. `ctx.requeue`
-/// carries the trigger chain (cycle/depth safe); GatewayClass may then requeue its Gateways.
-async fn requeue_all_gateway_classes(ctx: &HandlerContext) {
-    let Some(gc_processor) = ctx.runtime().processor_registry.get("GatewayClass") else {
-        return;
-    };
-    for key in gc_processor.list_keys() {
-        ctx.requeue("GatewayClass", key).await;
-    }
+pub struct EdgionGatewayConfigHandler {
+    ownership: GatewayClassOwnership,
 }
-
-/// EdgionGatewayConfig handler
-pub struct EdgionGatewayConfigHandler;
 
 impl EdgionGatewayConfigHandler {
-    pub fn new() -> Self {
-        Self
+    pub fn new(ownership: GatewayClassOwnership) -> Self {
+        Self { ownership }
     }
-}
 
-impl Default for EdgionGatewayConfigHandler {
-    fn default() -> Self {
-        Self::new()
+    /// Class diagnostics use the raw EGC. Shared listener admission consumes its
+    /// published existence, so only first publication or deletion must also wake Gateways.
+    async fn notify_config_classes(&self, egc: &EdgionGatewayConfig, existence_changed: bool, ctx: &HandlerContext) {
+        let Some(name) = egc.metadata.name.as_deref() else {
+            return;
+        };
+        let classes = self.ownership.classes_using_config(ctx, |config| config == name);
+        if existence_changed && !classes.is_empty() {
+            super::gateway_class::requeue_class_gateways(ctx, |name| classes.iter().any(|class| class == name)).await;
+        }
+        for class in classes {
+            ctx.requeue("GatewayClass", class).await;
+        }
     }
 }
 
@@ -105,41 +101,9 @@ impl ProcessorHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
         ctx.secret_ref_manager().clear_value_refs(&resource_ref);
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
         ctx.runtime().plugin_ref_mgr.clear_value_refs(&resource_ref);
-        let owner_key = format!("{}:{}", resource_ref.kind_str(), resource_ref.resource_key());
-        ctx.runtime().edgion_config_data_refs.clear_refs_from(&owner_key);
         let trust = PreparedConditionReferences::from_gateway_config(&egc);
-        let _ = trust.clear_gateway_ip_scopes(&mut egc);
-        let _ = trust.visit_gateway_ip_mut(&mut egc, |mut leaf| {
-            let mut scopes = Vec::new();
-            let markers = match leaf.references() {
-                Ok(tokens) => tokens
-                    .map(|token| {
-                        if let Ok(bound) = super::ip_list_refs::validated_ip_reference(&token) {
-                            ctx.runtime().edgion_config_data_refs.add_ref(
-                                format!(
-                                    "{}/{}",
-                                    bound.target().scope().namespace().unwrap_or_default(),
-                                    bound.target().name()
-                                ),
-                                owner_key.clone(),
-                            );
-                        }
-                        let outcome = super::ip_list_refs::resolve_ip_reference(
-                            token,
-                            is_reference_grant_validation_enabled(),
-                            |namespace, name| ctx.runtime().edgion_config_data_store.get(Some(namespace), name),
-                            |_| unreachable!("cluster RealIp cannot query a namespaced ReferenceGrant"),
-                        );
-                        scopes.push(outcome.read_scope);
-                        outcome.denied
-                    })
-                    .collect::<Vec<_>>(),
-                Err(_) => return,
-            };
-            for (reference, marker) in leaf.config_mut().ip_refs.iter_mut().zip(markers) {
-                reference.ref_denied = marker;
-            }
-            let _ = leaf.set_read_scopes(&scopes);
+        let _ = trust.visit_gateway_ip_mut(&mut egc, |leaf| {
+            super::ip_list_refs::bind_condition(leaf, &resource_ref, ctx)
         });
         if let Some(field) = egc.spec.outbound_tls.as_mut() {
             field.resolved_ca_certificates = None;
@@ -170,11 +134,19 @@ impl ProcessorHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
         ProcessResult::Continue(egc)
     }
 
-    async fn after_publish(&self, _egc: &EdgionGatewayConfig, ctx: &HandlerContext) {
-        // A GatewayClass's ResolvedRefs/Accepted conditions depend on whether the
-        // EdgionGatewayConfig it references exists and on this deployment's view of the
-        // EGC's own references, so recompute them on every EGC (re)processing.
-        requeue_all_gateway_classes(ctx).await;
+    async fn on_change(&self, egc: &EdgionGatewayConfig, ctx: &HandlerContext) {
+        let first = egc.metadata.name.as_deref().is_some_and(|name| {
+            ctx.runtime()
+                .processor_registry
+                .get("EdgionGatewayConfig")
+                .is_none_or(|configs| !configs.contains_key(name))
+        });
+        ctx.set_gateway_class_inputs_changed(first);
+    }
+
+    async fn after_publish(&self, egc: &EdgionGatewayConfig, ctx: &HandlerContext) {
+        self.notify_config_classes(egc, ctx.gateway_class_inputs_changed(), ctx)
+            .await;
     }
 
     async fn on_delete(&self, egc: &EdgionGatewayConfig, ctx: &HandlerContext) {
@@ -186,17 +158,10 @@ impl ProcessorHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
         ctx.secret_ref_manager().clear_value_refs(&resource_ref);
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
         ctx.runtime().plugin_ref_mgr.clear_value_refs(&resource_ref);
-        ctx.runtime().edgion_config_data_refs.clear_refs_from(&format!(
-            "{}:{}",
-            resource_ref.kind_str(),
-            resource_ref.resource_key()
-        ));
     }
 
-    async fn after_unpublish(&self, _egc: &EdgionGatewayConfig, ctx: &HandlerContext) {
-        // Shared listener admission consumes the published configuration view.
-        // Notify Class dependents after that view has removed this generation.
-        requeue_all_gateway_classes(ctx).await;
+    async fn after_unpublish(&self, egc: &EdgionGatewayConfig, ctx: &HandlerContext) {
+        self.notify_config_classes(egc, true, ctx).await;
     }
 
     fn update_status(&self, egc: &mut EdgionGatewayConfig, _ctx: &HandlerContext, validation_errors: &[String]) {
@@ -225,3 +190,7 @@ impl ProcessorHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
 #[cfg(test)]
 #[path = "../../../../../tests/unit/conf_mgr/sync_runtime/resource_processor/handlers/edgion_gateway_config_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../../../tests/support/conf_mgr/sync_runtime/resource_processor/handlers/edgion_gateway_config.rs"]
+mod test_support;

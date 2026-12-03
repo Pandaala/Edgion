@@ -189,7 +189,7 @@ fn snapshot_matcher<'a>(snapshot: &'a EdgionConfigDataSnapshot, key: &str) -> Op
         key: key.to_string(),
         scope: IpReadScope::ValidationDisabled,
     }];
-    let matcher = snapshot.ip_list_matchers(&keys).next();
+    let matcher = keys.iter().find_map(|key| snapshot.ip_list(key).ok());
     matcher
 }
 
@@ -318,7 +318,9 @@ fn captured_snapshot_prevents_torn_selector_ip_list_authorization() {
                 scope: IpReadScope::ValidationDisabled,
             })
             .collect();
-        matcher_snapshot.ip_list_matchers(&keys).collect()
+        keys.iter()
+            .filter_map(|key| matcher_snapshot.ip_list(key).ok())
+            .collect()
     }
 
     let store = EdgionConfigDataStore::new();
@@ -885,29 +887,6 @@ fn resolve_ref_keys_defaults_namespace() {
 }
 
 #[test]
-fn ref_denied_entries_are_skipped() {
-    use edgion_resources::resources::edgion_config_data::EdgionConfigDataRef;
-    let refs = vec![
-        EdgionConfigDataRef {
-            name: "a".into(),
-            namespace: None,
-            ..Default::default()
-        },
-        EdgionConfigDataRef {
-            name: "b".into(),
-            namespace: Some("other".into()),
-            ref_denied: Some(edgion_resources::resources::common::RefDenied {
-                target_namespace: "other".into(),
-                target_name: "b".into(),
-                reason: None,
-            }),
-        },
-    ];
-    let keys = compiled_reference_keys(Some(&refs), "ns");
-    assert_eq!(keys, vec!["ns/a".to_string()]); // "other/b" dropped
-}
-
-#[test]
 fn unsupported_extension_removes_indexes_and_recovers_full_and_partial() {
     use edgion_resources::resources::edgion_plugins::RegionDef;
     let ip = ip_list_resource("shared", true, None, "10.0.0.0/8");
@@ -1009,7 +988,8 @@ fn bound_standalone_keys_exclude_invalid_targets_without_erasing_allowed_sibling
 
 #[test]
 fn scoped_ip_availability_rejects_mismatched_identity_even_when_validation_is_disabled() {
-    use crate::plugins::runtime::conditions::ip_refs::{IpListAvailability, IpListReadKey};
+    use crate::plugins::runtime::conditions::ip_refs::IpListReadKey;
+    use edgion_resources::diagnostic::IpListUnavailable;
     use edgion_resources::resources::edgion_config_data::ConfigDataVisibility;
     use edgion_resources::resources::edgion_plugins::ip_reference_set::IpReadScope;
     let store = EdgionConfigDataStore::new();
@@ -1028,8 +1008,8 @@ fn scoped_ip_availability_rejects_mismatched_identity_even_when_validation_is_di
             key: "ops/trusted".into(),
             scope,
         };
-        assert_eq!(held.ip_list_availability(&key), IpListAvailability::Available);
-        assert_eq!(held.ip_list_contains(&key, ip), Some(true));
+        assert!(held.ip_list(&key).is_ok());
+        assert_eq!(held.ip_list_matches(&key, Some(ip)), Ok(true));
         for field in ["name", "namespace", "missing-name", "missing-namespace"] {
             let mut mismatched = make();
             let data = Arc::make_mut(&mut mismatched);
@@ -1045,16 +1025,16 @@ fn scoped_ip_availability_rejects_mismatched_identity_even_when_validation_is_di
                 HashSet::new(),
             );
             let current = store.capture_snapshot();
-            assert_eq!(current.ip_list_availability(&key), IpListAvailability::Unavailable);
-            assert_eq!(current.ip_list_contains(&key, ip), None);
-            assert_eq!(held.ip_list_contains(&key, ip), Some(true));
+            assert_eq!(current.ip_list(&key).err(), Some(IpListUnavailable::Invalid));
+            assert_eq!(current.ip_list_matches(&key, Some(ip)), Err(IpListUnavailable::Invalid));
+            assert_eq!(held.ip_list_matches(&key, Some(ip)), Ok(true));
         }
         store.full_set(&HashMap::new());
         assert_eq!(
-            store.capture_snapshot().ip_list_availability(&key),
-            IpListAvailability::Unavailable
+            store.capture_snapshot().ip_list(&key).err(),
+            Some(IpListUnavailable::Missing)
         );
         store.full_set(&HashMap::from([("ops/trusted".into(), make())]));
-        assert_eq!(store.capture_snapshot().ip_list_contains(&key, ip), Some(true));
+        assert_eq!(store.capture_snapshot().ip_list_matches(&key, Some(ip)), Ok(true));
     }
 }

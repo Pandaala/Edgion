@@ -389,6 +389,7 @@ pub(crate) async fn check_stream_plugins(
     let stream_ctx = StreamContext::new(direct_peer_ip, listener_port, StreamLayer::Tcp, route_ordinal);
     match runtime.run(&stream_ctx).await {
         StreamPluginResult::Allow => StreamPluginCheck::Allow,
+        StreamPluginResult::DenyIpList(reason) => StreamPluginCheck::Deny(reason.code()),
         StreamPluginResult::Deny(_) => StreamPluginCheck::Deny("stream plugin policy denied"),
     }
 }

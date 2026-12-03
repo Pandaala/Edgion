@@ -101,16 +101,6 @@ impl EdgionPluginsHandler {
             .collect()
     }
 
-    /// Collect "namespace/name" keys for every IpList referenced by an `IpRestriction`
-    /// plugin's `allow_refs`/`deny_refs`. Condition dependencies use owning loans.
-    /// Namespace defaults to the EP namespace.
-    fn get_ip_list_ref_keys(ep: &EdgionPlugins) -> Vec<String> {
-        super::ip_list_refs::http_pairs(ep)
-            .into_iter()
-            .map(|(ns, name)| format!("{ns}/{name}"))
-            .collect()
-    }
-
     /// Collect "namespace/name" keys for every `RequestAccessPolicy` plugin's
     /// `active_profile_ref` in `request_plugins`. Namespace defaults to the EP namespace.
     /// Mirrors `get_cluster_region_setting_keys` for the policy ref site.
@@ -235,6 +225,7 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
     }
 
     async fn parse(&self, mut ep: EdgionPlugins, ctx: &HandlerContext) -> ProcessResult<EdgionPlugins> {
+        ctx.clear_ip_binding_errors();
         let resource_ref = ResourceRef::new(
             ResourceKind::EdgionPlugins,
             ep.metadata.namespace.clone(),
@@ -272,59 +263,12 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         // Clear existing EdgionConfigData refs for this EP, then re-register from scratch.
         Self::clear_config_data_refs(&ep, ctx);
 
-        let ns = ep.metadata.namespace.as_deref().unwrap_or("default").to_string();
+        let ns = ep.metadata.namespace.as_deref().unwrap_or("default");
         let ep_key = format!("{}:{}", resource_ref.kind_str(), resource_ref.resource_key());
 
-        // Register requeue watcher: EP → EdgionConfigData(clusterRegionRef).
-        // When the referenced EdgionConfigData changes, the EdgionConfigDataHandler requeues this EP.
-        for override_key in Self::get_cluster_region_setting_keys(&ep) {
-            ctx.runtime()
-                .edgion_config_data_refs
-                .add_ref(override_key, ep_key.clone());
-        }
-
-        // Register requeue watcher: EP → EdgionConfigData(IpList refs).
-        // When the referenced EdgionConfigData changes, the EdgionConfigDataHandler requeues this EP.
-        for ip_list_key in Self::get_ip_list_ref_keys(&ep) {
-            ctx.runtime()
-                .edgion_config_data_refs
-                .add_ref(ip_list_key, ep_key.clone());
-        }
-
-        // Register requeue watcher: EP → EdgionConfigData(RequestAccessPolicy activeProfileRef).
-        // Closes a pre-existing gap: active_profile_ref was not tracked before Task 6.
-        for policy_key in Self::get_active_profile_ref_keys(&ep) {
-            ctx.runtime()
-                .edgion_config_data_refs
-                .add_ref(policy_key, ep_key.clone());
-        }
-
-        // Register requeue watcher: EP → EdgionConfigData(Canary activeProfileRef).
-        for canary_key in Self::get_canary_active_profile_ref_keys(&ep) {
-            ctx.runtime()
-                .edgion_config_data_refs
-                .add_ref(canary_key, ep_key.clone());
-        }
-
-        if let Some(policy_key) = Self::get_waf_policy_ref_key(&ep) {
-            ctx.runtime()
-                .edgion_config_data_refs
-                .add_ref(policy_key, ep_key.clone());
-        }
-        if let Some(selector_key) = Self::get_waf_selector_ref_key(&ep) {
-            ctx.runtime()
-                .edgion_config_data_refs
-                .add_ref(selector_key, ep_key.clone());
-        }
-
-        // Grant-change revalidation: register cross-ns EdgionConfigData ref target namespaces
-        // into the namespace-keyed cross_ns_ref_mgr (mirrors http_route::record_cross_ns_refs).
-        // When a ReferenceGrant in a target namespace changes, the CrossNsRevalidationListener
-        // requeues this EP so ref_denied markers and status are recomputed.
-        let cross_mgr = &ctx.runtime().cross_ns_ref_mgr;
+        // These Controller-resolved fields depend on the target and on its cross-namespace grant.
         for key in Self::get_cluster_region_setting_keys(&ep)
             .into_iter()
-            .chain(Self::get_ip_list_ref_keys(&ep))
             .chain(Self::get_active_profile_ref_keys(&ep))
             .chain(Self::get_canary_active_profile_ref_keys(&ep))
             .chain(Self::get_waf_policy_ref_key(&ep))
@@ -332,14 +276,17 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         {
             if let Some((target_ns, _)) = key.split_once('/') {
                 if target_ns != ns {
-                    cross_mgr.add_ref(target_ns.to_string(), resource_ref.clone());
+                    ctx.runtime()
+                        .cross_ns_ref_mgr
+                        .add_ref(target_ns.to_string(), resource_ref.clone());
                 }
             }
+            ctx.runtime().edgion_config_data_refs.add_ref(key, ep_key.clone());
         }
 
         // Mark cross-namespace EdgionConfigData refs as denied when no ReferenceGrant permits them.
         Self::mark_config_data_ref_denials(&mut ep, ctx);
-        super::ip_list_refs::mark_http(&mut ep, ctx);
+        super::ip_list_refs::bind_http(&mut ep, &resource_ref, ctx);
         resolve_waf_bundles(&mut ep, ctx);
 
         let mirror_decisions: Vec<_> = PluginMirrorRefs::from_plugins(&ep)
@@ -483,6 +430,7 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
             ep.metadata.name.clone().unwrap_or_default(),
         );
         let mut resolved_errors = super::plugins::grpc_descriptor::status_errors(ep, &resource_ref, ctx);
+        ctx.append_ip_binding_errors(&mut resolved_errors);
         resolved_errors.extend(cred::bound_credential_status_errors(ep, &resource_ref, ctx));
         resolved_errors.extend(cred::credential_injector_status_errors(ep, &resource_ref, ctx));
         resolved_errors.extend(cred::jwe_status_errors(ep));
@@ -493,7 +441,6 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         ));
         resolved_errors.extend(cred::wasm_status_errors(ep, &resource_ref, ctx));
         resolved_errors.extend(resolve_cluster_region_refs(ep, ctx));
-        resolved_errors.extend(resolve_ip_list_refs(ep, ctx));
         resolved_errors.extend(resolve_active_profile_refs(ep, ctx));
         resolved_errors.extend(resolve_canary_active_profile_refs(ep, ctx));
         resolved_errors.extend(resolve_waf_policy_ref(ep));
@@ -559,7 +506,7 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
             condition_true(
                 condition_types::RESOLVED_REFS,
                 condition_reasons::RESOLVED_REFS,
-                "All references resolved",
+                "Controller reference checks passed",
                 generation,
             )
         } else {
@@ -1109,15 +1056,6 @@ pub fn resolve_cluster_region_refs(ep: &EdgionPlugins, ctx: &HandlerContext) -> 
             }
         }
     }
-    errors
-}
-
-/// Recompute canonical identity, availability and permission for standalone IpList slots,
-/// then effective condition IP references. Each slot contributes at most one diagnostic;
-/// persisted denial markers are not status authority. Actual entry order remains stable.
-pub fn resolve_ip_list_refs(ep: &EdgionPlugins, ctx: &HandlerContext) -> Vec<ResolvedRefsError> {
-    let mut errors = super::ip_list_refs::http_errors(ep, ctx);
-    errors.extend(super::plugins::condition_tree::ip_status_errors(ep, ctx));
     errors
 }
 

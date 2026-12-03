@@ -16,13 +16,12 @@ fn actual_disabled_http_slots_keep_default_identity_and_cannot_freeze() {
     let entry = binding.http_entry(0).unwrap();
     let refs = entry.references();
     refs.validate_owner().unwrap();
-    for (token, denied) in refs.allow().chain(refs.deny()) {
+    for token in refs.allow().chain(refs.deny()) {
         let bound = token.validated().unwrap();
         assert_eq!(bound.source().group_kind().kind(), "EdgionPlugins");
         assert_eq!(bound.source().scope().namespace(), Some("default"));
         assert_eq!(bound.target().scope().namespace(), Some("default"));
         assert_eq!(bound.target().group_kind().kind(), "EdgionConfigData");
-        assert!(!denied);
         assert!(token.freeze().is_err());
     }
 }
@@ -33,7 +32,7 @@ fn owner_failure_is_separate_from_invalid_target_and_inline_owner_needs_no_name(
     let binding = prepared.bind_plugins(&owner).unwrap();
     let refs = binding.http_entry(0).unwrap().references();
     assert!(refs.validate_owner().is_ok());
-    assert!(refs.allow().next().unwrap().0.validated().is_err());
+    assert!(refs.allow().next().unwrap().validated().is_err());
     let mut owner = owner;
     owner.metadata.namespace = Some(String::new());
     let prepared = PreparedIpListReferences::from_plugins(&owner);
@@ -56,31 +55,15 @@ fn owner_failure_is_separate_from_invalid_target_and_inline_owner_needs_no_name(
 fn authored_topology_drift_rejects_but_denial_marker_updates_remain_bound() {
     let mut owner = http(json!({"name":"allow"}));
     let prepared = PreparedIpListReferences::from_plugins(&owner);
-    prepared
-        .visit_acl_plugins_mut(&mut owner, |mut slot| {
-            slot.set_denied(
-                IpListSide::Allow,
-                vec![Some(RefDenied {
-                    target_namespace: "default".into(),
-                    target_name: "allow".into(),
-                    reason: None,
-                })],
-            )
-            .unwrap();
-        })
-        .unwrap();
-    assert!(
-        prepared
-            .bind_plugins(&owner)
-            .unwrap()
-            .http_entry(0)
-            .unwrap()
-            .references()
-            .allow()
-            .next()
-            .unwrap()
-            .1
-    );
+    let EdgionPlugin::IpRestriction(config) = &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin else {
+        panic!()
+    };
+    config.refs.allow_refs.as_mut().unwrap()[0].ref_denied = Some(RefDenied {
+        target_namespace: "default".into(),
+        target_name: "allow".into(),
+        reason: None,
+    });
+    assert!(prepared.bind_plugins(&owner).is_ok());
     for mutation in ["uid", "enable", "target", "entry"] {
         let mut changed = owner.clone();
         match mutation {
@@ -112,25 +95,26 @@ fn stream_profiles_and_tls_bind_actual_owner_and_detect_profile_drift() {
     .unwrap();
     let prepared = PreparedIpListReferences::from_stream_plugins(&owner);
     let binding = prepared.bind_stream_plugins(&owner).unwrap();
-    let names: Vec<_> = binding
-        .references()
-        .flat_map(|refs| {
-            refs.allow()
-                .chain(refs.deny())
-                .map(|(token, _)| token.validated().unwrap().target().name().to_owned())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    assert_eq!(names, ["l4", "a", "z", "tls"]);
-    assert_eq!(
-        binding
-            .global_entry(1)
+    let actual_name = |refs: BoundIpListRefs<'_>| {
+        refs.allow()
+            .chain(refs.deny())
+            .next()
             .unwrap()
-            .profiles()
-            .map(|(name, _)| name)
-            .collect::<Vec<_>>(),
-        ["a", "z"]
-    );
+            .validated()
+            .unwrap()
+            .target()
+            .name()
+            .to_owned()
+    };
+    assert_eq!(actual_name(binding.connection_entry(0).unwrap().references()), "l4");
+    assert_eq!(actual_name(binding.tls_entry(0).unwrap().references()), "tls");
+    let profiles: Vec<_> = binding
+        .global_entry(1)
+        .unwrap()
+        .profiles()
+        .map(|(profile, refs)| (profile.to_owned(), actual_name(refs)))
+        .collect();
+    assert_eq!(profiles, [("a".into(), "a".into()), ("z".into(), "z".into())]);
     let mut changed = owner.clone();
     let EdgionStreamPlugin::GlobalConnectionIpRestriction(config) =
         &mut changed.spec.plugins.as_mut().unwrap()[1].plugin
@@ -182,7 +166,10 @@ fn geo_actual_loan_rejects_wrong_scope_source_domain_and_authored_retarget() {
     let mut owner = geo_owner();
     let prepared = PreparedIpListReferences::from_plugins(&owner);
     prepared
-        .visit_geo_plugins_mut(&mut owner, |mut leaf| {
+        .visit_plugins_mut(&mut owner, |field| {
+            let BoundIpListFieldMut::Geo(mut leaf) = field else {
+                panic!("expected Geo field")
+            };
             assert!(leaf.is_supported());
             assert!(leaf.set_read_scopes(&[IpReadScope::SameNamespace]).is_err());
             leaf.set_read_scopes(&[IpReadScope::ClusterOnly]).unwrap();
@@ -197,16 +184,23 @@ fn geo_actual_loan_rejects_wrong_scope_source_domain_and_authored_retarget() {
             );
         })
         .unwrap();
-    prepared
-        .visit_geo_plugins_mut(&mut owner, |mut leaf| {
-            leaf.config_mut().resolved_refs.as_mut().unwrap().domain = IpReadDomain::Condition
-        })
-        .unwrap();
+    let EdgionPlugin::GeoIpLocation(config) = &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin else {
+        panic!("expected GeoIpLocation");
+    };
+    config.allow_rule_groups[0].rules[0]
+        .cidr
+        .resolved_refs
+        .as_mut()
+        .unwrap()
+        .domain = IpReadDomain::Condition;
     prepared
         .visit_geo_plugins(&owner, |leaf| assert!(leaf.read_scopes().is_err()))
         .unwrap();
     prepared
-        .visit_geo_plugins_mut(&mut owner, |mut leaf| {
+        .visit_plugins_mut(&mut owner, |field| {
+            let BoundIpListFieldMut::Geo(mut leaf) = field else {
+                panic!("expected Geo field")
+            };
             leaf.set_read_scopes(&[IpReadScope::ClusterOnly]).unwrap()
         })
         .unwrap();
@@ -225,13 +219,12 @@ fn geo_disabled_and_wrong_stage_remain_clearable_without_consuming_authority() {
     let prepared = PreparedIpListReferences::from_plugins(&owner);
     let mut count = 0;
     prepared
-        .visit_geo_plugins_mut(&mut owner, |mut leaf| {
+        .visit_plugins_mut(&mut owner, |field| {
+            let BoundIpListFieldMut::Geo(leaf) = field else {
+                panic!("expected Geo field")
+            };
             count += 1;
             assert!(!leaf.is_supported());
-            leaf.config_mut().resolved_refs = None;
-            for reference in &mut leaf.config_mut().ip_refs {
-                reference.ref_denied = None;
-            }
         })
         .unwrap();
     assert_eq!(count, 1);
@@ -253,19 +246,22 @@ fn actual_condition_trust_proof_cannot_be_transplanted_into_geo_root_zero() {
     let mut owner: crate::EdgionPlugins=serde_json::from_value(serde_json::json!({"metadata":{"name":"geo","namespace":"source"},"spec":{"requestPlugins":[{"type":"RealIp","config":{"trustedIpRefs":[{"name":"networks","namespace":"target"}]}},{"type":"GeoIpLocation","config":{"failOpen":false,"allowRuleGroups":[{"rules":[{"source":"DirectPeerIp","key":"cidr","ipRefs":[{"name":"networks","namespace":"target"}]}]}]}}]}})).unwrap();
     let condition = PreparedConditionReferences::from_plugins(&owner);
     condition
-        .visit_ip_mut(
-            &mut owner,
-            |mut leaf, _| leaf.set_read_scopes(&[IpReadScope::ClusterOnly]).unwrap(),
-            |_, _| {},
-        )
+        .visit_ip_mut(&mut owner, |mut leaf| {
+            leaf.set_read_scopes(&[IpReadScope::ClusterOnly]).unwrap()
+        })
         .unwrap();
     let mut proof = None;
     condition
         .visit_ip(&owner, |leaf| proof = leaf.config().resolved_refs.clone())
         .unwrap();
     let geo = PreparedIpListReferences::from_plugins(&owner);
-    geo.visit_geo_plugins_mut(&mut owner, |mut leaf| leaf.config_mut().resolved_refs = proof.clone())
-        .unwrap();
+    geo.visit_plugins_mut(&mut owner, |field| {
+        let BoundIpListFieldMut::Geo(leaf) = field else {
+            panic!()
+        };
+        leaf.config.resolved_refs = proof.clone();
+    })
+    .unwrap();
     geo.visit_geo_plugins(&owner, |leaf| {
         assert!(
             leaf.read_scopes().is_err(),
@@ -282,7 +278,10 @@ fn acl_actual_side_profile_source_domain_proofs_reject_transplants() {
         "spec":{"requestPlugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"a"},{"name":"b"}],"denyRefs":[{"name":"a"}]}}]}})).unwrap();
     let prepared = PreparedIpListReferences::from_plugins(&owner);
     prepared
-        .visit_acl_plugins_mut(&mut owner, |mut leaf| {
+        .visit_plugins_mut(&mut owner, |field| {
+            let BoundIpListFieldMut::Acl(mut leaf) = field else {
+                panic!("expected Acl field")
+            };
             leaf.set_read_scopes(
                 IpListSide::Allow,
                 &[IpReadScope::SameNamespace, IpReadScope::SameNamespace],
@@ -340,7 +339,10 @@ fn acl_actual_side_profile_source_domain_proofs_reject_transplants() {
         }}}]}})).unwrap();
     let prepared = PreparedIpListReferences::from_stream_plugins(&stream);
     prepared
-        .visit_acl_stream_plugins_mut(&mut stream, |mut leaf| {
+        .visit_stream_plugins_mut(&mut stream, |field| {
+            let BoundIpListFieldMut::Acl(mut leaf) = field else {
+                panic!("expected Acl field")
+            };
             leaf.set_read_scopes(IpListSide::Allow, &[IpReadScope::SameNamespace])
                 .unwrap()
         })
@@ -371,7 +373,7 @@ fn acl_actual_side_profile_source_domain_proofs_reject_transplants() {
 }
 
 #[test]
-fn passive_controller_sites_do_not_confer_executable_authority() {
+fn inactive_acl_sites_clear_imported_authority_across_stages() {
     let owner:EdgionPlugins=serde_json::from_value(json!({"metadata":{"name":"inactive"},"spec":{
         "requestPlugins":[{"type":"IpRestriction","enable":false,"config":{"allowRefs":[{"name":"request"}]}}],
         "upstreamResponseFilterPlugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"response-filter"}]}}],
@@ -380,31 +382,12 @@ fn passive_controller_sites_do_not_confer_executable_authority() {
     }})).unwrap();
     let prepared = PreparedIpListReferences::from_plugins(&owner);
     let binding = prepared.bind_plugins(&owner).unwrap();
-    let states: Vec<_> = binding
-        .references()
-        .map(|refs| {
-            let name = refs
-                .allow()
-                .next()
-                .unwrap()
-                .0
-                .validated()
-                .unwrap()
-                .target()
-                .name()
-                .to_owned();
-            (name, refs.is_controller_reference_site(), refs.is_supported())
-        })
-        .collect();
-    assert_eq!(states, [("request".into(), true, false)]);
-    // Constructor loans are request-only; the clearing catalogue still reaches
-    // every actual owning field, including unsupported-stage entries.
-    assert_eq!(owner.spec.upstream_response_filter_plugins.as_ref().unwrap().len(), 1);
+    let refs = binding.http_entry(0).unwrap().references();
     assert_eq!(
-        owner.spec.upstream_response_body_filter_plugins.as_ref().unwrap().len(),
-        1
+        refs.allow().next().unwrap().validated().unwrap().target().name(),
+        "request"
     );
-    assert_eq!(owner.spec.upstream_response_plugins.as_ref().unwrap().len(), 1);
+    assert!(!refs.is_supported());
     let mut cleared_owner = owner.clone();
     for plugin in cleared_owner
         .spec
@@ -449,22 +432,22 @@ fn passive_controller_sites_do_not_confer_executable_authority() {
     }
     let prepared = PreparedIpListReferences::from_plugins(&cleared_owner);
     prepared
-        .visit_acl_plugins_mut(&mut cleared_owner, |mut refs| {
+        .visit_plugins_mut(&mut cleared_owner, |field| {
+            let BoundIpListFieldMut::Acl(mut refs) = field else {
+                panic!("expected Acl field")
+            };
             refs.set_read_scopes(IpListSide::Allow, &[IpReadScope::Denied]).unwrap();
         })
         .unwrap();
     let mut visited = 0;
     prepared
-        .visit_acl_plugins_mut(&mut cleared_owner, |mut refs| {
+        .visit_plugins_mut(&mut cleared_owner, |field| {
+            let BoundIpListFieldMut::Acl(refs) = field else {
+                panic!("expected Acl field")
+            };
             assert!(!refs.is_supported());
-            assert_eq!(
-                refs.borrowed().read_scopes(IpListSide::Allow).unwrap(),
-                Some(vec![IpReadScope::Denied])
-            );
-            assert!(refs.references(IpListSide::Allow).next().unwrap().1);
-            refs.clear_read_metadata();
             assert!(refs.borrowed().read_scopes(IpListSide::Allow).unwrap().is_none());
-            assert!(!refs.references(IpListSide::Allow).next().unwrap().1);
+            assert!(refs.config.allow_refs.as_ref().unwrap()[0].ref_denied.is_none());
             visited += 1;
         })
         .unwrap();
@@ -477,11 +460,15 @@ fn passive_controller_sites_do_not_confer_executable_authority() {
     }})).unwrap();
     let prepared = PreparedIpListReferences::from_stream_plugins(&owner);
     let binding = prepared.bind_stream_plugins(&owner).unwrap();
-    assert_eq!(binding.references().count(), 4);
-    for refs in binding.references() {
-        assert!(refs.is_controller_reference_site());
-        assert!(!refs.is_supported());
+    assert!(!binding.connection_entry(0).unwrap().references().is_supported());
+    for index in [1, 2] {
+        assert!(binding
+            .global_entry(index)
+            .unwrap()
+            .profiles()
+            .all(|(_, refs)| !refs.is_supported()));
     }
+    assert!(!binding.tls_entry(0).unwrap().references().is_supported());
 }
 
 #[test]
@@ -537,4 +524,100 @@ fn standalone_ip_comparison_preserves_namespace_presence_order_and_wire_variant(
         prepared.bind_plugins(&owner),
         Err(ReferenceError::StaleBinding)
     ));
+}
+
+fn mixed_geo_entries() -> serde_json::Value {
+    let cidr = json!({
+        "source": "DirectPeerIp", "key": "cidr",
+        "ipRefs": [{"name":"nets","refDenied":{"targetNamespace":"default","targetName":"nets"}}]
+    });
+    let country = json!({"source":"DirectPeerIp","key":"country","values":["GB"]});
+    let valid = json!({
+        "type":"GeoIpLocation",
+        "config":{"failOpen":false,"allowRuleGroups":[{"rules":[cidr, country, cidr]}]}
+    });
+    json!([valid, valid])
+}
+
+fn bind_supported_geo_rule(field: BoundIpListFieldMut<'_>) {
+    let BoundIpListFieldMut::Geo(mut leaf) = field else {
+        panic!("expected Geo field")
+    };
+    if leaf.is_supported() {
+        leaf.set_read_scopes(&[IpReadScope::SameNamespace]).unwrap();
+    } else {
+        assert!(leaf.set_read_scopes(&[IpReadScope::SameNamespace]).is_err());
+    }
+}
+
+fn check_geo_entry(entry: BoundGeoIpEntry<'_>, valid: bool) {
+    let leaves: Vec<_> = entry.leaves().collect();
+    assert_eq!(leaves.len(), 3);
+    for (index, leaf) in leaves.into_iter().enumerate() {
+        let expected = valid && index != 1;
+        assert_eq!(leaf.is_supported(), expected);
+        assert_eq!(
+            leaf.read_scopes().unwrap(),
+            expected.then(|| vec![IpReadScope::SameNamespace])
+        );
+        assert!(leaf
+            .config()
+            .ip_refs
+            .iter()
+            .all(|reference| reference.ref_denied.is_none()));
+    }
+}
+
+#[test]
+fn http_geo_bind_rechecks_plugin_verdict_and_clears_all_siblings_after_invalid_edit() {
+    let mut owner: EdgionPlugins = serde_json::from_value(json!({
+        "metadata":{"name":"geo"}, "spec":{"requestPlugins":mixed_geo_entries()}
+    }))
+    .unwrap();
+    let prepared = PreparedIpListReferences::from_plugins(&owner);
+    prepared.visit_plugins_mut(&mut owner, bind_supported_geo_rule).unwrap();
+    let EdgionPlugin::GeoIpLocation(config) = &mut owner.spec.request_plugins.as_mut().unwrap()[1].plugin else {
+        panic!("expected GeoIpLocation")
+    };
+    // The reference topology is identical. Losing failOpen invalidates the whole plugin.
+    config.fail_open = None;
+    assert!(prepared
+        .visit_geo_plugins(&owner, |_| panic!("stale callback"))
+        .is_err());
+    let current = PreparedIpListReferences::from_plugins(&owner);
+    current.visit_plugins_mut(&mut owner, bind_supported_geo_rule).unwrap();
+    let binding = current.bind_plugins(&owner).unwrap();
+    check_geo_entry(binding.geo_entry(0).unwrap(), true);
+    check_geo_entry(binding.geo_entry(1).unwrap(), false);
+}
+
+#[test]
+fn stream_geo_bind_rechecks_layer_and_clears_disabled_and_invalid_siblings() {
+    let mut owner: EdgionStreamPlugins = serde_json::from_value(json!({
+        "metadata":{"name":"geo"}, "spec":{"plugins":mixed_geo_entries()}
+    }))
+    .unwrap();
+    let prepared = PreparedIpListReferences::from_stream_plugins(&owner);
+    prepared
+        .visit_stream_plugins_mut(&mut owner, bind_supported_geo_rule)
+        .unwrap();
+    let binding = prepared.bind_stream_plugins(&owner).unwrap();
+    check_geo_entry(binding.geo_entry(0).unwrap(), true);
+    check_geo_entry(binding.geo_entry(1).unwrap(), true);
+    let entries = owner.spec.plugins.as_mut().unwrap();
+    entries[0].enable = false;
+    let EdgionStreamPlugin::GeoIpLocation(config) = &mut entries[1].plugin else {
+        panic!("expected GeoIpLocation")
+    };
+    config.allow_rule_groups[0].rules[1].source = GeoRuleSource::RemoteIp;
+    assert!(prepared
+        .visit_geo_stream_plugins(&owner, |_| panic!("stale callback"))
+        .is_err());
+    let current = PreparedIpListReferences::from_stream_plugins(&owner);
+    current
+        .visit_stream_plugins_mut(&mut owner, bind_supported_geo_rule)
+        .unwrap();
+    let binding = current.bind_stream_plugins(&owner).unwrap();
+    check_geo_entry(binding.geo_entry(0).unwrap(), false);
+    check_geo_entry(binding.geo_entry(1).unwrap(), false);
 }

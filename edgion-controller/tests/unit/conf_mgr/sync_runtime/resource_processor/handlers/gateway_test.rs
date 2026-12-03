@@ -3581,7 +3581,7 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
     let configs = Arc::new(ResourceProcessor::<EdgionGatewayConfig>::new(
         "EdgionGatewayConfig",
         16,
-        Arc::new(EdgionGatewayConfigHandler::new()),
+        Arc::new(EdgionGatewayConfigHandler::default()),
         runtime.clone(),
     ));
     let config_raw = Arc::new(LocalRawStore::new());
@@ -3625,11 +3625,12 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
         &runtime
     ));
     let drain_dependents = || async {
-        for _ in 0..2 {
+        {
             let item = tokio::time::timeout(Duration::from_secs(2), classes.workqueue().dequeue())
                 .await
                 .unwrap()
                 .unwrap();
+            assert_eq!(item.key, "pending");
             classes
                 .process_work_item(
                     &item.key,
@@ -3640,11 +3641,12 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
                 .await;
             classes.workqueue().done(&item.key);
         }
-        for _ in 0..2 {
+        {
             let item = tokio::time::timeout(Duration::from_secs(2), gateways.workqueue().dequeue())
                 .await
                 .unwrap()
                 .unwrap();
+            assert_eq!(item.key, "test/pending");
             gateways
                 .process_work_item(
                     &item.key,

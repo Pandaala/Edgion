@@ -27,8 +27,8 @@ references. Unsupported plugin types are rejected even when disabled.
 
 ### parse
 
-- **Cross-PM ref registration**: first `clear_refs_from` clears this resource's old refs in `edgion_config_data_refs`, then observe actual Condition/RealIp/ACL/Geo/Selector sites without clearing between passes, registering each target namespace/name as the cluster_pm_key with value `"EdgionStreamPlugins:<this_ns>/<this_name>"`
-- This way, when the referenced GCIR PM changes, the PM handler's `requeue_pm_referrers` will requeue this ESP and refresh ResolvedRefs
+- Replace Selector target subscriptions before resolving the active profile.
+- Bind executable ACL and GeoIP slots to their owner and read scope. Their targets are evaluated in a Gateway snapshot. Valid cross-namespace slots register for ReferenceGrant changes.
 
 ### on_delete
 
@@ -41,10 +41,9 @@ Uses `k8s_openapi::Condition`, writing three conditions:
 - **`Accepted`**: True (reason=Accepted) when there are no validation errors;
   `Invalid` for current-schema errors. Referenced IpList validation is separate; it stays `True` when referenced IP lists
   have bad entries (partial-good; see `PartiallyInvalid` below).
-- **`ResolvedRefs`**: iterates all EdgionConfigData references:
+- **`ResolvedRefs`**: reports authored reference errors and Controller-resolved dependencies:
   - `GlobalConnectionIpRestriction.activeProfileRef` (→ Selector): must exist as a `Selector` EdgionConfigData. If `ref_denied` is set (cross-ns without grant / target `visibility: Namespace` without a `ReferenceGrant`): reason `RefNotPermitted`. If missing or wrong-type: reason `InvalidEdgionConfigDataRef`.
-  - `IpRestriction.allowRefs`/`denyRefs` (Stage 1 + Stage 2) and GCIR per-profile `ProfileRules.allowRefs`/`denyRefs` (→ IpList): each named `IpList` EdgionConfigData must exist and be enabled. Denied cross-ns ref → reason `RefNotPermitted`; missing/disabled/wrong-type → reason `InvalidEdgionConfigDataRef`.
-  - Stage 2 `tls_route_plugins` `IpRestriction` entries are checked here as well.
+  - Connection, TLS-route and profile ACLs report intrinsic binding errors here. List liveness is evaluated during the connection decision.
 - **`PartiallyInvalid`**: old consumer-side CIDR diagnostics are cleared. Central IpList owns entry-level partial-good validation; Stream/TLS/GCIR policies contain only references. Removed inline fields are structural invalid input and publish an always-deny generation.
 
 ## Gateway-side processing
@@ -69,10 +68,10 @@ See [scoped publication](../../04-review/plugin-runtime/regression-guards/scoped
 |---------|---------|---------|------|
 | EdgionStreamPlugins ← Route resources | HTTPRoute/GRPCRoute/TCPRoute/TLSRoute | association reference | Route resources may reference Stream plugins |
 | EdgionStreamPlugins → EdgionConfigData | EdgionConfigData | `GlobalConnectionIpRestriction.activeProfileRef` (→ Selector) | Cross-ns refs gated by ReferenceGrant + target `visibility`; denied ref → `ref_denied` → `ResolvedRefs=False/RefNotPermitted` |
-| EdgionStreamPlugins → EdgionConfigData | EdgionConfigData | `IpRestriction.allowRefs`/`denyRefs` (Stage 1 + Stage 2); GCIR per-profile `ProfileRules.allowRefs`/`denyRefs` (→ IpList) | Cross-ns refs gated by ReferenceGrant + target `visibility`; denied cross-ns ref → `RefNotPermitted`; missing/disabled/wrong-type → `InvalidEdgionConfigDataRef` |
+| EdgionStreamPlugins → EdgionConfigData | EdgionConfigData | `IpRestriction.allowRefs`/`denyRefs` (Stage 1 + Stage 2); GCIR per-profile `ProfileRules.allowRefs`/`denyRefs` (→ IpList) | The Controller binds authority and watches applicable Grants. The Gateway checks current visibility and availability in its snapshot. |
 
 ## Reference-only ACL ownership
 
 Connection IpRestriction, TLS-route IpRestriction and GCIR ProfileRules own ordered allowRefs/denyRefs and scalar policy. IpList alone owns IpGroups and CIDR compilation. Cold constructors require actual field loans and validated side/domain/source/target/slot proofs before cache reuse. Runtime callbacks borrow authorized matchers from one scoped snapshot; GCIR Selector selection uses that same view. Missing optional ACL sources are omitted; nonempty authored allowRefs retain whitelist intent and good siblings remain usable.
 
-Controller passive diagnostics and recovery edges include disabled standalone ACL fields, preserving status and requeue behavior. All imported executable proof/negative metadata is cleared every generation; only valid executable sites receive positive read proof. Passive observation grants no Gateway execution permission. Registry clearing happens once before all reference families are added; apply/delete use the existing serial queue.
+Each owner generation clears imported proof and denial metadata. Valid executable slots receive their read scope, and cross-namespace Grant changes can reprocess the owner. List-only events publish current data directly to the Gateway. Selector dependencies still use the existing serial queue.

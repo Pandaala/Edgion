@@ -2,6 +2,7 @@
 use crate::plugins::runtime::conditions::ip_refs::{compile_geo_leaf, BoundIpPredicate, IpConditionCompiler};
 use crate::plugins::runtime::edgion_config_data::EdgionConfigDataSnapshot;
 use crate::plugins::runtime::PluginSession;
+use edgion_resources::diagnostic::IpListUnavailable;
 use edgion_resources::refs::ip_list_fields::BoundGeoIpEntry;
 use edgion_resources::refs::ReferenceError;
 use edgion_resources::resources::edgion_plugins::plugin_configs::{GeoIpLocationConfig, GeoRuleKey, GeoRuleSide};
@@ -53,6 +54,8 @@ impl CompiledGeoIpRefs {
         let mut result = Self::empty(entry.config());
         for leaf in entry.leaves() {
             if leaf.config().ip_refs.is_empty() && !leaf.is_supported() {
+                leaf.validate_owner()?;
+                leaf.read_scopes()?;
                 continue;
             }
             let (deny, group, rule) = leaf.coordinates();
@@ -69,11 +72,11 @@ impl CompiledGeoIpRefs {
     pub(crate) fn has_refs(&self) -> bool {
         self.has_refs
     }
-    pub(crate) fn available(&self, session: &dyn PluginSession) -> bool {
-        self.predicates().all(|predicate| predicate.available(session))
+    pub(crate) fn check(&self, session: &dyn PluginSession) -> Result<(), IpListUnavailable> {
+        self.predicates().try_for_each(|predicate| predicate.check(session))
     }
-    pub(crate) fn available_in(&self, view: &EdgionConfigDataSnapshot) -> bool {
-        self.predicates().all(|predicate| predicate.available_in(view))
+    pub(crate) fn check_in(&self, view: &EdgionConfigDataSnapshot) -> Result<(), IpListUnavailable> {
+        self.predicates().try_for_each(|predicate| predicate.check_in(view))
     }
     fn predicate(&self, side: GeoRuleSide, group: usize, rule: usize) -> Option<&BoundIpPredicate> {
         (match side {

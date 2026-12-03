@@ -223,7 +223,7 @@ HTTPRoute and GRPCRoute manage their parent conditions separately. A rejected
 Route parent removes any previous `PartiallyInvalid` condition. Gateway-scoped
 AI admission does not produce a Controller-side rule drop.
 
-Current flat-status uses of that helper: `EdgionPlugins` reports optional RAP resolution
+Current flat-status uses of that helper: `EdgionPlugins` reports optional RAP URL import
 warnings and WAF resolution warnings; `EdgionConfigData` reports central IpList entry
 errors or optional WAF policy references. These use `RuleInvalid` for a partial failure.
 `EdgionStreamPlugins` emits `False/AllRulesValid` to clear previous partial diagnostics.

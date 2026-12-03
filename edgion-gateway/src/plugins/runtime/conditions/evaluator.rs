@@ -44,7 +44,22 @@ pub struct ConditionEvalResult<'a> {
 pub(crate) enum MatchState {
     True,
     False,
-    Unresolved,
+    /// A partial IP union missed; at least one optional member was unavailable.
+    IncompleteMiss(edgion_resources::diagnostic::IpListUnavailable),
+    Unresolved(Option<edgion_resources::diagnostic::IpListUnavailable>),
+}
+
+impl MatchState {
+    const UNRESOLVED: Self = Self::Unresolved(None);
+
+    /// Keep the first live dependency failure even if another leaf only reports a generic unresolved reference.
+    fn retain_uncertainty(&mut self, next: Self) {
+        match (*self, next) {
+            (Self::Unresolved(Some(_)), _) => {}
+            (_, Self::Unresolved(_)) | (Self::False, Self::IncompleteMiss(_)) => *self = next,
+            _ => {}
+        }
+    }
 }
 
 pub(crate) struct SetEval<'a> {
@@ -116,20 +131,18 @@ impl CompiledCondition {
         body_requirement: Option<BodyRequirement>,
         ip: Option<&IpConditionCompiler<'_>>,
     ) -> Self {
-        let mut unresolved = condition.has_unresolved_refs()
-            || match condition {
-                Condition::DirectPeerIpMatch(config) | Condition::RemoteIpMatch(config) => {
-                    ip.and_then(|ip| ip.bind(&config.refs)).is_none()
-                }
-                _ => false,
-            };
+        let mut unresolved = condition.has_unresolved_refs();
         let descriptor = condition_descriptor(&descriptor, condition);
         let predicate = match condition {
-            Condition::DirectPeerIpMatch(config) | Condition::RemoteIpMatch(config) => CompiledPredicate::Ip {
-                refs: ip.and_then(|ip| ip.bind(&config.refs)),
-                direct: matches!(condition, Condition::DirectPeerIpMatch(_)),
-                negate: config.negate,
-            },
+            Condition::DirectPeerIpMatch(config) | Condition::RemoteIpMatch(config) => {
+                let refs = ip.and_then(|ip| ip.bind(&config.refs));
+                unresolved |= refs.is_none();
+                CompiledPredicate::Ip {
+                    refs,
+                    direct: matches!(condition, Condition::DirectPeerIpMatch(_)),
+                    negate: config.negate,
+                }
+            }
             Condition::RateLimitExceeded(config) => CompiledPredicate::RateLimitExceeded {
                 alias: config.plugin_alias.clone().into_boxed_str(),
                 slot: None,
@@ -162,7 +175,7 @@ impl CompiledCondition {
 
     fn evaluate_sync(&self, session: &dyn PluginSession) -> MatchState {
         if self.unresolved {
-            return MatchState::Unresolved;
+            return MatchState::UNRESOLVED;
         }
         match &self.predicate {
             CompiledPredicate::Ip { refs, direct, negate } => {
@@ -175,14 +188,14 @@ impl CompiledCondition {
                 .ok();
                 refs.as_ref()
                     .map(|refs| refs.evaluate(session, address, *negate))
-                    .unwrap_or(MatchState::Unresolved)
+                    .unwrap_or(MatchState::UNRESOLVED)
             }
             CompiledPredicate::RateLimitExceeded { slot, .. } => {
                 use crate::plugins::runtime::conditions::rate_limit_local_outcome::RateLimitLocalOutcome;
                 match slot.map(|slot| session.rate_limit_local_outcome(slot)) {
                     Some(RateLimitLocalOutcome::Exceeded) => MatchState::True,
                     Some(RateLimitLocalOutcome::WithinLimit) => MatchState::False,
-                    _ => MatchState::Unresolved,
+                    _ => MatchState::UNRESOLVED,
                 }
             }
             CompiledPredicate::Sync { condition, hmac } => {
@@ -208,7 +221,7 @@ impl CompiledCondition {
             }
             // A body predicate cannot be evaluated from a response/body-chunk
             // callback. Schema validation prevents this combination.
-            CompiledPredicate::HmacBody { .. } => MatchState::Unresolved,
+            CompiledPredicate::HmacBody { .. } => MatchState::UNRESOLVED,
         }
     }
 
@@ -218,7 +231,7 @@ impl CompiledCondition {
         log: &mut PluginLog,
     ) -> Result<MatchState, PluginRunningResult> {
         if self.unresolved {
-            return Ok(MatchState::Unresolved);
+            return Ok(MatchState::UNRESOLVED);
         }
         let CompiledPredicate::HmacBody { verifier, negate } = &self.predicate else {
             return Ok(self.evaluate_sync(session));
@@ -413,7 +426,7 @@ impl CompiledConditionSet {
         match &self.kind {
             CompiledSetKind::AllOf(group) => eval_all_of_sync(group, session, log, emit),
             CompiledSetKind::AnyOf(clauses) => {
-                let mut unresolved = false;
+                let mut state = MatchState::False;
                 for clause in clauses {
                     let eval = match clause {
                         CompiledAnyOfClause::Condition(condition) => {
@@ -421,18 +434,13 @@ impl CompiledConditionSet {
                         }
                         CompiledAnyOfClause::AllOf(group) => eval_all_of_sync(group, session, log.as_deref_mut(), emit),
                     };
-                    match eval.state {
-                        MatchState::True => return eval,
-                        MatchState::False => {}
-                        MatchState::Unresolved => unresolved = true,
+                    if eval.state == MatchState::True {
+                        return eval;
                     }
+                    state.retain_uncertainty(eval.state);
                 }
                 SetEval {
-                    state: if unresolved {
-                        MatchState::Unresolved
-                    } else {
-                        MatchState::False
-                    },
+                    state,
                     cause: Some("anyOf:exhausted"),
                 }
             }
@@ -448,7 +456,7 @@ impl CompiledConditionSet {
         match &self.kind {
             CompiledSetKind::AllOf(group) => eval_all_of_async(group, session, log, emit).await,
             CompiledSetKind::AnyOf(clauses) => {
-                let mut unresolved = false;
+                let mut state = MatchState::False;
                 for clause in clauses {
                     let eval = match clause {
                         CompiledAnyOfClause::Condition(condition) => {
@@ -456,18 +464,13 @@ impl CompiledConditionSet {
                         }
                         CompiledAnyOfClause::AllOf(group) => eval_all_of_async(group, session, log, emit).await?,
                     };
-                    match eval.state {
-                        MatchState::True => return Ok(eval),
-                        MatchState::False => {}
-                        MatchState::Unresolved => unresolved = true,
+                    if eval.state == MatchState::True {
+                        return Ok(eval);
                     }
+                    state.retain_uncertainty(eval.state);
                 }
                 Ok(SetEval {
-                    state: if unresolved {
-                        MatchState::Unresolved
-                    } else {
-                        MatchState::False
-                    },
+                    state,
                     cause: Some("anyOf:exhausted"),
                 })
             }
@@ -513,9 +516,9 @@ fn eval_atom_sync<'a>(
     emit: bool,
 ) -> SetEval<'a> {
     let state = condition.evaluate_sync(session);
-    if state == MatchState::Unresolved {
+    if let MatchState::Unresolved(reason) = state {
         if let Some(log) = log {
-            log.push_err("condition reference unresolved");
+            log.push_err(reason.map_or("condition reference unresolved", |reason| reason.code()));
         }
     } else if state == MatchState::True && emit {
         if let Some(log) = log {
@@ -534,18 +537,17 @@ fn eval_all_of_sync<'a>(
     mut log: Option<&mut PluginLog>,
     emit: bool,
 ) -> SetEval<'a> {
-    let mut unresolved = false;
+    let mut state = MatchState::True;
     for predicate in &group.predicates {
         let eval = eval_atom_sync(predicate, session, log.as_deref_mut(), emit);
-        match eval.state {
-            MatchState::False => return eval,
-            MatchState::Unresolved => unresolved = true,
-            MatchState::True => {}
+        if matches!(eval.state, MatchState::False | MatchState::IncompleteMiss(_)) {
+            return eval;
         }
+        state.retain_uncertainty(eval.state);
     }
-    if unresolved {
+    if matches!(state, MatchState::Unresolved(_)) {
         return SetEval {
-            state: MatchState::Unresolved,
+            state,
             cause: Some(group.descriptor.as_ref()),
         };
     }
@@ -565,8 +567,8 @@ async fn eval_atom_async<'a>(
     emit: bool,
 ) -> Result<SetEval<'a>, PluginRunningResult> {
     let state = condition.evaluate_async(session, log).await?;
-    if state == MatchState::Unresolved {
-        log.push_err("condition reference unresolved");
+    if let MatchState::Unresolved(reason) = state {
+        log.push_err(reason.map_or("condition reference unresolved", |reason| reason.code()));
     } else if state == MatchState::True && emit {
         log.push(condition.descriptor());
     }
@@ -582,18 +584,17 @@ async fn eval_all_of_async<'a>(
     log: &mut PluginLog,
     emit: bool,
 ) -> Result<SetEval<'a>, PluginRunningResult> {
-    let mut unresolved = false;
+    let mut state = MatchState::True;
     for predicate in &group.predicates {
         let eval = eval_atom_async(predicate, session, log, emit).await?;
-        match eval.state {
-            MatchState::False => return Ok(eval),
-            MatchState::Unresolved => unresolved = true,
-            MatchState::True => {}
+        if matches!(eval.state, MatchState::False | MatchState::IncompleteMiss(_)) {
+            return Ok(eval);
         }
+        state.retain_uncertainty(eval.state);
     }
-    if unresolved {
+    if matches!(state, MatchState::Unresolved(_)) {
         return Ok(SetEval {
-            state: MatchState::Unresolved,
+            state,
             cause: Some(group.descriptor.as_ref()),
         });
     }
@@ -656,10 +657,25 @@ impl CompiledPluginConditions {
     }
 
     pub(crate) fn evaluate(&self, session: &dyn PluginSession) -> EvaluationResult {
+        self.evaluate_with_skip(session, |state| state == MatchState::True)
+    }
+
+    /// An unavailable IP skip predicate cannot authorize rendering an observation.
+    pub(crate) fn evaluate_dye(&self, session: &dyn PluginSession) -> EvaluationResult {
+        self.evaluate_with_skip(session, |state| {
+            matches!(state, MatchState::True | MatchState::Unresolved(Some(_)))
+        })
+    }
+
+    fn evaluate_with_skip(
+        &self,
+        session: &dyn PluginSession,
+        skip: impl FnOnce(MatchState) -> bool,
+    ) -> EvaluationResult {
         if self
             .skip
             .as_ref()
-            .is_some_and(|set| set.evaluate(session, None, false).state == MatchState::True)
+            .is_some_and(|set| skip(set.evaluate(session, None, false).state))
         {
             return EvaluationResult::Skip;
         }

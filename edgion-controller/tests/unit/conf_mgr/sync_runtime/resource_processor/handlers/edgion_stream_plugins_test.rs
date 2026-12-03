@@ -4,204 +4,10 @@ use crate::conf_mgr::ControllerRuntime;
 use edgion_resources::prelude_resources::EdgionStreamPlugins;
 use std::sync::Arc;
 
-// ── Cross-namespace ref-denial marking test (ESP) ───────────────────────
-
-#[tokio::test]
-async fn esp_cross_ns_gcir_deny_ref_without_grant_is_marked() {
-    use edgion_resources::prelude_resources::EdgionConfigData;
-    use edgion_resources::resources::edgion_config_data::{EdgionConfigDataSpec, IpGroup, IpListData};
-
-    // Build an EdgionStreamPlugins with a GCIR profile deny_ref pointing cross-ns.
-    let yaml = r#"
-apiVersion: edgion.io/v1
-kind: EdgionStreamPlugins
-metadata:
-  name: gcir-esp
-  namespace: team-a
-spec:
-  plugins:
-    - type: GlobalConnectionIpRestriction
-      config:
-        enable: true
-        activeProfile: main
-        profiles:
-          main:
-            defaultAction: deny
-            denyRefs:
-              - name: blocklist
-                namespace: team-b
-"#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
-    let ctx = make_ctx_with_runtime(Arc::new(ControllerRuntime::default()));
-
-    // Seed the IpList in team-b (enabled, Namespace visibility -> requires grant).
-    let mut ed = EdgionConfigData::new(
-        "blocklist",
-        EdgionConfigDataSpec {
-            current_status: None,
-            unknown_fields: Vec::new(),
-            enable: true,
-            active: None,
-            visibility: Default::default(), // Namespace
-            data: ConfigEntry::IpList(IpListData {
-                items: vec![IpGroup {
-                    name: "g".into(),
-                    description: None,
-                    cidrs: vec!["9.9.9.9/32".into()],
-                }],
-            }),
-        },
-    );
-    ed.metadata.namespace = Some("team-b".to_string());
-    let mut m = std::collections::HashMap::new();
-    m.insert("team-b/blocklist".to_string(), ed);
-    ctx.runtime().edgion_config_data_store.replace_all(m);
-    // No ReferenceGrant -> must be denied.
-
-    let handler = EdgionStreamPluginsHandler::new();
-    let parsed = match handler.parse(esp, &ctx).await {
-        ProcessResult::Continue(v) => v,
-        other => panic!("expected Continue, got {:?}", other),
-    };
-
-    // Navigate to the deny_ref in the GCIR profile.
-    let r = parsed
-        .spec
-        .plugins
-        .as_ref()
-        .and_then(|v| {
-            v.iter()
-                .find(|e| matches!(e.plugin, EdgionStreamPlugin::GlobalConnectionIpRestriction(_)))
-        })
-        .and_then(|e| match &e.plugin {
-            EdgionStreamPlugin::GlobalConnectionIpRestriction(gcir) => {
-                gcir.profiles.get("main")?.refs.deny_refs.as_ref()?.first()
-            }
-            _ => None,
-        })
-        .expect("missing GCIR profile deny_refs[0]");
-    assert!(
-        r.ref_denied.is_some(),
-        "cross-ns GCIR deny_ref without grant must be marked denied; got ref_denied = {:?}",
-        r.ref_denied
-    );
-    let denied = r.ref_denied.as_ref().unwrap();
-    assert_eq!(denied.target_namespace, "team-b");
-    assert_eq!(denied.target_name, "blocklist");
-    assert_eq!(denied.reason.as_deref(), Some("NoMatchingReferenceGrant"));
-}
-
-#[test]
-fn iter_ip_list_refs_collects_l4_gcir_and_tls_sorted() {
-    let yaml = r#"
-apiVersion: edgion.io/v1
-kind: EdgionStreamPlugins
-metadata:
-  name: refs
-  namespace: default
-spec:
-  plugins:
-    - type: IpRestriction
-      config:
-        denyRefs: [{ name: l4-blk }]
-    - type: GlobalConnectionIpRestriction
-      config:
-        enable: true
-        activeProfile: main
-        profiles:
-          main:
-            defaultAction: deny
-            allowRefs: [{ name: gcir-allow }]
-  tlsRoutePlugins:
-    - type: IpRestriction
-      config:
-        denyRefs: [{ name: tls-blk }]
-"#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
-    let refs = EdgionStreamPluginsHandler::iter_ip_list_refs(&esp);
-    // Sorted by (ns, name): all default namespace.
-    assert_eq!(
-        refs,
-        vec![
-            ("default".to_string(), "gcir-allow".to_string()),
-            ("default".to_string(), "l4-blk".to_string()),
-            ("default".to_string(), "tls-blk".to_string()),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn stream_ip_list_refs_registered_and_resolved() {
-    use edgion_resources::resources::edgion_config_data::{EdgionConfigDataSpec, IpGroup, IpListData};
-    let yaml = r#"
-apiVersion: edgion.io/v1
-kind: EdgionStreamPlugins
-metadata:
-  name: refs-esp
-  namespace: default
-spec:
-  plugins:
-    - type: IpRestriction
-      config:
-        denyRefs: [{ name: l4-blk }]
-"#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
-    let ctx = make_ctx();
-
-    // Missing IpList -> one error, expected_type IpList.
-    let errors = resolve_ip_list_refs(&esp, &ctx);
-    assert_eq!(errors.len(), 1);
-    match &errors[0] {
-        ResolvedRefsError::EdgionConfigDataNotFound {
-            name, expected_type, ..
-        } => {
-            assert_eq!(name, "l4-blk");
-            assert_eq!(expected_type, "IpList");
-        }
-        other => panic!("expected EdgionConfigDataNotFound, got {:?}", other),
-    }
-
-    // parse registers the reverse ref for requeue.
-    let handler = EdgionStreamPluginsHandler::new();
-    let _ = handler.parse(esp.clone(), &ctx).await;
-    let regs = ctx.runtime().edgion_config_data_refs.get_refs("default/l4-blk");
-    assert!(
-        regs.contains(&"EdgionStreamPlugins:default/refs-esp".to_string()),
-        "got: {:?}",
-        regs
-    );
-
-    // Seed the IpList -> resolves cleanly.
-    let mut ed = EdgionConfigData::new(
-        "l4-blk",
-        EdgionConfigDataSpec {
-            current_status: None,
-            unknown_fields: Vec::new(),
-            enable: true,
-            active: None,
-            visibility: Default::default(),
-            data: ConfigEntry::IpList(IpListData {
-                items: vec![IpGroup {
-                    name: "g".into(),
-                    description: None,
-                    cidrs: vec!["9.9.9.9/32".into()],
-                }],
-            }),
-        },
-    );
-    ed.metadata.namespace = Some("default".to_string());
-    let mut m = std::collections::HashMap::new();
-    m.insert("default/l4-blk".to_string(), ed);
-    ctx.runtime().edgion_config_data_store.replace_all(m);
-    assert!(resolve_ip_list_refs(&esp, &ctx).is_empty());
-}
-
 // ── Task 6: ESP cross_ns_ref_mgr registration test ──────────────────────
 
 #[tokio::test]
 async fn esp_cross_ns_ref_registered_for_grant_revalidation() {
-    use edgion_resources::resources::edgion_config_data::{EdgionConfigDataSpec, IpGroup, IpListData};
-
     let yaml = r#"
 apiVersion: edgion.io/v1
 kind: EdgionStreamPlugins
@@ -219,29 +25,6 @@ spec:
     let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
     let ctx = make_ctx_with_runtime(Arc::new(ControllerRuntime::default()));
 
-    // Seed the IpList in team-b so ref_denied is set on parse.
-    let mut ed = EdgionConfigData::new(
-        "blocklist",
-        EdgionConfigDataSpec {
-            current_status: None,
-            unknown_fields: Vec::new(),
-            enable: true,
-            active: None,
-            visibility: Default::default(),
-            data: ConfigEntry::IpList(IpListData {
-                items: vec![IpGroup {
-                    name: "g".into(),
-                    description: None,
-                    cidrs: vec!["9.9.9.9/32".into()],
-                }],
-            }),
-        },
-    );
-    ed.metadata.namespace = Some("team-b".to_string());
-    let mut m = std::collections::HashMap::new();
-    m.insert("team-b/blocklist".to_string(), ed);
-    ctx.runtime().edgion_config_data_store.replace_all(m);
-
     let handler = EdgionStreamPluginsHandler::new();
     let _ = handler.parse(esp, &ctx).await;
 
@@ -256,8 +39,6 @@ spec:
 
 #[tokio::test]
 async fn esp_on_delete_clears_cross_ns_refs() {
-    use edgion_resources::resources::edgion_config_data::{EdgionConfigDataSpec, IpGroup, IpListData};
-
     // ESP in team-a with a cross-ns IpList deny_ref into team-b.
     let yaml = r#"
 apiVersion: edgion.io/v1
@@ -275,29 +56,6 @@ spec:
 "#;
     let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
     let ctx = make_ctx_with_runtime(Arc::new(ControllerRuntime::default()));
-
-    // Seed the IpList in team-b so parse() registers the cross-ns ref.
-    let mut ed = EdgionConfigData::new(
-        "blocklist",
-        EdgionConfigDataSpec {
-            current_status: None,
-            enable: true,
-            active: None,
-            visibility: Default::default(),
-            unknown_fields: Vec::new(),
-            data: ConfigEntry::IpList(IpListData {
-                items: vec![IpGroup {
-                    name: "g".into(),
-                    description: None,
-                    cidrs: vec!["9.9.9.9/32".into()],
-                }],
-            }),
-        },
-    );
-    ed.metadata.namespace = Some("team-b".to_string());
-    let mut m = std::collections::HashMap::new();
-    m.insert("team-b/blocklist".to_string(), ed);
-    ctx.runtime().edgion_config_data_store.replace_all(m);
 
     let handler = EdgionStreamPluginsHandler::new();
     // parse() registers the ESP under team-b in cross_ns_ref_mgr.
@@ -802,141 +560,6 @@ fn collect_inline_ip_entry_errors_empty_for_clean_config() {
     assert!(errs.is_empty(), "expected no errors for clean config; got: {:?}", errs);
 }
 
-// ── RefNotPermitted status reporting test (Task 5) ──────────────────────
-
-#[tokio::test]
-async fn esp_denied_ref_reports_ref_not_permitted() {
-    // Cross-namespace GCIR profile deny_ref with no ReferenceGrant -> after parse() marks
-    // ref_denied, update_status must report ResolvedRefs=False reason=RefNotPermitted.
-    use edgion_resources::resources::edgion_config_data::{EdgionConfigDataSpec, IpGroup, IpListData};
-
-    let yaml = r#"
-apiVersion: edgion.io/v1
-kind: EdgionStreamPlugins
-metadata:
-  name: gcir-esp
-  namespace: team-a
-spec:
-  plugins:
-    - type: GlobalConnectionIpRestriction
-      config:
-        enable: true
-        activeProfile: main
-        profiles:
-          main:
-            defaultAction: deny
-            denyRefs:
-              - name: blocklist
-                namespace: team-b
-"#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
-    let ctx = make_ctx_with_runtime(Arc::new(ControllerRuntime::default()));
-
-    // Seed the IpList in team-b (enabled, Namespace visibility -> requires grant).
-    let mut ed = EdgionConfigData::new(
-        "blocklist",
-        EdgionConfigDataSpec {
-            current_status: None,
-            unknown_fields: Vec::new(),
-            enable: true,
-            active: None,
-            visibility: Default::default(), // Namespace
-            data: ConfigEntry::IpList(IpListData {
-                items: vec![IpGroup {
-                    name: "g".into(),
-                    description: None,
-                    cidrs: vec!["9.9.9.9/32".into()],
-                }],
-            }),
-        },
-    );
-    ed.metadata.namespace = Some("team-b".to_string());
-    let mut m = std::collections::HashMap::new();
-    m.insert("team-b/blocklist".to_string(), ed);
-    ctx.runtime().edgion_config_data_store.replace_all(m);
-    // No ReferenceGrant -> parse() marks ref_denied on the deny_ref.
-
-    let handler = EdgionStreamPluginsHandler::new();
-    let mut parsed = match handler.parse(esp, &ctx).await {
-        ProcessResult::Continue(v) => v,
-        other => panic!("expected Continue, got {:?}", other),
-    };
-
-    handler.update_status(&mut parsed, &ctx, &[]);
-
-    let status = parsed
-        .status
-        .as_ref()
-        .expect("status must be populated by update_status");
-    let cond = status
-        .as_local()
-        .expect("native test status")
-        .conditions
-        .iter()
-        .find(|c| c.type_ == "ResolvedRefs")
-        .expect("ResolvedRefs condition must be present");
-    assert_eq!(cond.status, "False");
-    assert_eq!(
-        cond.reason, "RefNotPermitted",
-        "denied cross-ns ESP ref must yield reason RefNotPermitted"
-    );
-}
-
-#[tokio::test]
-async fn stream_disabled_ip_list_ref_reports_error() {
-    use edgion_resources::resources::edgion_config_data::{EdgionConfigDataSpec, IpGroup, IpListData};
-
-    let yaml = r#"
-apiVersion: edgion.io/v1
-kind: EdgionStreamPlugins
-metadata:
-  name: disabled-ref-esp
-  namespace: default
-spec:
-  plugins:
-    - type: IpRestriction
-      config:
-        denyRefs: [{ name: disabled-list }]
-"#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
-    let ctx = make_ctx();
-
-    // Seed a disabled (enable: false) IpList -> must not resolve.
-    let mut ed = EdgionConfigData::new(
-        "disabled-list",
-        EdgionConfigDataSpec {
-            current_status: None,
-            enable: false,
-            active: None,
-            visibility: Default::default(),
-            unknown_fields: Vec::new(),
-            data: ConfigEntry::IpList(IpListData {
-                items: vec![IpGroup {
-                    name: "g".into(),
-                    description: None,
-                    cidrs: vec!["1.2.3.4/32".into()],
-                }],
-            }),
-        },
-    );
-    ed.metadata.namespace = Some("default".to_string());
-    let mut m = std::collections::HashMap::new();
-    m.insert("default/disabled-list".to_string(), ed);
-    ctx.runtime().edgion_config_data_store.replace_all(m);
-
-    let errors = resolve_ip_list_refs(&esp, &ctx);
-    assert_eq!(errors.len(), 1, "disabled IpList must not resolve; got: {:?}", errors);
-    match &errors[0] {
-        ResolvedRefsError::EdgionConfigDataNotFound {
-            name, expected_type, ..
-        } => {
-            assert_eq!(name, "disabled-list");
-            assert_eq!(expected_type, "IpList");
-        }
-        other => panic!("expected EdgionConfigDataNotFound, got {:?}", other),
-    }
-}
-
 #[test]
 fn unsupported_stream_types_report_invalid_status_and_survive_transport() {
     for stage in ["plugins", "tlsRoutePlugins"] {
@@ -967,70 +590,7 @@ fn unsupported_stream_types_report_invalid_status_and_survive_transport() {
 }
 
 #[tokio::test]
-async fn all_standalone_stream_slots_keep_raw_bare_owner_and_valid_recovery_edges() {
-    let ctx = make_ctx();
-    let owner: EdgionStreamPlugins = serde_json::from_value(serde_json::json!({"metadata":{"name":"bare-ip"},"spec":{
-        "plugins":[{"type":"IpRestriction","enable":false,"config":{"allowRefs":[{"name":"l4"},{"name":"bad/name"}]}},
-          {"type":"GlobalConnectionIpRestriction","config":{"enable":true,"activeProfile":"main","profiles":{"main":{"denyRefs":[{"name":"profile"},{"name":"bad","namespace":""}]}}}}],
-        "tlsRoutePlugins":[{"type":"IpRestriction","enable":false,"config":{"denyRefs":[{"name":"tls"}]}}]
-    }})).unwrap();
-    let handler = EdgionStreamPluginsHandler::new();
-    let ProcessResult::Continue(parsed) = handler.parse(owner.clone(), &ctx).await else {
-        panic!()
-    };
-    for name in ["l4", "profile", "tls"] {
-        assert_eq!(
-            ctx.runtime()
-                .edgion_config_data_refs
-                .get_refs(&format!("default/{name}")),
-            ["EdgionStreamPlugins:bare-ip"]
-        );
-    }
-    for key in ["default/bad/name", "/bad"] {
-        assert!(ctx.runtime().edgion_config_data_refs.get_refs(key).is_empty());
-    }
-    assert_eq!(
-        resolve_ip_list_refs(&parsed, &ctx)
-            .iter()
-            .filter(|error| matches!(error, ResolvedRefsError::InvalidReference { .. }))
-            .count(),
-        2
-    );
-    let mut next = owner;
-    next.spec.plugins = None;
-    next.spec.tls_route_plugins =
-        serde_json::from_value(serde_json::json!([{"type":"IpRestriction","config":{"allowRefs":[{"name":"next"}]}}]))
-            .unwrap();
-    let ProcessResult::Continue(parsed) = handler.parse(next, &ctx).await else {
-        panic!()
-    };
-    for name in ["l4", "profile", "tls"] {
-        assert!(ctx
-            .runtime()
-            .edgion_config_data_refs
-            .get_refs(&format!("default/{name}"))
-            .is_empty());
-    }
-    assert_eq!(
-        ctx.runtime().edgion_config_data_refs.get_refs("default/next"),
-        ["EdgionStreamPlugins:bare-ip"]
-    );
-    let target: edgion_resources::EdgionConfigData = serde_json::from_value(serde_json::json!({"metadata":{"name":"next","namespace":"default"},"spec":{"data":{"type":"IpList","config":{"items":[]}}}})).unwrap();
-    ctx.runtime()
-        .edgion_config_data_store
-        .replace_all(std::collections::HashMap::from([("default/next".into(), target)]));
-    assert!(resolve_ip_list_refs(&parsed, &ctx).is_empty());
-    handler.on_delete(&parsed, &ctx).await;
-    assert!(ctx
-        .runtime()
-        .edgion_config_data_refs
-        .get_refs("default/next")
-        .is_empty());
-}
-
-#[tokio::test]
 async fn standalone_stream_grant_source_isolation_add_and_revoke_preserve_edges() {
-    use edgion_resources::refs::ip_list_fields::PreparedIpListReferences;
     let ctx = make_ctx();
     let target: edgion_resources::EdgionConfigData=serde_json::from_value(serde_json::json!({"metadata":{"name":"nets","namespace":"ops"},"spec":{"enable":true,"data":{"type":"IpList","config":{"items":[]}}}})).unwrap();
     ctx.runtime()
@@ -1055,32 +615,18 @@ async fn standalone_stream_grant_source_isolation_add_and_revoke_preserve_edges(
         let ProcessResult::Continue(mut parsed) = handler.parse(owner.clone(), &ctx).await else {
             panic!()
         };
-        let prepared = PreparedIpListReferences::from_stream_plugins(&parsed);
-        let binding = prepared.bind_stream_plugins(&parsed).unwrap();
-        let markers: Vec<_> = binding
-            .references()
-            .flat_map(|refs| {
-                refs.allow()
-                    .chain(refs.deny())
-                    .map(|(_, denied)| denied)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        assert_eq!(markers, vec![!allowed; 3]);
-        let errors = resolve_ip_list_refs(&parsed, &ctx);
-        assert_eq!(errors.is_empty(), allowed);
-        assert!(errors.iter().all(|e| matches!(
-            e,
-            ResolvedRefsError::RefNotPermitted {
-                from_kind: "EdgionStreamPlugins",
-                ..
-            }
-        )));
+        let slots = serde_json::to_value(&parsed.spec).unwrap();
+        let scopes = [
+            &slots["plugins"][0]["config"]["resolvedAllowRefs"],
+            &slots["plugins"][1]["config"]["profiles"]["main"]["resolvedDenyRefs"],
+            &slots["tlsRoutePlugins"][0]["config"]["resolvedDenyRefs"],
+        ];
+        for proof in scopes {
+            let expected_scope = if allowed { "grantAuthorized" } else { "clusterOnly" };
+            assert_eq!(proof["slots"][0]["scope"], expected_scope);
+        }
         handler.update_status(&mut parsed, &ctx, &[]);
-        assert_eq!(
-            ctx.runtime().edgion_config_data_refs.get_refs("ops/nets"),
-            ["EdgionStreamPlugins:bare-grant-ip"]
-        );
+        assert!(ctx.runtime().edgion_config_data_refs.get_refs("ops/nets").is_empty());
         assert!(ctx.runtime().cross_ns_ref_mgr.get_refs("ops").contains(&raw));
         let resolved = parsed
             .status
@@ -1092,11 +638,8 @@ async fn standalone_stream_grant_source_isolation_add_and_revoke_preserve_edges(
             .iter()
             .find(|condition| condition.type_ == "ResolvedRefs")
             .expect("ResolvedRefs condition");
-        assert_eq!(resolved.status, if allowed { "True" } else { "False" });
-        assert_eq!(
-            resolved.reason,
-            if allowed { "ResolvedRefs" } else { "RefNotPermitted" }
-        );
+        assert_eq!(resolved.status, "True");
+        assert_eq!(resolved.reason, "ResolvedRefs");
     }
     handler.on_delete(&owner, &ctx).await;
     assert!(ctx.runtime().edgion_config_data_refs.get_refs("ops/nets").is_empty());
@@ -1220,10 +763,10 @@ async fn geo_stream_pass_preserves_acl_selector_edges_and_intrinsic_status() {
         panic!()
     };
     for name in ["acl", "profile", "geo"] {
-        assert_eq!(
-            runtime.edgion_config_data_refs.get_refs(&format!("apps/{name}")),
-            ["EdgionStreamPlugins:apps/mixed-geo"]
-        );
+        assert!(runtime
+            .edgion_config_data_refs
+            .get_refs(&format!("apps/{name}"))
+            .is_empty());
     }
     PreparedIpListReferences::from_stream_plugins(&parsed)
         .visit_geo_stream_plugins(&parsed, |leaf| assert!(leaf.config().resolved_refs.is_some()))
@@ -1233,7 +776,7 @@ async fn geo_stream_pass_preserves_acl_selector_edges_and_intrinsic_status() {
         panic!()
     };
     assert!(runtime.edgion_config_data_refs.get_refs("apps/geo").is_empty());
-    assert!(!runtime.edgion_config_data_refs.get_refs("apps/acl").is_empty());
+    assert!(runtime.edgion_config_data_refs.get_refs("apps/acl").is_empty());
     PreparedIpListReferences::from_stream_plugins(&parsed)
         .visit_geo_stream_plugins(&parsed, |leaf| assert!(leaf.config().resolved_refs.is_none()))
         .unwrap();
@@ -1241,7 +784,7 @@ async fn geo_stream_pass_preserves_acl_selector_edges_and_intrinsic_status() {
 
 #[tokio::test]
 async fn inactive_acl_sites_keep_passive_diagnostics_and_clear_all_executable_metadata() {
-    use edgion_resources::refs::ip_list_fields::{IpListSide, PreparedIpListReferences};
+    use edgion_resources::refs::ip_list_fields::{BoundIpListFieldMut, IpListSide, PreparedIpListReferences};
     use edgion_resources::resources::edgion_plugins::ip_reference_set::IpReadScope;
     use serde_json::json;
     for family in ["connection", "outer-gcir", "inner-gcir", "tls"] {
@@ -1271,7 +814,10 @@ async fn inactive_acl_sites_keep_passive_diagnostics_and_clear_all_executable_me
             serde_json::from_value(json!({"metadata":{"name":name,"namespace":"apps"},"spec":spec})).unwrap();
         let prepared = PreparedIpListReferences::from_stream_plugins(&owner);
         prepared
-            .visit_acl_stream_plugins_mut(&mut owner, |mut leaf| {
+            .visit_stream_plugins_mut(&mut owner, |field| {
+                let BoundIpListFieldMut::Acl(mut leaf) = field else {
+                    return;
+                };
                 assert!(!leaf.is_supported());
                 leaf.set_read_scopes(IpListSide::Allow, &[IpReadScope::GrantAuthorized, IpReadScope::Denied])
                     .unwrap();
@@ -1284,11 +830,11 @@ async fn inactive_acl_sites_keep_passive_diagnostics_and_clear_all_executable_me
                 runtime.ref_grant_store.upsert("shared/permit".into(), Arc::new(grant));
             }
             let handler = EdgionStreamPluginsHandler::new();
-            let ProcessResult::Continue(parsed) = handler.parse(owner.clone(), &ctx).await else {
+            let ProcessResult::Continue(mut parsed) = handler.parse(owner.clone(), &ctx).await else {
                 panic!()
             };
-            assert_eq!(runtime.edgion_config_data_refs.get_refs("shared/nets"), [key.as_str()]);
-            assert_eq!(runtime.edgion_config_data_refs.get_refs("apps/geo"), [key.as_str()]);
+            assert!(runtime.edgion_config_data_refs.get_refs("shared/nets").is_empty());
+            assert!(runtime.edgion_config_data_refs.get_refs("apps/geo").is_empty());
             if family.contains("gcir") {
                 assert_eq!(
                     runtime.edgion_config_data_refs.get_refs("apps/selector"),
@@ -1296,25 +842,31 @@ async fn inactive_acl_sites_keep_passive_diagnostics_and_clear_all_executable_me
                 );
             }
             assert!(runtime.edgion_config_data_refs.get_refs("apps/bad/name").is_empty());
-            let prepared = PreparedIpListReferences::from_stream_plugins(&parsed);
-            let binding = prepared.bind_stream_plugins(&parsed).unwrap();
-            for leaf in binding.references() {
-                assert!(leaf.config().resolved_allow_refs.is_none());
-                assert!(leaf.config().resolved_deny_refs.is_none());
-                assert!(leaf.allow().chain(leaf.deny()).all(|(_, denied)| !denied));
-            }
-            let errors = super::resolve_ip_list_refs(&parsed, &ctx);
-            assert!(errors
+            let wire = serde_json::to_value(&parsed.spec).unwrap();
+            let config = if family == "tls" {
+                &wire["tlsRoutePlugins"][0]["config"]
+            } else if family.contains("gcir") {
+                &wire["plugins"][1]["config"]["profiles"]["base"]
+            } else {
+                &wire["plugins"][1]["config"]
+            };
+            assert!(config.get("resolvedAllowRefs").is_none());
+            assert!(config.get("resolvedDenyRefs").is_none());
+            assert!(config["allowRefs"][0].get("refDenied").is_none());
+            handler.update_status(&mut parsed, &ctx, &[]);
+            let resolved = parsed
+                .status
+                .as_ref()
+                .unwrap()
+                .as_local()
+                .unwrap()
+                .conditions
                 .iter()
-                .any(|error| matches!(error, ResolvedRefsError::InvalidReference { .. })));
-            let denied = errors
-                .iter()
-                .any(|error| matches!(error, ResolvedRefsError::RefNotPermitted { .. }));
-            assert_eq!(
-                denied,
-                !allowed && crate::config::is_reference_grant_validation_enabled(),
-                "{family}"
-            );
+                .find(|c| c.type_ == "ResolvedRefs")
+                .unwrap();
+            assert_eq!(resolved.status, "False");
+            assert!(resolved.message.contains("invalid reference name"));
+            assert!(runtime.cross_ns_ref_mgr.get_refs("shared").is_empty());
         }
         let mut wire = serde_json::to_value(&owner).unwrap();
         let path = if family == "tls" {
@@ -1332,8 +884,8 @@ async fn inactive_acl_sites_keep_passive_diagnostics_and_clear_all_executable_me
             panic!()
         };
         assert!(runtime.edgion_config_data_refs.get_refs("shared/nets").is_empty());
-        assert_eq!(runtime.edgion_config_data_refs.get_refs("apps/next"), [key.as_str()]);
-        assert_eq!(runtime.edgion_config_data_refs.get_refs("apps/geo"), [key.as_str()]);
+        assert!(runtime.edgion_config_data_refs.get_refs("apps/next").is_empty());
+        assert!(runtime.edgion_config_data_refs.get_refs("apps/geo").is_empty());
         handler.on_delete(&parsed, &ctx).await;
         for target in ["apps/next", "apps/geo", "apps/selector"] {
             assert!(runtime.edgion_config_data_refs.get_refs(target).is_empty());

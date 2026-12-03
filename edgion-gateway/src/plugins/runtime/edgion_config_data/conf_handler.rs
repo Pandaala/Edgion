@@ -11,7 +11,9 @@
 //!   consumers load the raw entry and type-guard `ConfigEntry` dynamically;
 //!   RegionRoute reads its matching validation proof in that same snapshot.
 
+use super::super::conditions::ip_refs::IpListReadKey;
 use arc_swap::ArcSwap;
+use edgion_resources::diagnostic::IpListUnavailable;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -75,47 +77,42 @@ pub(crate) struct EdgionConfigDataSnapshot {
 }
 
 impl EdgionConfigDataSnapshot {
-    pub(crate) fn ip_list_availability(
-        &self,
-        key: &super::super::conditions::ip_refs::IpListReadKey,
-    ) -> super::super::conditions::ip_refs::IpListAvailability {
-        use super::super::conditions::ip_refs::IpListAvailability;
-        if self.ip_list_matcher(key).is_some() {
-            IpListAvailability::Available
-        } else {
-            IpListAvailability::Unavailable
-        }
-    }
-    fn ip_list_matcher(&self, key: &super::super::conditions::ip_refs::IpListReadKey) -> Option<&IpRadixMatcher> {
+    /// Resolve one verified slot against the raw target and matcher from this generation.
+    pub(crate) fn ip_list(&self, key: &IpListReadKey) -> Result<&IpRadixMatcher, IpListUnavailable> {
         use edgion_resources::resources::edgion_config_data::ConfigDataVisibility;
         use edgion_resources::resources::edgion_plugins::ip_reference_set::IpReadScope;
+
         if key.scope == IpReadScope::Denied {
-            return None;
+            return Err(IpListUnavailable::Forbidden);
         }
-        let (namespace, name) = key.key.split_once('/')?;
-        let readable = self.get_raw_by_key(&key.key).is_some_and(|data| {
-            data.metadata.name.as_deref() == Some(name)
-                && data.metadata.namespace.as_deref() == Some(namespace)
-                && data.spec.enable
-                && matches!(data.spec.data, ConfigEntry::IpList(_))
-                && match key.scope {
-                    IpReadScope::Denied => false,
-                    IpReadScope::ClusterOnly => data.spec.visibility == ConfigDataVisibility::Cluster,
-                    _ => true,
-                }
-        });
-        if readable {
-            self.inner.indexes.ip_list.get(&key.key).map(Arc::as_ref)
-        } else {
-            None
+        let (namespace, name) = key.key.split_once('/').ok_or(IpListUnavailable::Invalid)?;
+        let data = self.get_raw_by_key(&key.key).ok_or(IpListUnavailable::Missing)?;
+        if data.metadata.name.as_deref() != Some(name) || data.metadata.namespace.as_deref() != Some(namespace) {
+            return Err(IpListUnavailable::Invalid);
         }
+        if key.scope == IpReadScope::ClusterOnly && data.spec.visibility != ConfigDataVisibility::Cluster {
+            return Err(IpListUnavailable::Forbidden);
+        }
+        if !matches!(data.spec.data, ConfigEntry::IpList(_)) {
+            return Err(IpListUnavailable::WrongType);
+        }
+        if !data.spec.enable {
+            return Err(IpListUnavailable::Disabled);
+        }
+        self.inner
+            .indexes
+            .ip_list
+            .get(&key.key)
+            .map(Arc::as_ref)
+            .ok_or(IpListUnavailable::Invalid)
     }
-    pub(crate) fn ip_list_contains(
+    pub(crate) fn ip_list_matches(
         &self,
-        key: &super::super::conditions::ip_refs::IpListReadKey,
-        ip: std::net::IpAddr,
-    ) -> Option<bool> {
-        self.ip_list_matcher(key).map(|matcher| matcher.contains(&ip))
+        key: &IpListReadKey,
+        ip: Option<std::net::IpAddr>,
+    ) -> Result<bool, IpListUnavailable> {
+        self.ip_list(key)
+            .map(|matcher| ip.is_some_and(|ip| matcher.contains(&ip)))
     }
     pub(crate) fn profile_index(
         &self,
@@ -138,19 +135,6 @@ impl EdgionConfigDataSnapshot {
     }
     pub(crate) fn get_raw_by_key(&self, key: &str) -> Option<&EdgionConfigData> {
         self.inner.raw.get(key).map(Arc::as_ref)
-    }
-
-    /// Borrow matchers lazily in configured key order. Missing, disabled, and
-    /// invalid references contribute nothing; the caller retains whitelist intent.
-    /// Matcher borrows belong to this snapshot, independently of the key slice.
-    pub(crate) fn ip_list_matchers<'snapshot, 'keys>(
-        &'snapshot self,
-        keys: &'keys [super::super::conditions::ip_refs::IpListReadKey],
-    ) -> impl Iterator<Item = &'snapshot IpRadixMatcher> + 'keys
-    where
-        'snapshot: 'keys,
-    {
-        keys.iter().filter_map(move |key| self.ip_list_matcher(key))
     }
 }
 

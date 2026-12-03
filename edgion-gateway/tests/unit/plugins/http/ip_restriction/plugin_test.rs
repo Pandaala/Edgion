@@ -147,7 +147,10 @@ async fn test_create_compiles_matchers_whitelist_enforced() {
     denied(&mut s);
     assert_eq!(
         run(&*plugin, &mut s).await,
-        (PluginRunningResult::ErrTerminateRequest, "deny:not-in-allow".into())
+        (
+            PluginRunningResult::ErrTerminateRequest,
+            "err: IpListMissing\ndeny:not-in-allow".into()
+        )
     );
 }
 #[tokio::test]
@@ -216,6 +219,16 @@ async fn referenced_deny_precedes_inline_allow_and_logs_group() {
     );
 }
 #[tokio::test]
+async fn missing_deny_list_is_reported_on_an_otherwise_matching_allow_group() {
+    let store = EdgionConfigDataStore::new();
+    publish(&store, &[("corp", "office", &["10.0.0.0/8"])]);
+    let owner = owner(json!({"denyRefs":[{"name":"blocked"}],"allowRefs":[{"name":"corp"}]}));
+    let plugin = create(&owner).unwrap();
+    let (result, log) = run(&*plugin, &mut session(&store, "10.1.2.3", false)).await;
+    assert_eq!(result, PluginRunningResult::GoodNext);
+    assert_eq!(log, "err: IpListMissing\nallow:group=office");
+}
+#[tokio::test]
 async fn allow_ref_hot_reload_reflects_iplist_content_change() {
     let store = EdgionConfigDataStore::new();
     publish(&store, &[("reload-list", "g", &["127.0.0.0/8"])]);
@@ -244,17 +257,20 @@ async fn allow_ref_hot_reload_reflects_iplist_content_change() {
     );
 }
 #[tokio::test]
-async fn denied_allow_ref_keeps_allow_mode_and_contributes_no_key() {
+async fn private_allow_ref_keeps_allow_mode_and_reports_permission_failure() {
     let store = EdgionConfigDataStore::new();
     publish(&store, &[("corp", "corp", &["0.0.0.0/0"])]);
-    let owner =
-        owner(json!({"allowRefs":[{"name":"corp","refDenied":{"targetNamespace":"default","targetName":"corp"}}]}));
+    let mut owner = owner(json!({"allowRefs":[{"name":"corp","namespace":"default"}]}));
+    owner.metadata.namespace = Some("other".into());
     let plugin = create(&owner).unwrap();
     let mut s = session(&store, "8.8.8.8", false);
     denied(&mut s);
     assert_eq!(
         run(&*plugin, &mut s).await,
-        (PluginRunningResult::ErrTerminateRequest, "deny:not-in-allow".into())
+        (
+            PluginRunningResult::ErrTerminateRequest,
+            "err: IpListForbidden\ndeny:not-in-allow".into()
+        )
     );
 }
 #[tokio::test]

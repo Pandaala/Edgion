@@ -28,6 +28,28 @@ impl serde::Serialize for EdgionInfoCode {
     }
 }
 
+/// Bounded causes of an unavailable live IP-list reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IpListUnavailable {
+    Missing,
+    Forbidden,
+    Disabled,
+    WrongType,
+    Invalid,
+}
+
+impl IpListUnavailable {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Missing => "IpListMissing",
+            Self::Forbidden => "IpListForbidden",
+            Self::Disabled => "IpListDisabled",
+            Self::WrongType => "IpListWrongType",
+            Self::Invalid => "IpListInvalid",
+        }
+    }
+}
+
 /// Error code for Edgion gateway
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EdgionErrorCode {
@@ -178,6 +200,9 @@ pub enum EdgionErrorCode {
 
     /// gRPC backend refs not found
     GrpcUpstreamNotBackendRefs,
+
+    /// A live IP-list dependency changed a request decision.
+    IpListUnavailable(IpListUnavailable),
 
     /// Cross-namespace reference denied (no matching ReferenceGrant)
     RefDenied,
@@ -445,6 +470,7 @@ impl EdgionErrorCode {
             Self::BackendLocalhostNotAllowed => "BackendLocalhostNotAllowed",
             Self::Http2Required => "Http2Required",
             Self::GrpcUpstreamNotBackendRefs => "GrpcUpstreamNotBackendRefs",
+            Self::IpListUnavailable(reason) => reason.code(),
             Self::RefDenied => "RefDenied",
             Self::BackendAddrLinkLocalNotAllowed => "BackendAddrLinkLocalNotAllowed",
             Self::BackendAddrBlockedCidrNotAllowed => "BackendAddrBlockedCidrNotAllowed",

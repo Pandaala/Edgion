@@ -82,14 +82,12 @@ rejected: it would reintroduce the CAND-P3-02 multi-writer oscillation. Instead
 `resolve_params_ref` collects, from this deployment's stores:
 `egc_tls::unavailable_material` (read-only; registers no dependency, skips intrinsic
 errors), `PluginTarget::Missing` global targets when EdgionPlugins is watched, and
-`resolve_ip_reference` errors for trusted RealIp lists (InvalidReference skipped;
-wrong-type/disabled lists are named "not an enabled IpList", not "not found").
+class-local availability diagnostics for valid global RealIp slots (wrong-type/disabled lists are named "not an enabled IpList", not "not found").
 Any entry gives `ResolvedRefs=False/InvalidParameters`; `Accepted` is unchanged
 (the EGC exists and is well formed; its dependencies are reference resolution, and
 Edgion Gateway eligibility does not depend on class conditions). Local absence is a
 valid class signal because a deployment cannot ship material it cannot see: the
-Gateway has no independent Secret path. Recovery reuses the existing
-Secret/ConfigMap/IpList/plugin → EGC → class requeue edges.
+Gateway has no independent Secret path. Secret, ConfigMap and plugin changes reach the class through its EGC. A trusted IpList availability change directly notifies current consuming classes; a CIDR-only change publishes the list without class reconciliation.
 
 ### Limits
 
@@ -142,6 +140,6 @@ condition redundant.
 
 ### ARCH-028 RealIp reference ownership
 
-HTTP RealIp and global EGC RealIp store only nonempty `trustedIpRefs`; IpGroups live in referenced IpLists. The actual owning EP/EGC catalogue provides the same cold key compiler as Boolean IP conditions. A global EGC requires explicit target namespaces and permits only current Cluster visibility or the controller's validation-disabled scope; its TLS administrative exemption and namespaced grants do not apply. Controller generation processing clears old proof and dependency edges before recomputing from actual fields, including missing-target recovery edges. Shared EGC Accepted remains intrinsic-only; deployment-local trust availability adds no shared condition.
+HTTP RealIp and global EGC RealIp store only nonempty `trustedIpRefs`; IpGroups live in referenced IpLists. The actual owning EP/EGC catalogue provides the same cold key compiler as Boolean IP conditions. A global EGC requires explicit target namespaces and permits only current Cluster visibility or the controller's validation-disabled scope; its TLS administrative exemption and namespaced grants do not apply. Controller binding clears imported proof and computes read authority from the actual fields, independently of target state. Lists publish directly to the Gateway. Changes in global trust availability requeue consuming GatewayClasses for status. Shared EGC Accepted remains intrinsic-only; deployment-local trust availability adds no shared condition.
 
 The global policy captures a ConfigData snapshot directly before PluginSession exists; the HTTP policy reuses its dispatch-local adapter view. Both preflight every trust ref once and use that same view for the PROXY-effective downstream peer and all forwarded hops. Any unavailable list makes all trust false for that decision; content/visibility/delete/recovery changes remain live without rebuilding policy or copying CIDRs. Invalid input publishes a sealed plugin generation or disables global extraction, with clean-generation recovery. The narrow realIp CRD preservation and typed invalid marker prevent removed/unknown fields from becoming silently pruned successful configs; resolver-only proof is schema-hidden and recomputed on ingest. Referenced IpLists retain central partial-good entry compilation, replacing the former inline strict-trust admission.

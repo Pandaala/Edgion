@@ -60,6 +60,13 @@ impl<'de> Deserialize<'de> for IpAclReferenceSet {
     }
 }
 impl IpAclReferenceSet {
+    pub(crate) fn clear_read_metadata(&mut self) {
+        self.resolved_allow_refs = None;
+        self.resolved_deny_refs = None;
+        for reference in self.allow_refs.iter_mut().chain(&mut self.deny_refs).flatten() {
+            reference.ref_denied = None;
+        }
+    }
     pub fn allow_mode(&self) -> bool {
         self.allow_refs.as_ref().is_some_and(|refs| !refs.is_empty())
     }

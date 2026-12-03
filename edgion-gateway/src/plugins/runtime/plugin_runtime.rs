@@ -3182,7 +3182,8 @@ impl PluginRuntime {
         if self.ip_view_required {
             session.ensure_config_data_view();
         }
-        if !self.required_ip.iter().all(|refs| refs.available(session)) {
+        if let Err(reason) = self.required_ip.iter().try_for_each(|refs| refs.check(session)) {
+            session.record_error(edgion_resources::EdgionErrorCode::IpListUnavailable(reason));
             return false;
         }
         self.extension_checks
@@ -3279,14 +3280,14 @@ impl PluginRuntime {
         phase: RequestIdPhase,
         level: Option<usize>,
     ) {
-        if filters.is_empty() {
+        if filters.is_empty() && self.ip_unavailable_gate.is_none() {
             return;
         }
 
         // Snapshot before `ctx` is borrowed by `session_adapter`. Set in
         // `pg_request_filter` and not mutated during plugin execution.
         let is_grpc_request = ctx.request_info.is_grpc_request || ctx.is_grpc_route_matched;
-        let outcome_frame = if phase == RequestIdPhase::Early {
+        let outcome_frame = if filters.is_empty() || phase == RequestIdPhase::Early {
             None
         } else {
             ctx.begin_rate_limit_local_frame(self.rate_limit_local_outcome_slots)

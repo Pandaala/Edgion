@@ -1092,7 +1092,7 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         &self,
         acl: &crate::plugins::common::ip_acl::CompiledIpAcl,
         ip: Option<std::net::IpAddr>,
-    ) -> edgion_resources::resources::edgion_plugins::AccessDecision {
+    ) -> crate::plugins::common::ip_acl::IpAclDecision {
         acl.evaluate_in(self.config_data_view.as_ref(), ip)
     }
     fn ensure_config_data_view(&mut self) {
@@ -1101,21 +1101,18 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
                 Some(crate::plugins::runtime::edgion_config_data::capture_global_edgion_config_data_snapshot());
         }
     }
-    fn ip_list_availability(
+    /// Only an actual-owner compiled key can reach the captured generation.
+    /// With no candidate address this checks availability and yields a normal miss.
+    fn ip_list_matches(
         &self,
         key: &crate::plugins::runtime::conditions::ip_refs::IpListReadKey,
-    ) -> crate::plugins::runtime::conditions::ip_refs::IpListAvailability {
-        self.config_data_view
+        ip: Option<std::net::IpAddr>,
+    ) -> Result<bool, edgion_resources::diagnostic::IpListUnavailable> {
+        let view = self
+            .config_data_view
             .as_ref()
-            .map(|view| view.ip_list_availability(key))
-            .unwrap_or(crate::plugins::runtime::conditions::ip_refs::IpListAvailability::Unavailable)
-    }
-    fn ip_list_contains(
-        &self,
-        key: &crate::plugins::runtime::conditions::ip_refs::IpListReadKey,
-        ip: std::net::IpAddr,
-    ) -> Option<bool> {
-        self.config_data_view.as_ref()?.ip_list_contains(key, ip)
+            .ok_or(edgion_resources::diagnostic::IpListUnavailable::Invalid)?;
+        view.ip_list_matches(key, ip)
     }
     fn config_data_profile_index(
         &self,
@@ -2557,7 +2554,7 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
                 continue;
             }
             if let Some(conds) = &rule.conditions {
-                if conds.should_evaluate() && conds.evaluate(self) == EvaluationResult::Skip {
+                if conds.evaluate_dye(self) == EvaluationResult::Skip {
                     continue;
                 }
             }
@@ -2569,7 +2566,7 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
                 continue;
             }
             if let Some(conds) = &rule.conditions {
-                if conds.should_evaluate() && conds.evaluate(self) == EvaluationResult::Skip {
+                if conds.evaluate_dye(self) == EvaluationResult::Skip {
                     continue;
                 }
             }

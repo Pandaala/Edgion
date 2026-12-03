@@ -43,8 +43,8 @@ metadata:
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `allowRefs` | Array\<Object\> | 无 | 引用中心化的 `IpList` EdgionConfigData，其 CIDR 合并进白名单。每项为 `{name, namespace?}`；`namespace` 缺省取该资源所在 namespace。被引用 IpList 缺失/禁用时 fail-closed（全拒），并通过 `ResolvedRefs=False` 暴露。 |
-| `denyRefs` | Array\<Object\> | 无 | 同 `allowRefs`，但合并进黑名单。被引用 IpList 缺失/禁用时少拦（同样以 `ResolvedRefs=False` 暴露）。 |
+| `allowRefs` | Array\<Object\> | 无 | 有序的 IpList 引用，含 `name` 和可选的 `namespace`，默认取插件所在命名空间。配置了放行引用时，对端必须命中至少一个可用的放行列表。 |
+| `denyRefs` | Array\<Object\> | 无 | 有序的 IpList 引用。命中任一可读的拒绝列表时优先拒绝。Gateway 跳过不可用列表，列表恢复后在新快照上生效。 |
 | `defaultAction` | Enum | `allow` | 没有规则匹配时的动作。允许值：`allow` \| `deny`。 |
 
 `allowRefs`/`denyRefs` 至少一侧非空。旧 allow/deny 键出现即无效，包括 null 和空数组。

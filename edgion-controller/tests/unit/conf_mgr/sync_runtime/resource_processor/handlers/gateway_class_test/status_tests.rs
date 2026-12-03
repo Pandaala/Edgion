@@ -56,7 +56,7 @@ impl Deployment {
         let egc = Arc::new(ResourceProcessor::new(
             "EdgionGatewayConfig",
             16,
-            Arc::new(EdgionGatewayConfigHandler::new()),
+            Arc::new(EdgionGatewayConfigHandler::default()),
             runtime.clone(),
         ));
         let gc = Arc::new(ResourceProcessor::new(
@@ -503,6 +503,147 @@ async fn class_reports_locally_unresolved_global_references_and_recovers() {
 }
 
 #[tokio::test]
+async fn trust_list_changes_only_notify_current_consuming_classes_when_the_diagnostic_changes() {
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionConfigDataHandler;
+
+    let deployment = Deployment::new("uses-proxies", None).await;
+    let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, deployment.runtime.clone());
+    let data = EdgionConfigDataHandler::default();
+    let trust_config = |name: &str| {
+        serde_json::from_value::<EdgionGatewayConfig>(serde_json::json!({
+            "metadata": {"name": "shared"},
+            "spec": {"realIp": {"trustedIpRefs": [{"name": name, "namespace": "ops"}]}}
+        }))
+        .unwrap()
+    };
+    deployment.process_egc(trust_config("proxies")).await;
+    deployment.drain_class().await;
+    let gateways = Arc::new(ResourceProcessor::<Gateway>::new(
+        "Gateway",
+        16,
+        Arc::new(crate::conf_mgr::sync_runtime::resource_processor::handlers::GatewayHandler::new(None, None)),
+        deployment.runtime.clone(),
+    ));
+    let raw = Arc::new(LocalRawStore::new());
+    gateways.set_raw_store(raw.clone());
+    deployment.runtime.processor_registry.register(gateways.clone());
+    let gw = serde_json::from_value(serde_json::json!({
+        "metadata": {"namespace": "apps", "name": "gw"},
+        "spec": {"gatewayClassName": deployment.class, "listeners":[{"name":"http","port":80,"protocol":"HTTP"}]}
+    }))
+    .unwrap();
+    raw.upsert("apps/gw".into(), Arc::new(gw));
+    let assert_problem = |problem: &str| {
+        let class = deployment.gc.get(&deployment.class).unwrap();
+        let status = class.status.unwrap();
+        let resolved = status.conditions.iter().find(|c| c.type_ == "ResolvedRefs").unwrap();
+        assert_eq!(resolved.status, "False");
+        assert!(resolved.message.contains(problem), "{}", resolved.message);
+    };
+    assert_problem("not found");
+
+    // These raw classes exist during initialization, but neither consumes this
+    // target in this deployment.
+    let mut other = (*deployment.gc_raw.get(&deployment.class).unwrap()).clone();
+    other.metadata.name = Some("foreign".into());
+    other.spec.controller_name = "example.com/foreign".into();
+    deployment.gc_raw.upsert("foreign".into(), Arc::new(other.clone()));
+    other.spec.controller_name = DEFAULT_CONTROLLER_NAME.into();
+    other.spec.parameters_ref.as_mut().unwrap().name = "other-config".into();
+    other.metadata.name = Some("other-class".into());
+    deployment.gc_raw.upsert("other-class".into(), Arc::new(other));
+
+    let list = |enabled: bool, cidr: &str| {
+        serde_json::from_value::<EdgionConfigData>(serde_json::json!({
+            "metadata": {"name": "proxies", "namespace": "ops"},
+            "spec": {"enable": enabled, "visibility": "Cluster", "data": {"type": "IpList",
+                "config": {"items": [{"name": "office", "cidrs": [cidr]}]}}}
+        }))
+        .unwrap()
+    };
+    let quiet = async || {
+        let delay = deployment.gc.workqueue().config().default_requeue_delay + Duration::from_millis(50);
+        let (class, config, gateway) = tokio::join!(
+            async {
+                tokio::time::timeout(delay, deployment.gc.workqueue().dequeue())
+                    .await
+                    .is_err()
+            },
+            async {
+                tokio::time::timeout(delay, deployment.egc.workqueue().dequeue())
+                    .await
+                    .is_err()
+            },
+            async {
+                tokio::time::timeout(delay, gateways.workqueue().dequeue())
+                    .await
+                    .is_err()
+            }
+        );
+        assert!(
+            class && config && gateway,
+            "unexpected class, EGC or Gateway notification"
+        );
+    };
+    let _ = data.parse(list(false, "10.0.0.0/8"), &ctx).await;
+    assert!(
+        deployment.drain_class().await,
+        "missing and disabled have distinct diagnostics"
+    );
+    assert_problem("is not an enabled IpList");
+    let _ = data.parse(list(true, "10.0.0.0/8"), &ctx).await;
+    deployment.drain_class().await;
+    deployment.assert_class(true, true);
+    let next = list(true, "192.0.2.0/24");
+    let _ = data.parse(next.clone(), &ctx).await;
+    data.on_change(&next, &ctx).await;
+    quiet().await;
+    data.on_delete(&next, &ctx).await;
+    deployment.drain_class().await;
+    assert_problem("not found");
+    let _ = data.parse(next.clone(), &ctx).await;
+    deployment.drain_class().await;
+    deployment.assert_class(true, true);
+    deployment.process_egc(trust_config("replacement")).await;
+    deployment.drain_class().await;
+    data.on_delete(&next, &ctx).await;
+    quiet().await;
+
+    let expect_gateway = async || {
+        let item = tokio::time::timeout(Duration::from_secs(2), gateways.workqueue().dequeue())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(item.key, "apps/gw");
+        gateways.workqueue().done(&item.key);
+    };
+    // An EGC-driven requeue must see an unpublished raw class edit, even when the
+    // previously published class selected a different EGC.
+    let mut class = (*deployment.gc_raw.get(&deployment.class).unwrap()).clone();
+    class.spec.parameters_ref.as_mut().unwrap().name = "new-config".into();
+    deployment
+        .gc_raw
+        .upsert(deployment.class.clone(), Arc::new(class.clone()));
+    deployment.gc.on_event_key(deployment.class.clone()).await;
+    deployment.drain_class().await;
+    expect_gateway().await;
+    class.spec.parameters_ref.as_mut().unwrap().name = "shared".into();
+    deployment
+        .gc_raw
+        .upsert(deployment.class.clone(), Arc::new(class.clone()));
+    deployment.process_egc(trust_config("replacement")).await;
+    deployment.drain_class().await;
+    expect_gateway().await;
+
+    // The same selection under a recreated class has a new ownership incarnation.
+    class.metadata.uid = Some("replacement-uid".into());
+    deployment.gc_raw.upsert(deployment.class.clone(), Arc::new(class));
+    deployment.gc.on_event_key(deployment.class.clone()).await;
+    deployment.drain_class().await;
+    expect_gateway().await;
+}
+
+#[tokio::test]
 async fn global_real_ip_shared_acceptance_is_independent_of_local_data_and_validation_policy() {
     const CHILD: &str = "EDGION_B3_REAL_IP_STATUS_CHILD";
     const TEST: &str = "conf_mgr::sync_runtime::resource_processor::handlers::gateway_class::status_tests::global_real_ip_shared_acceptance_is_independent_of_local_data_and_validation_policy";
@@ -561,7 +702,7 @@ async fn global_real_ip_shared_acceptance_is_independent_of_local_data_and_valid
         let mut owner: EdgionGatewayConfig = serde_json::from_value(serde_json::json!({
             "metadata": {"name": "shared-trust", "generation": 1}, "spec": {"realIp": {"trustedIpRefs": [{"name": "proxies", "namespace": "ops"}]}}
         })).unwrap();
-        let handler = EdgionGatewayConfigHandler::new();
+        let handler = EdgionGatewayConfigHandler::default();
         let errors = handler.preparse(&mut owner, &ctx);
         assert!(errors.is_empty());
         let crate::conf_mgr::sync_runtime::resource_processor::ProcessResult::Continue(mut owner) =
@@ -598,8 +739,6 @@ async fn global_real_ip_shared_acceptance_is_independent_of_local_data_and_valid
             scope,
             if !enabled {
                 IpReadScope::ValidationDisabled
-            } else if visibility == Some("Namespace") {
-                IpReadScope::Denied
             } else {
                 IpReadScope::ClusterOnly
             }

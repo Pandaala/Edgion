@@ -236,7 +236,6 @@ impl PreparedConditionReferences {
                 config: &config.trusted,
                 prepared: self.snapshot.roots[0].ip.as_ref().ok_or(ReferenceError::StaleBinding)?,
                 snapshot: &self.snapshot,
-                consumer: IpReferenceConsumer::RealIp,
                 role: IpExecutionRole::Trust,
                 supported: true,
             });
@@ -249,26 +248,16 @@ impl PreparedConditionReferences {
         mut visit: impl for<'leaf> FnMut(BoundIpAccessMut<'leaf>),
     ) -> Result<(), ReferenceError> {
         self.check_gateway(owner)?;
-        self.snapshot.owner.source()?;
         if let Some(config) = owner.spec.real_ip.as_mut() {
+            config.trusted.clear_read_metadata();
+            self.snapshot.owner.source()?;
             visit(BoundIpAccessMut {
                 config: &mut config.trusted,
                 prepared: self.snapshot.roots[0].ip.as_ref().ok_or(ReferenceError::StaleBinding)?,
                 snapshot: &self.snapshot,
-                consumer: IpReferenceConsumer::RealIp,
                 role: IpExecutionRole::Trust,
                 supported: true,
             });
-        }
-        Ok(())
-    }
-    pub fn clear_gateway_ip_scopes(&self, owner: &mut EdgionGatewayConfig) -> Result<(), ReferenceError> {
-        self.check_gateway(owner)?;
-        if let Some(config) = owner.spec.real_ip.as_mut() {
-            config.trusted.resolved_refs = None;
-            for reference in &mut config.trusted.ip_refs {
-                reference.ref_denied = None;
-            }
         }
         Ok(())
     }
@@ -359,12 +348,6 @@ pub enum IpExecutionRole {
     Trust,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IpReferenceConsumer {
-    RealIp,
-    Ordinary,
-    RequestAccessPolicy,
-}
 struct PreparedIp {
     root: usize,
     leaf: Option<LeafPosition>,
@@ -408,7 +391,6 @@ pub struct BoundIpAccess<'a> {
     config: &'a IpReferenceSet,
     prepared: &'a PreparedIp,
     snapshot: &'a ConditionSnapshot,
-    consumer: IpReferenceConsumer,
     role: IpExecutionRole,
     supported: bool,
 }
@@ -416,7 +398,6 @@ pub struct BoundIpAccessMut<'a> {
     config: &'a mut IpReferenceSet,
     prepared: &'a PreparedIp,
     snapshot: &'a ConditionSnapshot,
-    consumer: IpReferenceConsumer,
     role: IpExecutionRole,
     supported: bool,
 }
@@ -468,9 +449,6 @@ macro_rules! ip_access {
         pub fn execution_role(&self) -> IpExecutionRole {
             self.role
         }
-        pub fn consumer(&self) -> IpReferenceConsumer {
-            self.consumer
-        }
         pub fn references(&self) -> Result<impl Iterator<Item = ReferenceToken<'_>>, ReferenceError> {
             if !self.prepared.matches(self.config) {
                 return Err(ReferenceError::StaleBinding);
@@ -493,9 +471,6 @@ impl BoundIpAccessMut<'_> {
         self.config.resolved_refs = Some(Box::new(resolution));
         Ok(())
     }
-    pub fn config_mut(&mut self) -> &mut IpReferenceSet {
-        self.config
-    }
 }
 impl PreparedRoot {
     fn ip_role(&self) -> IpExecutionRole {
@@ -507,22 +482,16 @@ impl PreparedRoot {
             _ => IpExecutionRole::Required,
         }
     }
-    fn ip_consumer(&self) -> Option<IpReferenceConsumer> {
-        if !self.enabled {
-            return None;
-        }
-        match self.position.location {
-            Location::RealIp if self.position.stage == PluginStage::Request && self.supported => {
-                Some(IpReferenceConsumer::RealIp)
+    fn visits_ip_fields(&self) -> bool {
+        self.enabled
+            && match self.position.location {
+                Location::RealIp => self.position.stage == PluginStage::Request && self.supported,
+                Location::RapIp { .. } | Location::RapUrl { .. } | Location::Restriction { .. } => {
+                    self.position.stage == PluginStage::Request
+                }
+                Location::Boundary { .. } => false,
+                _ => true,
             }
-            Location::RealIp => None,
-            Location::RapIp { .. } | Location::RapUrl { .. } if self.position.stage == PluginStage::Request => {
-                Some(IpReferenceConsumer::RequestAccessPolicy)
-            }
-            Location::RapIp { .. } | Location::RapUrl { .. } | Location::Boundary { .. } => None,
-            Location::Restriction { .. } if self.position.stage != PluginStage::Request => None,
-            _ => Some(IpReferenceConsumer::Ordinary),
-        }
     }
 }
 impl PreparedConditionReferences {
@@ -533,15 +502,14 @@ impl PreparedConditionReferences {
     ) -> Result<(), ReferenceError> {
         self.check(owner)?;
         for (root, prepared) in roots(owner).into_iter().zip(&self.snapshot.roots) {
-            let Some(consumer) = prepared.ip_consumer() else {
+            if !prepared.visits_ip_fields() {
                 continue;
-            };
+            }
             if let (Some(config), Some(ip)) = (direct_ip(owner, &root.position), &prepared.ip) {
                 visit(BoundIpAccess {
                     config,
                     prepared: ip,
                     snapshot: &self.snapshot,
-                    consumer,
                     role: prepared.ip_role(),
                     supported: prepared.supported,
                 });
@@ -557,7 +525,6 @@ impl PreparedConditionReferences {
                             config,
                             prepared: ip,
                             snapshot: &self.snapshot,
-                            consumer,
                             role,
                             supported,
                         });
@@ -567,119 +534,48 @@ impl PreparedConditionReferences {
         }
         Ok(())
     }
-    /// Clear resolver-only metadata on every effective owning node, including inactive roots.
-    /// Clearing never mints a reference token or performs a lookup.
-    pub fn clear_ip_read_scopes(&self, owner: &mut EdgionPlugins) -> Result<(), ReferenceError> {
+    /// Rebind effective IP fields. Inactive fields lose imported metadata too.
+    /// The callback can only write read scopes, so it cannot invalidate this topology.
+    pub fn visit_ip_mut(
+        &self,
+        owner: &mut EdgionPlugins,
+        mut visit: impl for<'leaf> FnMut(BoundIpAccessMut<'leaf>),
+    ) -> Result<(), ReferenceError> {
         self.check(owner)?;
-        let clear = |config: &mut IpReferenceSet| {
-            config.resolved_refs = None;
-            for reference in &mut config.ip_refs {
-                reference.ref_denied = None;
-            }
-        };
         for root in &self.snapshot.roots {
-            if root.ip.is_some() {
-                clear(direct_ip_mut(owner, &root.position).ok_or(ReferenceError::StaleBinding)?);
+            let mut bind = |config: &mut IpReferenceSet, prepared: &PreparedIp| {
+                config.clear_read_metadata();
+                if root.visits_ip_fields() {
+                    visit(BoundIpAccessMut {
+                        config,
+                        prepared,
+                        snapshot: &self.snapshot,
+                        role: root.ip_role(),
+                        supported: root.supported,
+                    });
+                }
+            };
+            if let Some(ip) = &root.ip {
+                bind(
+                    direct_ip_mut(owner, &root.position).ok_or(ReferenceError::StaleBinding)?,
+                    ip,
+                );
             }
             if let Some(set) = &root.set {
                 let actual = root_mut(owner, &root.position).ok_or(ReferenceError::StaleBinding)?;
                 for leaf in &set.leaves {
-                    if leaf.ip.is_some() {
-                        clear(
-                            condition_ip_mut(leaf_at_mut(actual, leaf.position).ok_or(ReferenceError::StaleBinding)?)
-                                .ok_or(ReferenceError::StaleBinding)?,
-                        );
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Warning application rechecks the same owning topology before borrowing the RAP entry.
-    pub fn visit_ip_mut(
-        &self,
-        owner: &mut EdgionPlugins,
-        mut visit: impl for<'leaf> FnMut(BoundIpAccessMut<'leaf>, &mut dyn FnMut(String)),
-        mut append_warning: impl FnMut(&mut Vec<String>, String),
-    ) -> Result<(), ReferenceError> {
-        self.check(owner)?;
-        let mut pending = std::collections::BTreeMap::new();
-        for root in &self.snapshot.roots {
-            let Some(consumer) = root.ip_consumer() else {
-                continue;
-            };
-            if consumer == IpReferenceConsumer::RequestAccessPolicy && !pending.contains_key(&root.position.entry) {
-                pending.insert(
-                    root.position.entry,
-                    rap_warnings_mut(owner, root.position.entry)?.clone(),
-                );
-            }
-            let mut emit = |warning| {
-                if consumer == IpReferenceConsumer::RequestAccessPolicy {
-                    if let Some(warnings) = pending.get_mut(&root.position.entry) {
-                        append_warning(warnings, warning);
-                    }
-                }
-            };
-            if let Some(prepared) = &root.ip {
-                let config = direct_ip_mut(owner, &root.position).ok_or(ReferenceError::StaleBinding)?;
-                visit(
-                    BoundIpAccessMut {
-                        config,
-                        prepared,
-                        snapshot: &self.snapshot,
-                        consumer,
-                        role: root.ip_role(),
-                        supported: root.supported,
-                    },
-                    &mut emit,
-                );
-            }
-            if let Some(set) = &root.set {
-                let config = root_mut(owner, &root.position).ok_or(ReferenceError::StaleBinding)?;
-                for leaf in &set.leaves {
-                    if let Some(prepared) = &leaf.ip {
+                    if let Some(ip) = &leaf.ip {
                         let config =
-                            condition_ip_mut(leaf_at_mut(config, leaf.position).ok_or(ReferenceError::StaleBinding)?)
+                            condition_ip_mut(leaf_at_mut(actual, leaf.position).ok_or(ReferenceError::StaleBinding)?)
                                 .ok_or(ReferenceError::StaleBinding)?;
-                        visit(
-                            BoundIpAccessMut {
-                                config,
-                                prepared,
-                                snapshot: &self.snapshot,
-                                consumer,
-                                role: root.ip_role(),
-                                supported: root.supported,
-                            },
-                            &mut emit,
-                        );
+                        bind(config, ip);
                     }
                 }
             }
         }
-        self.check(owner)?;
-        for (entry, warnings) in pending {
-            *rap_warnings_mut(owner, entry)? = warnings;
-        }
         Ok(())
     }
 }
-fn rap_warnings_mut(owner: &mut EdgionPlugins, entry: usize) -> Result<&mut Vec<String>, ReferenceError> {
-    let plugin = &mut owner
-        .spec
-        .request_plugins
-        .as_mut()
-        .ok_or(ReferenceError::StaleBinding)?
-        .get_mut(entry)
-        .ok_or(ReferenceError::StaleBinding)?
-        .plugin;
-    let EdgionPlugin::RequestAccessPolicy(config) = plugin else {
-        return Err(ReferenceError::StaleBinding);
-    };
-    Ok(&mut config.resolution_warnings)
-}
-
 fn condition_ip(condition: &Condition) -> Option<&IpReferenceSet> {
     match condition {
         Condition::DirectPeerIpMatch(ip) | Condition::RemoteIpMatch(ip) => Some(&ip.refs),

@@ -19,7 +19,7 @@ fn resource(paths: Vec<String>) -> EdgionConfigData {
 
 #[test]
 fn update_status_adds_and_clears_advisory_without_disturbing_other_conditions() {
-    let handler = EdgionConfigDataHandler::new();
+    let handler = EdgionConfigDataHandler::default();
     let mut resource = resource(vec!["data.config.typo".to_string()]);
     let ctx = HandlerContext::new(
         None,
@@ -65,7 +65,7 @@ fn proxy_protocol_unknown_config_field_sets_accepted_false() {
     let mut resource = EdgionConfigData::new("proxy-policy", spec);
     resource.metadata.namespace = Some("default".to_string());
     resource.spec.unknown_fields = vec!["data.config.typo".to_string()];
-    let handler = EdgionConfigDataHandler::new();
+    let handler = EdgionConfigDataHandler::default();
     let ctx = HandlerContext::new(
         None,
         None,

@@ -33,14 +33,10 @@ fn trust_mock(session: &mut MockPluginSession) {
         Arc::new(data),
     )]));
     let view = Arc::new(store.capture_snapshot());
-    let available = view.clone();
     session.expect_ensure_config_data_view().times(1).return_const(());
     session
-        .expect_ip_list_availability()
-        .returning(move |key| available.ip_list_availability(key));
-    session
-        .expect_ip_list_contains()
-        .returning(move |key, ip| view.ip_list_contains(key, ip));
+        .expect_ip_list_matches()
+        .returning(move |key, ip| view.ip_list_matches(key, ip));
 }
 
 #[test]
@@ -284,11 +280,13 @@ fn actual_owner_policies_require_every_list_and_recover_without_rebuilding() {
         );
         let held = store.capture_snapshot();
         let resolve = |view: &EdgionConfigDataSnapshot| {
-            policy.resolve_in(
-                view,
-                "192.168.1.254:45678",
-                Some("203.0.113.7, 198.51.100.2, 192.168.1.1"),
-            )
+            policy
+                .resolve_in(
+                    view,
+                    "192.168.1.254:45678",
+                    Some("203.0.113.7, 198.51.100.2, 192.168.1.1"),
+                )
+                .0
         };
         assert_eq!(
             resolve(&held).remote_ip.to_string(),
@@ -341,13 +339,13 @@ fn assert_canonical_trust(cidrs: &[&str], matching: &[&str], nonmatching: &[&str
     let view = store.capture_snapshot();
     for peer in matching {
         assert!(
-            policy.resolve_in(&view, peer, None).downstream_trusted,
+            policy.resolve_in(&view, peer, None).0.downstream_trusted,
             "expected trust: {peer}"
         );
     }
     for peer in nonmatching {
         assert!(
-            !policy.resolve_in(&view, peer, None).downstream_trusted,
+            !policy.resolve_in(&view, peer, None).0.downstream_trusted,
             "unexpected trust: {peer}"
         );
     }
@@ -396,6 +394,7 @@ fn test_invalid_cidrs_skipped() {
                 "192.168.1.254:45678",
                 Some("203.0.113.1, 10.0.0.1")
             )
+            .0
             .remote_ip
             .to_string(),
         "203.0.113.1"
@@ -411,6 +410,7 @@ fn test_all_invalid_cidrs() {
     assert_eq!(
         policy
             .resolve_in(&store.capture_snapshot(), "192.168.1.1:45678", Some("203.0.113.1"))
+            .0
             .remote_ip
             .to_string(),
         "192.168.1.1"
@@ -426,9 +426,9 @@ async fn unavailable_plugin_trust_replaces_an_earlier_global_remote_ip_with_effe
     let view = Arc::new(EdgionConfigDataStore::new().capture_snapshot());
     session.expect_ensure_config_data_view().times(1).return_const(());
     session
-        .expect_ip_list_availability()
-        .returning(move |key| view.ip_list_availability(key));
-    session.expect_ip_list_contains().times(0);
+        .expect_ip_list_matches()
+        .withf(|_, ip| ip.is_none())
+        .returning(move |key, ip| view.ip_list_matches(key, ip));
     session
         .expect_downstream_peer_ip()
         .times(1)

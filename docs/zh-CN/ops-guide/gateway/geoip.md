@@ -178,11 +178,9 @@ spec:
 TCPRoute、UDP 传输路由的判定（TLS 流量在 Listener 上执行），只有一处限制：`source: RemoteIp` 在 L4 会被拒绝
 （见下文）。
 
-**把地理判定和其他规则组合在一起，是"链式编排"而不是"内嵌"。** `GeoIpLocation` 不携带 IP
-白名单或请求头/正文谓词，`IpRestriction`/`RequestRestriction`/`RequestAccessPolicy`/
-`GlobalConnectionIpRestriction` 也不携带地理谓词。"拦截这个国家，除非源 IP 在办公室白名单里"
-这种需求，是通过把 `GeoIpLocation` 和 IP 插件作为同一个插件列表上**独立的、有顺序的条目**来表达
-的：
+要让办公室对端豁免 HTTP 国家封禁，在 GeoIpLocation 条目上设置 `conditions.skip`。
+办公室地址匹配时跳过该条目，其他地址继续执行国家规则。若在前面另放一个 IpRestriction，
+其放行结果会继续执行后面的插件，办公室流量仍会经过国家规则。
 
 ```yaml
 apiVersion: edgion.io/v1
@@ -207,12 +205,12 @@ metadata:
   namespace: edgion-default
 spec:
   requestPlugins:
-  - type: IpRestriction
-    config:
-      allowRefs:
-      - name: example-policy-allow-1
-        namespace: edgion-default
   - type: GeoIpLocation
+    conditions:
+      skip:
+        anyOf:
+        - type: directPeerIpMatch
+          ipRefs: [{name: example-policy-allow-1}]
     config:
       defaultAction: allow
       failOpen: false
@@ -287,7 +285,7 @@ spec:
 所有必需 CIDR 引用都在分组短路或 MMDB 工作之前检查，各规则及地址来源使用同一 ConfigData 快照。
 缺失、禁用、错误类型、权限拒绝或身份不符的列表无论 `failOpen` 如何都拒绝处理。
 普通 HTTP dispatch 的共享依赖门禁在外层 conditions 之前返回 500；直接调用插件仍有固定 403 后备门禁。
-Stream 使用有界原因 `ref_unavailable`。只更新、删除或恢复 IpList 无需重建消费策略。
+Stream 在拒绝指标中记录 `ref_unavailable`。TCP/UDP 路由拒绝连接时，还会在连接诊断中记录具体的 IpList 失败原因。只更新、删除或恢复 IpList 无需重建消费策略。
 
 中央 IpList 有意采用 partial-good 接纳，替代原内联 Geo CIDR 的严格接纳：错误条目跳过，正确条目保留；
 可用但为空或全部无效的列表不匹配任何地址。列表不可用是独立的失败状态。空 HTTP `config: {}` 仍是只解析模式，

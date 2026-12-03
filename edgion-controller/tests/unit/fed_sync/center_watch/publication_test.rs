@@ -26,7 +26,7 @@ async fn real_handler_keeps_disabled_invalid_source_then_replaces_identity_and_t
     let processor = ResourceProcessor::new(
         "EdgionConfigData",
         8,
-        Arc::new(EdgionConfigDataHandler::new()),
+        Arc::new(EdgionConfigDataHandler::default()),
         runtime.clone(),
     );
     processor.on_init_apply(source(), None).await;

@@ -785,10 +785,11 @@ async fn build_request_metadata(
                 .get(policy.real_ip_header())
                 .and_then(|value| value.to_str().ok())
         };
-        let resolved = policy
-            .resolve_in(&view, &ctx.request_info.downstream_peer_ip, header)
-            .remote_ip;
-        crate::ctx::canonicalize_ip(resolved)
+        let (resolved, unavailable) = policy.resolve_in(&view, &ctx.request_info.downstream_peer_ip, header);
+        if let Some(reason) = unavailable {
+            ctx.record_error(EdgionErrorCode::IpListUnavailable(reason));
+        }
+        crate::ctx::canonicalize_ip(resolved.remote_ip)
     } else {
         // Transport extraction above already canonicalized this address (or returned empty).
         ctx.request_info.downstream_peer_ip.clone()

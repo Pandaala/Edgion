@@ -81,7 +81,7 @@ pub use body_plugins::{
 pub use canary::{CanaryHotSwapFinalTestSuite, CanaryHotSwapInitialTestSuite, CanaryTestSuite};
 pub use condition_refs_dynamic::{
     ConditionRefsDynamicDeletedTestSuite, ConditionRefsDynamicInitialTestSuite, ConditionRefsDynamicUpdatedTestSuite,
-    ConditionRefsLiveIpDeletedTestSuite, ConditionRefsLiveIpInitialTestSuite, ConditionRefsLiveIpUpdatedTestSuite,
+    ConditionRefsLiveIpInitialTestSuite, ConditionRefsLiveIpUnavailableTestSuite, ConditionRefsLiveIpUpdatedTestSuite,
     ConditionRefsRealIpGlobalFallbackTestSuite, ConditionRefsRealIpPluginFallbackTestSuite,
     ConditionRefsRealIpTrustedTestSuite,
 };

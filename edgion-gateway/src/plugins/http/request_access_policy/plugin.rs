@@ -13,7 +13,7 @@ use edgion_resources::filters::PluginRunningResult;
 use edgion_resources::resources::edgion_plugins::plugin_configs::{
     AccessPathMatch, AccessPathMatchType, RequestAccessPolicyConfig, RequestAccessProfile, RequestAccessRuleType,
 };
-use edgion_resources::resources::edgion_plugins::BodyRequirement;
+use edgion_resources::resources::edgion_plugins::{BodyRequirement, IpSource};
 use regex::Regex;
 use std::sync::Arc;
 
@@ -24,19 +24,20 @@ use crate::plugins::runtime::{PluginLog, PluginSession, PluginSessionHeaderExt, 
 /// Fallback deny body used when the operator configured no `message`.
 const DEFAULT_DENY_BODY: Bytes = Bytes::from_static(b"Access denied");
 
-struct RuntimeIpSet(Option<Arc<BoundIpPredicate>>);
-impl RuntimeIpSet {
-    fn matches(&self, session: &dyn PluginSession, ip: Option<&IpAddr>) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|refs| refs.evaluate(session, ip.copied(), false) == MatchState::True)
-    }
-}
-
 enum PolicyMatch {
     Matched,
-    NoMatch,
+    NoMatch(Option<edgion_resources::diagnostic::IpListUnavailable>),
     Terminal(PluginRunningResult),
+}
+
+impl PolicyMatch {
+    fn from_state(state: MatchState) -> Self {
+        match state {
+            MatchState::True => Self::Matched,
+            MatchState::IncompleteMiss(reason) => Self::NoMatch(Some(reason)),
+            _ => Self::NoMatch(None),
+        }
+    }
 }
 
 async fn supplemental_matches(
@@ -51,8 +52,7 @@ async fn supplemental_matches(
         .evaluate_async(session, log, conditions.atomic_count() > 1)
         .await
     {
-        Ok(result) if result.state == MatchState::True => PolicyMatch::Matched,
-        Ok(_) => PolicyMatch::NoMatch,
+        Ok(result) => PolicyMatch::from_state(result.state),
         Err(result) => PolicyMatch::Terminal(result),
     }
 }
@@ -187,12 +187,9 @@ impl RuntimeUrlIndex {
 }
 
 enum RuntimeRule {
-    DirectPeerIp {
-        ips: RuntimeIpSet,
-        conditions: Option<CompiledConditionSet>,
-    },
-    RemoteIp {
-        ips: RuntimeIpSet,
+    Ip {
+        source: IpSource,
+        ips: Option<Arc<BoundIpPredicate>>,
         conditions: Option<CompiledConditionSet>,
     },
     Url(std::ops::Range<usize>),
@@ -211,21 +208,25 @@ impl RuntimeRule {
         log: &mut PluginLog,
     ) -> PolicyMatch {
         match self {
-            Self::DirectPeerIp { ips, conditions } => {
-                if !ips.matches(session, direct_peer_ip) {
-                    PolicyMatch::NoMatch
-                } else {
-                    supplemental_matches(conditions.as_ref(), session, log).await
-                }
-            }
-            Self::RemoteIp { ips, conditions } => {
-                if !ips.matches(session, remote_ip) {
-                    PolicyMatch::NoMatch
-                } else {
-                    supplemental_matches(conditions.as_ref(), session, log).await
+            Self::Ip {
+                source,
+                ips,
+                conditions,
+            } => {
+                let ip = match source {
+                    IpSource::DirectPeerIp => direct_peer_ip,
+                    IpSource::RemoteIp => remote_ip,
+                };
+                match ips
+                    .as_ref()
+                    .map_or(MatchState::False, |refs| refs.evaluate(session, ip.copied(), false))
+                {
+                    MatchState::True => supplemental_matches(conditions.as_ref(), session, log).await,
+                    state => PolicyMatch::from_state(state),
                 }
             }
             Self::Url(indices) => {
+                let mut unavailable = None;
                 for index in indices.clone() {
                     if !matched_urls.get(index).copied().unwrap_or(false) {
                         continue;
@@ -236,11 +237,11 @@ impl RuntimeRule {
                     }
                     match supplemental_matches(candidate.conditions.as_ref(), session, log).await {
                         PolicyMatch::Matched => return PolicyMatch::Matched,
-                        PolicyMatch::NoMatch => {}
+                        PolicyMatch::NoMatch(reason) => unavailable = unavailable.or(reason),
                         terminal @ PolicyMatch::Terminal(_) => return terminal,
                     }
                 }
-                PolicyMatch::NoMatch
+                PolicyMatch::NoMatch(unavailable)
             }
         }
     }
@@ -267,18 +268,19 @@ impl RuntimeProfile {
             let mut rules = Vec::with_capacity(group.any_of_rules.len());
             for rule in &group.any_of_rules {
                 rules.push(match &rule.rule {
-                    RequestAccessRuleType::DirectPeerIp(config) => RuntimeRule::DirectPeerIp {
-                        ips: RuntimeIpSet(ip.and_then(|ip| ip.bind(&config.refs))),
-                        conditions: config.conditions.as_ref().map(|conditions| {
-                            CompiledConditionSet::with_ip(conditions, "conditions", body_requirement.clone(), ip)
-                        }),
-                    },
-                    RequestAccessRuleType::RemoteIp(config) => RuntimeRule::RemoteIp {
-                        ips: RuntimeIpSet(ip.and_then(|ip| ip.bind(&config.refs))),
-                        conditions: config.conditions.as_ref().map(|conditions| {
-                            CompiledConditionSet::with_ip(conditions, "conditions", body_requirement.clone(), ip)
-                        }),
-                    },
+                    RequestAccessRuleType::DirectPeerIp(config) | RequestAccessRuleType::RemoteIp(config) => {
+                        RuntimeRule::Ip {
+                            source: if matches!(&rule.rule, RequestAccessRuleType::DirectPeerIp(_)) {
+                                IpSource::DirectPeerIp
+                            } else {
+                                IpSource::RemoteIp
+                            },
+                            ips: ip.and_then(|ip| ip.bind(&config.refs)),
+                            conditions: config.conditions.as_ref().map(|conditions| {
+                                CompiledConditionSet::with_ip(conditions, "conditions", body_requirement.clone(), ip)
+                            }),
+                        }
+                    }
                     RequestAccessRuleType::Url(config) => {
                         let start = url_candidates.len();
                         if let Some(candidates) = &config.resolved_candidates {
@@ -302,14 +304,24 @@ impl RuntimeProfile {
             }
             groups.push(RuntimeRuleGroup(rules));
         }
-        let needs_direct_peer_ip = groups
-            .iter()
-            .flat_map(|group| &group.0)
-            .any(|rule| matches!(rule, RuntimeRule::DirectPeerIp { .. }));
-        let needs_remote_ip = groups
-            .iter()
-            .flat_map(|group| &group.0)
-            .any(|rule| matches!(rule, RuntimeRule::RemoteIp { .. }));
+        let needs_direct_peer_ip = groups.iter().flat_map(|group| &group.0).any(|rule| {
+            matches!(
+                rule,
+                RuntimeRule::Ip {
+                    source: IpSource::DirectPeerIp,
+                    ..
+                }
+            )
+        });
+        let needs_remote_ip = groups.iter().flat_map(|group| &group.0).any(|rule| {
+            matches!(
+                rule,
+                RuntimeRule::Ip {
+                    source: IpSource::RemoteIp,
+                    ..
+                }
+            )
+        });
         Ok(Self {
             groups,
             url_index: RuntimeUrlIndex::compile(url_candidates, body_requirement, ip)?,
@@ -340,6 +352,7 @@ impl RuntimeProfile {
         };
         for group in &self.groups {
             let mut group_matched = false;
+            let mut unavailable = None;
             for rule in &group.0 {
                 match rule
                     .matches(
@@ -357,12 +370,12 @@ impl RuntimeProfile {
                         group_matched = true;
                         break;
                     }
-                    PolicyMatch::NoMatch => {}
+                    PolicyMatch::NoMatch(reason) => unavailable = unavailable.or(reason),
                     terminal @ PolicyMatch::Terminal(_) => return terminal,
                 }
             }
             if !group_matched {
-                return PolicyMatch::NoMatch;
+                return PolicyMatch::NoMatch(unavailable);
             }
         }
         PolicyMatch::Matched
@@ -523,7 +536,10 @@ impl RequestFilter for RequestAccessPolicy {
                 log.push("allow:matched");
                 PluginRunningResult::GoodNext
             }
-            PolicyMatch::NoMatch => {
+            PolicyMatch::NoMatch(reason) => {
+                if let Some(reason) = reason {
+                    log.push_err(reason.code());
+                }
                 log.push("deny:no-match");
                 self.deny()
             }

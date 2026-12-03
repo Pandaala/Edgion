@@ -302,3 +302,54 @@ async fn route_ordinal_reaches_connection_limit() {
         StreamPluginCheck::Deny("stream plugin policy denied")
     );
 }
+
+#[tokio::test]
+async fn tcp_udp_stream_adapter_exposes_only_bounded_ip_list_denials() {
+    use crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store;
+    use crate::plugins::stream::plugin_generation::{StreamPluginGeneration, StreamStages};
+    use edgion_resources::resources::plugin_policy::PluginPolicyConfig;
+    use serde_json::json;
+
+    let namespace = "tcp-udp-ip-diagnostic";
+    let source = serde_json::from_value(json!({
+        "metadata":{"name":"filter","namespace":"routes"},
+        "spec":{"plugins":[{"type":"IpRestriction","config":{
+            "allowRefs":[{"namespace":namespace,"name":"clients"}],
+            "denyRefs":[{"namespace":namespace,"name":"blocked"}]
+        }}]}
+    }))
+    .unwrap();
+    let mut generation = StreamPluginGeneration::new(Arc::new(source));
+    let compiled = generation.compile(
+        &PluginPolicyConfig::default().compile().unwrap(),
+        StreamStages {
+            connection: true,
+            tls_route: false,
+        },
+    );
+    let check = || check_stream_plugins(Some("routes/filter"), Some(&compiled), "192.0.2.5", 9000, 1);
+    assert_eq!(check().await, StreamPluginCheck::Deny("IpListMissing"));
+
+    let publish = |key: &str, name: &str, kind: &str, visibility: &str, enable: bool| {
+        let config = json!({"items":[{"name":"operator-controlled-group","cidrs":["192.0.2.5/32"]}]});
+        let resource = serde_json::from_value(json!({
+            "metadata":{"name":name,"namespace":namespace},
+            "spec":{"visibility":visibility,"enable":enable,"data":{"type":kind,"config":config}}
+        }))
+        .unwrap();
+        get_global_edgion_config_data_store().insert_raw_for_test(format!("{namespace}/{key}"), Arc::new(resource));
+    };
+    for (name, kind, visibility, enable, reason) in [
+        ("clients", "IpList", "Namespace", true, "IpListForbidden"),
+        ("clients", "IpList", "Cluster", false, "IpListDisabled"),
+        ("clients", "Misc", "Cluster", true, "IpListWrongType"),
+        ("wrong-name", "IpList", "Cluster", true, "IpListInvalid"),
+    ] {
+        publish("clients", name, kind, visibility, enable);
+        assert_eq!(check().await, StreamPluginCheck::Deny(reason));
+    }
+    publish("clients", "clients", "IpList", "Cluster", true);
+    assert_eq!(check().await, StreamPluginCheck::Allow);
+    publish("blocked", "blocked", "IpList", "Cluster", true);
+    assert_eq!(check().await, StreamPluginCheck::Deny("stream plugin policy denied"));
+}

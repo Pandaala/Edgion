@@ -98,19 +98,15 @@ async fn deny_refs_block_referenced_ip() {
 }
 
 #[tokio::test]
-async fn tls_route_denied_allow_ref_contributes_no_key() {
+async fn tls_route_unavailable_allow_ref_retains_whitelist_intent() {
     use edgion_resources::resources::edgion_config_data::EdgionConfigDataRef;
-    let ns = "tls-ipr-ref-denied-unit";
+    let ns = "tls-ipr-unavailable-unit";
     let config = IpRestrictionConfig {
         refs: edgion_resources::resources::edgion_plugins::ip_acl_refs::IpAclReferenceSet {
             allow_refs: Some(vec![EdgionConfigDataRef {
                 name: "corp".into(),
-                namespace: Some(ns.into()),
-                ref_denied: Some(edgion_resources::resources::common::RefDenied {
-                    target_namespace: ns.into(),
-                    target_name: "corp".into(),
-                    reason: None,
-                }),
+                namespace: Some("private".into()),
+                ..Default::default()
             }]),
             deny_refs: None,
             ..Default::default()
@@ -121,23 +117,13 @@ async fn tls_route_denied_allow_ref_contributes_no_key() {
         status: 403,
     };
     let plugin = from_owner(&owner(&config, ns));
-    assert!(
-        matches!(
-            plugin.acl.evaluate_in(None, Some("8.8.8.8".parse().unwrap())),
-            edgion_resources::AccessDecision::DenyByWhitelistMiss
-        ),
-        "denied allow_ref must yield no key in TLS route"
-    );
-    // Evaluate path: whitelist mode + zero allow matchers → deny-all (fail-closed).
-    // Empty key lists keep the snapshot absent, so on_tls_route reaches
-    // check_ip_access_with_refs with empty ref slices — a whitelist miss → Deny.
     let rsc = crate::Rsc::new("TLSRoute", "default", "r");
     assert!(
         matches!(
             plugin.on_tls_route(&ctx("8.8.8.8", &rsc)).await,
-            StreamPluginResult::Deny(_)
+            StreamPluginResult::DenyIpList(edgion_resources::diagnostic::IpListUnavailable::Missing)
         ),
-        "denied allow_ref → empty allow matchers → non-matching IP must be DENIED (deny-all fail-closed)",
+        "the unavailable list preserves whitelist intent and explains the denial",
     );
 }
 

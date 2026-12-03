@@ -198,11 +198,10 @@ The identical `config` block also registers as an `EdgionStreamPlugins.spec.plug
 listener (including TLS), TCPRoute, and UDP transport-route enforcement, with one restriction:
 `source: RemoteIp` is rejected at L4 (see below).
 
-**Combining geo with other rules is chaining, not embedding.** `GeoIpLocation` carries no
-IP-allowlist or header/body predicates, and `IpRestriction`/`RequestRestriction`/
-`RequestAccessPolicy`/`GlobalConnectionIpRestriction` carry no geo predicates. "Block this
-country unless the source IP is on the office allowlist" is expressed by placing `GeoIpLocation`
-and the IP plugin as **separate, ordered entries** on the same plugin list:
+To exempt office peers from an HTTP country block, attach a `conditions.skip` predicate
+to the GeoIpLocation entry. Matching office peers skip this entry. Other peers proceed
+to the country rule. An allow from an earlier IpRestriction entry continues the plugin
+chain, so it would still run the country rule.
 
 ```yaml
 apiVersion: edgion.io/v1
@@ -227,12 +226,12 @@ metadata:
   namespace: edgion-default
 spec:
   requestPlugins:
-  - type: IpRestriction
-    config:
-      allowRefs:
-      - name: example-policy-allow-1
-        namespace: edgion-default
   - type: GeoIpLocation
+    conditions:
+      skip:
+        anyOf:
+        - type: directPeerIpMatch
+          ipRefs: [{name: example-policy-allow-1}]
     config:
       defaultAction: allow
       failOpen: false
@@ -315,7 +314,7 @@ Every required CIDR reference is checked before group shortcuts or MMDB work, us
 ConfigData snapshot for all rules and address sources. Missing, disabled, wrong-type, denied or
 invalid-identity lists fail closed regardless of `failOpen`. In ordinary HTTP dispatch the shared
 required-dependency gate returns 500 before outer conditions; a direct plugin invocation retains
-its fixed 403 backstop. Stream reports the bounded `ref_unavailable` denial reason. IpList-only
+its fixed 403 backstop. Stream records `ref_unavailable` in the denial metric. TCP/UDP route denials also record the specific IpList failure in the connection diagnostic. IpList-only
 updates/deletion/recovery remain live on a retained policy.
 
 The central IpList compiler intentionally uses partial-good admission, replacing former strict

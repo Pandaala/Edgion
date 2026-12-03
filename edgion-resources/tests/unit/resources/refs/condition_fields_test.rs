@@ -353,10 +353,10 @@ fn ip_catalogue_covers_actual_roots_and_retains_enabled_only_activity() {
     let mut rap = 0;
     prepared
         .visit_ip(&owner, |leaf| {
-            match leaf.consumer() {
-                IpReferenceConsumer::Ordinary => ordinary += 1,
-                IpReferenceConsumer::RequestAccessPolicy => rap += 1,
-                IpReferenceConsumer::RealIp => panic!("unexpected RealIp root in ordinary fixture"),
+            match leaf.execution_role() {
+                IpExecutionRole::Partial => rap += 1,
+                IpExecutionRole::Trust => panic!("unexpected RealIp root in ordinary fixture"),
+                _ => ordinary += 1,
             }
             for token in leaf.references().unwrap() {
                 let bound = token.validated().unwrap();
@@ -388,31 +388,22 @@ fn ip_descriptors_validate_before_access_and_resolved_payload_does_not_change_bi
         let mut owner = ip_owner();
         let prepared = PreparedConditionReferences::from_plugins(&owner);
         prepared
-            .visit_ip_mut(
-                &mut owner,
-                |mut leaf, _emit| {
-                    leaf.config_mut().resolved_refs = None;
-                    for wire in &mut leaf.config_mut().ip_refs {
-                        wire.ref_denied = None;
-                    }
-                    assert!(leaf.references().is_ok());
-                },
-                |_, _| {},
-            )
+            .visit_ip_mut(&mut owner, |leaf| assert!(leaf.references().is_ok()))
             .unwrap();
-        let prepared = PreparedConditionReferences::from_plugins(&owner);
-        let mut first = true;
-        let result = prepared.visit_ip_mut(
-            &mut owner,
-            |mut leaf, _emit| {
-                if first {
-                    first = false;
-                    leaf.config_mut().ip_refs[0].name = name.into();
-                    leaf.config_mut().ip_refs[0].namespace = namespace.map(str::to_string);
+        let mut edited = false;
+        prepared
+            .visit_mut(&mut owner, |mut leaf| {
+                if !edited {
+                    if let Some(ip) = condition_ip_mut(leaf.config_mut()) {
+                        edited = true;
+                        ip.ip_refs[0].name = name.into();
+                        ip.ip_refs[0].namespace = namespace.map(str::to_string);
+                    }
                 }
-            },
-            |_, _| {},
-        );
+            })
+            .unwrap();
+        assert!(edited);
+        let result = prepared.visit_ip_mut(&mut owner, |_| {});
         if name != "nets" || namespace.is_some() {
             assert!(matches!(result, Err(ReferenceError::StaleBinding)));
         }
@@ -430,44 +421,18 @@ fn ip_descriptors_validate_before_access_and_resolved_payload_does_not_change_bi
 }
 
 #[test]
-fn rap_warning_application_rechecks_owner_and_preserves_root_order() {
+fn rap_ip_visit_preserves_root_order() {
     let mut owner = ip_owner();
     let prepared = PreparedConditionReferences::from_plugins(&owner);
     let mut order = Vec::new();
     prepared
-        .visit_ip_mut(
-            &mut owner,
-            |leaf, emit| {
-                if leaf.consumer() == IpReferenceConsumer::RequestAccessPolicy {
-                    let name = leaf.references().unwrap().next().unwrap().authored_name().to_string();
-                    order.push(name.clone());
-                    emit(name);
-                }
-            },
-            |warnings, warning| warnings.push(warning),
-        )
+        .visit_ip_mut(&mut owner, |leaf| {
+            if leaf.execution_role() == IpExecutionRole::Partial {
+                order.push(leaf.references().unwrap().next().unwrap().authored_name().to_string());
+            }
+        })
         .unwrap();
     assert_eq!(order, ["direct-nets", "nets", "direct-nets", "nets", "nets"].repeat(2));
-    let EdgionPlugin::RequestAccessPolicy(config) = &owner.spec.request_plugins.as_ref().unwrap()[2].plugin else {
-        unreachable!()
-    };
-    assert_eq!(config.resolution_warnings, order);
-    let prepared = PreparedConditionReferences::from_plugins(&owner);
-    let result = prepared.visit_ip_mut(
-        &mut owner,
-        |mut leaf, emit| {
-            if leaf.consumer() == IpReferenceConsumer::RequestAccessPolicy {
-                leaf.config_mut().ip_refs.clear();
-            }
-            emit("must not append".into());
-        },
-        |warnings, warning| warnings.push(warning),
-    );
-    assert!(matches!(result, Err(ReferenceError::StaleBinding)));
-    let EdgionPlugin::RequestAccessPolicy(config) = &owner.spec.request_plugins.as_ref().unwrap()[2].plugin else {
-        unreachable!()
-    };
-    assert_eq!(config.resolution_warnings, order);
 }
 
 #[test]
@@ -475,19 +440,15 @@ fn inactive_effective_ip_nodes_clear_seeded_scope_and_negative_markers_without_l
     let mut owner = ip_owner();
     let prepared = PreparedConditionReferences::from_plugins(&owner);
     prepared
-        .visit_ip_mut(
-            &mut owner,
-            |mut leaf, _| {
-                let scopes: Vec<_> = leaf
-                    .config()
-                    .ip_refs
-                    .iter()
-                    .map(|_| crate::resources::edgion_plugins::ip_reference_set::IpReadScope::Denied)
-                    .collect();
-                leaf.set_read_scopes(&scopes).unwrap();
-            },
-            |_, _| {},
-        )
+        .visit_ip_mut(&mut owner, |mut leaf| {
+            let scopes: Vec<_> = leaf
+                .config()
+                .ip_refs
+                .iter()
+                .map(|_| crate::resources::edgion_plugins::ip_reference_set::IpReadScope::Denied)
+                .collect();
+            leaf.set_read_scopes(&scopes).unwrap();
+        })
         .unwrap();
     if let Some(entries) = &mut owner.spec.request_plugins {
         for entry in entries {
@@ -495,7 +456,7 @@ fn inactive_effective_ip_nodes_clear_seeded_scope_and_negative_markers_without_l
         }
     }
     let prepared = PreparedConditionReferences::from_plugins(&owner);
-    prepared.clear_ip_read_scopes(&mut owner).unwrap();
+    prepared.visit_ip_mut(&mut owner, |_| {}).unwrap();
     prepared
         .visit(&owner, |leaf| {
             if let Condition::DirectPeerIpMatch(ip) | Condition::RemoteIpMatch(ip) = leaf.config() {
@@ -515,17 +476,13 @@ fn unsupported_stage_rap_clears_seeded_primary_proof_without_becoming_a_consumer
     let mut owner = ip_owner();
     let prepared = PreparedConditionReferences::from_plugins(&owner);
     prepared
-        .visit_ip_mut(
-            &mut owner,
-            |mut leaf, _| {
-                let scopes = vec![
-                    crate::resources::edgion_plugins::ip_reference_set::IpReadScope::Denied;
-                    leaf.config().ip_refs.len()
-                ];
-                leaf.set_read_scopes(&scopes).unwrap();
-            },
-            |_, _| {},
-        )
+        .visit_ip_mut(&mut owner, |mut leaf| {
+            let scopes = vec![
+                crate::resources::edgion_plugins::ip_reference_set::IpReadScope::Denied;
+                leaf.config().ip_refs.len()
+            ];
+            leaf.set_read_scopes(&scopes).unwrap();
+        })
         .unwrap();
     let entry = owner.spec.request_plugins.as_mut().unwrap().remove(2);
     let entry = serde_json::from_value(serde_json::to_value(entry).unwrap()).unwrap();
@@ -535,7 +492,7 @@ fn unsupported_stage_rap_clears_seeded_primary_proof_without_becoming_a_consumer
         .get_or_insert_default()
         .push(entry);
     let prepared = PreparedConditionReferences::from_plugins(&owner);
-    prepared.clear_ip_read_scopes(&mut owner).unwrap();
+    prepared.visit_ip_mut(&mut owner, |_| {}).unwrap();
     let entry = owner
         .spec
         .upstream_response_body_filter_plugins
@@ -582,7 +539,6 @@ fn global_real_ip_loans_have_actual_cluster_authority_and_finite_scopes() {
         prepared
             .visit_gateway_ip(&owner, |leaf| {
                 assert_eq!(leaf.execution_role(), IpExecutionRole::Trust);
-                assert_eq!(leaf.consumer(), IpReferenceConsumer::RealIp);
                 let token = leaf.references().unwrap().next().unwrap();
                 let bound = token.validated().unwrap();
                 assert_eq!(bound.source().group_kind().kind(), "EdgionGatewayConfig");
@@ -598,7 +554,7 @@ fn global_real_ip_loans_have_actual_cluster_authority_and_finite_scopes() {
                 );
             })
             .unwrap();
-        prepared.clear_gateway_ip_scopes(&mut owner).unwrap();
+        prepared.visit_gateway_ip_mut(&mut owner, |_| {}).unwrap();
         assert!(owner.spec.real_ip.as_ref().unwrap().trusted.resolved_refs.is_none());
     }
     let mut owner = make();

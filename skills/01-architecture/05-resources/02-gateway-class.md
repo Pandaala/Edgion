@@ -46,8 +46,7 @@ cleanup. Leadership recovery includes raw GatewayClass keys.
 
 ### after_publish / after_unpublish
 
-After the class cache mutation, scan raw Gateway keys and requeue those referencing this
-class. Raw keys include previously rejected Gateways; scanning only processed cache keys
+First publication, withdrawal, an incarnation change or a new parameter selection requeues Gateways referencing the class after the cache mutation. A status-only update leaves their queues idle. Raw keys include previously rejected Gateways; scanning only processed cache keys
 would prevent recovery after a missing class is created. Gateway eligibility requires a
 matching raw owner and the same nonempty UID in this deployment's published class. It
 does not require matching generation or `Accepted=True`. Existing workqueue dirty-key
@@ -80,7 +79,7 @@ No special handling; passes through directly.
 - `ResolvedRefs` reports this deployment's view of the EGC references (ctrl-proc2-02):
   outboundTls CA/client material (`egc_tls::unavailable_material`, read-only, no
   dependency registration), missing `globalPluginsRef` targets when EdgionPlugins
-  is watched, and trusted RealIp IpLists via the shared `resolve_ip_reference`.
+  is watched, and the availability of each correctly bound global RealIp IpList in the local ConfigData store.
   Any unresolved entry gives `ResolvedRefs=False/InvalidParameters` listing them;
   otherwise `ResolvedRefs=True`. Unresolved references alone never change
   `Accepted`. Intrinsic reference errors are not repeated in ResolvedRefs.
@@ -92,8 +91,7 @@ No special handling; passes through directly.
   `Accepted=False/Invalid`; otherwise `Accepted=True/Accepted`.
 - `SupportedVersion`: always True, indicating support for the current Gateway API version
 
-Plugin, Secret/ConfigMap and IpList changes/deletes requeue the registered EGC
-(its parse owns those dependency edges), which requeues the consuming classes. The class lookup reads raw EGC/plugin stores, so it does not depend on
+Plugin and Secret/ConfigMap changes requeue the registered EGC. Changes to the diagnostic for a global trusted IpList requeue the affected owned classes directly. CIDR-only changes skip class observation. The class lookup reads raw EGC/plugin stores, so it does not depend on
 whether the EGC's new processed object has already been published. See the
 [shared status guard](../../04-review/status/regression-guards/shared-config-status-deployment-independence.md).
 

@@ -24,6 +24,7 @@ enum Site {
 }
 #[derive(Clone, PartialEq, Eq)]
 struct GeoShape {
+    supported: bool,
     key: GeoRuleKey,
     source: GeoRuleSource,
     config_invalid: bool,
@@ -62,7 +63,7 @@ pub(super) struct IpListSnapshot {
 ///     let binding = prepared.bind_plugins(&owner).unwrap();
 ///     let entry = binding.http_entry(0).unwrap();
 ///     let refs = entry.references();
-///     let token = refs.allow().next().unwrap().0;
+///     let token = refs.allow().next().unwrap();
 ///     token
 /// };
 /// let _ = token.validated();
@@ -184,7 +185,6 @@ impl PreparedIpListReferences {
         Some(BoundIpListRefs {
             root,
             config,
-            refs: [config.allow_refs.as_ref(), config.deny_refs.as_ref()],
             snapshot: &self.snapshot,
         })
     }
@@ -193,32 +193,25 @@ impl PreparedIpListReferences {
 pub struct BoundIpListRefs<'a> {
     config: &'a IpAclReferenceSet,
     root: &'a PreparedRoot,
-    refs: [Option<&'a Vec<EdgionConfigDataRef>>; 2],
     snapshot: &'a IpListSnapshot,
 }
 impl<'a> BoundIpListRefs<'a> {
     pub fn validate_owner(&self) -> Result<(), ReferenceError> {
-        if self.refs.iter().flatten().any(|refs| !refs.is_empty()) {
+        if self.root.refs.iter().flatten().any(|slots| !slots.is_empty()) {
             self.snapshot.owner.source()?;
         }
         Ok(())
     }
-    fn side(&self, side: usize) -> impl Iterator<Item = (ReferenceToken<'a>, bool)> + '_ {
+    fn side(&self, side: usize) -> impl Iterator<Item = ReferenceToken<'a>> + '_ {
         self.root.refs[side]
             .iter()
             .flatten()
-            .zip(self.refs[side].into_iter().flatten())
-            .map(|(slot, reference)| {
-                (
-                    slot.token(TopologyLoan::IpList(self.snapshot)),
-                    reference.ref_denied.is_some(),
-                )
-            })
+            .map(|slot| slot.token(TopologyLoan::IpList(self.snapshot)))
     }
-    pub fn allow(&self) -> impl Iterator<Item = (ReferenceToken<'a>, bool)> + '_ {
+    pub fn allow(&self) -> impl Iterator<Item = ReferenceToken<'a>> + '_ {
         self.side(0)
     }
-    pub fn deny(&self) -> impl Iterator<Item = (ReferenceToken<'a>, bool)> + '_ {
+    pub fn deny(&self) -> impl Iterator<Item = ReferenceToken<'a>> + '_ {
         self.side(1)
     }
 }
@@ -234,12 +227,6 @@ impl<'a> HttpIpListBindings<'a> {
         Some(HttpIpListEntry {
             config,
             refs: self.prepared.refs(&Site::Http(0, index), &config.refs)?,
-        })
-    }
-    pub fn references(&self) -> impl Iterator<Item = BoundIpListRefs<'a>> + '_ {
-        self.prepared.snapshot.roots.iter().filter_map(|root| match root.site {
-            Site::Http(0, index) => self.http_entry(index).map(|entry| entry.refs),
-            _ => None,
         })
     }
 }
@@ -282,18 +269,6 @@ impl<'a> StreamIpListBindings<'a> {
             config,
             index,
             prepared: self.prepared,
-        })
-    }
-    pub fn references(&self) -> impl Iterator<Item = BoundIpListRefs<'a>> + '_ {
-        self.prepared.snapshot.roots.iter().filter_map(|root| match &root.site {
-            Site::Connection(index) => self.connection_entry(*index).map(|entry| entry.refs),
-            Site::Tls(index) => self.tls_entry(*index).map(|entry| entry.refs),
-            Site::Profile(index, name) => {
-                let entry = self.global_entry(*index)?;
-                let config = entry.config.profiles.get(name)?;
-                self.prepared.refs(&root.site, &config.refs)
-            }
-            Site::Http(..) | Site::GeoHttp(..) | Site::GeoStream(..) => None,
         })
     }
 }
@@ -352,48 +327,43 @@ impl<'a> GlobalIpListEntry<'a> {
                     root,
                     config: &profile.refs,
                     snapshot: &self.prepared.snapshot,
-                    refs: [profile.refs.allow_refs.as_ref(), profile.refs.deny_refs.as_ref()],
                 },
             ))
         })
     }
 }
-fn http_stages(owner: &EdgionPlugins) -> [Vec<(&EdgionPlugin, bool)>; 4] {
+fn http_entries(owner: &EdgionPlugins) -> impl Iterator<Item = (u8, usize, &EdgionPlugin, bool)> {
     macro_rules! stage {
-        ($field:ident) => {
+        ($stage:literal, $field:ident) => {
             owner
                 .spec
                 .$field
                 .iter()
                 .flatten()
-                .map(|entry| (&entry.plugin, entry.enable))
-                .collect()
+                .enumerate()
+                .map(|(index, entry)| ($stage, index, &entry.plugin, entry.enable))
         };
     }
-    [
-        stage!(request_plugins),
-        stage!(upstream_response_filter_plugins),
-        stage!(upstream_response_body_filter_plugins),
-        stage!(upstream_response_plugins),
-    ]
+    stage!(0, request_plugins)
+        .chain(stage!(1, upstream_response_filter_plugins))
+        .chain(stage!(2, upstream_response_body_filter_plugins))
+        .chain(stage!(3, upstream_response_plugins))
 }
 fn http_headers(owner: &EdgionPlugins) -> Vec<(u8, usize, bool, String)> {
-    let presence = [
-        owner.spec.request_plugins.is_some(),
-        owner.spec.upstream_response_filter_plugins.is_some(),
-        owner.spec.upstream_response_body_filter_plugins.is_some(),
-        owner.spec.upstream_response_plugins.is_some(),
+    let stages = [
+        owner.spec.request_plugins.as_ref().map(Vec::len),
+        owner.spec.upstream_response_filter_plugins.as_ref().map(Vec::len),
+        owner.spec.upstream_response_body_filter_plugins.as_ref().map(Vec::len),
+        owner.spec.upstream_response_plugins.as_ref().map(Vec::len),
     ];
-    let mut headers = Vec::new();
-    for (stage, entries) in http_stages(owner).into_iter().enumerate() {
-        headers.push((stage as u8, entries.len(), presence[stage], String::new()));
-        headers.extend(
-            entries
-                .into_iter()
-                .enumerate()
-                .map(|(index, (plugin, enable))| (stage as u8, index, enable, plugin.type_name().into())),
-        );
-    }
+    let mut headers: Vec<_> = stages
+        .into_iter()
+        .enumerate()
+        .map(|(stage, len)| (stage as u8, len.unwrap_or_default(), len.is_some(), String::new()))
+        .collect();
+    headers.extend(
+        http_entries(owner).map(|(stage, index, plugin, enabled)| (stage, index, enabled, plugin.type_name().into())),
+    );
     headers
 }
 fn stream_headers(owner: &EdgionStreamPlugins) -> Vec<(u8, usize, bool, String)> {
@@ -433,25 +403,22 @@ fn stream_headers(owner: &EdgionStreamPlugins) -> Vec<(u8, usize, bool, String)>
 }
 fn http_roots(owner: &EdgionPlugins) -> Vec<Root<'_>> {
     let mut roots = Vec::new();
-    for (stage, entries) in http_stages(owner).into_iter().enumerate() {
-        for (index, (plugin, enabled)) in entries.into_iter().enumerate() {
-            if let EdgionPlugin::IpRestriction(config) = plugin {
-                roots.push(Root {
-                    shape: None,
-                    acl_state: Some((config.validation_error().is_some(), enabled && stage == 0)),
-                    site: Site::Http(stage as u8, index),
-                    refs: [config.refs.allow_refs.as_ref(), config.refs.deny_refs.as_ref()],
-                });
-            }
+    for (stage, index, plugin, enabled) in http_entries(owner) {
+        if let EdgionPlugin::IpRestriction(config) = plugin {
+            roots.push(Root {
+                shape: None,
+                acl_state: Some((config.validation_error().is_some(), enabled && stage == 0)),
+                site: Site::Http(stage, index),
+                refs: [config.refs.allow_refs.as_ref(), config.refs.deny_refs.as_ref()],
+            });
         }
     }
-    for (stage, entries) in http_stages(owner).into_iter().enumerate() {
-        for (index, (plugin, _)) in entries.into_iter().enumerate() {
-            if let EdgionPlugin::GeoIpLocation(config) = plugin {
-                add_geo_roots(&mut roots, config, |deny, group, rule| {
-                    Site::GeoHttp(stage as u8, index, deny, group, rule)
-                });
-            }
+    for (stage, index, plugin, enabled) in http_entries(owner) {
+        if let EdgionPlugin::GeoIpLocation(config) = plugin {
+            let supported = stage == 0 && enabled && config.check_fields(false).is_none();
+            add_geo_roots(&mut roots, config, supported, |deny, group, rule| {
+                Site::GeoHttp(stage, index, deny, group, rule)
+            });
         }
     }
     roots
@@ -467,6 +434,7 @@ fn stream_roots(owner: &EdgionStreamPlugins) -> Vec<Root<'_>> {
                 refs: [config.refs.allow_refs.as_ref(), config.refs.deny_refs.as_ref()],
             }),
             EdgionStreamPlugin::GlobalConnectionIpRestriction(config) => {
+                let acl_state = (config.validation_error().is_some(), entry.enable && config.enable);
                 let mut names: Vec<_> = config.profiles.keys().collect();
                 names.sort();
                 for name in names {
@@ -474,14 +442,17 @@ fn stream_roots(owner: &EdgionStreamPlugins) -> Vec<Root<'_>> {
                     roots.push(Root {
                         shape: None,
                         site: Site::Profile(index, name.clone()),
-                        acl_state: Some((config.validation_error().is_some(), entry.enable && config.enable)),
+                        acl_state: Some(acl_state),
                         refs: [profile.refs.allow_refs.as_ref(), profile.refs.deny_refs.as_ref()],
                     });
                 }
             }
-            EdgionStreamPlugin::GeoIpLocation(config) => add_geo_roots(&mut roots, config, |deny, group, rule| {
-                Site::GeoStream(index, deny, group, rule)
-            }),
+            EdgionStreamPlugin::GeoIpLocation(config) => add_geo_roots(
+                &mut roots,
+                config,
+                entry.enable && config.check_fields(true).is_none(),
+                |deny, group, rule| Site::GeoStream(index, deny, group, rule),
+            ),
             _ => {}
         }
     }
@@ -500,6 +471,7 @@ fn stream_roots(owner: &EdgionStreamPlugins) -> Vec<Root<'_>> {
 fn add_geo_roots<'a>(
     roots: &mut Vec<Root<'a>>,
     config: &'a GeoIpLocationConfig,
+    supported: bool,
     site: impl Fn(bool, usize, usize) -> Site,
 ) {
     for (deny, groups) in [(true, &config.deny_rule_groups), (false, &config.allow_rule_groups)] {
@@ -509,6 +481,7 @@ fn add_geo_roots<'a>(
                     site: site(deny, group, rule),
                     acl_state: None,
                     shape: Some(GeoShape {
+                        supported: supported && value_rule.key == GeoRuleKey::Cidr,
                         key: value_rule.key,
                         source: value_rule.source,
                         config_invalid: config.invalid_input,
@@ -573,8 +546,8 @@ fn http_geo(owner: &EdgionPlugins, stage: u8, index: usize) -> Option<&GeoIpLoca
     };
     Some(config)
 }
-fn http_geo_mut(owner: &mut EdgionPlugins, stage: u8, index: usize) -> Option<&mut GeoIpLocationConfig> {
-    let plugin = match stage {
+fn http_plugin_mut(owner: &mut EdgionPlugins, stage: u8, index: usize) -> Option<&mut EdgionPlugin> {
+    Some(match stage {
         0 => &mut owner.spec.request_plugins.as_mut()?.get_mut(index)?.plugin,
         1 => {
             &mut owner
@@ -594,24 +567,25 @@ fn http_geo_mut(owner: &mut EdgionPlugins, stage: u8, index: usize) -> Option<&m
         }
         3 => &mut owner.spec.upstream_response_plugins.as_mut()?.get_mut(index)?.plugin,
         _ => return None,
-    };
-    let EdgionPlugin::GeoIpLocation(config) = plugin else {
-        return None;
-    };
-    Some(config)
+    })
 }
 pub struct BoundGeoIpAccess<'a> {
     config: &'a IpReferenceSet,
     root: &'a PreparedRoot,
     snapshot: &'a IpListSnapshot,
-    supported: bool,
     coordinates: (bool, usize, usize),
 }
+/// Mutable loans expose resolution metadata while preserving authored rules.
+/// ```compile_fail
+/// use edgion_resources::refs::ip_list_fields::BoundGeoIpAccessMut;
+/// fn rewrite_rule(mut leaf: BoundGeoIpAccessMut<'_>) {
+///     leaf.config().ip_refs.clear();
+/// }
+/// ```
 pub struct BoundGeoIpAccessMut<'a> {
     config: &'a mut IpReferenceSet,
     root: &'a PreparedRoot,
     snapshot: &'a IpListSnapshot,
-    supported: bool,
     coordinates: (bool, usize, usize),
 }
 macro_rules! geo_access {
@@ -623,7 +597,7 @@ macro_rules! geo_access {
             self.coordinates
         }
         pub fn is_supported(&self) -> bool {
-            self.supported
+            self.root.shape.as_ref().is_some_and(|shape| shape.supported)
         }
         pub fn validate_owner(&self) -> Result<(), ReferenceError> {
             self.snapshot.owner.source()?;
@@ -659,17 +633,10 @@ macro_rules! geo_access {
             &self,
             scopes: &[IpReadScope],
         ) -> Result<crate::resources::edgion_plugins::ip_reference_set::IpReadResolution, ReferenceError> {
-            self.validate_owner()?;
-            let root = self
-                .snapshot
-                .roots
-                .iter()
-                .position(|root| std::ptr::eq(root, self.root))
-                .ok_or(ReferenceError::StaleBinding)?;
             super::owned::ip_read_resolution(
                 &self.snapshot.owner,
                 IpReadDomain::IpList,
-                root,
+                self.root.index,
                 None,
                 self.references()?,
                 scopes,
@@ -692,10 +659,10 @@ impl BoundGeoIpAccess<'_> {
 }
 impl BoundGeoIpAccessMut<'_> {
     geo_access!();
-    pub fn config_mut(&mut self) -> &mut IpReferenceSet {
-        self.config
-    }
     pub fn set_read_scopes(&mut self, scopes: &[IpReadScope]) -> Result<(), ReferenceError> {
+        if !self.is_supported() {
+            return Err(ReferenceError::UnsupportedTarget);
+        }
         let proof = self.resolution(scopes)?;
         self.config.resolved_refs = Some(Box::new(proof));
         Ok(())
@@ -726,37 +693,8 @@ impl PreparedIpListReferences {
             };
             let config = http_geo(owner, stage, index).ok_or(ReferenceError::StaleBinding)?;
             let value = geo_rule(config, deny, group, rule).ok_or(ReferenceError::StaleBinding)?;
-            let active = http_stages(owner)[stage as usize][index].1;
             visit(BoundGeoIpAccess {
                 config: &value.cidr,
-                root,
-                snapshot: &self.snapshot,
-                supported: stage == 0
-                    && active
-                    && config.check_fields(false).is_none()
-                    && value.key == GeoRuleKey::Cidr,
-                coordinates: (deny, group, rule),
-            });
-        }
-        Ok(())
-    }
-    pub fn visit_geo_plugins_mut(
-        &self,
-        owner: &mut EdgionPlugins,
-        mut visit: impl for<'a> FnMut(BoundGeoIpAccessMut<'a>),
-    ) -> Result<(), ReferenceError> {
-        self.check(&owner.metadata, http_headers(owner), &http_roots(owner))?;
-        for root in &self.snapshot.roots {
-            let Site::GeoHttp(stage, index, deny, group, rule) = root.site else {
-                continue;
-            };
-            let active = http_stages(owner)[stage as usize][index].1;
-            let config = http_geo_mut(owner, stage, index).ok_or(ReferenceError::StaleBinding)?;
-            let supported = stage == 0 && active && config.check_fields(false).is_none();
-            let value = geo_rule_mut(config, deny, group, rule).ok_or(ReferenceError::StaleBinding)?;
-            visit(BoundGeoIpAccessMut {
-                supported: supported && value.key == GeoRuleKey::Cidr,
-                config: &mut value.cidr,
                 root,
                 snapshot: &self.snapshot,
                 coordinates: (deny, group, rule),
@@ -783,33 +721,6 @@ impl PreparedIpListReferences {
                 config: &value.cidr,
                 root,
                 snapshot: &self.snapshot,
-                supported: entry.enable && config.check_fields(true).is_none() && value.key == GeoRuleKey::Cidr,
-                coordinates: (deny, group, rule),
-            });
-        }
-        Ok(())
-    }
-    pub fn visit_geo_stream_plugins_mut(
-        &self,
-        owner: &mut EdgionStreamPlugins,
-        mut visit: impl for<'a> FnMut(BoundGeoIpAccessMut<'a>),
-    ) -> Result<(), ReferenceError> {
-        self.check(&owner.metadata, stream_headers(owner), &stream_roots(owner))?;
-        for root in &self.snapshot.roots {
-            let Site::GeoStream(index, deny, group, rule) = root.site else {
-                continue;
-            };
-            let entry = &mut owner.spec.plugins.as_mut().ok_or(ReferenceError::StaleBinding)?[index];
-            let EdgionStreamPlugin::GeoIpLocation(config) = &mut entry.plugin else {
-                return Err(ReferenceError::StaleBinding);
-            };
-            let supported = entry.enable && config.check_fields(true).is_none();
-            let value = geo_rule_mut(config, deny, group, rule).ok_or(ReferenceError::StaleBinding)?;
-            visit(BoundGeoIpAccessMut {
-                supported: supported && value.key == GeoRuleKey::Cidr,
-                config: &mut value.cidr,
-                root,
-                snapshot: &self.snapshot,
                 coordinates: (deny, group, rule),
             });
         }
@@ -832,9 +743,6 @@ impl<'a> HttpIpListBindings<'a> {
                 config: &value.cidr,
                 root,
                 snapshot: &self.prepared.snapshot,
-                supported: self.owner.spec.request_plugins.as_ref()?[index].enable
-                    && config.check_fields(false).is_none()
-                    && value.key == GeoRuleKey::Cidr,
                 coordinates: (deny, group, rule),
             });
         }
@@ -860,7 +768,6 @@ impl<'a> StreamIpListBindings<'a> {
                 config: &value.cidr,
                 root,
                 snapshot: &self.prepared.snapshot,
-                supported: entry.enable && config.check_fields(true).is_none() && value.key == GeoRuleKey::Cidr,
                 coordinates: (deny, group, rule),
             });
         }
@@ -894,15 +801,7 @@ impl<'a> BoundIpListRefs<'a> {
             .acl_state
             .is_some_and(|(invalid, enabled)| !invalid && enabled)
     }
-    /// Original standalone Controller observation includes disabled policy fields.
-    /// This reports a catalogue site only; it confers no executable authority.
-    pub fn is_controller_reference_site(&self) -> bool {
-        matches!(
-            self.root.site,
-            Site::Http(0, _) | Site::Connection(_) | Site::Profile(_, _) | Site::Tls(_)
-        )
-    }
-    pub fn references(&self, side: IpListSide) -> impl Iterator<Item = (ReferenceToken<'a>, bool)> + '_ {
+    pub fn references(&self, side: IpListSide) -> impl Iterator<Item = ReferenceToken<'a>> + '_ {
         self.side(side.index())
     }
     fn resolution(
@@ -916,7 +815,7 @@ impl<'a> BoundIpListRefs<'a> {
             IpReadDomain::IpList,
             self.root.index,
             Some((side.index(), None)),
-            self.references(side).map(|(token, _)| token),
+            self.references(side),
             scopes,
         )
     }
@@ -947,41 +846,16 @@ impl BoundIpListRefsMut<'_> {
             config: self.config,
             root: self.root,
             snapshot: self.snapshot,
-            refs: [self.config.allow_refs.as_ref(), self.config.deny_refs.as_ref()],
         }
     }
     pub fn is_supported(&self) -> bool {
         self.borrowed().is_supported()
     }
-    pub fn clear_read_metadata(&mut self) {
-        self.config.resolved_allow_refs = None;
-        self.config.resolved_deny_refs = None;
-        for reference in self
-            .config
-            .allow_refs
-            .iter_mut()
-            .chain(&mut self.config.deny_refs)
-            .flatten()
-        {
-            reference.ref_denied = None;
-        }
-    }
-    pub fn references(&self, side: IpListSide) -> impl Iterator<Item = (ReferenceToken<'_>, bool)> {
-        let index = side.index();
-        let refs = match side {
-            IpListSide::Allow => &self.config.allow_refs,
-            IpListSide::Deny => &self.config.deny_refs,
-        };
-        self.root.refs[index]
+    pub fn references(&self, side: IpListSide) -> impl Iterator<Item = ReferenceToken<'_>> {
+        self.root.refs[side.index()]
             .iter()
             .flatten()
-            .zip(refs.iter().flatten())
-            .map(|(slot, reference)| {
-                (
-                    slot.token(TopologyLoan::IpList(self.snapshot)),
-                    reference.ref_denied.is_some(),
-                )
-            })
+            .map(|slot| slot.token(TopologyLoan::IpList(self.snapshot)))
     }
     pub fn set_read_scopes(&mut self, side: IpListSide, scopes: &[IpReadScope]) -> Result<(), ReferenceError> {
         let proof = self.borrowed().resolution(side, scopes)?;
@@ -991,97 +865,6 @@ impl BoundIpListRefsMut<'_> {
         };
         *target = Some(Box::new(proof));
         Ok(())
-    }
-    pub fn set_denied(
-        &mut self,
-        side: IpListSide,
-        denied: Vec<Option<crate::resources::common::RefDenied>>,
-    ) -> Result<(), ReferenceError> {
-        let refs = match side {
-            IpListSide::Allow => &mut self.config.allow_refs,
-            IpListSide::Deny => &mut self.config.deny_refs,
-        };
-        if refs.as_ref().map_or(0, Vec::len) != denied.len() {
-            return Err(ReferenceError::StaleBinding);
-        }
-        for (reference, denied) in refs.iter_mut().flatten().zip(denied) {
-            reference.ref_denied = denied;
-        }
-        Ok(())
-    }
-}
-fn http_acl(owner: &EdgionPlugins, stage: u8, index: usize) -> Option<&IpAclReferenceSet> {
-    let plugin = match stage {
-        0 => &owner.spec.request_plugins.as_ref()?.get(index)?.plugin,
-        1 => &owner.spec.upstream_response_filter_plugins.as_ref()?.get(index)?.plugin,
-        2 => {
-            &owner
-                .spec
-                .upstream_response_body_filter_plugins
-                .as_ref()?
-                .get(index)?
-                .plugin
-        }
-        3 => &owner.spec.upstream_response_plugins.as_ref()?.get(index)?.plugin,
-        _ => return None,
-    };
-    let EdgionPlugin::IpRestriction(config) = plugin else {
-        return None;
-    };
-    Some(&config.refs)
-}
-fn http_acl_mut(owner: &mut EdgionPlugins, stage: u8, index: usize) -> Option<&mut IpAclReferenceSet> {
-    let plugin = match stage {
-        0 => &mut owner.spec.request_plugins.as_mut()?.get_mut(index)?.plugin,
-        1 => {
-            &mut owner
-                .spec
-                .upstream_response_filter_plugins
-                .as_mut()?
-                .get_mut(index)?
-                .plugin
-        }
-        2 => {
-            &mut owner
-                .spec
-                .upstream_response_body_filter_plugins
-                .as_mut()?
-                .get_mut(index)?
-                .plugin
-        }
-        3 => &mut owner.spec.upstream_response_plugins.as_mut()?.get_mut(index)?.plugin,
-        _ => return None,
-    };
-    let EdgionPlugin::IpRestriction(config) = plugin else {
-        return None;
-    };
-    Some(&mut config.refs)
-}
-fn stream_acl<'a>(owner: &'a EdgionStreamPlugins, site: &Site) -> Option<&'a IpAclReferenceSet> {
-    match site {
-        Site::Connection(index) => {
-            let EdgionStreamPlugin::IpRestriction(config) = &owner.spec.plugins.as_ref()?.get(*index)?.plugin else {
-                return None;
-            };
-            Some(&config.refs)
-        }
-        Site::Profile(index, name) => {
-            let EdgionStreamPlugin::GlobalConnectionIpRestriction(config) =
-                &owner.spec.plugins.as_ref()?.get(*index)?.plugin
-            else {
-                return None;
-            };
-            Some(&config.profiles.get(name)?.refs)
-        }
-        Site::Tls(index) => {
-            let TlsRouteStreamPlugin::IpRestriction(config) =
-                &owner.spec.tls_route_plugins.as_ref()?.get(*index)?.plugin
-            else {
-                return None;
-            };
-            Some(&config.refs)
-        }
-        _ => None,
     }
 }
 fn stream_acl_mut<'a>(owner: &'a mut EdgionStreamPlugins, site: &Site) -> Option<&'a mut IpAclReferenceSet> {
@@ -1112,72 +895,95 @@ fn stream_acl_mut<'a>(owner: &'a mut EdgionStreamPlugins, site: &Site) -> Option
         _ => None,
     }
 }
+pub enum BoundIpListFieldMut<'a> {
+    Acl(BoundIpListRefsMut<'a>),
+    Geo(BoundGeoIpAccessMut<'a>),
+}
+
 impl PreparedIpListReferences {
-    pub fn visit_acl_plugins(
-        &self,
-        owner: &EdgionPlugins,
-        mut visit: impl for<'a> FnMut(BoundIpListRefs<'a>),
-    ) -> Result<(), ReferenceError> {
-        self.check(&owner.metadata, http_headers(owner), &http_roots(owner))?;
-        for root in &self.snapshot.roots {
-            let Site::Http(stage, index) = root.site else {
-                continue;
-            };
-            visit(
-                self.refs(
-                    &root.site,
-                    http_acl(owner, stage, index).ok_or(ReferenceError::StaleBinding)?,
-                )
-                .ok_or(ReferenceError::StaleBinding)?,
-            );
-        }
-        Ok(())
+    fn geo_field_mut<'a>(
+        &'a self,
+        root: &'a PreparedRoot,
+        config: &'a mut GeoIpLocationConfig,
+        deny: bool,
+        group: usize,
+        rule: usize,
+    ) -> Result<BoundIpListFieldMut<'a>, ReferenceError> {
+        let value = geo_rule_mut(config, deny, group, rule).ok_or(ReferenceError::StaleBinding)?;
+        value.cidr.clear_read_metadata();
+        Ok(BoundIpListFieldMut::Geo(BoundGeoIpAccessMut {
+            config: &mut value.cidr,
+            root,
+            snapshot: &self.snapshot,
+            coordinates: (deny, group, rule),
+        }))
     }
-    pub fn visit_acl_plugins_mut(
+
+    /// Clear imported IP metadata, then lend each field to the resolver.
+    pub fn visit_plugins_mut(
         &self,
         owner: &mut EdgionPlugins,
-        mut visit: impl for<'a> FnMut(BoundIpListRefsMut<'a>),
+        mut visit: impl for<'a> FnMut(BoundIpListFieldMut<'a>),
     ) -> Result<(), ReferenceError> {
         self.check(&owner.metadata, http_headers(owner), &http_roots(owner))?;
         for root in &self.snapshot.roots {
-            let Site::Http(stage, index) = root.site else {
-                continue;
+            let field = match root.site {
+                Site::Http(stage, index) => {
+                    let Some(EdgionPlugin::IpRestriction(config)) = http_plugin_mut(owner, stage, index) else {
+                        return Err(ReferenceError::StaleBinding);
+                    };
+                    config.refs.clear_read_metadata();
+                    BoundIpListFieldMut::Acl(BoundIpListRefsMut {
+                        config: &mut config.refs,
+                        root,
+                        snapshot: &self.snapshot,
+                    })
+                }
+                Site::GeoHttp(stage, index, deny, group, rule) => {
+                    let Some(EdgionPlugin::GeoIpLocation(config)) = http_plugin_mut(owner, stage, index) else {
+                        return Err(ReferenceError::StaleBinding);
+                    };
+                    self.geo_field_mut(root, config, deny, group, rule)?
+                }
+                _ => return Err(ReferenceError::StaleBinding),
             };
-            visit(BoundIpListRefsMut {
-                config: http_acl_mut(owner, stage, index).ok_or(ReferenceError::StaleBinding)?,
-                root,
-                snapshot: &self.snapshot,
-            });
+            visit(field);
         }
         Ok(())
     }
-    pub fn visit_acl_stream_plugins(
-        &self,
-        owner: &EdgionStreamPlugins,
-        mut visit: impl for<'a> FnMut(BoundIpListRefs<'a>),
-    ) -> Result<(), ReferenceError> {
-        self.check(&owner.metadata, stream_headers(owner), &stream_roots(owner))?;
-        for root in &self.snapshot.roots {
-            if let Some(config) = stream_acl(owner, &root.site) {
-                visit(self.refs(&root.site, config).ok_or(ReferenceError::StaleBinding)?);
-            }
-        }
-        Ok(())
-    }
-    pub fn visit_acl_stream_plugins_mut(
+
+    /// Clear imported IP metadata, then lend each field to the resolver.
+    pub fn visit_stream_plugins_mut(
         &self,
         owner: &mut EdgionStreamPlugins,
-        mut visit: impl for<'a> FnMut(BoundIpListRefsMut<'a>),
+        mut visit: impl for<'a> FnMut(BoundIpListFieldMut<'a>),
     ) -> Result<(), ReferenceError> {
         self.check(&owner.metadata, stream_headers(owner), &stream_roots(owner))?;
         for root in &self.snapshot.roots {
-            if let Some(config) = stream_acl_mut(owner, &root.site) {
-                visit(BoundIpListRefsMut {
-                    config,
-                    root,
-                    snapshot: &self.snapshot,
-                });
-            }
+            let field = match root.site {
+                Site::GeoStream(index, deny, group, rule) => {
+                    let entry = owner
+                        .spec
+                        .plugins
+                        .as_mut()
+                        .and_then(|entries| entries.get_mut(index))
+                        .ok_or(ReferenceError::StaleBinding)?;
+                    let EdgionStreamPlugin::GeoIpLocation(config) = &mut entry.plugin else {
+                        return Err(ReferenceError::StaleBinding);
+                    };
+                    self.geo_field_mut(root, config, deny, group, rule)?
+                }
+                _ => {
+                    let config = stream_acl_mut(owner, &root.site).ok_or(ReferenceError::StaleBinding)?;
+                    config.clear_read_metadata();
+                    BoundIpListFieldMut::Acl(BoundIpListRefsMut {
+                        config,
+                        root,
+                        snapshot: &self.snapshot,
+                    })
+                }
+            };
+            visit(field);
         }
         Ok(())
     }

@@ -70,11 +70,11 @@ async fn config_data_apply_and_delete_requeue_request_access_policy_dependents()
     runtime
         .edgion_config_data_refs
         .add_ref(source_key.clone(), dependent_key.clone());
-    EdgionConfigDataHandler::new().on_change(&resource, &ctx).await;
+    EdgionConfigDataHandler::default().on_change(&resource, &ctx).await;
     assert_plugins_requeued(&processor).await;
 
     runtime.edgion_config_data_refs.add_ref(source_key, dependent_key);
-    EdgionConfigDataHandler::new().on_delete(&resource, &ctx).await;
+    EdgionConfigDataHandler::default().on_delete(&resource, &ctx).await;
     assert_plugins_requeued(&processor).await;
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/url-list"),
@@ -85,7 +85,7 @@ async fn config_data_apply_and_delete_requeue_request_access_policy_dependents()
     runtime
         .edgion_config_data_refs
         .clear_refs_from("EdgionPlugins:default/other");
-    EdgionConfigDataHandler::new().on_change(&resource, &ctx).await;
+    EdgionConfigDataHandler::default().on_change(&resource, &ctx).await;
     assert_plugins_requeued(&processor).await;
 }
 
@@ -107,11 +107,11 @@ async fn proxy_protocol_config_data_apply_and_delete_requeue_gateway() {
     runtime
         .edgion_config_data_refs
         .add_ref(source_key.clone(), dependent_key.clone());
-    EdgionConfigDataHandler::new().on_change(&resource, &ctx).await;
+    EdgionConfigDataHandler::default().on_change(&resource, &ctx).await;
     assert_gateway_requeued(&processor).await;
 
     runtime.edgion_config_data_refs.add_ref(source_key, dependent_key);
-    EdgionConfigDataHandler::new().on_delete(&resource, &ctx).await;
+    EdgionConfigDataHandler::default().on_delete(&resource, &ctx).await;
     assert_gateway_requeued(&processor).await;
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/url-list"),
@@ -155,7 +155,7 @@ async fn waf_policy_dependency_requeues_before_plugin_and_type_switch_clears_edg
     runtime.processor_registry.register(data_processor.clone());
     runtime.processor_registry.register(plugin_processor.clone());
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
-    let handler = EdgionConfigDataHandler::new();
+    let handler = EdgionConfigDataHandler::default();
     let policy = waf_policy();
     let _ = handler.parse(policy.clone(), &ctx).await;
     assert_eq!(
@@ -247,7 +247,7 @@ async fn waf_policy_dependency_requeues_before_plugin_and_type_switch_clears_edg
 fn waf_policy_required_failure_sets_resolved_refs_without_partial_warning() {
     let runtime = Arc::new(ControllerRuntime::default());
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime);
-    let handler = EdgionConfigDataHandler::new();
+    let handler = EdgionConfigDataHandler::default();
     let mut policy = waf_policy();
     handler.update_status(&mut policy, &ctx, &[]);
     let conditions = &policy.status.as_ref().unwrap().conditions;
@@ -285,7 +285,7 @@ fn unsupported_bundle_cannot_satisfy_strict_waf_policy_reference() {
         .edgion_config_data_store
         .update(HashMap::from([("default/rules".into(), target)]), &HashSet::new());
     let mut policy = waf_policy();
-    EdgionConfigDataHandler::new().update_status(&mut policy, &ctx, &[]);
+    EdgionConfigDataHandler::default().update_status(&mut policy, &ctx, &[]);
     let refs = policy
         .status
         .as_ref()
@@ -309,7 +309,7 @@ async fn waf_bare_owner_keeps_raw_wake_key_and_cleans_retargeted_edges() {
     ));
     runtime.processor_registry.register(processor.clone());
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
-    let handler = EdgionConfigDataHandler::new();
+    let handler = EdgionConfigDataHandler::default();
     let mut policy = waf_policy();
     policy.metadata.namespace = None;
     let _ = handler.parse(policy.clone(), &ctx).await;
@@ -367,7 +367,7 @@ fn waf_policy_invalid_optional_identity_is_partial_and_keeps_valid_missing_edge(
         ["EdgionConfigData:default/policy"]
     );
     assert!(runtime.edgion_config_data_refs.get_refs("/rules").is_empty());
-    EdgionConfigDataHandler::new().update_status(&mut policy, &ctx, &[]);
+    EdgionConfigDataHandler::default().update_status(&mut policy, &ctx, &[]);
     let conditions = &policy.status.as_ref().unwrap().conditions;
     let partial = conditions
         .iter()
@@ -386,286 +386,102 @@ fn waf_policy_invalid_optional_identity_is_partial_and_keeps_valid_missing_edge(
 }
 
 #[tokio::test]
-async fn real_ip_list_apply_delete_restore_requeue_actual_egc_and_clean_dropped_edges() {
-    use crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionGatewayConfigHandler;
-    use edgion_resources::EdgionGatewayConfig;
+async fn live_list_events_only_requeue_owners_with_a_separate_import_dependency() {
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::ReferenceGrantHandler;
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::{
+        EdgionPluginsHandler, EdgionStreamPluginsHandler,
+    };
+    use crate::conf_mgr::sync_runtime::resource_processor::ref_grant::CrossNsRevalidationListener;
+    use edgion_resources::{EdgionStreamPlugins, ReferenceGrant};
+    use serde_json::json;
+
     let runtime = Arc::new(ControllerRuntime::default());
-    let handler = EdgionGatewayConfigHandler::new();
-    let processor = Arc::new(ResourceProcessor::<EdgionGatewayConfig>::new(
-        "EdgionGatewayConfig",
+    let plugins = Arc::new(ResourceProcessor::new(
+        "EdgionPlugins",
         100,
-        Arc::new(EdgionGatewayConfigHandler::new()),
+        Arc::new(EdgionPluginsHandler),
         runtime.clone(),
     ));
-    runtime.processor_registry.register(processor.clone());
+    let streams = Arc::new(ResourceProcessor::new(
+        "EdgionStreamPlugins",
+        100,
+        Arc::new(EdgionStreamPluginsHandler),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(plugins.clone());
+    runtime.processor_registry.register(streams.clone());
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
-    let mut owner: EdgionGatewayConfig = serde_json::from_value(serde_json::json!({"metadata": {"name": "global"}, "spec": {"realIp": {"trustedIpRefs": [{"name": "proxies", "namespace": "ops"}]}}})).unwrap();
-    let _ = handler.parse(owner.clone(), &ctx).await;
+    let target: EdgionConfigData = serde_json::from_value(json!({"metadata":{"name":"networks","namespace":"apps"},
+        "spec":{"data":{"type":"IpList","config":{"items":[]}}}}))
+    .unwrap();
+    let acl = json!({"type":"IpRestriction","config":{"allowRefs":[{"name":"networks"}]}});
+    let geo = json!({"type":"GeoIpLocation","config":{"failOpen":true,"allowRuleGroups":[{"rules":[{"source":"DirectPeerIp","key":"cidr","ipRefs":[{"name":"networks"}]}]}]}});
+    let selector = json!({"type":"GlobalConnectionIpRestriction","config":{"enable":true,
+        "activeProfile":"main","activeProfileRef":{"name":"networks"},"profiles":{"main":{"denyRefs":[{"name":"networks"}]}}}});
+    for (name, entries) in [
+        ("live", vec![acl.clone(), geo.clone()]),
+        ("mixed", vec![acl.clone(), geo.clone(), selector]),
+    ] {
+        let owner: EdgionStreamPlugins =
+            serde_json::from_value(json!({"metadata":{"name":name,"namespace":"apps"},"spec":{"plugins":entries}}))
+                .unwrap();
+        let _ = EdgionStreamPluginsHandler.parse(owner, &ctx).await;
+    }
+    let shared = json!({"type":"IpRestriction","config":{"denyRefs":[{"name":"private","namespace":"shared"}]}});
+    let owner: EdgionPlugins = serde_json::from_value(
+        json!({"metadata":{"name":"http","namespace":"apps"},"spec":{"requestPlugins":[acl,geo,shared]}}),
+    )
+    .unwrap();
+    let _ = EdgionPluginsHandler.parse(owner, &ctx).await;
     assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("ops/proxies"),
-        ["EdgionGatewayConfig:global"]
+        runtime.edgion_config_data_refs.get_refs("apps/networks"),
+        ["EdgionStreamPlugins:apps/mixed"]
     );
-    let target: EdgionConfigData = serde_json::from_value(serde_json::json!({"metadata": {"name": "proxies", "namespace": "ops"}, "spec": {"visibility": "Cluster", "data": {"type": "IpList", "config": {"items": []}}}})).unwrap();
-    let data_handler = EdgionConfigDataHandler::new();
+    let data_handler = EdgionConfigDataHandler::default();
     for delete in [false, true, false] {
         if delete {
             data_handler.on_delete(&target, &ctx).await;
         } else {
             data_handler.on_change(&target, &ctx).await;
         }
-        let item = tokio::time::timeout(Duration::from_secs(1), processor.workqueue().dequeue())
+        let item = tokio::time::timeout(Duration::from_secs(1), streams.workqueue().dequeue())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(item.key, "global");
-        processor.workqueue().done(&item.key);
-        assert_eq!(
-            runtime.edgion_config_data_refs.get_refs("ops/proxies"),
-            ["EdgionGatewayConfig:global"],
-            "deletion retains recovery edge"
+        assert_eq!(item.key, "apps/mixed");
+        streams.workqueue().done(&item.key);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), streams.workqueue().dequeue())
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), plugins.workqueue().dequeue())
+                .await
+                .is_err()
         );
     }
-    owner.spec.real_ip.as_mut().unwrap().trusted.ip_refs[0].name = "replacement".into();
-    let _ = handler.parse(owner.clone(), &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("ops/proxies").is_empty());
-    assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("ops/replacement"),
-        ["EdgionGatewayConfig:global"]
-    );
-    data_handler.on_change(&target, &ctx).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(30), processor.workqueue().dequeue())
-            .await
-            .is_err(),
-        "dropped target must not wake owner"
-    );
-    handler.on_delete(&owner, &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("ops/replacement").is_empty());
-    let mut replacement = target;
-    replacement.metadata.name = Some("replacement".into());
-    data_handler.on_change(&replacement, &ctx).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(30), processor.workqueue().dequeue())
-            .await
-            .is_err(),
-        "deleted owner has no stale wake edge"
-    );
-}
 
-#[tokio::test]
-async fn geo_http_list_apply_delete_restore_requeues_and_dropped_edges_are_removed() {
-    use crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionPluginsHandler;
-    use edgion_resources::EdgionPlugins;
-    let runtime = Arc::new(ControllerRuntime::default());
-    let handler = EdgionPluginsHandler::new();
-    let processor = Arc::new(ResourceProcessor::<EdgionPlugins>::new(
-        "EdgionPlugins",
-        100,
-        Arc::new(EdgionPluginsHandler::new()),
-        runtime.clone(),
-    ));
-    runtime.processor_registry.register(processor.clone());
-    let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
-    let mut wire = serde_json::json!({"metadata":{"name":"geo","namespace":"apps"},"spec":{"requestPlugins":[{"type":"GeoIpLocation","config":{"failOpen":true,"allowRuleGroups":[{"rules":[{"source":"DirectPeerIp","key":"cidr","ipRefs":[{"name":"networks"}]}]}]}}]}});
-    let owner: EdgionPlugins = serde_json::from_value(wire.clone()).unwrap();
-    let _ = handler.parse(owner, &ctx).await;
-    assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("apps/networks"),
-        ["EdgionPlugins:apps/geo"]
-    );
-    let target:EdgionConfigData=serde_json::from_value(serde_json::json!({"metadata":{"name":"networks","namespace":"apps"},"spec":{"data":{"type":"IpList","config":{"items":[]}}}})).unwrap();
-    let data_handler = EdgionConfigDataHandler::new();
-    for delete in [false, true, false] {
+    runtime
+        .ref_grant_dispatcher
+        .register_listener(Arc::new(CrossNsRevalidationListener::new(runtime.clone())));
+    let grant: ReferenceGrant = serde_json::from_value(json!({"metadata":{"name":"allow","namespace":"shared"},
+        "spec":{"from":[{"group":"edgion.io","kind":"EdgionPlugins","namespace":"apps"}],
+        "to":[{"group":"edgion.io","kind":"EdgionConfigData","name":"private"}]}}))
+    .unwrap();
+    let handler = ReferenceGrantHandler::new();
+    for delete in [false, true] {
         if delete {
-            data_handler.on_delete(&target, &ctx).await;
+            handler.on_delete(&grant, &ctx).await;
         } else {
-            data_handler.on_change(&target, &ctx).await;
+            let _ = handler.parse(grant.clone(), &ctx).await;
+            handler.on_change(&grant, &ctx).await;
         }
-        let item = tokio::time::timeout(Duration::from_secs(1), processor.workqueue().dequeue())
+        let item = tokio::time::timeout(Duration::from_secs(1), plugins.workqueue().dequeue())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(item.key, "apps/geo");
-        processor.workqueue().done(&item.key);
+        assert_eq!(item.key, "apps/http");
+        plugins.workqueue().done(&item.key);
     }
-    wire["spec"]["requestPlugins"][0]["config"]["allowRuleGroups"][0]["rules"][0]["ipRefs"][0]["name"] =
-        serde_json::json!("replacement");
-    let owner: EdgionPlugins = serde_json::from_value(wire).unwrap();
-    let _ = handler.parse(owner.clone(), &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("apps/networks").is_empty());
-    assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("apps/replacement"),
-        ["EdgionPlugins:apps/geo"]
-    );
-    data_handler.on_change(&target, &ctx).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(30), processor.workqueue().dequeue())
-            .await
-            .is_err()
-    );
-    handler.on_delete(&owner, &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("apps/replacement").is_empty());
-}
-
-#[tokio::test]
-async fn geo_stream_list_apply_delete_restore_requeues_and_dropped_edges_are_removed() {
-    use crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionStreamPluginsHandler;
-    use edgion_resources::EdgionStreamPlugins;
-    let runtime = Arc::new(ControllerRuntime::default());
-    let handler = EdgionStreamPluginsHandler::new();
-    let processor = Arc::new(ResourceProcessor::<EdgionStreamPlugins>::new(
-        "EdgionStreamPlugins",
-        100,
-        Arc::new(EdgionStreamPluginsHandler::new()),
-        runtime.clone(),
-    ));
-    runtime.processor_registry.register(processor.clone());
-    let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
-    let mut wire = serde_json::json!({"metadata":{"name":"geo","namespace":"apps"},"spec":{"plugins":[{"type":"GeoIpLocation","config":{"failOpen":true,"allowRuleGroups":[{"rules":[{"source":"DirectPeerIp","key":"cidr","ipRefs":[{"name":"networks"}]}]}]}}]}});
-    let owner: EdgionStreamPlugins = serde_json::from_value(wire.clone()).unwrap();
-    let _ = handler.parse(owner, &ctx).await;
-    assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("apps/networks"),
-        ["EdgionStreamPlugins:apps/geo"]
-    );
-    let target:EdgionConfigData=serde_json::from_value(serde_json::json!({"metadata":{"name":"networks","namespace":"apps"},"spec":{"data":{"type":"IpList","config":{"items":[]}}}})).unwrap();
-    let data_handler = EdgionConfigDataHandler::new();
-    for delete in [false, true, false] {
-        if delete {
-            data_handler.on_delete(&target, &ctx).await;
-        } else {
-            data_handler.on_change(&target, &ctx).await;
-        }
-        let item = tokio::time::timeout(Duration::from_secs(1), processor.workqueue().dequeue())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(item.key, "apps/geo");
-        processor.workqueue().done(&item.key);
-    }
-    wire["spec"]["plugins"][0]["config"]["allowRuleGroups"][0]["rules"][0]["ipRefs"][0]["name"] =
-        serde_json::json!("replacement");
-    let owner: EdgionStreamPlugins = serde_json::from_value(wire).unwrap();
-    let _ = handler.parse(owner.clone(), &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("apps/networks").is_empty());
-    assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("apps/replacement"),
-        ["EdgionStreamPlugins:apps/geo"]
-    );
-    data_handler.on_change(&target, &ctx).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(30), processor.workqueue().dequeue())
-            .await
-            .is_err()
-    );
-    handler.on_delete(&owner, &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("apps/replacement").is_empty());
-}
-
-#[tokio::test]
-async fn inactive_acl_http_list_apply_delete_restore_requeues_and_dropped_edges_are_removed() {
-    use crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionPluginsHandler;
-    use edgion_resources::EdgionPlugins;
-    let runtime = Arc::new(ControllerRuntime::default());
-    let handler = EdgionPluginsHandler::new();
-    let processor = Arc::new(ResourceProcessor::<EdgionPlugins>::new(
-        "EdgionPlugins",
-        100,
-        Arc::new(EdgionPluginsHandler::new()),
-        runtime.clone(),
-    ));
-    runtime.processor_registry.register(processor.clone());
-    let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
-    let mut wire = serde_json::json!({"metadata":{"name":"inactive-acl","namespace":"apps"},"spec":{"requestPlugins":[{"type":"IpRestriction","enable":false,"config":{"allowRefs":[{"name":"networks"}]}}]}});
-    let owner: EdgionPlugins = serde_json::from_value(wire.clone()).unwrap();
-    let _ = handler.parse(owner, &ctx).await;
-    assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("apps/networks"),
-        ["EdgionPlugins:apps/inactive-acl"]
-    );
-    let target:EdgionConfigData=serde_json::from_value(serde_json::json!({"metadata":{"name":"networks","namespace":"apps"},"spec":{"data":{"type":"IpList","config":{"items":[]}}}})).unwrap();
-    let data_handler = EdgionConfigDataHandler::new();
-    for delete in [false, true, false] {
-        if delete {
-            data_handler.on_delete(&target, &ctx).await;
-        } else {
-            data_handler.on_change(&target, &ctx).await;
-        }
-        let item = tokio::time::timeout(Duration::from_secs(1), processor.workqueue().dequeue())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(item.key, "apps/inactive-acl");
-        processor.workqueue().done(&item.key);
-    }
-    wire["spec"]["requestPlugins"][0]["config"]["allowRefs"][0]["name"] = serde_json::json!("replacement");
-    let owner: EdgionPlugins = serde_json::from_value(wire).unwrap();
-    let _ = handler.parse(owner.clone(), &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("apps/networks").is_empty());
-    assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("apps/replacement"),
-        ["EdgionPlugins:apps/inactive-acl"]
-    );
-    data_handler.on_change(&target, &ctx).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(30), processor.workqueue().dequeue())
-            .await
-            .is_err()
-    );
-    handler.on_delete(&owner, &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("apps/replacement").is_empty());
-}
-
-#[tokio::test]
-async fn inactive_acl_stream_list_apply_delete_restore_requeues_and_dropped_edges_are_removed() {
-    use crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionStreamPluginsHandler;
-    use edgion_resources::EdgionStreamPlugins;
-    let runtime = Arc::new(ControllerRuntime::default());
-    let handler = EdgionStreamPluginsHandler::new();
-    let processor = Arc::new(ResourceProcessor::<EdgionStreamPlugins>::new(
-        "EdgionStreamPlugins",
-        100,
-        Arc::new(EdgionStreamPluginsHandler::new()),
-        runtime.clone(),
-    ));
-    runtime.processor_registry.register(processor.clone());
-    let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
-    let mut wire = serde_json::json!({"metadata":{"name":"inactive-acl","namespace":"apps"},"spec":{"plugins":[{"type":"IpRestriction","enable":false,"config":{"allowRefs":[{"name":"networks"}]}}]}});
-    let owner: EdgionStreamPlugins = serde_json::from_value(wire.clone()).unwrap();
-    let _ = handler.parse(owner, &ctx).await;
-    assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("apps/networks"),
-        ["EdgionStreamPlugins:apps/inactive-acl"]
-    );
-    let target:EdgionConfigData=serde_json::from_value(serde_json::json!({"metadata":{"name":"networks","namespace":"apps"},"spec":{"data":{"type":"IpList","config":{"items":[]}}}})).unwrap();
-    let data_handler = EdgionConfigDataHandler::new();
-    for delete in [false, true, false] {
-        if delete {
-            data_handler.on_delete(&target, &ctx).await;
-        } else {
-            data_handler.on_change(&target, &ctx).await;
-        }
-        let item = tokio::time::timeout(Duration::from_secs(1), processor.workqueue().dequeue())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(item.key, "apps/inactive-acl");
-        processor.workqueue().done(&item.key);
-    }
-    wire["spec"]["plugins"][0]["config"]["allowRefs"][0]["name"] = serde_json::json!("replacement");
-    let owner: EdgionStreamPlugins = serde_json::from_value(wire).unwrap();
-    let _ = handler.parse(owner.clone(), &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("apps/networks").is_empty());
-    assert_eq!(
-        runtime.edgion_config_data_refs.get_refs("apps/replacement"),
-        ["EdgionStreamPlugins:apps/inactive-acl"]
-    );
-    data_handler.on_change(&target, &ctx).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(30), processor.workqueue().dequeue())
-            .await
-            .is_err()
-    );
-    handler.on_delete(&owner, &ctx).await;
-    assert!(runtime.edgion_config_data_refs.get_refs("apps/replacement").is_empty());
 }

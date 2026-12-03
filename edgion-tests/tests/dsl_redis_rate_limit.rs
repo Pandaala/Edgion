@@ -49,7 +49,7 @@ impl PluginSession for ResultSession {
         &self,
         _acl: &edgion_gateway::plugins::common::ip_acl::CompiledIpAcl,
         _ip: Option<std::net::IpAddr>,
-    ) -> edgion_resources::resources::edgion_plugins::AccessDecision {
+    ) -> edgion_gateway::plugins::common::ip_acl::IpAclDecision {
         panic!("unexpected session operation")
     }
     fn mark_ip_body_denied(&mut self) {

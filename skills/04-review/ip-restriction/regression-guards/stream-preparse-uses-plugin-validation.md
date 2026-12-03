@@ -23,18 +23,14 @@ No raw rejected payload map, compatibility initializer or request-time parser re
 The prior mask already bounded retained payloads; retirement claims reduced policy
 coupling, not measured performance or memory gains.
 
-Controller standalone reference observation is deliberately separate from
-execution: original request-stage HTTP, connection, TLS and GCIR fields retain
-passive dependency/status/requeue behavior even when disabled. Status uses existing
-cache-only permission diagnostics. Every generation clears all incoming proofs and
-old denial markers; only valid executable roots mint read proofs. Gateway disabled
+Controller binding validates field identity and replaces applicable Grant subscriptions. Runtime IP slots never register a target-liveness dependency. Every generation clears imported proofs and denial markers; only valid executable roots mint read proofs. Gateway disabled
 and policy-bypassed known entries remain inert. Wrong-stage HTTP roots are clear-only.
 
 Historical plugins-stream-F009 (2026-05-27) removed the L4 preparse clone initializer.
 Its previous exclusion of TLS/GCIR and local data-plane initializer discussion is
 superseded: all affected policies now share stateless validation and canonical
 reference matching. Preserve current structural Accepted=False/Invalid and front-gate
-contracts; test disabled passive diagnostics separately from executable authority.
+contracts; test inactive entries for proof clearing and absence of live-target subscriptions.
 
 Canonical contract: [grouped lists](../../../01-architecture/00-common/04-grouped-list-pattern.md).
 

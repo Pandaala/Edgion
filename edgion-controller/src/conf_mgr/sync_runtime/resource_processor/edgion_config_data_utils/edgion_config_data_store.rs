@@ -6,7 +6,7 @@
 //! so a simple RwLock<HashMap> is sufficient.
 
 use parking_lot::RwLock;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use edgion_resources::prelude_resources::EdgionConfigData;
 use edgion_resources::resources::edgion_config_data::ConfigEntry;
@@ -38,6 +38,19 @@ impl EdgionConfigDataStore {
         let key = Self::make_key(namespace, name);
         let map = self.data.read();
         map.get(&key).cloned()
+    }
+
+    /// Project a small value under the read guard without cloning the resource.
+    pub(crate) fn inspect<T>(&self, key: &str, project: impl FnOnce(Option<&EdgionConfigData>) -> T) -> T {
+        project(self.data.read().get(key))
+    }
+
+    pub(crate) fn insert(&self, key: String, value: EdgionConfigData) -> Option<EdgionConfigData> {
+        self.data.write().insert(key, value)
+    }
+
+    pub(crate) fn remove(&self, key: &str) -> Option<EdgionConfigData> {
+        self.data.write().remove(key)
     }
 
     /// Capture a WAF policy, its bundles, and the consumer's optional Selector
@@ -109,21 +122,6 @@ impl EdgionConfigDataStore {
             count = count,
             "Replaced all EdgionConfigData entries"
         );
-    }
-
-    /// Upsert/remove entries.
-    ///
-    /// - `upsert`: entries to add or update
-    /// - `remove`: keys of entries to remove
-    pub fn update(&self, upsert: HashMap<String, EdgionConfigData>, remove: &HashSet<String>) {
-        let mut map = self.data.write();
-        for key in remove {
-            map.remove(key);
-        }
-        for (key, ed) in upsert {
-            map.insert(key, ed);
-        }
-        tracing::debug!(component = "edgion_config_data_store", "Updated EdgionConfigData store");
     }
 
     /// Build a "namespace/name" key.

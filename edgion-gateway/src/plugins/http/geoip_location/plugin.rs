@@ -89,17 +89,13 @@ pub struct GeoIpLocation {
 
 impl GeoIpLocation {
     pub(crate) fn create(
-        config: &GeoIpLocationConfig,
+        authored: &GeoIpLocationConfig,
         compiler: &IpConditionCompiler<'_>,
     ) -> Result<Box<dyn RequestFilter>, String> {
-        // Validate authored shape before clearing fields in the private runtime copy.
-        if let Some(error) = config.check_fields(false) {
-            return Err(error);
-        }
-        let refs = CompiledGeoIpRefs::from_http(config, compiler)
-            .map_err(|_| "GeoIpLocation owning IP references are invalid".to_string())?;
-        let mut config = config.clone();
+        let mut config = authored.clone();
         config.validate_and_init(false)?;
+        let refs = CompiledGeoIpRefs::from_http(authored, compiler)
+            .map_err(|_| "GeoIpLocation owning IP references are invalid".to_string())?;
         CompiledGeoIpRefs::sanitize(&mut config);
 
         let parse_only = config.is_parse_only();
@@ -156,8 +152,8 @@ impl RequestFilter for GeoIpLocation {
         if self.refs.has_refs() {
             session.ensure_config_data_view();
         }
-        if !self.refs.available(session) {
-            plugin_log.push_err("refs:unavailable fail-closed");
+        if let Err(reason) = self.refs.check(session) {
+            plugin_log.push_err(reason.code());
             return self.deny_response(session);
         }
 

@@ -14,21 +14,12 @@
 //! that sidecar.
 
 use crate::conf_mgr::sync_runtime::resource_processor::credential::{fetch_bound_secret, BoundFetchOutcome};
-use crate::conf_mgr::sync_runtime::resource_processor::handlers::ip_list_refs::{
-    resolve_ip_reference, validated_ip_reference,
-};
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::plugins::request_access_policy_data;
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::plugins::resolve_credential as cred;
-use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ResolvedRefsError, ResourceRef};
-use crate::config::is_reference_grant_validation_enabled;
-#[cfg(test)]
-use edgion_resources::prelude_resources::EdgionConfigData;
+use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ResourceRef};
 use edgion_resources::prelude_resources::EdgionPlugins;
-use edgion_resources::resources::edgion_config_data::ConfigEntry;
 use edgion_resources::resources::edgion_plugins::plugin_configs::Condition;
-use edgion_resources::resources::refs::condition_fields::{
-    BoundConditionMut, BoundIpAccessMut, IpReferenceConsumer, PreparedConditionReferences,
-};
+use edgion_resources::resources::refs::condition_fields::{BoundConditionMut, PreparedConditionReferences};
 
 /// Resolve every Condition tree on `ep`. Expansion always runs before credentials.
 pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn resolve(
@@ -48,13 +39,12 @@ pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn expand_co
 ) {
     request_access_policy_data::expand(ep, ctx);
     let prepared = PreparedConditionReferences::from_plugins(ep);
-    let _ = prepared.clear_ip_read_scopes(ep);
     // The owner was just prepared; callbacks mutate only Controller-owned payloads.
-    let _ = prepared.visit_ip_mut(
-        ep,
-        |leaf, warning| resolve_ip_match(leaf, resource_ref, ctx, warning),
-        request_access_policy_data::push_warning,
-    );
+    if let Err(error) = prepared.visit_ip_mut(ep, |leaf| {
+        super::super::ip_list_refs::bind_condition(leaf, resource_ref, ctx)
+    }) {
+        ctx.record_ip_binding_error(error);
+    }
 }
 
 /// Pass 2: `secretRef` / HMAC credentials. Must run after [`expand_config_data`].
@@ -71,78 +61,6 @@ pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn resolve_c
     }) {
         tracing::warn!(component="condition_tree",error=?error,"Condition reference binding failed");
     }
-}
-
-fn resolve_ip_match(
-    mut leaf: BoundIpAccessMut<'_>,
-    owner: &ResourceRef,
-    ctx: &HandlerContext,
-    warning: &mut dyn FnMut(String),
-) {
-    // A new owning generation never inherits a permission stamp from input.
-    leaf.config_mut().resolved_refs = None;
-    let partial = leaf.consumer() == IpReferenceConsumer::RequestAccessPolicy;
-    let mut scopes = Vec::new();
-    let markers: Option<Vec<_>> = match leaf.references() {
-        Ok(tokens) => Some(tokens.map(|token| {
-            if let Ok(bound) = validated_ip_reference(&token) {
-                let target = bound.target();
-                let namespace = target.scope().namespace().unwrap_or_default();
-                ctx.runtime().edgion_config_data_refs.add_ref(format!("{namespace}/{}", target.name()), format!("{}:{}", owner.kind_str(), owner.resource_key()));
-                if !bound.is_same_namespace() { ctx.runtime().cross_ns_ref_mgr.add_ref(namespace.into(), owner.clone()); }
-            }
-            let outcome = resolve_ip_reference(token, is_reference_grant_validation_enabled(), |ns, name| ctx.runtime().edgion_config_data_store.get(Some(ns), name), |query| ctx.runtime().ref_grant_store.check_query(query));
-            scopes.push(outcome.read_scope);
-            if partial {
-                if let Some(data) = outcome.data {
-                    if let ConfigEntry::IpList(ip) = data.spec.data {
-                        if !edgion_resources::matcher::ip_cidr_helpers::collect_entry_errors(&ip.items).is_empty() {
-                            warning("RequestAccessPolicy IP data contains invalid entries; valid entries were retained".into());
-                        }
-                    }
-                }
-                if let Some(message) = outcome.warning { warning(message); }
-            }
-            outcome.denied
-        }).collect()),
-        Err(_) => None,
-    };
-    let Some(markers) = markers else { return };
-    for (reference, marker) in leaf.config_mut().ip_refs.iter_mut().zip(markers) {
-        reference.ref_denied = marker;
-    }
-    let _ = leaf.set_read_scopes(&scopes);
-}
-
-pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn ip_status_errors(
-    ep: &EdgionPlugins,
-    ctx: &HandlerContext,
-) -> Vec<ResolvedRefsError> {
-    let prepared = PreparedConditionReferences::from_plugins(ep);
-    let mut errors = Vec::new();
-    let result = prepared.visit_ip(ep, |leaf| {
-        if leaf.consumer() == IpReferenceConsumer::RequestAccessPolicy {
-            return;
-        }
-        match leaf.references() {
-            Ok(tokens) => {
-                for token in tokens {
-                    let result = resolve_ip_reference(
-                        token,
-                        is_reference_grant_validation_enabled(),
-                        |ns, name| ctx.runtime().edgion_config_data_store.get(Some(ns), name),
-                        |query| ctx.runtime().ref_grant_store.check_query(query),
-                    );
-                    errors.extend(result.error);
-                }
-            }
-            Err(error) => errors.push(ResolvedRefsError::InvalidReference { error }),
-        }
-    });
-    if let Err(error) = result {
-        errors.push(ResolvedRefsError::InvalidReference { error });
-    }
-    errors
 }
 
 fn resolve_secret_match(mut leaf: BoundConditionMut<'_>, owner: &ResourceRef, ctx: &HandlerContext) {
@@ -255,7 +173,3 @@ pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn credentia
     }
     errors
 }
-
-#[cfg(test)]
-#[path = "../../../../../../tests/unit/conf_mgr/sync_runtime/resource_processor/handlers/plugins/condition_tree_test.rs"]
-mod tests;

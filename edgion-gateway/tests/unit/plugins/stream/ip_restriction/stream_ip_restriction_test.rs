@@ -48,32 +48,23 @@ async fn deny_refs_block_referenced_ip() {
 }
 
 #[tokio::test]
-async fn l4_denied_allow_ref_contributes_no_key() {
+async fn l4_unavailable_allow_ref_retains_whitelist_intent() {
     use edgion_resources::resources::edgion_config_data::EdgionConfigDataRef;
-    let ns = "l4-ipr-ref-denied-unit";
+    let ns = "l4-ipr-unavailable-unit";
     let mut rules = ConnectionIpRestrictionRules::default();
     rules.refs.allow_refs = Some(vec![EdgionConfigDataRef {
         name: "corp".into(),
-        namespace: Some(ns.into()),
-        ref_denied: Some(edgion_resources::resources::common::RefDenied {
-            target_namespace: ns.into(),
-            target_name: "corp".into(),
-            reason: None,
-        }),
+        namespace: Some("private".into()),
+        ..Default::default()
     }]);
     let plugin = from_owner(&owner(&rules, ns));
-    // Denied allow_ref → allow_ref_keys is empty → no matcher resolved.
-    assert!(matches!(
-        plugin.acl.evaluate_in(None, Some("8.8.8.8".parse().unwrap())),
-        edgion_resources::AccessDecision::DenyByWhitelistMiss
-    ));
-    // Evaluate path: whitelist mode + zero allow matchers → deny-all (fail-closed).
-    // Empty key lists keep the snapshot absent, so on_connection reaches
-    // check_ip_with_refs with empty ref slices — a whitelist miss → Deny.
     let ctx = StreamContext::new("8.8.8.8".parse().unwrap(), 8080, StreamLayer::Stage1, 1);
     assert!(
-        matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(_)),
-        "denied allow_ref → empty allow matchers → non-matching IP must be DENIED (deny-all fail-closed)",
+        matches!(
+            plugin.on_connection(&ctx).await,
+            StreamPluginResult::DenyIpList(edgion_resources::diagnostic::IpListUnavailable::Missing)
+        ),
+        "the unavailable list preserves whitelist intent and explains the denial",
     );
 }
 

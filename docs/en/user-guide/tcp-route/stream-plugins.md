@@ -62,8 +62,8 @@ a `type`, and a `config` object.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `allowRefs` | Array\<Object\> | none | References to central `IpList` EdgionConfigData whose CIDRs merge into the allowlist. Each ref is `{name, namespace?}`; `namespace` defaults to the parent `EdgionStreamPlugins` namespace. Configuring any `allowRefs` puts the plugin in whitelist mode. A missing or disabled IpList fails closed (deny-all) and is reported via `ResolvedRefs=False`. |
-| `denyRefs` | Array\<Object\> | none | Same as `allowRefs` but merges into the denylist. A missing or disabled IpList under-blocks (still reported via `ResolvedRefs=False`). |
+| `allowRefs` | Array\<Object\> | none | Ordered IpList references. Each has `name` and an optional `namespace` that defaults to the plugin namespace. With any allow reference configured, the peer must match a usable allow list. |
+| `denyRefs` | Array\<Object\> | none | Ordered IpList references. A match in any readable deny list takes precedence. The Gateway skips unavailable lists and observes recovery on the next snapshot. |
 | `defaultAction` | Enum | `allow` | Action when no rule matches. Allowed values: `allow` \| `deny`. |
 
 At least one of `allowRefs`/`denyRefs` must be nonempty. Removed inline `allow` or `deny` presence, including null/empty values, is invalid.

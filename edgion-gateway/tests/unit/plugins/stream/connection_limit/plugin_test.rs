@@ -21,7 +21,7 @@ async fn allows_up_to_the_cap_and_denies_beyond_it_on_every_layer() {
         }
         match plugin.on_connection(&ctx(layer, 3)).await {
             StreamPluginResult::Deny(reason) => assert_eq!(reason, "connection-limit"),
-            StreamPluginResult::Allow => panic!("ordinal above the cap must be denied on {layer:?}"),
+            other => panic!("expected connection-limit denial on {layer:?}, got {other:?}"),
         }
     }
 }

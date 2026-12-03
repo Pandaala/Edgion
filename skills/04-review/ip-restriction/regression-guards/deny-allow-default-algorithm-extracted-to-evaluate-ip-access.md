@@ -13,8 +13,8 @@ The first matching source wins; within that source longest prefix wins. Deny pre
 allow and lazy traversal stops as soon as the decision is known.
 
 `CompiledIpAcl` binds actual HTTP/connection/TLS/GCIR field loans to the shared
-IpListReadKey/read-policy core. `EdgionConfigDataSnapshot::ip_list_matchers` visits
-those keys lazily and checks current identity/type/enable/visibility/permission.
+IpListReadKey/read-policy core. The ACL visits those keys lazily through
+`EdgionConfigDataSnapshot::ip_list`, which checks current identity/type/enable/visibility/permission.
 There is no raw String-key live projector, consumer-owned inline Option matcher,
 temporary Vec/SmallVec matcher union, or legacy Resources wrapper. The unused
 single-matcher `evaluate_ip_access` facade is removed after its final callers.

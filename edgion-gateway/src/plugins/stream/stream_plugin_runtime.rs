@@ -151,7 +151,9 @@ impl StreamPluginRuntime {
                 invalid_config_reason.get_or_insert_with(|| reason.into());
                 continue;
             }
-            if let Some(geo) = binding.geo_entry(index) {
+            // Cold construction validates the rule copy and all original proofs.
+            // A reused entry must still validate this owner's proofs before execution.
+            if let Some(geo) = cache[index].as_ref().and_then(|_| binding.geo_entry(index)) {
                 let valid = geo.config().check_fields(true).is_none()
                     && geo
                         .leaves()
@@ -162,19 +164,27 @@ impl StreamPluginRuntime {
                     continue;
                 }
             }
-            let outcome = cache[index].get_or_insert_with(|| {
-                let outcome = Self::build_entry(entry, binding, resource_key, index, rate_limit_config);
-                if outcome.is_err() {
-                    tracing::error!(
-                        component = "stream_plugin_runtime",
-                        plugin = entry.type_name(),
-                        resource_key,
-                        error_class = "invalid configuration",
-                        "Invalid stream plugin configuration; all connections will be denied",
-                    );
+            let outcome = match &mut cache[index] {
+                Some(outcome) => outcome,
+                slot @ None => {
+                    let outcome = Self::build_entry(entry, binding, resource_key, index, rate_limit_config);
+                    if let Err(reason) = outcome {
+                        if matches!(entry.plugin, EdgionStreamPlugin::GeoIpLocation(_)) {
+                            // Static-invalid Geo rules and proofs never occupy a cache slot.
+                            invalid_config_reason.get_or_insert_with(|| reason.into());
+                            continue;
+                        }
+                        tracing::error!(
+                            component = "stream_plugin_runtime",
+                            plugin = entry.type_name(),
+                            resource_key,
+                            error_class = "invalid configuration",
+                            "Invalid stream plugin configuration; all connections will be denied",
+                        );
+                    }
+                    slot.insert(outcome)
                 }
-                outcome
-            });
+            };
             match outcome {
                 Ok(plugin) => plugins.push(Arc::clone(plugin)),
                 Err(reason) => {
@@ -239,9 +249,7 @@ impl StreamPluginRuntime {
         for plugin in &self.plugins {
             match plugin.on_connection(ctx).await {
                 StreamPluginResult::Allow => continue,
-                StreamPluginResult::Deny(reason) => {
-                    return StreamPluginResult::Deny(reason);
-                }
+                denied => return denied,
             }
         }
 

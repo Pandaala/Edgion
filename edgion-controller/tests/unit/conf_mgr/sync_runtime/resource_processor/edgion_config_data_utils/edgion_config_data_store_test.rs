@@ -1,5 +1,16 @@
 use super::*;
 use edgion_resources::EdgionPlugins;
+use std::collections::HashSet;
+
+impl EdgionConfigDataStore {
+    pub(crate) fn update(&self, upsert: HashMap<String, EdgionConfigData>, remove: &HashSet<String>) {
+        let mut data = self.data.write();
+        for key in remove {
+            data.remove(key);
+        }
+        data.extend(upsert);
+    }
+}
 
 #[test]
 fn waf_capture_skips_invalid_slots_and_rejects_wrong_policy_owner() {

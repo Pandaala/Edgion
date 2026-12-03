@@ -1,8 +1,4 @@
-# EdgionPlugins in edgion-test referencing edgion-test/ecd-same-ns-data (same namespace).
-# Same-namespace refs are always permitted: no ReferenceGrant is needed, and the
-# validation flag has no effect on them.  The controller must set ResolvedRefs=True.
-#
-# Scenario 4 (same_ns_ref_always_resolves) uses this resource.
+# A local ACL slot needs no Grant.
 apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:

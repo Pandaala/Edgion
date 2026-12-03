@@ -6,8 +6,10 @@
 //! - Trigger chain for cascade tracking and cycle detection
 //! - Process configuration (metadata filter, namespace filter)
 
+use edgion_resources::refs::ReferenceError;
 use parking_lot::Mutex;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::conf_mgr::conf_center::MetadataFilterConfig;
@@ -40,6 +42,12 @@ pub struct HandlerContext {
     /// Controller runtime for shared stores (non-pub, access via methods)
     runtime: Arc<ControllerRuntime>,
 
+    /// Whether publishing this class or configuration changes Gateway admission inputs.
+    gateway_class_inputs_changed: AtomicBool,
+
+    /// Authored IP binding errors retained between this work item's parse and status hooks.
+    ip_binding_errors: Mutex<Vec<ReferenceError>>,
+
     /// Gateway count changes from synchronous Route status derivation in this work item.
     changed_attachment_gateways: Mutex<BTreeSet<String>>,
 }
@@ -61,6 +69,8 @@ impl HandlerContext {
             max_trigger_cycles,
             max_trigger_depth,
             runtime,
+            ip_binding_errors: Mutex::default(),
+            gateway_class_inputs_changed: AtomicBool::new(false),
             changed_attachment_gateways: Mutex::default(),
         }
     }
@@ -93,6 +103,35 @@ impl HandlerContext {
     /// The shared runtime handle, for work that must outlive this call.
     pub fn runtime_arc(&self) -> &Arc<ControllerRuntime> {
         &self.runtime
+    }
+
+    pub(super) fn set_gateway_class_inputs_changed(&self, changed: bool) {
+        self.gateway_class_inputs_changed.store(changed, Ordering::Relaxed);
+    }
+
+    pub(super) fn gateway_class_inputs_changed(&self) -> bool {
+        self.gateway_class_inputs_changed.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn clear_ip_binding_errors(&self) {
+        self.ip_binding_errors.lock().clear();
+    }
+
+    pub(super) fn record_ip_binding_error(&self, error: ReferenceError) {
+        let mut errors = self.ip_binding_errors.lock();
+        if !errors.contains(&error) {
+            errors.push(error);
+        }
+    }
+
+    pub(super) fn append_ip_binding_errors(&self, errors: &mut Vec<super::ResolvedRefsError>) {
+        errors.extend(
+            self.ip_binding_errors
+                .lock()
+                .iter()
+                .copied()
+                .map(|error| super::ResolvedRefsError::InvalidReference { error }),
+        );
     }
 
     pub(super) fn record_attachment_changes(&self, mut gateways: BTreeSet<String>) {

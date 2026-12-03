@@ -134,7 +134,7 @@ impl TlsRoutePluginRuntime {
         for plugin in &self.plugins {
             match plugin.on_tls_route(ctx).await {
                 StreamPluginResult::Allow => continue,
-                StreamPluginResult::Deny(reason) => return StreamPluginResult::Deny(reason),
+                denied => return denied,
             }
         }
         StreamPluginResult::Allow

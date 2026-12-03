@@ -79,21 +79,17 @@ pub trait PluginSession: Send + Sync {
         &self,
         acl: &crate::plugins::common::ip_acl::CompiledIpAcl,
         ip: Option<std::net::IpAddr>,
-    ) -> edgion_resources::resources::edgion_plugins::AccessDecision;
+    ) -> crate::plugins::common::ip_acl::IpAclDecision;
     /// Capture once for this dispatch; scalar readers never expose resource loans.
     fn ensure_config_data_view(&mut self) {}
-    fn ip_list_availability(
+    /// Only an actual-owner compiled key can reach the captured generation.
+    /// With no candidate address this checks availability and yields a normal miss.
+    fn ip_list_matches(
         &self,
         _key: &crate::plugins::runtime::conditions::ip_refs::IpListReadKey,
-    ) -> crate::plugins::runtime::conditions::ip_refs::IpListAvailability {
-        crate::plugins::runtime::conditions::ip_refs::IpListAvailability::Unavailable
-    }
-    fn ip_list_contains(
-        &self,
-        _key: &crate::plugins::runtime::conditions::ip_refs::IpListReadKey,
-        _ip: std::net::IpAddr,
-    ) -> Option<bool> {
-        None
+        _ip: Option<std::net::IpAddr>,
+    ) -> Result<bool, edgion_resources::diagnostic::IpListUnavailable> {
+        Err(edgion_resources::diagnostic::IpListUnavailable::Invalid)
     }
     fn config_data_profile_index(
         &self,

@@ -102,7 +102,7 @@ re-enabling compiles the current generation.
   optional Selector and selected profile's IpList keys through the same view;
   every structurally valid executable profile contains references.
 - HTTP, connection, TLS-route and global-connection IP restriction borrow ordered
-  authorized matchers through `EdgionConfigDataSnapshot::ip_list_matchers`.
+  authorized matchers through `EdgionConfigDataSnapshot::ip_list`.
   Source order is the authored reference order; consumers have no inline
   matchers. No temporary `Vec` or `SmallVec` projects the union.
   The canonical evaluator stops after a decisive match and preserves group Arc

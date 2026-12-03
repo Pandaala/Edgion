@@ -10,6 +10,7 @@ use crate::plugins::runtime::log::{la, sensitive};
 use crate::plugins::runtime::{PluginLog, PluginSession, RequestFilter};
 use crate::util::real_ip_extractor::RealIpResolution;
 use crate::util::RealIpExtractor;
+use edgion_resources::diagnostic::IpListUnavailable;
 use edgion_resources::filters::PluginRunningResult;
 use edgion_resources::resources::edgion_plugins::PluginValidation;
 use edgion_resources::resources::edgion_plugins::RealIpConfig;
@@ -38,23 +39,30 @@ impl RealIpPolicy {
     pub(crate) fn real_ip_header(&self) -> &http::HeaderName {
         self.extractor.real_ip_header()
     }
-    pub(crate) fn resolve_session(&self, session: &dyn PluginSession, header_value: Option<&str>) -> RealIpResolution {
-        let available = self.trusted.available(session);
-        self.extractor
+    pub(crate) fn resolve_session(
+        &self,
+        session: &dyn PluginSession,
+        header_value: Option<&str>,
+    ) -> (RealIpResolution, Option<IpListUnavailable>) {
+        let availability = self.trusted.check(session);
+        let resolution = self
+            .extractor
             .resolve_real_ip(session.downstream_peer_ip(), header_value, |ip| {
-                available && self.trusted.contains(session, *ip)
-            })
+                availability.is_ok() && self.trusted.contains(session, *ip)
+            });
+        (resolution, availability.err())
     }
     pub(crate) fn resolve_in(
         &self,
         view: &EdgionConfigDataSnapshot,
         peer: &str,
         header_value: Option<&str>,
-    ) -> RealIpResolution {
-        let available = self.trusted.available_in(view);
-        self.extractor.resolve_real_ip(peer, header_value, |ip| {
-            available && self.trusted.contains_in(view, *ip)
-        })
+    ) -> (RealIpResolution, Option<IpListUnavailable>) {
+        let availability = self.trusted.check_in(view);
+        let resolution = self.extractor.resolve_real_ip(peer, header_value, |ip| {
+            availability.is_ok() && self.trusted.contains_in(view, *ip)
+        });
+        (resolution, availability.err())
     }
 }
 
@@ -101,9 +109,11 @@ impl RequestFilter for RealIp {
             .request_header_map()
             .get(self.policy.real_ip_header())
             .and_then(|value| value.to_str().ok());
-        let resolution = self.policy.resolve_session(session, header_value);
+        let (resolution, unavailable) = self.policy.resolve_session(session, header_value);
 
-        if resolution.downstream_trusted {
+        if let Some(reason) = unavailable {
+            plugin_log.push_err(reason.code());
+        } else if resolution.downstream_trusted {
             plugin_log.push("trusted proxy:match");
         } else {
             plugin_log.push("trusted proxy:miss");

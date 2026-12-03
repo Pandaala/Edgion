@@ -766,6 +766,41 @@ async fn partial_good_ip_payload_keeps_valid_sibling_matching() {
     );
 }
 
+#[tokio::test]
+async fn only_a_denied_incomplete_ip_union_reports_the_bounded_cause() {
+    use serde_json::json;
+    for (refs, peer, allowed, unavailable) in [
+        (vec!["missing"], "192.0.2.10", false, true),
+        (vec!["peer-networks"], "198.51.100.4", false, false),
+        (vec!["missing", "peer-networks"], "192.0.2.10", true, false),
+        (vec!["missing", "peer-networks"], "198.51.100.4", false, true),
+    ] {
+        for supplemental in [false, true] {
+            let refs = refs.iter().map(|name| json!({"name":name})).collect::<Vec<_>>();
+            let config = if supplemental {
+                json!({"ipRefs":[{"name":"all-networks"}], "conditions":{"allOf":[{"type":"directPeerIpMatch","ipRefs":refs}]}})
+            } else {
+                json!({"ipRefs":refs})
+            };
+            let config = serde_json::from_value(
+                json!({"defaultProfile":"main","profiles":{"main":{"requiredRuleGroups":[{
+                    "name":"g","anyOfRules":[{"name":"peer","type":"directPeerIp","config":config}]
+                }]}}}),
+            )
+            .unwrap();
+            let plugin = RequestAccessPolicy::create(&config, "default", None);
+            let mut session = ip_session();
+            session.expect_direct_peer_ip().return_const(peer.to_string());
+            let mut log = PluginLog::new("RequestAccessPolicy");
+            assert_eq!(
+                plugin.run_request(&mut session, &mut log).await == PluginRunningResult::GoodNext,
+                allowed
+            );
+            assert_eq!(log.contains("IpListMissing"), unavailable);
+        }
+    }
+}
+
 // Build the same effective owning sidecars as Controller expansion before binding.
 impl RequestAccessPolicy {
     pub(crate) fn create(
@@ -863,13 +898,9 @@ fn ip_session() -> MockPluginSession {
     let view = Arc::new(store.capture_snapshot());
     let mut session = MockPluginSession::new();
     session.expect_ensure_config_data_view().return_const(());
-    let availability = view.clone();
     session
-        .expect_ip_list_availability()
-        .returning(move |key| availability.ip_list_availability(key));
-    session
-        .expect_ip_list_contains()
-        .returning(move |key, ip| view.ip_list_contains(key, ip));
+        .expect_ip_list_matches()
+        .returning(move |key, ip| view.ip_list_matches(key, ip));
     session
 }
 

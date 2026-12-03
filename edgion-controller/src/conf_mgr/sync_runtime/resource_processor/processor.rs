@@ -1101,7 +1101,7 @@ where
     }
 
     fn contains_key(&self, key: &str) -> bool {
-        self.cache.get_by_key(key).is_some()
+        self.cache.contains_key(key)
     }
 
     async fn requeue_all_keys(&self) -> usize {

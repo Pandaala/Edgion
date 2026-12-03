@@ -76,6 +76,10 @@ impl<T: ResourceMeta + Resource + Send + Sync> ServerCache<T> {
         store_guard.get_by_key(key)
     }
 
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.store.read().contains_key(key)
+    }
+
     pub fn list_keys(&self) -> Vec<String> {
         let store_guard = self.store.read();
         store_guard.keys()

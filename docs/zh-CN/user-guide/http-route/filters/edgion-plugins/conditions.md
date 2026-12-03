@@ -96,7 +96,7 @@ body 门闩；它的 outbound webhook body 与被代理的客户端请求体无�
 
 `directPeerIpMatch` / `remoteIpMatch` 只接受 `ipRefs`，指向 IpList 类型的 ConfigData。IP/CIDR 写在 IpList 的 `items[].cidrs`，业务自己的小列表也可用一个 IpGroup。Gateway 统一编译每份 IpList，在一次调度中借用同一快照的 matcher；仅更新 IpList 即可改变保留的插件行为，不把地址复制到插件。Controller 负责引用授权，并解析 `secretMatch` 的 `secretRef` / `secretKey` 及 HMAC 的 `secretGroups[].secretRefs`；只有凭据仍写入 Condition 的内部解析字段。
 
-- 缺失、未启用、类型错误或未授权的 **IpList** `ipRefs` 目标会报告 `ResolvedRefs=False`，Controller 不会对未解析的 `ipRefs` 编译空 matcher。`secretMatch` 或 HMAC `secretRefs` 引用的 **Secret** 缺失时采用相同报告方式。对于 `secretMatch`，指定的 `secretKey` 不存在、不是 UTF-8 或值为空时也视为未解析。这些错误会进入 `edgion_controller_resource_abnormal` 指标。
+- Gateway 在当前快照中检查 IpList。目标缺失、禁用、类型错误或无权读取时，该依赖不可用。插件的 `ResolvedRefs` 报告引用本身的错误以及由 Controller 解析的依赖。凭据 Secret 缺失或选取的 `secretKey` 不可用仍会产生 `ResolvedRefs=False`。
 
 ```yaml
 - type: secretMatch
@@ -104,10 +104,10 @@ body 门闩；它的 outbound webhook body 与被代理的客户端请求体无�
   secretRef: { name: origin-credentials }
   secretKey: token
 ```
-- 条目级或 body 门闩条件存在未解析引用时，EdgionPlugins 运行时会封闭失败，请求收到现有的通用 500 响应。未解析的染色条件只是不匹配。
+- 条目级或 body 门闩条件存在未解析引用时，EdgionPlugins 运行时会封闭失败，请求收到现有的通用 500 响应。染色规则的 IP 条件无法判定时会跳过该次染色，包括只配置 `skip` 的规则。
 - 在 `RequestRestriction` 中，条件引用未解析会使 `Deny` 模式返回通用 500 响应。`Allow` 模式会跳过不完整的组并继续检查其他组；若没有组匹配，则执行正常的配置拒绝行为。
 - 在 `RequestAccessPolicy` 中，不完整的放行候选不会匹配。系统继续检查同级规则和候选；若没有完整候选放行请求，则策略正常拒绝。
-- RequestAccessPolicy 对 ConfigData **内容**另有 partial-good 规则（坏 CIDR 保留有效兄弟；缺失的 IP/URL ConfigData 引用记为 `PartiallyInvalid` 警告）。该 sidecar 规则不适用于条目级或 RequestRestriction 的 `ipRefs`。
+- RequestAccessPolicy 使用当前可读的可选 IP 列表并集。坏条目由 IpList 自己报告，导入 URL 列表的告警仍由插件报告。
 
 ## `jwtClaimMatch` 与 `mtlsMatch`
 

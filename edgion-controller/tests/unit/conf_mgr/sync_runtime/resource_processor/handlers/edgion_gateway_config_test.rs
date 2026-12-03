@@ -158,9 +158,13 @@ async fn malformed_cluster_namespace_clears_prior_canonical_owner_dependencies_a
         .unwrap()
         .resolved_client_certificate
         .is_none());
-    assert!(!EdgionGatewayConfigHandler.preparse(&mut parsed, &ctx).is_empty());
+    assert!(!EdgionGatewayConfigHandler::default()
+        .preparse(&mut parsed, &ctx)
+        .is_empty());
     parsed.spec.outbound_tls = None;
-    assert!(!EdgionGatewayConfigHandler.preparse(&mut parsed, &ctx).is_empty());
+    assert!(!EdgionGatewayConfigHandler::default()
+        .preparse(&mut parsed, &ctx)
+        .is_empty());
 }
 
 #[test]
@@ -182,9 +186,9 @@ fn intrinsic_cluster_tls_acceptance_is_independent_of_material_visibility_and_ha
         }
         for ctx in [&visible, &hidden] {
             let mut config = original.clone();
-            let errors = EdgionGatewayConfigHandler.preparse(&mut config, ctx);
+            let errors = EdgionGatewayConfigHandler::default().preparse(&mut config, ctx);
             assert_eq!(errors.is_empty(), !invalid);
-            EdgionGatewayConfigHandler.update_status(&mut config, ctx, &errors);
+            EdgionGatewayConfigHandler::default().update_status(&mut config, ctx, &errors);
             let condition = config
                 .status
                 .as_ref()
@@ -210,7 +214,7 @@ fn intrinsic_cluster_tls_acceptance_is_independent_of_material_visibility_and_ha
 #[test]
 fn preparse_rejects_retry_attempts_above_route_domain() {
     let ctx = make_ctx_with_secrets(HashMap::new());
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     let mut egc = EdgionGatewayConfig::new("global", EdgionGatewayConfigSpec::default());
     assert!(handler.preparse(&mut egc, &ctx).is_empty());
 
@@ -224,7 +228,7 @@ fn preparse_rejects_retry_attempts_above_route_domain() {
 async fn global_plugin_refs_replace_dependencies_and_clear_on_delete() {
     use edgion_resources::resources::edgion_gateway_config::PluginReference;
     let ctx = make_ctx_with_secrets(HashMap::new());
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     let mut egc = EdgionGatewayConfig::new("global", EdgionGatewayConfigSpec::default());
     for name in ["first", "second"] {
         egc.spec.global_plugins_ref = Some(vec![PluginReference {
@@ -286,7 +290,7 @@ async fn parse_resolves_global_outbound_ca_secret() {
     };
     let egc = EdgionGatewayConfig::new("cluster-egc", spec);
 
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     let parsed = match handler.parse(egc, &ctx).await {
         ProcessResult::Continue(v) => v,
         ProcessResult::Skip { reason } => panic!("unexpected skip: {reason}"),
@@ -347,7 +351,7 @@ async fn on_delete_clears_secret_refs() {
     };
     let egc = EdgionGatewayConfig::new("cluster-egc", spec);
 
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     // parse registers the ref
     let parsed = match handler.parse(egc, &ctx).await {
         ProcessResult::Continue(v) => v,
@@ -370,7 +374,7 @@ async fn on_delete_clears_secret_refs() {
 
 async fn assert_cross_namespace_ca_refs_replace_dependencies_and_clear_on_delete(kind: &str) {
     let ctx = make_ctx_with_secrets(HashMap::new());
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     let spec = EdgionGatewayConfigSpec {
         current_status: None,
         outbound_tls: Some(OutboundTlsConfig {
@@ -483,7 +487,7 @@ async fn egc_with_san_rejected_phase1() {
     };
     let mut egc = EdgionGatewayConfig::new("cluster-egc-san", spec);
 
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     let errors = handler.preparse(&mut egc, &ctx);
 
     assert!(
@@ -519,7 +523,7 @@ async fn egc_bad_max_body_size_rejected() {
     };
     let mut egc = EdgionGatewayConfig::new("cluster-egc-mbs", spec);
 
-    let errors = EdgionGatewayConfigHandler::new().preparse(&mut egc, &ctx);
+    let errors = EdgionGatewayConfigHandler::default().preparse(&mut egc, &ctx);
     assert!(
         errors.iter().any(|e| e.contains("maxBodySize")),
         "expected a maxBodySize preparse error; got: {errors:?}"
@@ -532,7 +536,7 @@ fn egc_plugin_policy_invalid_names_surface_in_preparse() {
     let spec: EdgionGatewayConfigSpec =
         yaml_serde::from_str("pluginPolicy:\n  deny:\n    - name: http/Unknown").unwrap();
     let mut egc = EdgionGatewayConfig::new("cluster-egc-policy", spec);
-    let errors = EdgionGatewayConfigHandler::new().preparse(&mut egc, &ctx);
+    let errors = EdgionGatewayConfigHandler::default().preparse(&mut egc, &ctx);
     assert!(errors
         .iter()
         .any(|error| error.contains("pluginPolicy: unknown plugin")));
@@ -542,7 +546,9 @@ fn egc_plugin_policy_invalid_names_surface_in_preparse() {
     );
 
     egc.spec.plugin_policy = Some(yaml_serde::from_str("allow: []").unwrap());
-    assert!(EdgionGatewayConfigHandler::new().preparse(&mut egc, &ctx).is_empty());
+    assert!(EdgionGatewayConfigHandler::default()
+        .preparse(&mut egc, &ctx)
+        .is_empty());
 }
 
 #[test]
@@ -552,7 +558,7 @@ fn egc_reserved_remote_ip_header_is_rejected_at_ingest() {
     spec.forwarded_headers.remote_ip_header = "X-Forwarded-For".to_string();
     let mut egc = EdgionGatewayConfig::new("cluster-egc-forwarded", spec);
 
-    let errors = EdgionGatewayConfigHandler::new().preparse(&mut egc, &ctx);
+    let errors = EdgionGatewayConfigHandler::default().preparse(&mut egc, &ctx);
     assert!(
         errors.iter().any(|e| e.contains("remoteIpHeader")),
         "expected remoteIpHeader validation error; got: {errors:?}"
@@ -579,7 +585,7 @@ fn egc_invalid_real_ip_header_is_rejected_at_ingest() {
     };
     let mut egc = EdgionGatewayConfig::new("cluster-egc-real-ip", spec);
 
-    let errors = EdgionGatewayConfigHandler::new().preparse(&mut egc, &ctx);
+    let errors = EdgionGatewayConfigHandler::default().preparse(&mut egc, &ctx);
     assert!(
         errors
             .iter()
@@ -606,7 +612,7 @@ async fn egc_with_hostname_rejected_phase1() {
     };
     let mut egc = EdgionGatewayConfig::new("cluster-egc-host", spec);
 
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     let errors = handler.preparse(&mut egc, &ctx);
 
     assert!(
@@ -645,7 +651,7 @@ async fn egc_ca_only_no_san_accepted() {
     };
     let mut egc = EdgionGatewayConfig::new("cluster-egc-ca", spec);
 
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     let errors = handler.preparse(&mut egc, &ctx);
 
     let san_errors: Vec<_> = errors
@@ -671,7 +677,7 @@ fn client_identity_config(namespace: Option<&str>) -> EdgionGatewayConfig {
 }
 
 async fn parse_client_identity(egc: EdgionGatewayConfig, ctx: &HandlerContext) -> EdgionGatewayConfig {
-    match EdgionGatewayConfigHandler.parse(egc, ctx).await {
+    match EdgionGatewayConfigHandler::default().parse(egc, ctx).await {
         ProcessResult::Continue(value) => value,
         ProcessResult::Skip { reason } => panic!("unexpected skip: {reason}"),
     }
@@ -770,7 +776,7 @@ async fn global_client_identity_tracks_material_grants_and_removal() {
     assert!(ctx.secret_ref_manager().get_refs("certs/client").is_empty());
     assert!(ctx.secret_ref_manager().get_refs("other/client").contains(&owner));
     assert!(ctx.runtime().cross_ns_ref_mgr.get_refs("other").is_empty());
-    EdgionGatewayConfigHandler.on_delete(&egc, &ctx).await;
+    EdgionGatewayConfigHandler::default().on_delete(&egc, &ctx).await;
     assert!(ctx.secret_ref_manager().get_refs("other/client").is_empty());
 }
 
@@ -822,7 +828,7 @@ async fn global_client_identity_requires_explicit_namespace_and_core_secret_kind
 #[tokio::test]
 async fn global_attachment_invalid_targets_register_nothing_and_status_is_intrinsic() {
     let ctx = make_ctx_with_secrets(HashMap::new());
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     let mut owner = EdgionGatewayConfig::new("global", Default::default());
     owner.spec.global_plugins_ref = Some(
         serde_json::from_value(
@@ -858,9 +864,9 @@ async fn global_attachment_invalid_targets_register_nothing_and_status_is_intrin
 }
 
 #[tokio::test]
-async fn global_trust_missing_targets_register_recovery_and_retarget_clears_previous_generation() {
+async fn global_trust_binds_only_explicit_namespaces_without_runtime_target_watches() {
     let ctx = make_ctx_with_secrets(HashMap::new());
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler::default();
     let make = |namespace: serde_json::Value| {
         serde_json::from_value::<EdgionGatewayConfig>(serde_json::json!({
         "metadata": {"name": "global-trust"}, "spec": {"realIp": {"trustedIpRefs": [{"name": "proxies", "namespace": namespace}]}}
@@ -876,10 +882,11 @@ async fn global_trust_missing_targets_register_recovery_and_retarget_clears_prev
         ProcessResult::Skip { reason } => panic!("unexpected skip: {reason}"),
     };
     assert!(parsed.spec.real_ip.as_ref().unwrap().trusted.resolved_refs.is_some());
-    assert_eq!(
-        ctx.runtime().edgion_config_data_refs.get_refs("first/proxies"),
-        vec!["EdgionGatewayConfig:global-trust"]
-    );
+    assert!(ctx
+        .runtime()
+        .edgion_config_data_refs
+        .get_refs("first/proxies")
+        .is_empty());
     assert!(ctx.runtime().cross_ns_ref_mgr.get_refs("first").is_empty());
     let mut owner = make(serde_json::json!("second"));
     assert!(handler.preparse(&mut owner, &ctx).is_empty());
@@ -889,10 +896,11 @@ async fn global_trust_missing_targets_register_recovery_and_retarget_clears_prev
         .edgion_config_data_refs
         .get_refs("first/proxies")
         .is_empty());
-    assert_eq!(
-        ctx.runtime().edgion_config_data_refs.get_refs("second/proxies"),
-        vec!["EdgionGatewayConfig:global-trust"]
-    );
+    assert!(ctx
+        .runtime()
+        .edgion_config_data_refs
+        .get_refs("second/proxies")
+        .is_empty());
     owner.metadata.namespace = Some("forbidden".into());
     assert!(!handler.preparse(&mut owner, &ctx).is_empty());
     let _ = handler.parse(owner.clone(), &ctx).await;
@@ -919,7 +927,7 @@ fn downstream_curves_preparse_uses_shared_validation() {
         serde_json::json!({"metadata":{"name":"curves"},"spec":{"downstreamTls":{"ecdhCurves":["P-256","P-256"]}}}),
     )
     .unwrap();
-    let errors = EdgionGatewayConfigHandler::new().preparse(&mut config, &ctx);
+    let errors = EdgionGatewayConfigHandler::default().preparse(&mut config, &ctx);
     assert!(errors.iter().any(|error| error.contains("duplicate curve")));
 }
 
@@ -936,7 +944,7 @@ fn downstream_cipher_preparse_preserves_backend_grammar_and_rejects_nul() {
             "spec":{"downstreamTls":{"minTlsVersion":"TLS1_3","ciphers":ciphers}}
         }))
         .unwrap();
-        let errors = EdgionGatewayConfigHandler::new().preparse(&mut config, &ctx);
+        let errors = EdgionGatewayConfigHandler::default().preparse(&mut config, &ctx);
         assert_eq!(errors.iter().any(|error| error.contains("NUL")), rejected);
     }
 }

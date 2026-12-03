@@ -23,8 +23,8 @@ fn ip_initial() -> Box<dyn TestSuite> {
 fn ip_updated() -> Box<dyn TestSuite> {
     Box::new(suites::ConditionRefsLiveIpUpdatedTestSuite)
 }
-fn ip_deleted() -> Box<dyn TestSuite> {
-    Box::new(suites::ConditionRefsLiveIpDeletedTestSuite)
+fn ip_unavailable() -> Box<dyn TestSuite> {
+    Box::new(suites::ConditionRefsLiveIpUnavailableTestSuite)
 }
 
 fn real_ip_trusted() -> Box<dyn TestSuite> {
@@ -63,8 +63,8 @@ static PHASES: &[PhaseSuite] = &[
         factory: ip_updated,
     },
     PhaseSuite {
-        name: "ip-deleted",
-        factory: ip_deleted,
+        name: "ip-unavailable",
+        factory: ip_unavailable,
     },
     PhaseSuite {
         name: "initial",
@@ -96,10 +96,23 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
                 .await?;
             ctx.wait_phase(scenario, "ip-updated", Duration::from_secs(15)).await?;
             ctx.delete_resources("delete/ip-list.txt").await?;
-            ctx.wait_phase(scenario, "ip-deleted", Duration::from_secs(15)).await?;
+            ctx.wait_phase(scenario, "ip-unavailable", Duration::from_secs(15))
+                .await?;
             ctx.apply_dir("initial/00_EdgionConfigData_condition-refs-live-ips.yaml")
                 .await?;
             ctx.wait_phase(scenario, "ip-initial", Duration::from_secs(15)).await?;
+
+            for unavailable in [
+                "updates/06_EdgionConfigData_condition-refs-disabled.yaml",
+                "updates/07_EdgionConfigData_condition-refs-wrong-type.yaml",
+            ] {
+                ctx.apply_dir(unavailable).await?;
+                ctx.wait_phase(scenario, "ip-unavailable", Duration::from_secs(15))
+                    .await?;
+                ctx.apply_dir("initial/00_EdgionConfigData_condition-refs-live-ips.yaml")
+                    .await?;
+                ctx.wait_phase(scenario, "ip-initial", Duration::from_secs(15)).await?;
+            }
 
             ctx.wait_phase(scenario, "realip-trusted", Duration::from_secs(15))
                 .await?;

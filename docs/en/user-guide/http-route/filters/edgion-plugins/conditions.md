@@ -109,7 +109,7 @@ never inverts it.
 
 `directPeerIpMatch` / `remoteIpMatch` accept only `ipRefs` to IpList ConfigData. Put IPs and CIDRs in the referenced IpList `items[].cidrs`; small business lists can use one IpGroup. The Gateway compiles each list once and borrows its matcher from one dispatch snapshot. IpList-only updates change retained consumers without copying addresses into plugins. The Controller authorizes references and resolves `secretMatch.secretRef` plus `secretKey`, and HMAC `secretGroups[].secretRefs`; only credential payloads are written into the conditions.
 
-- A missing, disabled, wrong-type, or unpermitted **IpList** `ipRefs` target is reported as `ResolvedRefs=False`; the Controller does not compile an empty matcher from unresolved `ipRefs`. A missing **Secret** referenced by `secretMatch` or HMAC `secretRefs` is reported the same way. For `secretMatch`, a missing, non-UTF-8, or empty selected `secretKey` value is also unresolved. These errors are included in the `edgion_controller_resource_abnormal` metric.
+- The Gateway checks each IpList against its current snapshot. A missing, disabled, wrong-type or inaccessible target makes the dependency unavailable. Plugin `ResolvedRefs` covers authored reference errors and Controller-resolved dependencies. A missing credential Secret or an unusable selected `secretKey` still sets `ResolvedRefs=False`.
 
 ```yaml
 - type: secretMatch
@@ -117,10 +117,10 @@ never inverts it.
   secretRef: { name: origin-credentials }
   secretKey: token
 ```
-- An unresolved entry-level or body-gate condition seals the EdgionPlugins runtime fail-closed, so requests receive the existing generic 500 response. An unresolved dye condition simply does not match.
+- An unresolved entry-level or body-gate condition seals the EdgionPlugins runtime fail-closed, so requests receive the existing generic 500 response. An unresolved IP dependency suppresses the dye observation, including a dye rule that only has a `skip` condition.
 - In `RequestRestriction`, an unresolved condition makes `Deny` mode return the generic 500 response. In `Allow` mode, the incomplete group is unavailable and evaluation continues with the remaining groups; if none matches, the normal configured rejection applies.
 - In `RequestAccessPolicy`, an incomplete allow candidate does not match. Evaluation continues with sibling rules and candidates, and the policy denies normally if no complete candidate allows the request.
-- RequestAccessPolicy keeps a separate partial-good rule for ConfigData **content** (bad CIDRs keep valid siblings; missing IP/URL ConfigData refs become `PartiallyInvalid` warnings). That sidecar rule does not apply to entry-level or RequestRestriction `ipRefs`.
+- RequestAccessPolicy uses the union of readable optional IP lists. Invalid entries are reported on the IpList itself. Warnings for imported URL lists remain on the plugin.
 
 ## `jwtClaimMatch` and `mtlsMatch`
 

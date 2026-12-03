@@ -6,24 +6,10 @@
 use crate::conf_mgr::sync_runtime::resource_processor::status_utils::ResolvedRefsError;
 use edgion_resources::refs::config_data_fields::{ConfigDataField, ConfigDataRole};
 use edgion_resources::resources::common::RefDenied;
-use edgion_resources::resources::edgion_config_data::ConfigEntry;
 use edgion_resources::EdgionConfigData;
 
 use crate::conf_mgr::sync_runtime::resource_processor::ref_grant::decide_edgion_config_data_ref;
 use crate::conf_mgr::sync_runtime::resource_processor::HandlerContext;
-
-/// Expected ConfigEntry variant for a given ref kind. Marking only applies to a
-/// present, right-type target (a missing/wrong-type target is the NotFound path,
-/// handled in Task 5's update_status, not a denial).
-#[derive(Clone, Copy)]
-pub(crate) enum ExpectedEntry {
-    IpList,
-}
-impl ExpectedEntry {
-    pub(crate) fn matches(self, data: &ConfigEntry) -> bool {
-        matches!(data, ConfigEntry::IpList(_))
-    }
-}
 
 /// One current target decision shared by marking, readonly status and URL expansion.
 /// Invalid identities return before store access or permission queries.

@@ -1613,6 +1613,7 @@ fn global_real_ip_valid_invalid_clean_publication_and_live_visibility_recovery()
     let resolve = || {
         policy
             .resolve_in(&store.capture_snapshot(), "127.0.0.1:123", Some("203.0.113.7"))
+            .0
             .remote_ip
             .to_string()
     };
@@ -1625,6 +1626,7 @@ fn global_real_ip_valid_invalid_clean_publication_and_live_visibility_recovery()
     assert_eq!(
         policy
             .resolve_in(&held, "127.0.0.1", Some("203.0.113.7"))
+            .0
             .remote_ip
             .to_string(),
         "203.0.113.7"

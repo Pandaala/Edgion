@@ -945,7 +945,7 @@ impl KubernetesController {
             h.spawn(spawn::<EdgionConfigData, _>(
                 self,
                 "EdgionConfigData",
-                EdgionConfigDataHandler::new(),
+                EdgionConfigDataHandler::new(GatewayClassOwnership::new(self.controller_name.clone())),
                 &ctx,
             ));
         }
@@ -1113,7 +1113,7 @@ impl KubernetesController {
             h.spawn(spawn_cluster::<EdgionGatewayConfig, _>(
                 self,
                 "EdgionGatewayConfig",
-                EdgionGatewayConfigHandler::new(),
+                EdgionGatewayConfigHandler::new(GatewayClassOwnership::new(self.controller_name.clone())),
                 &ctx,
             ));
         }

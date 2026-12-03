@@ -341,7 +341,9 @@ async fn repeated_class_and_gateway_status_echoes_converge_without_status_change
         };
         assert_eq!(status_changed, round == 0);
         current_class = obj;
-        let result = f.gateway_turn(false).await;
+        // Only first class publication enqueues the Gateway. Later Gateway
+        // status echoes arrive through its own source event.
+        let result = f.gateway_turn(round != 0).await;
         let WorkItemResult::Processed {
             obj, status_changed, ..
         } = result
@@ -352,8 +354,7 @@ async fn repeated_class_and_gateway_status_echoes_converge_without_status_change
         f.gateway_raw.upsert(KEY.into(), Arc::new(obj));
     }
     f.assert_published(true);
-    // Each explicit class event produces exactly one Gateway dependency item.
-    // No delayed item is left hidden behind an empty ready queue.
+    // Only first publication produced a delayed Gateway dependency event.
     assert!(f.classes.workqueue().is_empty());
     assert!(f.gateways.workqueue().is_empty());
     assert_eq!(f.classes.workqueue().metrics().get_adds_total(), 6);
@@ -361,7 +362,7 @@ async fn repeated_class_and_gateway_status_echoes_converge_without_status_change
     assert_eq!(f.gateways.workqueue().metrics().get_adds_total(), 6);
     assert_eq!(
         f.gateways.workqueue().metrics().delayed_total.load(Ordering::Relaxed),
-        6
+        1
     );
 }
 
@@ -449,6 +450,10 @@ async fn every_matching_class_validates_parameters_and_preserves_foreign_conditi
 #[tokio::test]
 async fn matching_class_init_and_leader_recovery_use_raw_keys() {
     let f = Fixture::new(OWNER);
+    // Publishing the class enqueues raw Gateway dependents.
+    let mut dependent = gateway();
+    dependent.spec.gateway_class_name = "unassigned".into();
+    f.gateway_raw.upsert(KEY.into(), Arc::new(dependent));
     let value = class(OWNER, "unassigned", "old");
     f.class_raw.upsert("unassigned".into(), Arc::new(value.clone()));
     assert!(matches!(
@@ -460,10 +465,6 @@ async fn matching_class_init_and_leader_recovery_use_raw_keys() {
     ));
     assert!(f.classes.get("unassigned").is_some());
 
-    // Publishing the class enqueues raw Gateway dependents.
-    let mut dependent = gateway();
-    dependent.spec.gateway_class_name = "unassigned".into();
-    f.gateway_raw.upsert(KEY.into(), Arc::new(dependent));
     assert!(matches!(
         f.class_event("unassigned", Some(value)).await,
         WorkItemResult::Processed { .. }
@@ -574,7 +575,7 @@ async fn two_matching_classes_publish_distinct_parameters_and_gateway_transfer_r
     let configs = Arc::new(ResourceProcessor::<EdgionGatewayConfig>::new(
         "EdgionGatewayConfig",
         16,
-        Arc::new(EdgionGatewayConfigHandler::new()),
+        Arc::new(EdgionGatewayConfigHandler::default()),
         f.runtime.clone(),
     ));
     let config_raw = Arc::new(LocalRawStore::new());
