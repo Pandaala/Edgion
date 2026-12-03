@@ -66,6 +66,10 @@ Edgion 跳过该镜像，在请求的插件日志中记录 `mirror ref denied`�
 授权变化会自动触发插件重新校验；配置同步后，新请求使用更新的授权结果，
 但撤销授权不会取消已经启动的镜像任务。
 
+目标 Service 缺失时，EdgionPlugins 报告 `ResolvedRefs=False/BackendNotFound`。
+Service 创建后，Controller 会重新校验引用。Pod 就绪状态变化时，Gateway 根据
+EndpointSlice 更新可用的镜像端点，无需重新处理 EdgionPlugins。
+
 如果旧配置或新配置包含启用且被当前 GatewayClass 的
 `EdgionGatewayConfig.spec.pluginPolicy` 允许执行的跨命名空间镜像，无效的 DSL/WAF 更新会返回
 HTTP 500，而不会保留旧插件运行时，防止目标变更、删除或撤销授权后旧镜像仍继续发送。

@@ -75,36 +75,13 @@ use edgion_resources::resources::edgion_backend_traffic_policy::{PolicyTargetKey
 use edgion_resources::ResourceKind;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Requeue parent Gateways referenced by route parentRefs.
-pub(crate) async fn requeue_parent_gateways(
-    parent_refs: Option<&Vec<ParentReference>>,
-    route_ns: &str,
-    ctx: &HandlerContext,
-) {
-    let Some(parent_refs) = parent_refs else {
-        return;
-    };
-
-    for parent_ref in parent_refs {
-        let parent_group = parent_ref.group.as_deref().unwrap_or("gateway.networking.k8s.io");
-        let parent_kind = parent_ref.kind.as_deref().unwrap_or("Gateway");
-        if parent_group != "gateway.networking.k8s.io" || parent_kind != "Gateway" {
-            continue;
-        }
-
-        let gateway_key = parent_ref.build_parent_key(Some(route_ns));
-        ctx.requeue("Gateway", gateway_key).await;
-    }
-}
-
-/// Remove a route from the attached-route tracker.
-/// Returns true if the route was tracked (had entries to remove).
+/// Remove a Route's listener counts and return the Gateways to refresh.
 pub(crate) fn remove_from_attached_route_tracker(
     route_kind: ResourceKind,
     route_ns: &str,
     route_name: &str,
     runtime: &ControllerRuntime,
-) -> bool {
+) -> BTreeSet<String> {
     let route_key = format!("{}/{}", route_ns, route_name);
     runtime.attached_route_tracker.remove_route(route_kind, &route_key)
 }

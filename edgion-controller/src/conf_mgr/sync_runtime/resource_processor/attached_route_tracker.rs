@@ -1,8 +1,7 @@
 //! Attached Route Tracker
 //!
-//! Maintains a global index of which routes reference which Gateway listeners
-//! via their parentRefs. Updated by route handlers on change/delete, queried
-//! by the Gateway handler during status computation.
+//! Tracks accepted Route attachments for Gateway listener status. Route status
+//! derivation replaces the attachment set, and deletion removes it.
 //!
 //! ## Data Model
 //!
@@ -14,13 +13,9 @@
 //! Reverse index:
 //!   `RouteRef` → `{Attachment}`
 //!
-//! ## Why Route Doesn't Need to Query Gateway
-//!
-//! A Route's parentRef already contains (gateway ns, gateway name, optional
-//! sectionName).  This is enough to update the tracker — no Gateway lookup
-//! needed.  Routes that arrive before their target Gateway simply pre-populate
-//! the index; when the Gateway eventually arrives its `update_status` reads the
-//! correct counts.
+//! Routes register their declared Gateway dependencies in `GatewayRouteIndex`
+//! before reading their parents. A missing Gateway can therefore wake a Route
+//! when it is published, even though it has no accepted attachment here yet.
 //!
 //! ## Counting at Read Time
 //!
@@ -28,7 +23,7 @@
 //! routes targeting `""` (meaning "all listeners on this gateway").
 
 use parking_lot::RwLock;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use edgion_resources::ResourceKind;
 
@@ -82,8 +77,13 @@ impl AttachedRouteTracker {
     /// Register (or re-register) a route's attachments derived from its parentRefs.
     ///
     /// Removes old entries and inserts new ones atomically under a single write lock.
-    /// Returns true if the attachments actually changed (or were newly created).
-    pub fn update_route(&self, route_kind: ResourceKind, route_key: &str, attachments: HashSet<Attachment>) -> bool {
+    /// Returns the Gateways whose listener counts changed.
+    pub fn update_route(
+        &self,
+        route_kind: ResourceKind,
+        route_key: &str,
+        attachments: HashSet<Attachment>,
+    ) -> BTreeSet<String> {
         let route_ref = RouteRef {
             kind: route_kind,
             key: route_key.to_string(),
@@ -91,16 +91,21 @@ impl AttachedRouteTracker {
 
         let mut inner = self.inner.write();
 
-        let old = inner.reverse.get(&route_ref);
-        if old.map(|o| o == &attachments).unwrap_or(attachments.is_empty()) {
-            return false;
+        let empty = HashSet::new();
+        let old = inner.reverse.get(&route_ref).unwrap_or(&empty);
+        if old == &attachments {
+            return BTreeSet::new();
         }
+        let changed = old
+            .symmetric_difference(&attachments)
+            .map(|attachment| attachment.gateway_key.clone())
+            .collect();
 
         let inner = &mut *inner;
         Self::remove_from_maps(&mut inner.forward, &mut inner.reverse, &route_ref);
 
         if attachments.is_empty() {
-            return true;
+            return changed;
         }
 
         for att in &attachments {
@@ -116,22 +121,12 @@ impl AttachedRouteTracker {
         }
 
         inner.reverse.insert(route_ref, attachments);
-        true
+        changed
     }
 
     /// Remove all entries for a deleted route.
-    /// Returns true if the route was tracked (had entries to remove).
-    pub fn remove_route(&self, route_kind: ResourceKind, route_key: &str) -> bool {
-        let route_ref = RouteRef {
-            kind: route_kind,
-            key: route_key.to_string(),
-        };
-
-        let mut inner = self.inner.write();
-        let had_entries = inner.reverse.contains_key(&route_ref);
-        let inner = &mut *inner;
-        Self::remove_from_maps(&mut inner.forward, &mut inner.reverse, &route_ref);
-        had_entries
+    pub fn remove_route(&self, route_kind: ResourceKind, route_key: &str) -> BTreeSet<String> {
+        self.update_route(route_kind, route_key, HashSet::new())
     }
 
     /// Count attached routes for a specific listener on a gateway.

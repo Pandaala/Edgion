@@ -15,7 +15,7 @@ use super::route_delegation::{
 use super::route_terminal::{populate_terminal_rule_identities, root_auth};
 use super::{
     remove_from_attached_route_tracker, remove_from_gateway_route_index, requeue_backend_policies_for_backend_targets,
-    requeue_backend_policies_for_services, requeue_parent_gateways, update_gateway_route_index,
+    requeue_backend_policies_for_services, update_gateway_route_index,
 };
 use crate::conf_mgr::sync_runtime::resource_processor::{
     condition_reasons, condition_true, condition_types, set_parent_conditions_full, update_condition, AcceptedError,
@@ -379,11 +379,7 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
             route.spec.parent_refs.as_ref(),
             ctx.runtime(),
         );
-        for gateway_key in dropped_gateways {
-            ctx.requeue("Gateway", gateway_key).await;
-        }
-
-        requeue_parent_gateways(route.spec.parent_refs.as_ref(), route_ns, ctx).await;
+        ctx.requeue_changed_gateways(dropped_gateways).await;
         super::requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
         // Delegation requeues (declared parents, target children, level
         // dependents) are issued by `parse` from the delegation graph. Parents
@@ -416,11 +412,8 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
             ctx.requeue("HTTPRoute", key).await;
         }
 
-        remove_from_attached_route_tracker(ResourceKind::HTTPRoute, route_ns, route_name, ctx.runtime());
-        // update_status may already have removed the last attachment before a
-        // rejected replacement withdraws this cached generation. Requeue its
-        // former parents even when the tracker removal above is a no-op.
-        requeue_parent_gateways(route.spec.parent_refs.as_ref(), route_ns, ctx).await;
+        let removed = remove_from_attached_route_tracker(ResourceKind::HTTPRoute, route_ns, route_name, ctx.runtime());
+        ctx.requeue_changed_gateways(removed).await;
     }
 
     fn update_status(&self, route: &mut HTTPRoute, _ctx: &HandlerContext, validation_errors: &[String]) {
@@ -729,11 +722,12 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
             "HTTPRoute parentRef listener resolution complete"
         );
 
-        _ctx.runtime().attached_route_tracker.update_route(
+        let changed = _ctx.runtime().attached_route_tracker.update_route(
             ResourceKind::HTTPRoute,
             &own_key,
             attachments.unwrap_or_default(),
         );
+        _ctx.record_attachment_changes(changed);
         super::policy_ancestor_admission::annotate(route, &self.controller_name, _ctx);
     }
 }

@@ -5,6 +5,7 @@
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
+use crate::suites::status::helpers::fetch_resource_status;
 use crate::suites::tls_route::basic::basic::NoCertVerifier;
 use anyhow::{ensure, Context, Result};
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName};
@@ -220,6 +221,28 @@ async fn check(ctx: &TestContext, state: State) -> Result<()> {
         state,
         State::Initial | State::ParentRemoved | State::ListenerChanged | State::ListenerRenamed | State::BroadParent
     );
+    let listener_a = if matches!(state, State::ListenerRenamed) {
+        "renamed"
+    } else {
+        "main"
+    };
+    for (gateway, listener, attached) in [
+        ("tls-attachments-a", listener_a, a_present),
+        ("tls-attachments-b", "main", b_present),
+    ] {
+        let resource = fetch_resource_status(ctx, "Gateway", NS, gateway)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let count = resource["status"]["listeners"]
+            .as_array()
+            .and_then(|listeners| listeners.iter().find(|entry| entry["name"] == listener))
+            .and_then(|entry| entry["attachedRoutes"].as_u64());
+        ensure!(
+            count == Some(u64::from(attached)),
+            "{gateway}/{listener}: expected {} attached routes, got {count:?}",
+            u64::from(attached)
+        );
+    }
     expect_backend(
         ctx,
         &connector,

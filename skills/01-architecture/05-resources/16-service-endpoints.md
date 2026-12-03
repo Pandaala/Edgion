@@ -20,7 +20,7 @@ runtime-owned reference manager. A Service create/update/delete requeues those o
 `ResolvedRefs`, resolved ports, and policy target status are recomputed.
 
 Route dependency owners retain their actual metadata namespace, including `None`
-for namespace-less local inputs. Service and EndpointSlice events enqueue that
+for namespace-less local inputs. Service events enqueue that
 exact raw worker key. Backend target defaults and GatewayRouteIndex identities
 still use the effective namespace (`default` when omitted). Registration,
 replacement, policy notification and deletion must use the same raw owner;
@@ -44,8 +44,9 @@ the same sources plus the per-connection `system` mode. See
 
 ## EndpointSlice
 
-The Controller passes EndpointSlice objects through and requeues dependent resources where the
-handler's indexes require it. On the Gateway, `EpSliceHandler` publishes slices through the
+The Controller relays EndpointSlice additions, updates and withdrawals through conf_sync.
+Routes, mirror plugins and backend policies revalidate their Service references on Service events.
+On the Gateway, `EndpointSliceHandler` publishes slices through the
 discovery coordinator, grouped by the `kubernetes.io/service-name` label. Section serving ports,
 numeric direct-endpoint authorization indexes, health-check targets, and backend runtime state
 are derived from that publication. See the [backend architecture](../02-gateway/07-backends.md).

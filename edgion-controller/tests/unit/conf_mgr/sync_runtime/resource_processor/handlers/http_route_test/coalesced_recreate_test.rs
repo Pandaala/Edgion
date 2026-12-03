@@ -64,69 +64,21 @@ async fn coalesced_recreate_requeues_dropped_parent_gateway() {
     let handler = HttpRouteHandler::new("edgion.io/gateway-controller".to_string());
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 3, 20, runtime.clone());
 
-    // Generation 1: route attached to gw-a.
+    // Registering an as-yet unaccepted parent cannot change its listener counts.
     handler.on_change(&route_with_parent("gw-a"), &ctx).await;
+    let queue = gw_processor.workqueue();
+    let scheduled = || queue.metrics().delayed_total.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(scheduled(), 0);
 
-    // Deterministic barrier: gen-1 requeues gw-a itself (with the 100ms
-    // cross-resource delay). We MUST consume that requeue before generation 2,
-    // otherwise a gen-1 gw-a item lingering in the queue could satisfy the
-    // generation-2 assertion even if the dropped-parent logic were reverted — a
-    // false PASS masking a regression. A fixed quiet-window drain cannot prove
-    // the delayed requeue landed; instead, block until gw-a is dequeued at least
-    // once (proof gen-1's requeue promoted and was consumed), then drain any
-    // residue to quiet. dequeue removes the key from the queue and clears its
-    // `scheduled` entry at promotion, so gen-2's gw-a requeue is a fresh
-    // schedule, never coalesced with gen-1's.
-    let gen1_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let mut gen1_saw_gw_a = false;
-    while std::time::Instant::now() < gen1_deadline && !gen1_saw_gw_a {
-        if let Ok(Some(item)) = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            gw_processor.workqueue().dequeue(),
-        )
-        .await
-        {
-            if item.key == "default/gw-a" {
-                gen1_saw_gw_a = true;
-            }
-            gw_processor.workqueue().done(&item.key);
-        }
-    }
-    assert!(
-        gen1_saw_gw_a,
-        "test precondition failed: generation 1 never requeued gw-a"
-    );
-    // Drain any residue to quiet so the queue is empty before generation 2.
-    while tokio::time::timeout(
-        std::time::Duration::from_millis(500),
-        gw_processor.workqueue().dequeue(),
-    )
-    .await
-    .is_ok()
-    {}
-
-    // Coalesced delete->recreate: worker only ever sees generation 2 (gw-b).
-    // on_delete never runs. gw-a must still be requeued (dropped parent).
+    // A coalesced recreation must still refresh its dropped parent.
     handler.on_change(&route_with_parent("gw-b"), &ctx).await;
-
-    let mut seen = std::collections::HashSet::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < deadline && !seen.contains("default/gw-a") {
-        if let Ok(Some(item)) = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            gw_processor.workqueue().dequeue(),
-        )
+    assert_eq!(scheduled(), 1);
+    let item = tokio::time::timeout(std::time::Duration::from_secs(3), queue.dequeue())
         .await
-        {
-            seen.insert(item.key.clone());
-            gw_processor.workqueue().done(&item.key);
-        }
-    }
-    assert!(
-        seen.contains("default/gw-a"),
-        "dropped parent gw-a was not requeued; seen: {:?}",
-        seen
-    );
+        .expect("dropped Gateway was not queued")
+        .unwrap();
+    assert_eq!(item.key, "default/gw-a");
+    queue.done(&item.key);
 }
 
 #[tokio::test]
@@ -325,7 +277,7 @@ async fn mirror_service_worker_uses_raw_none_key_and_latest_recreated_owner() {
             vec![root.clone()]
         );
     }
-    // EndpointSlice events use the same role-qualified dependency and exact raw wake key.
+    // The slice is published for Gateway discovery without waking the mirror owner.
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::EndpointSliceHandler;
     use k8s_openapi::api::discovery::v1::EndpointSlice;
     let slices = Arc::new(ResourceProcessor::<EndpointSlice>::new(
@@ -339,6 +291,10 @@ async fn mirror_service_worker_uses_raw_none_key_and_latest_recreated_owner() {
     runtime.processor_registry.register(slices.clone());
     let slice: EndpointSlice = serde_json::from_value(serde_json::json!({"metadata":{"name":"shadow-slice","namespace":"default","labels":{"kubernetes.io/service-name":"shadow"}},"addressType":"IPv4","endpoints":[]})).unwrap();
     slice_raw.upsert("default/shadow-slice".into(), Arc::new(slice));
+    let route_queue_metrics = routes.workqueue().metrics();
+    let before_slice = route_queue_metrics
+        .delayed_total
+        .load(std::sync::atomic::Ordering::Relaxed);
     slices.on_event_key("default/shadow-slice".into()).await;
     let queue = slices.workqueue();
     let item = queue.dequeue().await.unwrap();
@@ -351,7 +307,13 @@ async fn mirror_service_worker_uses_raw_none_key_and_latest_recreated_owner() {
         )
         .await;
     queue.done(&item.key);
-    route_worker(&routes, &raw).await;
+    assert!(slices.get("default/shadow-slice").is_some());
+    assert_eq!(
+        route_queue_metrics
+            .delayed_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        before_slice
+    );
     assert_eq!(routes.get("mirror-root").unwrap().metadata.uid, route.metadata.uid);
     route.spec.rules = Some(vec![]);
     raw.upsert("mirror-root".into(), Arc::new(route));

@@ -6,6 +6,8 @@
 //! - Trigger chain for cascade tracking and cycle detection
 //! - Process configuration (metadata filter, namespace filter)
 
+use parking_lot::Mutex;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::conf_mgr::conf_center::MetadataFilterConfig;
@@ -37,6 +39,9 @@ pub struct HandlerContext {
 
     /// Controller runtime for shared stores (non-pub, access via methods)
     runtime: Arc<ControllerRuntime>,
+
+    /// Gateway count changes from synchronous Route status derivation in this work item.
+    changed_attachment_gateways: Mutex<BTreeSet<String>>,
 }
 
 impl HandlerContext {
@@ -56,6 +61,7 @@ impl HandlerContext {
             max_trigger_cycles,
             max_trigger_depth,
             runtime,
+            changed_attachment_gateways: Mutex::default(),
         }
     }
 
@@ -87,6 +93,22 @@ impl HandlerContext {
     /// The shared runtime handle, for work that must outlive this call.
     pub fn runtime_arc(&self) -> &Arc<ControllerRuntime> {
         &self.runtime
+    }
+
+    pub(super) fn record_attachment_changes(&self, mut gateways: BTreeSet<String>) {
+        if !gateways.is_empty() {
+            self.changed_attachment_gateways.lock().append(&mut gateways);
+        }
+    }
+
+    /// Dispatch after the Route has finalized its parent index. A dropped parent
+    /// and a removed listener attachment can identify the same Gateway.
+    pub(super) async fn requeue_changed_gateways(&self, additional: impl IntoIterator<Item = String>) {
+        let mut gateways = std::mem::take(&mut *self.changed_attachment_gateways.lock());
+        gateways.extend(additional);
+        for key in gateways {
+            self.requeue("Gateway", key).await;
+        }
     }
 
     /// Cross-resource requeue with cascade cycle detection.

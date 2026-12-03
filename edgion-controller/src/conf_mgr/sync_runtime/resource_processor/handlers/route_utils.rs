@@ -6,7 +6,7 @@
 use edgion_resources::resources::refs::extension_ref::ExtensionRefValidationError;
 use edgion_resources::resources::refs::plugin_target::{classify, PluginTarget};
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crate::conf_mgr::sync_runtime::resource_processor::attached_route_tracker::Attachment;
@@ -786,7 +786,7 @@ pub fn update_tracker_accepted_only(
     parent_refs: Option<&Vec<ParentReference>>,
     route_hostnames: Option<&Vec<String>>,
     runtime: &ControllerRuntime,
-) -> bool {
+) -> BTreeSet<String> {
     let route_key = format!("{}/{}", route_ns, route_name);
     let Some(parent_refs) = parent_refs else {
         return runtime.attached_route_tracker.remove_route(route_kind, &route_key);

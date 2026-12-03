@@ -126,3 +126,24 @@ fn test_route_multi_gateway() {
     assert_eq!(t.count_for_listener("ns-b/gw-b", "https"), 1);
     assert_eq!(t.count_for_listener("ns-a/gw-a", "https"), 0);
 }
+
+#[test]
+fn changed_gateway_keys_follow_listener_membership_and_exclude_stable_parents() {
+    let tracker = AttachedRouteTracker::new();
+    let update = |members| tracker.update_route(ResourceKind::HTTPRoute, "apps/route", members);
+    let first = HashSet::from([att("apps/a", "web"), att("apps/b", "web")]);
+    assert_eq!(
+        update(first.clone()),
+        BTreeSet::from(["apps/a".into(), "apps/b".into()])
+    );
+    assert!(update(first).is_empty());
+    assert_eq!(
+        update(HashSet::from([att("apps/a", "secure"), att("apps/b", "web")])),
+        BTreeSet::from(["apps/a".into()])
+    );
+    assert_eq!(
+        tracker.remove_route(ResourceKind::HTTPRoute, "apps/route"),
+        BTreeSet::from(["apps/a".into(), "apps/b".into()])
+    );
+    assert!(tracker.remove_route(ResourceKind::HTTPRoute, "apps/route").is_empty());
+}

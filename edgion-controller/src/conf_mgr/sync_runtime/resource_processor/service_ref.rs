@@ -38,7 +38,7 @@ pub fn forwarding_service_dependencies(manager: &ServiceRefManager, owner_key: &
         .collect()
 }
 
-/// Return every resource affected by a Service or EndpointSlice event while
+/// Return every resource affected by a Service event while
 /// deduplicating resources that use the same Service for forwarding and mirror.
 pub fn service_event_refs(manager: &ServiceRefManager, service_key: &str) -> Vec<ResourceRef> {
     let mut refs: HashSet<ResourceRef> = manager.get_refs(service_key).into_iter().collect();

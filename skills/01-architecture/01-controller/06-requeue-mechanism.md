@@ -18,7 +18,7 @@ Core components:
 ## Core Trigger Categories
 
 The categories below are navigation aids, not an exhaustive fixed count. Handler
-hooks also cover route delegation, policy-sibling precedence, EndpointSlice,
+hooks also cover route delegation, policy-sibling precedence,
 ConfigMap, plugin/config-data references, and other runtime-owned indexes.
 
 ### 1. GatewayRouteIndex
@@ -29,7 +29,7 @@ ConfigMap, plugin/config-data references, and other runtime-owned indexes.
 |---|---|---|---|
 | Gateway → Routes | Published listener attachment inputs changed, or Gateway was unpublished | Registered Route kinds | `after_publish` atomically compares associated listener records and collects dependents; `after_unpublish` clears the record and requeues dependents |
 | Gateway → EdgionTls | Every publication/unpublication | EdgionTls | Refresh the controller-owned attachment proof after the cache transition |
-| Route → Gateway | Route reconciliation or dropped parentRef | Gateway | Requeue current and dropped parents so attachment status converges; Gateway routing-input comparison prevents feedback loops |
+| Route → Gateway | Accepted listener attachments change, or a Gateway parent is dropped | Affected Gateways | Refresh listener counts and clean up former parents after replacing the route's dependencies |
 | Post-init | `trigger_gateway_route_revalidation()` | All routes registered in the index | One-shot run that covers the case where Gateway arrives before Route |
 
 **Registration rule**: a Handler that resolves Gateway dependencies must maintain the GatewayRouteIndex on apply and remove its edges on delete. Ordinary Route handlers finalize their edges in `on_change`; EdgionTls installs its exact edges in `parse` before proof lookup.
@@ -65,11 +65,11 @@ existing dependency-before-proof-read barrier for the same publication race.
 
 | Direction | Trigger | Target resources | Mechanism |
 |---|---|---|---|
-| Service → Routes | Service create/update/delete | HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute | `requeue_dependent_routes()` — query the forward index for all routes referencing this Service and requeue them |
+| Service → dependents | Service publication or withdrawal | Routes, mirror-enabled EdgionPlugins and backend policies registered for the Service | `service_event_refs` collects owners using forwarding and mirror keys and deduplicates them |
 
 **Key files**:
 - `service_ref.rs` — ServiceRefManager (alias for `BidirectionalRefManager<ResourceRef>`)
-- `handlers/service.rs` — on_change/on_delete: requeue dependent routes
+- `handlers/service.rs` — requeue dependents after the Service enters or leaves the published cache
 - `route_utils.rs` — `register_service_backend_refs()`, called from every route Handler's parse()
 
 ### 4. CrossNamespaceRefManager
@@ -91,11 +91,12 @@ existing dependency-before-proof-read barrier for the same publication race.
 
 | Direction | Trigger | Target resources | Mechanism |
 |---|---|---|---|
-| Route → Gateway | Attachment state changed | Parent Gateway | `requeue_parent_gateways()` — only triggered when the attachment list actually changes |
+| Route → Gateway | An accepted listener attachment is added or removed | Gateways owning the affected listeners | Compare the route's old and new sets of (Gateway key, listener name) pairs. A move between listeners on the same Gateway refreshes that Gateway once. |
 
 **Key files**:
 - `attached_route_tracker.rs` — attachment-state storage
-- `handlers/mod.rs` — `update_attached_route_tracker()`, `requeue_parent_gateways()`
+- `handlers/mod.rs` — Gateway dependency replacement and removal
+- `context.rs` — combine attachment changes with dropped parents and enqueue each affected Gateway once
 
 ### 6. EdgionGatewayConfig → GatewayClass (params revalidation)
 
@@ -144,10 +145,10 @@ Call sites:
 | UDPRoute | yes | yes | gateway_route_index, attached_route_tracker, cross_ns_ref, service_ref |
 | Gateway | after_publish | after_unpublish + on_delete | gateway_route_index (consumer) |
 | Secret | yes | yes | triggers cascading requeue |
-| Service | yes | yes | triggers requeue of dependent routes |
+| Service | after_publish | after_unpublish | requeues Service reference consumers |
 | ReferenceGrant | yes | yes | CrossNsRevalidationListener |
 | ConfigMap | yes | yes | requeues resources that depend on referenced ConfigMap data |
-| EndpointSlice | yes | yes | requeues affected backend/route consumers |
+| EndpointSlice | no | no | conf_sync relays the slice to Gateway backend discovery |
 | GatewayClass | after_publish | after_unpublish | requeues matching raw Gateways for ownership admission/withdrawal; also target of EdgionGatewayConfig (path 6) |
 | EdgionGatewayConfig | yes | yes | requeues all GatewayClasses (path 6); still no requeue toward Gateway (see note) |
 
@@ -169,7 +170,7 @@ Call sites:
 Route ↔ Gateway is one important bidirectional relationship:
 
 - **Gateway after_publish → requeue Routes**: triggered only when associated Listener routing inputs change. Records include logical name, optional hostname, physical key, raw port/protocol and allowedRoutes; metadata, status, proof epochs and TLS credentials are excluded. Unpublish clears the record and requeues dependents.
-- **Route on_change → requeue Gateway**: current parent status is refreshed on reconciliation; dropped parents are also requeued. A status-only Gateway publication does not change the routing-input record and cannot restart the loop.
+- **Route → Gateway**: requeue Gateways whose accepted listener attachments changed, plus dropped Gateway parents on dependency replacement. Reprocessing a Route with the same parents and accepted attachments leaves the Gateway queue untouched.
 - **Gateway → EdgionTls**: the existing proof-consumer path refreshes every publication epoch independently of the ordinary Route change gate.
 
 Route delegation can also requeue parents and children of the same kind (target

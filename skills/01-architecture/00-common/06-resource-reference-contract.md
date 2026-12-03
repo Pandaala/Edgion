@@ -155,11 +155,10 @@ generated credential Secrets; EndpointSlice `kubernetes.io/service-name`;
 DNS-generated EndpointSlices (in-memory synthetic slices, never written to the
 apiserver; see the Controller DNS resolver).
 
-Controller and Gateway keep **different** malformed EndpointSlice fallbacks
-(Controller ignores a missing label and defaults namespace to `default`;
-Gateway falls back to `slice.name` for a missing label and keeps a
-namespace-less, unqualified Service key when the slice namespace is absent).
-Do not harmonize without an impact review.
+The Controller relays EndpointSlice changes without deriving a Service key.
+Gateway discovery groups slices by the Service label, falls back to
+`slice.name` for a missing label, and keeps an unqualified Service key
+when the slice namespace is absent.
 
 ## Grant policy boundaries
 

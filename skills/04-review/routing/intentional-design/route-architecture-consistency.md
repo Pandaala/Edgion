@@ -128,9 +128,9 @@ Every route handler (`ProcessorHandler<T>`) must implement:
 |--------|-------------------|
 | `validate` | `validate_*_route_if_enabled` + `validate_backend_refs` |
 | `parse` | `record_cross_ns_refs`, `register_service_refs`, mark `ref_denied`, resolve `resolved_listeners` (and `resolved_hostnames` for L7) |
-| `on_change` | `update_gateway_route_index`, requeue dropped and current Gateway parents |
-| `on_delete` | `clear_value_refs`, `clear_service_backend_refs`, `remove_from_gateway_route_index`, `remove_from_attached_route_tracker`, conditional `requeue_parent_gateways` |
-| `update_status` | Update parent conditions and the accepted attachment tracker before Gateway requeue |
+| `on_change` | Finalize the Gateway dependency set. Notify dropped parents and Gateways whose accepted listener attachments changed. |
+| `on_delete` | Clear dependencies and accepted attachments. Notify Gateways whose listener counts need refreshing. |
+| `update_status` | Derive parent conditions and accepted listener attachments from the Route's validation results |
 
 Route handlers subscribe to eligible Gateway parents before reading the
 Gateway snapshot and finalize the exact set in `on_change()` after attachment
@@ -150,9 +150,9 @@ counts are updated. See the [handler requeue rule](../../handler-requeue/mandato
 | Resolve `resolved_hostnames` | No (L4) | No (L4) | No | Yes | Yes |
 | Hostname resolution annotation | No | No | No | Yes | Yes |
 | Warn when `resolved_listeners` empty | Yes | Yes | Yes | No | No |
-| `update_gateway_route_index` | Yes | Yes | Yes | Yes | Yes |
-| `update_attached_route_tracker` | Yes | Yes | Yes | Yes | Yes |
-| `requeue_parent_gateways` | Yes | Yes | Yes | Yes | Yes |
+| Finalize Gateway dependencies | Yes | Yes | Yes | Yes | Yes |
+| Track accepted listener attachments | Yes | Yes | Yes | Yes | Yes |
+| Requeue affected parent Gateways | Yes | Yes | Yes | Yes | Yes |
 
 ---
 

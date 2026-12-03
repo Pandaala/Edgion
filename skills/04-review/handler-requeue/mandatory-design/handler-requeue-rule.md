@@ -27,6 +27,28 @@ parse and keep exact replacement in `on_change`: dropped parents must be
 requeued only after `update_status`
 updates their attachment counts. EdgionTls registers before its proof lookup.
 
+For `ctrl-proc-01`, check both sides of the [requeue mechanism](../../../01-architecture/01-controller/06-requeue-mechanism.md):
+
+- The Controller relays each watched or synthetic EndpointSlice through conf_sync.
+  Service reference consumers read the Service for reference validation, so a
+  slice readiness change updates Gateway discovery without enqueuing those consumers.
+- A Route with identical accepted (Gateway, listener) pairs and the same Gateway
+  parents requires no Gateway refresh. Adding or removing an accepted pair
+  refreshes its Gateway. Replacing the parent set also requeues dropped Gateway
+  keys so a coalesced delete and recreate can clean up the previous generation.
+
+The Route worker tests in `route_backend_refs_test.rs` and
+`http_route_test/coalesced_recreate_test.rs` check slice publication and the
+Route queue directly, alongside Service-triggered revalidation. On the local
+Controller/Gateway topology, `DirectEndpointPortResolution` passed through
+serving-port and readiness changes. `TlsRouteAttachments` passed with the
+per-listener count checked after reparenting, hostname and listener changes,
+and target deletion and recreation.
+
+Revisit the first condition if a Controller handler begins consuming endpoint
+contents. Register that consumer for the input it reads. Revisit the second if
+Gateway reconciliation begins reading further Route-derived data.
+
 For `controller-route-attachment-gateway-ordering-race`, the regression
 `http_routes_converge_after_concurrent_gateway_publication` publishes a Gateway
 between an HTTPRoute's empty listener read and its final index update. Both

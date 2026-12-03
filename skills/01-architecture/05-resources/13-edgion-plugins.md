@@ -31,7 +31,7 @@ The EdgionPluginsHandler parse stage performs extensive Secret-reference resolut
 7. **OIDC Secret resolution**: read client_secret and session_secret from the Secret
 8. **HeaderCertAuth CA resolution**: active Header mode resolves actual `caSecretRefs` and carries only successful Secret siblings containing `ca.crt`; Connection mode clears and ignores CA material. Gateway compilation matches each carried sibling to a valid declared target before CA parsing and entry-cache reuse
 9. **Valid active Secret references** are registered before authorization/material acquisition so changes can requeue this resource; invalid references create no dependency or material read
-10. **Enabled RequestMirror Service references** are registered under mirror-qualified ServiceRefManager keys so Service and EndpointSlice changes requeue this resource without treating the mirror as a forwarding backend-policy ancestor
+10. **Enabled RequestMirror Service references** use mirror-qualified ServiceRefManager keys. Service changes requeue the plugin resource, while backend-policy ancestor discovery reads only forwarding references.
 
 GrpcJsonTranscoder descriptor ConfigMap references use the shared owning plugin
 reference walker. The field fixes core ConfigMap and the actual plugin namespace
@@ -84,12 +84,12 @@ policy-restriction condition or serialized entry action is produced. See
 | Direction | Target resource | Mechanism | Notes |
 |---------|---------|---------|------|
 | EdgionPlugins → Secret | Secret | secret_refs (multiple plugins) | Authentication plugins reference credentials in Secrets |
-| EdgionPlugins → Service | Service | enabled RequestMirror `backendRef` | Missing targets set `ResolvedRefs=False/BackendNotFound`; Service and EndpointSlice changes trigger requeue |
+| EdgionPlugins → Service | Service | enabled RequestMirror `backendRef` | Missing targets set `ResolvedRefs=False/BackendNotFound`. Service changes trigger requeue. |
 | EdgionPlugins → EdgionConfigData | EdgionConfigData | `clusterRegionRef` (RegionRouteConfig → ClusterRegionSetting), `RequestAccessPolicy.activeProfileRef` (→ Selector), WAF `policyRef` (→ WafPolicy) and plugin `activeProfileRef` (→ Selector), whose policy profiles reference bundles, RequestAccessPolicy nested IP sets (→ IpList), `IpRestriction.allowRefs`/`denyRefs` (→ IpList) | Cross-ns refs gated by ReferenceGrant + target `visibility`; denied cross-ns ref → `ref_denied` → `ResolvedRefs=False/RefNotPermitted` |
 | EdgionPlugins ← HTTPRoute | HTTPRoute | ExtensionRef filter | HTTPRoute references the plugin via ExtensionRef |
 | EdgionPlugins ← GRPCRoute | GRPCRoute | ExtensionRef filter | GRPCRoute references the plugin via ExtensionRef |
 | EdgionPlugins ← SecretRefManager | Secret | cascading requeue | Secret changes automatically re-process EdgionPlugins |
-| EdgionPlugins ← ServiceRefManager | Service / EndpointSlice | cascading requeue | Mirror target availability changes automatically re-process EdgionPlugins |
+| EdgionPlugins ← ServiceRefManager | Service | cascading requeue | Changes to the referenced Service trigger mirror reference validation |
 | EdgionPlugins ← EdgionConfigDataRefManager | EdgionConfigData | cascading requeue | EdgionConfigData changes automatically re-process EdgionPlugins (recomputes ref_denied + status) |
 
 ### RequestMirror actual entry ownership (R3b)

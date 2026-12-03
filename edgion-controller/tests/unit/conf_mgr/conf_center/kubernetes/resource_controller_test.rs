@@ -883,11 +883,8 @@ async fn route_uid_recreation_relist_replaces_real_handler_parent_dependencies()
         tx.send(Ok(event)).await.unwrap();
     }
     eventually(|| processor.is_ready()).await;
-    let first = tokio::time::timeout(Duration::from_secs(5), gateway.workqueue().dequeue())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(first.key, "a/old");
+    let queue = gateway.workqueue();
+    assert_eq!(queue.metrics().delayed_total.load(Ordering::Relaxed), 0);
     for event in [Event::Init, Event::InitApply(route("new", "uid2")), Event::InitDone] {
         tx.send(Ok(event)).await.unwrap();
     }
@@ -899,20 +896,13 @@ async fn route_uid_recreation_relist_replaces_real_handler_parent_dependencies()
     .await;
     assert!(runtime.gateway_route_index.get_routes_for_gateway("a/old").is_empty());
     assert_eq!(runtime.gateway_route_index.get_routes_for_gateway("a/new").len(), 1);
-    let mut requeued = std::collections::HashSet::new();
-    while requeued.len() < 2 {
-        requeued.insert(
-            tokio::time::timeout(Duration::from_secs(5), gateway.workqueue().dequeue())
-                .await
-                .unwrap()
-                .unwrap()
-                .key,
-        );
-    }
-    assert_eq!(
-        requeued,
-        std::collections::HashSet::from(["a/old".into(), "a/new".into()])
-    );
+    assert_eq!(queue.metrics().delayed_total.load(Ordering::Relaxed), 1);
+    let item = tokio::time::timeout(Duration::from_secs(5), queue.dequeue())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.key, "a/old");
+    queue.done(&item.key);
     cancel.cancel();
     task.await.unwrap().unwrap();
 }

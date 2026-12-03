@@ -223,14 +223,17 @@ async fn explicit_route_kind_cannot_override_listener_protocol() {
     let accepted = validate_parent_ref_accepted("apps", &parent, None, "TLSRoute", &runtime);
     assert!(accepted.errors.is_empty());
     assert_eq!(accepted.matched_listeners, ["compatible"]);
-    assert!(update_tracker_accepted_only(
-        ResourceKind::TLSRoute,
-        "apps",
-        "route",
-        Some(&vec![parent.clone()]),
-        None,
-        &runtime,
-    ));
+    assert_eq!(
+        update_tracker_accepted_only(
+            ResourceKind::TLSRoute,
+            "apps",
+            "route",
+            Some(&vec![parent.clone()]),
+            None,
+            &runtime,
+        ),
+        BTreeSet::from(["apps/gateway".to_string()])
+    );
     assert_eq!(
         runtime
             .attached_route_tracker
@@ -248,14 +251,17 @@ async fn explicit_route_kind_cannot_override_listener_protocol() {
     let rejected = validate_parent_ref_accepted("apps", &parent, None, "TLSRoute", &runtime);
     assert_eq!(rejected.errors.len(), 1);
     assert_eq!(rejected.errors[0].reason(), "NotAllowedByListeners");
-    assert!(update_tracker_accepted_only(
-        ResourceKind::TLSRoute,
-        "apps",
-        "route",
-        Some(&vec![parent.clone()]),
-        None,
-        &runtime,
-    ));
+    assert_eq!(
+        update_tracker_accepted_only(
+            ResourceKind::TLSRoute,
+            "apps",
+            "route",
+            Some(&vec![parent.clone()]),
+            None,
+            &runtime,
+        ),
+        BTreeSet::from(["apps/gateway".to_string()])
+    );
     assert_eq!(
         runtime
             .attached_route_tracker
@@ -270,14 +276,17 @@ async fn explicit_route_kind_cannot_override_listener_protocol() {
     );
 
     raw.upsert("apps/gateway".into(), gateway("TLS"));
-    assert!(update_tracker_accepted_only(
-        ResourceKind::TLSRoute,
-        "apps",
-        "route",
-        Some(&vec![parent]),
-        None,
-        &runtime,
-    ));
+    assert_eq!(
+        update_tracker_accepted_only(
+            ResourceKind::TLSRoute,
+            "apps",
+            "route",
+            Some(&vec![parent]),
+            None,
+            &runtime,
+        ),
+        BTreeSet::from(["apps/gateway".to_string()])
+    );
     assert_eq!(
         runtime
             .attached_route_tracker

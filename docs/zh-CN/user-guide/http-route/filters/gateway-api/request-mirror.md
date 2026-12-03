@@ -49,6 +49,10 @@ Edgion 跳过被拒绝的镜像，在请求的插件日志中记录 `mirror ref 
 授权新增、修改和删除会触发重新校验。更新后的配置到达 Gateway 后，
 新请求采用新的授权结果；撤销授权不会取消已经启动的镜像任务。
 
+目标 Service 缺失时，HTTPRoute 报告 `ResolvedRefs=False/BackendNotFound`。
+Service 创建后，Controller 会重新校验引用。Pod 就绪状态变化时，Gateway 根据
+EndpointSlice 更新可用的镜像端点，无需重新处理 HTTPRoute。
+
 ## 配置
 
 ```yaml

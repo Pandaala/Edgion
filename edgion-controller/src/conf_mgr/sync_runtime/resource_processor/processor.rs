@@ -831,6 +831,8 @@ where
                 if let Err(error) = status_pipeline::replace_status(&mut parsed_obj, complete_status) {
                     tracing::warn!(component = "status_projection", kind = self.kind, error = %error,
                         "Complete status could not be restored; skipping publication");
+                    // Status derivation already updated the live listener counts.
+                    ctx.requeue_changed_gateways([]).await;
                     return WorkItemResult::Skipped;
                 }
 
@@ -910,6 +912,8 @@ where
                 if !publish {
                     if let Some(cached) = self.cache.get_by_key(&make_resource_key(&parsed_obj)) {
                         self.process_delete(&cached, ctx).await;
+                    } else {
+                        ctx.requeue_changed_gateways([]).await;
                     }
                 } else if is_init {
                     self.cache.apply_change(ResourceChange::InitAdd, parsed_obj, None);

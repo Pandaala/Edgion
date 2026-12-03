@@ -99,7 +99,7 @@ async fn configmap_delete_then_recreate_preserves_typed_edge_and_requeues_twice(
 }
 
 #[tokio::test]
-async fn descriptor_configmap_events_recover_exact_raw_owner_and_notify_route_gateway_workers() {
+async fn descriptor_configmap_events_recover_exact_raw_owner_without_refreshing_unchanged_listener_counts() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::{
         EdgionPluginsHandler, GatewayHandler, HttpRouteHandler,
     };
@@ -108,6 +108,7 @@ async fn descriptor_configmap_events_recover_exact_raw_owner_and_notify_route_ga
     use edgion_resources::{EdgionPlugins, HTTPRoute};
     use k8s_openapi::ByteString;
     use std::collections::BTreeMap;
+    use std::sync::atomic::Ordering;
     macro_rules! work {
         ($processor:expr, $raw:expr, $key:expr) => {{
             let queue = $processor.workqueue();
@@ -188,6 +189,8 @@ async fn descriptor_configmap_events_recover_exact_raw_owner_and_notify_route_ga
         routes.on_event_key("default/descriptor-route".into()).await;
         work!(routes, route_raw, "default/descriptor-route");
         work!(gateways, gateway_raw, "default/descriptor-gateway");
+        let gateway_queue = gateways.workqueue();
+        let initial_notifications = gateway_queue.metrics().delayed_total.load(Ordering::Relaxed);
         let descriptor = include_bytes!("../../../../../../../edgion-tests/proto/grpc_json_transcoding/test.pb");
         for (generation, present) in [(2, true), (3, true), (4, false), (5, true)] {
             plugin.metadata.uid = Some(format!("plugin-{generation}"));
@@ -248,7 +251,11 @@ async fn descriptor_configmap_events_recover_exact_raw_owner_and_notify_route_ga
                 vec![owner.clone()]
             );
             work!(routes, route_raw, "default/descriptor-route");
-            work!(gateways, gateway_raw, "default/descriptor-gateway");
+            assert_eq!(
+                gateway_queue.metrics().delayed_total.load(Ordering::Relaxed),
+                initial_notifications,
+                "descriptor changes preserve the Route's accepted listener"
+            );
             let published_route = routes.get("default/descriptor-route").unwrap();
             assert!(runtime
                 .plugin_ref_mgr

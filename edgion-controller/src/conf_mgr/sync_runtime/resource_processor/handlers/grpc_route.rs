@@ -15,7 +15,7 @@ use super::route_delegation::{
 };
 use super::{
     remove_from_attached_route_tracker, remove_from_gateway_route_index, requeue_backend_policies_for_owner,
-    requeue_backend_policies_for_services, requeue_parent_gateways, update_gateway_route_index,
+    requeue_backend_policies_for_services, update_gateway_route_index,
 };
 use crate::conf_mgr::sync_runtime::resource_processor::{
     condition_reasons, condition_true, condition_types, set_parent_conditions_full, update_condition, AcceptedError,
@@ -261,11 +261,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             route.spec.parent_refs.as_ref(),
             ctx.runtime(),
         );
-        for gateway_key in dropped_gateways {
-            ctx.requeue("Gateway", gateway_key).await;
-        }
-
-        requeue_parent_gateways(route.spec.parent_refs.as_ref(), route_ns, ctx).await;
+        ctx.requeue_changed_gateways(dropped_gateways).await;
         requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
 
         // Delegation requeues (declared parents, target children, level
@@ -296,11 +292,8 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             ctx.requeue("GRPCRoute", key).await;
         }
 
-        let tracker_changed =
-            remove_from_attached_route_tracker(ResourceKind::GRPCRoute, route_ns, route_name, ctx.runtime());
-        if tracker_changed {
-            requeue_parent_gateways(route.spec.parent_refs.as_ref(), route_ns, ctx).await;
-        }
+        let removed = remove_from_attached_route_tracker(ResourceKind::GRPCRoute, route_ns, route_name, ctx.runtime());
+        ctx.requeue_changed_gateways(removed).await;
     }
 
     fn update_status(&self, route: &mut GRPCRoute, _ctx: &HandlerContext, validation_errors: &[String]) {
@@ -594,11 +587,12 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         route.spec.resolved_listeners =
             super::route_utils::listener_keys_for_grants(&mut route.spec.resolved_listener_grants);
 
-        _ctx.runtime().attached_route_tracker.update_route(
+        let changed = _ctx.runtime().attached_route_tracker.update_route(
             ResourceKind::GRPCRoute,
             &own_key,
             attachments.unwrap_or_default(),
         );
+        _ctx.record_attachment_changes(changed);
         super::policy_ancestor_admission::annotate(route, &self.controller_name, _ctx);
     }
 }

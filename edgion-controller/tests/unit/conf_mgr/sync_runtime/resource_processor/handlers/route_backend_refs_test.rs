@@ -324,6 +324,7 @@ async fn remaining_route_workers_preserve_raw_owner_through_service_lifecycle() 
     };
     use edgion_resources::{BackendTLSPolicy, EdgionBackendTrafficPolicy};
     use k8s_openapi::api::{core::v1::Service, discovery::v1::EndpointSlice};
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     struct PolicyObserver;
     #[async_trait::async_trait]
@@ -403,10 +404,15 @@ async fn remaining_route_workers_preserve_raw_owner_through_service_lifecycle() 
                 assert_eq!(current.metadata.resource_version.as_deref(),Some("service-update"));
                 assert_eq!(runtime.service_ref_mgr.get_refs("default/old"),vec![owner.clone()]);
                 assert_eq!(runtime.service_ref_mgr.get_dependencies(&owner.key()),vec!["default/old"]);
+                let route_queue_metrics = routes.workqueue().metrics();
+                let before_slices = route_queue_metrics.delayed_total.load(Ordering::Relaxed);
                 for present in [true,false] {
                     if present { slice_raw.upsert("default/slice".into(),Arc::new(serde_json::from_value(json!({"metadata":{"name":"slice","namespace":"default","labels":{"kubernetes.io/service-name":"old"}},"addressType":"IPv4","endpoints":[]})).unwrap())); }
                     else { slice_raw.remove("default/slice"); }
-                    slices.on_event_key("default/slice".into()).await; step!(slices,slice_raw,"default/slice"); step!(routes,raw,key);
+                    slices.on_event_key("default/slice".into()).await;
+                    step!(slices, slice_raw, "default/slice");
+                    assert_eq!(slices.get("default/slice").is_some(), present);
+                    assert_eq!(route_queue_metrics.delayed_total.load(Ordering::Relaxed), before_slices);
                     assert_eq!(routes.get(&key).unwrap().metadata.uid,route.metadata.uid);
                 }
                 for target in ["old","new","mirror-only"] {

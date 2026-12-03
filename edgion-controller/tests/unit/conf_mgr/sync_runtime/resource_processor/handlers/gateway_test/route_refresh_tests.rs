@@ -3,7 +3,9 @@
 
 use super::GatewayHandler;
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::tls_route::TlsRouteHandler;
-use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ProcessorHandler, ResourceProcessor};
+use crate::conf_mgr::sync_runtime::resource_processor::{
+    HandlerContext, LocalRawStore, ProcessorHandler, ResourceProcessor,
+};
 use crate::conf_mgr::sync_runtime::workqueue::{WorkItem, Workqueue};
 use crate::conf_mgr::ControllerRuntime;
 use edgion_resources::{Gateway, TLSRoute};
@@ -25,6 +27,7 @@ struct Fixture {
     runtime: Arc<ControllerRuntime>,
     handler: Arc<GatewayHandler>,
     gateways: Arc<ResourceProcessor<Gateway>>,
+    raw_gateways: Arc<LocalRawStore<Gateway>>,
     routes: Arc<ResourceProcessor<TLSRoute>>,
     route: TLSRoute,
 }
@@ -34,6 +37,9 @@ impl Fixture {
         let runtime = Arc::new(ControllerRuntime::default());
         let handler = Arc::new(GatewayHandler::new(None, None));
         let gateways = Arc::new(ResourceProcessor::new("Gateway", 16, handler.clone(), runtime.clone()));
+        let raw_gateways = Arc::new(LocalRawStore::new());
+        raw_gateways.upsert(GATEWAY.into(), Arc::new(gateway.clone()));
+        gateways.set_raw_store(raw_gateways.clone());
         let routes = Arc::new(ResourceProcessor::new(
             "TLSRoute",
             16,
@@ -55,6 +61,7 @@ impl Fixture {
             runtime,
             handler,
             gateways,
+            raw_gateways,
             routes,
             route,
         };
@@ -73,6 +80,11 @@ impl Fixture {
 
     async fn process_gateway(&self, source: Option<Gateway>, event: bool) {
         if event {
+            if let Some(gateway) = &source {
+                self.raw_gateways.upsert(GATEWAY.into(), Arc::new(gateway.clone()));
+            } else {
+                self.raw_gateways.remove(GATEWAY);
+            }
             self.gateways.on_event_key(GATEWAY.into()).await;
         }
         let queue = self.gateways.workqueue();
@@ -84,7 +96,7 @@ impl Fixture {
         queue.done(&item.key);
     }
 
-    async fn update(&self, gateway: Option<Gateway>) {
+    async fn update(&self, gateway: Option<Gateway>, counts_changed: bool) {
         let before = self.route_requeues();
         if let Some(gateway) = &gateway {
             // The pre-publication hook must not expose old cached attachments
@@ -99,13 +111,19 @@ impl Fixture {
         let queue = self.routes.workqueue();
         let item = dequeue(&queue).await;
         assert_eq!(item.key, ROUTE);
+        let gateway_queue = self.gateways.workqueue();
+        let notifications = gateway_queue.metrics().delayed_total.load(Ordering::Relaxed);
         self.routes
             .process_work_item(&item.key, Some(self.route.clone()), None, item.trigger_chain)
             .await;
         queue.done(&item.key);
-        // TLSRoute feeds attachedRoutes back to Gateway; this publication gets
-        // a new proof epoch but must not start another TLSRoute processing loop.
-        self.process_gateway(gateway, false).await;
+        assert_eq!(
+            gateway_queue.metrics().delayed_total.load(Ordering::Relaxed) - notifications,
+            u64::from(counts_changed),
+        );
+        if counts_changed {
+            self.process_gateway(gateway, false).await;
+        }
         assert_eq!(self.route_requeues(), before + 1);
     }
 
@@ -301,6 +319,7 @@ async fn check_attached_count<R>(
     let mut repaired_filter = invalid_rule.clone();
     repaired_filter["filters"][0]["extensionRef"] = json!({"group":"edgion.io","kind":"EdgionPlugins","name":"filter"});
     source["spec"]["parentRefs"] = json!([{"name":"gateway","port":8080}, {"name":"gateway","port":9000}]);
+    let mut previous_counts = [1, 1];
     for (rules, accepted_reason, partial, counts) in [
         (json!([header_rule, invalid_rule]), "Accepted", true, [1, 1]),
         (json!([bad_regex, invalid_rule]), "Invalid", false, [0, 0]),
@@ -314,8 +333,17 @@ async fn check_attached_count<R>(
         source["status"] = json!({"parents": prior_parents});
         route_raw.upsert(ROUTE.into(), Arc::new(serde_json::from_value(source.clone()).unwrap()));
         routes.on_event_key(ROUTE.into()).await;
+        let notifications = gq.metrics().delayed_total.load(Ordering::Relaxed);
         process_route(dequeue(&rq).await).await;
-        process_gateway(dequeue(&gq).await).await;
+        let counts_changed = counts != previous_counts;
+        assert_eq!(
+            gq.metrics().delayed_total.load(Ordering::Relaxed) - notifications,
+            u64::from(counts_changed),
+        );
+        if counts_changed {
+            process_gateway(dequeue(&gq).await).await;
+        }
+        previous_counts = counts;
         let accepted = accepted_reason == "Accepted";
         let names: &[&str] = if accepted { &["one", "two"] } else { &[] };
         assert_publication(if accepted { "True" } else { "False" }, names, counts, 2);
@@ -381,12 +409,13 @@ async fn check_attached_count<R>(
     assert_publication("True", &["two"], [0, 1], 2);
 
     // Controller inputs outside Kubernetes admission can contain duplicate
-    // parentRefs. Reattach both listeners and check each logical count.
+    // parentRefs. Changing the spelling preserves the same listener count.
     source["spec"]["parentRefs"] = json!([{"name":"gateway"},{"name":"gateway"}]);
     route_raw.upsert(ROUTE.into(), Arc::new(serde_json::from_value(source).unwrap()));
     routes.on_event_key(ROUTE.into()).await;
+    let notifications = gq.metrics().delayed_total.load(Ordering::Relaxed);
     process_route(dequeue(&rq).await).await;
-    process_gateway(dequeue(&gq).await).await;
+    assert_eq!(gq.metrics().delayed_total.load(Ordering::Relaxed), notifications);
     assert_publication("True", &["two"], [0, 1], 1);
 
     raw.upsert(GATEWAY.into(), Arc::new(allowed.clone()));
@@ -399,8 +428,9 @@ async fn check_attached_count<R>(
     // Restore the original, single-parent Route before introducing a new listener.
     route_raw.upsert(ROUTE.into(), Arc::new(single_parent_route));
     routes.on_event_key(ROUTE.into()).await;
+    let notifications = gq.metrics().delayed_total.load(Ordering::Relaxed);
     process_route(dequeue(&rq).await).await;
-    process_gateway(dequeue(&gq).await).await;
+    assert_eq!(gq.metrics().delayed_total.load(Ordering::Relaxed), notifications);
 
     let server = rcgen::generate_simple_self_signed(vec!["server.example.com".into()]).unwrap();
     let serving_secret = k8s_openapi::api::core::v1::Secret {
@@ -879,6 +909,8 @@ async fn check_gateway_publication<R>(
     assert!(missing.read.load(Ordering::Relaxed));
     assert!(fields(second.clone()).0.is_none());
     let gq = gateways.workqueue();
+    assert_eq!(gq.metrics().delayed_total.load(Ordering::Relaxed), 0);
+    gateways.on_event_key(GATEWAY.into()).await;
     let publish = dequeue(&gq).await;
     assert_eq!(publish.key, GATEWAY);
     let raw = Arc::new(LocalRawStore::new());
@@ -892,11 +924,7 @@ async fn check_gateway_publication<R>(
 
     // Only consume dependency work from here. Both sources must converge even
     // if no external event ever touches them again.
-    let feedback = dequeue(&gq).await;
-    gateways
-        .process_work_item(&feedback.key, Some(gateway.clone()), None, feedback.trigger_chain)
-        .await;
-    gq.done(&feedback.key);
+    assert_eq!(gq.metrics().delayed_total.load(Ordering::Relaxed), 0);
     assert_eq!(
         rq.metrics().delayed_total.load(Ordering::Relaxed),
         2,
@@ -979,14 +1007,10 @@ async fn check_gateway_publication<R>(
     assert_eq!(gq.metrics().delayed_total.load(Ordering::Relaxed), notifications);
     handler.on_change(&moved, &ctx).await;
     assert!(!indexed(GATEWAY) && indexed("apps/replacement"));
-    let mut parents = Vec::new();
-    for _ in 0..2 {
-        let item = dequeue(&gq).await;
-        gq.done(&item.key);
-        parents.push(item.key);
-    }
-    parents.sort();
-    assert_eq!(parents, [GATEWAY, "apps/replacement"]);
+    assert_eq!(gq.metrics().delayed_total.load(Ordering::Relaxed), notifications + 1);
+    let item = dequeue(&gq).await;
+    assert_eq!(item.key, GATEWAY, "only the old Gateway has a count to refresh");
+    gq.done(&item.key);
 }
 
 #[tokio::test]
@@ -1002,12 +1026,12 @@ async fn listener_identity_refreshes_after_publish_and_unpublish() {
     );
 
     gateway.spec.listeners.as_mut().unwrap()[1].name = "renamed".into();
-    fixture.update(Some(gateway.clone())).await;
+    fixture.update(Some(gateway.clone()), true).await;
     assert_eq!(fixture.attachments()[0].0, "renamed");
 
     let listeners = gateway.spec.listeners.as_mut().unwrap();
     listeners[1].hostname = listeners[0].hostname.take();
-    fixture.update(Some(gateway.clone())).await;
+    fixture.update(Some(gateway.clone()), true).await;
     assert_eq!(
         fixture.attachments(),
         [("named".into(), "0.0.0.0:8443/TLS".into(), vec!["b.example.com".into()])]
@@ -1043,12 +1067,12 @@ async fn listener_identity_refreshes_after_publish_and_unpublish() {
         "metadata/status/proof must not schedule TLSRoute"
     );
 
-    fixture.update(None).await;
+    fixture.update(None, true).await;
     assert!(
         fixture.attachments().is_empty(),
         "deleted Gateway must lose attachments before recreation"
     );
-    fixture.update(Some(gateway)).await;
+    fixture.update(Some(gateway), true).await;
     assert_eq!(fixture.attachments()[0].0, "named");
 }
 
@@ -1062,7 +1086,7 @@ async fn hostname_exchange_across_existing_ports_refreshes_each_attachment() {
     let listeners = gateway.spec.listeners.as_mut().unwrap();
     listeners[0].hostname = Some("b.example.com".into());
     listeners[1].hostname = Some("a.example.com".into());
-    fixture.update(Some(gateway)).await;
+    fixture.update(Some(gateway), false).await;
     assert_eq!(
         fixture.attachments(),
         [
@@ -1198,10 +1222,10 @@ async fn beta_gateway_conversion_keeps_route_requeues_on_invalid_and_corrected_u
     };
     let fixture = Fixture::new(&beta(false), &["api.example.com"]).await;
     assert_eq!(fixture.attachments().len(), 1);
-    fixture.update(Some(beta(true))).await;
+    fixture.update(Some(beta(true)), false).await;
     assert!(fixture.attachments().is_empty());
     assert!(fixture.gateways.get(GATEWAY).unwrap().spec.listeners.is_none());
-    fixture.update(Some(beta(false))).await;
+    fixture.update(Some(beta(false)), false).await;
     assert_eq!(fixture.attachments().len(), 1);
     assert_eq!(fixture.route_requeues(), 2);
 }
@@ -1212,12 +1236,12 @@ async fn invalid_listener_port_withdraws_route_attachment_and_recovers_through_q
     let fixture = Fixture::new(&source, &["example.com"]).await;
     assert_eq!(fixture.attachments()[0].1, "0.0.0.0:8443/TLS");
     source.spec.listeners.as_mut().unwrap()[0].port = 65537;
-    fixture.update(Some(source.clone())).await;
+    fixture.update(Some(source.clone()), false).await;
     assert!(fixture.attachments().is_empty());
     assert!(fixture.gateways.get(GATEWAY).unwrap().spec.listeners.is_none());
     assert_eq!(fixture.runtime.listener_port_manager.stats().1, 0);
     source.spec.listeners.as_mut().unwrap()[0].port = 8443;
-    fixture.update(Some(source)).await;
+    fixture.update(Some(source), false).await;
     assert_eq!(fixture.attachments()[0].1, "0.0.0.0:8443/TLS");
     assert_eq!(fixture.runtime.listener_port_manager.stats().1, 1);
 }

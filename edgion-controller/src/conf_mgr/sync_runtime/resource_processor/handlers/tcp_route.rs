@@ -6,7 +6,7 @@ use super::super::ref_grant::validate_tcp_route_if_enabled;
 use super::route_backend_refs;
 use super::{
     remove_from_attached_route_tracker, remove_from_gateway_route_index, requeue_backend_policies_for_owner,
-    requeue_backend_policies_for_services, requeue_parent_gateways, update_gateway_route_index,
+    requeue_backend_policies_for_services, update_gateway_route_index,
 };
 use crate::conf_mgr::sync_runtime::resource_processor::{
     set_parent_conditions_full, AcceptedError, HandlerContext, ProcessResult, ProcessorHandler, ResourceRef,
@@ -177,11 +177,7 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
             route.spec.parent_refs.as_ref(),
             ctx.runtime(),
         );
-        for gateway_key in dropped_gateways {
-            ctx.requeue("Gateway", gateway_key).await;
-        }
-
-        requeue_parent_gateways(route.spec.parent_refs.as_ref(), route_ns, ctx).await;
+        ctx.requeue_changed_gateways(dropped_gateways).await;
         requeue_backend_policies_for_owner(&Self::create_resource_ref(route), ctx).await;
     }
 
@@ -196,11 +192,8 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
 
         remove_from_gateway_route_index(ResourceKind::TCPRoute, route_ns, route_name, ctx.runtime());
 
-        let tracker_changed =
-            remove_from_attached_route_tracker(ResourceKind::TCPRoute, route_ns, route_name, ctx.runtime());
-        if tracker_changed {
-            requeue_parent_gateways(route.spec.parent_refs.as_ref(), route_ns, ctx).await;
-        }
+        let removed = remove_from_attached_route_tracker(ResourceKind::TCPRoute, route_ns, route_name, ctx.runtime());
+        ctx.requeue_changed_gateways(removed).await;
     }
 
     fn update_status(&self, route: &mut TCPRoute, _ctx: &HandlerContext, validation_errors: &[String]) {
@@ -269,7 +262,7 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
         }
 
         if validation_errors.is_empty() || source_error.is_some() {
-            super::route_utils::update_tracker_accepted_only(
+            let changed = super::route_utils::update_tracker_accepted_only(
                 ResourceKind::TCPRoute,
                 route_ns,
                 route.metadata.name.as_deref().unwrap_or(""),
@@ -277,6 +270,7 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
                 None,
                 _ctx.runtime(),
             );
+            _ctx.record_attachment_changes(changed);
         }
         super::policy_ancestor_admission::annotate(route, &self.controller_name, _ctx);
     }

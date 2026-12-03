@@ -46,7 +46,7 @@ the shared resource type is load-bearing.
 
 Mirror Service dependencies use the existing `service_ref_mgr` and serial
 workqueues. Their source key is role-qualified, while forwarding backends retain
-the canonical `namespace/name` key. Service and EndpointSlice events merge the
+the canonical `namespace/name` key. Service events merge the
 two roles and deduplicate consumers. Backend policy ancestor discovery continues
 to read only forwarding keys because RequestMirror does not support
 BackendTLSPolicy; a mirror target must not become a false policy ancestor.
@@ -55,7 +55,7 @@ generation, and delete clears the resource's keys. Service requeue runs from
 `after_publish` and `after_unpublish`, so dependent status evaluation observes
 the newly published Service or its confirmed absence rather than the preceding
 cache generation. HTTPRoute mirror and forwarding dependencies use the actual
-root ResourceRef, including an omitted namespace. Service and EndpointSlice events
+root ResourceRef, including an omitted namespace. Service events
 therefore wake the exact raw worker key. Only target defaults and the semantic
 GatewayRouteIndex lookup project an omitted namespace to `default`. Registration,
 policy wakeups and deletion must not reconstruct a different normalized owner.
@@ -66,7 +66,7 @@ namespace-less source from RawStore; R3b corrects that limitation.
 R4a extends this raw-owner correction to forwarding Service dependencies of
 GRPCRoute, TCPRoute, TLSRoute and UDPRoute. It reuses the existing owner policy
 notifier and clear-before-add helpers; semantic Gateway ancestry still defaults
-the namespace. The shared worker matrix checks both namespace forms, current
+the namespace. At R4a closure the shared worker matrix checked both namespace forms, current
 UID/generation, Service and EndpointSlice events, ordinary same-UID Service
 updates with changed resource version and port mapping, coalesced retargeting, deletion,
 recreation and old/current policy notifications. Mirror-only policy exclusion
@@ -76,6 +76,11 @@ reviews, workspace gates and commit status were recorded in the closed
 resource-reference task (git history at `d4fb7f4ad`), and the contract's live acceptance is
 summarized in its
 [verification evidence](../../../01-architecture/00-common/06-resource-reference-contract.md#verification-evidence).
+
+The EndpointSlice wakeup in that historical matrix was superseded by
+`ctrl-proc-01`. A mirror reference checks Service existence. The Gateway
+receives EndpointSlice updates directly and refreshes the available endpoints
+without reprocessing the resource that declared the mirror.
 
 ## Alternatives and limits
 

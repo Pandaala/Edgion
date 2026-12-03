@@ -68,9 +68,9 @@ automatically revalidate the plugin.
 New requests use the updated decision after configuration sync; already-started
 mirror tasks are not cancelled by revocation.
 
-A missing target Service sets `ResolvedRefs=False/BackendNotFound`. Service and
-EndpointSlice changes requeue the EdgionPlugins resource so status recovers when
-the target appears.
+A missing target Service sets `ResolvedRefs=False/BackendNotFound`. Creating the
+Service triggers revalidation of the EdgionPlugins resource. When Pod readiness
+changes, the Gateway updates its available mirror endpoints from the EndpointSlice.
 
 If either the previous or incoming plugin configuration contains an enabled
 cross-namespace mirror permitted by the current GatewayClass

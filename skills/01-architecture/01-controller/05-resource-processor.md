@@ -126,7 +126,7 @@ Handler coverage follows `edgion-resources/src/resource/defs.rs` and
 | Handler | Resource | Key processing |
 |---|---|---|
 | `ServiceHandler` | Service | Requeue dependent routes on change |
-| `EndpointSliceHandler` | EndpointSlice | Updates endpoint state and requeues dependent resources |
+| `EndpointSliceHandler` | EndpointSlice | Relays watched and synthetic slices to Gateway backend discovery through conf_sync |
 | `SecretHandler` | Secret | Cascading requeue of dependent resources on change |
 | `ConfigmapHandler` | ConfigMap | Updates CA/config references and requeues dependents |
 

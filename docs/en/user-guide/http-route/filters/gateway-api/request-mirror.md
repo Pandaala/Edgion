@@ -55,9 +55,9 @@ Grant creation, modification and deletion trigger revalidation. The new decision
 applies to new requests after the updated configuration reaches the Gateway;
 already-started mirror tasks are not cancelled by grant revocation.
 
-A missing target Service sets `ResolvedRefs=False/BackendNotFound`. Service and
-EndpointSlice changes requeue the declaring route, so the condition and mirror
-configuration recover without an unrelated route edit when the target appears.
+A missing target Service sets `ResolvedRefs=False/BackendNotFound`. Creating the
+Service triggers revalidation of the declaring route. When Pod readiness changes,
+the Gateway updates its available mirror endpoints from the EndpointSlice.
 
 ## Configuration
 
