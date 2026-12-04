@@ -89,8 +89,9 @@ The three default matrices cover pending body callbacks, pending actual trailers
 and backpressure/capacity for separately identified Rust SDK and test-WAT guests.
 They assert bounded producer plateau/resume, exact per-request terminal logging,
 guest lifecycle and admission recovery before releasing the independent gate.
-The four-stream capacity smoke includes fifth-request rejection and unrelated
-plain-route progress. It is not a load test or a complete transport heap bound.
+With four streams holding VMs, a fifth request runs the same plugin and returns
+200 while process capacity is available. The smoke test also checks unrelated
+plain-route progress. Its scope is functional transport behavior.
 
 Re-evaluate when adding a response capability that needs transport I/O, changing
 lease construction or terminal logging order, broadening H1 monitoring, or

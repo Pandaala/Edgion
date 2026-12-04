@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Request execution, process-wide instance admission and attached response lifecycle](regression-guards/request-execution-lifecycle.md)
+
 - [Terminal-safe inspection text](regression-guards/terminal-safe-inspection.md)
 - [Explicit Go SDK selection for fixture builds](regression-guards/sdk-build-toolchain-selection.md)
 
@@ -29,5 +31,3 @@ before applying a decision to current code.
 ## Intentional design
 
 - [Bounded OCI artifact memory cache](intentional-design/bounded-oci-artifact-memory-cache.md)
-
-- [Request execution, callback frames, admission and attached response lifecycle](regression-guards/request-execution-lifecycle.md)

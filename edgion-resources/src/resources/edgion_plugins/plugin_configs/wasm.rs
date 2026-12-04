@@ -265,11 +265,6 @@ pub struct WasmConfig {
     #[serde(default = "default_pool_size")]
     pub instance_pool_size: usize,
 
-    /// Maximum active request leases for this configured entry, shared across
-    /// loaded OCI generations. Admission fails immediately when exhausted.
-    #[serde(default = "default_max_active_requests")]
-    pub max_active_requests: usize,
-
     /// Explicit response companions for a request-stage entry. These callbacks
     /// share its HTTP context. Separate response-stage entries remain isolated.
     #[serde(default)]
@@ -517,10 +512,6 @@ fn default_pool_size() -> usize {
     8
 }
 
-fn default_max_active_requests() -> usize {
-    32
-}
-
 fn default_callout_timeout_ms() -> u64 {
     5_000
 }
@@ -535,7 +526,6 @@ impl Default for WasmConfig {
             fail_open: false,
             timeout_ms: default_timeout_ms(),
             instance_pool_size: default_pool_size(),
-            max_active_requests: default_max_active_requests(),
             response: WasmResponseHooks::default(),
             callout_allowlist: Vec::new(),
             callout_timeout_ms: default_callout_timeout_ms(),
@@ -556,9 +546,6 @@ pub const INLINE_WARN_DECODED_BYTES: usize = 512 * 1024;
 
 impl WasmConfig {
     pub fn validate(&self) -> Result<(), String> {
-        if !(1..=64).contains(&self.max_active_requests) {
-            return Err("maxActiveRequests must be in 1..=64".into());
-        }
         let set = [
             self.source.file.is_some(),
             self.source.inline.is_some(),

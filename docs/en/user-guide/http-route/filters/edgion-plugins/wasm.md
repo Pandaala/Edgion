@@ -27,7 +27,6 @@ requestPlugins:
     config:
       source:
         file: plugins/example.wasm
-      maxActiveRequests: 32
       response:
         headers: true
         body: true
@@ -167,8 +166,7 @@ config:
 | `vmConfig` | Raw bytes object | — | Opaque bytes passed to `proxy_on_vm_start`, readable via the `VmConfiguration` buffer. See [Guest configuration bytes](#guest-configuration-bytes). |
 | `failOpen` | Boolean | `false` | Governs behavior on load failure / trap / timeout / Body access failure / callout no-resume — see [Failure semantics](#failure-semantics). |
 | `timeoutMs` | Integer | `100` | Per-hook wall-clock budget in milliseconds (epoch interruption). Range `1..=10000`. Body-chunk hooks run at `timeoutMs / 10`. |
-| `instancePoolSize` | Integer | `8` | Max pooled instances kept per compiled module, per gateway process. Range `1..=64`. |
-| `maxActiveRequests` | Integer | `32` | Live request leases per configured runtime, across OCI generations; range `1..=64`. |
+| `instancePoolSize` | Integer | `8` | Maximum idle instances retained by each loaded plugin generation per gateway process. Range `1..=64`. |
 | `response` | Object | All false | Request-only `{headers, body, trailers}` companion selection, sharing one HTTP context. |
 | `calloutAllowlist` | String list | `[]` | Origins (`scheme://host[:port]`) the guest may target with `proxy_http_call`. **Empty = callouts disabled** (dispatch fails with a host error the guest can observe). Exact-origin match after normalization. |
 | `calloutTimeoutMs` | Integer | `5000` | Upper bound on each callout's guest-supplied timeout (also the effective timeout when the guest passes 0). Range `1..=10000`. |
@@ -481,7 +479,7 @@ Each configured Wasm entry owns its loaded module, instance pool, shared data, a
 - **Reload tradeoff.** Rebuilds may recompile and reset shared data. Only the process-wide engine and bounded OCI artifact-byte cache remain shared. Old and new generations may briefly overlap; state continuity across configuration replacement is not guaranteed.
 - **File replacement.** Overwriting a `.wasm` file takes effect when the owning plugin is rebuilt and loads the file again. A bare overwrite does not replace an already-loaded runtime.
 - **Preload and refresh.** Eager initialization starts configured ticks before the first request. Cold failures are negative-cached. OCI `Always` refresh keeps the last successful generation on failure; successful replacement cancels the old tick and starts the new generation.
-- **Capacity.** `maxActiveRequests` bounds live request leases per configured runtime, including overlapping OCI module generations. The default is 32, range 1..=64. Long streams hold admission until terminal cleanup. The process-wide `gateway.wasm_limits.max_instances` (default 128) includes idle, active, dedicated timer, and retiring-generation VMs. Admission fails immediately through the existing fail mode; there is no waiting queue. Idle pools consume capacity, so this is neither a fairness guarantee nor a process RSS budget. `instancePoolSize` bounds per-plugin idle retention; the global idle count and guest-byte limits further restrict it.
+- **Capacity.** Each request-stage execution holds an exclusive VM until request cleanup, including while streaming a response. All plugins and module generations share `gateway.wasm_limits.max_instances` (default 128), which counts active, idle, and dedicated timer VMs. One busy plugin can consume all available slots. When a new instance cannot be admitted, acquisition fails immediately and the configured failure policy applies.
 
 ## Metrics
 
@@ -610,7 +608,7 @@ For stateful execution, configure one `requestPlugins` entry with explicit `resp
 
 ### Q: The controller rejected my EdgionPlugins resource?
 
-Common causes: `source` has zero or more than one of `file`/`inline`/`url`/`oci` set; `source.url` without `sha256`; `sha256` isn't 64 hex chars; `source.inline` isn't valid base64 or decodes to more than 1MiB; `source.fetch` without `source.url`; `source.oci.image` isn't a valid `registry/repo:tag` or `registry/repo@sha256:<digest>` reference; `calloutAllowlist` entries that aren't clean `scheme://host[:port]` origins; `timeoutMs`/`calloutTimeoutMs` out of `1..=10000`; `instancePoolSize` or `maxActiveRequests` out of `1..=64`, or `response` hooks on a standalone response-stage entry.
+Common causes: `source` has zero or more than one of `file`/`inline`/`url`/`oci` set; `source.url` without `sha256`; `sha256` isn't 64 hex chars; `source.inline` isn't valid base64 or decodes to more than 1MiB; `source.fetch` without `source.url`; `source.oci.image` isn't a valid `registry/repo:tag` or `registry/repo@sha256:<digest>` reference; `calloutAllowlist` entries that aren't clean `scheme://host[:port]` origins; `timeoutMs`/`calloutTimeoutMs` out of `1..=10000`; `instancePoolSize` out of `1..=64`, or `response` hooks on a standalone response-stage entry.
 
 ### Q: I replaced the `.wasm` file on disk but the gateway still runs the old build?
 
@@ -662,7 +660,7 @@ at most 1,024 and `max_preparations` at most 32. Idle count cannot exceed instan
 count, and idle bytes cannot exceed total guest bytes. Per-instance memory/table
 and host ABI settings may only tighten the safety ceilings shown above. The
 Engine pool uses the configured instance/table capacities, not hidden defaults.
-Per-plugin `maxActiveRequests` and `instancePoolSize` further restrict admission.
+`instancePoolSize` limits how many idle instances each loaded generation retains.
 
 Guest bytes account linear memory and pointer-sized table slots across plugins
 and generations. Allocation is charged before growth. A refused guest growth

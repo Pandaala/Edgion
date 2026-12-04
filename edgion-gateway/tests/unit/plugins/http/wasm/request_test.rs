@@ -9,18 +9,17 @@ const GUEST: &str = r#"(module
  (func (export "proxy_on_delete") (param i32)))"#;
 
 #[tokio::test]
-async fn terminal_and_cancellation_release_active_admission_once() {
+async fn terminal_pools_once_and_cancellation_discards_the_instance() {
     crate::test_subprocess::assert_in_subprocess_async(
         "plugins::http::wasm::request::tests",
-        "terminal_and_cancellation_release_active_admission_once",
+        "terminal_pools_once_and_cancellation_discards_the_instance",
         "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "terminal_and_cancellation_release_active_admission_once",
+        "terminal_pools_once_and_cancellation_discards_the_instance",
         || async {
             let file = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(file.path(), wat::parse_str(GUEST).unwrap()).unwrap();
             let mut config = WasmConfig::default();
             config.source.file = Some(file.path().to_string_lossy().into_owned());
-            config.max_active_requests = 1;
             let manager = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
             let entry = runtime.get_or_load().await.unwrap();
@@ -28,7 +27,6 @@ async fn terminal_and_cancellation_release_active_admission_once() {
                 let mut lease = entry.acquire(100).unwrap();
                 lease.open_request(0, true).unwrap();
                 let binding = WasmRequestBinding::new(Arc::new(()), lease);
-                assert!(entry.acquire(100).is_err());
                 let loan = binding.take().unwrap();
                 if cancel {
                     drop(loan);
@@ -40,8 +38,51 @@ async fn terminal_and_cancellation_release_active_admission_once() {
                     assert!(binding.finish());
                     assert_eq!(entry.pool_len(), 1);
                 }
-                let lease = entry.acquire(100).unwrap();
-                drop(lease);
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn one_plugin_can_open_requests_up_to_the_process_instance_limit() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "plugins::http::wasm::request::tests",
+        "one_plugin_can_open_requests_up_to_the_process_instance_limit",
+        "EDGION_WASM_OPEN_REQUESTS_CHILD",
+        "one_plugin_can_open_requests_up_to_the_process_instance_limit",
+        || async {
+            use super::super::admission::{initialize, WasmLimits};
+
+            let limit = 65;
+            initialize(WasmLimits {
+                max_instances: limit,
+                ..Default::default()
+            })
+            .unwrap();
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), wat::parse_str(GUEST).unwrap()).unwrap();
+            let mut config = WasmConfig::default();
+            config.source.file = Some(file.path().to_string_lossy().into_owned());
+            let manager = WasmVmManager::new_for_test();
+            let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
+            let entry = runtime.get_or_load().await.unwrap();
+            let mut requests = Vec::new();
+            for _ in 0..limit {
+                let mut lease = entry.acquire(100).unwrap();
+                lease.open_request(0, true).unwrap();
+                requests.push(WasmRequestBinding::new(Arc::new(()), lease));
+            }
+            assert_eq!(
+                entry.acquire(100).err().as_deref(),
+                Some("wasm process instance limit reached")
+            );
+            assert!(requests.pop().unwrap().finish());
+            let mut replacement = entry.acquire(100).unwrap();
+            replacement.open_request(0, true).unwrap();
+            assert!(WasmRequestBinding::new(Arc::new(()), replacement).finish());
+            for request in requests {
+                assert!(request.finish());
             }
         },
     )

@@ -3,9 +3,9 @@
 > **请求生命周期更新**：请求条目现在固定一个 VM、HTTP context 和模块代次直到请求终结。
 > 在 `requestPlugins` 的配置中设置 `response: {headers: true, body: true, trailers: true}`
 > 可让响应伴随钩子复用该上下文；三个开关默认均为 false。
-> 独立同步响应条目仍按钩子创建隔离上下文。`maxActiveRequests` 默认 32，范围 1..=64，
-> 覆盖同一运行时的 OCI 新旧代次；进程实际实例上限 128，包含空闲、请求和定时器 VM。
-> 配额不足立即按 failOpen 处理；长 SSE 占用请求配额直到终结。该限制不是 RSS 预算。
+> 独立同步响应条目仍按钩子创建隔离上下文。所有插件和模块代次共享进程实例上限
+> `gateway.wasm_limits.max_instances`（默认 128），请求、空闲池和定时器持有的 VM 都计入其中。
+> 长 SSE 会独占实例直到请求终结。单个繁忙插件可用完剩余名额，新实例申请失败时立即按 `failOpen` 处理。
 > 定时器现在持有独立持久 VM，成功 tick 间保留 root 字段，但与请求 root 只共享显式 KV。
 > body/trailers 仅观察；流失败禁用绑定并记录一次 WasmExecutionError，不改写已开始的响应。
 > 执行 future 取消或请求 owner 析构直接丢弃实例，不重入 guest；正常 logging 调用 done/delete 一次。
@@ -137,7 +137,7 @@ config:
 | `vmConfig` | 原始字节对象 | — | 传给 `proxy_on_vm_start` 的不透明字节，经 `VmConfiguration` buffer 可读。见[Guest 配置字节](#guest-配置字节)。 |
 | `failOpen` | Boolean | `false` | 加载失败 / trap / 超时 / body 访问失败 / callout 不恢复时的行为——见[失败语义](#失败语义)。 |
 | `timeoutMs` | Integer | `100` | 每次钩子调用的墙钟预算（epoch 中断）。范围 `1..=10000`。body chunk 钩子按 `timeoutMs / 10` 执行。 |
-| `instancePoolSize` | Integer | `8` | 每个编译模块、每个网关进程保留的池化实例上限。范围 `1..=64`。 |
+| `instancePoolSize` | Integer | `8` | 每个网关进程中，插件的每个已加载模块代次最多保留多少个空闲实例。范围 `1..=64`。 |
 | `calloutAllowlist` | String 列表 | `[]` | guest 可通过 `proxy_http_call` 访问的 origin（`scheme://host[:port]`）。**空 = 禁用 callout**（dispatch 返回 guest 可观测的宿主错误）。规范化后精确匹配。 |
 | `calloutTimeoutMs` | Integer | `5000` | 每个 callout 的 guest 超时上限（guest 传 0 时的生效值）。范围 `1..=10000`。 |
 

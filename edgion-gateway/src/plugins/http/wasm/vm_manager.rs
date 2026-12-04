@@ -231,17 +231,14 @@ impl CalloutGrant {
 /// Immutable authorization owned by exactly one plugin runtime.
 struct TickCalloutState {
     grant: CalloutGrant,
-    /// One configured-runtime admission owner, including overlapping OCI generations.
-    active_requests: Arc<tokio::sync::Semaphore>,
     #[cfg(test)]
     active_tick_tasks: AtomicUsize,
 }
 
 impl TickCalloutState {
-    fn new(grant: CalloutGrant, max_active_requests: usize) -> Self {
+    fn new(grant: CalloutGrant) -> Self {
         Self {
             grant,
-            active_requests: Arc::new(tokio::sync::Semaphore::new(max_active_requests)),
             #[cfg(test)]
             active_tick_tasks: AtomicUsize::new(0),
         }
@@ -443,7 +440,7 @@ impl WasmVmManager {
                 config: owned_config,
                 url_client,
                 slot: Arc::new(LoadSlot::new(effective_oci_always(config))),
-                tick_callouts: Arc::new(TickCalloutState::new(grant, config.max_active_requests)),
+                tick_callouts: Arc::new(TickCalloutState::new(grant)),
                 tasks: tasks.handle(),
             }),
             tasks,
@@ -714,11 +711,10 @@ impl RuntimeState {
             has_body_hook,
             has_request_body_hook,
         });
-        // Eagerly warm one instance to validate guest init at load time. Do
-        // not activate tick here: refresh builds are not published yet and
-        // must have no external side effects.
+        // Warm one instance to validate guest init. Ticks stay disabled until
+        // publication activates the period observed during initialization.
         let warm = entry
-            .acquire_prepared(entry.hook_timeout_ms)
+            .acquire(entry.hook_timeout_ms)
             .map_err(|e| format!("wasm instance init failed: {e}"))?;
         let tick_period_ms = warm.state().tick_period_ms;
         drop(warm);
@@ -1171,25 +1167,6 @@ impl ModuleEntry {
     /// fresh from `InstancePre`. `timeout_ms` bounds the guest calls made
     /// through the returned lease (via epoch interruption).
     pub fn acquire(self: &Arc<Self>, timeout_ms: u64) -> Result<VmLease, String> {
-        let permit = self
-            .tick_callouts
-            .active_requests
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| "wasm active request limit reached".to_string())?;
-        let mut lease = self.acquire_inner(timeout_ms, true)?;
-        lease.request_permit = Some(permit);
-        Ok(lease)
-    }
-
-    /// Eager initialization for an entry that is not published yet. Guest
-    /// initialization runs normally, but a configured tick period is merely
-    /// observed by the caller and cannot start background work.
-    fn acquire_prepared(self: &Arc<Self>, timeout_ms: u64) -> Result<VmLease, String> {
-        self.acquire_inner(timeout_ms, false)
-    }
-
-    fn acquire_inner(self: &Arc<Self>, timeout_ms: u64, activate_tick: bool) -> Result<VmLease, String> {
         let vm = {
             let mut pool = self.pool.lock();
             let mut vm = pool.pop();
@@ -1210,10 +1187,7 @@ impl ModuleEntry {
                 let vm = self.new_vm(timeout_ms)?;
                 // A guest typically requests its tick period during
                 // on_vm_start/on_configure, which just ran inside new_vm.
-                let period = vm.store.data().tick_period_ms;
-                if activate_tick {
-                    self.maybe_start_tick(period);
-                }
+                self.maybe_start_tick(vm.store.data().tick_period_ms);
                 vm
             }
         };
@@ -1230,7 +1204,6 @@ impl ModuleEntry {
             timeout_ms,
             healthy: true,
             open_context: None,
-            request_permit: None,
             return_to_pool: true,
         })
     }
@@ -1242,7 +1215,6 @@ impl ModuleEntry {
             timeout_ms: self.hook_timeout_ms,
             healthy: true,
             open_context: None,
-            request_permit: None,
             return_to_pool: false,
         })
     }
@@ -1528,7 +1500,6 @@ pub struct VmLease {
     /// the VM must be discarded rather than pooled with abandoned guest
     /// state. Drop never calls guest lifecycle hooks.
     open_context: Option<i32>,
-    request_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     return_to_pool: bool,
 }
 

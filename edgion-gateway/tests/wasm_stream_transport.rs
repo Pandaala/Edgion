@@ -478,7 +478,7 @@ fn publish(port: u16, origin: u16) {
         .full_set(&HashMap::from([("default/wasm-wire".into(), Arc::new(gateway))]));
     let plugin: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"wasm-wire","namespace":"default"},"spec":{
         "requestPlugins":[{"type":"Wasm","config":{"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/lifecycle_demo.wasm")},
-        "timeoutMs":500,"maxActiveRequests":4,"instancePoolSize":4,"response":{"headers":true,"body":true,"trailers":true}}}]}})).expect("lifecycle plugin");
+        "timeoutMs":500,"instancePoolSize":4,"response":{"headers":true,"body":true,"trailers":true}}}]}})).expect("lifecycle plugin");
     let wasm =
         wat::parse_str(include_str!("support/wasm_stream_transport/lifecycle_probe.wat")).expect("proof WAT compile");
     println!(
@@ -490,7 +490,7 @@ fn publish(port: u16, origin: u16) {
     );
     let proof: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"wasm-proof","namespace":"default"},"spec":{
         "requestPlugins":[{"type":"Wasm","config":{"source":{"inline":base64::engine::general_purpose::STANDARD.encode(wasm)},
-        "timeoutMs":500,"maxActiveRequests":4,"instancePoolSize":4,"response":{"headers":true,"body":true,"trailers":true}}}]}})).expect("proof plugin");
+        "timeoutMs":500,"instancePoolSize":4,"response":{"headers":true,"body":true,"trailers":true}}}]}})).expect("proof plugin");
     edgion_gateway::plugins::http::create_plugin_handler().full_set(&HashMap::from([
         ("default/wasm-wire".into(), Arc::new(plugin)),
         ("default/wasm-proof".into(), Arc::new(proof)),
@@ -1191,18 +1191,16 @@ async fn plateau(progress: &Progress) -> usize {
     }
 }
 
-async fn short(harness: &mut Harness, h2: bool, id: &str, wasm: bool, status: u16) -> Duration {
+async fn short(harness: &mut Harness, h2: bool, id: &str, wasm: bool) -> Duration {
     let start = Instant::now();
     let mut client = Client::start(harness.port, h2, id, "short", wasm).await;
     assert_eq!(
-        tokio::time::timeout(WAIT, client.head((wasm && status == 200).then_some(id)))
+        tokio::time::timeout(WAIT, client.head(wasm.then_some(id)))
             .await
             .expect("short response deadline"),
-        status
+        200
     );
-    if status == 200 {
-        harness.event(id, wasm).await;
-    }
+    harness.event(id, wasm).await;
     let mut bytes = 0;
     while let n @ 1.. = tokio::time::timeout(WAIT, client.read_some())
         .await
@@ -1211,11 +1209,9 @@ async fn short(harness: &mut Harness, h2: bool, id: &str, wasm: bool, status: u1
         bytes += n;
         assert!(bytes <= 4096);
     }
-    if status == 200 {
-        assert_eq!(bytes, 2);
-    }
+    assert_eq!(bytes, 2);
     client.close().await;
-    harness.log(id, status).await;
+    harness.log(id, 200).await;
     start.elapsed()
 }
 
@@ -1386,17 +1382,17 @@ async fn capacity(harness: &mut Harness, sdk: bool) {
             >= 4,
         "four retained request leases"
     );
-    short(harness, false, &format!("{prefix}-overflow"), true, 500).await;
+    short(harness, false, &format!("{prefix}-alongside-streams"), true).await;
     let mut timings = Vec::with_capacity(20);
     for index in 0..20 {
         timings.push(
-            short(harness, index % 2 == 1, &format!("{prefix}-plain-{index}"), false, 200)
+            short(harness, index % 2 == 1, &format!("{prefix}-plain-{index}"), false)
                 .await
                 .as_micros(),
         );
     }
     timings.sort_unstable();
-    println!("capacity fixture={fixture} active_limit=4 retained=4 fifth_status=500 plain_samples=20 plain_connect_to_terminal_p50_us={} plain_connect_to_terminal_p99_us={} before={} during={active}",timings[9],timings[19],baseline);
+    println!("capacity fixture={fixture} retained=4 fifth_status=200 plain_samples=20 plain_connect_to_terminal_p50_us={} plain_connect_to_terminal_p99_us={} before={} during={active}",timings[9],timings[19],baseline);
     for (id, mut client, progress) in streams {
         progress.finish.store(true, Ordering::Release);
         tokio::time::timeout(WAIT, client.finish(Some(&id)))
@@ -1413,7 +1409,7 @@ async fn capacity(harness: &mut Harness, sdk: bool) {
             );
         }
     }
-    short(harness, false, &format!("{prefix}-recovery"), true, 200).await;
+    short(harness, false, &format!("{prefix}-recovery"), true).await;
     let recovered = stats();
     assert!(recovered["idle_instances"].as_u64().expect("idle count") >= 1);
     println!("capacity fixture={fixture} recovered={recovered}; guest_bytes is charged guest allocation, not RSS");
@@ -1429,8 +1425,8 @@ async fn real_stream_backpressure_and_capacity() {
 
 async fn cancellation(trailer: bool) {
     let mut harness = Harness::new().await;
-    short(&mut harness, false, "cancel-warmup", true, 200).await;
-    short(&mut harness, false, "sdk-cancel-warmup", true, 200).await;
+    short(&mut harness, false, "cancel-warmup", true).await;
+    short(&mut harness, false, "sdk-cancel-warmup", true).await;
     // The SDK fixture creates exactly one dedicated timer VM after its first
     // 100 ms tick. It is resident, not idle and not a request admission leak.
     until("SDK timer VM established before admission baseline", || {
@@ -1514,7 +1510,7 @@ async fn cancellation(trailer: bool) {
                 "guest admission still held"
             );
             harness.log(id, 200).await;
-            short(&mut harness, false, &format!("{id}-closed-gate-recovery"), true, 200).await;
+            short(&mut harness, false, &format!("{id}-closed-gate-recovery"), true).await;
             assert!(!gate.open.load(Ordering::Acquire), "recovery must precede gate release");
         }
         // Cleanup happens only AFTER the strict prompt-cancellation measurement.
@@ -1558,7 +1554,7 @@ async fn cancellation(trailer: bool) {
             before,
             "no late guest callbacks after terminal"
         );
-        short(&mut harness, false, &format!("{id}-recovery"), true, 200).await;
+        short(&mut harness, false, &format!("{id}-recovery"), true).await;
         outcomes.push((h2, prompt));
     }
     harness.close().await;

@@ -28,12 +28,16 @@ retain their root state, and the guest remains responsible for its own memory.
 Callout tokens are monotonic per VM with checked exhaustion. Any undelivered
 token makes the VM ineligible for reuse, including early resume and round caps.
 
-Per-runtime active admission (default 32, maximum 64) spans OCI generations.
-The configurable process limit (default 128 actual instances) includes idle pools and dedicated
-persistent timer VMs; the permit is released after Store destruction. This is
-an instance-count bound, not a heap/RSS guarantee or fairness promise. Long
-streams hold admission. Timer root fields survive successful ticks but are not
-shared with request roots; only explicit host KV crosses those heaps.
+`gw-ext-01` removed the per-plugin request semaphore that rejected acquisitions
+while the process still had capacity. `ModuleEntry::acquire` may reuse an idle VM
+or allocate against `gateway.wasm_limits.max_instances` (default 128) and the
+shared guest allocation budget. Long streams hold an exclusive VM until cleanup.
+Idle VMs and dedicated timer VMs also count until Store destruction. A busy
+plugin can consume all available process slots. The regression
+`one_plugin_can_open_requests_up_to_the_process_instance_limit` opens 65
+requests under one plugin, checks refusal at the configured process limit, and
+checks reuse after a request finishes. Timer root fields survive successful
+ticks and share only explicit host KV with request roots.
 
 Explicit request `response` hooks use the existing EntryBundle and stream/trailer
 seams. Missing request bindings leave companions inert. Headers use actual EOS;

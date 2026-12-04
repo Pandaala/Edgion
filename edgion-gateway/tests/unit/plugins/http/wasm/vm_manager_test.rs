@@ -2428,7 +2428,6 @@ async fn oci_source_loads_and_always_recheck_swaps_on_digest_change() {
             let host = server.uri().trim_start_matches("http://").to_string();
             let config: WasmConfig = serde_json::from_value(serde_json::json!({
                 // tag `latest` => effective pullPolicy Always
-                "maxActiveRequests": 1,
                 "source": { "oci": { "image": format!("{host}/test/wasm:latest") } },
                 "timeoutMs": 500
             }))
@@ -2454,9 +2453,11 @@ async fn oci_source_loads_and_always_recheck_swaps_on_digest_change() {
             runtime.wait_for_oci_refresh_for_test().await;
             let entry2 = runtime.try_get().expect("refreshed entry is published");
             assert!(!Arc::ptr_eq(&entry1, &entry2), "digest change must reload the module");
-            assert!(entry2.acquire(100).is_err(), "old generation retains runtime admission");
+            let current = entry2
+                .acquire(100)
+                .expect("new generation serves alongside old requests");
             drop(pinned);
-            drop(entry2.acquire(100).unwrap());
+            drop(current);
 
             // Unchanged digest after another backdate: entry is kept.
             runtime.backdate_oci_check_for_test().await;

@@ -509,10 +509,10 @@ The universal logging terminal closes healthy contexts once. Cancellation or
 unresolved completion discards without guest re-entry. Standalone synchronous
 response entries remain independent per-hook profiles.
 
-`maxActiveRequests` defaults to 32 (1..=64), shared across OCI generations of the
-configured runtime. A process semaphore caps actual instances at 128, including
-idle pools and dedicated persistent timer VMs. Admission never waits; long streams
-retain their request permit. This bounds count, not RSS or fairness. Timer root
+All configured runtimes and OCI generations draw from the process-wide instance
+limit (default 128). New VMs require a permit until Store destruction, including
+while leased to a long stream, retained in an idle pool, or serving a timer root.
+Admission fails immediately at capacity. Timer root
 fields persist between successful ticks but are distinct from request VM roots;
 only explicit shared KV crosses them. Attached body/trailer callbacks use the
 canonical stream/trailer seams with read-only frames and bounded diagnostics.
