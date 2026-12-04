@@ -148,8 +148,7 @@ origin attempts. The operational annotation case failed with the earlier
 Gateway binary and passed with the corrected one; the SNI change produced one
 new origin response and the next request hit. Seeing a newer raw resource
 version alone can precede runtime publication.
-[Other publication changes](../../../../tasks/improve-issues/gw-plugrt-01-publisher-every-event-flushes-response-cache-and-recomposes-world.md)
-and [concurrent cold misses](../../../../tasks/todo/response-cache-concurrent-misses.md) remain open.
+[Other publication changes](../../../../tasks/improve-issues/gw-plugrt-01-publisher-every-event-flushes-response-cache-and-recomposes-world.md) remain open.
 
 Publisher retirement atomically clears visibility and fences pending writers.
 Install the replacement publication and release its writer lock before reclaiming
