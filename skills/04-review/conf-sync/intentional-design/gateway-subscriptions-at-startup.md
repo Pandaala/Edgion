@@ -27,3 +27,27 @@ this interval. A temporary disconnect supplies no authority to discard routes.
 The startup and recovery paths were checked by source inspection. Revisit
 this decision if uninterrupted changes to the advertised set or transparent
 failover between replicas with different kind sets become a requirement.
+
+## Service discovery within subscribed kinds
+
+For `ctrl-center-03`, the maintainer accepted publishing watched Services and
+EndpointSlices regardless of route references. A new reference can use discovery
+data already present on a Gateway. Reference-based publication would need to
+publish existing objects on first use and withdraw them after the last use.
+Unrelated endpoint churn therefore consumes bandwidth, Gateway cache capacity
+and per-kind watch history. Revisit if measurements attribute material memory,
+sync traffic or repeated version-expiry relists to unrelated objects.
+
+Source inspection of `ConfigClient::get_dyn_cache` and the Controller's
+default kind exclusions distinguishes this cost from Kubernetes ingest:
+ordinary Gateways cache neither ConfigMaps nor standalone Secrets, and the
+Controller excludes Secret from its default advertisements. Resolved values
+can still travel inside dependent resources.
+
+With the default Kubernetes namespace and label settings the Controller watches
+these kinds cluster-wide. The default metadata filter removes `managedFields`
+from processed objects; the Kubernetes source writer retains the original watch
+object. This decision accepts that raw-cache cost. Revisit earlier metadata
+trimming or narrower Secret watches if profiling identifies those objects as a
+material contributor to Controller memory or initial LIST cost. The assessment
+used source inspection; no production cost was measured.
