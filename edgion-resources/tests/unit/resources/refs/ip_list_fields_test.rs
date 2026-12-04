@@ -129,6 +129,29 @@ fn stream_profiles_and_tls_bind_actual_owner_and_detect_profile_drift() {
 }
 
 #[test]
+fn all_profile_roots_share_the_verdict_for_an_inactive_profile() {
+    for (inactive, supported) in [(json!({"denyRefs":[{"name":"blocked"}]}), true), (json!({}), false)] {
+        let owner: EdgionStreamPlugins = serde_json::from_value(json!({
+            "metadata":{"name":"stream"},
+            "spec":{"plugins":[{"type":"GlobalConnectionIpRestriction","config":{
+                "enable":true,"activeProfile":"a","profiles":{
+                    "z":inactive,"a":{"allowRefs":[{"name":"trusted"}]}
+                }
+            }}]}
+        }))
+        .unwrap();
+        let prepared = PreparedIpListReferences::from_stream_plugins(&owner);
+        let binding = prepared.bind_stream_plugins(&owner).unwrap();
+        let entry = binding.global_entry(0).unwrap();
+        let roots: Vec<_> = entry
+            .profiles()
+            .map(|(name, refs)| (name, refs.is_supported()))
+            .collect();
+        assert_eq!(roots, [("a", supported), ("z", supported)]);
+    }
+}
+
+#[test]
 fn side_exchange_and_ordered_target_reordering_invalidate_prepared_slots() {
     let mut owner = http(json!({"name":"first"}));
     let EdgionPlugin::IpRestriction(config) = &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin else {

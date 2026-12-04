@@ -385,6 +385,28 @@ fn test_exact_longest_wildcard_and_invalid_catch_all() {
 }
 
 #[test]
+fn interleaved_hostname_declarations_keep_one_candidate_per_route() {
+    let api = "api.example.com";
+    let web = "web.example.com";
+    let mut route = create_test_tls_route("default", "blue", api);
+    route.spec.hostnames = Some(vec![api.into(), web.into(), api.into()]);
+    let blue = unit(route);
+    let green = unit(create_test_tls_route("default", "green", api));
+    let units = HashMap::from([(blue.key_name(), blue.clone()), (green.key_name(), green.clone())]);
+    let table = TlsRouteTable::from_units(&key(), &units);
+    let api_key = RadixHostnamePattern::parse(api).unwrap();
+    let candidates = table.hosts.get(&api_key).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(Arc::ptr_eq(&candidates[0].unit, &blue));
+    assert!(Arc::ptr_eq(&candidates[1].unit, &green));
+    assert!(candidates.iter().all(|candidate| candidate.attachment_indices == [0]));
+    assert_eq!(table.candidate_entry_count(), 3);
+    assert!(Arc::ptr_eq(&table.match_route(web).unwrap(), &blue));
+    let rebuilt = table.with_units(&key(), &units);
+    assert!(Arc::ptr_eq(candidates, rebuilt.hosts.get(&api_key).unwrap()));
+}
+
+#[test]
 fn test_collision_precedence_for_every_slot_kind() {
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 

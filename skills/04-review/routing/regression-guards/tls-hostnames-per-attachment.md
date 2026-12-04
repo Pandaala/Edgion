@@ -132,5 +132,12 @@ runtime admission, and listener rebuild ownership.
 
 ## Resolution references
 
+- `tlsroute-hostname-candidate-dedup`: Listener table construction visits each cached
+  route unit once and processes all its declarations together. Only the last candidate
+  in a canonical hostname group can already represent that unit. Revisit tail-only
+  deduplication if construction ever interleaves units. The
+  `interleaved_hostname_declarations_keep_one_candidate_per_route` regression covers
+  duplicate declarations, distinct candidates, attachment indices and group reuse.
+
 - `scope-tlsroute-effective-hostnames-to-attachments`: corrected projection;
   historical catch-all and unauthorized-backend premises narrowed as above.

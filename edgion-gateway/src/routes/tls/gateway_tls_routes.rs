@@ -68,6 +68,10 @@ impl TlsRouteTable {
 
     /// Existing L4 discovery cost remains explicit. Reuse both the tree and
     /// unchanged ordered candidate groups; never rebuild cached Route selectors.
+    ///
+    /// Callers must key each entry in `units` by [`TlsRouteUnit::key_name`].
+    /// This ensures each unit is visited once, so a repeated hostname declaration
+    /// can only duplicate the last candidate in its hostname group.
     pub fn with_units(&self, listener_key: &ListenerKey, units: &HashMap<String, Arc<TlsRouteUnit>>) -> Self {
         let mut groups: HashMap<RadixHostnamePattern, Vec<TlsRouteCandidate>> = HashMap::new();
         for unit in units.values() {
@@ -98,8 +102,11 @@ impl TlsRouteTable {
                 let key = RadixHostnamePattern::parse(declared)
                     .expect("the same declared hostname already parsed successfully");
                 let candidates = groups.entry(key).or_default();
-                // Duplicate declared names never duplicate a Route or its WRR state.
-                if !candidates.iter().any(|candidate| Arc::ptr_eq(&candidate.unit, unit)) {
+                // All declarations for one unit are processed before another unit can enter this group.
+                if !candidates
+                    .last()
+                    .is_some_and(|candidate| Arc::ptr_eq(&candidate.unit, unit))
+                {
                     candidates.push(TlsRouteCandidate {
                         unit: Arc::clone(unit),
                         attachment_indices,
