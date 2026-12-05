@@ -901,3 +901,24 @@ fn wasm_attached_response_hooks_require_request_placement() {
         .iter()
         .any(|e| e.contains("requestPlugins placement")));
 }
+
+#[test]
+fn wasm_response_only_requires_a_subscription_and_excludes_request_body_capture() {
+    let mut config: WasmConfig = serde_json::from_value(serde_json::json!({
+        "source": {"file":"observer.wasm"}
+    }))
+    .unwrap();
+    assert!(config.request_hooks);
+    config.request_hooks = false;
+    assert!(config.validate().unwrap_err().contains("requestHooks"));
+    config.response.trailers = true;
+    assert!(config.validate().is_ok());
+    let plugin = EdgionPlugin::Wasm(config);
+    assert!(!plugin.accepts_body(BodyStage::Request));
+    let mut entry = RequestFilterEntry::new(plugin);
+    entry.body = Some(BodyRequirement::fail_close());
+    assert!(with_request_plugins(vec![entry])
+        .validate_plugins()
+        .iter()
+        .any(|error| error.contains("body: plugin does not consume a body")));
+}

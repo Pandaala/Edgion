@@ -39,12 +39,12 @@ Primary sources inspected on 2026-10-15:
 | Destination names | Normalized origin URL plus explicit callout allowlist, canonical egress enforcement | Cluster names and Higress extensions are not translated |
 | Request headers / local response | Header operations and fixed local responses; callout callback can resume or deny | Real Rust header guest tests |
 | Request body | One complete terminal callback through canonical request BodyStorage; bounded rewrite | Existing body contract tests; not dynamic per-chunk Pause buffering |
-| Response headers | Standalone synchronous hook or explicit attached companion | Attached companion retains request context; standalone does not |
+| Response headers | Explicit response companion on an entry under `requestPlugins` | Full-stream entries reuse the request context; response-only entries open one at final upstream headers |
 | Response body | Current chunk, read-only; attached context can retain bounded incremental state | Real SDK lifecycle test; no full-response aggregate or backpressure via Pause |
 | Trailers and EOS | Attached response trailers only; pre-trailer boundary is not EOS, headers-only EOS is terminal | Lifecycle test checks actual trailer callback and duplicate EOS suppression |
 | Pause / resume | Request-header callout Pause, bounded callback rounds; continue_stream implements Request (0) only | Real callout test; no arbitrary async scheduling or response resume |
 | Accepted no-ops | effective_context, done, continue_response return OK without semantics | Report warns; context switching/deferred completion/response resume remain unsupported |
-| Lifetime | Request pins generation, exclusive instance and HTTP object; standalone response entries use per-hook contexts | Interleaved requests and generation retirement tested at runtime seam |
+| Lifetime | Each activated entry pins one generation, exclusive instance and HTTP object through its terminal hook | Interleaved requests and generation retirement tested at runtime seam |
 | Root / tick | Persistent dedicated timer VM; request root fields are not shared with it | Real SDK tick field test |
 | Shared state | Explicit bounded host KV with CAS, private to configured runtime/generation; not cluster/persistent storage | Shared-data tests; shared counters alone do not prove HTTP continuity |
 | Terminal cleanup | Normal terminal done/delete once; cancellation discards without guest re-entry; deferred done unsupported | Request/lifecycle tests; no promise of cleanup callbacks after cancellation |

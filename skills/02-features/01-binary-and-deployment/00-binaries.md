@@ -163,7 +163,7 @@ edgion-cli wasm convert-envoy --file envoy-wasm.yaml --format yaml --report repo
 The `wasm` command group short-circuits before token resolution, client
 construction, authentication, and network access. `convert-envoy` emits only a
 `WasmConfig` fragment; the operator still chooses the EdgionPlugins resource
-identity and stage.
+identity and installs the entry under `requestPlugins` with its desired hooks.
 
 ### Subcommand Argument Schemas
 

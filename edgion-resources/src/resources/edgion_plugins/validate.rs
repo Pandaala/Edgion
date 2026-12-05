@@ -34,11 +34,9 @@ use crate::resources::common::log_labels::LOG_LABEL_MAX_COUNT;
 /// Intrinsic errors retain priority; alias, dye and wrong-stage checks remain with callers.
 pub fn response_stage_plugin_validation_error(plugin: &EdgionPlugin) -> Option<String> {
     if let EdgionPlugin::Wasm(config) = plugin {
-        if config.response.enabled() {
-            return config
-                .validation_error()
-                .or_else(|| Some("Wasm response companions require requestPlugins placement".into()));
-        }
+        return config.validation_error().or_else(|| {
+            Some("Wasm requires requestPlugins placement; for response-only execution set requestHooks: false and select response.headers, response.body or response.trailers".into())
+        });
     }
     if let EdgionPlugin::GrpcJsonTranscoder(config) = plugin {
         if matches!(
@@ -107,10 +105,6 @@ pub const HTTP_PLUGIN_STAGE_EXCEPTIONS: &[(&str, StageSet)] = &[
     // Its VM awaits `http.call` / `redis.*`, so it must never run in the
     // synchronous upstream-response-filter stage.
     ("Dsl", StageSet::new(true, false, false, true)),
-    // Wasm (proxy-wasm guest) runs in the request, upstream-response-filter,
-    // and upstream-response-body-filter (read-only observation) stages,
-    // matching the Gateway stage constructors.
-    ("Wasm", StageSet::new(true, true, true, false)),
 ];
 
 /// Which execution stages a plugin type name is valid for.

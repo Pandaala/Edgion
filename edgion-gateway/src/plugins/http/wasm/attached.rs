@@ -38,9 +38,10 @@ impl UpstreamResponse for Arc<WasmPlugin> {
         let Some(binding) = session.wasm_binding(&self.identity) else {
             return PluginRunningResult::GoodNext;
         };
-        let Some(mut loan) = binding.take() else {
-            // A failed/cancelled request hook never recreates a context here.
-            return PluginRunningResult::GoodNext;
+        let mut loan = match binding.take_for_response(&self.runtime).await {
+            Ok(Some(loan)) => loan,
+            Ok(None) => return PluginRunningResult::GoodNext,
+            Err(reason) => return self.fail_mode(session, log, reason),
         };
         let hooks = self.runtime.config().response;
         let execution = loan.execution();
@@ -120,14 +121,13 @@ impl WasmResponseObserver {
         lease.state_mut().frame.read_only = true;
         lease.state_mut().frame.body_chunk = body.clone().unwrap_or_default();
         let count = lease.state().frame.body_chunk.len() as i32;
-        match lease.call_bound("proxy_on_response_body", count, eos) {
-            Ok(0) => {}
-            _ => {
-                // Observation cannot replace committed headers or block the
-                // stream. Disable this binding and emit one bounded diagnostic.
-                session.record_error(EdgionErrorCode::WasmExecutionError);
-                return;
+        let action = lease.call_bound("proxy_on_response_body", count, eos);
+        if !matches!(action, Ok(0)) {
+            if matches!(action, Ok(1)) {
+                crate::observe::metrics::registry::record_wasm_body_pause_unsupported(&lease.state().metrics_label);
             }
+            session.record_error(EdgionErrorCode::WasmExecutionError);
+            return;
         }
         execution.response_ended = eos;
         loan.complete();

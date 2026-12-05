@@ -1070,7 +1070,6 @@ impl PluginRuntime {
                     .unwrap_or_default(),
                 namespace,
                 cache,
-                bindings.as_ref(),
                 ip.as_ref(),
             ),
         );
@@ -1083,7 +1082,6 @@ impl PluginRuntime {
                     .unwrap_or_default(),
                 namespace,
                 cache,
-                bindings.as_ref(),
                 ip.as_ref(),
             ),
         );
@@ -1930,7 +1928,7 @@ impl PluginRuntime {
         entries: &[UpstreamResponseFilterEntry],
         namespace: &str,
     ) -> Vec<String> {
-        self.add_response_filter_entries(entries, namespace, &mut EntryCache::default(), None, None)
+        self.add_response_filter_entries(entries, namespace, &mut EntryCache::default(), None)
     }
 
     fn add_response_filter_entries(
@@ -1938,38 +1936,13 @@ impl PluginRuntime {
         entries: &[UpstreamResponseFilterEntry],
         namespace: &str,
         cache: &mut EntryCache,
-        bindings: Option<&PluginBindings<'_>>,
         ip: Option<&super::conditions::ip_refs::IpConditionCompiler<'_>>,
     ) -> Vec<String> {
         let mut errors = Vec::new();
-        let bound_entries: Vec<_> = bindings
-            .into_iter()
-            .flat_map(|binding| binding.response_filter_entries())
-            .collect();
-
         // Per-stage-array alias accumulator; see `duplicate_alias_error`.
         let mut seen_aliases = std::collections::HashSet::new();
         for (index, entry) in entries.iter().enumerate() {
             if entry.is_enabled() {
-                let wasm_defaults = matches!(entry.plugin, EdgionPlugin::Wasm(_))
-                    .then(edgion_common::link_sys_core::outbound_tls::outbound_global_default);
-                if let Some(defaults) = wasm_defaults.as_deref() {
-                    if bound_entries
-                        .get(index)
-                        .ok_or_else(|| "wasm TLS configuration is invalid".to_string())
-                        .and_then(|entry| WasmPlugin::validate_tls_entry(entry, defaults))
-                        .is_err()
-                    {
-                        self.invalid_plugins.record_non_retainable("Wasm");
-                        errors.push(format!(
-                            "upstreamResponseFilterPlugins[{index}] (Wasm): {}",
-                            Self::response_plugin_validation_error(&entry.plugin)
-                                .as_deref()
-                                .unwrap_or("plugin construction failed")
-                        ));
-                        continue;
-                    }
-                }
                 let slot = EntrySlot {
                     stage: EntryStage::ResponseFilter,
                     index,
@@ -2058,17 +2031,7 @@ impl PluginRuntime {
                         None
                     };
 
-                    let created = if matches!(entry.plugin, EdgionPlugin::Wasm(_)) {
-                        CreateResult::Ok(
-                            bound_entries
-                                .get(index)
-                                .zip(wasm_defaults.as_deref())
-                                .and_then(|(entry, defaults)| WasmPlugin::create_response_filter(entry, defaults)),
-                        )
-                    } else {
-                        Self::create_upstream_response_filter_from_edgion(&entry.plugin, namespace)
-                    };
-                    match created {
+                    match Self::create_upstream_response_filter_from_edgion(&entry.plugin, namespace) {
                         CreateResult::Ok(Some(filter)) => {
                             // Wrap with ConditionalUpstreamResponseFilter to support condition evaluation
                             let conditional_filter = ConditionalUpstreamResponseFilter::with_alias_and_dye(
@@ -2349,13 +2312,7 @@ impl PluginRuntime {
         entries: &[UpstreamResponseBodyFilterEntry],
         namespace: &str,
     ) -> Vec<String> {
-        self.add_from_upstream_response_body_filters_with_cache(
-            entries,
-            namespace,
-            &mut EntryCache::default(),
-            None,
-            None,
-        )
+        self.add_from_upstream_response_body_filters_with_cache(entries, namespace, &mut EntryCache::default(), None)
     }
 
     pub(crate) fn add_from_upstream_response_body_filters_with_cache(
@@ -2363,38 +2320,13 @@ impl PluginRuntime {
         entries: &[UpstreamResponseBodyFilterEntry],
         namespace: &str,
         cache: &mut EntryCache,
-        bindings: Option<&PluginBindings<'_>>,
         ip: Option<&super::conditions::ip_refs::IpConditionCompiler<'_>>,
     ) -> Vec<String> {
         let mut errors = Vec::new();
-        let bound_entries: Vec<_> = bindings
-            .into_iter()
-            .flat_map(|binding| binding.response_body_filter_entries())
-            .collect();
-
         // Per-stage-array alias accumulator; see `duplicate_alias_error`.
         let mut seen_aliases = std::collections::HashSet::new();
         for (index, entry) in entries.iter().enumerate() {
             if entry.is_enabled() {
-                let wasm_defaults = matches!(entry.plugin, EdgionPlugin::Wasm(_))
-                    .then(edgion_common::link_sys_core::outbound_tls::outbound_global_default);
-                if let Some(defaults) = wasm_defaults.as_deref() {
-                    if bound_entries
-                        .get(index)
-                        .ok_or_else(|| "wasm TLS configuration is invalid".to_string())
-                        .and_then(|entry| WasmPlugin::validate_tls_entry(entry, defaults))
-                        .is_err()
-                    {
-                        self.invalid_plugins.record_non_retainable("Wasm");
-                        errors.push(format!(
-                            "upstreamResponseBodyFilterPlugins[{index}] (Wasm): {}",
-                            Self::response_plugin_validation_error(&entry.plugin)
-                                .as_deref()
-                                .unwrap_or("plugin construction failed")
-                        ));
-                        continue;
-                    }
-                }
                 let slot = EntrySlot {
                     stage: EntryStage::ResponseBody,
                     index,
@@ -2483,18 +2415,7 @@ impl PluginRuntime {
                         None
                     };
 
-                    let created = if matches!(entry.plugin, EdgionPlugin::Wasm(_)) {
-                        CreateResult::Ok(
-                            bound_entries
-                                .get(index)
-                                .zip(wasm_defaults.as_deref())
-                                .and_then(|(entry, defaults)| WasmPlugin::create_body_filter(entry, defaults))
-                                .map(|filter| (filter, true)),
-                        )
-                    } else {
-                        Self::create_upstream_response_body_filter_from_edgion(&entry.plugin, namespace)
-                    };
-                    match created {
+                    match Self::create_upstream_response_body_filter_from_edgion(&entry.plugin, namespace) {
                         CreateResult::Ok(Some((filter, has_unary_body_consumer))) => {
                             // Wrap with ConditionalUpstreamResponseBodyFilter to support condition evaluation
                             let conditional_filter = ConditionalUpstreamResponseBodyFilter::with_alias_and_dye(
@@ -2556,7 +2477,7 @@ impl PluginRuntime {
     fn response_plugin_validation_error(plugin: &EdgionPlugin) -> Option<String> {
         if matches!(
             plugin,
-            EdgionPlugin::GrpcJsonTranscoder(_) | EdgionPlugin::RegionRoute(_)
+            EdgionPlugin::GrpcJsonTranscoder(_) | EdgionPlugin::RegionRoute(_) | EdgionPlugin::Wasm(_)
         ) {
             return edgion_resources::resources::edgion_plugins::validate::response_stage_plugin_validation_error(
                 plugin,

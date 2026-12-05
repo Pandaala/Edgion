@@ -51,7 +51,8 @@ rate-latched (≤1 per module) and carried no request data, but it still origina
 in the per-chunk body callback and the body filter has no `PluginLog` channel.
 Rather than keep a `// tracing-allow` exception, the WARN and the now-dead
 `ModuleEntry::latch_body_pause_warning` / `body_pause_warned` latch were deleted;
-the unconditional `record_wasm_body_pause_unsupported` metric is the sole channel.
+the bounded Pause metric remains on the request-bound observer, which also records
+the existing once-per-binding failure diagnostic.
 
 ## Intentionally retained (NOT part of this finding)
 

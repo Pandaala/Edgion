@@ -229,9 +229,9 @@ fn correction_scoped_body_consumers_preserve_header_only_targets() {
     use edgion_resources::resources::edgion_plugins::EdgionPlugins;
     fn runtime(consumer: u8) -> Arc<PluginRuntime> {
         let spec = if consumer == 3 {
-            serde_json::json!({"upstreamResponseFilterPlugins":[{"type":"Wasm","config":{"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"header-only-transport-probe"}}}]})
+            serde_json::json!({"requestPlugins":[{"type":"Wasm","config":{"requestHooks":false,"response":{"headers":true},"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"header-only-transport-probe"}}}]})
         } else if consumer == 2 {
-            serde_json::json!({"upstreamResponseBodyFilterPlugins":[{"type":"Wasm","config":{"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"response-body-probe"}}}]})
+            serde_json::json!({"requestPlugins":[{"type":"Wasm","config":{"requestHooks":false,"response":{"body":true},"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"response-body-probe"}}}]})
         } else if consumer == 1 {
             serde_json::json!({"upstreamResponseBodyFilterPlugins":[{"type":"BandwidthLimit","config":{"rate":"100kb"}}]})
         } else {
@@ -294,7 +294,7 @@ fn correction_backend_checks_actual_pinned_target_not_wrapper_shape() {
             false,
         ),
         (
-            serde_json::json!({"upstreamResponseFilterPlugins":[{"type":"Wasm","config":{"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"backend-header-transport-probe"}}}]}),
+            serde_json::json!({"requestPlugins":[{"type":"Wasm","config":{"requestHooks":false,"response":{"headers":true},"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"backend-header-transport-probe"}}}]}),
             true,
         ),
         (

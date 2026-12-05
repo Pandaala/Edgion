@@ -1125,10 +1125,8 @@ pub(crate) fn wasm_shared_data_bytes_gauge(module: &str) -> GaugeContribution {
 
 /// Record a guest returning `Action::Pause` from the response-body hook.
 ///
-/// This host implements the body hook as a per-chunk read-only *window*, not the
-/// spec's cumulative buffer, so Pause cannot be honored. A guest that pauses is
-/// written against the standard buffering idiom and will silently observe only
-/// the current chunk instead of the whole body — alert on this counter.
+/// Response observation is read-only. Pause disables the stream binding
+/// and forwarding continues, so each failed binding contributes once.
 pub fn record_wasm_body_pause_unsupported(module: &str) {
     dynamic_counter!(names::WASM_BODY_PAUSE_UNSUPPORTED_TOTAL, "module" => module.to_string()).increment(1);
 }

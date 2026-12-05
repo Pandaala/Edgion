@@ -1,9 +1,11 @@
 use super::*;
 use crate::plugins::runtime::traits::session::MockPluginSession;
-use crate::plugins::runtime::PluginLog;
+use crate::plugins::runtime::traits::StreamingResponseProcessor;
+use crate::plugins::runtime::{PluginLog, UpstreamResponse};
 use edgion_resources::plugin_configs::WasmConfig;
 use edgion_resources::plugin_configs::WasmRawConfig;
 use edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences;
+use pingora_proxy::ResponseBodySink;
 
 /// Guest whose request-headers hook sets `x-wat-added: yes`, and whose
 /// response-headers hook sends a 403 local response with body "denied"
@@ -346,7 +348,6 @@ async fn failure_causes_preserve_normalization_and_both_policies() {
                     "body mutation",
                     "load",
                     "acquire",
-                    "not loaded",
                     "response pause unsupported",
                     "response installation",
                     "trailer installation",
@@ -822,7 +823,8 @@ async fn body_observation_guest_sees_chunk_window() {
                 std::collections::HashMap::new(),
             );
             lease.state_mut().frame.body_chunk = Bytes::from_static(b"hello-chunk");
-            let seen = lease.call_on_response_body(11, false).expect("hook ok");
+            lease.open_response_context().expect("open context");
+            let seen = lease.call_bound("proxy_on_response_body", 11, false).expect("hook ok");
             assert_eq!(seen, 11, "guest must observe exactly the staged chunk bytes");
 
             // Next chunk replaces the window — no accumulation.
@@ -833,7 +835,7 @@ async fn body_observation_guest_sees_chunk_window() {
                 std::collections::HashMap::new(),
             );
             lease.state_mut().frame.body_chunk = Bytes::from_static(b"x");
-            let seen = lease.call_on_response_body(1, true).expect("hook ok");
+            let seen = lease.call_bound("proxy_on_response_body", 1, true).expect("hook ok");
             assert_eq!(seen, 1, "window must be the current chunk only");
         },
     )
@@ -857,77 +859,38 @@ const GUEST_BODY_PAUSE: &str = r#"
     )
     "#;
 
-/// A guest that Pauses on the body hook expects cumulative buffering, which
-/// this host cannot provide. The stream must keep flowing (never throttle,
-/// never break); the incompatibility is surfaced only via the bounded
-/// `edgion_wasm_body_pause_unsupported_total` metric (no tracing on the
-/// per-chunk hot path — Iron rule 3).
-#[tokio::test]
-async fn body_pause_is_metered_and_never_breaks_the_stream() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::plugin::tests",
-        "body_pause_is_metered_and_never_breaks_the_stream",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "body_pause_is_metered_and_never_breaks_the_stream",
-        || async {
-            let f = write_temp_wasm(GUEST_BODY_PAUSE);
-            let c = config_for(f.path(), false);
-
-            // The Pausing guest exports a body hook, so the body-filter stage will
-            // lease and run it (rather than skipping header-only guests).
-            let plugin = actual_plugin(&c);
-            let entry = plugin.runtime.get_or_load().await.expect("loads");
-            assert!(entry.has_body_hook(), "guest exports proxy_on_response_body");
-
-            // Plugin path: a Pausing guest must not throttle or break the stream.
-            let mut session = MockPluginSession::new();
-            install_mock_wasm_owner(&mut session);
-            let chunk = Some(bytes::Bytes::from_static(b"abc"));
-            for eos in [false, true] {
-                assert!(
-                    plugin
-                        .run_upstream_response_body_filter(&chunk, eos, &mut session)
-                        .is_none(),
-                    "a Pausing body guest must never throttle or interrupt the stream"
-                );
-            }
-        },
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn body_filter_releases_chunk_before_returning_lease_to_pool() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::plugin::tests",
-        "body_filter_releases_chunk_before_returning_lease_to_pool",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "body_filter_releases_chunk_before_returning_lease_to_pool",
-        || async {
-            let f = write_temp_wasm(GUEST_BODY_OBSERVER);
-            let c = config_for(f.path(), false);
-            let plugin = actual_plugin(&c);
-            let entry = plugin.runtime.get_or_load().await.expect("module loads");
-            let mut session = MockPluginSession::new();
-            install_mock_wasm_owner(&mut session);
-            let chunk = Bytes::from(vec![1, 2, 3, 4]);
-            let body = Some(chunk.clone());
-
-            assert!(plugin
-                .run_upstream_response_body_filter(&body, false, &mut session)
-                .is_none());
-            drop(body);
-
-            let lease = entry.acquire(100).expect("reacquire pooled VM");
-            assert!(lease.state().frame.body_chunk.is_empty());
-            drop(lease);
-            assert!(
-                chunk.try_into_mut().is_ok(),
-                "the returned lease must not retain a reference to the response chunk"
-            );
-        },
-    )
-    .await;
+/// Dispatch body events through the processor actually installed for this entry.
+async fn start_body_observer(
+    plugin: &Arc<WasmPlugin>,
+    session: &mut MockPluginSession,
+) -> Box<dyn StreamingResponseProcessor> {
+    let body = Arc::new(parking_lot::Mutex::new(None));
+    let saved = body.clone();
+    session
+        .expect_install_attached_response_processor()
+        .times(1)
+        .returning(move |processor| {
+            *saved.lock() = Some(processor);
+            true
+        });
+    session
+        .expect_install_upstream_response_trailer()
+        .times(1)
+        .return_const(true);
+    session
+        .expect_upstream_response_headers_end_stream()
+        .return_const(Some(false));
+    let mut log = PluginLog::new("Wasm");
+    assert_eq!(
+        plugin.run_request(session, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
+    assert_eq!(
+        plugin.run_upstream_response(session, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
+    let observer = body.lock().take().unwrap();
+    observer
 }
 
 /// Guest whose body hook traps — the stream must keep flowing.
@@ -955,19 +918,38 @@ async fn body_filter_is_nonintrusive() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "body_filter_is_nonintrusive",
         || async {
-            for wat in [GUEST_BODY_OBSERVER, GUEST_SET_HEADER, GUEST_TRAP, GUEST_BODY_TRAP] {
-                let f = write_temp_wasm(wat);
-                let c = config_for(f.path(), false);
-                // Warm this plugin's runtime so the sync lookup hits.
-                let plugin = actual_plugin(&c);
-                plugin.runtime.get_or_load().await.expect("loads");
+            for (wat, errors) in [
+                (GUEST_BODY_PAUSE, 1),
+                (GUEST_SET_HEADER, 0),
+                (GUEST_TRAP, 0),
+                (GUEST_BODY_TRAP, 1),
+            ] {
+                let file = write_temp_wasm(wat);
+                let mut config = config_for(file.path(), false);
+                config.request_hooks = false;
+                config.response.body = true;
+                let plugin = Arc::new(actual_plugin(&config));
                 let mut session = MockPluginSession::new();
                 install_mock_wasm_owner(&mut session);
-                let chunk = Some(bytes::Bytes::from_static(b"data"));
-                let r = plugin.run_upstream_response_body_filter(&chunk, false, &mut session);
-                assert!(r.is_none(), "body observation must never throttle");
-                let r = plugin.run_upstream_response_body_filter(&None, true, &mut session);
-                assert!(r.is_none());
+                session.expect_record_error().times(errors).return_const(());
+                let mut observer = start_body_observer(&plugin, &mut session).await;
+                let chunk = Bytes::from(vec![1, 2, 3, 4]);
+                let mut body = Some(chunk.clone());
+                let mut sink = ResponseBodySink::new();
+                for eos in [false, true] {
+                    observer
+                        .on_chunk(
+                            &mut body,
+                            eos,
+                            crate::ctx::ResponseStreamKind::None,
+                            &mut sink,
+                            &mut session,
+                        )
+                        .await;
+                    assert_eq!(body.as_ref(), Some(&chunk));
+                }
+                drop(body);
+                assert!(chunk.try_into_mut().is_ok(), "guest retained a completed chunk");
             }
         },
     )
@@ -1022,8 +1004,7 @@ async fn reference_guest_module_loads_and_runs() {
 }
 
 /// Response-phase coverage for the same reference guest: verifies the
-/// `x-wasm-resp: yes` contract. The sync `run_upstream_response_filter`
-/// hook uses a sync lookup, so warm the same plugin's runtime first.
+/// response-only `x-wasm-resp: yes` contract.
 #[tokio::test]
 async fn reference_guest_response_phase_sets_header() {
     crate::test_subprocess::assert_in_subprocess_async(
@@ -1047,8 +1028,9 @@ async fn reference_guest_response_phase_sets_header() {
             let mut c = WasmConfig::default();
             c.source.file = Some(f.path().to_string_lossy().into_owned());
 
-            let plugin = actual_plugin(&c);
-            plugin.runtime.get_or_load().await.expect("module loads");
+            c.request_hooks = false;
+            c.response.headers = true;
+            let plugin = Arc::new(actual_plugin(&c));
             let mut session = base_mock();
             session.expect_response_headers().returning(Vec::new);
             session.expect_get_response_status().return_const(Some(200u16));
@@ -1058,7 +1040,14 @@ async fn reference_guest_response_phase_sets_header() {
                 .times(1)
                 .returning(|_, _| Ok(()));
             let mut log = PluginLog::new("Wasm");
-            let res = plugin.run_upstream_response_filter(&mut session, &mut log);
+            assert_eq!(
+                plugin.run_request(&mut session, &mut log).await,
+                PluginRunningResult::GoodNext
+            );
+            session
+                .expect_upstream_response_headers_end_stream()
+                .return_const(Some(false));
+            let res = plugin.run_upstream_response(&mut session, &mut log).await;
             assert_eq!(res, PluginRunningResult::GoodNext);
         },
     )
@@ -1375,19 +1364,24 @@ async fn reference_guest_body_observation_accumulates_bytes() {
             // no-op for the request below (this test's own body path goes through
             // the response body filter, not `read_request_body`).
             c.fail_open = true;
-            let plugin = actual_plugin(&c);
-            plugin.runtime.get_or_load().await.expect("module loads");
-
-            // Drive two response-body chunks through the body filter.
-            let mut bsession = MockPluginSession::new();
-            install_mock_wasm_owner(&mut bsession);
-            let chunk = Some(bytes::Bytes::from_static(&[b'x'; 100]));
-            assert!(plugin
-                .run_upstream_response_body_filter(&chunk, false, &mut bsession)
-                .is_none());
-            assert!(plugin
-                .run_upstream_response_body_filter(&chunk, true, &mut bsession)
-                .is_none());
+            c.response.body = true;
+            let plugin = Arc::new(actual_plugin(&c));
+            let mut bsession = ref_mock_body(vec![], true);
+            bsession.expect_set_request_header().returning(|_, _| Ok(()));
+            let mut observer = start_body_observer(&plugin, &mut bsession).await;
+            let mut chunk = Some(Bytes::from_static(&[b'x'; 100]));
+            let mut sink = ResponseBodySink::new();
+            for eos in [false, true] {
+                observer
+                    .on_chunk(
+                        &mut chunk,
+                        eos,
+                        crate::ctx::ResponseStreamKind::None,
+                        &mut sink,
+                        &mut bsession,
+                    )
+                    .await;
+            }
 
             // A request on the same plugin reads its accumulated byte count.
             let seen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));

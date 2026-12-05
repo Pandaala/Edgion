@@ -423,7 +423,7 @@ impl HostState {
     }
 
     /// Enable `proxy_dispatch_http_call` for the current phase (request and
-    /// tick phases — the sync response stages cannot await a callout).
+    /// tick phases; response callbacks have no callout driver).
     pub fn arm_dispatch(&mut self, allowlist: Arc<[String]>, timeout_cap_ms: u64) {
         self.frame.dispatch_enabled = true;
         self.frame.callout_allowlist = Some(allowlist);

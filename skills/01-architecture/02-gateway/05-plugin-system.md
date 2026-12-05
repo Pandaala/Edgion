@@ -478,7 +478,7 @@ slot, atomic module publication, pool, shared data, tick, and callout grant.
 `PluginGeneration` / `EntryCache` already shares constructed filters by Arc
 within one immutable source generation and one stage/index entry. Multiple
 route or policy views of that entry therefore reuse its runtime; separate
-entries, stages, resources, and rebuilt generations do not share mutable Wasm
+entries, resources, and rebuilt generations do not share mutable Wasm
 state, even with identical module bytes.
 
 The global Wasm manager retains the Engine and epoch ticker. The existing bounded
@@ -502,12 +502,14 @@ ticks. See [runtime isolation](../../04-review/wasm/regression-guards/wasm-modul
 and [background shutdown](../../04-review/wasm/regression-guards/tick-quiescence-on-zero-reference-eviction.md)
 for evidence, history, and verification limits.
 
-Request-stage Wasm uses a sparse typed request owner. Each binding pins one
-exclusive VM and HTTP context; callback frames are released after each hook,
+Wasm entries are installed under `requestPlugins`. The sparse request owner
+tracks each matched entry by identity. With `requestHooks: false` it records
+a pending binding; the first final upstream header callback activates it.
+Each active binding pins one exclusive VM and HTTP context; callback frames are released after each hook,
 while the guest object survives request body and explicit `response` companions.
 The universal logging terminal closes healthy contexts once. Cancellation or
-unresolved completion discards without guest re-entry. Standalone synchronous
-response entries remain independent per-hook profiles.
+unresolved completion discards without guest re-entry. Pending bindings require
+no guest cleanup. Body observers hold the binding directly across chunks.
 
 All configured runtimes and OCI generations draw from the process-wide instance
 limit (default 128). New VMs require a permit until Store destruction, including

@@ -1,7 +1,7 @@
 // Wasm Plugin Test Suite (proxy-wasm host)
 //
 // Exercises the reference guest artifact `edgion-tests/wasm/artifacts/header_demo.wasm`
-// wired at both the request and upstream-response-filter stages via the
+// wired as a request entry and a response-only entry in the
 // `wasm-demo` EdgionPlugins resource (see
 // `edgion-tests/integration/conf/EdgionPlugins/Wasm/`). The conf sets
 // `failOpen: false`, so a guest trap fails closed with a 500.
@@ -208,6 +208,52 @@ impl WasmPluginTestSuite {
                             }
                         }
                         Err(e) => TestResult::failed(start.elapsed(), format!("Request failed: {}", e)),
+                    }
+                })
+            },
+        )
+    }
+
+    fn test_response_only_skips_guest_request_hooks() -> TestCase {
+        TestCase::new(
+            "plugin_wasm_response_only_skips_request_hooks",
+            "A response-only entry leaves both deny-marked headers and a rewrite-marked body untouched",
+            |ctx: TestContext| {
+                Box::pin(async move {
+                    let start = Instant::now();
+                    let result = async {
+                        let response = ctx
+                            .http_client
+                            .post(format!("{}/echo", ctx.http_url()))
+                            .header("host", HOST)
+                            .header("x-test-response-only", "1")
+                            .header("x-wasm-deny", "1")
+                            .header("x-wasm-rewrite-body", "1")
+                            .body("abcdef")
+                            .send()
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        if response.status() != 200 {
+                            return Err(format!("Expected upstream HTTP 200, got {}", response.status()));
+                        }
+                        if response
+                            .headers()
+                            .get("x-wasm-resp")
+                            .and_then(|value| value.to_str().ok())
+                            != Some("yes")
+                        {
+                            return Err("Response-only Wasm header is missing".to_string());
+                        }
+                        let body = response.text().await.map_err(|error| error.to_string())?;
+                        if !body.ends_with("\nEcho: abcdef") {
+                            return Err(format!("Expected the unmodified upstream echo, got {body:?}"));
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    match result {
+                        Ok(()) => TestResult::passed(start.elapsed()),
+                        Err(error) => TestResult::failed(start.elapsed(), error),
                     }
                 })
             },
@@ -585,6 +631,7 @@ impl TestSuite for WasmPluginTestSuite {
         vec![
             Self::test_runtime_ready(),
             Self::test_request_header_added(),
+            Self::test_response_only_skips_guest_request_hooks(),
             Self::test_local_response_deny(),
             Self::test_response_header(),
             Self::test_panic_recovery(),

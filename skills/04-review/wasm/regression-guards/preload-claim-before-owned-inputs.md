@@ -8,14 +8,13 @@ knowledge_type: regression-guards
 
 ## Conclusion and scope
 
-Wasm response-header and response-body misses consult the configured plugin's
-private runtime slot. Engine/runtime availability, publication, retry deadline,
+Best-effort plugin preload uses the configured plugin's private runtime slot. Engine/runtime availability, publication, retry deadline,
 and the atomic preload claim are checked before copying task inputs or spawning
 work. Warm access reads the private atomic publication directly; no global map
 lookup or runtime key is needed.
 
-URL artifact fetch now validates the actual bound Wasm entry before all three
-supported stage caches, private runtime creation, and preload. The canonical
+URL artifact fetch now validates the actual bound Wasm entry before request-stage
+cache admission, private runtime creation, and preload. The canonical
 local TLS proof and one captured global snapshot prepare an immutable HTTP
 client result owned by RuntimeState. Async module loading borrows that result;
 it does not reload defaults or reinterpret detached TLS material. The runtime's
@@ -35,8 +34,7 @@ Finding `avoid-wasm-response-inflight-cache-key-allocation` (campaign source
 cloned the key before checking whether preload was already claimed. Each chunk
 during a cold load or negative-cache window could allocate a discarded String.
 
-The mechanism lives in `edgion-gateway/src/plugins/http/wasm/plugin.rs` (build and
-both synchronous response callbacks) and `vm_manager.rs` (runtime preload).
+The mechanism lives in `edgion-gateway/src/plugins/http/wasm/plugin.rs` (plugin construction) and `vm_manager.rs` (runtime preload).
 The engine/runtime checks, published-module check, retry deadline, and atomic
 preload claim precede creation of task-owned inputs. `PreloadClaimGuard` still
 releases the claim on drop, including task cancellation.
@@ -58,7 +56,11 @@ the plugin; a successful task still owns its inputs. This rule does not claim
 that the entire Wasm body callback allocates zero.
 There is no measured throughput improvement or allocation-count benchmark.
 
-## Integration readiness after preparation saturation
+## Historical integration readiness after preparation saturation
+
+The following observations concern the former standalone callbacks. Current
+response-only bindings await module loading once at final upstream headers;
+body chunks do not perform cache lookups or schedule preload.
 
 Configuration convergence does not await all private Wasm module loads. The
 process preparation limit can reject a best-effort preload; that failure uses

@@ -8,7 +8,7 @@ use std::convert::Infallible;
 use edgion_common::link_sys_core::outbound_tls::{GlobalOutboundTlsSnapshot, ValidatedLocalTlsSelection};
 use edgion_resources::resources::refs::plugin_fields::BoundPluginEntry;
 
-use crate::plugins::runtime::{RequestFilter, UpstreamResponse, UpstreamResponseBodyFilter, UpstreamResponseFilter};
+use crate::plugins::runtime::{RequestFilter, UpstreamResponse};
 
 const WASM_NOT_COMPILED: &str = "Wasm is not compiled into this gateway build (cargo feature `wasm`)";
 
@@ -35,20 +35,6 @@ impl WasmPlugin {
         _entry: &BoundPluginEntry<'_>,
         _defaults: &GlobalOutboundTlsSnapshot,
     ) -> Option<Box<dyn RequestFilter>> {
-        None
-    }
-
-    pub fn create_response_filter(
-        _entry: &BoundPluginEntry<'_>,
-        _defaults: &GlobalOutboundTlsSnapshot,
-    ) -> Option<Box<dyn UpstreamResponseFilter>> {
-        None
-    }
-
-    pub fn create_body_filter(
-        _entry: &BoundPluginEntry<'_>,
-        _defaults: &GlobalOutboundTlsSnapshot,
-    ) -> Option<Box<dyn UpstreamResponseBodyFilter>> {
         None
     }
 }

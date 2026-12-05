@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use edgion_resources::resources::edgion_plugins::{duplicate_alias_error, EdgionPlugins};
+use edgion_resources::resources::edgion_plugins::{duplicate_alias_error, EdgionPlugin, EdgionPlugins};
 use edgion_resources::resources::plugin_policy::{CompiledPluginPolicy, PluginFamily, PluginPolicyAction};
 
 use super::plugin_store::{clone_for_compilation, compile_plugins_with_cache, CompiledPlugins};
@@ -31,8 +31,15 @@ impl PluginGeneration {
                 if let Some(entries) = $entries.as_mut() {
                     let mut aliases = HashSet::new();
                     for (index, entry) in entries.iter_mut().enumerate() {
-                        if !entry.is_enabled() || entry.plugin.is_non_executable() {
+                        if !entry.is_enabled() || entry.plugin.is_non_executable() || entry.alias.is_none() {
                             continue;
+                        }
+                        if let EdgionPlugin::Wasm(config) = &entry.plugin {
+                            // Admission rejects these entries before alias validation. A
+                            // policy masking the rejected entry must not rename its sibling.
+                            if EntryStage::$stage != EntryStage::Request || config.validate().is_err() {
+                                continue;
+                            }
                         }
                         let error = entry
                             .validate_alias()

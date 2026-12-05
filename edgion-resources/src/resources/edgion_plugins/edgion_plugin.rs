@@ -466,10 +466,11 @@ impl EdgionPlugin {
     /// block on the plugin entry; its intrinsic `body_requirement()` is (and
     /// must stay) `None` because the guest's exported hooks are only known after
     /// module load, not from the plugin's own config. So `Wasm` accepts a
-    /// `body:` block at the request stage only (it has no response buffer mode).
+    /// `body:` block only at the request stage with request hooks enabled.
     /// Every other plugin gates solely on its intrinsic declaration.
     pub fn accepts_body(&self, stage: BodyStage) -> bool {
-        (matches!(self, EdgionPlugin::Wasm(_)) && stage == BodyStage::Request) || self.body_requirement(stage).is_some()
+        (matches!(self, EdgionPlugin::Wasm(config) if config.request_hooks) && stage == BodyStage::Request)
+            || self.body_requirement(stage).is_some()
     }
 
     /// Shared Controller/Gateway validation for bounded structured consumers.

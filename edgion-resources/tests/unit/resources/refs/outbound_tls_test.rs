@@ -244,7 +244,7 @@ fn missing_optional_tls_fetch_evaluator_or_connection_has_no_local_loan() {
 }
 
 #[test]
-fn wasm_supported_response_stages_keep_their_fetch_tls_loan() {
+fn wasm_standalone_response_stages_have_no_fetch_tls_loan() {
     use crate::resources::refs::plugin_fields::PreparedPluginReferences;
     for stage in ["upstreamResponseFilterPlugins", "upstreamResponseBodyFilterPlugins"] {
         let owner = plugin("Wasm", stage, true, tls());
@@ -255,7 +255,7 @@ fn wasm_supported_response_stages_keep_their_fetch_tls_loan() {
         } else {
             binding.response_body_filter_entries().next().unwrap()
         };
-        assert_pairs(entry.outbound_tls().unwrap().unwrap(), "EdgionPlugins");
+        assert!(entry.outbound_tls().unwrap().is_none());
     }
 }
 

@@ -3,7 +3,7 @@
 > **请求生命周期更新**：请求条目现在固定一个 VM、HTTP context 和模块代次直到请求终结。
 > 在 `requestPlugins` 的配置中设置 `response: {headers: true, body: true, trailers: true}`
 > 可让响应伴随钩子复用该上下文；三个开关默认均为 false。
-> 独立同步响应条目仍按钩子创建隔离上下文。所有插件和模块代次共享进程实例上限
+> 仅观察响应时，设置 `requestHooks: false` 并至少启用一个响应钩子。请求阶段只登记命中条目，不读取请求体，也不执行 guest 请求钩子。最终上游响应头到达时才创建上下文，后续响应块和尾部复用它。所有插件和模块代次共享进程实例上限
 > `gateway.wasm_limits.max_instances`（默认 128），请求、空闲池和定时器持有的 VM 都计入其中。
 > 长 SSE 会独占实例直到请求终结。单个繁忙插件可用完剩余名额，新实例申请失败时立即按 `failOpen` 处理。
 > 定时器现在持有独立持久 VM，成功 tick 间保留 root 字段，但与请求 root 只共享显式 KV。
@@ -16,7 +16,7 @@
 > Profile 检查模块，并使用 `edgion-cli wasm convert-envoy` 将单个 v3 HTTP
 > Wasm Filter 或裸 PluginConfig 严格转换为 `WasmConfig` 片段。参见
 > [CLI 指南](../../../../ops-guide/edgion-cli.md#wasm---本地检查与-envoy-迁移)。
-> 这是迁移助手，不是无缝兼容证明；用户仍须选择 EdgionPlugins stage，响应 body
+> 这是迁移助手，不是无缝兼容证明；用户须在 `requestPlugins` 中选择回调，响应 body
 > 仍保持逐 chunk 流式处理。Edgion 还会把 guest 可见的 `plugin_name` 固定为
 > `Wasm`；即使 Envoy plugin name 为空，转换器也会报告差异 warning。
 
@@ -57,12 +57,13 @@ TinyGo 与 upstream Go 是不同工具链。upstream Go SDK 使用 Go 1.24+ WASI
 
 | proxy-wasm 钩子 | EdgionPlugins 阶段 | 运行时机 |
 |---|---|---|
-| `proxy_on_context_create` / `proxy_on_vm_start` / `proxy_on_configure` | —（实例初始化） | 每个池化实例在服务任何请求之前执行一次 |
-| `proxy_on_request_headers` | `requestPlugins`（`RequestFilter`） | 请求 header 到达、访问后端之前 |
-| `proxy_on_request_body` | `requestPlugins`（`RequestFilter`），与 header 钩子同一条目 | `proxy_on_request_headers` **之后**每请求一次，仅当 guest 模块导出该钩子——见[请求 body 整体缓冲模式](#请求-body-整体缓冲模式) |
+| `proxy_on_context_create` | 创建上下文 | 根上下文和每个打开的 HTTP 上下文各一次 |
+| `proxy_on_vm_start` / `proxy_on_configure` | —（实例初始化） | 每个池化实例在服务任何请求之前执行一次 |
+| `proxy_on_request_headers` | `requestPlugins` 且启用 `requestHooks` | 请求 header 到达、访问后端之前 |
+| `proxy_on_request_body` | `requestPlugins` 且启用 `requestHooks`，与 header 钩子同一条目 | `proxy_on_request_headers` **之后**每请求一次，仅当 guest 模块导出该钩子——见[请求 body 整体缓冲模式](#请求-body-整体缓冲模式) |
 | `proxy_on_http_call_response` | —（callout 回调） | 每个完成的 callout 回调一次：请求阶段发起的在挂起的请求上下文上，`proxy_on_tick` 发起的在 root context 上 |
-| `proxy_on_response_headers` | `upstreamResponseFilterPlugins`（`UpstreamResponseFilter`） | 上游响应 header 到达 |
-| `proxy_on_response_body` | `upstreamResponseBodyFilterPlugins`（`UpstreamResponseBodyFilter`） | 每个上游 body chunk 一次，**只读**（见[响应 body 观测](#响应-body-观测只读)） |
+| `proxy_on_response_headers` | `requestPlugins[].config.response.headers` | 上游响应 header 到达 |
+| `proxy_on_response_body` | `requestPlugins[].config.response.body` | 每个上游 body chunk 一次，**只读**（见[响应 body 观测](#响应-body-观测只读)） |
 | `proxy_on_response_trailers` | 请求条目的 `response.trailers: true` | 同一 HTTP context，只读；真实 trailers 结束流 |
 | `proxy_on_tick` | —（后台） | guest 设定 tick 周期后周期性触发（见[定时器](#shared-data-与定时器)） |
 | `proxy_on_done` / `proxy_on_delete` | —（上下文清理） | 每个请求级上下文结束之后 |
@@ -139,6 +140,8 @@ config:
 | `timeoutMs` | Integer | `100` | 每次钩子调用的墙钟预算（epoch 中断）。范围 `1..=10000`。body chunk 钩子按 `timeoutMs / 10` 执行。 |
 | `instancePoolSize` | Integer | `8` | 每个网关进程中，插件的每个已加载模块代次最多保留多少个空闲实例。范围 `1..=64`。 |
 | `calloutAllowlist` | String 列表 | `[]` | guest 可通过 `proxy_http_call` 访问的 origin（`scheme://host[:port]`）。**空 = 禁用 callout**（dispatch 返回 guest 可观测的宿主错误）。规范化后精确匹配。 |
+| `response` | Object | 全部关闭 | 通过 `headers`、`body`、`trailers` 选择最终上游响应回调。 |
+| `requestHooks` | Boolean | `true` | 执行 HTTP 请求头和请求体钩子；仅响应模式设为 false，并至少启用一个响应钩子。 |
 | `calloutTimeoutMs` | Integer | `5000` | 每个 callout 的 guest 超时上限（guest 传 0 时的生效值）。范围 `1..=10000`。 |
 
 ### Guest 配置字节
@@ -265,7 +268,7 @@ requestPlugins:
 - **寻址**：`upstream` 参数是目标 **origin URL**（`https://auth.internal:8443`），不是 Envoy 的 cluster 名。dispatch 的 header map 里的 `:path`、`:method`、`:authority` 伪头驱动外呼请求（`:authority` 作为 `Host` 发送）。
 - 每次 callout 最多接受 1,024 对请求头，伪头也计入，同名请求头按出现次数计数。数量检查失败时，dispatch 同步返回 `BAD_ARGUMENT`（2），本次 callout 不会入队。
 - **允许列表**：origin 必须（规范化后）精确匹配 `calloutAllowlist` 的某一项。没有允许列表 = 没有 callout。被拒绝的 dispatch 同步返回 `INTERNAL_FAILURE`。
-- **请求 + tick 阶段**：响应头/body 阶段是同步的、无法 await，dispatch 返回 `UNIMPLEMENTED`。`on_tick` 内的 callout 使用所属插件的授权，回调投递到 root context，见[定时器](#shared-data-与定时器)。
+- **请求 + tick 阶段**：响应头/body 阶段发起 dispatch 返回 `UNIMPLEMENTED`。`on_tick` 内的 callout 使用所属插件的授权，回调投递到 root context，见[定时器](#shared-data-与定时器)。
 请求头 callout 要求返回 Action::Pause，且目标 origin 已由 calloutAllowlist 授权。dispatch 后返回 Continue 会按 failOpen 处理并丢弃实例。body/响应阶段不能 dispatch；tick 使用所属插件的授权。
 - **预算**：每请求（或每 tick）最多 8 次 dispatch、4 轮回调（回调里可以追发 callout）、全进程 64 个并发 callout、单 callout 响应体上限 256KiB。每个 callout 的超时为 `min(guest 超时, calloutTimeoutMs)`。
 - **callout 失败**（连接错误、超时、响应体超限）：回调以 **0 个 header** 触发（proxy-wasm 惯例），guest 自行决定失败行为。宿主绝不因 callout 失败而 trap guest。
@@ -286,18 +289,18 @@ Edgion 支持两种、有意区分开的 wasm body 行为：
 | | 请求 body 整体缓冲模式 | 响应 body 观测 |
 |---|---|---|
 | 钩子 | `proxy_on_request_body` | `proxy_on_response_body` |
-| 所在条目阶段 | `requestPlugins`（与 header 钩子同一条目） | `upstreamResponseBodyFilterPlugins` |
+| 所在条目阶段 | `requestPlugins`（与 header 钩子同一条目） | `requestPlugins` 中启用 `response.body` |
 | `body_size` | **完整 body** 长度 | **当前 chunk** 长度 |
 | `proxy_get_buffer_bytes` 返回 | **完整缓冲 body** | 仅**当前 chunk** |
 | 能否拒绝请求 | ✅（`proxy_send_local_response`） | ❌（响应头已发出） |
 | 能否改写 body | ✅（`proxy_set_buffer_bytes`） | ❌ |
-| 如何选择 | 静态：编译出的 guest 模块导出了 `proxy_on_request_body`；可选的 `body:` 块用于添加执行前 body 策略 | 静态：guest 模块是否导出 `proxy_on_response_body` |
+| 如何选择 | 静态：编译出的 guest 模块导出了 `proxy_on_request_body`；可选的 `body:` 块用于添加执行前 body 策略 | 启用 `response.body` 且 guest 模块导出 `proxy_on_response_body` |
 
-**这是对 proxy-wasm spec 的有意偏离。** spec 把缓冲建模为 guest 在运行时逐 chunk 做的*动态*决策（`if !end_of_stream { Action::Pause }` 告诉宿主继续缓冲；`Action::Continue` 告诉宿主继续流式转发）。Envoy 的实现方式是把 `Pause` 映射成 `StopIterationAndBuffer`，由它的 filter manager 持有缓冲区。Edgion 在两侧都做不到这一点——响应 body filter 是**同步**、body 不可变的直接传递（入参 `&Option<Bytes>`，返回 `Option<Duration>`；无法扣留或累积某个 chunk），而且"这个插件是否拿到完整 body"必须在任何钩子运行之前、模块加载时就决定一次。所以 Edgion 只在**一次、静态**地选择模式：依据编译出的 guest 模块导出了哪个钩子、以及运营者把它挂在哪个阶段——而不是依据 guest 每次请求返回的 `Action` 值。
+是否捕获完整请求体取决于请求钩子导出和条目策略。响应体每次只交付当前块。回调返回 `Pause` 不能开启完整响应体缓冲。
 
 ### 请求 body 整体缓冲模式
 
-Wasm 条目列在 `requestPlugins` 下且 guest 导出了 `proxy_on_request_body` 时，就会进入完整请求体模式。没有 `body:` 块时，`proxy_on_request_headers` 返回 `Continue`（即没有已经拒绝或 trap）之后，网关才会懒捕获完整的请求 body。随后网关调用 `proxy_on_request_body` **恰好一次**：`body_size` 为完整 body 的长度、`end_of_stream = true`，`proxy_get_buffer_bytes(HttpRequestBody, 0, body_size)` 返回完整内容。guest 可以检视完整 body——用于请求体 WAF、敏感信息扫描或签名校验——像在 header 钩子里一样通过 `proxy_send_local_response` 拒绝请求，或通过 `proxy_set_buffer_bytes(HttpRequestBody, start, size, bytes)` 改写请求。
+Wasm 条目列在 `requestPlugins` 下、启用请求钩子且 guest 导出了 `proxy_on_request_body` 时，就会进入完整请求体模式。没有 `body:` 块时，`proxy_on_request_headers` 返回 `Continue`（即没有已经拒绝或 trap）之后，网关才会懒捕获完整的请求 body。随后网关调用 `proxy_on_request_body` **恰好一次**：`body_size` 为完整 body 的长度、`end_of_stream = true`，`proxy_get_buffer_bytes(HttpRequestBody, 0, body_size)` 返回完整内容。guest 可以检视完整 body——用于请求体 WAF、敏感信息扫描或签名校验——像在 header 钩子里一样通过 `proxy_send_local_response` 拒绝请求，或通过 `proxy_set_buffer_bytes(HttpRequestBody, start, size, bytes)` 改写请求。
 
 需要注意的现状与限制：
 
@@ -336,7 +339,7 @@ impl HttpContext for BodyScanner {
 
 ### 响应 body 观测（只读）
 
-把 Wasm 条目列在 `upstreamResponseBodyFilterPlugins` 下，`proxy_on_response_body` 会对每个上游 chunk 触发一次。请求条目也可配置 `response.body: true`，在保留的 HTTP context 中观察 chunk。两种情况下，主上游响应始终保持流式传输，不提供完整响应体缓冲模式（见[剩余限制](#剩余限制)）。
+在 Wasm 条目上设置 `response.body: true`，每个上游响应块都会在同一个 HTTP 上下文中交给插件，主响应保持流式传输。
 
 > ### ⚠️ 按 chunk 而非整体——移植 guest 前必读
 >
@@ -347,14 +350,14 @@ impl HttpContext for BodyScanner {
 > if !end_of_stream { return Action::Pause; }             // 期望宿主缓冲
 > let body = self.get_http_response_body(0, body_size)?;  // 以为拿到完整 body
 > ```
-> ——**只会看到最后一个 chunk**。对 WAF 或敏感数据扫描器来说这是**静默漏检**。因此每次无法兑现 `Pause` 时，宿主都会递增 `edgion_wasm_body_pause_unsupported_total{module}`。该有界指标是每 chunk 数据面路径上的唯一信号；不会再按模块输出 WARN。**请对该指标配告警**——它能可靠表明线上某个 guest 期望完整 body 缓冲。完整 body 模式只在*请求*侧可用，由导出的 `proxy_on_request_body` 钩子选择；可选的 `body:` 块用于添加策略。主上游响应始终仅支持流式处理。
+> 若插件在非末尾块返回 `Pause`，Gateway 会递增 `edgion_wasm_body_pause_unsupported_total{module}`，记录请求诊断并停止该绑定的后续观测。响应继续转发。
 
 在每 chunk 模型下正确的用法：
 
-- 请求伴随回调可在同一 guest 对象中保留有界增量状态，例如摘要或字节计数，不能无界累积完整响应。独立 body-filter 条目按 hook 创建上下文，不保证请求状态连续；共享计数器属于插件代次，不能证明请求隔离。
+- 运行摘要、累计字节数等有界增量状态可放在 HTTP 上下文。即便字节码相同，各条目仍分别持有绑定。
 - **严格只读**：不能改写 body 或短路已开始的响应。附属 body/trailer frame 还拒绝日志和 Pause；有界状态仅用于观察，不能用于响应拦截。
 - 每个 chunk 在缩减的 CPU 预算（`timeoutMs / 10`，下限 10ms）下执行，慢 guest 拖不垮长流；body 钩子 trap **绝不断流**（实例被丢弃，流继续，与 `failOpen` 无关）。
-- 未导出 `proxy_on_response_body` 的 guest 在此阶段是零成本 no-op。
+- 当模块未导出 `proxy_on_response_body` 时，宿主跳过 guest 响应体回调。
 
 ## Shared data 与定时器
 
@@ -362,7 +365,7 @@ impl HttpContext for BodyScanner {
 
 `proxy_get_shared_data` / `proxy_set_shared_data` 提供带 proxy-wasm CAS 语义的插件运行时 KV（每 key 单调递增的 CAS 令牌；`set` 携带非零期望 CAS 且不匹配时返回 `CasMismatch`；CAS 0 无条件写；空值删除 key）。
 
-- **作用域：单个网关进程内的一个配置插件实例。** 该实例的池化 VM 和 tick 跨请求共享数据。通用插件层会在同一配置代次中复用同一条目的插件实例；不同条目、不同阶段和重建后的配置代次各自拥有独立 store，即使字节码与配置完全相同。集群级协调使用 `rate_limit_redis`。
+- **作用域：单个网关进程内的一个配置插件实例。** 该实例的池化 VM 和 tick 跨请求共享数据。通用插件层会在同一配置代次中复用同一条目的插件实例；不同条目和重建后的配置代次各自拥有独立 store，即使字节码与配置完全相同。集群级协调使用 `rate_limit_redis`。
 - **授权隔离：** tick 只使用所属插件的 allowlist；其他条目无法读取其 shared data，也不能为它增加可访问地址。
 - 上限：单值 64KiB，每模块总量 4MiB。超限写入返回 `BAD_ARGUMENT`。总量按 key + value 字节**外加每条目约 128B 固定开销**记账（近似真实内存占用），因此海量小 key 场景可用的逻辑空间相应减少——该上限约束的是实际内存，而不只是负载字节。
 - 生命周期：加载代次的最后一个持有者释放后回收，包括尚未结束的请求租约（见[插件运行时生命周期](#插件运行时生命周期)）。插件重建或 OCI 模块刷新从空 store 开始；新旧 store 可以短暂并存。
@@ -394,7 +397,6 @@ impl HttpContext for BodyScanner {
 | `no-resume` | guest 因 callout 挂起，但全部完成后既未恢复也未应答。 | `wasm no-resume:…` |
 | `body read` | 完整请求 body 在允许捕获后读取失败。阶段拒绝和捕获存储失败仍无条件 fail-close。 | `wasm body read:…` |
 | `body mutation` | 发布 guest 最终暂存的请求 body 失败；其 body 与请求 header 操作都不会部分提交。 | `wasm body mutation:…` |
-| `not loaded` | 仅响应阶段：同步钩子用非阻塞缓存查询；模块（异步的）首次加载未完成时触发，同时踢一次后台加载。 | `wasm not loaded:…` |
 
 - **`failOpen: false`**（默认）——请求以 `500` + `wasm plugin error` 短路。
 - **`failOpen: true`**——记录失败，插件链继续。
@@ -420,7 +422,7 @@ trap（或其他故障）的 VM 实例会被**污染**：直接丢弃而不回�
 
 每个配置中的 Wasm 条目拥有自己的加载模块、实例池、shared data 和后台任务。对同一插件实例的引用通过通用插件层共享该运行时。
 
-- **配置替换。** 重建条目会创建新的运行时。不同条目和阶段不共享可变状态，即使来源与配置相同。在途请求可以使用捕获的旧插件代次完成处理。
+- **配置替换。** 重建条目会创建新的运行时。不同条目不共享可变状态，即使来源与配置相同。在途请求可以使用捕获的旧插件代次完成处理。
 - **自动回收。** 最后一个插件持有者释放时，取消预加载、刷新和 tick，释放已发布模块。尚未结束的租约可以继续持有旧模块。没有全局运行时注册表或 60 秒模块回收宽限；`edgion_wasm_module_released_total` 统计已释放的加载代次。
 - **重载代价。** 重建可能重新编译并重置 shared data。进程级引擎和有界 OCI 原始字节缓存继续共享。新旧代次允许短暂交叠，不保证配置替换前后的状态连续。
 - **文件替换。** 覆写 `.wasm` 文件后，所属插件重建并重新加载文件时生效。单纯覆写不会替换已经加载的运行时。
@@ -445,7 +447,7 @@ trap（或其他故障）的 VM 实例会被**污染**：直接丢弃而不回�
 | `edgion_wasm_callout_total` | counter | `result=ok\|error\|denied\|over_limit` | 所属插件授权下的 callout 结果 |
 | `edgion_wasm_modules_loaded` | gauge | | 存活的编译运行时代次数，包括初始化中及旧租约仍持有的代次 |
 | `edgion_wasm_shared_data_bytes` | gauge | `module` | 同一模块标签下所有存活 store 的 shared-data 字节总和，包括同时存活的新旧代及不同配置变体；计入 key、value 和每条目约 128B 开销。4MiB 上限针对单个 store，汇总值可以超过它。最后一个 store 释放后归零，零值序列之后可按配置的空闲超时被淘汰。 |
-| `edgion_wasm_body_pause_unsupported_total` | counter | `module` | **建议配告警。** guest 在**响应 body 观测**钩子里返回了 `Action::Pause`——它想要整体 body 缓冲，而响应侧目前不提供该能力（只有请求侧的[请求 body 整体缓冲模式](#请求-body-整体缓冲模式)提供）——因此它正在静默地只看到当前 chunk |
+| `edgion_wasm_body_pause_unsupported_total` | counter | `module` | guest 在响应体观测时返回 Pause。该绑定停止观测，响应继续转发。 |
 
 trap 风暴表现为 `edgion_wasm_trap_total` 与 `edgion_wasm_instance_discard_total{reason="poisoned"}` 同步上涨。
 
@@ -467,7 +469,7 @@ trap 风暴表现为 `edgion_wasm_trap_total` 与 `edgion_wasm_instance_discard_
 - **无 gRPC callout**（`proxy_dispatch_grpc_call`）：调用即 trap。
 - 请求头 dispatch 必须返回 Pause，否则按 failOpen 处理并丢弃执行实例。body/响应阶段不能 dispatch；tick callout 仍使用插件自身的授权。
 - **无 shared queue、foreign function、guest 自定义 metrics**：调用即 trap。
-- 请求条目及其显式响应伴随钩子共用一个 HTTP context。独立配置的同步响应条目仍逐钩子创建上下文，拥有独立 shared-data store。
+- 每个激活的 Wasm 条目与它的响应钩子共用一个 HTTP 上下文。
 - **`source.oci` v1 限制**：镜像仓库必须提供可公开验证的 TLS 证书（本地测试用的 loopback 仓库可使用明文 HTTP）；不支持镜像仓库镜像（registry mirror）。见[`source.oci`——从 OCI 镜像仓库拉取](#sourceoci从-oci-镜像仓库拉取)。
 
 ## 编写 guest
@@ -550,7 +552,7 @@ impl Context for AuthPlugin {
 
 ### Q：guest 模块在响应阶段不生效？
 
-确认条目列在 `upstreamResponseFilterPlugins`（响应头）或 `upstreamResponseBodyFilterPlugins`（只读 body）下，而不是 `upstreamResponsePlugins`。ExtProc 只在 `requestPlugins` 中配置一次；响应处理由该请求条目持有的内部 companion 执行，并不是可单独配置的异步阶段条目。
+从 `upstreamResponseFilterPlugins` 或 `upstreamResponseBodyFilterPlugins` 迁移仅响应条目时，将条目移至 `requestPlugins`，设置 `requestHooks: false` 并分别开启 `response.headers` 或 `response.body`。依赖独立状态的实例应分别配置。迁移后，条件在请求到达该条目时只判断一次，请复核依赖后续头部或上下文变更的条件。响应头回调移至最终上游异步阶段，多个插件改写同名头时应核对顺序。仅响应条目不能配置请求 `body:` 策略。
 
 ### Q：controller 拒绝了我的 EdgionPlugins 资源？
 
@@ -562,7 +564,7 @@ impl Context for AuthPlugin {
 
 ### Q：两个请求之间能共享状态吗？
 
-能——用 `proxy_{get,set}_shared_data`，同一个配置插件实例的所有池化 VM 在**单个网关进程内**共享。分别配置的条目或阶段不共享这些状态。它不跨网关副本复制；集群级协调仍属于 `rate_limit_redis`。
+能——用 `proxy_{get,set}_shared_data`，同一个配置插件实例的所有池化 VM 在**单个网关进程内**共享。分别配置的条目不共享这些状态。它不跨网关副本复制；集群级协调仍属于 `rate_limit_redis`。
 
 ## 相关链接
 

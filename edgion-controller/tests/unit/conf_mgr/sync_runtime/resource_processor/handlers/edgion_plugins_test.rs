@@ -2005,7 +2005,7 @@ async fn wasm_handler_activity_preserves_auth_and_pull_independently_of_tls() {
                 let ProcessResult::Continue(parsed) = EdgionPluginsHandler::new().parse(ep, &ctx).await else {
                     panic!("unexpected skip")
                 };
-                let active = enabled && stage != "upstreamResponsePlugins";
+                let active = enabled && stage == "requestPlugins";
                 macro_rules! assert_material {
                     ($entries:expr) => {
                         for entry in $entries.iter().flatten() {

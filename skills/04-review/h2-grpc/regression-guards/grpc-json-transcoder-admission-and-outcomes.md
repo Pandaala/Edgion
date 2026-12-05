@@ -21,7 +21,8 @@ Resources owns the exhaustive typed AI conversion-conflict category through
 `EdgionPlugin::is_ai_conversion_owner`; both resource validation and Gateway
 successful request construction use it. The Gateway response-body factory returns
 an explicit unary conflict fact alongside each successful filter, including the
-separate Wasm body construction. Existing EntryBundle cache publication transfers
+Wasm body consumer now published by successful request-entry construction when
+`response.body` is selected. Existing EntryBundle cache publication transfers
 both facts into effective immutable runtime views. Admission getters read those
 facts rather than scanning trait names.
 

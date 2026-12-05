@@ -329,6 +329,52 @@ fn failed_slot_stays_failed_and_does_not_contaminate_a_bypassed_view() {
 }
 
 #[test]
+fn rejected_wasm_never_reserves_its_siblings_alias_before_policy_masking() {
+    for (stage, sibling) in [
+        ("requestPlugins", json!({"type":"RequestHeaderModifier","config":{}})),
+        (
+            "upstreamResponseFilterPlugins",
+            json!({"type":"ResponseHeaderModifier","config":{"set":[]}}),
+        ),
+        (
+            "upstreamResponseBodyFilterPlugins",
+            json!({"type":"BandwidthLimit","config":{"rate":"100kb"}}),
+        ),
+        (
+            "upstreamResponsePlugins",
+            json!({"type":"Dsl","config":{"name":"pass","source":"return next()"}}),
+        ),
+    ] {
+        let mut wasm = json!({"type":"Wasm","alias":"shared","config":{"source":{"file":"unused.wasm"}}});
+        if stage == "requestPlugins" {
+            wasm["config"]["requestHooks"] = json!(false);
+        }
+        let mut sibling = sibling;
+        sibling["alias"] = json!("shared");
+        let source = resource(json!({stage:[wasm,sibling]}));
+        let expected = source.validate_plugins();
+        assert_eq!(expected.len(), 1, "{stage}: {expected:?}");
+        let mut generation = PluginGeneration::new(source);
+        assert_eq!(
+            serde_json::to_value(generation.source()).unwrap()["spec"][stage][1]["alias"],
+            "shared"
+        );
+        let rejected = generation.compile(None);
+        assert!(!rejected.is_activatable);
+        assert_eq!(rejected.preparse_errors, expected, "{stage}");
+        for action in [PolicyActionKind::Block, PolicyActionKind::Bypass] {
+            let masked = generation.compile(Some(&restriction(&["Wasm"], action)));
+            assert!(masked.is_activatable, "{stage}");
+            assert!(
+                masked.preparse_errors.is_empty(),
+                "{stage}: {:?}",
+                masked.preparse_errors
+            );
+        }
+    }
+}
+
+#[test]
 fn aliases_and_original_slots_do_not_change_when_an_earlier_entry_is_bypassed() {
     let mut generation = PluginGeneration::new(resource(json!({"requestPlugins": [
         {"type": "RequestHeaderModifier", "alias": "shared", "config": {}},
@@ -787,8 +833,8 @@ fn transport_facts_follow_policy_views_cache_release_and_retained_generations() 
             true,
         ),
         (
-            "upstreamResponseBodyFilterPlugins",
-            json!({"type":"Wasm","config":{"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"generation-transport-probe"}}}),
+            "requestPlugins",
+            json!({"type":"Wasm","config":{"requestHooks":false,"response":{"body":true},"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"generation-transport-probe"}}}),
             false,
             true,
         ),
@@ -813,7 +859,7 @@ fn transport_facts_follow_policy_views_cache_release_and_retained_generations() 
             let reopened = generation.compile(None);
             assert_eq!(reopened.plugin_runtime.has_ai_conversion_owner(), ai);
             assert_eq!(reopened.plugin_runtime.has_unary_body_consumer(), unary);
-            if ai {
+            if stage == "requestPlugins" {
                 let filter = request_filter(&active, name);
                 assert!(Arc::ptr_eq(&filter, &request_filter(&reopened, name)));
                 let weak = Arc::downgrade(&filter);
@@ -822,7 +868,8 @@ fn transport_facts_follow_policy_views_cache_release_and_retained_generations() 
                 drop(filter);
                 drop(reopened);
                 assert!(weak.upgrade().is_some());
-                assert!(active.plugin_runtime.has_ai_conversion_owner());
+                assert_eq!(active.plugin_runtime.has_ai_conversion_owner(), ai);
+                assert_eq!(active.plugin_runtime.has_unary_body_consumer(), unary);
                 drop(active);
                 assert!(weak.upgrade().is_none());
             } else {

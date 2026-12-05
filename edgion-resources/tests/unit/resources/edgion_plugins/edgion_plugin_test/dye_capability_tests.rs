@@ -34,15 +34,7 @@ fn dependency_dye_capabilities_follow_effective_policy_and_stage() {
             ..Default::default()
         });
         for stage in STAGES {
-            assert_eq!(
-                wasm.dye_capabilities(stage),
-                if matches!(stage, DyeStage::Request | DyeStage::UpstreamResponseFilter) {
-                    &expected[..]
-                } else {
-                    &[]
-                }
-            );
-            for plugin in [&ext, &redis] {
+            for plugin in [&wasm, &ext, &redis] {
                 assert_eq!(
                     plugin.dye_capabilities(stage),
                     if stage == DyeStage::Request { &expected[..] } else { &[] }

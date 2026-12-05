@@ -186,9 +186,8 @@ One more that the compiler does **not** catch:
 For transport admission, classify every new variant explicitly in
 `is_ai_conversion_owner`; resource validation and Gateway successful request
 construction share this category. A supported response-body factory arm must
-return its filter with an explicit unary-response conflict fact. The separate
-managed Wasm body construction does the same; Wasm in other stages does not
-publish that fact. Publish metadata only alongside successful executable insertion,
+return its filter with an explicit unary-response conflict fact. Successful Wasm request-entry construction publishes that fact when
+its attached response body observer is enabled. Publish metadata only alongside successful executable insertion,
 including attached request/response companions, then transfer it through EntryBundle.
 Never infer these facts from trait names, raw config, a Ready/Failed label or an
 ExtensionRef wrapper's stage traits. Disabled/policy-masked entries remain inert,

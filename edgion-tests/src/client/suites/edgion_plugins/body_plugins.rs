@@ -1632,7 +1632,7 @@ impl BodyPluginsTestSuite {
     fn wasm_response_body_hook() -> TestCase {
         TestCase::new(
             "wasm_response_body_hook",
-            "Wasm response-body hook observes a nonempty upstream chunk",
+            "A response-only Wasm observer reports Pause once and forwards every upstream chunk",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
@@ -1647,10 +1647,8 @@ impl BodyPluginsTestSuite {
                             );
                         }
                     };
-                    // This stage owns a separate runtime. A cold body callback
-                    // only schedules asynchronous preload, which can also be in
-                    // the 30s retry backoff after startup preparation contention.
-                    // Observe actual hook progress before measuring one request.
+                    // The response-only entry has its own runtime. Wait for its
+                    // first observed Pause before measuring a fresh request.
                     let ready = tokio::time::timeout(Duration::from_secs(45), async {
                         loop {
                             let response = ctx
@@ -1660,6 +1658,11 @@ impl BodyPluginsTestSuite {
                                 .send()
                                 .await
                                 .map_err(|error| format!("Wasm warmup failed: {error}"))?;
+                            // A retained cold-load failure may return 500 until its retry window.
+                            if response.status().as_u16() == 500 {
+                                sleep(Duration::from_millis(200)).await;
+                                continue;
+                            }
                             if response.status().as_u16() != 200 {
                                 return Err(format!("Wasm warmup expected 200, got {}", response.status()));
                             }
@@ -1695,17 +1698,17 @@ impl BodyPluginsTestSuite {
                     };
                     let response = ctx
                         .http_client
-                        .get(&url)
+                        .get(format!("{}/stream-trickle/wasm-pause/3/100", ctx.http_url()))
                         .header("host", "wasm-body.example.com")
                         .send()
                         .await;
                     match response {
                         Ok(response) if response.status().as_u16() == 200 => match response.bytes().await {
-                            Ok(body) if !body.is_empty() => {}
-                            Ok(_) => {
+                            Ok(body) if body == "trickle-chunk-0;trickle-chunk-1;trickle-chunk-2;" => {}
+                            Ok(body) => {
                                 return TestResult::failed(
                                     start.elapsed(),
-                                    "Upstream response body was empty".to_string(),
+                                    format!("Unexpected streamed body after Wasm Pause: {body:?}"),
                                 )
                             }
                             Err(error) => {
@@ -1726,14 +1729,12 @@ impl BodyPluginsTestSuite {
                     match ctx.metrics_client().fetch_raw_metrics().await {
                         Ok(raw) => {
                             let after = crate::metrics_helper::counter_value(&raw, metric, &[]);
-                            if after > before {
+                            if after - before == 1.0 {
                                 TestResult::passed(start.elapsed())
                             } else {
                                 TestResult::failed(
                                     start.elapsed(),
-                                    format!(
-                                        "Response body hook metric did not increase: before={before}, after={after}"
-                                    ),
+                                    format!("Expected one Wasm Pause for three chunks: before={before}, after={after}"),
                                 )
                             }
                         }

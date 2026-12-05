@@ -19,8 +19,8 @@ or register a dependency. Custom core defaults and the approved `core` alias
 apply only through the owning field contract, before exact ReferenceGrant checks.
 
 All four stage lists clear previous or externally supplied resolved material.
-Only enabled entries in supported Wasm stages acquire material or report reference
-errors. The final upstream-response stage does not support Wasm. Disabled fetch
+Only enabled Wasm entries under `requestPlugins` acquire material or report
+reference errors. This includes entries configured for response-only observation. Disabled fetch
 TLS suppresses CA/client acquisition independently of fetch auth and OCI pull.
 
 ## Status and material parity

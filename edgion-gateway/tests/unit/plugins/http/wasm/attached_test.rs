@@ -94,6 +94,110 @@ async fn start(plugin: &Arc<WasmPlugin>, session: &mut MockPluginSession) {
 }
 
 #[tokio::test]
+async fn response_only_entries_keep_separate_stream_contexts_without_request_callbacks() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "plugins::http::wasm::attached::tests",
+        "response_only_entries_keep_separate_stream_contexts_without_request_callbacks",
+        "EDGION_WASM_RESPONSE_ONLY_CHILD",
+        "response_only_entries_keep_separate_stream_contexts_without_request_callbacks",
+        || async {
+            let guest = wat::parse_str(
+                r#"(module
+                (memory (export "memory") 1)
+                (global $id (mut i32) (i32.const 0))
+                (global $bytes (mut i32) (i32.const 0))
+                (global $ended (mut i32) (i32.const 0))
+                (global $chunks (mut i32) (i32.const 0))
+                (func (export "proxy_on_context_create") (param $id i32) (param i32)
+                    (global.set $id (local.get $id))
+                    (global.set $ended (i32.const 0))
+                    (global.set $chunks (i32.const 0))
+                    (global.set $bytes (i32.const 0)))
+                (func (export "proxy_on_request_headers") (param i32 i32 i32) (result i32) unreachable)
+                (func (export "proxy_on_request_body") (param i32 i32 i32) (result i32) unreachable)
+                (func (export "proxy_on_response_body") (param $id i32) (param $size i32) (param $eos i32) (result i32)
+                    (if (i32.ne (local.get $id) (global.get $id)) (then unreachable))
+                    (if (global.get $ended) (then unreachable))
+                    (global.set $ended (local.get $eos))
+                    (global.set $chunks (i32.add (global.get $chunks) (i32.const 1)))
+                    (global.set $bytes (i32.add (global.get $bytes) (local.get $size)))
+                    i32.const 0)
+                (func (export "proxy_on_done") (param i32) (result i32)
+                    (i32.and (global.get $ended)
+                        (i32.or (i32.and (i32.eq (global.get $chunks) (i32.const 1))
+                                         (i32.eqz (global.get $bytes)))
+                                (i32.and (i32.eq (global.get $chunks) (i32.const 2))
+                                         (i32.eq (global.get $bytes) (i32.const 8)))))))"#,
+            )
+            .unwrap();
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), guest).unwrap();
+            let mut config = WasmConfig::default();
+            config.source.file = Some(file.path().to_string_lossy().into_owned());
+            config.request_hooks = false;
+            config.response.body = true;
+            let entries = [
+                Arc::new(super::super::plugin::tests::actual_plugin(&config)),
+                Arc::new(super::super::plugin::tests::actual_plugin(&config)),
+            ];
+            let (mut request, state) = session("unused", false);
+            let mut log = PluginLog::new("Wasm");
+            for plugin in &entries {
+                let module = plugin.runtime.get_or_load().await.unwrap();
+                assert_eq!(
+                    RequestFilter::run_request(plugin, &mut request, &mut log).await,
+                    PluginRunningResult::GoodNext
+                );
+                assert_eq!(module.pool_len(), 1, "pending binding took a VM");
+            }
+            for plugin in &entries {
+                for _ in 0..2 {
+                    assert_eq!(
+                        plugin.run_upstream_response(&mut request, &mut log).await,
+                        PluginRunningResult::GoodNext
+                    );
+                }
+            }
+            let mut observers = std::mem::take(&mut *state.body.lock());
+            assert_eq!(observers.len(), entries.len(), "one observer per matched entry");
+            let mut sink = ResponseBodySink::new();
+            for (data, eos) in [(b"abc".as_slice(), false), (b"defgh".as_slice(), true)] {
+                for observer in &mut observers {
+                    observer
+                        .on_chunk(
+                            &mut Some(Bytes::from_static(data)),
+                            eos,
+                            ResponseStreamKind::None,
+                            &mut sink,
+                            &mut request,
+                        )
+                        .await;
+                }
+            }
+            assert!(
+                state.owners.lock().finish(),
+                "each context must close with exactly eight bytes"
+            );
+            // Only a delivered headers hook can consume header EOS. A body-only
+            // subscriber can still observe the driver's terminal empty event once.
+            let (mut empty, state) = session("unused", true);
+            start(&entries[0], &mut empty).await;
+            let mut observer = state.body.lock().pop().unwrap();
+            for _ in 0..2 {
+                observer
+                    .on_chunk(&mut None, true, ResponseStreamKind::None, &mut sink, &mut empty)
+                    .await;
+            }
+            assert!(
+                state.owners.lock().finish(),
+                "empty body must see one terminal callback"
+            );
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn sdk_fields_survive_interleaved_requests_chunks_trailers_and_generation_retirement() {
     crate::test_subprocess::assert_in_subprocess_async(
         "plugins::http::wasm::attached::tests",

@@ -262,9 +262,12 @@ metadata:
   name: grpc-wasm-body
   namespace: edgion-default
 spec:
-  upstreamResponseBodyFilterPlugins:
+  requestPlugins:
   - type: Wasm
     config:
+      requestHooks: false
+      response:
+        body: true
       source:
         file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
       pluginConfig:

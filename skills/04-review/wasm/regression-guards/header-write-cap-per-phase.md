@@ -65,7 +65,7 @@ growth limits change.
   `proxy_set_header_map_pairs`, and matches the callout response header bound in
   `validate_response_headers` and the attached trailer admission. Only the
   request-headers, request-body, and response-headers phases apply writes (the
-  standalone response-body filter's ops are dropped; response-body observers, trailers,
+  response-body observers, trailers,
   and `finish` are read-only; tick ops are never applied). `finish_callback` applies
   queued ops and then local-response headers. Any of the three phases may write either
   map (the map id is not phase-gated, and the response-phase session adapter still

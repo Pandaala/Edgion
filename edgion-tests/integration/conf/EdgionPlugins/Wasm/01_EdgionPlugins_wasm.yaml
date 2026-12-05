@@ -17,15 +17,22 @@ spec:
   requestPlugins:
     - type: Wasm
       enable: true
+      conditions:
+        skip:
+          allOf:
+            - type: keyExist
+              key: { type: header, name: x-test-response-only }
       config:
         source:
           file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
         failOpen: false
         timeoutMs: 500
-  upstreamResponseFilterPlugins:
     - type: Wasm
       enable: true
       config:
+        requestHooks: false
+        response:
+          headers: true
         source:
           file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
         failOpen: false

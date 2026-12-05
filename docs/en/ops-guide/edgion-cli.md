@@ -118,8 +118,8 @@ JSON/YAML reports retain the original values.
 `typed_config`, or one bare `envoy.extensions.wasm.v3.PluginConfig`. It does not
 walk a bootstrap, listener, or filter chain. Generated stdout is a `WasmConfig`
 fragment suitable for an EdgionPlugins entry's `config` field; the converter
-does not guess a resource namespace or plugin stage. Choose the Edgion stage
-explicitly.
+leaves the namespace to the operator. Install under `requestPlugins` and select
+`requestHooks` and `response` according to the callbacks the module needs.
 
 Conversion is strict and has no lossy override. Unsupported runtime, context
 identity, a non-empty Envoy plugin name, environment/capability injection, cluster-based remote fetch,

@@ -132,14 +132,14 @@ spec:
         source:
           oci:
             image: localhost:5000/wasm/header-demo:1.0.0
-        pluginConfig:
-          json: {}
         failOpen: false
         timeoutMs: 500
-  upstreamResponseFilterPlugins:
     - type: Wasm
       enable: true
       config:
+        requestHooks: false
+        response:
+          headers: true
         source:
           oci:
             image: localhost:5000/wasm/header-demo:1.0.0
@@ -164,14 +164,14 @@ spec:
         source:
           oci:
             image: "localhost:5000/wasm/header-demo@sha256:<manifest-digest-from-step-2>"
-        pluginConfig:
-          json: {}
         failOpen: false
         timeoutMs: 500
-  upstreamResponseFilterPlugins:
     - type: Wasm
       enable: true
       config:
+        requestHooks: false
+        response:
+          headers: true
         source:
           oci:
             image: "localhost:5000/wasm/header-demo@sha256:<manifest-digest-from-step-2>"
@@ -202,7 +202,7 @@ The response headers must include:
 x-wasm-resp: yes
 ```
 
-(added by the `upstreamResponseFilterPlugins` entry). Confirming
+(added by the response-only Wasm entry). Confirming
 `x-wasm-added: yes` needs a backend that echoes what it received: the
 request-phase plugin adds that header to the request *before* it reaches the
 backend, so it never appears in the client-visible response unless the
@@ -339,8 +339,6 @@ spec:
             image: localhost:5001/wasm/header-demo:1.0.0
             pullSecretRef:
               name: wasm-oci-pull-creds
-        pluginConfig:
-          json: {}
         failOpen: false
         timeoutMs: 500
 ```

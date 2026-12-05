@@ -265,8 +265,11 @@ pub struct WasmConfig {
     #[serde(default = "default_pool_size")]
     pub instance_pool_size: usize,
 
-    /// Explicit response companions for a request-stage entry. These callbacks
-    /// share its HTTP context. Separate response-stage entries remain isolated.
+    /// Run the guest's HTTP request callbacks, including body capture when selected.
+    #[serde(default = "super::super::entry::default_true")]
+    pub request_hooks: bool,
+
+    /// Response callbacks for this entry share one HTTP context for the stream.
     #[serde(default)]
     pub response: WasmResponseHooks,
 
@@ -526,6 +529,7 @@ impl Default for WasmConfig {
             fail_open: false,
             timeout_ms: default_timeout_ms(),
             instance_pool_size: default_pool_size(),
+            request_hooks: true,
             response: WasmResponseHooks::default(),
             callout_allowlist: Vec::new(),
             callout_timeout_ms: default_callout_timeout_ms(),
@@ -546,6 +550,9 @@ pub const INLINE_WARN_DECODED_BYTES: usize = 512 * 1024;
 
 impl WasmConfig {
     pub fn validate(&self) -> Result<(), String> {
+        if !self.request_hooks && !self.response.enabled() {
+            return Err("requestHooks: false requires response.headers, response.body or response.trailers".into());
+        }
         let set = [
             self.source.file.is_some(),
             self.source.inline.is_some(),

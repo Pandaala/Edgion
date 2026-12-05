@@ -176,9 +176,9 @@ catalog origin count rise from one to two with the prior binary and remain at
 one after the fix. After switching the products route to v2, it released an
 outstanding v1 response, waited for terminal logging, then observed a fresh v2
 response and a v2 hit for the same path. Re-evaluate this correction if rule compilation,
-cache keys, origin proofs or publication inputs change. Measurement of
-[remaining publication work](../../../../tasks/todo/plugin-publisher-incremental-composition.md)
-is tracked separately.
+cache keys, origin proofs or publication inputs change. The
+[publication lifetime contract](../../plugin-runtime/regression-guards/scoped-policy-runtime-publication.md#route-and-request-publication-lifetime)
+describes the cost of composing route-family updates.
 
 Publisher retirement atomically clears visibility and fences pending writers.
 Install the replacement publication and release its writer lock before reclaiming

@@ -5,7 +5,7 @@
 > converts one v3 HTTP Wasm filter or bare PluginConfig into a `WasmConfig`
 > fragment. See the [CLI guide](../../../../ops-guide/edgion-cli.md#wasm---local-inspection-and-envoy-migration).
 > This is a migration assistant, not seamless-compatibility proof. You must
-> choose the EdgionPlugins stage, and response-body processing remains
+> configure the converted entry under `requestPlugins` and select its hooks, and response-body processing remains
 > per-chunk streaming. Edgion also fixes the guest-visible `plugin_name` to
 > `Wasm`; the converter warns even when Envoy's plugin name is empty.
 
@@ -34,8 +34,14 @@ requestPlugins:
 ```
 
 All three response flags default to false and are valid only on `requestPlugins`.
-One request retains the exact loaded generation, exclusive VM, and HTTP context
-from request headers through final cleanup. Request body and opted-in response
+With the default `requestHooks: true`, each matched entry opens its HTTP context
+at request headers. For a response-only plugin, set `requestHooks: false` and
+enable at least one response flag. The request then only registers the matching
+entry. At final upstream headers the gateway opens one context, including for
+body-only or trailer-only subscriptions. This entry never invokes guest request
+headers or body hooks and does not capture the request body. A local reply
+without an upstream response needs no VM lease for this entry.
+Once open, the binding retains its loaded generation and exclusive VM through cleanup. Request body and opted-in response
 hooks see the same guest object; overlapping requests have different instances.
 A request admits at most 64 bindings and one binding per constructed entry;
 a repeated installation uses the configured failure mode.
@@ -83,12 +89,13 @@ capabilities explicitly.
 
 | proxy-wasm hook | EdgionPlugins stage | When it runs |
 |---|---|---|
-| `proxy_on_context_create` / `proxy_on_vm_start` / `proxy_on_configure` | — (instance init) | Once per pooled instance, before any request is served |
-| `proxy_on_request_headers` | `requestPlugins` (`RequestFilter`) | Request headers received, before the backend is contacted |
-| `proxy_on_request_body` | `requestPlugins` (`RequestFilter`), same entry as headers | Once per request, **after** `proxy_on_request_headers`, only if the guest module exports this hook — see [Request-body buffer mode](#request-body-buffer-mode) |
+| `proxy_on_context_create` | Instance or stream context creation | Once for the root context and once per opened HTTP context |
+| `proxy_on_vm_start` / `proxy_on_configure` | — (instance init) | Once per pooled instance, before any request is served |
+| `proxy_on_request_headers` | `requestPlugins` with `requestHooks: true` | Request headers received, before the backend is contacted |
+| `proxy_on_request_body` | `requestPlugins` with `requestHooks: true`, same entry as headers | Once per request, **after** `proxy_on_request_headers`, only if the guest module exports this hook — see [Request-body buffer mode](#request-body-buffer-mode) |
 | `proxy_on_http_call_response` | — (callout callback) | Once per completed callout: on the paused request context for callouts dispatched from `proxy_on_request_headers`, or on the root context for callouts dispatched from `proxy_on_tick` |
-| `proxy_on_response_headers` | Explicit request `response.headers`, or standalone `upstreamResponseFilterPlugins` | Final upstream response headers |
-| `proxy_on_response_body` | Explicit request `response.body`, or standalone `upstreamResponseBodyFilterPlugins` | Once per upstream body chunk, **read-only** (see [Response-body observation](#response-body-observation-read-only)) |
+| `proxy_on_response_headers` | `requestPlugins[].config.response.headers` | Final upstream response headers |
+| `proxy_on_response_body` | `requestPlugins[].config.response.body` | Once per upstream body chunk, **read-only** (see [Response-body observation](#response-body-observation-read-only)) |
 | `proxy_on_response_trailers` | Explicit request `response.trailers` | Real upstream trailers, read-only; bounded to 64KiB and 1024 pairs |
 | `proxy_on_tick` | — (background) | Periodically, once the guest set a tick period (see [Timers](#shared-data-and-timers)) |
 | `proxy_on_done` / `proxy_on_delete` | — (per-context cleanup) | After each per-request context finishes |
@@ -167,7 +174,8 @@ config:
 | `failOpen` | Boolean | `false` | Governs behavior on load failure / trap / timeout / Body access failure / callout no-resume — see [Failure semantics](#failure-semantics). |
 | `timeoutMs` | Integer | `100` | Per-hook wall-clock budget in milliseconds (epoch interruption). Range `1..=10000`. Body-chunk hooks run at `timeoutMs / 10`. |
 | `instancePoolSize` | Integer | `8` | Maximum idle instances retained by each loaded plugin generation per gateway process. Range `1..=64`. |
-| `response` | Object | All false | Request-only `{headers, body, trailers}` companion selection, sharing one HTTP context. |
+| `requestHooks` | Boolean | `true` | Invoke HTTP request headers and any exported request-body hook. Set to false for response-only execution. |
+| `response` | Object | All false | `{headers, body, trailers}` companion selection, sharing one HTTP context. |
 | `calloutAllowlist` | String list | `[]` | Origins (`scheme://host[:port]`) the guest may target with `proxy_http_call`. **Empty = callouts disabled** (dispatch fails with a host error the guest can observe). Exact-origin match after normalization. |
 | `calloutTimeoutMs` | Integer | `5000` | Upper bound on each callout's guest-supplied timeout (also the effective timeout when the guest passes 0). Range `1..=10000`. |
 
@@ -306,7 +314,7 @@ Semantics and guardrails:
 - **Addressing**: the `upstream` parameter is the target **origin URL** (`https://auth.internal:8443`), not an Envoy cluster name. The `:path`, `:method`, and `:authority` pseudo headers from the dispatched header map drive the outbound request (`:authority` is sent as `Host`).
 - Each callout accepts up to 1,024 request header pairs, including pseudo-headers. Each occurrence of a repeated name counts. If the count check fails, dispatch returns `BAD_ARGUMENT` (2) synchronously and queues no callout.
 - **Allowlist**: the origin must exactly match an entry in `calloutAllowlist` (after normalization). No allowlist = no callouts. A denied dispatch returns `INTERNAL_FAILURE` from `proxy_http_call` synchronously.
-- **Request and tick phases**: the response-headers/body stages are synchronous and cannot await; dispatch there returns `UNIMPLEMENTED`. Callouts from `on_tick` use the owning plugin's authorization and root-context callbacks — see [Timers](#shared-data-and-timers).
+- **Request and tick phases**: guest HTTP dispatch from response-header/body hooks returns `UNIMPLEMENTED`. Callouts from `on_tick` use the owning plugin's authorization and root-context callbacks — see [Timers](#shared-data-and-timers).
 - **Pause required**: request-header dispatch followed by Continue applies `failOpen` and discards the execution (`callout requires pause`). Tick callouts have no Pause action and are delivered after the hook returns.
 - **Budgets**: at most 8 dispatches per request (or per tick), 4 callback rounds (a callback may dispatch follow-ups), 64 concurrent callouts process-wide, 256KiB response-body cap per callout. Each callout's timeout is `min(guest_timeout, calloutTimeoutMs)`.
 - **Callout failure** (connect error, timeout, oversized body): the callback fires with **0 headers** — the proxy-wasm convention — and the guest decides its own fail behavior. The host never traps the guest for a failed callout.
@@ -327,18 +335,18 @@ Edgion supports two, deliberately different, wasm body behaviors:
 | | Request-body buffer mode | Response-body observation |
 |---|---|---|
 | Hook | `proxy_on_request_body` | `proxy_on_response_body` |
-| Entry stage | `requestPlugins` (same entry as the headers hook) | `upstreamResponseBodyFilterPlugins` |
+| Entry stage | `requestPlugins` (same entry as the headers hook) | `requestPlugins` with `response.body: true` |
 | `body_size` | **Whole body** length | **Current chunk's** length |
 | `proxy_get_buffer_bytes` returns | The **whole buffered body** | Only the **current chunk** |
 | Can deny the request? | ✅ (`proxy_send_local_response`) | ❌ (headers already sent) |
 | Can modify the body? | ✅ (`proxy_set_buffer_bytes`) | ❌ |
-| How selected | Static: the compiled guest module exports `proxy_on_request_body`; an optional `body:` block adds pre-execution body policy | Static: whether the guest module exports `proxy_on_response_body` |
+| How selected | Static: the compiled guest module exports `proxy_on_request_body`; an optional `body:` block adds pre-execution body policy | Enable `response.body` and export `proxy_on_response_body` |
 
-**This is a deliberate deviation from the proxy-wasm spec.** The spec models buffering as a *dynamic*, per-chunk decision the guest makes at runtime (`if !end_of_stream { Action::Pause }` tells the host to keep buffering; `Action::Continue` tells it to stream). Envoy implements this by mapping `Pause` onto `StopIterationAndBuffer` and letting its filter manager own the buffer. Edgion cannot do that on either side — the response-body filter is a **synchronous**, immutable-body hand-off (`&Option<Bytes>` in, `Option<Duration>` out; no way to withhold or accumulate a chunk), and the decision of "does this plugin get the whole body" has to be made before any hook runs, once per module load. So Edgion selects the mode **once, statically**, from which hook the guest module exports and which stage the operator wired it at — not from the guest's per-request `Action` return value.
+Request-body capture is selected by the request hook export and entry policy. Response-body observation delivers the current chunk only. Returning `Pause` cannot select whole-body buffering.
 
 ### Request-body buffer mode
 
-A Wasm entry gets whole-request-body mode when it is listed under `requestPlugins` and its guest exports `proxy_on_request_body`. Without a `body:` block, capture happens lazily after `proxy_on_request_headers` returns `Continue` (that is, it did not already deny or trap). The gateway then invokes `proxy_on_request_body` exactly **once** with `body_size` = the full body length, `end_of_stream = true`, and `proxy_get_buffer_bytes(HttpRequestBody, 0, body_size)` returning the whole thing. The guest can inspect the full body — for a request-body WAF, secret scanner, or signature check — deny the request via `proxy_send_local_response`, or rewrite it with `proxy_set_buffer_bytes(HttpRequestBody, start, size, bytes)`.
+A Wasm entry gets whole-request-body mode when it is listed under `requestPlugins` with request hooks enabled and its guest exports `proxy_on_request_body`. Without a `body:` block, capture happens lazily after `proxy_on_request_headers` returns `Continue` (that is, it did not already deny or trap). The gateway then invokes `proxy_on_request_body` exactly **once** with `body_size` = the full body length, `end_of_stream = true`, and `proxy_get_buffer_bytes(HttpRequestBody, 0, body_size)` returning the whole thing. The guest can inspect the full body — for a request-body WAF, secret scanner, or signature check — deny the request via `proxy_send_local_response`, or rewrite it with `proxy_set_buffer_bytes(HttpRequestBody, start, size, bytes)`.
 
 Notes and current limits:
 
@@ -377,7 +385,7 @@ impl HttpContext for BodyScanner {
 
 ### Response-body observation (read-only)
 
-Listing a Wasm entry under `upstreamResponseBodyFilterPlugins` invokes `proxy_on_response_body` once per upstream chunk. Request entries can also select `response.body: true` to observe chunks using their retained HTTP context. In both cases, the main upstream response remains streaming and has no whole-response buffer mode (see [Remaining limitations](#remaining-limitations)).
+Enable `response.body: true` on the Wasm entry. Each upstream chunk is delivered on the same HTTP context. The response streams without whole-response buffering.
 
 > ### ⚠️ Per-chunk, not whole-body — read before porting a guest
 >
@@ -388,14 +396,14 @@ Listing a Wasm entry under `upstreamResponseBodyFilterPlugins` invokes `proxy_on
 > if !end_of_stream { return Action::Pause; }       // expects the host to buffer
 > let body = self.get_http_response_body(0, body_size)?;  // expects the WHOLE body
 > ```
-> — would observe **only the last chunk**. For a WAF or secret scanner that is a silent false negative. The host therefore increments `edgion_wasm_body_pause_unsupported_total{module}` whenever `Pause` cannot be honored. This bounded metric is the only signal on the per-chunk data-plane path; no per-module WARN is emitted. **Alert on that counter** — it reliably indicates that a deployed guest expects whole-body buffering. Whole-body mode is available only on the *request* side and is selected by an exported `proxy_on_request_body` hook; an optional `body:` block adds policy. The main upstream response remains streaming-only.
+> A guest returning `Pause` on a nonterminal chunk loses the rest of its observations. The gateway counts the unsupported action in `edgion_wasm_body_pause_unsupported_total{module}`, records a request diagnostic, disables this binding and continues forwarding the response.
 
 Working within the per-chunk model:
 
-- Attached callbacks may retain bounded incremental state in the request guest object (for example a running digest or byte count), never an unbounded full response. Standalone body-filter entries use independent per-hook contexts and provide no request-state continuity. Shared counters are plugin-generation state, not a substitute for per-request isolation.
+- Keep bounded incremental state such as a running digest in the HTTP context. Each configured entry has its own binding, including entries using identical bytecode.
 - **Strictly read-only**: body callbacks cannot modify bytes or short-circuit an already-started response. Attached body/trailer frames also reject logging and Pause; use bounded state for observation, not response enforcement.
 - Each chunk runs under a reduced CPU budget (`timeoutMs / 10`, floor 10ms) so a slow guest cannot stall a long stream; a trap in the body hook **never interrupts the stream** (the instance is discarded and streaming continues, regardless of `failOpen`).
-- A guest that does not export `proxy_on_response_body` is a free no-op at this stage.
+- An absent response-body export performs no guest body callback.
 
 ## Shared data and timers
 
@@ -403,7 +411,7 @@ Working within the per-chunk model:
 
 `proxy_get_shared_data` / `proxy_set_shared_data` back a plugin-runtime KV store with proxy-wasm CAS semantics (per-key monotonically increasing CAS token; `set` with a nonzero expected CAS fails with `CasMismatch` on mismatch; CAS 0 writes unconditionally; a null value deletes the key).
 
-- **Scope: one configured plugin instance in one gateway process.** Its pooled VMs and tick share the store across requests. The common plugin layer reuses the same instance across references to the same entry in a configuration generation. Separate entries, separate stages, and rebuilt generations have independent stores, even when bytecode and configuration are identical. For cluster-wide coordination use `rate_limit_redis`.
+- **Scope: one configured plugin instance in one gateway process.** Its pooled VMs and tick share the store across requests. The common plugin layer reuses the same instance across references to the same entry in a configuration generation. Separate entries and rebuilt generations have independent stores, even when bytecode and configuration are identical. For cluster-wide coordination use `rate_limit_redis`.
 - **Authorization isolation:** a tick uses only its owning plugin's allowlist. Other entries cannot read its shared data or grant it additional origins.
 - Limits: 64KiB per value, 4MiB total per module. An oversized write returns `BAD_ARGUMENT`. The total is accounted as key + value bytes **plus a fixed ~128B per-entry overhead** (approximating real memory cost), so workloads with many tiny keys get proportionally less logical space — the cap bounds actual memory, not just payload bytes.
 - Lifecycle: freed after the last holder of the loaded generation releases it, including outstanding request leases (see [Plugin runtime lifecycle](#plugin-runtime-lifecycle)). A rebuilt plugin or refreshed OCI module starts with an empty store; old and new stores may briefly coexist.
@@ -448,7 +456,6 @@ Pre-commit failure decisions:
 | `no-resume` | The guest paused on callouts but neither resumed nor answered after all of them completed. | `wasm no-resume:…` |
 | `body read` | The complete request Body could not be read after capture was admitted. A stage refusal and a capture storage failure remain unconditionally fail-close. | `wasm body read:…` |
 | `body mutation` | Publishing the guest's final staged request Body failed. Neither its Body nor its request-header operations are partially committed. | `wasm body mutation:…` |
-| `not loaded` | Response-phase only: the sync hook uses a non-blocking cache lookup; if the module hasn't finished its (async) first load, this fires and a background load is kicked off. | `wasm not loaded:…` |
 
 - **`failOpen: false`** (default) — the request is short-circuited with `500` and body `wasm plugin error`.
 - **`failOpen: true`** — the failure is logged and the plugin chain continues.
@@ -474,7 +481,7 @@ Separately, a **per-phase header-write cap** of **1,024** writes (see [Host call
 
 Each configured Wasm entry owns its loaded module, instance pool, shared data, and background work. References to the same plugin instance share that runtime through the common plugin layer.
 
-- **Configuration replacement.** Rebuilding an entry creates a fresh runtime. Different entries and stages do not share mutable state, even with identical source/configuration. In-flight requests may complete on their captured old plugin generation.
+- **Configuration replacement.** Rebuilding an entry creates a fresh runtime. Different entries do not share mutable state, even with identical source/configuration. In-flight requests may complete on their captured old plugin generation.
 - **Automatic cleanup.** Releasing the last plugin owner cancels preload, refresh, and tick work and drops its published module. Outstanding leases may retain the old module until they finish. There is no global runtime registry or 60-second module eviction grace; `edgion_wasm_module_released_total` counts released loaded generations.
 - **Reload tradeoff.** Rebuilds may recompile and reset shared data. Only the process-wide engine and bounded OCI artifact-byte cache remain shared. Old and new generations may briefly overlap; state continuity across configuration replacement is not guaranteed.
 - **File replacement.** Overwriting a `.wasm` file takes effect when the owning plugin is rebuilt and loads the file again. A bare overwrite does not replace an already-loaded runtime.
@@ -499,7 +506,7 @@ Source-scoped metrics carry a `module` label; `edgion_wasm_modules_loaded` is pr
 | `edgion_wasm_callout_total` | counter | `result=ok\|error\|denied\|over_limit` | Callout outcomes under the owning plugin's grant |
 | `edgion_wasm_modules_loaded` | gauge | | Live compiled runtime generations, including initialization and outstanding old leases |
 | `edgion_wasm_shared_data_bytes` | gauge | `module` | Sum of shared-data bytes across all live stores with the same module label, including overlapping generations and configuration variants; keys + values + ~128B/entry overhead. The 4MiB cap applies to each store, so the aggregate may exceed it. Returns to zero after the last store is released; the zero series may later expire under the configured idle timeout. |
-| `edgion_wasm_body_pause_unsupported_total` | counter | `module` | **Alert on this.** A guest returned `Action::Pause` from the **response-body observation** hook — it wants whole-body buffering, which is not available on the response side (only on the request side, via [Request-body buffer mode](#request-body-buffer-mode)) — and is silently observing only the current chunk instead |
+| `edgion_wasm_body_pause_unsupported_total` | counter | `module` | Guest returned Pause during read-only body observation. The binding stops observing and the response continues. |
 
 A trap storm shows up as `edgion_wasm_trap_total` and `edgion_wasm_instance_discard_total{reason="poisoned"}` rising together.
 
@@ -519,9 +526,9 @@ A trap storm shows up as `edgion_wasm_trap_total` and `edgion_wasm_instance_disc
 - **Request-body rewrite only**: `proxy_set_buffer_bytes(HttpRequestBody, ...)` is valid only during the whole request-body hook. Response-body writes remain `STATUS_UNIMPLEMENTED`; other phases return a defined ABI error.
 - **Static mode selection, not dynamic Pause/Continue**: unlike Envoy, the body mode a plugin gets is fixed at module-load time by which hooks the compiled guest exports, not chosen per-request by the guest's `Action` return value. See [Two body modes, chosen statically](#two-body-modes-chosen-statically).
 - **No gRPC callouts** (`proxy_dispatch_grpc_call`): calling it traps.
-- **No callouts from the response/body phases** (sync stages), and request-phase dispatch without `Pause` fails through `failOpen` and discards the execution. Tick-phase callouts use their owning plugin's `calloutAllowlist` (see [Timers](#shared-data-and-timers)).
+- **No callouts from the response/body phases**, and request-phase dispatch without `Pause` fails through `failOpen` and discards the execution. Tick-phase callouts use their owning plugin's `calloutAllowlist` (see [Timers](#shared-data-and-timers)).
 - **No shared queues, foreign functions, or guest-defined metrics**: calling them traps.
-- **Explicit ownership profiles**: a request entry retains one VM and HTTP context through its attached response callbacks. Independently configured synchronous response/header/body entries still use separate per-hook contexts and independent runtimes. Neither profile promises root-field sharing between request and timer VMs. Request trailers, deferred completion (`on_done = false`), and `on_log` are not supported.
+- **Execution ownership**: each active entry retains one VM and HTTP context through its selected response callbacks. Timers own separate root instances. Request trailers, deferred completion and `on_log` remain unsupported.
 - **`source.oci` v1 constraints**: registries must present a publicly-verifiable TLS certificate (loopback registries may use plain HTTP for local testing); no registry mirrors. See [`source.oci` — pull from an OCI registry](#sourceoci--pull-from-an-oci-registry).
 
 ## Building a guest
@@ -604,11 +611,11 @@ Confirm that the `Wasm` entry is under `requestPlugins` and the compiled guest a
 
 ### Q: My guest module isn't taking effect on the response phase?
 
-For stateful execution, configure one `requestPlugins` entry with explicit `response` hooks. For independent per-hook execution, use `upstreamResponseFilterPlugins` (headers) or `upstreamResponseBodyFilterPlugins` (read-only body). Neither is configured directly under `upstreamResponsePlugins`.
+Place Wasm under `requestPlugins`. To migrate a response-only entry from `upstreamResponseFilterPlugins` or `upstreamResponseBodyFilterPlugins`, set `requestHooks: false` and enable `response.headers` or `response.body` respectively. Keep separate entries when they require independent state. Conditions now run once when the request reaches the entry. Check conditions that depend on later header or context changes, and check the order of response header rewrites: the companion runs at the final async upstream-header stage. A response-only entry rejects request `body:` policy.
 
 ### Q: The controller rejected my EdgionPlugins resource?
 
-Common causes: `source` has zero or more than one of `file`/`inline`/`url`/`oci` set; `source.url` without `sha256`; `sha256` isn't 64 hex chars; `source.inline` isn't valid base64 or decodes to more than 1MiB; `source.fetch` without `source.url`; `source.oci.image` isn't a valid `registry/repo:tag` or `registry/repo@sha256:<digest>` reference; `calloutAllowlist` entries that aren't clean `scheme://host[:port]` origins; `timeoutMs`/`calloutTimeoutMs` out of `1..=10000`; `instancePoolSize` out of `1..=64`, or `response` hooks on a standalone response-stage entry.
+Common causes: `source` has zero or more than one of `file`/`inline`/`url`/`oci` set; `source.url` without `sha256`; `sha256` isn't 64 hex chars; `source.inline` isn't valid base64 or decodes to more than 1MiB; `source.fetch` without `source.url`; `source.oci.image` isn't a valid `registry/repo:tag` or `registry/repo@sha256:<digest>` reference; `calloutAllowlist` entries that aren't clean `scheme://host[:port]` origins; `timeoutMs`/`calloutTimeoutMs` out of `1..=10000`; `instancePoolSize` out of `1..=64`, a Wasm entry in a response stage, or `requestHooks: false` without any selected response hook.
 
 ### Q: I replaced the `.wasm` file on disk but the gateway still runs the old build?
 
@@ -616,7 +623,7 @@ After overwriting the file, update the owning `EdgionPlugins` resource to rebuil
 
 ### Q: Can two requests share state?
 
-Yes — via `proxy_{get,set}_shared_data`, which is shared across pooled VMs belonging to the same configured plugin instance **within one gateway process**. Separately configured entries or stages do not share this state. It is not replicated across gateway replicas; cluster-level coordination still belongs to `rate_limit_redis`.
+Yes — via `proxy_{get,set}_shared_data`, which is shared across pooled VMs belonging to the same configured plugin instance **within one gateway process**. Separately configured entries do not share this state. It is not replicated across gateway replicas; cluster-level coordination still belongs to `rate_limit_redis`.
 
 ## Related links
 

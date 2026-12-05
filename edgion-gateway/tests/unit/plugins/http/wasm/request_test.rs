@@ -8,6 +8,21 @@ const GUEST: &str = r#"(module
  (func (export "proxy_on_done") (param i32) (result i32) (i32.const 1))
  (func (export "proxy_on_delete") (param i32)))"#;
 
+#[test]
+fn response_only_without_upstream_response_finishes_without_a_guest() {
+    let binding = WasmRequestBinding::pending(Arc::new(()));
+    assert!(binding.take().is_none());
+    assert!(binding.finish());
+    assert!(binding.finish());
+    assert!(binding.borrow(true).is_none());
+
+    let cancelled = WasmRequestBinding::pending(Arc::new(()));
+    let activation = cancelled.borrow(true).unwrap();
+    drop(activation);
+    assert!(cancelled.borrow(true).is_none());
+    assert!(cancelled.finish());
+}
+
 #[tokio::test]
 async fn terminal_pools_once_and_cancellation_discards_the_instance() {
     crate::test_subprocess::assert_in_subprocess_async(

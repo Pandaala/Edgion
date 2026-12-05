@@ -14,12 +14,10 @@ use std::sync::Arc;
 
 use super::callout::resolve_callouts_on;
 use super::host_abi::{HeaderOp, LocalResponse, WasmPhase, MAP_HTTP_REQUEST_HEADERS, MAP_HTTP_RESPONSE_HEADERS};
-use super::vm_manager::{global_vm_manager, response_body_timeout_ms, CalloutGrant, ModuleEntry, VmLease, WasmRuntime};
-use crate::observe::metrics::registry::{record_wasm_body_pause_unsupported, record_wasm_fail_mode};
+use super::vm_manager::{global_vm_manager, CalloutGrant, ModuleEntry, VmLease, WasmRuntime};
+use crate::observe::metrics::registry::record_wasm_fail_mode;
 use crate::plugins::runtime::log::la;
-use crate::plugins::runtime::{
-    DyeOutcome, PluginLog, PluginSession, RequestFilter, UpstreamResponseBodyFilter, UpstreamResponseFilter,
-};
+use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, RequestFilter};
 use crate::request_body::BodyReadError;
 use edgion_resources::filters::PluginRunningResult;
 
@@ -132,30 +130,6 @@ impl WasmPlugin {
             .map(|plugin| Box::new(plugin) as Box<dyn RequestFilter>)
     }
 
-    pub fn create_response_filter(
-        entry: &BoundPluginEntry<'_>,
-        defaults: &GlobalOutboundTlsSnapshot,
-    ) -> Option<Box<dyn UpstreamResponseFilter>> {
-        if matches!(entry.config(), EdgionPlugin::Wasm(config) if config.response.enabled()) {
-            return None;
-        }
-        Self::build(entry, defaults)
-            .ok()
-            .map(|plugin| Box::new(plugin) as Box<dyn UpstreamResponseFilter>)
-    }
-
-    pub fn create_body_filter(
-        entry: &BoundPluginEntry<'_>,
-        defaults: &GlobalOutboundTlsSnapshot,
-    ) -> Option<Box<dyn UpstreamResponseBodyFilter>> {
-        if matches!(entry.config(), EdgionPlugin::Wasm(config) if config.response.enabled()) {
-            return None;
-        }
-        Self::build(entry, defaults)
-            .ok()
-            .map(|plugin| Box::new(plugin) as Box<dyn UpstreamResponseBodyFilter>)
-    }
-
     /// Single choke point for every Wasm fail-open/fail-close decision
     /// (VM trap, callout failure, no-resume, module-load failure, pool-
     /// acquire failure). Also the single choke point for the dye suite's
@@ -209,31 +183,6 @@ impl WasmPlugin {
             }
         }
         p
-    }
-
-    /// Response-headers execution once a lease is held (sync stage — no
-    /// callout support: dispatch is not armed, so the guest sees
-    /// UNIMPLEMENTED). Returns the plugin result after draining ops / local
-    /// response onto the session.
-    fn run_leased_response(
-        &self,
-        mut lease: VmLease,
-        session: &mut dyn PluginSession,
-        log: &mut PluginLog,
-    ) -> PluginRunningResult {
-        let request_headers = session.request_headers();
-        let response_headers = session.response_headers();
-        let num_headers = response_headers.len() as i32;
-        let props = self.properties(session, WasmPhase::ResponseHeaders);
-        lease
-            .state_mut()
-            .begin_phase(WasmPhase::ResponseHeaders, request_headers, response_headers, props);
-
-        let Ok(action) = lease.call_on_response_headers(num_headers) else {
-            // Hot path: `fail_mode` records the metric and PluginLog entry; no tracing.
-            return self.fail_mode(session, log, "trap");
-        };
-        self.finish_phase(lease, session, log, action, false)
     }
 
     /// Request-headers execution with callout + Pause support. The context
@@ -478,17 +427,6 @@ impl WasmPlugin {
 
     /// Drain guest results (header ops, local response, logs) onto the
     /// session and translate the guest action into a plugin result.
-    fn finish_phase(
-        &self,
-        mut lease: VmLease,
-        session: &mut dyn PluginSession,
-        log: &mut PluginLog,
-        action: i32,
-        had_callouts: bool,
-    ) -> PluginRunningResult {
-        self.finish_callback(&mut lease, session, log, action, had_callouts)
-    }
-
     pub(super) fn finish_callback(
         &self,
         lease: &mut VmLease,
@@ -517,146 +455,6 @@ impl WasmPlugin {
             log.push_fmt("wasm ok ops={} logs={}", la![op_count, guest_logs]);
         }
         PluginRunningResult::GoodNext
-    }
-}
-
-impl UpstreamResponseBodyFilter for WasmPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Read-only per-chunk observation of the response body via
-    /// `proxy_on_response_body` + `get_buffer_bytes(HttpResponseBody)`.
-    ///
-    /// ## TWO-MODE MODEL — read before changing
-    ///
-    /// Edgion selects the wasm body mode **statically**, per plugin instance,
-    /// instead of letting the guest choose dynamically via
-    /// `Action::Pause`/`Continue` the way Envoy does:
-    ///
-    /// - **Request buffer mode** (see `run_request_body_phase` above —
-    ///   a different method on this same type, invoked from the `RequestFilter`
-    ///   impl's `run_request`). The compiled guest exporting
-    ///   `proxy_on_request_body` selects lazy capture (probed once at load via
-    ///   `ModuleEntry::has_request_body_hook()`). `Wasm` has no INTRINSIC
-    ///   `body_requirement()` — `EdgionPlugin::body_requirement()` returns
-    ///   `None` for every `Wasm` config, because the guest's hooks are only
-    ///   known after module load, not from the plugin's own config — but it
-    ///   DOES `accepts_body()`, so an optional `body:` block on a Wasm entry is accepted at
-    ///   preparse (unlike a plugin with no `body_requirement()` and no
-    ///   `accepts_body()`, which would be rejected). `resolve_body_requirement`
-    ///   (`plugin_runtime.rs`) passes that operator policy through as-is and
-    ///   wraps this plugin's `RequestFilter` in a `BodyGatedRequestFilter`. The gate
-    ///   buffers the body (capped by the resolved gateway-wide physical limit) BEFORE
-    ///   the inner Wasm filter runs; `run_request_body_phase` then re-awaits
-    ///   the same shared facade (`PluginSession::read_request_body`), which
-    ///   must return the already-buffered bytes rather than re-reading the
-    ///   stream. On success, wasm drives `proxy_on_request_body` **once** with
-    ///   the full body (`body_size` = full length, `end_of_stream = true`,
-    ///   `get_buffer_bytes(HttpRequestBody)` returns the whole thing), and the
-    ///   guest can deny via `proxy_send_local_response` or atomically publish
-    ///   a staged request-body rewrite — this is the only body path that can
-    ///   deny or rewrite the request. Without an operator `body:` block,
-    ///   `run_request_body_phase` starts lazy capture only after the headers
-    ///   hook returns a clean Continue. A `NotBuffered` refusal (the request is
-    ///   past the request-body stage) is always fail-close, unconditionally —
-    ///   `failOpen` governs wasm *runtime* failures, not admission. A genuine
-    ///   read failure — including `Unimplemented` from a mock or alternate
-    ///   adapter — goes through `fail_mode`, so it honors `failOpen`, whose
-    ///   default is fail-close (`fail_open` defaults to `false`). Either way the
-    ///   failure is recorded via `ctx.record_error` so it is alertable in the
-    ///   access log, not just logged to `PluginLog`.
-    /// - **Response streaming observation** (this method, unchanged). `body_size`
-    ///   is the CURRENT chunk's length and `get_buffer_bytes(HttpResponseBody)`
-    ///   returns only that chunk. It cannot buffer — the `UpstreamResponseBodyFilter`
-    ///   trait hands us `&Option<Bytes>` (immutable) and returns `Option<Duration>`,
-    ///   so there is no way to withhold a chunk or accumulate one, no way to deny,
-    ///   and no way to see the whole body (headers are already sent by the time a
-    ///   response body guest runs).
-    ///
-    /// The mode a plugin gets is decided statically — by which hooks the
-    /// compiled guest module exports and its placement in the operator's
-    /// plugin array (request stage vs. response body stage). An optional
-    /// request-side `body:` block adds pre-execution policy; it does not select
-    /// capture. The mode is not chosen by a per-chunk
-    /// `Continue`/`Pause` decision from the guest at runtime; this is a deliberate deviation from the
-    /// proxy-wasm spec, which models buffering as dynamic (Envoy maps `Pause`
-    /// onto `StopIterationAndBuffer` and lets its filter manager own the
-    /// buffer).
-    ///
-    /// Consequence for THIS method: a guest written to the standard dynamic idiom
-    /// (`if !end_of_stream { return Action::Pause }` then read the "whole body")
-    /// would silently observe only the LAST chunk if run here — a false negative
-    /// for a WAF or secret scanner. So a Pause on the response path is NOT
-    /// silently dropped: it is counted via the bounded
-    /// `edgion_wasm_body_pause_unsupported_total` metric, a reliable signal that
-    /// the guest wants buffering it isn't getting. That buffering is available
-    /// today on the *request* side for a guest exporting `proxy_on_request_body`
-    /// (see above, once the shared facade is backed); on the *response* side it
-    /// requires a response buffer mode this host does not yet
-    /// build (the response-header-phase plugin would need to be registered on a
-    /// gated async trait so the whole response body can be staged before the
-    /// per-chunk stream starts — future work, see
-    /// `tasks/wasm-followups/body-buffering-spec-semantics.md`). (This is a
-    /// per-chunk data-plane hot path, so it must not trace — Iron rule 3; the
-    /// metric is the only channel here.)
-    ///
-    /// Other constraints of this stage:
-    /// - the body cannot be modified and the response cannot be short-circuited
-    ///   (headers are already sent) — a guest verdict can only be logged
-    ///   (`proxy_log`) or aggregated via shared data;
-    /// - a trap never interrupts the stream (regardless of `failOpen`): the
-    ///   lease is discarded and streaming continues.
-    ///
-    /// Each chunk runs under a reduced CPU budget (`timeoutMs / 10`) so a
-    /// slow guest cannot stall a long stream chunk by chunk.
-    fn run_upstream_response_body_filter(
-        &self,
-        body: &Option<bytes::Bytes>,
-        end_of_stream: bool,
-        _session: &mut dyn PluginSession,
-    ) -> Option<std::time::Duration> {
-        let Some(entry) = self.runtime.try_get_or_schedule_refresh() else {
-            self.runtime.spawn_preload();
-            return None;
-        };
-        // Header-only guests pay nothing per chunk: skip the lease entirely
-        // when the module has no body hook (probed once at load).
-        if !entry.has_body_hook() {
-            return None;
-        }
-        let chunk_budget_ms = response_body_timeout_ms(self.runtime.config().timeout_ms);
-        let Ok(mut lease) = entry.acquire(chunk_budget_ms) else {
-            // Per-chunk hot path: acquire failure is non-fatal (stream continues);
-            // no tracing here (Iron rule 3).
-            return None;
-        };
-        let state = lease.state_mut();
-        // Lean phase begin: body observation needs no header snapshot or
-        // property map (per-chunk cost discipline).
-        state.begin_phase(WasmPhase::ResponseBody, Vec::new(), Vec::new(), HashMap::new());
-        state.frame.body_chunk = body.clone().unwrap_or_default();
-        let size = state.frame.body_chunk.len() as i32;
-        let action = lease.call_on_response_body(size, end_of_stream);
-        // A healthy lease returns to the module pool when this function ends.
-        // Drop the chunk reference first so an idle VM never pins response
-        // payload storage between callbacks.
-        lease.state_mut().frame.body_chunk = Bytes::new();
-        match action {
-            Ok(action) if action != 0 => {
-                // Pause: the guest expects the spec's cumulative-buffer
-                // semantics, which this host does not implement (the guest then
-                // silently observes only the current chunk). This is a data-plane
-                // per-chunk hot path (Iron rule 3) and the body filter has no
-                // PluginLog channel, so the incompatibility is surfaced only via
-                // the bounded metric — never tracing.
-                record_wasm_body_pause_unsupported(entry.metrics_label());
-            }
-            Ok(_) => {}
-            // Body-hook trap: the stream keeps flowing; no tracing (Iron rule 3).
-            Err(_) => {}
-        }
-        None
     }
 }
 
@@ -770,6 +568,14 @@ impl RequestFilter for WasmPlugin {
     }
 
     async fn run_request(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {
+        if !self.runtime.config().request_hooks {
+            let binding = super::request::WasmRequestBinding::pending(self.identity.clone());
+            return if session.install_wasm_binding(binding) {
+                PluginRunningResult::GoodNext
+            } else {
+                self.fail_mode(session, log, "binding")
+            };
+        }
         let Ok(entry) = self.runtime.get_or_load().await else {
             // Hot path: `fail_mode` records the metric and PluginLog entry; no tracing.
             return self.fail_mode(session, log, "load");
@@ -778,30 +584,6 @@ impl RequestFilter for WasmPlugin {
             return self.fail_mode(session, log, "acquire");
         };
         self.run_leased_request(entry, lease, session, log).await
-    }
-}
-
-impl UpstreamResponseFilter for WasmPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn run_upstream_response_filter(
-        &self,
-        session: &mut dyn PluginSession,
-        log: &mut PluginLog,
-    ) -> PluginRunningResult {
-        // Sync hook: no await available. Use the non-blocking cache lookup;
-        // on miss kick a background load and apply the fail mode this time.
-        let Some(entry) = self.runtime.try_get_or_schedule_refresh() else {
-            self.runtime.spawn_preload();
-            return self.fail_mode(session, log, "not loaded");
-        };
-        let Ok(lease) = entry.acquire(self.runtime.config().timeout_ms) else {
-            // Hot path: `fail_mode` records the metric and PluginLog entry; no tracing.
-            return self.fail_mode(session, log, "acquire");
-        };
-        self.run_leased_response(lease, session, log)
     }
 }
 

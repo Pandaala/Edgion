@@ -72,7 +72,7 @@ EdgionBackend 保留独立的撤销策略。
 | edgion_wasm_callout_total | Counter | gateway | module, result (ok/error/denied/over_limit) | self | Guest-dispatched HTTP callout outcome | - |
 | edgion_wasm_modules_loaded | Gauge | gateway | none | self | 存活的 Wasm 编译运行时代次数，包括初始化中及旧租约仍持有的代次 | - |
 | edgion_wasm_shared_data_bytes | Gauge | gateway | module | self | 同一模块标签下所有存活 store 的计费字节总和，包括同时存活的新旧代；最后一个 store 销毁后归零（4MiB 上限针对单个 store，而非指标序列） | - |
-| edgion_wasm_body_pause_unsupported_total | Counter | gateway | module | self | A Wasm guest returned `Action::Pause` from the response-body hook, which this host cannot honor (per-chunk window, not a cumulative buffer) — the guest silently observes only the current chunk | alert on this counter (no fixed threshold) |
+| edgion_wasm_body_pause_unsupported_total | Counter | gateway | module | self | A Wasm guest returned Pause during read-only response-body observation. The binding stops observing and the response continues | alert on this counter (no fixed threshold) |
 | edgion_gateway_plugin_policy_blocked_total | Counter | gateway | plugin | self | A request was rejected because its plugin chain contains an entry blocked by the captured GatewayClass policy | - |
 | edgion_gateway_plugin_policy_bypassed_total | Counter | gateway | plugin | self | A request passed through a chain with an entry bypassed by the captured GatewayClass policy | - |
 | edgion_geoip_db_loaded | Gauge | gateway | none | self | 1 when a GeoIP database is loaded, 0 otherwise — the alerting signal for the dangerous silent failure where geo rules are configured but the security control is not running | alert on `edgion_geoip_db_loaded == 0` while geo rules are configured |

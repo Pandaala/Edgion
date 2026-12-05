@@ -96,31 +96,42 @@ fn invalid_ai_owner_cannot_publish_or_replay_cached_membership() {
 #[cfg(feature = "wasm")]
 fn unary_membership_is_stage_specific_and_requires_executable_body_filter() {
     let wasm = json!({"type":"Wasm","config":{"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"transport-probe"}}});
+    for (request_hooks, response, body_consumer) in [
+        (true, json!({}), false),
+        (false, json!({"headers":true}), false),
+        (false, json!({"body":true}), true),
+    ] {
+        let mut entry = wasm.clone();
+        entry["config"]["requestHooks"] = json!(request_hooks);
+        entry["config"]["response"] = response;
+        let mut source = owner(json!({"requestPlugins":[entry]}));
+        let active = crate::plugins::http::compile_plugins(&source);
+        assert!(active.is_activatable, "{:?}", active.preparse_errors);
+        assert_eq!(active.plugin_runtime.has_unary_body_consumer(), body_consumer);
+        assert!(!active.plugin_runtime.has_ai_conversion_owner());
+        source.spec.request_plugins.as_mut().unwrap()[0].enable = false;
+        let disabled = crate::plugins::http::compile_plugins(&source);
+        assert!(!disabled.plugin_runtime.has_unary_body_consumer());
+    }
     for stage in [
-        "requestPlugins",
+        "upstreamResponsePlugins",
         "upstreamResponseFilterPlugins",
         "upstreamResponseBodyFilterPlugins",
     ] {
-        let mut source = owner(json!({stage:[wasm.clone()]}));
-        let active = crate::plugins::http::compile_plugins(&source);
-        assert!(active.is_activatable, "{stage}: {:?}", active.preparse_errors);
-        assert_eq!(
-            active.plugin_runtime.has_unary_body_consumer(),
-            stage == "upstreamResponseBodyFilterPlugins"
-        );
-        assert!(!active.plugin_runtime.has_ai_conversion_owner());
-        if let Some(entries) = source.spec.upstream_response_body_filter_plugins.as_mut() {
-            entries[0].enable = false;
-        }
-        if stage == "upstreamResponseBodyFilterPlugins" {
-            let disabled = crate::plugins::http::compile_plugins(&source);
-            assert!(!disabled.plugin_runtime.has_unary_body_consumer());
-        }
+        let source = owner(json!({stage:[wasm.clone()]}));
+        let rejected = crate::plugins::http::compile_plugins(&source);
+        assert!(!rejected.is_activatable);
+        assert_eq!(rejected.preparse_errors, source.validate_plugins());
+        assert!(rejected
+            .preparse_errors
+            .iter()
+            .any(|error| error.contains("requestHooks: false")));
+        assert!(!rejected.plugin_runtime.has_unary_body_consumer());
     }
     // A missing local module still constructs an executable runtime: module
     // loading is best-effort preload plus request-time failure policy.
     let lazy = crate::plugins::http::compile_plugins(&owner(json!({
-        "upstreamResponseBodyFilterPlugins":[{"type":"Wasm","config":{"source":{"file":"missing-transport-fixture.wasm"}}}]
+        "requestPlugins":[{"type":"Wasm","config":{"source":{"file":"missing-transport-fixture.wasm"},"requestHooks":false,"response":{"body":true}}}]
     })));
     assert!(lazy.is_activatable);
     assert!(lazy.plugin_runtime.has_unary_body_consumer());

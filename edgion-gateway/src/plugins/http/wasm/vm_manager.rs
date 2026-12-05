@@ -83,7 +83,7 @@ use edgion_resources::{resources::refs::plugin_fields::BoundPluginEntry, EdgionP
 /// are expressed in multiples of this tick.
 const EPOCH_TICK_MS: u64 = 10;
 
-/// Shared per-chunk execution budget for standalone and request-bound observers.
+/// Per-chunk execution budget for bound response observers.
 pub(super) fn response_body_timeout_ms(timeout_ms: u64) -> u64 {
     (timeout_ms / 10).max(10)
 }
@@ -144,15 +144,13 @@ struct LoadSlot {
     /// Monotonic process-relative millisecond deadline for an OCI `Always`
     /// re-check. `u64::MAX` disables refresh for cold/non-Always entries.
     refresh_due_ms: AtomicU64,
-    /// Single-flight claim for the background refresh task. This is checked
-    /// on response-body chunks, so it must stay lock-free.
+    /// Single-flight claim for the background refresh task on module lookup.
     refresh_in_flight: AtomicBool,
     /// Effective OCI policy, resolved once when the plugin-owned slot is
-    /// created. Hot response-body scheduling never parses the image ref.
+    /// created. Hot-path lookups never parse the image ref.
     refresh_always: bool,
     /// Single-flight claim for best-effort preload tasks. The cold-load state
-    /// mutex still serializes actual loads; this claim prevents sync response
-    /// misses (especially one per body chunk) from piling up waiter tasks.
+    /// mutex still serializes actual loads; claim before spawning a waiter.
     preload_in_flight: AtomicBool,
     /// Earliest monotonic time at which a failed cold load may be preloaded
     /// again. Checked before task creation, so the negative-cache window does
@@ -480,16 +478,6 @@ impl WasmRuntime {
         &self.state.config
     }
 
-    pub fn try_get(&self) -> Option<Arc<ModuleEntry>> {
-        self.state.slot.published.load_full()
-    }
-
-    pub fn try_get_or_schedule_refresh(&self) -> Option<Arc<ModuleEntry>> {
-        let entry = self.try_get()?;
-        self.state.schedule_oci_refresh(entry.clone());
-        Some(entry)
-    }
-
     pub fn spawn_preload(&self) {
         self.state.spawn_preload();
     }
@@ -669,18 +657,10 @@ impl RuntimeState {
         {
             tracing::warn!("wasm module exports no proxy_abi_version_* marker; loading anyway");
         }
-        let has_body_hook = compatibility
-            .hooks
-            .iter()
-            .any(|hook| hook.name == "proxy_on_response_body");
         let has_request_body_hook = compatibility
             .hooks
             .iter()
             .any(|hook| hook.name == "proxy_on_request_body");
-        // Probe the body hook once at load so the per-chunk body filter can
-        // skip leasing an instance for header-only guests (see
-        // `has_body_hook`); export lookup on every chunk would otherwise
-        // contend the pool mutex for no benefit on large streamed responses.
         let mut linker: Linker<HostState> = Linker::new(&engine);
         add_host_abi(&mut linker)?;
         // Defense in depth after the compatibility profile rejects unknown
@@ -708,7 +688,6 @@ impl RuntimeState {
             tick_period_ms: AtomicU64::new(0),
             tick_enabled: AtomicBool::new(false),
             tick_callouts,
-            has_body_hook,
             has_request_body_hook,
         });
         // Warm one instance to validate guest init. Ticks stay disabled until
@@ -1116,13 +1095,7 @@ pub struct ModuleEntry {
     tick_enabled: AtomicBool,
     /// Immutable authorization from the owning plugin configuration.
     tick_callouts: Arc<TickCalloutState>,
-    /// Whether the guest exports `proxy_on_response_body`. Computed once
-    /// at load; lets the body-filter stage skip the per-chunk lease entirely
-    /// for header-only guests.
-    has_body_hook: bool,
-    /// Whether the guest exports `proxy_on_request_body`. Computed once at
-    /// load; lets the request-body-filter stage skip the per-chunk lease
-    /// entirely for header-only guests.
+    /// Request-body callbacks require one complete bounded request body.
     has_request_body_hook: bool,
 }
 
@@ -1372,27 +1345,8 @@ impl ModuleEntry {
         }
     }
 
-    /// Whether the guest exports `proxy_on_response_body`. The body
-    /// filter stage checks this after the cheap `try_get` lookup and returns
-    /// early for header-only guests, avoiding a per-chunk pool lease.
-    pub fn has_body_hook(&self) -> bool {
-        self.has_body_hook
-    }
-
-    /// Whether the guest exports `proxy_on_request_body`. The request-body
-    /// phase checks this after the cheap `try_get` lookup and returns early
-    /// for header-only guests, skipping the pool-lease acquisition and body
-    /// buffering entirely — unlike the response-body filter, this phase
-    /// drives the hook exactly once with the whole buffered body (buffer
-    /// mode, no per-chunk streaming), so there is no per-chunk lease to
-    /// avoid here.
     pub fn has_request_body_hook(&self) -> bool {
         self.has_request_body_hook
-    }
-
-    /// Human-readable module descriptor (metrics label).
-    pub fn metrics_label(&self) -> &str {
-        &self.metrics_label
     }
 
     #[cfg(test)]
@@ -1517,6 +1471,34 @@ impl VmLease {
         Ok(action)
     }
 
+    /// Open a response-only stream without dispatching any request callbacks.
+    pub(super) fn open_response_context(&mut self) -> Result<(), String> {
+        if self.open_context.is_some() || !self.healthy {
+            self.poison();
+            return Err("wasm response context unavailable".into());
+        }
+        let id = self.next_context_id();
+        let timeout_ms = self.timeout_ms;
+        let vm = self.vm_mut();
+        vm.store.set_epoch_deadline(timeout_ms / EPOCH_TICK_MS + 2);
+        if let Err(error) = Self::create_http_context(vm, id) {
+            self.poison();
+            return Err(error);
+        }
+        self.open_context = Some(id);
+        Ok(())
+    }
+
+    fn create_http_context(vm: &mut PooledVm, ctx_id: i32) -> Result<(), String> {
+        if let Some(f) = vm.callbacks.create.as_ref() {
+            run_guest_boundary(|| {
+                f.call(&mut vm.store, (ctx_id, ROOT_CONTEXT_ID))
+                    .map_err(|e| format!("proxy_on_context_create: {e}"))
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn context_id(&self) -> Option<i32> {
         self.open_context
     }
@@ -1618,36 +1600,6 @@ impl VmLease {
     /// to outlive the hook (no callout support on this path).
     pub fn call_on_request_headers(&mut self, num_headers: i32) -> Result<i32, String> {
         let (ctx_id, action) = self.open_and_call("proxy_on_request_headers", "request_headers", num_headers)?;
-        self.close_context(ctx_id)?;
-        Ok(action)
-    }
-
-    /// Same for response headers (always sync, context never outlives the hook).
-    pub fn call_on_response_headers(&mut self, num_headers: i32) -> Result<i32, String> {
-        let (ctx_id, action) = self.open_and_call("proxy_on_response_headers", "response_headers", num_headers)?;
-        self.close_context(ctx_id)?;
-        Ok(action)
-    }
-
-    /// Read-only response-body observation hook. The current chunk must be
-    /// staged in `HostState::body_chunk` (exposed to the guest via
-    /// `get_buffer_bytes(HttpResponseBody)`). A guest without the hook is a
-    /// no-op (`Ok(0)`), checked before any context is opened. The returned
-    /// Action is informational only — Pause cannot buffer in the read-only
-    /// form and is ignored by the caller.
-    pub fn call_on_response_body(&mut self, body_size: i32, end_of_stream: bool) -> Result<i32, String> {
-        {
-            let vm = self.vm.as_mut().expect("lease taken");
-            if vm.callbacks.http("proxy_on_response_body").is_none() {
-                return Ok(0);
-            }
-        }
-        let (ctx_id, action) = self.open_and_call_with(
-            "proxy_on_response_body",
-            "response_body",
-            body_size,
-            end_of_stream as i32,
-        )?;
         self.close_context(ctx_id)?;
         Ok(action)
     }
@@ -1814,12 +1766,7 @@ impl VmLease {
             // hook call actually runs. `+2` ticks of slack so a call right
             // before a tick boundary still gets ~timeout_ms.
             vm.store.set_epoch_deadline(timeout_ms / EPOCH_TICK_MS + 2);
-            if let Some(f) = vm.callbacks.create.as_ref() {
-                run_guest_boundary(|| {
-                    f.call(&mut vm.store, (ctx_id, ROOT_CONTEXT_ID))
-                        .map_err(|e| format!("proxy_on_context_create: {e}"))
-                })?;
-            }
+            Self::create_http_context(vm, ctx_id)?;
             let f = vm.callbacks.http(hook).ok_or_else(|| format!("guest missing {hook}"))?;
             let action = run_guest_boundary(|| {
                 f.call(&mut vm.store, (ctx_id, arg2, arg3))

@@ -200,6 +200,42 @@ fn root_fixture() -> EdgionPlugins {
 }
 
 #[test]
+fn response_only_wasm_keeps_entry_conditions_and_clears_inactive_request_body_conditions() {
+    let gates = |name: &str| serde_json::json!({"run":{"allOf":[leaf(name)]}});
+    let mut owner: EdgionPlugins = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"observer","namespace":"apps"},
+        "spec":{"requestPlugins":[{"type":"Wasm","config":{"source":{"file":"demo.wasm"},
+            "requestHooks":false,"response":{"headers":true}},"conditions":gates("entry"),
+            "body":{"conditions":gates("body")}}]}
+    }))
+    .unwrap();
+    let prepared = PreparedConditionReferences::from_plugins(&owner);
+    let mut visited = Vec::new();
+    prepared
+        .visit_mut(&mut owner, |mut node| {
+            let active = node.is_active();
+            assert_eq!(node.references().unwrap().secret_match_secret().is_some(), active);
+            let Condition::SecretMatch(secret) = node.config_mut() else {
+                panic!("expected secretMatch")
+            };
+            visited.push((secret.secret_ref.name.clone(), active));
+            if !active {
+                secret.resolved_values = None;
+            }
+        })
+        .unwrap();
+    assert_eq!(visited, [("entry".into(), true), ("body".into(), false)]);
+    prepared
+        .visit(&owner, |node| {
+            let Condition::SecretMatch(secret) = node.config() else {
+                panic!("expected secretMatch")
+            };
+            assert_eq!(secret.resolved_values.is_some(), node.is_active());
+        })
+        .unwrap();
+}
+
+#[test]
 fn all_roots_and_wrong_stage_inner_conditions_are_reached_for_clearing() {
     let mut owner = root_fixture();
     let prepared = PreparedConditionReferences::from_plugins(&owner);
@@ -219,7 +255,8 @@ fn all_roots_and_wrong_stage_inner_conditions_are_reached_for_clearing() {
     // Entry + both dye directions at every stage, body at the two body-owning
     // stages, restriction + three effective RAP leaves for each profile.
     assert_eq!(total, 4 * (6 + 1 + 2 * 3) + 2 * 2);
-    assert_eq!(active, 3 * 6 + 2 + 1 + 2 * 3);
+    // Only request-stage Wasm can resolve its entry, dye and body conditions.
+    assert_eq!(active, 6 + 2 + 1 + 2 * 3);
     prepared
         .visit(&owner, |leaf| {
             if let Condition::SecretMatch(config) = leaf.config() {

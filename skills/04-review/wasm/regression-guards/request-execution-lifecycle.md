@@ -44,10 +44,28 @@ seams. Missing request bindings leave companions inert. Headers use actual EOS;
 body observations preserve bytes flushed before trailers without inventing EOS.
 Body and trailer frames are read-only; failure disables that binding and records
 one bounded request diagnostic while the stream continues. No response buffering,
-per-chunk PluginLog, or tracing is added. Standalone synchronous entries retain
-independent per-hook contexts and do not share these bindings.
+per-chunk PluginLog, or tracing is added.
 
-Both standalone and attached response-body callbacks use the same reduced
+`gw-ext-05` removed independent response-stage entries. Their per-callback
+lease and context discarded stream-local state between chunks. All Wasm
+entries now install through `requestPlugins`. With `requestHooks: false`,
+a matched entry reserves a bounded binding without executing request hooks,
+capturing a request body or leasing a VM. Final upstream headers activate it
+once, even for a body-only subscription. The observer keeps the binding
+directly; equal module sources in separate entries still have separate HTTP
+contexts. A local response before activation releases the pending registration.
+Both admission paths reject standalone placements and a hookless entry.
+
+The response-only WAT regression checks independent bindings for identical
+modules, one terminal empty callback, and 3 + 5 bytes on one HTTP context.
+The compiled-chain test observes two Wasm entries and DSL appending the same
+response header in stage order. Local verification for `gw-ext-05` passed
+294 Gateway Wasm tests and the Wasm (11), BodyPlugins (32) and
+GrpcJsonTranscoder (40) integration cases, including cache-residue checks.
+Kubernetes configurations were checked against their mounts; these runs used
+the local file-system Controller.
+
+Response-body callbacks use the reduced
 execution budget: `max(timeoutMs / 10, 10)` milliseconds, plus the existing epoch
 interruption slack. The attached path selects this budget per callback without
 changing the persistent lease budget for headers, request body or cleanup. The

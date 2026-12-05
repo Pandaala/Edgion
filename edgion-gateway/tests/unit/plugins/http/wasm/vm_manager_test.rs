@@ -4,6 +4,12 @@ use edgion_resources::plugin_configs::WasmRawConfig;
 use edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences;
 use std::collections::HashMap;
 
+impl WasmRuntime {
+    fn try_get(&self) -> Option<Arc<ModuleEntry>> {
+        self.state.slot.published.load_full()
+    }
+}
+
 fn write_temp_wasm(wat: &str) -> tempfile::NamedTempFile {
     // wat text compiles via `Module::new` directly, but the file loader
     // reads raw bytes off disk, so serialize real wasm bytes via the
@@ -278,9 +284,17 @@ fn call_panic_site(lease: &mut VmLease, site: PanicSite) -> Result<(), String> {
         .begin_phase(phase, Vec::new(), Vec::new(), HashMap::new());
     match site {
         PanicSite::RequestContext | PanicSite::RequestHeaders => lease.call_on_request_headers(0).map(|_| ()),
-        PanicSite::ResponseHeaders => lease.call_on_response_headers(0).map(|_| ()),
+        PanicSite::ResponseHeaders | PanicSite::ResponseBody => {
+            lease.open_response_context()?;
+            let hook = if matches!(site, PanicSite::ResponseHeaders) {
+                "proxy_on_response_headers"
+            } else {
+                "proxy_on_response_body"
+            };
+            lease.call_bound(hook, 0, true)?;
+            lease.close_context(lease.context_id().unwrap())
+        }
         PanicSite::RequestBody => lease.call_on_request_body(0, true).map(|_| ()),
-        PanicSite::ResponseBody => lease.call_on_response_body(0, true).map(|_| ()),
         PanicSite::HttpCallResponse => lease.call_on_http_call_response(ROOT_CONTEXT_ID, 1, 0, 0),
         PanicSite::Tick => lease.call_on_tick(),
         PanicSite::Done | PanicSite::Delete => {
@@ -401,7 +415,11 @@ async fn runtime_host_panics_record_phase_traps_discard_and_recover() {
                     assert_eq!(error, WASM_HOST_PANIC_ERROR, "{site:?}");
                     assert!(!error.contains(HOST_PANIC_SENTINEL), "{site:?}");
                 }
-                assert_phase_trap_recorded(&snapshotter, entry.metrics_label(), phase);
+                // The streaming body observer emits one request diagnostic for a
+                // failed binding; it does not time or label individual chunks.
+                if !matches!(site, PanicSite::ResponseBody) {
+                    assert_phase_trap_recorded(&snapshotter, &entry.metrics_label, phase);
+                }
                 assert_eq!(entry.pool_len(), 0, "{site:?} poisoned VM returned to pool");
 
                 should_panic.store(false, Ordering::SeqCst);
@@ -2588,9 +2606,7 @@ async fn oci_always_refresh_is_non_blocking_single_flight_and_keeps_lkg_on_failu
                 .unwrap();
             assert!(Arc::ptr_eq(&lkg, &request_entry));
             for _ in 0..32 {
-                let response_entry = runtime
-                    .try_get_or_schedule_refresh()
-                    .expect("response-only lookup serves LKG");
+                let response_entry = runtime.get_or_load().await.expect("response-only lookup serves LKG");
                 assert!(Arc::ptr_eq(&lkg, &response_entry));
             }
             runtime.wait_for_oci_refresh_for_test().await;
@@ -2613,9 +2629,7 @@ async fn oci_always_refresh_is_non_blocking_single_flight_and_keeps_lkg_on_failu
                 .mount(&server)
                 .await;
             runtime.backdate_oci_check_for_test().await;
-            let response_entry = runtime
-                .try_get_or_schedule_refresh()
-                .expect("failed refresh still serves LKG");
+            let response_entry = runtime.get_or_load().await.expect("failed refresh still serves LKG");
             assert!(Arc::ptr_eq(&lkg, &response_entry));
             runtime.wait_for_oci_refresh_for_test().await;
             assert!(Arc::ptr_eq(

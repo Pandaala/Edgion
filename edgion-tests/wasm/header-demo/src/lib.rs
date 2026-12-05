@@ -34,8 +34,8 @@
 //!
 //! Response phase (`on_http_response_headers`): add `x-wasm-resp: yes`.
 //!
-//! Response body (`on_http_response_body`, only when wired at the
-//! upstreamResponseBodyFilter stage): read-only; adds each chunk's byte count to
+//! Response body (`on_http_response_body`, when the entry selects
+//! `response.body: true`): read-only; adds each chunk's byte count to
 //! the shared `bodybytes` counter. With `pluginConfig: response-body-probe`, a
 //! nonempty chunk also returns Pause so the host's unsupported-Pause metric
 //! can prove this separate plugin instance ran the hook.
@@ -270,8 +270,8 @@ impl HttpContext for HeaderDemo {
         } else if self.get_http_request_header("x-wasm-append-body").as_deref() == Some("1") {
             self.set_http_request_body(body_size, 0, b"created");
         }
-        // Headers and body phases use distinct guest contexts, so identify
-        // counter-read probes from the headers copied into this body phase.
+        // Counter-read probes should not increment the counters they read.
+        // The request headers are available in this complete-body callback.
         if self.get_http_request_header("x-wasm-read-request-body").as_deref() != Some("1") {
             bump_shared_counter(self, "requestbodybytes", body_size as u64);
             bump_shared_counter(self, "requestbodycalls", 1);

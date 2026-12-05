@@ -17,9 +17,9 @@
 # at 127.0.0.1:30040 (start_all.sh --auth-port 30040); its /verify returns 200
 # for "Bearer valid-token" and 401 otherwise.
 #
-# Each stage owns its runtime, shared data, and tick task even with identical
-# source. Only the request stage configures and authorizes tick callouts.
-# The response stage has no polling origin: the Rust SDK traps if it dispatches
+# Each entry owns its runtime, shared data, and tick task even with identical
+# source. Only the request entry configures and authorizes tick callouts.
+# The response-only entry has no polling origin: the Rust SDK traps if it dispatches
 # a callout while the host reports that dispatch is unsupported in that runtime.
 apiVersion: edgion.io/v1
 kind: EdgionPlugins
@@ -40,10 +40,12 @@ spec:
         calloutAllowlist:
           - "http://127.0.0.1:30040"
         calloutTimeoutMs: 3000
-  upstreamResponseFilterPlugins:
     - type: Wasm
       enable: true
       config:
+        requestHooks: false
+        response:
+          headers: true
         source:
           file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
         failOpen: false

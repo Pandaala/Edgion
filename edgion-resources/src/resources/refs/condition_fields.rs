@@ -987,6 +987,12 @@ fn roots(owner: &EdgionPlugins) -> Vec<Root<'_>> {
                 let supported = supports_stage(stage, &entry.plugin);
                 let variant = entry.plugin.type_name();
                 let mut push = |location, action, conditions| {
+                    // A response-only Wasm entry still evaluates its entry conditions.
+                    // Its request body gate never runs, so keep those leaves for
+                    // clearing while withholding credential and IP references.
+                    let enabled = enabled
+                        && !(matches!(location, Location::Body { .. })
+                            && matches!(&entry.plugin, EdgionPlugin::Wasm(config) if !config.request_hooks));
                     roots.push(Root {
                         position: RootPosition {
                             stage,

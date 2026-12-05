@@ -17,7 +17,7 @@ grant; there is no cross-plugin grant registry or conflict arbitration.
 The common `PluginGeneration` / `EntryCache` owns constructed filters through
 `Arc`. Its identity is one immutable resource generation and one `EntrySlot`
 (`stage`, `index`). Multiple route/policy views can share that same plugin. Different
-entries, stages, resources, and rebuilt generations have independent mutable state.
+entries, resources, and rebuilt generations have independent mutable state.
 Existing requests can finish on their captured generation.
 
 The process-wide `WasmVmManager` retains the Wasmtime Engine and epoch ticker.

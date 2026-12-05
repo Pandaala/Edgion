@@ -102,8 +102,8 @@ JSON/YAML 结构化报告保留原值。
 `convert-envoy` 只接受一个 `envoy.filters.http.wasm` wrapper、其 v3
 `typed_config`，或一个裸 `envoy.extensions.wasm.v3.PluginConfig`。它不会遍历
 bootstrap、listener 或 filter chain。stdout 是可放入 EdgionPlugins 条目
-`config` 字段的 `WasmConfig` 片段；转换器不会猜测 resource namespace 或
-plugin stage，用户必须显式选择 Edgion stage。
+`config` 字段的 `WasmConfig` 片段；用户选择命名空间，将条目放在 `requestPlugins`，并通过
+`requestHooks` 和 `response` 选择回调。
 
 转换严格执行，且没有有损放行选项。不支持的 runtime、context identity、非空
 Envoy plugin name、环境变量或 capability 注入、基于 cluster 的远程拉取、

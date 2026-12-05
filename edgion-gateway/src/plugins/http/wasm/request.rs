@@ -1,7 +1,7 @@
 //! Request-owned guest execution. Only short ownership transfers lock; guest
 //! callbacks and network waits run with an exclusive loan outside that lock.
 
-use super::vm_manager::VmLease;
+use super::vm_manager::{VmLease, WasmRuntime};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ pub struct WasmRequestBinding {
 // Allocate the execution once per admitted request. Each streamed callback
 // transfers a pointer rather than copying the Store and cached export handles.
 enum BindingState {
+    PendingResponse,
     Active(Box<Execution>),
     Borrowed,
     Closed,
@@ -27,9 +28,17 @@ pub(crate) struct Execution {
 pub(crate) struct ExecutionLoan {
     owner: Arc<WasmRequestBinding>,
     execution: Option<Box<Execution>>,
+    returned: bool,
 }
 
 impl WasmRequestBinding {
+    pub(crate) fn pending(identity: Arc<()>) -> Arc<Self> {
+        Arc::new(Self {
+            identity,
+            state: Mutex::new(BindingState::PendingResponse),
+        })
+    }
+
     pub(crate) fn new(identity: Arc<()>, lease: VmLease) -> Arc<Self> {
         Arc::new(Self {
             identity,
@@ -42,17 +51,52 @@ impl WasmRequestBinding {
     }
 
     pub(crate) fn take(self: &Arc<Self>) -> Option<ExecutionLoan> {
+        self.borrow(false)
+    }
+
+    fn borrow(self: &Arc<Self>, allow_pending: bool) -> Option<ExecutionLoan> {
         let mut state = self.state.lock();
-        match std::mem::replace(&mut *state, BindingState::Borrowed) {
-            BindingState::Active(execution) => Some(ExecutionLoan {
-                owner: self.clone(),
-                execution: Some(execution),
-            }),
+        let execution = match std::mem::replace(&mut *state, BindingState::Borrowed) {
+            BindingState::Active(execution) => Some(execution),
+            BindingState::PendingResponse if allow_pending => None,
             previous => {
                 *state = previous;
-                None
+                return None;
             }
+        };
+        Some(ExecutionLoan {
+            owner: self.clone(),
+            execution,
+            returned: false,
+        })
+    }
+
+    /// Claim the response binding before awaiting a cold load. Dropping the
+    /// loan during activation closes the claim just like an interrupted hook.
+    pub(crate) async fn take_for_response(
+        self: &Arc<Self>,
+        runtime: &WasmRuntime,
+    ) -> Result<Option<ExecutionLoan>, &'static str> {
+        let Some(mut loan) = self.borrow(true) else {
+            return Ok(None);
+        };
+        if loan.execution.is_none() {
+            let entry = runtime.get_or_load().await.map_err(|_| "load")?;
+            if !matches!(*self.state.lock(), BindingState::Borrowed) {
+                return Ok(None);
+            }
+            let mut lease = entry.acquire(runtime.config().timeout_ms).map_err(|_| "acquire")?;
+            // Context creation is a lifecycle event without header mutations,
+            // local replies or request callouts.
+            lease.state_mut().frame.read_only = true;
+            lease.open_response_context().map_err(|_| "trap")?;
+            loan.execution = Some(Box::new(Execution {
+                lease,
+                response_headers_seen: false,
+                response_ended: false,
+            }));
         }
+        Ok(Some(loan))
     }
 
     /// Cancellation never re-enters a guest. A borrowed execution observes the
@@ -68,7 +112,7 @@ impl WasmRequestBinding {
     pub(crate) fn finish(self: &Arc<Self>) -> bool {
         let Some(mut loan) = self.take() else {
             let previous = std::mem::replace(&mut *self.state.lock(), BindingState::Closed);
-            return matches!(previous, BindingState::Closed);
+            return matches!(previous, BindingState::Closed | BindingState::PendingResponse);
         };
         let execution = loan.execution();
         execution.lease.state_mut().frame.read_only = true;
@@ -77,6 +121,7 @@ impl WasmRequestBinding {
             .context_id()
             .is_some_and(|id| execution.lease.close_context(id).is_ok());
         let execution = loan.execution.take();
+        loan.returned = true;
         *self.state.lock() = BindingState::Closed;
         drop(execution);
         ok
@@ -89,6 +134,7 @@ impl ExecutionLoan {
     }
 
     pub(crate) fn complete(mut self) {
+        self.returned = true;
         let mut execution = self.execution.take().expect("live execution loan");
         execution.lease.state_mut().release_phase_payloads();
         if !execution.lease.is_healthy() {
@@ -107,9 +153,11 @@ impl ExecutionLoan {
 
 impl Drop for ExecutionLoan {
     fn drop(&mut self) {
-        if let Some(mut execution) = self.execution.take() {
+        if !self.returned {
             self.owner.abort();
-            execution.lease.poison();
+            if let Some(execution) = self.execution.as_mut() {
+                execution.lease.poison();
+            }
         }
     }
 }

@@ -21,10 +21,12 @@ spec:
           file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
         failOpen: false
         timeoutMs: 1000
-  upstreamResponseBodyFilterPlugins:
     - enable: true
       type: Wasm
       config:
+        requestHooks: false
+        response:
+          body: true
         source:
           file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
         pluginConfig:
