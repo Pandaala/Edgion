@@ -15,6 +15,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Publication on reconcile and notification loss at the trigger limit](intentional-design/reconcile-publication-and-trigger-limits.md)
 - [Requeueing competing backend policies](intentional-design/backend-policy-sibling-requeue.md)
 - [EdgionConfigData requeues its registered dependents](intentional-design/config-data-dependent-lookup.md)
 - [Class ownership requeues versus parameter propagation and listener reconstruction](intentional-design/controller-06-gatewayclass-egc-no-gateway-requeue.md)
