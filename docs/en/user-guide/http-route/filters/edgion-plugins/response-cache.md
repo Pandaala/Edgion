@@ -228,9 +228,20 @@ traffic configuration, including an update to a listener's attached route count,
 an operational annotation, or metadata on the same certificate Secret.
 Existing entries keep their original expiry and in-flight fills can finish.
 An observed deletion or a changed Gateway UID starts a new cache lifetime even under the same name.
-Adding or removing a Gateway, changing its traffic configuration (including its
-resolved upstream client certificate), or publishing route or plugin changes
-retires the process cache and fences pending fills. A response exceeding its bound still forwards normally and is discarded
+Adding or removing a Gateway or changing its traffic configuration (including its
+resolved upstream client certificate) retires the process cache and fences pending fills.
+
+Changing one HTTPRoute can leave another route's cached responses available in the
+same process. For example, moving a catalog route to a new backend makes that route
+fetch from its new origin. A separate weather route with unchanged request, policy
+and origin can still serve its cached response until its original expiry or eviction.
+A late response from the old catalog backend cannot satisfy a request to the new one.
+Redelivering an identical EdgionPlugins configuration also preserves cached responses.
+A changed plugin source, a removal delivered to the plugin publisher, or an
+explicit fresh add under the same name still retires the process cache.
+Publishing GRPCRoute or stream route updates also retires it.
+
+A response exceeding its bound still forwards normally and is discarded
 from cache. Cancellation, origin body error or trailers discard pending fills.
 Corrupt stored metadata evicts the matching entry before ordinary origin fallback.
 After response headers commit, transport errors follow the selected response;

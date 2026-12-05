@@ -298,6 +298,80 @@ mod route_matching_tests {
         assert_eq!(rebuilt.hosts.len(), 2);
     }
 
+    #[test]
+    fn http_route_cache_keys_follow_rule_lifetimes_on_the_same_listener() {
+        let managers = GlobalHttpRouteManagers::new();
+        let manager = managers.get_global_routes();
+        let host = "catalog.example.com";
+        let make = |name, path, sv| {
+            let mut route = contract_route(name, vec![host], path);
+            edgion_resources::resource::meta::set_sync_version(&mut route.metadata, sv);
+            Arc::new(route)
+        };
+        let merchandise = "hostname-contract/merchandise";
+        let weather = "hostname-contract/weather";
+        let routes = |path, sv| {
+            HashMap::from([
+                (merchandise.to_owned(), make("merchandise", path, sv)),
+                (weather.to_owned(), make("weather", "/weather", sv)),
+            ])
+        };
+        let pattern = RadixHostnamePattern::parse(host).unwrap();
+        let ids = |table: &DomainRouteRules, sv| {
+            let group = table.hosts.get(&pattern).unwrap();
+            [merchandise, weather].map(|key| {
+                let unit = group
+                    .route_rules_list
+                    .iter()
+                    .find(|unit| unit.resource_key == key)
+                    .unwrap();
+                assert_eq!(unit.matched_info.sv, sv);
+                assert_eq!(
+                    edgion_resources::resource::meta::extract_sync_version(&unit.route.as_ref().unwrap().metadata),
+                    sv
+                );
+                unit.plugin_runtime.cache_identity()
+            })
+        };
+        managers.full_set(&routes("/old", 7));
+        let old = Arc::clone(&manager.load_route_table());
+        let [old_merchandise, old_weather] = ids(&old, 7);
+
+        let replacement = routes("/new", 8);
+        managers.full_set(&replacement);
+        let after = ids(&manager.load_route_table(), 8);
+        assert_ne!(after[0], old_merchandise);
+        assert_eq!(after[1], old_weather);
+        assert_eq!(ids(&old, 7), [old_merchandise, old_weather]);
+
+        for sv in [8, 9] {
+            managers.partial_update(HashMap::new(), routes("/new", sv), HashSet::new());
+            assert_eq!(ids(&manager.load_route_table(), sv), after, "equivalent updates");
+        }
+
+        managers.full_set_after_deletes(&routes("/new", 10), &|key| key == merchandise);
+        let after_recreation = ids(&manager.load_route_table(), 10);
+        assert_ne!(after_recreation[0], after[0], "relist superseded a delete");
+        assert_eq!(after_recreation[1], old_weather);
+        managers.partial_update(
+            HashMap::from([(merchandise.to_owned(), make("merchandise", "/new", 10))]),
+            HashMap::new(),
+            HashSet::new(),
+        );
+        let after_add = ids(&manager.load_route_table(), 10);
+        assert_ne!(after_add[0], after_recreation[0], "same-key add");
+        assert_eq!(after_add[1], old_weather);
+
+        let mut metadata_edit = routes("/new", 11);
+        Arc::make_mut(metadata_edit.get_mut(merchandise).unwrap())
+            .metadata
+            .labels = Some([("version".to_owned(), "current".to_owned())].into());
+        managers.full_set(&metadata_edit);
+        let after_label_change = ids(&manager.load_route_table(), 11);
+        assert_ne!(after_label_change[0], after_add[0], "route label used by templates");
+        assert_eq!(after_label_change[1], old_weather);
+    }
+
     #[tokio::test]
     async fn hostname_delta_preserves_untouched_paths_units_and_old_snapshots() {
         let managers = GlobalHttpRouteManagers::new();
@@ -1791,7 +1865,7 @@ mod route_matching_tests {
         let stale = make_listener_key(9810);
         let retained = seed_nonempty_manager(&managers, &stale);
 
-        managers.rebuild_all_listener_managers_with_active(Vec::new(), HashSet::new());
+        managers.rebuild_all_listener_managers_with_active(Vec::new(), HashSet::new(), &HashMap::new());
 
         assert!(!managers.by_listener.contains_key(&stale));
         assert!(retained.load_route_table().hosts.is_empty());
@@ -1825,7 +1899,7 @@ mod route_matching_tests {
         let key = make_listener_key(9850);
         let retained = seed_nonempty_manager(&managers, &key);
         let declared = HashSet::from([key.clone()]);
-        managers.rebuild_all_listener_managers_with_active(Vec::new(), declared.clone());
+        managers.rebuild_all_listener_managers_with_active(Vec::new(), declared.clone(), &HashMap::new());
         assert!(Arc::ptr_eq(&retained, &managers.get_or_create_listener_manager(&key)));
         assert!(retained.load_route_table().hosts.is_empty());
         managers.rebuild_affected_listener_managers_with_active(
@@ -1835,7 +1909,7 @@ mod route_matching_tests {
             declared.clone(),
         );
         assert!(Arc::ptr_eq(&retained, &managers.get_or_create_listener_manager(&key)));
-        managers.rebuild_all_listener_managers_with_active(vec![key.clone()], declared);
+        managers.rebuild_all_listener_managers_with_active(vec![key.clone()], declared, &HashMap::new());
         assert!(Arc::ptr_eq(&retained, &managers.get_or_create_listener_manager(&key)));
     }
 }

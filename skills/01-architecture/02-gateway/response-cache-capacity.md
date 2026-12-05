@@ -55,8 +55,12 @@ traffic inputs are equal. Attached-route counts, operational labels and annotati
 and certificate Secret bookkeeping can change while the Gateway view advances.
 A delete followed by recreation in the same watch batch starts a new lifetime,
 including for local Gateways without a UID. A different resolved upstream identity,
-listener admission or other traffic input retires the epoch. Other publisher
-inputs retain their conservative retirement behavior.
+listener admission or other Gateway traffic input retires the epoch.
+HTTPRoute publication uses the shared cache key to isolate requests for
+changed rules and origins while preserving unrelated cached responses.
+A late fill under the former key must remain invisible to requests matching
+the changed rule. Replaying an identical EdgionPlugins source preserves the
+active cache, whereas a fresh add starts a new plugin lifetime.
 Replacement, conditional removal of corrupt/expired entries and epoch retirement
 preserve identity and ordering under concurrency. Expired entries never replay.
 

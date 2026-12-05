@@ -211,6 +211,7 @@ impl<T: ResourceMeta> CacheData<T> {
                 | ResourceKind::EndpointSlice
                 | ResourceKind::EdgionGatewayConfig
                 | ResourceKind::Gateway
+                | ResourceKind::HTTPRoute
         );
         for (key, events) in event_infos {
             if let Some(resource) = cache.data.get(&key).cloned() {

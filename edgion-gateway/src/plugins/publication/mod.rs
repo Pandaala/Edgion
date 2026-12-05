@@ -4,7 +4,7 @@ pub(crate) mod inputs;
 mod publisher;
 mod views;
 
-pub(crate) use publisher::{global_publisher, same_source, PluginPublisher};
+pub(crate) use publisher::{global_publisher, same_source, same_source_except_sync_version, PluginPublisher};
 pub(crate) use views::{
     ConnectionView, GatewayScope, HttpListenerPublication, PluginPublication, PluginScope, PublicationInventory,
     PublicationStats,

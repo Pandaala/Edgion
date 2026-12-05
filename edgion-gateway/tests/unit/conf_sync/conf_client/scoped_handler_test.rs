@@ -1,5 +1,57 @@
 use super::*;
 
+#[test]
+fn scoped_http_route_relist_retires_only_the_pending_delete() {
+    use crate::conf_sync::cache_client::ClientCache;
+    use crate::routes::http::routes_mgr::GlobalHttpRouteManagers;
+    use edgion_common::conf_sync::traits::ResourceChange;
+    use edgion_resources::ListenerKey;
+
+    let listener = ListenerKey::new("127.0.0.1:19378".parse().unwrap(), "HTTP");
+    let route = |name: &str| -> HTTPRoute {
+        crate::test_current_status::from_value(serde_json::json!({
+            "kind":"HTTPRoute", "apiVersion":"gateway.networking.k8s.io/v1",
+            "metadata":{"namespace":"relist","name":name},
+            "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
+                "parentRefs":[{"name":"edge"}], "resolvedListeners":[listener],
+                "resolvedListenerGrants":[crate::test_current_status::listener_grant(
+                    "relist", "edge", "http", listener.clone())],
+                "rules":[{"matches":[{"path":{"type":"Exact","value":format!("/{name}")}}],
+                          "backendRefs":[{"name":name,"port":80}]}]}
+        }))
+        .unwrap()
+    };
+    for scope in [None, Some("relist/edge".to_owned())] {
+        let registry = Arc::new(SharedScopeRegistry::default());
+        registry.set_active(true);
+        let managers = Arc::new(GlobalHttpRouteManagers::new());
+        let manager = managers.get_or_create_listener_manager(&listener);
+        let cache = ClientCache::new("test".into(), "scoped-relist".into());
+        cache
+            .cache_data
+            .write()
+            .set_conf_processor_for_test(ScopedHandler::wrap(Box::new(managers), scope, registry));
+        let relist = |version| {
+            cache.reset(vec![route("products"), route("weather")], version);
+            let table = manager.load_route_table();
+            let rules = &table.catch_all_routes.as_ref().unwrap().route_rules_list;
+            ["relist/products", "relist/weather"].map(|key| {
+                let unit = rules.iter().find(|unit| unit.resource_key == key).unwrap();
+                unit.plugin_runtime.cache_identity()
+            })
+        };
+        let before = relist(1);
+        cache
+            .cache_data
+            .write()
+            .add_compress_event("relist/products".into(), ResourceChange::EventDelete);
+        let after = relist(2);
+        assert_ne!(after[0], before[0]);
+        assert_eq!(after[1], before[1]);
+        assert_eq!(relist(3), after);
+    }
+}
+
 struct RecordingHandler(Arc<RwLock<HashMap<String, Arc<TCPRoute>>>>);
 
 impl ConfHandler<TCPRoute> for RecordingHandler {

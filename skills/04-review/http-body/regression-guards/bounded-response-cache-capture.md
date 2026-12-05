@@ -148,7 +148,37 @@ origin attempts. The operational annotation case failed with the earlier
 Gateway binary and passed with the corrected one; the SNI change produced one
 new origin response and the next request hit. Seeing a newer raw resource
 version alone can precede runtime publication.
-[Other publication changes](../../../../tasks/improve-issues/gw-plugrt-01-publisher-every-event-flushes-response-cache-and-recomposes-world.md) remain open.
+
+For gw-plugrt-01, HTTPRoute updates and equal EdgionPlugins replays used to
+retire the process cache, making a warm, independent route revisit its origin.
+HTTPRoute publication still commits the route tables and admission facts
+together. Preserve an unrelated route's key across the update. The cache key
+includes the matched rule, effective plugin runtime identities and origin
+proofs. A fill started before a route's origin changed must remain invisible to
+requests using the new origin, even if that fill finishes after publication.
+An identical EdgionPlugins replay can skip composition. Watch and List stamp
+their own sync version on decoded objects. A version-only change must publish
+current source metadata while preserving the executable identity and the cache.
+A decoded two-route List regression verifies that the unchanged route keeps its
+rule identity and records the new sync version in both its route and match info.
+The shared and dedicated scope projections must forward pending delete history
+when a List supersedes a watch batch. The scoped relist regression verifies
+that a recreated UID-less HTTPRoute gets a fresh rule ID while its sibling
+keeps its ID, and that the next plain relist preserves both.
+The plugin Watch/List regression verifies the published source version and
+unchanged cache epoch, then changes the TTL and checks that the old epoch retires.
+A fresh add delivered to the publisher starts a new plugin lifetime even when
+the source compares equal. Follow the [key-scoped retention contract](../../plugin-runtime/intentional-design/edgionplugins-key-scoped-last-known-good.md)
+when compression delivers an update.
+
+The two-route loopback regression on a shared listener observed the independent
+catalog origin count rise from one to two with the prior binary and remain at
+one after the fix. After switching the products route to v2, it released an
+outstanding v1 response, waited for terminal logging, then observed a fresh v2
+response and a v2 hit for the same path. Re-evaluate this correction if rule compilation,
+cache keys, origin proofs or publication inputs change. Measurement of
+[remaining publication work](../../../../tasks/todo/plugin-publisher-incremental-composition.md)
+is tracked separately.
 
 Publisher retirement atomically clears visibility and fences pending writers.
 Install the replacement publication and release its writer lock before reclaiming

@@ -71,6 +71,86 @@ fn sync_observation_tracks_complete_batches_and_watch_lifetime() {
 }
 
 #[test]
+fn compressed_http_route_delete_then_update_dispatches_a_fresh_add() {
+    use edgion_resources::HTTPRoute;
+
+    struct ExpectFreshRoute;
+    impl ConfHandler<HTTPRoute> for ExpectFreshRoute {
+        fn full_set(&self, _: &HashMap<String, Arc<HTTPRoute>>) {
+            panic!("expected a watch update");
+        }
+        fn partial_update(
+            &self,
+            add: HashMap<String, Arc<HTTPRoute>>,
+            update: HashMap<String, Arc<HTTPRoute>>,
+            remove: HashSet<String>,
+        ) {
+            assert!(add.contains_key("apps/catalog"));
+            assert!(update.is_empty() && remove.is_empty());
+        }
+    }
+
+    let cache = Arc::new(RwLock::new(CacheData::new()));
+    cache.write().set_conf_processor_for_test(Box::new(ExpectFreshRoute));
+    let route = serde_json::json!({
+        "kind":"HTTPRoute", "apiVersion":"gateway.networking.k8s.io/v1",
+        "metadata":{"namespace":"apps","name":"catalog"}, "spec":{}
+    });
+    let payload = serde_json::json!([{"type":"delete","data":route},{"type":"update","data":route}]);
+    apply_generic_watch_payload(&cache, &payload.to_string(), 2).unwrap();
+    assert_eq!(cache.read().compressed_event_count_for_test(), 1);
+    assert!(CacheData::flush_compressed_events_for_test(&cache));
+    assert_eq!(cache.read().compressed_event_count_for_test(), 0);
+}
+
+#[test]
+fn http_route_relist_refreshes_match_versions_and_preserves_independent_cache_keys() {
+    use crate::routes::http::routes_mgr::GlobalHttpRouteManagers;
+    use edgion_resources::{HTTPRoute, ListenerKey};
+
+    let listener = ListenerKey::new("127.0.0.1:19377".parse().unwrap(), "HTTP");
+    let managers = Arc::new(GlobalHttpRouteManagers::new());
+    let manager = managers.get_or_create_listener_manager(&listener);
+    let cache = Arc::new(RwLock::new(CacheData::new()));
+    cache.write().set_conf_processor_for_test(Box::new(managers));
+    let route = |name: &str, backend: &str| {
+        let mut route: HTTPRoute = crate::test_current_status::from_value(serde_json::json!({
+            "kind":"HTTPRoute", "apiVersion":"gateway.networking.k8s.io/v1",
+            "metadata":{"namespace":"relist","name":name},
+            "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
+                "parentRefs":[{"name":"edge"}], "resolvedListeners":[listener],
+                "rules":[{"matches":[{"path":{"type":"Exact","value":format!("/{name}")}}],
+                          "backendRefs":[{"name":backend,"port":80}]}]}
+        }))
+        .unwrap();
+        route.spec.resolved_listener_grants = vec![crate::test_current_status::listener_grant(
+            "relist",
+            "edge",
+            "http",
+            listener.clone(),
+        )];
+        route
+    };
+    let list = |backend, version| {
+        let bytes = serde_json::to_vec(&[route("products", backend), route("weather", "forecast")]).unwrap();
+        publish_list_payload(&cache, &bytes, version, "controller").unwrap();
+        let table = manager.load_route_table();
+        let rules = &table.catch_all_routes.as_ref().unwrap().route_rules_list;
+        ["relist/products", "relist/weather"].map(|key| {
+            let unit = rules.iter().find(|unit| unit.resource_key == key).unwrap();
+            assert_eq!(unit.matched_info.sv, version);
+            assert_eq!(unit.route.as_ref().unwrap().get_sync_version(), version);
+            unit.plugin_runtime.cache_identity()
+        })
+    };
+    let before = list("v1", 10);
+    let after = list("v2", 20);
+    assert_ne!(before[0], after[0]);
+    assert_eq!(before[1], after[1]);
+    assert_eq!(after, list("v2", 30));
+}
+
+#[test]
 fn compressed_watch_recreation_resets_uidless_downstream_cipher_history() {
     use crate::config::{bind_gateway_config, create_edgion_gateway_config_handler};
     use crate::tls::downstream_policy::CipherPolicy;
@@ -98,6 +178,63 @@ fn compressed_watch_recreation_resets_uidless_downstream_cipher_history() {
     dispatch(vec![event("delete", "HIGH"), event("update", "BAD-CIPHER")], 3);
     assert!(matches!(handle.load().downstream_tls.ciphers, CipherPolicy::Reject(_)));
     dispatch(vec![event("delete", "BAD-CIPHER")], 4);
+}
+
+#[tokio::test]
+async fn response_cache_http_plugin_watch_and_list_keep_generation_across_sync_versions() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "conf_sync::cache_client::event_dispatch::tests",
+        "response_cache_http_plugin_watch_and_list_keep_generation_across_sync_versions",
+        "EDGION_PLUGIN_SYNC_VERSION_CHILD",
+        "run",
+        || async {
+            crate::response_cache::initialize(&Default::default()).unwrap();
+            let cache = Arc::new(RwLock::new(CacheData::new()));
+            cache
+                .write()
+                .set_conf_processor_for_test(crate::plugins::http::create_plugin_handler());
+            let mut plugin = serde_json::json!({
+                "apiVersion": "edgion.io/v1", "kind": "EdgionPlugins",
+                "metadata": {"name": "cache", "namespace": "apps"},
+                "spec": {"requestPlugins": [{"type": "ResponseCache", "config": {"maxTtl": "30s"}}]}
+            });
+            let list = |resource: &serde_json::Value, version| {
+                publish_list_payload(&cache, &serde_json::to_vec(&[resource]).unwrap(), version, "server").unwrap();
+            };
+            let watch = |kind: &str, resource: &serde_json::Value, version| {
+                let events = serde_json::json!([{"type": kind, "sync_version": version, "data": resource}]);
+                apply_generic_watch_payload(&cache, &events.to_string(), version).unwrap();
+                assert!(CacheData::flush_compressed_events_for_test(&cache));
+            };
+            let publisher = crate::plugins::publication::global_publisher();
+            list(&plugin, 1);
+            let initial = publisher.snapshot();
+            assert_eq!(initial.inventory().http_generations.len(), 1);
+            let assert_replay = |version| {
+                let publication = publisher.snapshot();
+                assert_eq!(publication.http_sources()["apps/cache"].get_sync_version(), version);
+                assert_eq!(publication.cache_epoch.id, initial.cache_epoch.id);
+                assert!(initial.cache_epoch.is_active());
+                assert_eq!(
+                    publication.inventory().http_generations,
+                    initial.inventory().http_generations
+                );
+            };
+            watch("update", &plugin, 2);
+            assert_replay(2);
+            list(&plugin, 3);
+            assert_replay(3);
+            plugin["spec"]["requestPlugins"][0]["config"]["maxTtl"] = "10s".into();
+            watch("update", &plugin, 4);
+            let changed = publisher.snapshot();
+            assert_ne!(
+                changed.inventory().http_generations,
+                initial.inventory().http_generations
+            );
+            assert!(!initial.cache_epoch.is_active());
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

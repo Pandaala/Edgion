@@ -265,7 +265,7 @@ impl HttpRouteRuleUnit {
         if let Some(violation) = violations.into_iter().next() {
             return Err(violation);
         }
-        Self::compile_prevalidated_http_rule(route, rule_index).ok_or_else(|| {
+        Self::compile_prevalidated_http_rule(route, rule_index, None).ok_or_else(|| {
             edgion_resources::RequestTransformViolation {
                 path: String::new(),
                 message: "invalid rule or Route reference source".to_string(),
@@ -273,11 +273,18 @@ impl HttpRouteRuleUnit {
         })
     }
 
-    pub(super) fn compile_prevalidated_http_rule(route: &HTTPRoute, rule_index: usize) -> Option<HttpRuleRuntime> {
+    pub(super) fn compile_prevalidated_http_rule(
+        route: &HTTPRoute,
+        rule_index: usize,
+        prior_plugin_runtime: Option<Arc<PluginRuntime>>,
+    ) -> Option<HttpRuleRuntime> {
         Self::compile_with_factories(
             route,
             rule_index,
             |route, rule_index| {
+                if let Some(runtime) = prior_plugin_runtime {
+                    return runtime;
+                }
                 let tuning = route
                     .spec
                     .rules
@@ -310,7 +317,7 @@ impl HttpRouteRuleUnit {
     fn compile_with_factories(
         route: &HTTPRoute,
         rule_index: usize,
-        mut rule_factory: impl FnMut(&HTTPRoute, usize) -> Arc<PluginRuntime>,
+        rule_factory: impl FnOnce(&HTTPRoute, usize) -> Arc<PluginRuntime>,
         mut backend_factory: impl FnMut(&HTTPRoute, usize, usize) -> Arc<PluginRuntime>,
     ) -> Option<HttpRuleRuntime> {
         let references = HttpRouteBackendRefs::from_route(route).ok()?;

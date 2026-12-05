@@ -50,7 +50,7 @@ pub trait ConfHandler<T>: Send + Sync {
     /// - add/update: final values for present keys; either may replace a key
     ///   already held by the handler. Compression classifies a present key as
     ///   add when its event history contains an add, including delete-to-add.
-    ///   Service, EndpointSlice, EdgionGatewayConfig and Gateway dispatch as add when a present key's
+    ///   Service, EndpointSlice, EdgionGatewayConfig, HTTPRoute and Gateway dispatch as add when a present key's
     ///   batch contains a delete, preserving source identity boundaries.
     /// - remove: keys of resources to be removed
     ///

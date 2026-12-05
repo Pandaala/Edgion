@@ -57,6 +57,35 @@ fn plugin(program: &str, valid: bool) -> Arc<EdgionPlugins> {
     Arc::new(resource)
 }
 
+#[test]
+fn identical_http_plugin_replays_keep_the_publication_until_a_fresh_add() {
+    crate::test_subprocess::assert_in_subprocess(
+        "plugins::publication::tests",
+        "identical_http_plugin_replays_keep_the_publication_until_a_fresh_add",
+        "EDGION_HTTP_PLUGIN_REPLAY_CHILD",
+        "run",
+        || {
+            crate::response_cache::initialize(&Default::default()).unwrap();
+            let publisher = PluginPublisher::new();
+            let sources = || HashMap::from([("apps/plugins".into(), plugin("dsl", true))]);
+            publisher.replace_http_plugins(sources());
+            let warm = publisher.snapshot();
+            publisher.replace_http_plugins(sources());
+            publisher.update_http_plugins(HashMap::new(), sources(), &HashSet::new());
+            assert!(Arc::ptr_eq(&warm, &publisher.snapshot()));
+            assert!(warm.cache_epoch.is_active());
+
+            publisher.update_http_plugins(sources(), HashMap::new(), &HashSet::new());
+            let recreated = publisher.snapshot();
+            assert!(!warm.cache_epoch.is_active());
+            assert!(recreated.cache_epoch.is_active());
+            publisher.replace_http_plugins(HashMap::new());
+            assert!(!recreated.cache_epoch.is_active());
+            assert!(publisher.snapshot().http_sources().is_empty());
+        },
+    );
+}
+
 fn jwe_plugin(program: &str, valid_program: bool, key: &[u8]) -> Arc<EdgionPlugins> {
     let mut spec = json!({"requestPlugins": [{
         "type": "JweDecrypt",
@@ -106,6 +135,16 @@ fn jwe_plugin_with_skip(program: &str, valid_program: bool, key: &[u8]) -> Arc<E
         .unwrap(),
     );
     Arc::new(source)
+}
+
+#[test]
+fn sync_only_comparison_preserves_resolved_plugin_credentials() {
+    let old = jwe_plugin("dsl", true, &[1; 32]);
+    let mut rotated = jwe_plugin("dsl", true, &[2; 32]);
+    edgion_resources::resource::meta::set_sync_version(&mut Arc::make_mut(&mut rotated).metadata, 2);
+    assert!(!super::same_source_except_sync_version(&old, &rotated));
+    let _guard = edgion_resources::redact::AdminRedactGuard::new();
+    assert!(!super::same_source_except_sync_version(&old, &rotated));
 }
 
 fn config(name: &str, policy: Value) -> Arc<EdgionGatewayConfig> {

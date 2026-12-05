@@ -30,6 +30,7 @@ type DomainStr = String;
 type RouteRulesPair = (Vec<Arc<HttpRouteRuleUnit>>, Vec<Arc<HttpRouteRuleUnit>>);
 /// Domain -> (normal_routes, regex_routes) mapping
 type DomainRouteRulesMap = HashMap<DomainStr, RouteRulesPair>;
+type PriorHttpRules<'a> = HashMap<(&'a str, usize), &'a Arc<PluginRuntime>>;
 
 /// Hostname group key used for the single group of a delegation child.
 /// Children carry no hostnames; the root level owns hostname selection.
@@ -38,15 +39,23 @@ const CHILD_GROUP: &str = "";
 fn canonicalize_unchanged_routes(
     current: &dashmap::DashMap<String, Arc<HTTPRoute>>,
     incoming: &mut HashMap<String, Arc<HTTPRoute>>,
-) {
+) -> HashMap<String, Arc<HTTPRoute>> {
+    let mut reusable = HashMap::new();
     for (key, route) in incoming {
-        if let Some(old) = current
-            .get(key)
-            .filter(|old| crate::plugins::publication::same_source(old.value(), route))
-        {
+        let Some(old) = current.get(key) else { continue };
+        if old.get_sync_version() == route.get_sync_version() {
+            if !crate::plugins::publication::same_source(old.value(), route) {
+                continue;
+            }
             *route = Arc::clone(old.value());
+        } else if !crate::plugins::publication::same_source_except_sync_version(old.value(), route) {
+            continue;
         }
+        // Keep a newly delivered sync version on the route and match info. Only
+        // the compiled cache-safe rule identity can be taken from this source.
+        reusable.insert(key.clone(), Arc::clone(old.value()));
     }
+    reusable
 }
 
 fn hostname_table_or_fail_closed(
@@ -110,6 +119,7 @@ fn get_declared_hostnames(route: &HTTPRoute) -> Vec<String> {
 pub(crate) struct HttpRouteChanges {
     pub(crate) resource_keys: HashSet<String>,
     hostnames: HashSet<String>,
+    reusable: HashMap<String, Arc<HTTPRoute>>,
 }
 
 impl HttpRouteChanges {
@@ -129,6 +139,10 @@ impl ConfHandler<HTTPRoute> for GlobalHttpRouteManagers {
     // Regression tests in this file pin the end-state for full_set / partial_update /
     // mixed scenarios.
     fn full_set(&self, data: &HashMap<String, Arc<HTTPRoute>>) {
+        self.full_set_after_deletes(data, &|_| false);
+    }
+
+    fn full_set_after_deletes(&self, data: &HashMap<String, Arc<HTTPRoute>>, was_deleted: &dyn Fn(&str) -> bool) {
         let start_time = Instant::now();
         tracing::info!(component = "http_route_manager", cnt = data.len(), "full set start");
 
@@ -140,7 +154,8 @@ impl ConfHandler<HTTPRoute> for GlobalHttpRouteManagers {
             // Arc. Keep the canonical source identity shared by the route table
             // and plugin publisher so the replay does not create a false
             // cross-generation admission window.
-            canonicalize_unchanged_routes(&self.route_cache, &mut canonical);
+            let mut reusable = canonicalize_unchanged_routes(&self.route_cache, &mut canonical);
+            reusable.retain(|key, _| !was_deleted(key));
 
             // Step 1: Replace route cache with shared Arcs (no deep clone).
             let previous: Vec<Arc<HTTPRoute>> = self.route_cache.iter().map(|e| Arc::clone(e.value())).collect();
@@ -150,7 +165,7 @@ impl ConfHandler<HTTPRoute> for GlobalHttpRouteManagers {
             }
 
             // Step 2: Rebuild all per-listener managers (lock already held above).
-            self.rebuild_all_listener_managers_locked();
+            self.rebuild_all_listener_managers_locked(&reusable);
 
             // Step 3: Rebuild every delegation slot from scratch.
             self.rebuild_all_delegation_locked(
@@ -189,34 +204,40 @@ impl ConfHandler<HTTPRoute> for GlobalHttpRouteManagers {
     fn partial_update(
         &self,
         add: HashMap<String, Arc<HTTPRoute>>,
-        update: HashMap<String, Arc<HTTPRoute>>,
+        mut update: HashMap<String, Arc<HTTPRoute>>,
         remove: HashSet<String>,
     ) {
         let policy_removed = remove.clone();
         // Serialize against a concurrent Gateway-driven rebuild_all (see rebuild_lock).
         // Covers the affected-set computation, route_cache mutation, and rebuild as one
         // critical section so rebuild_all cannot interleave on a stale snapshot.
-        let mut add_or_update: HashMap<String, Arc<HTTPRoute>> = add;
-        add_or_update.extend(update);
-
         let start_time = Instant::now();
         tracing::info!(
             component = "http_route_manager",
-            add = add_or_update.len(),
+            add = add.len() + update.len(),
             rm = remove.len(),
             "partial update start"
         );
 
         let guard = self.lock_rebuild();
-        let slot_garbage = {
-            canonicalize_unchanged_routes(&self.route_cache, &mut add_or_update);
-
+        let (slot_garbage, add_or_update) = {
             // Compute affected listeners BEFORE updating cache.
             let mut affected_listeners: HashSet<ListenerKey> = HashSet::new();
-            let mut changes = HttpRouteChanges::default();
-
-            for (key, route) in &add_or_update {
-                changes.record(key, route);
+            let mut changes = HttpRouteChanges {
+                reusable: canonicalize_unchanged_routes(&self.route_cache, &mut update),
+                ..Default::default()
+            };
+            for (key, route) in add.iter().chain(&update) {
+                let previous = self.route_cache.get(key);
+                // Adds start a fresh rule lifetime, even when their source looks identical.
+                let is_add = add.contains_key(key);
+                let changed = is_add || previous.as_ref().is_none_or(|old| !Arc::ptr_eq(old.value(), route));
+                if !changed || is_add {
+                    changes.reusable.remove(key);
+                }
+                if changed {
+                    changes.record(key, route);
+                }
                 let listeners = resolved_listeners_for_route(route); // &Arc coerces to &HTTPRoute
                 if listeners.is_empty() && !is_delegation_child(route) {
                     tracing::warn!(route = %key, "HTTPRoute has no resolved_listeners during partial_update");
@@ -225,14 +246,17 @@ impl ConfHandler<HTTPRoute> for GlobalHttpRouteManagers {
                         affected_listeners.insert(lk.clone());
                     }
                 }
-                if let Some(old) = self.route_cache.get(key) {
-                    changes.record(key, old.value());
+                if let Some(old) = previous {
+                    if changed {
+                        changes.record(key, old.value());
+                    }
                     for lk in resolved_listeners_for_route(old.value()) {
                         affected_listeners.insert(lk.clone());
                     }
                 }
             }
             for key in &remove {
+                changes.reusable.remove(key);
                 changes.resource_keys.insert(key.clone());
                 if let Some(old) = self.route_cache.get(key) {
                     changes.record(key, old.value());
@@ -246,6 +270,8 @@ impl ConfHandler<HTTPRoute> for GlobalHttpRouteManagers {
             }
 
             // Previous generations of every changed route, for delegation routing.
+            let mut add_or_update = add;
+            add_or_update.extend(update);
             let delegation_changes: Vec<(String, Option<Arc<HTTPRoute>>)> = add_or_update
                 .keys()
                 .chain(&remove)
@@ -262,10 +288,11 @@ impl ConfHandler<HTTPRoute> for GlobalHttpRouteManagers {
 
             // Child-only changes leave `affected_listeners` empty: no listener rebuild.
             self.rebuild_affected_listener_managers(&affected_listeners, &changes);
-            self.apply_delegation_changes_locked(
+            let slot_garbage = self.apply_delegation_changes_locked(
                 &delegation_changes,
                 crate::routes::http::delegation_build::process_gateway_identities,
-            )
+            );
+            (slot_garbage, add_or_update)
         };
 
         tracing::info!(
@@ -577,6 +604,7 @@ fn compile_shared_rules(
     resource_key: &str,
     attached_gateways: &[(String, String)],
     slots: &DelegationSlotTable<RouteRules>,
+    prior: &PriorHttpRules<'_>,
 ) -> Vec<SharedHttpRule> {
     let invalid_rule_indices = route.spec.invalid_rule_indices.as_ref();
     validated
@@ -609,7 +637,8 @@ fn compile_shared_rules(
                 }
             };
             // Share one runtime across every hostname and match of this rule.
-            let runtime = HttpRouteRuleUnit::compile_prevalidated_http_rule(route, rule_id)?;
+            let plugin_runtime = prior.get(&(resource_key, rule_id)).map(|old| Arc::clone(old));
+            let runtime = HttpRouteRuleUnit::compile_prevalidated_http_rule(route, rule_id, plugin_runtime)?;
             let delegate = target.map(|target| {
                 slots.get_or_create(&key_for(
                     RouteKindName::HTTPRoute,
@@ -646,9 +675,10 @@ fn compile_shared_rules(
 ///
 /// Routes are merged into a single table keyed by hostname.
 /// Each root unit carries the logical listener grants used by request-time authorization.
-fn parse_http_routes_to_domain_rules(
+fn parse_http_routes_with_prior_rules(
     data: &HashMap<String, Arc<HTTPRoute>>,
     slots: &DelegationSlotTable<RouteRules>,
+    prior: &PriorHttpRules<'_>,
 ) -> DomainRouteRulesMap {
     let mut domain_rules: DomainRouteRulesMap = HashMap::new();
     let mut processed_routes = 0;
@@ -687,7 +717,7 @@ fn parse_http_routes_to_domain_rules(
         }
 
         let attached_gateways = gateways_from_parent_refs(&accepted_refs, &validated.namespace);
-        let shared_rules = compile_shared_rules(route, &validated, &resource_key, &attached_gateways, slots);
+        let shared_rules = compile_shared_rules(route, &validated, &resource_key, &attached_gateways, slots, prior);
         append_route_to_domains(
             &mut domain_rules,
             &get_declared_hostnames(route),
@@ -729,7 +759,14 @@ pub(super) fn compile_child_units(
         return RouteRulesPair::default();
     };
     let resource_key = route.key_name();
-    let shared_rules = compile_shared_rules(route, &validated, &resource_key, process_gateways, slots);
+    let shared_rules = compile_shared_rules(
+        route,
+        &validated,
+        &resource_key,
+        process_gateways,
+        slots,
+        &HashMap::new(),
+    );
     let mut groups = DomainRouteRulesMap::new();
     append_route_to_domains(
         &mut groups,
@@ -823,9 +860,52 @@ pub(crate) fn build_domain_route_rules_from_routes(
     previous: &DomainRouteRules,
     slots: &DelegationSlotTable<RouteRules>,
 ) -> DomainRouteRules {
+    build_domain_route_rules_for_relist(data, previous, slots, &HashMap::new())
+}
+
+fn prior_http_rules<'a>(
+    groups: impl Iterator<Item = &'a Arc<RouteRules>>,
+    reusable: &HashMap<String, Arc<HTTPRoute>>,
+) -> PriorHttpRules<'a> {
+    let mut prior = HashMap::new();
+    if reusable.is_empty() {
+        return prior;
+    }
+    for group in groups {
+        for unit in group.route_rules_list.iter().chain(&group.regex_routes) {
+            let key = unit.resource_key.as_str();
+            if unit.plugin_runtime.cache_safe()
+                && unit
+                    .route
+                    .as_ref()
+                    .zip(reusable.get(key))
+                    .is_some_and(|(old, proven)| Arc::ptr_eq(old, proven))
+            {
+                prior.insert((key, unit.matched_info.rule_id), &unit.plugin_runtime);
+            }
+        }
+    }
+    prior
+}
+
+pub(super) fn build_domain_route_rules_for_relist(
+    data: &HashMap<String, Arc<HTTPRoute>>,
+    previous: &DomainRouteRules,
+    slots: &DelegationSlotTable<RouteRules>,
+    reusable: &HashMap<String, Arc<HTTPRoute>>,
+) -> DomainRouteRules {
+    // Rebuild backends, grants, slots and tables from current facts.
+    let prior = prior_http_rules(
+        previous
+            .hosts
+            .groups()
+            .map(|(_, group)| group)
+            .chain(&previous.catch_all_routes),
+        reusable,
+    );
     let mut groups = HashMap::new();
     let mut catch_all_routes = None;
-    for (domain, split) in parse_http_routes_to_domain_rules(data, slots) {
+    for (domain, split) in parse_http_routes_with_prior_rules(data, slots, &prior) {
         let Some(rules) = build_route_rules(&domain, split) else {
             continue;
         };
@@ -855,7 +935,17 @@ pub(crate) fn patch_domain_route_rules(
         .filter(|(key, _)| changes.resource_keys.contains(*key))
         .map(|(key, route)| (key.clone(), Arc::clone(route)))
         .collect();
-    let mut additions = parse_http_routes_to_domain_rules(&changed_routes, slots);
+    let prior = prior_http_rules(
+        changes.hostnames.iter().filter_map(|domain| {
+            if domain == CATCH_ALL_HOSTNAME {
+                previous.catch_all_routes.as_ref()
+            } else {
+                previous.hosts.get(&RadixHostnamePattern::parse(domain).ok()?)
+            }
+        }),
+        &changes.reusable,
+    );
+    let mut additions = parse_http_routes_with_prior_rules(&changed_routes, slots, &prior);
     let mut updates = Vec::new();
     let mut catch_all_routes = previous.catch_all_routes.clone();
     for domain in &changes.hostnames {

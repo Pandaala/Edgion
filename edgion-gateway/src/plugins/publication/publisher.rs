@@ -44,6 +44,24 @@ pub(crate) struct PluginPublisher {
     publication: ArcSwap<PluginPublication>,
 }
 
+/// A batch publishes its strongest required change.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum PublicationChange {
+    Unchanged,
+    PreserveCache,
+    InvalidateCache,
+}
+
+impl PublicationChange {
+    fn from_plugin_edit(changed: bool) -> Self {
+        if changed {
+            Self::InvalidateCache
+        } else {
+            Self::Unchanged
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Selection {
     raw_key: String,
@@ -92,7 +110,28 @@ struct ScopePlan {
 
 pub(crate) fn same_source<T: Serialize>(left: &Arc<T>, right: &Arc<T>) -> bool {
     Arc::ptr_eq(left, right)
-        || matches!((serde_json::to_value(left.as_ref()), serde_json::to_value(right.as_ref())), (Ok(a), Ok(b)) if a == b)
+        || (!edgion_resources::redact::redact_active()
+            && matches!((serde_json::to_value(left.as_ref()), serde_json::to_value(right.as_ref())), (Ok(a), Ok(b)) if a == b))
+}
+
+/// Compare wire inputs after removing only the version stamped by List/Watch.
+/// Keep all operator metadata, controller-resolved material and status proofs.
+pub(crate) fn same_source_except_sync_version<T: Serialize>(left: &Arc<T>, right: &Arc<T>) -> bool {
+    fn transport_value<T: Serialize>(resource: &T) -> Option<serde_json::Value> {
+        let mut value = serde_json::to_value(resource).ok()?;
+        if let Some(metadata) = value.get_mut("metadata").and_then(|meta| meta.as_object_mut()) {
+            if let Some(annotations) = metadata.get_mut("annotations").and_then(|a| a.as_object_mut()) {
+                annotations.remove(edgion_resources::constants::annotations::edgion::SYNC_VERSION);
+                if annotations.is_empty() {
+                    metadata.remove("annotations");
+                }
+            }
+        }
+        Some(value)
+    }
+    Arc::ptr_eq(left, right)
+        || (!edgion_resources::redact::redact_active()
+            && matches!((transport_value(left.as_ref()), transport_value(right.as_ref())), (Some(a), Some(b)) if a == b))
 }
 
 fn replace_sources<T: Serialize>(current: &mut HashMap<String, Arc<T>>, mut incoming: HashMap<String, Arc<T>>) {
@@ -158,20 +197,26 @@ impl PluginPublisher {
     fn change(&self, edit: impl FnOnce(&mut Inputs)) {
         self.publish(|state| {
             edit(state);
-            true
+            PublicationChange::InvalidateCache
         });
     }
 
-    fn publish(&self, edit: impl FnOnce(&mut Inputs) -> bool) {
+    fn publish(&self, edit: impl FnOnce(&mut Inputs) -> PublicationChange) {
         let mut state = self.state.lock();
-        let invalidate_cache = edit(&mut state);
+        let change = edit(&mut state);
         let previous = self.publication.load_full();
+        if matches!(change, PublicationChange::Unchanged)
+            && (previous.cache_epoch.is_active() || crate::response_cache::process_store().is_none())
+        {
+            return;
+        }
         let mut next = state.compose(&previous);
-        let (epoch, retired_cache) = if invalidate_cache || !previous.cache_epoch.is_active() {
-            crate::response_cache::advance_epoch()
-        } else {
-            (previous.cache_epoch.clone(), Default::default())
-        };
+        let (epoch, retired_cache) =
+            if matches!(change, PublicationChange::InvalidateCache) || !previous.cache_epoch.is_active() {
+                crate::response_cache::advance_epoch()
+            } else {
+                (previous.cache_epoch.clone(), Default::default())
+            };
         next.stamp_cache_epoch(epoch);
         self.publication.store(Arc::new(next));
         drop(state);
@@ -213,7 +258,11 @@ impl PluginPublisher {
             state.gateways.retain(|key, _| !forget(key, &incoming));
             state.gateway_versions.retain(|key, _| state.gateways.contains_key(key));
             let retired = previous_count != state.gateways.len();
-            state.update_gateways(incoming) || retired
+            if state.update_gateways(incoming) || retired {
+                PublicationChange::InvalidateCache
+            } else {
+                PublicationChange::PreserveCache
+            }
         });
     }
 
@@ -222,12 +271,13 @@ impl PluginPublisher {
         incoming: HashMap<String, RouteInput>,
         tables: HashMap<ListenerKey, (Weak<HttpPortRouteManager>, Arc<DomainRouteRules>)>,
     ) {
-        self.change(|state| {
+        self.publish(|state| {
             state.routes.retain(|(kind, _), _| *kind != RouteKind::Http);
             state
                 .routes
                 .extend(incoming.into_iter().map(|(key, route)| ((RouteKind::Http, key), route)));
             state.http_tables = tables;
+            PublicationChange::PreserveCache
         });
     }
 
@@ -237,7 +287,7 @@ impl PluginPublisher {
         removed: &HashSet<String>,
         tables: HashMap<ListenerKey, (Weak<HttpPortRouteManager>, Arc<DomainRouteRules>)>,
     ) {
-        self.change(|state| {
+        self.publish(|state| {
             state
                 .routes
                 .retain(|(kind, key), _| *kind != RouteKind::Http || !removed.contains(key));
@@ -245,6 +295,8 @@ impl PluginPublisher {
                 .routes
                 .extend(incoming.into_iter().map(|(key, route)| ((RouteKind::Http, key), route)));
             state.http_tables = tables;
+            // The cache key binds the matched rule runtime in these immutable tables.
+            PublicationChange::PreserveCache
         });
     }
 
@@ -305,17 +357,18 @@ impl PluginPublisher {
     }
 
     pub fn replace_http_plugins(&self, incoming: HashMap<String, Arc<EdgionPlugins>>) {
-        self.change(|state| {
+        self.publish(|state| {
             let removed = state
                 .http_sources
                 .keys()
                 .filter(|key| !incoming.contains_key(*key))
                 .cloned()
                 .collect();
-            state.remove_http(&removed);
+            let mut change = PublicationChange::from_plugin_edit(state.remove_http(&removed));
             for (key, source) in incoming {
-                state.set_http(key, source, false);
+                change = change.max(state.set_http(key, source, false));
             }
+            change
         });
     }
 
@@ -326,14 +379,15 @@ impl PluginPublisher {
         updated: HashMap<String, Arc<EdgionPlugins>>,
         removed: &HashSet<String>,
     ) {
-        self.change(|state| {
-            state.remove_http(removed);
+        self.publish(|state| {
+            let mut change = PublicationChange::from_plugin_edit(state.remove_http(removed));
             for (key, source) in updated {
-                state.set_http(key, source, false);
+                change = change.max(state.set_http(key, source, false));
             }
             for (key, source) in added {
-                state.set_http(key, source, true);
+                change = change.max(state.set_http(key, source, true));
             }
+            change
         });
     }
 
@@ -366,27 +420,40 @@ impl Inputs {
         self.next_id
     }
 
-    fn remove_http(&mut self, removed: &HashSet<String>) {
+    fn remove_http(&mut self, removed: &HashSet<String>) -> bool {
+        if removed.is_empty() {
+            return false;
+        }
+        let previous_count = self.http_sources.len();
         self.http_sources.retain(|key, _| !removed.contains(key));
         self.http_latest.retain(|key, _| !removed.contains(key));
         for selected in self.selected.values_mut() {
             selected.retain(|_, selection| !removed.contains(&selection.raw_key));
         }
+        previous_count != self.http_sources.len()
     }
 
-    fn set_http(&mut self, key: String, source: Arc<EdgionPlugins>, fresh: bool) {
-        if !fresh && self.http_sources.get(&key).is_some_and(|old| same_source(old, &source)) {
-            return;
-        }
+    fn set_http(&mut self, key: String, source: Arc<EdgionPlugins>, fresh: bool) -> PublicationChange {
         if fresh {
             for selected in self.selected.values_mut() {
                 selected.retain(|_, selection| selection.raw_key != key);
             }
+        } else if let Some(old) = self
+            .http_sources
+            .get_mut(&key)
+            .filter(|old| same_source_except_sync_version(old, &source))
+        {
+            if old.metadata.annotations == source.metadata.annotations {
+                return PublicationChange::Unchanged;
+            }
+            *old = source;
+            return PublicationChange::PreserveCache;
         }
         let id = self.id();
         self.http_generations.insert(id, PluginGeneration::from_source(&source));
         self.http_latest.insert(key.clone(), id);
         self.http_sources.insert(key, source);
+        PublicationChange::InvalidateCache
     }
 
     fn set_stream(&mut self, incoming: HashMap<String, Arc<EdgionStreamPlugins>>) {

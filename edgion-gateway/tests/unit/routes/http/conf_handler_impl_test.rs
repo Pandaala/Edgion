@@ -1,6 +1,13 @@
 use super::*;
 use edgion_resources::HTTPRoute;
 
+fn parse_http_routes_to_domain_rules(
+    data: &HashMap<String, Arc<HTTPRoute>>,
+    slots: &DelegationSlotTable<RouteRules>,
+) -> DomainRouteRulesMap {
+    parse_http_routes_with_prior_rules(data, slots, &HashMap::new())
+}
+
 #[tokio::test]
 async fn compiled_http_parent_ports_select_the_matching_gateway_on_shared_listener() {
     use crate::ctx::{EdgionHttpContext, NormalizedHostname};
@@ -175,6 +182,7 @@ fn partial_update_after_hostname_build_failure_rebuilds_the_complete_listener() 
     let changes = HttpRouteChanges {
         resource_keys: HashSet::from([catch_all_key]),
         hostnames: HashSet::from([CATCH_ALL_HOSTNAME.to_string()]),
+        ..Default::default()
     };
 
     let recovered = patch_domain_route_rules(
@@ -385,6 +393,7 @@ fn parameter_aliases_survive_full_and_incremental_publication() {
     let changes = HttpRouteChanges {
         resource_keys: HashSet::from([key.clone()]),
         hostnames: HashSet::from([host.to_string()]),
+        ..Default::default()
     };
     let patched = patch_domain_route_rules(
         &data,

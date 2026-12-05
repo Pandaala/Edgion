@@ -445,7 +445,7 @@ impl GlobalHttpRouteManagers {
     /// unlocked `*_locked` variant instead (it already holds the lock).
     pub fn rebuild_all_listener_managers(&self) {
         let _guard = self.rebuild_lock.lock();
-        self.rebuild_all_listener_managers_locked();
+        self.rebuild_all_listener_managers_locked(&HashMap::new());
         crate::plugins::publication::global_publisher().update_http_routes(
             HashMap::new(),
             &HashSet::new(),
@@ -454,18 +454,19 @@ impl GlobalHttpRouteManagers {
     }
 
     /// Rebuild body. The caller MUST hold `rebuild_lock`.
-    pub(crate) fn rebuild_all_listener_managers_locked(&self) {
+    pub(crate) fn rebuild_all_listener_managers_locked(&self, reusable: &HashMap<String, Arc<HTTPRoute>>) {
         let active_listener_keys = crate::runtime::store::get_listener_gateway_info_store().all_listener_keys();
         let declared = crate::runtime::store::get_global_gateway_store()
             .read()
             .declared_http_listener_keys();
-        self.rebuild_all_listener_managers_with_active(active_listener_keys, declared);
+        self.rebuild_all_listener_managers_with_active(active_listener_keys, declared, reusable);
     }
 
     pub(crate) fn rebuild_all_listener_managers_with_active(
         &self,
         active_listener_keys: Vec<ListenerKey>,
         declared: HashSet<ListenerKey>,
+        reusable: &HashMap<String, Arc<HTTPRoute>>,
     ) {
         // Pre-create listener managers for all known listeners from ListenerGatewayInfoStore
         // Physical listener keys the request path reads from; routes whose
@@ -487,10 +488,11 @@ impl GlobalHttpRouteManagers {
 
         for (key, routes) in &listener_buckets {
             let manager = self.get_or_create_listener_manager(key);
-            let table = crate::routes::http::conf_handler_impl::build_domain_route_rules_from_routes(
+            let table = crate::routes::http::conf_handler_impl::build_domain_route_rules_for_relist(
                 routes,
                 &manager.load_route_table(),
                 &self.delegation_slots,
+                reusable,
             );
             manager.store_route_table(table);
             rebuilt_listeners += 1;

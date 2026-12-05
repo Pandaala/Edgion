@@ -63,15 +63,12 @@ pub(super) struct ScopedHandler<T> {
     publication: Mutex<()>,
 }
 
-impl<T> ScopedHandler<T> {
+impl<T: ScopedResource> ScopedHandler<T> {
     pub(super) fn wrap(
         inner: Box<dyn ConfHandler<T> + Send + Sync>,
         scope: Option<String>,
         shared: Arc<SharedScopeRegistry>,
-    ) -> Box<dyn ConfHandler<T> + Send + Sync>
-    where
-        T: ScopedResource,
-    {
+    ) -> Box<dyn ConfHandler<T> + Send + Sync> {
         let handler = Arc::new(Self {
             inner,
             scope,
@@ -81,18 +78,15 @@ impl<T> ScopedHandler<T> {
         });
         let refresh: Arc<dyn RefreshShared> = handler.clone();
         shared.handlers.write().push(Arc::downgrade(&refresh));
-        Box::new(ArcHandler(handler))
+        Box::new(handler)
     }
-}
 
-struct ArcHandler<T>(Arc<ScopedHandler<T>>);
-
-impl<T: ScopedResource> ConfHandler<T> for ArcHandler<T> {
-    fn full_set(&self, data: &HashMap<String, Arc<T>>) {
-        self.0.full_set(data);
-    }
-    fn partial_update(&self, add: HashMap<String, Arc<T>>, update: HashMap<String, Arc<T>>, remove: HashSet<String>) {
-        self.0.partial_update(add, update, remove);
+    fn project(&self, data: &HashMap<String, Arc<T>>) -> HashMap<String, Arc<T>> {
+        match self.scope.as_deref() {
+            Some(scope) if self.shared.is_active() => project_gateway(data, scope),
+            Some(_) => HashMap::new(),
+            None => project_shared(data, &self.shared.snapshot()),
+        }
     }
 }
 
@@ -100,11 +94,7 @@ impl<T: ScopedResource> RefreshShared for ScopedHandler<T> {
     fn refresh(&self) {
         let _publication = self.publication.lock();
         let source = self.source.read();
-        let projected = match self.scope.as_deref() {
-            Some(scope) if self.shared.is_active() => project_gateway(&source, scope),
-            Some(_) => HashMap::new(),
-            None => project_shared(&source, &self.shared.snapshot()),
-        };
+        let projected = self.project(&source);
         self.inner.full_set(&projected);
     }
 }
@@ -134,19 +124,14 @@ fn project_shared<T: ScopedResource>(
 
 impl<T: ScopedResource> ConfHandler<T> for ScopedHandler<T> {
     fn full_set(&self, data: &HashMap<String, Arc<T>>) {
+        self.full_set_after_deletes(data, &|_| false);
+    }
+
+    fn full_set_after_deletes(&self, data: &HashMap<String, Arc<T>>, was_deleted: &dyn Fn(&str) -> bool) {
         let _publication = self.publication.lock();
-        let Some(scope) = self.scope.as_deref() else {
-            *self.source.write() = data.clone();
-            self.inner.full_set(&project_shared(data, &self.shared.snapshot()));
-            return;
-        };
         *self.source.write() = data.clone();
-        if !self.shared.is_active() {
-            self.inner.full_set(&HashMap::new());
-            return;
-        }
-        let projected = project_gateway(data, scope);
-        self.inner.full_set(&projected);
+        let projected = self.project(data);
+        self.inner.full_set_after_deletes(&projected, was_deleted);
     }
 
     fn partial_update(
