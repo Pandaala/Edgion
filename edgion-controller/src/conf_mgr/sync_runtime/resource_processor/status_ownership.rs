@@ -17,23 +17,29 @@ pub struct KubernetesStatusIdentity {
 
 /// Ownership requires the referenced class incarnation, not its conditions.
 pub fn gateway_has_class_owner(gateway: &Gateway, controller_name: &str, runtime: &ControllerRuntime) -> bool {
-    gateway_owned_class_uid(gateway, controller_name, runtime).is_some()
-}
-
-fn gateway_owned_class_uid(gateway: &Gateway, controller_name: &str, runtime: &ControllerRuntime) -> Option<String> {
     let name = &gateway.spec.gateway_class_name;
-    let processor = runtime.processor_registry.get("GatewayClass")?;
-    let raw = processor
+    let Some(processor) = runtime.processor_registry.get("GatewayClass") else {
+        return false;
+    };
+    let Some(raw) = processor
         .get_raw_any(name)
-        .and_then(|value| value.downcast::<GatewayClass>().ok())?;
-    let published = processor
+        .and_then(|value| value.downcast::<GatewayClass>().ok())
+    else {
+        return false;
+    };
+    let Some(published) = processor
         .get_cached_any(name)
-        .and_then(|value| value.downcast::<GatewayClass>().ok())?;
-    let uid = raw.metadata.uid.as_deref().filter(|uid| !uid.is_empty())?;
-    (raw.spec.controller_name == controller_name
+        .and_then(|value| value.downcast::<GatewayClass>().ok())
+    else {
+        return false;
+    };
+    raw.spec.controller_name == controller_name
         && published.spec.controller_name == controller_name
-        && published.metadata.uid.as_deref() == Some(uid))
-    .then(|| uid.to_owned())
+        && raw
+            .metadata
+            .uid
+            .as_deref()
+            .is_some_and(|uid| !uid.is_empty() && published.metadata.uid.as_deref() == Some(uid))
 }
 
 pub fn gateway_is_owned(gateway: &Gateway, runtime: &ControllerRuntime) -> bool {
@@ -45,38 +51,18 @@ pub fn gateway_is_owned(gateway: &Gateway, runtime: &ControllerRuntime) -> bool 
 /// A serving attachment requires this deployment's current published incarnation.
 /// Raw objects remain available separately for diagnostics, never serving authority.
 pub fn serving_gateway(namespace: &str, name: &str, runtime: &ControllerRuntime) -> Option<Arc<Gateway>> {
-    serving_gateway_with_class_uid(namespace, name, runtime).map(|(gateway, _)| gateway)
-}
-
-fn serving_gateway_with_class_uid(
-    namespace: &str,
-    name: &str,
-    runtime: &ControllerRuntime,
-) -> Option<(Arc<Gateway>, Option<String>)> {
     let processor = runtime.processor_registry.get("Gateway")?;
     let key = format!("{namespace}/{name}");
     let published = processor.get_cached_any(&key)?.downcast::<Gateway>().ok()?;
     let Some(identity) = runtime.status_identity() else {
-        return Some((published, None));
+        return Some(published);
     };
     let raw = processor.get_raw_any(&key)?.downcast::<Gateway>().ok()?;
     let uid = raw.metadata.uid.as_deref().filter(|uid| !uid.is_empty())?;
-    let class_uid = gateway_owned_class_uid(&raw, &identity.controller_name, runtime)?;
-    (published.metadata.uid.as_deref() == Some(uid) && published.spec.gateway_class_name == raw.spec.gateway_class_name)
-        .then_some((published, Some(class_uid)))
-}
-
-pub fn gateway_publication_identity(gateway: &Gateway, runtime: &ControllerRuntime) -> Option<(String, String)> {
-    let namespace = gateway.metadata.namespace.as_deref().unwrap_or("default");
-    let name = gateway.metadata.name.as_deref()?;
-    let (published, class_uid) = serving_gateway_with_class_uid(namespace, name, runtime)?;
-    let uid = published.metadata.uid.as_deref().filter(|uid| !uid.is_empty())?;
-    if gateway.metadata.uid.as_deref() != Some(uid) {
-        return None;
-    }
-    // Use the exact class incarnation proved with the returned Gateway. A new
-    // raw lookup here could stamp a not-yet-published class and suppress recovery.
-    Some((uid.into(), class_uid?))
+    (published.metadata.uid.as_deref() == Some(uid)
+        && published.spec.gateway_class_name == raw.spec.gateway_class_name
+        && gateway_has_class_owner(&raw, &identity.controller_name, runtime))
+    .then_some(published)
 }
 
 fn raw_gateway(parent: &ParentReference, namespace: &str, runtime: &ControllerRuntime) -> Option<Arc<Gateway>> {

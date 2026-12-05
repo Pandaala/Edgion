@@ -66,9 +66,8 @@ fencing remains separately tracked and is not claimed fixed by this status envel
 
 Committed raw GatewayClass/Gateway/HTTPRoute/GRPCRoute identity deltas enqueue raw
 dependents, including objects never admitted to the processed cache. Status/RV
-echoes do not fan out. Gateway publication fingerprints use the exact validated
-Gateway/class incarnation, ensuring recovery when a dependent ran between raw and
-processed publication even if listeners did not change.
+echoes do not fan out. For the scope of indexed Gateway publication notifications
+and recovery after raw/cache skew, see the [parent ownership guard](canonical-parent-status-ownership.md).
 
 Historical 2026-09-21 checks for observation isolation, before currentStatus:
 

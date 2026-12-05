@@ -44,14 +44,7 @@ struct Inner {
     forward: HashMap<String, HashSet<RouteEntry>>,
     reverse: HashMap<RouteEntry, HashSet<String>>,
     /// Routing inputs, preserving each logical listener's field associations.
-    gateway_listeners: HashMap<String, GatewayRouteConfig>,
-}
-
-#[derive(Default)]
-struct GatewayRouteConfig {
-    listeners: Option<Vec<ListenerRouteConfig>>,
-    /// Published Gateway and GatewayClass UIDs.
-    ownership: Option<(String, String)>,
+    gateway_listeners: HashMap<String, Vec<ListenerRouteConfig>>,
 }
 
 impl Inner {
@@ -208,23 +201,11 @@ impl GatewayRouteIndex {
     ) -> Option<Vec<(ResourceKind, String)>> {
         let listeners = ListenerRouteConfig::for_gateway(gateway);
         let mut inner = self.inner.write();
-        let entry = inner.gateway_listeners.entry(gateway_key.to_string()).or_default();
-        if entry.listeners.as_ref() == Some(&listeners) {
+        if inner.gateway_listeners.get(gateway_key) == Some(&listeners) {
             return None;
         }
-        entry.listeners = Some(listeners);
+        inner.gateway_listeners.insert(gateway_key.to_string(), listeners);
         Some(inner.collect_routes_for_gateway(gateway_key))
-    }
-
-    /// Notify on a change of Gateway or class ownership, including its loss.
-    pub fn update_publication_ownership(&self, gateway_key: &str, ownership: Option<(String, String)>) -> bool {
-        let mut inner = self.inner.write();
-        let entry = inner.gateway_listeners.entry(gateway_key.to_string()).or_default();
-        if entry.ownership == ownership {
-            return false;
-        }
-        entry.ownership = ownership;
-        true
     }
 
     /// Register new dependencies before reading Gateway snapshots. Keep old

@@ -64,9 +64,14 @@ independent. GatewayClass is not a new Route compilation dependency.
 Worker/status-IO ownership remains unchanged. Kubernetes serving resolution now
 requires an owned raw Gateway and a matching published nonempty UID/class, shared
 by Route, TLS and ACME consumers. Committed raw ownership changes requeue raw
-dependents, including never-published objects. Post-publication Gateway/class UID
-fingerprints restore dependents that ran before the new projection was available;
-unchanged status echoes do not repeat that recovery fanout.
+dependents, including never-published objects. Gateway publication requeues indexed
+dependents when listener inputs change (ctrl-proc-03). A UID-only change does
+not replay raw dependents. An object processed during raw/cache skew, or filtered
+before registering its reference, can require another resource event or a
+Controller restart to converge. The controller test
+`gateway_publication_leaves_unrelated_raw_routes_idle` covers first publication
+with a raw Route referencing a different Gateway. Revisit if unattended recovery
+becomes required.
 
 ## Rationale and limits
 

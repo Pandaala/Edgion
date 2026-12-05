@@ -13,7 +13,6 @@ struct Fixture {
     runtime: Arc<ControllerRuntime>,
     classes: Arc<ResourceProcessor<GatewayClass>>,
     class_raw: Arc<LocalRawStore<GatewayClass>>,
-    gateway_processor: Arc<ResourceProcessor<Gateway>>,
     route_processor: Arc<ResourceProcessor<HTTPRoute>>,
     gateways: Arc<LocalRawStore<Gateway>>,
     routes: Arc<LocalRawStore<HTTPRoute>>,
@@ -71,7 +70,6 @@ impl Fixture {
             runtime,
             classes,
             class_raw,
-            gateway_processor,
             route_processor,
             gateways,
             routes,
@@ -211,84 +209,24 @@ async fn serving_selector_rejects_foreign_class_and_stale_published_incarnation(
 }
 
 #[tokio::test]
-async fn publication_recovers_route_that_ran_between_raw_and_cache_incarnations() {
-    use crate::conf_mgr::sync_runtime::resource_processor::{GatewayHandler, HandlerContext, HttpRouteHandler};
-    use crate::conf_mgr::sync_runtime::workqueue::Workqueue;
+async fn gateway_publication_leaves_unrelated_raw_routes_idle() {
+    use crate::conf_mgr::sync_runtime::resource_processor::{GatewayHandler, HandlerContext};
     use std::sync::atomic::Ordering;
-    use std::time::Duration;
-    async fn expect_replay(queue: &Workqueue, scheduled: u64) {
-        // Cross-resource requeues first enter the delay heap, not `len()`.
-        assert_eq!(queue.metrics().delayed_total.load(Ordering::Relaxed), scheduled);
-        let item = tokio::time::timeout(Duration::from_secs(2), queue.dequeue())
-            .await
-            .expect("publication must schedule recovery")
-            .expect("queue must remain open");
-        assert_eq!(item.key, "apps/route");
-        queue.done(&item.key);
-    }
+
     let fixture = Fixture::new("a").await;
-    fixture.route("route", json!([{"name":"a"}]));
+    fixture.route("unrelated", json!([{"name":"b"}]));
     let ctx = HandlerContext::new(None, None, Default::default(), 3, 16, fixture.runtime.clone());
-    let handler = GatewayHandler::new(None, None);
-    let grants_and_count = || {
-        let mut route = (*fixture.routes.get("apps/route").unwrap()).clone();
-        HttpRouteHandler::default().update_status(&mut route, &ctx, &[]);
-        (
-            route.spec.resolved_listener_grants.len(),
-            fixture
-                .runtime
-                .attached_route_tracker
-                .count_for_listener("apps/a", "http"),
-        )
-    };
-    let first = (*fixture.gateways.get("apps/a").unwrap()).clone();
-    handler.after_publish(&first, &ctx).await;
-    let queue = fixture.route_processor.workqueue();
-    expect_replay(&queue, 1).await;
-    assert_eq!(grants_and_count(), (1, 1));
-
-    // Pause publication after committing raw UID2; the dependent runs first.
-    let mut recreated = first.clone();
-    recreated.metadata.uid = Some("gateway-uid2".into());
-    fixture.gateways.upsert("apps/a".into(), Arc::new(recreated.clone()));
+    let gateway = fixture.gateways.get("apps/a").unwrap();
+    GatewayHandler::new(None, None).after_publish(&gateway, &ctx).await;
     assert_eq!(
-        grants_and_count(),
-        (0, 1),
-        "the new raw Gateway is owned but cannot serve yet"
+        fixture
+            .route_processor
+            .workqueue()
+            .metrics()
+            .delayed_total
+            .load(Ordering::Relaxed),
+        0
     );
-    fixture.gateway_processor.save(recreated.clone(), None);
-    handler.after_publish(&recreated, &ctx).await;
-    expect_replay(&queue, 2).await;
-    assert_eq!(grants_and_count(), (1, 1));
-    for _ in 0..6 {
-        handler.after_publish(&recreated, &ctx).await;
-        assert_eq!(
-            queue.metrics().delayed_total.load(Ordering::Relaxed),
-            2,
-            "unchanged publication must not schedule another delayed replay"
-        );
-        assert!(queue.is_empty());
-    }
-
-    // A class incarnation changes while Gateway UID/listeners stay identical.
-    let mut class = (*fixture.class_raw.get("a").unwrap()).clone();
-    class.metadata.uid = Some("class-uid2".into());
-    fixture.class_raw.upsert("a".into(), Arc::new(class.clone()));
-    assert_eq!(
-        grants_and_count(),
-        (0, 0),
-        "the class incarnation no longer proves ownership"
-    );
-    assert_eq!(gateway_publication_identity(&recreated, &fixture.runtime), None);
-    handler.after_publish(&recreated, &ctx).await;
-    expect_replay(&queue, 3).await;
-    fixture.classes.save(class, None);
-    handler.after_publish(&recreated, &ctx).await;
-    expect_replay(&queue, 4).await;
-    assert_eq!(grants_and_count(), (1, 1));
-    fixture.class_raw.remove("a");
-    handler.after_publish(&recreated, &ctx).await;
-    expect_replay(&queue, 5).await;
 }
 
 #[tokio::test]

@@ -46,9 +46,6 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use super::GatewayClassOwnership;
-use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::{
-    gateway_publication_identity, ownership_dependency_kinds,
-};
 
 const GATEWAY_SYSTEM_NAMESPACE: &str = "edgion-system";
 const INVALID_PROXY_PROTOCOL_CONFIG: &str = "InvalidProxyProtocolConfig";
@@ -743,21 +740,6 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         // Route resolvers prefer the published Gateway cache. Enqueue only
         // after publication, with a config gate to break Route/Gateway cycles.
         let route_index = &ctx.runtime().gateway_route_index;
-        if ctx.runtime().status_identity().is_some()
-            && route_index
-                .update_publication_ownership(&gateway_key, gateway_publication_identity(gateway, ctx.runtime()))
-        {
-            // Source events may reach dependents before this incarnation is
-            // published. Replay once after publication, including uncached ACME
-            // and transitive delegation references absent from the direct index.
-            for kind in ownership_dependency_kinds("Gateway") {
-                if let Some(processor) = ctx.runtime().processor_registry.get(kind) {
-                    for key in processor.raw_keys() {
-                        ctx.requeue(kind, key).await;
-                    }
-                }
-            }
-        }
         if let Some(routes) = route_index.update_listener_config_and_collect_routes(&gateway_key, gateway) {
             for (route_kind, route_key) in routes {
                 ctx.requeue(route_kind.as_str(), route_key).await;
