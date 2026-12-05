@@ -30,4 +30,5 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Wasm execution on request workers](intentional-design/request-worker-execution.md)
 - [Bounded OCI artifact memory cache](intentional-design/bounded-oci-artifact-memory-cache.md)
