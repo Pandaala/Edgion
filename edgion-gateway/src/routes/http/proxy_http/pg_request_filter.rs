@@ -705,7 +705,7 @@ async fn respond_from_cache(
     session: &mut Session,
     ctx: &mut EdgionHttpContext,
 ) -> pingora_core::Result<bool> {
-    if let Some(mut hit) = crate::response_cache::lifecycle::prepare_hit(session, ctx) {
+    if let Some(mut hit) = crate::response_cache::lifecycle::prepare_hit(session, ctx).await? {
         super::pg_upstream_response_filter::cached_response_filter(edgion_http, session, &mut hit.header, ctx)?;
         super::pg_response_filter::response_filter(edgion_http, session, &mut hit.header, ctx).await?;
         super::pg_response_head::response_head_will_commit(session, &hit.header, ctx)?;

@@ -141,7 +141,10 @@ async fn cache_fill_across_real_transport_date(session: &mut Session) {
     replay.read_request().await.unwrap();
     let mut replay_ctx = EdgionHttpContext::default();
     harness.arm(&mut replay_ctx);
-    let hit = lifecycle::prepare_hit(&mut replay, &mut replay_ctx).unwrap();
+    let hit = lifecycle::prepare_hit(&mut replay, &mut replay_ctx)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(&hit.body[..], b"hello");
     lifecycle::deliver_hit(&mut replay, &mut replay_ctx, hit).await.unwrap();
     assert!(

@@ -77,5 +77,12 @@ least-recent removal with the Gateway maintaining the ownership ledger.
   failed/cancelled fill cleanup, epoch fencing, and zero residue after removal.
   Keep the existing static and dynamic integration suites.
 
-Capacity is independent of cross-process sharing, request coalescing and the
-scope of publication retirement. Those remain separate design decisions.
+Concurrent cold and expired misses can share a fill within the current process
+and epoch. Admit at most 32 followers per fill under the process budget. Each
+follower waits once for up to 250 ms, subject to its own request deadline.
+Completion permits a fresh lookup through the existing hit path. Wake followers
+when capture fails or the epoch retires. Never hold the index lock while waiting.
+The in-flight B-tree takes its own destruction-path allowance while nonempty.
+The tree, per-fill control, and follower reservations use the pending ledger.
+Retiring the epoch detaches both trees under the index lock, then wakes the
+retired followers before reclaiming the response entries.

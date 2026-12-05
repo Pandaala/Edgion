@@ -1,5 +1,6 @@
 //! Process-wide byte admission and demand-allocated response recency index.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -8,6 +9,7 @@ use bytes::Bytes;
 use edgion_algo::cache::DemandLru;
 use parking_lot::Mutex;
 use pingora_http::ResponseHeader;
+use tokio::sync::Semaphore;
 
 use super::policy::{self, Freshness, MAX_BODY, MAX_METADATA};
 
@@ -26,6 +28,11 @@ const INDEX_ENTRY: usize = 512;
 const ENTRY_CONTROL: usize = 1024 + INDEX_ENTRY;
 const MAX_EVICTIONS: usize = 32;
 const READER_CONTROL: usize = 1024;
+const MAX_FILL_WAITERS: usize = 32;
+// An Arc<Fill>, one B-tree key/value and its share of node slack.
+const FILL_CONTROL: usize = 1024;
+// The semaphore waiter and timeout are inline in the suspended request future.
+const WAITER_CONTROL: usize = 512;
 const HEADER_WORK: usize = MAX_METADATA * 2 + policy::MAX_FIELDS * 512;
 
 static STORE: OnceLock<Arc<Store>> = OnceLock::new();
@@ -124,6 +131,7 @@ pub(crate) fn nominate(
         actual_traffic: None,
         actual_tls: None,
         origin_invalid: false,
+        leader: None,
         pending: None,
         delivered_header_lease: None,
         _lease: lease,
@@ -240,11 +248,93 @@ struct Index {
     tree_control: Option<Lease>,
     visible_bytes: usize,
     epoch: Arc<Epoch>,
+    fills: Fills,
+}
+
+#[derive(Default)]
+struct Fills {
+    by_key: BTreeMap<Key, Registration>,
+    // Same B-tree node-size and residual destruction-path bound as the entry index.
+    tree_control: Option<Lease>,
+}
+
+impl Fills {
+    fn take(&mut self, key: &Key) -> Option<Registration> {
+        let registration = self.by_key.remove(key)?;
+        if self.by_key.is_empty() {
+            self.by_key.clear();
+            self.tree_control = None;
+        }
+        Some(registration)
+    }
+}
+
+struct Fill {
+    done: Semaphore,
+    waiters: AtomicUsize,
+    _lease: Lease,
+}
+
+struct Registration(Arc<Fill>);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        // Close is retained even if publication precedes a waiter's first poll.
+        self.0.done.close();
+    }
+}
+
+struct FillLeader {
+    store: Arc<Store>,
+    key: Key,
+    fill: Arc<Fill>,
+}
+
+impl Drop for FillLeader {
+    fn drop(&mut self) {
+        let mut index = self.store.index.lock();
+        let fills = &mut index.fills;
+        if fills
+            .by_key
+            .get(&self.key)
+            .is_some_and(|current| Arc::ptr_eq(&current.0, &self.fill))
+        {
+            let registration = fills.take(&self.key);
+            drop(index);
+            drop(registration);
+        }
+    }
+}
+
+pub(super) struct FillWaiter {
+    fill: Arc<Fill>,
+    _lease: Lease,
+}
+
+impl FillWaiter {
+    pub(super) async fn wait(self) {
+        let _ = self.fill.done.acquire().await;
+    }
+}
+
+impl Drop for FillWaiter {
+    fn drop(&mut self) {
+        self.fill.waiters.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[expect(clippy::large_enum_variant, reason = "keep cache hits allocation-free at dispatch")]
+pub(super) enum CacheLookup {
+    Hit(Hit),
+    Origin,
+    Wait(FillWaiter),
 }
 
 /// The publisher owns the detached tree until it has exposed the new generation.
 #[derive(Default)]
 pub(crate) struct RetiredIndex {
+    // Wake followers before reclaiming the potentially much larger response tree.
+    _fills: Fills,
     _entries: EntryIndex,
     _tree_control: Option<Lease>,
 }
@@ -255,6 +345,7 @@ impl Index {
         RetiredIndex {
             _entries: std::mem::take(&mut self.entries),
             _tree_control: self.tree_control.take(),
+            _fills: std::mem::take(&mut self.fills),
         }
     }
 
@@ -269,12 +360,22 @@ impl Index {
         }
     }
 
+    fn fresh_entry(&mut self, key: &Key) -> Option<Arc<Entry>> {
+        let entry = self.entries.get(key)?;
+        if entry.freshness.remaining(Instant::now()).is_some() {
+            Some(Arc::clone(entry))
+        } else {
+            self.remove(key);
+            None
+        }
+    }
+
     // Check bounded victims before mutating visibility. Credit a replacement
     // exactly once even when its previous value appears in the LRU prefix.
-    fn insert(&mut self, key: Key, mut entry: Entry, visible_limit: usize) {
+    fn insert(&mut self, key: Key, mut entry: Entry, visible_limit: usize) -> bool {
         let previous = self.entries.peek(&key).map_or(0, |old| old._lease.amount);
         let Some(room) = visible_limit.checked_sub(entry._lease.amount) else {
-            return;
+            return false;
         };
         let mut excess = (self.visible_bytes - previous).saturating_sub(room);
         let mut victims = 0;
@@ -289,14 +390,14 @@ impl Index {
                 }
             }
             if excess > 0 {
-                return;
+                return false;
             }
         }
         // Insert also promotes an existing key beyond the victim prefix.
         // The global lease already covers both allocations during replacement.
         if self.tree_control.is_none() {
             let Some(control) = Lease::acquire(&entry._lease.ledger, INDEX_DRAIN_CONTROL, false) else {
-                return;
+                return false;
             };
             self.tree_control = Some(control);
         }
@@ -307,6 +408,7 @@ impl Index {
             let oldest = self.entries.pop_lru().expect("victims remain under the index lock");
             self.visible_bytes -= oldest._lease.amount;
         }
+        true
     }
 }
 
@@ -339,6 +441,7 @@ impl Store {
                 entries: EntryIndex::default(),
                 tree_control: None,
                 visible_bytes: 0,
+                fills: Fills::default(),
             }),
             ledger,
             infrastructure: STORE_CONTROL + epoch_control_bytes(),
@@ -372,12 +475,12 @@ impl Store {
             if !epoch.active.load(Ordering::Acquire) {
                 return None;
             }
-            Arc::clone(index.entries.get(key)?)
+            index.fresh_entry(key)?
         };
-        if entry.freshness.remaining(Instant::now()).is_none() {
-            self.remove_if_current(key, &entry);
-            return None;
-        }
+        self.read_hit(key, entry)
+    }
+
+    fn read_hit(&self, key: &Key, entry: Arc<Entry>) -> Option<Hit> {
         let headers = Lease::acquire(&self.ledger, HEADER_WORK, false)?;
         let reader = Lease::acquire(&self.ledger, READER_CONTROL, false)?;
         let Some(mut header) = entry.decode() else {
@@ -540,6 +643,7 @@ pub(super) struct Pending {
     has_declared_length: bool,
     complete: bool,
     pretransport_sealed: bool,
+    leader: Option<FillLeader>,
 }
 
 impl Pending {
@@ -603,6 +707,7 @@ impl Pending {
             has_declared_length: declared_length.is_some(),
             complete: false,
             pretransport_sealed: false,
+            leader: None,
         })
     }
 
@@ -658,6 +763,7 @@ pub(crate) struct RequestState {
     actual_traffic: Option<super::key::TrafficStamp>,
     actual_tls: Option<super::key::TlsStamp>,
     origin_invalid: bool,
+    leader: Option<FillLeader>,
     pending: Option<Pending>,
     // Once decode transfers to the Session, retain its control charge for this context's lifetime.
     delivered_header_lease: Option<Lease>,
@@ -969,7 +1075,7 @@ impl RequestState {
             || self.expected_authority.is_some_and(|expected| Some(expected) != stamp)
         {
             self.origin_invalid = true;
-            self.pending = None;
+            self.abandon();
         }
         self.actual_authority = stamp;
     }
@@ -1016,6 +1122,59 @@ impl RequestState {
             .flatten()
     }
 
+    pub(super) fn lookup_or_register(&mut self) -> CacheLookup {
+        if !self.key_ready || self.leader.is_some() {
+            return CacheLookup::Origin;
+        }
+        let mut index = self.store.index.lock();
+        if !self.epoch.active.load(Ordering::Acquire) {
+            return CacheLookup::Origin;
+        }
+        if let Some(entry) = index.fresh_entry(&self.key) {
+            drop(index);
+            return self
+                .store
+                .read_hit(&self.key, entry)
+                .map_or(CacheLookup::Origin, CacheLookup::Hit);
+        }
+
+        let fills = &mut index.fills;
+        if let Some(registration) = fills.by_key.get(&self.key) {
+            let fill = &registration.0;
+            let Some(lease) = Lease::acquire(&self.store.ledger, WAITER_CONTROL, true) else {
+                return CacheLookup::Origin;
+            };
+            if !reserve(&fill.waiters, 1, MAX_FILL_WAITERS) {
+                return CacheLookup::Origin;
+            }
+            return CacheLookup::Wait(FillWaiter {
+                fill: Arc::clone(fill),
+                _lease: lease,
+            });
+        }
+        let Some(lease) = Lease::acquire(&self.store.ledger, FILL_CONTROL, true) else {
+            return CacheLookup::Origin;
+        };
+        if fills.tree_control.is_none() {
+            let Some(control) = Lease::acquire(&self.store.ledger, INDEX_DRAIN_CONTROL, true) else {
+                return CacheLookup::Origin;
+            };
+            fills.tree_control = Some(control);
+        }
+        let fill = Arc::new(Fill {
+            done: Semaphore::new(0),
+            waiters: AtomicUsize::new(0),
+            _lease: lease,
+        });
+        fills.by_key.insert(self.key, Registration(Arc::clone(&fill)));
+        self.leader = Some(FillLeader {
+            store: Arc::clone(&self.store),
+            key: self.key,
+            fill,
+        });
+        CacheLookup::Origin
+    }
+
     pub(super) fn capture(&mut self, header: &ResponseHeader, request_at: Instant) {
         self.pending = None;
         if self.key_ready && self.origin_matches() && self.epoch.active.load(Ordering::Acquire) {
@@ -1028,6 +1187,10 @@ impl RequestState {
                 self.public_get,
             );
         }
+        let leader = self.leader.take();
+        if let Some(pending) = self.pending.as_mut() {
+            pending.leader = leader;
+        }
     }
 
     pub(super) fn push(&mut self, bytes: Option<&Bytes>, eos: bool) {
@@ -1038,6 +1201,7 @@ impl RequestState {
 
     pub(super) fn abandon(&mut self) {
         self.pending = None;
+        self.leader = None;
     }
 
     fn permitted_vary(&self, header: &ResponseHeader) -> bool {
@@ -1101,8 +1265,14 @@ impl RequestState {
             return;
         }
         let mut index = self.store.index.lock();
-        if self.epoch.active.load(Ordering::Acquire) && pending.entry.freshness.remaining(Instant::now()).is_some() {
-            index.insert(self.key, pending.entry, self.store.visible_limit);
+        if self.epoch.active.load(Ordering::Acquire)
+            && pending.entry.freshness.remaining(Instant::now()).is_some()
+            && index.insert(self.key, pending.entry, self.store.visible_limit)
+        {
+            // A bypassed request can publish before the registered leader.
+            let registration = index.fills.take(&self.key);
+            drop(index);
+            drop(registration);
         }
     }
 }

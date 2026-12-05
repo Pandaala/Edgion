@@ -175,6 +175,131 @@ async fn response_cache_first_actual_tail_binding_and_consumed_peer_fill_then_hi
     .await;
 }
 
+#[tokio::test]
+async fn cold_key_burst_selects_one_origin_and_replays_to_waiting_clients() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::http::proxy_http::pg_request_filter::response_cache_tests",
+        "cold_key_burst_selects_one_origin_and_replays_to_waiting_clients",
+        "EDGION_RESPONSE_CACHE_BURST_CHILD",
+        "cold_key_burst_selects_one_origin_and_replays_to_waiting_clients",
+        || async {
+            use crate::plugins::http::response_cache::ResponseCachePolicy;
+            use std::cell::Cell;
+
+            const REQUEST: &str = "GET /cache HTTP/1.1\r\nHost: cache-c0.example.test\r\n\r\n";
+            const FOLLOWERS: usize = 8;
+            let mut fixture = RequestFixture::new(serde_json::json!([]));
+            let _origin = BoundOriginFixture::new();
+            let mut cache = Harness::new(1024);
+            cache.stamp_unique_publication(&mut fixture.publication);
+            let policy = ResponseCachePolicy::compile(&edgion_resources::ResponseCacheConfig::default()).unwrap();
+            let (mut leader, mut leader_ctx, _client, handled) = fixture.actual_tail(&cache, &policy, REQUEST).await;
+            assert!(!handled);
+            fixture.proxy.upstream_peer(&mut leader, &mut leader_ctx).await.unwrap();
+            let origin_attempts = Cell::new(1);
+            let followers = futures::future::join_all((0..FOLLOWERS).map(|_| async {
+                let (mut session, mut ctx, mut client, handled) = fixture.actual_tail(&cache, &policy, REQUEST).await;
+                if !handled {
+                    fixture.proxy.upstream_peer(&mut session, &mut ctx).await.unwrap();
+                    origin_attempts.set(origin_attempts.get() + 1);
+                    fixture.finish_selected_origin(&cache, &mut session, &mut ctx).await;
+                }
+                let replay = ctx.try_cnt == 0 && ctx.get_current_upstream().is_none();
+                drop(session);
+                let mut wire = String::new();
+                client.read_to_string(&mut wire).await.unwrap();
+                (replay, wire)
+            }));
+            tokio::pin!(followers);
+            // Drive all requests to the cache lookup while the selected origin
+            // is held before its first response header. No scheduling sleeps.
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while cache.lookup_count() < 1 + FOLLOWERS as u64 {
+                    assert!(futures::poll!(&mut followers).is_pending());
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(origin_attempts.get(), 1);
+            assert_eq!(cache.entry_count(), 0);
+            fixture
+                .finish_selected_origin(&cache, &mut leader, &mut leader_ctx)
+                .await;
+            for (replay, wire) in followers.await {
+                assert!(replay);
+                assert!(wire.starts_with("HTTP/1.1 200"));
+                assert!(wire.ends_with("\r\n\r\nhello"));
+            }
+            assert_eq!(origin_attempts.get(), 1);
+            assert_eq!(cache.pending_bytes(), 0);
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn overflow_fill_wakes_short_deadline_followers_while_leader_is_still_running() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::http::proxy_http::pg_request_filter::response_cache_tests",
+        "overflow_fill_wakes_short_deadline_followers_while_leader_is_still_running",
+        "EDGION_RESPONSE_CACHE_OVERFLOW_CHILD",
+        "overflow_fill_wakes_short_deadline_followers_while_leader_is_still_running",
+        || async {
+            use crate::plugins::http::response_cache::ResponseCachePolicy;
+            use std::time::Duration;
+
+            const REQUEST: &str = "GET /cache HTTP/1.1\r\nHost: cache-c0.example.test\r\n\r\n";
+            let mut fixture = RequestFixture::with_rules(serde_json::json!([]), serde_json::json!([{
+                "matches":[{"path":{"type":"PathPrefix","value":"/"}}],
+                "filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"request-policy"}}],
+                "backendRefs":[{"name":"origin","port":8080}],
+                "timeouts":{"request":"50ms"}
+            }]));
+            let _origin = BoundOriginFixture::new();
+            let mut cache = Harness::new(1024);
+            cache.stamp_unique_publication(&mut fixture.publication);
+            let policy = ResponseCachePolicy::compile(&edgion_resources::ResponseCacheConfig::default()).unwrap();
+            // Cache waits use Tokio time, while the final transport bounds writes
+            // using std time. Isolate the short virtual deadline from CI wall time.
+            tokio::time::advance(Duration::from_secs(60)).await;
+            let (mut leader, mut leader_ctx, _leader_client, handled) = fixture.actual_tail(&cache, &policy, REQUEST).await;
+            assert!(!handled);
+            fixture.proxy.upstream_peer(&mut leader, &mut leader_ctx).await.unwrap();
+            let followers = futures::future::join_all((0..32).map(|_| fixture.actual_tail(&cache, &policy, REQUEST)));
+            tokio::pin!(followers);
+            for _ in 0..128 {
+                assert!(futures::poll!(&mut followers).is_pending());
+                if cache.lookup_count() == 33 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(cache.lookup_count(), 33);
+            let (mut overflow, mut ctx, _client, handled) = fixture.actual_tail(&cache, &policy, REQUEST).await;
+            assert!(!handled);
+            assert_eq!(cache.entry_count(), 0);
+            tokio::time::advance(Duration::from_millis(20)).await;
+            fixture.finish_actual_origin(&cache, &mut overflow, &mut ctx).await;
+            assert_eq!(cache.entry_count(), 1);
+            let published = tokio::time::Instant::now();
+            for (session, ctx, mut client, handled) in followers.await {
+                assert!(handled);
+                assert_eq!(ctx.request_timeout(), Some(Duration::from_millis(50)));
+                assert!(ctx.get_current_upstream().is_none());
+                drop(session);
+                let mut wire = String::new();
+                client.read_to_string(&mut wire).await.unwrap();
+                assert!(wire.starts_with("HTTP/1.1 200"));
+                assert!(wire.ends_with("\r\n\r\nhello"));
+            }
+            assert_eq!(tokio::time::Instant::now(), published);
+            drop(leader_ctx);
+        },
+    )
+    .await;
+}
+
 impl RequestFixture {
     fn new(request_plugins: serde_json::Value) -> Self {
         Self::with_rules(
@@ -342,6 +467,59 @@ impl RequestFixture {
         );
         (session, client)
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn route_deadline_during_cold_key_wait_returns_504_without_dispatch() {
+    use std::time::Duration;
+
+    let fixture = RequestFixture::with_rules(
+        serde_json::json!([]),
+        serde_json::json!([{
+            "matches":[{"path":{"type":"PathPrefix","value":"/"}}],
+            "backendRefs":[{"name":"origin","port":8080}],
+            "timeouts":{"request":"1s"}
+        }]),
+    );
+    let harness = Harness::new(1024);
+    let open = || async {
+        let (mut client, server) = tokio::io::duplex(4096);
+        client
+            .write_all(b"GET /cache HTTP/1.1\r\nHost: cache-c0.example.test\r\n\r\n")
+            .await
+            .unwrap();
+        let mut session = Session::new_h1(Box::new(server));
+        session.read_request().await.unwrap();
+        let mut ctx = fixture.proxy.new_ctx();
+        ctx.capture_listener_publication(fixture.publication.clone());
+        ctx.capture_plugin_scope(fixture.owner.clone());
+        harness.arm(&mut ctx);
+        (session, ctx, client)
+    };
+    let (mut leader, mut leader_ctx, _leader_client) = open().await;
+    assert!(!request_filter(&fixture.proxy, &mut leader, &mut leader_ctx)
+        .await
+        .unwrap());
+    let leader_bytes = harness.pending_bytes();
+    assert!(leader_bytes > 0);
+
+    let (mut follower, mut ctx, _follower_client) = open().await;
+    ctx.start_time = tokio::time::Instant::now().into_std() - Duration::from_millis(990);
+    let error = tokio::time::timeout(
+        Duration::from_millis(50),
+        request_filter(&fixture.proxy, &mut follower, &mut ctx),
+    )
+    .await
+    .expect("the remaining 10ms route deadline takes precedence over the fill wait")
+    .unwrap_err();
+    assert_eq!(ctx.request_timeout(), Some(Duration::from_secs(1)));
+    assert_eq!(error.etype(), &pingora_core::ErrorType::HTTPStatus(504));
+    assert!(ctx
+        .diagnostics
+        .contains_error(edgion_resources::EdgionErrorCode::RequestTimeoutExceeded));
+    assert_eq!(ctx.try_cnt, 0);
+    assert!(ctx.get_current_upstream().is_none());
+    assert_eq!(harness.pending_bytes(), leader_bytes);
 }
 
 #[tokio::test]
@@ -663,6 +841,7 @@ impl RequestFixture {
         let mut session = Session::new_h1(Box::new(server));
         session.read_request().await.unwrap();
         let mut ctx = self.proxy.new_ctx();
+        ctx.start_time = tokio::time::Instant::now().into_std();
         ctx.capture_listener_publication(self.publication.clone());
         ctx.capture_plugin_scope(self.owner.clone());
         ctx.request_info.in_request_body_stage = true;

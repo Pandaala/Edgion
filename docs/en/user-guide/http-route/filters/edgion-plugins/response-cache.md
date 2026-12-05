@@ -67,6 +67,13 @@ The origin handles range and conditional request semantics.
 
 ### Gateway process memory budget
 
+On a cold or expired key, eligible requests in the same Gateway process can
+wait for one origin response to finish. Each follower waits once, for up to
+250 ms or its remaining request deadline, whichever comes first. Up to 32
+followers can wait per fill. A successful fill becomes an ordinary cache hit.
+If the response cannot be stored, the wait expires, or coordination capacity
+is exhausted, requests with time remaining can reach the origin independently.
+
 Set one byte budget in the local Gateway configuration and restart the process.
 For example, a Pod with a 10 GiB memory limit can give its cache 2 GiB:
 

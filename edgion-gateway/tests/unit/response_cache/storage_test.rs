@@ -516,6 +516,7 @@ impl RequestState {
             actual_traffic: None,
             actual_tls: None,
             origin_invalid: false,
+            leader: None,
             pending: None,
             delivered_header_lease: None,
             _lease: lease,
@@ -527,6 +528,110 @@ impl RequestState {
         };
         self.publish_pending(pending);
     }
+}
+
+#[tokio::test]
+async fn fill_admission_bounds_waiters_and_keeps_keys_independent() {
+    let (store, epoch, mut first) = fixture(128);
+    let mut peer = RequestState::arm(store.clone(), epoch.clone(), first.key).unwrap();
+    let mut other = RequestState::arm(store.clone(), epoch.clone(), [8; 32]).unwrap();
+    let baseline = store.stats();
+    assert!(matches!(first.lookup_or_register(), CacheLookup::Origin));
+    let after_leader = store.stats().1;
+    let mut waiters = Vec::new();
+    for _ in 0..MAX_FILL_WAITERS {
+        let CacheLookup::Wait(waiter) = peer.lookup_or_register() else {
+            panic!("same-key waiter should be admitted");
+        };
+        waiters.push(waiter);
+    }
+    assert!(matches!(peer.lookup_or_register(), CacheLookup::Origin));
+    assert_eq!(store.stats().1, after_leader + MAX_FILL_WAITERS * WAITER_CONTROL);
+    drop(waiters.pop());
+    assert!(matches!(peer.lookup_or_register(), CacheLookup::Wait(_)));
+    assert!(matches!(other.lookup_or_register(), CacheLookup::Origin));
+    assert!(other.leader.is_some());
+    // A failed capture must release waiters before the noncacheable body ends.
+    let mut rejected = response();
+    rejected.insert_header("cache-control", "no-store").unwrap();
+    first.capture(&rejected, Instant::now());
+    for waiter in waiters {
+        tokio::time::timeout(Duration::from_secs(1), waiter.wait())
+            .await
+            .unwrap();
+    }
+    assert_eq!(store.index.lock().fills.by_key.len(), 1);
+    assert!(peer.lookup().is_none());
+    other.abandon();
+    assert_eq!(store.stats(), baseline);
+}
+
+#[tokio::test]
+async fn expired_entry_admits_one_replacement_and_followers_read_the_new_body() {
+    let (store, epoch, mut leader) = fixture(128);
+    let mut follower = RequestState::arm(store.clone(), epoch, leader.key).unwrap();
+    let header = response();
+    let publish = |state: &mut RequestState, body| {
+        state.capture(&header, Instant::now());
+        state.push(Some(&Bytes::from_static(body)), true);
+        assert!(state.seal_pending_headers(&header));
+        assert!(state.prepare_publication(Some(&header)));
+        state.publish();
+    };
+    publish(&mut leader, b"old");
+    {
+        let mut index = store.index.lock();
+        let mut old = index.entries.remove(&leader.key).unwrap();
+        Arc::get_mut(&mut old).unwrap().freshness.lifetime = Duration::ZERO;
+        index.entries.insert(leader.key, old);
+    }
+    assert!(matches!(leader.lookup_or_register(), CacheLookup::Origin));
+    let CacheLookup::Wait(waiter) = follower.lookup_or_register() else {
+        panic!("expired keys must have a single replacement fill");
+    };
+    publish(&mut leader, b"new");
+    tokio::time::timeout(Duration::from_secs(1), waiter.wait())
+        .await
+        .unwrap();
+    assert_eq!(follower.lookup().unwrap().body.as_ref(), b"new");
+    assert_eq!(store.stats().1, 0);
+}
+
+#[tokio::test]
+async fn retirement_wakes_waiters_and_old_guard_cannot_remove_new_fill() {
+    let (store, epoch, mut first) = fixture(128);
+    let mut peer = RequestState::arm(store.clone(), epoch.clone(), first.key).unwrap();
+    assert!(matches!(first.lookup_or_register(), CacheLookup::Origin));
+    let CacheLookup::Wait(waiter) = peer.lookup_or_register() else {
+        panic!("waiter should be admitted");
+    };
+    let (new_epoch, retired) = store.advance_epoch();
+    drop(retired);
+    tokio::time::timeout(Duration::from_secs(1), waiter.wait())
+        .await
+        .unwrap();
+    assert!(matches!(peer.lookup_or_register(), CacheLookup::Origin));
+    let mut new_leader = RequestState::arm(store.clone(), new_epoch.guard.unwrap(), first.key).unwrap();
+    assert!(matches!(new_leader.lookup_or_register(), CacheLookup::Origin));
+    drop(first);
+    assert_eq!(store.index.lock().fills.by_key.len(), 1);
+    drop(new_leader);
+    drop(peer);
+    drop(epoch);
+    assert_eq!(store.stats().0, store.infrastructure);
+}
+
+#[test]
+fn full_pending_budget_skips_coordination_without_allocating_or_evicting() {
+    let (store, _epoch, mut first) = fixture(128);
+    let budget = Lease::acquire(&store.ledger, store.ledger.pending_limit, true).unwrap();
+    let (result, allocations) = crate::test_allocation_counter::count_allocations(|| first.lookup_or_register());
+    assert!(matches!(result, CacheLookup::Origin));
+    assert_eq!(allocations, 0);
+    assert!(first.leader.is_none());
+    assert!(store.index.lock().fills.tree_control.is_none());
+    drop(budget);
+    assert_eq!(store.stats().1, 0);
 }
 
 #[test]
@@ -716,7 +821,12 @@ fn held_empty_publications_pay_only_for_the_epoch_guards() {
 
 #[test]
 fn first_insert_requires_tree_control_before_allocating_the_root() {
-    let (store, _, mut state) = fixture(8);
+    let (store, epoch, mut state) = fixture(8);
+    let mut leader = RequestState::arm(store.clone(), epoch, state.key).unwrap();
+    assert!(matches!(leader.lookup_or_register(), CacheLookup::Origin));
+    let CacheLookup::Wait(waiter) = state.lookup_or_register() else {
+        panic!("expected an in-flight registration");
+    };
     let mut header = response();
     header.insert_header("content-length", "8").unwrap();
     state.capture(&header, Instant::now());
@@ -728,6 +838,13 @@ fn first_insert_requires_tree_control_before_allocating_the_root() {
     let (_, calls) = crate::test_allocation_counter::count_allocations(|| state.publish());
     assert_eq!(calls, 0);
     assert_eq!(store.stats().3, 0);
+    assert!(
+        !waiter.fill.done.is_closed(),
+        "failed bypass insertion must preserve the leader"
+    );
+    drop(leader);
+    assert!(waiter.fill.done.is_closed());
+    drop(waiter);
     drop(pressure);
     drop(state);
     assert_eq!(store.stats().0, store.infrastructure);

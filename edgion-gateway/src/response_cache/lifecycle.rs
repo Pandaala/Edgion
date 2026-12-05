@@ -10,7 +10,9 @@ use pingora_proxy::Session;
 
 use crate::EdgionHttpContext;
 
-use super::storage::Hit;
+use super::storage::{CacheLookup, Hit};
+
+const MAX_FILL_WAIT: Duration = Duration::from_millis(250);
 
 pub(crate) fn record_discovery(ctx: &mut EdgionHttpContext, stamp: Option<super::key::DiscoveryStamp>) {
     if let Some(state) = ctx.response_cache.as_mut() {
@@ -59,17 +61,41 @@ pub(crate) async fn bind_request(session: &mut Session, ctx: &mut EdgionHttpCont
     }
 }
 
-pub(crate) fn prepare_hit(session: &mut Session, ctx: &mut EdgionHttpContext) -> Option<Hit> {
+pub(crate) async fn prepare_hit(
+    session: &mut Session,
+    ctx: &mut EdgionHttpContext,
+) -> pingora_core::Result<Option<Hit>> {
     if ctx.response_cache.is_none() || !compatible(ctx) {
-        return None;
+        return Ok(None);
     }
     if !matches!(session.req_header().method.as_str(), "GET" | "POST")
         || !super::policy::request_is_eligible(&session.req_header().headers)
         || !session.as_downstream_mut().is_body_done()
     {
-        return None;
+        return Ok(None);
     }
-    ctx.response_cache.as_ref()?.lookup()
+    let Some(state) = ctx.response_cache.as_mut() else {
+        return Ok(None);
+    };
+    let waiter = match state.lookup_or_register() {
+        CacheLookup::Hit(hit) => return Ok(Some(hit)),
+        CacheLookup::Origin => return Ok(None),
+        CacheLookup::Wait(waiter) => waiter,
+    };
+    let deadline = ctx
+        .request_timeout()
+        .and_then(|timeout| ctx.start_time.checked_add(timeout))
+        .map(tokio::time::Instant::from_std);
+    let wait_until = tokio::time::Instant::now() + MAX_FILL_WAIT;
+    let bound = deadline.map_or(wait_until, |deadline| deadline.min(wait_until));
+    let _ = tokio::time::timeout_at(bound, waiter.wait()).await;
+    if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+        ctx.record_error(EdgionErrorCode::RequestTimeoutExceeded);
+        return Err(Error::explain(ErrorType::HTTPStatus(504), "Request timeout exceeded"));
+    }
+    // Recheck once, including when the timer races publication. A failed fill
+    // lets all its followers continue on their own request paths.
+    Ok(ctx.response_cache.as_ref().and_then(|state| state.lookup()))
 }
 
 pub(crate) fn capture_headers(ctx: &mut EdgionHttpContext, response: &ResponseHeader) {

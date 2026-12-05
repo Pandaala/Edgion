@@ -91,6 +91,8 @@ async fn final_flush_error_timeout_and_cancellation_release_fill_without_publica
         config.parsed_timeouts.client.write_timeout = Duration::from_millis(10);
         ctx.egc = Arc::new(config);
         ctx.response_cache = Some(state);
+        assert!(prepare_hit(&mut session, &mut ctx).await.unwrap().is_none());
+        assert!(store.stats().1 > 0, "the in-flight fill is charged");
         let mut header = response();
         header.insert_header("content-length", "5").unwrap();
         capture_headers(&mut ctx, &header);
@@ -149,7 +151,7 @@ async fn postheader_hit_flush_failure_keeps_header_charge_and_never_starts_origi
     let mut ctx = EdgionHttpContext::default();
     ctx.response_cache = Some(state);
     let baseline = store.stats().0;
-    let hit = prepare_hit(&mut session, &mut ctx).unwrap();
+    let hit = prepare_hit(&mut session, &mut ctx).await.unwrap().unwrap();
     let error = deliver_hit(&mut session, &mut ctx, hit).await.unwrap_err();
     assert_eq!(error.esource(), &pingora_core::ErrorSource::Downstream);
     assert!(
@@ -195,7 +197,7 @@ async fn h1_terminal_flush_publishes_once_and_replays_without_origin() {
     let (mut session, mut client) = h1(b"GET /cache HTTP/1.1\r\nHost: example.test\r\n\r\n").await;
     let mut ctx = EdgionHttpContext::default();
     ctx.response_cache = Some(state);
-    assert!(prepare_hit(&mut session, &mut ctx).is_none());
+    assert!(prepare_hit(&mut session, &mut ctx).await.unwrap().is_none());
     let mut header = response();
     header.insert_header("content-length", "5").unwrap();
     capture_headers(&mut ctx, &header);
@@ -217,7 +219,7 @@ async fn h1_terminal_flush_publishes_once_and_replays_without_origin() {
     assert!(wire.ends_with("\r\n\r\nhello"));
     let (mut replay, mut reader) = h1(b"GET /cache HTTP/1.1\r\nHost: example.test\r\n\r\n").await;
     let before_headers = store.stats().0;
-    let hit = prepare_hit(&mut replay, &mut ctx).unwrap();
+    let hit = prepare_hit(&mut replay, &mut ctx).await.unwrap().unwrap();
     deliver_hit(&mut replay, &mut ctx, hit).await.unwrap();
     assert!(
         store.stats().0 >= before_headers + 32 * 1024,
@@ -233,6 +235,30 @@ async fn h1_terminal_flush_publishes_once_and_replays_without_origin() {
     assert!(wire.to_ascii_lowercase().contains("age: "));
 }
 
+#[tokio::test(start_paused = true)]
+async fn stalled_fill_wait_is_bounded_and_releases_the_follower_slot() {
+    let harness = crate::response_cache::tests::Harness::new(1024);
+    let (mut leader, _client) = h1(b"GET /cache HTTP/1.1\r\nHost: example.test\r\n\r\n").await;
+    let mut leader_ctx = EdgionHttpContext::default();
+    harness.arm(&mut leader_ctx);
+    assert!(prepare_hit(&mut leader, &mut leader_ctx).await.unwrap().is_none());
+    let leader_bytes = harness.pending_bytes();
+    assert!(leader_bytes > 0);
+
+    let (mut follower, _reader) = h1(b"GET /cache HTTP/1.1\r\nHost: example.test\r\n\r\n").await;
+    let mut follower_ctx = EdgionHttpContext::default();
+    harness.arm(&mut follower_ctx);
+    let waiting = prepare_hit(&mut follower, &mut follower_ctx);
+    tokio::pin!(waiting);
+    assert!(futures::poll!(&mut waiting).is_pending());
+    assert!(harness.pending_bytes() > leader_bytes);
+    tokio::time::advance(MAX_FILL_WAIT + Duration::from_millis(2)).await;
+    assert!(matches!(futures::poll!(&mut waiting), Poll::Ready(Ok(None))));
+    assert_eq!(harness.pending_bytes(), leader_bytes);
+    abandon(&mut leader_ctx);
+    assert_eq!(harness.pending_bytes(), 0);
+}
+
 #[tokio::test]
 async fn unread_post_body_bypasses_hit_until_physical_eof() {
     let (_, _, mut state) = fixture(1024);
@@ -246,9 +272,9 @@ async fn unread_post_body_bypasses_hit_until_physical_eof() {
         h1(b"POST /graphql HTTP/1.1\r\nHost: example.test\r\nContent-Length: 2\r\n\r\n{}").await;
     let mut ctx = EdgionHttpContext::default();
     ctx.response_cache = Some(state);
-    assert!(prepare_hit(&mut session, &mut ctx).is_none());
+    assert!(prepare_hit(&mut session, &mut ctx).await.unwrap().is_none());
     while session.read_request_body().await.unwrap().is_some() {}
-    assert!(prepare_hit(&mut session, &mut ctx).is_some());
+    assert!(prepare_hit(&mut session, &mut ctx).await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -278,7 +304,10 @@ async fn captured_rewritten_post_hit_allows_real_h1_connection_reuse() {
             .await
             .unwrap();
     }
-    let hit = prepare_hit(&mut session, &mut ctx).expect("Ready capture is physical EOF, before upstream replay");
+    let hit = prepare_hit(&mut session, &mut ctx)
+        .await
+        .unwrap()
+        .expect("Ready capture is physical EOF, before upstream replay");
     deliver_hit(&mut session, &mut ctx, hit).await.unwrap();
     let settings = HttpPersistentSettings::for_session(&session);
     let reusable = session
@@ -393,7 +422,7 @@ async fn h2_hit_accepts_clean_eos_for_empty_and_nonempty_payload() {
             state.publish();
             let mut ctx = EdgionHttpContext::default();
             ctx.response_cache = Some(state);
-            let hit = prepare_hit(&mut session, &mut ctx).unwrap();
+            let hit = prepare_hit(&mut session, &mut ctx).await.unwrap().unwrap();
             deliver_hit(&mut session, &mut ctx, hit).await.unwrap();
             session.as_downstream_mut().finish_body().await.unwrap();
             assert_eq!(store.stats().3, 1);

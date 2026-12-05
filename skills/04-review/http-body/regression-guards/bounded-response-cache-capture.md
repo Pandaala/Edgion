@@ -16,7 +16,7 @@ header-presence admission check; ordinary origin handling owns their semantics.
 Real-tail repeated requests against a populated cache must show zero additional
 LRU lookups, no pending capture lease, and successful ordinary origin dispatch.
 
-Each admitted miss owns one private bounded capture arena. Its body callbacks copy
+Each admitted origin fill owns one private bounded capture arena. Its body callbacks copy
 chunks without allocating or tracing. Reserve capacity without zero-filling
 (finding cache-01). A single valid Content-Length sizes the arena exactly and
 must match the body at EOS. Unknown lengths use the bounded full-size arena.
@@ -161,6 +161,23 @@ guard in holder and old token with no extra charge until later replacement.
 Residue therefore checks allocated minus infrastructure, pending, entries and
 reader pins, rather than demanding total zero or assuming every alias is residue.
 Numeric statistics expose neither keys/digests nor payload/header values.
+
+For gw-infra-05 (response-cache-concurrent-misses), concurrent eligible lookups
+could all dispatch to origin before terminal publication. Coordinate by the
+complete bound key within a process. Make enrollment race-safe with publication,
+charge coordination against the existing memory ceiling, and release followers
+on abandonment, cancellation or retirement. Followers retain their own request
+deadline and may replay only a visible, fresh entry through ordinary lookup.
+Verify by holding the first origin response until multiple followers enroll,
+counting origin attempts, and checking cleanup on both success and failure.
+Any successful same-key insertion must detach the current registration under the
+index lock and wake followers after unlocking. An independent origin request
+can publish before the registered leader. Waiting for that leader alone can
+exhaust a follower's request deadline despite an already visible response.
+Refused insertion by an independent request leaves the active registration intact.
+In an eight-client loopback run, the original binary made eight origin requests
+with a 20 ms origin delay. The coordinated path made one with delays of 20, 80
+and 160 ms, and eight with a 400 ms delay beyond the 250 ms wait limit.
 
 Acceptance requires fresh actual request-denial and response-veto effects,
 H1/H2 terminal/flush/cancellation, allocation/lease/corruption, generation and

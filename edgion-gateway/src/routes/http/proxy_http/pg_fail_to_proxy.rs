@@ -197,6 +197,8 @@ pub async fn fail_to_proxy(
     e: &Error,
     ctx: &mut EdgionHttpContext,
 ) -> FailToProxy {
+    // No further origin retry can fill the cache. Wake followers before error delivery.
+    crate::response_cache::lifecycle::abandon(ctx);
     // filter-04b: the local reply was already written downstream by
     // response_filter. Do not write an error page or pollute upstream.err.
     // NOTE (filter-04c): can_reuse_downstream is reported true to express intent,

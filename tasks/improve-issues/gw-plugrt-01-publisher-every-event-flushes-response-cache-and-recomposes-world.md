@@ -85,7 +85,7 @@ Recommendation: (1) immediately (small, safe), then (2); (3) when route counts g
 
 ## Related findings
 
-- [Concurrent cold misses](../todo/response-cache-concurrent-misses.md) are tracked separately.
+- [Concurrent cold misses](../../skills/04-review/http-body/regression-guards/bounded-response-cache-capture.md) have a separate regression guard.
 
 ## Verification (independent)
 
