@@ -401,7 +401,7 @@ impl RequestFixture {
             HashMap::new(),
         );
         let owner = publisher.snapshot().gateway("cache-c0/gateway").unwrap();
-        assert!(owner.scope.available && owner.scope.ai_rule(&route, 0));
+        assert!(owner.scope.available && owner.scope.rule_access(&route, 0).ai);
         let mut proxy = proxy();
         proxy.listener_port = 18599;
         proxy.listener_key = key.clone();

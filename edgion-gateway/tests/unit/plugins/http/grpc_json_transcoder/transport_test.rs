@@ -239,7 +239,7 @@ fn correction_scoped_body_consumers_preserve_header_only_targets() {
         };
         let plugins: EdgionPlugins=serde_json::from_value(serde_json::json!({"apiVersion":"edgion.io/v1","kind":"EdgionPlugins","metadata":{"name":"companion","namespace":"default"},"spec":spec})).unwrap();
         crate::plugins::http::plugin_generation::PluginGeneration::new(plugins)
-            .compile(None)
+            .compile_for_class("test", &[])
             .plugin_runtime
             .clone()
     }
@@ -304,7 +304,7 @@ fn correction_backend_checks_actual_pinned_target_not_wrapper_shape() {
     ] {
         let plugins:EdgionPlugins=serde_json::from_value(serde_json::json!({"apiVersion":"edgion.io/v1","kind":"EdgionPlugins","metadata":{"name":"companion","namespace":"default"},"spec":spec})).unwrap();
         let target = crate::plugins::http::plugin_generation::PluginGeneration::new(plugins)
-            .compile(None)
+            .compile_for_class("test", &[])
             .plugin_runtime
             .clone();
         assert!(!target.rejects_invalid_config());

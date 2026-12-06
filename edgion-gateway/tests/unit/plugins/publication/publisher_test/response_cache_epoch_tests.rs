@@ -22,7 +22,7 @@ fn epoch_stamping_reused_shared_listener_preserves_tables_indices_and_scopes() {
     let original = publisher.snapshot();
     let before = original.http_listener(&key);
     assert_eq!(before.gateway_count(), 2);
-    let mut next = publisher.state.lock().compose(&original);
+    let mut next = publisher.state.lock().compose(&original, None);
     assert!(
         Arc::ptr_eq(&before, &next.http_listener(&key)),
         "composition reuses unchanged listener"

@@ -23,8 +23,8 @@ use edgion_resources::{EdgionGatewayConfig, EdgionPlugins, EdgionStreamPlugins, 
 
 use super::inputs::{effective_http_rules, GatewayInput, RouteInput, RouteKind};
 use super::views::{
-    ConnectionView, GatewayScope, HttpListenerPublication, PluginPublication, PluginScope, PublicationStats,
-    RuleAdmission,
+    ConnectionView, GatewayScope, HttpListenerPublication, PluginPublication, PluginScope, PublicationInventory,
+    PublicationStats, RuleAccess, RuleAdmission,
 };
 use crate::plugins::http::plugin_generation::PluginGeneration;
 use crate::plugins::runtime::entry_bundle::EntryDemand;
@@ -32,6 +32,11 @@ use crate::plugins::stream::plugin_generation::{StreamEntryDemand, StreamPluginG
 use crate::routes::grpc::DomainGrpcRouteRules;
 use crate::routes::http::routes_mgr::DomainRouteRules;
 use crate::runtime::store::listener_gateway_info::{http_attachment_keys, GatewayInfoIndex, ListenerEntry};
+
+mod route_membership;
+mod selection;
+use route_membership::{update_public_owners, ClassRoutes, RouteDelta};
+use selection::Selection;
 
 static PUBLISHER: LazyLock<PluginPublisher> = LazyLock::new(PluginPublisher::new);
 
@@ -62,17 +67,9 @@ impl PublicationChange {
     }
 }
 
-#[derive(Clone)]
-struct Selection {
-    raw_key: String,
-    latest: u64,
-    executable: u64,
-    permitted: EntryDemand,
-    activatable: bool,
-}
-
 #[derive(Default)]
 struct Inputs {
+    class_policies: HashMap<String, ClassPolicy>,
     gateway_configs: HashMap<String, Arc<EdgionGatewayConfig>>,
     gateway_classes: HashMap<String, Arc<GatewayClass>>,
     gateways: HashMap<String, GatewayInput>,
@@ -88,24 +85,31 @@ struct Inputs {
     stream_generations: HashMap<String, StreamPluginGeneration>,
     selected: HashMap<String, HashMap<String, Selection>>,
     signatures: HashMap<String, ScopeSignature>,
+    class_routes: HashMap<String, ClassRoutes>,
+    public_owners: HashMap<ListenerKey, HashMap<String, usize>>,
     next_id: u64,
+}
+
+struct ClassPolicy {
+    config: Option<Arc<EdgionGatewayConfig>>,
+    available: bool,
+    /// Only an explicit, valid policy has restrictions to evaluate.
+    policy: Option<Arc<CompiledPluginPolicy>>,
 }
 
 #[derive(PartialEq, Eq)]
 struct ScopeSignature {
     available: bool,
     config: usize,
-    policy: CompiledPluginPolicy,
+    policy: Arc<CompiledPluginPolicy>,
     globals: Vec<String>,
     http: HashMap<String, PluginTarget<u64>>,
     stream: HashMap<String, (Option<u64>, StreamStages)>,
-    routes: Vec<usize>,
 }
 
 struct ScopePlan {
     signature: ScopeSignature,
     config: Option<Arc<EdgionGatewayConfig>>,
-    routes: Vec<Arc<HTTPRoute>>,
 }
 
 pub(crate) fn same_source<T: Serialize>(left: &Arc<T>, right: &Arc<T>) -> bool {
@@ -159,10 +163,16 @@ fn update_sources<T: Serialize>(
 macro_rules! source_callbacks {
     ($replace:ident, $update:ident, $field:ident, $ty:ty) => {
         pub fn $replace(&self, incoming: HashMap<String, Arc<$ty>>) {
-            self.change(|state| replace_sources(&mut state.$field, incoming));
+            self.change(|state| {
+                replace_sources(&mut state.$field, incoming);
+                state.refresh_class_policies();
+            });
         }
         pub fn $update(&self, incoming: HashMap<String, Arc<$ty>>, removed: &HashSet<String>) {
-            self.change(|state| update_sources(&mut state.$field, incoming, removed));
+            self.change(|state| {
+                update_sources(&mut state.$field, incoming, removed);
+                state.refresh_class_policies();
+            });
         }
     };
 }
@@ -202,15 +212,19 @@ impl PluginPublisher {
     }
 
     fn publish(&self, edit: impl FnOnce(&mut Inputs) -> PublicationChange) {
+        self.publish_edit(|state| (edit(state), None));
+    }
+
+    fn publish_edit(&self, edit: impl FnOnce(&mut Inputs) -> (PublicationChange, Option<RouteDelta>)) {
         let mut state = self.state.lock();
-        let change = edit(&mut state);
+        let (change, delta) = edit(&mut state);
         let previous = self.publication.load_full();
         if matches!(change, PublicationChange::Unchanged)
             && (previous.cache_epoch.is_active() || crate::response_cache::process_store().is_none())
         {
             return;
         }
-        let mut next = state.compose(&previous);
+        let mut next = state.compose(&previous, delta.as_ref());
         let (epoch, retired_cache) =
             if matches!(change, PublicationChange::InvalidateCache) || !previous.cache_epoch.is_active() {
                 crate::response_cache::advance_epoch()
@@ -287,16 +301,22 @@ impl PluginPublisher {
         removed: &HashSet<String>,
         tables: HashMap<ListenerKey, (Weak<HttpPortRouteManager>, Arc<DomainRouteRules>)>,
     ) {
-        self.publish(|state| {
-            state
-                .routes
-                .retain(|(kind, key), _| *kind != RouteKind::Http || !removed.contains(key));
-            state
-                .routes
-                .extend(incoming.into_iter().map(|(key, route)| ((RouteKind::Http, key), route)));
+        self.publish_edit(|state| {
+            let mut delta = RouteDelta::default();
+            for key in removed {
+                if let Some(old) = state.routes.remove(&(RouteKind::Http, key.clone())) {
+                    delta.removed.push(old);
+                }
+            }
+            for (key, route) in incoming {
+                let key = (RouteKind::Http, key);
+                if let Some(old) = state.routes.insert(key, route.clone()) {
+                    delta.removed.push(old);
+                }
+                delta.added.push(route);
+            }
             state.http_tables = tables;
-            // The cache key binds the matched rule runtime in these immutable tables.
-            PublicationChange::PreserveCache
+            (PublicationChange::PreserveCache, Some(delta))
         });
     }
 
@@ -450,7 +470,13 @@ impl Inputs {
             return PublicationChange::PreserveCache;
         }
         let id = self.id();
-        self.http_generations.insert(id, PluginGeneration::from_source(&source));
+        let mut generation = PluginGeneration::from_source(&source);
+        for (class, state) in &self.class_policies {
+            if let Some(policy) = &state.policy {
+                generation.set_class_policy(class, Some(policy));
+            }
+        }
+        self.http_generations.insert(id, generation);
         self.http_latest.insert(key.clone(), id);
         self.http_sources.insert(key, source);
         PublicationChange::InvalidateCache
@@ -487,43 +513,71 @@ impl Inputs {
         invalidate_cache
     }
 
-    fn scope_plan(
-        &self,
-        class: &str,
-        gateways: &[(&String, &GatewayInput)],
-        indices: &HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
-    ) -> ScopePlan {
-        let mut available = true;
-        let config = match self.gateway_classes.get(class) {
-            None => {
-                available = false;
-                None
-            }
-            Some(class) => match GatewayClassParametersRef::from_class(class) {
-                Ok(None) => None,
+    /// Class and EGC events own policy compilation. Re-evaluate plugin metadata for
+    /// changed restrictions, including retained generations, without constructing entries.
+    fn refresh_class_policies(&mut self) {
+        let mut previous = std::mem::take(&mut self.class_policies);
+        for (key, class) in &self.gateway_classes {
+            let old = previous.remove(key);
+            let (config, mut available) = match GatewayClassParametersRef::from_class(class) {
+                Ok(None) => (None, true),
                 Ok(Some(reference)) => {
                     let config = self.gateway_configs.get(reference.target().name()).cloned();
-                    available = config.is_some();
-                    config
+                    let available = config.is_some();
+                    (config, available)
                 }
-                Err(_) => {
-                    available = false;
-                    None
+                Err(_) => (None, false),
+            };
+            let policy = config
+                .as_ref()
+                .and_then(|c| c.spec.plugin_policy.as_ref())
+                .and_then(|policy| {
+                    if let Some(old) = old
+                        .as_ref()
+                        .filter(|old| old.config.as_ref().and_then(|c| c.spec.plugin_policy.as_ref()) == Some(policy))
+                    {
+                        available = old.available;
+                        return old.policy.clone();
+                    }
+                    match policy.compile() {
+                        Ok(compiled) => Some(Arc::new(compiled)),
+                        Err(_) => {
+                            available = false;
+                            None
+                        }
+                    }
+                });
+            if old.as_ref().and_then(|old| old.policy.as_deref()) != policy.as_deref() {
+                for plugin in self.http_generations.values_mut() {
+                    plugin.set_class_policy(key, policy.as_deref());
                 }
-            },
-        };
-        let policy = match config
-            .as_ref()
-            .and_then(|config| config.spec.plugin_policy.as_ref())
-            .map(|policy| policy.compile())
-        {
-            Some(Ok(policy)) => policy,
-            Some(Err(_)) => {
-                available = false;
-                CompiledPluginPolicy::default()
             }
-            None => CompiledPluginPolicy::default(),
-        };
+            self.class_policies.insert(
+                key.clone(),
+                ClassPolicy {
+                    config,
+                    available,
+                    policy,
+                },
+            );
+        }
+        for (key, removed) in previous {
+            if removed.policy.is_some() {
+                for plugin in self.http_generations.values_mut() {
+                    plugin.set_class_policy(&key, None);
+                }
+            }
+        }
+    }
+
+    fn scope_plan(&self, class: &str, gateways: &[(&String, &GatewayInput)], routes: &ClassRoutes) -> ScopePlan {
+        static DEFAULT_POLICY: LazyLock<Arc<CompiledPluginPolicy>> = LazyLock::new(Arc::default);
+        let settings = self.class_policies.get(class);
+        let available = settings.is_some_and(|settings| settings.available);
+        let config = settings.and_then(|settings| settings.config.clone());
+        let policy = settings
+            .and_then(|settings| settings.policy.clone())
+            .unwrap_or_else(|| Arc::clone(&DEFAULT_POLICY));
         let globals: Vec<String> = config
             .as_ref()
             .map(|config| http_attachment_keys(HttpPluginAttachments::EgcGlobals(config)))
@@ -536,26 +590,11 @@ impl Inputs {
                 stream.entry(key.clone()).or_default().connection = true;
             }
         }
-        let mut routes = Vec::new();
-        for route in self.routes.values() {
-            // Delegation children have no Gateway attachment: their refs and
-            // rule admissions enter every scope, compiled under this scope's
-            // own policy (spec §6.4). Ordinary routes keep attachment-only membership.
-            if !route.contributes_to(gateways, indices) {
-                continue;
-            }
-            http.extend(route.http_keys.iter().cloned());
-            if let Some(key) = route.stream_key.as_ref().filter(|key| !key.is_empty()) {
-                stream.entry(key.clone()).or_default().extend(route.stages);
-            }
-            if let Some(route) = &route.http_route {
-                routes.push(Arc::clone(route));
-            }
+        http.extend(routes.http_refs.keys().cloned());
+        for (key, stages) in &routes.stream {
+            stream.entry(key.clone()).or_default().extend(*stages);
         }
-        // Invalid attachment slots stay in order as empty sentinels for
-        // fail-closed resolution; they never enter compile demand.
         http.remove("");
-        routes.sort_by_key(|route| Arc::as_ptr(route) as usize);
         ScopePlan {
             signature: ScopeSignature {
                 available,
@@ -577,14 +616,12 @@ impl Inputs {
                         (key, (id, stages))
                     })
                     .collect(),
-                routes: routes.iter().map(|route| Arc::as_ptr(route) as usize).collect(),
             },
             config,
-            routes,
         }
     }
 
-    fn compose(&mut self, previous: &PluginPublication) -> PluginPublication {
+    fn compose(&mut self, previous: &PluginPublication, delta: Option<&RouteDelta>) -> PluginPublication {
         let mut classes: HashMap<&str, Vec<(&String, &GatewayInput)>> = HashMap::new();
         for (key, gateway) in &self.gateways {
             if !gateway.listeners.is_empty() {
@@ -592,167 +629,132 @@ impl Inputs {
             }
         }
         let mut next = PluginPublication {
-            http_sources: self.http_sources.clone(),
-            stream_sources: self.stream_sources.clone(),
+            http_sources: if delta.is_some() {
+                Arc::clone(&previous.http_sources)
+            } else {
+                Arc::new(self.http_sources.clone())
+            },
+            stream_sources: if delta.is_some() {
+                Arc::clone(&previous.stream_sources)
+            } else {
+                Arc::new(self.stream_sources.clone())
+            },
             ..Default::default()
         };
         // Resolve root demand against the very same indices that requests will capture.
-        self.compose_listener_indices(previous, &mut next);
-        let plans: HashMap<String, ScopePlan> = classes
-            .into_iter()
-            .map(|(class, gateways)| (class.to_owned(), self.scope_plan(class, &gateways, &next.indices)))
-            .collect();
-        let mut selected = HashMap::new();
-        let mut http_demand: HashMap<u64, EntryDemand> = HashMap::new();
-        let mut stream_demand: HashMap<String, StreamEntryDemand> = HashMap::new();
-        let mut signatures = HashMap::new();
-        for (class, plan) in plans {
-            let old_signature = self.signatures.get(&class);
+        if delta.is_some() {
+            next.listeners.clone_from(&previous.listeners);
+            next.indices.clone_from(&previous.indices);
+            next.index_signatures.clone_from(&previous.index_signatures);
+        } else {
+            self.compose_listener_indices(previous, &mut next);
+        }
+        let mut memberships = std::mem::take(&mut self.class_routes);
+        memberships.retain(|class, _| classes.contains_key(class.as_str()));
+        self.selected.retain(|class, _| classes.contains_key(class.as_str()));
+        self.signatures.retain(|class, _| classes.contains_key(class.as_str()));
+        let mut reuse_inventory = delta.is_some();
+        for (class, gateways) in classes {
+            let class = class.to_owned();
+            let routes = memberships.entry(class.clone()).or_default();
+            let contributes = |route: &RouteInput| route.contributes_to(&gateways, &next.indices);
             let old_scope = previous.scopes.get(&class);
+            let edits = routes.update(delta, &self.routes, contributes, old_scope);
+            if let Some(previous_scope) = old_scope.filter(|_| edits.same_demand) {
+                next.scopes
+                    .insert(class, routes.reuse_scope(previous_scope, edits, &self.http_sources));
+                continue;
+            }
+            let plan = self.scope_plan(&class, &gateways, routes);
+            let old_signature = self.signatures.get(&class);
             let old_selected = self.selected.get(&class);
-            let unchanged = old_signature == Some(&plan.signature) && old_scope.is_some();
+            let same_plugins = old_signature == Some(&plan.signature);
+            reuse_inventory &= same_plugins;
+            if let Some(previous_scope) = old_scope.filter(|_| same_plugins) {
+                next.scopes
+                    .insert(class, routes.reuse_scope(previous_scope, edits, &self.http_sources));
+                continue;
+            }
             let mut selection = HashMap::new();
-            let scope = if unchanged {
-                selection = old_selected.cloned().unwrap_or_default();
-                Arc::clone(old_scope.unwrap())
-            } else {
-                let mut scope = PluginScope {
-                    available: plan.signature.available,
-                    config: plan.config,
-                    global_keys: plan.signature.globals.clone(),
-                    resolved_globals: None,
-                    has_access_log_extern: false,
-                    http: HashMap::new(),
-                    stream: HashMap::new(),
-                    rules: HashMap::new(),
-                };
-                if scope.available {
-                    for (key, latest) in &plan.signature.http {
-                        let (raw_key, latest) = match latest {
-                            PluginTarget::Missing => continue,
-                            PluginTarget::Ambiguous => {
-                                scope
-                                    .http
-                                    .insert(key.clone(), Arc::new(CompiledPlugins::ambiguous_reference()));
-                                continue;
-                            }
-                            PluginTarget::Unique { raw_key, source } => (raw_key, *source),
-                        };
-                        let prior = old_selected
-                            .and_then(|selection| selection.get(key))
-                            .filter(|selection| selection.raw_key == *raw_key);
-                        let same_policy =
-                            old_signature.is_some_and(|old| old.available && old.policy == plan.signature.policy);
-                        if let Some(prior) = prior.filter(|prior| same_policy && prior.latest == latest) {
-                            if let Some(view) = old_scope.and_then(|scope| scope.http.get(key)) {
-                                scope.http.insert(key.clone(), Arc::clone(view));
-                                selection.insert(key.clone(), prior.clone());
-                                continue;
-                            }
-                        }
-                        let generation = self
-                            .http_generations
-                            .get_mut(&latest)
-                            .expect("latest source owns its generation");
-                        let incoming = generation.compile(Some(&plan.signature.policy));
-                        let extra_actions = generation.policy_actions(Some(&plan.signature.policy));
-                        let mut chosen = Arc::clone(&incoming);
-                        let mut executable = latest;
-                        if !incoming.is_activatable && incoming.retain_previous_on_invalid_update {
-                            if let Some(prior) = prior.filter(|prior| prior.activatable && prior.executable != latest) {
-                                if let Some(candidate) = self.http_generations.get_mut(&prior.executable) {
-                                    let needed = candidate.demand(Some(&plan.signature.policy));
-                                    // A relaxation must never reconstruct a slot excluded from
-                                    // the previously selected candidate while latest is invalid.
-                                    if needed.is_subset(&prior.permitted) {
-                                        let retained = candidate.compile_with_additional_actions(
-                                            Some(&plan.signature.policy),
-                                            &extra_actions,
-                                        );
-                                        if retained.is_activatable && incoming.can_retain_previous(&retained) {
-                                            executable = prior.executable;
-                                            chosen = retained;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let permitted = self.http_generations[&executable].demand(Some(&plan.signature.policy));
-                        selection.insert(
-                            key.clone(),
-                            Selection {
-                                raw_key: raw_key.clone(),
-                                latest,
-                                executable,
-                                permitted,
-                                activatable: chosen.is_activatable,
-                            },
-                        );
-                        scope.http.insert(key.clone(), chosen);
-                    }
-                    for (key, (_, stages)) in &plan.signature.stream {
-                        if let Some(generation) = self.stream_generations.get_mut(key) {
-                            let same = old_signature.is_some_and(|old| {
-                                old.available
-                                    && old.policy == plan.signature.policy
-                                    && old.stream.get(key) == plan.signature.stream.get(key)
-                            });
-                            let old = old_scope.and_then(|scope| scope.stream.get(key));
-                            let view = match old.filter(|_| same) {
-                                Some(view) => Arc::clone(view),
-                                None => generation.compile(&plan.signature.policy, *stages),
-                            };
-                            scope.stream.insert(key.clone(), view);
-                        }
-                    }
-                    for route in &plan.routes {
-                        scope.rules.insert(
-                            Arc::as_ptr(route) as usize,
-                            rule_admission(route, &scope, &self.http_sources),
-                        );
-                    }
-                    scope.has_access_log_extern = scope.http.values().any(|view| {
-                        view.spec
-                            .spec
-                            .access_log_extern
-                            .as_ref()
-                            .is_some_and(|fields| !fields.is_empty())
-                    });
-                    scope.resolved_globals = scope.resolve_http_runtimes(&scope.global_keys);
-                }
-                Arc::new(scope)
+            let mut scope = PluginScope {
+                available: plan.signature.available,
+                config: plan.config,
+                global_keys: plan.signature.globals.clone(),
+                resolved_globals: None,
+                has_access_log_extern: false,
+                http: Arc::default(),
+                stream: Arc::default(),
+                rules: rpds::HashTrieMapSync::new_sync(),
             };
-            for choice in selection.values() {
-                http_demand
-                    .entry(choice.executable)
-                    .or_default()
-                    .extend(choice.permitted.iter().copied());
-            }
             if scope.available {
+                for (key, latest) in &plan.signature.http {
+                    let (raw_key, latest) = match latest {
+                        PluginTarget::Missing => continue,
+                        PluginTarget::Ambiguous => {
+                            Arc::make_mut(&mut scope.http)
+                                .insert(key.clone(), Arc::new(CompiledPlugins::ambiguous_reference()));
+                            continue;
+                        }
+                        PluginTarget::Unique { raw_key, source } => (raw_key, *source),
+                    };
+                    let prior = old_selected
+                        .and_then(|selection| selection.get(key))
+                        .filter(|selection| selection.raw_key == *raw_key);
+                    let same_policy =
+                        old_signature.is_some_and(|old| old.available && old.policy == plan.signature.policy);
+                    if let Some(prior) = prior.filter(|prior| same_policy && prior.latest == latest) {
+                        if let Some(view) = old_scope.and_then(|scope| scope.http.get(key)) {
+                            Arc::make_mut(&mut scope.http).insert(key.clone(), Arc::clone(view));
+                            selection.insert(key.clone(), prior.clone());
+                            continue;
+                        }
+                    }
+                    let (chosen, selected) =
+                        Selection::resolve(&mut self.http_generations, &class, raw_key, latest, prior);
+                    selection.insert(key.clone(), selected);
+                    Arc::make_mut(&mut scope.http).insert(key.clone(), chosen);
+                }
                 for (key, (_, stages)) in &plan.signature.stream {
-                    if let Some(generation) = self.stream_generations.get(key) {
-                        stream_demand
-                            .entry(key.clone())
-                            .or_default()
-                            .extend(&generation.demand(&plan.signature.policy, *stages));
+                    if let Some(generation) = self.stream_generations.get_mut(key) {
+                        let same = old_signature.is_some_and(|old| {
+                            old.available
+                                && old.policy == plan.signature.policy
+                                && old.stream.get(key) == plan.signature.stream.get(key)
+                        });
+                        let old = old_scope.and_then(|scope| scope.stream.get(key));
+                        let view = match old.filter(|_| same) {
+                            Some(view) => Arc::clone(view),
+                            None => generation.compile(&plan.signature.policy, *stages),
+                        };
+                        Arc::make_mut(&mut scope.stream).insert(key.clone(), view);
                     }
                 }
+                routes.publish_rules(&mut scope, old_scope, edits, &self.http_sources);
+                scope.has_access_log_extern = scope.http.values().any(|view| {
+                    view.spec
+                        .spec
+                        .access_log_extern
+                        .as_ref()
+                        .is_some_and(|fields| !fields.is_empty())
+                });
+                scope.resolved_globals = scope.resolve_http_runtimes(&scope.global_keys);
             }
-            next.scopes.insert(class.clone(), scope);
-            selected.insert(class.clone(), selection);
-            signatures.insert(class, plan.signature);
+            next.scopes.insert(class.clone(), Arc::new(scope));
+            self.selected.insert(class.clone(), selection);
+            self.signatures.insert(class, plan.signature);
         }
-        self.selected = selected;
-        self.signatures = signatures;
-        let current: HashSet<u64> = self.http_latest.values().copied().collect();
-        self.http_generations.retain(|id, generation| {
-            generation.release_unneeded_entries(http_demand.get(id).unwrap_or(&EntryDemand::new()));
-            current.contains(id) || http_demand.contains_key(id)
-        });
-        for (key, generation) in &mut self.stream_generations {
-            generation.release_unneeded_entries(stream_demand.get(key).unwrap_or(&StreamEntryDemand::default()));
+        self.class_routes = memberships;
+        self.compose_listeners(previous, &mut next, delta);
+        let ai_route_tokens = next.scopes.values().map(|scope| scope.rules.size()).sum();
+        if reuse_inventory {
+            next.stats = PublicationStats {
+                ai_route_tokens,
+                ..previous.stats
+            };
+            next.inventory = Arc::clone(&previous.inventory);
+            return next;
         }
-        self.compose_listeners(previous, &mut next);
+        self.release_unused_entries(delta.is_none());
         next.stats = PublicationStats {
             scopes: next.scopes.len(),
             http_generations: self.http_generations.len(),
@@ -766,10 +768,11 @@ impl Inputs {
                 .values()
                 .map(StreamPluginGeneration::cached_entry_count)
                 .sum(),
-            ai_route_tokens: next.scopes.values().map(|scope| scope.rules.len()).sum(),
+            ai_route_tokens,
             listeners: next.listeners.len(),
         };
-        next.inventory.scopes.extend(next.scopes.keys().cloned());
+        let mut inventory = PublicationInventory::default();
+        inventory.scopes.extend(next.scopes.keys().cloned());
         for (id, generation) in &self.http_generations {
             let source = generation.source();
             let key = format!(
@@ -777,8 +780,8 @@ impl Inputs {
                 source.metadata.namespace.as_deref().unwrap_or("default"),
                 source.metadata.name.as_deref().unwrap_or("")
             );
-            next.inventory.http_generations.push(key.clone());
-            next.inventory.http_entries.extend(
+            inventory.http_generations.push(key.clone());
+            inventory.http_entries.extend(
                 generation
                     .cached_entry_keys()
                     .map(|slot| format!("{key}/{:?}/{}", slot.stage, slot.index)),
@@ -786,30 +789,54 @@ impl Inputs {
         }
         for (key, generation) in &self.stream_generations {
             let id = self.stream_ids[key];
-            next.inventory.stream_entries.extend(
+            inventory.stream_entries.extend(
                 generation
                     .cached_entry_keys()
                     .into_iter()
                     .map(|(tls, index)| format!("{key}@{id}/{}/{index}", if tls { "TlsRoute" } else { "Connection" })),
             );
         }
-        for (class, scope) in &next.scopes {
-            for token in scope.rules.values() {
-                if let Some(route) = token.source.upgrade() {
-                    next.inventory.ai_routes.push(format!(
-                        "{class}/{}/{}",
-                        route.metadata.namespace.as_deref().unwrap_or("default"),
-                        route.metadata.name.as_deref().unwrap_or("")
-                    ));
+        inventory.scopes.sort();
+        inventory.http_generations.sort();
+        inventory.http_entries.sort();
+        inventory.stream_entries.sort();
+        next.inventory = Arc::new(inventory);
+        next
+    }
+
+    fn release_unused_entries(&mut self, stream_inputs_may_have_changed: bool) {
+        let mut http_demand: HashMap<u64, EntryDemand> = HashMap::new();
+        let mut stream_demand: HashMap<String, StreamEntryDemand> = HashMap::new();
+        for (class, selection) in &self.selected {
+            let signature = &self.signatures[class];
+            for choice in selection.values() {
+                http_demand
+                    .entry(choice.executable)
+                    .or_default()
+                    .extend(choice.permitted.iter().copied());
+            }
+            if stream_inputs_may_have_changed && signature.available {
+                for (key, (_, stages)) in &signature.stream {
+                    if let Some(generation) = self.stream_generations.get(key) {
+                        stream_demand
+                            .entry(key.clone())
+                            .or_default()
+                            .extend(&generation.demand(&signature.policy, *stages));
+                    }
                 }
             }
         }
-        next.inventory.scopes.sort();
-        next.inventory.http_generations.sort();
-        next.inventory.http_entries.sort();
-        next.inventory.stream_entries.sort();
-        next.inventory.ai_routes.sort();
-        next
+        let current: HashSet<u64> = self.http_latest.values().copied().collect();
+        self.http_generations.retain(|id, generation| {
+            generation.release_unneeded_entries(http_demand.get(id).unwrap_or(&EntryDemand::new()));
+            current.contains(id) || http_demand.contains_key(id)
+        });
+        if !stream_inputs_may_have_changed {
+            return;
+        }
+        for (key, generation) in &mut self.stream_generations {
+            generation.release_unneeded_entries(stream_demand.get(key).unwrap_or(&StreamEntryDemand::default()));
+        }
     }
 
     fn compose_listener_indices(&self, previous: &PluginPublication, next: &mut PluginPublication) {
@@ -851,7 +878,12 @@ impl Inputs {
         }
     }
 
-    fn compose_listeners(&self, previous: &PluginPublication, next: &mut PluginPublication) {
+    fn compose_listeners(
+        &mut self,
+        previous: &PluginPublication,
+        next: &mut PluginPublication,
+        delta: Option<&RouteDelta>,
+    ) {
         for (key, gateway) in &self.gateways {
             let Some(scope) = next.scopes.get(&gateway.class_name) else {
                 continue;
@@ -875,18 +907,18 @@ impl Inputs {
         // Project only directly granted public rules onto their serving listeners.
         // Delegation children contribute plugin demand to every GatewayClass, but
         // that demand alone cannot authorize cache nomination.
-        let mut public_get_owners: HashMap<&ListenerKey, HashSet<&str>> = HashMap::new();
-        let gateway_scopes = &next.gateways;
-        for input in self.routes.values() {
-            let Some(route) = &input.http_route else { continue };
-            let source = Arc::as_ptr(route) as usize;
-            for (listener, owner) in input.granted_listeners(&next.indices, move |key| {
-                gateway_scopes
-                    .get(key)
-                    .and_then(|gateway| gateway.scope.rules.get(&source))
-                    .is_some_and(|admission| admission.public_get)
-            }) {
-                public_get_owners.entry(listener).or_default().insert(owner);
+        let owners = &mut self.public_owners;
+        if let Some(delta) = delta {
+            for old in &delta.removed {
+                update_public_owners(owners, old, previous, false);
+            }
+            for new in &delta.added {
+                update_public_owners(owners, new, next, true);
+            }
+        } else {
+            owners.clear();
+            for route in self.routes.values() {
+                update_public_owners(owners, route, next, true);
             }
         }
         for (listener, keys) in &next.listeners {
@@ -907,9 +939,14 @@ impl Inputs {
                     && Arc::ptr_eq(&old.http, http)
                     && Arc::ptr_eq(&old.grpc, grpc)
                     && Arc::ptr_eq(&old.index, index)
+                    && old.has_public_get_route == owners.contains_key(listener)
                     && old.gateway_count() == keys.len()
                     && keys.iter().all(|key| {
-                        old.gateway(key)
+                        old.select_gateway(key).is_some_and(|view| {
+                            view.has_public_get_route
+                                == owners.get(listener).is_some_and(|counts| counts.contains_key(key))
+                        }) && old
+                            .gateway(key)
                             .zip(next.gateways.get(key))
                             .is_some_and(|(a, b)| Arc::ptr_eq(&a, b))
                     })
@@ -922,7 +959,7 @@ impl Inputs {
                     keys.iter()
                         .filter_map(|key| next.gateways.get(key).map(|view| (key.clone(), Arc::clone(view))))
                         .collect(),
-                    public_get_owners.get(listener),
+                    owners.get(listener),
                 )
             });
             next.http_listeners.insert(listener.clone(), view);
@@ -990,15 +1027,15 @@ fn rule_admission(
     sources: &HashMap<String, Arc<EdgionPlugins>>,
 ) -> RuleAdmission {
     let namespace = route.metadata.namespace.as_deref().unwrap_or("default");
+    let inventory_key = format!("{namespace}/{}", route.metadata.name.as_deref().unwrap_or(""));
     let count = route.spec.rules.as_ref().map_or(0, |rules| rules.len());
-    let mut allowed = vec![false; count];
-    let mut graphql_allowed = vec![false; count];
+    let mut access = vec![RuleAccess::default(); count];
     let mut public_get = false;
     let Ok(references) = HttpRouteExtensionRefs::from_route(route) else {
         return RuleAdmission {
             source: Arc::downgrade(route),
-            allowed,
-            graphql_allowed,
+            inventory_key,
+            access,
             public_get,
         };
     };
@@ -1048,7 +1085,7 @@ fn rule_admission(
                 None => missing = Some(key),
             }
         }
-        graphql_allowed[index] = edgion_resources::plugin_configs::graphql_router_rule_binding_error(
+        access[index].graphql = edgion_resources::plugin_configs::graphql_router_rule_binding_error(
             rule,
             namespace,
             &graphql_sources.iter().map(|source| source.as_ref()).collect::<Vec<_>>(),
@@ -1062,7 +1099,7 @@ fn rule_admission(
                 delegating,
             )
             .is_none();
-        allowed[index] = ai_rule_invalid_reason(
+        access[index].ai = ai_rule_invalid_reason(
             rule,
             namespace,
             rule.resolved_ai_admission.as_ref(),
@@ -1076,8 +1113,8 @@ fn rule_admission(
     }
     RuleAdmission {
         source: Arc::downgrade(route),
-        allowed,
-        graphql_allowed,
+        inventory_key,
+        access,
         public_get,
     }
 }

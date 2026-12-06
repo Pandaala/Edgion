@@ -39,6 +39,57 @@ constructor result and companion filters; policy views share permitted instances
 An entry denied in every scope is not constructed. Unneeded slots and unreferenced
 source generations are released; in-flight Arcs may extend their lifetime.
 
+### HTTP source and class policy updates
+
+For `gw-plugrt-01` (`plugin-publisher-incremental-composition`), distinguish
+plugin-type execution decisions from rule-level AI, GraphQL and public-cache
+admission. Only the latter depends on the HTTPRoute. Store the former on each
+HTTP plugin generation, with the unrestricted entry set and sparse class
+exceptions. A class-policy edit must update retained candidates as well as the
+latest source. Preparing these decisions may not start a constructor or
+background preload without a matching attachment. Missing class configuration
+still denies admission before any unrestricted fallback.
+
+Trace the response-cache disposition separately from policy metadata refresh.
+GRPCRoute callbacks publish their compiled listener tables, including empty
+deltas on listener rebuild. TCPRoute, UDPRoute, TLSRoute and EdgionStreamPlugins
+callbacks update attachment or stream generation demand. These callbacks and
+GatewayClass/EdgionGatewayConfig publications currently retire the HTTP cache
+epoch even on an equivalent replay reaching the publisher. The HTTPRoute
+preserve-epoch proof relies on the matched rule/runtime and origin key; changing
+the disposition of a different callback requires its own dependency evidence.
+
+In the December 2026 local comparison against `50d1830a3`, the fixture
+distributed 1,024 directly granted routes over eight active classes, with an
+active stream plugin and an HTTP plugin available for reference changes.
+Both unoptimized binaries ran back to back on Apple M4. Times are medians of
+21 publisher calls, excluding input construction. Visits count membership and
+listener-cache projection, including old and new contributions of the same
+route. Inventory counts entries generated during publication.
+
+| Event | Time, microseconds (before / after) | Scope plans | Route visits | Rule admissions | Inventory entries |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Same-object replay | 2814 / 63 | 8 / 0 | 9216 / 18 | 0 / 0 | 1034 / 0 |
+| Backend replacement | 2935 / 74 | 8 / 0 | 9216 / 18 | 128 / 1 | 1034 / 0 |
+| Route plugin reference change | 3370 / 237 | 8 / 1 | 9216 / 18 | 128 / 1 | 1036 / 12 |
+| Same-object full relist | 3736 / 3312 | 8 / 8 | 9216 / 9216 | 0 / 0 | 1036 / 12 |
+
+At one class, the incremental backend update visits the two versions four
+times in total across membership and listener projection at 16, 256 and
+1,024 routes. HTTP watch operations perform zero stream demand or release
+passes. A separate successful rule lookup across 1,024 routes in one class
+took 339 / 207 ns in the same debug build (21 runs of 100,000 lookups);
+production request latency requires a release workload.
+
+The focused Gateway suite passed 405 tests covering publication, plugin
+generation and the request path. The live Controller/Gateway probe changed a
+response-header plugin from allowed to blocked (451), bypassed and blocked
+again, then removed and reintroduced the entry without a route update. The
+counting-origin cache reload test kept the independent catalog origin count
+at one during backend replacement and verified a late old fill could not
+displace the new origin response. Re-evaluate on changes to class exceptions,
+attachment membership, admission token identity or response-cache epochs.
+
 ### Root route demand during listener policy updates
 
 For HTTPRoute and GRPCRoute roots, use the same accepted-parent grant compiler

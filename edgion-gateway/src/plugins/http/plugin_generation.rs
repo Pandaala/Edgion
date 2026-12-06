@@ -1,6 +1,6 @@
 //! Immutable HTTP plugin source and its bounded, demand-owned constructor cache.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use edgion_resources::resources::edgion_plugins::{duplicate_alias_error, EdgionPlugin, EdgionPlugins};
@@ -9,12 +9,53 @@ use edgion_resources::resources::plugin_policy::{CompiledPluginPolicy, PluginFam
 use super::plugin_store::{clone_for_compilation, compile_plugins_with_cache, CompiledPlugins};
 use crate::plugins::runtime::entry_bundle::{EntryCache, EntryDemand, EntrySlot, EntryStage};
 
+/// A generation's enabled slots in a class, with restrictions in source order.
+#[derive(Default)]
+struct ClassEntries {
+    permitted: EntryDemand,
+    actions: Vec<(&'static str, PluginPolicyAction)>,
+}
+
+impl ClassEntries {
+    fn prepare(source: &EdgionPlugins, policy: Option<&CompiledPluginPolicy>) -> Self {
+        let mut entries = Self::default();
+        macro_rules! collect {
+            ($list:expr, $stage:ident) => {
+                for (index, entry) in $list.iter().flatten().enumerate().filter(|(_, e)| e.is_enabled()) {
+                    let name = entry.plugin.policy_type_name();
+                    if let Some(action) = policy.and_then(|p| p.action_for(PluginFamily::Http, name)) {
+                        entries.actions.push((name, action));
+                    } else {
+                        entries.permitted.insert(EntrySlot {
+                            stage: EntryStage::$stage,
+                            index,
+                        });
+                    }
+                }
+            };
+        }
+        collect!(source.spec.request_plugins, Request);
+        collect!(source.spec.upstream_response_filter_plugins, ResponseFilter);
+        collect!(source.spec.upstream_response_body_filter_plugins, ResponseBody);
+        collect!(source.spec.upstream_response_plugins, Response);
+        if source.spec.waf.is_some() {
+            entries.permitted.insert(EntrySlot {
+                stage: EntryStage::Waf,
+                index: 0,
+            });
+        }
+        entries
+    }
+}
+
 /// Slots never cross this immutable source boundary. Policy edits reuse this
 /// owner; source replacement creates another owner, even for the same key.
 pub(crate) struct PluginGeneration {
     source: EdgionPlugins,
     alias_errors: Vec<(EntrySlot, String)>,
     cache: EntryCache,
+    unrestricted: ClassEntries,
+    exceptions: Option<HashMap<String, ClassEntries>>,
 }
 
 impl PluginGeneration {
@@ -75,6 +116,8 @@ impl PluginGeneration {
             "upstreamResponsePlugins"
         );
         Self {
+            unrestricted: ClassEntries::prepare(&source, None),
+            exceptions: None,
             source,
             alias_errors,
             cache,
@@ -85,75 +128,48 @@ impl PluginGeneration {
         &self.source
     }
 
-    /// Preserve declaration order so the first current-source Block determines
-    /// the response before restrictions found only in a retained candidate.
-    pub fn policy_actions(&self, policy: Option<&CompiledPluginPolicy>) -> Vec<(&'static str, PluginPolicyAction)> {
-        let mut actions = Vec::new();
-        macro_rules! collect {
-            ($entries:expr) => {
-                for entry in $entries.iter().flatten().filter(|entry| entry.is_enabled()) {
-                    if let Some(action) =
-                        policy.and_then(|p| p.action_for(PluginFamily::Http, entry.plugin.policy_type_name()))
-                    {
-                        actions.push((entry.plugin.policy_type_name(), action));
-                    }
-                }
-            };
+    /// Refresh policy metadata only. Runtime constructors require actual attachment demand.
+    pub fn set_class_policy(&mut self, class: &str, policy: Option<&CompiledPluginPolicy>) {
+        if let Some(policy) = policy {
+            let entries = ClassEntries::prepare(&self.source, Some(policy));
+            if !entries.actions.is_empty() {
+                self.exceptions
+                    .get_or_insert_with(HashMap::new)
+                    .insert(class.to_owned(), entries);
+                return;
+            }
         }
-        collect!(self.source.spec.request_plugins);
-        collect!(self.source.spec.upstream_response_filter_plugins);
-        collect!(self.source.spec.upstream_response_body_filter_plugins);
-        collect!(self.source.spec.upstream_response_plugins);
-        actions
+        if let Some(exceptions) = &mut self.exceptions {
+            exceptions.remove(class);
+            if exceptions.is_empty() {
+                self.exceptions = None;
+            }
+        }
     }
 
-    /// Demand is the union of these sets across scopes that currently attach
-    /// this resource. Computing a mask never constructs an executable plugin.
-    pub fn demand(&self, policy: Option<&CompiledPluginPolicy>) -> EntryDemand {
-        let mut needed = EntryDemand::new();
-        macro_rules! collect {
-            ($entries:expr, $stage:ident) => {
-                for (index, entry) in $entries.iter().flatten().enumerate() {
-                    if entry.is_enabled()
-                        && policy
-                            .and_then(|p| p.action_for(PluginFamily::Http, entry.plugin.policy_type_name()))
-                            .is_none()
-                    {
-                        needed.insert(EntrySlot {
-                            stage: EntryStage::$stage,
-                            index,
-                        });
-                    }
-                }
-            };
-        }
-        collect!(self.source.spec.request_plugins, Request);
-        collect!(self.source.spec.upstream_response_filter_plugins, ResponseFilter);
-        collect!(self.source.spec.upstream_response_body_filter_plugins, ResponseBody);
-        collect!(self.source.spec.upstream_response_plugins, Response);
-        if self.source.spec.waf.is_some() {
-            needed.insert(EntrySlot {
-                stage: EntryStage::Waf,
-                index: 0,
-            });
-        }
-        needed
+    fn class_entries(&self, class: &str) -> &ClassEntries {
+        self.exceptions
+            .as_ref()
+            .and_then(|entries| entries.get(class))
+            .unwrap_or(&self.unrestricted)
     }
 
-    /// Construct only permitted slots and assemble a new effective view.
-    /// Block/Bypass gates are recorded separately from transport entry fields.
-    pub fn compile(&mut self, policy: Option<&CompiledPluginPolicy>) -> Arc<CompiledPlugins> {
-        self.compile_with_additional_actions(policy, &[])
+    pub fn permitted(&self, class: &str) -> &EntryDemand {
+        &self.class_entries(class).permitted
     }
 
-    /// A retained executable source must also enforce restrictions declared by
-    /// the latest source, including entries that the retained source never had.
-    pub fn compile_with_additional_actions(
+    pub fn actions(&self, class: &str) -> &[(&'static str, PluginPolicyAction)] {
+        &self.class_entries(class).actions
+    }
+
+    /// Retained candidates also enforce the current source's restrictions, in priority order.
+    pub fn compile_for_class(
         &mut self,
-        policy: Option<&CompiledPluginPolicy>,
+        class: &str,
         extra_actions: &[(&'static str, PluginPolicyAction)],
     ) -> Arc<CompiledPlugins> {
-        let needed = self.demand(policy);
+        let entries = self.class_entries(class);
+        let needed = &entries.permitted;
         let mut effective = clone_for_compilation(&self.source, |index| {
             needed.contains(&EntrySlot {
                 stage: EntryStage::Request,
@@ -161,28 +177,25 @@ impl PluginGeneration {
             })
         });
         let mut actions = extra_actions.to_vec();
-        actions.extend(self.policy_actions(policy));
+        actions.extend_from_slice(&entries.actions);
         let mut bypassed = HashSet::new();
         actions.retain(|(name, action)| *action != PluginPolicyAction::Bypass || bypassed.insert(*name));
         macro_rules! mask {
-            ($entries:expr) => {
-                for entry in $entries.iter_mut().flatten() {
-                    if !entry.is_enabled() {
-                        continue;
-                    }
-                    if policy
-                        .and_then(|p| p.action_for(PluginFamily::Http, entry.plugin.policy_type_name()))
-                        .is_some()
-                    {
+            ($list:expr, $stage:ident) => {
+                for (index, entry) in $list.iter_mut().flatten().enumerate() {
+                    if !needed.contains(&EntrySlot {
+                        stage: EntryStage::$stage,
+                        index,
+                    }) {
                         entry.enable = false;
                     }
                 }
             };
         }
-        mask!(effective.spec.request_plugins);
-        mask!(effective.spec.upstream_response_filter_plugins);
-        mask!(effective.spec.upstream_response_body_filter_plugins);
-        mask!(effective.spec.upstream_response_plugins);
+        mask!(effective.spec.request_plugins, Request);
+        mask!(effective.spec.upstream_response_filter_plugins, ResponseFilter);
+        mask!(effective.spec.upstream_response_body_filter_plugins, ResponseBody);
+        mask!(effective.spec.upstream_response_plugins, Response);
         let errors = self
             .alias_errors
             .iter()

@@ -85,6 +85,9 @@ an authentication plugin also removes its authentication check. Policy does not
 remove code from the binary, govern native Gateway API filters, or govern the
 separate resource-level native WAF configuration.
 
+Updating an EdgionPlugins resource refreshes its class-specific restrictions.
+Changing a class policy refreshes those decisions from local plugin sources.
+Both changes take effect without editing or resubmitting attached HTTPRoutes.
 The Gateway constructs entries only when a serving scope permits and references
 them. Allowed scopes share stateful implementations of the same source generation.
 A policy edit releases implementations no longer needed by current scopes;

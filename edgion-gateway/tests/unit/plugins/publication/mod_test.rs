@@ -936,27 +936,37 @@ fn admission_tokens_reject_cross_generation_pairs_and_do_not_pin_routes() {
         HashMap::from([("apps/route".into(), RouteInput::from_http(old_route.clone()))]),
     );
     let old_scope = scope(&publisher, "apps/a");
-    assert!(old_scope.ai_rule(&old_route, 0));
-    assert!(!old_scope.ai_rule(&old_route, 1));
+    assert!(old_scope.rule_access(&old_route, 0).ai);
+    assert!(!old_scope.rule_access(&old_route, 1).ai);
     let new_route = route();
-    assert!(!old_scope.ai_rule(&new_route, 0));
+    assert!(!old_scope.rule_access(&new_route, 0).ai);
     publisher.update_routes(
         RouteKind::Http,
         HashMap::from([("apps/route".into(), RouteInput::from_http(new_route.clone()))]),
         &HashSet::new(),
     );
     let new_scope = scope(&publisher, "apps/a");
-    assert!(new_scope.ai_rule(&new_route, 0));
-    assert!(!new_scope.ai_rule(&old_route, 0));
+    assert!(new_scope.rule_access(&new_route, 0).ai);
+    assert!(!new_scope.rule_access(&old_route, 0).ai);
     assert!(
-        old_scope.ai_rule(&old_route, 0),
+        old_scope.rule_access(&old_route, 0).ai,
         "coherent captured old source remains valid"
     );
     let weak = Arc::downgrade(&old_route);
     drop(old_route);
     assert!(weak.upgrade().is_none(), "old scope admission tokens are Weak");
+    let relisted = route();
+    publisher.replace_routes(
+        RouteKind::Http,
+        HashMap::from([("apps/route".into(), RouteInput::from_http(relisted.clone()))]),
+    );
+    let relisted_scope = scope(&publisher, "apps/a");
+    assert!(relisted_scope.rule_access(&relisted, 0).ai);
+    assert!(!relisted_scope.rule_access(&new_route, 0).ai);
+    assert_eq!(publisher.snapshot().stats().ai_route_tokens, 1);
+    assert_eq!(publisher.snapshot().inventory().ai_routes.len(), 1);
     publisher.replace_routes(RouteKind::Http, HashMap::new());
-    assert!(!scope(&publisher, "apps/a").ai_rule(&new_route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&new_route, 0).ai);
     assert_eq!(publisher.snapshot().stats().ai_route_tokens, 0);
 }
 
@@ -981,10 +991,10 @@ fn ordinary_invalid_backend_slots_do_not_seal_the_published_rule() {
     );
     let scope = scope(&publisher, "apps/a");
     assert!(
-        scope.ai_rule(&mixed, 0),
+        scope.rule_access(&mixed, 0).ai,
         "the ordinary request admission gate must leave selection reachable"
     );
-    assert!(scope.graphql_rule(&mixed, 0));
+    assert!(scope.rule_access(&mixed, 0).graphql);
     let runtime = HttpRouteRuleUnit::compile_http_rule(&mixed, 0).unwrap();
     assert_eq!(runtime.backends.len(), 2);
     assert!(runtime.backends[0].permitted_service().is_some());
@@ -1107,13 +1117,13 @@ async fn ai_admission_uses_effective_policy_and_current_route_facts() {
         RouteKind::Http,
         HashMap::from([("apps/route".into(), RouteInput::from_http(ai_route.clone()))]),
     );
-    assert!(scope(&publisher, "apps/a").ai_rule(&ai_route, 0));
+    assert!(scope(&publisher, "apps/a").rule_access(&ai_route, 0).ai);
     update_policy(
         &publisher,
         json!({"deny": [{"name": "http/AiProxy", "action": "bypass"}]}),
         false,
     );
-    assert!(!scope(&publisher, "apps/a").ai_rule(&ai_route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&ai_route, 0).ai);
     update_policy(
         &publisher,
         json!({"deny": [{"name": "http/AiProxy", "blockStatus": 451}]}),
@@ -1131,7 +1141,7 @@ async fn ai_admission_uses_effective_policy_and_current_route_facts() {
         RouteKind::Http,
         HashMap::from([("apps/route".into(), RouteInput::from_http(missing_facts.clone()))]),
     );
-    assert!(!scope(&publisher, "apps/a").ai_rule(&missing_facts, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&missing_facts, 0).ai);
 }
 
 #[tokio::test]
@@ -1222,7 +1232,7 @@ async fn owning_extension_lifecycle_pins_old_scope_and_rebuilds_new_requests() {
         ));
         assert!(missing.resolve_pinned_backend_ext_ref("apps/plugins").is_none());
     }
-    assert!(captured_scope.ai_rule(&source, 0));
+    assert!(captured_scope.rule_access(&source, 0).ai);
     assert!(missing_scope.http("apps/plugins").is_none());
 }
 
@@ -1632,10 +1642,10 @@ fn graphql_router_admission_revalidates_unselected_targets_and_pins_exact_route_
     );
     update_source(&publisher, graphql_router_source("orders", None), false);
     let old = scope(&publisher, "apps/a");
-    assert!(old.graphql_rule(&route, 0));
+    assert!(old.rule_access(&route, 0).graphql);
     update_source(&publisher, graphql_router_source("undeclared", None), false);
-    assert!(!scope(&publisher, "apps/a").graphql_rule(&route, 0));
-    assert!(old.graphql_rule(&route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
+    assert!(old.rule_access(&route, 0).graphql);
     let mut changed = (*route).clone();
     changed.spec.rules.as_mut().unwrap()[0]
         .backend_refs
@@ -1649,9 +1659,9 @@ fn graphql_router_admission_revalidates_unselected_targets_and_pins_exact_route_
         &HashSet::new(),
     );
     let new = scope(&publisher, "apps/a");
-    assert!(new.graphql_rule(&changed, 0));
-    assert!(!new.graphql_rule(&route, 0));
-    assert!(!old.graphql_rule(&changed, 0));
+    assert!(new.rule_access(&changed, 0).graphql);
+    assert!(!new.rule_access(&route, 0).graphql);
+    assert!(!old.rule_access(&changed, 0).graphql);
 }
 
 #[tokio::test]
@@ -1664,16 +1674,16 @@ async fn graphql_router_masks_and_mixed_invalid_updates_preserve_current_policy(
         HashMap::from([("apps/route".into(), RouteInput::from_http(route.clone()))]),
     );
     update_source(&publisher, graphql_router_source("undeclared", None), false);
-    assert!(!scope(&publisher, "apps/a").graphql_rule(&route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
     graphql_router_policy(
         &publisher,
         json!({"deny":[{"name":"http/GraphqlOperationRouter","action":"bypass"}]}),
     );
     let bypass = view(&publisher);
     assert!(!bypass.plugin_runtime.has_graphql_operation_router());
-    assert!(!scope(&publisher, "apps/a").graphql_rule(&route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
     update_source(&publisher, graphql_router_source("orders", None), false);
-    assert!(scope(&publisher, "apps/a").graphql_rule(&route, 0));
+    assert!(scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
     graphql_router_policy(
         &publisher,
         json!({"deny":[{"name":"http/GraphqlOperationRouter","blockStatus":451}]}),
@@ -1694,7 +1704,7 @@ async fn graphql_router_masks_and_mixed_invalid_updates_preserve_current_policy(
     let invalid = view(&publisher);
     assert!(!invalid.is_activatable);
     assert!(!Arc::ptr_eq(&valid, &invalid));
-    assert!(!scope(&publisher, "apps/a").graphql_rule(&route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
 }
 
 #[test]
@@ -1712,12 +1722,12 @@ fn graphql_router_binding_allows_bypassed_conflicting_publishers_but_not_undecla
             .unwrap(),
     );
     update_source(&publisher, Arc::new(source), false);
-    assert!(!scope(&publisher, "apps/a").graphql_rule(&route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
     graphql_router_policy(
         &publisher,
         json!({"deny":[{"name":"http/DirectEndpoint","action":"bypass"}]}),
     );
-    assert!(scope(&publisher, "apps/a").graphql_rule(&route, 0));
+    assert!(scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
     let mut source = (*graphql_router_source("orders", None)).clone();
     if let edgion_resources::EdgionPlugin::GraphqlOperationRouter(config) =
         &mut source.spec.request_plugins.as_mut().unwrap()[0].plugin
@@ -1732,7 +1742,7 @@ fn graphql_router_binding_allows_bypassed_conflicting_publishers_but_not_undecla
         json!({"deny":[{"name":"http/GraphqlOperationRouter","action":"bypass"}]}),
     );
     update_source(&publisher, Arc::new(source), false);
-    assert!(!scope(&publisher, "apps/a").graphql_rule(&route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
 }
 
 #[test]
@@ -1754,10 +1764,10 @@ fn merged_graphql_bare_source_admission_collision_and_pins() {
     };
     publisher.replace_http_plugins(HashMap::from([("plugins".into(), source("orders", None))]));
     let pinned = scope(&publisher, "apps/a");
-    assert!(pinned.graphql_rule(&route, 0));
+    assert!(pinned.rule_access(&route, 0).graphql);
     publisher.replace_http_plugins(HashMap::from([("plugins".into(), source("undeclared", None))]));
-    assert!(!scope(&publisher, "apps/a").graphql_rule(&route, 0));
-    assert!(pinned.graphql_rule(&route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
+    assert!(pinned.rule_access(&route, 0).graphql);
     publisher.replace_http_plugins(HashMap::from([
         ("plugins".into(), source("undeclared", None)),
         ("default/plugins".into(), source("orders", Some("default"))),
@@ -1765,8 +1775,8 @@ fn merged_graphql_bare_source_admission_collision_and_pins() {
     let collision = scope(&publisher, "apps/a").http("default/plugins").unwrap();
     assert!(!collision.is_activatable);
     publisher.replace_http_plugins(HashMap::from([("plugins".into(), source("undeclared", None))]));
-    assert!(!scope(&publisher, "apps/a").graphql_rule(&route, 0));
-    assert!(pinned.graphql_rule(&route, 0));
+    assert!(!scope(&publisher, "apps/a").rule_access(&route, 0).graphql);
+    assert!(pinned.rule_access(&route, 0).graphql);
 }
 
 #[test]
@@ -2497,8 +2507,8 @@ fn child_plugin_refs_compiled_in_every_gateway_scope() {
         .expect("child ref in scope b");
     assert!(a.is_activatable && b.is_activatable);
     // Each scope admits the child's rule (no AI / GraphQL owner on it).
-    assert!(scope(&publisher, "apps/a").graphql_rule(&child, 0));
-    assert!(scope(&publisher, "apps/b").graphql_rule(&child, 0));
+    assert!(scope(&publisher, "apps/a").rule_access(&child, 0).graphql);
+    assert!(scope(&publisher, "apps/b").rule_access(&child, 0).graphql);
 
     // A child whose delegation key is withdrawn is no longer published anywhere.
     let mut orphan = (*child).clone();
@@ -2550,11 +2560,11 @@ fn child_ai_admission_per_scope() {
     }]));
     publish_http(&publisher, &[&child]);
     assert!(
-        scope(&publisher, "apps/a").ai_rule(&child, 0),
+        scope(&publisher, "apps/a").rule_access(&child, 0).ai,
         "scope a admits the child AI rule"
     );
     assert!(
-        !scope(&publisher, "apps/b").ai_rule(&child, 0),
+        !scope(&publisher, "apps/b").rule_access(&child, 0).ai,
         "scope b bypasses AiProxy, so the child AI rule is not admitted there"
     );
 }
@@ -2600,6 +2610,32 @@ fn response_cache_public_get_ingress_hint_follows_direct_listener_grants() {
 }
 
 #[test]
+fn public_get_hint_survives_until_last_direct_route_is_removed() {
+    let publisher = publisher();
+    let mut cache = plugin("none", true);
+    Arc::make_mut(&mut cache).spec.request_plugins =
+        Some(serde_json::from_value(json!([{"type": "ResponseCache", "config": {"sharePublicGet": true}}])).unwrap());
+    publisher.replace_http_plugins(HashMap::from([("apps/plugins".into(), cache)]));
+    let mut first = route();
+    Arc::make_mut(&mut first).spec.rules.as_mut().unwrap()[0].filters =
+        Some(serde_json::from_value(json!([plugins_extension_ref()])).unwrap());
+    let mut second = Arc::clone(&first);
+    Arc::make_mut(&mut second).metadata.name = Some("second".into());
+    let socket = ListenerKey("0.0.0.0:18080/HTTP".into());
+    publish_http(&publisher, &[&first, &second]);
+    let both = publisher.snapshot().http_listener(&socket);
+    assert!(both.has_public_get_route);
+    for (key, expected) in [("apps/route", true), ("apps/second", false)] {
+        publisher.update_http_routes(HashMap::new(), &HashSet::from([key.into()]), HashMap::new());
+        assert_eq!(
+            publisher.snapshot().http_listener(&socket).has_public_get_route,
+            expected
+        );
+    }
+    assert!(both.has_public_get_route);
+}
+
+#[test]
 fn ordinary_route_scope_membership_unchanged() {
     let publisher = two_scope_publisher(json!({}));
     publisher.replace_http_plugins(HashMap::from([("apps/plugins".into(), plugin("dsl", true))]));
@@ -2613,9 +2649,105 @@ fn ordinary_route_scope_membership_unchanged() {
     // Attached to Gateway `a` only: scope `b` gains neither the ref nor an admission.
     assert!(scope(&publisher, "apps/a").http("apps/plugins").is_some());
     assert!(scope(&publisher, "apps/b").http("apps/plugins").is_none());
-    assert!(scope(&publisher, "apps/a").graphql_rule(&ordinary, 0));
-    assert!(!scope(&publisher, "apps/b").graphql_rule(&ordinary, 0));
+    assert!(scope(&publisher, "apps/a").rule_access(&ordinary, 0).graphql);
+    assert!(!scope(&publisher, "apps/b").rule_access(&ordinary, 0).graphql);
     assert_eq!(publisher.snapshot().stats().ai_route_tokens, 1);
+}
+
+#[test]
+fn http_route_deltas_match_full_publication_across_lifetimes_and_membership() {
+    let incremental = two_scope_publisher(json!({}));
+    let full = two_scope_publisher(json!({}));
+    let mut cache = plugin("none", true);
+    Arc::make_mut(&mut cache).spec.request_plugins =
+        Some(serde_json::from_value(json!([{"type": "ResponseCache", "config": {"sharePublicGet": true}}])).unwrap());
+    for publisher in [&incremental, &full] {
+        publisher.replace_http_plugins(HashMap::from([("apps/plugins".into(), Arc::clone(&cache))]));
+    }
+    let sibling = route();
+    let mut direct = Arc::clone(&sibling);
+    Arc::make_mut(&mut direct).metadata.name = Some("child".into());
+    let mut changed = (*direct).clone();
+    changed.spec.rules.as_mut().unwrap()[0].backend_refs.as_mut().unwrap()[0].name = "other-service".into();
+    let changed = Arc::new(changed);
+    let mut attached = (*changed).clone();
+    attached.spec.rules.as_mut().unwrap()[0].filters =
+        Some(serde_json::from_value(json!([plugins_extension_ref()])).unwrap());
+    let attached = Arc::new(attached);
+    let delegated = delegation_child(json!([{
+        "filters": [plugins_extension_ref()], "backendRefs": [{"name": "service", "port": 80}]
+    }]));
+    assert!(RouteInput::from_http(Arc::clone(&delegated)).delegation_child);
+    let recreated = Arc::new((*attached).clone());
+    let versions = [&direct, &changed, &attached, &delegated, &recreated, &sibling];
+    publish_http(&incremental, &[&sibling]);
+    let sibling_key = Arc::as_ptr(&sibling) as usize;
+    let original_scope = scope(&incremental, "apps/a");
+
+    // Add, replay, change backend, change refs, move between attachment types,
+    // delete, recreate with the same key and relist the same object.
+    for (current, relist) in [
+        (Some(&direct), false),
+        (Some(&direct), false),
+        (Some(&changed), false),
+        (Some(&attached), false),
+        (Some(&delegated), false),
+        (None, false),
+        (Some(&recreated), false),
+        (Some(&recreated), true),
+    ] {
+        let mut sources = vec![&sibling];
+        sources.extend(current);
+        publish_http(&full, &sources);
+        if relist {
+            publish_http(&incremental, &sources);
+        } else if let Some(source) = current {
+            incremental.update_http_routes(
+                HashMap::from([("apps/child".into(), RouteInput::from_http(Arc::clone(source)))]),
+                &HashSet::new(),
+                HashMap::new(),
+            );
+        } else {
+            incremental.update_http_routes(HashMap::new(), &HashSet::from(["apps/child".into()]), HashMap::new());
+        }
+        let actual = incremental.snapshot();
+        let expected = full.snapshot();
+        if !relist {
+            assert!(std::ptr::eq(
+                &original_scope.rules[&sibling_key],
+                &actual.gateway("apps/a").unwrap().scope.rules[&sibling_key]
+            ));
+        }
+        assert_eq!(
+            serde_json::to_value(actual.inventory()).unwrap(),
+            serde_json::to_value(expected.inventory()).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(actual.stats()).unwrap(),
+            serde_json::to_value(expected.stats()).unwrap()
+        );
+        for (owner, port) in [("apps/a", 18080), ("apps/b", 18081)] {
+            let socket = ListenerKey(format!("0.0.0.0:{port}/HTTP"));
+            assert_eq!(
+                actual.http_listener(&socket).has_public_get_route,
+                expected.http_listener(&socket).has_public_get_route
+            );
+            let a = actual.gateway(owner).unwrap();
+            let b = expected.gateway(owner).unwrap();
+            assert_eq!(
+                a.scope.http_runtime("apps/plugins").is_some(),
+                b.scope.http_runtime("apps/plugins").is_some()
+            );
+            for source in versions {
+                let incremental_access = a.scope.rule_access(source, 0);
+                let full_access = b.scope.rule_access(source, 0);
+                assert_eq!(
+                    (incremental_access.graphql, incremental_access.ai),
+                    (full_access.graphql, full_access.ai)
+                );
+            }
+        }
+    }
 }
 
 fn named_plugin(name: &str) -> Arc<EdgionPlugins> {

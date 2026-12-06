@@ -704,7 +704,7 @@ async fn early_capture_and_real_route_commits_keep_exact_admission_generation() 
                 .unwrap();
             let owner = view.gateway("coherent/gateway").unwrap();
             assert!(Arc::ptr_eq(before.route_unit.route.as_ref().unwrap(), &first));
-            assert!(owner.scope.ai_rule(&first, 0) && owner.scope.graphql_rule(&first, 0));
+            assert!(owner.scope.rule_access(&first, 0).allowed());
 
             // Plugin publication precedes the dependent Route, as in the live failure.
             publisher.update_http_plugins(
@@ -722,7 +722,7 @@ async fn early_capture_and_real_route_commits_keep_exact_admission_generation() 
                 intermediate_match.route_unit.route.as_ref().unwrap(),
                 &first
             ));
-            assert!(intermediate_owner.scope.ai_rule(&first, 0) && intermediate_owner.scope.graphql_rule(&first, 0));
+            assert!(intermediate_owner.scope.rule_access(&first, 0).allowed());
             assert!(!Arc::ptr_eq(
                 &owner.scope.http("coherent/policy").unwrap(),
                 &intermediate_owner.scope.http("coherent/policy").unwrap()
@@ -748,9 +748,9 @@ async fn early_capture_and_real_route_commits_keep_exact_admission_generation() 
                 .unwrap();
             assert!(Arc::ptr_eq(selected.route_unit.route.as_ref().unwrap(), &second));
             let next_owner = fresh.gateway("coherent/gateway").unwrap();
-            assert!(next_owner.scope.ai_rule(&second, 0) && next_owner.scope.graphql_rule(&second, 0));
-            assert!(!owner.scope.ai_rule(&second, 0) && !owner.scope.graphql_rule(&second, 0));
-            assert!(!next_owner.scope.ai_rule(&first, 0) && !next_owner.scope.graphql_rule(&first, 0));
+            assert!(next_owner.scope.rule_access(&second, 0).allowed());
+            assert!(!owner.scope.rule_access(&second, 0).ai && !owner.scope.rule_access(&second, 0).graphql);
+            assert!(!next_owner.scope.rule_access(&first, 0).ai && !next_owner.scope.rule_access(&first, 0).graphql);
 
             // Gateway-driven rebuilding commits the existing source with its new tables.
             manager.rebuild_all_listener_managers();
@@ -759,11 +759,14 @@ async fn early_capture_and_real_route_commits_keep_exact_admission_generation() 
                 .http_routes(&proxy.http_route_manager)
                 .match_route(&mut session, &old, &rebuilt.index)
                 .unwrap();
-            assert!(rebuilt
-                .gateway("coherent/gateway")
-                .unwrap()
-                .scope
-                .ai_rule(selected.route_unit.route.as_ref().unwrap(), 0));
+            assert!(
+                rebuilt
+                    .gateway("coherent/gateway")
+                    .unwrap()
+                    .scope
+                    .rule_access(selected.route_unit.route.as_ref().unwrap(), 0)
+                    .ai
+            );
             manager.partial_update(HashMap::new(), HashMap::new(), HashSet::from(["coherent/route".into()]));
             let removed = publisher.snapshot().http_listener(&proxy.listener_key);
             assert!(removed
@@ -780,11 +783,14 @@ async fn early_capture_and_real_route_commits_keep_exact_admission_generation() 
                 .http_routes(&proxy.http_route_manager)
                 .match_route(&mut session, &old, &recreated.index)
                 .unwrap();
-            assert!(recreated
-                .gateway("coherent/gateway")
-                .unwrap()
-                .scope
-                .graphql_rule(selected.route_unit.route.as_ref().unwrap(), 0));
+            assert!(
+                recreated
+                    .gateway("coherent/gateway")
+                    .unwrap()
+                    .scope
+                    .rule_access(selected.route_unit.route.as_ref().unwrap(), 0)
+                    .graphql
+            );
             let weak = Arc::downgrade(&view);
             drop(old);
             drop(view);
@@ -955,7 +961,7 @@ async fn grpc_commits_and_http_fallback_share_captured_listener_generation() {
             assert!(!removed.grpc_routes(&proxy.grpc_route_manager).has_routes());
             assert!(old.grpc_routes(&proxy.grpc_route_manager).has_routes());
             let fallback = removed.http_routes(&proxy.http_route_manager).match_route(&mut session, &ctx, &removed.index).unwrap();
-            assert!(removed.gateway("coherent/gateway").unwrap().scope.ai_rule(fallback.route_unit.route.as_ref().unwrap(), 0));
+            assert!(removed.gateway("coherent/gateway").unwrap().scope.rule_access(fallback.route_unit.route.as_ref().unwrap(), 0).ai);
             grpc.full_set(&HashMap::from([("coherent/grpc".into(), coherent_grpc_route("3"))]));
             assert!(crate::plugins::publication::global_publisher().snapshot().http_listener(&proxy.listener_key).grpc_routes(&proxy.grpc_route_manager).has_routes());
         }
@@ -1057,11 +1063,14 @@ async fn retired_manager_identity_preserves_physical_listener_boundary() {
                 .http_routes(&proxy.http_route_manager)
                 .match_route(&mut session, &old, &pinned.index)
                 .unwrap();
-            assert!(pinned
-                .gateway("coherent/gateway")
-                .unwrap()
-                .scope
-                .ai_rule(retained.route_unit.route.as_ref().unwrap(), 0));
+            assert!(
+                pinned
+                    .gateway("coherent/gateway")
+                    .unwrap()
+                    .scope
+                    .rule_access(retained.route_unit.route.as_ref().unwrap(), 0)
+                    .ai
+            );
             proxy.http_route_manager = new_http;
             proxy.grpc_route_manager = new_grpc;
             let (ctx, _, ended) = coherent_entry(&proxy, false).await;
@@ -1130,8 +1139,8 @@ async fn family_retirement_preserves_other_family_and_grpc_http_fallback() {
                 if retire_grpc {
                     assert_eq!(ctx.route_unit.as_ref().unwrap().resource_key, "coherent/route");
                     let source = ctx.route_unit.as_ref().unwrap().route.as_ref().unwrap();
-                    assert!(ctx.plugin_scope().unwrap().scope.ai_rule(source, 0));
-                    assert!(ctx.plugin_scope().unwrap().scope.graphql_rule(source, 0));
+                    assert!(ctx.plugin_scope().unwrap().scope.rule_access(source, 0).ai);
+                    assert!(ctx.plugin_scope().unwrap().scope.rule_access(source, 0).graphql);
                 } else {
                     assert_eq!(ctx.grpc_route_unit.as_ref().unwrap().resource_key, "coherent/grpc");
                     let (_, response, ended) = coherent_entry(&proxy, false).await;

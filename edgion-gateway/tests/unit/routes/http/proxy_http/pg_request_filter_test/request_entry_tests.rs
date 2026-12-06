@@ -147,7 +147,7 @@ impl Fixture {
             HashMap::new(),
         );
         let owner = publisher.snapshot().gateway(OWNER).unwrap();
-        assert!(owner.scope.available && owner.scope.ai_rule(&route, 0));
+        assert!(owner.scope.available && owner.scope.rule_access(&route, 0).ai);
 
         let http_route_manager = Arc::new(HttpPortRouteManager::default());
         http_route_manager.store_route_table(build_domain_route_rules_from_routes(

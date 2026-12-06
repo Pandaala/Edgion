@@ -278,6 +278,36 @@ shares permitted constructors and their response companions, and seals each
 class view with the current Block/Bypass/invalid gates. `PluginStore` is the
 source inventory adapter; it no longer owns a second executable publication.
 
+### HTTP plugin publication specification
+
+Each HTTP plugin source generation owns its unrestricted entry demand and an
+optional map of class-specific exceptions. An exception preserves ordered
+Block actions, HTTP status and per-entry Bypass behavior. An available class
+with no matching exception uses unrestricted demand. A missing class, invalid
+policy or unresolved parameters reference remains unavailable. Preparing these
+decisions must not construct unused plugin instances.
+
+| Event | Required publication work |
+| --- | --- |
+| HTTP plugin source changes | Prepare the new generation against configured classes. Preserve same-key retention boundaries and enforce current restrictions on retained candidates. |
+| Class binding or effective policy changes | Refresh the affected class across local generations, including retained candidates. No configuration resync is required. |
+| HTTPRoute delta | Reuse prepared plugin policy decisions. Publish changes to attachment demand, changed rule admissions and routing tables together. A backend-only edit must perform zero plugin policy evaluations and zero unrelated rule admissions. |
+| Request or selected backend | Resolve the reference against the captured class view at its existing execution boundary. Keep Block preflight, per-entry Bypass and delayed backend selection intact. |
+
+A reference acquires executable entries only while an eligible attachment
+demands them. Keep accepted listener grants, delegated routes and shared
+stateful entries consistent through deletion, recreation and relist.
+
+HTTP watch updates subtract the previous route contribution and add its
+replacement against the same listener index. When the set of demanded plugin
+keys is unchanged, the class reuses its executable views. Its persistent rule
+table replaces only the affected admission tokens. A change to referenced
+keys replans the affected class. The listener's public-cache hint counts
+directly granted routes per owner so removing one route cannot withdraw a
+sibling's grant. Full relists and listener topology changes reconstruct
+membership from the publisher's resource inputs. The admin inventory formats
+route identities from the captured snapshot when queried.
+
 **Sharing**: `PluginRuntime` does not implement `Clone`. Entry filters and their
 companions use shared Arcs so multiple scopes do not reset state such as rate
 limits. HTTP requests capture one bounded class scope and use it for global,
@@ -435,7 +465,8 @@ Controller EdgionPluginsHandler::preparse()
 
 Gateway HTTP/stream source and EGC/binding/attachment callbacks
   → PluginPublisher                       # plugins/publication/
-      → PluginGeneration::compile(policy) # source slots masked by current scope
+      → prepare class exceptions when a plugin source or class policy changes
+      → compile demanded slots using the generation's prepared class decision
           → permitted entry cache         # constructors/companions shared by source
           → compile_plugin_conditions()   # compile once, never on request path
           → effective cross-entry validation

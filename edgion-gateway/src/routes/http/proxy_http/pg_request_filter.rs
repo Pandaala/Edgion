@@ -308,8 +308,10 @@ pub async fn request_filter(
     }
     if let Some(unit) = ctx.route_unit.as_ref() {
         if !unit.route.as_ref().is_some_and(|source| {
-            owner.scope.ai_rule(source, unit.specificity.rule_index as usize)
-                && owner.scope.graphql_rule(source, unit.specificity.rule_index as usize)
+            owner
+                .scope
+                .rule_access(source, unit.specificity.rule_index as usize)
+                .allowed()
         }) {
             end_response_500(session, ctx, &edgion_http.server_header_opts).await?;
             return Ok(true);
@@ -320,8 +322,10 @@ pub async fn request_filter(
     if let Some(d) = ctx.delegated.as_deref() {
         let ancestors_in_scope = d.ancestors.iter().all(|unit| {
             unit.route.as_ref().is_some_and(|source| {
-                owner.scope.ai_rule(source, unit.specificity.rule_index as usize)
-                    && owner.scope.graphql_rule(source, unit.specificity.rule_index as usize)
+                owner
+                    .scope
+                    .rule_access(source, unit.specificity.rule_index as usize)
+                    .allowed()
             })
         });
         if !ancestors_in_scope {

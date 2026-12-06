@@ -2,7 +2,7 @@
 
 use crate::routes::grpc::{DomainGrpcRouteRules, GrpcPortRouteManager};
 use crate::routes::http::routes_mgr::{DomainRouteRules, HttpPortRouteManager};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Weak};
 
 use edgion_resources::resources::edgion_plugins::AccessLogExternField;
@@ -58,7 +58,7 @@ impl HttpListenerPublication {
         (grpc_manager, grpc): (Weak<GrpcPortRouteManager>, Arc<DomainGrpcRouteRules>),
         index: Arc<GatewayInfoIndex>,
         gateways: HashMap<String, Arc<GatewayScope>>,
-        public_get_owners: Option<&HashSet<&str>>,
+        public_get_owners: Option<&HashMap<String, usize>>,
     ) -> Arc<Self> {
         let has_public_get_route = public_get_owners.is_some();
         let owners = match gateways.len() {
@@ -74,7 +74,8 @@ impl HttpListenerPublication {
                             http: Arc::clone(&http),
                             grpc: Arc::clone(&grpc),
                             index: Arc::clone(&index),
-                            has_public_get_route: public_get_owners.is_some_and(|owners| owners.contains(key.as_str())),
+                            has_public_get_route: public_get_owners
+                                .is_some_and(|owners| owners.contains_key(key.as_str())),
                             owners: ListenerOwners::Unique(scope),
                             cache_epoch: crate::response_cache::PublicationEpoch::default(),
                         });
@@ -179,13 +180,26 @@ pub(crate) struct GatewayScope {
     pub resolved_http: Option<Arc<[Arc<PluginRuntime>]>>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RuleAccess {
+    pub ai: bool,
+    pub graphql: bool,
+}
+
+impl RuleAccess {
+    pub fn allowed(self) -> bool {
+        self.ai && self.graphql
+    }
+}
+
 pub(crate) struct RuleAdmission {
     pub source: Weak<HTTPRoute>,
-    pub allowed: Vec<bool>,
-    pub graphql_allowed: Vec<bool>,
+    pub(super) inventory_key: String,
+    pub(super) access: Vec<RuleAccess>,
     pub(super) public_get: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct PluginScope {
     pub available: bool,
     pub config: Option<Arc<EdgionGatewayConfig>>,
@@ -195,9 +209,9 @@ pub(crate) struct PluginScope {
     /// is kept as a fail-closed placeholder.
     pub resolved_globals: Option<Arc<[Arc<PluginRuntime>]>>,
     pub has_access_log_extern: bool,
-    pub(super) http: HashMap<String, Arc<CompiledPlugins>>,
-    pub(super) stream: HashMap<String, Arc<CompiledStreamPlugins>>,
-    pub(super) rules: HashMap<usize, RuleAdmission>,
+    pub(super) http: Arc<HashMap<String, Arc<CompiledPlugins>>>,
+    pub(super) stream: Arc<HashMap<String, Arc<CompiledStreamPlugins>>>,
+    pub(super) rules: rpds::HashTrieMapSync<usize, RuleAdmission>,
 }
 
 impl PluginScope {
@@ -242,20 +256,16 @@ impl PluginScope {
 
     /// The Weak token prevents allocation reuse without retaining the route.
     /// A route table from another publication must never borrow this decision.
-    pub fn graphql_rule(&self, route: &Arc<HTTPRoute>, index: usize) -> bool {
-        self.available
-            && self.rules.get(&(Arc::as_ptr(route) as usize)).is_some_and(|gate| {
-                std::ptr::eq(gate.source.as_ptr(), Arc::as_ptr(route))
-                    && gate.graphql_allowed.get(index).copied().unwrap_or(false)
-            })
-    }
-
-    pub fn ai_rule(&self, route: &Arc<HTTPRoute>, index: usize) -> bool {
-        self.available
-            && self.rules.get(&(Arc::as_ptr(route) as usize)).is_some_and(|gate| {
-                std::ptr::eq(gate.source.as_ptr(), Arc::as_ptr(route))
-                    && gate.allowed.get(index).copied().unwrap_or(false)
-            })
+    pub fn rule_access(&self, route: &Arc<HTTPRoute>, index: usize) -> RuleAccess {
+        if !self.available {
+            return RuleAccess::default();
+        }
+        self.rules
+            .get(&(Arc::as_ptr(route) as usize))
+            .filter(|gate| std::ptr::eq(gate.source.as_ptr(), Arc::as_ptr(route)))
+            .and_then(|gate| gate.access.get(index))
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -295,10 +305,10 @@ pub(crate) struct PluginPublication {
     pub(super) indices: HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
     pub(super) index_signatures: HashMap<ListenerKey, Vec<(String, u64)>>,
     pub(super) connections: HashMap<ListenerKey, ConnectionView>,
-    pub(super) http_sources: HashMap<String, Arc<EdgionPlugins>>,
-    pub(super) stream_sources: HashMap<String, Arc<EdgionStreamPlugins>>,
+    pub(super) http_sources: Arc<HashMap<String, Arc<EdgionPlugins>>>,
+    pub(super) stream_sources: Arc<HashMap<String, Arc<EdgionStreamPlugins>>>,
     pub(super) stats: PublicationStats,
-    pub(super) inventory: PublicationInventory,
+    pub(super) inventory: Arc<PublicationInventory>,
 }
 
 impl PluginPublication {
@@ -358,7 +368,14 @@ impl PluginPublication {
     }
 
     /// Sorted debug identities for the existing cache-residue inspection path.
-    pub fn inventory(&self) -> &PublicationInventory {
-        &self.inventory
+    pub fn inventory(&self) -> PublicationInventory {
+        let mut inventory = self.inventory.as_ref().clone();
+        for (class, scope) in &self.scopes {
+            for gate in scope.rules.values() {
+                inventory.ai_routes.push(format!("{class}/{}", gate.inventory_key));
+            }
+        }
+        inventory.ai_routes.sort();
+        inventory
     }
 }

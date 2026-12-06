@@ -7,6 +7,42 @@ use edgion_resources::filters::PluginRunningResult;
 use edgion_resources::resources::plugin_policy::{PluginPolicyConfig, PluginPolicyEntryConfig, PolicyActionKind};
 use serde_json::{json, Value};
 
+fn prepare_view(generation: &mut PluginGeneration, policy: Option<&CompiledPluginPolicy>) -> Arc<CompiledPlugins> {
+    generation.set_class_policy("restricted", policy);
+    generation.compile_for_class("restricted", &[])
+}
+
+#[test]
+fn class_exceptions_are_sparse_and_do_not_construct_entries() {
+    let source = resource(json!({"requestPlugins": [
+        {"type":"RequestHeaderModifier", "config": {}}
+    ]}));
+    let mut generation = PluginGeneration::new(source);
+    let allow = CompiledPluginPolicy::default();
+    let block = restriction(&["RequestHeaderModifier"], PolicyActionKind::Block);
+    let bypass = restriction(&["RequestHeaderModifier"], PolicyActionKind::Bypass);
+    generation.set_class_policy("internal", Some(&allow));
+    assert!(generation.exceptions.is_none());
+    generation.set_class_policy("public", Some(&block));
+    generation.set_class_policy("partner", Some(&bypass));
+    assert_eq!(generation.exceptions.as_ref().unwrap().len(), 2);
+    assert!(generation.actions("internal").is_empty());
+    assert!(matches!(
+        generation.actions("public"),
+        [(_, PluginPolicyAction::Block { .. })]
+    ));
+    assert!(matches!(
+        generation.actions("partner"),
+        [(_, PluginPolicyAction::Bypass)]
+    ));
+    assert!(generation.permitted("public").is_empty());
+    assert_eq!(generation.permitted("internal").len(), 1);
+    generation.set_class_policy("public", None);
+    generation.set_class_policy("partner", Some(&allow));
+    assert!(generation.exceptions.is_none());
+    assert_eq!(generation.cached_entry_count(), 0);
+}
+
 fn resource(spec: Value) -> EdgionPlugins {
     serde_json::from_value(json!({
         "apiVersion": "edgion.io/v1",
@@ -46,7 +82,7 @@ fn rate_limit_local_is_lazy_shared_and_released_after_the_last_scope() {
     let source = resource(json!({"requestPlugins": [{"type": "RateLimitLocal", "config": {"rate": 100}}]}));
     let mut generation = PluginGeneration::new(source.clone());
     let blocked = restriction(&["RateLimitLocal"], PolicyActionKind::Block);
-    let restricted_view = generation.compile(Some(&blocked));
+    let restricted_view = prepare_view(&mut generation, Some(&blocked));
     assert!(restricted_view.is_activatable);
     assert_eq!(generation.cached_entry_count(), 0);
     assert!(restricted_view
@@ -54,8 +90,8 @@ fn rate_limit_local_is_lazy_shared_and_released_after_the_last_scope() {
         .request_plugins_iter()
         .all(|filter| filter.name() != "RateLimitLocal"));
 
-    let first = generation.compile(None);
-    let second = generation.compile(None);
+    let first = generation.compile_for_class("unrestricted", &[]);
+    let second = generation.compile_for_class("unrestricted", &[]);
     assert!(first.is_activatable, "{:?}", first.preparse_errors);
     let first_filter = request_filter(&first, "RateLimitLocal");
     let second_filter = request_filter(&second, "RateLimitLocal");
@@ -63,10 +99,10 @@ fn rate_limit_local_is_lazy_shared_and_released_after_the_last_scope() {
     let weak = Arc::downgrade(&first_filter);
 
     // One allowed scope still contributes demand after another is revoked.
-    let allowed_demand = generation.demand(None);
+    let allowed_demand = generation.permitted("unrestricted").clone();
     generation.release_unneeded_entries(&allowed_demand);
     assert_eq!(generation.cached_entry_count(), 1);
-    generation.release_unneeded_entries(&generation.demand(Some(&blocked)));
+    generation.release_unneeded_entries(&generation.permitted("restricted").clone());
     assert_eq!(generation.cached_entry_count(), 0);
     drop(first_filter);
     drop(second_filter);
@@ -78,11 +114,11 @@ fn rate_limit_local_is_lazy_shared_and_released_after_the_last_scope() {
         "revoked cache slots must release their instance"
     );
 
-    let resumed = generation.compile(None);
+    let resumed = generation.compile_for_class("unrestricted", &[]);
     let resumed_filter = request_filter(&resumed, "RateLimitLocal");
     assert!(!std::ptr::addr_eq(weak.as_ptr(), Arc::as_ptr(&resumed_filter)));
     let mut replacement = PluginGeneration::new(source);
-    let replaced = replacement.compile(None);
+    let replaced = replacement.compile_for_class("unrestricted", &[]);
     assert!(!Arc::ptr_eq(
         &resumed_filter,
         &request_filter(&replaced, "RateLimitLocal")
@@ -115,8 +151,8 @@ async fn rate_limit_local_outcomes_are_stable_across_policy_construction_order()
     let producer_bypass = restriction(&["RateLimitLocal"], PolicyActionKind::Bypass);
     for bypass_first in [true, false] {
         let mut generation = PluginGeneration::new(source.clone());
-        let first = generation.compile(bypass_first.then_some(&consumer_bypass));
-        let second = generation.compile((!bypass_first).then_some(&consumer_bypass));
+        let first = prepare_view(&mut generation, bypass_first.then_some(&consumer_bypass));
+        let second = prepare_view(&mut generation, (!bypass_first).then_some(&consumer_bypass));
         assert!(Arc::ptr_eq(
             &request_filter(&first, "RateLimitLocal"),
             &request_filter(&second, "RateLimitLocal")
@@ -137,7 +173,7 @@ async fn rate_limit_local_outcomes_are_stable_across_policy_construction_order()
             assert!(!ctx.plugin_terminated());
             assert!(session.response_written().is_none());
         }
-        let invalid = generation.compile(Some(&producer_bypass));
+        let invalid = prepare_view(&mut generation, Some(&producer_bypass));
         assert!(!invalid.is_activatable, "an active consumer requires its producer");
         assert!(!invalid.retain_previous_on_invalid_update);
     }
@@ -161,7 +197,7 @@ async fn rate_limit_local_dependency_checks_original_aliases_after_policy_maskin
         };
         let mut ordinary = PluginGeneration::new(resource(json!({"requestPlugins": entries})));
         assert!(
-            ordinary.compile(None).is_activatable,
+            ordinary.compile_for_class("unrestricted", &[]).is_activatable,
             "ordinary duplicate identity remains nonfatal"
         );
         entries.push(json!({"type": "RateLimitRedis", "conditions": {"run": {"allOf": [
@@ -172,7 +208,7 @@ async fn rate_limit_local_dependency_checks_original_aliases_after_policy_maskin
             "onRedisFailure": "Deny", "showLimitHeaders": false
         }}));
         let mut generation = PluginGeneration::new(resource(json!({"requestPlugins": entries})));
-        let invalid = generation.compile(None);
+        let invalid = generation.compile_for_class("unrestricted", &[]);
         assert!(!invalid.is_activatable);
         assert!(!invalid.retain_previous_on_invalid_update);
         assert!(invalid
@@ -181,7 +217,7 @@ async fn rate_limit_local_dependency_checks_original_aliases_after_policy_maskin
             .any(|error| error.contains("unique active alias")));
 
         let bypass = restriction(&["RequestHeaderModifier"], PolicyActionKind::Bypass);
-        let valid = generation.compile(Some(&bypass));
+        let valid = prepare_view(&mut generation, Some(&bypass));
         assert!(valid.is_activatable, "{:?}", valid.preparse_errors);
         let (mut client, server) = tokio::io::duplex(4096);
         let stream: pingora_core::protocols::Stream = Box::new(server);
@@ -215,11 +251,11 @@ async fn response_companions_share_and_release_with_their_request_entry() {
             "requestPlugins": [{"type": name, "config": config}],
         })));
         let bypass = restriction(&[name], PolicyActionKind::Bypass);
-        let denied = generation.compile(Some(&bypass));
+        let denied = prepare_view(&mut generation, Some(&bypass));
         assert_eq!(generation.cached_entry_count(), 0);
         assert_eq!(denied.plugin_runtime.upstream_response_async_plugins_iter().count(), 0);
-        let first = generation.compile(None);
-        let second = generation.compile(None);
+        let first = generation.compile_for_class("unrestricted", &[]);
+        let second = generation.compile_for_class("unrestricted", &[]);
         assert!(first.is_activatable, "{name}: {:?}", first.preparse_errors);
         assert!(Arc::ptr_eq(
             &request_filter(&first, name),
@@ -239,7 +275,7 @@ async fn response_companions_share_and_release_with_their_request_entry() {
                 .unwrap()
         ));
         let weak = Arc::downgrade(companion);
-        generation.release_unneeded_entries(&generation.demand(Some(&bypass)));
+        generation.release_unneeded_entries(&generation.permitted("restricted").clone());
         drop(first);
         drop(second);
         assert!(weak.upgrade().is_none(), "{name} companion outlived all allowed views");
@@ -254,8 +290,8 @@ fn waf_owner_and_all_stage_filters_are_shared_within_one_source() {
         "apps",
     ));
     let mut generation = PluginGeneration::new(source);
-    let first = generation.compile(None);
-    let second = generation.compile(None);
+    let first = generation.compile_for_class("unrestricted", &[]);
+    let second = generation.compile_for_class("unrestricted", &[]);
     assert!(first.is_activatable, "{:?}", first.preparse_errors);
     assert_eq!(generation.cached_entry_count(), 1);
     let owner = first.plugin_runtime.waf_candidate().unwrap().owner();
@@ -297,8 +333,8 @@ fn failed_slot_stays_failed_and_does_not_contaminate_a_bypassed_view() {
         {"type": "Dsl", "config": {"name": "invalid-program", "script": "let ="}},
         {"type": "RequestHeaderModifier", "config": {}},
     ]})));
-    let first = generation.compile(None);
-    let second = generation.compile(None);
+    let first = generation.compile_for_class("unrestricted", &[]);
+    let second = generation.compile_for_class("unrestricted", &[]);
     assert!(!first.is_activatable);
     assert!(!second.is_activatable);
     assert!(first.retain_previous_on_invalid_update);
@@ -311,14 +347,14 @@ fn failed_slot_stays_failed_and_does_not_contaminate_a_bypassed_view() {
         Some(EntryOutcome::Failed(_))
     ));
     let bypass = restriction(&["Dsl"], PolicyActionKind::Bypass);
-    let allowed = generation.compile(Some(&bypass));
+    let allowed = prepare_view(&mut generation, Some(&bypass));
     assert!(allowed.is_activatable, "{:?}", allowed.preparse_errors);
     assert!(allowed.preparse_errors.is_empty());
     assert!(Arc::ptr_eq(
         &request_filter(&first, "RequestHeaderModifier"),
         &request_filter(&allowed, "RequestHeaderModifier")
     ));
-    generation.release_unneeded_entries(&generation.demand(Some(&bypass)));
+    generation.release_unneeded_entries(&generation.permitted("restricted").clone());
     assert_eq!(
         generation.cached_entry_keys().collect::<Vec<_>>(),
         vec![EntrySlot {
@@ -359,11 +395,11 @@ fn rejected_wasm_never_reserves_its_siblings_alias_before_policy_masking() {
             serde_json::to_value(generation.source()).unwrap()["spec"][stage][1]["alias"],
             "shared"
         );
-        let rejected = generation.compile(None);
+        let rejected = generation.compile_for_class("unrestricted", &[]);
         assert!(!rejected.is_activatable);
         assert_eq!(rejected.preparse_errors, expected, "{stage}");
         for action in [PolicyActionKind::Block, PolicyActionKind::Bypass] {
-            let masked = generation.compile(Some(&restriction(&["Wasm"], action)));
+            let masked = prepare_view(&mut generation, Some(&restriction(&["Wasm"], action)));
             assert!(masked.is_activatable, "{stage}");
             assert!(
                 masked.preparse_errors.is_empty(),
@@ -384,15 +420,15 @@ fn aliases_and_original_slots_do_not_change_when_an_earlier_entry_is_bypassed() 
         .alias
         .is_none());
     let bypass = restriction(&["RequestHeaderModifier"], PolicyActionKind::Bypass);
-    let limited = generation.compile(Some(&bypass));
-    let full = generation.compile(None);
+    let limited = prepare_view(&mut generation, Some(&bypass));
+    let full = generation.compile_for_class("unrestricted", &[]);
     assert!(limited.is_activatable, "{:?}", limited.preparse_errors);
     assert_eq!(limited.preparse_errors.len(), 1);
     assert!(limited.preparse_errors[0].contains("requestPlugins[1]"));
     let limited_filter = request_filter(&limited, "RateLimitLocal");
     assert!(limited_filter.alias().is_none());
     assert!(Arc::ptr_eq(&limited_filter, &request_filter(&full, "RateLimitLocal")));
-    generation.release_unneeded_entries(&generation.demand(Some(&bypass)));
+    generation.release_unneeded_entries(&generation.permitted("restricted").clone());
     assert_eq!(
         generation.cached_entry_keys().collect::<Vec<_>>(),
         vec![EntrySlot {
@@ -414,17 +450,17 @@ fn metadata_and_cross_entry_validation_are_rebuilt_for_each_scope() {
             "action": "reject",
         }]}},
     ]})));
-    let full = generation.compile(None);
+    let full = generation.compile_for_class("unrestricted", &[]);
     assert!(!full.is_activatable, "AiGuard after AiProxy must be rejected");
     assert!(!full.retain_previous_on_invalid_update);
     assert!(full.plugin_runtime.cors_config_arc().is_some());
     assert!(full.plugin_runtime.has_request_id());
     let bypass = restriction(&["Cors", "RequestId", "AiProxy"], PolicyActionKind::Bypass);
-    let reduced = generation.compile(Some(&bypass));
+    let reduced = prepare_view(&mut generation, Some(&bypass));
     assert!(reduced.is_activatable, "{:?}", reduced.preparse_errors);
     assert!(reduced.plugin_runtime.cors_config_arc().is_none());
     assert!(!reduced.plugin_runtime.has_request_id());
-    let full_again = generation.compile(None);
+    let full_again = generation.compile_for_class("unrestricted", &[]);
     assert!(!full_again.is_activatable);
     assert!(Arc::ptr_eq(
         &full.plugin_runtime.cors_config_arc().unwrap(),
@@ -437,8 +473,8 @@ async fn shared_body_wrapper_resolves_the_current_request_scope_cap() {
     let mut generation = PluginGeneration::new(resource(json!({"requestPlugins": [
         {"type": "RequestBodyBuffer", "config": {}},
     ]})));
-    let first = generation.compile(None);
-    let second = generation.compile(None);
+    let first = generation.compile_for_class("unrestricted", &[]);
+    let second = generation.compile_for_class("unrestricted", &[]);
     let filter = request_filter(&first, "RequestBodyBuffer");
     assert!(Arc::ptr_eq(&filter, &request_filter(&second, "RequestBodyBuffer")));
     for cap in [1024, 8192] {
@@ -461,7 +497,7 @@ async fn shared_body_wrapper_resolves_the_current_request_scope_cap() {
 
 #[tokio::test]
 async fn latest_source_block_precedes_restricted_retained_candidate_entries() {
-    let latest = PluginGeneration::new(resource(json!({"requestPlugins": [
+    let mut latest = PluginGeneration::new(resource(json!({"requestPlugins": [
         {"type": "RequestHeaderModifier", "config": {}},
     ]})));
     let mut candidate = PluginGeneration::new(resource(json!({"requestPlugins": [
@@ -484,8 +520,9 @@ async fn latest_source_block_precedes_restricted_retained_candidate_entries() {
     }
     .compile()
     .unwrap();
-    let actions = latest.policy_actions(Some(&policy));
-    let retained = candidate.compile_with_additional_actions(Some(&policy), &actions);
+    latest.set_class_policy("restricted", Some(&policy));
+    candidate.set_class_policy("restricted", Some(&policy));
+    let retained = candidate.compile_for_class("restricted", latest.actions("restricted"));
     assert_eq!(candidate.cached_entry_count(), 0);
     let gate = retained.plugin_runtime.request_plugins_iter().next().unwrap();
     let mut session = MockPluginSession::new();
@@ -521,17 +558,17 @@ async fn malformed_known_config_keeps_its_named_policy_after_sync() {
     .compile()
     .unwrap();
     let bypass = restriction(&["LdapAuth"], PolicyActionKind::Bypass);
+    generation.set_class_policy("block", Some(&block));
+    generation.set_class_policy("allow", Some(&allow));
+    generation.set_class_policy("bypass", Some(&bypass));
     assert_eq!(
-        generation.policy_actions(Some(&block)),
+        generation.actions("block"),
         [("LdapAuth", PluginPolicyAction::Block { status: 451 })]
     );
-    assert!(generation.policy_actions(Some(&allow)).is_empty());
-    assert_eq!(
-        generation.policy_actions(Some(&bypass)),
-        [("LdapAuth", PluginPolicyAction::Bypass)]
-    );
+    assert!(generation.actions("allow").is_empty());
+    assert_eq!(generation.actions("bypass"), [("LdapAuth", PluginPolicyAction::Bypass)]);
     for (policy, status) in [(&block, 451), (&allow, 500), (&bypass, 500)] {
-        let view = generation.compile(Some(policy));
+        let view = prepare_view(&mut generation, Some(policy));
         assert!(!view.is_activatable);
         let gate = view.plugin_runtime.request_plugins_iter().next().unwrap();
         let mut session = MockPluginSession::new();
@@ -567,7 +604,7 @@ async fn non_executable_entries_fail_closed_even_when_disabled_or_policy_masked(
                     let source = resource(json!({stage: [entry]}));
                     let expected = source.validate_plugins();
                     let mut generation = PluginGeneration::new(source);
-                    let view = generation.compile(policy);
+                    let view = prepare_view(&mut generation, policy);
                     assert!(!view.is_activatable);
                     assert!(!view.retain_previous_on_invalid_update);
                     assert_eq!(view.preparse_errors, expected);
@@ -583,7 +620,11 @@ async fn non_executable_entries_fail_closed_even_when_disabled_or_policy_masked(
         }
     }
     let corrected = resource(json!({"requestPlugins":[{"type":"RequestHeaderModifier", "config":{}}]}));
-    assert!(PluginGeneration::new(corrected).compile(None).is_activatable);
+    assert!(
+        PluginGeneration::new(corrected)
+            .compile_for_class("unrestricted", &[])
+            .is_activatable
+    );
 }
 
 #[test]
@@ -595,7 +636,7 @@ fn mirror_generation_policy_masks_keep_owner_ordinals_and_generation_cache() {
     source.metadata.uid = Some("generation-a".into());
     source.metadata.generation = Some(3);
     let mut generation = PluginGeneration::new(source.clone());
-    let active = generation.compile(None);
+    let active = generation.compile_for_class("unrestricted", &[]);
     assert!(active.is_activatable);
     assert_eq!(active.spec.spec.request_plugins.as_ref().unwrap().len(), 2);
     assert!(generation
@@ -613,18 +654,21 @@ fn mirror_generation_policy_masks_keep_owner_ordinals_and_generation_cache() {
         })
         .is_some());
     let original = request_filter(&active, "RequestMirror");
-    let masked = generation.compile(Some(&restriction(&["RequestMirror"], PolicyActionKind::Bypass)));
+    let masked = prepare_view(
+        &mut generation,
+        Some(&restriction(&["RequestMirror"], PolicyActionKind::Bypass)),
+    );
     assert_eq!(masked.spec.spec.request_plugins.as_ref().unwrap().len(), 2);
     assert!(masked
         .plugin_runtime
         .request_plugins_iter()
         .all(|filter| filter.name() != "RequestMirror"));
     assert_eq!(masked.spec.metadata.uid.as_deref(), Some("generation-a"));
-    let reopened = generation.compile(None);
+    let reopened = generation.compile_for_class("unrestricted", &[]);
     assert!(Arc::ptr_eq(&original, &request_filter(&reopened, "RequestMirror")));
     source.metadata.uid = Some("generation-b".into());
     source.metadata.generation = Some(1);
-    let newer = PluginGeneration::new(source).compile(None);
+    let newer = PluginGeneration::new(source).compile_for_class("unrestricted", &[]);
     assert!(!Arc::ptr_eq(&original, &request_filter(&newer, "RequestMirror")));
 }
 
@@ -641,18 +685,18 @@ fn descriptor_generations_preserve_masked_ordinals_and_old_runtime_lifetimes() {
     source.metadata.generation = Some(1);
     let mut generation = PluginGeneration::new(source.clone());
     let bypass = restriction(&["GrpcJsonTranscoder"], PolicyActionKind::Bypass);
-    let masked = generation.compile(Some(&bypass));
+    let masked = prepare_view(&mut generation, Some(&bypass));
     assert!(masked.is_activatable);
     assert_eq!(generation.cached_entry_count(), 0);
-    let active = generation.compile(None);
+    let active = generation.compile_for_class("unrestricted", &[]);
     assert!(active.is_activatable, "{:?}", active.preparse_errors);
     let original = request_filter(&active, "GrpcJsonTranscoder");
     let keys: Vec<_> = generation.cached_entry_keys().collect();
     assert_eq!(keys.len(), 1);
     assert_eq!(keys[0].index, 1);
-    let again = generation.compile(None);
+    let again = generation.compile_for_class("unrestricted", &[]);
     assert!(Arc::ptr_eq(&original, &request_filter(&again, "GrpcJsonTranscoder")));
-    let masked_again = generation.compile(Some(&bypass));
+    let masked_again = prepare_view(&mut generation, Some(&bypass));
     assert!(!masked_again
         .plugin_runtime
         .request_plugins_iter()
@@ -661,7 +705,7 @@ fn descriptor_generations_preserve_masked_ordinals_and_old_runtime_lifetimes() {
     changed.metadata.uid = Some("recreated".into());
     changed.metadata.generation = Some(2);
     let mut replacement = PluginGeneration::new(changed.clone());
-    let current = replacement.compile(None);
+    let current = replacement.compile_for_class("unrestricted", &[]);
     assert!(current.is_activatable);
     assert!(!Arc::ptr_eq(&original, &request_filter(&current, "GrpcJsonTranscoder")));
     let edgion_resources::resources::edgion_plugins::EdgionPlugin::GrpcJsonTranscoder(config) =
@@ -671,9 +715,13 @@ fn descriptor_generations_preserve_masked_ordinals_and_old_runtime_lifetimes() {
     };
     config.resolved_descriptor = None;
     let mut missing = PluginGeneration::new(changed.clone());
-    assert!(!missing.compile(None).is_activatable);
+    assert!(!missing.compile_for_class("unrestricted", &[]).is_activatable);
     changed.spec.request_plugins.as_mut().unwrap()[1].enable = false;
-    assert!(PluginGeneration::new(changed).compile(None).is_activatable);
+    assert!(
+        PluginGeneration::new(changed)
+            .compile_for_class("unrestricted", &[])
+            .is_activatable
+    );
     drop(generation);
     drop(replacement);
     assert_eq!(original.name(), "GrpcJsonTranscoder");
@@ -688,10 +736,13 @@ fn descriptor_policy_view_omits_material_before_copy_and_preserves_generation_so
         {"type":"GrpcJsonTranscoder","config":{"descriptor":{"type":"configMapRef","name":"schema","key":"test.pb"},"services":["test.TestService"],"resolvedDescriptor":descriptor.to_vec()}}
     ]}));
     let mut generation = PluginGeneration::from_source(&source);
-    let active = generation.compile(None);
+    let active = generation.compile_for_class("unrestricted", &[]);
     assert!(active.is_activatable);
     let previous = request_filter(&active, "GrpcJsonTranscoder");
-    let masked = generation.compile(Some(&restriction(&["GrpcJsonTranscoder"], PolicyActionKind::Bypass)));
+    let masked = prepare_view(
+        &mut generation,
+        Some(&restriction(&["GrpcJsonTranscoder"], PolicyActionKind::Bypass)),
+    );
     assert!(masked.is_activatable);
     assert_eq!(masked.spec.spec.request_plugins.as_ref().unwrap().len(), 2);
     let edgion_resources::EdgionPlugin::GrpcJsonTranscoder(masked_config) =
@@ -713,7 +764,7 @@ fn descriptor_policy_view_omits_material_before_copy_and_preserves_generation_so
         &request_filter(&active, "RequestHeaderModifier"),
         &request_filter(&masked, "RequestHeaderModifier")
     ));
-    let resumed = generation.compile(None);
+    let resumed = generation.compile_for_class("unrestricted", &[]);
     assert!(Arc::ptr_eq(&previous, &request_filter(&resumed, "GrpcJsonTranscoder")));
 }
 
@@ -738,7 +789,7 @@ async fn owning_ip_generation_defaults_namespace_keeps_pinned_target_and_live_co
     );
     owner.metadata.namespace = None;
     let mut generation = PluginGeneration::new(owner.clone());
-    let first = generation.compile(None);
+    let first = generation.compile_for_class("unrestricted", &[]);
     let filter = request_filter(&first, "IpRestriction");
     let mut missing = MockPluginSession::new();
     wire_acl_snapshot(&mut missing);
@@ -755,9 +806,12 @@ async fn owning_ip_generation_defaults_namespace_keeps_pinned_target_and_live_co
     seed("r5c2-http-old", "198.51.100.8/32");
     assert!(Arc::ptr_eq(
         &filter,
-        &request_filter(&generation.compile(None), "IpRestriction")
+        &request_filter(&generation.compile_for_class("unrestricted", &[]), "IpRestriction")
     ));
-    let bypass = generation.compile(Some(&restriction(&["IpRestriction"], PolicyActionKind::Bypass)));
+    let bypass = prepare_view(
+        &mut generation,
+        Some(&restriction(&["IpRestriction"], PolicyActionKind::Bypass)),
+    );
     assert!(bypass
         .plugin_runtime
         .request_plugins_iter()
@@ -770,7 +824,7 @@ async fn owning_ip_generation_defaults_namespace_keeps_pinned_target_and_live_co
     };
     config.refs.allow_refs.as_mut().unwrap()[0].name = "r5c2-http-new".into();
     seed("r5c2-http-new", "203.0.113.8/32");
-    let next_view = PluginGeneration::new(next).compile(None);
+    let next_view = PluginGeneration::new(next).compile_for_class("unrestricted", &[]);
     let next_filter = request_filter(&next_view, "IpRestriction");
     for (filter, allow) in [(&filter, true), (&next_filter, false)] {
         let mut session = MockPluginSession::new();
@@ -844,26 +898,26 @@ fn transport_facts_follow_policy_views_cache_release_and_retained_generations() 
             let policy = restriction(&[name], action);
             let source = resource(json!({stage:[entry.clone()]}));
             let mut generation = PluginGeneration::new(source.clone());
-            let masked_first = generation.compile(Some(&policy));
+            let masked_first = prepare_view(&mut generation, Some(&policy));
             assert!(masked_first.is_activatable, "{:?}", masked_first.preparse_errors);
             assert_eq!(generation.cached_entry_count(), 0);
             assert!(!masked_first.plugin_runtime.has_ai_conversion_owner());
             assert!(!masked_first.plugin_runtime.has_unary_body_consumer());
-            let active = generation.compile(None);
+            let active = generation.compile_for_class("unrestricted", &[]);
             assert!(active.is_activatable, "{name}: {:?}", active.preparse_errors);
             assert_eq!(active.plugin_runtime.has_ai_conversion_owner(), ai);
             assert_eq!(active.plugin_runtime.has_unary_body_consumer(), unary);
-            let masked_again = generation.compile(Some(&policy));
+            let masked_again = prepare_view(&mut generation, Some(&policy));
             assert!(!masked_again.plugin_runtime.has_ai_conversion_owner());
             assert!(!masked_again.plugin_runtime.has_unary_body_consumer());
-            let reopened = generation.compile(None);
+            let reopened = generation.compile_for_class("unrestricted", &[]);
             assert_eq!(reopened.plugin_runtime.has_ai_conversion_owner(), ai);
             assert_eq!(reopened.plugin_runtime.has_unary_body_consumer(), unary);
             if stage == "requestPlugins" {
                 let filter = request_filter(&active, name);
                 assert!(Arc::ptr_eq(&filter, &request_filter(&reopened, name)));
                 let weak = Arc::downgrade(&filter);
-                generation.release_unneeded_entries(&generation.demand(Some(&policy)));
+                generation.release_unneeded_entries(&generation.permitted("restricted").clone());
                 assert_eq!(generation.cached_entry_count(), 0);
                 drop(filter);
                 drop(reopened);
@@ -888,7 +942,7 @@ fn transport_facts_follow_policy_views_cache_release_and_retained_generations() 
                         .unwrap()
                 ));
                 let weak = Arc::downgrade(&filter);
-                generation.release_unneeded_entries(&generation.demand(Some(&policy)));
+                generation.release_unneeded_entries(&generation.permitted("restricted").clone());
                 assert_eq!(generation.cached_entry_count(), 0);
                 drop(filter);
                 drop(reopened);
@@ -897,16 +951,19 @@ fn transport_facts_follow_policy_views_cache_release_and_retained_generations() 
                 drop(active);
                 assert!(weak.upgrade().is_none());
             }
-            let latest = PluginGeneration::new(resource(
+            let mut latest = PluginGeneration::new(resource(
                 json!({"requestPlugins":[{"type":"RequestHeaderModifier","config":{}}]}),
             ));
-            let latest_actions =
-                latest.policy_actions(Some(&restriction(&["RequestHeaderModifier"], PolicyActionKind::Block)));
-            let retained = generation.compile_with_additional_actions(Some(&policy), &latest_actions);
+            latest.set_class_policy(
+                "restricted",
+                Some(&restriction(&["RequestHeaderModifier"], PolicyActionKind::Block)),
+            );
+            generation.set_class_policy("restricted", Some(&policy));
+            let retained = generation.compile_for_class("restricted", latest.actions("restricted"));
             assert!(!retained.plugin_runtime.has_ai_conversion_owner());
             assert!(!retained.plugin_runtime.has_unary_body_consumer());
-            let old_allowed = generation.compile(None);
-            let replacement = PluginGeneration::new(resource(json!({}))).compile(None);
+            let old_allowed = generation.compile_for_class("unrestricted", &[]);
+            let replacement = PluginGeneration::new(resource(json!({}))).compile_for_class("unrestricted", &[]);
             assert_eq!(old_allowed.plugin_runtime.has_ai_conversion_owner(), ai);
             assert_eq!(old_allowed.plugin_runtime.has_unary_body_consumer(), unary);
             assert!(!replacement.plugin_runtime.has_ai_conversion_owner());
@@ -930,12 +987,12 @@ fn failed_transport_entries_never_publish_cached_raw_category() {
         let name = entry["type"].as_str().unwrap();
         let mut generation = PluginGeneration::new(resource(json!({stage:[entry.clone()]})));
         for _ in 0..2 {
-            let failed = generation.compile(None);
+            let failed = generation.compile_for_class("unrestricted", &[]);
             assert!(!failed.is_activatable);
             assert!(!failed.plugin_runtime.has_ai_conversion_owner());
             assert!(!failed.plugin_runtime.has_unary_body_consumer());
         }
-        let masked = generation.compile(Some(&restriction(&[name], PolicyActionKind::Bypass)));
+        let masked = prepare_view(&mut generation, Some(&restriction(&[name], PolicyActionKind::Bypass)));
         assert!(masked.is_activatable);
         assert!(!masked.plugin_runtime.has_ai_conversion_owner());
         assert!(!masked.plugin_runtime.has_unary_body_consumer());

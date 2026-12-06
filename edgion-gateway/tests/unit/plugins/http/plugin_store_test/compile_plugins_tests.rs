@@ -36,7 +36,9 @@ fn compile_with_policy(
     action: Option<PluginPolicyAction>,
 ) -> Arc<CompiledPlugins> {
     let policy = action.map(|action| policy_config(kind, action).compile().unwrap());
-    super::super::plugin_generation::PluginGeneration::new(resource.clone()).compile(policy.as_ref())
+    let mut generation = super::super::plugin_generation::PluginGeneration::new(resource.clone());
+    generation.set_class_policy("test", policy.as_ref());
+    generation.compile_for_class("test", &[])
 }
 
 fn first_filter(runtime: &PluginRuntime) -> &Arc<dyn crate::plugins::runtime::RequestFilter> {
@@ -321,8 +323,10 @@ fn dye_stage_policy_and_inert_entries_have_controller_gateway_parity() {
     use edgion_resources::resources::edgion_plugins::{
         DyeStage, UpstreamResponseBodyFilterEntry, UpstreamResponseEntry,
     };
-    let file = tempfile::Builder::new().suffix(".wasm").tempfile().unwrap();
-    std::fs::write(file.path(), wat::parse_str("(module)").unwrap()).unwrap();
+    let module = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../edgion-tests/wasm/artifacts/header_demo.wasm"
+    );
     for stage in [
         DyeStage::Request,
         DyeStage::UpstreamResponseFilter,
@@ -340,7 +344,10 @@ fn dye_stage_policy_and_inert_entries_have_controller_gateway_parity() {
                     (true, Some(PluginPolicyAction::Block { status: 403 })),
                 ] {
                     let plugin: EdgionPlugin = serde_json::from_value(serde_json::json!({
-                        "type": "Wasm", "config": { "source": { "file": file.path() }, "failOpen": fail_open }
+                        "type": "Wasm", "config": {
+                            "source": { "file": module }, "failOpen": fail_open,
+                            "requestHooks": false, "response": { "headers": true }
+                        }
                     }))
                     .unwrap();
                     let dye = Some(DyeSuite {
@@ -353,8 +360,10 @@ fn dye_stage_policy_and_inert_entries_have_controller_gateway_parity() {
                         }],
                     });
                     let active = enable && policy.is_none();
-                    let supported = matches!(stage, DyeStage::Request | DyeStage::UpstreamResponseFilter)
-                        && (outcome == DyeOutcome::FailOpen) == fail_open;
+                    // Response-only Wasm hooks belong to a requestPlugins entry.
+                    // Direct response-stage placement fails before dye validation.
+                    let valid_placement = stage == DyeStage::Request;
+                    let supported_outcome = (outcome == DyeOutcome::FailOpen) == fail_open;
                     let mut resource = EdgionPlugins::new("dye", EdgionPluginsSpec::default());
                     macro_rules! entry {
                         ($ty:ident, $field:ident) => {{
@@ -388,8 +397,16 @@ fn dye_stage_policy_and_inert_entries_have_controller_gateway_parity() {
                     assert_eq!(
                         schema
                             .iter()
+                            .any(|e| e.contains("Wasm requires requestPlugins placement")),
+                        active && !valid_placement,
+                        "{stage:?} {outcome:?} {fail_open} {schema:?}"
+                    );
+                    assert_eq!(
+                        schema
+                            .iter()
                             .any(|e| e.contains("cannot render in this stage and configuration")),
-                        active && !supported
+                        active && valid_placement && !supported_outcome,
+                        "{stage:?} {outcome:?} {fail_open} {schema:?}"
                     );
                     let has_plan = match stage {
                         DyeStage::Request => compiled
@@ -409,13 +426,15 @@ fn dye_stage_policy_and_inert_entries_have_controller_gateway_parity() {
                             .upstream_response_async_plugins_iter()
                             .any(|p| p.dye_plan().is_some()),
                     };
-                    assert_eq!(has_plan, active && supported);
-                    if active && stage != DyeStage::UpstreamResponse {
-                        assert!(
-                            compiled.is_activatable,
-                            "a dye error must not disable the plugin itself"
-                        );
+                    assert_eq!(has_plan, active && valid_placement && supported_outcome);
+                    if valid_placement {
+                        let companion_has_plan = compiled
+                            .plugin_runtime
+                            .upstream_response_async_plugins_iter()
+                            .any(|plugin| plugin.dye_plan().is_some());
+                        assert_eq!(companion_has_plan, has_plan);
                     }
+                    assert_eq!(compiled.is_activatable, !active || valid_placement, "{schema:?}");
                 }
             }
         }

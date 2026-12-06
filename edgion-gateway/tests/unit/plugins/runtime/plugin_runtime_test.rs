@@ -16,15 +16,16 @@ fn compile_scoped_request_entries(
     use edgion_resources::resources::edgion_plugins::{EdgionPlugins, EdgionPluginsSpec};
     use edgion_resources::resources::plugin_policy::PluginPolicyConfig;
     let policy: PluginPolicyConfig = serde_json::from_value(serde_json::json!({"deny": deny})).unwrap();
-    PluginGeneration::new(EdgionPlugins::new(
+    let mut generation = PluginGeneration::new(EdgionPlugins::new(
         "scoped-test",
         EdgionPluginsSpec {
             current_status: None,
             request_plugins: Some(entries),
             ..Default::default()
         },
-    ))
-    .compile(Some(&policy.compile().unwrap()))
+    ));
+    generation.set_class_policy("test", Some(&policy.compile().unwrap()));
+    generation.compile_for_class("test", &[])
 }
 
 async fn session_from_request(raw_request: &[u8]) -> Session {

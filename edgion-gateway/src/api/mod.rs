@@ -746,7 +746,7 @@ async fn store_stats(State(client): State<Arc<ConfigClient>>) -> Json<ApiRespons
         response_cache: crate::response_cache::snapshot_stats(),
         metrics: edgion_common::observe::metrics_api::metric_store_stats(),
         plugin_publication: publication.stats(),
-        plugin_publication_inventory: publication.inventory().clone(),
+        plugin_publication_inventory: publication.inventory(),
         wasm_admission: crate::plugins::http::wasm::admission::stats(),
         #[cfg(feature = "wasm")]
         wasm_oci_cache,
