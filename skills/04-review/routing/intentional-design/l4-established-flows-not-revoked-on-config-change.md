@@ -53,8 +53,9 @@ intentionally absent
 
 Cost: revoking L4 access through configuration is not immediate for existing
 flows. Operators who need immediate cut-off must also terminate the client or
-backend connection (for example restart the backend pods, or rely on a shorter
-`tcpTimeout.idleTimeout`). Active UDP clients keep their session until 60 s of
+backend connection (for example by stopping the backend process). A relay
+captures its idle timeout at admission and resets the timer on traffic, so
+shortening the configured timeout cannot cut off an active relay. Active UDP clients keep their session until 60 s of
 silence unless their pinned endpoint is removed.
 
 Rejected for now: per-route-unit cancellation tokens or generation watches that

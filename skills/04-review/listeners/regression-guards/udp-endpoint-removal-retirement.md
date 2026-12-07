@@ -45,9 +45,10 @@ The pinned key costs one string allocation per new session.
 
 ## Alternatives and limits
 
-Detection latency is up to one cleanup interval (10 s). Rejected: an
+The cleanup loop waits 10 s between passes. A pass awaits terminal logging, so
+the interval is not a hard upper bound on detection latency. Rejected: an
 endpoint-change subscription with an `upstream_addr → sessions` index; it would
-add a discovery-to-listener callback contract for a 10 s latency gain.
+add a discovery-to-listener callback contract to avoid waiting for the next pass.
 A gateway-side discovery generation that transiently omits a Service (for
 example an incomplete controller resync) would retire its sessions; the clients
 then recreate sessions, and new-session selection would fail in the same window
@@ -57,7 +58,9 @@ delete-and-create spread over more than that window can also retire sessions.
 
 ExternalName Services reach UDP through DNS slices: Gateway-local ones by default,
 Controller-published ones in `controller` mode (`system` mode pins a direct backend
-per session instead). A DNS
+per session instead). In system mode, a DNS answer change alone keeps the
+session; Service removal, a change of hostname or resolution mode, or removal
+of the requested port retires it. For slice-backed discovery, a DNS
 answer set that rotates subsets drops still-valid addresses from the section,
 and their sessions are retired; the client loses source-port continuity toward
 the backend. This is accepted as equivalent to endpoint removal.
