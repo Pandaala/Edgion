@@ -109,6 +109,9 @@ GATEWAY_SOURCE_LOCAL = {
     Path('lb/compiled_selector.rs'): (
         'tests::record_selector_set_build();',
     ),
+    Path('plugins/publication/publisher.rs'): (
+        'super::tests::record_connection_view();',
+    ),
     Path('ai/runtime/attempt_runtime.rs'): (
         'self.settlement_decisions.push(operation);',
         'settlement_decisions: Vec<SettlementOperation>,',

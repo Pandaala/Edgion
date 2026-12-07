@@ -638,7 +638,7 @@ impl Inputs {
             } else {
                 Arc::new(self.compose_listener_topology(&previous.topology))
             },
-            connections: HashMap::new(),
+            connections: Arc::clone(&previous.connections),
             http_sources: if delta.is_some() {
                 Arc::clone(&previous.http_sources)
             } else {
@@ -970,13 +970,21 @@ impl Inputs {
             });
             next.http_listeners.insert(listener.clone(), view);
         }
-        for (listener, keys) in &next.topology.listeners {
-            next.connections
-                .insert(listener.clone(), self.connection_view(keys, next));
+        // HTTPRoute deltas change neither listener ownership nor Stream connection policy.
+        if delta.is_none() {
+            next.connections = Arc::new(
+                next.topology
+                    .listeners
+                    .iter()
+                    .map(|(listener, keys)| (listener.clone(), self.connection_view(keys, next)))
+                    .collect(),
+            );
         }
     }
 
     fn connection_view(&self, keys: &[String], publication: &PluginPublication) -> ConnectionView {
+        #[cfg(test)]
+        super::tests::record_connection_view();
         if keys.iter().all(|key| self.gateways[key].connection_key.is_none()) {
             return ConnectionView::Empty;
         }

@@ -310,7 +310,7 @@ pub(crate) struct PluginPublication {
     pub(super) http_listeners: HashMap<ListenerKey, Arc<HttpListenerPublication>>,
     pub(super) scopes: HashMap<String, Arc<PluginScope>>,
     pub(super) topology: Arc<ListenerTopology>,
-    pub(super) connections: HashMap<ListenerKey, ConnectionView>,
+    pub(super) connections: Arc<HashMap<ListenerKey, ConnectionView>>,
     pub(super) http_sources: Arc<HashMap<String, Arc<EdgionPlugins>>>,
     pub(super) stream_sources: Arc<HashMap<String, Arc<EdgionStreamPlugins>>>,
     pub(super) stats: PublicationStats,

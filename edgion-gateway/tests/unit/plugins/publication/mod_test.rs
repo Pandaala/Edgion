@@ -17,6 +17,14 @@ use crate::plugins::runtime::traits::session::MockPluginSession;
 use crate::plugins::runtime::traits::test_helpers::setup_header_mocks;
 use crate::plugins::runtime::{PluginLog, PluginRuntime, RequestFilter};
 
+thread_local! {
+    static CONNECTION_VIEW_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn record_connection_view() {
+    CONNECTION_VIEW_CALLS.with(|count| count.set(count.get() + 1));
+}
+
 impl PluginPublisher {
     pub(crate) fn replace_gateways(&self, incoming: HashMap<String, GatewayInput>) {
         self.replace_gateways_after_deletes(incoming, &|_| false);
@@ -1036,8 +1044,9 @@ fn shared_listener_requires_equivalent_connection_views_but_not_equal_http_polic
         ("apps/a".into(), gateway("a", "a", 18080, Some("stream"))),
         ("apps/b".into(), gateway("b", "b", 18080, Some("stream"))),
     ]));
+    let disagreement = publisher.snapshot();
     assert!(matches!(
-        publisher.snapshot().connection(&listener),
+        disagreement.connection(&listener),
         ConnectionView::Unavailable
     ));
     publisher.update_gateway_configs(
@@ -1047,11 +1056,31 @@ fn shared_listener_requires_equivalent_connection_views_but_not_equal_http_polic
         )]),
         &HashSet::new(),
     );
+    let agreed = publisher.snapshot();
+    assert!(matches!(agreed.connection(&listener), ConnectionView::Ready(_)));
+    assert!(matches!(
+        disagreement.connection(&listener),
+        ConnectionView::Unavailable
+    ));
+    assert_eq!(publisher.snapshot().stats().stream_cached_entries, 1);
+    publisher.update_gateways(
+        HashMap::from([("apps/c".into(), gateway("c", "a", 18080, None))]),
+        &HashSet::new(),
+    );
+    let mixed_members = publisher.snapshot();
+    assert!(matches!(
+        mixed_members.connection(&listener),
+        ConnectionView::Unavailable
+    ));
+    publisher.update_gateways(HashMap::new(), &HashSet::from(["apps/c".into()]));
     assert!(matches!(
         publisher.snapshot().connection(&listener),
         ConnectionView::Ready(_)
     ));
-    assert_eq!(publisher.snapshot().stats().stream_cached_entries, 1);
+    assert!(matches!(
+        mixed_members.connection(&listener),
+        ConnectionView::Unavailable
+    ));
     publisher.replace_stream_plugins(HashMap::new());
     assert!(matches!(
         publisher.snapshot().connection(&listener),
@@ -1059,6 +1088,8 @@ fn shared_listener_requires_equivalent_connection_views_but_not_equal_http_polic
     ));
     publisher.replace_gateways(HashMap::new());
     assert!(publisher.snapshot().listener_index(&listener).is_none());
+    assert!(!publisher.snapshot().connections.contains_key(&listener));
+    assert!(matches!(agreed.connection(&listener), ConnectionView::Ready(_)));
 }
 
 #[test]
@@ -2656,6 +2687,8 @@ fn ordinary_route_scope_membership_unchanged() {
 
 #[test]
 fn http_route_deltas_match_full_publication_across_lifetimes_and_membership() {
+    use crate::routes::http::routes_mgr::{DomainRouteRules, HttpPortRouteManager};
+
     let incremental = two_scope_publisher(json!({}));
     let full = two_scope_publisher(json!({}));
     let mut cache = plugin("none", true);
@@ -2663,6 +2696,14 @@ fn http_route_deltas_match_full_publication_across_lifetimes_and_membership() {
         Some(serde_json::from_value(json!([{"type": "ResponseCache", "config": {"sharePublicGet": true}}])).unwrap());
     for publisher in [&incremental, &full] {
         publisher.replace_http_plugins(HashMap::from([("apps/plugins".into(), Arc::clone(&cache))]));
+        publisher.replace_stream_plugins(HashMap::from([("apps/stream".into(), stream_source())]));
+        publisher.update_gateways(
+            HashMap::from([
+                ("apps/a".into(), gateway("a", "a", 18080, Some("stream"))),
+                ("apps/shared".into(), gateway("shared", "b", 18080, Some("stream"))),
+            ]),
+            &HashSet::new(),
+        );
     }
     let sibling = route();
     let mut direct = Arc::clone(&sibling);
@@ -2684,6 +2725,14 @@ fn http_route_deltas_match_full_publication_across_lifetimes_and_membership() {
     let sibling_key = Arc::as_ptr(&sibling) as usize;
     let original_scope = scope(&incremental, "apps/a");
     let original_topology = Arc::clone(&incremental.snapshot().topology);
+    let connections = Arc::clone(&incremental.snapshot().connections);
+    let shared_listener = ListenerKey("0.0.0.0:18080/HTTP".into());
+    let manager = Arc::new(HttpPortRouteManager::new());
+    let other_manager = Arc::new(HttpPortRouteManager::new());
+    assert!(matches!(
+        connections.get(&shared_listener),
+        Some(ConnectionView::Ready(_))
+    ));
 
     // Add, replay, change backend, change refs, move between attachment types,
     // delete, recreate with the same key and relist the same object.
@@ -2700,20 +2749,34 @@ fn http_route_deltas_match_full_publication_across_lifetimes_and_membership() {
         let mut sources = vec![&sibling];
         sources.extend(current);
         publish_http(&full, &sources);
+        let calls = CONNECTION_VIEW_CALLS.get();
+        let http_table = Arc::new(DomainRouteRules::new());
+        let tables = HashMap::from([(
+            shared_listener.clone(),
+            (Arc::downgrade(&manager), Arc::clone(&http_table)),
+        )]);
         if relist {
             publish_http(&incremental, &sources);
         } else if let Some(source) = current {
             incremental.update_http_routes(
                 HashMap::from([("apps/child".into(), RouteInput::from_http(Arc::clone(source)))]),
                 &HashSet::new(),
-                HashMap::new(),
+                tables,
             );
         } else {
-            incremental.update_http_routes(HashMap::new(), &HashSet::from(["apps/child".into()]), HashMap::new());
+            incremental.update_http_routes(HashMap::new(), &HashSet::from(["apps/child".into()]), tables);
+        }
+        if relist {
+            assert!(CONNECTION_VIEW_CALLS.get() > calls);
         }
         let actual = incremental.snapshot();
         let expected = full.snapshot();
         if !relist {
+            assert_eq!(CONNECTION_VIEW_CALLS.get(), calls);
+            let listener = actual.http_listener(&shared_listener);
+            assert!(Arc::ptr_eq(&listener.http_routes(&manager), &http_table));
+            assert!(!Arc::ptr_eq(&listener.http_routes(&other_manager), &http_table));
+            assert!(Arc::ptr_eq(&connections, &actual.connections));
             assert!(Arc::ptr_eq(&original_topology, &actual.topology));
             assert!(std::ptr::eq(
                 &original_scope.rules[&sibling_key],

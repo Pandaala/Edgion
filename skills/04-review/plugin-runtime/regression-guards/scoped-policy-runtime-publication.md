@@ -133,6 +133,26 @@ checks topology identity across route deltas. The
 `same_listener_key_updates_complete_gateway_entry_and_reuses_unchanged_view`
 test checks metadata replacement, port migration and captured views.
 
+For `reuse-stream-connection-views-on-http-route-delta`, HTTPRoute watch
+updates also share the previous listener-to-connection-view map. The timing
+table above predates this change. A backend edit or an HTTP plugin reference
+can change a route table or rule admission without changing any listener's
+effective Stream connection chain. The delta test retrieves the published HTTP
+table through its listener manager and checks that a different manager cannot
+retrieve that table. It also checks rule admissions and cache hints, and counts
+zero calls to `connection_view` for deltas on a shared listener with a real
+connection plugin. Its Stream policy lookup is inside that skipped function.
+When a Gateway change triggers an HTTP listener-table refresh,
+`rebuild_all_listener_managers` publishes the new HTTP tables with an empty
+HTTPRoute delta. This refresh shares the connection map for the Gateway inputs
+published at that point. The subsequent `update_gateways` publishes the new
+listener membership and recomputes the map from the updated Gateway scopes.
+Any publication composed without an HTTPRoute delta also recomputes the map.
+`shared_listener_requires_equivalent_connection_views_but_not_equal_http_policy`
+covers conflicting owners, policy changes, missing plugin sources, listener
+removal and captured snapshots. Revisit reuse if HTTPRoute deltas can change
+Stream sources, class policy, connection attachments or listener membership.
+
 ### Root route demand during listener policy updates
 
 For HTTPRoute and GRPCRoute roots, use the same accepted-parent grant compiler
