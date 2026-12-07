@@ -238,7 +238,7 @@ key (for example, `TCPRoute_default_r.yaml` or `{prefix}/conf/TCPRoute/default/r
 | `type` | `String` | — | Must be `file_system` |
 | `controller_name` | `String` | **Required** | Explicit Gateway API controller identity |
 | `conf_dir` | `Path` | — | YAML resource directory. **Use absolute paths** — the current implementation does not resolve this relative to `work_dir` |
-| `cache_ready_deadline_secs` | `Integer` | `180` | Deadline (seconds) for the initial load of every resource kind to reach readiness. It is the only startup bound; phases have no inner deadline. **Must be `> 30`**. Before first readiness, expiry fails startup. During recovery it consumes a retry. Raise it for large configuration sets |
+| `cache_ready_deadline_secs` | `Integer` | `180` | Deadline (seconds) for the initial load of every resource kind to reach readiness. It is the only startup bound; phases have no inner deadline. **Must be `> 30`**. Before first readiness, expiry fails startup. During recovery it consumes a retry. Raise it for large configuration sets. The deadline covers processor readiness. Final revalidation enqueueing and sync registration can delay ConfigSync publication beyond it. |
 
 Note: The `--conf-dir` CLI flag overrides `conf_dir` and switches `conf_center` to FileSystem mode.
 
@@ -314,7 +314,7 @@ serving its last synchronized configuration while the watch recovers.
 | `tls` | Object | — | Optional TLS for the **Controller→etcd** connection (file paths): `tls.ca_cert_file`, `tls.client_cert_file`, `tls.client_key_file`. Without `ca_cert_file`, the System CA bundle is trusted: the OS CA bundle at a fixed path (the first existing of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt` and `/etc/ssl/cert.pem`). This is unrelated to the conf_sync mTLS channel |
 | `connect_timeout_ms` | `Integer` | `5000` | etcd connection (dial) timeout in milliseconds |
 | `request_timeout_ms` | `Integer` | `10000` | Per-request timeout for the shared conf_center etcd client's unary calls, in milliseconds. **Note**: this is NOT applied to the blocking leader-election `campaign()` RPC (which the election client runs without a channel-wide timeout on purpose), so operators do not need to tune it for election |
-| `cache_ready_deadline_secs` | `Integer` | `180` | Deadline (seconds) for the initial load of every resource kind to reach readiness after this Controller becomes leader. It is the only startup bound; phases have no inner deadline. **Must be `> 30`**. Before first readiness, expiry fails startup. During recovery it consumes a retry. Raise it for a large key prefix or a slow etcd |
+| `cache_ready_deadline_secs` | `Integer` | `180` | Deadline (seconds) for the initial load of every resource kind to reach readiness after this Controller becomes leader. It is the only startup bound; phases have no inner deadline. **Must be `> 30`**. Before first readiness, expiry fails startup. During recovery it consumes a retry. Raise it for a large key prefix or a slow etcd. The deadline covers processor readiness. Final revalidation enqueueing and sync registration can delay ConfigSync publication beyond it. |
 | `leader_election` | Object | — | Active-passive HA settings (see below). **Always on**; there is no enable/disable toggle |
 
 ### [conf_center.leader_election] — Etcd Mode

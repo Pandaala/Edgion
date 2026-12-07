@@ -11,6 +11,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Local cache readiness deadline and ConfigSync publication](intentional-design/local-cache-readiness-deadline.md)
 - [Non-Kubernetes runtime events start after initialization](intentional-design/non-kubernetes-pre-init-runtime-events-unsupported.md)
 - [DNS resolver refreshes on a fixed interval, not record TTLs](intentional-design/dns-resolver-fixed-interval-refresh.md)
 

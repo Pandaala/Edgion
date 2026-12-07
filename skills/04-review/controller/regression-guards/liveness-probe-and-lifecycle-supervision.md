@@ -114,6 +114,9 @@ epoch cancellation; `LifecycleEvent::CachesTimeout` no longer exists. Do not
 reintroduce an inner per-phase or poll deadline shorter than, or independent
 of, this knob.
 
+For FileSystem and etcd, see the [local deadline scope](../intentional-design/local-cache-readiness-deadline.md)
+for the interval between processor readiness and ConfigSync publication.
+
 **Stable-run accounting.** `ran_stably` counts only time served after
 `CachesReady`. Previously it measured from iteration start, so any
 `cache_ready_deadline_secs >= STABLE_RUN_DURATION` (300 s) made every startup
