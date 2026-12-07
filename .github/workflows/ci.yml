@@ -64,8 +64,8 @@ jobs:
       - name: Check Gateway core build
         run: cargo check --locked -p edgion-gateway --all-targets --no-default-features --features allocator-jemalloc,boringssl
 
-      - name: Test Gateway core library
-        run: cargo test --locked -p edgion-gateway --lib --no-default-features --features allocator-jemalloc,boringssl
+      - name: Test Gateway core library and ExtProc transport
+        run: cargo test --locked -p edgion-gateway --lib --test ext_proc_service_transport --no-default-features --features allocator-jemalloc,boringssl
 
   gateway-build:
     name: Gateway Build
