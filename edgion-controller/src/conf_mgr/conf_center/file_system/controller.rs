@@ -126,7 +126,8 @@ impl FileSystemController {
         // Cleanup orphan .status files at startup. The handler is short-lived but
         // we still feed it the registry so any code path through `build_status_path`
         // (none today, but defense in depth) goes through the canonical lookup.
-        let status_handler = FileSystemStatusHandler::new(self.conf_dir.clone()).with_registry(self.registry.clone());
+        let status_handler = FileSystemStatusHandler::new(self.conf_dir.clone(), scope.tracker.clone())
+            .with_registry(self.registry.clone());
         match status_handler.cleanup_orphans().await {
             Ok(count) if count > 0 => {
                 tracing::warn!(
@@ -169,3 +170,7 @@ impl FileSystemController {
         .await
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/conf_mgr/conf_center/file_system/controller_test.rs"]
+mod tests;

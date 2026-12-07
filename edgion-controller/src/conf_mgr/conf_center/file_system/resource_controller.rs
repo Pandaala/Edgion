@@ -143,7 +143,8 @@ where
 
         // Status handler for init phase. Registry-aware so `.yaml.status` writes
         // land beside the spec (which may be nested under a namespace subdir).
-        let status_handler = FileSystemStatusHandler::new(self.conf_dir.clone()).with_registry(self.registry.clone());
+        let status_handler = FileSystemStatusHandler::new(self.conf_dir.clone(), self.scope.tracker.clone())
+            .with_registry(self.registry.clone());
 
         loop {
             match self.event_rx.recv().await {
@@ -548,7 +549,8 @@ where
     K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     let workqueue = processor.workqueue();
-    let status_handler = FileSystemStatusHandler::new(conf_dir.clone()).with_registry(registry.clone());
+    let status_handler =
+        FileSystemStatusHandler::new(conf_dir.clone(), scope.tracker.clone()).with_registry(registry.clone());
 
     let cancel = scope.cancel.clone();
     let worker = async move {

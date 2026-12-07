@@ -12,7 +12,7 @@ fn test_status_path() {
 async fn test_cleanup_orphans() {
     let temp_dir = TempDir::new().unwrap();
     let conf_dir = temp_dir.path().to_path_buf();
-    let handler = FileSystemStatusHandler::new(conf_dir.clone());
+    let handler = FileSystemStatusHandler::new(conf_dir.clone(), Default::default());
 
     // Create a config file with status under the canonical nested layout —
     // `write_error_status` → `build_status_path` falls back to nested when
@@ -63,7 +63,7 @@ async fn build_status_path_uses_registry_winner_when_present() {
         spec.clone(),
     );
 
-    let h = FileSystemStatusHandler::new(conf.clone()).with_registry(registry);
+    let h = FileSystemStatusHandler::new(conf.clone(), Default::default()).with_registry(registry);
     let status_path = h.build_status_path("HTTPRoute", "default/r1");
     assert_eq!(status_path, FileSystemStatusHandler::status_path(&spec));
 }
@@ -75,7 +75,7 @@ async fn build_status_path_falls_back_to_nested_layout_when_no_winner() {
     // doesn't leave a flat-root orphan beside a nested spec.
     let dir = TempDir::new().unwrap();
     let conf = dir.path().to_path_buf();
-    let h = FileSystemStatusHandler::new(conf.clone());
+    let h = FileSystemStatusHandler::new(conf.clone(), Default::default());
 
     let namespaced = h.build_status_path("HTTPRoute", "default/r1");
     assert_eq!(

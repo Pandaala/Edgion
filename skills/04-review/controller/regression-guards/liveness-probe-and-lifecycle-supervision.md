@@ -157,6 +157,20 @@ One serial worker per kind and inline status IO remain unchanged. This is a
 local-backend resource-task ownership guarantee, not a redesign of leader jobs,
 federation client shutdown, or status transaction leadership fencing.
 
+For `ctrl-recovery-04`, cancelling an async FileSystem status writer could
+leave its submitted disk write or removal running past the generation drain.
+`FileSystemStatusHandler` uses the iteration's `TaskTracker::spawn_blocking`
+for directory creation and writing in one job, and for sidecar removal, including
+startup orphan cleanup. Each caller awaits its job. If the caller exits first,
+the blocking closure still holds the generation open until the mutation returns.
+Recheck this boundary when adding a sidecar mutation or changing handler construction.
+`filesystem_rebuild_drains_submitted_status_write` and
+`filesystem_rebuild_drains_submitted_status_delete` drive runtime events through
+`FileSystemControllerBackend::launch`. Both hold the worker's submitted mutation
+in the blocking pool across a sibling failure, check that the old registry
+remains initialized during the drain, then verify the disk effect before the
+successor processes its initial resource and persists its own status.
+
 The user also approved removal of administrative full reload: Controller process
 configuration is loaded at startup; changing scoped CLI tokens or Center settings
 requires restarting every affected replica. Ordinary resource watches, Secret and

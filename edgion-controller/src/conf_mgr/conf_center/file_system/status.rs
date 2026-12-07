@@ -35,6 +35,7 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio_util::task::TaskTracker;
 
 pub use super::super::common::ErrorStatus;
 use super::path_registry::PathRegistry;
@@ -46,14 +47,16 @@ const STATUS_EXTENSION: &str = ".status";
 pub struct FileSystemStatusHandler {
     conf_dir: PathBuf,
     registry: Option<Arc<PathRegistry>>,
+    tracker: TaskTracker,
 }
 
 impl FileSystemStatusHandler {
     /// Create a new FileSystemStatusHandler
-    pub fn new(conf_dir: PathBuf) -> Self {
+    pub fn new(conf_dir: PathBuf, tracker: TaskTracker) -> Self {
         Self {
             conf_dir,
             registry: None,
+            tracker,
         }
     }
 
@@ -115,10 +118,17 @@ impl FileSystemStatusHandler {
         let status_path = self.build_status_path(kind, key);
         let yaml =
             yaml_serde::to_string(status).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        if let Some(parent) = status_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        tokio::fs::write(&status_path, yaml).await?;
+        // Keep the physical mutation in the generation drain even if its async caller is cancelled.
+        let path = status_path.clone();
+        self.tracker
+            .spawn_blocking(move || {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(path, yaml)
+            })
+            .await
+            .map_err(std::io::Error::other)??;
 
         tracing::trace!(
             component = "fs_status",
@@ -136,23 +146,7 @@ impl FileSystemStatusHandler {
     /// This is useful when the status is extracted from a generic object
     /// using `extract_status_value()`.
     pub async fn write_status_value(&self, kind: &str, key: &str, status: &serde_json::Value) -> std::io::Result<()> {
-        let status_path = self.build_status_path(kind, key);
-        let yaml =
-            yaml_serde::to_string(status).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        if let Some(parent) = status_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        tokio::fs::write(&status_path, yaml).await?;
-
-        tracing::trace!(
-            component = "fs_status",
-            kind = kind,
-            key = key,
-            status_file = %status_path.display(),
-            "Wrote status value file (YAML)"
-        );
-
-        Ok(())
+        self.write_native_status(kind, key, status).await
     }
 
     /// Write error status (for parse errors, etc.)
@@ -217,7 +211,7 @@ impl FileSystemStatusHandler {
     /// Delete status file
     pub async fn delete_status(&self, kind: &str, key: &str) -> std::io::Result<()> {
         let status_path = self.build_status_path(kind, key);
-        match tokio::fs::remove_file(&status_path).await {
+        match self.remove_file(status_path.clone()).await {
             Ok(()) => {
                 tracing::trace!(
                     component = "fs_status",
@@ -231,6 +225,13 @@ impl FileSystemStatusHandler {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         }
+    }
+
+    async fn remove_file(&self, path: PathBuf) -> std::io::Result<()> {
+        self.tracker
+            .spawn_blocking(move || std::fs::remove_file(path))
+            .await
+            .map_err(std::io::Error::other)?
     }
 
     /// Cleanup orphan status files (status files without corresponding config files)
@@ -261,7 +262,7 @@ impl FileSystemStatusHandler {
 
         let mut count = 0usize;
         for path in to_delete {
-            match tokio::fs::remove_file(&path).await {
+            match self.remove_file(path.clone()).await {
                 Ok(_) => {
                     count += 1;
                     tracing::debug!(

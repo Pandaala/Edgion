@@ -411,7 +411,8 @@ fn fs_worker_test_harness(conf_dir: &std::path::Path) -> FsWorkerTestHarness {
     ));
     let registry = Arc::new(PathRegistry::default());
     let raw_store = Arc::new(LocalRawStore::<HTTPRoute>::new());
-    let status_handler = FileSystemStatusHandler::new(conf_dir.to_path_buf()).with_registry(registry.clone());
+    let status_handler =
+        FileSystemStatusHandler::new(conf_dir.to_path_buf(), Default::default()).with_registry(registry.clone());
     let invalid_envelopes = Arc::new(RuntimeInvalidEnvelopes::default());
     let worker = spawn_worker(
         processor.clone(),
@@ -722,7 +723,8 @@ async fn imported_controller_envelope_status_is_never_cleared() {
     ));
     let registry = Arc::new(PathRegistry::default());
     let raw_store = Arc::new(LocalRawStore::<EdgionPlugins>::new());
-    let status_handler = FileSystemStatusHandler::new(tmp.path().to_path_buf()).with_registry(registry.clone());
+    let status_handler =
+        FileSystemStatusHandler::new(tmp.path().to_path_buf(), Default::default()).with_registry(registry.clone());
     let _worker = spawn_worker(
         processor.clone(),
         tmp.path().to_path_buf(),
@@ -789,7 +791,8 @@ async fn init_clears_error_status_of_a_resource_repaired_while_down() {
     let path = tmp.path().join("default").join("HTTPRoute_default_r1.yaml");
     tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
     registry.record(ResourceKey::new("HTTPRoute", key), path.clone());
-    let status_handler = FileSystemStatusHandler::new(tmp.path().to_path_buf()).with_registry(registry.clone());
+    let status_handler =
+        FileSystemStatusHandler::new(tmp.path().to_path_buf(), Default::default()).with_registry(registry.clone());
 
     // The previous run left a ParseError beside the file; the operator then
     // repaired it while the controller was down.
@@ -916,7 +919,8 @@ async fn valid_to_identity_mismatch_to_repair_revokes_then_recovers_via_worker()
     let path = tmp.path().join("default").join("HTTPRoute_default_r1.yaml");
     tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
     registry.record(ResourceKey::new("HTTPRoute", key), path.clone());
-    let status_handler = FileSystemStatusHandler::new(tmp.path().to_path_buf()).with_registry(registry.clone());
+    let status_handler =
+        FileSystemStatusHandler::new(tmp.path().to_path_buf(), Default::default()).with_registry(registry.clone());
     let (event_tx, event_rx) = tokio::sync::mpsc::channel(16);
     let shutdown = crate::conf_mgr::sync_runtime::ShutdownHandle::new();
     let controller = FileSystemResourceController::new(

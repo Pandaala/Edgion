@@ -224,6 +224,8 @@ ignore `label_selector` to cover unlabeled classes too. Adding `GatewayClass` to
 
 FileSystem and etcd fail startup if the first configuration generation cannot become ready. After first readiness, loss of a required resource task withdraws configuration synchronization. The Controller drains the failed generation, then rebuilds with exponential backoff capped at 64 seconds. A generation serving for at least five minutes clears prior consecutive failures. During recovery, check `/ready` and search Controller error logs for `resource_task_panic`.
 
+In FileSystem mode, recovery waits for the retiring configuration generation's submitted writes and deletions of `.status` files to finish. A stalled disk operation delays the rebuild.
+
 After ten retries, the eleventh consecutive failure causes the Controller to drain its services and exit with status 1. The packaged systemd unit can then restart it under `Restart=on-failure`, subject to the unit's start limits. An operator-requested SIGTERM with a clean drain exits with status 0.
 
 In FileSystem files and resources written directly to etcd, GRPCRoute, TCPRoute,
