@@ -29,7 +29,11 @@ the semantics of its source.
   counting a new failure. Time spent initializing or draining is excluded.
 - FileSystem and etcd retain fail-fast first startup. Once the service has
   reached ready, an error while initializing a replacement consumes the same
-  recovery budget. The configured readiness deadline still bounds initialization.
+  recovery budget. When that budget is exhausted, the lifecycle returns an
+  error to the Controller CLI. The CLI requests shutdown and retains the error
+  through service drain so the binary exits with status 1. Operator-requested
+  shutdown with a clean drain exits with status 0. The configured readiness
+  deadline still bounds initialization.
 - Normal process shutdown takes precedence over a racing task exit. In a
   leader-only lifecycle, demotion withdraws the generation and returns it to
   the leadership gate. Local backoff must be interruptible and must not admit

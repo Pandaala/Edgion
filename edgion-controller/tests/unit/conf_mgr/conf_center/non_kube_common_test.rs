@@ -306,12 +306,15 @@ fn ready_generation_recovers_and_failed_rebuilds_share_its_budget() {
             assert!(!Arc::ptr_eq(&original_css, &base.config_sync_server().unwrap()));
             // All later generations fail before readiness. A brief recovery
             // cannot replenish the budget, nor can an init failure bypass it.
-            tokio::time::timeout(Duration::from_secs(1000), lifecycle)
+            let error = tokio::time::timeout(Duration::from_secs(1000), lifecycle)
                 .await
                 .expect("successive failed rebuilds must exhaust the budget")
-                .unwrap();
+                .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("configuration service recovery budget exhausted"));
             assert_eq!(generations.get(), 11);
-            assert!(shutdown.is_shutdown());
+            assert!(!shutdown.is_shutdown());
             assert_generation_withdrawn(&base);
         });
 }

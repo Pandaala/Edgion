@@ -67,10 +67,38 @@ No reproduced service incident, transport fault-injection result, or throughput
 claim follows from the local regression tests. Current execution results belong
 to the implementation verification record, not historical acceptance here.
 
-The [local transaction-gate tradeoff](../intentional-design/etcd-leadership-gate-not-fenced-at-txn.md)
-remains unchanged. Initial capability probing, session setup before campaign
-selection, and best-effort resignation connection setup are separate existing
-boundaries; this correction makes no broader shutdown guarantee.
+## Election lifetime in an embedded Controller
+
+Each `EtcdCenter::start` call owns its election. Returning a local configuration
+error used to leave the election task renewing its lease when a library caller
+kept its external shutdown handle alive. The center now signals its election
+when the configuration lifecycle finishes or its owner is dropped. Process
+shutdown also reaches the election while configuration cleanup is pending.
+Ordinarily the center awaits election cleanup. If process shutdown races with
+an established configuration error, the CLI can receive the error immediately
+while the election completes best-effort cleanup.
+
+After first readiness, cancelling the caller must also retire the published
+configuration generation. An owned task forwards caller cancellation to the
+run's private shutdown handle and waits for the existing configuration
+teardown to withdraw the ConfigSyncServer, stop the credential manager and
+drain resource tasks. A subsequent start on the same center waits for both
+configuration and election cleanup before using its runtime. The host can
+continue using its own shutdown handle throughout.
+
+The capability probe, campaign session setup and grant retry delay observe the
+election stop signal. Resignation includes session setup within its existing
+two-second allowance. Local demotion and term-token cancellation still precede
+remote resignation and revocation. See the center's `lifecycle_tests` for the
+ownership and concurrent-shutdown regressions and the
+[local transaction-gate tradeoff](../intentional-design/etcd-leadership-gate-not-fenced-at-txn.md)
+for the limits of local fencing.
+
+A direct `ConfMgr::start_with_shutdown` check against an isolated etcd 3.5.17
+allowed election access but denied the initial configuration range read. After
+the call returned its initialization error, the host still held its unsignaled
+handle, leadership was false, and etcd contained neither a leader key nor an
+active lease. This check exercised initial failure with a live host.
 
 ## Re-evaluation
 

@@ -205,7 +205,9 @@ GatewayClass 的监听忽略 `label_selector`，覆盖没有匹配标签的类�
 
 ### [conf_center] — FileSystem 模式
 
-FileSystem 和 etcd 在首次就绪前初始化失败时会结束启动。首次就绪后，必需资源任务异常退出会撤下配置同步服务。Controller 等待旧任务全部退出，再以指数退避重建，最多重试 10 次，单次等待上限为 64 秒。用尽重试次数后，Controller 发起进程停机。若一代已稳定服务至少 5 分钟，后续故障会重新计数。恢复期间可查看 `/ready`，并在 Controller 错误日志中搜索 `resource_task_panic`。
+FileSystem 和 etcd 在首次就绪前初始化失败时会结束启动。首次就绪后，必需资源任务异常退出会撤下配置同步服务。Controller 等待旧任务全部退出，再以指数退避重建，单次等待上限为 64 秒。若一代已稳定服务至少 5 分钟，后续故障会重新计数。恢复期间可查看 `/ready`，并在 Controller 错误日志中搜索 `resource_task_panic`。
+
+重试 10 次后，如果第 11 次仍然失败，Controller 会排空服务并以状态码 1 退出。发布包的 systemd 单元会按 `Restart=on-failure` 策略重启 Controller，重启仍受单元的启动频率限制。运维人员发送 SIGTERM 且服务正常排空时，退出码为 0。
 
 通过文件或直接写入 etcd 配置 GRPCRoute、TCPRoute、UDPRoute 时，必须填写非空的
 `metadata.namespace`。如需使用默认命名空间，请显式填写 `metadata.namespace: default`，

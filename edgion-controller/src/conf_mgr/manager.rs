@@ -120,7 +120,9 @@ impl ConfMgr {
             signal_shutdown.wait_for_signals().await;
         });
 
-        self.start_with_shutdown(shutdown_handle).await
+        let result = self.start_with_shutdown(shutdown_handle.clone()).await;
+        shutdown_handle.shutdown();
+        result
     }
 
     /// Check if the system is ready

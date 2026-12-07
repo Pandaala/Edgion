@@ -451,6 +451,7 @@ PY
     snapshot save
     gateway_pid=$(systemctl show edgion-gateway -p MainPID --value)
     systemctl stop edgion-controller
+    [[ $(systemctl show edgion-controller -p ExecMainStatus --value) == 0 ]] || fail "Controller SIGTERM did not exit cleanly"
     [[ $(systemctl show edgion-gateway -p MainPID --value) == "$gateway_pid" ]] || fail "Controller restart replaced Gateway"
     proxy || fail "cached route failed while Controller was stopped"
     systemctl start edgion-controller

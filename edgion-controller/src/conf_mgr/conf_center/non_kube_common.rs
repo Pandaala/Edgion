@@ -365,13 +365,7 @@ impl CenterBase {
                     }
                 }
                 FailureAction::GiveUp => {
-                    tracing::error!(
-                        component,
-                        error = %failure,
-                        "Configuration service recovery budget exhausted; shutting down"
-                    );
-                    shutdown_handle.shutdown();
-                    return Ok(());
+                    anyhow::bail!("configuration service recovery budget exhausted: {failure}");
                 }
             }
         }

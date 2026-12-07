@@ -167,6 +167,30 @@ unhealthy generation stayed parked until external shutdown; the recovery
 contract supersedes that assertion and preserves its drain-before-reset checks.
 See the [resource task recovery spec](../../../01-architecture/01-controller/03-config-center/03-resource-task-recovery-spec.md).
 
+For FileSystem and etcd, ctrl-recovery-01 exposed a process-boundary error:
+returning success after requesting shutdown on the eleventh consecutive failure
+left the standalone systemd unit stopped under `Restart=on-failure`. The local
+lifecycle now returns the exhausted-budget error to the CLI. Its supervisor
+observes the lifecycle task (including a panic), signals shutdown and retains
+the terminal result through service drain. A clean SIGTERM still exits 0.
+If services finish first, the CLI returns their result without waiting for a
+stuck lifecycle. Recheck the binary exit status when changing this supervision
+or the packaged restart policy. The Kubernetes-specific give-up sites above
+retain their existing shutdown semantics.
+
+The isolated CLI regression starts with an unsignaled handle and a service
+waiting for shutdown. It requires the supervisor to wake the service, wait for
+its drain to finish, and return the original lifecycle error within the test
+deadline. The separate concurrent-shutdown test covers an already signaled host.
+
+Earlier process verification used a separate Controller build with a single injected
+FileSystem watcher error two seconds into each serving generation. The real
+recovery loop retried ten times and exited 1 with the exhaustion reason. The
+shutdown log used in that check is also emitted on drain timeout, so it did
+not distinguish a completed network drain from timeout. The ordinary binary reached `/ready` and exited 0
+after SIGTERM. The packaged unit was checked for `Restart=on-failure` and
+exit-status overrides. This verification did not run a live systemd restart.
+
 A task panic increments the Controller resource-task panic counter at its origin
 and emits a structured error identifying backend, kind and task role. An ordinary
 task error can trigger the same recovery without incrementing this counter.

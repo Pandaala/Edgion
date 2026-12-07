@@ -3,10 +3,11 @@
 //! Delegates shared lifecycle logic to `CenterBase` (see `non_kube_common`).
 //! The only etcd-specific work is creating `EtcdController` for each iteration.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 
 use arc_swap::ArcSwap;
@@ -21,7 +22,7 @@ use crate::conf_mgr::conf_center::traits::{
     impl_center_api_delegate, CenterApi, CenterLifeCycle, ConfWriterError, LeadershipStatus, ListOptions, ListResult,
     ResourceKey,
 };
-use crate::conf_mgr::sync_runtime::ShutdownHandle;
+use crate::conf_mgr::sync_runtime::{ShutdownHandle, ShutdownSignal};
 use crate::conf_mgr::ControllerRuntime;
 use crate::conf_sync::conf_server::ConfigSyncServer;
 use edgion_common::link_sys_core::providers::etcd::EtcdLinkClient;
@@ -47,7 +48,8 @@ pub struct EtcdCenter {
     /// campaign win anyway (a follower has no ConfigSyncServer, so all four
     /// RPCs answer UNAVAILABLE before a token is ever captured).
     term_token_slot: Arc<ArcSwap<CancellationToken>>,
-    base: CenterBase,
+    base: Arc<CenterBase>,
+    run_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl EtcdCenter {
@@ -91,7 +93,8 @@ impl EtcdCenter {
             client,
             election,
             term_token_slot: Arc::new(ArcSwap::from_pointee(CancellationToken::new())),
-            base: CenterBase::new(ready_deadline),
+            base: Arc::new(CenterBase::new(ready_deadline)),
+            run_gate: Arc::default(),
         })
     }
 }
@@ -99,6 +102,65 @@ impl EtcdCenter {
 #[cfg(test)]
 #[path = "../../../../tests/unit/conf_mgr/conf_center/etcd/center_test/identity_tests.rs"]
 mod identity_tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/conf_mgr/conf_center/etcd/center_test/lifecycle_tests.rs"]
+mod lifecycle_tests;
+
+/// The run owns both tasks and the gate until teardown finishes, even when its caller leaves.
+async fn run_with_election<F, L>(
+    gate: Arc<tokio::sync::Mutex<()>>,
+    mut global: ShutdownSignal,
+    election: impl FnOnce(ShutdownSignal) -> F + Send + 'static,
+    lifecycle: impl FnOnce(ShutdownHandle) -> L + Send + 'static,
+) -> Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+    L: Future<Output = Result<()>> + Send + 'static,
+{
+    let permit = tokio::select! {
+        biased;
+        _ = global.wait() => return Ok(()),
+        permit = gate.lock_owned() => permit,
+    };
+    let (mut outcome_tx, outcome_rx) = tokio::sync::oneshot::channel();
+    let mut process_stop = global.clone();
+    let cleanup = tokio::spawn(async move {
+        let _permit = permit;
+        if process_stop.is_shutdown() || outcome_tx.is_closed() {
+            let _ = outcome_tx.send(Ok(()));
+            return Ok(());
+        }
+        let stop = ShutdownHandle::new();
+        // Keep the configuration task alive across caller cancellation. Its normal
+        // stop path withdraws the CSS, stops credentials and drains the generation.
+        let mut config = tokio::spawn(lifecycle(stop.clone()));
+        let election = tokio::spawn(election(stop.signal()));
+        let result = tokio::select! {
+            biased;
+            joined = &mut config => joined,
+            _ = process_stop.wait() => { stop.shutdown(); config.await },
+            _ = outcome_tx.closed() => { stop.shutdown(); config.await },
+        };
+        stop.shutdown();
+        let _ = outcome_tx.send(
+            result
+                .context("etcd configuration task failed")
+                .and_then(|result| result),
+        );
+        election.await.context("etcd election task failed")
+    });
+
+    let result = outcome_rx
+        .await
+        .context("etcd center stopped without a lifecycle result")?;
+    tokio::select! {
+        joined = cleanup => result.and(joined.context("etcd cleanup task failed").and_then(|result| result)),
+        // Let the CLI receive an established fault before its service drain finishes.
+        // The election task still owns and completes its local lease cleanup.
+        _ = global.wait(), if result.is_err() => result,
+    }
+}
 
 // CenterApi delegates to writer
 impl_center_api_delegate!(EtcdCenter, writer);
@@ -115,7 +177,7 @@ impl CenterLifeCycle for EtcdCenter {
             self.config.key_prefix.clone(),
             self.election.gate(),
         ));
-        self.base.runtime().set_conf_writer(writer_arc);
+        let base = self.base.clone();
 
         // Spawn the election supervisor. It shares `LeaderState` with the gate
         // injected above and with the lifecycle handle passed below, and installs
@@ -123,21 +185,20 @@ impl CenterLifeCycle for EtcdCenter {
         // gRPC server reads the slot via `CenterLifeCycle::term_token_slot`).
         let election = self.election.clone();
         let controller_name = self.controller_name.clone();
-        let election_shutdown = shutdown_handle.signal();
+        let process_stop = shutdown_handle.signal();
         let election_slot = self.term_token_slot.clone();
-        tokio::spawn(async move {
-            election.run(election_shutdown, election_slot).await;
-        });
 
         let client = self.client.clone();
         let key_prefix = self.config.key_prefix.clone();
         let gate = self.election.gate();
 
-        self.base
-            .run_lifecycle_gated(
-                shutdown_handle,
+        let leadership = self.election.handle();
+        let lifecycle = move |local_stop| async move {
+            base.runtime().set_conf_writer(writer_arc);
+            base.run_lifecycle_gated(
+                local_stop,
                 "etcd_center",
-                Some(self.election.handle()),
+                Some(leadership),
                 move |shutdown, runtime, error_tx, scope| {
                     let ctrl = EtcdController::new(
                         client.clone(),
@@ -158,6 +219,14 @@ impl CenterLifeCycle for EtcdCenter {
                 },
             )
             .await
+        };
+        run_with_election(
+            self.run_gate.clone(),
+            process_stop,
+            move |stop| async move { election.run(stop, election_slot).await },
+            lifecycle,
+        )
+        .await
     }
 
     fn is_ready(&self) -> bool {

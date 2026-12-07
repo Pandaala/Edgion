@@ -74,14 +74,21 @@ impl EtcdLeaderElection {
     /// the outer loop and its helpers borrow it mutably in sequence.
     pub async fn run(&self, mut shutdown: ShutdownSignal, term_token_slot: Arc<ArcSwap<CancellationToken>>) {
         // Probe v3election once, warn loudly if absent (spec §3.2).
-        if let Ok(mut sess) = self.client.election_session().await {
-            if let Err(e) = sess.probe().await {
-                tracing::error!(
-                    component = "etcd_election",
-                    error = %e,
-                    "v3election unavailable; leader election cannot run"
-                );
+        let probe = async {
+            if let Ok(mut sess) = self.client.election_session().await {
+                if let Err(e) = sess.probe().await {
+                    tracing::error!(
+                        component = "etcd_election",
+                        error = %e,
+                        "v3election unavailable; leader election cannot run"
+                    );
+                }
             }
+        };
+        tokio::select! {
+            biased;
+            _ = shutdown.wait() => return,
+            _ = probe => {},
         }
         // Term-independent leaseless-key sweeper (spec §4.8): a key under the
         // election prefix with no lease (an out-of-band `etcdctl put`) can never
@@ -197,9 +204,11 @@ impl EtcdLeaderElection {
         })
         .await;
         // Best-effort resign + lease revoke, each bounded.
-        if let Ok(mut sess) = self.client.election_session().await {
-            let _ = timeout(Duration::from_secs(2), sess.resign(lk)).await;
-        }
+        let _ = timeout(Duration::from_secs(2), async {
+            let mut sess = self.client.election_session().await?;
+            sess.resign(lk).await
+        })
+        .await;
         let _ = timeout(Duration::from_secs(2), self.client.lease_revoke(lease)).await;
 
         match outcome {
@@ -257,7 +266,10 @@ impl EtcdLeaderElection {
                                 error = %e,
                                 "lease_grant failed; retrying"
                             );
-                            tokio::time::sleep(Duration::from_secs(self.config.retry_period_secs)).await;
+                            tokio::select! {
+                                _ = shutdown.wait() => return None,
+                                _ = tokio::time::sleep(Duration::from_secs(self.config.retry_period_secs)) => {},
+                            }
                         }
                     }
                 }
@@ -276,7 +288,12 @@ impl EtcdLeaderElection {
         shutdown: &mut ShutdownSignal,
         tasks: &mut JoinSet<TaskExit>,
     ) -> CampaignResult {
-        let Ok(mut sess) = self.client.election_session().await else {
+        let session = tokio::select! {
+            biased;
+            _ = shutdown.wait() => return CampaignResult::Shutdown,
+            session = self.client.election_session() => session,
+        };
+        let Ok(mut sess) = session else {
             // Treat a session-build failure as retryable.
             return CampaignResult::LeaseDead;
         };

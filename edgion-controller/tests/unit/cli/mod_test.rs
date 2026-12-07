@@ -1,5 +1,78 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn lifecycle_failure_requests_shutdown_and_waits_for_drain() {
+    // The deadman is process-global and sticky. Exercise its real failure path in isolation.
+    const CHILD: &str = "EDGION_TEST_CLI_LIFECYCLE_FAILURE";
+    const VERIFIED: &str = "verified lifecycle-triggered service drain";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cli::tests::lifecycle_failure_requests_shutdown_and_waits_for_drain",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(VERIFIED), "{output:?}");
+        return;
+    }
+
+    let host = ShutdownHandle::new();
+    let mut stop = host.signal();
+    let mut drained = false;
+    let services = async {
+        stop.wait().await;
+        assert!(stop.is_shutdown());
+        tokio::task::yield_now().await;
+        drained = true;
+        Ok(())
+    };
+    let lifecycle = tokio::spawn(async { anyhow::bail!("recovery exhausted") });
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        supervise_controller(lifecycle, services, host.clone()),
+    )
+    .await
+    .expect("lifecycle failure must wake the waiting service");
+    assert!(host.is_shutdown());
+    assert!(drained);
+    assert_eq!(result.unwrap_err().to_string(), "recovery exhausted");
+    println!("{VERIFIED}");
+}
+
+#[tokio::test]
+async fn terminal_lifecycle_error_survives_concurrent_shutdown_and_drain() {
+    let shutdown = ShutdownHandle::new();
+    let lifecycle = tokio::spawn(async { anyhow::bail!("terminal lifecycle error") });
+    while !lifecycle.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    shutdown.shutdown();
+    let mut signal = shutdown.signal();
+    let mut drained = false;
+    let services = async {
+        signal.wait().await;
+        drained = true;
+        Ok(())
+    };
+    let error = supervise_controller(lifecycle, services, shutdown).await.unwrap_err();
+    assert!(drained);
+    assert_eq!(error.to_string(), "terminal lifecycle error");
+}
+
+#[tokio::test]
+async fn service_start_error_returns_while_lifecycle_is_pending() {
+    let lifecycle = tokio::spawn(std::future::pending());
+    let services = async { anyhow::bail!("bind failed") };
+    let error = supervise_controller(lifecycle, services, ShutdownHandle::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "bind failed");
+}
+
 fn security(yaml: &str) -> ConfSyncSecurityConfig {
     yaml_serde::from_str(yaml).unwrap()
 }

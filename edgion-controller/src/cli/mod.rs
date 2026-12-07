@@ -483,51 +483,10 @@ impl EdgionControllerCli {
         let conf_center_config = config.conf_center.clone();
         let conf_mgr = Arc::new(ConfMgr::create(conf_center_config).await?);
 
-        // 5. Spawn ConfMgr.start_with_shutdown() in background, wrapped in an
-        // inner task so a lifecycle PANIC is observed as a JoinError — a panic
-        // unwinds past any linear code after the .await and tokio would
-        // otherwise swallow it at the task boundary, reproducing exactly the
-        // "lifecycle-dead-but-process-alive" wedge the deadman exists for.
+        // Observe lifecycle panics as well as returned errors at the serving boundary.
         let start_conf_mgr = conf_mgr.clone();
         let conf_mgr_shutdown = shutdown_handle.clone();
-        let deadman_shutdown = shutdown_handle.clone();
-        tokio::spawn(async move {
-            let lifecycle = tokio::spawn(async move { start_conf_mgr.start_with_shutdown(conf_mgr_shutdown).await });
-            let outcome = lifecycle.await;
-            match &outcome {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    tracing::error!(
-                        component = COMPONENT_EDGION_CONTROLLER,
-                        event = "conf_mgr_start_error",
-                        error = %e,
-                        "ConfMgr start failed"
-                    );
-                }
-                Err(join_err) => {
-                    tracing::error!(
-                        component = COMPONENT_EDGION_CONTROLLER,
-                        event = "conf_mgr_lifecycle_panic",
-                        error = %join_err,
-                        "ConfMgr lifecycle task panicked"
-                    );
-                }
-            }
-            // Deadman: any end without an orderly shutdown is abnormal. Mark
-            // FIRST (sticky /health 503 backstop), then trigger shutdown so the
-            // lease is released within seconds instead of waiting ~30 s+ for
-            // kubelet's liveness failure threshold.
-            if !deadman_shutdown.is_shutdown() {
-                crate::api::mark_lifecycle_terminated();
-                tracing::error!(
-                    component = COMPONENT_EDGION_CONTROLLER,
-                    event = "conf_mgr_lifecycle_terminated",
-                    "Control-plane lifecycle ended without a shutdown request; \
-                     marking deadman and triggering graceful shutdown"
-                );
-                deadman_shutdown.shutdown();
-            }
-        });
+        let lifecycle = tokio::spawn(async move { start_conf_mgr.start_with_shutdown(conf_mgr_shutdown).await });
 
         // 6. Load CRD schemas for validation (skip in K8s mode).
         // Must happen before federation client so the base admin router can be created.
@@ -670,7 +629,7 @@ impl EdgionControllerCli {
         let admin_addr = parse_listen_addr(Some(&config.admin_listen()), "127.0.0.1:12101")?;
         let probe_addr = parse_listen_addr(Some(&config.probe_listen()), "0.0.0.0:12100")?;
         let metrics_addr = parse_listen_addr(Some(&config.metrics_listen()), "0.0.0.0:12190")?;
-        Self::start_services(
+        let services = Self::start_services(
             conf_mgr,
             schema_validator,
             grpc_addr,
@@ -681,10 +640,58 @@ impl EdgionControllerCli {
             transport,
             authorizer,
             config.server.allow_admin_ips.clone(),
-            shutdown_handle,
-        )
-        .await
+            shutdown_handle.clone(),
+        );
+        supervise_controller(lifecycle, services, shutdown_handle).await
     }
+}
+
+async fn supervise_controller(
+    lifecycle: tokio::task::JoinHandle<Result<()>>,
+    services: impl std::future::Future<Output = Result<()>>,
+    shutdown: ShutdownHandle,
+) -> Result<()> {
+    tokio::pin!(services);
+    let outcome = tokio::select! {
+        biased;
+        outcome = lifecycle => outcome,
+        result = &mut services => return result,
+    };
+    let orderly = shutdown.is_shutdown();
+    let result = match outcome {
+        Ok(Ok(())) if orderly => Ok(()),
+        Ok(Ok(())) => Err(anyhow!("configuration lifecycle stopped unexpectedly")),
+        Ok(Err(error)) => {
+            tracing::error!(
+                component = COMPONENT_EDGION_CONTROLLER,
+                event = "conf_mgr_start_error",
+                error = %error,
+                "Configuration lifecycle failed"
+            );
+            Err(error)
+        }
+        Err(error) => {
+            tracing::error!(
+                component = COMPONENT_EDGION_CONTROLLER,
+                event = "conf_mgr_lifecycle_panic",
+                error = %error,
+                "Configuration lifecycle task failed to join"
+            );
+            Err(anyhow!("configuration lifecycle task failed"))
+        }
+    };
+    if !orderly {
+        crate::api::mark_lifecycle_terminated();
+        tracing::error!(
+            component = COMPONENT_EDGION_CONTROLLER,
+            event = "conf_mgr_lifecycle_terminated",
+            "Control-plane lifecycle ended without a shutdown request; draining services"
+        );
+        shutdown.shutdown();
+    }
+    // Even a terminal fault must let Admin and gRPC drain within their existing deadline.
+    let drain = services.await;
+    result.and(drain)
 }
 
 /// Validated, immutable conf_sync transport for this Controller startup.
