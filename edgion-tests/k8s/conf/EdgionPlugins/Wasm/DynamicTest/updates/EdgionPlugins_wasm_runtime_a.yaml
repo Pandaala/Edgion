@@ -18,3 +18,27 @@ spec:
         calloutAllowlist:
           - "http://unused.invalid:80"
         calloutTimeoutMs: 3000
+    - type: Wasm
+      # The response marker proves the same Secret used by the dormant body gate exists.
+      conditions:
+        run:
+          allOf:
+            - type: secretMatch
+              key: {type: header, name: x-wasm-entry-token}
+              secretKey: token
+              secretRef: {name: wasm-runtime-a}
+      body:
+        conditions:
+          run:
+            allOf:
+              - type: secretMatch
+                key: {type: header, name: x-body-token}
+                secretKey: token
+                secretRef: {name: wasm-runtime-a}
+      config:
+        requestHooks: false
+        response:
+          headers: true
+        source:
+          file: /usr/local/edgion/test-assets/header_demo.wasm
+        failOpen: false

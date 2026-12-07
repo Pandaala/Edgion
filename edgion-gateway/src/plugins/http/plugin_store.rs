@@ -496,7 +496,7 @@ fn compile_plugin_conditions(ep: &mut EdgionPlugins, errors: &mut Vec<String>, r
                                 errors.push(format!("{}[{}] body conditions: {}", $label, i, e));
                             }
                         }
-                        if conds.has_unresolved_refs() {
+                        if entry.plugin.requires_body_condition_refs() && conds.has_unresolved_refs() {
                             errors.push(format!(
                                 "{}[{}] body conditions contain unresolved references",
                                 $label, i

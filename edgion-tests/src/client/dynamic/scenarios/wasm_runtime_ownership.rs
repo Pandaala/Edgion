@@ -7,6 +7,8 @@ use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+const ENTRY_TOKEN: &str = "test";
+
 #[derive(Clone, Copy)]
 enum Phase {
     Absent,
@@ -20,6 +22,7 @@ async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
             .http_client
             .get(format!("{}/headers", ctx.http_url()))
             .header("host", format!("wasm-runtime-{plugin}.example.com"))
+            .header("x-wasm-entry-token", ENTRY_TOKEN)
             .header("x-wasm-read-ticks", "1")
             .header("x-wasm-read-callout", "1")
             .timeout(Duration::from_secs(3))
@@ -34,6 +37,14 @@ async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
             "plugin {plugin}: status {}",
             response.status()
         );
+        if plugin == "a" {
+            let marker = response.headers().get("x-wasm-resp").and_then(|v| v.to_str().ok());
+            let expected = matches!(phase, Phase::Updated).then_some("yes");
+            ensure!(
+                marker == expected,
+                "plugin a: unexpected response hook marker {marker:?}"
+            );
+        }
         let body: Value = response.json().await?;
         let counter = |name: &str| -> Result<u64> {
             body["headers"][name]
@@ -103,8 +114,12 @@ static PHASES: &[PhaseSuite] = &[
 async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
     let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
     let mut errors = Vec::new();
-    for kind in ["HTTPRoute", "EdgionPlugins"] {
-        for name in ["wasm-runtime-a", "wasm-runtime-b"] {
+    for (kind, names) in [
+        ("HTTPRoute", &["wasm-runtime-a", "wasm-runtime-b"][..]),
+        ("EdgionPlugins", &["wasm-runtime-a", "wasm-runtime-b"][..]),
+        ("Secret", &["wasm-runtime-a"][..]),
+    ] {
+        for &name in names {
             match client.delete(kind, Some("edgion-default"), name).await {
                 Ok(response) if response.status().is_success() || response.status().as_u16() == 404 => {}
                 Ok(response) => errors.push(format!("{kind}/{name}: {}", response.status())),
@@ -145,3 +160,43 @@ pub static SCENARIO: &Scenario = &Scenario {
     run,
     phases: PHASES,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::api::core::v1::Secret;
+
+    #[test]
+    fn response_only_wasm_gates_reference_the_seeded_secret() {
+        for (seed, update) in [
+            (
+                include_str!("../../../../integration/conf/EdgionPlugins/Wasm/DynamicTest/initial/00_Secret_wasm_runtime_a.yaml"),
+                include_str!("../../../../integration/conf/EdgionPlugins/Wasm/DynamicTest/updates/EdgionPlugins_wasm_runtime_a.yaml"),
+            ),
+            (
+                include_str!("../../../../k8s/conf/EdgionPlugins/Wasm/DynamicTest/initial/00_Secret_wasm_runtime_a.yaml"),
+                include_str!("../../../../k8s/conf/EdgionPlugins/Wasm/DynamicTest/updates/EdgionPlugins_wasm_runtime_a.yaml"),
+            ),
+        ] {
+            let secret: Secret = yaml_serde::from_str(seed).unwrap();
+            let update: Value = yaml_serde::from_str(update).unwrap();
+            let namespace = update["metadata"]["namespace"].as_str().unwrap();
+            assert_eq!(secret.metadata.namespace.as_deref(), Some(namespace));
+            let entry = update["spec"]["requestPlugins"].as_array().unwrap().iter()
+                .find(|entry| entry["type"] == "Wasm" && entry["config"]["requestHooks"] == false)
+                .expect("missing response-only Wasm entry");
+            assert_eq!(entry["config"]["response"]["headers"], true);
+            for (owner, header) in [(entry, "x-wasm-entry-token"), (&entry["body"], "x-body-token")] {
+                let predicate = &owner["conditions"]["run"]["allOf"][0];
+                assert_eq!(predicate["type"], "secretMatch");
+                assert_eq!(predicate["key"]["type"], "header");
+                assert_eq!(predicate["key"]["name"], header);
+                assert_eq!(predicate["secretRef"]["name"], "wasm-runtime-a");
+                assert_eq!(predicate["secretKey"], "token");
+            }
+            assert_eq!(secret.metadata.name.as_deref(), Some("wasm-runtime-a"));
+            let data = secret.data.unwrap();
+            assert!(data["token"].0 == ENTRY_TOKEN.as_bytes());
+        }
+    }
+}

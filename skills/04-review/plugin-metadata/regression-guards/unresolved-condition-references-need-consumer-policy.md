@@ -29,6 +29,20 @@ The Controller resolves credential payloads and recomputes IP read scopes from a
 
 Static malformed inputs, owner-binding failures and unresolved credentials keep the existing cold fail-closed contract. Live required IP dependencies cover all active entry/body roots and RequestRestriction Deny roots, before outer skip/run, early RequestId, backend or nested ExtensionRef dispatch. Their temporary absence returns the generic 500; it does not permanently seal the runtime. Allow restrictions skip incomplete alternatives, Dye remains observational, and RAP optional IP omissions form a successful empty union. Before headers, response stages use existing local-reply arbitration. After commitment, body failure discards both current and queued output, preempts/releases every body and trailer owner, clears conversion output/budgets and returns a non-retryable transport error without rewriting committed status. Body success adds no chunk log or allocation. Controller status/requeue and the existing canonical diagnostic remain the observability owners.
 
+**4. A response-only Wasm entry has no request-body credential consumer**
+
+For GW-EXT-05A, the Controller deliberately cleared the resolved Secret on an
+unused body predicate, but Gateway compilation treated its absence as an invalid
+condition and sealed the entire resource. Both paths now use
+`EdgionPlugin::requires_body_condition_refs`. A Wasm entry with
+`requestHooks: false` still evaluates entry conditions. Its body policy still
+receives static validation and the inapplicable-body diagnostic. Revisit this
+exception if response-only execution starts consuming the request body.
+In the WasmRuntimeOwnership update, an active entry predicate reads the same
+Secret key as the dormant body predicate through a different request header.
+The probe supplies only the entry token. The response marker verifies that the
+credential actually resolved, and the request counters verify the sibling ran.
+
 ## Fix Suggestions Not Accepted
 
 - Compile an empty matcher for a missing reference — this erases the difference between successful empty content and a dependency failure.

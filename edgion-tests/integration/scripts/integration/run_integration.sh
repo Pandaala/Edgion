@@ -1988,6 +1988,9 @@ run_all_tests() {
                     else
                         log_info "Skipping complex test: ${test_name} (requires --full-test)"
                     fi
+                    if [ "$G_ITEM" = "Wasm" ]; then
+                        run_test "Dyn_WasmRuntimeOwnership" "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario WasmRuntimeOwnership" || test_failed=true
+                    fi
                     if [ "$G_ITEM" = "RateLimitRedis" ]; then
                         run_token_bucket_partial_refill_redis_test || test_failed=true
                     fi

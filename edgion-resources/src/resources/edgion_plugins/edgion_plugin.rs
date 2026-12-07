@@ -473,6 +473,12 @@ impl EdgionPlugin {
             || self.body_requirement(stage).is_some()
     }
 
+    /// Whether body-condition references require resolution on an enabled entry.
+    /// Response-only Wasm still evaluates its entry conditions.
+    pub fn requires_body_condition_refs(&self) -> bool {
+        !matches!(self, Self::Wasm(config) if !config.request_hooks)
+    }
+
     /// Shared Controller/Gateway validation for bounded structured consumers.
     pub fn structured_body_validation_errors(&self, body: &super::BodyRequirement) -> Vec<String> {
         if matches!(

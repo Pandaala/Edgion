@@ -552,7 +552,7 @@ impl Context for AuthPlugin {
 
 ### Q：guest 模块在响应阶段不生效？
 
-从 `upstreamResponseFilterPlugins` 或 `upstreamResponseBodyFilterPlugins` 迁移仅响应条目时，将条目移至 `requestPlugins`，设置 `requestHooks: false` 并分别开启 `response.headers` 或 `response.body`。依赖独立状态的实例应分别配置。迁移后，条件在请求到达该条目时只判断一次，请复核依赖后续头部或上下文变更的条件。响应头回调移至最终上游异步阶段，多个插件改写同名头时应核对顺序。仅响应条目不能配置请求 `body:` 策略。
+从 `upstreamResponseFilterPlugins` 或 `upstreamResponseBodyFilterPlugins` 迁移仅响应条目时，将条目移至 `requestPlugins`，设置 `requestHooks: false` 并分别开启 `response.headers` 或 `response.body`。依赖独立状态的实例应分别配置。迁移后，条件在请求到达该条目时只判断一次，请复核依赖后续头部或上下文变更的条件。响应头回调移至最终上游异步阶段，多个插件改写同名头时应核对顺序。仅响应条目配置请求 `body:` 策略时，系统会报告该策略不适用，并跳过 `body.conditions` 中的 Secret 引用。条目级 `conditions` 仍要求其引用的凭据解析成功。
 
 ### Q：controller 拒绝了我的 EdgionPlugins 资源？
 

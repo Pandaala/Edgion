@@ -611,7 +611,7 @@ Confirm that the `Wasm` entry is under `requestPlugins` and the compiled guest a
 
 ### Q: My guest module isn't taking effect on the response phase?
 
-Place Wasm under `requestPlugins`. To migrate a response-only entry from `upstreamResponseFilterPlugins` or `upstreamResponseBodyFilterPlugins`, set `requestHooks: false` and enable `response.headers` or `response.body` respectively. Keep separate entries when they require independent state. Conditions now run once when the request reaches the entry. Check conditions that depend on later header or context changes, and check the order of response header rewrites: the companion runs at the final async upstream-header stage. A response-only entry rejects request `body:` policy.
+Place Wasm under `requestPlugins`. To migrate a response-only entry from `upstreamResponseFilterPlugins` or `upstreamResponseBodyFilterPlugins`, set `requestHooks: false` and enable `response.headers` or `response.body` respectively. Keep separate entries when they require independent state. Conditions now run once when the request reaches the entry. Check conditions that depend on later header or context changes, and check the order of response header rewrites: the companion runs at the final async upstream-header stage. A response-only entry reports an inapplicable request `body:` policy. Secret references in its unused `body.conditions` are skipped. Entry-level `conditions` still require their referenced credentials.
 
 ### Q: The controller rejected my EdgionPlugins resource?
 
