@@ -268,6 +268,10 @@ Controller 发现必需资源任务退出时，会立即撤回就绪状态。此
 Etcd 模式面向非 Kubernetes（裸金属 / 虚拟机）生产环境：Controller 将资源存储到 etcd 集群并监听变更，
 而不使用 Kubernetes API。它通过下方的 `leader_election` 段支持主备（active-passive）HA。
 
+如果 etcd 拒绝创建或取消配置订阅，Controller 会从最后处理的版本号加一重新订阅。
+连续遭拒时，重试间隔从 1 秒逐步增加，最长 30 秒。如果所需历史版本已被压缩，Controller 会重新加载快照。
+恢复期间，已就绪的 Controller 可以继续提供上次同步的配置。
+
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `type` | `String` | — | 固定填 `etcd` |

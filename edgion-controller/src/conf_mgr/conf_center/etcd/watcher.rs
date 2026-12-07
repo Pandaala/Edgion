@@ -269,8 +269,6 @@ impl EtcdWatcher {
                 .await
             {
                 Ok(mut stream) => {
-                    // Stream established — reset reconnect backoff.
-                    reconnect_backoff = Duration::from_secs(1);
                     loop {
                         tokio::select! {
                             _ = shutdown_signal.wait() => {
@@ -314,6 +312,15 @@ impl EtcdWatcher {
                                             break; // Restart watch from new revision
                                         }
 
+                                        if resp.canceled() {
+                                            tracing::warn!(component = "etcd_watcher", "Watch canceled, reconnecting");
+                                            break;
+                                        }
+                                        // A rejected create can set both created and canceled.
+                                        if resp.created() {
+                                            reconnect_backoff = Duration::from_secs(1);
+                                        }
+
                                         // Process events and maintain known_keys
                                         for event in resp.events() {
                                             if let Some(kv) = event.kv() {
@@ -354,7 +361,7 @@ impl EtcdWatcher {
                 }
             }
 
-            // Exponential backoff before reconnect; reset to 1s once a stream connects.
+            // Repeated failures back off until etcd accepts a watch.
             tokio::select! {
                 _ = shutdown_signal.wait() => return Ok(()),
                 _ = tokio::time::sleep(reconnect_backoff) => {}

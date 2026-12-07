@@ -376,5 +376,13 @@ Re-open this decision only if:
 
 ## Resolution references
 
+For `ctrl-recovery-05`, a live watcher task and an open etcd RPC can outlast a canceled
+configuration subscription. In `EtcdWatcher::runtime_phase`, compaction requires a snapshot.
+Any other cancellation drops the stream and resumes with backoff from the last processed
+revision plus one. A cancellation header cannot advance that checkpoint. Only an accepted
+create resets backoff because a rejected create can carry both flags. The Controller integration
+test `edgion-controller/tests/etcd_watch_recovery.rs` exercises
+these protocol responses with an open RPC, resumed event delivery and shutdown during backoff.
+
 - `leader-wedge-recovery-and-worker-death` — 2026-07-17.
 - `ctrl-center-02` (hard-coded init-phase timeout crash loop) — 2026-11-06.

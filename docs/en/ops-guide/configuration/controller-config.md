@@ -299,6 +299,11 @@ Etcd mode targets non-Kubernetes (bare-metal / VM) production, where the Control
 resources in an etcd cluster instead of the Kubernetes API. It supports active-passive HA through the
 `leader_election` block below.
 
+If etcd rejects or cancels the configuration watch, the Controller retries from the revision after
+its last processed change. Consecutive rejections back off from 1 to 30 seconds. If etcd has
+compacted the required history, the Controller reloads a snapshot. A ready Controller can continue
+serving its last synchronized configuration while the watch recovers.
+
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `type` | `String` | — | Must be `etcd` |
