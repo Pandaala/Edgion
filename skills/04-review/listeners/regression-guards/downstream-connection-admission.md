@@ -38,6 +38,34 @@ inferring that another key is safe. Check actual TCP address overlap too:
 logical keys include protocol names, and the process bind IP can replace the
 default wildcard. A live wildcard socket can receive connections addressed
 to an invalid listener's specific IP even after its logical key disappears.
+For `03-record-actual-listener-binds`, startup declarations include Gateways
+skipped for a missing GatewayClass. Freeze the TCP endpoints from selected
+service contexts under the same lock as the validated policy baseline. After
+a skipped wildcard contributor disappears, its address must not participate
+in retained-socket overlap checks. The filesystem lifecycle test passed with
+the healthy service on `::1` and the withdrawn service on `127.0.0.1` at the
+same port. The policy unit tests passed, including
+`runtime_withdrawal_blocks_frozen_endpoint_after_removal_or_same_key_move`
+for a genuinely selected wildcard.
+For `inbound-proxy-unsupported-listener-diagnostic`, apply the same TCP listener
+predicate to policy aggregation, prepared-policy lookup and retained endpoints.
+Otherwise a stable unsupported listener appears to have disappeared at freeze.
+Validate all selected protocols after freezing the snapshot and before constructing
+the first service. UDP construction binds its socket and starts a receive task.
+The lifecycle script checks that startup reports the original protocol name
+before starting a valid UDP listener listed ahead of the unsupported one.
+The policy unit test checks the snapshot-change diagnostic when a selected
+supported endpoint actually disappears before freeze.
+The wire guard for `inbound-proxy-retained-wildcard-integration-test` checks
+the Gateway PID's IPv4 wildcard bind and a successful backend response. After
+publishing removal of that Gateway, a route-less HTTP declaration restores
+the Stage-1 connection view under the same logical key, with an effective
+bind of `::1`. A fresh IPv4 request must receive 404 before withdrawal:
+a missing connection view would independently reject the socket. An invalid
+TCP declaration on `127.0.0.1` at the same port overlaps only the retained
+IPv4 endpoint. The test requires EOF or reset after TCP connect and before
+sending a request, a healthy independent listener, and HTTP 404 again after
+the invalid declaration disappears.
 See [policy isolation](../../../01-architecture/02-gateway/inbound-proxy-policy-isolation.md).
 The isolated `test_proxy_protocol_policy_lifecycle.sh` passed with real HTTP
 traffic on a second listener through invalid startup, withdrawal and repair.

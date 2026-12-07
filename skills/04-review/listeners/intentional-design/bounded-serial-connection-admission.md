@@ -19,6 +19,15 @@ Routine burst protection can use local `perListener` limiting. Shared limits
 remain opt-in when their semantics justify dependency latency. HTTP business
 quotas generally belong at request scope rather than connection scope.
 
+For `02-recheck-pending-admission` (gw-core3-01 follow-up), the accepted
+[inbound PROXY policy](../../../01-architecture/02-gateway/inbound-proxy-policy-isolation.md)
+uses one entry check. `ListenerAdmissionFilter::admit_with` reads the process
+and listener guards before acquiring slots or running plugins. If a listener
+is withdrawn while a plugin awaits Redis, a connection that passed the check
+can still receive a permit when the chain succeeds. This keeps the decision
+at one point. Revisit a second check only if withdrawal must also revoke
+pending admissions.
+
 ## Rationale and evidence
 
 The inspected Cargo.lock pins Edgion Pingora `edgion_v0.9.1` at

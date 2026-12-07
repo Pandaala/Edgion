@@ -64,6 +64,12 @@ pub struct ListenerContext {
     pub proxy_protocol_source: Option<ProxyProtocolPolicySourceKind>,
 }
 
+impl ListenerContext {
+    pub(super) fn socket_addr(&self) -> std::net::SocketAddr {
+        std::net::SocketAddr::new(self.bind_ip, self.listener.port as u16)
+    }
+}
+
 /// Startup budget for distinct terminating TLS acceptors. Pingora creates one
 /// independent offload runtime per acceptor, not one per Gateway process.
 pub struct TlsOffloadBudget {
@@ -194,7 +200,7 @@ pub fn add_http_listener(
     offload_budget: &mut TlsOffloadBudget,
 ) -> Result<()> {
     let listener_name = context.listener.name.clone();
-    let addr = std::net::SocketAddr::new(context.bind_ip, context.listener.port as u16).to_string();
+    let addr = context.socket_addr().to_string();
 
     let declaration = edgion_resources::resources::gateway::HttpServiceDeclaration::from_annotation_lookup(
         if enable_tls { "HTTPS" } else { "HTTP" },
@@ -320,8 +326,7 @@ pub fn add_http_listener(
 /// Add a TCP listener to the Pingora server
 pub fn add_tcp_listener(server: &mut Server, context: &ListenerContext) -> Result<()> {
     let listener_name = context.listener.name.clone();
-    // Hostname is for SNI matching, not for binding - always bind to 0.0.0.0
-    let addr = std::net::SocketAddr::new(context.bind_ip, context.listener.port as u16).to_string();
+    let addr = context.socket_addr().to_string();
     let port = context.listener.port as u16;
 
     let tcp_route_manager = get_global_tcp_route_managers().get_or_create_listener_manager(&context.listener_key);
@@ -364,7 +369,7 @@ pub fn add_tcp_listener(server: &mut Server, context: &ListenerContext) -> Resul
 /// (mirroring TLS pattern) and a `CancellationToken` for graceful shutdown.
 pub fn add_udp_listener(_server: &mut Server, context: &ListenerContext) -> Result<()> {
     let listener_name = context.listener.name.clone();
-    let addr = std::net::SocketAddr::new(context.bind_ip, context.listener.port as u16).to_string();
+    let addr = context.socket_addr().to_string();
     let port = context.listener.port as u16;
 
     let udp_route_manager = get_global_udp_route_managers().get_or_create_listener_manager(&context.listener_key);
@@ -412,8 +417,7 @@ pub fn add_tls_terminate_to_tcp_listener(
     offload_budget: &mut TlsOffloadBudget,
 ) -> Result<()> {
     let listener_name = context.listener.name.clone();
-    // Hostname is for SNI matching, not for binding - always bind to 0.0.0.0
-    let addr = std::net::SocketAddr::new(context.bind_ip, context.listener.port as u16).to_string();
+    let addr = context.socket_addr().to_string();
     let port = context.listener.port as u16;
 
     let tls_route_manager = get_global_tls_route_managers().get_or_create_listener_manager(&context.listener_key);
@@ -462,7 +466,7 @@ pub fn add_tls_terminate_to_tcp_listener(
 /// relays the encrypted traffic to the matched backend.
 pub fn add_tls_passthrough_listener(server: &mut Server, context: &ListenerContext) -> Result<()> {
     let listener_name = context.listener.name.clone();
-    let addr = std::net::SocketAddr::new(context.bind_ip, context.listener.port as u16).to_string();
+    let addr = context.socket_addr().to_string();
     let port = context.listener.port as u16;
 
     let tls_route_manager = get_global_tls_route_managers().get_or_create_listener_manager(&context.listener_key);
@@ -496,6 +500,10 @@ pub fn add_tls_passthrough_listener(server: &mut Server, context: &ListenerConte
     );
 
     Ok(())
+}
+
+pub(super) fn unsupported_protocol(protocol: &str) -> anyhow::Error {
+    anyhow::anyhow!("Unsupported protocol: {protocol}")
 }
 
 /// Main entry point for adding a listener to the server
@@ -539,7 +547,7 @@ pub fn add_listener(
         );
     }
 
-    match context.listener.protocol.to_uppercase().as_str() {
+    match context.listener.protocol.to_ascii_uppercase().as_str() {
         "HTTP" => add_http_listener(server, &context, false, context.enable_http2, offload_budget),
         "HTTPS" => add_http_listener(server, &context, true, context.enable_http2, offload_budget),
         "TCP" => add_tcp_listener(server, &context),
@@ -569,9 +577,7 @@ pub fn add_listener(
                 }
             }
         }
-        protocol => {
-            anyhow::bail!("Unsupported protocol: {}", protocol)
-        }
+        _ => Err(unsupported_protocol(&context.listener.protocol)),
     }
 }
 

@@ -62,6 +62,7 @@ metadata:
 (HTTP, HTTPS, TCP, and TLS) and ignores UDP listeners on a mixed Gateway. A present
 list must contain 1–64 unique existing TCP-based listener names. Selecting UDP,
 using an unknown name, or applying the annotation to a UDP-only Gateway is invalid.
+After the startup policy check, the Gateway validates all selected listener protocols before binding any of their ports. An unsupported protocol causes startup to fail with its configured name.
 
 `required` requires every connection to begin with a valid v1 or v2 header. Use it
 only when the network boundary guarantees that every reachable peer is a
@@ -85,6 +86,9 @@ group `edgion.io`, kind `EdgionConfigData`.
 Invalid JSON, policy, selection, reference, or shared-listener configuration is
 reported in Gateway conditions. Affected TCP listeners are skipped at startup
 or reject new connections if already bound. Independent listeners keep serving.
+For example, after a skipped wildcard declaration is removed, a withdrawal
+on another IP at the same port leaves a listener bound to a specific IP serving.
+A listener actually bound to the wildcard rejects new connections on overlap.
 When a shared conflict obscures a Gateway's original policy, all TCP listeners
 of that Gateway are conservatively isolated. Restoring the original policy
 reopens a bound listener. Roll the Gateway to bind a listener skipped at startup.

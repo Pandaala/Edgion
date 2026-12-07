@@ -76,7 +76,7 @@ conf_sync_distribute_certs "$WORK_DIR"
 wait_url() {
     local url="$1" pid="$2" want="$3" tries="${4:-100}" code i
     for i in $(seq 1 "$tries"); do
-        code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
+        code=$(curl --noproxy '*' -s -m 2 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
         [ "$code" = "$want" ] && return 0
         kill -0 "$pid" 2>/dev/null || return 1
         sleep 0.1
@@ -184,7 +184,7 @@ launch_gateway() {
     : > "$WORK_DIR/logs/gateway.log"
     EDGION_GATEWAY_ADMIN_TOKEN="$TEST_ADMIN_TOKEN" EDGION_ALLOW_INTEGRATION_TESTING_MODE=1 "$GATEWAY_BIN" \
         -c "$WORK_DIR/gateway.yaml" --work-dir "$WORK_DIR" \
-        --server-addr "https://127.0.0.1:${CTRL_GRPC_PORT}" --integration-testing-mode \
+        --server-addr "https://127.0.0.1:${CTRL_GRPC_PORT}" --integration-testing-mode "$@" \
         --admin-listen "127.0.0.1:${GW_ADMIN_PORT}" --probe-listen "127.0.0.1:${GW_PROBE_PORT}" \
         > "$WORK_DIR/logs/gateway.log" 2>&1 &
     GW_PID=$!
@@ -348,9 +348,10 @@ EOF
 }
 
 assert_healthy_serving() {
+    local url="${1:-http://127.0.0.1:${HEALTHY_LISTENER_PORT}/headers}"
     kill -0 "$GW_PID"
     wait_url "http://127.0.0.1:${GW_PROBE_PORT}/ready" "$GW_PID" 200
-    wait_url "http://127.0.0.1:${HEALTHY_LISTENER_PORT}/headers" "$GW_PID" 200
+    wait_url "$url" "$GW_PID" 200 || { echo "ERROR: healthy listener stopped serving $url" >&2; return 1; }
 }
 
 assert_listener_unbound() {
@@ -647,7 +648,7 @@ while time.monotonic() < deadline:
 else:
     raise SystemExit("ERROR: bound listener kept accepting new PROXY connections")
 PY
-    assert_healthy_serving
+    assert_healthy_serving "$@"
 }
 
 wait_gateway_policy_state() {
@@ -680,18 +681,18 @@ wait_trusted_forwarding() {
     return 1
 }
 
-wait_eligible_listener_count() {
-    local expected="$1" deadline=$((SECONDS + 30))
+wait_store_count() {
+    local store="$1" field="$2" expected="$3" deadline=$((SECONDS + 30))
     while (( SECONDS < deadline )); do
         if curl -fsS -m 1 -H "Authorization: Bearer $TEST_ADMIN_TOKEN" \
             "http://127.0.0.1:${GW_ADMIN_PORT}/api/v1/debug/store-stats" \
-            | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["data"]["listener_gateway_info"]["listener_count"] != int(sys.argv[1]))' "$expected"; then
+            | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["data"][sys.argv[1]][sys.argv[2]] != int(sys.argv[3]))' "$store" "$field" "$expected"; then
             return 0
         fi
         kill -0 "$GW_PID" || return 1
         sleep 0.1
     done
-    echo "ERROR: listener handler did not publish $expected eligible listener keys" >&2
+    echo "ERROR: Gateway handler did not publish $store.$field=$expected" >&2
     return 1
 }
 
@@ -802,9 +803,9 @@ EOF
     stop_gateway
     expect_startup_isolation 'ReferenceNotFound'
     # Only the healthy listener is eligible until this same process applies the repair.
-    wait_eligible_listener_count 1
+    wait_store_count listener_gateway_info listener_count 1
     write_ecd edge runtime-policy Namespace required
-    wait_eligible_listener_count 2
+    wait_store_count listener_gateway_info listener_count 2
     assert_listener_unbound
     assert_healthy_serving
     stop_gateway
@@ -878,7 +879,154 @@ test_tcp_route_recovery() {
     assert_healthy_serving
 }
 
+test_bound_wildcard_withdrawal_after_removal() {
+    local url="http://127.0.0.1:${LISTENER_PORT}/headers"
+    local healthy_url="http://[::1]:${HEALTHY_LISTENER_PORT}/headers"
+    new_case retained-wildcard
+    start_test_server
+    write_healthy_gateway
+    write_http_route_resources healthy original
+    cat > "$CASE_DIR/Gateway_edge_original.yaml" <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: original
+  namespace: edge
+  annotations: {edgion.io/local-bind-ip: "0.0.0.0"}
+spec:
+  gatewayClassName: edgion
+  listeners: [{name: http, protocol: HTTP, port: $LISTENER_PORT}]
+EOF
+    start_controller
+    launch_gateway --bind-ip ::1
+    wait_gateway_serving
+    wait_url "$url" "$GW_PID" 200
+    lsof -nP -a -p "$GW_PID" -i4TCP:"$LISTENER_PORT" -sTCP:LISTEN -Fn | grep -Fx "n*:$LISTENER_PORT"
+    assert_healthy_serving "$healthy_url"
+
+    # Disabled policy permits removal without a restart.
+    rm "$CASE_DIR/Gateway_edge_original.yaml"
+    wait_store_count gateway_config gateways 1
+    # A missing Stage-1 connection view independently rejects traffic. Restore
+    # the logical HTTP key without its IPv4 wildcard declaration. The new
+    # declaration uses the process bind (::1), while the socket remains IPv4.
+    cat > "$CASE_DIR/replacement.tmp" <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: replacement, namespace: edge}
+spec:
+  gatewayClassName: edgion
+  listeners: [{name: http, protocol: HTTP, port: $LISTENER_PORT}]
+EOF
+    mv "$CASE_DIR/replacement.tmp" "$CASE_DIR/Gateway_edge_replacement.yaml"
+    wait_store_count gateway_config gateways 2
+    # No route references replacement. A 404 proves HTTP admission is open.
+    wait_url "$url" "$GW_PID" 404
+
+    # This blocked TCP key overlaps only the retained IPv4 wildcard endpoint.
+    cat > "$CASE_DIR/runtime.tmp" <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: runtime
+  namespace: edge
+  annotations:
+    edgion.io/local-bind-ip: "127.0.0.1"
+    edgion.io/inbound-proxy-protocol: '{"source":"resourceRef","resourceRef":{"name":"missing","namespace":"edge"}}'
+spec:
+  gatewayClassName: edgion
+  listeners: [{name: tcp, protocol: TCP, port: $LISTENER_PORT}]
+EOF
+    mv "$CASE_DIR/runtime.tmp" "$CASE_DIR/Gateway_edge_runtime.yaml"
+    wait_runtime_blocked "$healthy_url"
+    rm "$CASE_DIR/Gateway_edge_runtime.yaml"
+    wait_url "$url" "$GW_PID" 404
+}
+
+test_skipped_wildcard_is_not_a_retained_socket() {
+    # Both loopback families are available without adding a second IPv4 alias.
+    local HEALTHY_LISTENER_PORT="$LISTENER_PORT" healthy_url="http://[::1]:${LISTENER_PORT}/headers"
+    new_case skipped-wildcard
+    start_test_server
+    write_healthy_gateway
+    write_http_route_resources healthy runtime
+    write_ecd edge runtime-policy Namespace required
+    cat > "$CASE_DIR/Gateway_edge_runtime.yaml" <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: runtime
+  namespace: edge
+  annotations:
+    edgion.io/local-bind-ip: "127.0.0.1"
+    edgion.io/inbound-proxy-protocol: '{"source":"resourceRef","resourceRef":{"name":"runtime-policy","namespace":"edge"}}'
+spec:
+  gatewayClassName: edgion
+  listeners: [{name: tcp, protocol: HTTP, port: $LISTENER_PORT}]
+EOF
+    cat > "$CASE_DIR/Gateway_edge_skipped.yaml" <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: skipped
+  namespace: edge
+  annotations: {edgion.io/local-bind-ip: "0.0.0.0"}
+spec:
+  gatewayClassName: missing
+  listeners: [{name: http, hostname: skipped.example.com, protocol: HTTP, port: $LISTENER_PORT}]
+EOF
+    start_controller
+    launch_gateway --bind-ip ::1
+    wait_gateway_serving
+    assert_healthy_serving "$healthy_url"
+    assert_required_policy
+    grep -q 'GatewayClass not found, skipping Gateway' "$WORK_DIR/logs/gateway.log"
+    rm "$CASE_DIR/Gateway_edge_skipped.yaml"
+    wait_store_count gateway_config gateways 2
+    rm "$CASE_DIR/EdgionConfigData_edge_runtime-policy.yaml"
+    wait_runtime_blocked "$healthy_url"
+}
+
+test_unsupported_listener_diagnostic() {
+    local i rc=0
+    new_case unsupported-listener
+    cat > "$CASE_DIR/Gateway_edge_custom.yaml" <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: custom, namespace: edge}
+spec:
+  gatewayClassName: edgion
+  listeners:
+    - {name: udp, protocol: UDP, port: $HEALTHY_LISTENER_PORT}
+    - {name: custom, protocol: example.com/Custom, port: $LISTENER_PORT}
+EOF
+    start_controller
+    RUST_LOG=info launch_gateway
+    for i in $(seq 1 600); do
+        kill -0 "$GW_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill -0 "$GW_PID" 2>/dev/null && { echo "ERROR: Gateway did not exit for unsupported listener" >&2; return 1; }
+    wait "$GW_PID" || rc=$?
+    GW_PID=""
+    [ "$rc" -ne 0 ] && grep -Fq 'Unsupported protocol: example.com/Custom' "$WORK_DIR/logs/gateway.log" || {
+        tail -80 "$WORK_DIR/logs/gateway.log" >&2
+        return 1
+    }
+    grep -Fq "Listener: name=udp, protocol=UDP, port=$HEALTHY_LISTENER_PORT" "$WORK_DIR/logs/gateway.log" || {
+        echo "ERROR: Gateway did not report the UDP startup candidate" >&2
+        return 1
+    }
+    if grep -Fq 'Adding UDP listener' "$WORK_DIR/logs/gateway.log"; then
+        echo "ERROR: UDP listener started before unsupported protocol rejection" >&2
+        return 1
+    fi
+}
+
 write_gateway_config
+test_unsupported_listener_diagnostic
+test_bound_wildcard_withdrawal_after_removal
+test_skipped_wildcard_is_not_a_retained_socket
 test_tcp_route_recovery
 test_reference_matrix
 run_invalid_case malformed Accepted InvalidProxyProtocolConfig 'MalformedJson'

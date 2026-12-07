@@ -5,7 +5,7 @@ use crate::runtime::server::downstream_connections::ConnectionCounter;
 use crate::runtime::server::downstream_h2::DownstreamH2Policy;
 use crate::runtime::server::listener_builder;
 use crate::runtime::server::proxy_protocol_policy::{
-    get_global_proxy_protocol_policy_runtime, PreparedProxyProtocolPolicy,
+    get_global_proxy_protocol_policy_runtime, is_tcp_listener, PreparedProxyProtocolPolicy,
 };
 use crate::runtime::store::listener_gateway_info::is_listener_conflicted;
 use anyhow::{Context, Result};
@@ -79,14 +79,13 @@ impl GatewayBase {
         downstream_h2_policy: &DownstreamH2Policy,
         downstream_connections: &Arc<ConnectionCounter>,
     ) -> Result<()> {
-        // Validate every Gateway and shared physical listener before adding any
-        // service to Pingora. This also freezes the process-lifetime policy map
-        // used by runtime update enforcement.
-        let prepared_proxy_policies = get_global_proxy_protocol_policy_runtime()
-            .preflight_and_freeze(gateways.iter())
+        let policy_runtime = get_global_proxy_protocol_policy_runtime();
+        let startup = policy_runtime
+            .prepare_startup(gateways.iter())
             .context("inbound PROXY protocol startup preflight failed")?;
 
         if gateways.is_empty() {
+            policy_runtime.freeze_selected(startup, Default::default())?;
             // The cache is marked ready as soon as the first gRPC list response arrives,
             // regardless of item count, so reaching this branch means the controller pushed
             // zero Gateways. Surface the sibling cache counts so the operator can tell
@@ -198,7 +197,7 @@ impl GatewayBase {
                     };
                     let addr = resolve_listener_addr(gateway, listener.port);
                     let listener_key = ListenerKey::new(addr, &listener.protocol);
-                    if prepared_proxy_policies.is_blocked(&listener_key) {
+                    if startup.prepared.is_blocked(&listener_key) {
                         continue;
                     }
                     tracing::info!(
@@ -222,11 +221,8 @@ impl GatewayBase {
                         downstream_connections: Arc::clone(downstream_connections),
                         enable_http2,
                         gateway_annotations: gateway_annotations.clone(),
-                        proxy_protocol_policy: if matches!(
-                            listener.protocol.to_ascii_uppercase().as_str(),
-                            "HTTP" | "HTTPS" | "TCP" | "TLS"
-                        ) {
-                            prepared_proxy_policies.get(&listener_key).cloned().ok_or_else(|| {
+                        proxy_protocol_policy: if is_tcp_listener(listener) {
+                            startup.prepared.get(&listener_key).cloned().ok_or_else(|| {
                                 anyhow::anyhow!(
                                     "Gateway '{}' listener '{}' has no prepared inbound PROXY protocol policy",
                                     gateway.key_name(),
@@ -250,6 +246,20 @@ impl GatewayBase {
         }
 
         let selected = select_startup_listener_contexts(candidates)?;
+        let retained = selected
+            .iter()
+            .filter(|context| is_tcp_listener(&context.listener))
+            .map(|context| (context.listener_key.clone(), context.socket_addr()))
+            .collect();
+        policy_runtime.freeze_selected(startup, retained)?;
+        // UDP construction binds immediately. Reject unsupported protocols before
+        // constructing any service, even when its listener was selected first.
+        for context in &selected {
+            let listener = &context.listener;
+            if !is_tcp_listener(listener) && !listener.protocol.eq_ignore_ascii_case("UDP") {
+                return Err(listener_builder::unsupported_protocol(&listener.protocol));
+            }
+        }
         let listener_count = selected.len();
         for context in selected {
             listener_builder::add_listener(pingora_server, context, &mut offload_budget)?;
@@ -279,7 +289,7 @@ fn select_startup_listener_contexts(
     let mut bound_listeners: HashMap<ListenerKey, (SocketAddr, bool)> = HashMap::new();
     let mut selected = Vec::new();
     for (_, context) in candidates {
-        let socket_addr = SocketAddr::new(context.bind_ip, context.listener.port as u16);
+        let socket_addr = context.socket_addr();
         let is_udp = context.listener.protocol.eq_ignore_ascii_case("UDP");
         if let Some((previous_addr, _)) = bound_listeners.get(&context.listener_key) {
             anyhow::ensure!(

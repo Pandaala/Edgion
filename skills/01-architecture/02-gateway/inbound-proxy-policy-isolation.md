@@ -4,7 +4,9 @@ The Gateway freezes socket options when it builds Pingora services. Every TCP
 service also has an Edgion admission filter that runs before connection
 accounting, stream plugins and PROXY header decoding. This filter is the
 enforcement point for withdrawing permission to accept **new** connections.
-Connections that already passed admission keep their transport semantics.
+Withdrawal takes effect at the entry check. A connection that passed that check
+can still receive its permit if a pending stream plugin allows it after
+withdrawal. Subsequent attempts on the blocked listener are rejected at entry.
 
 ## Resolving a snapshot
 

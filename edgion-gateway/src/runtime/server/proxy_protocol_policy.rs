@@ -68,6 +68,11 @@ impl Eq for FrozenListenerPolicy {}
 
 type FrozenPolicySnapshot = BTreeMap<ListenerKey, FrozenListenerPolicy>;
 
+pub(super) struct StartupProxyPolicies {
+    snapshot: FrozenPolicySnapshot,
+    pub(super) prepared: PreparedProxyProtocolPolicies,
+}
+
 /// Absent keys are `Disabled`: the socket is still bound with no PROXY header
 /// parsing. Adding or removing a Disabled-only listener therefore does not
 /// change socket semantics and must not take the whole process down. Required
@@ -135,6 +140,7 @@ impl fmt::Display for ProxyProtocolFatalDiagnostic {
 #[derive(Default)]
 struct PolicyRuntimeState {
     baseline: Option<FrozenPolicySnapshot>,
+    retained: BTreeMap<ListenerKey, SocketAddr>,
     latest: Option<std::result::Result<FrozenPolicySnapshot, ProxyProtocolFatalDiagnostic>>,
     fatal_diagnostic: Option<ProxyProtocolFatalDiagnostic>,
     // Created at freeze for startup listeners only. An update can reach a
@@ -244,7 +250,7 @@ impl ProxyProtocolPolicyRuntime {
         }
         let mismatch = {
             let mut state = self.state.lock();
-            let prospective = aggregate_snapshot(gateways, self.bind_ip, state.baseline.as_ref());
+            let prospective = aggregate_snapshot(gateways, self.bind_ip, Some(&state.retained));
             if let Ok(snapshot) = &prospective {
                 let previous = state.latest.as_ref().and_then(|latest| latest.as_ref().ok());
                 for (key, policy) in snapshot {
@@ -275,17 +281,23 @@ impl ProxyProtocolPolicyRuntime {
         }
     }
 
-    /// Validate and freeze the initial full snapshot. The `latest` equality
-    /// check closes the small race between copying ConfigClient data and arming
-    /// the runtime guard: a concurrent update causes startup to fail instead of
-    /// freezing stale socket policy.
-    pub fn preflight_and_freeze<'a>(
+    pub(super) fn prepare_startup<'a>(
         &self,
         gateways: impl IntoIterator<Item = &'a Gateway>,
-    ) -> Result<PreparedProxyProtocolPolicies> {
+    ) -> Result<StartupProxyPolicies> {
         let snapshot = aggregate_snapshot(gateways, self.bind_ip, None).map_err(|diagnostic| anyhow!(diagnostic))?;
         let prepared = prepare_policies(&snapshot)?;
+        Ok(StartupProxyPolicies { snapshot, prepared })
+    }
 
+    /// Freeze selected endpoints together with their validated declaration baseline.
+    /// Recheck the latest snapshot under the update lock after service selection.
+    pub(super) fn freeze_selected(
+        &self,
+        startup: StartupProxyPolicies,
+        retained: BTreeMap<ListenerKey, SocketAddr>,
+    ) -> Result<()> {
+        let snapshot = startup.snapshot;
         let mut state = self.state.lock();
         if self.is_fatal() {
             let diagnostic = state
@@ -298,14 +310,15 @@ impl ProxyProtocolPolicyRuntime {
             .latest
             .as_ref()
             .ok_or_else(|| anyhow!("Gateway policy preflight ran before the initial Gateway full snapshot"))?;
-        if !latest
-            .as_ref()
-            .is_ok_and(|latest| same_startup_policies(latest, &snapshot))
-        {
+        // An absent Disabled key is policy-equivalent, but its selected address
+        // was not checked against the latest blocked declarations before freeze.
+        if !latest.as_ref().is_ok_and(|latest| {
+            same_startup_policies(latest, &snapshot) && retained.keys().all(|key| latest.contains_key(key))
+        }) {
             bail!("Gateway policy snapshot changed while startup preflight was being prepared")
         }
         if let Some(baseline) = &state.baseline {
-            if !same_startup_policies(baseline, &snapshot) {
+            if !same_startup_policies(baseline, &snapshot) || state.retained != retained {
                 bail!("Gateway policy startup baseline was already frozen with different content")
             }
         } else {
@@ -316,8 +329,9 @@ impl ProxyProtocolPolicyRuntime {
                     .or_insert_with(|| Arc::new(AtomicBool::new(blocked(&snapshot, key))));
             }
             state.baseline = Some(snapshot);
+            state.retained = retained;
         }
-        Ok(prepared)
+        Ok(())
     }
 
     fn trip(&self, diagnostic: ProxyProtocolFatalDiagnostic) {
@@ -456,7 +470,7 @@ struct ListenerContributions {
 fn aggregate_snapshot<'a>(
     gateways: impl IntoIterator<Item = &'a Gateway>,
     bind_ip: IpAddr,
-    frozen: Option<&FrozenPolicySnapshot>,
+    retained: Option<&BTreeMap<ListenerKey, SocketAddr>>,
 ) -> std::result::Result<FrozenPolicySnapshot, ProxyProtocolFatalDiagnostic> {
     use ProxyProtocolPolicyDeclaration::Blocked;
     let mut inputs = BTreeMap::new();
@@ -503,25 +517,27 @@ fn aggregate_snapshot<'a>(
     // Only original invalid/conflicting binds are sources. A wildcard target
     // reached from one specific IP must not propagate the block to other IPs.
     if !blocked_by_port.is_empty() {
-        let overlaps = |policy: &FrozenListenerPolicy| {
-            policy.bindings.iter().any(|addr| {
-                blocked_by_port.get(&addr.port()).is_some_and(|sources| {
-                    sources
-                        .iter()
-                        .any(|source| super::base::socket_bindings_overlap(*addr, false, *source, false))
-                })
+        let overlaps = |addr: &SocketAddr| {
+            blocked_by_port.get(&addr.port()).is_some_and(|sources| {
+                sources
+                    .iter()
+                    .any(|source| super::base::socket_bindings_overlap(*addr, false, *source, false))
             })
         };
         for policy in snapshot.values_mut() {
-            if !matches!(policy.declaration, Blocked(_)) && overlaps(policy) {
+            if !matches!(policy.declaration, Blocked(_)) && policy.bindings.iter().any(overlaps) {
                 policy.declaration = Blocked("OverlappingBlockedListener");
             }
         }
         // A removed or moved declaration does not unbind its startup socket.
         // Represent that listener in the admission snapshot until it is safe.
-        for (key, owner) in frozen.into_iter().flatten() {
-            if !matches!(owner.declaration, Blocked(_)) && overlaps(owner) {
-                let policy = snapshot.entry(key.clone()).or_insert_with(|| owner.clone());
+        for (key, addr) in retained.into_iter().flatten() {
+            if overlaps(addr) {
+                let policy = snapshot.entry(key.clone()).or_insert_with(|| FrozenListenerPolicy {
+                    declaration: Blocked("OverlappingBlockedListener"),
+                    bindings: BTreeSet::from([*addr]),
+                    contributors: BTreeSet::new(),
+                });
                 if !matches!(policy.declaration, Blocked(_)) {
                     policy.declaration = Blocked("OverlappingBlockedListener");
                 }
@@ -672,7 +688,7 @@ fn diagnostic(
     }
 }
 
-fn is_tcp_listener(listener: &Listener) -> bool {
+pub(super) fn is_tcp_listener(listener: &Listener) -> bool {
     matches!(
         listener.protocol.to_ascii_uppercase().as_str(),
         "HTTP" | "HTTPS" | "TCP" | "TLS"

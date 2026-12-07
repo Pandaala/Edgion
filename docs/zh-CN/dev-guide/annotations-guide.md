@@ -62,6 +62,7 @@
 `listeners` 可省略；省略时选择 Gateway 的全部 HTTP、HTTPS、TCP、TLS listener，并在混合
 Gateway 中忽略 UDP。显式列表必须包含 1–64 个不重复且真实存在的 TCP 类 listener 名称；
 显式选择 UDP 或在纯 UDP Gateway 上配置本注解均为非法。
+启动策略检查通过后，Gateway 会先验证所有选中监听器的协议，再绑定监听端口。遇到不支持的协议时，Gateway 启动失败，错误信息中会给出配置中的协议名。
 
 `required` 会从任意 peer 解析 header，缺少或非法 header 时拒绝连接，仅适合网络边界已保证
 所有连接均来自会生成 header 的负载均衡器的场景。`trustedSources` 仅在物理连接来源
@@ -77,6 +78,8 @@ namespace 的 `visibility: Cluster` 无需 grant，跨 namespace 的 `visibility
 
 非法 JSON、listener 选择、策略、引用或共享物理 listener 冲突都会写入 Gateway conditions，
 启动时跳过受影响的 TCP 监听器，运行中已绑定的监听器则拒绝新连接，独立监听器继续服务。
+例如，删除启动时跳过的通配地址声明后，撤销同端口另一个 IP 的策略，绑定在独立具体 IP 上的监听器仍可接收新连接。
+如果监听器实际绑定了通配地址，策略撤销与它重叠时，它会拒绝新连接。
 如果共享端口冲突导致无法确定某个 Gateway 原本的策略，该 Gateway 的所有 TCP 监听器都会被隔离。
 恢复原策略后，已绑定的监听器自动恢复接入；启动时跳过的监听器需要滚动重启才能绑定。
 修改已冻结的有效策略（包括更换可信 CIDR）仍会触发进程重启。

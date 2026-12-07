@@ -4,6 +4,18 @@ use super::*;
 use edgion_resources::resources::gateway::GatewaySpec;
 use edgion_resources::resources::proxy_protocol::ProxyProtocolPolicySourceKind;
 
+impl ProxyProtocolPolicyRuntime {
+    pub(crate) fn preflight_and_freeze<'a>(
+        &self,
+        gateways: impl IntoIterator<Item = &'a Gateway>,
+    ) -> Result<PreparedProxyProtocolPolicies> {
+        let startup = self.prepare_startup(gateways)?;
+        let prepared = startup.prepared.clone();
+        self.freeze_selected(startup, BTreeMap::new())?;
+        Ok(prepared)
+    }
+}
+
 fn gateway(name: &str, port: i32, state: ResolvedInboundProxyProtocol) -> Gateway {
     let mut gateway = Gateway::new(
         name,
@@ -594,6 +606,25 @@ fn stale_same_key_bind_address_fails_preflight() {
 }
 
 #[test]
+fn withdrawal_during_selection_cannot_freeze_a_removed_disabled_endpoint() {
+    let runtime = ProxyProtocolPolicyRuntime::new();
+    let selected = with_bind_ip(
+        gateway("selected", 18152, ResolvedInboundProxyProtocol::Disabled),
+        "127.0.0.1",
+    );
+    runtime.observe_snapshot([&selected]);
+    let startup = runtime.prepare_startup([&selected]).unwrap();
+    runtime.observe_snapshot([]);
+    let retained = BTreeMap::from([(key_for(&selected), "127.0.0.1:18152".parse().unwrap())]);
+    let error = runtime.freeze_selected(startup, retained).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Gateway policy snapshot changed while startup preflight was being prepared"
+    );
+    assert!(runtime.preflight_and_freeze([]).is_ok());
+}
+
+#[test]
 fn runtime_withdrawal_blocks_frozen_endpoint_after_removal_or_same_key_move() {
     for moved in [false, true] {
         let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("127.0.0.2".parse().unwrap()));
@@ -608,7 +639,16 @@ fn runtime_withdrawal_blocks_frozen_endpoint_after_removal_or_same_key_move() {
             "127.0.0.1",
         );
         runtime.observe_snapshot([&original, &good]);
-        runtime.preflight_and_freeze([&original, &good]).unwrap();
+        let startup = runtime.prepare_startup([&original, &good]).unwrap();
+        runtime
+            .freeze_selected(
+                startup,
+                BTreeMap::from([
+                    (key_for(&original), "0.0.0.0:18152".parse().unwrap()),
+                    (key_for(&good), "127.0.0.1:18153".parse().unwrap()),
+                ]),
+            )
+            .unwrap();
         let bound_gate = runtime.listener_blocked(&key_for(&original));
         let good_gate = runtime.listener_blocked(&key_for(&good));
         let mut prospective = vec![&invalid, &good];
