@@ -636,6 +636,7 @@ pub struct KubernetesController {
     cancel: CancellationToken,
     tracker: TaskTracker,
     phases_ready: Option<watch::Sender<bool>>,
+    epoch: Arc<super::epoch::ResourceEpoch>,
     pub(super) reference_grant_version: Option<super::version_detection::ReferenceGrantVersion>,
     pub(super) gateway_class_version: Option<super::version_detection::GatewayClassVersion>,
     pub(super) gateway_version: Option<super::version_detection::GatewayVersion>,
@@ -682,6 +683,7 @@ impl KubernetesController {
             cancel: CancellationToken::new(),
             tracker: TaskTracker::new(),
             phases_ready: None,
+            epoch: Arc::default(),
             reference_grant_version: None,
             gateway_class_version: None,
             gateway_version: None,
@@ -690,9 +692,15 @@ impl KubernetesController {
         })
     }
 
-    pub(super) fn with_epoch(mut self, cancel: CancellationToken, tracker: TaskTracker) -> Self {
+    pub(super) fn with_epoch(
+        mut self,
+        cancel: CancellationToken,
+        tracker: TaskTracker,
+        epoch: Arc<super::epoch::ResourceEpoch>,
+    ) -> Self {
         self.cancel = cancel;
         self.tracker = tracker;
+        self.epoch = epoch;
         self
     }
 
@@ -981,7 +989,7 @@ impl KubernetesController {
         // center's supervised loop is the single startup bound and cancels
         // this epoch when it expires.
         let providers = self.provider_kinds();
-        wait_phase(&mut h, &cancel, &mut shutdown_signal, async {
+        wait_phase(&self.epoch, &mut h, &cancel, &mut shutdown_signal, async {
             runtime.processor_registry.wait_kinds_ready_unbounded(&providers).await;
             while !*namespace_ready.borrow() {
                 namespace_ready
@@ -1006,7 +1014,7 @@ impl KubernetesController {
         } else {
             Vec::new()
         };
-        wait_phase(&mut h, &cancel, &mut shutdown_signal, async {
+        wait_phase(&self.epoch, &mut h, &cancel, &mut shutdown_signal, async {
             runtime
                 .processor_registry
                 .wait_kinds_ready_unbounded(&gateway_kinds)
@@ -1150,25 +1158,35 @@ impl KubernetesController {
         if let Some(ready) = &self.phases_ready {
             ready.send_replace(true);
         }
-        let exit_reason = tokio::select! {
-            _ = shutdown_signal.wait() => ControllerExitReason::Shutdown,
-            _ = cancel.cancelled() => ControllerExitReason::Shutdown,
-            result = h.join_next() => {
-                let result = result.map(|child| child.map_err(task_panic::join_failure));
-                tracing::error!(component = "k8s_controller", result = ?result, "Required resource controller stopped");
-                ControllerExitReason::AllControllersStopped
-            }
-        };
-        cancel.cancel();
-        if tokio::time::timeout(Duration::from_secs(5), async { while h.join_next().await.is_some() {} })
-            .await
-            .is_err()
-        {
-            h.shutdown().await;
-        }
-
-        Ok(exit_reason)
+        Ok(supervise_children(&self.epoch, h, &cancel, &mut shutdown_signal).await)
     }
+}
+
+pub(super) async fn supervise_children(
+    epoch: &super::epoch::ResourceEpoch,
+    mut h: JoinSet<Result<()>>,
+    cancel: &CancellationToken,
+    shutdown_signal: &mut ShutdownSignal,
+) -> ControllerExitReason {
+    let exit_reason = tokio::select! {
+        _ = shutdown_signal.wait() => ControllerExitReason::Shutdown,
+        _ = cancel.cancelled() => ControllerExitReason::Shutdown,
+        result = h.join_next() => {
+            epoch.retire();
+            let result = result.map(|child| child.map_err(task_panic::join_failure));
+            tracing::error!(component = "k8s_controller", result = ?result, "Required resource controller stopped");
+            ControllerExitReason::AllControllersStopped
+        }
+    };
+    cancel.cancel();
+    if tokio::time::timeout(Duration::from_secs(5), async { while h.join_next().await.is_some() {} })
+        .await
+        .is_err()
+    {
+        h.shutdown().await;
+    }
+
+    exit_reason
 }
 
 /// Reason for controller exit
@@ -1187,6 +1205,7 @@ pub enum ControllerExitReason {
 /// There is no per-phase deadline: the center's `cache_ready_deadline_secs`
 /// bounds the whole startup and cancels the epoch on expiry.
 async fn wait_phase<F>(
+    epoch: &super::epoch::ResourceEpoch,
     children: &mut JoinSet<Result<()>>,
     cancel: &CancellationToken,
     shutdown: &mut ShutdownSignal,
@@ -1198,6 +1217,7 @@ where
     tokio::select! {
         result = ready => result,
         result = children.join_next() => {
+            epoch.retire();
             let result = result.map(|child| child.map_err(task_panic::join_failure));
             anyhow::bail!("Required child stopped during initialization: {:?}", result)
         },

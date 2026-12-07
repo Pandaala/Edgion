@@ -1,6 +1,96 @@
 use super::*;
 use crate::conf_mgr::conf_center::traits::LeadershipStatus;
 
+#[tokio::test(start_paused = true)]
+async fn required_exit_retires_publication_before_sibling_drain_in_both_modes() {
+    use crate::conf_mgr::conf_center::kubernetes::controller::supervise_children;
+    use crate::conf_mgr::sync_runtime::resource_processor::{handlers::HttpRouteHandler, ResourceProcessor};
+    use crate::conf_sync::conf_server::{ConfigSyncGrpcServer, ConfigSyncServerProvider};
+    use edgion_common::conf_sync::proto::{config_sync_server::ConfigSync, ServerInfoRequest};
+
+    struct Provider(Arc<KubernetesCenter>);
+    impl ConfigSyncServerProvider for Provider {
+        fn config_sync_server(&self) -> Option<Arc<ConfigSyncServer>> {
+            self.0.config_sync_server()
+        }
+    }
+
+    for mode in [HaMode::LeaderOnly, HaMode::AllServe] {
+        for served_seconds in [None, Some(299), Some(300)] {
+            let mut center = unconnected_center();
+            center.config.ha_mode = mode;
+            let center = Arc::new(center);
+            let rpc = ConfigSyncGrpcServer::new(Arc::new(Provider(center.clone())), CancellationToken::new());
+            let info = || rpc.get_server_info(tonic::Request::new(ServerInfoRequest::default()));
+            let watchers = center.begin_resource_epoch();
+            let processor = Arc::new(ResourceProcessor::new(
+                "HTTPRoute",
+                10,
+                Arc::new(HttpRouteHandler::default()),
+                center.runtime.clone(),
+            ));
+            center.runtime.processor_registry.register(processor.clone());
+            processor.on_init_done();
+            let server = Arc::new(ConfigSyncServer::new());
+            let (tx, mut events) = mpsc::channel(1);
+            KubernetesCenter::run_caches_ready(
+                server.clone(),
+                center.runtime.clone(),
+                vec!["HTTPRoute"],
+                vec![],
+                tx,
+                watchers.cancel_token(),
+                watch::channel(true).1,
+            )
+            .await;
+            if let Some(seconds) = served_seconds {
+                assert!(matches!(events.recv().await, Some(LifecycleEvent::CachesReady)));
+                assert!(center.publish_epoch(server.clone(), &watchers, || {}));
+                assert!(center.runtime.processor_registry.is_registration_complete());
+                assert!(center.is_ready());
+                assert!(info().await.is_ok());
+                tokio::time::advance(Duration::from_secs(seconds)).await;
+            }
+
+            let mut children = JoinSet::new();
+            let (release, held) = tokio::sync::oneshot::channel();
+            children.spawn(async move {
+                held.await?;
+                Ok(())
+            });
+            children.spawn(async { Ok(()) });
+            let child_cancel = watchers.cancel.child_token();
+            let cleanup_started = child_cancel.clone();
+            let shutdown = ShutdownHandle::new();
+            let epoch = watchers.epoch.clone();
+            let supervisor = tokio::spawn(async move {
+                supervise_children(&epoch, children, &child_cancel, &mut shutdown.signal()).await
+            });
+            cleanup_started.cancelled().await;
+            assert!(!watchers.cancel.is_cancelled(), "task failure must not signal demotion");
+            assert!(!center.is_ready());
+            assert_eq!(info().await.unwrap_err().code(), tonic::Code::Unavailable);
+            if served_seconds.is_none() {
+                assert!(matches!(events.recv().await, Some(LifecycleEvent::CachesReady)));
+                assert!(!center.publish_epoch(server, &watchers, || panic!("late ready action")));
+                assert!(!center.runtime.processor_registry.is_registration_complete());
+            }
+            assert!(!watchers.epoch.while_serving(|| panic!("late promotion action")));
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(!supervisor.is_finished());
+            release.send(()).unwrap();
+            assert!(matches!(
+                supervisor.await.unwrap(),
+                ControllerExitReason::AllControllersStopped
+            ));
+            assert_eq!(watchers.epoch.retire(), served_seconds == Some(300));
+            center.stop_resource_epoch(watchers).await;
+            assert!(center.publish_epoch(Arc::default(), &center.begin_resource_epoch(), || {}));
+            assert!(info().await.is_ok());
+        }
+    }
+}
+
 /// Build a `KubernetesCenter` without touching a cluster. Only the
 /// leadership signal is exercised, which never talks to the apiserver.
 pub(super) fn unconnected_center() -> KubernetesCenter {
@@ -11,7 +101,7 @@ pub(super) fn unconnected_center() -> KubernetesCenter {
         controller_name: "edgion.io/gateway-controller".into(),
         config,
         writer: KubernetesStorage::new_unconnected_for_test(),
-        config_sync_server: RwLock::new(None),
+        epoch: RwLock::default(),
         term_token_slot: Arc::new(ArcSwap::from_pointee(CancellationToken::new())),
         shutdown_handle: Mutex::new(None),
         runtime,
@@ -68,9 +158,9 @@ async fn controller_epochs_receive_the_center_selected_reference_grant_transport
 #[tokio::test]
 async fn epoch_stop_withdraws_publication_before_blocked_descendant_drain() {
     let center = unconnected_center();
-    let watchers = WatcherSet::new(CancellationToken::new());
+    let watchers = center.begin_resource_epoch();
     let server = Arc::new(ConfigSyncServer::new());
-    center.publish_leader_epoch(server.clone(), &watchers);
+    assert!(center.publish_epoch(server.clone(), &watchers, || {}));
     let slot = center
         .term_token_slot()
         .expect("leader-only streams follow the serving epoch");
@@ -89,12 +179,12 @@ async fn epoch_stop_withdraws_publication_before_blocked_descendant_drain() {
     let cleanup = center.stop_resource_epoch(watchers);
     futures::pin_mut!(cleanup);
     assert!(futures::poll!(&mut cleanup).is_pending());
-    assert!(center.config_sync_server.read().is_none());
+    assert!(center.config_sync_server().is_none());
     finish_tx.send(()).unwrap();
     cleanup.await;
 
     let next_server = Arc::new(ConfigSyncServer::new());
-    center.publish_leader_epoch(next_server.clone(), &WatcherSet::new(CancellationToken::new()));
+    assert!(center.publish_epoch(next_server.clone(), &center.begin_resource_epoch(), || {}));
     assert!(old_term.is_cancelled());
     assert!(!slot.load().is_cancelled());
     assert!(Arc::ptr_eq(&center.config_sync_server().unwrap(), &next_server));
@@ -107,7 +197,7 @@ async fn all_serve_replica_keeps_its_provider_across_lease_loss() {
     assert!(center.term_token_slot().is_none());
     let server = Arc::new(ConfigSyncServer::new());
     center.leader_flag.send_replace(true);
-    center.set_config_sync_server(Some(server.clone()));
+    assert!(center.publish_epoch(server.clone(), &center.begin_resource_epoch(), || {}));
     center.leader_flag.send_replace(false);
     assert!(Arc::ptr_eq(&center.config_sync_server().unwrap(), &server));
 }

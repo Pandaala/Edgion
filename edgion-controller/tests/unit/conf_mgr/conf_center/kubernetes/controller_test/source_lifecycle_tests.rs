@@ -72,7 +72,7 @@ async fn actual_startup_respects_endpoint_slice_selection_and_keeps_namespace_ga
             HashSet::new(),
         )
         .unwrap()
-        .with_epoch(cancel.clone(), tracker.clone())
+        .with_epoch(cancel.clone(), tracker.clone(), Arc::default())
         .with_phases_ready(ready_tx);
         controller.no_watch_kinds = controller
             .all_processor_kinds()
@@ -304,7 +304,9 @@ async fn phase_wait_observes_required_child_failure_without_waiting_for_timeout(
     let mut children = JoinSet::new();
     children.spawn(async { Err(anyhow::anyhow!("source EOF")) });
     let (_shutdown, mut signal) = ShutdownController::new();
+    let epoch = super::super::epoch::ResourceEpoch::default();
     let result = wait_phase(
+        &epoch,
         &mut children,
         &CancellationToken::new(),
         &mut signal,
@@ -312,6 +314,7 @@ async fn phase_wait_observes_required_child_failure_without_waiting_for_timeout(
     )
     .await;
     assert!(result.unwrap_err().to_string().contains("Required child"));
+    assert!(!epoch.publish(Arc::new(crate::conf_sync::ConfigSyncServer::new()), || true));
 }
 
 #[tokio::test(start_paused = true)]
@@ -321,10 +324,16 @@ async fn phase_wait_has_no_inner_deadline() {
     let mut children: JoinSet<Result<()>> = JoinSet::new();
     children.spawn(futures::future::pending());
     let (_shutdown, mut signal) = ShutdownController::new();
-    let result = wait_phase(&mut children, &CancellationToken::new(), &mut signal, async {
-        tokio::time::sleep(Duration::from_secs(600)).await;
-        Ok(())
-    })
+    let result = wait_phase(
+        &super::super::epoch::ResourceEpoch::default(),
+        &mut children,
+        &CancellationToken::new(),
+        &mut signal,
+        async {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            Ok(())
+        },
+    )
     .await;
     assert!(result.is_ok(), "{result:?}");
 }

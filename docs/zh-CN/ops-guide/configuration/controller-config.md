@@ -237,14 +237,14 @@ FileSystem 和 etcd 在首次就绪前初始化失败时会结束启动。首次
 | `gateway_address` | `String` | — | Gateway status 中报告的地址，可选 |
 | `ha_mode` | `String` | — | HA 模式：`"leader-only"` 或 `"all-serve"` |
 | `no_watch_kinds` | `Array<String>` | `[]` | 跳过 CRD 预检和 watch 的资源 kind（PascalCase），如 `["TCPRoute", "UDPRoute"]` |
-| `cache_ready_deadline_secs` | `Integer` | `180` | 已启动的 watcher 集合到达 `CachesReady` 前的超时上限（秒）。这是启动阶段**唯一**的超时：覆盖各阶段（provider、Gateway、依赖资源）的首次 LIST 和 init 处理，以及就绪后的收尾阶段（WatchObj 注册、revalidation、leader-job 启动）；各阶段内部不再有独立超时。**必须 `> 30`**，否则启动时校验失败拒绝启动。**随进程重启生效**——每次资源运行周期初始化都使用启动时捕获的值；修改此字段需要完整重启进程。集群较大或较慢（Secret/EndpointSlice 数量多、API server 被限流或延迟高）时应调大此值——由于每次超时都会从头重放，过小的值会造成**永久性**重启循环而不是一次性失败。超时后会以指数退避重建资源运行周期；只有到达 `CachesReady` 之后的运行时间才计入 5 分钟稳定运行重置，因此用尽 10 次重试后 Controller 会退出，由 Kubernetes 重启。最坏情况下，重启触发前的等待时间约为配置值的 **2 倍**（同一超时预算还会通过 `tokio::time::timeout` 包裹最初的 `start_event_watchers` 调用，返回后再为收尾阶段重新武装一次）。完整机制见 [Supervision & recovery](https://github.com/Pandaala/Edgion/blob/main/skills/01-architecture/01-controller/03-config-center/02-kubernetes/00-lifecycle.md#supervision--recovery) |
+| `cache_ready_deadline_secs` | `Integer` | `180` | 已启动的 watcher 集合到达 `CachesReady` 前的超时上限（秒）。这是启动阶段**唯一**的超时：覆盖各阶段（provider、Gateway、依赖资源）的首次 LIST 和 init 处理，以及就绪后的收尾阶段（WatchObj 注册和 revalidation）；各阶段内部不再有独立超时。**必须 `> 30`**，否则启动时校验失败拒绝启动。**随进程重启生效**——每次资源运行周期初始化都使用启动时捕获的值；修改此字段需要完整重启进程。集群较大或较慢（Secret/EndpointSlice 数量多、API server 被限流或延迟高）时应调大此值——由于每次超时都会从头重放，过小的值会造成**永久性**重启循环而不是一次性失败。超时后会以指数退避重建资源运行周期；只有到达 `CachesReady` 之后的运行时间才计入 5 分钟稳定运行重置，因此用尽 10 次重试后 Controller 会退出，由 Kubernetes 重启。最坏情况下，重启触发前的等待时间约为配置值的 **2 倍**（同一超时预算还会通过 `tokio::time::timeout` 包裹最初的 `start_event_watchers` 调用，返回后再为收尾阶段重新武装一次）。完整机制见 [Supervision & recovery](https://github.com/Pandaala/Edgion/blob/main/skills/01-architecture/01-controller/03-config-center/02-kubernetes/00-lifecycle.md#supervision--recovery) |
 
 首次启动时，Controller 会等待所需监听来源完成首次完整加载，再发布配置同步服务。
 运行期间 Kubernetes 重新 LIST 时，会保留该来源上一次完整快照，成功后再替换，并通过
 原有 worker 处理变化。普通 relist 不会重启全部资源 Controller 或撤下配置同步服务。
 Namespace 标签变化也会触发使用 Selector 的 Gateway 重新计算。
 
-不可恢复的 Controller 任务故障仍会在旧任务退出后重建资源状态。
+Controller 发现必需资源任务退出时，会立即撤回就绪状态。此时即使其他任务仍在清理，新 ConfigSync RPC 也会收到 `Unavailable`。旧任务全部退出后才重建资源状态。五分钟稳定运行时间只计算到观察到故障的时刻。
 `leader-only` 模式丢失领导权时也会停止当前资源运行周期；`all-serve` 模式的领导权
 切换会保留资源监听和配置服务，仅调整领导者专属服务。
 

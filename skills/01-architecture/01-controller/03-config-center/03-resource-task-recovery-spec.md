@@ -40,6 +40,27 @@ the semantics of its source.
   a successor that no longer owns leadership. Kubernetes all-serve retains
   its existing serving behavior on leadership transitions.
 
+## Kubernetes generation publication
+
+Both HA modes serialize first publication and withdrawal for each resource
+generation. When the supervisor observes a required task exit, it retires the
+generation before logging, cancelling siblings, or waiting for their cleanup.
+Retirement is terminal. A queued caches-ready event cannot open registration,
+publish the retired server or start leader jobs. Readiness and new ConfigSync
+RPC admission consult the same publication state throughout drain.
+
+The first successful publication starts the stable-run clock. The first
+retirement stops it. Repeated cleanup preserves that result. Required-task
+failure consumes the ordinary failure budget while leadership is retained.
+Leader-only demotion still fences streams with the term token, and lease loss
+alone keeps an all-serve replica available. Runtime reset and successor startup
+wait for the old generation's descendants to finish.
+
+Exercise both HA modes with a required task exiting while a sibling is held
+in cleanup, before and after first publication. Reject late publication and
+new admissions throughout that interval. A generation serving for 299 seconds
+and draining for two seconds retains its prior failure count.
+
 ## Operator signal
 
 Emit the label-free `edgion_controller_resource_task_panics_total` counter and

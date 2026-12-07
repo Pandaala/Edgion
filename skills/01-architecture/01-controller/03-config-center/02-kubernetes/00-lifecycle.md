@@ -207,9 +207,9 @@ The loop drives a shared `next_loop_turn()` helper (a three-way `select!`, not a
 
 | Event | leader-only handling | all-serve handling |
 |-------|-----------------------|--------------------|
-| `CachesReady` | Create ConfigSyncServer + register WatchObjs | Same as left; if already leader, additionally start_leader_services |
+| `CachesReady` | After the cache watcher registers WatchObjs and finishes revalidation, attempt publication. On success, open registration and start leader jobs before admitting RPCs. | Attempt publication after the same cache preparation. On success, open registration. A current leader also starts leader services while the generation is serving. |
 | `LeadershipLost` | Exit run_main_flow | stop_leader_services, keep serving gRPC |
-| `LeadershipAcquired` | Not used | If caches_ready, start_leader_services |
+| `LeadershipAcquired` | Not used | Start leader services only if the generation is still serving and the services are stopped. |
 | `ControllerExit` | Exit the loop, trigger retry/rebuild | Same as left |
 
 ## Watcher Tasks
@@ -257,7 +257,7 @@ panicked watcher while the loop is running, not just to clean up after it exits.
 
 ## ConfigSyncServer Publish Timing
 
-The publication of ConfigSyncServer (`set_config_sync_server(Some(...))`) must satisfy strict timing conditions.
+The publication of ConfigSyncServer (`publish_epoch`) must satisfy strict timing conditions.
 
 ### Problem Scenario
 
@@ -333,11 +333,11 @@ tokio::select! {
 
 ### `cache_ready_deadline_secs`
 
-The pre-ready deadline is armed for the whole watcher-set lifetime and disarmed once `CachesReady` is
-observed (`deadline_armed = !caches_ready`). Its duration is `cache_ready_deadline_secs` on
+The pre-ready deadline is armed for the whole watcher-set lifetime and disarmed once the generation is
+published (`deadline_armed = !caches_ready`). Its duration is `cache_ready_deadline_secs` on
 `KubernetesConfig` (default **180 s**). It is the **single** startup bound: Phase 1 (providers + first
 Namespace snapshot), Phase 2 (Gateway), the dependent-kind readiness poll, and the tail (`register_all` +
-revalidations + leader-job start) all run under it. `wait_phase` and the caches task's readiness poll have
+revalidations) all run under it. Leader-only jobs start synchronously at publication. `wait_phase` and the caches task's readiness poll have
 no inner deadline; they end on readiness, child failure, epoch cancellation, or shutdown. The former
 hard-coded 15 s phase constants and 30 s readiness poll fired before this knob and made it impossible to
 start a large or slow cluster (ctrl-center-02).
@@ -394,10 +394,10 @@ the existing workqueue delay scheduler.
 
 - **Leader-only** (`start_event_watchers`): the leadership watcher cancels the token **first**, then sends
   `LeadershipLost` — so the caches task's tail is stopped even while the event loop is still busy handling
-  other turns. `run_caches_ready`'s tail races `select!` against `cancel.cancelled()`, and re-checks
-  `cancel.is_cancelled()` as a synchronous, no-await checkpoint immediately before `start_leader_jobs`: a
-  cancelled tail neither starts leader jobs nor sends `CachesReady` — it just returns. This is what prevents
-  a replica from reporting ready with all leader jobs dead.
+  other turns. The cache watcher registers watch objects and finishes revalidations before
+  sending `CachesReady`. The event loop checks the term token when publishing, then
+  opens registration and starts leader jobs under the generation's publication lock.
+  A retired generation rejects a queued readiness event.
 - **All-serve** (`start_event_watchers_all_serve`): **cleanup-only** cancellation. The bidirectional
   leadership watcher there does **not** touch the token — `LeadershipLost` is a routine, non-fatal event in
   this mode (the loop just stops leader services and keeps serving gRPC). A `CancellationToken` is not

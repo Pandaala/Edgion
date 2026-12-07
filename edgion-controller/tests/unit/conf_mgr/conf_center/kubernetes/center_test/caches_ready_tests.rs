@@ -62,15 +62,16 @@ async fn all_serve_shutdown_during_bootstrap_or_backoff_stops_without_restart() 
         });
         // Epoch drain permits the existing five-second forced-abort grace.
         let timeout = Duration::from_secs(if fail_preflight { 1 } else { 8 });
+        let launch = |tx| center.start_event_watchers_all_serve(&client, &shutdown, &leader, tx);
         tokio::time::timeout(timeout, async {
             if outer_lifecycle {
                 center
-                    .run_all_serve_lifecycle(&client, &leader, &shutdown)
+                    .run_all_serve_lifecycle(&client, &leader, &shutdown, launch)
                     .await
                     .unwrap();
             } else {
                 assert!(matches!(
-                    center.run_serving_flow(&client, &leader, &shutdown).await,
+                    center.run_serving_flow(&client, &leader, &shutdown, launch).await,
                     ServingFlowExit::Shutdown
                 ));
             }
@@ -82,7 +83,7 @@ async fn all_serve_shutdown_during_bootstrap_or_backoff_stops_without_restart() 
             .await
             .unwrap()
             .unwrap();
-        assert!(center.config_sync_server.read().is_none());
+        assert!(center.config_sync_server().is_none());
         assert!(center.runtime.processor_registry.all_watch_objs(&[]).is_empty());
     }
 }
@@ -90,8 +91,8 @@ async fn all_serve_shutdown_during_bootstrap_or_backoff_stops_without_restart() 
 #[tokio::test]
 async fn all_serve_shutdown_arriving_during_drain_overrides_failure() {
     let center = super::leadership_signal_tests::unconnected_center();
-    center.set_config_sync_server(Some(Arc::new(ConfigSyncServer::new())));
-    let watchers = WatcherSet::new(CancellationToken::new());
+    let watchers = center.begin_resource_epoch();
+    assert!(center.publish_epoch(Arc::new(ConfigSyncServer::new()), &watchers, || {}));
     let shutdown = ShutdownHandle::new();
     let cancel = watchers.cancel_token();
     watchers.tracker.spawn({
@@ -114,7 +115,7 @@ async fn all_serve_shutdown_arriving_during_drain_overrides_failure() {
             .await,
         ServingFlowExit::Shutdown
     ));
-    assert!(center.config_sync_server.read().is_none());
+    assert!(center.config_sync_server().is_none());
 }
 
 #[tokio::test]
@@ -129,9 +130,6 @@ async fn no_processor_kinds_still_wait_for_namespace_and_phase_completion() {
         Vec::new(),
         Vec::new(),
         tx,
-        None,
-        None,
-        Vec::new(),
         cancel.clone(),
         phase_rx,
     ));
@@ -141,9 +139,8 @@ async fn no_processor_kinds_still_wait_for_namespace_and_phase_completion() {
     phase_tx.send_replace(true);
     assert!(matches!(rx.recv().await, Some(LifecycleEvent::CachesReady)));
     task.await.unwrap();
-    // The Controller DNS resolver's readiness gate depends on this mark in
-    // Kubernetes mode as well as FS/etcd.
-    assert!(runtime.processor_registry.is_registration_complete());
+    // Only successful publication opens the registration gate.
+    assert!(!runtime.processor_registry.is_registration_complete());
 }
 
 #[tokio::test]
@@ -207,9 +204,6 @@ async fn pre_cancelled_token_suppresses_caches_ready() {
         Vec::new(),
         Vec::new(),
         tx,
-        None,
-        None,
-        Vec::new(),
         cancel,
         watch::channel(true).1,
     )
@@ -235,9 +229,6 @@ async fn caches_ready_poll_has_no_inner_deadline_and_stops_on_cancel() {
         vec!["Gateway"],
         Vec::new(),
         tx,
-        None,
-        None,
-        Vec::new(),
         cancel.clone(),
         watch::channel(true).1,
     ));

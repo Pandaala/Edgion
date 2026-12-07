@@ -36,6 +36,7 @@
 mod center;
 pub mod config;
 mod controller;
+mod epoch;
 mod leader_election;
 mod namespace;
 mod resource_controller;

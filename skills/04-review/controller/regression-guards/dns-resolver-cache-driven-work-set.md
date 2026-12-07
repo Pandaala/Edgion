@@ -71,8 +71,8 @@ synthetic slices remain without targets (a panic restart after the last target l
 must still withdraw them); `ControllerRuntime::reset` aborts it and clears targets and
 synthetic slices. The loop waits for `ProcessorRegistry::is_registration_complete() &&
 is_all_ready()` before its first pass; FS/etcd set the mark in
-`spawn_all_controllers` and Kubernetes at the tail of `run_caches_ready` (before
-`CachesReady`, never on a cancelled/demoted iteration). Without the Kubernetes mark the
+`spawn_all_controllers` and Kubernetes inside successful `publish_epoch` (after
+cache revalidation, before admitting the first RPC). Without the Kubernetes mark the
 resolver never runs in Kubernetes mode. It is not a leader job: slices are
 per-process memory, so every process that runs the resource pipeline (Kubernetes
 all-serve followers, file-system and etcd centers) resolves for itself.

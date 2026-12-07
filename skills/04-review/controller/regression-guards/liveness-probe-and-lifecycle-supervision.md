@@ -167,6 +167,18 @@ unhealthy generation stayed parked until external shutdown; the recovery
 contract supersedes that assertion and preserves its drain-before-reset checks.
 See the [resource task recovery spec](../../../01-architecture/01-controller/03-config-center/03-resource-task-recovery-spec.md).
 
+In Kubernetes, ctrl-recovery-02 exposed an earlier drain inside the required-task
+supervisor. Withdrawing in outer cleanup alone allowed a failed generation to
+serve or first publish during sibling cleanup, and credited drain time to its
+failure budget. Both HA modes now serialize publication and retirement in one
+`ResourceEpoch`. The required-child join retires it before cancelling siblings.
+Queued readiness and all-serve promotion cannot start jobs for a retired epoch.
+The leader-only demotion token remains independent of task failure. The
+`required_exit_retires_publication_before_sibling_drain_in_both_modes` regression
+holds sibling cleanup while checking readiness, ConfigSync RPC admission, late
+publication, and the 299/300-second stability boundary. Recheck these cases if
+task supervision, publication, or RPC admission changes.
+
 For FileSystem and etcd, ctrl-recovery-01 exposed a process-boundary error:
 returning success after requesting shutdown on the eleventh consecutive failure
 left the standalone systemd unit stopped under `Restart=on-failure`. The local
@@ -244,9 +256,9 @@ historical test results elsewhere on this page are not reruns.
   `false` while still unconditionally sending `CachesReady` produces the exact bug this
   fix closes (a replica reports ready with all leader jobs dead). The real fix is the
   leadership-epoch `CancellationToken`: the leadership watcher cancels it *first*, then
-  sends `LeadershipLost`, and the caches task re-checks the token immediately before
-  `start_leader_jobs` and returns early (neither starting jobs nor sending `CachesReady`)
-  if cancelled.
+  sends `LeadershipLost`. The caches task checks cancellation before sending
+  `CachesReady`. On receipt, `publish_epoch` checks the token again under the
+  generation publication lock before opening registration and starting leader jobs.
 - **`catch_unwind` in the callee** — the panic surface is inside the spawned watcher/leader-
   job tasks, unreachable from a caller-side `catch_unwind`; `JoinHandle`/`JoinSet`
   observation at the task boundary is the correct layer, and it also has to coexist with

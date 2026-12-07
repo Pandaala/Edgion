@@ -84,7 +84,7 @@ conf_center:
 |----------|---------------|-------------|
 | K8s watchers start time | Leader only | All replicas (immediately) |
 | gRPC availability | After the Leader is ready | After any replica is ready |
-| `set_config_sync_server(Some)` | Leader + CachesReady | CachesReady (any replica) |
+| `publish_epoch` | Leader + CachesReady | CachesReady (any replica) |
 | Status writeback to K8s | Leader (`leader_handle` guard) | Leader (`leader_handle` guard) |
 | Leader-only services (ACME, conf-sync CA rotation, status reconciliation) | Leader (implicit; main flow starts only on leader) | Leader (explicit `start_leader_services()`) |
 | Federation client (`center.enabled`) | Leader | Leader — a follower keeps serving reads but does **not** federate |

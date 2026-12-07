@@ -9,19 +9,20 @@
 //! KubernetesCenter
 //! ├── writer: KubernetesStorage (CenterApi delegate)
 //! ├── config: KubernetesConfig
-//! ├── config_sync_server: RwLock<Option<Arc<ConfigSyncServer>>>
+//! ├── current resource generation and its publication state
 //! ├── shutdown_handle: Mutex<Option<ShutdownHandle>>
 //! └── client: kube::Client
 //! ```
 
 use super::config::{HaMode, KubernetesConfig};
 use super::controller::{ControllerExitReason, KubernetesController};
+use super::epoch::ResourceEpoch;
 use super::leader_election::{LeaderElection, LeaderElectionConfig as InternalLeaderElectionConfig, LeaderHandle};
 use super::storage::KubernetesStorage;
 use super::version_detection::{
     preflight_check_gateway_api_crds, validate_no_watch_kinds, LegacyRouteVersion, LEGACY_SOURCE_KINDS,
 };
-use crate::conf_mgr::conf_center::recovery::{ran_stably, FailureAction, FailureBudget};
+use crate::conf_mgr::conf_center::recovery::{FailureAction, FailureBudget};
 use crate::conf_mgr::conf_center::traits::{
     impl_center_api_delegate, CenterApi, CenterLifeCycle, ConfWriterError, ListOptions, ListResult, ResourceKey,
 };
@@ -36,11 +37,13 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+
+type StartedWatchers = (WatcherSet, Arc<ConfigSyncServer>);
 
 /// Exit reason from main flow
 enum MainFlowExit {
@@ -95,6 +98,7 @@ enum LoopTurn {
 /// Supervised set of watcher tasks for one event-loop iteration, plus the
 /// iteration's leadership-epoch cancellation token.
 struct WatcherSet {
+    epoch: Arc<ResourceEpoch>,
     set: JoinSet<&'static str>,
     names: HashMap<tokio::task::Id, &'static str>,
     cancel: CancellationToken,
@@ -104,6 +108,7 @@ struct WatcherSet {
 impl WatcherSet {
     fn new(cancel: CancellationToken) -> Self {
         Self {
+            epoch: Arc::default(),
             set: JoinSet::new(),
             names: HashMap::new(),
             cancel,
@@ -203,10 +208,7 @@ pub struct KubernetesCenter {
     config: KubernetesConfig,
     /// Writer for CRUD operations (delegate)
     writer: KubernetesStorage,
-    /// ConfigSyncServer instance for gRPC list/watch
-    /// None: Not ready (startup, restart, leadership loss)
-    /// Some: Ready to serve requests
-    config_sync_server: RwLock<Option<Arc<ConfigSyncServer>>>,
+    epoch: RwLock<Arc<ResourceEpoch>>,
     /// Captured by conf_sync streams in leader-only mode.
     term_token_slot: Arc<ArcSwap<CancellationToken>>,
     /// Shutdown handle for stopping sync tasks
@@ -251,7 +253,7 @@ impl KubernetesCenter {
             controller_name,
             config,
             writer,
-            config_sync_server: RwLock::new(None),
+            epoch: RwLock::default(),
             term_token_slot: Arc::new(ArcSwap::from_pointee(CancellationToken::new())),
             shutdown_handle: Mutex::new(None),
             runtime,
@@ -266,35 +268,29 @@ impl KubernetesCenter {
 
     // ==================== Helper Methods ====================
 
-    /// Set the ConfigSyncServer (Some = ready, None = not ready)
+    fn begin_resource_epoch(&self) -> WatcherSet {
+        let watchers = WatcherSet::new(CancellationToken::new());
+        *self.epoch.write() = watchers.epoch.clone();
+        watchers
+    }
+
     async fn stop_resource_epoch(&self, watchers: WatcherSet) {
-        // Withdraw publication before a possibly unbounded descendant drain.
-        self.set_config_sync_server(None);
+        watchers.epoch.retire();
         watchers.abort_and_wait().await;
     }
 
-    fn set_config_sync_server(&self, server: Option<Arc<ConfigSyncServer>>) {
-        let mut sync_server = self.config_sync_server.write();
-        let was_ready = sync_server.is_some();
-        let is_ready = server.is_some();
-        *sync_server = server;
-
-        if was_ready != is_ready {
-            tracing::info!(
-                component = "kubernetes_center",
-                event = "config_sync_server_state_changed",
-                was_ready = was_ready,
-                is_ready = is_ready,
-                "ConfigSyncServer state changed"
-            );
-        }
-    }
-
-    fn publish_leader_epoch(&self, server: Arc<ConfigSyncServer>, watchers: &WatcherSet) {
-        // The previous provider has been withdrawn. Install this epoch's token
-        // before the new provider becomes visible to RPC admission.
-        self.term_token_slot.store(Arc::new(watchers.cancel_token()));
-        self.set_config_sync_server(Some(server));
+    fn publish_epoch(&self, server: Arc<ConfigSyncServer>, watchers: &WatcherSet, on_ready: impl FnOnce()) -> bool {
+        watchers.epoch.publish(server, || {
+            if watchers.cancel.is_cancelled() {
+                return false;
+            }
+            if self.config.ha_mode() == HaMode::LeaderOnly {
+                self.term_token_slot.store(Arc::new(watchers.cancel_token()));
+            }
+            self.runtime.processor_registry.mark_registration_complete();
+            on_ready();
+            true
+        })
     }
 
     /// Store shutdown handle for lifecycle management
@@ -389,19 +385,23 @@ impl KubernetesCenter {
     /// 1. Start all event watcher tasks (controller, caches, leadership)
     /// 2. Process events in a simple match loop
     /// 3. Handle retry logic for terminal resource-epoch errors
-    async fn run_main_flow(
+    async fn run_main_flow<F>(
         &self,
         client: &Client,
         leader_handle: &LeaderHandle,
         shutdown_handle: &ShutdownHandle,
-    ) -> MainFlowExit {
+        launch: impl Fn(mpsc::Sender<LifecycleEvent>) -> F,
+    ) -> MainFlowExit
+    where
+        F: std::future::Future<Output = Result<StartedWatchers>>,
+    {
         let mut budget = FailureBudget::new();
         let deadline_budget = Duration::from_secs(self.config.cache_ready_deadline_secs);
 
         loop {
             // Check if still leader before starting iteration
             if !leader_handle.is_leader() {
-                self.set_config_sync_server(None);
+                self.epoch.read().retire();
                 return MainFlowExit::LostLeadership;
             }
 
@@ -418,11 +418,7 @@ impl KubernetesCenter {
             // preflight_check_gateway_api_crds is awaited before any task
             // spawns, and without this wrap a hung preflight would be bounded
             // only by the kube client's own request timeout.
-            let started = tokio::time::timeout(
-                deadline_budget,
-                self.start_event_watchers(client, shutdown_handle, leader_handle, event_tx),
-            )
-            .await;
+            let started = tokio::time::timeout(deadline_budget, launch(event_tx)).await;
             let (mut watchers, config_sync_server) = match started {
                 Ok(Ok(result)) => result,
                 Ok(Err(e)) => {
@@ -469,7 +465,6 @@ impl KubernetesCenter {
             };
 
             let mut caches_ready = false;
-            let mut ready_since: Option<Instant> = None;
             let mut deadline = Box::pin(tokio::time::sleep(deadline_budget));
 
             // Supervised event loop: events / watcher joins / pre-ready deadline.
@@ -478,9 +473,17 @@ impl KubernetesCenter {
                 match turn {
                     LoopTurn::Event(event) => match event {
                         LifecycleEvent::CachesReady => {
+                            if !self.publish_epoch(config_sync_server.clone(), &watchers, || {
+                                Self::start_leader_jobs(
+                                    client,
+                                    &self.config.watch_namespaces,
+                                    self.runtime.clone(),
+                                    leader_handle.clone(),
+                                );
+                            }) {
+                                continue;
+                            }
                             caches_ready = true;
-                            ready_since = Some(Instant::now());
-                            self.publish_leader_epoch(config_sync_server.clone(), &watchers);
                             tracing::info!(
                                 component = "kubernetes_center",
                                 mode = "kubernetes",
@@ -540,7 +543,7 @@ impl KubernetesCenter {
 
             // Epoch cancellation can finish the controller before LeadershipLost
             // reaches this channel. Process shutdown and leadership are authoritative.
-            let ran_stably = ran_stably(ready_since, Instant::now());
+            let ran_stably = watchers.epoch.retire();
             let exit_reason = classify_leader_only_exit(
                 exit_reason,
                 shutdown_handle.is_shutdown(),
@@ -612,7 +615,7 @@ impl KubernetesCenter {
         shutdown_handle: &ShutdownHandle,
         leader_handle: &LeaderHandle,
         event_tx: mpsc::Sender<LifecycleEvent>,
-    ) -> Result<(WatcherSet, Arc<ConfigSyncServer>)> {
+    ) -> Result<StartedWatchers> {
         // 1. Validate and preflight check Gateway API CRDs
         validate_no_watch_kinds(&self.config.no_watch_kinds);
         let no_watch_kinds: std::collections::HashSet<String> = self.config.no_watch_kinds.iter().cloned().collect();
@@ -663,10 +666,14 @@ impl KubernetesCenter {
             .with_leader_handle(leader_handle.clone());
         let expected_processor_kinds = controller.all_processor_kinds();
 
-        let mut watchers = WatcherSet::new(CancellationToken::new());
+        let mut watchers = self.begin_resource_epoch();
         let (phases_ready_tx, phases_ready) = watch::channel(false);
         let controller = controller
-            .with_epoch(watchers.cancel_token(), watchers.tracker.clone())
+            .with_epoch(
+                watchers.cancel_token(),
+                watchers.tracker.clone(),
+                watchers.epoch.clone(),
+            )
             .with_phases_ready(phases_ready_tx);
 
         // 4. Controller task
@@ -689,7 +696,7 @@ impl KubernetesCenter {
             let _ = tx.send(LifecycleEvent::ControllerExit(reason)).await;
         });
 
-        // 5. Caches-ready watcher (starts leader jobs on ready — leader-only mode)
+        // 5. Caches-ready watcher
         let no_sync_kinds = crate::config::get_no_sync_kinds();
         watchers.spawn(
             "caches",
@@ -699,9 +706,6 @@ impl KubernetesCenter {
                 expected_processor_kinds,
                 no_sync_kinds,
                 event_tx.clone(),
-                Some(client.clone()), // start ACME when ready
-                Some(leader_handle.clone()),
-                self.config.watch_namespaces.clone(),
                 watchers.cancel_token(),
                 phases_ready,
             ),
@@ -758,7 +762,11 @@ impl KubernetesCenter {
                 "Acquired leadership, entering main flow"
             );
 
-            let exit_reason = self.run_main_flow(client, leader_handle, shutdown_handle).await;
+            let exit_reason = self
+                .run_main_flow(client, leader_handle, shutdown_handle, |tx| {
+                    self.start_event_watchers(client, shutdown_handle, leader_handle, tx)
+                })
+                .await;
 
             match exit_reason {
                 MainFlowExit::Shutdown => {
@@ -787,23 +795,14 @@ impl KubernetesCenter {
 
     /// Caches-ready watcher body (spawned into the iteration's `WatcherSet`).
     ///
-    /// Polls until all expected processor kinds are registered and synced, then
-    /// runs the tail: WatchObj registration → cross-namespace revalidations →
-    /// (leader-only) leader-job start → `CachesReady`. The `cancel` token is the
-    /// leadership-epoch guard: a demoted replica's tail is stopped instead of
-    /// racing, and a cancelled task sends NEITHER CachesReady NOR starts jobs —
-    /// suppressing both together is what prevents the "reports ready with all
-    /// leader jobs dead" state (see the wedge-recovery design spec).
-    #[allow(clippy::too_many_arguments)]
+    /// Register watch objects and run revalidations before notifying the event loop.
+    /// Publication rechecks the generation and owns all readiness side effects.
     async fn run_caches_ready(
         css: Arc<ConfigSyncServer>,
         runtime: Arc<ControllerRuntime>,
         expected_processor_kinds: Vec<&'static str>,
         no_sync_kinds: Vec<String>,
         tx: mpsc::Sender<LifecycleEvent>,
-        acme_client: Option<Client>,
-        leader_handle: Option<LeaderHandle>,
-        watch_namespaces: Vec<String>,
         cancel: CancellationToken,
         mut phases_ready: watch::Receiver<bool>,
     ) {
@@ -869,19 +868,8 @@ impl KubernetesCenter {
             _ = tail => {}
         }
 
-        // Hard checkpoint: after demotion, neither start jobs nor report
-        // ready. From here to the send there is no await before the job
-        // start, so a cancel can no longer interleave between the check
-        // and the (synchronous) start_leader_jobs.
         if cancel.is_cancelled() {
             return;
-        }
-        // Every expected processor is registered and ready: the Kubernetes
-        // equivalent of the FS/etcd `spawn_all_controllers` mark. In-process
-        // sources that requeue keys (the Controller DNS resolver) wait on it.
-        registry.mark_registration_complete();
-        if let (Some(client), Some(leader_handle)) = (acme_client, leader_handle) {
-            Self::start_leader_jobs(&client, &watch_namespaces, runtime, leader_handle);
         }
         let _ = tx.send(LifecycleEvent::CachesReady).await;
     }
@@ -890,19 +878,25 @@ impl KubernetesCenter {
 
     /// All-serve lifecycle: all replicas run watchers + gRPC.
     /// Leader-only services (status writes, ACME) start/stop dynamically.
-    async fn run_all_serve_lifecycle(
+    async fn run_all_serve_lifecycle<F>(
         &self,
         client: &Client,
         leader_handle: &LeaderHandle,
         shutdown_handle: &ShutdownHandle,
-    ) -> Result<()> {
+        launch: impl Fn(mpsc::Sender<LifecycleEvent>) -> F,
+    ) -> Result<()>
+    where
+        F: std::future::Future<Output = Result<StartedWatchers>>,
+    {
         let mut budget = FailureBudget::new();
         let mut shutdown_signal = shutdown_handle.signal();
         loop {
             if shutdown_handle.is_shutdown() {
                 return Ok(());
             }
-            let exit = self.run_serving_flow(client, leader_handle, shutdown_handle).await;
+            let exit = self
+                .run_serving_flow(client, leader_handle, shutdown_handle, &launch)
+                .await;
             match exit {
                 ServingFlowExit::Shutdown => return Ok(()),
                 ServingFlowExit::Benign => {
@@ -942,12 +936,16 @@ impl KubernetesCenter {
     /// Core event loop for all-serve mode.
     /// All replicas start watchers immediately (no wait_until_leader).
     /// Leader services start/stop dynamically based on leadership state.
-    async fn run_serving_flow(
+    async fn run_serving_flow<F>(
         &self,
         client: &Client,
         leader_handle: &LeaderHandle,
         shutdown_handle: &ShutdownHandle,
-    ) -> ServingFlowExit {
+        launch: impl Fn(mpsc::Sender<LifecycleEvent>) -> F,
+    ) -> ServingFlowExit
+    where
+        F: std::future::Future<Output = Result<StartedWatchers>>,
+    {
         let deadline_budget = Duration::from_secs(self.config.cache_ready_deadline_secs);
         let (event_tx, mut event_rx) = mpsc::channel::<LifecycleEvent>(32);
 
@@ -955,11 +953,7 @@ impl KubernetesCenter {
         // preflight_check_gateway_api_crds is awaited before any task spawns,
         // and without this wrap a hung preflight would be bounded only by the
         // kube client's own request timeout.
-        let started = tokio::time::timeout(
-            deadline_budget,
-            self.start_event_watchers_all_serve(client, shutdown_handle, leader_handle, event_tx),
-        )
-        .await;
+        let started = tokio::time::timeout(deadline_budget, launch(event_tx)).await;
         let (mut watchers, config_sync_server) = match started {
             Ok(Ok(result)) => result,
             Ok(Err(e)) => {
@@ -981,7 +975,6 @@ impl KubernetesCenter {
         };
 
         let mut caches_ready = false;
-        let mut ready_since: Option<Instant> = None;
         let mut leader_services_running = false;
         let mut deadline = Box::pin(tokio::time::sleep(deadline_budget));
 
@@ -991,9 +984,10 @@ impl KubernetesCenter {
             match turn {
                 LoopTurn::Event(event) => match event {
                     LifecycleEvent::CachesReady => {
+                        if !self.publish_epoch(config_sync_server.clone(), &watchers, || {}) {
+                            continue;
+                        }
                         caches_ready = true;
-                        ready_since = Some(Instant::now());
-                        self.set_config_sync_server(Some(config_sync_server.clone()));
                         tracing::info!(
                             component = "kubernetes_center",
                             ha_mode = "all-serve",
@@ -1001,8 +995,8 @@ impl KubernetesCenter {
                         );
 
                         if leader_handle.is_leader() && !leader_services_running {
-                            self.start_leader_services(client, leader_handle).await;
-                            leader_services_running = true;
+                            leader_services_running =
+                                self.start_leader_services(client, leader_handle, &watchers.epoch).await;
                         }
                     }
                     LifecycleEvent::LeadershipAcquired => {
@@ -1012,8 +1006,8 @@ impl KubernetesCenter {
                             "Leadership acquired"
                         );
                         if caches_ready && !leader_services_running {
-                            self.start_leader_services(client, leader_handle).await;
-                            leader_services_running = true;
+                            leader_services_running =
+                                self.start_leader_services(client, leader_handle, &watchers.epoch).await;
                         }
                     }
                     LifecycleEvent::LeadershipLost => {
@@ -1065,7 +1059,7 @@ impl KubernetesCenter {
             }
         };
 
-        let ran_stably = ran_stably(ready_since, Instant::now());
+        let ran_stably = watchers.epoch.retire();
         self.finish_serving_flow(
             watchers,
             leader_services_running,
@@ -1116,7 +1110,7 @@ impl KubernetesCenter {
         shutdown_handle: &ShutdownHandle,
         leader_handle: &LeaderHandle,
         event_tx: mpsc::Sender<LifecycleEvent>,
-    ) -> Result<(WatcherSet, Arc<ConfigSyncServer>)> {
+    ) -> Result<StartedWatchers> {
         // 1. Validate and preflight check Gateway API CRDs
         validate_no_watch_kinds(&self.config.no_watch_kinds);
         let no_watch_kinds: std::collections::HashSet<String> = self.config.no_watch_kinds.iter().cloned().collect();
@@ -1167,10 +1161,14 @@ impl KubernetesCenter {
             .with_leader_handle(leader_handle.clone());
         let expected_processor_kinds = controller.all_processor_kinds();
 
-        let mut watchers = WatcherSet::new(CancellationToken::new());
+        let mut watchers = self.begin_resource_epoch();
         let (phases_ready_tx, phases_ready) = watch::channel(false);
         let controller = controller
-            .with_epoch(watchers.cancel_token(), watchers.tracker.clone())
+            .with_epoch(
+                watchers.cancel_token(),
+                watchers.tracker.clone(),
+                watchers.epoch.clone(),
+            )
             .with_phases_ready(phases_ready_tx);
 
         // 4. Controller task
@@ -1205,9 +1203,6 @@ impl KubernetesCenter {
                 expected_processor_kinds,
                 no_sync_kinds,
                 event_tx.clone(),
-                None, // ACME starts via start_leader_services
-                None,
-                self.config.watch_namespaces.clone(),
                 watchers.cancel_token(),
                 phases_ready,
             ),
@@ -1284,21 +1279,31 @@ impl KubernetesCenter {
     /// Start leader-only services (ACME + status reconciliation)
     ///
     /// The `requeue_all` below has no counterpart on the leader-only path
-    /// (`run_caches_ready`) by design: all-serve runs the controllers on
+    /// by design: all-serve runs the controllers on
     /// followers too (status writes gated on leadership), so a newly promoted
     /// replica has warm caches and needs a forced reconcile to write the statuses
     /// it previously dropped. Leader-only starts controllers only after winning,
     /// and `runtime.reset()` clears the registry on every exit, so every key is
     /// reconciled from scratch as leader anyway.
-    async fn start_leader_services(&self, client: &Client, leader_handle: &LeaderHandle) {
-        tracing::info!(component = "kubernetes_center", "Starting leader-only services");
-        Self::start_leader_jobs(
-            client,
-            &self.config.watch_namespaces,
-            self.runtime.clone(),
-            leader_handle.clone(),
-        );
+    async fn start_leader_services(
+        &self,
+        client: &Client,
+        leader_handle: &LeaderHandle,
+        epoch: &ResourceEpoch,
+    ) -> bool {
+        if !epoch.while_serving(|| {
+            tracing::info!(component = "kubernetes_center", "Starting leader-only services");
+            Self::start_leader_jobs(
+                client,
+                &self.config.watch_namespaces,
+                self.runtime.clone(),
+                leader_handle.clone(),
+            );
+        }) {
+            return false;
+        }
         self.runtime.processor_registry.requeue_all().await;
+        true
     }
 
     /// Stop leader-only services
@@ -1374,8 +1379,10 @@ impl CenterLifeCycle for KubernetesCenter {
                     .await
             }
             HaMode::AllServe => {
-                self.run_all_serve_lifecycle(&client, &leader_handle, &shutdown_handle)
-                    .await
+                self.run_all_serve_lifecycle(&client, &leader_handle, &shutdown_handle, |tx| {
+                    self.start_event_watchers_all_serve(&client, &shutdown_handle, &leader_handle, tx)
+                })
+                .await
             }
         }
     }
@@ -1387,11 +1394,10 @@ impl CenterLifeCycle for KubernetesCenter {
 
     /// Get the ConfigSyncServer (may be None if not ready)
     fn config_sync_server(&self) -> Option<Arc<ConfigSyncServer>> {
-        self.config_sync_server
+        self.epoch
             .read()
-            .as_ref()
+            .server()
             .filter(|_| !self.term_token_slot.load().is_cancelled())
-            .cloned()
     }
 
     fn term_token_slot(&self) -> Option<Arc<ArcSwap<CancellationToken>>> {
@@ -1429,6 +1435,10 @@ mod caches_ready_tests;
 #[cfg(test)]
 #[path = "../../../../tests/unit/conf_mgr/conf_center/kubernetes/center_test/failure_budget_tests.rs"]
 mod failure_budget_tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/conf_mgr/conf_center/kubernetes/center_test/recovery_loop_tests.rs"]
+mod recovery_loop_tests;
 
 #[cfg(test)]
 #[path = "../../../../tests/unit/conf_mgr/conf_center/kubernetes/center_test/loop_turn_tests.rs"]
