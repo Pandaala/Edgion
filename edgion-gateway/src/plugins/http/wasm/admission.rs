@@ -181,6 +181,17 @@ pub(super) fn try_prepare() -> Result<Arc<OwnedSemaphorePermit>, String> {
         .map_err(|_| "wasm preparation capacity exhausted".to_string())
 }
 
+/// Only the single claimed background preload for a live runtime may wait here.
+pub(super) async fn wait_to_prepare() -> Result<Arc<OwnedSemaphorePermit>, String> {
+    global()
+        .preparations
+        .clone()
+        .acquire_owned()
+        .await
+        .map(Arc::new)
+        .map_err(|_| "wasm preparation capacity closed".to_string())
+}
+
 /// Retained after Store destruction when pooled; released at checkout when the
 /// instance becomes active. No extra heap allocation is needed for each return.
 pub(super) struct IdleReservation {

@@ -13,6 +13,22 @@ and the atomic preload claim are checked before copying task inputs or spawning
 work. Warm access reads the private atomic publication directly; no global map
 lookup or runtime key is needed.
 
+For `gw-ext3-03`, a claimed background preload releases the slot state mutex
+before waiting for preparation capacity. It also releases an unused permit
+before joining a competing load. The task is cancelled on runtime retirement.
+Request loads only try a permit. A preparation refusal and process-instance
+refusal during warmup leave the runtime retryable. A check before source I/O
+avoids repeated fetches during sustained instance saturation. Warmup still
+acquires the instance permit to handle races. Source, compile and guest
+initialization errors still set the retry deadline. Check same-runtime recovery
+with `all_source_preparation_rejects_before_fetch_when_full` and
+`actual_instance_admission_includes_idle_and_releases_failed_initialization`
+when changing load admission or the preload claim.
+
+Local verification on 2026-12-07 passed all 72 VM manager tests, including
+background publication after saturation, recovery after a failed URL fetch
+with one slot available, and the race for the last warm instance permit.
+
 URL artifact fetch now validates the actual bound Wasm entry before request-stage
 cache admission, private runtime creation, and preload. The canonical
 local TLS proof and one captured global snapshot prepare an immutable HTTP
@@ -63,8 +79,8 @@ response-only bindings await module loading once at final upstream headers;
 body chunks do not perform cache lookups or schedule preload.
 
 Configuration convergence does not await all private Wasm module loads. The
-process preparation limit can reject a best-effort preload; that failure uses
-the existing 30-second negative cache. A synchronous response-header miss
+process preparation limit formerly rejected a best-effort preload and that failure used
+the 30-second negative cache. A synchronous response-header miss
 schedules a later preload but still applies its configured failure mode to the
 current response. This is observable even when the request-stage callout and
 upstream response both succeeded.

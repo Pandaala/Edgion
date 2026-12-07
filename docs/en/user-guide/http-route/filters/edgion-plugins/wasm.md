@@ -489,7 +489,7 @@ Each configured Wasm entry owns its loaded module, instance pool, shared data, a
 - **Automatic cleanup.** Releasing the last plugin owner cancels preload, refresh, and tick work and drops its published module. Outstanding leases may retain the old module until they finish. There is no global runtime registry or 60-second module eviction grace; `edgion_wasm_module_released_total` counts released loaded generations.
 - **Reload tradeoff.** Rebuilds may recompile and reset shared data. Only the process-wide engine and bounded OCI artifact-byte cache remain shared. Old and new generations may briefly overlap; state continuity across configuration replacement is not guaranteed.
 - **File replacement.** Overwriting a `.wasm` file takes effect when the owning plugin is rebuilt and loads the file again. A bare overwrite does not replace an already-loaded runtime.
-- **Preload and refresh.** Eager initialization starts configured ticks before the first request. Cold failures are negative-cached. OCI `Always` refresh keeps the last successful generation on failure; successful replacement cancels the old tick and starts the new generation.
+- **Preload and refresh.** Background preload waits for preparation capacity without delaying gateway startup and can start configured ticks before the first request. Source, compilation and guest initialization failures are cached for 30 seconds. Preparation or process instance capacity refusals allow an immediate retry. OCI `Always` refresh keeps the last successful generation on failure; successful replacement cancels the old tick and starts the new generation.
 - **Capacity.** Each request-stage execution holds an exclusive VM until request cleanup, including while streaming a response. All plugins and module generations share `gateway.wasm_limits.max_instances` (default 128), which counts active, idle, and dedicated timer VMs. One busy plugin can consume all available slots. When a new instance cannot be admitted, acquisition fails immediately and the configured failure policy applies.
 
 ## Metrics
@@ -498,7 +498,7 @@ Source-scoped metrics carry a `module` label; `edgion_wasm_modules_loaded` is pr
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `edgion_wasm_module_load_total` | counter | `result=ok\|error` | Load attempts (negative-cache hits not counted) |
+| `edgion_wasm_module_load_total` | counter | `result=ok\|error` | `ok` counts module publications. `error` counts cold-load module failures and failed OCI replacement loads. Cold-load preparation or instance capacity refusals, negative-cache hits, and OCI digest checks are excluded. |
 | `edgion_wasm_module_compile_duration_ms` | histogram | | `Module::new` wall time |
 | `edgion_wasm_module_released_total` | counter | | Loaded runtime generations released after their last holder exits |
 | `edgion_wasm_instance_instantiate_total` | counter | | Fresh instantiations (pool misses) |
@@ -679,7 +679,9 @@ returns the normal Wasm failure result; failed initialization or exhausted
 instance/preparation capacity follows existing load/admission failure and
 `failOpen` policy. `failOpen: true` may bypass an optional plugin, but never
 bypasses a resource limit. Use `failOpen: false` for mandatory enforcement.
-Admission never creates an unbounded waiter queue.
+Only one background preload per configured runtime can wait for preparation
+capacity. Removing the runtime cancels its preload. Requests never enqueue a
+preparation permit waiter. Slow downloads occupy capacity until they finish.
 
 All source types share preparation capacity before config decoding, fetching and
 compilation. Blocking work and undelivered results retain their slot after caller

@@ -61,6 +61,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwapOption;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
+use tokio::sync::OwnedSemaphorePermit;
 use wasmtime::{
     Config, Engine, InstanceAllocationStrategy, InstancePre, Linker, Module, PoolingAllocationConfig, Store,
 };
@@ -259,6 +260,20 @@ enum LoadState {
     Failed {
         error: String,
     },
+}
+
+#[derive(Debug, thiserror::Error)]
+enum LoadError {
+    #[error("wasm process instance limit reached")]
+    InstanceCapacity,
+    #[error("{0}")]
+    Module(String),
+}
+
+impl From<String> for LoadError {
+    fn from(error: String) -> Self {
+        Self::Module(error)
+    }
 }
 
 /// Digest bookkeeping for a loaded OCI-sourced module.
@@ -483,7 +498,7 @@ impl WasmRuntime {
     }
 
     pub async fn get_or_load(&self) -> Result<Arc<ModuleEntry>, String> {
-        self.state.get_or_load_with_linker(add_production_host_abi).await
+        self.state.get_or_load_with_linker(add_production_host_abi, None).await
     }
 
     #[cfg(test)]
@@ -491,7 +506,7 @@ impl WasmRuntime {
     where
         F: FnOnce(&mut Linker<HostState>) -> Result<(), String> + Send,
     {
-        self.state.get_or_load_with_linker(add_host_abi).await
+        self.state.get_or_load_with_linker(add_host_abi, None).await
     }
 }
 
@@ -515,14 +530,20 @@ impl RuntimeState {
         // Only the winner clones task inputs; response misses stay allocation-free.
         let state = self.clone();
         self.tasks.spawn(PRELOAD_TASK, async move {
-            let _claim = claim;
-            if let Err(error) = state.get_or_load_with_linker(add_production_host_abi).await {
+            if let Err(error) = state
+                .get_or_load_with_linker(add_production_host_abi, Some(&claim))
+                .await
+            {
                 tracing::warn!(error = %error, "wasm module preload failed");
             }
         });
     }
 
-    async fn get_or_load_with_linker<F>(self: &Arc<Self>, add_host_abi: F) -> Result<Arc<ModuleEntry>, String>
+    async fn get_or_load_with_linker<F>(
+        self: &Arc<Self>,
+        add_host_abi: F,
+        preload: Option<&PreloadClaimGuard>,
+    ) -> Result<Arc<ModuleEntry>, String>
     where
         F: FnOnce(&mut Linker<HostState>) -> Result<(), String> + Send,
     {
@@ -531,21 +552,43 @@ impl RuntimeState {
             self.schedule_oci_refresh(entry.clone());
             return Ok(entry);
         }
-        let mut guard = self.slot.state.lock().await;
-        if let Some(entry) = self.slot.published.load_full() {
-            return Ok(entry);
-        }
-        if let LoadState::Failed { error } = &*guard {
-            if monotonic_millis() < self.slot.load_retry_due_ms.load(Ordering::Acquire) {
-                return Err(error.clone());
+        let mut prepaid = None;
+        let (mut guard, preparation) = loop {
+            let guard = match self.slot.state.try_lock() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    // Join an existing load without occupying a second preparation slot.
+                    drop(prepaid.take());
+                    self.slot.state.lock().await
+                }
+            };
+            if let Some(entry) = self.slot.published.load_full() {
+                return Ok(entry);
             }
-        }
+            if let LoadState::Failed { error } = &*guard {
+                if monotonic_millis() < self.slot.load_retry_due_ms.load(Ordering::Acquire) {
+                    return Err(error.clone());
+                }
+            }
+            if let Some(permit) = prepaid.take() {
+                break (guard, permit);
+            }
+            match super::admission::try_prepare() {
+                Ok(permit) => break (guard, permit),
+                Err(error) if preload.is_none() => return Err(error),
+                Err(_) => {
+                    drop(guard);
+                    prepaid = Some(super::admission::wait_to_prepare().await?);
+                }
+            }
+        };
         let label = self.config.source.metrics_label();
         match Self::load_inner_with_linker(
             engine,
             &self.config,
             self.url_client.as_ref(),
             self.tick_callouts.clone(),
+            preparation,
             add_host_abi,
         )
         .await
@@ -565,7 +608,8 @@ impl RuntimeState {
                     prepared.entry
                 })
                 .ok_or_else(|| "wasm plugin runtime stopped".to_string()),
-            Err(error) => {
+            Err(error @ LoadError::InstanceCapacity) => Err(error.to_string()),
+            Err(LoadError::Module(error)) => {
                 record_wasm_module_load(&label, "error");
                 self.slot.load_retry_due_ms.store(
                     monotonic_millis().saturating_add(LOAD_RETRY_SECS * 1000),
@@ -583,7 +627,16 @@ impl RuntimeState {
         url_client: Option<&Result<reqwest::Client, String>>,
         tick_callouts: Arc<TickCalloutState>,
     ) -> Result<PreparedModule, String> {
-        Self::load_inner_with_linker(engine, config, url_client, tick_callouts, add_production_host_abi).await
+        Self::load_inner_with_linker(
+            engine,
+            config,
+            url_client,
+            tick_callouts,
+            super::admission::try_prepare()?,
+            add_production_host_abi,
+        )
+        .await
+        .map_err(|e| e.to_string())
     }
 
     async fn load_inner_with_linker<F>(
@@ -591,12 +644,17 @@ impl RuntimeState {
         config: &WasmConfig,
         url_client: Option<&Result<reqwest::Client, String>>,
         tick_callouts: Arc<TickCalloutState>,
+        preparation: Arc<OwnedSemaphorePermit>,
         add_host_abi: F,
-    ) -> Result<PreparedModule, String>
+    ) -> Result<PreparedModule, LoadError>
     where
         F: FnOnce(&mut Linker<HostState>) -> Result<(), String> + Send,
     {
-        let preparation = super::admission::try_prepare()?;
+        // Warmup needs an instance. Avoid fetching or compiling on every retry
+        // during sustained saturation; new_vm still takes the actual permit.
+        if instance_permits().available_permits() == 0 {
+            return Err(LoadError::InstanceCapacity);
+        }
         let vm_config = decode_guest_config("vmConfig", config.vm_config.as_ref())?;
         let plugin_config = decode_guest_config("pluginConfig", config.plugin_config.as_ref())?;
         let (bytes, oci_meta, oci_pipeline) = match &config.source.oci {
@@ -701,8 +759,11 @@ impl RuntimeState {
         // Warm one instance to validate guest init. Ticks stay disabled until
         // publication activates the period observed during initialization.
         let warm = entry
-            .acquire(entry.hook_timeout_ms)
-            .map_err(|e| format!("wasm instance init failed: {e}"))?;
+            .acquire_classified(entry.hook_timeout_ms)
+            .map_err(|error| match error {
+                LoadError::Module(error) => LoadError::Module(format!("wasm instance init failed: {error}")),
+                capacity => capacity,
+            })?;
         let tick_period_ms = warm.state().tick_period_ms;
         drop(warm);
         Ok(PreparedModule {
@@ -1150,6 +1211,10 @@ impl ModuleEntry {
     /// fresh from `InstancePre`. `timeout_ms` bounds the guest calls made
     /// through the returned lease (via epoch interruption).
     pub fn acquire(self: &Arc<Self>, timeout_ms: u64) -> Result<VmLease, String> {
+        self.acquire_classified(timeout_ms).map_err(|e| e.to_string())
+    }
+
+    fn acquire_classified(self: &Arc<Self>, timeout_ms: u64) -> Result<VmLease, LoadError> {
         let vm = {
             let mut pool = self.pool.lock();
             let mut vm = pool.pop();
@@ -1194,7 +1259,7 @@ impl ModuleEntry {
     fn acquire_timer(self: &Arc<Self>) -> Result<VmLease, String> {
         Ok(VmLease {
             entry: self.clone(),
-            vm: Some(self.new_vm(self.hook_timeout_ms)?),
+            vm: Some(self.new_vm(self.hook_timeout_ms).map_err(|e| e.to_string())?),
             timeout_ms: self.hook_timeout_ms,
             healthy: true,
             open_context: None,
@@ -1364,11 +1429,11 @@ impl ModuleEntry {
         &self.shared_data
     }
 
-    fn new_vm(&self, timeout_ms: u64) -> Result<PooledVm, String> {
+    fn new_vm(&self, timeout_ms: u64) -> Result<PooledVm, LoadError> {
         let instance_permit = instance_permits()
             .clone()
             .try_acquire_owned()
-            .map_err(|_| "wasm process instance limit reached".to_string())?;
+            .map_err(|_| LoadError::InstanceCapacity)?;
         let host = HostState::new(
             self.vm_config.clone(),
             self.plugin_config.clone(),
@@ -1412,7 +1477,7 @@ impl ModuleEntry {
                     .map_err(|e| format!("proxy_on_vm_start: {e}"))
             })?;
             if ok == 0 {
-                return Err("proxy_on_vm_start returned false".to_string());
+                return Err("proxy_on_vm_start returned false".to_string().into());
             }
         }
         if let Ok(f) = instance.get_typed_func::<(i32, i32), i32>(&mut store, "proxy_on_configure") {
@@ -1421,7 +1486,7 @@ impl ModuleEntry {
                     .map_err(|e| format!("proxy_on_configure: {e}"))
             })?;
             if ok == 0 {
-                return Err("proxy_on_configure returned false".to_string());
+                return Err("proxy_on_configure returned false".to_string().into());
             }
         }
         let callbacks = super::callbacks::GuestCallbacks::resolve(instance, &mut store);

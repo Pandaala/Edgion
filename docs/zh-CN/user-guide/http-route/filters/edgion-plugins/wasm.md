@@ -428,7 +428,7 @@ trap（或其他故障）的 VM 实例会被**污染**：直接丢弃而不回�
 - **自动回收。** 最后一个插件持有者释放时，取消预加载、刷新和 tick，释放已发布模块。尚未结束的租约可以继续持有旧模块。没有全局运行时注册表或 60 秒模块回收宽限；`edgion_wasm_module_released_total` 统计已释放的加载代次。
 - **重载代价。** 重建可能重新编译并重置 shared data。进程级引擎和有界 OCI 原始字节缓存继续共享。新旧代次允许短暂交叠，不保证配置替换前后的状态连续。
 - **文件替换。** 覆写 `.wasm` 文件后，所属插件重建并重新加载文件时生效。单纯覆写不会替换已经加载的运行时。
-- **预加载与刷新。** 预初始化可在首个请求前启动 tick。首次加载失败会进入负缓存。OCI `Always` 刷新失败保留最后成功版本；刷新成功取消旧 tick 并启动新代次。
+- **预加载与刷新。** 网关启动无需等待后台预加载。准备槽已满时，每个运行时最多有一个后台任务等待空位，移除运行时会取消该任务。慢下载完成前会占用准备槽。请求不会排队获取准备槽。准备槽或预热实例名额不足时允许立即重试，模块源、编译或 guest 初始化失败会缓存 30 秒。预初始化可在首个请求前启动 tick。OCI `Always` 刷新失败保留最后成功版本；刷新成功取消旧 tick 并启动新代次。
 - **容量规划。** 所有运行时使用共享引擎的 pooling allocator。容量需覆盖全部插件条目及短暂并存的新旧代次；`edgion_wasm_modules_loaded` 统计存活的编译运行时代次。
 
 ## 指标
@@ -437,7 +437,7 @@ trap（或其他故障）的 VM 实例会被**污染**：直接丢弃而不回�
 
 | 指标 | 类型 | Labels | 含义 |
 |---|---|---|---|
-| `edgion_wasm_module_load_total` | counter | `result=ok\|error` | 加载尝试（负缓存命中不计） |
+| `edgion_wasm_module_load_total` | counter | `result=ok\|error` | `ok` 统计模块成功发布次数。`error` 统计冷加载时的模块错误和 OCI 替换模块加载失败次数。冷加载时准备槽或实例名额不足、负缓存命中以及 OCI 摘要检查均不计数。 |
 | `edgion_wasm_module_compile_duration_ms` | histogram | | `Module::new` 耗时 |
 | `edgion_wasm_module_released_total` | counter | | 最后一个持有者退出后释放的加载运行时代次数 |
 | `edgion_wasm_instance_instantiate_total` | counter | | 新实例化（池 miss） |

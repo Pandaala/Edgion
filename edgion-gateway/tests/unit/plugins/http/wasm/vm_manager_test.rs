@@ -588,7 +588,7 @@ async fn dropped_plugin_rejects_late_load_publication_and_tick_start() {
             let (started, ready) = tokio::sync::oneshot::channel();
             let load = tokio::spawn(async move {
                 let _ = started.send(());
-                late.get_or_load_with_linker(add_production_host_abi).await
+                late.get_or_load_with_linker(add_production_host_abi, None).await
             });
             ready.await.unwrap();
             drop(runtime);
@@ -1627,12 +1627,22 @@ async fn preload_is_single_flight_and_respects_negative_cache_deadline() {
             let mut bad = WasmConfig::default();
             bad.source.url = Some(format!("{}/bad.wasm", server.uri()));
             let bad_runtime = actual_runtime(&manager, &bad, CalloutGrant::none());
+            // Leave just one slot. A failed remote load must release it for
+            // another plugin's background preload without a request or restart.
+            let _reserved: Vec<_> = (1..super::super::admission::limits().max_preparations)
+                .map(|_| super::super::admission::try_prepare().unwrap())
+                .collect();
 
             for _ in 0..64 {
                 bad_runtime.spawn_preload();
             }
             bad_runtime.wait_for_preload_for_test().await;
             assert_eq!(server.received_requests().await.unwrap().len(), 1);
+            let file = write_temp_wasm(MINI_GUEST);
+            let local = actual_runtime(&manager, &file_config(file.path()), CalloutGrant::none());
+            local.spawn_preload();
+            local.wait_for_preload_for_test().await;
+            assert!(local.try_get().is_some());
 
             // During the negative-cache window no task (and therefore no request)
             // is created, even if a response-body hook reports the miss per chunk.
@@ -3171,13 +3181,42 @@ fn actual_instance_admission_includes_idle_and_releases_failed_initialization() 
                 assert!(entry.acquire_timer().is_err(), "dedicated timer counts too");
                 drop(lease);
                 assert_eq!(permits.available_permits(), 0);
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path().join("waiting.wasm");
+                let waiting = actual_runtime(&manager, &file_config(&path), CalloutGrant::none());
+                for _ in 0..2 {
+                    let error = waiting.get_or_load().await.unwrap_err();
+                    assert!(
+                        error.contains("instance limit"),
+                        "source read before capacity check: {error}"
+                    );
+                }
+                std::fs::copy(file.path(), &path).unwrap();
                 drop(entry);
                 assert_eq!(permits.available_permits(), 1);
+                let mut last_permit = None;
+                let error = waiting
+                    .get_or_load_with_linker(|linker| {
+                        last_permit = Some(permits.clone().try_acquire_owned().unwrap());
+                        add_production_host_abi(linker)
+                    })
+                    .await
+                    .unwrap_err();
+                assert!(error.contains("instance limit"), "{error}");
+                drop(last_permit);
+                waiting
+                    .get_or_load()
+                    .await
+                    .expect("same runtime retries warm instance admission");
+                drop(waiting);
                 let bad = write_temp_wasm(
                     r#"(module (memory (export "memory") 1)
                     (func (export "proxy_on_vm_start") (param i32 i32) (result i32) (i32.const 0)))"#,
                 );
-                assert!(load(&manager, &file_config(bad.path())).await.is_err());
+                let invalid = actual_runtime(&manager, &file_config(bad.path()), CalloutGrant::none());
+                let error = invalid.get_or_load().await.unwrap_err();
+                assert!(error.contains("proxy_on_vm_start returned false"), "{error}");
+                assert!(invalid.state.slot.load_retry_due_ms.load(Ordering::Acquire) > monotonic_millis());
                 assert_eq!(
                     permits.available_permits(),
                     1,
@@ -3389,20 +3428,45 @@ fn all_source_preparation_rejects_before_fetch_when_full() {
         "bounded",
         || {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
-                let permits: Vec<_> = (0..super::super::admission::limits().max_preparations)
+                let mut permits: Vec<_> = (0..super::super::admission::limits().max_preparations)
                     .map(|_| super::super::admission::try_prepare().unwrap())
                     .collect();
                 assert!(super::super::admission::try_prepare().is_err());
                 let manager = WasmVmManager::new_for_test();
                 let file = write_temp_wasm(MINI_GUEST);
                 let config = file_config(file.path());
-                let error = load(&manager, &config).await.unwrap_err();
+                let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
+                let claim = runtime
+                    .state
+                    .prepare_preload()
+                    .expect("preload claims the cold runtime");
+                let preload = runtime
+                    .state
+                    .get_or_load_with_linker(add_production_host_abi, Some(&claim));
+                tokio::pin!(preload);
+                assert!(
+                    futures::poll!(&mut preload).is_pending(),
+                    "preload must wait for capacity"
+                );
+                assert!(
+                    runtime.state.slot.state.try_lock().is_ok(),
+                    "waiter must release the state lock"
+                );
+                let error = tokio::time::timeout(Duration::from_secs(2), runtime.get_or_load())
+                    .await
+                    .expect("a request does not wait for a preparation slot")
+                    .unwrap_err();
                 assert!(error.contains("preparation capacity"), "{error}");
-                drop(permits);
-                let entry = load(&manager, &config).await.unwrap();
+                assert_eq!(runtime.state.slot.load_retry_due_ms.load(Ordering::Acquire), 0);
+                drop(permits.pop().unwrap());
+                tokio::time::timeout(Duration::from_secs(5), preload)
+                    .await
+                    .expect("one free slot must wake the preload")
+                    .expect("preload succeeds");
+                let entry = runtime.try_get().expect("preload publishes without a request");
                 assert_eq!(entry.pool_len(), 1);
                 let stats = serde_json::to_value(super::super::admission::stats()).unwrap();
-                assert_eq!(stats["preparations"], 0);
+                assert_eq!(stats["preparations"], permits.len());
             });
         },
     );
