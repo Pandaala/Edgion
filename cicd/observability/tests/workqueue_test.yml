@@ -11,12 +11,12 @@ tests:
         values: '1000x19'
       - series: 'edgion_controller_leader{instance="a",job="controller"}'
         values: '1x10 0 1x7'
-      - series: 'edgion_controller_sync_ready{instance="a",job="controller"}'
+      - series: 'edgion_controller_sync_ready{leader_election="enabled",instance="a",job="controller"}'
         values: '0x6 1x12'
       # A different scrape target sharing the instance label cannot open the gate.
       - series: 'edgion_controller_leader{instance="a",job="other"}'
         values: '1x19'
-      - series: 'edgion_controller_sync_ready{instance="a",job="other"}'
+      - series: 'edgion_controller_sync_ready{leader_election="enabled",instance="a",job="other"}'
         values: '1x19'
     alert_rule_test:
       - eval_time: 6m
@@ -43,5 +43,24 @@ tests:
         alertname: EdgionControllerWorkqueueBacklog
         exp_alerts: []
       - eval_time: 19m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: []
+  - name: standalone FileSystem backlog requires readiness and the full pending interval
+    interval: 1m
+    input_series:
+      - series: 'edgion_controller_workqueue_backlog{instance="fs",kind="HTTPRoute"}'
+        values: '1001x5'
+      - series: 'edgion_controller_sync_ready{instance="fs",leader_election="disabled"}'
+        values: '0 1x3 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts:
+          - exp_labels: {instance: fs, kind: HTTPRoute, severity: warning}
+            exp_annotations: {summary: "Controller fs has over 1000 queued HTTPRoute keys"}
+      - eval_time: 5m
         alertname: EdgionControllerWorkqueueBacklog
         exp_alerts: []

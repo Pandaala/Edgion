@@ -28,7 +28,7 @@ Its forced-abort case verifies full delivery with a blocked consumer.
 
 Count the union of ready and scheduled keys for operational backlog. A
 ready-only count hides delays, while adding the two stage depths counts
-overlapping keys twice. The default warning requires a ready leader and more
+overlapping keys twice. The default warning requires a ready FileSystem controller or elected ready leader and more
 than 1000 distinct keys of one kind for two minutes of Prometheus evaluations.
 Sampling continues during startup. Slow handlers and apiserver status writes
 can still delay convergence, including when the queue stays below the
@@ -43,3 +43,5 @@ worker. At verification, all 15 tests passed under
 `cargo test -p edgion-controller --lib conf_mgr::conf_center::kubernetes::resource_controller::tests`.
 Re-evaluate if queue admission, stage membership, worker ownership or the
 readiness gate changes.
+
+Stage diagnostics sample ready and scheduled membership under the queue state lock. Each stage counts its own waiting keys. The alert uses the distinct-key union.

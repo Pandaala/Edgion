@@ -18,6 +18,7 @@ use std::time::Instant;
 pub mod names {
     /// Distinct resource keys with ready or scheduled work (with label: kind).
     pub const WORKQUEUE_BACKLOG: &str = "edgion_controller_workqueue_backlog";
+    pub const WORKQUEUE_DEPTH: &str = "edgion_controller_workqueue_depth";
     /// Whether the current configuration center is ready to serve.
     pub const SYNC_READY: &str = "edgion_controller_sync_ready";
     /// Panics in required configuration resource tasks across all center backends.
@@ -55,16 +56,38 @@ pub mod names {
     pub const LEADER_JOB_ALIVE: &str = "edgion_controller_leader_job_alive";
 }
 
+struct KindQueueGauges {
+    backlog: Gauge,
+    ready: Gauge,
+    delayed: Gauge,
+}
+
+impl KindQueueGauges {
+    fn new(kind: &'static str) -> Self {
+        Self {
+            backlog: fixed_gauge!(names::WORKQUEUE_BACKLOG, "kind" => kind),
+            ready: fixed_gauge!(names::WORKQUEUE_DEPTH, "kind" => kind, "stage" => "ready"),
+            delayed: fixed_gauge!(names::WORKQUEUE_DEPTH, "kind" => kind, "stage" => "delayed"),
+        }
+    }
+
+    fn set(&self, (backlog, ready, delayed): (usize, u64, usize)) {
+        self.backlog.set(backlog as f64);
+        self.ready.set(ready as f64);
+        self.delayed.set(delayed as f64);
+    }
+}
+
 struct WorkqueueGauges {
-    backlog: HashMap<&'static str, Gauge>,
+    backlog: HashMap<&'static str, KindQueueGauges>,
     ready: Gauge,
 }
 
 impl WorkqueueGauges {
-    fn new() -> Self {
+    fn new(has_election: bool) -> Self {
         Self {
             backlog: HashMap::new(),
-            ready: fixed_gauge!(names::SYNC_READY),
+            ready: fixed_gauge!(names::SYNC_READY, "leader_election" => if has_election { "enabled" } else { "disabled" }),
         }
     }
 
@@ -75,22 +98,23 @@ impl WorkqueueGauges {
             if let Some(processor) = registry.get(kind) {
                 self.backlog
                     .entry(kind)
-                    .or_insert_with(|| fixed_gauge!(names::WORKQUEUE_BACKLOG, "kind" => kind))
-                    .set(processor.workqueue().backlog() as f64);
+                    .or_insert_with(|| KindQueueGauges::new(kind))
+                    .set(processor.workqueue().depths());
             } else if let Some(gauge) = self.backlog.get(kind) {
                 // Fixed series survive a registry reset or kind removal.
-                gauge.set(0.0);
+                gauge.set((0, 0, 0));
             }
         }
     }
 }
 
 pub(crate) fn sample_workqueue_metrics(conf_mgr: &ConfMgr) {
-    static GAUGES: LazyLock<parking_lot::Mutex<WorkqueueGauges>> =
-        LazyLock::new(|| parking_lot::Mutex::new(WorkqueueGauges::new()));
+    static GAUGES: std::sync::OnceLock<parking_lot::Mutex<WorkqueueGauges>> = std::sync::OnceLock::new();
     // Read live state only after taking the lock so older scrapes cannot
     // overwrite samples from a newer controller run.
-    let mut gauges = GAUGES.lock();
+    let mut gauges = GAUGES
+        .get_or_init(|| parking_lot::Mutex::new(WorkqueueGauges::new(conf_mgr.leader_signal().is_some())))
+        .lock();
     gauges.sample(&conf_mgr.runtime().processor_registry, conf_mgr.is_ready());
 }
 

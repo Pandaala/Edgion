@@ -1455,7 +1455,11 @@ pub static DEFINITIONS: &[Definition] = &[
         name: "edgion_controller_sync_ready",
         kind: MetricType::Gauge,
         class: MetricClass::Fixed,
-        labels: &[],
+        labels: &[LabelDefinition {
+            key: "leader_election",
+            domain: LabelDomain::Closed(&["enabled", "disabled"]),
+            required: true,
+        }],
         contribution: false,
     },
     Definition {
@@ -1463,6 +1467,24 @@ pub static DEFINITIONS: &[Definition] = &[
         kind: MetricType::Counter,
         class: MetricClass::Fixed,
         labels: &[],
+        contribution: false,
+    },
+    Definition {
+        name: "edgion_controller_workqueue_depth",
+        kind: MetricType::Gauge,
+        class: MetricClass::Fixed,
+        labels: &[
+            LabelDefinition {
+                key: "kind",
+                domain: LabelDomain::Kind,
+                required: true,
+            },
+            LabelDefinition {
+                key: "stage",
+                domain: LabelDomain::Closed(&["ready", "delayed"]),
+                required: true,
+            },
+        ],
         contribution: false,
     },
 ];
@@ -1576,6 +1598,7 @@ pub fn definition(name: &str) -> Option<&'static Definition> {
         "edgion_controller_workqueue_backlog" => Some(&DEFINITIONS[104]),
         "edgion_controller_sync_ready" => Some(&DEFINITIONS[105]),
         "edgion_controller_resource_task_panics_total" => Some(&DEFINITIONS[106]),
+        "edgion_controller_workqueue_depth" => Some(&DEFINITIONS[107]),
         _ => None,
     }
 }

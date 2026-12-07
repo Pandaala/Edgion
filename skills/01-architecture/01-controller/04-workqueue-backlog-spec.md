@@ -36,7 +36,7 @@ registry on every scrape, including during initial LIST. A key in both stages
 counts once. Processing alone contributes zero. Sample current Controller
 readiness separately so initialization can be observed without paging.
 
-The default warning requires the same scrape target to be leader, ready and
+The default warning requires the same scrape target to be ready (and elected leader for Kubernetes and etcd) and
 above 1000 queued keys of one kind continuously for two minutes. Standby or
 initializing targets cannot start the pending interval. This also covers
 all-serve leadership acquisition with already warm caches. Keep both shipped
@@ -55,3 +55,5 @@ Emit no queue high-water or recovery logs.
   leadership and the two-minute pending interval.
 - Run focused Controller tests, workspace formatting, compilation, lint and
   repository guards before closing the finding.
+
+Stage diagnostics sample ready and scheduled membership under the queue state lock. Each stage counts its own waiting keys. The alert uses the distinct-key union.

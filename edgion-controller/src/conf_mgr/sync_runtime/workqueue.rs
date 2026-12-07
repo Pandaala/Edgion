@@ -255,8 +255,14 @@ struct QueuedKey {
     scheduled: bool,
 }
 
+#[derive(Default)]
+struct QueueState {
+    keys: HashMap<String, QueuedKey>,
+    scheduled_depth: usize,
+}
+
 struct ReadyQueue {
-    keys: StateMutex<HashMap<String, QueuedKey>>,
+    state: StateMutex<QueueState>,
     tx: mpsc::UnboundedSender<String>,
     metrics: Arc<WorkqueueMetrics>,
 }
@@ -265,10 +271,12 @@ impl ReadyQueue {
     /// Commit membership and its notification together. A delayed promotion
     /// consumes its scheduled membership even when it collides with ready work.
     fn publish(&self, key: String, delayed_chain: Option<TriggerChain>) -> bool {
-        let mut keys = self.keys.lock();
+        let mut state = self.state.lock();
+        let QueueState { keys, scheduled_depth } = &mut *state;
         let entry = keys.entry(key.clone()).or_default();
         if delayed_chain.is_some() {
             entry.scheduled = false;
+            *scheduled_depth -= 1;
         }
         if let Some(pending) = &mut entry.ready {
             if let Some(chain) = delayed_chain {
@@ -282,9 +290,9 @@ impl ReadyQueue {
         // A closed receiver cannot leave a phantom ready key behind.
         if let Err(err) = self.tx.send(key) {
             if !entry.scheduled {
-                keys.remove(&err.0);
+                state.keys.remove(&err.0);
             }
-            drop(keys);
+            drop(state);
             tracing::debug!(component = "workqueue", "Ready channel closed");
             return false;
         }
@@ -304,7 +312,7 @@ impl Workqueue {
         let (tx, rx) = mpsc::unbounded_channel();
         let (delay_tx, delay_rx) = mpsc::unbounded_channel();
         let ready = Arc::new(ReadyQueue {
-            keys: StateMutex::default(),
+            state: StateMutex::default(),
             tx,
             metrics: Arc::new(WorkqueueMetrics::new()),
         });
@@ -359,8 +367,8 @@ impl Workqueue {
     /// Schedule at most one outstanding timer for this key.
     pub async fn enqueue_after(&self, key: String, delay: Duration, chain: TriggerChain) -> bool {
         tokio::task::consume_budget().await;
-        let mut keys = self.ready.keys.lock();
-        let entry = keys.entry(key.clone()).or_default();
+        let mut state = self.ready.state.lock();
+        let entry = state.keys.entry(key.clone()).or_default();
         if entry.scheduled {
             return false;
         }
@@ -371,24 +379,25 @@ impl Workqueue {
         };
         if let Err(err) = self.delay_tx.send(item) {
             if entry.ready.is_none() {
-                keys.remove(&err.0.key);
+                state.keys.remove(&err.0.key);
             }
-            drop(keys);
+            drop(state);
             tracing::error!(queue = %self.name, "Failed to schedule delayed enqueue (delay channel closed)");
             return false;
         }
         entry.scheduled = true;
+        state.scheduled_depth += 1;
         self.ready.metrics.inc_delayed();
         true
     }
 
     pub async fn dequeue(&self) -> Option<WorkItem> {
         let key = self.rx.lock().await.recv().await?;
-        let mut keys = self.ready.keys.lock();
-        let entry = keys.get_mut(&key).expect("ready notification has a queued key");
+        let mut state = self.ready.state.lock();
+        let entry = state.keys.get_mut(&key).expect("ready notification has a queued key");
         let pending = entry.ready.take().expect("ready notification has a pending entry");
         if !entry.scheduled {
-            keys.remove(&key);
+            state.keys.remove(&key);
         }
         self.ready.metrics.dec_depth();
         Some(WorkItem {
@@ -400,7 +409,13 @@ impl Workqueue {
 
     /// Distinct keys waiting in either stage, including delayed-only work.
     pub fn backlog(&self) -> usize {
-        self.ready.keys.lock().len()
+        self.ready.state.lock().keys.len()
+    }
+
+    /// Sample the union and both independently deduplicated stages at one instant.
+    pub(crate) fn depths(&self) -> (usize, u64, usize) {
+        let state = self.ready.state.lock();
+        (state.keys.len(), self.ready.metrics.get_depth(), state.scheduled_depth)
     }
 
     /// Mark an item as done (successfully processed).

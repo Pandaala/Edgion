@@ -157,14 +157,14 @@ async fn test_concurrent_enqueue_after_and_enqueue() {
     assert!(enqueued, "immediate enqueue should succeed");
     assert!(scheduled, "enqueue_after should succeed");
 
-    assert_eq!(queue.backlog(), 1);
+    assert_eq!(queue.depths(), (1, 1, 1));
 
     // Dequeue the immediate item from the successful enqueue path
     let item = queue.dequeue().await.expect("Should have an item");
     assert_eq!(item.key, "ns/key");
 
     assert!(queue.is_empty());
-    assert_eq!(queue.backlog(), 1);
+    assert_eq!(queue.depths(), (1, 0, 1));
 
     // Now pending is empty. Wait for the delay to fire.
     sleep(Duration::from_millis(150)).await;
@@ -207,6 +207,7 @@ async fn test_delay_fire_collision_preserves_chain() {
     // (we deliberately do NOT dequeue between the two enqueues).
     sleep(Duration::from_millis(120)).await;
 
+    assert_eq!(queue.depths(), (1, 1, 0));
     // Dequeue: the surviving WorkItem must carry the merged chain (depth 1),
     // not the empty chain that would result if the collision dropped the chain.
     let item = queue.dequeue().await.expect("Should have an item");
@@ -236,7 +237,7 @@ async fn cancelling_admission_at_a_budget_yield_leaves_no_queued_key() {
             TriggerChain::new()
         )))
         .is_pending());
-        assert_eq!(queue.backlog(), 0);
+        assert_eq!(queue.depths(), (0, 0, 0));
         assert!(queue.is_empty());
         assert!(queue.enqueue("ready".into()).await);
         assert!(
@@ -269,7 +270,7 @@ async fn producers_make_progress_before_the_worker_can_drain() {
             let item = queue.dequeue().await.unwrap();
             assert!(received.insert(item.key));
         }
-        assert_eq!(queue.backlog(), 0);
+        assert_eq!(queue.depths(), (0, 0, 0));
         assert!(queue.is_empty());
     })
     .await

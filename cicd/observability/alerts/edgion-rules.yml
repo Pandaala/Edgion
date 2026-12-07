@@ -33,8 +33,11 @@ groups:
       - alert: EdgionControllerWorkqueueBacklog
         expr: >-
           (edgion_controller_workqueue_backlog > 1000)
-          and ignoring(kind) (edgion_controller_leader == 1)
-          and ignoring(kind) (edgion_controller_sync_ready == 1)
+          and ignoring(kind, leader_election) (
+            (edgion_controller_sync_ready{leader_election="disabled"} == 1)
+            or ((edgion_controller_sync_ready{leader_election="enabled"} == 1)
+                and ignoring(leader_election) (edgion_controller_leader == 1))
+          )
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Controller {{ $labels.instance }} has over 1000 queued {{ $labels.kind }} keys"}

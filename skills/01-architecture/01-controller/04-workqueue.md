@@ -209,7 +209,7 @@ Draining work releases key and chain payloads, while the key map and delay
 heap retain capacity for reuse after a burst.
 
 Prometheus samples the backlog even during bootstrap. The default warning
-requires more than 1000 keys of one kind on a ready leader for two continuous
+requires more than 1000 keys of one kind on a ready FileSystem controller or elected ready leader for two continuous
 minutes of evaluation. The threshold has no effect on admission. See the
 [metrics inventory](../../../docs/en/ops-guide/observability/metrics-inventory.md).
 
@@ -222,3 +222,5 @@ minutes of evaluation. The threshold has no effect on admission. See the
 | `edgion-controller/src/conf_mgr/conf_center/kubernetes/resource_controller.rs` | K8s ResourceController, spawn_worker |
 | `edgion-controller/src/conf_mgr/conf_center/file_system/resource_controller.rs` | File-system ResourceController, spawn_worker |
 | `edgion-controller/src/conf_mgr/conf_center/etcd/resource_controller.rs` | Etcd ResourceController, spawn_worker |
+
+Stage diagnostics sample ready and scheduled membership under the queue state lock. Each stage counts its own waiting keys. The alert uses the distinct-key union.

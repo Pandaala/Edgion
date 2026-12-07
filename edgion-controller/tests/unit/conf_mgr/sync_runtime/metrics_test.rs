@@ -35,7 +35,7 @@ async fn backlog_scrapes_follow_the_registered_processor_and_clear_retired_serie
     use std::sync::Arc;
 
     let (_, recorder) = isolated_metrics();
-    let mut gauges = recorder.with(WorkqueueGauges::new);
+    let mut gauges = recorder.with(|| WorkqueueGauges::new(false));
     let runtime = Arc::new(ControllerRuntime::new());
     let processor = || {
         Arc::new(ResourceProcessor::new(
@@ -56,25 +56,39 @@ async fn backlog_scrapes_follow_the_registered_processor_and_clear_retired_serie
         .enqueue_after("b".to_string(), std::time::Duration::from_secs(600), Default::default())
         .await;
 
-    let mut check = |ready: bool, backlog: usize| {
+    let mut check = |ready: bool, backlog: usize, ready_depth: usize, delayed_depth: usize| {
         recorder.with(|| gauges.sample(&runtime.processor_registry, ready));
         let rendered = recorder.render();
         for (name, value) in [(names::WORKQUEUE_BACKLOG, backlog), (names::SYNC_READY, ready as usize)] {
             let samples: Vec<_> = rendered.lines().filter(|line| line.starts_with(name)).collect();
             assert_eq!(samples.len(), 1, "{rendered}");
             assert_eq!(samples[0].split_whitespace().last(), Some(value.to_string().as_str()));
+            if name == names::SYNC_READY {
+                assert!(samples[0].contains("leader_election=\"disabled\""));
+            }
             if name == names::WORKQUEUE_BACKLOG {
                 assert!(samples[0].contains("kind=\"ConfigMap\""));
             }
         }
+        for (stage, value) in [("ready", ready_depth), ("delayed", delayed_depth)] {
+            let sample = rendered
+                .lines()
+                .find(|line| {
+                    line.starts_with(names::WORKQUEUE_DEPTH)
+                        && line.contains(&format!("stage=\"{stage}\""))
+                        && line.contains("kind=\"ConfigMap\"")
+                })
+                .unwrap();
+            assert_eq!(sample.split_whitespace().last(), Some(value.to_string().as_str()));
+        }
     };
-    check(false, 2);
+    check(false, 2, 1, 2);
     let replacement = processor();
     replacement.workqueue().enqueue("c".to_string()).await;
     runtime.processor_registry.register(replacement);
-    check(true, 1);
+    check(true, 1, 1, 0);
     runtime.processor_registry.clear_processors();
-    check(false, 0);
+    check(false, 0, 0, 0);
 }
 
 #[test]
