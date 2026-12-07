@@ -41,8 +41,8 @@ to an invalid listener's specific IP even after its logical key disappears.
 See [policy isolation](../../../01-architecture/02-gateway/inbound-proxy-policy-isolation.md).
 The isolated `test_proxy_protocol_policy_lifecycle.sh` passed with real HTTP
 traffic on a second listener through invalid startup, withdrawal and repair.
-[Valid policy updates](../../../../tasks/todo/inbound-proxy-valid-policy-updates.md)
-track the remaining restart behavior for valid CIDR and parser changes.
+Valid CIDR and parser changes retain the restart behavior documented in the
+policy isolation guide above.
 
 ## Rationale and evidence
 

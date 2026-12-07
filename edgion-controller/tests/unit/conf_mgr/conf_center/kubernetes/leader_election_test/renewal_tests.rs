@@ -312,9 +312,14 @@ async fn stalled_acquisition_and_retry_labels_do_not_consume_renewal_cadence() {
     h.api.write().patch = Reply::Hold;
     h.tick(2).await;
     let fence = h.election.handle().current_fence().unwrap();
+    let term = h.election.is_leader.subscribe();
     for _ in 0..5 {
         h.tick(2).await;
         assert_eq!(h.election.handle().current_fence().unwrap(), fence);
+        assert!(
+            !term.borrow().has_changed(),
+            "renewal must preserve the recovery budget's term"
+        );
     }
     assert_eq!(h.api.read().puts.len(), 6);
     assert_eq!(h.api.read().labels.len(), 6);

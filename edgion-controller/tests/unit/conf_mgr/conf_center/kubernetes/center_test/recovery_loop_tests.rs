@@ -73,11 +73,7 @@ async fn next_generation(
     }
 }
 
-async fn exercise_recovery(mode: HaMode, served_seconds: u64, expected_retry: u64) {
-    let mut center = super::leadership_signal_tests::unconnected_center();
-    center.config.ha_mode = mode;
-    center.runtime.set_single_publisher(mode == HaMode::LeaderOnly);
-    let (start_tx, mut starts) = mpsc::unbounded_channel();
+fn test_leader(center: &KubernetesCenter) -> (Client, LeaderHandle) {
     let client = Client::new(
         tower::service_fn(|_: http::Request<kube::client::Body>| {
             std::future::pending::<Result<http::Response<kube::client::Body>, std::io::Error>>()
@@ -98,6 +94,15 @@ async fn exercise_recovery(mode: HaMode, served_seconds: u64, expected_retry: u6
         center.leader_flag.clone(),
     )
     .handle();
+    (client, leader)
+}
+
+async fn exercise_recovery(mode: HaMode, served_seconds: u64, expected_retry: u64) {
+    let mut center = super::leadership_signal_tests::unconnected_center();
+    center.config.ha_mode = mode;
+    center.runtime.set_single_publisher(mode == HaMode::LeaderOnly);
+    let (start_tx, mut starts) = mpsc::unbounded_channel();
+    let (client, leader) = test_leader(&center);
     center.leader_flag.send_replace(mode == HaMode::LeaderOnly);
     let shutdown = ShutdownHandle::new();
     let launch = |tx| std::future::ready(Ok(start_generation(&center, tx, &shutdown, &start_tx)));
@@ -171,6 +176,67 @@ async fn exercise_recovery(mode: HaMode, served_seconds: u64, expected_retry: u6
     tokio::time::timeout(Duration::from_secs(8), lifecycle).await.unwrap();
 }
 
+#[derive(Clone, Copy)]
+enum DuringDrain {
+    StillLeader,
+    Demoted,
+    ReElected,
+    Shutdown,
+}
+
+async fn exercise_exit_during_drain(change: DuringDrain) {
+    let center = super::leadership_signal_tests::unconnected_center();
+    let (client, leader) = test_leader(&center);
+    center.leader_flag.send_replace(true);
+    let shutdown = ShutdownHandle::new();
+    let attempts = std::cell::Cell::new(0);
+    let (start_tx, mut starts) = mpsc::unbounded_channel();
+    let launch = |tx| {
+        attempts.set(attempts.get() + 1);
+        std::future::ready(if attempts.get() <= 10 && !matches!(change, DuringDrain::Shutdown) {
+            Err(anyhow::anyhow!("watcher startup failed"))
+        } else {
+            Ok(start_generation(&center, tx, &shutdown, &start_tx))
+        })
+    };
+    let lifecycle = center.run_main_flow(&client, &leader, &shutdown, launch);
+    tokio::pin!(lifecycle);
+    let generation = tokio::select! {
+        _ = &mut lifecycle => panic!("lifecycle gave up before reaching the drain"),
+        start = starts.recv() => start.unwrap(),
+    };
+    generation.fail.send(()).unwrap();
+    generation.child_cancel.cancelled().await;
+    generation.release_sibling.send(()).unwrap();
+    generation.exit_reported.await.unwrap();
+    assert!(futures::poll!(&mut lifecycle).is_pending());
+    match change {
+        DuringDrain::StillLeader => {}
+        DuringDrain::Demoted => {
+            center.leader_flag.send_replace(false);
+        }
+        DuringDrain::ReElected => {
+            center.leader_flag.send_replace(false);
+            center.leader_flag.send_replace(true);
+        }
+        DuringDrain::Shutdown => shutdown.shutdown(),
+    }
+    generation.release_descendant.send(()).unwrap();
+    let exit = tokio::time::timeout(Duration::from_secs(1), lifecycle)
+        .await
+        .expect("drain must resolve without backoff");
+    match change {
+        DuringDrain::Demoted | DuringDrain::ReElected => {
+            assert!(matches!(exit, MainFlowExit::LostLeadership));
+            assert!(!shutdown.is_shutdown());
+        }
+        DuringDrain::StillLeader | DuringDrain::Shutdown => {
+            assert!(matches!(exit, MainFlowExit::Shutdown));
+            assert!(shutdown.is_shutdown());
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn recovery_loops_drain_before_reset_and_charge_only_serving_time() {
     // Both production loops manage process-global leader services.
@@ -197,5 +263,13 @@ async fn recovery_loops_drain_before_reset_and_charge_only_serving_time() {
             .await
             .expect("recovery loop did not reach its successor and shut down");
         }
+    }
+    for change in [
+        DuringDrain::StillLeader,
+        DuringDrain::Demoted,
+        DuringDrain::ReElected,
+        DuringDrain::Shutdown,
+    ] {
+        exercise_exit_during_drain(change).await;
     }
 }

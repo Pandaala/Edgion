@@ -397,10 +397,18 @@ impl KubernetesCenter {
     {
         let mut budget = FailureBudget::new();
         let deadline_budget = Duration::from_secs(self.config.cache_ready_deadline_secs);
+        let mut term = self.leader_flag.subscribe();
+        let mut shutdown = shutdown_handle.signal();
 
         loop {
-            // Check if still leader before starting iteration
-            if !leader_handle.is_leader() {
+            if shutdown.is_shutdown() {
+                return MainFlowExit::Shutdown;
+            }
+            let same_term = {
+                let role = term.borrow();
+                *role && !role.has_changed()
+            };
+            if !same_term {
                 self.epoch.read().retire();
                 return MainFlowExit::LostLeadership;
             }
@@ -419,8 +427,8 @@ impl KubernetesCenter {
             // spawns, and without this wrap a hung preflight would be bounded
             // only by the kube client's own request timeout.
             let started = tokio::time::timeout(deadline_budget, launch(event_tx)).await;
-            let (mut watchers, config_sync_server) = match started {
-                Ok(Ok(result)) => result,
+            let started = match started {
+                Ok(Ok(result)) => Some(result),
                 Ok(Err(e)) => {
                     tracing::error!(
                         component = "kubernetes_center",
@@ -428,21 +436,7 @@ impl KubernetesCenter {
                         error = %e,
                         "Failed to start event watchers"
                     );
-                    match budget.on_failure(false) {
-                        FailureAction::Retry(delay) => {
-                            tokio::time::sleep(delay).await;
-                            continue;
-                        }
-                        FailureAction::GiveUp => {
-                            tracing::error!(
-                                component = "kubernetes_center",
-                                mode = "kubernetes",
-                                "Max consecutive failures exceeded, triggering graceful shutdown"
-                            );
-                            shutdown_handle.shutdown();
-                            return MainFlowExit::Shutdown;
-                        }
-                    }
+                    None
                 }
                 Err(_elapsed) => {
                     tracing::error!(
@@ -451,149 +445,139 @@ impl KubernetesCenter {
                         deadline_secs = deadline_budget.as_secs(),
                         "start_event_watchers exceeded cache_ready_deadline_secs (hung preflight?)"
                     );
-                    match budget.on_failure(false) {
-                        FailureAction::Retry(delay) => {
-                            tokio::time::sleep(delay).await;
-                            continue;
-                        }
-                        FailureAction::GiveUp => {
-                            shutdown_handle.shutdown();
-                            return MainFlowExit::Shutdown;
-                        }
-                    }
+                    None
                 }
             };
 
-            let mut caches_ready = false;
-            let mut deadline = Box::pin(tokio::time::sleep(deadline_budget));
+            let (exit_reason, ran_stably, epoch_cancelled) = if let Some((mut watchers, config_sync_server)) = started {
+                let mut caches_ready = false;
+                let mut deadline = Box::pin(tokio::time::sleep(deadline_budget));
 
-            // Supervised event loop: events / watcher joins / pre-ready deadline.
-            let exit_reason = loop {
-                let turn = next_loop_turn(&mut event_rx, &mut watchers, deadline.as_mut(), !caches_ready).await;
-                match turn {
-                    LoopTurn::Event(event) => match event {
-                        LifecycleEvent::CachesReady => {
-                            if !self.publish_epoch(config_sync_server.clone(), &watchers, || {
-                                Self::start_leader_jobs(
-                                    client,
-                                    &self.config.watch_namespaces,
-                                    self.runtime.clone(),
-                                    leader_handle.clone(),
+                // Supervised event loop: events / watcher joins / pre-ready deadline.
+                let exit_reason = loop {
+                    let turn = next_loop_turn(&mut event_rx, &mut watchers, deadline.as_mut(), !caches_ready).await;
+                    match turn {
+                        LoopTurn::Event(event) => match event {
+                            LifecycleEvent::CachesReady => {
+                                if !self.publish_epoch(config_sync_server.clone(), &watchers, || {
+                                    Self::start_leader_jobs(
+                                        client,
+                                        &self.config.watch_namespaces,
+                                        self.runtime.clone(),
+                                        leader_handle.clone(),
+                                    );
+                                }) {
+                                    continue;
+                                }
+                                caches_ready = true;
+                                tracing::info!(
+                                    component = "kubernetes_center",
+                                    mode = "kubernetes",
+                                    "ConfigSyncServer is ready, gRPC services can process requests"
                                 );
-                            }) {
-                                continue;
                             }
-                            caches_ready = true;
-                            tracing::info!(
-                                component = "kubernetes_center",
-                                mode = "kubernetes",
-                                "ConfigSyncServer is ready, gRPC services can process requests"
-                            );
-                        }
-                        LifecycleEvent::LeadershipLost => {
-                            tracing::warn!(component = "kubernetes_center", mode = "kubernetes", "Lost leadership");
-                            break ControllerExitReason::LostLeadership;
-                        }
-                        LifecycleEvent::LeadershipAcquired => {
-                            // Not expected in leader-only mode, ignore
-                        }
-                        LifecycleEvent::ControllerExit(reason) => {
-                            tracing::info!(
-                                component = "kubernetes_center",
-                                mode = "kubernetes",
-                                reason = ?reason,
-                                "Controller exited"
-                            );
-                            break reason;
-                        }
-                    },
-                    LoopTurn::ChannelClosed => {
-                        tracing::error!(
-                            component = "kubernetes_center",
-                            mode = "kubernetes",
-                            "Event channel closed unexpectedly"
-                        );
-                        break ControllerExitReason::AllControllersStopped;
-                    }
-                    LoopTurn::WatcherFinished(name) => {
-                        tracing::debug!(component = "kubernetes_center", task = name, "Watcher task completed");
-                        continue;
-                    }
-                    LoopTurn::WatcherPanicked(name) => {
-                        tracing::error!(
-                            component = "kubernetes_center",
-                            mode = "kubernetes",
-                            task = name,
-                            "Watcher task panicked, treating as controller failure"
-                        );
-                        break ControllerExitReason::AllControllersStopped;
-                    }
-                    LoopTurn::DeadlineExpired => {
-                        tracing::warn!(
-                            component = "kubernetes_center",
-                            mode = "kubernetes",
-                            deadline_secs = deadline_budget.as_secs(),
-                            "Pre-ready deadline exceeded before CachesReady; raise \
-                             cache_ready_deadline_secs if this cluster legitimately needs longer"
-                        );
-                        break ControllerExitReason::AllControllersStopped;
-                    }
-                }
-            };
-
-            // Epoch cancellation can finish the controller before LeadershipLost
-            // reaches this channel. Process shutdown and leadership are authoritative.
-            let ran_stably = watchers.epoch.retire();
-            let exit_reason = classify_leader_only_exit(
-                exit_reason,
-                shutdown_handle.is_shutdown(),
-                leader_handle.is_leader(),
-                watchers.cancel.is_cancelled(),
-            );
-            self.stop_resource_epoch(watchers).await;
-
-            // Stop leader-only jobs and reset ControllerRuntime for retry
-            Self::stop_leader_jobs();
-            tracing::info!(component = "kubernetes_center", "ControllerRuntime reset");
-            self.runtime.reset();
-
-            // Handle exit reason
-            match exit_reason {
-                ControllerExitReason::Shutdown => {
-                    return MainFlowExit::Shutdown;
-                }
-                ControllerExitReason::LostLeadership => {
-                    return MainFlowExit::LostLeadership;
-                }
-                ControllerExitReason::AllControllersStopped => {
-                    // Real error - count as failure and apply backoff
-                    tracing::warn!(
-                        component = "kubernetes_center",
-                        mode = "kubernetes",
-                        "All controllers stopped, will restart with backoff"
-                    );
-
-                    match budget.on_failure(ran_stably) {
-                        FailureAction::Retry(delay) => {
-                            tracing::info!(
-                                component = "kubernetes_center",
-                                mode = "kubernetes",
-                                backoff_secs = delay.as_secs(),
-                                "Waiting before restart"
-                            );
-                            tokio::time::sleep(delay).await;
-                        }
-                        FailureAction::GiveUp => {
+                            LifecycleEvent::LeadershipLost => {
+                                tracing::warn!(component = "kubernetes_center", mode = "kubernetes", "Lost leadership");
+                                break ControllerExitReason::LostLeadership;
+                            }
+                            LifecycleEvent::LeadershipAcquired => {
+                                // Not expected in leader-only mode, ignore
+                            }
+                            LifecycleEvent::ControllerExit(reason) => {
+                                tracing::info!(
+                                    component = "kubernetes_center",
+                                    mode = "kubernetes",
+                                    reason = ?reason,
+                                    "Controller exited"
+                                );
+                                break reason;
+                            }
+                        },
+                        LoopTurn::ChannelClosed => {
                             tracing::error!(
                                 component = "kubernetes_center",
                                 mode = "kubernetes",
+                                "Event channel closed unexpectedly"
+                            );
+                            break ControllerExitReason::AllControllersStopped;
+                        }
+                        LoopTurn::WatcherFinished(name) => {
+                            tracing::debug!(component = "kubernetes_center", task = name, "Watcher task completed");
+                            continue;
+                        }
+                        LoopTurn::WatcherPanicked(name) => {
+                            tracing::error!(
+                                component = "kubernetes_center",
+                                mode = "kubernetes",
+                                task = name,
+                                "Watcher task panicked, treating as controller failure"
+                            );
+                            break ControllerExitReason::AllControllersStopped;
+                        }
+                        LoopTurn::DeadlineExpired => {
+                            tracing::warn!(
+                                component = "kubernetes_center",
+                                mode = "kubernetes",
+                                deadline_secs = deadline_budget.as_secs(),
+                                "Pre-ready deadline exceeded before CachesReady; raise \
+                             cache_ready_deadline_secs if this cluster legitimately needs longer"
+                            );
+                            break ControllerExitReason::AllControllersStopped;
+                        }
+                    }
+                };
+
+                // Epoch cancellation can finish the controller before LeadershipLost
+                // reaches this channel. Process shutdown and leadership are authoritative.
+                let ran_stably = watchers.epoch.retire();
+                let epoch_cancelled = watchers.cancel.is_cancelled();
+                self.stop_resource_epoch(watchers).await;
+
+                // Stop leader-only jobs and reset ControllerRuntime for retry
+                Self::stop_leader_jobs();
+                tracing::info!(component = "kubernetes_center", "ControllerRuntime reset");
+                self.runtime.reset();
+
+                (exit_reason, ran_stably, epoch_cancelled)
+            } else {
+                (ControllerExitReason::AllControllersStopped, false, false)
+            };
+
+            // Hold the role read guard through the synchronous decision so demotion
+            // cannot be published between the term check and process shutdown.
+            let delay = {
+                let role = term.borrow();
+                match classify_leader_only_exit(
+                    exit_reason,
+                    shutdown.is_shutdown(),
+                    *role && !role.has_changed(),
+                    epoch_cancelled,
+                ) {
+                    ControllerExitReason::Shutdown => return MainFlowExit::Shutdown,
+                    ControllerExitReason::LostLeadership => return MainFlowExit::LostLeadership,
+                    ControllerExitReason::AllControllersStopped => match budget.on_failure(ran_stably) {
+                        FailureAction::GiveUp => {
+                            tracing::error!(
+                                component = "kubernetes_center",
                                 "Max consecutive failures exceeded, triggering graceful shutdown"
                             );
                             shutdown_handle.shutdown();
                             return MainFlowExit::Shutdown;
                         }
-                    }
+                        FailureAction::Retry(delay) => delay,
+                    },
                 }
+            };
+            tracing::warn!(
+                component = "kubernetes_center",
+                backoff_secs = delay.as_secs(),
+                "Waiting before restart"
+            );
+            tokio::select! {
+                biased;
+                _ = shutdown.wait() => return MainFlowExit::Shutdown,
+                _ = term.changed() => return MainFlowExit::LostLeadership,
+                _ = tokio::time::sleep(delay) => {}
             }
         }
     }

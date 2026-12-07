@@ -269,7 +269,8 @@ When the Controller observes a required resource task exit, readiness drops and
 new ConfigSync RPCs receive `Unavailable` immediately, even while sibling tasks
 are stopping. Recovery rebuilds resource state after the old generation drains.
 Only time served before the failure counts toward the five-minute budget reset. In `leader-only` mode, leadership loss also
-stops that resource generation. In `all-serve` mode, leadership changes preserve
+stops that resource generation. If the replica loses leadership during cleanup or retry backoff,
+it returns to election. A newly elected term starts with a fresh retry budget. In `all-serve` mode, leadership changes preserve
 resource watching and configuration serving while changing leader-only services.
 
 A larger startup deadline helps finite slow processing. It cannot resolve an

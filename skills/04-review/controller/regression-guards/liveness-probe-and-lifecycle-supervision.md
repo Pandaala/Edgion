@@ -45,6 +45,18 @@ unconditionally on every stop" are **not accepted**.
 
 ## Core Rationale
 
+**Leader-only recovery across election terms (ctrl-recovery-03, fixed).**
+Keep one failure budget per uninterrupted period of local leadership. Capture
+the watcher cancellation state before cleanup cancels every watcher. After
+descendants drain, honor process shutdown first, then return a demoted replica
+to the election gate. A role-watch version change records even a demotion and
+re-election between reads; successful renewals preserve the leader version.
+Serialize the final budget decision with local role publication and interrupt
+retry backoff on shutdown or role change. Only an exhausted current leader
+requests process shutdown. The recovery-loop regression holds a descendant
+through the eleventh failure and exercises demotion, immediate re-election,
+and an uninterrupted term, plus process shutdown during first-failure drain.
+
 **1. `JoinHandle` observation alone cannot detect a hang — it only detects a panic**
 
 A hung task neither completes nor errors, so polling `JoinHandle`s catches self-inflicted
