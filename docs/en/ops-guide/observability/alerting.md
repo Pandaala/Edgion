@@ -46,6 +46,7 @@ does not restate the per-reason reasoning.
 | EdgionCertExpirySoon | conf_sync cert expires in < 30 days (the TICKET band — distinct from the 7d PAGE band, not a duplicate) | 1h |
 | EdgionResourceAbnormal | a resource has a failing status condition | 15m |
 | EdgionControllerWorkqueueBacklog | a ready leader has more than 1000 distinct queued keys of one resource kind | 2m |
+| EdgionControllerResourceTaskPanic | a required resource worker or controller panicked on this Controller | immediate |
 | EdgionSchemaDrift | `config_event_parse_errors` — Controller/Gateway schema drift | 5m |
 | EdgionFipsHostModuleMismatch | FIPS host running a non-FIPS binary | 5m |
 | EdgionOutboundTlsSanMismatch | outbound TLS SAN-pin rejection (cert rotation / misconfig) | 5m |
@@ -61,6 +62,13 @@ does not restate the per-reason reasoning.
 | EdgionCardinalityGuardActive | cardinality cap breached; new series dropped/flagged | 5m |
 | EdgionConfigConflict | a config-aggregation conflict silently fell back to a default (e.g. conflicting outbound CA defaults → System) | 5m |
 | EdgionOutboundInjectedHeaderSkipped | a configured outbound-injected header was silently dropped (invalid name/value) | 5m |
+
+For `EdgionControllerResourceTaskPanic`, inspect Controller error logs for
+`event=resource_task_panic` to identify the backend, resource kind and task role.
+The rule detects a counter increase, or a positive sample on a target with no
+sample ten minutes earlier. This also signals a rediscovered target with a
+nonzero count. A process that exits before Prometheus scrapes it can leave
+only the log event.
 
 `edgion_controller_workqueue_backlog{kind}` is visible during initial sync.
 The alert starts its two-minute interval only when the same target is ready and

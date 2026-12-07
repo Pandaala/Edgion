@@ -110,9 +110,9 @@ and all-serve flows (`ServingFlowExit::Failure { ran_stably }`) use the helper.
 
 **Accepted costs.** A genuinely broken source (for example RBAC forbids LIST)
 now fails after the full deadline (default 180 s) per attempt instead of 15 s,
-so give-up takes correspondingly longer. FileSystem/etcd phase waits do not
-observe per-kind child failure the way Kubernetes `wait_phase` does; such a
-failure surfaces at the lifecycle deadline. Progress-based liveness (do not
+so give-up takes correspondingly longer. Local required-child exits now end
+phase waits under ctrl3-02; a live task that never completes initialization
+remains subject to the outer deadline. Progress-based liveness (do not
 count an expiry while a source is still making LIST/page progress) and per-kind
 deadlines were not implemented; a single generous deadline was chosen instead.
 The `--conf-dir` CLI override keeps the configured `cache_ready_deadline_secs`.
@@ -154,6 +154,35 @@ alone would not repair ISSUE-005 because etcd leadership transitions reuse the
 same runtime. The separate Center consumer migration remains tracked as
 `edgion-center-remove-controller-reload`, outside this repository with the
 extracted EdgionCenter work; this tree has no copy of that task.
+
+### Required local resource tasks and runtime recovery
+
+The subsequent ctrl3-02 correction observes required local workers and kind
+tasks during the generation. A completed task invalidates its generation even
+when the watch is idle. After first readiness, failure of the generation or of
+its replacement enters the shared Kubernetes recovery budget. Shutdown and
+leader-only demotion retain priority. Before first readiness, local startup
+still fails fast. The original teardown-only regression also asserted that an
+unhealthy generation stayed parked until external shutdown; the recovery
+contract supersedes that assertion and preserves its drain-before-reset checks.
+See the [resource task recovery spec](../../../01-architecture/01-controller/03-config-center/03-resource-task-recovery-spec.md).
+
+A task panic increments the Controller resource-task panic counter at its origin
+and emits a structured error identifying backend, kind and task role. An ordinary
+task error can trigger the same recovery without incrementing this counter.
+Revisit this guard when changing task-spawn ownership, phase boundaries or the
+readiness transition. An unresponsive task after readiness remains outside the
+scope of completion-based supervision.
+
+For ctrl3-02, the targeted lifecycle tests passed, including a real FileSystem
+worker panic with ingress held open until the replacement became ready, an
+idle etcd worker panic, failed replacement initialization and leadership
+turnover during teardown. Common hook and Controller panic-event tests verified
+payload redaction, exact counting and cancellation. The FileWatcher process
+integration suite passed and its healthy metrics endpoint exported a zero
+panic counter. Both shipped rule formats matched and the Prometheus alert rule
+tests passed. The broader configuration-center run also exposed an independent
+[Route status fixture failure](../../../../tasks/improve-issues/route-status-rejected-rule-test-fixture.md).
 
 ### Earlier ARCH-092 evidence
 

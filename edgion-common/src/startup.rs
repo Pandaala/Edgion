@@ -9,6 +9,16 @@ thread_local! {
     static REDACT_PANIC_DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
+tokio::task_local! {
+    static REDACT_TASK_PANIC: ();
+}
+
+/// Hide panic payloads in the canonical hook while polling or dropping a future
+/// that processes sensitive data. The task's unwind and JoinError are preserved.
+pub fn redact_task_panic<F: std::future::Future>(future: F) -> impl std::future::Future<Output = F::Output> {
+    REDACT_TASK_PANIC.scope((), future)
+}
+
 struct RedactedPanicGuard;
 
 impl RedactedPanicGuard {
@@ -25,6 +35,9 @@ impl Drop for RedactedPanicGuard {
 }
 
 fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> Cow<'static, str> {
+    if REDACT_TASK_PANIC.try_with(|_| ()).is_ok() {
+        return Cow::Borrowed("redacted task panic");
+    }
     if REDACT_PANIC_DEPTH.with(Cell::get) > 0 {
         return Cow::Borrowed("redacted extension panic");
     }

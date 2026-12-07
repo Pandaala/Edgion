@@ -32,7 +32,7 @@ before applying a decision to current code.
 - [Workqueue producers can enqueue while their own worker is busy](regression-guards/workqueue-producer-progress.md)
 - [Etcd resource keys are authoritative over content identity — FIXED](regression-guards/etcd-key-content-identity.md)
 - [Leader-Job Call Sites — FIXED (helpers), three hardening proposals REJECTED](regression-guards/leader-jobs-call-site-consolidation.md)
-- [Wedged Leader Never Restarts / Never Fails Over — FIXED (supervised loop + single startup deadline + deadman + gauge; ctrl-center-02)](regression-guards/liveness-probe-and-lifecycle-supervision.md)
+- [Resource task supervision, recovery budgets, startup deadlines and liveness](regression-guards/liveness-probe-and-lifecycle-supervision.md)
 
 ## Superseded
 

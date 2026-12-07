@@ -33,6 +33,7 @@
 //! 4. **No ConfigServer**: Processor manages its own ServerCache internally.
 //! 5. **Graceful Shutdown**: Handles SIGTERM/SIGINT for clean shutdown.
 
+use crate::conf_mgr::conf_center::task_panic;
 use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::KubernetesStatusIdentity;
 use anyhow::Result;
 use futures::TryStreamExt;
@@ -81,6 +82,17 @@ struct SpawnContext {
     metadata_filter: Option<MetadataFilterConfig>,
     leader_handle: Option<super::leader_election::LeaderHandle>,
     runtime: Arc<ControllerRuntime>,
+}
+
+impl SpawnContext {
+    fn track_kind<F: std::future::Future + Send + 'static>(
+        &self,
+        kind: &'static str,
+        future: F,
+    ) -> impl std::future::Future<Output = F::Output> + Send + 'static {
+        self.tracker
+            .track_future(task_panic::observe_controller("kubernetes", kind, future))
+    }
 }
 
 /// Spawn a namespaced ResourceController with the given handler
@@ -136,7 +148,7 @@ where
         rc = rc.with_leader_handle(lh.clone());
     }
 
-    ctx.tracker.track_future(async move { rc.run_namespaced().await })
+    ctx.track_kind(kind, async move { rc.run_namespaced().await })
 }
 
 fn spawn_legacy_selected<K, S, H>(
@@ -190,7 +202,7 @@ where
         rc = rc.with_leader_handle(leader.clone());
     }
     let selected = controller.legacy_versions.get(kind).copied();
-    ctx.tracker.track_future(async move {
+    ctx.track_kind(kind, async move {
         match selected {
             Some(super::version_detection::LegacyRouteVersion::V1) => rc.run_namespaced().await,
             Some(version) => {
@@ -238,7 +250,7 @@ fn spawn_http_route(
     if beta {
         rc = rc.with_status_version("v1beta1");
     }
-    ctx.tracker.track_future(async move {
+    ctx.track_kind(kind, async move {
         if beta {
             rc.run_http_route_beta().await
         } else {
@@ -276,7 +288,7 @@ fn spawn_reference_grant(
     if let Some(ref leader) = ctx.leader_handle {
         rc = rc.with_leader_handle(leader.clone());
     }
-    ctx.tracker.track_future(async move {
+    ctx.track_kind(kind, async move {
         if beta {
             rc.run_reference_grant_beta().await
         } else {
@@ -323,7 +335,7 @@ fn spawn_gateway(
     if beta {
         rc = rc.with_status_version("v1beta1");
     }
-    ctx.tracker.track_future(async move {
+    ctx.track_kind(kind, async move {
         if beta {
             rc.run_gateway_beta().await
         } else {
@@ -395,7 +407,7 @@ where
         rc = rc.with_leader_handle(lh.clone());
     }
 
-    ctx.tracker.track_future(async move { rc.run_cluster_scoped().await })
+    ctx.track_kind(kind, async move { rc.run_cluster_scoped().await })
 }
 
 /// One canonical GatewayClass processor with a selected cluster-scoped wire source.
@@ -435,7 +447,7 @@ fn spawn_gateway_class(
     if beta {
         rc = rc.with_status_version("v1beta1");
     }
-    ctx.tracker.track_future(async move {
+    ctx.track_kind(kind, async move {
         if beta {
             rc.run_gateway_class_beta().await
         } else {
@@ -933,16 +945,19 @@ impl KubernetesController {
         }
 
         // Namespace watcher (Gateway Selector namespace policy)
-        h.spawn(ctx.tracker.track_future(spawn_namespace_watcher(
-            self.client.clone(),
-            watcher::Config::default(),
-            ctx.shutdown.clone(),
-            ctx.runtime.clone(),
-            cancel.clone(),
-            namespace_ready_tx,
-            gateway_ready,
-            self.should_watch("Gateway"),
-        )));
+        h.spawn(ctx.track_kind(
+            "Namespace",
+            spawn_namespace_watcher(
+                self.client.clone(),
+                watcher::Config::default(),
+                ctx.shutdown.clone(),
+                ctx.runtime.clone(),
+                cancel.clone(),
+                namespace_ready_tx,
+                gateway_ready,
+                self.should_watch("Gateway"),
+            ),
+        ));
 
         // EdgionConfigData supplies referenced inbound PROXY policies and must
         // be complete before any Gateway is resolved.
@@ -1139,6 +1154,7 @@ impl KubernetesController {
             _ = shutdown_signal.wait() => ControllerExitReason::Shutdown,
             _ = cancel.cancelled() => ControllerExitReason::Shutdown,
             result = h.join_next() => {
+                let result = result.map(|child| child.map_err(task_panic::join_failure));
                 tracing::error!(component = "k8s_controller", result = ?result, "Required resource controller stopped");
                 ControllerExitReason::AllControllersStopped
             }
@@ -1181,7 +1197,10 @@ where
 {
     tokio::select! {
         result = ready => result,
-        result = children.join_next() => anyhow::bail!("Required child stopped during initialization: {:?}", result),
+        result = children.join_next() => {
+            let result = result.map(|child| child.map_err(task_panic::join_failure));
+            anyhow::bail!("Required child stopped during initialization: {:?}", result)
+        },
         _ = cancel.cancelled() => anyhow::bail!("Resource epoch cancelled during initialization"),
         _ = shutdown.wait() => anyhow::bail!("Shutdown during initialization"),
     }

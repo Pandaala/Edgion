@@ -75,7 +75,8 @@ not whether the backend should exist. This is a scope question, filed P3 for the
   lines) each re-implement the same init/apply-as-init branch, identity-mismatch tombstoning,
   `RuntimeInvalidEnvelopes`, error-sidecar clearing and the full worker loop with inline status IO.
   Divergence already exists (FS re-reads the file in the worker, etcd uses the raw store), and
-  fixes such as worker supervision (see `ctrl3-02`) must be made twice.
+  the worker implementations remain backend-specific. The two local backends now share
+  [required-task supervision and recovery](../../skills/01-architecture/01-controller/03-config-center/03-resource-task-recovery-spec.md).
 - The Admin API "bounded source" read path is implemented three times with different cost models
   (`kubernetes/source_query.rs`, `etcd/source_query.rs`, `file_system/source_query.rs`, plus the
   shared cursor/precondition module `conf_center/source_query.rs`). The FileSystem variant walks

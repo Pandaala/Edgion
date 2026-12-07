@@ -7,7 +7,6 @@
 
 use std::fmt::Debug;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Result;
 use kube::Resource;
@@ -23,7 +22,8 @@ use crate::conf_mgr::conf_center::common::{
     clear_runtime_invalid, get_runtime_invalid, parse_resource_content_offline, store_runtime_invalid,
     RuntimeInvalidEnvelopes,
 };
-use crate::conf_mgr::conf_center::non_kube_common::LocalTaskScope;
+use crate::conf_mgr::conf_center::non_kube_common::{supervise_worker, LocalTaskScope, WorkerStarted};
+use crate::conf_mgr::conf_center::task_panic;
 use crate::conf_mgr::sync_runtime::metrics::{controller_metrics, InitSyncTimer};
 use crate::conf_mgr::sync_runtime::resource_processor::raw_store::RawStore;
 use crate::conf_mgr::sync_runtime::resource_processor::{
@@ -88,7 +88,14 @@ where
     }
 
     /// Run the event loop.
-    pub async fn run(mut self) -> Result<()> {
+    pub async fn run(self) -> Result<()> {
+        supervise_worker(self.kind, self.shutdown_signal.clone(), |started| {
+            self.run_events(started)
+        })
+        .await
+    }
+
+    async fn run_events(mut self, started: WorkerStarted) -> Result<()> {
         let kind = self.kind;
 
         let _active = controller_metrics().active_controller();
@@ -101,27 +108,10 @@ where
         let mut init_done = false;
         let mut init_count: usize = 0;
         let mut init_timer: Option<InitSyncTimer> = None;
-        let mut worker_handle: Option<AbortOnDropHandle<()>> = None;
-        let mut shutdown = self.shutdown_signal.clone();
+        let mut started = Some(started);
 
         loop {
-            let event = if let Some(ref mut signal) = shutdown {
-                tokio::select! {
-                    event = self.event_rx.recv() => event,
-                    _ = signal.wait() => {
-                        tracing::info!(
-                            component = "etcd_resource_controller",
-                            kind = kind,
-                            "Shutdown signal received"
-                        );
-                        break;
-                    }
-                }
-            } else {
-                self.event_rx.recv().await
-            };
-
-            match event {
+            match self.event_rx.recv().await {
                 Some(event) => match event {
                     EtcdEvent::Init => {
                         if !init_done {
@@ -209,7 +199,7 @@ where
                         self.processor.notify_ready();
                         init_done = true;
 
-                        worker_handle = Some(AbortOnDropHandle::new(spawn_worker(
+                        let worker = AbortOnDropHandle::new(spawn_worker(
                             self.processor.clone(),
                             kind,
                             self.shutdown_signal.clone(),
@@ -217,7 +207,10 @@ where
                             self.status_handler.clone(),
                             self.invalid_envelopes.clone(),
                             &self.scope,
-                        )));
+                        ));
+                        if let Some(started) = started.take() {
+                            let _ = started.send(worker);
+                        }
                     }
                     EtcdEvent::Apply { key, content } => {
                         if !init_done {
@@ -266,46 +259,10 @@ where
                     }
                 },
                 None => {
-                    tracing::warn!(
-                        component = "etcd_resource_controller",
-                        kind = kind,
-                        "Event channel closed"
-                    );
-                    break;
+                    anyhow::bail!("Required {kind} event channel closed");
                 }
             }
         }
-
-        // Wait for worker
-        if let Some(mut handle) = worker_handle {
-            match tokio::time::timeout(Duration::from_secs(5), &mut handle).await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    tracing::error!(
-                        component = "etcd_resource_controller",
-                        kind = kind,
-                        error = %e,
-                        "Worker task panicked"
-                    );
-                }
-                Err(_) => {
-                    handle.abort();
-                    let _ = handle.await;
-                    tracing::warn!(
-                        component = "etcd_resource_controller",
-                        kind = kind,
-                        "Worker task did not finish within 5 seconds"
-                    );
-                }
-            }
-        }
-
-        tracing::info!(
-            component = "etcd_resource_controller",
-            kind = kind,
-            "EtcdResourceController stopped"
-        );
-        Ok(())
     }
 
     async fn apply_runtime_document(&self, key: &str, content: &EtcdDocument) {
@@ -433,7 +390,7 @@ where
     let workqueue = processor.workqueue();
 
     let cancel = scope.cancel.clone();
-    scope.tracker.spawn(async move {
+    let worker = async move {
         let processing = async {
             let mut shutdown = shutdown_signal;
 
@@ -563,7 +520,8 @@ where
             _ = processing => {},
         }
         tracing::info!(component = "etcd_resource_controller", kind = kind, "Worker task ended");
-    })
+    };
+    scope.tracker.spawn(task_panic::observe_worker("etcd", kind, worker))
 }
 
 /// Extract resource key ("namespace/name" or "name") from etcd key.

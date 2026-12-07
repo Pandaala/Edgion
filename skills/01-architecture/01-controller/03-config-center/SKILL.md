@@ -24,6 +24,7 @@ Regardless of whether the source is the file system, Kubernetes API, or Etcd, re
 | [00-overview.md](00-overview.md) | ConfCenter trait architecture | Understanding the ConfigCenter abstraction design |
 | [01-file-system.md](01-file-system.md) | FileSystemCenter implementation | Local development / debugging mode |
 | [02-kubernetes/](02-kubernetes/SKILL.md) | Kubernetes ConfigCenter | Production environments, HA, leader election |
+| [03-resource-task-recovery-spec.md](03-resource-task-recovery-spec.md) | Required resource task supervision and recovery | Worker exits, readiness, retry budgets and panic alerts |
 | (etcd has no standalone document) | EtcdCenter implementation | Non-K8s production; supports active-passive HA (multiple Controllers) via leader election |
 
 ## Architecture Comparison

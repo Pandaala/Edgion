@@ -20,6 +20,8 @@ pub mod names {
     pub const WORKQUEUE_BACKLOG: &str = "edgion_controller_workqueue_backlog";
     /// Whether the current configuration center is ready to serve.
     pub const SYNC_READY: &str = "edgion_controller_sync_ready";
+    /// Panics in required configuration resource tasks across all center backends.
+    pub const RESOURCE_TASK_PANICS_TOTAL: &str = "edgion_controller_resource_task_panics_total";
     /// Last initial sync duration in seconds (with labels: kind)
     pub const INIT_SYNC_DURATION: &str = "edgion_controller_init_sync_duration_seconds_last";
     /// Number of active resource controllers

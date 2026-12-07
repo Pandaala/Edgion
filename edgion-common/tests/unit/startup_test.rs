@@ -45,19 +45,27 @@ fn caught_payload_is_consumed_inside_scope_and_never_returned() {
 }
 
 #[test]
-fn installed_hook_redacts_extension_payload_in_subprocess() {
+fn installed_hook_redacts_extension_and_task_payloads_in_subprocess() {
     const CHILD_ENV: &str = "EDGION_REDACTED_PANIC_HOOK_CHILD";
     const SECRET: &str = "authorization bearer request-body-secret";
     if std::env::var_os(CHILD_ENV).is_some() {
         install_panic_hook();
         assert_eq!(catch_redacted_panic(|| panic!("{SECRET}")), Err(RedactedPanic));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let task = tokio::spawn(redact_task_panic(async {
+                tokio::task::yield_now().await;
+                panic!("{SECRET}");
+            }));
+            assert!(task.await.unwrap_err().is_panic());
+        });
         return;
     }
 
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "startup::tests::installed_hook_redacts_extension_payload_in_subprocess",
+            "startup::tests::installed_hook_redacts_extension_and_task_payloads_in_subprocess",
             "--nocapture",
         ])
         .env(CHILD_ENV, "1")
@@ -66,5 +74,30 @@ fn installed_hook_redacts_extension_payload_in_subprocess() {
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("redacted extension panic"), "stderr: {stderr}");
+    assert!(stderr.contains("redacted task panic"), "stderr: {stderr}");
     assert!(!stderr.contains(SECRET), "stderr leaked secret: {stderr}");
+}
+
+#[tokio::test]
+async fn task_redaction_follows_poll_and_cancellation_without_affecting_other_tasks() {
+    struct CheckOnDrop;
+    impl Drop for CheckOnDrop {
+        fn drop(&mut self) {
+            assert_eq!(panic_payload_message(&"private"), "redacted task panic");
+        }
+    }
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let scoped = tokio::spawn(redact_task_panic(async move {
+        let _drop = CheckOnDrop;
+        assert_eq!(panic_payload_message(&"private"), "redacted task panic");
+        tokio::task::yield_now().await;
+        assert_eq!(panic_payload_message(&"private"), "redacted task panic");
+        entered.send(()).unwrap();
+        std::future::pending::<()>().await;
+    }));
+    ready.await.unwrap();
+    assert_eq!(panic_payload_message(&"unscoped"), "unscoped");
+    scoped.abort();
+    assert!(scoped.await.unwrap_err().is_cancelled());
+    assert_eq!(panic_payload_message(&"unscoped"), "unscoped");
 }

@@ -304,6 +304,50 @@ fn route_document(host: &str) -> super::EtcdDocument {
 }
 
 #[tokio::test]
+async fn idle_etcd_source_observes_a_panicked_worker_with_ingress_still_open() {
+    struct PanickingHandler;
+
+    #[async_trait::async_trait]
+    impl ProcessorHandler<HTTPRoute> for PanickingHandler {
+        async fn parse(&self, _obj: HTTPRoute, _ctx: &HandlerContext) -> ProcessResult<HTTPRoute> {
+            panic!("private test payload");
+        }
+    }
+
+    let processor = Arc::new(ResourceProcessor::new(
+        "HTTPRoute",
+        10,
+        Arc::new(PanickingHandler),
+        Arc::new(ControllerRuntime::default()),
+    ));
+    let (tx, rx) = tokio::sync::mpsc::channel(3);
+    let controller = super::EtcdResourceController::new(
+        "HTTPRoute",
+        processor,
+        runtime_status_handler(CONF_PREFIX),
+        rx,
+        Arc::from(CONF_PREFIX),
+    );
+    let task = tokio::spawn(controller.run());
+    tx.send(super::EtcdEvent::Init).await.unwrap();
+    tx.send(super::EtcdEvent::InitDone).await.unwrap();
+    tx.send(super::EtcdEvent::Apply {
+        key: "/edgion/conf/HTTPRoute/default/r1".to_owned(),
+        content: route_document("idle.example.com"),
+    })
+    .await
+    .unwrap();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(3), task)
+        .await
+        .expect("worker completion must wake the idle event loop")
+        .expect("the resource controller should propagate the worker failure")
+        .unwrap_err();
+    assert!(error.to_string().contains("worker"));
+    assert!(!error.to_string().contains("private test payload"));
+    drop(tx);
+}
+
+#[tokio::test]
 async fn offline_route_namespace_etcd_put_and_delete_target_only_the_bare_key() {
     use edgion_resources::TCPRoute;
     struct Handler;

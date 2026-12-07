@@ -21,6 +21,7 @@ use super::storage::KubernetesStorage;
 use super::version_detection::{
     preflight_check_gateway_api_crds, validate_no_watch_kinds, LegacyRouteVersion, LEGACY_SOURCE_KINDS,
 };
+use crate::conf_mgr::conf_center::recovery::{ran_stably, FailureAction, FailureBudget};
 use crate::conf_mgr::conf_center::traits::{
     impl_center_api_delegate, CenterApi, CenterLifeCycle, ConfWriterError, ListOptions, ListResult, ResourceKey,
 };
@@ -40,63 +41,6 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-
-/// Give up (trigger graceful shutdown) after this many consecutive failures.
-const MAX_CONSECUTIVE_FAILURES: u32 = 10;
-/// A flow iteration that survived this long resets the failure counter.
-const STABLE_RUN_DURATION: Duration = Duration::from_secs(300);
-
-/// Shared failure-counting/backoff/give-up policy for both flows
-/// (leader-only `run_main_flow` and all-serve `run_all_serve_lifecycle`).
-struct FailureBudget {
-    consecutive_failures: u32,
-}
-
-/// What to do after a failure exit.
-enum FailureAction {
-    /// Sleep this long, then retry.
-    Retry(Duration),
-    /// Budget exhausted — trigger graceful shutdown and stop retrying.
-    GiveUp,
-}
-
-impl FailureBudget {
-    fn new() -> Self {
-        Self {
-            consecutive_failures: 0,
-        }
-    }
-
-    /// Benign leadership transition resets the failure budget.
-    fn reset(&mut self) {
-        self.consecutive_failures = 0;
-    }
-
-    /// Record a failure exit. `ran_stably` = the iteration reached CachesReady
-    /// and then ran at least STABLE_RUN_DURATION before failing
-    /// (reset-before-count). See [`ran_stably`].
-    fn on_failure(&mut self, ran_stably: bool) -> FailureAction {
-        if ran_stably {
-            self.consecutive_failures = 0;
-        }
-        self.consecutive_failures += 1;
-        if self.consecutive_failures > MAX_CONSECUTIVE_FAILURES {
-            FailureAction::GiveUp
-        } else {
-            FailureAction::Retry(KubernetesCenter::backoff(self.consecutive_failures))
-        }
-    }
-}
-
-/// Whether a failed iteration counts as a stable run that resets the failure budget.
-///
-/// Only time spent serving after CachesReady counts. Time spent waiting for
-/// readiness never does, so a `cache_ready_deadline_secs` at or above
-/// `STABLE_RUN_DURATION` cannot turn every startup-deadline expiry into a
-/// budget reset and disable give-up.
-fn ran_stably(ready_since: Option<Instant>, now: Instant) -> bool {
-    ready_since.is_some_and(|ready| now.saturating_duration_since(ready) >= STABLE_RUN_DURATION)
-}
 
 /// Exit reason from main flow
 enum MainFlowExit {
@@ -596,6 +540,7 @@ impl KubernetesCenter {
 
             // Epoch cancellation can finish the controller before LeadershipLost
             // reaches this channel. Process shutdown and leadership are authoritative.
+            let ran_stably = ran_stably(ready_since, Instant::now());
             let exit_reason = classify_leader_only_exit(
                 exit_reason,
                 shutdown_handle.is_shutdown(),
@@ -625,7 +570,7 @@ impl KubernetesCenter {
                         "All controllers stopped, will restart with backoff"
                     );
 
-                    match budget.on_failure(ran_stably(ready_since, Instant::now())) {
+                    match budget.on_failure(ran_stably) {
                         FailureAction::Retry(delay) => {
                             tracing::info!(
                                 component = "kubernetes_center",
@@ -838,11 +783,6 @@ impl KubernetesCenter {
                 }
             }
         }
-    }
-
-    /// Calculate exponential backoff duration
-    fn backoff(failures: u32) -> Duration {
-        Duration::from_secs(1 << failures.min(6))
     }
 
     /// Caches-ready watcher body (spawned into the iteration's `WatcherSet`).

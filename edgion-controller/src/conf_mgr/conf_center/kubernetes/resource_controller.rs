@@ -25,6 +25,7 @@ use super::namespace::NamespaceWatchMode;
 use super::watch_source::{SourceState, WatchScope};
 use super::InitSyncTimer;
 use super::ShutdownSignal;
+use crate::conf_mgr::conf_center::task_panic;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     make_resource_key,
     raw_store::RawStore,
@@ -494,7 +495,7 @@ where
                 let next = tokio::select! {
                     event = stream.next() => event,
                     result = async { worker.as_mut().unwrap().await }, if worker.is_some() => {
-                        anyhow::bail!("Required resource worker stopped: {:?}", result);
+                        anyhow::bail!("Required resource worker {}", result.err().map_or("returned", task_panic::join_failure));
                     }
                 };
                 let Some((index, Some(event))) = next else {
@@ -548,7 +549,7 @@ where
                         tokio::select! {
                             _ = self.processor.on_event_key(key) => {},
                             result = async { worker.as_mut().unwrap().await } => {
-                                anyhow::bail!("Required resource worker stopped: {:?}", result);
+                                anyhow::bail!("Required resource worker {}", result.err().map_or("returned", task_panic::join_failure));
                             }
                         }
                     }
@@ -658,7 +659,7 @@ where
 {
     let workqueue = processor.workqueue();
 
-    tracker.spawn(async move {
+    let worker = async move {
         let processing = async {
             // Move shutdown_signal once outside the loop
             let mut shutdown = shutdown_signal;
@@ -766,7 +767,8 @@ where
         };
         tokio::select! { _ = processing => {}, _ = cancel.cancelled() => {} }
         tracing::info!(component = "resource_controller", kind = kind, "Worker task ended");
-    })
+    };
+    tracker.spawn(task_panic::observe_worker("kubernetes", kind, worker))
 }
 
 #[derive(Debug, thiserror::Error)]

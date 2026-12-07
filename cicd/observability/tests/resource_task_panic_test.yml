@@ -1,0 +1,25 @@
+rule_files:
+  - ../alerts/edgion-rules.yml
+evaluation_interval: 1m
+tests:
+  - name: report new and pre-scrape panics and expire recovered incidents
+    interval: 1m
+    input_series:
+      - series: 'edgion_controller_resource_task_panics_total{instance="running"}'
+        values: '0x12 1x14 0x3'
+      - series: 'edgion_controller_resource_task_panics_total{instance="starting"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: EdgionControllerResourceTaskPanic
+        exp_alerts:
+          - exp_labels: {instance: starting, severity: warning}
+            exp_annotations: {summary: "Controller starting observed a resource task panic"}
+      - eval_time: 13m
+        alertname: EdgionControllerResourceTaskPanic
+        exp_alerts:
+          - exp_labels: {instance: running, severity: warning}
+            exp_annotations: {summary: "Controller running observed a resource task panic"}
+      - eval_time: 29m
+        alertname: EdgionControllerResourceTaskPanic
+        exp_alerts: []

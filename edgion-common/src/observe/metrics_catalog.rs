@@ -1458,6 +1458,13 @@ pub static DEFINITIONS: &[Definition] = &[
         labels: &[],
         contribution: false,
     },
+    Definition {
+        name: "edgion_controller_resource_task_panics_total",
+        kind: MetricType::Counter,
+        class: MetricClass::Fixed,
+        labels: &[],
+        contribution: false,
+    },
 ];
 
 pub fn definition(name: &str) -> Option<&'static Definition> {
@@ -1568,6 +1575,7 @@ pub fn definition(name: &str) -> Option<&'static Definition> {
         "edgion_downstream_connections_rejected_total" => Some(&DEFINITIONS[103]),
         "edgion_controller_workqueue_backlog" => Some(&DEFINITIONS[104]),
         "edgion_controller_sync_ready" => Some(&DEFINITIONS[105]),
+        "edgion_controller_resource_task_panics_total" => Some(&DEFINITIONS[106]),
         _ => None,
     }
 }

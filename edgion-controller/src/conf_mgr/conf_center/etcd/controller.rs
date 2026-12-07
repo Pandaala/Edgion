@@ -18,7 +18,8 @@ use super::leadership_gate::LeadershipGate;
 use super::resource_controller::EtcdResourceController;
 use super::status::EtcdStatusHandler;
 use super::watcher::{EtcdWatcher, KindEventReceiver};
-use crate::conf_mgr::conf_center::non_kube_common::{spawn_all_controllers, LocalControllerBackend, LocalTaskScope};
+use crate::conf_mgr::conf_center::non_kube_common::{run_local_controllers, LocalControllerBackend, LocalTaskScope};
+use crate::conf_mgr::conf_center::task_panic;
 use crate::conf_mgr::sync_runtime::resource_processor::ResourceProcessor;
 use crate::conf_mgr::sync_runtime::ShutdownSignal;
 use crate::conf_mgr::ControllerRuntime;
@@ -69,7 +70,11 @@ impl LocalControllerBackend for EtcdControllerBackend {
         )
         .with_shutdown(shutdown_signal)
         .with_scope(self.scope.clone());
-        self.scope.spawn(async move { ctrl.run().await })
+        self.scope.spawn(task_panic::observe_controller(
+            "etcd",
+            kind,
+            async move { ctrl.run().await },
+        ))
     }
 }
 
@@ -134,31 +139,14 @@ impl EtcdController {
             conf_prefix: format!("{}/conf/", self.key_prefix).into(),
         };
 
-        // Spawn all resource controllers
-        let handles = spawn_all_controllers(
+        run_local_controllers(
             &backend,
             shutdown_signal.clone(),
             runtime,
             "etcd_controller",
             &self.controller_name,
+            watcher.run_runtime(shutdown_signal),
         )
-        .await?;
-
-        tracing::info!(
-            component = "etcd_controller",
-            count = handles.len(),
-            "All ResourceControllers spawned"
-        );
-
-        // Run the watcher runtime phase (prime + init already happened in spawn_all_controllers)
-        watcher.run_runtime(shutdown_signal).await?;
-
-        // Abort all controllers
-        for handle in handles {
-            handle.abort();
-        }
-
-        tracing::info!(component = "etcd_controller", "EtcdController stopped");
-        Ok(())
+        .await
     }
 }

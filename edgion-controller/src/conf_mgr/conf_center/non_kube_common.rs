@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::conf_mgr::conf_center::etcd::leadership_gate::LeaderHandle;
+use crate::conf_mgr::conf_center::recovery::{ran_stably, FailureAction, FailureBudget};
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::GatewayClassOwnership;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     run_post_cache_ready_revalidations, BackendTlsPolicyHandler, ConfigMapHandler, EdgionAcmeHandler,
@@ -242,6 +243,10 @@ impl CenterBase {
         ) -> JoinHandle<()>,
     ) -> Result<()> {
         self.set_shutdown_handle(shutdown_handle.clone());
+        let mut budget = FailureBudget::new();
+        let mut ever_served = false;
+        let mut global_shutdown = shutdown_handle.signal();
+        let mut term = leadership.as_ref().map(LeaderHandle::subscribe);
 
         loop {
             if shutdown_handle.is_shutdown() {
@@ -251,19 +256,11 @@ impl CenterBase {
             // 0. Leadership gate (spec §5). `None` ⇒ unconditional leader
             // (FileSystem mode; K8s never calls this path at all). When `Some`,
             // park here until this node is the leader, letting shutdown break out.
-            if let Some(ref lh) = leadership {
-                let mut gate_shutdown = shutdown_handle.signal();
-                loop {
-                    if gate_shutdown.is_shutdown() {
-                        return Ok(());
-                    }
-                    if lh.is_leader() {
-                        break;
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
-                        _ = gate_shutdown.wait() => { return Ok(()); }
-                    }
+            if let Some(rx) = &mut term {
+                tokio::select! {
+                    biased;
+                    _ = global_shutdown.wait() => return Ok(()),
+                    leader = rx.wait_for(|leader| *leader) => { drop(leader?); }
                 }
             }
 
@@ -285,11 +282,12 @@ impl CenterBase {
 
             // Initialization is part of the iteration: shutdown, leadership
             // loss, and backend failure can interrupt it as well as serving.
-            let mut global_shutdown = shutdown_handle.signal();
-            let mut initialized = false;
+            let mut ready_since = None;
             let initialize_and_serve = async {
                 if !self.wait_registry_ready(component).await {
-                    return LoopAction::InitializationFailed;
+                    return LoopAction::Error(
+                        "readiness deadline expired before resource initialization completed".into(),
+                    );
                 }
                 run_post_cache_ready_revalidations(self.runtime.clone()).await;
                 let config_sync_server = Arc::new(ConfigSyncServer::new());
@@ -297,7 +295,8 @@ impl CenterBase {
                 let no_sync_refs: Vec<&str> = no_sync_kinds.iter().map(|s| s.as_str()).collect();
                 config_sync_server.register_all(self.runtime.processor_registry.all_watch_objs(&no_sync_refs));
                 self.set_config_sync_server(Some(config_sync_server), component);
-                initialized = true;
+                ready_since = Some(Instant::now());
+                ever_served = true;
                 tracing::info!(
                     component = component,
                     "ConfigSyncServer is ready, gRPC services can process requests"
@@ -310,7 +309,7 @@ impl CenterBase {
             let action = tokio::select! {
                 biased;
                 _ = global_shutdown.wait() => LoopAction::Shutdown,
-                _ = leadership_lost_wait(&leadership) => LoopAction::LeadershipLost,
+                _ = term_ended(&mut term) => LoopAction::LeadershipLost,
                 result = &mut error_rx => {
                     match result {
                         Ok(msg) => LoopAction::Error(msg),
@@ -321,6 +320,7 @@ impl CenterBase {
                 action = initialize_and_serve => action,
             };
 
+            let served_stably = ran_stably(ready_since, Instant::now());
             // Stop the controller for this iteration.
             iteration_shutdown.shutdown();
             crate::services::credential_manager::stop_credential_manager_service();
@@ -331,38 +331,46 @@ impl CenterBase {
                 return Ok(());
             }
 
-            // Handle the selected action only after shared state is safe to reuse.
-            match action {
-                LoopAction::Shutdown => {
-                    tracing::info!(component = component, "Normal shutdown, lifecycle completed");
-                    return Ok(());
-                }
-                LoopAction::InitializationFailed => {
-                    return Err(anyhow::anyhow!(
-                        "resource controller initialization did not complete before the readiness deadline"
-                    ))
-                }
+            // A term transition during drain also supersedes a child failure.
+            let action = if term.as_ref().is_some_and(|rx| matches!(rx.has_changed(), Ok(true))) {
+                LoopAction::LeadershipLost
+            } else {
+                action
+            };
+            let failure = match action {
+                LoopAction::Shutdown => return Ok(()),
                 LoopAction::LeadershipLost => {
-                    // Lost leadership mid-term. The teardown above already ran;
-                    // loop back to the gate and park until leadership is
-                    // regained. Do NOT release leadership here — the election
-                    // supervisor owns demotion (spec §5.1a).
-                    tracing::warn!(
-                        component = component,
-                        "Lost leadership, tearing down and re-parking at the gate"
-                    );
+                    budget.reset();
+                    tracing::info!(component, "Leadership term ended; returning to the election gate");
                     continue;
                 }
-                LoopAction::Error(msg) => {
-                    if !initialized {
-                        return Err(anyhow::anyhow!("resource controller initialization failed: {msg}"));
-                    }
-                    tracing::error!(
-                        component = component,
-                        error = %msg,
-                        "Controller stopped with error, waiting for shutdown"
+                LoopAction::Error(msg) => msg,
+            };
+            if !ever_served {
+                anyhow::bail!("resource controller initialization failed: {failure}");
+            }
+            match budget.on_failure(served_stably) {
+                FailureAction::Retry(delay) => {
+                    tracing::warn!(
+                        component,
+                        error = %failure,
+                        backoff_secs = delay.as_secs(),
+                        "Retrying failed configuration service generation"
                     );
-                    shutdown_handle.signal().wait().await;
+                    tokio::select! {
+                        biased;
+                        _ = global_shutdown.wait() => return Ok(()),
+                        _ = term_ended(&mut term) => budget.reset(),
+                        _ = tokio::time::sleep(delay) => {},
+                    }
+                }
+                FailureAction::GiveUp => {
+                    tracing::error!(
+                        component,
+                        error = %failure,
+                        "Configuration service recovery budget exhausted; shutting down"
+                    );
+                    shutdown_handle.shutdown();
                     return Ok(());
                 }
             }
@@ -381,31 +389,111 @@ impl Default for CenterBase {
 /// Action returned by the `run_lifecycle` select loop.
 enum LoopAction {
     Shutdown,
-    InitializationFailed,
     Error(String),
     LeadershipLost,
 }
 
-/// Resolve when leadership is lost.
-///
-/// With `None` leadership (FileSystem / unconditional-leader path) this never
-/// resolves, so the corresponding `select!` arm is inert. With `Some`, it polls
-/// `is_leader()` and returns as soon as leadership drops.
-async fn leadership_lost_wait(leadership: &Option<LeaderHandle>) {
-    match leadership {
-        None => std::future::pending::<()>().await,
-        Some(lh) => loop {
-            if !lh.is_leader() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        },
+/// The election owner publishes at term start and end. A new watch version
+/// after admission retires that term even if a quick re-election already won.
+async fn term_ended(term: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match term {
+        Some(rx) => {
+            let _ = rx.changed().await;
+        }
+        None => std::future::pending().await,
     }
 }
 
 // ============================================================================
 // LocalControllerBackend — shared abstraction for FileSystem and Etcd backends
 // ============================================================================
+
+pub(super) type WorkerStarted = oneshot::Sender<tokio_util::task::AbortOnDropHandle<()>>;
+
+/// Observe the worker independently of the event loop, including while that
+/// loop is suspended in status IO. InitDone hands off the sole worker once.
+pub(super) async fn supervise_worker<F: std::future::Future<Output = Result<()>>>(
+    kind: &'static str,
+    mut shutdown: Option<ShutdownSignal>,
+    run_events: impl FnOnce(WorkerStarted) -> F,
+) -> Result<()> {
+    let (start, started) = oneshot::channel();
+    let events = run_events(start);
+    let stop = async {
+        match &mut shutdown {
+            Some(signal) => signal.wait().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(events, stop);
+    let mut worker = tokio::select! {
+        biased;
+        _ = &mut stop => return Ok(()),
+        result = &mut events => return result,
+        worker = started => worker.map_err(|_| anyhow::anyhow!("Required {kind} worker was not started"))?,
+    };
+    tokio::select! {
+        biased;
+        _ = &mut stop => {
+            if tokio::time::timeout(Duration::from_secs(5), &mut worker).await.is_err() {
+                worker.abort();
+                let _ = worker.await;
+            }
+            Ok(())
+        }
+        _ = &mut worker => anyhow::bail!("Required {kind} worker stopped unexpectedly"),
+        result = &mut events => result,
+    }
+}
+
+/// Join handles observe exits; the iteration tracker still drains the actual
+/// tasks before the runtime is reset. Dropping the set aborts its children.
+#[derive(Default)]
+struct RequiredControllers {
+    children: futures::stream::FuturesUnordered<futures::future::BoxFuture<'static, anyhow::Error>>,
+}
+
+impl RequiredControllers {
+    fn insert(&mut self, kind: &'static str, handle: JoinHandle<Result<()>>) {
+        let child = tokio_util::task::AbortOnDropHandle::new(handle);
+        self.children.push(Box::pin(async move {
+            match child.await {
+                Ok(Err(error)) => error.context(format!("Required {kind} controller failed")),
+                _ => anyhow::anyhow!("Required {kind} controller stopped unexpectedly"),
+            }
+        }));
+    }
+
+    async fn during<T>(&mut self, operation: impl std::future::Future<Output = T>) -> Result<T> {
+        use futures::StreamExt;
+        tokio::select! {
+            biased;
+            Some(error) = self.children.next(), if !self.children.is_empty() => Err(error),
+            result = operation => Ok(result),
+        }
+    }
+}
+
+/// Supervise children from the first registration through the watcher runtime.
+pub(super) async fn run_local_controllers<B: LocalControllerBackend>(
+    backend: &B,
+    shutdown_signal: ShutdownSignal,
+    runtime: Arc<ControllerRuntime>,
+    component: &'static str,
+    controller_name: &str,
+    watch: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    let mut stop = shutdown_signal.clone();
+    let run = async {
+        let mut children = spawn_all_controllers(backend, shutdown_signal, runtime, component, controller_name).await?;
+        children.during(watch).await?
+    };
+    tokio::select! {
+        biased;
+        _ = stop.wait() => Ok(()),
+        result = run => result,
+    }
+}
 
 /// A backend that can subscribe to resource-kind events and launch per-kind
 /// resource controllers.
@@ -492,14 +580,14 @@ where
 ///   EndpointSlice, and EdgionConfigData.
 /// - **Gateway**: starts only after every provider is ready.
 /// - **Dependents**: start only after Gateway is ready.
-pub async fn spawn_all_controllers<B: LocalControllerBackend>(
+async fn spawn_all_controllers<B: LocalControllerBackend>(
     backend: &B,
     shutdown_signal: ShutdownSignal,
     runtime: Arc<ControllerRuntime>,
     component: &'static str,
     controller_name: &str,
-) -> Result<Vec<JoinHandle<Result<()>>>> {
-    let mut handles = Vec::new();
+) -> Result<RequiredControllers> {
+    let mut controllers = RequiredControllers::default();
     // Collects the kind name of every spawned controller, in spawn order.
     // Sliced at phase boundaries below.
     let mut spawned_kinds: Vec<&'static str> = Vec::new();
@@ -508,16 +596,16 @@ pub async fn spawn_all_controllers<B: LocalControllerBackend>(
     macro_rules! do_spawn {
         ($K:ty, $handler:expr) => {
             spawned_kinds.push(stringify!($K));
-            handles.push(
-                spawn::<$K, _, B>(
+            let handle = controllers
+                .during(spawn::<$K, _, B>(
                     stringify!($K),
                     $handler,
                     backend,
                     shutdown_signal.clone(),
                     runtime.clone(),
-                )
-                .await,
-            );
+                ))
+                .await?;
+            controllers.insert(stringify!($K), handle);
         };
     }
 
@@ -532,7 +620,7 @@ pub async fn spawn_all_controllers<B: LocalControllerBackend>(
     tracing::info!(component = component, "Registering EndpointSlice provider controller");
     do_spawn!(EndpointSlice, EndpointSliceHandler::new());
 
-    let provider_count = handles.len();
+    let provider_count = spawned_kinds.len();
     let provider_kinds: Vec<&'static str> = spawned_kinds[..provider_count].to_vec();
     tracing::info!(
         component = component,
@@ -540,36 +628,24 @@ pub async fn spawn_all_controllers<B: LocalControllerBackend>(
         "Provider controllers spawned, dispatching init"
     );
 
-    if let Err(error) = backend.dispatch_init(&provider_kinds).await {
-        for handle in &handles {
-            handle.abort();
-        }
-        return Err(error);
-    }
+    controllers.during(backend.dispatch_init(&provider_kinds)).await??;
 
     // Phase waits are unbounded: the center's `cache_ready_deadline_secs`
     // readiness wait is the single startup bound and tears this task down.
-    runtime
-        .processor_registry
-        .wait_kinds_ready_unbounded(&provider_kinds)
-        .await;
+    controllers
+        .during(runtime.processor_registry.wait_kinds_ready_unbounded(&provider_kinds))
+        .await?;
     tracing::info!(component = component, "Phase 1 complete: all providers ready");
 
     // ==================== Phase 2: Gateway ====================
     tracing::info!(component = component, "Phase 2: Spawning Gateway controller");
     do_spawn!(Gateway, GatewayHandler::new(None, None));
-    let gateway_count = handles.len();
+    let gateway_count = spawned_kinds.len();
     let gateway_kinds: Vec<&'static str> = spawned_kinds[provider_count..gateway_count].to_vec();
-    if let Err(error) = backend.dispatch_init(&gateway_kinds).await {
-        for handle in &handles {
-            handle.abort();
-        }
-        return Err(error);
-    }
-    runtime
-        .processor_registry
-        .wait_kinds_ready_unbounded(&gateway_kinds)
-        .await;
+    controllers.during(backend.dispatch_init(&gateway_kinds)).await??;
+    controllers
+        .during(runtime.processor_registry.wait_kinds_ready_unbounded(&gateway_kinds))
+        .await?;
     tracing::info!(component = component, "Phase 2 complete: Gateway ready");
 
     // ==================== Phase 3: Dependent Resources ====================
@@ -580,25 +656,20 @@ pub async fn spawn_all_controllers<B: LocalControllerBackend>(
     for_each_dependent_resource!(do_spawn, controller_name);
 
     let dependent_kinds: Vec<&'static str> = spawned_kinds[gateway_count..].to_vec();
-    if let Err(error) = backend.dispatch_init(&dependent_kinds).await {
-        for handle in &handles {
-            handle.abort();
-        }
-        return Err(error);
-    }
+    controllers.during(backend.dispatch_init(&dependent_kinds)).await??;
 
     tracing::info!(
         component = component,
         provider_count = provider_count,
         gateway_count = gateway_count - provider_count,
-        dependent_count = handles.len() - gateway_count,
-        total = handles.len(),
+        dependent_count = spawned_kinds.len() - gateway_count,
+        total = spawned_kinds.len(),
         "All resource controllers spawned"
     );
 
     runtime.processor_registry.mark_registration_complete();
 
-    Ok(handles)
+    Ok(controllers)
 }
 
 #[cfg(test)]

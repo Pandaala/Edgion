@@ -35,7 +35,9 @@
 
 pub mod common;
 mod config;
+mod recovery;
 pub(crate) mod source_query;
+mod task_panic;
 pub mod traits;
 
 // These macros are defined here (rather than in non_kube_common.rs) so that

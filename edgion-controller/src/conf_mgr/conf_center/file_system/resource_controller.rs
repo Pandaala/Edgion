@@ -21,7 +21,8 @@ use crate::conf_mgr::conf_center::common::{
     clear_runtime_invalid, get_runtime_invalid, parse_resource_content_offline, store_runtime_invalid,
     RuntimeInvalidEnvelopes,
 };
-use crate::conf_mgr::conf_center::non_kube_common::LocalTaskScope;
+use crate::conf_mgr::conf_center::non_kube_common::{supervise_worker, LocalTaskScope, WorkerStarted};
+use crate::conf_mgr::conf_center::task_panic;
 use crate::conf_mgr::sync_runtime::metrics::{controller_metrics, InitSyncTimer};
 use crate::conf_mgr::sync_runtime::resource_processor::{
     extract_status_value, make_resource_key, LocalRawStore, ResourceProcessor, WorkItemResult,
@@ -35,7 +36,6 @@ use serde::Serialize;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -119,7 +119,14 @@ where
     }
 
     /// Run the controller event loop
-    pub async fn run(mut self) -> Result<()> {
+    pub async fn run(self) -> Result<()> {
+        supervise_worker(self.kind, self.shutdown_signal.clone(), |started| {
+            self.run_events(started)
+        })
+        .await
+    }
+
+    async fn run_events(mut self, started: WorkerStarted) -> Result<()> {
         let kind = self.kind;
 
         let _active = controller_metrics().active_controller();
@@ -132,31 +139,14 @@ where
         let mut init_done = false;
         let mut init_count: usize = 0;
         let mut init_timer: Option<InitSyncTimer> = None;
-        let mut worker_handle: Option<AbortOnDropHandle<()>> = None;
-        let mut shutdown = self.shutdown_signal.clone();
+        let mut started = Some(started);
 
         // Status handler for init phase. Registry-aware so `.yaml.status` writes
         // land beside the spec (which may be nested under a namespace subdir).
         let status_handler = FileSystemStatusHandler::new(self.conf_dir.clone()).with_registry(self.registry.clone());
 
         loop {
-            let event = if let Some(ref mut signal) = shutdown {
-                tokio::select! {
-                    event = self.event_rx.recv() => event,
-                    _ = signal.wait() => {
-                        tracing::info!(
-                            component = "fs_resource_controller",
-                            kind = kind,
-                            "Shutdown signal received"
-                        );
-                        break;
-                    }
-                }
-            } else {
-                self.event_rx.recv().await
-            };
-
-            match event {
+            match self.event_rx.recv().await {
                 Some(event) => {
                     match event {
                         FileSystemEvent::Init => {
@@ -324,7 +314,7 @@ where
                             init_done = true;
 
                             // Spawn worker for runtime phase
-                            worker_handle = Some(AbortOnDropHandle::new(spawn_worker(
+                            let worker = AbortOnDropHandle::new(spawn_worker(
                                 self.processor.clone(),
                                 self.conf_dir.clone(),
                                 self.registry.clone(),
@@ -333,7 +323,10 @@ where
                                 self.fs_raw_store.clone(),
                                 self.invalid_envelopes.clone(),
                                 &self.scope,
-                            )));
+                            ));
+                            if let Some(started) = started.take() {
+                                let _ = started.send(worker);
+                            }
 
                             tracing::info!(
                                 component = "fs_resource_controller",
@@ -532,59 +525,10 @@ where
                     if !init_done {
                         anyhow::bail!("FS initialization channel closed before completion for kind {kind}");
                     }
-                    tracing::warn!(
-                        component = "fs_resource_controller",
-                        kind = kind,
-                        "Event channel closed"
-                    );
-                    break;
+                    anyhow::bail!("Required {kind} event channel closed");
                 }
             }
         }
-
-        // Wait for worker task to finish
-        if let Some(mut handle) = worker_handle {
-            tracing::info!(
-                component = "fs_resource_controller",
-                kind = kind,
-                "Waiting for worker task to finish..."
-            );
-
-            match tokio::time::timeout(Duration::from_secs(5), &mut handle).await {
-                Ok(Ok(())) => {
-                    tracing::info!(
-                        component = "fs_resource_controller",
-                        kind = kind,
-                        "Worker task finished gracefully"
-                    );
-                }
-                Ok(Err(e)) => {
-                    tracing::error!(
-                        component = "fs_resource_controller",
-                        kind = kind,
-                        error = %e,
-                        "Worker task panicked"
-                    );
-                }
-                Err(_) => {
-                    handle.abort();
-                    let _ = handle.await;
-                    tracing::warn!(
-                        component = "fs_resource_controller",
-                        kind = kind,
-                        "Worker task did not finish within 5 seconds"
-                    );
-                }
-            }
-        }
-
-        tracing::info!(
-            component = "fs_resource_controller",
-            kind = kind,
-            "FileSystemResourceController stopped"
-        );
-
-        Ok(())
     }
 }
 
@@ -607,7 +551,7 @@ where
     let status_handler = FileSystemStatusHandler::new(conf_dir.clone()).with_registry(registry.clone());
 
     let cancel = scope.cancel.clone();
-    scope.tracker.spawn(async move {
+    let worker = async move {
         let processing = async {
             // Clone shutdown_signal once outside the loop
             let mut shutdown = shutdown_signal;
@@ -918,7 +862,10 @@ where
             _ = processing => {},
         }
         tracing::info!(component = "fs_resource_controller", kind = kind, "Worker task ended");
-    })
+    };
+    scope
+        .tracker
+        .spawn(task_panic::observe_worker("filesystem", kind, worker))
 }
 
 /// Parse delete info string: "__DELETE__:kind:key"

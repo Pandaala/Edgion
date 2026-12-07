@@ -73,8 +73,9 @@ FileSystemCenter does not call the K8s API; it writes status to a local `.status
 
 ## Startup Flow
 
-The `start()` method of FileSystemCenter runs one resource generation until
-shutdown or a terminal backend error. Process configuration changes require a
+The `start()` method of FileSystemCenter owns successive resource generations.
+Once a generation has served, a terminal failure triggers bounded recovery.
+Process configuration changes require a
 process restart; file resources continue to update through the watcher.
 
 ```
@@ -98,7 +99,8 @@ start(shutdown_handle)
     ├── 7. select! { shutdown / error }
     └── 8. Withdraw ConfigSyncServer, stop and drain old tasks, reset runtime
         ├── Shutdown → return
-        └── Error → wait for shutdown signal then return
+        ├── Failure before first readiness → return startup error
+        └── Failure after first readiness → back off and rebuild, or shut down on budget exhaustion
 ```
 
 ### Init Phase Details

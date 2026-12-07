@@ -578,7 +578,7 @@ and the negative checks below; deleting Secrets is not instantaneous revocation.
 |-------|------|---------|-------------|
 | `type` | `String` | — | `"file_system"` |
 | `conf_dir` | `PathBuf` | `conf` | Resource configuration directory |
-| `cache_ready_deadline_secs` | `u64` | `180` | Single startup bound for the initial load of every kind (`CenterBase::wait_registry_ready`); phase waits are unbounded. Must be `> 30`; expiry fails startup |
+| `cache_ready_deadline_secs` | `u64` | `180` | Single startup bound for the initial load of every kind (`CenterBase::wait_registry_ready`); phase waits are unbounded. Must be `> 30`; expiry before first readiness fails startup, and expiry during recovery consumes the shared budget |
 | `poll_interval_ms` | `u64?` | Watcher-calculated | Poll interval override; minimum 100 ms |
 
 Important practical constraints:
@@ -624,7 +624,7 @@ CLI special cases:
 | `tls` | object? | — | Optional CA and client certificate/key file paths |
 | `connect_timeout_ms` | `u64?` | Provider default | Dial timeout |
 | `request_timeout_ms` | `u64?` | Provider default | Per-request timeout |
-| `cache_ready_deadline_secs` | `u64` | `180` | Single startup bound for the initial load of every kind after winning leadership (`CenterBase::wait_registry_ready`); phase waits are unbounded. Must be `> 30`; expiry fails startup |
+| `cache_ready_deadline_secs` | `u64` | `180` | Single startup bound for the initial load of every kind after winning leadership (`CenterBase::wait_registry_ready`); phase waits are unbounded. Must be `> 30`; expiry before first readiness fails startup, and expiry during recovery consumes the shared budget |
 | `keep_alive_time_secs` | `u64?` | Provider default | HTTP/2 keepalive interval |
 | `keep_alive_timeout_secs` | `u64?` | Provider default | HTTP/2 keepalive timeout |
 

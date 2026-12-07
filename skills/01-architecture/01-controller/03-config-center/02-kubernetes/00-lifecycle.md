@@ -282,14 +282,15 @@ but existing traffic still works, prioritize checking whether only a partial set
 
 | Parameter | Value |
 |-----------|-------|
-| Backoff formula | `2^min(failures, 6)` seconds (1s → 2s → 4s → 8s → 16s → 32s → 64s) |
-| Max consecutive failures | Give up after 10 lifecycle failures |
-| Stable-run reset | Reset the failure counter after 5 minutes of continuous running |
+| Backoff formula | `2^min(failures, 6)` seconds (2, 4, 8, 16, 32, then 64) |
+| Max consecutive failures | Retry ten times, then shut down on the eleventh consecutive failure |
+| Stable-run reset | Reset before counting a failure following at least 5 minutes of serving after readiness |
 
 Each abnormal controller exit increments the consecutive-failure count by 1.
 Recoverable source relists, including recovery after 410 Gone, do not exit the
 Controller or consume the lifecycle failure budget.
-If a single iteration runs stably for more than 5 minutes, the count is reset to zero.
+The shared [resource task recovery policy](../03-resource-task-recovery-spec.md)
+measures stability at failure detection, before teardown.
 `run_all_serve_lifecycle` uses the identical backoff formula, failure cap, and stable-run reset — see
 [Give-up triggers graceful shutdown](#give-up-triggers-graceful-shutdown-both-flows) below for how the two
 flows now share the same give-up behavior (both call `shutdown_handle.shutdown()` on give-up, so the

@@ -23,6 +23,13 @@ groups:
         labels: {severity: critical}
         annotations: {summary: "conf_sync cert rotation failing on {{ $labels.instance }} (reason {{ $labels.reason }})"}
       # ── warning (TICKET) ──
+      - alert: EdgionControllerResourceTaskPanic
+        expr: >-
+          (increase(edgion_controller_resource_task_panics_total[10m]) > 0)
+          or ((edgion_controller_resource_task_panics_total > 0)
+              unless edgion_controller_resource_task_panics_total offset 10m)
+        labels: {severity: warning}
+        annotations: {summary: "Controller {{ $labels.instance }} observed a resource task panic"}
       - alert: EdgionControllerWorkqueueBacklog
         expr: >-
           (edgion_controller_workqueue_backlog > 1000)
