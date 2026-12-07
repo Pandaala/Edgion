@@ -79,7 +79,7 @@ An unsupported outcome reports a configuration error and disables that entry's
 | `RegionRoute` | Request: success with nonempty routing rules; fallback when failOpen=true, reject when failOpen=false. |
 | `RateLimitRedis` | Request: `onRedisFailure: Allow` permits `fail-open`; `Deny` permits `fail-close`. |
 | `ExtProc` | Request entry, including attached callbacks before response headers commit: the outcome selected by `failureModeAllow`. |
-| `Wasm` | Request or upstream response filter: the outcome selected by `failOpen`. No response-body dye. |
+| `Wasm` | Configure Wasm in `requestPlugins`. The request hook and the entry's attached upstream response-header callback can both record the failure outcome selected by `failOpen`. Response-body observation produces no dye outcome. |
 | `Dsl` | Request or async upstream response (`upstreamResponsePlugins`): `deny`/`denyWith` permit `fail-close`; `ignore` also permits `fail-open`. Hard body/scanner errors remain fail-close. |
 | `OpenidConnect` | Request: JWKS stale-cache `fail-open` and unavailable `fail-close`, when JWKS verification, nonce validation, or session renewal (`bearerOnly: false`, `renewAccessTokenOnExpiry: true`) is enabled. Session refresh timeouts can reach JWKS even with `IntrospectionOnly`; introspection verification itself produces neither. |
 | `ForwardAuth`, `LdapAuth` | Request: `fail-close` for dependency failures. |

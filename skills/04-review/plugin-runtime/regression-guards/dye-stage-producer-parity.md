@@ -22,6 +22,12 @@ it does not claim to recover that missing document's contents.
 
 ## Rationale and evidence
 
+- For Wasm, distinguish placement from callback timing in both dye guides
+  (gw-ext-05c-wasm-dye-guide-obsolete-response-stage). The resource validation
+  test `wasm_attached_response_hooks_require_request_placement` checks that
+  response observation uses a `requestPlugins` entry. Its attached upstream
+  response-header callback can reach `fail_mode` and record the configured
+  failure outcome. Response-body observation produces no dye outcome.
 - `edgion-resources/.../edgion_plugins/entry.rs` passes a `DyeStage` to the single
   `EdgionPlugin::dye_capabilities` contract. Conditions and templates still use
   existing shared implementations.

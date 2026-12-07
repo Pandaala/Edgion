@@ -59,6 +59,7 @@ warm-up and admission for real callbacks still apply.
 `response_only_activation_requires_a_selected_export_or_context_lifecycle`
 covers overlapping empty subscriptions under a single instance, a guest with
 only a completion callback, and a guest with only the selected body callback.
+All seven Gateway attached-response unit tests passed for this change.
 The observer keeps the binding
 directly; equal module sources in separate entries still have separate HTTP
 contexts. A local response before activation releases the pending registration.

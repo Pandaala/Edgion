@@ -59,7 +59,7 @@ Controller 和 Gateway 共用 `EdgionPlugin::dye_capabilities(DyeStage)`。
 | `RegionRoute` | 请求阶段：规则非空时支持 success；failOpen=true 支持 fallback，failOpen=false 支持 reject。 |
 | `RateLimitRedis` | 请求阶段：`onRedisFailure: Allow` 支持 `fail-open`，`Deny` 支持 `fail-close`。 |
 | `ExtProc` | 请求条目及其挂载的响应头提交前回调：由 `failureModeAllow` 决定失败结果。 |
-| `Wasm` | 请求阶段或上游响应头过滤阶段：由 `failOpen` 决定失败结果；响应体阶段不支持染色。 |
+| `Wasm` | 在 `requestPlugins` 中配置 Wasm。请求回调和该条目附带的上游响应头回调都可以记录由 `failOpen` 决定的失败结果。观察响应体不产生染色结果。 |
 | `Dsl` | 请求阶段或异步上游响应阶段（`upstreamResponsePlugins`）：`deny`/`denyWith` 支持 `fail-close`；`ignore` 还支持 `fail-open`。请求体或扫描器硬错误仍固定 fail-close。 |
 | `OpenidConnect` | 请求阶段：启用 JWKS 验证、nonce 验证或会话续期（`bearerOnly: false`、`renewAccessTokenOnExpiry: true`）时，支持旧缓存 `fail-open` 和不可用 `fail-close`。即使使用 `IntrospectionOnly`，会话刷新等待超时仍可进入 JWKS 路径；introspection 验证本身不产生这两种结果。 |
 | `ForwardAuth`、`LdapAuth` | 请求阶段：依赖失败的 `fail-close`。 |
