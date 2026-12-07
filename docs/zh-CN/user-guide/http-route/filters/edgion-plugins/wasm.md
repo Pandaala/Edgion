@@ -3,7 +3,7 @@
 > **请求生命周期更新**：请求条目现在固定一个 VM、HTTP context 和模块代次直到请求终结。
 > 在 `requestPlugins` 的配置中设置 `response: {headers: true, body: true, trailers: true}`
 > 可让响应伴随钩子复用该上下文；三个开关默认均为 false。
-> 仅观察响应时，设置 `requestHooks: false` 并至少启用一个响应钩子。请求阶段只登记命中条目，不读取请求体，也不执行 guest 请求钩子。最终上游响应头到达时才创建上下文，后续响应块和尾部复用它。所有插件和模块代次共享进程实例上限
+> 仅观察响应时，设置 `requestHooks: false` 并至少启用一个响应钩子。请求阶段只登记命中条目，不读取请求体，也不执行 guest 请求钩子。最终上游响应头到达时，如果模块导出了选中的响应钩子，或导出了 HTTP 上下文的 create、done、delete 回调之一，网关就创建上下文。否则响应直接继续，无需为该请求借用 VM 或安装流观察器。所有插件和模块代次共享进程实例上限
 > `gateway.wasm_limits.max_instances`（默认 128），请求、空闲池和定时器持有的 VM 都计入其中。
 > 长 SSE 会独占实例直到请求终结。单个繁忙插件可用完剩余名额，新实例申请失败时立即按 `failOpen` 处理。
 > 定时器现在持有独立持久 VM，成功 tick 间保留 root 字段，但与请求 root 只共享显式 KV。

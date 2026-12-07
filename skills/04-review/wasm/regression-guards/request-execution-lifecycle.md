@@ -50,8 +50,16 @@ per-chunk PluginLog, or tracing is added.
 lease and context discarded stream-local state between chunks. All Wasm
 entries now install through `requestPlugins`. With `requestHooks: false`,
 a matched entry reserves a bounded binding without executing request hooks,
-capturing a request body or leasing a VM. Final upstream headers activate it
-once, even for a body-only subscription. The observer keeps the binding
+capturing a request body or leasing a VM. At final upstream headers, activate
+once if the loaded generation exports a selected response hook or an HTTP context
+create/done/delete callback. Previously an empty subscription could hold the
+last instance and fail a concurrent response under fail-close (`gw-ext-05b`).
+Skip its request lease and observers after successful module loading; module
+warm-up and admission for real callbacks still apply.
+`response_only_activation_requires_a_selected_export_or_context_lifecycle`
+covers overlapping empty subscriptions under a single instance, a guest with
+only a completion callback, and a guest with only the selected body callback.
+The observer keeps the binding
 directly; equal module sources in separate entries still have separate HTTP
 contexts. A local response before activation releases the pending registration.
 Both admission paths reject standalone placements and a hookless entry.

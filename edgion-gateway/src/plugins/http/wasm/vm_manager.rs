@@ -661,6 +661,13 @@ impl RuntimeState {
             .hooks
             .iter()
             .any(|hook| hook.name == "proxy_on_request_body");
+        let needs_response_context = compatibility.hooks.iter().any(|hook| match hook.name.as_str() {
+            "proxy_on_context_create" | "proxy_on_done" | "proxy_on_delete" => true,
+            "proxy_on_response_headers" => config.response.headers,
+            "proxy_on_response_body" => config.response.body,
+            "proxy_on_response_trailers" => config.response.trailers,
+            _ => false,
+        });
         let mut linker: Linker<HostState> = Linker::new(&engine);
         add_host_abi(&mut linker)?;
         // Defense in depth after the compatibility profile rejects unknown
@@ -689,6 +696,7 @@ impl RuntimeState {
             tick_enabled: AtomicBool::new(false),
             tick_callouts,
             has_request_body_hook,
+            needs_response_context,
         });
         // Warm one instance to validate guest init. Ticks stay disabled until
         // publication activates the period observed during initialization.
@@ -1097,6 +1105,8 @@ pub struct ModuleEntry {
     tick_callouts: Arc<TickCalloutState>,
     /// Request-body callbacks require one complete bounded request body.
     has_request_body_hook: bool,
+    /// A response-only binding has a selected callback or HTTP context lifecycle work.
+    pub(super) needs_response_context: bool,
 }
 
 impl Drop for ModuleEntry {

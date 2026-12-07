@@ -82,7 +82,7 @@ impl WasmRequestBinding {
         };
         if loan.execution.is_none() {
             let entry = runtime.get_or_load().await.map_err(|_| "load")?;
-            if !matches!(*self.state.lock(), BindingState::Borrowed) {
+            if !entry.needs_response_context || !matches!(*self.state.lock(), BindingState::Borrowed) {
                 return Ok(None);
             }
             let mut lease = entry.acquire(runtime.config().timeout_ms).map_err(|_| "acquire")?;

@@ -94,6 +94,74 @@ async fn start(plugin: &Arc<WasmPlugin>, session: &mut MockPluginSession) {
 }
 
 #[tokio::test]
+async fn response_only_activation_requires_a_selected_export_or_context_lifecycle() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "plugins::http::wasm::attached::tests",
+        "response_only_activation_requires_a_selected_export_or_context_lifecycle",
+        "EDGION_WASM_EMPTY_SUBSCRIPTION_CHILD",
+        "response_only_activation_requires_a_selected_export_or_context_lifecycle",
+        || async {
+            use super::super::admission::{initialize, WasmLimits};
+
+            initialize(WasmLimits {
+                max_instances: 1,
+                max_idle_instances: 1,
+                ..Default::default()
+            })
+            .unwrap();
+            for (callback, needs_context, selected_body) in [
+                (
+                    r#"(func (export "proxy_on_response_headers") (param i32 i32 i32) (result i32) unreachable)"#,
+                    false,
+                    false,
+                ),
+                (
+                    r#"(func (export "proxy_on_done") (param i32) (result i32) i32.const 1)"#,
+                    true,
+                    false,
+                ),
+                (
+                    r#"(func (export "proxy_on_response_body") (param i32 i32 i32) (result i32) i32.const 0)"#,
+                    true,
+                    true,
+                ),
+            ] {
+                let guest = wat::parse_str(format!(r#"(module (memory (export "memory") 1) {callback})"#)).unwrap();
+                let file = tempfile::NamedTempFile::new().unwrap();
+                std::fs::write(file.path(), guest).unwrap();
+                let mut config = WasmConfig::default();
+                config.source.file = Some(file.path().to_string_lossy().into_owned());
+                config.request_hooks = false;
+                config.response.body = true;
+                config.fail_open = false;
+                let plugin = Arc::new(super::super::plugin::tests::actual_plugin(&config));
+                let entry = plugin.runtime.get_or_load().await.unwrap();
+                let (mut first, first_state) = session("first", false);
+                start(&plugin, &mut first).await;
+                if needs_context {
+                    assert_eq!(entry.pool_len(), 0, "the exported callback needs a live HTTP context");
+                    if selected_body {
+                        assert_eq!(first_state.body.lock().len(), 1);
+                    }
+                } else {
+                    let (mut second, second_state) = session("second", false);
+                    start(&plugin, &mut second).await;
+                    assert_eq!(entry.pool_len(), 1, "both responses leave the only VM idle");
+                    for state in [&first_state, &second_state] {
+                        assert!(state.body.lock().is_empty());
+                        assert!(state.trailers.lock().is_empty());
+                    }
+                    assert!(second_state.owners.lock().finish());
+                }
+                assert!(first_state.owners.lock().finish());
+                assert_eq!(entry.pool_len(), 1);
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn response_only_entries_keep_separate_stream_contexts_without_request_callbacks() {
     crate::test_subprocess::assert_in_subprocess_async(
         "plugins::http::wasm::attached::tests",

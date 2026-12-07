@@ -37,8 +37,10 @@ All three response flags default to false and are valid only on `requestPlugins`
 With the default `requestHooks: true`, each matched entry opens its HTTP context
 at request headers. For a response-only plugin, set `requestHooks: false` and
 enable at least one response flag. The request then only registers the matching
-entry. At final upstream headers the gateway opens one context, including for
-body-only or trailer-only subscriptions. This entry never invokes guest request
+entry. At final upstream headers the gateway opens one context if the module
+exports a selected response hook or an HTTP context create, done, or delete
+callback. Otherwise the response proceeds without a request-scoped VM lease or
+stream observer. This entry never invokes guest request
 headers or body hooks and does not capture the request body. A local reply
 without an upstream response needs no VM lease for this entry.
 Once open, the binding retains its loaded generation and exclusive VM through cleanup. Request body and opted-in response
