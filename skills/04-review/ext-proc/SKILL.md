@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Concurrent streams on a shared processor channel](regression-guards/shared-channel-stream-concurrency.md)
+
 - [Opaque header projection, typed mutations, and local replies](regression-guards/opaque-header-fidelity.md)
 
 - [Unsupported outbound TLS identity policies fail closed](regression-guards/unsupported-outbound-tls-identity-fails-closed.md)

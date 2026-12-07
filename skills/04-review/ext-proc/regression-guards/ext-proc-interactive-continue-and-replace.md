@@ -118,7 +118,7 @@ channels. Replies rendezvous with outbound requests, rather than being queued
 before phase admission. They cover early materialization, SEND/SKIP/empty bodies,
 NONE reduction and replacement with/without future response headers, publication
 ordering and failures, opaque immediate replies/suppression, malformed/dependency
-verdicts, final half-close and cancellation/permit release. These cases open no
+verdicts, final half-close and stream cleanup on cancellation. These cases open no
 network connection and do not establish live gRPC interoperability or storage
 atomicity. Structural source evidence, independently checked against the actual
 diff, establishes that body-message construction follows admission; message-count

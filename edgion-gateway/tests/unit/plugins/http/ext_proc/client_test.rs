@@ -3,8 +3,8 @@ use edgion_resources::plugin_configs::ExtProcConfig;
 use edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences;
 
 impl ExtProcStream {
-    pub(crate) async fn test_channel(
-        sessions: Arc<Semaphore>,
+    pub(crate) fn test_channel(
+        timeout: Duration,
     ) -> (
         Self,
         tokio::sync::mpsc::Receiver<ProcessingRequest>,
@@ -16,8 +16,7 @@ impl ExtProcStream {
             Self {
                 sender: Some(request_tx),
                 inbound: InboundState::Test(response_rx),
-                timeout: Duration::from_secs(2),
-                _permit: sessions.acquire_owned().await.unwrap(),
+                timeout,
             },
             request_rx,
             response_tx,
@@ -437,24 +436,14 @@ async fn inherited_tls_hot_change_changes_target_runtime_identity() {
 }
 
 #[tokio::test]
-async fn session_limit_is_bounded_and_raii_release_reopens_capacity() {
+async fn concurrent_logical_streams_remain_lazy_until_the_first_exchange() {
     let mut cfg = ExtProcConfig::default();
-    cfg.grpc_service.target = "session-cap.example:9000".to_string();
-    cfg.grpc_service.timeout_ms = 5;
+    cfg.grpc_service.target = "concurrency.example:9000".to_string();
     let client = actual_client(&cfg).unwrap();
-    let mut streams = Vec::new();
-    for _ in 0..TARGET_SESSION_CAP {
-        streams.push(client.open_stream().await.unwrap());
-    }
-    let Err(saturated) = client.open_stream().await else {
-        panic!("session cap must reject excess logical streams");
-    };
-    assert_eq!(saturated.code(), tonic::Code::ResourceExhausted);
-    streams.pop();
-    assert!(
-        client.open_stream().await.is_ok(),
-        "dropping a stream releases its permit"
-    );
+    let streams: Vec<_> = (0..65).map(|_| client.open_stream()).collect();
+    assert!(streams
+        .iter()
+        .all(|stream| matches!(stream.inbound, InboundState::Opening(_))));
 }
 
 #[tokio::test]
@@ -466,13 +455,11 @@ async fn per_message_timeout_includes_blocked_send_and_lazy_open() {
         })
         .await
         .unwrap();
-    let semaphore = Arc::new(Semaphore::new(1));
-    let permit = semaphore.acquire_owned().await.unwrap();
+
     let mut stream = ExtProcStream {
         sender: Some(sender),
         inbound: InboundState::Opening(Box::pin(std::future::pending())),
         timeout: Duration::from_millis(5),
-        _permit: permit,
     };
     let request = ProcessingRequest {
         request: Some(processing_request::Request::RequestHeaders(HttpHeaders::default())),
@@ -487,12 +474,11 @@ async fn observable_unsolicited_verdict_is_rejected_before_send() {
     let (sender, _receiver) = tokio::sync::mpsc::channel(1);
     let (unsolicited_tx, unsolicited_rx) = tokio::sync::mpsc::channel(1);
     unsolicited_tx.send(Ok(ProcessingResponse::default())).await.unwrap();
-    let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+
     let mut stream = ExtProcStream {
         sender: Some(sender),
         inbound: InboundState::Test(unsolicited_rx),
         timeout: Duration::from_millis(5),
-        _permit: permit,
     };
     let status = stream.reject_observable_unsolicited().unwrap_err();
     assert_eq!(status.code(), tonic::Code::FailedPrecondition);
@@ -531,7 +517,6 @@ async fn tonic_unsolicited_poll_preserves_partial_frame_across_pending_checks() 
             sender: Some(sender),
             inbound: InboundState::Open(streaming),
             timeout: Duration::from_secs(1),
-            _permit: Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap(),
         };
         frames.send(Ok(Bytes::copy_from_slice(&frame[..split]))).await.unwrap();
         stream.reject_observable_unsolicited().unwrap();
@@ -569,30 +554,8 @@ mod stream_state {
         ResponseTrailers,
     }
 
-    async fn channel_stream(
-        timeout: Duration,
-    ) -> (
-        ExtProcStream,
-        tokio::sync::mpsc::Receiver<ProcessingRequest>,
-        tokio::sync::mpsc::Sender<Result<ProcessingResponse, tonic::Status>>,
-    ) {
-        let (request_tx, request_rx) = tokio::sync::mpsc::channel(4);
-        let (response_tx, response_rx) = tokio::sync::mpsc::channel(4);
-        let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
-        (
-            ExtProcStream {
-                sender: Some(request_tx),
-                inbound: InboundState::Test(response_rx),
-                timeout,
-                _permit: permit,
-            },
-            request_rx,
-            response_tx,
-        )
-    }
-
     async fn spawn_echo_stream() -> ExtProcStream {
-        let (stream, mut requests, responses) = channel_stream(Duration::from_secs(2)).await;
+        let (stream, mut requests, responses) = ExtProcStream::test_channel(Duration::from_secs(2));
         tokio::spawn(async move {
             let mut rank = 0u8;
             while let Some(message) = requests.recv().await {
@@ -648,7 +611,7 @@ mod stream_state {
         } else {
             Duration::from_secs(2)
         };
-        let (stream, mut requests, responses) = channel_stream(timeout).await;
+        let (stream, mut requests, responses) = ExtProcStream::test_channel(timeout);
         let (observed_tx, observed_rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             let first = requests.recv().await;

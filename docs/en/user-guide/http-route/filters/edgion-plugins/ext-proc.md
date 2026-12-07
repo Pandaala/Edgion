@@ -12,6 +12,8 @@ Sometimes header logic is too dynamic to express as static config: rewriting hea
 - The processor replies with `ProcessingResponse` messages that can **mutate headers**, replace a buffered request body, or return an **`ImmediateResponse`** that short-circuits the request (e.g. a `403`).
 - Two "gRPC"s are involved — don't conflate them: the **control channel** (gateway ↔ processor) is always gRPC; the **proxied traffic** is ordinary HTTP. ExtProc wraps each HTTP phase in gRPC and feeds it to the processor.
 
+Concurrent requests with the same processor address, effective TLS identity and egress policy share a gRPC channel. Each matched ExtProc entry opens its own logical stream on the first enabled phase. The Gateway applies no per-target stream quota or admission timer. If the HTTP/2 peer limits concurrent streams, waiting to start the RPC counts toward the first exchange's `grpcService.timeoutMs`. Exchange failures follow `failureModeAllow`.
+
 ### Scope (this release)
 
 | Capability | Supported | Phase |

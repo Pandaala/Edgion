@@ -36,11 +36,8 @@ use crate::plugins::http::common::outbound::egress::{
 };
 use edgion_common::dns::ResolverSpec;
 use sha2::{Digest, Sha256};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const TARGET_CACHE_CAP: usize = 1_024;
-const TARGET_SESSION_CAP: usize = 64;
-const PERMIT_WAIT_CAP: Duration = Duration::from_millis(100);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 static TARGET_RUNTIMES: LazyLock<Mutex<HashMap<String, Weak<ExtProcTargetRuntime>>>> =
@@ -48,7 +45,6 @@ static TARGET_RUNTIMES: LazyLock<Mutex<HashMap<String, Weak<ExtProcTargetRuntime
 
 struct ExtProcTargetRuntime {
     client: ExternalProcessorClient<Channel>,
-    sessions: Arc<Semaphore>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,7 +185,6 @@ impl ExtProcClient {
         let channel = Self::build_channel(&normalized_authority, host.to_owned(), port, resolved_tls.as_ref())?;
         let runtime = Arc::new(ExtProcTargetRuntime {
             client: ExternalProcessorClient::new(channel),
-            sessions: Arc::new(Semaphore::new(TARGET_SESSION_CAP)),
         });
         let mut cache = TARGET_RUNTIMES.lock();
         cache.retain(|_, runtime| runtime.strong_count() > 0);
@@ -256,21 +251,15 @@ impl ExtProcClient {
     /// awaits the call — a processor whose stack defers response headers
     /// until it has received (or sent) a message (grpc-go's default) would
     /// otherwise deadlock against an eager open until the timeout.
-    pub async fn open_stream(&self) -> Result<ExtProcStream, tonic::Status> {
-        let wait = self.timeout.min(PERMIT_WAIT_CAP);
-        let permit = tokio::time::timeout(wait, self.runtime.sessions.clone().acquire_owned())
-            .await
-            .map_err(|_| tonic::Status::resource_exhausted("ext_proc target session limit reached"))?
-            .map_err(|_| tonic::Status::unavailable("ext_proc target runtime closed"))?;
+    pub fn open_stream(&self) -> ExtProcStream {
         let mut client = self.runtime.client.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let outbound = tokio_stream::wrappers::ReceiverStream::new(rx);
-        Ok(ExtProcStream {
+        ExtProcStream {
             sender: Some(tx),
             inbound: InboundState::Opening(Box::pin(async move { client.process(outbound).await })),
             timeout: self.timeout,
-            _permit: permit,
-        })
+        }
     }
 }
 
@@ -296,7 +285,6 @@ pub struct ExtProcStream {
     sender: Option<tokio::sync::mpsc::Sender<ProcessingRequest>>,
     inbound: InboundState,
     timeout: Duration,
-    _permit: OwnedSemaphorePermit,
 }
 
 impl ExtProcStream {

@@ -134,10 +134,10 @@ values, arbitrary trailer values, or body contents. Active cases are never evict
 case returns HTTP 409.
 
 The fixture admits at most 96 concurrent gRPC streams and 96 waiters per
-barrier. The higher fixture stream cap intentionally leaves headroom for tests
-of Edgion's separate 64-session target limit. At most 128 barrier IDs may exist;
+barrier. This leaves room to observe 65 simultaneous Gateway streams before
+releasing any holder. At most 128 barrier IDs may exist;
 tests must reset completed barriers when they no longer need them.
-`GET /readyz` also returns `fixture_stream_capacity: 96` so a saturation test
+`GET /readyz` also returns `fixture_stream_capacity: 96` so the concurrency test
 can fail closed if it is accidentally pointed at a fixture that cannot observe
 the 65th stream. It reports `tls_capable`, `mtls_capable`, `tls_ready`, and
 `mtls_ready`; the readiness booleans are true only for listeners enabled and

@@ -1302,7 +1302,7 @@ mod buffered_request {
     use super::*;
     use crate::request_body::BodyReadError;
     use edgion_common::ext_proc::proto::{BodyResponse, HeaderMutation, HttpStatus};
-    use tokio::sync::{mpsc, Semaphore};
+    use tokio::sync::mpsc;
 
     struct Harness {
         plugin: ExtProc,
@@ -1310,7 +1310,6 @@ mod buffered_request {
         owner: Arc<Mutex<Option<Arc<AttachedExtProc>>>>,
         requests: mpsc::Receiver<ProcessingRequest>,
         responses: mpsc::Sender<Result<ProcessingResponse, tonic::Status>>,
-        sessions: Arc<Semaphore>,
     }
 
     fn config(failure_mode_allow: bool) -> ExtProcConfig {
@@ -1320,10 +1319,9 @@ mod buffered_request {
         config
     }
 
-    async fn harness(config: &ExtProcConfig, body: Result<Bytes, BodyReadError>) -> Harness {
+    fn harness(config: &ExtProcConfig, body: Result<Bytes, BodyReadError>) -> Harness {
         let plugin = ExtProc::build(config).unwrap();
-        let sessions = Arc::new(Semaphore::new(1));
-        let (stream, requests, responses) = ExtProcStream::test_channel(Arc::clone(&sessions)).await;
+        let (stream, requests, responses) = ExtProcStream::test_channel(std::time::Duration::from_secs(2));
         let owner = Arc::new(Mutex::new(None));
         let captured = Arc::clone(&owner);
         let mut stream = Some(stream);
@@ -1368,7 +1366,6 @@ mod buffered_request {
             owner,
             requests,
             responses,
-            sessions,
         }
     }
 
@@ -1468,7 +1465,7 @@ mod buffered_request {
             if !send_headers {
                 config.processing_mode.request_header_mode = HeaderSendMode::Skip;
             }
-            let mut h = harness(&config, Ok(Bytes::copy_from_slice(bytes))).await;
+            let mut h = harness(&config, Ok(Bytes::copy_from_slice(bytes)));
             let actor = async {
                 if send_headers {
                     request_headers(&mut h.requests, false).await;
@@ -1511,7 +1508,7 @@ mod buffered_request {
                 h.owner.lock().as_ref().unwrap().test_state(),
                 ("success", "normal-eos", true)
             );
-            assert_eq!(h.sessions.available_permits(), 1);
+            assert!(h.requests.is_closed());
         }
     }
 
@@ -1519,7 +1516,7 @@ mod buffered_request {
     async fn header_only_preserves_header_eos_and_half_close() {
         let mut config = config(false);
         config.processing_mode.request_body_mode = BodySendMode::None;
-        let mut h = harness(&config, Ok(Bytes::new())).await;
+        let mut h = harness(&config, Ok(Bytes::new()));
         let actor = async {
             let message = h.requests.recv().await.unwrap();
             assert!(matches!(
@@ -1556,7 +1553,7 @@ mod buffered_request {
                 config.processing_mode.response_header_mode = HeaderSendMode::Send;
             }
             config.allowed_override_modes = vec![terminal_reduction(&config.processing_mode)];
-            let mut h = harness(&config, Ok(Bytes::from_static(b"must-not-send"))).await;
+            let mut h = harness(&config, Ok(Bytes::from_static(b"must-not-send")));
             if future_response {
                 expect_response(&mut h.session, Arc::clone(&h.owner));
             }
@@ -1595,7 +1592,7 @@ mod buffered_request {
             };
             tokio::join!(run, actor);
             assert!(h.owner.lock().as_ref().unwrap().is_terminal());
-            assert_eq!(h.sessions.available_permits(), 1);
+            assert!(h.requests.is_closed());
         }
     }
 
@@ -1620,7 +1617,7 @@ mod buffered_request {
             if future_response {
                 config.processing_mode.response_header_mode = HeaderSendMode::Send;
             }
-            let mut h = harness(&config, Ok(Bytes::from_static(b"original"))).await;
+            let mut h = harness(&config, Ok(Bytes::from_static(b"original")));
             let mut order = mockall::Sequence::new();
             h.session
                 .expect_overwrite_request_body()
@@ -1664,7 +1661,7 @@ mod buffered_request {
                 }
             };
             tokio::join!(run, actor);
-            assert_eq!(h.sessions.available_permits(), 1);
+            assert!(h.requests.is_closed());
         }
     }
 
@@ -1673,7 +1670,7 @@ mod buffered_request {
         for suppress in [false, true] {
             let mut config = config(false);
             config.disable_immediate_response = suppress;
-            let mut h = harness(&config, Ok(Bytes::from_static(b"private-original"))).await;
+            let mut h = harness(&config, Ok(Bytes::from_static(b"private-original")));
             h.session.expect_is_grpc_request().return_const(false);
             let actor = async {
                 request_headers(&mut h.requests, false).await;
@@ -1706,7 +1703,7 @@ mod buffered_request {
                     matches!(result, PluginRunningResult::ErrResponse { status: 403, body: Some(ref bytes) } if bytes.as_ref() == [0xff, 0, b'x'])
                 );
             }
-            assert_eq!(h.sessions.available_permits(), 1);
+            assert!(h.requests.is_closed());
         }
     }
 
@@ -1739,7 +1736,7 @@ mod buffered_request {
                 let cause = if verdict.is_err() { "unreachable" } else { "bad-verdict" };
                 let mut config = config(allow);
                 config.allow_mode_override = true;
-                let mut h = harness(&config, Ok(Bytes::from_static(b"must-not-send"))).await;
+                let mut h = harness(&config, Ok(Bytes::from_static(b"must-not-send")));
                 expect_failure(&mut h.session, allow, cause);
                 h.session.expect_remove_request_header().never();
                 h.session.expect_overwrite_request_body().never();
@@ -1758,7 +1755,7 @@ mod buffered_request {
                 );
                 assert_policy(result, allow);
                 assert!(h.owner.lock().as_ref().unwrap().is_terminal());
-                assert_eq!(h.sessions.available_permits(), 1);
+                assert!(h.requests.is_closed());
             }
         }
     }
@@ -1766,7 +1763,7 @@ mod buffered_request {
     #[tokio::test]
     async fn early_read_failure_sends_no_phase_per_policy() {
         for allow in [false, true] {
-            let mut h = harness(&config(allow), Err(BodyReadError::BufferLimitExceeded { limit: 4 })).await;
+            let mut h = harness(&config(allow), Err(BodyReadError::BufferLimitExceeded { limit: 4 }));
             // No header accessor is invoked because materialization fails first.
             h.session.expect_get_method().never();
             expect_failure(&mut h.session, allow, "body-unavailable");
@@ -1776,7 +1773,7 @@ mod buffered_request {
                 .await;
             assert_policy(result, allow);
             assert!(h.requests.recv().await.is_none());
-            assert_eq!(h.sessions.available_permits(), 1);
+            assert!(h.responses.is_closed());
         }
     }
 
@@ -1785,7 +1782,7 @@ mod buffered_request {
         for allow in [false, true] {
             let mut config = config(allow);
             config.processing_mode.response_header_mode = HeaderSendMode::Send;
-            let mut h = harness(&config, Ok(Bytes::from_static(b"original"))).await;
+            let mut h = harness(&config, Ok(Bytes::from_static(b"original")));
             h.session
                 .expect_overwrite_request_body()
                 .times(1)
@@ -1826,13 +1823,13 @@ mod buffered_request {
                     .await,
                 PluginRunningResult::GoodNext
             ));
-            assert_eq!(h.sessions.available_permits(), 1);
+            assert!(h.requests.is_closed());
         }
     }
 
     #[tokio::test]
-    async fn cancelled_headers_drop_stream_and_permit_without_body_or_replay() {
-        let mut h = harness(&config(false), Ok(Bytes::from_static(b"original"))).await;
+    async fn cancelled_headers_drop_stream_without_body_or_replay() {
+        let mut h = harness(&config(false), Ok(Bytes::from_static(b"original")));
         let mut log = PluginLog::new("ExtProc");
         let mut run = Box::pin(h.plugin.run_request(&mut h.session, &mut log));
         tokio::select! {
@@ -1841,7 +1838,7 @@ mod buffered_request {
         }
         drop(run);
         assert!(h.requests.recv().await.is_none());
-        assert_eq!(h.sessions.available_permits(), 1);
+        assert!(h.responses.is_closed());
         let owner = attached(&h);
         assert!(owner.is_terminal());
         let status = owner
@@ -1876,7 +1873,7 @@ mod buffered_request {
             let accepted = set <= OP_CAP;
             let mut config = config(allow);
             config.processing_mode.request_body_mode = BodySendMode::None;
-            let mut h = harness(&config, Ok(Bytes::new())).await;
+            let mut h = harness(&config, Ok(Bytes::new()));
             if accepted {
                 h.session.expect_record_outcome().never();
                 h.session
@@ -1922,7 +1919,7 @@ mod buffered_request {
                 );
                 assert!(log.contains(OP_LIMIT_DETAIL));
             }
-            assert_eq!(h.sessions.available_permits(), 1);
+            assert!(h.requests.is_closed());
         }
     }
 
@@ -1940,7 +1937,7 @@ mod buffered_request {
             config.processing_mode.request_header_mode = HeaderSendMode::Skip;
             config.processing_mode.request_body_mode = BodySendMode::None;
             config.processing_mode.response_header_mode = HeaderSendMode::Send;
-            let mut h = harness(&config, Ok(Bytes::new())).await;
+            let mut h = harness(&config, Ok(Bytes::new()));
             expect_response(&mut h.session, Arc::clone(&h.owner));
             if accepted {
                 h.session.expect_record_outcome().never();
@@ -2002,7 +1999,7 @@ mod buffered_request {
                 );
                 assert!(log.contains(OP_LIMIT_DETAIL));
             }
-            assert_eq!(h.sessions.available_permits(), 1);
+            assert!(h.requests.is_closed());
         }
     }
 }

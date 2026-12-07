@@ -462,8 +462,8 @@ func TestRepeatedBodyMessagesCompactPhasesButKeepIndependentCounts(t *testing.T)
 	if got.ResponseBodyMessages != 3 || got.ResponseBodyBytes != 9 || got.ResponseEOSCount != 1 {
 		t.Fatalf("response counters = %+v", got)
 	}
-	if maxConcurrentStreams <= 64 {
-		t.Fatalf("fixture concurrency cap %d leaves no headroom above Edgion's cap", maxConcurrentStreams)
+	if maxConcurrentStreams < 65 {
+		t.Fatalf("fixture capacity %d cannot hold the 65 simultaneous streams in the Gateway regression", maxConcurrentStreams)
 	}
 }
 

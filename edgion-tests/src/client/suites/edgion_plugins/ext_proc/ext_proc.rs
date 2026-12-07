@@ -54,7 +54,7 @@ const EXTERNAL_STRESS_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 const EXTERNAL_ADMIN_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const EXTERNAL_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
 const EXTERNAL_FIXTURE_STREAM_CAPACITY: usize = 96;
-const EXTERNAL_GATEWAY_SESSION_CAPACITY: usize = 64;
+const CONCURRENT_HEADER_STREAMS: usize = 65;
 const SEEDED_BODY_BYTES: usize = 512 * 1024;
 const SEEDED_MAX_CHUNK_BYTES: usize = 64 * 1024;
 const SEEDED_MAX_PLAN_CHUNKS: usize = 4096;
@@ -342,23 +342,6 @@ async fn poll_external_barrier(
             ));
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
-async fn assert_external_case_absent(client: &reqwest::Client, admin_url: &str, case_id: &str) -> Result<(), String> {
-    let response = client
-        .get(format!("{admin_url}/v1/cases/{case_id}"))
-        .timeout(EXTERNAL_ADMIN_REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|error| format!("external ExtProc absent-case query failed: {error}"))?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        Ok(())
-    } else {
-        Err(format!(
-            "expected external ExtProc case {case_id} to be absent, got {}",
-            response.status()
-        ))
     }
 }
 
@@ -1095,9 +1078,9 @@ async fn assert_terminal_header_case(client: &reqwest::Client, admin_url: &str, 
     assert_no_body_observations(stream)
 }
 
-async fn run_external_concurrency_saturation(ctx: &TestContext) -> Result<String, String> {
+async fn run_external_concurrent_streams(ctx: &TestContext) -> Result<String, String> {
     let admin_url = external_admin_url(&ctx.http_client).await?;
-    let barrier_id = "stress-session-capacity";
+    let barrier_id = "stress-concurrent-streams";
     reset_external_barrier(&ctx.http_client, &admin_url, barrier_id).await?;
     let gateway_url = ctx.http_url();
     let mut tasks = Vec::new();
@@ -1106,7 +1089,7 @@ async fn run_external_concurrency_saturation(ctx: &TestContext) -> Result<String
     // Keep cancellation inside this boundary so every timeout still reaches
     // the unconditional release/join cleanup below.
     let exercise = tokio::time::timeout(Duration::from_secs(20), async {
-        for index in 0..EXTERNAL_GATEWAY_SESSION_CAPACITY {
+        for index in 0..CONCURRENT_HEADER_STREAMS {
             let case_id = format!("sat-holder-{index:02}");
             reset_external_case(&ctx.http_client, &admin_url, &case_id).await?;
             let task = tokio::spawn(send_external_header_request(
@@ -1120,28 +1103,9 @@ async fn run_external_concurrency_saturation(ctx: &TestContext) -> Result<String
             tasks.push((case_id, task));
             let barrier = poll_external_barrier(&ctx.http_client, &admin_url, barrier_id, index + 1).await?;
             if barrier.arrivals != (index + 1) as u64 || barrier.releases != 0 || barrier.released_all {
-                return Err(format!("unexpected saturation barrier state: {barrier:?}"));
+                return Err(format!("unexpected concurrent stream barrier state: {barrier:?}"));
             }
         }
-
-        let rejected_id = "sat-request-65";
-        reset_external_case(&ctx.http_client, &admin_url, rejected_id).await?;
-        let rejected = send_external_header_request(
-            ctx.http_client.clone(),
-            gateway_url.clone(),
-            rejected_id.to_string(),
-            "barrier-headers",
-            Some(barrier_id.to_string()),
-        )
-        .await?;
-        if rejected.status != 500 || !is_sanitized_fail_close_body(&String::from_utf8_lossy(&rejected.body)) {
-            return Err(format!(
-                "request 65 did not fail closed cleanly: status={} body={}",
-                rejected.status,
-                String::from_utf8_lossy(&rejected.body)
-            ));
-        }
-        assert_external_case_absent(&ctx.http_client, &admin_url, rejected_id).await?;
 
         release_external_barrier_one(&ctx.http_client, &admin_url, barrier_id).await?;
         let (first_id, first_task) = tasks.remove(0);
@@ -1152,14 +1116,9 @@ async fn run_external_concurrency_saturation(ctx: &TestContext) -> Result<String
             .ok_or_else(|| "released holder result was missing".to_string())?;
         validate_header_result(&first_id, &first_result)?;
         assert_terminal_header_case(&ctx.http_client, &admin_url, &first_id).await?;
-        let after_release = poll_external_barrier(
-            &ctx.http_client,
-            &admin_url,
-            barrier_id,
-            EXTERNAL_GATEWAY_SESSION_CAPACITY - 1,
-        )
-        .await?;
-        if after_release.releases != 1 || after_release.arrivals != EXTERNAL_GATEWAY_SESSION_CAPACITY as u64 {
+        let after_release =
+            poll_external_barrier(&ctx.http_client, &admin_url, barrier_id, CONCURRENT_HEADER_STREAMS - 1).await?;
+        if after_release.releases != 1 || after_release.arrivals != CONCURRENT_HEADER_STREAMS as u64 {
             return Err(format!("unexpected release-one barrier state: {after_release:?}"));
         }
 
@@ -1174,22 +1133,15 @@ async fn run_external_concurrency_saturation(ctx: &TestContext) -> Result<String
         ));
         holder_ids.push(replacement_id.clone());
         tasks.push((replacement_id, replacement));
-        let replacement_arrival = poll_external_barrier(
-            &ctx.http_client,
-            &admin_url,
-            barrier_id,
-            EXTERNAL_GATEWAY_SESSION_CAPACITY,
-        )
-        .await?;
-        if replacement_arrival.arrivals != (EXTERNAL_GATEWAY_SESSION_CAPACITY + 1) as u64
-            || replacement_arrival.releases != 1
-        {
+        let replacement_arrival =
+            poll_external_barrier(&ctx.http_client, &admin_url, barrier_id, CONCURRENT_HEADER_STREAMS).await?;
+        if replacement_arrival.arrivals != (CONCURRENT_HEADER_STREAMS + 1) as u64 || replacement_arrival.releases != 1 {
             return Err(format!("replacement arrival was not observed: {replacement_arrival:?}"));
         }
         Ok::<(), String>(())
     })
     .await
-    .map_err(|_| "concurrency saturation setup/exercise timed out after 20s".to_string())
+    .map_err(|_| "concurrent stream setup/exercise timed out after 20s".to_string())
     .and_then(|result| result);
 
     // Always release all admitted holders and boundedly join every remaining
@@ -1218,10 +1170,7 @@ async fn run_external_concurrency_saturation(ctx: &TestContext) -> Result<String
     .await?;
     validate_header_result(probe_id, &probe)?;
     assert_terminal_header_case(&ctx.http_client, &admin_url, probe_id).await?;
-    Ok(
-        "64 holders saturated the Gateway, request 65 failed before the fixture, and released capacity was reusable"
-            .to_string(),
-    )
+    Ok("65 streams reached the processor together, one holder was replaced, and a final request completed".to_string())
 }
 
 fn validate_external_tls_listener(name: &str, listener: &ExternalTlsListenerSnapshot) -> Result<(), String> {
@@ -1726,14 +1675,14 @@ impl ExtProcTestSuite {
         .with_timeout(Duration::from_secs(60))
     }
 
-    fn test_external_concurrency_saturation_and_release() -> TestCase {
+    fn test_external_concurrent_streams_and_release() -> TestCase {
         TestCase::new(
-            "external_concurrency_saturation_and_release",
-            "64 held sessions reject request 65, then one exact release admits a replacement without leaks",
+            "external_concurrent_streams_and_release",
+            "65 streams reach one processor before release and a replacement completes alongside the remaining holders",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
-                    match run_external_concurrency_saturation(&ctx).await {
+                    match run_external_concurrent_streams(&ctx).await {
                         Ok(message) => TestResult::passed_with_message(start.elapsed(), message),
                         Err(error) => TestResult::failed(start.elapsed(), error),
                     }
@@ -3603,7 +3552,7 @@ impl TestSuite for ExtProcTestSuite {
                 Self::test_external_long_idle_stream_survives(),
                 Self::test_external_seeded_chunk_boundaries(),
                 Self::test_external_request_body_backpressure(),
-                Self::test_external_concurrency_saturation_and_release(),
+                Self::test_external_concurrent_streams_and_release(),
                 Self::test_external_tls_server_certificate_rotation(),
                 Self::test_external_mtls_client_certificate_rotation(),
             ]);
@@ -3631,7 +3580,7 @@ mod tests {
         "external_long_idle_stream_survives",
         "external_seeded_chunk_boundaries",
         "external_request_body_backpressure",
-        "external_concurrency_saturation_and_release",
+        "external_concurrent_streams_and_release",
         "external_tls_server_certificate_rotation",
         "external_mtls_client_certificate_rotation",
     ];

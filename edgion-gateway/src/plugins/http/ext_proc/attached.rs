@@ -188,14 +188,14 @@ impl AttachedExtProc {
         let input_bytes = request_payload_len(&request);
         self.validate_phase(&request)?;
         // Taking the stream before awaiting is cancellation-safe: a cancelled
-        // future drops the local stream and its target permit, while the owner
+        // future drops the local stream, while the owner
         // remains Failed and can never replay the phase.
         let prior = {
             let mut state = self.state.lock();
             std::mem::replace(&mut *state, StreamState::Failed)
         };
         let mut stream = match prior {
-            StreamState::Lazy => self.client.open_stream().await?,
+            StreamState::Lazy => self.client.open_stream(),
             StreamState::Open(stream) => stream,
             StreamState::Finished => return Err(tonic::Status::failed_precondition("ext_proc transaction finished")),
             StreamState::Failed => return Err(tonic::Status::aborted("ext_proc transaction unavailable")),

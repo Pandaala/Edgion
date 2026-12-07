@@ -12,6 +12,8 @@
 - 处理服务回 `ProcessingResponse`，可以**改 header**（add / set / remove），或返回 **`ImmediateResponse`** 直接短路请求（例如返 `403`）。
 - 注意区分两个「gRPC」：**控制通道**（网关 ↔ 处理服务）固定是 gRPC；**被代理的业务流量**是普通 HTTP。ExtProc 是把 HTTP 流量的每个阶段「用 gRPC 包装」后喂给处理服务。
 
+对于目标地址、TLS 身份和出站策略相同的处理器，并发请求共享 gRPC 通道。每个匹配的 ExtProc 条目在首个启用的阶段打开自己的逻辑流。网关没有按目标设置流配额或准入等待时间。如果 HTTP/2 对端限制并发流数，等待发起 RPC 的时间计入首次交换的 `grpcService.timeoutMs`。交换失败时按 `failureModeAllow` 处理。
+
 ### 支持范围
 
 | 能力 | 支持 | 相位 |
