@@ -71,6 +71,19 @@ impl RequestBodyState {
         self.0.overwrite(body)
     }
 
+    #[cfg(feature = "wasm")]
+    pub(crate) fn capture_lease(&self) -> Option<Arc<super::budget::CaptureLease>> {
+        self.0.view.as_ref()?.capture_lease()
+    }
+
+    pub(crate) fn overwrite_admitted(&self, body: super::budget::MemoryBuffer) -> Result<(), BodyReadError> {
+        self.0
+            .view
+            .as_ref()
+            .ok_or(BodyReadError::NotBuffered)?
+            .overwrite_admitted_body(body)
+    }
+
     /// Hash the cached body without forcing disk-backed storage to materialize.
     pub async fn sha256(&self) -> Result<Option<[u8; 32]>, BodyReadError> {
         self.0.sha256().await

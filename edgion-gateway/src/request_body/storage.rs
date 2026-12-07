@@ -611,6 +611,11 @@ pub struct BodyStorageView {
 }
 
 impl BodyStorageView {
+    #[cfg(feature = "wasm")]
+    pub(crate) fn capture_lease(&self) -> Option<Arc<CaptureLease>> {
+        self.inner.lease.as_ref().ok().cloned()
+    }
+
     /// Pin the inspected logical representation. Reads and replay remain
     /// available, but no subsequent mutation may invalidate an admission.
     pub(crate) fn freeze_mutation(&self) {
@@ -1184,6 +1189,18 @@ impl BodyStorageView {
             });
         }
         let body = MemoryBuffer::copy(&body, self.inner.lease()?)?;
+        self.publish_whole_body(generation, body)
+    }
+
+    pub(crate) fn overwrite_admitted_body(&self, body: MemoryBuffer) -> Result<(), BodyReadError> {
+        let (_, generation) = self.snapshot_metadata()?;
+        if !Arc::ptr_eq(body.capture_lease(), &self.inner.lease()?) {
+            return Err(BodyReadError::GenerationConflict);
+        }
+        self.publish_whole_body(generation, body.into_compact_bytes())
+    }
+
+    fn publish_whole_body(&self, generation: u64, body: Bytes) -> Result<(), BodyReadError> {
         let snapshot = BodySnapshot::from_inline(body).map_err(operation_to_body_error)?;
         self.publish(generation, snapshot)
             .map(|_| ())
@@ -1766,7 +1783,7 @@ pub struct BodyStorage {
 
 impl BodyStorage {
     pub fn new(memory_limit: usize, max_body_size_bytes: u64) -> (Self, Arc<BodyStorageView>) {
-        Self::with_limits_and_timeout(memory_limit, max_body_size_bytes, DEFAULT_STORAGE_OPERATION_TIMEOUT)
+        Self::with_storage_timeout(memory_limit, max_body_size_bytes, DEFAULT_STORAGE_OPERATION_TIMEOUT)
     }
 
     pub fn with_storage_timeout(
@@ -1774,30 +1791,31 @@ impl BodyStorage {
         max_body_size_bytes: u64,
         storage_operation_timeout: Duration,
     ) -> (Self, Arc<BodyStorageView>) {
+        Self::with_optional_capture_lease(memory_limit, max_body_size_bytes, storage_operation_timeout, None)
+    }
+
+    #[cfg(test)]
+    fn with_memory_limit(memory_limit: usize) -> (Self, Arc<BodyStorageView>) {
+        Self::new(memory_limit, u64::MAX)
+    }
+
+    #[cfg(test)]
+    fn with_limits(memory_limit: usize, max_body_size_bytes: u64) -> (Self, Arc<BodyStorageView>) {
+        Self::new(memory_limit, max_body_size_bytes)
+    }
+
+    pub(crate) fn with_optional_capture_lease(
+        memory_limit: usize,
+        max_body_size_bytes: u64,
+        storage_operation_timeout: Duration,
+        lease: Option<&Arc<CaptureLease>>,
+    ) -> (Self, Arc<BodyStorageView>) {
         let storage_operation_timeout = if storage_operation_timeout.is_zero() {
             DEFAULT_STORAGE_OPERATION_TIMEOUT
         } else {
             storage_operation_timeout
         };
-        Self::with_limits_and_timeout(memory_limit, max_body_size_bytes, storage_operation_timeout)
-    }
-
-    #[cfg(test)]
-    fn with_memory_limit(memory_limit: usize) -> (Self, Arc<BodyStorageView>) {
-        Self::with_limits_and_timeout(memory_limit, u64::MAX, DEFAULT_STORAGE_OPERATION_TIMEOUT)
-    }
-
-    #[cfg(test)]
-    fn with_limits(memory_limit: usize, max_body_size_bytes: u64) -> (Self, Arc<BodyStorageView>) {
-        Self::with_limits_and_timeout(memory_limit, max_body_size_bytes, DEFAULT_STORAGE_OPERATION_TIMEOUT)
-    }
-
-    fn with_limits_and_timeout(
-        memory_limit: usize,
-        max_body_size_bytes: u64,
-        storage_operation_timeout: Duration,
-    ) -> (Self, Arc<BodyStorageView>) {
-        let lease = budget::process_budget().capture();
+        let lease = lease.cloned().map_or_else(|| budget::process_budget().capture(), Ok);
         let storage = match &lease {
             Ok(lease) => MemoryBuffer::new(0, Arc::clone(lease))
                 .map(CaptureStorage::Memory)

@@ -18,6 +18,7 @@ use super::traits::{DyeOutcome, PluginSession, PluginSessionError, PluginSession
 #[cfg(test)]
 use crate::ai::AiAttemptPlan;
 use crate::link_sys::template::evaluate_template;
+use crate::request_body::budget::{CaptureLease, MemoryBuffer};
 use crate::request_body::{BodyOperationError, BodyScanResult};
 use crate::request_body::{BodyReadError, BodyReadResult, RequestBodyChunkConsumer, RequestBodySnapshotReader};
 use crate::request_body::{BodyStorage, BodyStorageView};
@@ -660,6 +661,18 @@ impl<'a> PingoraSessionAdapter<'a> {
     }
 
     async fn ensure_bodyless_request_replay_owner(&mut self) -> Result<(), BodyReadError> {
+        self.ensure_request_replay_owner(None).await
+    }
+
+    async fn prepare_whole_body_overwrite(&mut self, lease: Option<&Arc<CaptureLease>>) -> Result<(), BodyReadError> {
+        if let Some(plan) = &self.ctx.grpc_transcoding {
+            plan.reject_mutation();
+            return Err(BodyReadError::GenerationConflict);
+        }
+        self.ensure_request_replay_owner(lease).await
+    }
+
+    async fn ensure_request_replay_owner(&mut self, lease: Option<&Arc<CaptureLease>>) -> Result<(), BodyReadError> {
         if self.ctx.waf_prefix_inspected
             || self.ctx.waf_body_hard_limit().is_some()
             || self.ctx.request_body_handlers_selected()
@@ -690,12 +703,13 @@ impl<'a> PingoraSessionAdapter<'a> {
             return Err(BodyReadError::Incomplete);
         }
 
-        let (mut storage, view) = BodyStorage::with_storage_timeout(
+        let (mut storage, view) = BodyStorage::with_optional_capture_lease(
             self.ctx.request_body_config.memory_buffer_bytes,
             self.ctx
                 .request_body_hard_limit()
                 .min(self.ctx.request_body_config.capture_limit()),
             self.ctx.request_body_config.storage_operation_timeout,
+            lease,
         );
         storage.finish().await.map_err(|error| match error.etype() {
             pingora_core::ErrorType::HTTPStatus(503) => BodyReadError::CapacityExceeded,
@@ -2204,12 +2218,13 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
     }
 
     async fn overwrite_request_body(&mut self, body: bytes::Bytes) -> Result<(), BodyReadError> {
-        if let Some(plan) = &self.ctx.grpc_transcoding {
-            plan.reject_mutation();
-            return Err(BodyReadError::GenerationConflict);
-        }
-        self.ensure_bodyless_request_replay_owner().await?;
+        self.prepare_whole_body_overwrite(None).await?;
         self.ctx.overwrite_request_body(body)
+    }
+
+    async fn overwrite_admitted_request_body(&mut self, body: MemoryBuffer) -> Result<(), BodyReadError> {
+        self.prepare_whole_body_overwrite(Some(body.capture_lease())).await?;
+        self.ctx.request_body.overwrite_admitted(body)
     }
 
     async fn request_body_sha256(&mut self) -> Result<[u8; 32], BodyReadError> {

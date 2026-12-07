@@ -11,7 +11,7 @@ use crate::request_body::{BodyReadError, BodyReadResult, RequestBodySnapshotRead
 
 #[derive(Default)]
 pub(super) struct Backend {
-    view: Option<Arc<BodyStorageView>>,
+    pub(super) view: Option<Arc<BodyStorageView>>,
     modified_len: Option<u64>,
     known_empty: bool,
     mutation_frozen: AtomicBool,

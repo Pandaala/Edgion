@@ -271,7 +271,6 @@ impl Vm {
             self.store
                 .data_mut()
                 .begin_phase(WasmPhase::RequestBody, vec![], vec![], HashMap::new());
-            self.store.data_mut().frame.request_body = body.to_vec();
             // Controlled guest input, not BodyStorage or host ABI copy timing.
             self.instance
                 .get_memory(&mut self.store, "memory")

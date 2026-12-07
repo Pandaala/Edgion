@@ -1,5 +1,5 @@
 use super::*;
-use crate::plugins::http::wasm::host_abi::WasmPhase;
+use crate::plugins::http::wasm::host_abi::{StagedRequestBody, WasmPhase};
 use edgion_resources::plugin_configs::WasmRawConfig;
 use edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences;
 use std::collections::HashMap;
@@ -809,7 +809,7 @@ async fn idle_store_releases_phase_payloads_without_resetting_persistent_state()
             state.frame.request_headers = vec![("authorization".into(), "test-credential".into())];
             state.frame.response_headers = vec![("set-cookie".into(), "test-cookie".into())];
             state.frame.properties.insert("request.path".into(), "/private".into());
-            state.frame.request_body = vec![b'x'; 128 * 1024];
+            state.frame.request_body = StagedRequestBody::Original(vec![b'x'; 128 * 1024].into());
             state.frame.body_chunk = bytes::Bytes::from_static(b"response");
             state.frame.log_lines.push((1, "test message".into()));
             state.arm_dispatch(Arc::from(vec!["https://example.com:443".into()]), 50);
@@ -819,7 +819,7 @@ async fn idle_store_releases_phase_payloads_without_resetting_persistent_state()
             // Inspect before acquire/begin_phase could hide an idle retention defect.
             let pool = entry.pool.lock();
             let state = pool[0].store.data();
-            assert_eq!(state.frame.request_body.capacity(), 0);
+            assert!(matches!(&state.frame.request_body, StagedRequestBody::Original(body) if body.is_empty()));
             assert_eq!(state.frame.request_headers.capacity(), 0);
             assert_eq!(state.frame.response_headers.capacity(), 0);
             assert_eq!(state.frame.properties.capacity(), 0);

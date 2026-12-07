@@ -98,6 +98,12 @@ pub(crate) struct Reservation {
 }
 
 impl Reservation {
+    fn shrink_to(&mut self, amount: u64) {
+        let released = self.amount - amount;
+        self.amount = amount;
+        self.counter.used.fetch_sub(released, Ordering::AcqRel);
+    }
+
     pub(crate) fn shared(mut self) -> SharedReservation {
         let shared = SharedReservation {
             counter: Arc::clone(&self.counter),
@@ -168,20 +174,35 @@ pub(crate) struct CaptureLease {
 
 /// Exact addressable payload capacity. Allocator metadata/rounding is excluded.
 /// Fields drop in resource-before-credit order, including exported Bytes owners.
-pub(crate) struct MemoryBuffer {
+pub struct MemoryBuffer {
     data: Box<[u8]>,
     len: usize,
-    _memory: Reservation,
+    memory: Reservation,
     lease: Arc<CaptureLease>,
 }
 
 impl MemoryBuffer {
+    /// A bodyless request acquires its first capture slot only when an edit
+    /// allocates storage. Its replay owner adopts this lease at publication.
+    #[cfg(feature = "wasm")]
+    pub(crate) fn new_staged(capacity: usize, lease: Option<Arc<CaptureLease>>) -> Result<Self, BodyReadError> {
+        let lease = match lease {
+            Some(lease) => lease,
+            None => process_budget().capture()?,
+        };
+        Self::new(capacity, lease)
+    }
+
+    pub(crate) fn capture_lease(&self) -> &Arc<CaptureLease> {
+        &self.lease
+    }
+
     pub(crate) fn new(capacity: usize, lease: Arc<CaptureLease>) -> Result<Self, BodyReadError> {
         let memory = lease.budget.memory.reserve(capacity as u64)?;
         Ok(Self {
             data: vec![0; capacity].into_boxed_slice(),
             len: 0,
-            _memory: memory,
+            memory,
             lease,
         })
     }
@@ -220,6 +241,21 @@ impl MemoryBuffer {
     }
     pub(crate) fn freeze(self) -> Bytes {
         Bytes::from_owner(self)
+    }
+
+    /// Publish only the final payload capacity after an in-place edit shortened the body.
+    pub(crate) fn into_compact_bytes(mut self) -> Bytes {
+        if self.len == 0 {
+            return Bytes::new();
+        }
+        if self.len < self.capacity() {
+            let mut data = Vec::from(self.data);
+            data.truncate(self.len);
+            self.data = data.into_boxed_slice();
+            // Return credit only after the larger backing allocation has been shrunk.
+            self.memory.shrink_to(self.len as u64);
+        }
+        self.freeze()
     }
 }
 

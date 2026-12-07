@@ -1548,11 +1548,11 @@ async fn completed_body_phase_releases_unchanged_body_on_continue_and_denial() {
                 assert_eq!(matches!(result, PluginRunningResult::ErrResponse { .. }), deny);
                 let binding = session.wasm_binding(&plugin.identity).unwrap();
                 let mut loan = binding.take().unwrap();
-                assert_eq!(loan.execution().lease.state().frame.request_body.capacity(), 0);
+                assert!(matches!(&loan.execution().lease.state().frame.request_body, StagedRequestBody::Original(body) if body.is_empty()));
                 loan.complete();
                 assert!(binding.finish());
                 let lease = entry.acquire(100).unwrap();
-                assert_eq!(lease.state().frame.request_body.capacity(), 0);
+                assert!(matches!(&lease.state().frame.request_body, StagedRequestBody::Original(body) if body.is_empty()));
                 assert_eq!(lease.state().frame.request_headers.capacity(), 0);
             }
         },
@@ -1572,8 +1572,8 @@ async fn request_body_guest_commits_rewrite_to_shared_body() {
             let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
             session
-                .expect_overwrite_request_body()
-                .withf(|body| body.as_ref() == b"aXYZdef")
+                .expect_overwrite_admitted_request_body()
+                .withf(|body| body.as_slice() == b"aXYZdef")
                 .times(1)
                 .returning(|_| Ok(()));
             session
@@ -1629,7 +1629,7 @@ async fn request_body_trap_discards_staged_rewrite() {
             let f = write_temp_wasm(GUEST_REQUEST_BODY_REWRITE_THEN_TRAP);
             let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
-            session.expect_overwrite_request_body().times(0);
+            session.expect_overwrite_admitted_request_body().times(0);
             session
                 .expect_record_outcome()
                 .withf(|outcome, value| matches!(outcome, DyeOutcome::FailClose) && value == "trap")
@@ -1658,8 +1658,8 @@ async fn request_body_publication_failure_is_fail_closed_and_observable() {
             let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
             session
-                .expect_overwrite_request_body()
-                .withf(|body| body.as_ref() == b"aXYZdef")
+                .expect_overwrite_admitted_request_body()
+                .withf(|body| body.as_slice() == b"aXYZdef")
                 .times(1)
                 .returning(|_| Err(BodyReadError::StorageFailure));
             session.expect_set_request_header().times(0);
@@ -1696,7 +1696,7 @@ async fn request_body_publication_fail_open_leaks_no_partial_header_commit() {
             let plugin = actual_request(&config_for(f.path(), true)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
             session
-                .expect_overwrite_request_body()
+                .expect_overwrite_admitted_request_body()
                 .times(1)
                 .returning(|_| Err(BodyReadError::StorageFailure));
             session.expect_set_request_header().times(0);
@@ -2200,6 +2200,52 @@ fn callout_deadline_preserves_absolute_grpc_bound_and_unlimited_streams() {
 }
 
 #[tokio::test]
+async fn staging_admission_failure_overrides_guest_result_and_fail_open() {
+    use crate::request_body::budget::{StorageBudget, TEST_BUDGET};
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "plugins::http::wasm::plugin::tests",
+        "staging_admission_failure_overrides_guest_result_and_fail_open",
+        "EDGION_R0001_ISOLATED_TEST_CHILD",
+        "staging_admission_failure_overrides_guest_result_and_fail_open",
+        || async {
+            for guest in [
+                GUEST_REQUEST_BODY_REWRITE,
+                GUEST_REQUEST_BODY_REWRITE_THEN_DENY,
+                GUEST_REQUEST_BODY_REWRITE_THEN_TRAP,
+            ] {
+                let file = write_temp_wasm(guest);
+                let plugin = actual_plugin(&config_for(file.path(), true));
+                let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
+                session.expect_overwrite_admitted_request_body().times(0);
+                session.expect_set_request_header().times(0);
+                session
+                    .expect_record_error()
+                    .withf(|code| *code == EdgionErrorCode::BodyCaptureCapacityExceeded)
+                    .once()
+                    .return_const(());
+                // The seven-byte edit cannot fit. The guest ignores SET's status.
+                let budget = StorageBudget::new(6, 1, 1, 1);
+                let result = TEST_BUDGET
+                    .scope(budget.clone(), async {
+                        plugin.run_request(&mut session, &mut PluginLog::new("Wasm")).await
+                    })
+                    .await;
+                assert_eq!(
+                    result,
+                    PluginRunningResult::ErrResponse {
+                        status: 503,
+                        body: None
+                    }
+                );
+                assert_eq!(budget.usage(), [0; 4]);
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn request_body_capacity_exhaustion_cannot_fail_open() {
     crate::test_subprocess::assert_in_subprocess_async(
         "plugins::http::wasm::plugin::tests",
@@ -2218,7 +2264,7 @@ async fn request_body_capacity_exhaustion_cannot_fail_open() {
                 });
                 if mutation {
                     session
-                        .expect_overwrite_request_body()
+                        .expect_overwrite_admitted_request_body()
                         .times(1)
                         .returning(|_| Err(BodyReadError::CapacityExceeded));
                 }

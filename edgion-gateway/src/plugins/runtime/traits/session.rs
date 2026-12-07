@@ -820,6 +820,14 @@ pub trait PluginSession: Send + Sync {
         Err(BodyReadError::Unimplemented)
     }
 
+    /// Transfer an owned, already admitted payload into the request replay owner.
+    async fn overwrite_admitted_request_body(
+        &mut self,
+        body: crate::request_body::budget::MemoryBuffer,
+    ) -> Result<(), BodyReadError> {
+        self.overwrite_request_body(body.into_compact_bytes()).await
+    }
+
     /// Compute SHA-256 without requiring a contiguous materialization of a
     /// disk-backed buffered request body.
     async fn request_body_sha256(&mut self) -> Result<[u8; 32], BodyReadError> {

@@ -19,6 +19,7 @@ use wasmtime::{Caller, Extern, FuncType, Linker, ValType};
 use edgion_wasm::{host, HostBehavior, WasmValueType};
 
 use super::shared_data::{SharedData, SharedDataError, ENTRY_OVERHEAD_BYTES, MAX_SHARED_VALUE_BYTES};
+use crate::request_body::budget::{CaptureLease, MemoryBuffer};
 
 pub const MAP_HTTP_REQUEST_HEADERS: i32 = 0;
 pub const MAP_HTTP_RESPONSE_HEADERS: i32 = 2;
@@ -54,8 +55,8 @@ pub use super::limits::{
 /// Aggregate request-body mutation work allowed in one request-body hook,
 /// measured in passes over the request's resolved physical Body cap.
 ///
-/// Work is charged as replacement bytes plus the tail bytes that `Vec::splice`
-/// must move when an edit changes length. Two passes permit two equal-size
+/// Work includes the replacement, any shifted tail, and any full reallocation
+/// after the first write. Two passes permit two equal-size
 /// full rewrites while preventing a small configured Body cap from inheriting
 /// a fixed, much larger mutation allowance.
 const MAX_REQUEST_BODY_MUTATION_WORK_PASSES: usize = 2;
@@ -271,13 +272,13 @@ pub struct CallbackFrame {
     /// buffered bytes; never a per-chunk window. Request-body mutations are
     /// applied to this staging buffer and published atomically after the guest
     /// hook returns.
-    pub request_body: Vec<u8>,
+    pub(super) request_body: StagedRequestBody,
+    pub(super) request_body_lease: Option<Arc<CaptureLease>>,
+    /// A guest can ignore SET failures. Body capacity admission still fails closed.
+    pub(super) request_body_capacity_exceeded: bool,
     /// Gateway physical Body cap resolved for the current request-body phase.
     /// Zero outside that phase.
     pub request_body_limit: usize,
-    /// Whether `proxy_set_buffer_bytes(HttpRequestBody, ...)` changed the
-    /// staging buffer during the current hook.
-    pub request_body_modified: bool,
     /// Cumulative copy/move work charged for request-body mutations in the
     /// current hook. This is separate from retained heap because successful
     /// replacements retain only the final bounded staging buffer.
@@ -803,6 +804,76 @@ fn collect_header_removals(pairs: &[(String, String)]) -> Result<Vec<String>, i3
     Ok(remove)
 }
 
+pub(super) enum StagedRequestBody {
+    Original(Bytes),
+    Edited(MemoryBuffer),
+}
+
+impl Default for StagedRequestBody {
+    fn default() -> Self {
+        Self::Original(Bytes::new())
+    }
+}
+
+impl StagedRequestBody {
+    pub(super) fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Original(body) => body,
+            Self::Edited(body) => body.as_slice(),
+        }
+    }
+
+    pub(super) fn into_edited(self) -> Option<MemoryBuffer> {
+        match self {
+            Self::Original(_) => None,
+            Self::Edited(body) => Some(body),
+        }
+    }
+
+    fn mutation_work(&self, range: &Range<usize>, replacement_len: usize) -> usize {
+        let current_len = self.as_slice().len();
+        let new_len = current_len - range.len() + replacement_len;
+        if matches!(self, Self::Edited(body) if new_len > body.capacity()) {
+            // Charge the complete new buffer when repeated edits force
+            // reallocation, including a one-byte append to a large body.
+            return new_len;
+        }
+        request_body_mutation_work(current_len, range, replacement_len)
+    }
+
+    fn replace(
+        &mut self,
+        range: Range<usize>,
+        replacement: &[u8],
+        lease: Option<&Arc<CaptureLease>>,
+    ) -> Result<(), crate::request_body::BodyReadError> {
+        let old_len = self.as_slice().len();
+        let new_len = old_len - range.len() + replacement.len();
+        let lease = match self {
+            Self::Edited(buffer) if new_len <= buffer.capacity() => {
+                let dest_end = range.start + replacement.len();
+                let data = buffer.writable();
+                if range.end != dest_end {
+                    data.copy_within(range.end..old_len, dest_end);
+                }
+                data[range.start..dest_end].copy_from_slice(replacement);
+                buffer.set_len(new_len);
+                return Ok(());
+            }
+            Self::Edited(buffer) => Some(Arc::clone(buffer.capture_lease())),
+            Self::Original(_) => lease.cloned(),
+        };
+
+        let mut buffer = MemoryBuffer::new_staged(new_len, lease)?;
+        let source = self.as_slice();
+        buffer.append(&source[..range.start]);
+        buffer.append(replacement);
+        buffer.append(&source[range.end..]);
+        *self = Self::Edited(buffer);
+        Ok(())
+    }
+}
+
 /// Borrow a recognized ABI source without copying its payload.
 /// HostState remains the source owner; only the selected range crosses guest reentry.
 enum BufferSource<'a> {
@@ -861,7 +932,10 @@ fn select_buffer(state: &HostState, buf_type: i32) -> Option<BufferSource<'_>> {
                 .unwrap_or_default(),
         )),
         // Buffer mode: the full request body staged by the body gate.
-        BUF_HTTP_REQUEST_BODY => Some(BufferSource::Borrowed(&state.frame.request_body)),
+        BUF_HTTP_REQUEST_BODY => Some(match &state.frame.request_body {
+            StagedRequestBody::Original(body) => BufferSource::Shared(body),
+            StagedRequestBody::Edited(body) => BufferSource::Borrowed(body.as_slice()),
+        }),
         // Read-only chunk window: the CURRENT chunk, never an accumulated body.
         BUF_HTTP_RESPONSE_BODY => Some(BufferSource::Shared(&state.frame.body_chunk)),
         _ => None,
@@ -881,31 +955,32 @@ fn buffer_range(len: usize, start: usize, max_size: usize) -> Range<usize> {
 /// The range must be fully contained in the current buffer. `size == 0`
 /// inserts, `start == len && size == 0` appends, an empty replacement deletes,
 /// and all other calls replace exactly `size` bytes. The physical output cap
-/// is checked before `splice`, so every rejected operation is atomic.
-fn request_body_replacement_range(
+/// and work limits are checked before reading guest memory or modifying storage.
+fn check_request_body_edit(
     state: &HostState,
     start: usize,
     size: usize,
     replacement_len: usize,
-) -> Result<std::ops::Range<usize>, i32> {
+) -> Result<(Range<usize>, usize), i32> {
     if state.frame.phase != WasmPhase::RequestBody {
         return Err(STATUS_BAD_ARGUMENT);
     }
     let end = start.checked_add(size).ok_or(STATUS_BAD_ARGUMENT)?;
-    if start > state.frame.request_body.len() || end > state.frame.request_body.len() {
+    let current_len = state.frame.request_body.as_slice().len();
+    if end > current_len {
         return Err(STATUS_BAD_ARGUMENT);
     }
-    let new_len = state
-        .frame
-        .request_body
-        .len()
+    let new_len = current_len
         .checked_sub(size)
         .and_then(|len| len.checked_add(replacement_len))
         .ok_or(STATUS_INTERNAL_FAILURE)?;
-    if new_len > state.frame.request_body_limit {
+    if new_len > state.frame.request_body_limit || state.frame.request_body_capacity_exceeded {
         return Err(STATUS_INTERNAL_FAILURE);
     }
-    Ok(start..end)
+    let range = start..end;
+    let work = state.frame.request_body.mutation_work(&range, replacement_len);
+    state.check_request_body_mutation_charge(work)?;
+    Ok((range, work))
 }
 
 fn request_body_mutation_work(current_len: usize, range: &std::ops::Range<usize>, replacement_len: usize) -> usize {
@@ -933,20 +1008,22 @@ fn checked_request_body_mutation_total(
     Ok(new_work)
 }
 
-fn replace_request_body_buffer(state: &mut HostState, start: usize, size: usize, replacement: Vec<u8>) -> i32 {
-    let range = match request_body_replacement_range(state, start, size, replacement.len()) {
-        Ok(range) => range,
-        Err(status) => return status,
-    };
-    let work = request_body_mutation_work(state.frame.request_body.len(), &range, replacement.len());
+fn replace_request_body_buffer(state: &mut HostState, range: Range<usize>, work: usize, replacement: &[u8]) -> i32 {
     if let Err(status) = state.charge_request_body_mutation(work) {
         return status;
     }
     if range.is_empty() && replacement.is_empty() {
         return STATUS_OK;
     }
-    state.frame.request_body.splice(range, replacement);
-    state.frame.request_body_modified = true;
+    if state
+        .frame
+        .request_body
+        .replace(range, replacement, state.frame.request_body_lease.as_ref())
+        .is_err()
+    {
+        state.frame.request_body_capacity_exceeded = true;
+        return STATUS_INTERNAL_FAILURE;
+    }
     STATUS_OK
 }
 
@@ -2048,19 +2125,16 @@ pub fn add_to_linker(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
             // guest memory. Any operation that can succeed is now bounded by
             // the physical Body cap, so a malicious guest cannot force a
             // large allocation for an obviously impossible mutation.
-            let range = match request_body_replacement_range(caller.data(), start, size, len as usize) {
-                Ok(range) => range,
+            let (range, work) = match check_request_body_edit(caller.data(), start, size, len as usize) {
+                Ok(edit) => edit,
                 Err(status) => return status,
             };
-            let work = request_body_mutation_work(caller.data().frame.request_body.len(), &range, len as usize);
-            if let Err(status) = caller.data().check_request_body_mutation_charge(work) {
-                return status;
-            }
-            let replacement = match read_guest(&mut caller, ptr, len) {
-                Ok(bytes) => bytes,
+            let (memory, guest) = match profile_guest_memory_range(&mut caller, ptr, len) {
+                Ok(profile) => profile,
                 Err(status) => return status,
             };
-            replace_request_body_buffer(caller.data_mut(), start, size, replacement)
+            let (data, state) = memory.data_and_store_mut(&mut caller);
+            replace_request_body_buffer(state, range, work, &data[guest.range])
         },
     )?;
 

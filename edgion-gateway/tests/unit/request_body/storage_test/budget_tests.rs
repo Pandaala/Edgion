@@ -3,6 +3,88 @@ use crate::request_body::budget::{StorageBudget, TEST_BUDGET};
 use pingora_core::protocols::http::RequestBodyBuffer;
 
 #[tokio::test]
+async fn admitted_overwrite_publishes_the_original_allocation_at_full_budget() {
+    let budget = StorageBudget::new(8, 32, 1, 1);
+    TEST_BUDGET
+        .scope(Arc::clone(&budget), async {
+            let (mut storage, view) = BodyStorage::with_limits(8, 32);
+            storage.write(&Bytes::from_static(b"old!")).await.unwrap();
+            storage.finish().await.unwrap();
+            let mut body = MemoryBuffer::new(4, view.inner.lease().unwrap()).unwrap();
+            body.append(b"new!");
+            let allocation = body.as_slice().as_ptr();
+            assert_eq!(budget.usage(), [8, 0, 1, 0]);
+            view.overwrite_admitted_body(body).unwrap();
+            storage.rewind().await.unwrap();
+            let replay = storage.next_chunk(4).await.unwrap().unwrap();
+            assert_eq!(replay.as_ptr(), allocation);
+            assert_eq!(replay, "new!");
+            drop(storage);
+            drop(view);
+            assert_eq!(budget.usage(), [4, 0, 1, 0]);
+            drop(replay);
+        })
+        .await;
+    assert_eq!(budget.usage(), [0; 4]);
+}
+
+#[tokio::test]
+async fn admitted_overwrite_returns_unused_capacity_before_replay() {
+    for final_body in [&b"ab"[..], &b""[..]] {
+        let budget = StorageBudget::new(8, 32, 2, 1);
+        TEST_BUDGET
+            .scope(Arc::clone(&budget), async {
+                let (mut storage, view) = BodyStorage::with_limits(8, 32);
+                storage.finish().await.unwrap();
+                let mut edited = MemoryBuffer::new(8, view.inner.lease().unwrap()).unwrap();
+                edited.append(b"abcdefgh");
+                edited.set_len(final_body.len());
+                assert_eq!(budget.usage(), [8, 0, 1, 0]);
+
+                view.overwrite_admitted_body(edited).unwrap();
+                let retained = final_body.len() as u64;
+                assert_eq!(budget.usage(), [retained, 0, 1, 0]);
+                // A second request can use all returned credit while replay is live.
+                let other = MemoryBuffer::new(8 - final_body.len(), budget.capture().unwrap()).unwrap();
+                storage.rewind().await.unwrap();
+                let replay = storage.next_chunk(8).await.unwrap();
+                assert_eq!(replay.as_deref(), (!final_body.is_empty()).then_some(final_body));
+                if let Some(chunk) = &replay {
+                    storage.consume(chunk.len());
+                }
+                assert!(storage.next_chunk(8).await.unwrap().is_none());
+                drop(other);
+                drop(view);
+                drop(storage);
+                assert_eq!(budget.usage(), [retained, 0, u64::from(!final_body.is_empty()), 0]);
+                drop(replay);
+            })
+            .await;
+        assert_eq!(budget.usage(), [0; 4]);
+    }
+}
+
+#[tokio::test]
+async fn admitted_overwrite_rejects_foreign_and_frozen_captures() {
+    let (mut storage, view) = BodyStorage::with_limits(8, 32);
+    storage.write(&Bytes::from_static(b"old!")).await.unwrap();
+    storage.finish().await.unwrap();
+    let foreign = MemoryBuffer::new(4, budget::process_budget().capture().unwrap()).unwrap();
+    assert_eq!(
+        view.overwrite_admitted_body(foreign),
+        Err(BodyReadError::GenerationConflict)
+    );
+    view.freeze_mutation();
+    let replacement = MemoryBuffer::new(4, view.inner.lease().unwrap()).unwrap();
+    assert_eq!(
+        view.overwrite_admitted_body(replacement),
+        Err(BodyReadError::NotBuffered)
+    );
+    assert_eq!(view.generation(), 0);
+    assert_eq!(view.read_all().await.unwrap(), "old!");
+}
+
+#[tokio::test]
 async fn retained_bytes_and_replay_share_one_capture_and_memory_charge() {
     let budget = StorageBudget::new(8, 32, 1, 1);
     TEST_BUDGET

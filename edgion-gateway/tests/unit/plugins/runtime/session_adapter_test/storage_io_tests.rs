@@ -199,6 +199,34 @@ async fn bodyless_capture_preserves_capacity_refusal() {
     assert_eq!(budget.usage(), [0; 4]);
 }
 
+#[cfg(feature = "wasm")]
+#[tokio::test]
+async fn bodyless_admitted_overwrite_transfers_the_only_capture_slot() {
+    use crate::request_body::budget::{StorageBudget, TEST_BUDGET};
+    let budget = StorageBudget::new(4, 8, 1, 1);
+    TEST_BUDGET
+        .scope(Arc::clone(&budget), async {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let mut session = Session::new_h1(Box::new(server));
+            client.write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n").await.unwrap();
+            assert!(session.read_request().await.unwrap());
+            let mut ctx = EdgionHttpContext::default();
+            ctx.request_info.in_request_body_stage = true;
+            ctx.request_info.body_declared = Some(false);
+            let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+            assert!(adapter.read_request_body(None).await.unwrap().is_empty());
+            assert_eq!(budget.usage(), [0; 4]);
+            let mut body = MemoryBuffer::new_staged(4, adapter.ctx().request_body.capture_lease()).unwrap();
+            body.append(b"body");
+            assert_eq!(budget.usage(), [4, 0, 1, 0]);
+            adapter.overwrite_admitted_request_body(body).await.unwrap();
+            assert_eq!(ctx.request_body.modified_len_for_framing(), Ok(Some(4)));
+            assert_eq!(budget.usage(), [4, 0, 1, 0]);
+        })
+        .await;
+    assert_eq!(budget.usage(), [0; 4]);
+}
+
 #[tokio::test]
 async fn h2_capacity_exhaustion_leaves_sibling_stream_usable() {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);

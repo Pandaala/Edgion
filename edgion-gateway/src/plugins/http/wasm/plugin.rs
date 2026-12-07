@@ -13,7 +13,9 @@ use async_trait::async_trait;
 use std::sync::Arc;
 
 use super::callout::resolve_callouts_on;
-use super::host_abi::{HeaderOp, LocalResponse, WasmPhase, MAP_HTTP_REQUEST_HEADERS, MAP_HTTP_RESPONSE_HEADERS};
+use super::host_abi::{
+    HeaderOp, LocalResponse, StagedRequestBody, WasmPhase, MAP_HTTP_REQUEST_HEADERS, MAP_HTTP_RESPONSE_HEADERS,
+};
 use super::vm_manager::{global_vm_manager, CalloutGrant, ModuleEntry, VmLease, WasmRuntime};
 use crate::observe::metrics::registry::record_wasm_fail_mode;
 use crate::plugins::runtime::log::la;
@@ -304,13 +306,7 @@ impl WasmPlugin {
             // never stored, so no forwarding copy of the body exists and
             // `failOpen` cannot help this request.
             Err(BodyReadError::CapacityExceeded) => {
-                lease.poison();
-                session.record_error(EdgionErrorCode::BodyCaptureCapacityExceeded);
-                log.push_err("body-capacity-exhausted");
-                return PluginRunningResult::ErrResponse {
-                    status: 503,
-                    body: None,
-                };
+                return body_capacity_exhausted(lease, session, log);
             }
             Err(BodyReadError::StorageFailure) => {
                 lease.poison();
@@ -352,10 +348,17 @@ impl WasmPlugin {
             .begin_phase(WasmPhase::RequestBody, request_headers, Vec::new(), props);
         {
             let state = lease.state_mut();
-            state.frame.request_body = body.to_vec();
+            state.frame.request_body = StagedRequestBody::Original(body);
+            state.frame.request_body_lease = session.ctx().request_body.capture_lease();
             state.frame.request_body_limit = usize::try_from(cap).unwrap_or(usize::MAX);
         }
-        let Ok(action) = lease.call_bound("proxy_on_request_body", size, true) else {
+        let action = lease.call_bound("proxy_on_request_body", size, true);
+        // SDKs can ignore the SET status, send a local reply, or trap on error.
+        // Admission failure takes precedence in all three cases.
+        if lease.state().frame.request_body_capacity_exceeded {
+            return body_capacity_exhausted(lease, session, log);
+        }
+        let Ok(action) = action else {
             return self.fail_mode(session, log, "trap");
         };
         if lease.state().frame.local_response.is_some() {
@@ -363,15 +366,12 @@ impl WasmPlugin {
             // response without attempting an irrelevant BodyStorage write.
             return self.finish_callback(lease, session, log, action, false);
         }
-        let request_body = {
-            let state = lease.state_mut();
-            state
-                .frame
-                .request_body_modified
-                .then(|| bytes::Bytes::from(std::mem::take(&mut state.frame.request_body)))
-        };
+        let request_body = std::mem::take(&mut lease.state_mut().frame.request_body).into_edited();
         if let Some(body) = request_body {
-            if let Err(error) = session.overwrite_request_body(body).await {
+            if let Err(error) = session.overwrite_admitted_request_body(body).await {
+                if matches!(error, BodyReadError::CapacityExceeded) {
+                    return body_capacity_exhausted(lease, session, log);
+                }
                 lease.poison();
                 session.record_error(match error {
                     BodyReadError::BufferLimitExceeded { .. } | BodyReadError::TooLarge { .. } => {
@@ -385,13 +385,6 @@ impl WasmPlugin {
                     BodyReadError::Unimplemented => EdgionErrorCode::BodyReadUnimplemented,
                     BodyReadError::NotBuffered => EdgionErrorCode::BodyRefusedStage,
                 });
-                if matches!(error, BodyReadError::CapacityExceeded) {
-                    log.push_err("body-capacity-exhausted");
-                    return PluginRunningResult::ErrResponse {
-                        status: 503,
-                        body: None,
-                    };
-                }
                 return self.fail_mode(session, log, "body mutation");
             }
         }
@@ -455,6 +448,21 @@ impl WasmPlugin {
             log.push_fmt("wasm ok ops={} logs={}", la![op_count, guest_logs]);
         }
         PluginRunningResult::GoodNext
+    }
+}
+
+fn body_capacity_exhausted(
+    lease: &mut VmLease,
+    session: &mut dyn PluginSession,
+    log: &mut PluginLog,
+) -> PluginRunningResult {
+    lease.poison();
+    lease.state_mut().release_phase_payloads();
+    session.record_error(EdgionErrorCode::BodyCaptureCapacityExceeded);
+    log.push_err("body-capacity-exhausted");
+    PluginRunningResult::ErrResponse {
+        status: 503,
+        body: None,
     }
 }
 

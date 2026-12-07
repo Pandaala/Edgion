@@ -694,39 +694,50 @@ fn callout_header_pair_cap_accepts_exact_limit_and_rejects_next_pair_atomically(
     assert_eq!(state.last_callout_token, 1);
 }
 
+fn set_body(state: &mut HostState, start: usize, size: usize, replacement: &[u8]) -> i32 {
+    let (range, work) = match check_request_body_edit(state, start, size, replacement.len()) {
+        Ok(edit) => edit,
+        Err(status) => return status,
+    };
+    replace_request_body_buffer(state, range, work, replacement)
+}
+
 /// `begin_phase` must clear the staged request body between phases so a
 /// stale buffer-mode body never leaks into a later phase's `HostState`.
 #[test]
 fn begin_phase_clears_request_body() {
     let mut state = HostState::default();
-    state.frame.request_body = vec![1, 2, 3];
+    state.frame.request_body = StagedRequestBody::Original(Bytes::from_static(&[1, 2, 3]));
     state.frame.request_body_limit = 9;
-    state.frame.request_body_modified = true;
+    state.frame.request_body_capacity_exceeded = true;
     state.frame.request_body_mutation_work = 123;
     state.begin_phase(WasmPhase::RequestBody, vec![], vec![], HashMap::new());
-    assert!(state.frame.request_body.is_empty());
+    assert!(state.frame.request_body.as_slice().is_empty());
     assert_eq!(state.frame.request_body_limit, 0);
-    assert!(!state.frame.request_body_modified);
+    assert!(matches!(state.frame.request_body, StagedRequestBody::Original(_)));
     assert_eq!(state.frame.request_body_mutation_work, 0);
+    assert!(!state.frame.request_body_capacity_exceeded);
     assert_eq!(state.frame.phase, WasmPhase::RequestBody);
 }
 
-/// Request snapshots own only the selected range and survive source mutation.
+/// An original range shares the captured allocation and survives phase cleanup.
 #[test]
 fn buffer_select_preserves_owned_request_body() {
     let mut state = HostState::default();
-    state.frame.request_body = vec![b'a'; 1024 * 1024];
-    state.frame.request_body[42..45].copy_from_slice(b"XYZ");
+    let mut body = vec![b'a'; 1024 * 1024];
+    body[42..45].copy_from_slice(b"XYZ");
+    let original = Bytes::from(body);
+    state.frame.request_body = StagedRequestBody::Original(original.clone());
     let selected = select_buffer(&state, BUF_HTTP_REQUEST_BODY)
         .unwrap()
         .snapshot(42, 3)
         .unwrap();
-    state.frame.request_body.clear();
+    state.frame.request_body = StagedRequestBody::default();
     assert_eq!(selected.as_ref(), b"XYZ");
-    let BufferSnapshot::Owned(bytes) = selected else {
-        panic!("request range must be independently owned");
+    let BufferSnapshot::Shared(bytes) = selected else {
+        panic!("original request range must share the admitted storage");
     };
-    assert_eq!(bytes.len(), 3);
+    assert_eq!(bytes.as_ptr(), original[42..].as_ptr());
     assert!(select_buffer(&state, 999).is_none());
 }
 
@@ -750,7 +761,7 @@ fn buffer_snapshots_cover_vec_sources_and_empty_callout() {
     let mut state = HostState::default();
     state.vm_config = b"vm-config".to_vec();
     state.plugin_config = b"plugin-config".to_vec().into();
-    state.frame.request_body = b"request".to_vec();
+    state.frame.request_body = StagedRequestBody::Original(Bytes::from_static(b"request"));
     state.frame.callout_response = Some(CalloutResponse {
         body: b"callout".to_vec(),
         ..Default::default()
@@ -775,11 +786,11 @@ fn buffer_snapshots_cover_vec_sources_and_empty_callout() {
     }
     state.vm_config.clear();
     state.plugin_config.clear();
-    state.frame.request_body.clear();
+    state.frame.request_body = StagedRequestBody::default();
     state.frame.callout_response = None;
     for (snapshot, expected) in snapshots.iter().zip([b"m-", b"lu", b"eq", b"al"]) {
         assert_eq!(snapshot.as_ref(), expected);
-        assert!(matches!(snapshot, BufferSnapshot::Owned(bytes) if bytes.len() == 2));
+        assert_eq!(matches!(snapshot, BufferSnapshot::Shared(_)), expected == b"eq");
     }
     let empty = select_buffer(&state, BUF_HTTP_CALL_RESPONSE_BODY)
         .unwrap()
@@ -888,68 +899,98 @@ fn guest_add_header_flood_no_partial_mutation() {
 fn request_body_range_mutations_are_atomic_and_bounded() {
     let mut state = HostState::default();
     state.begin_phase(WasmPhase::RequestBody, vec![], vec![], HashMap::new());
-    state.frame.request_body = b"abcdef".to_vec();
-    state.frame.request_body_limit = 12;
+    state.frame.request_body = StagedRequestBody::Original(Bytes::from_static(b"abcdef"));
+    state.frame.request_body_limit = 24;
 
-    assert_eq!(replace_request_body_buffer(&mut state, 0, 0, Vec::new()), STATUS_OK);
-    assert!(!state.frame.request_body_modified, "an empty insertion is a no-op");
-    assert_eq!(
-        replace_request_body_buffer(&mut state, 1, 2, b"XYZ".to_vec()),
-        STATUS_OK
+    assert_eq!(set_body(&mut state, 0, 0, b""), STATUS_OK);
+    assert!(
+        matches!(state.frame.request_body, StagedRequestBody::Original(_)),
+        "an empty insertion is a no-op"
     );
-    assert_eq!(state.frame.request_body, b"aXYZdef");
-    assert_eq!(replace_request_body_buffer(&mut state, 1, 0, b"+".to_vec()), STATUS_OK);
-    assert_eq!(state.frame.request_body, b"a+XYZdef");
-    let end = state.frame.request_body.len();
-    assert_eq!(
-        replace_request_body_buffer(&mut state, end, 0, b"!".to_vec()),
-        STATUS_OK
-    );
-    assert_eq!(state.frame.request_body, b"a+XYZdef!");
-    assert_eq!(replace_request_body_buffer(&mut state, 2, 3, Vec::new()), STATUS_OK);
-    assert_eq!(state.frame.request_body, b"a+def!");
+    assert_eq!(set_body(&mut state, 1, 2, b"XYZ"), STATUS_OK);
+    assert_eq!(state.frame.request_body.as_slice(), b"aXYZdef");
+    assert_eq!(set_body(&mut state, 1, 0, b"+"), STATUS_OK);
+    assert_eq!(state.frame.request_body.as_slice(), b"a+XYZdef");
+    let end = state.frame.request_body.as_slice().len();
+    assert_eq!(set_body(&mut state, end, 0, b"!"), STATUS_OK);
+    assert_eq!(state.frame.request_body.as_slice(), b"a+XYZdef!");
+    assert_eq!(set_body(&mut state, 2, 3, b""), STATUS_OK);
+    assert_eq!(state.frame.request_body.as_slice(), b"a+def!");
 
-    let before = state.frame.request_body.clone();
-    assert_eq!(
-        replace_request_body_buffer(&mut state, before.len() + 1, 0, b"x".to_vec()),
-        STATUS_BAD_ARGUMENT
-    );
-    assert_eq!(state.frame.request_body, before);
-    assert_eq!(
-        replace_request_body_buffer(&mut state, 0, 0, vec![b'x'; 20]),
-        STATUS_INTERNAL_FAILURE
-    );
-    assert_eq!(state.frame.request_body, before);
+    let before = state.frame.request_body.as_slice().to_vec();
+    assert_eq!(set_body(&mut state, before.len() + 1, 0, b"x"), STATUS_BAD_ARGUMENT);
+    assert_eq!(state.frame.request_body.as_slice(), before);
+    assert_eq!(set_body(&mut state, 0, 0, &[b'x'; 25]), STATUS_INTERNAL_FAILURE);
+    assert_eq!(state.frame.request_body.as_slice(), before);
 
     // Body replacement payload is not append-only retained ABI memory, so
     // it uses the separate mutation-work counter. Even near the generic
     // retained-byte budget, one equal-size rewrite succeeds.
     state.frame.retained_bytes = MAX_RETAINED_ABI_BYTES - ABI_OP_OVERHEAD_BYTES;
-    let replacement = vec![b'z'; state.frame.request_body.len()];
-    let body_len = state.frame.request_body.len();
+    let replacement = vec![b'z'; state.frame.request_body.as_slice().len()];
+    let body_len = state.frame.request_body.as_slice().len();
     let work_before = state.frame.request_body_mutation_work;
-    assert_eq!(
-        replace_request_body_buffer(&mut state, 0, body_len, replacement),
-        STATUS_OK
-    );
+    assert_eq!(set_body(&mut state, 0, body_len, &replacement), STATUS_OK);
     assert_eq!(state.frame.retained_bytes, MAX_RETAINED_ABI_BYTES);
     assert_eq!(state.frame.request_body_mutation_work, work_before + body_len);
-    assert!(state.frame.request_body_modified);
+    assert!(matches!(state.frame.request_body, StagedRequestBody::Edited(_)));
+}
+
+#[test]
+fn request_body_growth_reuses_one_capture_slot_and_failure_is_sticky() {
+    use crate::request_body::budget::{StorageBudget, TEST_BUDGET};
+
+    let budget = StorageBudget::new(7, 1, 1, 1);
+    TEST_BUDGET.sync_scope(Arc::clone(&budget), || {
+        let mut state = HostState::default();
+        state.begin_phase(WasmPhase::RequestBody, vec![], vec![], HashMap::new());
+        state.frame.request_body_limit = 32;
+        assert_eq!(set_body(&mut state, 0, 0, b""), STATUS_OK);
+        assert_eq!(budget.usage(), [0, 0, 0, 0]);
+        assert_eq!(set_body(&mut state, 0, 0, b"ab"), STATUS_OK);
+        assert_eq!(budget.usage(), [2, 0, 1, 0]);
+        assert_eq!(set_body(&mut state, 2, 0, b"cd"), STATUS_OK);
+        assert_eq!(budget.usage(), [4, 0, 1, 0]);
+
+        let snapshot = select_buffer(&state, BUF_HTTP_REQUEST_BODY)
+            .unwrap()
+            .snapshot(1, 2)
+            .unwrap();
+        assert_eq!(set_body(&mut state, 1, 2, b"XY"), STATUS_OK);
+        assert_eq!(snapshot.as_ref(), b"bc");
+        assert_eq!(set_body(&mut state, 4, 0, b"e"), STATUS_INTERNAL_FAILURE);
+        assert!(state.frame.request_body_capacity_exceeded);
+        assert_eq!(state.frame.request_body.as_slice(), b"aXYd");
+        assert_eq!(budget.usage(), [4, 0, 1, 0]);
+        assert_eq!(set_body(&mut state, 0, 1, b"z"), STATUS_INTERNAL_FAILURE);
+        drop(state);
+        assert_eq!(budget.usage(), [0; 4]);
+    });
+}
+
+#[test]
+fn request_body_growth_charges_copied_prefix() {
+    let mut state = HostState::default();
+    state.begin_phase(WasmPhase::RequestBody, vec![], vec![], HashMap::new());
+    state.frame.request_body_limit = 8;
+    assert_eq!(set_body(&mut state, 0, 0, b"abcde"), STATUS_OK);
+    assert_eq!(set_body(&mut state, 5, 0, b"f"), STATUS_OK);
+    assert_eq!(state.frame.request_body_mutation_work, 11);
+    assert_eq!(set_body(&mut state, 6, 0, b"g"), STATUS_INTERNAL_FAILURE);
+    assert!(!state.frame.request_body_capacity_exceeded);
+    assert_eq!(state.frame.request_body.as_slice(), b"abcdef");
 }
 
 #[test]
 fn request_body_repeated_full_rewrites_stop_at_work_budget_atomically() {
     let mut state = HostState::default();
     state.begin_phase(WasmPhase::RequestBody, vec![], vec![], HashMap::new());
-    state.frame.request_body = b"abcd".to_vec();
+    state.frame.request_body = StagedRequestBody::Original(Bytes::from_static(b"abcd"));
     state.frame.request_body_limit = 4;
     state.frame.request_body_mutation_work = request_body_mutation_work_limit(state.frame.request_body_limit) - 4;
 
-    assert_eq!(
-        replace_request_body_buffer(&mut state, 0, 4, b"WXYZ".to_vec()),
-        STATUS_OK
-    );
-    assert_eq!(state.frame.request_body, b"WXYZ");
+    assert_eq!(set_body(&mut state, 0, 4, b"WXYZ"), STATUS_OK);
+    assert_eq!(state.frame.request_body.as_slice(), b"WXYZ");
     assert_eq!(
         state.frame.request_body_mutation_work,
         request_body_mutation_work_limit(state.frame.request_body_limit)
@@ -957,11 +998,8 @@ fn request_body_repeated_full_rewrites_stop_at_work_budget_atomically() {
 
     let retained_bytes = state.frame.retained_bytes;
     let retained_ops = state.frame.retained_ops;
-    assert_eq!(
-        replace_request_body_buffer(&mut state, 0, 4, b"nope".to_vec()),
-        STATUS_INTERNAL_FAILURE
-    );
-    assert_eq!(state.frame.request_body, b"WXYZ");
+    assert_eq!(set_body(&mut state, 0, 4, b"nope"), STATUS_INTERNAL_FAILURE);
+    assert_eq!(state.frame.request_body.as_slice(), b"WXYZ");
     assert_eq!(
         state.frame.request_body_mutation_work,
         request_body_mutation_work_limit(state.frame.request_body_limit)
@@ -974,13 +1012,13 @@ fn request_body_repeated_full_rewrites_stop_at_work_budget_atomically() {
 fn request_body_length_change_charges_shifted_tail_work() {
     let mut state = HostState::default();
     state.begin_phase(WasmPhase::RequestBody, vec![], vec![], HashMap::new());
-    state.frame.request_body = b"abcd".to_vec();
+    state.frame.request_body = StagedRequestBody::Original(Bytes::from_static(b"abcd"));
     state.frame.request_body_limit = 4;
     state.frame.request_body_mutation_work = request_body_mutation_work_limit(state.frame.request_body_limit) - 3;
 
     // Deleting the first byte moves the remaining three-byte tail.
-    assert_eq!(replace_request_body_buffer(&mut state, 0, 1, Vec::new()), STATUS_OK);
-    assert_eq!(state.frame.request_body, b"bcd");
+    assert_eq!(set_body(&mut state, 0, 1, b""), STATUS_OK);
+    assert_eq!(state.frame.request_body.as_slice(), b"bcd");
     assert_eq!(
         state.frame.request_body_mutation_work,
         request_body_mutation_work_limit(state.frame.request_body_limit)
@@ -990,11 +1028,8 @@ fn request_body_length_change_charges_shifted_tail_work() {
     // be rejected without changing either the body or the counters.
     let retained_bytes = state.frame.retained_bytes;
     let retained_ops = state.frame.retained_ops;
-    assert_eq!(
-        replace_request_body_buffer(&mut state, 0, 1, Vec::new()),
-        STATUS_INTERNAL_FAILURE
-    );
-    assert_eq!(state.frame.request_body, b"bcd");
+    assert_eq!(set_body(&mut state, 0, 1, b""), STATUS_INTERNAL_FAILURE);
+    assert_eq!(state.frame.request_body.as_slice(), b"bcd");
     assert_eq!(state.frame.retained_bytes, retained_bytes);
     assert_eq!(state.frame.retained_ops, retained_ops);
 }
@@ -1071,14 +1106,14 @@ fn set_buffer_bytes_enforces_phase_and_buffer_type() {
     store
         .data_mut()
         .begin_phase(WasmPhase::RequestBody, vec![], vec![], HashMap::new());
-    store.data_mut().frame.request_body = b"abcdef".to_vec();
+    store.data_mut().frame.request_body = StagedRequestBody::Original(Bytes::from_static(b"abcdef"));
     store.data_mut().frame.request_body_limit = 16;
     assert_eq!(
         f.call(&mut store, (BUF_HTTP_REQUEST_BODY, 1, 2, 0, 3)).unwrap(),
         STATUS_OK
     );
-    assert_eq!(store.data().frame.request_body, b"aXYZdef");
-    assert!(store.data().frame.request_body_modified);
+    assert_eq!(store.data().frame.request_body.as_slice(), b"aXYZdef");
+    assert!(matches!(store.data().frame.request_body, StagedRequestBody::Edited(_)));
     assert_eq!(
         f.call(&mut store, (BUF_HTTP_REQUEST_BODY, 99, 0, i32::MAX, 3)).unwrap(),
         STATUS_BAD_ARGUMENT,
@@ -1090,13 +1125,13 @@ fn set_buffer_bytes_enforces_phase_and_buffer_type() {
     );
     let mutation_limit = request_body_mutation_work_limit(store.data().frame.request_body_limit);
     store.data_mut().frame.request_body_mutation_work = mutation_limit;
-    let body_before = store.data().frame.request_body.clone();
+    let body_before = store.data().frame.request_body.as_slice().to_vec();
     assert_eq!(
         f.call(&mut store, (BUF_HTTP_REQUEST_BODY, 0, 3, i32::MAX, 3)).unwrap(),
         STATUS_INTERNAL_FAILURE,
         "an exhausted work budget must reject before guest-memory copying"
     );
-    assert_eq!(store.data().frame.request_body, body_before);
+    assert_eq!(store.data().frame.request_body.as_slice(), body_before);
     assert_eq!(
         f.call(&mut store, (BUF_HTTP_REQUEST_BODY, 0, 0, 0, -1)).unwrap(),
         STATUS_BAD_ARGUMENT
@@ -1202,14 +1237,14 @@ fn legacy_configuration_survives_guest_allocator_reentry() {
         store.data_mut().frame.request_body_limit = 16;
         let get = instance.get_typed_func::<(), i32>(&mut store, "call").unwrap();
         for _ in 0..2 {
-            store.data_mut().frame.request_body = b"abcdef".to_vec();
+            store.data_mut().frame.request_body = StagedRequestBody::Original(Bytes::from_static(b"abcdef"));
             assert_eq!(get.call(&mut store, ()).unwrap(), STATUS_OK);
             assert_eq!(guest_u32(&mut store, &instance, 0), 4096);
             assert_eq!(guest_u32(&mut store, &instance, 4), config.len() as u32);
             assert_eq!(guest_u32(&mut store, &instance, 16), config.len() as u32);
             assert_eq!(guest_u32(&mut store, &instance, 20), STATUS_OK as u32);
             assert_eq!(guest_buffer(&mut store, &instance), config);
-            assert_eq!(store.data().frame.request_body, b"aXYZef");
+            assert_eq!(store.data().frame.request_body.as_slice(), b"aXYZef");
             assert_eq!(&store.data().plugin_config[..], config.as_slice());
         }
     }
@@ -1224,7 +1259,7 @@ fn get_buffer_bytes_preserves_unsigned_ranges_and_status_precedence() {
     let state = store.data_mut();
     state.vm_config = b"abcdef".to_vec();
     state.plugin_config = b"abcdef".to_vec().into();
-    state.frame.request_body = b"abcdef".to_vec();
+    state.frame.request_body = StagedRequestBody::Original(Bytes::from_static(b"abcdef"));
     state.frame.body_chunk = Bytes::from_static(b"abcdef");
     state.frame.callout_response = Some(CalloutResponse {
         body: b"abcdef".to_vec(),
@@ -1313,7 +1348,7 @@ fn get_buffer_bytes_snapshot_survives_allocator_reentry_mutation() {
     store
         .data_mut()
         .begin_phase(WasmPhase::RequestBody, vec![], vec![], HashMap::new());
-    store.data_mut().frame.request_body = b"abcdef".to_vec();
+    store.data_mut().frame.request_body = StagedRequestBody::Original(Bytes::from_static(b"abcdef"));
     store.data_mut().frame.request_body_limit = 16;
     let mode = instance
         .get_typed_func::<i32, ()>(&mut store, "allocator_mode")
@@ -1327,8 +1362,8 @@ fn get_buffer_bytes_snapshot_survives_allocator_reentry_mutation() {
         STATUS_OK
     );
     assert_eq!(guest_u32(&mut store, &instance, 24), STATUS_OK as u32);
-    assert_eq!(store.data().frame.request_body, b"aXYZef");
-    assert!(store.data().frame.request_body_modified);
+    assert_eq!(store.data().frame.request_body.as_slice(), b"aXYZef");
+    assert!(matches!(store.data().frame.request_body, StagedRequestBody::Edited(_)));
     assert_eq!(
         guest_buffer(&mut store, &instance),
         b"bcd",

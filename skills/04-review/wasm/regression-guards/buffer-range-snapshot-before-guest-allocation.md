@@ -12,7 +12,7 @@ In `edgion-gateway/src/plugins/http/wasm/host_abi.rs`, `select_buffer` borrows
 recognized source storage without copying payload. `BufferSource::snapshot`
 validates the requested unsigned range, then owns only that range before
 `write_to_guest` calls the guest allocator. Borrowed sources (including plugin configuration) copy the selected
-bytes with fallible reservation; response chunks use a shared `Bytes::slice`.
+bytes with fallible reservation; response chunks and unedited request bodies use a shared `Bytes::slice`.
 The returned `BufferSnapshot` has no borrow of HostState.
 
 The separate legacy `proxy_get_configuration` accessor clones the immutable
@@ -59,8 +59,7 @@ HostState reference through guest allocation would break reentry isolation.
 
 This correction removes full-source selection copies for partial reads and
 classification. Whole-buffer Vec reads still copy the requested whole buffer,
-and host-to-guest memory writes still copy bytes. Initial complete request
-staging and publication remain unchanged. Response sources remain read-only
+and host-to-guest memory writes still copy bytes. Response sources remain read-only
 current chunks; this creates no response BodyStorage or aggregation permission.
 See the [complete terminal request callback contract](wasm-whole-request-body-callback-contract.md).
 
@@ -71,11 +70,30 @@ and guest memory/time limits are not proof of such a bound. No new read budget,
 logging, metric, cache, egress mechanism or configuration knob is introduced.
 No measured throughput, RSS or latency gain is claimed.
 
+## Whole-request staging and publication
+
+For gw-ext3-08, entering the body callback used to copy even a read-only
+request into a host Vec outside request-body memory admission. The frame now
+holds the captured Bytes until the first effective SET. Mutable staging and
+growth require request-body memory admission. Growing an edited buffer also
+charges the full new length to the callback's mutation-work allowance because
+the host copies its prefix, replacement and suffix. Publication transfers an
+exact-length buffer directly. If a later edit shortened the body, publication
+shrinks its backing allocation before returning the unused memory credit.
+An empty result drops the entire staging allocation. Replay retains only the
+final payload capacity until its last reference is released. A GET from edited
+staging still snapshots its range before calling the guest allocator.
+
+If staging admission fails, the host returns HTTP 503 and discards the body
+callback's staged body and header changes, including when the guest ignores
+the SET result, requests a local response, or traps. Revisit this rule when
+changing storage ownership, callback error precedence, or publication.
+
 ## Verification and re-evaluation
 
 The matching `tests/unit/plugins/http/wasm/host_abi_test.rs` covers:
 
-- small independently owned request ranges and all Vec-backed source types;
+- shared ranges for original request bodies and owned range snapshots for mutable sources;
 - shared response backing-pointer offsets surviving source replacement;
 - real-guest unsigned ranges, known/unknown status precedence, clamping,
   empty/zero-size allocator invocation and allocator/memory failures;
@@ -83,9 +101,13 @@ The matching `tests/unit/plugins/http/wasm/host_abi_test.rs` covers:
   original bytes while staged request storage reflects the mutation;
 - existing mutation phase, atomicity, physical-cap and work-budget regressions.
 
-Fresh execution results belong to `impl/architecture-ARCH-038/` and must be
-checked there; test definitions and historical receipts alone are not passing
-execution evidence. Re-evaluate on changes to source storage, recognized buffer
+Historical ARCH-038 test results are recorded in `impl/architecture-ARCH-038/`.
+For gw-ext3-08, the Gateway library's `plugins::http::wasm::` test group
+passed (285 tests), as did the four `admitted_overwrite` storage and adapter
+tests. The latter check allocation identity during replay at full budget,
+foreign/frozen capture rejection, bodyless publication with one capture slot,
+and reuse of the returned capacity during replay after shortening or clearing a body.
+Re-evaluate on changes to source storage, recognized buffer
 IDs, GET range/status rules, guest allocation/reentry ordering, or request and
 response body ownership. Any new aggregate-memory claim requires independent
 accounting and evidence.
