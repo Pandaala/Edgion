@@ -28,6 +28,19 @@ can still receive a permit when the chain succeeds. This keeps the decision
 at one point. Revisit a second check only if withdrawal must also revoke
 pending admissions.
 
+For `inbound-proxy-freeze-during-policy-repair`, the maintainer accepted a
+startup race because it requires a specific overlap. After startup prepares a
+healthy listener, the Gateway handler publishes its withdrawal and observes a
+matching repair. If `freeze_selected` first creates the listener's gate before
+`finish_publication`, it initializes the gate from the healthy startup snapshot.
+A new connection reaching the filter in that interval can pass the PROXY policy
+check while routing, TLS or plugin publication is still in progress. Later
+admission checks still apply. An existing withdrawn gate stays closed until
+publication finishes. The decision avoids tracking a pending repair for a gate
+that does not yet exist. Evidence is from source inspection; frequency and
+duration are unmeasured. Revisit if this occurs in deployment or listener gates
+can first be created during steady-state updates.
+
 ## Rationale and evidence
 
 The inspected Cargo.lock pins Edgion Pingora `edgion_v0.9.1` at
