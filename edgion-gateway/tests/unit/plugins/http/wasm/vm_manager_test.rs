@@ -3255,6 +3255,7 @@ async fn pool_metric_aggregates_generations_and_old_retirement_does_not_resurrec
             let file = write_temp_wasm(MINI_GUEST);
             let manager = WasmVmManager::new_for_test();
             let mut old_cfg = file_config(file.path());
+            old_cfg.instance_pool_size = 1;
             old_cfg.plugin_config = Some(WasmRawConfig::string("old"));
             let mut new_cfg = old_cfg.clone();
             new_cfg.plugin_config = Some(WasmRawConfig::string("replacement"));
@@ -3287,12 +3288,43 @@ async fn pool_metric_aggregates_generations_and_old_retirement_does_not_resurrec
             assert_pool(2);
             let old_lease = old.acquire(100).unwrap();
             assert_pool(1);
+            let mut overflow = old.acquire(100).unwrap();
             let new_lease = new.acquire(100).unwrap();
             assert_pool(0);
             drop(new_lease);
             assert_pool(1);
             drop(old_lease);
             assert_pool(2);
+            // The Store owns this host closure until destruction. Observe the
+            // mutex at that instant without timing a competing thread.
+            struct DropProbe {
+                entry: std::sync::Weak<ModuleEntry>,
+                unlocked: Arc<AtomicBool>,
+            }
+            impl Drop for DropProbe {
+                fn drop(&mut self) {
+                    let entry = self.entry.upgrade().unwrap();
+                    self.unlocked.store(entry.pool.try_lock().is_some(), Ordering::Relaxed);
+                }
+            }
+            let unlocked = Arc::new(AtomicBool::new(false));
+            let probe = DropProbe {
+                entry: Arc::downgrade(&old),
+                unlocked: unlocked.clone(),
+            };
+            wasmtime::Func::wrap(&mut overflow.vm_mut().store, move || {
+                std::hint::black_box(&probe);
+            });
+            recorder.with(|| drop(overflow));
+            assert!(unlocked.load(Ordering::Relaxed), "Store destruction held the pool lock");
+            assert_eq!(old.pool_len(), 1);
+            assert_pool(2);
+            assert!(recorder.render().lines().any(|line| {
+                line.starts_with("edgion_wasm_instance_discard_total{")
+                    && line.contains(&format!("module=\"{label}\""))
+                    && line.contains("reason=\"over_capacity\"")
+                    && line.ends_with(" 1")
+            }));
             recorder.advance(std::time::Duration::from_secs(2));
             assert!(!recorder.render().contains("edgion_wasm_pool_size"));
             drop(old_runtime);
@@ -3313,9 +3345,10 @@ async fn pool_metric_aggregates_generations_and_old_retirement_does_not_resurrec
             recorder.advance(std::time::Duration::from_secs(2));
             assert!(!recorder.render().contains("edgion_wasm_pool_size"));
             drop(lease);
-            // Late return to a retired pool must not resurrect its gauge epoch.
-            recorder.advance(std::time::Duration::from_secs(2));
-            assert!(!recorder.render().contains("edgion_wasm_pool_size"));
+            assert!(
+                !recorder.render().contains("edgion_wasm_pool_size"),
+                "late return to a retired pool recreated the expired gauge"
+            );
             assert_eq!(recorder.stats().gauge_owners, 0);
             assert_eq!(recorder.stats().attached_gauge_owners, 0);
         },

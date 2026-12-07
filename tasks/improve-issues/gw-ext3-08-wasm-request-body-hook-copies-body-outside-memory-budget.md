@@ -25,7 +25,7 @@ budgets. It lives for the whole guest hook and until publication.
   before guest allocation (`BufferSource::snapshot`, bounded only by `max_host_call_bytes`, 128 MiB),
   and the guest holds a third copy in linear memory (guest budget). Only the latter is admitted.
 - Concurrency multiplies the unaccounted part: each in-flight Wasm request that reaches the body hook
-  holds one, up to `max_instances` (default 128) / `maxActiveRequests`. With the default 32 MiB cap
+  holds one. The process-wide `max_instances` (default 128) bounds the number of active VMs. With the default 32 MiB cap
   that is up to 4 GiB of heap invisible to the BodyStorage pressure signal; with spill-to-disk
   enabled the design intent (bounded memory for large bodies) is defeated for exactly the plugin
   most likely to see large bodies.

@@ -1881,22 +1881,23 @@ impl Drop for VmLease {
                 vm.store.data_mut().release_phase_payloads();
                 {
                     let mut pool = self.entry.pool.lock();
-                    if !self.entry.retired.load(Ordering::Acquire) && pool.len() < self.entry.pool_cap {
+                    let retired = self.entry.retired.load(Ordering::Acquire);
+                    if !retired && pool.len() < self.entry.pool_cap {
                         vm.idle_reservation = super::admission::try_idle(vm._guest_memory.bytes());
+                        if vm.idle_reservation.is_some() {
+                            pool.push(vm);
+                            self.entry.pool_metric.set(pool.len() as f64);
+                            return;
+                        }
                     }
-                    if vm.idle_reservation.is_some() {
-                        pool.push(vm);
-                    } else {
-                        // Over-cap: drop `vm`, freeing its pooling-allocator slot.
-                        drop(vm);
-                        record_wasm_instance_discard(&self.entry.metrics_label, "over_capacity");
-                    }
-                    if self.entry.retired.load(Ordering::Acquire) {
+                    if retired {
                         self.entry.pool_metric.clear();
                     } else {
                         self.entry.pool_metric.set(pool.len() as f64);
                     }
                 }
+                drop(vm);
+                record_wasm_instance_discard(&self.entry.metrics_label, "over_capacity");
             } else {
                 // A trapped lease and a healthy lease abandoned with an open
                 // request context are both unsafe to reuse. Drop the Store

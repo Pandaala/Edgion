@@ -142,6 +142,14 @@ returns preserve the existing no-repooling rule. Idle defaults are 32 instances
 and 128 MiB; either zero disables pooling. This bounds retained idle heaps without
 resetting active/timer roots or claiming fairness or total host/RSS accounting.
 
+For `gw-ext3-09`, a full pool, retired generation, or refused global idle
+reservation used to destroy the returned Store under the module pool mutex.
+Decide retention and update the pool gauge under that mutex, then destroy a
+rejected VM after unlocking. Keep its instance and guest charges through Store
+destruction; unlocking alone does not make process capacity available. The
+pool metric regression observes the mutex from a Store-owned destructor on a
+full-pool return and checks the discard counter and gauge.
+
 External unit tests cover strict configuration, failed initialization followed by
 valid publication, concurrent idle reservations/rollback, custom real-guest growth
 limits, host ABI tightening and cross-entry checkout/retirement conservation.
