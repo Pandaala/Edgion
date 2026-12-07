@@ -103,7 +103,7 @@ same 15 s phase constants in `non_kube_common.rs` under a hard-coded 30 s
 epoch deterministically; raising the documented knob changed nothing, and after
 `MAX_CONSECUTIVE_FAILURES` every replica shut down identically.
 
-**Correct behavior.** `cache_ready_deadline_secs` is the single startup bound in
+**Correct behavior.** `cache_ready_deadline_secs` configures the readiness wait in
 all three backends (shared default 180 s and `> 30` floor in
 `edgion-controller/src/config/conf_center/readiness.rs`; FileSystem/etcd
 validate it in their center constructors and pass it to `CenterBase`). Phase
@@ -114,8 +114,9 @@ epoch cancellation; `LifecycleEvent::CachesTimeout` no longer exists. Do not
 reintroduce an inner per-phase or poll deadline shorter than, or independent
 of, this knob.
 
-For FileSystem and etcd, see the [local deadline scope](../intentional-design/local-cache-readiness-deadline.md)
-for the interval between processor readiness and ConfigSync publication.
+FileSystem and etcd apply this timeout while waiting for processor registration
+and readiness. Revalidation enqueueing and ConfigSync publication can finish
+later. See the [local deadline scope](../intentional-design/local-cache-readiness-deadline.md).
 
 **Stable-run accounting.** `ran_stably` counts only time served after
 `CachesReady`. Previously it measured from iteration start, so any
@@ -126,8 +127,8 @@ and all-serve flows (`ServingFlowExit::Failure { ran_stably }`) use the helper.
 **Accepted costs.** A genuinely broken source (for example RBAC forbids LIST)
 now fails after the full deadline (default 180 s) per attempt instead of 15 s,
 so give-up takes correspondingly longer. Local required-child exits now end
-phase waits under ctrl3-02; a live task that never completes initialization
-remains subject to the outer deadline. Progress-based liveness (do not
+phase waits under ctrl3-02. If a live task leaves registration incomplete or a
+processor unready, the local registry wait times out. Progress-based liveness (do not
 count an expiry while a source is still making LIST/page progress) and per-kind
 deadlines were not implemented; a single generous deadline was chosen instead.
 The `--conf-dir` CLI override keeps the configured `cache_ready_deadline_secs`.
