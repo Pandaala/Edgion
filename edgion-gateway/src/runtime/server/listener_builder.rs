@@ -575,7 +575,7 @@ pub fn add_listener(
     }
 }
 
-/// Install the listener admission filter: the fatal PROXY-policy guard, the
+/// Install the listener admission filter: the process and listener PROXY-policy guards, the
 /// process connection cap, this listener's connection count and its Stage-1
 /// StreamPlugins chain. Pingora calls it from `ListenerEndpoint::accept()`
 /// before `UninitializedStream::handshake()` calls `proxy_protocol::apply()`.

@@ -1,0 +1,57 @@
+# Inbound PROXY policy isolation
+
+The Gateway freezes socket options when it builds Pingora services. Every TCP
+service also has an Edgion admission filter that runs before connection
+accounting, stream plugins and PROXY header decoding. This filter is the
+enforcement point for withdrawing permission to accept **new** connections.
+Connections that already passed admission keep their transport semantics.
+
+## Resolving a snapshot
+
+Use the same scoped Gateway snapshot, listener keys and policy declarations
+for startup, full relists and incremental updates. Fold contributions from all
+owners of a key. Different declarations or an explicitly invalid contribution
+block that key regardless of traversal order. A missing or revoked trust
+reference blocks the selected TCP listeners. If the selection cannot be
+established, block the Gateway's TCP listeners conservatively. In particular,
+the Controller replaces the whole resolved declaration on a shared conflict:
+the conflict names alone cannot recover the trust policy of its other ports.
+UDP has no inbound PROXY admission gate.
+
+Resolve each TCP bind using the Gateway-local IP or the process bind default.
+Isolate any socket whose actual endpoint overlaps a blocked declaration, even
+when protocol names or logical keys differ. Compare against both current
+declarations and frozen sockets that the process still owns. Use the same
+wildcard, IPv4-mapped IPv6 and dual-stack rules as startup bind validation.
+Independent specific addresses on the same port can continue to serve.
+
+| State | Startup | Running Gateway |
+|---|---|---|
+| Valid, compatible declarations | Prepare the parser and bind normally | Continue accepting |
+| Invalid policy or conflicting declarations | Skip every candidate for the blocked key | Reject new connections on the blocked key before PROXY parsing |
+| Repaired to the frozen policy | A key skipped at startup needs a rolling restart to bind | Reopen a bound key after the repaired Gateway state is published |
+| Valid change to frozen socket semantics | Freeze the current valid declaration | Preserve the existing process restart contract, including valid CIDR changes |
+
+## Publication and failure boundaries
+
+Arm the per-listener gate before publishing a withdrawal. Release it only
+after the route, TLS and plugin updates complete. Capture the gate once when
+constructing the connection filter. Admission needs only atomic reads and
+performs no key lookup or configuration locking.
+
+Startup must check its input against the handler's latest policy snapshot,
+including which keys are blocked. A skipped key has no live socket and a later
+repair cannot bind it. Keep the existing fail-closed checks for malformed
+internal Ready transport, inconsistent startup snapshots and incompatible
+valid transitions. A separate blocked key must never mask a valid transition
+on another key. An isolated listener does not change process readiness.
+
+## Acceptance
+
+- Start with one invalid listener and verify another listener serves traffic.
+- Withdraw a live trust reference. Verify the affected listener rejects new
+  connections, the independent listener serves requests and the PID stays ready.
+- Restore the bound listener's original trust declaration and verify service
+  resumes. A repair to a startup-skipped key requires restarting the Gateway.
+- Cover shared keys, overlapping binds, ambiguous selections, startup races, valid transitions
+  and admission ordering with focused tests.

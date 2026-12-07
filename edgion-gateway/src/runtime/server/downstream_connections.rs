@@ -15,7 +15,7 @@ use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -142,7 +142,7 @@ impl Drop for DownstreamConnectionPermit {
 /// the transient listener slot is not observable after a rejection).
 pub async fn admit_downstream_connection<F, Fut>(
     metrics: &'static GatewayMetrics,
-    fatal: bool,
+    policy_blocked: bool,
     global: &Arc<ConnectionCounter>,
     listener: &Arc<ConnectionCounter>,
     run_chain: F,
@@ -151,7 +151,7 @@ where
     F: FnOnce(u64) -> Fut,
     Fut: Future<Output = bool>,
 {
-    if fatal {
+    if policy_blocked {
         return None;
     }
     let Some(global_slot) = global.try_acquire() else {
@@ -168,6 +168,7 @@ where
 /// Always-installed Pingora listener filter; see [`admit_downstream_connection`].
 pub struct ListenerAdmissionFilter {
     runtime: Arc<ProxyProtocolPolicyRuntime>,
+    policy_blocked: Arc<AtomicBool>,
     /// Process-wide counter shared by every listener (optional hard cap).
     global: Arc<ConnectionCounter>,
     /// This physical listener's live-socket counter.
@@ -183,6 +184,7 @@ impl ListenerAdmissionFilter {
         stream_filter: StreamPluginConnectionFilter,
     ) -> Self {
         Self {
+            policy_blocked: runtime.listener_blocked(stream_filter.listener_key()),
             runtime,
             global,
             listener,
@@ -237,7 +239,7 @@ impl ListenerAdmissionFilter {
     {
         let admitted = admit_downstream_connection(
             global_metrics(),
-            self.runtime.is_fatal(),
+            self.runtime.is_fatal() || self.policy_blocked.load(Ordering::Acquire),
             &self.global,
             &self.listener,
             run_chain,

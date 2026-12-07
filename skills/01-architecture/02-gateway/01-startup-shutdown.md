@@ -68,9 +68,10 @@ hydrates backend lists for services referenced by HTTP, gRPC, TCP, TLS, and UDP 
 initializes the access, SSL, TCP, TLS, and UDP loggers.
 
 Before any Pingora service starts, the Gateway also performs typed inbound PROXY protocol
-preflight over the complete Gateway snapshot. It rejects explicit invalid states, impossible Ready
-states, noncanonical transported CIDRs, and conflicting declarations for one physical
-`ListenerKey`. The validated key-to-declaration map is frozen for the process lifetime; only
+preflight over the complete Gateway snapshot. Explicit invalid states and shared conflicts
+isolate the affected listener keys. Malformed internal Ready states and noncanonical transported
+CIDRs fail preflight. See [inbound PROXY policy isolation](inbound-proxy-policy-isolation.md)
+for startup, withdrawal and recovery semantics. The validated map is frozen for the process lifetime; only
 `required` maps to Pingora's unbounded-source representation, while `trustedSources` always builds
 an explicit matcher.
 

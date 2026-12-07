@@ -198,6 +198,9 @@ impl GatewayBase {
                     };
                     let addr = resolve_listener_addr(gateway, listener.port);
                     let listener_key = ListenerKey::new(addr, &listener.protocol);
+                    if prepared_proxy_policies.is_blocked(&listener_key) {
+                        continue;
+                    }
                     tracing::info!(
                         "  Listener: name={}, protocol={}, port={}",
                         listener.name,
@@ -246,29 +249,12 @@ impl GatewayBase {
             }
         }
 
-        for context in select_startup_listener_contexts(candidates)? {
+        let selected = select_startup_listener_contexts(candidates)?;
+        let listener_count = selected.len();
+        for context in selected {
             listener_builder::add_listener(pingora_server, context, &mut offload_budget)?;
         }
-
-        // Print summary
-        tracing::info!("Gateway listeners configured. Summary:");
-        for gateway in gateways.iter() {
-            if let Some(listeners) = &gateway.spec.listeners {
-                for listener in listeners {
-                    let host = listener.hostname.as_deref().unwrap_or("0.0.0.0");
-                    let addr = format!("{}:{}", host, listener.port);
-                    let protocol = &listener.protocol;
-                    tracing::info!(
-                        gateway=%gateway.key_name(),
-                        listener=%listener.name,
-                        addr=%addr,
-                        protocol=%protocol,
-                        "Listener configured"
-                    );
-                }
-            }
-        }
-
+        tracing::info!(listener_count, "Gateway listeners configured");
         Ok(())
     }
 }
@@ -329,7 +315,12 @@ fn select_startup_listener_contexts(
     Ok(selected)
 }
 
-fn socket_bindings_overlap(previous: SocketAddr, previous_udp: bool, current: SocketAddr, current_udp: bool) -> bool {
+pub(super) fn socket_bindings_overlap(
+    previous: SocketAddr,
+    previous_udp: bool,
+    current: SocketAddr,
+    current_udp: bool,
+) -> bool {
     if previous_udp != current_udp || previous.port() != current.port() {
         return false;
     }

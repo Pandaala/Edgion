@@ -76,8 +76,10 @@ namespace 的 `visibility: Cluster` 无需 grant，跨 namespace 的 `visibility
 `ReferenceGrant`。
 
 非法 JSON、listener 选择、策略、引用或共享物理 listener 冲突都会写入 Gateway conditions，
-并在启动 Pingora 前 fail-close。启动后只要有效 socket 策略发生变化，readiness 会变为 503，
-新 TCP 连接会被拒绝，Gateway 以非零状态快速退出，由 supervisor 使用最新有效快照重启。
+启动时跳过受影响的 TCP 监听器，运行中已绑定的监听器则拒绝新连接，独立监听器继续服务。
+如果共享端口冲突导致无法确定某个 Gateway 原本的策略，该 Gateway 的所有 TCP 监听器都会被隔离。
+恢复原策略后，已绑定的监听器自动恢复接入；启动时跳过的监听器需要滚动重启才能绑定。
+修改已冻结的有效策略（包括更换可信 CIDR）仍会触发进程重启。
 `DirectPeerIp` 始终表示解析 header 前的物理 peer，永不被改写；可信 header 中的客户端地址
 成为后续层使用的 `RemoteIp`。
 

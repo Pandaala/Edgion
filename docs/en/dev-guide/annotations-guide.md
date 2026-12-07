@@ -83,10 +83,13 @@ with `spec.visibility: Namespace` requires an exact Gateway API
 group `edgion.io`, kind `EdgionConfigData`.
 
 Invalid JSON, policy, selection, reference, or shared-listener configuration is
-reported in Gateway conditions and makes Gateway startup fail closed. After
-startup, any effective socket-policy change makes readiness return 503, rejects
-new TCP connections, and terminates the process non-zero so a supervisor can
-restart it with the newest valid snapshot.
+reported in Gateway conditions. Affected TCP listeners are skipped at startup
+or reject new connections if already bound. Independent listeners keep serving.
+When a shared conflict obscures a Gateway's original policy, all TCP listeners
+of that Gateway are conservatively isolated. Restoring the original policy
+reopens a bound listener. Roll the Gateway to bind a listener skipped at startup.
+A valid change to frozen socket policy, including a trusted CIDR change,
+still triggers a process restart.
 
 The transport peer observed before parsing is `DirectPeerIp`; it is never
 rewritten. A header accepted from a trusted peer supplies `RemoteIp`, the client

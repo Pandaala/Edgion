@@ -58,6 +58,10 @@ pub struct StreamPluginConnectionFilter {
 }
 
 impl StreamPluginConnectionFilter {
+    pub(crate) fn listener_key(&self) -> &ListenerKey {
+        &self.listener_key
+    }
+
     pub fn new(listener_key: ListenerKey, listener_port: u16) -> Self {
         Self {
             listener_key,

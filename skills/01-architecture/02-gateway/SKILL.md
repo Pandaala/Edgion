@@ -14,6 +14,7 @@ description: edgion-gateway data plane architecture — Pingora integration, rou
 |------|-------|------------------------------|
 | [00-overview.md](00-overview.md) | Gateway overall architecture | First-time understanding of Gateway design |
 | [01-startup-shutdown.md](01-startup-shutdown.md) | Startup / shutdown + Pingora integration | Debug startup issues, understand initialization order |
+| [Inbound PROXY policy isolation](inbound-proxy-policy-isolation.md) | Startup binding and runtime admission | Diagnose invalid policies, shared conflicts and recovery |
 | [02-pingora-lifecycle.md](02-pingora-lifecycle.md) | ProxyHttp callbacks, ConnectionFilter | Modify request handling flow, understand proxy lifecycle |
 | [03-routes/SKILL.md](03-routes/SKILL.md) | Route subsystem | Modify route logic, troubleshoot route mismatches |
 | [04-tls/SKILL.md](04-tls/SKILL.md) | TLS subsystem | TLS certificate management, mTLS, BoringSSL/rustls boundaries, FIPS policy |

@@ -190,6 +190,7 @@ impl ConfHandler<Gateway> for GatewayHandler {
         } else {
             self.shared.set_active(!data.is_empty());
         }
+        self.policy_runtime.finish_publication();
     }
 
     fn partial_update(
@@ -407,6 +408,7 @@ impl ConfHandler<Gateway> for GatewayHandler {
                 .any(|gateway| gateway.key_name() == scope);
             self.shared.set_active(active);
         }
+        self.policy_runtime.finish_publication();
     }
 }
 

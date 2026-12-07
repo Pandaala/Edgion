@@ -145,8 +145,8 @@ validation allows all three cases.
 A missing or mismatched group, kind, namespace, target kind, or optional target name denies the
 reference. The Gateway reports `ResolvedRefs=False/RefNotPermitted`; the selected listener reports
 `ResolvedRefs=False/InvalidProxyProtocolRef`; `Programmed` remains false. The Controller still
-syncs an explicit Invalid transport state, so a Gateway process receiving that snapshot fails
-startup closed rather than widening trust.
+syncs an explicit Invalid transport state. The Gateway skips the affected listeners at startup
+or rejects new connections on them when a grant is withdrawn at runtime.
 
 ## Field reference
 

@@ -26,9 +26,23 @@ sessions. Both caps are off by default.
   `ClientSession`.
 
 Admission order on a listener (`runtime/server/downstream_connections.rs`,
-`ListenerAdmissionFilter::admit`): fatal PROXY-policy guard, process cap,
+`ListenerAdmissionFilter::admit`): process and listener PROXY-policy guards, process cap,
 listener slot, Stage-1 chain. All counters are owned by objects created once per
 listener at startup, so config reloads never reset or double-count them.
+
+For gw-core3-01, an explicit invalid policy or shared-key conflict withdraws
+new connection admission before publishing Gateway stores. The handler releases
+the gate after publishing a repair matching the frozen policy. A key skipped
+at startup stays unbound. Check the scope of the transported selection before
+inferring that another key is safe. Check actual TCP address overlap too:
+logical keys include protocol names, and the process bind IP can replace the
+default wildcard. A live wildcard socket can receive connections addressed
+to an invalid listener's specific IP even after its logical key disappears.
+See [policy isolation](../../../01-architecture/02-gateway/inbound-proxy-policy-isolation.md).
+The isolated `test_proxy_protocol_policy_lifecycle.sh` passed with real HTTP
+traffic on a second listener through invalid startup, withdrawal and repair.
+[Valid policy updates](../../../../tasks/todo/inbound-proxy-valid-policy-updates.md)
+track the remaining restart behavior for valid CIDR and parser changes.
 
 ## Rationale and evidence
 

@@ -3150,8 +3150,8 @@ main() {
     # docker is unavailable rather than failing.
 
     # The separate proxy_protocol_policy_lifecycle scenario uses the file-system
-    # Controller on isolated 589xx ports. It covers ECD visibility/grant
-    # authorization, invalid startup snapshots, and restart-scoped inline/ref
+    # Controller on isolated ports. It covers ECD visibility/grant
+    # authorization, listener isolation and recovery, and restart-scoped inline/ref
     # policy transitions without depending on Docker. It refuses to execute
     # stale binaries, so a source/build mismatch is an infrastructure failure.
     # Admin token for the main suite (token-only model).

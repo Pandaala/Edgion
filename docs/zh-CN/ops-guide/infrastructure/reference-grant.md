@@ -141,7 +141,7 @@ spec:
 group、kind、source namespace、target kind 或可选 target name 任一不匹配都会拒绝引用。
 Gateway 条件为 `ResolvedRefs=False/RefNotPermitted`，被选 listener 为
 `ResolvedRefs=False/InvalidProxyProtocolRef`，`Programmed` 保持 false。Controller 仍会同步显式
-Invalid transport state，因此 Gateway 收到该快照后会在启动阶段 fail-close，不会扩大信任范围。
+Invalid transport state，Gateway 在启动时跳过受影响的监听器，运行中撤销授权则会让这些监听器拒绝新连接。
 
 ## 字段参考
 

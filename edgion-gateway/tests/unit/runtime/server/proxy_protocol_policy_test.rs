@@ -86,11 +86,32 @@ fn preflight_mapping_and_trusted_matcher_are_exact() {
 fn shared_listener_requires_identical_declarations() {
     let required = gateway("a", 18082, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
     let disabled = gateway("b", 18082, ResolvedInboundProxyProtocol::Disabled);
-    let error = aggregate_snapshot([&required, &disabled]).unwrap_err();
-    assert_eq!(error.code, "SharedListenerPolicyConflict");
-    assert_eq!(error.gateway_key.as_deref(), Some("default/b"));
-    assert_eq!(error.conflicting_gateway_key.as_deref(), Some("default/a"));
-    assert_eq!(error.listener_key.unwrap().protocol(), "TCP");
+    let key = ListenerKey::new(resolve_listener_addr(&required, 18082), "TCP");
+    let snapshot = aggregate_snapshot(
+        [&required, &disabled, &required],
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot[&key].declaration,
+        ProxyProtocolPolicyDeclaration::Blocked("SharedListenerPolicyConflict")
+    );
+    let invalid = gateway("c", 18082, invalid_ref());
+    assert_eq!(
+        aggregate_snapshot(
+            [&required, &disabled, &invalid],
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            None
+        )
+        .unwrap(),
+        aggregate_snapshot(
+            [&invalid, &disabled, &required],
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            None
+        )
+        .unwrap()
+    );
 }
 
 #[test]
@@ -359,28 +380,278 @@ fn full_relist_identity_is_order_independent() {
     ));
 }
 
+fn invalid_ref() -> ResolvedInboundProxyProtocol {
+    ResolvedInboundProxyProtocol::Invalid {
+        code: ProxyProtocolConfigErrorCode::ReferenceNotFound,
+        listener_names: vec!["tcp".to_string()],
+        reference: None,
+    }
+}
+
 #[test]
-fn invalid_state_fails_startup_with_bounded_code() {
+fn startup_race_allows_equivalent_disabled_but_never_stale_quarantine() {
     let runtime = ProxyProtocolPolicyRuntime::new();
-    let invalid = gateway(
-        "bad",
-        18088,
-        ResolvedInboundProxyProtocol::Invalid {
-            code: ProxyProtocolConfigErrorCode::InvalidPolicy,
-            listener_names: vec!["tcp".to_string()],
-            reference: None,
-        },
-    );
+    let disabled = gateway("a", 18147, ResolvedInboundProxyProtocol::Disabled);
+    let invalid = gateway("a", 18147, invalid_ref());
+    runtime.observe_snapshot([&disabled]);
+    assert!(runtime.preflight_and_freeze(std::iter::empty()).is_ok());
     runtime.observe_snapshot([&invalid]);
-    let error = runtime.preflight_and_freeze([&invalid]).unwrap_err().to_string();
-    assert!(error.contains("InvalidPolicy"));
-    assert!(!error.contains("trustedCidrs"));
+    assert!(runtime.preflight_and_freeze([&disabled]).is_err());
+    assert!(runtime.preflight_and_freeze(std::iter::empty()).is_err());
+}
+
+#[test]
+fn invalid_listener_is_skipped_at_startup_and_needs_restart_after_repair() {
+    let runtime = ProxyProtocolPolicyRuntime::new();
+    let invalid = gateway("bad", 18088, invalid_ref());
+    let healthy = gateway("ok", 18089, ResolvedInboundProxyProtocol::Disabled);
+    let repaired = gateway("bad", 18088, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    let bad = ListenerKey::new(resolve_listener_addr(&invalid, 18088), "TCP");
+    let ok = ListenerKey::new(resolve_listener_addr(&healthy, 18089), "TCP");
+    runtime.observe_snapshot([&invalid, &healthy]);
+    assert!(
+        runtime.preflight_and_freeze([&repaired, &healthy]).is_err(),
+        "stale startup copy"
+    );
+    let prepared = runtime.preflight_and_freeze([&invalid, &healthy]).unwrap();
+    assert!(prepared.is_blocked(&bad));
+    assert!(prepared.get(&bad).is_none());
+    assert!(matches!(prepared.get(&ok), Some(PreparedProxyProtocolPolicy::Disabled)));
+    assert!(matches!(
+        runtime.observe_snapshot([&repaired, &healthy]),
+        SnapshotDisposition::Publish
+    ));
+    runtime.finish_publication();
+    assert!(runtime.listener_blocked(&bad).load(Ordering::Acquire));
+    assert!(!runtime.listener_blocked(&ok).load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn bound_listener_reopens_only_after_matching_repair_is_published() {
+    use crate::plugins::stream::StreamPluginConnectionFilter;
+    use crate::runtime::server::downstream_connections::{ConnectionCounter, ListenerAdmissionFilter};
+    use pingora_core::listeners::ConnectionAdmission;
+
+    let runtime = Arc::new(ProxyProtocolPolicyRuntime::new());
+    let initial = gateway("a", 18140, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    let invalid = gateway("a", 18140, invalid_ref());
+    let healthy = gateway("b", 18141, ResolvedInboundProxyProtocol::Disabled);
+    runtime.observe_snapshot([&initial, &healthy]);
+    runtime.preflight_and_freeze([&initial, &healthy]).unwrap();
+    assert!(matches!(
+        runtime.observe_snapshot([&invalid, &healthy]),
+        SnapshotDisposition::Publish
+    ));
+    let key = ListenerKey::new(resolve_listener_addr(&initial, 18140), "TCP");
+    let ok = ListenerKey::new(resolve_listener_addr(&healthy, 18141), "TCP");
+    let make_filter = |key, port| {
+        ListenerAdmissionFilter::for_listener(
+            runtime.clone(),
+            Arc::new(ConnectionCounter::unlimited()),
+            StreamPluginConnectionFilter::new(key, port),
+        )
+    };
+    let bad_filter = make_filter(key.clone(), 18140);
+    let healthy_filter = make_filter(ok, 18141);
+    let reject_chain = |_| async { panic!("blocked listener reached stream plugins") };
+    assert!(matches!(
+        bad_filter.admit_with(reject_chain).await,
+        ConnectionAdmission::Reject
+    ));
+    assert!(matches!(
+        healthy_filter.admit_with(|_| async { true }).await,
+        ConnectionAdmission::Accept(_)
+    ));
+    runtime.finish_publication();
+    runtime.observe_snapshot([&healthy, &initial]);
+    // Even a service constructed during the recovery publication must see the closed gate.
+    assert!(matches!(
+        make_filter(key, 18140).admit_with(reject_chain).await,
+        ConnectionAdmission::Reject
+    ));
+    runtime.finish_publication();
+    assert!(matches!(
+        bad_filter.admit_with(|_| async { true }).await,
+        ConnectionAdmission::Accept(_)
+    ));
+}
+
+#[test]
+fn isolated_listener_does_not_mask_a_valid_transition_elsewhere() {
+    let runtime = ProxyProtocolPolicyRuntime::new();
+    let a = gateway("a", 18142, ResolvedInboundProxyProtocol::Disabled);
+    let b = gateway("b", 18143, ResolvedInboundProxyProtocol::Disabled);
+    runtime.observe_snapshot([&a, &b]);
+    runtime.preflight_and_freeze([&a, &b]).unwrap();
+    let invalid = gateway("a", 18142, invalid_ref());
+    let changed = gateway("b", 18143, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    assert!(matches!(
+        runtime.observe_snapshot([&invalid, &changed]),
+        SnapshotDisposition::RejectFatal
+    ));
+    assert_eq!(
+        runtime.fatal_diagnostic().unwrap().gateway_key.as_deref(),
+        Some("default/b")
+    );
+}
+
+#[test]
+fn invalid_selection_only_narrows_isolation_when_its_scope_is_known() {
+    use ProxyProtocolConfigErrorCode::*;
+    for (code, names, block_other) in [
+        (ReferenceNotFound, vec!["tcp"], false),
+        (SharedListenerConflict, vec!["tcp"], true),
+        (InvalidListenerSelection, vec!["tcp"], true),
+        (ReferenceDisabled, vec![], true),
+        (ReferenceDisabled, vec!["typo"], true),
+        (ReferenceDisabled, vec!["tcp", "tcp"], true),
+        (ReferenceDisabled, vec!["udp"], true),
+    ] {
+        let mut g = gateway(
+            "multi",
+            18144,
+            ResolvedInboundProxyProtocol::Invalid {
+                code,
+                listener_names: names.into_iter().map(str::to_owned).collect(),
+                reference: None,
+            },
+        );
+        let listeners = g.spec.listeners.as_mut().unwrap();
+        let first = listeners[0].clone();
+        listeners.push(Listener {
+            name: "other".into(),
+            port: 18145,
+            ..first.clone()
+        });
+        listeners.push(Listener {
+            name: "udp".into(),
+            protocol: "UDP".into(),
+            port: 18146,
+            ..first
+        });
+        let snapshot = aggregate_snapshot([&g], IpAddr::V4(Ipv4Addr::UNSPECIFIED), None).unwrap();
+        assert!(blocked(
+            &snapshot,
+            &ListenerKey::new(resolve_listener_addr(&g, 18144), "TCP")
+        ));
+        assert_eq!(
+            blocked(&snapshot, &ListenerKey::new(resolve_listener_addr(&g, 18145), "TCP")),
+            block_other
+        );
+        assert!(!snapshot.contains_key(&ListenerKey::new(resolve_listener_addr(&g, 18146), "UDP")));
+    }
 }
 
 #[test]
 fn prospective_snapshot_helper_has_stable_gateway_keys() {
     let gateway = gateway("stable", 18089, ResolvedInboundProxyProtocol::Disabled);
     let map = HashMap::from([(gateway.key_name(), Arc::new(gateway))]);
-    let snapshot = aggregate_snapshot(map.values().map(Arc::as_ref)).unwrap();
+    let snapshot = aggregate_snapshot(map.values().map(Arc::as_ref), IpAddr::V4(Ipv4Addr::UNSPECIFIED), None).unwrap();
     assert_eq!(snapshot.len(), 1);
+}
+
+fn with_protocol(mut gateway: Gateway, protocol: &str) -> Gateway {
+    gateway.spec.listeners.as_mut().unwrap()[0].protocol = protocol.to_string();
+    gateway
+}
+
+fn key_for(gateway: &Gateway) -> ListenerKey {
+    let listener = &gateway.spec.listeners.as_ref().unwrap()[0];
+    ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol)
+}
+
+#[test]
+fn startup_isolates_only_directly_overlapping_tcp_endpoints() {
+    let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("127.0.0.1".parse().unwrap()));
+    let invalid = gateway("bad-default", 18150, invalid_ref());
+    let disabled = |name| gateway(name, 18150, ResolvedInboundProxyProtocol::Disabled);
+    let wildcard = with_protocol(with_bind_ip(disabled("wildcard"), "::"), "HTTP");
+    let mapped = with_protocol(with_bind_ip(disabled("mapped"), "::ffff:127.0.0.1"), "HTTPS");
+    let separate = with_bind_ip(disabled("separate"), "127.0.0.2");
+    let udp = with_protocol(disabled("udp"), "UDP");
+    let gateways = [&invalid, &wildcard, &mapped, &separate, &udp];
+    runtime.observe_snapshot(gateways);
+    let prepared = runtime.preflight_and_freeze(gateways).unwrap();
+    for g in [&invalid, &wildcard, &mapped] {
+        assert!(prepared.is_blocked(&key_for(g)));
+    }
+    assert!(matches!(
+        prepared.get(&key_for(&separate)),
+        Some(PreparedProxyProtocolPolicy::Disabled)
+    ));
+    assert!(!prepared.is_blocked(&key_for(&udp)));
+}
+
+#[test]
+fn stale_same_key_bind_address_fails_preflight() {
+    let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("127.0.0.2".parse().unwrap()));
+    let original = gateway("a", 18151, ResolvedInboundProxyProtocol::Disabled);
+    let wildcard = with_bind_ip(original.clone(), "0.0.0.0");
+    assert_eq!(key_for(&original), key_for(&wildcard));
+    runtime.observe_snapshot([&wildcard]);
+    assert!(runtime.preflight_and_freeze([&original]).is_err());
+    runtime.preflight_and_freeze([&wildcard]).unwrap();
+}
+
+#[test]
+fn runtime_withdrawal_blocks_frozen_endpoint_after_removal_or_same_key_move() {
+    for moved in [false, true] {
+        let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("127.0.0.2".parse().unwrap()));
+        let original = with_bind_ip(
+            gateway("bound", 18152, ready(CanonicalProxyProtocolTrustPolicy::Required {})),
+            "0.0.0.0",
+        );
+        let new_bind = gateway("bound", 18152, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+        let invalid = with_protocol(with_bind_ip(gateway("bad", 18152, invalid_ref()), "127.0.0.1"), "HTTP");
+        let good = with_bind_ip(
+            gateway("unrelated", 18153, ResolvedInboundProxyProtocol::Disabled),
+            "127.0.0.1",
+        );
+        runtime.observe_snapshot([&original, &good]);
+        runtime.preflight_and_freeze([&original, &good]).unwrap();
+        let bound_gate = runtime.listener_blocked(&key_for(&original));
+        let good_gate = runtime.listener_blocked(&key_for(&good));
+        let mut prospective = vec![&invalid, &good];
+        if moved {
+            prospective.push(&new_bind);
+        }
+        assert!(matches!(
+            runtime.observe_snapshot(prospective),
+            SnapshotDisposition::Publish
+        ));
+        assert!(bound_gate.load(Ordering::Acquire));
+        assert!(!good_gate.load(Ordering::Acquire));
+        runtime.finish_publication();
+        assert!(bound_gate.load(Ordering::Acquire));
+        runtime.observe_snapshot([&original, &good]);
+        assert!(bound_gate.load(Ordering::Acquire));
+        runtime.finish_publication();
+        assert!(!bound_gate.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+fn shared_key_does_not_turn_valid_contributors_into_wildcard_block_sources() {
+    let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("127.0.0.1".parse().unwrap()));
+    let invalid = gateway("bad", 18154, invalid_ref());
+    let wildcard = with_bind_ip(
+        gateway("valid", 18154, ResolvedInboundProxyProtocol::Disabled),
+        "0.0.0.0",
+    );
+    let other = with_protocol(
+        with_bind_ip(
+            gateway("other", 18154, ResolvedInboundProxyProtocol::Disabled),
+            "127.0.0.2",
+        ),
+        "HTTP",
+    );
+    let inputs = [&invalid, &wildcard, &other];
+    assert_eq!(key_for(&invalid), key_for(&wildcard));
+    runtime.observe_snapshot(inputs);
+    let prepared = runtime.preflight_and_freeze(inputs).unwrap();
+    assert!(prepared.is_blocked(&key_for(&invalid)));
+    assert!(matches!(
+        prepared.get(&key_for(&other)),
+        Some(PreparedProxyProtocolPolicy::Disabled)
+    ));
 }

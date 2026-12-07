@@ -666,7 +666,7 @@ impl EdgionGatewayCli {
 
         // 7. Initialize the process-wide listener-policy guard before any
         // ConfigClient handler can receive a full or incremental snapshot.
-        init_global_proxy_protocol_policy_runtime();
+        init_global_proxy_protocol_policy_runtime(config.gateway.bind_ip);
 
         // 8. Create ConfigSyncClient
         let mut sync_client = runtime.block_on(Self::create_config_sync_client(&config))?;

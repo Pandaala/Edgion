@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Isolated file-system integration for inbound PROXY protocol references,
-# startup fail-close, and restart-scoped runtime transitions.
+# listener isolation and recovery, and restart-scoped runtime transitions.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +14,7 @@ isolated_load_ports proxy_protocol_policy_lifecycle
 isolated_require_ports \
     CTRL_ADMIN_PORT CTRL_GRPC_PORT CTRL_PROBE_PORT GW_ADMIN_PORT \
     GW_PROBE_PORT GW_METRICS_PORT CTRL_METRICS_PORT LISTENER_PORT \
-    TEST_SERVER_PORT
+    TEST_SERVER_PORT HEALTHY_LISTENER_PORT
 
 BIN_DIR="${REPO_ROOT}/target/debug"
 GATEWAY_BIN="${EDGION_GATEWAY_BIN:-${BIN_DIR}/edgion-gateway}"
@@ -50,6 +50,7 @@ CTRL_PID=""
 GW_PID=""
 TS_PID=""
 KEEP_WORK=1
+TEST_ADMIN_TOKEN="pp-lifecycle-local-test"
 
 cleanup_processes() {
     local pid
@@ -75,7 +76,7 @@ conf_sync_distribute_certs "$WORK_DIR"
 wait_url() {
     local url="$1" pid="$2" want="$3" tries="${4:-100}" code i
     for i in $(seq 1 "$tries"); do
-        code=$(curl -s -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
+        code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
         [ "$code" = "$want" ] && return 0
         kill -0 "$pid" 2>/dev/null || return 1
         sleep 0.1
@@ -169,6 +170,7 @@ write_gateway_config() {
 work_dir: "."
 logging:
   log_dir: "$WORK_DIR/logs"
+  console: true
 metrics:
   listen: "127.0.0.1:${GW_METRICS_PORT}"
 EOF
@@ -177,7 +179,7 @@ EOF
 
 launch_gateway() {
     : > "$WORK_DIR/logs/gateway.log"
-    EDGION_ALLOW_INTEGRATION_TESTING_MODE=1 "$GATEWAY_BIN" \
+    EDGION_GATEWAY_ADMIN_TOKEN="$TEST_ADMIN_TOKEN" EDGION_ALLOW_INTEGRATION_TESTING_MODE=1 "$GATEWAY_BIN" \
         -c "$WORK_DIR/gateway.yaml" --work-dir "$WORK_DIR" \
         --server-addr "https://127.0.0.1:${CTRL_GRPC_PORT}" --integration-testing-mode \
         --admin-listen "127.0.0.1:${GW_ADMIN_PORT}" --probe-listen "127.0.0.1:${GW_PROBE_PORT}" \
@@ -289,7 +291,10 @@ EOF
 }
 
 write_http_route_resources() {
-    local gateway_name="$1"
+    local parents="[{name: $1, namespace: edge}]"
+    if [ "$#" -eq 2 ]; then
+        parents="[{name: $1, namespace: edge}, {name: $2, namespace: edge}]"
+    fi
     cat > "$CASE_DIR/Service_edge_echo.yaml" <<EOF
 apiVersion: v1
 kind: Service
@@ -315,28 +320,41 @@ apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata: {name: echo, namespace: edge}
 spec:
-  parentRefs: [{name: $gateway_name, namespace: edge}]
+  parentRefs: $parents
   rules:
     - matches: [{path: {type: PathPrefix, value: /}}]
       backendRefs: [{name: echo, port: $TEST_SERVER_PORT}]
 EOF
 }
 
-expect_startup_failure() {
-    local code="$1" i rc=0
-    launch_gateway
-    for i in $(seq 1 300); do
-        kill -0 "$GW_PID" 2>/dev/null || break
-        sleep 0.1
-    done
-    if kill -0 "$GW_PID" 2>/dev/null; then
-        echo "ERROR: Gateway served despite invalid startup case $code" >&2; return 1
+write_healthy_gateway() {
+    cat > "$CASE_DIR/Gateway_edge_healthy.yaml" <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: healthy, namespace: edge}
+spec:
+  gatewayClassName: edgion
+  listeners: [{name: http, protocol: HTTP, port: $HEALTHY_LISTENER_PORT}]
+EOF
+}
+
+assert_healthy_serving() {
+    kill -0 "$GW_PID"
+    wait_url "http://127.0.0.1:${GW_PROBE_PORT}/ready" "$GW_PID" 200
+    wait_url "http://127.0.0.1:${HEALTHY_LISTENER_PORT}/headers" "$GW_PID" 200
+}
+
+assert_listener_unbound() {
+    if nc -z 127.0.0.1 "$LISTENER_PORT" 2>/dev/null; then
+        echo "ERROR: startup-skipped listener $LISTENER_PORT is bound" >&2; return 1
     fi
-    wait "$GW_PID" || rc=$?
-    [ "$rc" -ne 0 ] || { echo "ERROR: invalid startup exited zero ($code)" >&2; return 1; }
-    grep -q 'inbound PROXY protocol fatal' "$WORK_DIR/logs/gateway.log" || {
-        tail -80 "$WORK_DIR/logs/gateway.log" >&2; return 1;
-    }
+}
+
+expect_startup_isolation() {
+    local code="$1"
+    launch_gateway
+    assert_healthy_serving
+    assert_listener_unbound
     grep -Eq "$code" "$WORK_DIR/logs/gateway.log" || {
         tail -80 "$WORK_DIR/logs/gateway.log" >&2; return 1;
     }
@@ -344,7 +362,6 @@ expect_startup_failure() {
         "$WORK_DIR/logs/gateway.log"; then
         echo "ERROR: raw policy leaked into startup diagnostic" >&2; return 1
     fi
-    GW_PID=""
 }
 
 test_reference_matrix() {
@@ -412,6 +429,9 @@ EOF
 run_invalid_case() {
     local name="$1" expected_status="$2" expected_reason="$3" diagnostic="$4"
     new_case "$name"
+    start_test_server
+    write_healthy_gateway
+    write_http_route_resources healthy
     case "$name" in
         malformed) write_inline_gateway "$name" '{' "$LISTENER_PORT" ;;
         empty) write_inline_gateway "$name" '{"source":"inline","config":{"mode":"trustedSources","trustedCidrs":[]}}' "$LISTENER_PORT" ;;
@@ -432,7 +452,7 @@ run_invalid_case() {
     else
         wait_condition "$CASE_DIR/Gateway_edge_${name}.yaml.status" "$expected_status" False "$expected_reason"
     fi
-    expect_startup_failure "$diagnostic"
+    expect_startup_isolation "$diagnostic"
 }
 
 send_required_request() {
@@ -550,7 +570,7 @@ assert_required_policy() {
 }
 
 assert_trusted_sources_policy() {
-    local version response plain
+    local version response plain untrusted_ip
     for version in v1 v2; do
         if ! response=$(send_trusted_proxy_request "$version"); then
             echo "ERROR: trustedSources topology could not prove trusted $version input" >&2
@@ -559,11 +579,34 @@ assert_trusted_sources_policy() {
         assert_http_200_with_identity "$response" 203.0.113.9 \
             "trustedSources trusted $version PROXY request"
     done
-    if ! plain=$(send_plain_request 127.0.0.2); then
+    # Linux provides 127/8; macOS may only configure 127.0.0.1 on lo0.
+    # Choose a bindable local address outside the exact trusted /32.
+    untrusted_ip=$(python3 - <<'PY'
+import socket
+candidates = ["127.0.0.2"]
+try:
+    candidates.extend(socket.gethostbyname_ex(socket.gethostname())[2])
+except socket.gaierror:
+    pass
+for ip in candidates:
+    if ip == "127.0.0.1":
+        continue
+    with socket.socket() as sock:
+        try:
+            sock.bind((ip, 0))
+        except OSError:
+            continue
+        print(ip)
+        break
+else:
+    raise SystemExit("ERROR: no local IPv4 source outside the trusted /32")
+PY
+    )
+    if ! plain=$(send_plain_request "$untrusted_ip"); then
         echo "ERROR: trustedSources topology cannot prove a source outside 127.0.0.1/32" >&2
         return 1
     fi
-    assert_http_200_with_identity "$plain" 127.0.0.2 \
+    assert_http_200_with_identity "$plain" "$untrusted_ip" \
         "trustedSources untrusted direct request"
     case "$plain" in
         *203.0.113.9*)
@@ -571,6 +614,53 @@ assert_trusted_sources_policy() {
             return 1
             ;;
     esac
+}
+
+wait_runtime_blocked() {
+    wait_gateway_policy_state invalid
+    # A TCP connection is still accepted by the kernel. The admission filter
+    # closes it without waiting for the first byte of a PROXY header.
+    python3 - "$LISTENER_PORT" <<'PY'
+import socket, sys, time
+port = int(sys.argv[1])
+deadline = time.monotonic() + 30
+while time.monotonic() < deadline:
+    with socket.create_connection(("127.0.0.1", port), 2) as sock:
+        sock.settimeout(0.3)
+        try:
+            if not sock.recv(1):
+                break
+        except ConnectionResetError:
+            break
+        except socket.timeout:
+            pass
+    time.sleep(0.1)
+else:
+    raise SystemExit("ERROR: bound listener kept accepting new PROXY connections")
+PY
+    assert_healthy_serving
+}
+
+wait_gateway_policy_state() {
+    # Synchronize against the data plane, not just the Controller status file.
+    local expected="$1" i
+    for i in $(seq 1 300); do
+        if curl -fsS -m 1 -H "Authorization: Bearer $TEST_ADMIN_TOKEN" \
+            "http://127.0.0.1:${GW_ADMIN_PORT}/configclient/Gateway?namespace=edge&name=runtime" \
+            | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["data"]["spec"]["resolvedInboundProxyProtocol"]["state"] != sys.argv[1])' "$expected"; then
+            return 0
+        fi
+        kill -0 "$GW_PID" || return 1
+        sleep 0.1
+    done
+    echo "ERROR: Gateway did not receive PROXY policy state $expected" >&2
+    return 1
+}
+
+stop_gateway() {
+    kill -INT "$GW_PID"
+    wait "$GW_PID"
+    GW_PID=""
 }
 
 probe_listener_http() {
@@ -649,9 +739,10 @@ EOF
 
     new_case runtime-ref
     start_test_server
+    write_healthy_gateway
     write_ecd edge runtime-policy Namespace required
     write_ref_gateway runtime runtime-policy edge "$LISTENER_PORT" HTTP
-    write_http_route_resources runtime
+    write_http_route_resources runtime healthy
     start_controller; launch_gateway
     wait_gateway_serving
     assert_required_policy
@@ -661,10 +752,22 @@ EOF
     launch_gateway; wait_gateway_serving
     assert_trusted_sources_policy
     rm "$CASE_DIR/EdgionConfigData_edge_runtime-policy.yaml"
-    wait_runtime_fatal
-    expect_startup_failure 'ReferenceNotFound'
+    wait_runtime_blocked
+    write_ecd_trusted edge runtime-policy Namespace "$CASE_DIR/runtime-policy.tmp"
+    mv "$CASE_DIR/runtime-policy.tmp" "$CASE_DIR/EdgionConfigData_edge_runtime-policy.yaml"
+    wait_gateway_policy_state ready
+    assert_trusted_sources_policy
+    assert_healthy_serving
+
+    rm "$CASE_DIR/EdgionConfigData_edge_runtime-policy.yaml"
+    wait_runtime_blocked
+    stop_gateway
+    expect_startup_isolation 'ReferenceNotFound'
     write_ecd edge runtime-policy Namespace required
-    wait_condition "$CASE_DIR/Gateway_edge_runtime.yaml.status" ResolvedRefs True ResolvedRefs
+    wait_gateway_policy_state ready
+    assert_listener_unbound
+    assert_healthy_serving
+    stop_gateway
     launch_gateway; wait_gateway_serving
     assert_required_policy
 }
