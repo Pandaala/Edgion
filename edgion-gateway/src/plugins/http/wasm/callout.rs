@@ -21,19 +21,13 @@ use crate::plugins::http::common::outbound::egress::{
 use crate::plugins::http::common::outbound::request::sync_outbound_body_framing;
 use crate::util::http_body::stream_body_capped;
 use edgion_common::dns::ResolverSpec;
+use futures::{stream::FuturesUnordered, StreamExt};
+use tokio::time::Instant;
 
 /// Response-body cap for a single callout. A guest-facing verdict payload
 /// (auth decision, risk score) is small; anything larger is treated as a
 /// failed callout rather than buffered.
 const CALLOUT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
-/// Process-wide bound on concurrently in-flight callouts, guarding against
-/// guest-driven outbound amplification across many paused requests.
-const MAX_CONCURRENT_CALLOUTS: usize = 64;
-
-fn callout_permits() -> &'static tokio::sync::Semaphore {
-    static PERMITS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    PERMITS.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_CALLOUTS))
-}
 
 /// Shared, egress-guarded client for guest callouts.
 ///
@@ -104,26 +98,32 @@ pub(super) async fn resolve_callouts_on(
         if pending.is_empty() {
             break;
         }
-        let mut pending = pending.into_iter();
-        while let Some(callout) = pending.next() {
+        let started = Instant::now();
+        let client = callout_client().map_err(|_| ());
+        let mut in_flight: FuturesUnordered<_> = pending
+            .into_iter()
+            .map(|callout| {
+                execute_callout_with_client(
+                    callout,
+                    timeout_cap_ms,
+                    metrics_label,
+                    client,
+                    started,
+                    request_deadline,
+                )
+            })
+            .collect();
+        while !in_flight.is_empty() {
             if lease.state().frame.continue_requested || lease.state().frame.local_response.is_some() {
                 // The SDK still owns registrations for these undelivered tokens.
-                abandoned += 1 + pending.len();
+                abandoned += in_flight.len();
                 break;
             }
             if request_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                 lease.poison();
                 return Err("wasm request deadline expired".into());
             }
-            let response = execute_callout_with_client_and_permits(
-                callout,
-                timeout_cap_ms,
-                metrics_label,
-                callout_client().map_err(|_| ()),
-                callout_permits(),
-                request_deadline,
-            )
-            .await;
+            let Some(response) = in_flight.next().await else { break };
             // An expired request cannot re-enter the guest with a late response.
             if request_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                 lease.poison();
@@ -155,12 +155,12 @@ pub(super) async fn resolve_callouts_on(
 /// convention for a failed call, letting the guest pick its own fail
 /// behavior instead of trapping.
 pub async fn execute_callout(callout: PendingCallout, timeout_cap_ms: u64, metrics_label: &str) -> CalloutResponse {
-    execute_callout_with_client_and_permits(
+    execute_callout_with_client(
         callout,
         timeout_cap_ms,
         metrics_label,
         callout_client().map_err(|_| ()),
-        callout_permits(),
+        Instant::now(),
         None,
     )
     .await
@@ -174,12 +174,12 @@ fn failed_callout_response(token: u32) -> CalloutResponse {
     }
 }
 
-async fn execute_callout_with_client_and_permits(
+async fn execute_callout_with_client(
     callout: PendingCallout,
     timeout_cap_ms: u64,
     metrics_label: &str,
     client: Result<&reqwest::Client, ()>,
-    permits: &tokio::sync::Semaphore,
+    started: Instant,
     request_deadline: Option<tokio::time::Instant>,
 ) -> CalloutResponse {
     let failure = failed_callout_response(callout.token);
@@ -187,31 +187,26 @@ async fn execute_callout_with_client_and_permits(
         0 => timeout_cap_ms,
         t => t.min(timeout_cap_ms),
     };
-    let now = tokio::time::Instant::now();
-    let deadline = now + Duration::from_millis(timeout_ms.max(1));
+    let deadline = started + Duration::from_millis(timeout_ms.max(1));
     let deadline = request_deadline.map_or(deadline, |request| request.min(deadline));
-    if deadline <= now {
+    if deadline <= Instant::now() {
         record_wasm_callout(metrics_label, "error");
         return failure;
     }
 
     let attempt = async {
-        let _permit = permits.acquire().await.map_err(|_| ())?;
-        // A permit can become ready at the timeout boundary. Recheck before
-        // constructing/sending the request even if timeout_at polls us first.
-        if tokio::time::Instant::now() >= deadline {
-            return Err(());
-        }
         let client = client?;
         execute_callout_attempt(callout, client).await
     };
 
     match tokio::time::timeout_at(deadline, attempt).await {
-        Ok(Ok(response)) => {
+        // A sibling's synchronous guest callback can leave both I/O and the
+        // timeout ready. Tokio polls the inner future first in that case.
+        Ok(Ok(response)) if Instant::now() < deadline => {
             record_wasm_callout(metrics_label, "ok");
             response
         }
-        Ok(Err(())) | Err(_) => {
+        _ => {
             record_wasm_callout(metrics_label, "error");
             failure
         }

@@ -69,11 +69,11 @@ control is intended, not untrusted. A guest-set `Host` does not move the
 connection (reqwest connects by URL), so it is not an allowlist bypass.
 
 **3. No aggregate paused-request wall-clock budget.**
-A guest can add up to `MAX_CALLOUTS_PER_REQUEST` (8) × `calloutTimeoutMs` of
-latency across sequential callouts. Bounded and operator-configured
-(`calloutTimeoutMs` default 5s); a single "total callout wall-clock" ceiling was
-not added. Per-callout timeout + the 8-dispatch / 4-round caps + the global
-64-concurrent-callout semaphore bound the blast radius.
+Callouts share the applicable route/gRPC deadline. Without a request deadline,
+network waits remain bounded by the per-call timeout (`calloutTimeoutMs`
+defaults to 5s) and four successive rounds. A phase can dispatch eight calls
+in total, including follow-ups. Calls within a round can overlap. Process VM
+admission bounds the number of simultaneous guest executions.
 
 ## Related
 

@@ -38,13 +38,13 @@ and do not hold the download semaphore across retry backoff.
 - Callout, URL, and OCI clients disable proxy-environment discovery. A guarded
   callout client construction failure is fail-close; it never falls back to an
   unguarded shared client.
-- One absolute callout deadline covers semaphore acquisition, request sending,
-  and response-body streaming.
+- A callout deadline measured from round start covers request sending and
+  response-body streaming. The request deadline can shorten it.
 - A cancelled asynchronous hook does not return a VM to the pool while its guest
   context remains open.
 
-Do not count only callout body bytes, start the timeout after acquiring a
-permit, or pool a VM whose callback context has not been closed.
+Account for header allocations as well as body bytes and discard a VM whose
+callback context has not been closed.
 
 Request-body replacement work is bounded per request at twice the resolved
 physical request-body cap. This permits two complete same-size rewrites while
@@ -87,7 +87,7 @@ The guards include:
 - single-flight refresh, negative-cache, and semaphore fairness tests;
 - zero-network client-build failure and per-hop OCI redirect tests;
 - same-host credentialed HTTPS-to-HTTP redirects with a zero-connection target;
-- callout queue/send/stalled-body deadline tests;
+- concurrent callout delivery and stalled-body deadline tests;
 - invalid-UTF-8 and high-pair-count allocation preflight tests;
 - request-body mutation budget scaling and atomic rejection tests;
 - real-guest cancellation and VM-pool reuse tests;

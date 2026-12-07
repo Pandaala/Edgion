@@ -270,7 +270,9 @@ requestPlugins:
 - **允许列表**：origin 必须（规范化后）精确匹配 `calloutAllowlist` 的某一项。没有允许列表 = 没有 callout。被拒绝的 dispatch 同步返回 `INTERNAL_FAILURE`。
 - **请求 + tick 阶段**：响应头/body 阶段发起 dispatch 返回 `UNIMPLEMENTED`。`on_tick` 内的 callout 使用所属插件的授权，回调投递到 root context，见[定时器](#shared-data-与定时器)。
 请求头 callout 要求返回 Action::Pause，且目标 origin 已由 calloutAllowlist 授权。dispatch 后返回 Continue 会按 failOpen 处理并丢弃实例。body/响应阶段不能 dispatch；tick 使用所属插件的授权。
-- **预算**：每请求（或每 tick）最多 8 次 dispatch、4 轮回调（回调里可以追发 callout）、全进程 64 个并发 callout、单 callout 响应体上限 256KiB。每个 callout 的超时为 `min(guest 超时, calloutTimeoutMs)`。
+- 同轮登记的外呼可并发执行，VM 按结果就绪顺序逐个回调，插件用 token 识别响应。若第二次操作依赖第一次的结果，请在第一次回调中登记。恢复请求或返回本地响应后，宿主会取消其余等待；已经发出的外呼可能已抵达对端。
+- 要正常恢复请求，请等待所有已登记 token 的回调。在仍有 token 未交付时恢复请求，会触发配置的 `failOpen` 策略并丢弃 VM。插件已生成的本地应答会保留。
+- 每个请求头阶段或每次 tick 最多登记 8 次外呼，分至多 4 轮执行。单次响应体上限为 256 KiB。同轮外呼从同一时刻开始计时，guest 超时为零时使用 `calloutTimeoutMs`，否则取两者较小值。请求的路由或 gRPC 截止时间约束所有轮次，过期后不再进入回调。
 - **callout 失败**（连接错误、超时、响应体超限）：回调以 **0 个 header** 触发（proxy-wasm 惯例），guest 自行决定失败行为。宿主绝不因 callout 失败而 trap guest。
 - **guest 不恢复**：所有 callout 完成后 guest 既没 continue 也没本地应答 → 宿主按 `failOpen` 处理（reason `no-resume`）。
 - **epoch 预算**：`timeoutMs` 只约束每次 *guest* 钩子调用；callout 的网络等待发生在 guest 调用之间，不消耗 guest CPU 预算。
@@ -382,7 +384,7 @@ impl HttpContext for BodyScanner {
 
 - **没有 Pause/恢复**：`proxy_on_tick` 没有 Action 返回值；钩子期间排队的 callout 在钩子返回后立即执行，每个结果经 `proxy_on_http_call_response` 投递到 **root context**（与实例同生命周期——不涉及任何请求级上下文）。
 - **插件独立授权。** tick 使用本插件实例的 `calloutAllowlist` 和 `calloutTimeoutMs`。空 allowlist 禁用本插件的 tick 外呼；使用相同字节码的其他插件既不能授予权限，也不会产生冲突。
-- 超时由本插件的 `calloutTimeoutMs` 限制；其余护栏（每 tick 8 次 dispatch、4 轮、并发上限和响应体上限）不变。
+- tick 与请求外呼使用相同的同轮调度、登记次数、响应体上限及插件超时。
 
 ## 失败语义
 

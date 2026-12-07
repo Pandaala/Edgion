@@ -1,7 +1,5 @@
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, ResponseTemplate};
 
 fn callout(origin: String, timeout_ms: u32) -> PendingCallout {
     PendingCallout {
@@ -100,9 +98,8 @@ async fn unavailable_guarded_client_fails_without_network() {
     let server = wiremock::MockServer::start().await;
     let callout = callout(server.uri(), 1_000);
     let token = callout.token;
-    let permits = tokio::sync::Semaphore::new(1);
 
-    let response = execute_callout_with_client_and_permits(callout, 1_000, "test", Err(()), &permits, None).await;
+    let response = execute_callout_with_client(callout, 1_000, "test", Err(()), Instant::now(), None).await;
 
     assert_eq!(response.token, token);
     assert!(response.headers.is_empty());
@@ -114,71 +111,72 @@ async fn unavailable_guarded_client_fails_without_network() {
 }
 
 #[tokio::test]
-async fn zero_permit_semaphore_is_bounded_by_callout_deadline() {
-    let client = test_client();
-    let permits = tokio::sync::Semaphore::new(0);
-    let callout = callout("http://127.0.0.1:9".to_string(), 0);
-
-    let response = tokio::time::timeout(
-        Duration::from_secs(2),
-        execute_callout_with_client_and_permits(callout, 25, "test", Ok(&client), &permits, None),
-    )
-    .await
-    .expect("callout deadline must bound semaphore wait");
-
-    assert!(response.headers.is_empty());
-    assert!(response.body.is_empty());
-}
-
-#[tokio::test]
-async fn held_permit_until_deadline_prevents_network_request() {
-    let server = wiremock::MockServer::start().await;
-    let client = test_client();
-    let permits = tokio::sync::Semaphore::new(1);
-    let held = permits.acquire().await.expect("hold only permit");
-    let callout = callout(server.uri(), 30);
-
-    let response = tokio::time::timeout(
-        Duration::from_secs(2),
-        execute_callout_with_client_and_permits(callout, 1_000, "test", Ok(&client), &permits, None),
-    )
-    .await
-    .expect("callout deadline must expire");
-
-    assert!(response.headers.is_empty());
-    assert!(response.body.is_empty());
-    assert!(server.received_requests().await.expect("read mock requests").is_empty());
-    drop(held);
-}
-
-#[tokio::test]
-async fn permit_released_before_deadline_allows_real_callout() {
-    let server = wiremock::MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/callout"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"ok".to_vec()))
-        .mount(&server)
-        .await;
-    let client = test_client();
-    let permits = tokio::sync::Semaphore::new(1);
-    let held = permits.acquire().await.expect("hold only permit");
-    let callout = callout(server.uri(), 1_000);
-
-    let run_callout = execute_callout_with_client_and_permits(callout, 1_000, "test", Ok(&client), &permits, None);
-    let release = async move {
-        tokio::task::yield_now().await;
-        drop(held);
+async fn sixty_five_callouts_can_reach_the_server_before_any_response() {
+    const COUNT: usize = 65;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let serve = async {
+        let mut streams = Vec::with_capacity(COUNT);
+        for _ in 0..COUNT {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            streams.push(stream);
+        }
+        for mut stream in streams {
+            stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
+        }
     };
-    let (response, ()) = tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(run_callout, release) })
-        .await
-        .expect("released permit must unblock callout");
-
-    assert_eq!(response.headers.first().map(|h| h.1.as_str()), Some("200"));
-    assert_eq!(response.body, b"ok");
+    let calls = (0..COUNT).map(|_| execute_callout(callout(origin.clone(), 10_000), 10_000, "test"));
+    let (responses, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(futures::future::join_all(calls), serve)
+    })
+    .await
+    .expect("all 65 requests should arrive before the first response");
+    for response in responses {
+        assert_eq!(response.headers.first().map(|h| h.1.as_str()), Some("204"));
+    }
 }
 
 #[tokio::test]
-async fn body_stream_timeout_drops_in_flight_permit_without_leak() {
+async fn ready_body_polled_after_callout_deadline_is_a_failed_response() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let client = test_client();
+    let started = Instant::now();
+    let budget_ms = 250;
+    let mut response = std::pin::pin!(execute_callout_with_client(
+        callout(origin, budget_ms),
+        u64::from(budget_ms),
+        "test",
+        Ok(&client),
+        started,
+        None,
+    ));
+    let serve = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 1024];
+        assert!(stream.read(&mut request).await.unwrap() > 0);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n")
+            .await
+            .unwrap();
+        stream
+    };
+    let mut stream = tokio::select! {
+        stream = serve => stream,
+        _ = &mut response => panic!("callout completed before response body"),
+    };
+    // Leave the callout unpolled, as while delivering a sibling callback.
+    stream.write_all(b"x").await.unwrap();
+    tokio::time::sleep_until(started + Duration::from_millis(u64::from(budget_ms))).await;
+    let result = response.await;
+    assert_eq!(result.token, 7);
+    assert!(result.headers.is_empty() && result.body.is_empty());
+}
+
+#[tokio::test]
+async fn body_stream_obeys_callout_deadline() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind test server");
@@ -197,14 +195,8 @@ async fn body_stream_timeout_drops_in_flight_permit_without_leak() {
         std::future::pending::<()>().await;
     });
 
-    let client = std::sync::Arc::new(test_client());
-    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
     let callout = callout(format!("http://{addr}"), 500);
-    let call_client = client.clone();
-    let call_permits = permits.clone();
-    let call_task = tokio::spawn(async move {
-        execute_callout_with_client_and_permits(callout, 1_000, "test", Ok(&call_client), &call_permits, None).await
-    });
+    let call_task = tokio::spawn(execute_callout(callout, 1_000, "test"));
 
     tokio::time::timeout(Duration::from_secs(2), headers_sent_rx)
         .await
@@ -217,21 +209,16 @@ async fn body_stream_timeout_drops_in_flight_permit_without_leak() {
 
     assert!(response.headers.is_empty());
     assert!(response.body.is_empty());
-    let reacquired = tokio::time::timeout(Duration::from_secs(1), permits.acquire())
-        .await
-        .expect("timed-out callout must release permit")
-        .expect("semaphore remains open");
-    drop(reacquired);
     server_task.abort();
 }
 
 #[tokio::test]
-async fn early_resume_counts_taken_remainder_and_poisoned_vm_is_not_reused() {
+async fn fast_second_callout_resumes_and_abandons_slow_first_token() {
     crate::test_subprocess::assert_in_subprocess_async(
         "plugins::http::wasm::callout::tests",
-        "early_resume_counts_taken_remainder_and_poisoned_vm_is_not_reused",
+        "fast_second_callout_resumes_and_abandons_slow_first_token",
         "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "early_resume_counts_taken_remainder_and_poisoned_vm_is_not_reused",
+        "fast_second_callout_resumes_and_abandons_slow_first_token",
         || async {
             use super::super::host_abi::WasmPhase;
             use super::super::vm_manager::{tests::actual_runtime, CalloutGrant, WasmVmManager};
@@ -240,7 +227,10 @@ async fn early_resume_counts_taken_remainder_and_poisoned_vm_is_not_reused() {
                 (import "env" "proxy_continue_request" (func $resume (result i32)))
                 (memory (export "memory") 1)
                 (func (export "proxy_on_request_headers") (param i32 i32 i32) (result i32) i32.const 1)
-                (func (export "proxy_on_http_call_response") (param i32 i32 i32 i32 i32) call $resume drop))"#;
+                (func (export "proxy_on_http_call_response") (param i32 i32 i32 i32 i32)
+                    local.get 1 i32.const 2 i32.ne if unreachable end
+                    local.get 2 i32.eqz if unreachable end
+                    call $resume drop))"#;
             let file = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(file.path(), wat::parse_str(guest).unwrap()).unwrap();
             let mut config = WasmConfig::default();
@@ -253,64 +243,36 @@ async fn early_resume_counts_taken_remainder_and_poisoned_vm_is_not_reused() {
                 .state_mut()
                 .begin_phase(WasmPhase::RequestHeaders, vec![], vec![], Default::default());
             lease.open_request(0, true).unwrap();
-            for token in 1..=3 {
-                let mut pending = callout("invalid URL".into(), 100);
+            let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let fast = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            for (token, listener) in [(1, &slow), (2, &fast)] {
+                let mut pending = callout(format!("http://{}", listener.local_addr().unwrap()), 10_000);
                 pending.token = token;
                 lease.state_mut().frame.pending_callouts.push(pending);
             }
+            let serve = async {
+                let (mut first, _) = slow.accept().await.unwrap();
+                let mut request = [0; 1024];
+                assert!(first.read(&mut request).await.unwrap() > 0);
+                let (mut second, _) = fast.accept().await.unwrap();
+                assert!(second.read(&mut request).await.unwrap() > 0);
+                second.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
+                first
+            };
             let id = lease.context_id().unwrap();
-            let outcome = resolve_callouts_on(&mut lease, id, 100, "callout-test", None)
-                .await
-                .unwrap();
-            assert_eq!((outcome.delivered, outcome.leftover), (1, 2));
+            let (outcome, _held_open) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(resolve_callouts_on(&mut lease, id, 10_000, "callout-test", None), serve)
+            })
+            .await
+            .expect("the fast callback must resume while the first response is pending");
+            let outcome = outcome.unwrap();
+            assert_eq!((outcome.delivered, outcome.leftover), (1, 1));
             assert!(!lease.is_healthy());
             drop(lease);
             assert_eq!(entry.pool_len(), 0);
         },
     )
     .await;
-}
-
-#[tokio::test]
-async fn expired_request_and_waiting_cancellation_do_not_consume_network_capacity() {
-    let permits = tokio::sync::Semaphore::new(0);
-    let expired = tokio::time::Instant::now();
-    let response = execute_callout_with_client_and_permits(
-        callout("https://example.test".into(), 1000),
-        1000,
-        "deadline-test",
-        Err(()),
-        &permits,
-        Some(expired),
-    )
-    .await;
-    assert!(response.headers.is_empty());
-    assert_eq!(response.token, 7);
-    let future = execute_callout_with_client_and_permits(
-        callout("https://example.test".into(), 1000),
-        1000,
-        "deadline-test",
-        Err(()),
-        &permits,
-        None,
-    );
-    let mut future = Box::pin(future);
-    assert!(futures::poll!(future.as_mut()).is_pending());
-    drop(future);
-    permits.add_permits(1);
-    let held = permits.try_acquire().expect("cancelled waiter must be removed");
-    // Timeout also cancels a waiter without creating a deliverable late callback.
-    let response = execute_callout_with_client_and_permits(
-        callout("https://example.test".into(), 1000),
-        1000,
-        "deadline-test",
-        Err(()),
-        &permits,
-        Some(tokio::time::Instant::now() + Duration::from_millis(1)),
-    )
-    .await;
-    assert!(response.headers.is_empty());
-    drop(held);
 }
 
 /// wasm-03: reqwest appends guest headers through the panicking

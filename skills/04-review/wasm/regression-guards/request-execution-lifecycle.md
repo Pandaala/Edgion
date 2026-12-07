@@ -28,6 +28,14 @@ retain their root state, and the guest remains responsible for its own memory.
 Callout tokens are monotonic per VM with checked exhaustion. Any undelivered
 token makes the VM ineligible for reuse, including early resume and round caps.
 
+`gw-ext3-05` removed the fixed 64-callout process queue. Each admitted VM
+can run its phase's eight dispatches across four rounds. Within a round,
+network waits overlap and the VM receives ready tokens one at a time. Resume
+or local reply drops outstanding futures and abandons undelivered tokens.
+An upstream may already have received the request. Dependent calls belong in
+successive rounds. Gateway callout tests hold one response open while a later
+token resumes the guest, and hold 65 requests open until all reach the server.
+
 `gw-ext-01` removed the per-plugin request semaphore that rejected acquisitions
 while the process still had capacity. `ModuleEntry::acquire` may reuse an idle VM
 or allocate against `gateway.wasm_limits.max_instances` (default 128) and the

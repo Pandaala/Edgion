@@ -318,7 +318,9 @@ Semantics and guardrails:
 - **Allowlist**: the origin must exactly match an entry in `calloutAllowlist` (after normalization). No allowlist = no callouts. A denied dispatch returns `INTERNAL_FAILURE` from `proxy_http_call` synchronously.
 - **Request and tick phases**: guest HTTP dispatch from response-header/body hooks returns `UNIMPLEMENTED`. Callouts from `on_tick` use the owning plugin's authorization and root-context callbacks — see [Timers](#shared-data-and-timers).
 - **Pause required**: request-header dispatch followed by Continue applies `failOpen` and discards the execution (`callout requires pause`). Tick callouts have no Pause action and are delivered after the hook returns.
-- **Budgets**: at most 8 dispatches per request (or per tick), 4 callback rounds (a callback may dispatch follow-ups), 64 concurrent callouts process-wide, 256KiB response-body cap per callout. Each callout's timeout is `min(guest_timeout, calloutTimeoutMs)`.
+- Callouts registered in the same round can run concurrently. The VM receives one callback at a time as results become ready. Use the token to identify the response. To make a second operation conditional on the first, dispatch it from the first callback. After resume or a local reply, outstanding callbacks are abandoned, but a request may already have reached its target.
+- To resume successfully, wait for all registered tokens. Resuming with outstanding tokens applies the configured `failOpen` policy and discards the VM. A local reply is preserved.
+- Each request-header phase or tick admits up to 8 dispatches across 4 rounds. Each response body is capped at 256 KiB. All callouts in a round start their timeout budget together. A zero guest timeout uses `calloutTimeoutMs`; otherwise the smaller timeout applies.
 - **Callout failure** (connect error, timeout, oversized body): the callback fires with **0 headers** — the proxy-wasm convention — and the guest decides its own fail behavior. The host never traps the guest for a failed callout.
 - **Guest never resumes**: if after all callouts the guest neither continued nor answered, the host applies `failOpen` (reason `no-resume`).
 - **Epoch budget**: `timeoutMs` bounds each *guest* hook invocation; the callout's network wait does not consume guest CPU budget.
@@ -437,7 +439,7 @@ Typical pattern: `on_tick` dispatches a callout to fetch the latest ruleset and 
 
 - **No Pause/resume**: `proxy_on_tick` has no Action return; callouts queued during the hook are executed right after it returns, and each result is delivered via `proxy_on_http_call_response` on the **root context** (which lives as long as the instance — no per-request context is involved).
 - **Plugin-local authorization.** Tick dispatch uses this plugin instance's `calloutAllowlist` and `calloutTimeoutMs`. An empty allowlist disables its tick callouts. Another plugin using the same bytecode neither grants permission nor creates a conflict.
-- The timeout is capped by this plugin's `calloutTimeoutMs`; the other limits (8 dispatches per tick, 4 rounds, concurrency, and response-body cap) still apply.
+- Tick callouts use the same per-round scheduling, dispatch count, response-body cap and plugin timeout as request callouts.
 
 ## Failure semantics
 
@@ -714,8 +716,8 @@ Deployment/container memory limits remain the final process boundary; this
 feature does not implement a Gateway-wide pressure-based overload manager.
 
 Request callouts use the earlier of their configured timeout and the applicable
-route request/gRPC deadline. The deadline includes network permit waiting and
-is not restarted between serial callouts. An expired request does not receive
+route request/gRPC deadline. The request deadline applies across all rounds.
+An expired request does not receive
 another guest callout callback. Response-header snapshots reject more than 1,024
 headers or 64 KiB of raw name/value bytes before copying (lossy UTF-8 expansion
 can use up to three times that payload size). These limits supplement the existing
