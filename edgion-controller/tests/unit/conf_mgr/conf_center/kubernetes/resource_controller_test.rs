@@ -344,14 +344,16 @@ impl ProcessorHandler<ConfigMap> for RecordingHandler {
             let processor = self.processor.lock().as_ref().unwrap().upgrade().unwrap();
             // Synthetic pressure probe of the existing delayed queue, not a production hook.
             for index in 0..12000 {
-                processor
-                    .workqueue()
-                    .enqueue_after(
-                        format!("a/dependency-{index}"),
-                        Duration::ZERO,
-                        crate::conf_mgr::sync_runtime::workqueue::TriggerChain::default(),
-                    )
-                    .await;
+                assert!(
+                    processor
+                        .workqueue()
+                        .enqueue_after(
+                            format!("a/dependency-{index}"),
+                            Duration::ZERO,
+                            crate::conf_mgr::sync_runtime::workqueue::TriggerChain::default(),
+                        )
+                        .await
+                );
             }
         }
         if self.completed.load(Ordering::SeqCst) == 0 {
@@ -519,13 +521,11 @@ async fn namespace_watchers_expose_one_union_initialization_sequence() {
 }
 
 #[tokio::test]
-async fn relist_larger_than_queue_capacity_converges_without_reinitialization() {
+async fn large_relist_converges_without_reinitialization() {
     let (controller, processor, handler, cancel, tracker) = setup();
     let (tx, stream) = channel();
     let task = tracker.spawn(controller.run_sources(vec![(WatchScope::AllNamespaces, stream)]));
-    assert!(super::super::WorkqueueConfig::default().capacity < 5100);
     tx.send(Ok(Event::Init)).await.unwrap();
-    // Bootstrap ingress must never fill the pre-worker queue.
     for index in 0..5100 {
         tx.send(Ok(Event::InitApply(object("a", &format!("item-{index}")))))
             .await
@@ -800,7 +800,7 @@ async fn source_backoff_does_not_stall_other_sources_or_cancellation() {
 }
 
 #[tokio::test]
-async fn cancellation_of_blocked_resync_and_forced_abort_drain_the_owned_worker() {
+async fn cancellation_and_forced_abort_drain_a_blocked_worker_with_a_large_relist() {
     for forced_abort in [false, true] {
         let (controller, processor, handler, cancel, tracker) = setup();
         let (tx, stream) = channel();
@@ -818,10 +818,9 @@ async fn cancellation_of_blocked_resync_and_forced_abort_drain_the_owned_worker(
                 .unwrap();
         }
         tx.send(Ok(Event::InitDone)).await.unwrap();
-        eventually(|| {
-            processor.workqueue().metrics().get_depth() > super::super::WorkqueueConfig::default().capacity as u64
-        })
-        .await;
+        // All 5100 relisted keys plus the removed "a/blocked" must reach the
+        // queue while the sole worker is still waiting inside the handler.
+        eventually(|| processor.workqueue().len() == 5101).await;
         assert_eq!(processor.raw_keys().len(), 5100);
         if forced_abort {
             task.abort();
@@ -908,35 +907,21 @@ async fn route_uid_recreation_relist_replaces_real_handler_parent_dependencies()
 }
 
 #[tokio::test]
-async fn synthetic_pre_worker_delayed_requeue_saturation_remains_cancellable() {
+async fn bootstrap_with_a_large_same_kind_delayed_requeue_completes_and_drains() {
     let (controller, processor, handler, cancel, tracker) = setup();
-    let capacity = super::super::WorkqueueConfig::default().capacity as u64;
-    // Deliberately seed the pre-existing queue pressure before source ingestion.
-    // This models the scheduler boundary; it is not a real production hook claim.
-    for index in 0..capacity {
+    // At the former ready-channel limit, only the bootstrap hook can make
+    // progress. The worker starts after that hook schedules its 12000 keys.
+    for index in 0..5000 {
         processor.on_event_key(format!("a/prior-{index}")).await;
     }
-    processor
-        .workqueue()
-        .enqueue_after(
-            "a/prior-delayed".into(),
-            Duration::ZERO,
-            crate::conf_mgr::sync_runtime::workqueue::TriggerChain::default(),
-        )
-        .await;
-    eventually(|| processor.workqueue().metrics().get_depth() > capacity).await;
     let (tx, stream) = channel();
     let task = tracker.spawn(controller.run_sources(vec![(WatchScope::AllNamespaces, stream)]));
     let mut obj = object("a", "pressure");
     obj.metadata.labels = Some(std::collections::BTreeMap::from([("saturate".into(), "true".into())]));
     send(&tx, vec![Event::Init, Event::InitApply(obj), Event::InitDone]).await;
-    eventually(|| {
-        processor.workqueue().metrics().get_depth() > capacity
-            && processor.workqueue().metrics().delayed_total.load(Ordering::SeqCst) >= capacity + 2
-    })
-    .await;
-    assert_eq!(handler.completed.load(Ordering::SeqCst), 0);
-    assert!(!processor.is_ready());
+    eventually(|| processor.is_ready() && processor.workqueue().backlog() == 0).await;
+    assert_eq!(handler.completed.load(Ordering::SeqCst), 1);
+    assert!(processor.get("a/pressure").is_some());
     cancel.cancel();
     task.await.unwrap().unwrap();
     tracker.close();

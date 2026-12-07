@@ -28,6 +28,55 @@ fn active(handle: &TestRecorder) -> f64 {
         .unwrap()
 }
 
+#[tokio::test]
+async fn backlog_scrapes_follow_the_registered_processor_and_clear_retired_series() {
+    use crate::conf_mgr::sync_runtime::resource_processor::{handlers::ConfigMapHandler, ResourceProcessor};
+    use crate::conf_mgr::ControllerRuntime;
+    use std::sync::Arc;
+
+    let (_, recorder) = isolated_metrics();
+    let mut gauges = recorder.with(WorkqueueGauges::new);
+    let runtime = Arc::new(ControllerRuntime::new());
+    let processor = || {
+        Arc::new(ResourceProcessor::new(
+            "ConfigMap",
+            200,
+            Arc::new(ConfigMapHandler::new()),
+            runtime.clone(),
+        ))
+    };
+    let old = processor();
+    runtime.processor_registry.register(old.clone());
+    let queue = old.workqueue();
+    queue.enqueue("a".to_string()).await;
+    queue
+        .enqueue_after("a".to_string(), std::time::Duration::from_secs(600), Default::default())
+        .await;
+    queue
+        .enqueue_after("b".to_string(), std::time::Duration::from_secs(600), Default::default())
+        .await;
+
+    let mut check = |ready: bool, backlog: usize| {
+        recorder.with(|| gauges.sample(&runtime.processor_registry, ready));
+        let rendered = recorder.render();
+        for (name, value) in [(names::WORKQUEUE_BACKLOG, backlog), (names::SYNC_READY, ready as usize)] {
+            let samples: Vec<_> = rendered.lines().filter(|line| line.starts_with(name)).collect();
+            assert_eq!(samples.len(), 1, "{rendered}");
+            assert_eq!(samples[0].split_whitespace().last(), Some(value.to_string().as_str()));
+            if name == names::WORKQUEUE_BACKLOG {
+                assert!(samples[0].contains("kind=\"ConfigMap\""));
+            }
+        }
+    };
+    check(false, 2);
+    let replacement = processor();
+    replacement.workqueue().enqueue("c".to_string()).await;
+    runtime.processor_registry.register(replacement);
+    check(true, 1);
+    runtime.processor_registry.clear_processors();
+    check(false, 0);
+}
+
 #[test]
 fn status_writes_collect_all_backends_and_reject_dynamic_backend_labels() {
     let recorder = TestRecorder::new(RecorderConfig {

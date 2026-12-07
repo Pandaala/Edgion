@@ -304,7 +304,7 @@ fn current_generation() -> u64 {
 /// scan, and from the Admin API trigger endpoint.
 ///
 /// Uses async `send().await` to apply back-pressure instead of dropping the
-/// event when the bounded channel is full — mirroring `Workqueue::enqueue`.
+/// event when the ACME command channel is full.
 /// A dropped `ResourceChanged` would mean the resource is never re-checked
 /// (no issuance, no renewal-timer re-establishment) until the next event,
 /// silently risking certificate expiry. `get_sender()` releases the global

@@ -96,6 +96,8 @@ EdgionBackend 保留独立的撤销策略。
 | edgion_controller_active | Gauge | controller | none | self | Number of active resource controllers | - |
 | edgion_controller_resources_watched | Gauge | controller | kind | self | Resources currently watched, per kind | - |
 | edgion_controller_leader | Gauge | controller | none | self | Leader election status: 1 = leader, 0 = standby | - |
+| edgion_controller_sync_ready | Gauge | controller | none | self | 每次抓取时采样当前配置中心的就绪状态。初始同步完成且配置服务可用时为 1。 | 用于控制工作队列积压告警 |
+| edgion_controller_workqueue_backlog | Gauge | controller | kind | self | 等待立即或延迟处理的不同资源 key 数。同一 key 同时出现在两个阶段时只计一次，初始化期间也可观察。 | 同一已就绪 leader 的某个 kind 持续 2 分钟超过 1000 时告警 |
 | edgion_controller_leader_transitions_total | Counter | controller | none | self | Total leadership transitions (elected or demoted) — a double-leader bug or flapping election is invisible on the boolean gauge and obvious in this rate | - |
 | edgion_controller_reload_client_notifications_total | Counter | controller | none | self | Client (Gateway) notifications sent for a ConfigSyncServer generation change | - |
 | edgion_controller_status_writes_total | Counter | controller | kind, backend (kubernetes/filesystem), result (success/error) | self | Status writes attempted by the Controller. Steady state is flat (writes are gated by a status_changed diff) | `{result="error"}` sustained (SSA 409 conflict loop) |

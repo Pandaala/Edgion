@@ -31,6 +31,14 @@ spec:
           labels: {severity: critical}
           annotations: {summary: "conf_sync cert rotation failing on {{ $labels.instance }} (reason {{ $labels.reason }})"}
         # ── warning (TICKET) ──
+        - alert: EdgionControllerWorkqueueBacklog
+          expr: >-
+            (edgion_controller_workqueue_backlog > 1000)
+            and ignoring(kind) (edgion_controller_leader == 1)
+            and ignoring(kind) (edgion_controller_sync_ready == 1)
+          for: 2m
+          labels: {severity: warning}
+          annotations: {summary: "Controller {{ $labels.instance }} has over 1000 queued {{ $labels.kind }} keys"}
         - alert: EdgionCertExpirySoon
           expr: edgion_conf_sync_cert_expiry_timestamp_seconds - time() < 30 * 86400
           for: 1h

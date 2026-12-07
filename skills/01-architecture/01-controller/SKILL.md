@@ -17,6 +17,7 @@ description: edgion-controller control plane architecture — overall design, st
 | [02-admin-api.md](02-admin-api.md) | Admin HTTP API (:12101) | Using or extending the management interface |
 | [03-config-center/](03-config-center/SKILL.md) | ConfigCenter subsystem (ConfCenter trait + three backends) | Modifying resource ingestion, persistence, or K8s HA |
 | [04-workqueue.md](04-workqueue.md) | Workqueue dedup and delayed-requeue mechanism | Debugging processing latency, understanding dedup and requeue logic |
+| [Workqueue backlog specification](04-workqueue-backlog-spec.md) | Progress under saturation and backlog alerts | Reviewing queue state transitions or alert semantics |
 | [05-resource-processor.md](05-resource-processor.md) | ResourceProcessor processing pipeline | Modifying resource processing logic, understanding the Handler interface |
 | [06-requeue-mechanism.md](06-requeue-mechanism.md) | Cross-resource requeue mechanism | Investigating dependency interactions, understanding TriggerChain |
 | [07-cache-server.md](07-cache-server.md) | ServerCache + EventStore in-memory cache | Debugging the gRPC sync data source, understanding the version mechanism |

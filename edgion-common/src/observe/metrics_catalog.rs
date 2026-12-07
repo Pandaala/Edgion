@@ -1440,6 +1440,24 @@ pub static DEFINITIONS: &[Definition] = &[
         }],
         contribution: false,
     },
+    Definition {
+        name: "edgion_controller_workqueue_backlog",
+        kind: MetricType::Gauge,
+        class: MetricClass::Fixed,
+        labels: &[LabelDefinition {
+            key: "kind",
+            domain: LabelDomain::Kind,
+            required: true,
+        }],
+        contribution: false,
+    },
+    Definition {
+        name: "edgion_controller_sync_ready",
+        kind: MetricType::Gauge,
+        class: MetricClass::Fixed,
+        labels: &[],
+        contribution: false,
+    },
 ];
 
 pub fn definition(name: &str) -> Option<&'static Definition> {
@@ -1548,6 +1566,8 @@ pub fn definition(name: &str) -> Option<&'static Definition> {
         "edgion_link_sys_redis_topology_events_total" => Some(&DEFINITIONS[101]),
         "edgion_downstream_connections_active" => Some(&DEFINITIONS[102]),
         "edgion_downstream_connections_rejected_total" => Some(&DEFINITIONS[103]),
+        "edgion_controller_workqueue_backlog" => Some(&DEFINITIONS[104]),
+        "edgion_controller_sync_ready" => Some(&DEFINITIONS[105]),
         _ => None,
     }
 }

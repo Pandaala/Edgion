@@ -153,13 +153,18 @@ async fn test_concurrent_enqueue_after_and_enqueue() {
     let enqueued = enqueue_handle.await.unwrap();
 
     // Both succeed independently — enqueue writes to pending, enqueue_after writes to scheduled.
-    // Since they target independent DashSets, both operations always succeed.
+    // Stage membership is independent, with one shared key in the backlog.
     assert!(enqueued, "immediate enqueue should succeed");
     assert!(scheduled, "enqueue_after should succeed");
+
+    assert_eq!(queue.backlog(), 1);
 
     // Dequeue the immediate item from the successful enqueue path
     let item = queue.dequeue().await.expect("Should have an item");
     assert_eq!(item.key, "ns/key");
+
+    assert!(queue.is_empty());
+    assert_eq!(queue.backlog(), 1);
 
     // Now pending is empty. Wait for the delay to fire.
     sleep(Duration::from_millis(150)).await;
@@ -175,6 +180,7 @@ async fn test_concurrent_enqueue_after_and_enqueue() {
 
     // Now all should be processed
     assert_eq!(queue.len(), 0, "Pending queue should be empty after draining");
+    assert_eq!(queue.backlog(), 0);
 }
 
 #[tokio::test]
@@ -216,110 +222,56 @@ async fn test_delay_fire_collision_preserves_chain() {
     assert_eq!(queue.len(), 0, "No more items after dequeue");
 }
 
-/// High-water depth tracking: latch must flip exactly on the entry edge
-/// (depth >= 80% of capacity), stay latched while above, recover below
-/// the 70% recovery threshold, and re-trigger on a fresh entry.
 #[tokio::test]
-async fn test_high_water_edge_trigger_and_recovery() {
-    let queue = Workqueue::new(
-        "test-hw",
-        WorkqueueConfig {
-            capacity: 10,
-            ..Default::default()
-        },
-    );
-
-    // depth 1..=7: below 80% threshold, latch stays false
-    for i in 0..7 {
-        queue.enqueue(format!("k{i}")).await;
-        assert!(
-            !queue.metrics().is_high_water(),
-            "high_water must stay false at depth {}",
-            i + 1
-        );
-    }
-    assert_eq!(queue.metrics().get_depth(), 7);
-
-    // depth 8 (== 80% of 10): entry edge — latch flips to true
-    queue.enqueue("k_enter".to_string()).await;
-    assert_eq!(queue.metrics().get_depth(), 8);
-    assert!(
-        queue.metrics().is_high_water(),
-        "high_water must enter at depth 8 (80% of capacity)"
-    );
-
-    // depth 9: latch already held; no spurious double-trigger.
-    // (We can't directly observe "warn fired N times" without a tracing
-    // subscriber, but the latch state proves the compare_exchange gate
-    // would have rejected a second warn.)
-    queue.enqueue("k_above".to_string()).await;
-    assert_eq!(queue.metrics().get_depth(), 9);
-    assert!(queue.metrics().is_high_water());
-
-    // dec to 8: still in high-water region (8 > 7 recovery threshold)
-    let _ = queue.dequeue().await.expect("dequeue");
-    assert_eq!(queue.metrics().get_depth(), 8);
-    assert!(
-        queue.metrics().is_high_water(),
-        "must remain latched at depth 8 (above 70% recovery threshold)"
-    );
-
-    // dec to 7 (== 70% of 10): recovery edge — latch flips to false
-    let _ = queue.dequeue().await.expect("dequeue");
-    assert_eq!(queue.metrics().get_depth(), 7);
-    assert!(
-        !queue.metrics().is_high_water(),
-        "high_water must recover at depth 7 (70% of capacity)"
-    );
-
-    // Further decs: no state change, no spurious recovery info
-    let _ = queue.dequeue().await.expect("dequeue");
-    assert_eq!(queue.metrics().get_depth(), 6);
-    assert!(!queue.metrics().is_high_water());
-
-    // Re-entry: depth climbing back to 8 must trigger the latch again.
-    // This proves the recovery side correctly cleared the latch so it
-    // can fire on the next crossing (vs a one-shot that never re-arms).
-    queue.enqueue("k_re_a".to_string()).await;
-    queue.enqueue("k_re_b".to_string()).await;
-    assert_eq!(queue.metrics().get_depth(), 8);
-    assert!(
-        queue.metrics().is_high_water(),
-        "high_water must re-enter on a fresh crossing after recovery"
-    );
+async fn producers_make_progress_before_the_worker_can_drain() {
+    let queue = Workqueue::with_defaults("HTTPRoute");
+    const COUNT: usize = 5100;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for index in 0..COUNT {
+            assert!(queue.enqueue(format!("ready-{index}")).await);
+            assert!(
+                queue
+                    .enqueue_after(format!("delayed-{index}"), Duration::ZERO, TriggerChain::new())
+                    .await
+            );
+        }
+        assert_eq!(queue.backlog(), COUNT * 2);
+        let mut received = std::collections::HashSet::new();
+        for _ in 0..COUNT * 2 {
+            let item = queue.dequeue().await.unwrap();
+            assert!(received.insert(item.key));
+        }
+        assert_eq!(queue.backlog(), 0);
+        assert!(queue.is_empty());
+    })
+    .await
+    .expect("publishing and draining every distinct key should complete");
 }
 
-/// Capacity 0 (degenerate config) must be a no-op for the watermark check
-/// and never panic on the `cap * PERCENT` multiplication. `WorkqueueConfig`
-/// forbids `capacity=0` in practice (`mpsc::channel(0)` panics), but the
-/// helper itself must defend against it for any future direct caller.
 #[tokio::test]
-async fn test_high_water_zero_capacity_is_noop() {
-    let metrics = WorkqueueMetrics::new();
-    metrics.check_high_water_on_inc("test", 100, 0);
-    assert!(!metrics.is_high_water());
-    metrics.check_high_water_on_dec("test", 0, 0);
-    assert!(!metrics.is_high_water());
+async fn closed_ready_channel_rolls_back_only_ready_membership() {
+    let queue = Workqueue::with_defaults("HTTPRoute");
+    queue.rx.lock().await.close();
+    assert!(!queue.enqueue("new".into()).await);
+    assert_eq!(queue.backlog(), 0);
+    assert!(
+        queue
+            .enqueue_after("scheduled".into(), Duration::from_secs(60), TriggerChain::new())
+            .await
+    );
+    assert!(!queue.enqueue("scheduled".into()).await);
+    assert_eq!(queue.backlog(), 1);
+    assert!(queue.is_empty());
 }
 
 impl WorkqueueMetrics {
-    /// Test-only: exercised by `tests/workqueue_test.rs`; no production caller.
-    #[cfg(test)]
     pub fn get_adds_total(&self) -> u64 {
         self.adds_total.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn is_high_water(&self) -> bool {
-        self.high_water_depth.load(Ordering::Relaxed)
     }
 }
 
 impl Workqueue {
-    /// Get metrics reference. Test-only: exercised by `tests/workqueue_test.rs`;
-    /// no production caller.
-    #[cfg(test)]
     pub fn metrics(&self) -> Arc<WorkqueueMetrics> {
-        self.metrics.clone()
+        self.ready.metrics.clone()
     }
 }

@@ -34,9 +34,13 @@ kubectl logs -f deployment/edgion-gateway -n edgion-system --timestamps 2>&1 | t
 
 ### Controller side
 
+Compare `edgion_controller_workqueue_backlog{kind="HTTPRoute"}` on the
+Controller metrics listener between batch and single runs. It includes
+delayed keys. The default alert requires a ready leader and a backlog above
+1000 for two minutes.
+
 | Pattern | Meaning | Search method |
 |---------|---------|---------------|
-| Queue-depth warning | Requeue queue backlog (warn at 80% capacity) | `grep -i "queue.*depth\|queue.*warn\|capacity"` |
 | Requeue storm | The same key is repeatedly requeued | `grep "enqueue\|requeue" \| sort \| uniq -c \| sort -rn` |
 | Status-patch conflict | Status writes fail due to ResourceVersion conflict | `grep -i "conflict\|resource.version\|status.*fail\|status.*error"` |
 | Delete/create timing overlap | A resource is recreated before its deletion completes | `grep "on_delete\|on_change\|on_add"`; look at the time interval between events for the same key |

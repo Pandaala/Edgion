@@ -6,14 +6,20 @@
 //! - Leader election status
 //! - Configuration generation notifications
 
+use crate::conf_mgr::{CenterLifeCycle, ConfMgr, ProcessorRegistry};
 use edgion_common::observe::metrics_facade::{
     fixed_counter, fixed_gauge, FixedCounter as Counter, FixedGauge as Gauge,
 };
+use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Instant;
 
 /// Metric names as constants
 pub mod names {
+    /// Distinct resource keys with ready or scheduled work (with label: kind).
+    pub const WORKQUEUE_BACKLOG: &str = "edgion_controller_workqueue_backlog";
+    /// Whether the current configuration center is ready to serve.
+    pub const SYNC_READY: &str = "edgion_controller_sync_ready";
     /// Last initial sync duration in seconds (with labels: kind)
     pub const INIT_SYNC_DURATION: &str = "edgion_controller_init_sync_duration_seconds_last";
     /// Number of active resource controllers
@@ -45,6 +51,45 @@ pub mod names {
     /// target label and would rename an exported one to `exported_job`,
     /// breaking any alert written against the documented name.
     pub const LEADER_JOB_ALIVE: &str = "edgion_controller_leader_job_alive";
+}
+
+struct WorkqueueGauges {
+    backlog: HashMap<&'static str, Gauge>,
+    ready: Gauge,
+}
+
+impl WorkqueueGauges {
+    fn new() -> Self {
+        Self {
+            backlog: HashMap::new(),
+            ready: fixed_gauge!(names::SYNC_READY),
+        }
+    }
+
+    fn sample(&mut self, registry: &ProcessorRegistry, ready: bool) {
+        self.ready.set(f64::from(ready));
+        for info in edgion_resources::resource::ALL_RESOURCE_INFOS {
+            let kind = info.kind.as_str();
+            if let Some(processor) = registry.get(kind) {
+                self.backlog
+                    .entry(kind)
+                    .or_insert_with(|| fixed_gauge!(names::WORKQUEUE_BACKLOG, "kind" => kind))
+                    .set(processor.workqueue().backlog() as f64);
+            } else if let Some(gauge) = self.backlog.get(kind) {
+                // Fixed series survive a registry reset or kind removal.
+                gauge.set(0.0);
+            }
+        }
+    }
+}
+
+pub(crate) fn sample_workqueue_metrics(conf_mgr: &ConfMgr) {
+    static GAUGES: LazyLock<parking_lot::Mutex<WorkqueueGauges>> =
+        LazyLock::new(|| parking_lot::Mutex::new(WorkqueueGauges::new()));
+    // Read live state only after taking the lock so older scrapes cannot
+    // overwrite samples from a newer controller run.
+    let mut gauges = GAUGES.lock();
+    gauges.sample(&conf_mgr.runtime().processor_registry, conf_mgr.is_ready());
 }
 
 /// Global controller metrics singleton

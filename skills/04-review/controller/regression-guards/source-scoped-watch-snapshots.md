@@ -74,10 +74,11 @@ UID/resourceVersion race are not solved here. Status-write recovery is limited
 to relevant events and successful source resync, with no time bound; see
 [the accepted retry policy](../../handler-requeue/intentional-design/status-write-no-retry-accepted.md).
 
-Queue backpressure is awaited without native-store locks. Cancelled partial
-delivery abandons the entire epoch. Bootstrap does not enqueue source items
-before its worker exists; this does not establish unlimited handler-generated
-requeue capacity. A non-yielding task has no bounded abort/join guarantee, and
+Source reconciliation releases native-store locks before queueing keys.
+Cancelled partial delivery abandons the entire epoch. Bootstrap replays source
+items directly, and handler-generated requeues can accumulate until its worker
+starts. See [workqueue progress](workqueue-producer-progress.md).
+A non-yielding task has no bounded abort/join guarantee, and
 runtime reuse must remain blocked while config-sync is unpublished.
 
 ## Verification and re-evaluation

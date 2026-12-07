@@ -73,7 +73,7 @@ before applying a decision to current code.
 - [`status_diff::conditions_equal` O(n²) Linear Scan on Bounded Condition Arrays is Not an Issue](review-evidence/status-diff-conditions-equal-on2-bounded.md)
 - [Watcher Vec Lazy Cleanup is Sufficient](review-evidence/watcher-vec-lazy-cleanup.md)
 - [Webhook response buffering: streaming-cap evidence](review-evidence/webhook-read-then-truncate-16kb-cap.md)
-- [Workqueue Delay Heap Without Explicit Size Cap is Not an Issue](review-evidence/workqueue-delay-heap-no-size-cap.md)
+- [Workqueue delay-heap retention](review-evidence/workqueue-delay-heap-no-size-cap.md)
 
 ## Superseded decisions
 

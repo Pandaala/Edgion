@@ -29,6 +29,7 @@ before applying a decision to current code.
 - [BackendTLSPolicy canonical API ingress](regression-guards/backend-tls-policy-canonical-api-ingress.md)
 - [Source-scoped watch snapshots and one-time bootstrap](regression-guards/source-scoped-watch-snapshots.md)
 - [Initialization completion starts only one worker](regression-guards/single-worker-initialization.md)
+- [Workqueue producers can enqueue while their own worker is busy](regression-guards/workqueue-producer-progress.md)
 - [Etcd resource keys are authoritative over content identity — FIXED](regression-guards/etcd-key-content-identity.md)
 - [Leader-Job Call Sites — FIXED (helpers), three hardening proposals REJECTED](regression-guards/leader-jobs-call-site-consolidation.md)
 - [Wedged Leader Never Restarts / Never Fails Over — FIXED (supervised loop + single startup deadline + deadman + gauge; ctrl-center-02)](regression-guards/liveness-probe-and-lifecycle-supervision.md)

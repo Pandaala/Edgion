@@ -48,8 +48,7 @@ unconditionally on every stop" are **not accepted**.
 **1. `JoinHandle` observation alone cannot detect a hang — it only detects a panic**
 
 A hung task neither completes nor errors, so polling `JoinHandle`s catches self-inflicted
-crashes but not a backpressure deadlock (e.g. a bounded-mpsc `send().await` into a full
-workqueue inside the caches-ready tail). The design therefore pairs two independent
+crashes but cannot wake a task waiting on an external operation. The design therefore pairs two independent
 detectors — `JoinSet` completion/panic observation *and* a loop-level startup deadline —
 and neither can be dropped: panics need the former, hangs need the latter. Normal watcher
 completion (every watcher sends its event before returning) is proven safe to ignore via
@@ -243,20 +242,18 @@ abort, descendant drain or automatic restart.
 
 Re-open this decision only if:
 
-- A post-ready progress-liveness feature is proposed. **Accepted limitation today: post-
-  ready stalls stay silent.** The startup deadline branch is disabled once `caches_ready`
-  is set, so a steady-state backpressure stall (e.g. a bounded-workqueue send from inside
-  a consumer) or a hung-but-not-dead controller task after readiness still wedges silently
-  with probes green — P1's scope is the startup wedge only, and a general progress-
-  liveness signal for the steady-state phase is a separate feature. Re-open once such a
-  feature is proposed.
+- A post-ready progress-liveness feature is proposed. The startup deadline branch is
+  disabled once `caches_ready` is set, so a hung controller task after readiness can
+  still leave probes green. The [workqueue backlog warning](workqueue-producer-progress.md)
+  requires sustained pressure and cannot detect every stalled worker.
 - Leadership fencing is added. **Accepted limitation today: the `is_leader` flag's
   inherent 2–10 s staleness window** (a lease-design property) is unchanged by this fix —
   a demoted replica can run leader jobs for up to that long before the epoch token catches
   up. A fencing token/epoch check at the data-plane boundary would change the "naive
   `is_leader()` recheck" rejection above.
-- The bounded workqueue's per-kind capacity (5000) changes, or the sizing guidance in
-  the config docs stops holding — `cache_ready_deadline_secs` is restart-bound (each
+- Measured LIST or startup processing time invalidates current deadline sizing.
+  The earlier 5000-key channel capacity was removed for `ctrl-proc-04`.
+  `cache_ready_deadline_secs` is restart-bound (each
   recovery iteration re-arms with the boot-time value), so an undersized deadline
   becomes a *permanent* crash loop, not a one-time failure.
 - A per-phase or progress-based startup deadline is proposed — it must not fire

@@ -526,7 +526,10 @@ use http::{header, StatusCode};
 /// `common::observe::metrics_api::metrics_handler` in the admin router
 /// by delegating to it first, then appending the resource-abnormal
 /// block when the snapshot is non-empty.
-pub(crate) async fn metrics_handler() -> Response {
+pub(crate) async fn metrics_handler(
+    axum::extract::State(conf_mgr): axum::extract::State<Arc<crate::conf_mgr::ConfMgr>>,
+) -> Response {
+    crate::conf_mgr::sync_runtime::metrics::sample_workqueue_metrics(&conf_mgr);
     crate::observe::unknown_fields_registry::sample_unknown_config_fields_metric();
     let base = edgion_common::observe::metrics_api::metrics_handler().await;
     let (parts, body) = base.into_parts();

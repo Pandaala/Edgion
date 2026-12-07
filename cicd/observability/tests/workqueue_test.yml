@@ -1,0 +1,47 @@
+rule_files:
+  - ../alerts/edgion-rules.yml
+evaluation_interval: 1m
+tests:
+  - name: workqueue backlog follows the ready leader of the same scrape target
+    interval: 1m
+    input_series:
+      - series: 'edgion_controller_workqueue_backlog{instance="a",job="controller",kind="HTTPRoute"}'
+        values: '1001x15 1000 1001x1 999'
+      - series: 'edgion_controller_workqueue_backlog{instance="a",job="controller",kind="Gateway"}'
+        values: '1000x19'
+      - series: 'edgion_controller_leader{instance="a",job="controller"}'
+        values: '1x10 0 1x7'
+      - series: 'edgion_controller_sync_ready{instance="a",job="controller"}'
+        values: '0x6 1x12'
+      # A different scrape target sharing the instance label cannot open the gate.
+      - series: 'edgion_controller_leader{instance="a",job="other"}'
+        values: '1x19'
+      - series: 'edgion_controller_sync_ready{instance="a",job="other"}'
+        values: '1x19'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: &firing
+          - exp_labels: {instance: a, job: controller, kind: HTTPRoute, severity: warning}
+            exp_annotations: {summary: "Controller a has over 1000 queued HTTPRoute keys"}
+      - eval_time: 11m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: *firing
+      - eval_time: 16m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: EdgionControllerWorkqueueBacklog
+        exp_alerts: []

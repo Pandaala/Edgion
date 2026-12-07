@@ -22,19 +22,16 @@ Source file: `edgion-controller/src/conf_mgr/sync_runtime/workqueue.rs`
 
 ### Workqueue Core Fields
 
-```text
-Workqueue
-├── name: String                          // queue name (used in logs and metrics)
-├── tx: mpsc::Sender<String>             // ready-queue sender (only the key flows through the channel)
-├── rx: Mutex<mpsc::Receiver<String>>    // ready-queue receiver (Mutex enforces single consumer)
-├── pending: Arc<DashMap<String, PendingEntry>> // key → (enqueue_time, merged chain); also the dedup set
-├── scheduled: Arc<DashSet<String>>       // set of keys in the delay queue (for dedup)
-├── delay_tx: mpsc::Sender<DelayedItem>   // delay-queue sender
-├── config: WorkqueueConfig               // configuration
-└── metrics: Arc<WorkqueueMetrics>        // metrics
-```
+Each kind owns two unbounded Tokio channels. The ready channel carries key
+notifications to the worker. The delay task receives scheduled items on the
+second channel and orders them in a min-heap by `ready_at`. Sending a
+notification completes synchronously, including when the producer is the only
+worker able to drain the ready channel.
 
-The ready queue uses `mpsc::channel` (bounded, capacity controlled by `config.capacity`). The delay queue receives delayed items through a separate `mpsc::channel` and uses a `BinaryHeap` (min-heap ordered by `ready_at`) in a background task to manage timers.
+One keyed table records ready and scheduled membership under a short lock. A key
+in both stages occupies one table entry. Promotion, admission and removal update
+membership before releasing the lock. Receiving, sleeping and running handlers
+occur outside that lock.
 
 ### WorkItem
 
@@ -50,14 +47,13 @@ pub struct WorkItem {
 paths pass the chain through queue APIs; there is no `WorkItem::with_chain` constructor.
 
 Only the `key` (a `String`) flows through the ready-queue channel. The `enqueue_time` and merged
-`trigger_chain` live in the `pending: DashMap<String, PendingEntry>`; `dequeue()` reconstructs the
+`trigger_chain` live in the ready entry; `dequeue()` reconstructs the
 `WorkItem` by pairing the dequeued key with its `PendingEntry`.
 
 ## WorkqueueConfig
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `capacity` | `usize` | 5000 | Bounded channel capacity |
 | `default_requeue_delay` | `Duration` | 100ms | Default delay for cross-resource requeue |
 | `max_trigger_cycles` | `usize` | 5 | Maximum number of times the same (kind, key) may appear in a trigger chain |
 | `max_trigger_depth` | `usize` | 20 | Maximum total depth of a trigger chain (safety net) |
@@ -66,7 +62,7 @@ Only the `key` (a `String`) flows through the ready-queue channel. The `enqueue_
 
 ## Dedup Mechanism
 
-**The two sets dedup independently and do not observe each other**:
+The two stages deduplicate independently:
 
 - `enqueue()` checks only `pending`:
 
@@ -86,12 +82,12 @@ enqueue_after("ns/my-route", 100ms, chain):
     └─ no  → insert into scheduled → send to delay heap → return true
 ```
 
-Therefore, the same key can simultaneously exist in both `pending` and `scheduled`. When a delayed item expires and the key is already pending, `promote_delayed_item` merges in the deeper TriggerChain so cycle history is not lost; it does not silently discard that causality information.
+The same key can have both a ready entry and a scheduled notification. When
+the delay expires, `ReadyQueue::publish` retains one ready entry with the
+deeper trigger chain so cycle detection sees the cascade history.
 
-This design is deliberate: processing is idempotent, so processing once more does not affect correctness; forcing cross-set mutual exclusion would only increase lock contention and false skips.
-
-High-water logging uses hysteresis: crossing 80% emits the enter warning once,
-and falling to 70% emits recovery and rearms the latch.
+If the worker consumes a ready notification before the delay expires, the later
+promotion schedules a fresh reconciliation with its trigger chain.
 
 ## Dirty Requeue Pattern
 
@@ -203,16 +199,17 @@ This design ensures that:
 - During the init phase, the full data set is processed in order without intermediate states caused by concurrency
 - During the runtime phase, the Workqueue decouples event reception from processing, supporting dedup and delayed (coalesced) requeue
 
-## Metrics (WorkqueueMetrics)
+## Backlog monitoring
 
-| Metric | Type | Description |
-|--------|------|-------------|
-| `adds_total` | AtomicU64 | Total number of enqueue operations |
-| `depth` | AtomicU64 | Current queue depth |
-| `delayed_total` | AtomicU64 | Total number of delayed enqueues |
-| `high_water_depth` | AtomicBool | Edge-trigger latch: true while depth is at/above the high-water mark (one log line per crossing) |
+`len()` and `is_empty()` refer to the ready queue. `backlog()` counts distinct
+keys in either stage, including far-future scheduled items. A key being processed
+counts only if new work for that key is queued. Memory depends on the distinct
+outstanding work and its key and trigger-chain sizes.
 
-All metrics use `Ordering::Relaxed` atomic operations — fine for monitoring but not strictly consistent.
+Prometheus samples the backlog even during bootstrap. The default warning
+requires more than 1000 keys of one kind on a ready leader for two continuous
+minutes of evaluation. The threshold has no effect on admission. See the
+[metrics inventory](../../../docs/en/ops-guide/observability/metrics-inventory.md).
 
 ## Key Source Files
 

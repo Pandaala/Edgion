@@ -391,8 +391,10 @@ pub fn create_probe_router(state: Arc<AdminState>) -> Router {
 
 /// Dedicated Prometheus metrics router. Mounts the Controller-specific handler
 /// (`status_metrics::metrics_handler`) so the `resource_abnormal` block is preserved.
-pub fn create_metrics_router() -> Router {
-    Router::new().route("/metrics", get(crate::observe::status_metrics::metrics_handler))
+pub fn create_metrics_router(conf_mgr: Arc<ConfMgr>) -> Router {
+    Router::new()
+        .route("/metrics", get(crate::observe::status_metrics::metrics_handler))
+        .with_state(conf_mgr)
 }
 
 /// Create the admin API router with unified K8s-style endpoints

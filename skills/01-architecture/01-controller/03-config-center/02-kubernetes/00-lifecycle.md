@@ -87,14 +87,13 @@ Once every source has committed once, source polling pauses. The complete
 committed union is replayed serially through the existing initialization hooks,
 completion runs once, and one worker starts. A source already doing another
 LIST contributes its previous committed snapshot to this barrier. Incremental
-events received while other sources initialize update raw state without filling
-the bounded queue before its worker exists.
+events received while other sources initialize update raw state for that replay.
 
 Runtime relists commit first, then enqueue all old and current source keys via
 `on_event_key`. Missing objects reconcile as deletes; unchanged objects can
 recover a failed status write. The worker handles eligibility loss by deleting
 the previous processed object while retaining the replacement raw object.
-Store locks never span queue awaits. Cancellation during partial key delivery
+Store locks are released before queuing work. Cancellation during partial key delivery
 abandons the entire epoch; it never resumes that partially delivered queue.
 
 Namespace metadata remains a separate source with no business workqueue. Its
@@ -350,9 +349,9 @@ start a large or slow cluster (ctrl-center-02).
   with the **boot-time** value. Changing this field requires a process restart.
   See [`skills/02-features/02-config/00-controller-config.md`](../../../../02-features/02-config/00-controller-config.md)
   for the operator-facing field reference.
-- **Sizing rule of thumb**: raise the deadline when a single resource kind's count approaches the per-kind
-  workqueue capacity (5000) — the revalidation tail drains that queue at apiserver status-write rates, and
-  because every deadline restart runs `runtime.reset()` and replays from scratch, a too-small deadline is a
+- **Sizing rule of thumb**: size the deadline for measured LIST, initial processing and revalidation
+  times at the cluster's resource counts and apiserver latency. Because every deadline restart runs
+  `runtime.reset()` and replays from scratch, a too-small deadline is a
   *permanent* crash loop. A stable run is measured from `CachesReady`, not from iteration start, so a
   deadline >= `STABLE_RUN_DURATION` (300 s) cannot turn each startup expiry into a budget reset and
   disable give-up.
@@ -364,11 +363,10 @@ start a large or slow cluster (ctrl-center-02).
 
 ### Resource-epoch cancellation and descendant ownership
 
-A larger startup deadline helps finite slow processing; it cannot resolve a
-capacity deadlock caused by handler-generated requeues before a worker exists.
-The source-bootstrap path avoids filling ingress, but does not change the
-existing delayed-queue capacity boundary. See the source-snapshot verification
-record for the synthetic saturation/cancellation test and its limits.
+Bootstrap hooks can schedule dependent keys before a worker exists. Workqueue
+notifications have no capacity wait. The worker drains queued keys after
+initialization completes. The [workqueue guide](../../04-workqueue.md)
+describes how Prometheus excludes initialization from backlog alerting.
 
 Each watcher-set generation (one per outer-loop iteration) gets its own `CancellationToken`
 (`WatcherSet::new(CancellationToken::new())`); it covers the caches task,
@@ -463,11 +461,10 @@ the `.await`, and tokio silently swallows a panic at a task boundary otherwise.
 
 ### Known limitations (accepted)
 
-- **Post-ready stalls stay silent.** The deadline branch is disabled once `caches_ready` is set
-  (`deadline_armed = !caches_ready`), so a steady-state backpressure stall after readiness (e.g. a
-  workqueue-full requeue loop) or a hung-but-not-dead controller task is not caught by this mechanism. This
-  design's scope is the *startup* wedge; a general post-ready progress-liveness signal is a separate,
-  unbuilt feature.
+- **Startup supervision ends at readiness.** The deadline branch is disabled once `caches_ready` is
+  set (`deadline_armed = !caches_ready`). A hung task can therefore leave probes green. The queue
+  backlog warning covers sustained pressure, and a stalled worker with little pending work can
+  remain below the threshold.
 - **Leadership fencing.** The `is_leader` flag's 2–10 s staleness window (a lease-design property, not a bug)
   remains: a demoted replica can keep running leader jobs for up to that long. Out of scope for this design.
 

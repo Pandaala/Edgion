@@ -265,8 +265,9 @@ impl EdgionControllerCli {
         // Dedicated metrics listener (Prometheus scrape) — own socket, no auth.
         {
             let mut metrics_signal = shutdown_handle.signal();
+            let metrics_conf_mgr = conf_mgr.clone();
             tokio::spawn(async move {
-                let app = crate::api::create_metrics_router();
+                let app = crate::api::create_metrics_router(metrics_conf_mgr);
                 match tokio::net::TcpListener::bind(metrics_addr).await {
                     Ok(listener) => {
                         let _ = axum::serve(listener, app)
