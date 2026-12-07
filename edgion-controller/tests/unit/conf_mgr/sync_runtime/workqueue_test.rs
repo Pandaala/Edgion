@@ -223,6 +223,34 @@ async fn test_delay_fire_collision_preserves_chain() {
 }
 
 #[tokio::test]
+async fn cancelling_admission_at_a_budget_yield_leaves_no_queued_key() {
+    let queue = Workqueue::with_defaults("HTTPRoute");
+    tokio::spawn(async move {
+        while tokio::task::coop::has_budget_remaining() {
+            tokio::task::consume_budget().await;
+        }
+        assert!(futures::poll!(Box::pin(queue.enqueue("ready".into()))).is_pending());
+        assert!(futures::poll!(Box::pin(queue.enqueue_after(
+            "delayed".into(),
+            Duration::ZERO,
+            TriggerChain::new()
+        )))
+        .is_pending());
+        assert_eq!(queue.backlog(), 0);
+        assert!(queue.is_empty());
+        assert!(queue.enqueue("ready".into()).await);
+        assert!(
+            queue
+                .enqueue_after("delayed".into(), Duration::ZERO, TriggerChain::new())
+                .await
+        );
+        assert_eq!(queue.backlog(), 2);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn producers_make_progress_before_the_worker_can_drain() {
     let queue = Workqueue::with_defaults("HTTPRoute");
     const COUNT: usize = 5100;

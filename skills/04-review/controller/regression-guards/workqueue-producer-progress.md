@@ -21,6 +21,11 @@ promote delayed membership and merge the deeper trigger chain into an
 existing ready entry. Clear ready membership at dequeue to allow dirty
 requeue while a handler is running.
 
+Bulk admission and due-item promotion charge Tokio's cooperative budget before
+mutating queue state. The large-relist cancellation test observes a poll that
+published only part of a relist and cancels the epoch before the next poll.
+Its forced-abort case verifies full delivery with a blocked consumer.
+
 Count the union of ready and scheduled keys for operational backlog. A
 ready-only count hides delays, while adding the two stage depths counts
 overlapping keys twice. The default warning requires a ready leader and more

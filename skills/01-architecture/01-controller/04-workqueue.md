@@ -203,8 +203,10 @@ This design ensures that:
 
 `len()` and `is_empty()` refer to the ready queue. `backlog()` counts distinct
 keys in either stage, including far-future scheduled items. A key being processed
-counts only if new work for that key is queued. Memory depends on the distinct
-outstanding work and its key and trigger-chain sizes.
+counts only if new work for that key is queued. Each map bucket reserves space
+for the optional ready entry, including its inline trigger-chain storage.
+Draining work releases key and chain payloads, while the key map and delay
+heap retain capacity for reuse after a burst.
 
 Prometheus samples the backlog even during bootstrap. The default warning
 requires more than 1000 keys of one kind on a ready leader for two continuous

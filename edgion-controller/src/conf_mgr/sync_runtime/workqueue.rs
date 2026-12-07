@@ -331,6 +331,7 @@ impl Workqueue {
                     _ = sleep(delay) => {
                         let now = Instant::now();
                         while heap.peek().is_some_and(|item| item.ready_at <= now) {
+                            tokio::task::consume_budget().await;
                             let item = heap.pop().expect("heap contained a due item");
                             ready.publish(item.key, Some(item.chain));
                         }
@@ -350,11 +351,14 @@ impl Workqueue {
 
     /// Enqueue immediately, including updates to an item currently processing.
     pub async fn enqueue(&self, key: String) -> bool {
+        // Let bulk producers yield before mutating membership or publishing.
+        tokio::task::consume_budget().await;
         self.ready.publish(key, None)
     }
 
     /// Schedule at most one outstanding timer for this key.
     pub async fn enqueue_after(&self, key: String, delay: Duration, chain: TriggerChain) -> bool {
+        tokio::task::consume_budget().await;
         let mut keys = self.ready.keys.lock();
         let entry = keys.entry(key.clone()).or_default();
         if entry.scheduled {

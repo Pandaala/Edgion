@@ -804,7 +804,18 @@ async fn cancellation_and_forced_abort_drain_a_blocked_worker_with_a_large_relis
     for forced_abort in [false, true] {
         let (controller, processor, handler, cancel, tracker) = setup();
         let (tx, stream) = channel();
-        let task = tracker.spawn(controller.run_sources(vec![(WatchScope::AllNamespaces, stream)]));
+        let mut run = Box::pin(controller.run_sources(vec![(WatchScope::AllNamespaces, stream)]));
+        let queue = processor.workqueue();
+        let epoch = cancel.clone();
+        let task = tracker.spawn(std::future::poll_fn(move |cx| {
+            let result = std::future::Future::poll(run.as_mut(), cx);
+            // Observe the controller exactly when its poll returns. The worker
+            // is blocked, so intermediate depth proves partial relist delivery.
+            if !forced_abort && (2..5101).contains(&queue.len()) {
+                epoch.cancel();
+            }
+            result
+        }));
         send(&tx, vec![Event::Init, Event::InitDone]).await;
         eventually(|| handler.completed.load(Ordering::SeqCst) == 1).await;
         let mut blocked = object("a", "blocked");
@@ -818,16 +829,21 @@ async fn cancellation_and_forced_abort_drain_a_blocked_worker_with_a_large_relis
                 .unwrap();
         }
         tx.send(Ok(Event::InitDone)).await.unwrap();
-        // All 5100 relisted keys plus the removed "a/blocked" must reach the
-        // queue while the sole worker is still waiting inside the handler.
-        eventually(|| processor.workqueue().len() == 5101).await;
-        assert_eq!(processor.raw_keys().len(), 5100);
         if forced_abort {
+            // All 5100 relisted keys plus the removed "a/blocked" can be
+            // published even while the only consumer is inside a handler.
+            eventually(|| processor.workqueue().len() == 5101).await;
+            assert_eq!(processor.raw_keys().len(), 5100);
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
         } else {
-            cancel.cancel();
-            task.await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .expect("the relist should yield to epoch cancellation before delivery completes")
+                .unwrap()
+                .unwrap();
+            assert!(cancel.is_cancelled());
+            assert!((2..5101).contains(&processor.workqueue().len()));
         }
         tracker.close();
         tokio::time::timeout(Duration::from_secs(5), tracker.wait())

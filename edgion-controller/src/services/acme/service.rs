@@ -211,7 +211,7 @@ pub fn stop_acme_service() {
 }
 
 /// Startup scan: enumerate EdgionAcme resources in the configured namespaces and
-/// trigger a `ResourceChanged` event for each one.
+/// enqueue a `StartupCheck` command for each one.
 ///
 /// This ensures that:
 /// - `Ready` certs get their renewal timers re-established
@@ -300,18 +300,10 @@ fn current_generation() -> u64 {
 
 /// Notify the ACME service that a resource has changed.
 ///
-/// Called from `EdgionAcmeHandler::after_publish()`, from the startup
-/// scan, and from the Admin API trigger endpoint.
-///
-/// Uses async `send().await` to apply back-pressure instead of dropping the
-/// event when the ACME command channel is full.
-/// A dropped `ResourceChanged` would mean the resource is never re-checked
-/// (no issuance, no renewal-timer re-establishment) until the next event,
-/// silently risking certificate expiry. `get_sender()` releases the global
-/// lock before this await (it returns a cloned `Sender`), so no sync lock is
-/// held across the suspension point. The worker drains fast (one K8s `get`
-/// plus a `tokio::spawn` per command), so awaiting here cannot stall the
-/// caller for long.
+/// Called by the EdgionAcme handler after a relevant publication or on delete.
+/// If the bounded ACME command channel is full, the handler waits for capacity
+/// to preserve the notification. The send has no deadline. `get_sender()`
+/// releases the service lock before the wait.
 ///
 /// Returns `true` if the command was enqueued, `false` if the ACME service is
 /// not running (no sender) or the channel was closed.

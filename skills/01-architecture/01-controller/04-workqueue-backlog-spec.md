@@ -18,8 +18,14 @@ scheduled flag and creates a ready entry or merges the deeper chain into the
 existing entry. Dequeue clears ready membership before processing. Retain a
 key until both stages have released it. A failed send rolls back only its own
 stage. Keep locks out of timer waits, receive waits and reconciliation.
+Charge Tokio's cooperative task budget before admission and before each
+due-item promotion. A batch can then yield to other tasks or epoch cancellation
+without suspending a partially published notification.
 
-Queue memory scales with the number of distinct outstanding keys. No configured
+Live payloads depend on the distinct outstanding keys and their trigger chains.
+Each occupied hash bucket reserves space for a ready entry even when the key
+is only scheduled. The key map and delay heap retain their allocated capacity
+after a burst, including when backlog reaches zero. No configured
 threshold drops keys, blocks producers or evicts work. The threshold belongs
 to the alert rule. Keep existing trigger-depth and cycle limits.
 
