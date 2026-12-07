@@ -121,7 +121,7 @@ Re-evaluate if:
 - `tasks/review-envoy/listener-01-no-runtime-port-add.md` (closed 2026-05-30, 📝 documented limitation)
 - `gateway-api-v16-dynamic-stream-listeners`: implementation declined on
   2026-10-07; accepted unsupported feature, with no production fix.
-- `edgion-gateway/src/runtime/handler.rs` (`partial_update`, `rebuild_listener_gateway_infos` site)
+- `edgion-gateway/src/runtime/handler.rs` (`partial_update`, `rebuild_listener_routes` site)
 - `edgion-gateway/src/cli/pingora.rs` (`create_and_configure_server`, `run_server`/`Server::run`)
 - `edgion-gateway/src/runtime/server/listener_builder.rs`
 - `skills/01-architecture/02-gateway/01-startup-shutdown.md`

@@ -36,7 +36,7 @@ fn admit_redirect_gateway(hostname: Option<&str>) {
         "metadata": {"name": "redirect", "namespace": "test"},
         "spec": {"gatewayClassName": "shared", "listeners": [{"name": "http", "port": 8080, "protocol": "HTTP", "hostname": hostname}]}
     })).unwrap();
-    crate::runtime::store::listener_gateway_info::rebuild_listener_gateway_infos(&[gateway]);
+    crate::runtime::store::get_listener_gateway_info_store().rebuild(&[gateway]);
 }
 
 fn test_access_logger() -> Arc<AccessLogger> {
@@ -512,7 +512,7 @@ async fn redirect_rejected_or_unowned_hostname_returns_wire_404() {
 
     for clear_owner in [false, true] {
         if clear_owner {
-            crate::runtime::store::listener_gateway_info::rebuild_listener_gateway_infos(&[]);
+            crate::runtime::store::get_listener_gateway_info_store().rebuild(&[]);
         }
         let host = if clear_owner {
             "allowed.example.com"

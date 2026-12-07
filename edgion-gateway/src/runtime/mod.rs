@@ -17,6 +17,4 @@ pub use server::{
     end_response_grpc_unavailable, end_response_grpc_unimplemented, terminate_with_fallback, GatewayBase,
     ServerHeaderOpts,
 };
-pub use store::{
-    get_global_gateway_store, get_listener_gateway_info_store, rebuild_listener_gateway_infos, GatewayInfoIndex,
-};
+pub use store::{get_global_gateway_store, get_listener_gateway_info_store, GatewayInfoIndex};

@@ -20,7 +20,7 @@ helpers:
 - `pub(crate) fn rebuild_affected_l4_listener_managers<R, M>(...)`
 
 in `edgion-gateway/src/routes/l4_rebuild.rs`. The per-family `routes_mgr.rs`
-methods are 13-line wrappers that fetch `pgis.all_listener_keys()` and
+methods take one listener inventory snapshot and
 delegate, passing closures for `resolved_listeners_for_route`,
 `get_or_create_listener_manager`, and `manager.rebuild`.
 
@@ -50,7 +50,7 @@ convention.
    reintroduces F-007.
 
 4. **PGIS access stays in wrappers, not in the helper**: each wrapper fetches
-   `pgis.all_listener_keys()` once and passes it in as
+   its family-specific manager keys once and passes it in as
    `active_listener_keys: Vec<ListenerKey>`. This is the seam that lets unit
    tests inject a synthetic active set without mutating the global
    `ListenerGatewayInfoStore` singleton (see the regression tests
@@ -63,10 +63,24 @@ convention.
    alone does not retire the route table. Both the full-rebuild stale sweep and
    the partial-update orphan sweep must use the `Arc` returned by
    `by_listener.remove`, publish the empty table through `rebuild_one`, and only
-   then drop it. The directly affected empty-bucket path already rebuilds the
-   manager before removing it and must keep that order. TCP tests exercise the
+   then drop it. The partial rebuild collects referenced keys while bucketing routes and
+   retires empty inactive managers in its orphan sweep. TCP tests exercise the
    generic L4 helper with a genuinely non-empty retained handle; HTTP and gRPC
    have matching family-specific tests.
+
+For `gw-core3-01` follow-up `01-retain-bound-route-managers`, removing the
+last route during PROXY policy isolation must publish an empty table to the
+original TCP or TLS manager. Each family retains an existing manager only for
+isolated keys of its own protocol. Restoring the original policy and adding a route must
+update that same handle. The extra keys confer no routing eligibility and do
+not pre-create a manager for a skipped socket. Frozen-only overlap keys with
+no current declaration do not qualify. Gateway publication compares both
+eligible and isolated key sets so deleting an already isolated declaration
+still triggers reclamation. The policy lifecycle TCP wire case passed: new
+connections through the original port reached the replacement backend, identified
+by its echo response, after the last route was withdrawn and trust restored.
+The route-manager unit suite passed, including termination and passthrough SNI
+selection through the original TLS manager after full and incremental rebuilds.
 
 These invariants establish clearing, not Gateway delete/recreate recovery on a
 retained proxy. PGIS is a logical-owner inventory; it does not prove a socket has

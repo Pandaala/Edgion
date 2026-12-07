@@ -39,7 +39,7 @@ map; Admin API diagnostics read its count.
 `ListenerGatewayInfoStore` manages an aggregated Gateway info view for each Listener, indexed by `ListenerKey` (formatted as `"{addr}/{protocol}"`):
 
 - `get_listener_gateway_info_store()` — get the global instance.
-- `rebuild_listener_gateway_infos()` — rebuild the Listener-Gateway mapping.
+- `GatewayHandler::rebuild_listener_routes` publishes listener eligibility together with the observed PROXY isolation keys before rebuilding route tables.
 - Provides `GatewayInfo` (containing the aggregated runtime info of the Gateway).
 
 ## ArcSwap lock-free read pattern

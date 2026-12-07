@@ -199,7 +199,7 @@ full_set (independent gRPC watch streams, non-deterministic order). To handle th
 
 When the listener-key set changes, `GatewayHandler::full_set()` and
 `partial_update()` call `rebuild_all_listener_managers()` for HTTP, gRPC, TCP,
-TLS, and UDP after `rebuild_listener_gateway_infos()`.
+TLS, and UDP after the listener inventory is published by `GatewayHandler::rebuild_listener_routes`.
 
 This ensures routes cached before Gateways arrived are redistributed to the
 correct per-listener managers once `ListenerGatewayInfoStore` is populated. For

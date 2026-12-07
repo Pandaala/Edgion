@@ -206,3 +206,121 @@ fn test_rebuild_affected_orphan_sweep() {
     assert!(!managers.by_listener.contains_key(&orphan_key));
     assert!(managers.by_listener.contains_key(&affected_key));
 }
+
+#[test]
+fn bound_tls_manager_recovers_after_proxy_policy_isolation() {
+    use crate::runtime::server::proxy_protocol_policy::{ProxyProtocolPolicyRuntime, SnapshotDisposition};
+    use edgion_resources::Gateway;
+    use serde_json::json;
+
+    for (tls, full_withdrawal) in [
+        (
+            json!({"mode": "Terminate", "certificateRefs": [{"name": "gateway-cert"}]}),
+            true,
+        ),
+        (json!({"mode": "Passthrough"}), false),
+    ] {
+        let gateway: Gateway = crate::test_current_status::from_value(json!({
+            "metadata": {"namespace": "default", "name": "test-gateway", "uid": "original"},
+            "spec": {
+                "gatewayClassName": "edgion",
+                "listeners": [{"name": "tls", "port": 8443, "protocol": "TLS", "tls": tls}],
+                "resolvedInboundProxyProtocol": {
+                    "state": "ready", "listenerNames": ["tls"], "policy": {"mode": "required"}, "source": "resourceRef"
+                }
+            }
+        }))
+        .unwrap();
+        let mut isolated = gateway.clone();
+        isolated.spec.current_status = Some(
+            serde_json::from_value(json!({"listeners": [{
+                "name": "tls", "supportedKinds": [], "attachedRoutes": 0,
+                "conditions": [{"type": "Programmed", "status": "False", "reason": "InvalidListener",
+                    "message": "Listener configuration is invalid", "lastTransitionTime": "2026-09-21T00:00:00Z"}]
+            }]}))
+            .unwrap(),
+        );
+        isolated.spec.resolved_inbound_proxy_protocol = serde_json::from_value(json!({
+            "state": "invalid", "code": "referenceNotFound", "listenerNames": ["tls"]
+        }))
+        .unwrap();
+
+        let store = ListenerGatewayInfoStore::new();
+        let managers = GlobalTlsRouteManagers::new();
+        let key = make_listener_key(8443, "TLS");
+        let affected = HashSet::from([key.clone()]);
+        let policy = ProxyProtocolPolicyRuntime::new();
+        let publish = |gateway: &Gateway| {
+            assert!(matches!(
+                policy.observe_snapshot([gateway]),
+                SnapshotDisposition::Publish
+            ));
+            store.rebuild_with_isolation(std::slice::from_ref(gateway), policy.isolated_stream_keys())
+        };
+        let _guard = managers.lock_rebuild();
+        let sni = "test.example.com";
+
+        // A skipped startup listener has no manager to preserve.
+        publish(&isolated);
+        managers.rebuild_all_listener_managers_locked(&store);
+        assert!(!managers.by_listener.contains_key(&key));
+
+        publish(&gateway);
+        policy.preflight_and_freeze([&gateway]).unwrap();
+        let bound = managers.get_or_create_listener_manager(&key);
+        managers.insert_route(test_unit("default", "old", key.clone()));
+        managers.rebuild_all_listener_managers_locked(&store);
+        assert!(bound
+            .load_route_table()
+            .select_route(sni, &store.get_index(&key))
+            .is_some());
+
+        publish(&isolated);
+        assert!(store.get(&key).is_empty());
+        assert!(store.stream_route_manager_keys("TCP", |_| true).is_empty());
+        managers.remove_route("default/old");
+        // Exercise a full relist as the first withdrawal on one mode, and a route delta on the other.
+        if full_withdrawal {
+            managers.rebuild_all_listener_managers_locked(&store);
+        } else {
+            managers.rebuild_affected_with_store(&affected, &store);
+        }
+        assert!(bound.load_route_table().match_route(sni).is_none());
+        // An unrelated delta must not orphan the isolated manager either.
+        managers.rebuild_affected_with_store(&HashSet::from([make_listener_key(9443, "TLS")]), &store);
+
+        publish(&gateway);
+        let replacement = test_unit("default", "new", key.clone());
+        managers.insert_route(replacement.clone());
+        managers.rebuild_affected_with_store(&affected, &store);
+        let (selected, _) = bound
+            .load_route_table()
+            .select_route(sni, &store.get_index(&key))
+            .unwrap();
+        assert!(Arc::ptr_eq(&selected, &replacement));
+
+        // Deleting an already-isolated Gateway changes only its retention inventory.
+        publish(&isolated);
+        managers.remove_route("default/new");
+        managers.rebuild_all_listener_managers_locked(&store);
+        // An overlapping blocked socket can still name the deleted key in the policy snapshot.
+        let mut overlapping = isolated;
+        overlapping.metadata.name = Some("other-gateway".into());
+        let listener = &mut overlapping.spec.listeners.as_mut().unwrap()[0];
+        listener.protocol = "TCP".into();
+        listener.tls = None;
+        let tcp_key = make_listener_key(8443, "TCP");
+        managers.get_or_create_listener_manager(&tcp_key);
+        assert_eq!(publish(&overlapping), (false, true));
+        assert!(policy.isolated_stream_keys().contains(&key));
+        assert_eq!(store.stream_route_manager_keys("TCP", |_| true), vec![tcp_key.clone()]);
+        managers.rebuild_all_listener_managers_locked(&store);
+        assert!(!managers.by_listener.contains_key(&key));
+        assert!(!managers.by_listener.contains_key(&tcp_key));
+        let mut recreated = gateway;
+        recreated.metadata.uid = Some("recreated".into());
+        publish(&recreated);
+        managers.rebuild_all_listener_managers_locked(&store);
+        assert!(!Arc::ptr_eq(&bound, &managers.get_or_create_listener_manager(&key)));
+    }
+}

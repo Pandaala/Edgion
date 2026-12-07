@@ -131,28 +131,27 @@ pub(crate) fn rebuild_affected_l4_listener_managers<R, M>(
         listener_buckets.insert(key.clone(), HashMap::new());
     }
 
+    let mut route_referenced = HashSet::new();
     for entry in route_cache.iter() {
         let route_listeners = get_listeners(entry.value());
         for key in route_listeners {
             if let Some(bucket) = listener_buckets.get_mut(&key) {
                 bucket.insert(entry.key().clone(), entry.value().clone());
             }
+            route_referenced.insert(key);
         }
     }
 
     let active_listeners: HashSet<ListenerKey> = active_listener_keys.into_iter().collect();
     let mut removed_stale = 0usize;
     for (key, routes) in &listener_buckets {
-        let manager = get_or_create(key);
-        rebuild_one(&manager, routes);
-        if routes.is_empty() && !active_listeners.contains(key) && by_listener.remove(key).is_some() {
-            removed_stale += 1;
+        if !routes.is_empty() || active_listeners.contains(key) {
+            rebuild_one(&get_or_create(key), routes);
         }
     }
 
     // Orphan-sweep over by_listener entries that are not referenced by any
     // current route and are no longer active in PGIS.
-    let route_referenced: HashSet<ListenerKey> = route_cache.iter().flat_map(|e| get_listeners(e.value())).collect();
     let orphans: Vec<ListenerKey> = by_listener
         .iter()
         .filter(|e| !route_referenced.contains(e.key()) && !active_listeners.contains(e.key()))

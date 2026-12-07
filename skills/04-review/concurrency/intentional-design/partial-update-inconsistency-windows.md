@@ -1,6 +1,6 @@
 ---
 name: partial-update-inconsistency-windows
-description: Use when reviewing `gateway/runtime/handler.rs::full_set` / `partial_update` "rebuild_gateway_tls_matcher and rebuild_listener_gateway_infos are not committed atomically — a concurrent TLS handshake can observe a cross-store epoch mismatch" findings. The cross-store window is an accepted tradeoff. For the intra-store flat/index pair, see `listener-gateway-info-dual-arcswap-merged-snapshot`.
+description: Use when reviewing `gateway/runtime/handler.rs::full_set` / `partial_update` "TLS matcher and listener inventory updates are not committed atomically — a concurrent TLS handshake can observe a cross-store epoch mismatch" findings. The cross-store window is an accepted tradeoff. For the intra-store flat/index pair, see `listener-gateway-info-dual-arcswap-merged-snapshot`.
 knowledge_type: intentional-design
 ---
 
@@ -18,11 +18,11 @@ globals **sequentially**, not atomically:
 
 1. `rebuild_gateway_tls_matcher(&gateways)` — single `ArcSwapOption::store` on
    `runtime::matching::tls::GATEWAY_TLS_MATCHER`.
-2. `rebuild_listener_gateway_infos(&gateways)` — single `ArcSwap::store` on
+2. `ListenerGatewayInfoStore::rebuild_with_isolation` — single `ArcSwap::swap` on
    `runtime::store::listener_gateway_info::ListenerGatewayInfoStore` (atomic
    internally — see F013).
 
-Between the two `store()` calls there is a microsecond-scale window in which
+Between the two publications there is a microsecond-scale window in which
 a concurrent TLS handshake or request observes the new TLS-matcher epoch
 paired with the previous listener-info epoch (or, on the very next request,
 the reverse). This stays as-is.
@@ -113,7 +113,7 @@ and only the two rebuilds discussed above can race.
 
 > The cross-store rebuild ordering in `GatewayHandler::full_set` /
 > `partial_update` (`rebuild_gateway_tls_matcher` followed by
-> `rebuild_listener_gateway_infos`) is an accepted tradeoff — see
+> `rebuild_listener_routes`) is an accepted tradeoff — see
 > `skills/04-review/concurrency/intentional-design/partial-update-inconsistency-windows.md`.
 > The intra-`ListenerGatewayInfoStore` window between `flat_data` and
 > `index_data` no longer exists; the store now publishes a single

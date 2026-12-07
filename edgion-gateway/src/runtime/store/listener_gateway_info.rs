@@ -271,6 +271,7 @@ pub struct ListenerEntry {
 /// maps can `load()` once and access both fields from the resulting Arc,
 /// guaranteed to belong to the same epoch.
 struct ListenerGatewayInfoSnapshot {
+    isolated_stream_keys: HashSet<ListenerKey>,
     flat: HashMap<ListenerKey, Arc<[Arc<GatewayInfo>]>>,
     index: HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
 }
@@ -278,6 +279,7 @@ struct ListenerGatewayInfoSnapshot {
 impl ListenerGatewayInfoSnapshot {
     fn empty() -> Self {
         Self {
+            isolated_stream_keys: HashSet::new(),
             flat: HashMap::new(),
             index: HashMap::new(),
         }
@@ -417,16 +419,40 @@ impl ListenerGatewayInfoStore {
         snap.flat.keys().cloned().collect()
     }
 
-    /// Rebuild the store from the full list of Gateway resources.
-    ///
-    /// Iterates all Gateways and their Listeners, skipping conflicted ones,
-    /// and builds both the flat port → Vec<Arc<GatewayInfo>> mapping and the
-    /// per-port GatewayInfoIndex for O(1) route matching lookups.
-    pub fn rebuild(&self, gateways: &[Gateway]) {
+    /// Isolated declarations preserve existing stream managers without creating new ones.
+    pub(crate) fn stream_route_manager_keys(
+        &self,
+        protocol: &str,
+        exists: impl Fn(&ListenerKey) -> bool,
+    ) -> Vec<ListenerKey> {
+        let snap = self.snapshot.load();
+        snap.flat
+            .keys()
+            .chain(
+                snap.isolated_stream_keys
+                    .iter()
+                    .filter(|key| key.protocol() == protocol && exists(key)),
+            )
+            .cloned()
+            .collect()
+    }
+
+    /// Publish eligible and isolated keys together and report which sets changed.
+    pub(crate) fn rebuild_with_isolation(&self, gateways: &[Gateway], blocked: HashSet<ListenerKey>) -> (bool, bool) {
+        let mut isolated_stream_keys = HashSet::new();
         let mut port_map: HashMap<ListenerKey, Vec<Arc<GatewayInfo>>> = HashMap::new();
         let mut index_map: HashMap<ListenerKey, GatewayInfoIndex> = HashMap::new();
 
         for gateway in gateways {
+            // The admission snapshot can also block a frozen socket whose declaration was deleted.
+            if !blocked.is_empty() {
+                for listener in gateway.spec.listeners.iter().flatten() {
+                    let key = ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol);
+                    if blocked.contains(&key) {
+                        isolated_stream_keys.insert(key);
+                    }
+                }
+            }
             for (key, entry) in gateway_listener_entries(gateway) {
                 port_map.entry(key.clone()).or_default().push(Arc::clone(&entry.info));
                 let gateway_key = entry.info.gateway_key().to_owned();
@@ -452,10 +478,15 @@ impl ListenerGatewayInfoStore {
 
         // Single atomic swap: both `flat` and `index` become visible together,
         // so one snapshot load sees an epoch-consistent pair.
-        self.snapshot.store(Arc::new(ListenerGatewayInfoSnapshot {
+        isolated_stream_keys.retain(|key| !flat_arc_map.contains_key(key));
+        let next = Arc::new(ListenerGatewayInfoSnapshot {
+            isolated_stream_keys,
             flat: flat_arc_map,
             index: index_arc_map,
-        }));
+        });
+        let previous = self.snapshot.swap(Arc::clone(&next));
+        let eligible_changed =
+            previous.flat.len() != next.flat.len() || previous.flat.keys().any(|key| !next.flat.contains_key(key));
 
         tracing::info!(
             component = "listener_gateway_info_store",
@@ -463,6 +494,10 @@ impl ListenerGatewayInfoStore {
             gateway_listener_entries = total_entries,
             "Rebuilt listener GatewayInfo store"
         );
+        (
+            eligible_changed,
+            previous.isolated_stream_keys != next.isolated_stream_keys,
+        )
     }
 }
 
@@ -520,11 +555,6 @@ static GLOBAL_LISTENER_GATEWAY_INFO_STORE: LazyLock<ListenerGatewayInfoStore> =
 /// Get a reference to the global ListenerGatewayInfoStore
 pub fn get_listener_gateway_info_store() -> &'static ListenerGatewayInfoStore {
     &GLOBAL_LISTENER_GATEWAY_INFO_STORE
-}
-
-/// Rebuild the global ListenerGatewayInfoStore from Gateway list
-pub fn rebuild_listener_gateway_infos(gateways: &[Gateway]) {
-    get_listener_gateway_info_store().rebuild(gateways);
 }
 
 #[cfg(test)]

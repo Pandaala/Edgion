@@ -62,7 +62,7 @@ impl GlobalTlsRouteManagers {
             }
         }
 
-        self.rebuild_all_listener_managers_locked();
+        self.rebuild_all_listener_managers_locked(crate::runtime::store::get_listener_gateway_info_store());
         tracing::info!(
             component = "global_tls_route_managers",
             ms = Instant::now().saturating_duration_since(start_time).as_millis(),

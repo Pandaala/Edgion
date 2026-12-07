@@ -150,7 +150,8 @@ impl GlobalTcpRouteManagers {
 
     /// Rebuild body. The caller MUST hold `rebuild_lock`.
     pub(crate) fn rebuild_all_listener_managers_locked(&self) {
-        let active = crate::runtime::store::get_listener_gateway_info_store().all_listener_keys();
+        let active = crate::runtime::store::get_listener_gateway_info_store()
+            .stream_route_manager_keys("TCP", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_all_l4_listener_managers(
             "global_tcp_route_managers",
             &self.by_listener,
@@ -166,7 +167,8 @@ impl GlobalTcpRouteManagers {
     /// listeners. Delegates to the shared L4 orchestrator
     /// `routes::l4_rebuild::rebuild_affected_l4_listener_managers`.
     pub fn rebuild_affected_listener_managers(&self, affected_listeners: &HashSet<ListenerKey>) {
-        let active = crate::runtime::store::get_listener_gateway_info_store().all_listener_keys();
+        let active = crate::runtime::store::get_listener_gateway_info_store()
+            .stream_route_manager_keys("TCP", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_affected_l4_listener_managers(
             "global_tcp_route_managers",
             &self.by_listener,

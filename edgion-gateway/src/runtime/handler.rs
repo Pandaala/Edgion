@@ -9,9 +9,7 @@ use crate::runtime::matching::rebuild_gateway_tls_matcher;
 use crate::runtime::server::proxy_protocol_policy::{
     get_global_proxy_protocol_policy_runtime, ProxyProtocolPolicyRuntime, SnapshotDisposition,
 };
-use crate::runtime::store::{
-    get_global_gateway_store, get_listener_gateway_info_store, rebuild_listener_gateway_infos, GatewayStore,
-};
+use crate::runtime::store::{get_global_gateway_store, get_listener_gateway_info_store, GatewayStore};
 use edgion_common::conf_sync::traits::ConfHandler;
 use edgion_resources::prelude_resources::Gateway;
 use edgion_resources::ListenerKey;
@@ -28,7 +26,7 @@ use std::sync::Arc;
 /// 2. GatewayTlsMatcher: Port-based TLS certificate matching
 ///
 /// Listener-level routing state is rebuilt into `ListenerGatewayInfoStore`
-/// (see `rebuild_listener_gateway_infos`); per-listener route managers are
+/// (see `GatewayHandler::rebuild_listener_routes`); per-listener route managers are
 /// rebuilt when physical keys or effective serving listener membership change.
 pub struct GatewayHandler {
     policy_runtime: Arc<ProxyProtocolPolicyRuntime>,
@@ -38,6 +36,25 @@ pub struct GatewayHandler {
 }
 
 impl GatewayHandler {
+    /// Publish the new listener inventory before rebuilding the route tables that consume it.
+    fn rebuild_listener_routes(&self, gateways: &[Gateway], http_membership_changed: bool) {
+        let (eligible_changed, isolated_changed) = get_listener_gateway_info_store()
+            .rebuild_with_isolation(gateways, self.policy_runtime.isolated_stream_keys());
+        if eligible_changed || http_membership_changed {
+            get_global_http_route_managers().rebuild_all_listener_managers();
+            get_global_grpc_route_managers().rebuild_all_listener_managers();
+        }
+        if eligible_changed || isolated_changed {
+            get_global_tcp_route_managers().rebuild_all_listener_managers();
+            get_global_tls_route_managers().rebuild_all_listener_managers();
+        }
+        if eligible_changed {
+            get_global_udp_route_managers().rebuild_all_listener_managers();
+        }
+        get_global_http_route_managers().refresh_delegation_gateways();
+        get_global_grpc_route_managers().refresh_delegation_gateways();
+    }
+
     pub fn new() -> Self {
         Self::new_scoped(None)
     }
@@ -144,33 +161,11 @@ impl ConfHandler<Gateway> for GatewayHandler {
         rebuild_gateway_tls_matcher(&gateways);
 
         // Rebuild listener → GatewayInfo mapping (for dynamic route matching)
-        let keys_before = get_listener_gateway_info_store().all_listener_keys();
-        rebuild_listener_gateway_infos(&gateways);
-        let keys_after = get_listener_gateway_info_store().all_listener_keys();
-
-        // Rebuild per-listener route managers (HTTP/gRPC/TCP/TLS/UDP) only when
-        // the listener set changed (listeners added or removed). Without rebuilding
-        // TCP/TLS/UDP here, their per-listener entries leak when a Gateway is
-        // removed: route delete only checks active_listeners (ListenerGatewayInfoStore)
-        // while Gateway still exists, so empty buckets are not removed; once Gateway
-        // disappears there is no other trigger to clean up the now-orphan listener entries.
         let declared_after = get_global_gateway_store().read().declared_http_listener_keys();
-        if eligibility_before != serving_listener_inventory(&gateways)
-            || declared_before != declared_after
-            || listeners_changed(&keys_before, &keys_after)
-        {
-            get_global_http_route_managers().rebuild_all_listener_managers();
-            get_global_grpc_route_managers().rebuild_all_listener_managers();
-        }
-        if listeners_changed(&keys_before, &keys_after) {
-            get_global_tcp_route_managers().rebuild_all_listener_managers();
-            get_global_tls_route_managers().rebuild_all_listener_managers();
-            get_global_udp_route_managers().rebuild_all_listener_managers();
-        }
-        // Cached delegation children prebuild leaf metric handles for every
-        // Gateway in the process; recompile them when that set changed.
-        get_global_http_route_managers().refresh_delegation_gateways();
-        crate::routes::grpc::get_global_grpc_route_managers().refresh_delegation_gateways();
+        self.rebuild_listener_routes(
+            &gateways,
+            eligibility_before != serving_listener_inventory(&gateways) || declared_before != declared_after,
+        );
         // Full listener entries and scoped policy publish together, including
         // same-key SNI/DNS changes that do not rebuild route tables.
         crate::plugins::publication::global_publisher().replace_gateways_after_deletes(
@@ -305,7 +300,7 @@ impl ConfHandler<Gateway> for GatewayHandler {
                         listeners = listener_count,
                         // Routes and TLS certificates hot-reload here; listener port
                         // add/remove does NOT (sockets are bound once at startup, see
-                        // the rebuild_listener_gateway_infos comment below).
+                        // the listener rebuild comment below).
                         "Gateway updated (routes/TLS hot-reloaded; listener port \
                          add/remove requires a process restart)"
                     );
@@ -372,27 +367,11 @@ impl ConfHandler<Gateway> for GatewayHandler {
             // change therefore requires a gateway process restart. TLS certificate
             // updates are exempt — they hot-reload via ArcSwap on existing sockets.
             // See skills/01-architecture/02-gateway/01-startup-shutdown.md.
-            let keys_before = get_listener_gateway_info_store().all_listener_keys();
-            rebuild_listener_gateway_infos(&gateways);
-            let keys_after = get_listener_gateway_info_store().all_listener_keys();
-
             let declared_after = get_global_gateway_store().read().declared_http_listener_keys();
-            if eligibility_before != serving_listener_inventory(&gateways)
-                || declared_before != declared_after
-                || listeners_changed(&keys_before, &keys_after)
-            {
-                get_global_http_route_managers().rebuild_all_listener_managers();
-                get_global_grpc_route_managers().rebuild_all_listener_managers();
-            }
-            if listeners_changed(&keys_before, &keys_after) {
-                get_global_tcp_route_managers().rebuild_all_listener_managers();
-                get_global_tls_route_managers().rebuild_all_listener_managers();
-                get_global_udp_route_managers().rebuild_all_listener_managers();
-            }
-            // Cached delegation children prebuild leaf metric handles for
-            // every Gateway in the process; recompile them when that set changed.
-            get_global_http_route_managers().refresh_delegation_gateways();
-            crate::routes::grpc::get_global_grpc_route_managers().refresh_delegation_gateways();
+            self.rebuild_listener_routes(
+                &gateways,
+                eligibility_before != serving_listener_inventory(&gateways) || declared_before != declared_after,
+            );
         }
         // GatewayInput carries the canonical full listener entries; index and
         // scope change in one publication even when physical keys are unchanged.
@@ -460,17 +439,6 @@ fn serving_listener_inventory(gateways: &[Gateway]) -> std::collections::BTreeSe
                 })
         })
         .collect()
-}
-
-fn listeners_changed(before: &[ListenerKey], after: &[ListenerKey]) -> bool {
-    if before.len() != after.len() {
-        return true;
-    }
-    let mut a = before.to_vec();
-    let mut b = after.to_vec();
-    a.sort();
-    b.sort();
-    a != b
 }
 
 pub fn create_gateway_handler() -> Box<dyn ConfHandler<Gateway> + Send + Sync> {

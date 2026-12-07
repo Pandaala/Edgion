@@ -489,7 +489,7 @@ mod route_matching_tests {
         let store = get_global_gateway_store();
         let mut store = store.write();
         let _ = store.add_gateway(gateway);
-        crate::runtime::store::listener_gateway_info::rebuild_listener_gateway_infos(&store.list_gateways());
+        crate::runtime::store::get_listener_gateway_info_store().rebuild(&store.list_gateways());
     }
 
     /// Helper function to create a test Gateway from JSON

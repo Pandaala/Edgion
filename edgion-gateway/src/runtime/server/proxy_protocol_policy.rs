@@ -204,6 +204,23 @@ impl ProxyProtocolPolicyRuntime {
             .clone()
     }
 
+    /// Cold-path view of the same isolation decision used for connection admission.
+    pub(crate) fn isolated_stream_keys(&self) -> std::collections::HashSet<ListenerKey> {
+        let state = self.state.lock();
+        state
+            .latest
+            .as_ref()
+            .and_then(|latest| latest.as_ref().ok())
+            .into_iter()
+            .flatten()
+            .filter(|(key, policy)| {
+                matches!(key.protocol(), "TCP" | "TLS")
+                    && matches!(policy.declaration, ProxyProtocolPolicyDeclaration::Blocked(_))
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     /// The Gateway handler serializes observe -> publish stores -> finish.
     /// Only this final step may reopen a bound listener.
     pub(crate) fn finish_publication(&self) {

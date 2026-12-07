@@ -14,7 +14,7 @@ isolated_load_ports proxy_protocol_policy_lifecycle
 isolated_require_ports \
     CTRL_ADMIN_PORT CTRL_GRPC_PORT CTRL_PROBE_PORT GW_ADMIN_PORT \
     GW_PROBE_PORT GW_METRICS_PORT CTRL_METRICS_PORT LISTENER_PORT \
-    TEST_SERVER_PORT HEALTHY_LISTENER_PORT
+    TEST_SERVER_PORT HEALTHY_LISTENER_PORT REPLACEMENT_PORT
 
 BIN_DIR="${REPO_ROOT}/target/debug"
 GATEWAY_BIN="${EDGION_GATEWAY_BIN:-${BIN_DIR}/edgion-gateway}"
@@ -111,11 +111,14 @@ wait_gateway_serving() {
 }
 
 start_test_server() {
-    if lsof -iTCP:"$TEST_SERVER_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-        echo "ERROR: test_server port $TEST_SERVER_PORT already in use" >&2
-        return 1
-    fi
-    "$TEST_SERVER_BIN" --http-ports "$TEST_SERVER_PORT" --log-level info \
+    local ports="${TEST_SERVER_PORT}${1:+,$1}" port
+    for port in "$TEST_SERVER_PORT" "$@"; do
+        if lsof -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+            echo "ERROR: test_server port $port already in use" >&2
+            return 1
+        fi
+    done
+    "$TEST_SERVER_BIN" --http-ports "$ports" --log-level info \
         > "$WORK_DIR/logs/test_server.log" 2>&1 &
     TS_PID=$!
     wait_url "http://127.0.0.1:${TEST_SERVER_PORT}/health" "$TS_PID" 200 300 || {
@@ -259,13 +262,14 @@ EOF
 }
 
 write_ref_gateway() {
-    local name="$1" target="$2" target_ns="$3" port="$4" protocol="${5:-TCP}"
+    local name="$1" target="$2" target_ns="$3" port="$4" protocol="${5:-TCP}" uid="${6:-}"
     cat > "$CASE_DIR/Gateway_edge_${name}.yaml" <<EOF
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
   name: $name
   namespace: edge
+${uid:+  uid: $uid}
   annotations:
     edgion.io/inbound-proxy-protocol: '{"source":"resourceRef","resourceRef":{"name":"$target","namespace":"$target_ns"}}'
 spec:
@@ -290,31 +294,36 @@ spec:
 EOF
 }
 
+write_echo_backend() {
+    local name="$1" port="$2"
+    cat > "$CASE_DIR/Service_edge_${name}.yaml" <<EOF
+apiVersion: v1
+kind: Service
+metadata: {name: $name, namespace: edge}
+spec:
+  ports: [{name: http, port: $port, targetPort: $port, protocol: TCP}]
+EOF
+    cat > "$CASE_DIR/EndpointSlice_edge_${name}.yaml" <<EOF
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: $name
+  namespace: edge
+  labels: {kubernetes.io/service-name: $name}
+addressType: IPv4
+ports: [{name: http, port: $port, protocol: TCP}]
+endpoints:
+  - addresses: ["127.0.0.1"]
+    conditions: {ready: true}
+EOF
+}
+
 write_http_route_resources() {
     local parents="[{name: $1, namespace: edge}]"
     if [ "$#" -eq 2 ]; then
         parents="[{name: $1, namespace: edge}, {name: $2, namespace: edge}]"
     fi
-    cat > "$CASE_DIR/Service_edge_echo.yaml" <<EOF
-apiVersion: v1
-kind: Service
-metadata: {name: echo, namespace: edge}
-spec:
-  ports: [{name: http, port: $TEST_SERVER_PORT, targetPort: $TEST_SERVER_PORT, protocol: TCP}]
-EOF
-    cat > "$CASE_DIR/EndpointSlice_edge_echo.yaml" <<EOF
-apiVersion: discovery.k8s.io/v1
-kind: EndpointSlice
-metadata:
-  name: echo
-  namespace: edge
-  labels: {kubernetes.io/service-name: echo}
-addressType: IPv4
-ports: [{name: http, port: $TEST_SERVER_PORT, protocol: TCP}]
-endpoints:
-  - addresses: ["127.0.0.1"]
-    conditions: {ready: true}
-EOF
+    write_echo_backend echo "$TEST_SERVER_PORT"
     cat > "$CASE_DIR/HTTPRoute_edge_echo.yaml" <<EOF
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -456,10 +465,10 @@ run_invalid_case() {
 }
 
 send_required_request() {
-    python3 - "$LISTENER_PORT" <<'PY'
+    python3 - "$LISTENER_PORT" "${1:-/headers}" <<'PY'
 import socket, sys
 port=int(sys.argv[1]); s=socket.create_connection(("127.0.0.1", port), 2)
-s.sendall(f"PROXY TCP4 203.0.113.9 127.0.0.1 40000 {port}\r\nGET /headers HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".encode())
+s.sendall(f"PROXY TCP4 203.0.113.9 127.0.0.1 40000 {port}\r\nGET {sys.argv[2]} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".encode())
 s.settimeout(2)
 chunks=[]
 try:
@@ -642,7 +651,7 @@ PY
 }
 
 wait_gateway_policy_state() {
-    # Synchronize against the data plane, not just the Controller status file.
+    # This confirms config receipt. The listener handler can still be waiting for debounce.
     local expected="$1" i
     for i in $(seq 1 300); do
         if curl -fsS -m 1 -H "Authorization: Bearer $TEST_ADMIN_TOKEN" \
@@ -654,6 +663,35 @@ wait_gateway_policy_state() {
         sleep 0.1
     done
     echo "ERROR: Gateway did not receive PROXY policy state $expected" >&2
+    return 1
+}
+
+wait_trusted_forwarding() {
+    local deadline=$((SECONDS + 30)) response
+    while (( SECONDS < deadline )); do
+        if response=$(send_trusted_proxy_request v1 2>/dev/null) &&
+            assert_http_200_with_identity "$response" 203.0.113.9 "repaired listener" 2>/dev/null; then
+            return 0
+        fi
+        kill -0 "$GW_PID" || return 1
+        sleep 0.1
+    done
+    echo "ERROR: repaired listener did not resume trusted PROXY forwarding" >&2
+    return 1
+}
+
+wait_eligible_listener_count() {
+    local expected="$1" deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        if curl -fsS -m 1 -H "Authorization: Bearer $TEST_ADMIN_TOKEN" \
+            "http://127.0.0.1:${GW_ADMIN_PORT}/api/v1/debug/store-stats" \
+            | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["data"]["listener_gateway_info"]["listener_count"] != int(sys.argv[1]))' "$expected"; then
+            return 0
+        fi
+        kill -0 "$GW_PID" || return 1
+        sleep 0.1
+    done
+    echo "ERROR: listener handler did not publish $expected eligible listener keys" >&2
     return 1
 }
 
@@ -755,7 +793,7 @@ EOF
     wait_runtime_blocked
     write_ecd_trusted edge runtime-policy Namespace "$CASE_DIR/runtime-policy.tmp"
     mv "$CASE_DIR/runtime-policy.tmp" "$CASE_DIR/EdgionConfigData_edge_runtime-policy.yaml"
-    wait_gateway_policy_state ready
+    wait_trusted_forwarding
     assert_trusted_sources_policy
     assert_healthy_serving
 
@@ -763,8 +801,10 @@ EOF
     wait_runtime_blocked
     stop_gateway
     expect_startup_isolation 'ReferenceNotFound'
+    # Only the healthy listener is eligible until this same process applies the repair.
+    wait_eligible_listener_count 1
     write_ecd edge runtime-policy Namespace required
-    wait_gateway_policy_state ready
+    wait_eligible_listener_count 2
     assert_listener_unbound
     assert_healthy_serving
     stop_gateway
@@ -772,7 +812,74 @@ EOF
     assert_required_policy
 }
 
+write_runtime_tcp_route() {
+    cat > "$CASE_DIR/route.tmp" <<EOF
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: TCPRoute
+metadata: {name: tcp, namespace: edge}
+spec:
+  parentRefs: [{name: runtime, sectionName: tcp}]
+  rules: [{backendRefs: [{name: $1, port: $2}]}]
+EOF
+    mv "$CASE_DIR/route.tmp" "$CASE_DIR/TCPRoute_edge_tcp.yaml"
+}
+
+wait_tcp_backend() {
+    local port="$1" response i
+    for i in $(seq 1 100); do
+        if response=$(send_required_request /echo 2>/dev/null) && [[ "$response" == "HTTP/1.1 200"* ]] \
+            && grep -Fxq "Server: 0.0.0.0:$port" <<< "$response"; then
+            return 0
+        fi
+        kill -0 "$GW_PID" || return 1
+        sleep 0.1
+    done
+    echo "ERROR: original TCP listener did not forward to backend port $port" >&2
+    return 1
+}
+
+wait_tcp_routes_removed() {
+    # Wait for the TCP manager to apply the deletion before repairing trust.
+    local i
+    for i in $(seq 1 300); do
+        if curl -fsS -m 1 -H "Authorization: Bearer $TEST_ADMIN_TOKEN" \
+            "http://127.0.0.1:${GW_ADMIN_PORT}/api/v1/debug/store-stats" \
+            | python3 -c 'import json,sys; s=json.load(sys.stdin)["data"]["tcp_routes"]; sys.exit(s["route_cache"] != 0 or s["total_routes_in_tables"] != 0)'; then
+            return 0
+        fi
+        kill -0 "$GW_PID" || return 1
+        sleep 0.1
+    done
+    echo "ERROR: last TCP route was not withdrawn" >&2
+    return 1
+}
+
+test_tcp_route_recovery() {
+    new_case runtime-tcp
+    start_test_server "$REPLACEMENT_PORT"
+    write_healthy_gateway
+    write_http_route_resources healthy
+    write_echo_backend replacement "$REPLACEMENT_PORT"
+    write_ecd edge runtime-policy Namespace required
+    write_ref_gateway runtime runtime-policy edge "$LISTENER_PORT" TCP 9f28294e-772c-4f01-87fc-4907ee5a5077
+    write_runtime_tcp_route echo "$TEST_SERVER_PORT"
+    start_controller; launch_gateway
+    wait_gateway_serving
+    wait_tcp_backend "$TEST_SERVER_PORT"
+
+    rm "$CASE_DIR/EdgionConfigData_edge_runtime-policy.yaml"
+    wait_runtime_blocked
+    rm "$CASE_DIR/TCPRoute_edge_tcp.yaml"
+    wait_tcp_routes_removed
+    write_ecd edge runtime-policy Namespace required
+    wait_gateway_policy_state ready
+    write_runtime_tcp_route replacement "$REPLACEMENT_PORT"
+    wait_tcp_backend "$REPLACEMENT_PORT"
+    assert_healthy_serving
+}
+
 write_gateway_config
+test_tcp_route_recovery
 test_reference_matrix
 run_invalid_case malformed Accepted InvalidProxyProtocolConfig 'MalformedJson'
 run_invalid_case empty Accepted InvalidProxyProtocolConfig 'InvalidPolicy'

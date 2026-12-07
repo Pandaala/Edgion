@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use crate::routes::tls::gateway_tls_routes::TlsRouteTable;
 use crate::routes::tls::route_unit::TlsRouteUnit;
+use crate::runtime::store::{get_listener_gateway_info_store, ListenerGatewayInfoStore};
 use edgion_resources::resources::TLSRoute;
 use edgion_resources::ListenerKey;
 
@@ -142,12 +143,12 @@ impl GlobalTlsRouteManagers {
     /// clear-pass).
     pub fn rebuild_all_listener_managers(&self) {
         let _guard = self.rebuild_lock.lock();
-        self.rebuild_all_listener_managers_locked();
+        self.rebuild_all_listener_managers_locked(get_listener_gateway_info_store());
     }
 
     /// Rebuild body. The caller MUST hold `rebuild_lock`.
-    pub(crate) fn rebuild_all_listener_managers_locked(&self) {
-        let active = crate::runtime::store::get_listener_gateway_info_store().all_listener_keys();
+    pub(crate) fn rebuild_all_listener_managers_locked(&self, store: &ListenerGatewayInfoStore) {
+        let active = store.stream_route_manager_keys("TLS", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_all_l4_listener_managers(
             "global_tls_route_managers",
             &self.by_listener,
@@ -163,7 +164,11 @@ impl GlobalTlsRouteManagers {
     /// listeners. Delegates to the shared L4 orchestrator
     /// `routes::l4_rebuild::rebuild_affected_l4_listener_managers`.
     pub fn rebuild_affected_listener_managers(&self, affected_listeners: &HashSet<ListenerKey>) {
-        let active = crate::runtime::store::get_listener_gateway_info_store().all_listener_keys();
+        self.rebuild_affected_with_store(affected_listeners, get_listener_gateway_info_store());
+    }
+
+    fn rebuild_affected_with_store(&self, affected_listeners: &HashSet<ListenerKey>, store: &ListenerGatewayInfoStore) {
+        let active = store.stream_route_manager_keys("TLS", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_affected_l4_listener_managers(
             "global_tls_route_managers",
             &self.by_listener,

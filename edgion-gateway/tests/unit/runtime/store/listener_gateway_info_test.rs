@@ -1,5 +1,12 @@
 use super::*;
 
+impl ListenerGatewayInfoStore {
+    /// Publish fixtures that exercise routing without a PROXY policy runtime.
+    pub(crate) fn rebuild(&self, gateways: &[Gateway]) {
+        self.rebuild_with_isolation(gateways, HashSet::new());
+    }
+}
+
 #[test]
 fn dns_family_cold_publication_pins_old_gateway_and_preserves_invalid_override() {
     let store = ListenerGatewayInfoStore::new();

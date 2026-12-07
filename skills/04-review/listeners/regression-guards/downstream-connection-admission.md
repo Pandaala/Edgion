@@ -41,6 +41,13 @@ to an invalid listener's specific IP even after its logical key disappears.
 See [policy isolation](../../../01-architecture/02-gateway/inbound-proxy-policy-isolation.md).
 The isolated `test_proxy_protocol_policy_lifecycle.sh` passed with real HTTP
 traffic on a second listener through invalid startup, withdrawal and repair.
+For `04-wait-for-applied-policy`, the admin config cache can report a repair
+before the Gateway handler publishes it. Poll the original bound socket for
+successful trusted forwarding before asserting both PROXY versions and peer
+identity. For a startup-skipped socket, observe the published eligible listener
+count change from one to two in the two-listener fixture before probing the
+port for continued absence. The full lifecycle script passed three consecutive
+macOS runs with these checks.
 Valid CIDR and parser changes retain the restart behavior documented in the
 policy isolation guide above.
 

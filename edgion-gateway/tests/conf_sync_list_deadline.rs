@@ -4,6 +4,7 @@ use edgion_common::conf_sync::proto::{ListResponse, ServerMetaEvent};
 use edgion_gateway::conf_sync::conf_client::{current_reload_generation, ConfigSyncClient};
 use edgion_gateway::ctx::{EdgionHttpContext, NormalizedHostname};
 use edgion_gateway::routes::http::get_global_http_route_managers;
+use edgion_gateway::runtime::create_gateway_handler;
 use edgion_gateway::runtime::store::get_listener_gateway_info_store;
 use edgion_resources::resources::gateway::ListenerPolicyDigest;
 use edgion_resources::{ListenerKey, ResourceKind};
@@ -112,11 +113,15 @@ async fn stalled_lists_retry_on_the_live_channel_and_preserve_routing() {
     let initial = snapshot("old", 1, 1);
     let mut replacement = snapshot("new", 2, 80);
     assert!(replacement.len() > 5 * 1024 * 1024);
-    get_listener_gateway_info_store().rebuild(&[serde_json::from_value(json!({
+    let gateway = serde_json::from_value(json!({
         "apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"namespace":"test","name":"gateway"},
         "spec":{"gatewayClassName":"test","listeners":[{"name":"http","port":80,"protocol":"HTTP"}],
             "currentStatus":{"listeners":[{"name":"http","supportedKinds":[],"attachedRoutes":0,"conditions":[accepted()]}]}}
-    })).unwrap()]);
+    })).unwrap();
+    create_gateway_handler().full_set(&std::collections::HashMap::from([(
+        "test/gateway".into(),
+        Arc::new(gateway),
+    )]));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
