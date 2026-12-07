@@ -92,15 +92,11 @@ impl ExternalProcessor for LiveHalfCloseProcessor {
                         phases += 1;
                         let (response, attach_override) = match message.request {
                             Some(processing_request::Request::RequestHeaders(_)) => (
-                                processing_response::Response::RequestHeaders(HeadersResponse {
-                                    response: Some(CommonResponse::default()),
-                                }),
+                                processing_response::Response::RequestHeaders(HeadersResponse::default()),
                                 matches!(override_on, LiveOverrideOn::RequestHeaders),
                             ),
                             Some(processing_request::Request::ResponseHeaders(_)) => (
-                                processing_response::Response::ResponseHeaders(HeadersResponse {
-                                    response: Some(CommonResponse::default()),
-                                }),
+                                processing_response::Response::ResponseHeaders(HeadersResponse::default()),
                                 matches!(override_on, LiveOverrideOn::ResponseHeaders),
                             ),
                             _ => break (phases, false, false),
@@ -892,32 +888,26 @@ async fn unsupported_common_fields_are_rejected_before_mutation() {
 
     let ext_proc = ExtProc::build(&test_config(false)).expect("client build must not touch the network");
     let mut session = MockPluginSession::new();
-    session.expect_record_outcome().times(2).return_const(());
+    session.expect_record_outcome().once().return_const(());
     session.expect_set_request_header_value().never();
-    for common in [
-        CommonResponse {
-            clear_route_cache: true,
-            ..Default::default()
-        },
-        CommonResponse {
-            trailers: Some(HeaderMap {
-                headers: vec![HeaderValue {
-                    key: "x-late".to_string(),
-                    value: "value".to_string(),
-                    raw_value: Vec::new(),
-                }],
-            }),
-            ..Default::default()
-        },
-    ] {
-        let mut log = PluginLog::new("ExtProc");
-        assert!(matches!(
-            ext_proc
-                .apply_request_common_response(&mut session, &mut log, None, Some(common), true)
-                .await,
-            Err(PluginRunningResult::ErrResponse { status: 500, .. })
-        ));
-    }
+    let common = CommonResponse {
+        clear_route_cache: true,
+        trailers: Some(HeaderMap {
+            headers: vec![HeaderValue {
+                key: "x-late".to_string(),
+                value: "value".to_string(),
+                raw_value: Vec::new(),
+            }],
+        }),
+        ..Default::default()
+    };
+    let mut log = PluginLog::new("ExtProc");
+    assert!(matches!(
+        ext_proc
+            .apply_request_common_response(&mut session, &mut log, None, common, true)
+            .await,
+        Err(PluginRunningResult::ErrResponse { status: 500, .. })
+    ));
 }
 
 #[tokio::test]
@@ -960,30 +950,24 @@ async fn response_header_common_unsupported_fields_are_rejected_before_mutation(
 
     let ext_proc = ExtProc::build(&test_config(false)).expect("client build must not touch the network");
     let mut session = MockPluginSession::new();
-    session.expect_record_outcome().times(2).return_const(());
+    session.expect_record_outcome().once().return_const(());
     session.expect_set_response_header().never();
-    for common in [
-        CommonResponse {
-            clear_route_cache: true,
-            ..Default::default()
-        },
-        CommonResponse {
-            trailers: Some(HeaderMap {
-                headers: vec![HeaderValue {
-                    key: "x-late".to_string(),
-                    value: "value".to_string(),
-                    raw_value: Vec::new(),
-                }],
-            }),
-            ..Default::default()
-        },
-    ] {
-        let mut log = PluginLog::new("ExtProc");
-        assert!(matches!(
-            ext_proc.apply_response_headers_response(&mut session, &mut log, Some(common)),
-            PluginRunningResult::ErrResponse { status: 500, .. }
-        ));
-    }
+    let common = CommonResponse {
+        clear_route_cache: true,
+        trailers: Some(HeaderMap {
+            headers: vec![HeaderValue {
+                key: "x-late".to_string(),
+                value: "value".to_string(),
+                raw_value: Vec::new(),
+            }],
+        }),
+        ..Default::default()
+    };
+    let mut log = PluginLog::new("ExtProc");
+    assert!(matches!(
+        ext_proc.apply_response_headers_response(&mut session, &mut log, common),
+        PluginRunningResult::ErrResponse { status: 500, .. }
+    ));
 }
 
 #[tokio::test]
@@ -1005,7 +989,7 @@ async fn request_body_response_overwrites_buffered_body() {
     };
     let mut log = PluginLog::new("ExtProc");
     assert!(ext_proc
-        .apply_request_common_response(&mut session, &mut log, None, Some(response), true)
+        .apply_request_common_response(&mut session, &mut log, None, response, true)
         .await
         .is_ok());
 }
@@ -1027,7 +1011,7 @@ async fn header_continue_ignores_header_phase_body_mutation() {
 
     let mut log = PluginLog::new("ExtProc");
     assert!(ext_proc
-        .apply_request_common_response(&mut session, &mut log, None, Some(response), false)
+        .apply_request_common_response(&mut session, &mut log, None, response, false)
         .await
         .is_ok());
 }
@@ -1061,28 +1045,27 @@ async fn request_body_response_applies_header_mutation() {
 
     let mut log = PluginLog::new("ExtProc");
     assert!(ext_proc
-        .apply_request_common_response(&mut session, &mut log, None, Some(response), true)
+        .apply_request_common_response(&mut session, &mut log, None, response, true)
         .await
         .is_ok());
 }
 
 #[tokio::test]
-async fn request_header_and_buffered_body_reject_missing_unknown_and_malformed_common_verdicts() {
+async fn request_header_and_buffered_body_reject_unknown_and_malformed_common_verdicts() {
     use edgion_common::ext_proc::proto::BodyMutation;
 
     let ext_proc = ExtProc::build(&test_config(false)).expect("client build must not touch the network");
     let mut session = MockPluginSession::new();
-    session.expect_record_outcome().times(3).return_const(());
+    session.expect_record_outcome().times(2).return_const(());
     let cases = [
-        None,
-        Some(CommonResponse {
+        CommonResponse {
             status: 99,
             ..Default::default()
-        }),
-        Some(CommonResponse {
+        },
+        CommonResponse {
             body_mutation: Some(BodyMutation { mutation: None }),
             ..Default::default()
-        }),
+        },
     ];
     for (index, common) in cases.into_iter().enumerate() {
         let mut log = PluginLog::new("ExtProc");
@@ -1112,7 +1095,7 @@ async fn response_header_continue_and_replace_uses_failure_policy() {
 
     let mut log = PluginLog::new("ExtProc");
     assert!(matches!(
-        ext_proc.apply_response_headers_response(&mut session, &mut log, Some(response)),
+        ext_proc.apply_response_headers_response(&mut session, &mut log, response),
         PluginRunningResult::GoodNext
     ));
 }
@@ -1150,7 +1133,7 @@ async fn request_body_mutation_failure_replaces_final_success_summary_per_policy
                 &mut session,
                 &mut PluginLog::new("ExtProc"),
                 Some(&owner),
-                Some(response),
+                response,
                 true,
             )
             .await;
@@ -1225,7 +1208,7 @@ async fn request_body_mutation_failure_deactivates_pending_response_per_policy()
                 &mut request_session,
                 &mut PluginLog::new("ExtProc"),
                 Some(owner.as_ref()),
-                Some(response),
+                response,
                 true,
             )
             .await;
@@ -1469,10 +1452,7 @@ mod buffered_request {
             let actor = async {
                 if send_headers {
                     request_headers(&mut h.requests, false).await;
-                    h.responses
-                        .send(Ok(headers(Some(CommonResponse::default()), None)))
-                        .await
-                        .unwrap();
+                    h.responses.send(Ok(headers(None, None))).await.unwrap();
                 }
                 let message = h.requests.recv().await.unwrap();
                 let Some(processing_request::Request::RequestBody(body)) = message.request else {
@@ -1486,9 +1466,7 @@ mod buffered_request {
                 );
                 h.responses
                     .send(Ok(ProcessingResponse {
-                        response: Some(processing_response::Response::RequestBody(BodyResponse {
-                            response: Some(CommonResponse::default()),
-                        })),
+                        response: Some(processing_response::Response::RequestBody(BodyResponse::default())),
                         mode_override: None,
                     }))
                     .await
@@ -1711,7 +1689,7 @@ mod buffered_request {
     async fn invalid_header_or_dependency_verdict_terminalizes_before_body_per_policy() {
         for allow in [false, true] {
             let cases = [
-                Ok(headers(None, None)),
+                Ok(ProcessingResponse::default()),
                 Ok(headers(
                     Some(CommonResponse {
                         status: 99,
@@ -2031,7 +2009,7 @@ async fn request_body_capacity_exhaustion_overrides_failure_mode_allow() {
             &mut session,
             &mut PluginLog::new("ExtProc"),
             Some(&owner),
-            Some(response),
+            response,
             true,
         )
         .await;
@@ -2128,13 +2106,7 @@ async fn request_header_mutation_over_operation_cap_follows_bad_verdict_policy()
                 };
                 let mut log = PluginLog::new("ExtProc");
                 let result = ext_proc
-                    .apply_request_common_response(
-                        &mut session,
-                        &mut log,
-                        Some(&owner),
-                        Some(common),
-                        apply_body_mutation,
-                    )
+                    .apply_request_common_response(&mut session, &mut log, Some(&owner), common, apply_body_mutation)
                     .await
                     .expect_err("an oversized mutation must be rejected");
                 assert_failure_policy(&result, failure_mode_allow);
@@ -2160,13 +2132,14 @@ async fn request_header_mutation_at_operation_cap_applies() {
             .times(LONG_REMOVE)
             .returning(|_| Ok(()));
         let common = CommonResponse {
+            clear_route_cache: true,
             header_mutation: Some(op_count_mutation(OP_CAP, LONG_REMOVE)),
             ..Default::default()
         };
         let mut log = PluginLog::new("ExtProc");
         assert_eq!(
             ext_proc
-                .apply_request_common_response(&mut session, &mut log, None, Some(common), apply_body_mutation)
+                .apply_request_common_response(&mut session, &mut log, None, common, apply_body_mutation)
                 .await,
             Ok(())
         );
@@ -2190,7 +2163,7 @@ async fn response_header_mutation_over_operation_cap_follows_bad_verdict_policy(
                 ..Default::default()
             };
             let mut log = PluginLog::new("ExtProc");
-            let result = ext_proc.apply_response_headers_response(&mut session, &mut log, Some(common));
+            let result = ext_proc.apply_response_headers_response(&mut session, &mut log, common);
             assert_failure_policy(&result, failure_mode_allow);
             assert!(log.contains(OP_LIMIT_DETAIL));
         }
@@ -2211,12 +2184,13 @@ async fn response_header_mutation_at_operation_cap_applies() {
         .times(LONG_REMOVE)
         .returning(|_| Ok(()));
     let common = CommonResponse {
+        clear_route_cache: true,
         header_mutation: Some(op_count_mutation(OP_CAP, LONG_REMOVE)),
         ..Default::default()
     };
     let mut log = PluginLog::new("ExtProc");
     assert_eq!(
-        ext_proc.apply_response_headers_response(&mut session, &mut log, Some(common)),
+        ext_proc.apply_response_headers_response(&mut session, &mut log, common),
         PluginRunningResult::GoodNext
     );
 }

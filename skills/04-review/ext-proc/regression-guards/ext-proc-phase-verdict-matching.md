@@ -12,7 +12,7 @@ knowledge_type: regression-guards
 ## Conclusion
 
 Every ExtProc `ProcessingResponse` must match the outstanding
-`ProcessingRequest` phase. Wrong, duplicate, reordered, empty, or missing
+`ProcessingRequest` phase. Wrong, duplicate, reordered, untyped, or missing
 verdicts fail through `failureModeAllow` before that phase's response is
 applied; `ImmediateResponse` remains terminal at every phase.
 
@@ -20,6 +20,15 @@ This is a per-phase guarantee, not a whole-exchange transaction. A mutation
 from an earlier valid phase may already be visible when a later phase fails;
 the current `AttachedExtProc` / `ExtProcStream` design does not promise
 cross-phase rollback.
+
+For gw-ext-06, the gateway previously treated a matching `HeadersResponse` or
+`BodyResponse` with an absent nested `CommonResponse` as a missing verdict.
+After phase matching, each consumer now uses the protobuf default, `CONTINUE`
+without mutations. Header mode overrides and stream completion still run.
+The common-field validator also previously rejected `clear_route_cache`,
+discarding valid mutations alongside it. Edgion retains the selected route
+and validates the rest of the reply normally. Revisit the flag's handling if
+ExtProc gains route reselection.
 
 Fix suggestions that accept the right number of responses without matching
 their variants are **not accepted**.
@@ -70,6 +79,11 @@ Request/response body and trailer tests exercise their local wrong- or
 missing-verdict failure paths. These tests do not establish atomic commit or
 rollback across multiple phases, and this page must not be used as evidence of
 such a guarantee.
+
+For gw-ext-06, `cargo test -p edgion-gateway --lib ext_proc` passed all
+172 selected tests, including empty phase acknowledgements, header mode
+overrides, streamed end-of-stream handling, and mutations paired with
+`clear_route_cache`.
 
 ## Re-evaluation Triggers
 

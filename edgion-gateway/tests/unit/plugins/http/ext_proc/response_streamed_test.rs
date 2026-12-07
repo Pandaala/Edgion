@@ -107,7 +107,11 @@ async fn typed_pre_trailer_boundary_obeys_exact_terminal_table() {
 
 #[tokio::test]
 async fn trailer_free_terminal_sends_zero_body_last() {
-    let (mut processor, owner) = processor(Ok(verdict(None, false)), false);
+    let noop = ProcessingResponse {
+        response: Some(processing_response::Response::ResponseBody(BodyResponse::default())),
+        mode_override: None,
+    };
+    let (mut processor, owner) = processor(Ok(noop), false);
     let mut chunk = None;
     let mut sink = ResponseBodySink::new();
     let mut session = mock_session();
@@ -122,6 +126,8 @@ async fn trailer_free_terminal_sends_zero_body_last() {
             &mut session,
         )
         .await;
+    assert!(processor.done);
+    assert!(!sink.is_terminated());
     let requests = owner.requests.lock();
     assert!(requests[0].1);
     let Some(processing_request::Request::ResponseBody(body)) = requests[0].0.request.as_ref() else {
@@ -157,7 +163,14 @@ async fn pass_replace_and_clear_preserve_lockstep_window_contract() {
         (Some(body_mutation::Mutation::ClearBody(true)), None),
         (Some(body_mutation::Mutation::ClearBody(false)), Some(&b"original"[..])),
     ] {
-        let (mut processor, _) = processor(Ok(verdict(mutation, false)), false);
+        let response = match mutation {
+            Some(mutation) => verdict(Some(mutation), false),
+            None => ProcessingResponse {
+                response: Some(processing_response::Response::ResponseBody(BodyResponse::default())),
+                mode_override: None,
+            },
+        };
+        let (mut processor, _) = processor(Ok(response), false);
         let mut chunk = Some(Bytes::from_static(b"original"));
         let mut sink = ResponseBodySink::new();
         let mut session = mock_session();
@@ -302,12 +315,7 @@ async fn missing_and_wrong_response_body_verdicts_fail_closed() {
     use edgion_common::ext_proc::proto::HeadersResponse;
 
     let verdicts = [
-        ProcessingResponse {
-            response: Some(processing_response::Response::ResponseBody(BodyResponse {
-                response: None,
-            })),
-            mode_override: None,
-        },
+        ProcessingResponse::default(),
         ProcessingResponse {
             response: Some(processing_response::Response::ResponseHeaders(
                 HeadersResponse::default(),
@@ -329,7 +337,7 @@ async fn missing_and_wrong_response_body_verdicts_fail_closed() {
 }
 
 #[tokio::test]
-async fn response_body_rejects_unimplemented_common_fields_before_mutation() {
+async fn response_body_applies_mutation_with_clear_route_cache() {
     let response = ProcessingResponse {
         response: Some(processing_response::Response::ResponseBody(BodyResponse {
             response: Some(CommonResponse {
@@ -345,12 +353,12 @@ async fn response_body_rejects_unimplemented_common_fields_before_mutation() {
     let (mut processor, _) = processor(Ok(response), false);
     let mut chunk = Some(Bytes::from_static(b"original"));
     let mut sink = ResponseBodySink::new();
-    let mut session = failure_session();
+    let mut session = mock_session();
     processor
         .on_chunk(&mut chunk, false, ResponseStreamKind::None, &mut sink, &mut session)
         .await;
-    assert!(sink.is_terminated());
-    assert!(chunk.is_none());
+    assert!(!sink.is_terminated());
+    assert_eq!(chunk.as_deref(), Some(&b"changed"[..]));
 }
 
 #[tokio::test]

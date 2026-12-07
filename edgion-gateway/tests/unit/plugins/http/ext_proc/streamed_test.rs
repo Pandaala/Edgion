@@ -415,7 +415,7 @@ async fn mid_body_continue_and_replace_is_bad_verdict() {
 }
 
 #[tokio::test]
-async fn streamed_body_rejects_unimplemented_common_fields_before_mutation() {
+async fn streamed_body_applies_mutation_with_clear_route_cache() {
     let response = ProcessingResponse {
         response: Some(processing_response::Response::RequestBody(BodyResponse {
             response: Some(CommonResponse {
@@ -428,13 +428,22 @@ async fn streamed_body_rejects_unimplemented_common_fields_before_mutation() {
         })),
         mode_override: None,
     };
-    let mut handler = handler_with(vec![Ok(response)], false);
+    let noop = ProcessingResponse {
+        response: Some(processing_response::Response::RequestBody(BodyResponse::default())),
+        mode_override: None,
+    };
+    let mut handler = handler_with(vec![Ok(noop), Ok(response)], false);
     let mut chunk = Some(Bytes::from_static(b"original"));
     assert!(matches!(
         handler.on_chunk(&mut chunk, RequestBodyEvent::Data).await,
-        ChunkVerdict::Terminate { status: 500, .. }
+        ChunkVerdict::Continue
     ));
     assert_eq!(chunk.as_deref(), Some(&b"original"[..]));
+    assert!(matches!(
+        handler.on_chunk(&mut chunk, RequestBodyEvent::Data).await,
+        ChunkVerdict::Continue
+    ));
+    assert_eq!(chunk.as_deref(), Some(&b"changed"[..]));
 }
 
 #[tokio::test]
@@ -457,12 +466,7 @@ async fn wrong_phase_verdict_follows_failure_policy() {
 #[tokio::test]
 async fn missing_unknown_and_malformed_streamed_body_verdicts_fail_closed() {
     let verdicts = [
-        ProcessingResponse {
-            response: Some(processing_response::Response::RequestBody(BodyResponse {
-                response: None,
-            })),
-            mode_override: None,
-        },
+        ProcessingResponse::default(),
         ProcessingResponse {
             response: Some(processing_response::Response::RequestBody(BodyResponse {
                 response: Some(CommonResponse {
@@ -506,7 +510,10 @@ async fn eos_event_sends_empty_terminal_body() {
             assert!(body.body.is_empty());
             assert!(body.end_of_stream);
             assert!(last, "EOS must half-close the outbound direction");
-            Ok(body_verdict(None))
+            Ok(ProcessingResponse {
+                response: Some(processing_response::Response::RequestBody(BodyResponse::default())),
+                mode_override: None,
+            })
         }
     }
 

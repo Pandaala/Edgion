@@ -230,6 +230,8 @@ H2 和 custom transport 可以引入合法的新 trailer 名。对于 H1.1 下�
 
 proto 是 `envoy.service.ext_proc.v3` 的裁剪但线协议兼容子集（字段号一致）。现成的 ext_proc 服务端（任意语言 SDK）均可互通，只要停留在上表支持的相位内。
 
+处理器可以用与当前阶段匹配的空 `HeadersResponse` 或 `BodyResponse` 确认已处理。网关会保留原始头部或正文，继续处理。若回复设置了 `clear_route_cache`，网关会保留已选路由，并应用回复中其他通过校验的修改。
+
 ## 常见问题
 
 ### Q：ExtProc 和 ForwardAuth 能挂在同一条 route 上吗？

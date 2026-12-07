@@ -178,10 +178,7 @@ impl StreamingResponseProcessor for ExtProcResponseProcessor {
             self.fail(chunk, sink, session, reason);
             return;
         };
-        let Some(common) = response.response else {
-            self.fail(chunk, sink, session, "missing-verdict");
-            return;
-        };
+        let common = response.response.unwrap_or_default();
         if has_unsupported_common_fields(&common) {
             self.fail(chunk, sink, session, "invalid-verdict");
             return;

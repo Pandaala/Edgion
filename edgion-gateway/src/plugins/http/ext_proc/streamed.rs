@@ -173,9 +173,7 @@ impl RequestBodyStreamHandler for ExtProcStreamedBodyHandler {
 
         match response.response {
             Some(processing_response::Response::RequestBody(br)) => {
-                let Some(common) = br.response else {
-                    return self.fail("bad verdict", Some("missing common response"));
-                };
+                let common = br.response.unwrap_or_default();
                 if has_unsupported_common_fields(&common) {
                     return self.fail("bad verdict", Some("unsupported common response fields"));
                 }

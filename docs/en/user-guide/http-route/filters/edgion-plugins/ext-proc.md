@@ -343,6 +343,11 @@ The proto is a trimmed but wire-compatible subset of `envoy.service.ext_proc.v3`
 (matching field numbers). For a buffered request, headers and body are sent on
 the same request-scoped logical `Process` stream as the final response phases.
 
+A processor can acknowledge a headers or body phase with the matching empty
+`HeadersResponse` or `BodyResponse`. The gateway continues with the original
+headers or bytes. If a processor sets `clear_route_cache`, the gateway keeps
+the selected route and applies any otherwise valid mutations in the reply.
+
 ## FAQ
 
 ### Q: Can ExtProc and ForwardAuth run on the same route?

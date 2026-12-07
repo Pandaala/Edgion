@@ -323,18 +323,10 @@ impl ExtProc {
         session: &mut dyn PluginSession,
         log: &mut PluginLog,
         owner: Option<&AttachedExtProc>,
-        mut common: Option<CommonResponse>,
+        mut common: CommonResponse,
         apply_body_mutation: bool,
     ) -> Result<(), PluginRunningResult> {
-        let Some(common) = common.as_mut() else {
-            return Err(match owner {
-                Some(owner) => {
-                    self.fail_request_owner(owner, session, log, "bad verdict", Some("missing common response"))
-                }
-                None => self.fail_mode(session, log, "bad verdict", Some("missing common response")),
-            });
-        };
-        if let Err(detail) = validate_request_common_response(common, apply_body_mutation) {
+        if let Err(detail) = validate_request_common_response(&common, apply_body_mutation) {
             return Err(match owner {
                 Some(owner) => self.fail_request_owner(owner, session, log, "bad verdict", Some(detail)),
                 None => self.fail_mode(session, log, "bad verdict", Some(detail)),
@@ -424,12 +416,11 @@ impl ExtProc {
             let mode_override = response.mode_override;
             return match response.response {
                 Some(processing_response::Response::RequestHeaders(hr)) => {
+                    let common = hr.response.unwrap_or_default();
                     // Same rejection as the non-degenerate streamed branch:
                     // CONTINUE_AND_REPLACE has no buffered body to replace in
                     // streamed mode — never silently ignore it.
-                    if hr.response.as_ref().is_some_and(|common| {
-                        ResponseStatus::try_from(common.status).ok() == Some(ResponseStatus::ContinueAndReplace)
-                    }) {
+                    if ResponseStatus::try_from(common.status).ok() == Some(ResponseStatus::ContinueAndReplace) {
                         return self.fail_request_owner(
                             &owner,
                             session,
@@ -438,24 +429,15 @@ impl ExtProc {
                             Some("replace unsupported in streamed"),
                         );
                     }
-                    let Some(common) = hr.response.as_ref() else {
-                        return self.fail_request_owner(
-                            &owner,
-                            session,
-                            log,
-                            "bad verdict",
-                            Some("missing common response"),
-                        );
-                    };
-                    let effective = match validate_request_header_verdict(&owner, common, false, mode_override.as_ref())
-                    {
-                        Ok(mode) => mode,
-                        Err(detail) => {
-                            return self.fail_request_owner(&owner, session, log, "bad verdict", Some(detail));
-                        }
-                    };
+                    let effective =
+                        match validate_request_header_verdict(&owner, &common, false, mode_override.as_ref()) {
+                            Ok(mode) => mode,
+                            Err(detail) => {
+                                return self.fail_request_owner(&owner, session, log, "bad verdict", Some(detail));
+                            }
+                        };
                     match self
-                        .apply_request_common_response(session, log, Some(owner.as_ref()), hr.response, false)
+                        .apply_request_common_response(session, log, Some(owner.as_ref()), common, false)
                         .await
                     {
                         Ok(()) => {
@@ -499,12 +481,11 @@ impl ExtProc {
             let mode_override = response.mode_override;
             match response.response {
                 Some(processing_response::Response::RequestHeaders(hr)) => {
+                    let common = hr.response.unwrap_or_default();
                     // CONTINUE_AND_REPLACE cannot apply in streamed mode: there
                     // is no cached body to replace and the chunk stream has not
                     // started yet.
-                    if hr.response.as_ref().is_some_and(|common| {
-                        ResponseStatus::try_from(common.status).ok() == Some(ResponseStatus::ContinueAndReplace)
-                    }) {
+                    if ResponseStatus::try_from(common.status).ok() == Some(ResponseStatus::ContinueAndReplace) {
                         return self.fail_request_owner(
                             &owner,
                             session,
@@ -513,21 +494,12 @@ impl ExtProc {
                             Some("replace unsupported in streamed"),
                         );
                     }
-                    let Some(common) = hr.response.as_ref() else {
-                        return self.fail_request_owner(
-                            &owner,
-                            session,
-                            log,
-                            "bad verdict",
-                            Some("missing common response"),
-                        );
-                    };
-                    if let Err(detail) = validate_request_header_verdict(&owner, common, false, mode_override.as_ref())
+                    if let Err(detail) = validate_request_header_verdict(&owner, &common, false, mode_override.as_ref())
                     {
                         return self.fail_request_owner(&owner, session, log, "bad verdict", Some(detail));
                     }
                     if let Err(result) = self
-                        .apply_request_common_response(session, log, Some(owner.as_ref()), hr.response, false)
+                        .apply_request_common_response(session, log, Some(owner.as_ref()), common, false)
                         .await
                     {
                         return result;
@@ -574,11 +546,8 @@ impl ExtProc {
         &self,
         session: &mut dyn PluginSession,
         log: &mut PluginLog,
-        common: Option<CommonResponse>,
+        common: CommonResponse,
     ) -> PluginRunningResult {
-        let Some(common) = common else {
-            return self.fail_mode(session, log, "bad verdict", Some("missing common response"));
-        };
         if let Err(detail) = validate_response_headers_common(&common) {
             return self.fail_mode(session, log, "bad verdict", Some(detail));
         }
@@ -647,11 +616,11 @@ fn validate_response_headers_common(common: &CommonResponse) -> Result<(), &'sta
 }
 
 pub(super) fn has_unsupported_common_fields(common: &CommonResponse) -> bool {
-    common.clear_route_cache
-        || common
-            .trailers
-            .as_ref()
-            .is_some_and(|trailers| !trailers.headers.is_empty())
+    // ExtProc retains the selected route when the processor sets clear_route_cache.
+    common
+        .trailers
+        .as_ref()
+        .is_some_and(|trailers| !trailers.headers.is_empty())
 }
 
 pub(super) struct ValidatedImmediateResponse {
@@ -820,21 +789,12 @@ impl RequestFilter for ExtProc {
             let mode_override = response.mode_override;
             match response.response {
                 Some(processing_response::Response::RequestHeaders(hr)) => {
-                    let stop_request_body = hr.response.as_ref().is_some_and(|common| {
-                        ResponseStatus::try_from(common.status).ok() == Some(ResponseStatus::ContinueAndReplace)
-                    });
-                    let Some(common) = hr.response.as_ref() else {
-                        return self.fail_request_owner(
-                            &owner,
-                            session,
-                            log,
-                            "bad verdict",
-                            Some("missing common response"),
-                        );
-                    };
+                    let common = hr.response.unwrap_or_default();
+                    let stop_request_body =
+                        ResponseStatus::try_from(common.status).ok() == Some(ResponseStatus::ContinueAndReplace);
                     let effective = match validate_request_header_verdict(
                         &owner,
-                        common,
+                        &common,
                         stop_request_body,
                         mode_override.as_ref(),
                     ) {
@@ -844,13 +804,7 @@ impl RequestFilter for ExtProc {
                         }
                     };
                     if let Err(result) = self
-                        .apply_request_common_response(
-                            session,
-                            log,
-                            Some(owner.as_ref()),
-                            hr.response,
-                            stop_request_body,
-                        )
+                        .apply_request_common_response(session, log, Some(owner.as_ref()), common, stop_request_body)
                         .await
                     {
                         return result;
@@ -882,7 +836,13 @@ impl RequestFilter for ExtProc {
                 }
                 Some(processing_response::Response::RequestBody(br)) => {
                     if let Err(result) = self
-                        .apply_request_common_response(session, log, Some(owner.as_ref()), br.response, true)
+                        .apply_request_common_response(
+                            session,
+                            log,
+                            Some(owner.as_ref()),
+                            br.response.unwrap_or_default(),
+                            true,
+                        )
                         .await
                     {
                         return result;
@@ -1005,18 +965,8 @@ impl UpstreamResponse for ExtProc {
         let mode_override = resp.mode_override;
         match resp.response {
             Some(processing_response::Response::ResponseHeaders(hr)) => {
-                let Some(common) = hr.response.as_ref() else {
-                    owner.mark_terminal(
-                        if self.failure_mode_allow {
-                            "fail-open"
-                        } else {
-                            "fail-close"
-                        },
-                        "response-header-invalid-verdict",
-                    );
-                    return self.fail_mode(session, log, "bad verdict", Some("missing common response"));
-                };
-                let effective = match validate_response_header_verdict(&owner, common, mode_override.as_ref()) {
+                let common = hr.response.unwrap_or_default();
+                let effective = match validate_response_header_verdict(&owner, &common, mode_override.as_ref()) {
                     Ok(mode) => mode,
                     Err(detail) => {
                         owner.mark_terminal(
@@ -1031,7 +981,7 @@ impl UpstreamResponse for ExtProc {
                     }
                 };
                 let plan = response_terminal_plan(&effective, header_end_of_stream);
-                let result = self.apply_response_headers_response(session, log, hr.response);
+                let result = self.apply_response_headers_response(session, log, common);
                 if !matches!(result, PluginRunningResult::GoodNext) {
                     owner.mark_terminal(
                         if self.failure_mode_allow {
