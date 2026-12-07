@@ -282,8 +282,8 @@ impl LeaderElection {
                 ElectionWait::Completed(Ok(Some(fence))) => {
                     deadline = Some(Instant::now() + renew_window);
                     *self.current_fence.write() = Some(fence);
-                    // A watch version represents a role transition, including a fast
-                    // demotion/re-election. Ordinary renewals preserve that version.
+                    // Renewing as leader preserves the watch version. Publishing a
+                    // demotion advances it, even if re-election follows before a read.
                     if !self.is_leader() {
                         self.is_leader.send_replace(true);
                         controller_metrics().set_leader(true);

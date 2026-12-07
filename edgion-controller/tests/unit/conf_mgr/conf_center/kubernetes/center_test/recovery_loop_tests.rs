@@ -176,6 +176,45 @@ async fn exercise_recovery(mode: HaMode, served_seconds: u64, expected_retry: u6
     tokio::time::timeout(Duration::from_secs(8), lifecycle).await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn leader_only_backoff_is_interrupted_by_demotion_or_shutdown() {
+    for expected in [MainFlowExit::LostLeadership, MainFlowExit::Shutdown] {
+        let center = super::leadership_signal_tests::unconnected_center();
+        let (client, leader) = test_leader(&center);
+        center.leader_flag.send_replace(true);
+        let shutdown = ShutdownHandle::new();
+        let launches = std::cell::Cell::new(0);
+        let lifecycle = center.run_main_flow(&client, &leader, &shutdown, |_| {
+            launches.set(launches.get() + 1);
+            std::future::ready(Err(anyhow::anyhow!("watcher startup failed")))
+        });
+        tokio::pin!(lifecycle);
+
+        // Startup fails synchronously, so the first pending poll is the retry backoff.
+        assert!(futures::poll!(&mut lifecycle).is_pending());
+        assert_eq!(launches.get(), 1);
+        // Keep time frozen: the signal alone must complete the lifecycle.
+        match expected {
+            MainFlowExit::LostLeadership => {
+                center.leader_flag.send_replace(false);
+                assert!(matches!(
+                    futures::poll!(&mut lifecycle),
+                    std::task::Poll::Ready(MainFlowExit::LostLeadership)
+                ));
+                assert!(!shutdown.is_shutdown());
+            }
+            MainFlowExit::Shutdown => {
+                shutdown.shutdown();
+                assert!(matches!(
+                    futures::poll!(&mut lifecycle),
+                    std::task::Poll::Ready(MainFlowExit::Shutdown)
+                ));
+            }
+        }
+        assert_eq!(launches.get(), 1);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum DuringDrain {
     StillLeader,
