@@ -2,6 +2,32 @@ use super::*;
 use crate::resources::edgion_plugins::EdgionPlugin;
 use serde_json::json;
 
+#[test]
+fn ext_proc_service_loan_binds_name_port_and_owner_namespace() {
+    let owner_for = |name: &str, port: u16| -> EdgionPlugins {
+        serde_json::from_value(json!({
+            "metadata": {"name": "plugins", "namespace": "apps"},
+            "spec": {"requestPlugins": [{"type": "ExtProc", "config": {
+                "grpcService": {"serviceRef": {"name": name, "port": port}}
+            }}]}
+        }))
+        .unwrap()
+    };
+    let owner = owner_for("processor", 9000);
+    let prepared = PreparedPluginReferences::from_plugins(&owner);
+    let binding = prepared.bind(&owner).unwrap();
+    let entry = binding.request_entries().next().unwrap();
+    let BoundExtProcTarget::Service { identity, port } = entry.ext_proc_target().unwrap() else {
+        panic!("expected Service reference")
+    };
+    assert_eq!(identity.group_kind().group(), "");
+    assert_eq!(identity.group_kind().kind(), "Service");
+    assert_eq!(identity.scope().namespace(), Some("apps"));
+    assert_eq!((identity.name(), port), ("processor", 9000));
+    assert!(prepared.bind(&owner_for("other", 9000)).is_err());
+    assert!(prepared.bind(&owner_for("processor", 9001)).is_err());
+}
+
 fn descriptor_plugins() -> EdgionPlugins {
     serde_json::from_value(json!({"metadata":{"name":"descriptor-owner","namespace":"apps","uid":"actual"},"spec":{
         "requestPlugins":[{"type":"GrpcJsonTranscoder","config":{"descriptor":{"type":"configMapRef","name":"schema","key":"test.pb"},"services":["test.TestService"]}}]

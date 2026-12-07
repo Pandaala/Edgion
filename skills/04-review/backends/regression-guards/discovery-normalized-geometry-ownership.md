@@ -81,25 +81,22 @@ selector compilation moves, or reservation/activation ownership changes.
 
 ## Numeric outbound endpoint facade (ARCH-021)
 
-`EpSliceStore::ready_endpoints_for_port` returns an owned numeric socket vector
-from one loaded generation, preserving readiness order and actual EndpointSlice
-serving ports for the checked Service port. Unexpected non-inet slots fail the
-whole collection closed. `target::rr_pick` formats only the selected socket
-at the URL boundary; `SocketAddr` Display supplies IPv6 brackets.
-`AnchorPinnedResolver` retains canonically safe sockets in that same vector before
-rotating it with its own cursor. An empty safe pool does not advance the cursor,
-and queried authority names remain ignored without DNS fallback.
+`ResolvedServiceSection::select_rr` selects a ready socket directly from
+the sorted, Inet-only slots of the published section. HTTP Service targets
+format the selected socket as a URL, using `SocketAddr` Display for IPv6
+brackets. ExtProc Service targets use the same picker after checking the
+Service type and TCP protocol in that generation. Each caller owns its cursor.
+`AnchorPinnedResolver` needs the full set of addresses. It obtains an owned
+numeric vector from `EpSliceStore::ready_endpoints_for_port`, retains safe
+sockets and rotates the result. An empty pool leaves the cursor unchanged.
+All paths preserve the actual serving port compiled from the EndpointSlice.
 
-This removes pool-wide string formatting, reparsing and the second resolver
-vector while retaining O(N) discovery copying. No cache, borrowed-generation
-API, selector change or measured performance improvement is claimed. Relevant
-regressions are the facade inventory, outbound target/resolver and webhook runtime
-unit tests. Fresh targeted execution on 2026-10-12 passed 4 facade inventory,
-107 shared outbound and 45 webhook tests with serial test threads, using the same
-freshly compiled Gateway library test binary. Workspace checks and independent
-result review remain pending at this implementation checkpoint; full workspace
-tests, integrations and performance measurements were not run. Re-evaluate if
-facade representation, URL presentation, safety filtering or cursor ownership changes.
+The original ARCH-021 change removed pool-wide string formatting, reparsing
+and the second resolver vector. Its verification on 2026-10-12 passed 4 facade
+inventory, 107 shared outbound and 45 webhook tests with serial test threads.
+The recorded run covered targeted tests and made no performance measurements.
+Re-evaluate if facade representation, URL presentation, safety filtering or
+cursor ownership changes.
 
 
 ## Sorted section slot lookup

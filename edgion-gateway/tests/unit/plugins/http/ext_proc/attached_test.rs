@@ -20,7 +20,7 @@ fn wire_mode(
 
 fn override_owner(base: ConfigProcessingMode, enabled: bool, allowed: Vec<ConfigProcessingMode>) -> AttachedExtProc {
     let mut config = ExtProcConfig::default();
-    config.grpc_service.target = "override.example:9000".to_string();
+    config.grpc_service.target = Some("override.example:9000".to_string());
     let allowed = allowed.iter().map(ConfigProcessingMode::normalized_override).collect();
     AttachedExtProc::new(
         super::super::client::tests::actual_client(&config).unwrap(),
@@ -33,7 +33,7 @@ fn override_owner(base: ConfigProcessingMode, enabled: bool, allowed: Vec<Config
 #[tokio::test]
 async fn shared_override_modes_keep_request_state_independent() {
     let mut config = ExtProcConfig::default();
-    config.grpc_service.target = "shared-override.example:9000".to_string();
+    config.grpc_service.target = Some("shared-override.example:9000".to_string());
     let client = super::super::client::tests::actual_client(&config).unwrap();
     let base = ConfigProcessingMode {
         response_body_mode: BodySendMode::Streamed,
@@ -76,7 +76,7 @@ async fn shared_override_modes_keep_request_state_independent() {
 #[tokio::test]
 async fn response_only_owner_stays_lazy_until_a_phase_exchange() {
     let mut config = ExtProcConfig::default();
-    config.grpc_service.target = "lazy.example:9000".to_string();
+    config.grpc_service.target = Some("lazy.example:9000".to_string());
     let owner = AttachedExtProc::new(
         super::super::client::tests::actual_client(&config).unwrap(),
         config.processing_mode,
@@ -97,7 +97,7 @@ async fn response_only_owner_stays_lazy_until_a_phase_exchange() {
 #[tokio::test]
 async fn duplicate_and_regressed_phases_are_rejected_before_network_work() {
     let mut config = ExtProcConfig::default();
-    config.grpc_service.target = "phase.example:9000".to_string();
+    config.grpc_service.target = Some("phase.example:9000".to_string());
     let owner = AttachedExtProc::new(
         super::super::client::tests::actual_client(&config).unwrap(),
         config.processing_mode,
@@ -431,7 +431,7 @@ impl AttachedExtProc {
         use edgion_resources::plugin_configs::ExtProcConfig;
 
         let mut config = ExtProcConfig::default();
-        config.grpc_service.target = "logging.example:9000".to_string();
+        config.grpc_service.target = Some("logging.example:9000".to_string());
         Self::new(
             super::super::client::tests::actual_client(&config).expect("test target must build lazily"),
             config.processing_mode,

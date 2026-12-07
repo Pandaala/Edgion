@@ -86,6 +86,38 @@ where
             .unwrap_or_else(|| Arc::from(Vec::new()))
     }
 
+    /// Resolve an in-cluster TCP Service port from one immutable generation.
+    /// An ExternalName Service can also publish ready slots, but refers to an external target.
+    pub(crate) fn ready_tcp_service_section(
+        &self,
+        service_key: &str,
+        service_port: u16,
+    ) -> Option<Arc<ResolvedServiceSection>> {
+        let generation = self.coordinator.load_generation();
+        let service = generation.available(service_key)?;
+        if crate::backends::discovery::coordinator::is_external_name(&service.raw.service) {
+            return None;
+        }
+        let number = ServiceSectionKey::Number(NonZeroU16::new(service_port)?);
+        let section = match service.resolve_section(&number) {
+            Ok(section) => section,
+            Err(crate::backends::discovery::ServiceSectionInvalid::AmbiguousServicePort) => {
+                // A multi-port Service can expose the same number over TCP and UDP.
+                let ports = service.raw.service.spec.as_ref()?.ports.as_ref()?;
+                let mut tcp = ports
+                    .iter()
+                    .filter(|p| p.port == i32::from(service_port) && p.protocol.as_deref().unwrap_or("TCP") == "TCP");
+                let name = tcp.next()?.name.as_deref()?;
+                if tcp.next().is_some() {
+                    return None;
+                }
+                service.resolve_section(&ServiceSectionKey::Name(name.into())).ok()?
+            }
+            Err(_) => return None,
+        };
+        (section.identity.protocol.as_ref() == "TCP").then_some(section)
+    }
+
     pub fn slice_count(&self) -> usize {
         self.coordinator.load_generation().stats.endpoint_slice_sources
     }

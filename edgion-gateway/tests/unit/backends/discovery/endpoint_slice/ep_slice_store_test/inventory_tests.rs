@@ -109,6 +109,67 @@ fn service_port_selects_its_canonical_serving_port_not_a_sibling_number() {
 }
 
 #[test]
+fn tcp_service_selection_uses_ready_serving_sockets_and_rechecks_service_type() {
+    use std::sync::atomic::AtomicUsize;
+
+    let coordinator = Arc::new(ServiceDiscoveryCoordinator::new());
+    let mut udp = service_port("dns", 53, 5353);
+    udp.protocol = Some("UDP".to_owned());
+    let ports = vec![service_port("processor", 443, 8443), udp];
+    publish(
+        &coordinator,
+        ports.clone(),
+        vec![
+            endpoint_slice(
+                "backend-v4",
+                "IPv4",
+                &[("10.0.0.2", true), ("10.0.0.1", false)],
+                &[("processor", 8443)],
+            ),
+            endpoint_slice("backend-v6", "IPv6", &[("2001:db8::1", true)], &[("processor", 9443)]),
+        ],
+    );
+    let store = EpSliceStore::<RoundRobin>::new(Arc::clone(&coordinator));
+    let section = store.ready_tcp_service_section("default/backend", 443).unwrap();
+    let cursor = AtomicUsize::new(0);
+    for expected in ["10.0.0.2:8443", "[2001:db8::1]:9443", "10.0.0.2:8443"] {
+        let (picked, stats) = crate::test_allocation_counter::count_allocation_stats(|| section.select_rr(&cursor));
+        assert_eq!(picked, Some(expected.parse().unwrap()));
+        assert_eq!(stats.calls, 0);
+    }
+    assert!(store.ready_section_for_port("default/backend", Some(53)).is_some());
+    assert!(store.ready_tcp_service_section("default/backend", 53).is_none());
+
+    let mut external = service(ports, Some("backend-uid"));
+    Arc::make_mut(&mut external).spec.as_mut().unwrap().type_ = Some("ExternalName".to_owned());
+    coordinator.replace_services(&HashMap::from([("default/backend".to_owned(), external)]));
+    assert!(store.ready_section_for_port("default/backend", Some(443)).is_some());
+    assert!(store.ready_tcp_service_section("default/backend", 443).is_none());
+}
+
+#[test]
+fn tcp_service_port_can_share_its_number_with_udp() {
+    let coordinator = Arc::new(ServiceDiscoveryCoordinator::new());
+    let mut udp = service_port("datagrams", 9000, 9555);
+    udp.protocol = Some("UDP".into());
+    let mut slice = endpoint_slice(
+        "pods",
+        "IPv4",
+        &[("10.0.0.1", true)],
+        &[("datagrams", 9555), ("grpc", 9444)],
+    );
+    Arc::make_mut(&mut slice).ports.as_mut().unwrap()[0].protocol = Some("UDP".into());
+    publish(&coordinator, vec![udp, service_port("grpc", 9000, 9444)], vec![slice]);
+    let store = EpSliceStore::<RoundRobin>::new(coordinator);
+    assert!(store.ready_section_for_port("default/backend", Some(9000)).is_none());
+    let tcp = store.ready_tcp_service_section("default/backend", 9000).unwrap();
+    assert_eq!(
+        ready_section_sockets(&tcp),
+        ["10.0.0.1:9444".parse::<SocketAddr>().unwrap()]
+    );
+}
+
+#[test]
 fn service_port_lookup_filters_readiness_formats_ips_and_refreshes_generation() {
     let coordinator = Arc::new(ServiceDiscoveryCoordinator::new());
     publish(
@@ -164,6 +225,7 @@ fn invalid_missing_ambiguous_and_unavailable_sections_fail_closed() {
     );
     let store = EpSliceStore::<RoundRobin>::new(Arc::clone(&coordinator));
     let section_key = ServiceSectionKey::Number(NonZeroU16::new(443).unwrap());
+    assert!(store.ready_tcp_service_section("default/backend", 443).is_none());
     assert!(matches!(
         coordinator
             .load_generation()

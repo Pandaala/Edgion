@@ -135,6 +135,12 @@ Only these custom fields accept literal `core` as the empty group:
 
 ## Fixed identities
 
+ExtProc `grpcService.serviceRef` identifies a core Service in the owning
+EdgionPlugins namespace and a numeric Service port. The bound plugin entry
+provides the validated identity. The Gateway reads ready endpoints from the
+current Service publication when opening each RPC. Cross-namespace Service
+references are outside this field's grammar.
+
 Fixed-type references keep their own grammar and failure policy; they gain no
 group/kind input and no alias. Examples: `Gateway.spec.gatewayClassName`; EGC
 `globalPluginsRef[]` (omitted namespace is `default`) and

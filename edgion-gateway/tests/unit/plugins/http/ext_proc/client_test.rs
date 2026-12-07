@@ -63,7 +63,8 @@ fn install_test_crypto_provider() {
 fn tls_cfg() -> ExtProcConfig {
     ExtProcConfig {
         grpc_service: GrpcServiceConfig {
-            target: "ep:9000".to_string(),
+            target: Some("ep:9000".to_string()),
+            service_ref: None,
             timeout_ms: 200,
             tls: TlsConfig {
                 enabled: true,
@@ -389,10 +390,10 @@ fn standalone_mode_override_is_not_a_phase_verdict() {
 #[tokio::test]
 async fn equivalent_authorities_and_message_timeouts_share_target_runtime() {
     let mut first = ExtProcConfig::default();
-    first.grpc_service.target = "EXAMPLE.com:9000".to_string();
+    first.grpc_service.target = Some("EXAMPLE.com:9000".to_string());
     first.grpc_service.timeout_ms = 50;
     let mut second = first.clone();
-    second.grpc_service.target = "example.COM:9000".to_string();
+    second.grpc_service.target = Some("example.COM:9000".to_string());
     second.grpc_service.timeout_ms = 500;
     let first = actual_client(&first).unwrap();
     let second = actual_client(&second).unwrap();
@@ -438,7 +439,7 @@ async fn inherited_tls_hot_change_changes_target_runtime_identity() {
 #[tokio::test]
 async fn concurrent_logical_streams_remain_lazy_until_the_first_exchange() {
     let mut cfg = ExtProcConfig::default();
-    cfg.grpc_service.target = "concurrency.example:9000".to_string();
+    cfg.grpc_service.target = Some("concurrency.example:9000".to_string());
     let client = actual_client(&cfg).unwrap();
     let streams: Vec<_> = (0..65).map(|_| client.open_stream()).collect();
     assert!(streams
@@ -1228,7 +1229,7 @@ async fn cold_target_construction_matches_shared_uri_admission() {
         for (target, valid) in &targets {
             let mut config = tls_cfg();
             config.grpc_service.tls.enabled = tls;
-            config.grpc_service.target = target.clone();
+            config.grpc_service.target = Some(target.clone());
             let error = config.validation_error();
             assert_eq!(error.is_none(), *valid);
             let client = actual_client(&config);
@@ -1249,7 +1250,7 @@ async fn invalid_target_uri_compilation_preserves_generic_rejection_for_both_fai
     use edgion_resources::filters::PluginRunningResult;
     for failure_mode_allow in [false, true] {
         let mut config = ExtProcConfig::default();
-        config.grpc_service.target = "private processor:9000".to_string();
+        config.grpc_service.target = Some("private processor:9000".to_string());
         config.failure_mode_allow = failure_mode_allow;
         let compiled = compile_plugins(&actual_owner(&config));
         assert_eq!(

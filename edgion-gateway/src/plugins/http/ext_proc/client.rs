@@ -1,6 +1,6 @@
 //! gRPC client for the external processing service.
 //!
-//! The channel is built lazily at plugin construction (no blocking connect) and
+//! Each destination uses a lazily connected channel which
 //! multiplexes request-scoped logical `Process` streams. One matched ExtProc
 //! entry retains one logical stream across its request and response phases.
 //!
@@ -13,6 +13,8 @@
 //! `tower` connector (`connect_with_connector_lazy`).
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
@@ -22,17 +24,17 @@ use edgion_common::link_sys_core::outbound_tls::{
     resolve_validated_outbound_tls, validate_active_tls_inheritance, validate_local_tls_selection, EffectiveCa,
     GlobalOutboundTlsSnapshot, ResolvedOutboundTls, ValidatedLocalTlsSelection,
 };
-use edgion_resources::resources::refs::plugin_fields::BoundPluginEntry;
+use edgion_resources::resources::refs::plugin_fields::{BoundExtProcTarget, BoundPluginEntry};
 use edgion_resources::EdgionPlugin;
 use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
-use tonic::transport::{Channel, Uri};
+use tonic::transport::{Channel, Endpoint};
 
 use crate::plugins::http::common::outbound::egress::{
-    default_block_private, egress_dns_cache_ttl, EgressPolicy, EgressResolver,
+    default_block_private, egress_dns_cache_ttl, is_ip_allowed, EgressPolicy, EgressResolver,
 };
 use edgion_common::dns::ResolverSpec;
 use sha2::{Digest, Sha256};
@@ -43,8 +45,136 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 static TARGET_RUNTIMES: LazyLock<Mutex<HashMap<String, Weak<ExtProcTargetRuntime>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-struct ExtProcTargetRuntime {
-    client: ExternalProcessorClient<Channel>,
+enum ExtProcTargetRuntime {
+    Authority(Channel),
+    Service(Box<ServiceChannels>),
+}
+
+const SERVICE_CHANNEL_CAP: usize = 64;
+
+struct ServiceChannels {
+    key: String,
+    port: u16,
+    cursor: AtomicUsize,
+    transport: ChannelTransport,
+    policy: EgressPolicy,
+    pool: Mutex<EndpointChannels>,
+}
+
+#[derive(Default)]
+struct EndpointChannels {
+    section: Weak<crate::backends::discovery::ResolvedServiceSection>,
+    channels: HashMap<SocketAddr, Channel>,
+}
+
+impl ServiceChannels {
+    #[allow(clippy::result_large_err)]
+    fn next_channel(&self) -> Result<Channel, tonic::Status> {
+        let mut pool = self.pool.lock();
+        let Some(section) = crate::backends::get_roundrobin_store().ready_tcp_service_section(&self.key, self.port)
+        else {
+            pool.channels.clear();
+            pool.section = Weak::new();
+            return Err(tonic::Status::unavailable("ext_proc Service has no ready TCP endpoint"));
+        };
+        if pool.section.as_ptr() != Arc::as_ptr(&section) {
+            pool.channels
+                .retain(|addr, _| section.slot_for_addr(*addr).is_some_and(|slot| slot.ready));
+            pool.section = Arc::downgrade(&section);
+        }
+        let addr = section
+            .select_rr(&self.cursor)
+            .ok_or_else(|| tonic::Status::unavailable("ext_proc Service has no ready TCP endpoint"))?;
+        if let Some(channel) = pool.channels.get(&addr) {
+            return Ok(channel.clone());
+        }
+        if pool.channels.len() == SERVICE_CHANNEL_CAP {
+            // Random replacement avoids cyclic misses when round robin visits cap + 1 Pods.
+            let i = rand::random_range(0..SERVICE_CHANNEL_CAP);
+            if let Some(key) = pool.channels.keys().nth(i).copied() {
+                pool.channels.remove(&key);
+            }
+        }
+        let channel = self.transport.channel(DialTarget::Socket(addr, self.policy));
+        pool.channels.insert(addr, channel.clone());
+        Ok(channel)
+    }
+}
+
+#[derive(Clone)]
+enum DialTarget {
+    Authority {
+        host: Arc<str>,
+        port: u16,
+        resolver: Arc<EgressResolver>,
+    },
+    Socket(SocketAddr, EgressPolicy),
+}
+
+impl DialTarget {
+    async fn connect(&self) -> std::io::Result<tokio::net::TcpStream> {
+        match self {
+            Self::Authority { host, port, resolver } => connect_admitted(resolver, host, *port).await,
+            Self::Socket(addr, policy) => {
+                let backend = pingora_core::protocols::l4::socket::SocketAddr::Inet(*addr);
+                if !is_ip_allowed(addr.ip(), *policy, false)
+                    || crate::backends::validate_endpoint_backend_addr(&backend, cfg!(test)).is_err()
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "ext_proc Service endpoint denied by egress policy",
+                    ));
+                }
+                tokio::net::TcpStream::connect(addr).await
+            }
+        }
+    }
+}
+
+struct ChannelTransport {
+    endpoint: Endpoint,
+    tls: Option<(TlsConnector, Arc<str>)>,
+}
+
+impl ChannelTransport {
+    fn new(authority: &str, host: &str, resolved_tls: Option<&ResolvedOutboundTls>) -> Result<Self, String> {
+        // The connector owns TLS. Tonic's dial URI and the HTTP/2 request origin are independent.
+        let mut endpoint = Endpoint::from_shared(format!("http://{authority}"))
+            .map_err(|_| "invalid ext_proc grpcService.target".to_string())?
+            .connect_timeout(CONNECT_TIMEOUT);
+        let tls = if let Some(resolved) = resolved_tls {
+            let mut origin = endpoint.uri().clone().into_parts();
+            origin.scheme = Some(http::uri::Scheme::HTTPS);
+            endpoint = endpoint.origin(http::Uri::from_parts(origin).map_err(|_| "invalid ext_proc TLS origin")?);
+            Some((
+                TlsConnector::from(Arc::new(build_rustls_config(resolved)?)),
+                Arc::from(host),
+            ))
+        } else {
+            None
+        };
+        Ok(Self { endpoint, tls })
+    }
+
+    fn channel(&self, dial: DialTarget) -> Channel {
+        let endpoint = self.endpoint.clone();
+        if let Some((tls, host)) = self.tls.clone() {
+            return endpoint.connect_with_connector_lazy(tower::service_fn(move |_| {
+                let (dial, tls, host) = (dial.clone(), tls.clone(), Arc::clone(&host));
+                async move {
+                    let name = ServerName::try_from(host.as_ref()).map_err(|_| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid ext_proc DNS name")
+                    })?;
+                    let stream = tls.connect(name.to_owned(), dial.connect().await?).await?;
+                    Ok::<_, std::io::Error>(TokioIo::new(stream))
+                }
+            }));
+        }
+        endpoint.connect_with_connector_lazy(tower::service_fn(move |_| {
+            let dial = dial.clone();
+            async move { dial.connect().await.map(TokioIo::new) }
+        }))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -159,11 +289,18 @@ impl ExtProcClient {
         };
         let grpc = &cfg.grpc_service;
         let timeout = Duration::from_millis(grpc.timeout_ms);
-        let target = grpc.parse_target()?;
-        let host = target.host;
-        let port = target.port;
-        let normalized_authority = target.authority;
-        let resolved_tls = Self::validate_tls_entry(entry, defaults)?
+        let tls_entry = Self::validate_tls_entry(entry, defaults)?;
+        let (host, port, authority, service_key) = match entry.ext_proc_target()? {
+            BoundExtProcTarget::Authority { host, port, authority } => (host.to_owned(), port, authority, None),
+            BoundExtProcTarget::Service { identity, port } => {
+                let namespace = identity.scope().namespace().ok_or("invalid ext_proc Service scope")?;
+                let name = identity.name();
+                let host = format!("{name}.{namespace}.svc");
+                let authority = format!("{host}:{port}");
+                (host, port, authority, Some(format!("{namespace}/{name}")))
+            }
+        };
+        let resolved_tls = tls_entry
             .as_ref()
             .map(|proof| {
                 resolve_validated_outbound_tls(proof, true, defaults)
@@ -174,17 +311,36 @@ impl ExtProcClient {
             validate_effective_tls_capabilities(resolved)?;
         }
         let mut hasher = Sha256::new();
-        hasher.update(normalized_authority.as_bytes());
+        let block_private = default_block_private();
+        hasher.update([u8::from(service_key.is_some())]);
+        hasher.update(authority.as_bytes());
         fingerprint_effective_tls(&mut hasher, resolved_tls.as_ref());
-        hasher.update([u8::from(default_block_private())]);
+        hasher.update([u8::from(block_private)]);
         let cache_key = format!("{:x}", hasher.finalize());
         if let Some(runtime) = TARGET_RUNTIMES.lock().get(&cache_key).and_then(Weak::upgrade) {
             return Ok(Self { runtime, timeout });
         }
 
-        let channel = Self::build_channel(&normalized_authority, host.to_owned(), port, resolved_tls.as_ref())?;
-        let runtime = Arc::new(ExtProcTargetRuntime {
-            client: ExternalProcessorClient::new(channel),
+        let transport = ChannelTransport::new(&authority, &host, resolved_tls.as_ref())?;
+        let policy = EgressPolicy { block_private };
+        let runtime = Arc::new(match service_key {
+            Some(key) => ExtProcTargetRuntime::Service(Box::new(ServiceChannels {
+                key,
+                port,
+                transport,
+                policy,
+                cursor: AtomicUsize::new(0),
+                pool: Mutex::default(),
+            })),
+            None => ExtProcTargetRuntime::Authority(transport.channel(DialTarget::Authority {
+                host: Arc::from(host),
+                port,
+                resolver: Arc::new(EgressResolver::new(
+                    ResolverSpec::System,
+                    policy,
+                    egress_dns_cache_ttl(),
+                )),
+            })),
         });
         let mut cache = TARGET_RUNTIMES.lock();
         cache.retain(|_, runtime| runtime.strong_count() > 0);
@@ -201,46 +357,6 @@ impl ExtProcClient {
         Ok(Self { runtime, timeout })
     }
 
-    fn build_channel(
-        normalized_authority: &str,
-        host: String,
-        port: u16,
-        resolved_tls: Option<&ResolvedOutboundTls>,
-    ) -> Result<Channel, String> {
-        let resolver = Arc::new(EgressResolver::new(
-            ResolverSpec::System,
-            EgressPolicy {
-                block_private: default_block_private(),
-            },
-            egress_dns_cache_ttl(),
-        ));
-
-        if resolved_tls.is_none() {
-            let uri = format!("http://{normalized_authority}");
-            let connector = build_plain_connector(host, port, resolver);
-            return Ok(Channel::from_shared(uri)
-                .map_err(|_| "invalid ext_proc grpcService.target".to_string())?
-                .connect_timeout(CONNECT_TIMEOUT)
-                .connect_with_connector_lazy(connector));
-        }
-
-        let resolved = resolved_tls.ok_or_else(|| "ext_proc TLS resolution is missing".to_string())?;
-        let client_config = build_rustls_config(resolved)?;
-
-        // The custom connector performs the TLS handshake itself. tonic rejects an
-        // `https://` authority unless its OWN built-in TLS is configured ("Connecting
-        // to HTTPS without TLS enabled"), so the channel URI uses the `http://`
-        // scheme: tonic then treats the connector's stream as the transport as-is,
-        // while `build_tls_connector` still upgrades it to rustls (ALPN h2).
-        let uri = format!("http://{normalized_authority}");
-        let connector = build_tls_connector(client_config, host, port, resolver);
-
-        Ok(Channel::from_shared(uri)
-            .map_err(|_| "invalid ext_proc grpcService.target".to_string())?
-            .connect_timeout(CONNECT_TIMEOUT)
-            .connect_with_connector_lazy(connector))
-    }
-
     /// Open one long-lived `Process` stream for a whole-request transaction
     /// (streamed body mode): the request-header verdict and every body-chunk
     /// verdict travel on the same stream, so the processor keeps its state
@@ -252,12 +368,18 @@ impl ExtProcClient {
     /// until it has received (or sent) a message (grpc-go's default) would
     /// otherwise deadlock against an eager open until the timeout.
     pub fn open_stream(&self) -> ExtProcStream {
-        let mut client = self.runtime.client.clone();
+        let runtime = Arc::clone(&self.runtime);
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let outbound = tokio_stream::wrappers::ReceiverStream::new(rx);
         ExtProcStream {
             sender: Some(tx),
-            inbound: InboundState::Opening(Box::pin(async move { client.process(outbound).await })),
+            inbound: InboundState::Opening(Box::pin(async move {
+                let channel = match runtime.as_ref() {
+                    ExtProcTargetRuntime::Authority(channel) => channel.clone(),
+                    ExtProcTargetRuntime::Service(service) => service.next_channel()?,
+                };
+                ExternalProcessorClient::new(channel).process(outbound).await
+            })),
             timeout: self.timeout,
         }
     }
@@ -490,12 +612,6 @@ fn build_rustls_config(
     Ok(config)
 }
 
-/// The connector's output transport type. `TokioIo` adapts the tokio-rustls
-/// stream (over a raw tokio `TcpStream`) to hyper's `Read`/`Write`, which is the
-/// IO bound tonic's `connect_with_connector_lazy` requires.
-type TlsTransport = TokioIo<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
-type PlainTransport = TokioIo<tokio::net::TcpStream>;
-
 fn fingerprint_effective_tls(hasher: &mut Sha256, tls: Option<&ResolvedOutboundTls>) {
     let Some(tls) = tls else {
         hasher.update(b"plaintext");
@@ -554,57 +670,6 @@ async fn connect_admitted(
     }))
 }
 
-fn build_plain_connector(
-    host: String,
-    port: u16,
-    resolver: Arc<EgressResolver>,
-) -> impl tower::Service<
-    Uri,
-    Response = PlainTransport,
-    Error = std::io::Error,
-    Future = impl std::future::Future<Output = Result<PlainTransport, std::io::Error>> + Send,
-> + Clone
-       + Send {
-    let host = Arc::new(host);
-    tower::service_fn(move |_uri: Uri| {
-        let host = Arc::clone(&host);
-        let resolver = Arc::clone(&resolver);
-        async move { connect_admitted(&resolver, &host, port).await.map(TokioIo::new) }
-    })
-}
-
-/// Build the `tower` service that tonic drives per dial: TCP connect via
-/// `HttpConnector`, then a rustls handshake, yielding a hyper-compatible IO.
-fn build_tls_connector(
-    client_config: ClientConfig,
-    host: String,
-    port: u16,
-    resolver: Arc<EgressResolver>,
-) -> impl tower::Service<
-    Uri,
-    Response = TlsTransport,
-    Error = std::io::Error,
-    Future = impl std::future::Future<Output = Result<TlsTransport, std::io::Error>> + Send,
-> + Clone
-       + Send {
-    let tls_connector = TlsConnector::from(Arc::new(client_config));
-    let host = Arc::new(host);
-
-    tower::service_fn(move |_uri: Uri| {
-        let tls = tls_connector.clone();
-        let host = Arc::clone(&host);
-        let resolver = Arc::clone(&resolver);
-        async move {
-            let server_name: ServerName<'static> = ServerName::try_from(host.as_str())
-                .map(|name| name.to_owned())
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid ext_proc DNS name"))?;
-            let tcp = connect_admitted(&resolver, &host, port).await?;
-            let tls_stream = tls.connect(server_name, tcp).await?;
-            Ok::<_, std::io::Error>(TokioIo::new(tls_stream))
-        }
-    })
-}
-
 /// Accept-all server-certificate verifier for the `verify == false` path.
 ///
 /// Reached when an operator explicitly sets `verify=false` and the resolver
@@ -657,3 +722,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAllVerifier {
 #[cfg(test)]
 #[path = "../../../../tests/unit/plugins/http/ext_proc/client_test.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/plugins/http/ext_proc/client_test/service_ref.rs"]
+mod service_ref;

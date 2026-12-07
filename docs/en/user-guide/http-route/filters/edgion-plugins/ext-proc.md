@@ -12,7 +12,7 @@ Sometimes header logic is too dynamic to express as static config: rewriting hea
 - The processor replies with `ProcessingResponse` messages that can **mutate headers**, replace a buffered request body, or return an **`ImmediateResponse`** that short-circuits the request (e.g. a `403`).
 - Two "gRPC"s are involved — don't conflate them: the **control channel** (gateway ↔ processor) is always gRPC; the **proxied traffic** is ordinary HTTP. ExtProc wraps each HTTP phase in gRPC and feeds it to the processor.
 
-Concurrent requests with the same processor address, effective TLS identity and egress policy share a gRPC channel. Each matched ExtProc entry opens its own logical stream on the first enabled phase. The Gateway applies no per-target stream quota or admission timer. If the HTTP/2 peer limits concurrent streams, waiting to start the RPC counts toward the first exchange's `grpcService.timeoutMs`. Exchange failures follow `failureModeAllow`.
+Each matched ExtProc entry opens one logical `Process` stream on the first enabled phase. The processor receives all later phases for that transaction on the same stream. The Gateway applies no per-target stream quota or admission timer. If the HTTP/2 peer limits concurrent streams, waiting to start the RPC counts toward the first exchange's `grpcService.timeoutMs`. Exchange failures follow `failureModeAllow`.
 
 ### Scope (this release)
 
@@ -87,9 +87,15 @@ spec:
 
 ## Configuration parameters
 
+Choose one processor destination:
+
+- Use `target` for a logical address, such as a managed gRPC endpoint. The Gateway shares its HTTP/2 channel for the same address, effective TLS identity and egress policy. An upstream gRPC load balancer can distribute individual RPCs. A TCP load balancer or a Kubernetes ClusterIP normally chooses one backend per connection. Multiple DNS records alone do not distribute streams on an established connection.
+- Use `serviceRef` to distribute new streams across a Kubernetes Service's ready endpoints. For example, `grpcService: {serviceRef: {name: processor, port: 9000}}` uses Service port 9000 in the `EdgionPlugins` namespace. The Gateway selects a ready endpoint in round-robin order and dials its mapped TCP serving port. New streams follow EndpointSlice readiness changes. An open stream stays on its selected endpoint until completion or failure. Ordinary and headless Services are supported. A missing Service, an ExternalName Service, or a port with no ready TCP endpoints follows `failureModeAllow`. With TLS enabled, the processor certificate must cover `<name>.<namespace>.svc` when verification is enabled.
+
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `grpcService.target` | String | — (required) | The processor's gRPC endpoint as a bare `host:port` authority (not a URL). IPv6 must be bracketed: `[::1]:9000`. |
+| `grpcService.target` | String | — | The processor's gRPC endpoint as a bare `host:port` authority. IPv6 must be bracketed, e.g. `[::1]:9000`. Mutually exclusive with `serviceRef`. |
+| `grpcService.serviceRef` | Object | — | Same-namespace Kubernetes Service with required `name` and numeric Service `port` (1–65535). Mutually exclusive with `target`. |
 | `grpcService.timeoutMs` | Integer | `200` | Verdict timeout in milliseconds, `1..=60000`. Header-phase exchanges (and `BUFFERED`, whose phases share one stream) are bounded as one transaction; in `STREAMED` mode the bound applies per body-chunk exchange, and the first exchange also absorbs connect/TLS/h2 setup — raise it for TLS targets. |
 | `grpcService.tls` | Object | disabled | TLS settings for the processor dial: `enabled`, `verify`, `validation.caCertificateRefs`, `clientCertificateRef` (mTLS). Absent/`enabled: false` = plaintext h2c (in-cluster default); unset sub-fields inherit the global `outboundTls` default. |
 | `processingMode.requestHeaderMode` | Enum | `SEND` | `SEND` to send request headers to the processor, `SKIP` to skip. Only read by a `requestPlugins` entry. |

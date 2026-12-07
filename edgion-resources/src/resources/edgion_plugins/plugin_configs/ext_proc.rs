@@ -64,9 +64,13 @@ pub struct ExtProcConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GrpcServiceConfig {
-    /// Target authority in `host:port` form (gRPC endpoint). Required.
-    /// Example: "ext-proc.svc.cluster.local:9000"
-    pub target: String,
+    /// Logical gRPC endpoint in `host:port` form. Mutually exclusive with serviceRef.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+
+    /// Kubernetes Service whose ready endpoints serve new Process streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_ref: Option<ExtProcServiceRef>,
 
     /// Per-message timeout in milliseconds. Default: 200.
     #[serde(default = "default_timeout_ms")]
@@ -79,17 +83,41 @@ pub struct GrpcServiceConfig {
     pub tls: TlsConfig,
 }
 
-/// Parsed cold ExtProc target; the connector keeps the authored host spelling.
-pub struct ExtProcTarget<'a> {
-    pub host: &'a str,
+/// A Service in the EdgionPlugins resource's namespace.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtProcServiceRef {
+    pub name: String,
+    /// Numeric Service port mapped to the EndpointSlice serving port.
     pub port: u16,
-    pub authority: String,
+}
+
+/// Validated processor destination used to construct the target runtime.
+pub enum ExtProcTarget<'a> {
+    Authority {
+        host: &'a str,
+        port: u16,
+        authority: String,
+    },
+    Service(&'a ExtProcServiceRef),
 }
 
 impl GrpcServiceConfig {
-    /// Parse and validate the effective URI used by both plain and custom TLS channels.
+    /// Validate the exclusive target choice for both Controller and Gateway.
     pub fn parse_target(&self) -> Result<ExtProcTarget<'_>, String> {
-        parse_target(&self.target)
+        match (self.target.as_deref(), self.service_ref.as_ref()) {
+            (Some(target), None) => parse_target(target),
+            (None, Some(service)) => {
+                if !crate::resources::common::kubernetes_name::is_dns_label(&service.name, 63) {
+                    return Err("grpcService.serviceRef.name must be a Kubernetes DNS label".into());
+                }
+                if service.port == 0 {
+                    return Err("grpcService.serviceRef.port must be in 1..=65535".into());
+                }
+                Ok(ExtProcTarget::Service(service))
+            }
+            _ => Err("grpcService requires exactly one of target and serviceRef".into()),
+        }
     }
 }
 
@@ -262,7 +290,8 @@ impl Default for ExtProcConfig {
     fn default() -> Self {
         Self {
             grpc_service: GrpcServiceConfig {
-                target: String::new(),
+                target: None,
+                service_ref: None,
                 timeout_ms: default_timeout_ms(),
                 tls: TlsConfig::default(),
             },
@@ -331,7 +360,7 @@ fn parse_target(target: &str) -> Result<ExtProcTarget<'_>, String> {
     format!("http://{authority}")
         .parse::<http::Uri>()
         .map_err(|_| "grpcService.target cannot form a valid channel URI".to_string())?;
-    Ok(ExtProcTarget { host, port, authority })
+    Ok(ExtProcTarget::Authority { host, port, authority })
 }
 
 impl PluginValidation for ExtProcConfig {

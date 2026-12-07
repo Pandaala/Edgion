@@ -417,7 +417,7 @@ async fn dynamic_request_header_reductions_cleanly_half_close_live_streams() {
         .await;
         let config = ExtProcConfig {
             grpc_service: GrpcServiceConfig {
-                target: address.to_string(),
+                target: Some(address.to_string()),
                 timeout_ms: 2_000,
                 ..ExtProcConfig::default().grpc_service
             },
@@ -461,7 +461,7 @@ async fn dynamic_response_header_reduction_cleanly_half_closes_live_stream() {
     .await;
     let config = ExtProcConfig {
         grpc_service: GrpcServiceConfig {
-            target: address.to_string(),
+            target: Some(address.to_string()),
             timeout_ms: 2_000,
             ..ExtProcConfig::default().grpc_service
         },
@@ -501,7 +501,7 @@ async fn disabled_request_header_immediate_deactivates_response_companion_with_c
     let (address, observed, server) = spawn_live_immediate_processor().await;
     let config = ExtProcConfig {
         grpc_service: GrpcServiceConfig {
-            target: address.to_string(),
+            target: Some(address.to_string()),
             timeout_ms: 2_000,
             ..ExtProcConfig::default().grpc_service
         },
@@ -576,7 +576,7 @@ async fn streamed_install_refusal_fails_per_policy() {
 fn test_config(failure_mode_allow: bool) -> ExtProcConfig {
     ExtProcConfig {
         grpc_service: GrpcServiceConfig {
-            target: "127.0.0.1:1".to_string(),
+            target: Some("127.0.0.1:1".to_string()),
             ..ExtProcConfig::default().grpc_service
         },
         failure_mode_allow,

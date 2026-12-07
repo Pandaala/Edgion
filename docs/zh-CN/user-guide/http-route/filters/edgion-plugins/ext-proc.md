@@ -12,7 +12,7 @@
 - 处理服务回 `ProcessingResponse`，可以**改 header**（add / set / remove），或返回 **`ImmediateResponse`** 直接短路请求（例如返 `403`）。
 - 注意区分两个「gRPC」：**控制通道**（网关 ↔ 处理服务）固定是 gRPC；**被代理的业务流量**是普通 HTTP。ExtProc 是把 HTTP 流量的每个阶段「用 gRPC 包装」后喂给处理服务。
 
-对于目标地址、TLS 身份和出站策略相同的处理器，并发请求共享 gRPC 通道。每个匹配的 ExtProc 条目在首个启用的阶段打开自己的逻辑流。网关没有按目标设置流配额或准入等待时间。如果 HTTP/2 对端限制并发流数，等待发起 RPC 的时间计入首次交换的 `grpcService.timeoutMs`。交换失败时按 `failureModeAllow` 处理。
+每个匹配的 ExtProc 条目在首个启用的阶段打开一条逻辑 `Process` 流，同一事务的后续阶段沿这条流发给处理器。网关没有按目标设置流配额或准入等待时间。如果 HTTP/2 对端限制并发流数，等待发起 RPC 的时间计入首次交换的 `grpcService.timeoutMs`。交换失败时按 `failureModeAllow` 处理。
 
 ### 支持范围
 
@@ -83,9 +83,15 @@ spec:
 
 ## 配置参数
 
+根据部署方式选择一个处理器目标。
+
+- 使用 `target` 指定托管 gRPC 服务等逻辑地址。地址、TLS 身份和出站策略相同时，网关复用 HTTP/2 通道。前置 gRPC 负载均衡器可以逐 RPC 分流；TCP 负载均衡器或 Kubernetes ClusterIP 通常按连接选择后端。域名有多条 DNS 记录时，已建立连接上的流仍然走该连接。
+- 使用 `serviceRef` 让网关把新流分配给 Kubernetes Service 的就绪端点。例如，`grpcService: {serviceRef: {name: processor, port: 9000}}` 选择与 `EdgionPlugins` 同命名空间的 Service 端口 9000。网关轮询就绪端点，按映射后的实际 TCP 端口连接。EndpointSlice 就绪状态的变化会影响新流；已打开的流固定在原端点直至完成或失败。普通 Service 和 Headless Service 均可使用。Service 缺失、Service 为 ExternalName 或指定端口没有就绪 TCP 端点时，按 `failureModeAllow` 处理。开启 TLS 证书验证时，处理器证书必须覆盖 `<name>.<namespace>.svc`。
+
 | 参数 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `grpcService.target` | String | —（必填） | 处理服务的 gRPC 端点，纯 `host:port`（不是 URL）。IPv6 必须加方括号：`[::1]:9000`。 |
+| `grpcService.target` | String | — | 处理服务的 gRPC 地址，形式为 `host:port`。IPv6 必须加方括号，例如 `[::1]:9000`。与 `serviceRef` 二选一。 |
+| `grpcService.serviceRef` | Object | — | 同命名空间的 Kubernetes Service。必填字段为 Service 名 `name` 和数字端口 `port`（1–65535）。与 `target` 二选一。 |
 | `grpcService.timeoutMs` | Integer | `200` | 每条消息的超时（毫秒），范围 `1..=60000`；覆盖发送、首次 lazy open 和等待 verdict。没有总 stream deadline，合法的长时间 SSE/下载可长期保持空闲。 |
 | `grpcService.tls` | Object | 未启用 | 处理服务连接的 TLS 配置：`enabled`、`verify`、`validation.caCertificateRefs`、`clientCertificateRef`（mTLS）。缺省/`enabled: false` = 明文 h2c（集群内默认）；未设置的子字段继承全局 `outboundTls` 默认。 |
 | `processingMode.requestHeaderMode` | Enum | `SEND` | `SEND` 把请求 header 发给处理服务，`SKIP` 跳过。 |
@@ -212,7 +218,7 @@ H2 和 custom transport 可以引入合法的新 trailer 名。对于 H1.1 下�
 - **不支持 `BUFFERED_PARTIAL`**。
 - **不支持 `FULL_DUPLEX_STREAMED`**。
 - **不处理请求 trailer**：`responseTrailerMode` 不会启用请求 trailer 相位；普通代理请求 trailer 尚未接入 ExtProc。
-- **同一 request transaction 只有一条 logical stream**：阶段严格按 request headers → request body windows → final response headers → response body windows → EOS/cancellation 排序。共享的是 target-scoped tonic Channel；logical `Process` stream 不共享、不可 Clone、不可在发送过 phase 后透明重连或重放。response-only 模式会 lazy open。
+- **一个事务使用一条逻辑流**：阶段严格按 request headers → request body windows → final response headers → response body windows → EOS/cancellation 排序。网关可以复用到处理器的通道，每条逻辑 `Process` 流由一个事务独享；已发送的阶段不会透明重连或重放。response-only 模式会 lazy open。
 - **窗口上限**：输入 window 与 replacement output 均采用 inclusive 1 MiB hard cap 和 checked arithmetic；超过上限按失败策略处理。可能改变 body 长度时移除 `Content-Length`。
 - **SSE 边界**：当前接入点接收 bounded transport chunks，不是 semantic SSE events。未来由 canonical SSE raw-byte hold/release adapter 在上游喂入；本插件不会复制第二套 decoder。未修改时直接释放原字节，不 parse 后重序列化。
 - **`STREAMED` 语义**：逐块改写可能改变总长度，上游请求改用 chunked 传输（移除 `Content-Length`）；选中流式插件后请求即不可重试；body 相位 verdict 中的 header mutation 会被视为 bad verdict，并按照 `failureModeAllow` 拒绝（上游 header 已发出）；mid-body 的 `ImmediateResponse` 会应用其 header mutation（保护头拒绝），gRPC 路由映射为 `grpc-status` trailers；`CONTINUE_AND_REPLACE`（header 相位或 mid-body）一律按 bad verdict 处理；Upgrade/CONNECT 请求与 HTTP/1.1 以下客户端无法流式检查，按失败策略处理。

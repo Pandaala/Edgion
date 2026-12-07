@@ -7,6 +7,7 @@ use super::owned::{FieldContract, FieldSlot, FieldWire, OwnerSnapshot, PreparedS
 use super::template_fields::{PreparedTemplateAtom, TemplateAtom};
 use super::{ReferenceError, ReferenceToken};
 use crate::resources::common::{CustomCACertificateRef, OutboundTlsLocal, SecretObjectReference, TlsConfig};
+use crate::resources::edgion_plugins::plugin_configs::{ExtProcServiceRef, ExtProcTarget};
 use crate::resources::edgion_plugins::{applicable_stages_by_name, EdgionPlugin, EdgionPlugins};
 use serde::Serialize;
 use std::mem::{discriminant, Discriminant};
@@ -53,6 +54,7 @@ impl Role {
 }
 
 enum Atom<'a> {
+    ExtProcService(&'a ExtProcServiceRef),
     ManagedTarget(&'a crate::resources::common::external_http::WebhookTarget),
     LinkSys {
         namespace: Option<&'a str>,
@@ -82,6 +84,10 @@ enum Atom<'a> {
 
 #[derive(PartialEq, Eq, Serialize)]
 enum PreparedAtom {
+    ExtProcService {
+        name: String,
+        port: u16,
+    },
     ManagedTarget {
         url: bool,
         group: Option<String>,
@@ -111,6 +117,9 @@ enum PreparedAtom {
 impl PreparedAtom {
     fn matches(&self, stage: PluginStage, index: usize, atom: &Atom<'_>) -> bool {
         match (self, atom) {
+            (Self::ExtProcService { name, port }, Atom::ExtProcService(reference)) => {
+                *name == reference.name && *port == reference.port
+            }
             (
                 Self::ManagedTarget {
                     url,
@@ -219,6 +228,10 @@ impl PreparedEntry {
         let mut atoms = Vec::new();
         visit_fields(plugin, &mut |atom| {
             atoms.push(match atom {
+                Atom::ExtProcService(reference) => PreparedAtom::ExtProcService {
+                    name: reference.name.clone(),
+                    port: reference.port,
+                },
                 Atom::ManagedTarget(target) => PreparedAtom::ManagedTarget {
                     url: target.url.is_some(),
                     group: target.service.group.clone(),
@@ -465,7 +478,12 @@ fn visit_fields<'a>(plugin: &'a EdgionPlugin, visitor: &mut impl FnMut(Atom<'a>)
             single(Role::LdapBind, config.bind_password_ref.as_ref(), visitor);
             tls(Some(&config.tls), None, visitor);
         }
-        EdgionPlugin::ExtProc(config) => switched_tls(Some(&config.grpc_service.tls), visitor),
+        EdgionPlugin::ExtProc(config) => {
+            if let Some(reference) = &config.grpc_service.service_ref {
+                visitor(Atom::ExtProcService(reference));
+            }
+            switched_tls(Some(&config.grpc_service.tls), visitor);
+        }
         EdgionPlugin::Wasm(config) => {
             visitor(Atom::Presence(Role::WasmAuth, config.source.fetch.is_some()));
             if let Some(fetch) = &config.source.fetch {
@@ -1078,8 +1096,49 @@ macro_rules! entry_access {
         }
     };
 }
+/// Validated destination borrowed from the actual processor entry.
+pub enum BoundExtProcTarget<'a> {
+    Authority {
+        host: &'a str,
+        port: u16,
+        authority: String,
+    },
+    Service {
+        identity: super::ObjectIdentity<'a>,
+        port: u16,
+    },
+}
+
 impl BoundPluginEntry<'_> {
     entry_access!();
+
+    pub fn ext_proc_target(&self) -> Result<BoundExtProcTarget<'_>, String> {
+        let EdgionPlugin::ExtProc(config) = self.plugin else {
+            return Err("invalid ext_proc entry".into());
+        };
+        let namespace = self.owner_namespace().map_err(|error| error.to_string())?;
+        if !self.enabled || !self.prepared.supported || self.prepared.stage != PluginStage::Request {
+            return Err("invalid ext_proc entry".into());
+        }
+        match config.grpc_service.parse_target()? {
+            ExtProcTarget::Authority { host, port, authority } => {
+                Ok(BoundExtProcTarget::Authority { host, port, authority })
+            }
+            ExtProcTarget::Service(reference) => {
+                let identity = super::ObjectIdentity::checked(
+                    "",
+                    "Service",
+                    super::ResourceScope::Namespaced(namespace),
+                    &reference.name,
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(BoundExtProcTarget::Service {
+                    identity,
+                    port: reference.port,
+                })
+            }
+        }
+    }
 }
 impl BoundPluginEntryMut<'_> {
     entry_access!();

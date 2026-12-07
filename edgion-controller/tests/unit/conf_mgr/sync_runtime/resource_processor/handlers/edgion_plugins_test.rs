@@ -5657,7 +5657,8 @@ async fn extproc_resolver_fills_resolved_secrets() {
     ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::ExtProc(
         edgion_resources::resources::edgion_plugins::ExtProcConfig {
             grpc_service: GrpcServiceConfig {
-                target: "ext-proc.default.svc.cluster.local:9000".to_string(),
+                target: Some("ext-proc.default.svc.cluster.local:9000".to_string()),
+                service_ref: None,
                 timeout_ms: 200,
                 tls: TlsConfig {
                     enabled: true,
@@ -6072,7 +6073,8 @@ async fn extproc_with_san_rejected_phase1() {
     ep.metadata.namespace = Some("default".to_string());
     ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::ExtProc(ExtProcConfig {
         grpc_service: GrpcServiceConfig {
-            target: "ext-proc.default.svc.cluster.local:9000".to_string(),
+            target: Some("ext-proc.default.svc.cluster.local:9000".to_string()),
+            service_ref: None,
             timeout_ms: 200,
             tls: TlsConfig {
                 enabled: true,

@@ -3,7 +3,8 @@ use super::*;
 fn valid_base() -> ExtProcConfig {
     ExtProcConfig {
         grpc_service: GrpcServiceConfig {
-            target: "ext-proc:9000".to_string(),
+            target: Some("ext-proc:9000".to_string()),
+            service_ref: None,
             timeout_ms: 200,
             tls: TlsConfig::default(),
         },
@@ -13,14 +14,15 @@ fn valid_base() -> ExtProcConfig {
 
 #[test]
 fn validation_error_returns_field_error_without_validate_call() {
-    // Default config has an empty target — must be rejected statelessly.
+    // Default config has no destination and must be rejected statelessly.
     let config = ExtProcConfig::default();
     assert!(config.validation_error().is_some());
 }
 
 #[test]
 fn rejects_empty_target() {
-    let config = ExtProcConfig::default();
+    let mut config = valid_base();
+    config.grpc_service.target = Some(String::new());
     assert_eq!(
         config.validation_error().as_deref(),
         Some("grpcService.target is required")
@@ -28,16 +30,53 @@ fn rejects_empty_target() {
 }
 
 #[test]
+fn validates_exclusive_service_target_and_round_trips_it() {
+    use serde_json::json;
+    let reference = json!({"name": "processor-v2", "port": 8443});
+    let config: ExtProcConfig = serde_json::from_value(json!({"grpcService": {"serviceRef": reference}})).unwrap();
+    assert!(config.validation_error().is_none());
+    let ExtProcTarget::Service(service) = config.grpc_service.parse_target().unwrap() else {
+        panic!("expected a Kubernetes Service");
+    };
+    assert_eq!(service.name, "processor-v2");
+    assert_eq!(service.port, 8443);
+    let serialized = serde_json::to_value(&config).unwrap();
+    assert!(serialized["grpcService"].get("target").is_none());
+    assert_eq!(serialized["grpcService"]["serviceRef"], reference);
+    for grpc in [
+        json!({}),
+        json!({"target": "ep:9000", "serviceRef": reference}),
+        json!({"target": "", "serviceRef": reference}),
+        json!({"serviceRef": {"name": "processor", "port": 0}}),
+        json!({"serviceRef": {"name": "-bad", "port": 9000}}),
+        json!({"serviceRef": {"name": "bad.ns.svc", "port": 9000}}),
+        json!({"serviceRef": {"name": "a".repeat(64), "port": 9000}}),
+    ] {
+        let config: ExtProcConfig = serde_json::from_value(json!({"grpcService": grpc})).unwrap();
+        assert!(config.validation_error().is_some(), "{grpc}");
+    }
+    for invalid in [
+        json!({"name": "processor"}),
+        json!({"port": 9000}),
+        json!({"name": "processor", "namespace": "other", "port": 9000}),
+        json!({"name": "processor", "kind": "ExternalName", "port": 9000}),
+        json!({"name": "processor", "port": 65536}),
+    ] {
+        assert!(serde_json::from_value::<GrpcServiceConfig>(json!({"serviceRef": invalid})).is_err());
+    }
+}
+
+#[test]
 fn rejects_url_target() {
     let mut config = valid_base();
-    config.grpc_service.target = "http://ext-proc:9000".to_string();
+    config.grpc_service.target = Some("http://ext-proc:9000".to_string());
     assert!(config.validation_error().unwrap().contains("not a URL"));
 }
 
 #[test]
 fn rejects_target_without_port() {
     let mut config = valid_base();
-    config.grpc_service.target = "ext-proc".to_string();
+    config.grpc_service.target = Some("ext-proc".to_string());
     assert!(config.validation_error().unwrap().contains("host:port"));
 }
 
@@ -53,7 +92,7 @@ fn rejects_malformed_targets() {
         "[::1",
     ] {
         let mut config = valid_base();
-        config.grpc_service.target = bad.to_string();
+        config.grpc_service.target = Some(bad.to_string());
         assert!(
             config.validation_error().is_some(),
             "expected target {bad:?} to be rejected"
@@ -64,7 +103,7 @@ fn rejects_malformed_targets() {
 #[test]
 fn accepts_ipv6_target() {
     let mut config = valid_base();
-    config.grpc_service.target = "[::1]:9000".to_string();
+    config.grpc_service.target = Some("[::1]:9000".to_string());
     assert!(config.validation_error().is_none(), "IPv6 host:port should be valid");
 }
 
@@ -280,7 +319,7 @@ fn base_response_trailer_send_is_supported() {
 fn rejects_targets_unrepresentable_as_complete_channel_uris() {
     for target in ["ext proc:9000", "ext\tproc:9000", "ext\rproc:9000", "ext\nproc:9000"] {
         let mut config = valid_base();
-        config.grpc_service.target = target.to_string();
+        config.grpc_service.target = Some(target.to_string());
         assert_eq!(
             config.validation_error().as_deref(),
             Some("grpcService.target cannot form a valid channel URI")
@@ -289,7 +328,7 @@ fn rejects_targets_unrepresentable_as_complete_channel_uris() {
     let max_host_len = usize::from(u16::MAX) - 1 - "http://".len() - ":9000".len();
     for (host_len, valid) in [(max_host_len, true), (max_host_len + 1, false)] {
         let mut config = valid_base();
-        config.grpc_service.target = format!("{}:9000", "a".repeat(host_len));
+        config.grpc_service.target = Some(format!("{}:9000", "a".repeat(host_len)));
         assert_eq!(config.validation_error().is_none(), valid);
     }
 }
@@ -305,12 +344,19 @@ fn effective_target_preserves_connector_host_and_existing_normalization() {
         ("[ALIAS]:9000", "ALIAS", "alias:9000"),
     ] {
         let mut config = valid_base();
-        config.grpc_service.target = raw.to_string();
+        config.grpc_service.target = Some(raw.to_string());
         assert!(config.validation_error().is_none());
-        let parsed = config.grpc_service.parse_target().unwrap();
-        assert_eq!(parsed.host, host);
-        assert_eq!(parsed.port, 9000);
-        assert_eq!(parsed.authority, authority);
-        assert_eq!(config.grpc_service.target, raw);
+        let ExtProcTarget::Authority {
+            host: parsed_host,
+            port,
+            authority: normalized,
+        } = config.grpc_service.parse_target().unwrap()
+        else {
+            panic!("expected a logical gRPC endpoint");
+        };
+        assert_eq!(parsed_host, host);
+        assert_eq!(port, 9000);
+        assert_eq!(normalized, authority);
+        assert_eq!(config.grpc_service.target.as_deref(), Some(raw));
     }
 }

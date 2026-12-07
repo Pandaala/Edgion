@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU16;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -130,6 +130,15 @@ pub struct ResolvedServiceSection {
 }
 
 impl ResolvedServiceSection {
+    /// Select one ready serving socket without copying the published pool.
+    pub(crate) fn select_rr(&self, cursor: &AtomicUsize) -> Option<SocketAddr> {
+        round_robin_pick(&self.ready_slots, cursor)?
+            .backend
+            .addr
+            .as_inet()
+            .copied()
+    }
+
     /// All published slots in unique numeric socket order, including unready slots.
     pub fn all_slots(&self) -> &[Arc<ResolvedBackendSlot>] {
         &self.all_slots
@@ -160,6 +169,13 @@ impl ResolvedServiceSection {
         };
         Some(SocketAddr::new(ip, port.get()))
     }
+}
+
+pub(crate) fn round_robin_pick<'a, T>(entries: &'a [T], cursor: &AtomicUsize) -> Option<&'a T> {
+    if entries.is_empty() {
+        return None;
+    }
+    entries.get(cursor.fetch_add(1, Ordering::Relaxed) % entries.len())
 }
 
 fn compile_direct_endpoint_ports(slots: &[Arc<ResolvedBackendSlot>]) -> BTreeMap<IpAddr, BTreeSet<NonZeroU16>> {
@@ -1563,7 +1579,7 @@ fn admits_controller_dns_slices(service: &Service) -> bool {
     is_external_name(service) && controller_mode_annotation(service) == Ok(Some(DnsResolutionMode::Controller))
 }
 
-fn is_external_name(service: &Service) -> bool {
+pub(super) fn is_external_name(service: &Service) -> bool {
     service.spec.as_ref().and_then(|spec| spec.type_.as_deref()) == Some("ExternalName")
 }
 

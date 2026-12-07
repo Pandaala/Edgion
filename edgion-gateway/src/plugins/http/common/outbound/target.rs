@@ -5,9 +5,10 @@
 
 use std::borrow::Cow;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 use crate::backends::discovery::endpoint_slice::get_roundrobin_store;
+use crate::backends::discovery::round_robin_pick;
 
 /// Resolved target for an outbound HTTP call at runtime.
 ///
@@ -58,8 +59,9 @@ impl ResolvedTarget {
                 scheme,
                 cursor,
             } => {
-                let eps = get_roundrobin_store().ready_endpoints_for_port(service_key, *service_port);
-                rr_pick(&eps, cursor, scheme).map(Cow::Owned)
+                let section = get_roundrobin_store().ready_section_for_port(service_key, *service_port)?;
+                let ep = section.select_rr(cursor)?;
+                Some(Cow::Owned(format!("{scheme}://{ep}")))
             }
         }
     }
@@ -68,11 +70,7 @@ impl ResolvedTarget {
 /// Round-robin one socket from `eps` and format `"{scheme}://{ep}"`.
 /// Returns `None` for an empty list. Pure (no global state) for testability.
 pub fn rr_pick(eps: &[SocketAddr], cursor: &AtomicUsize, scheme: &str) -> Option<String> {
-    if eps.is_empty() {
-        return None;
-    }
-    let idx = cursor.fetch_add(1, Ordering::Relaxed) % eps.len();
-    Some(format!("{scheme}://{}", eps[idx]))
+    round_robin_pick(eps, cursor).map(|ep| format!("{scheme}://{ep}"))
 }
 
 #[cfg(test)]

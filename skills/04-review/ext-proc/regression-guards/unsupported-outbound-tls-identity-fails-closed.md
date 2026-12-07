@@ -33,13 +33,16 @@ omitted owner/local reference namespaces retain canonical default semantics whil
 carried material requires an explicit namespace.
 
 Plain transport still validates its actual owner but ignores inactive local TLS
-material and global policy. The target is an authority, not a URL; `tls.enabled`
-selects the custom TLS connector and its synthetic tonic http URI is unchanged.
+material and global policy. A direct target supplies a bare authority. A Service
+reference derives its authority and TLS identity from the Service and plugin
+namespace. In either form, `tls.enabled` selects the custom TLS connector.
 The entry cache belongs to one immutable generation, while different valid
 owners with equivalent effective policy may share the Weak target runtime.
 The existing fingerprint includes the complete winning validation block, including
 CA reference fields: reference kind/name changes can change target identity even
-when certificate bytes match. Owner-only and timeout-only changes preserve reuse. Identity failures cannot use either cache to reuse a previous success;
+when certificate bytes match. A timeout-only change preserves reuse. A change
+of owner namespace preserves an otherwise identical direct target but selects a
+different destination for a Service reference. Identity failures cannot use either cache to reuse a previous success;
 valid material rotation uses the existing effective fingerprint. The check examines `ResolvedOutboundTls.san`, preserving
 global inheritance and local whole-block replacement. The shared resolver may
 force `verify: true` for a SAN policy; that does not implement SAN matching, so the
@@ -64,7 +67,7 @@ Controller `Accepted=True` and then fail static channel construction.
 
 The connector retains the authored host spelling. The normalized authority keeps
 existing alias, IPv4, bracketed/unbracketed IPv6, case, and numeric-port behavior;
-TLS still uses the custom connector with a synthetic http URI. Tests cover shared
+the custom TLS connector keeps the synthetic dial URI and sets an HTTPS request origin. Tests cover shared
 validation, real lazy construction for both transports, the complete URI boundary,
 Controller status, and generic Gateway rejection under both failure modes. No DNS
 lookup, TLS handshake, or backend availability is asserted by this static gate.
