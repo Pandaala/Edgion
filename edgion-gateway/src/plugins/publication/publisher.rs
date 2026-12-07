@@ -23,8 +23,8 @@ use edgion_resources::{EdgionGatewayConfig, EdgionPlugins, EdgionStreamPlugins, 
 
 use super::inputs::{effective_http_rules, GatewayInput, RouteInput, RouteKind};
 use super::views::{
-    ConnectionView, GatewayScope, HttpListenerPublication, PluginPublication, PluginScope, PublicationInventory,
-    PublicationStats, RuleAccess, RuleAdmission,
+    ConnectionView, GatewayScope, HttpListenerPublication, ListenerTopology, PluginPublication, PluginScope,
+    PublicationInventory, PublicationStats, RuleAccess, RuleAdmission,
 };
 use crate::plugins::http::plugin_generation::PluginGeneration;
 use crate::plugins::runtime::entry_bundle::EntryDemand;
@@ -629,6 +629,16 @@ impl Inputs {
             }
         }
         let mut next = PluginPublication {
+            cache_epoch: Default::default(),
+            gateways: HashMap::new(),
+            http_listeners: HashMap::new(),
+            scopes: HashMap::new(),
+            topology: if delta.is_some() {
+                Arc::clone(&previous.topology)
+            } else {
+                Arc::new(self.compose_listener_topology(&previous.topology))
+            },
+            connections: HashMap::new(),
             http_sources: if delta.is_some() {
                 Arc::clone(&previous.http_sources)
             } else {
@@ -639,16 +649,9 @@ impl Inputs {
             } else {
                 Arc::new(self.stream_sources.clone())
             },
-            ..Default::default()
+            stats: PublicationStats::default(),
+            inventory: Arc::clone(&previous.inventory),
         };
-        // Resolve root demand against the very same indices that requests will capture.
-        if delta.is_some() {
-            next.listeners.clone_from(&previous.listeners);
-            next.indices.clone_from(&previous.indices);
-            next.index_signatures.clone_from(&previous.index_signatures);
-        } else {
-            self.compose_listener_indices(previous, &mut next);
-        }
         let mut memberships = std::mem::take(&mut self.class_routes);
         memberships.retain(|class, _| classes.contains_key(class.as_str()));
         self.selected.retain(|class, _| classes.contains_key(class.as_str()));
@@ -657,7 +660,7 @@ impl Inputs {
         for (class, gateways) in classes {
             let class = class.to_owned();
             let routes = memberships.entry(class.clone()).or_default();
-            let contributes = |route: &RouteInput| route.contributes_to(&gateways, &next.indices);
+            let contributes = |route: &RouteInput| route.contributes_to(&gateways, &next.topology.indices);
             let old_scope = previous.scopes.get(&class);
             let edits = routes.update(delta, &self.routes, contributes, old_scope);
             if let Some(previous_scope) = old_scope.filter(|_| edits.same_demand) {
@@ -751,7 +754,6 @@ impl Inputs {
                 ai_route_tokens,
                 ..previous.stats
             };
-            next.inventory = Arc::clone(&previous.inventory);
             return next;
         }
         self.release_unused_entries(delta.is_none());
@@ -769,7 +771,7 @@ impl Inputs {
                 .map(StreamPluginGeneration::cached_entry_count)
                 .sum(),
             ai_route_tokens,
-            listeners: next.listeners.len(),
+            listeners: next.topology.listeners.len(),
         };
         let mut inventory = PublicationInventory::default();
         inventory.scopes.extend(next.scopes.keys().cloned());
@@ -839,15 +841,18 @@ impl Inputs {
         }
     }
 
-    fn compose_listener_indices(&self, previous: &PluginPublication, next: &mut PluginPublication) {
+    fn compose_listener_topology(&self, previous: &ListenerTopology) -> ListenerTopology {
+        let mut topology = ListenerTopology::default();
         let mut entries: HashMap<ListenerKey, Vec<(String, ListenerEntry)>> = HashMap::new();
         for (key, gateway) in &self.gateways {
             for listener in &gateway.listeners {
-                next.listeners
+                topology
+                    .listeners
                     .entry(listener.key.clone())
                     .or_default()
                     .push(key.clone());
-                next.index_signatures
+                topology
+                    .index_signatures
                     .entry(listener.key.clone())
                     .or_default()
                     .push((key.clone(), self.gateway_versions.get(key).copied().unwrap_or_default()));
@@ -857,11 +862,11 @@ impl Inputs {
                     .push((key.clone(), listener.entry.clone()));
             }
         }
-        for keys in next.listeners.values_mut() {
+        for keys in topology.listeners.values_mut() {
             keys.sort();
             keys.dedup();
         }
-        for (key, signature) in &mut next.index_signatures {
+        for (key, signature) in &mut topology.index_signatures {
             signature.sort();
             let old = previous
                 .indices
@@ -874,8 +879,9 @@ impl Inputs {
                     entries.remove(key).unwrap_or_default(),
                 )),
             };
-            next.indices.insert(key.clone(), index);
+            topology.indices.insert(key.clone(), index);
         }
+        topology
     }
 
     fn compose_listeners(
@@ -921,7 +927,7 @@ impl Inputs {
                 update_public_owners(owners, route, next, true);
             }
         }
-        for (listener, keys) in &next.listeners {
+        for (listener, keys) in &next.topology.listeners {
             let (http_manager, http) = self
                 .http_tables
                 .get(listener)
@@ -932,7 +938,7 @@ impl Inputs {
                 .get(listener)
                 .map(|pair| (&pair.0, &pair.1))
                 .unwrap_or((&empty.grpc_manager, &empty.grpc));
-            let index = next.indices.get(listener).expect("listener has an index");
+            let index = next.topology.indices.get(listener).expect("listener has an index");
             let old = previous.http_listeners.get(listener).filter(|old| {
                 old.http_manager.ptr_eq(http_manager)
                     && old.grpc_manager.ptr_eq(grpc_manager)
@@ -964,7 +970,7 @@ impl Inputs {
             });
             next.http_listeners.insert(listener.clone(), view);
         }
-        for (listener, keys) in &next.listeners {
+        for (listener, keys) in &next.topology.listeners {
             next.connections
                 .insert(listener.clone(), self.connection_view(keys, next));
         }

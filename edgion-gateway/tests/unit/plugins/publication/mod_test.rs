@@ -880,7 +880,7 @@ fn every_route_plugin_input_uses_its_same_generation_owner() {
         value["spec"]["currentStatus"] = value["status"].clone();
         value["status"]["parents"][0]["conditions"][0]["status"] = json!("True");
         assert!(
-            !input(value.clone()).attaches_to("apps/a", &gateway, &publisher.snapshot().indices),
+            !input(value.clone()).attaches_to("apps/a", &gateway, &publisher.snapshot().topology.indices),
             "{kind}"
         );
         let has_contribution = || {
@@ -896,7 +896,7 @@ fn every_route_plugin_input_uses_its_same_generation_owner() {
         assert!(!has_contribution(), "{kind}");
         value["spec"]["resolvedStatusController"] = json!("example.net/other");
         assert!(
-            !input(value.clone()).attaches_to("apps/a", &gateway, &publisher.snapshot().indices),
+            !input(value.clone()).attaches_to("apps/a", &gateway, &publisher.snapshot().topology.indices),
             "{kind}"
         );
         publisher.update_routes(route_kind, inputs(value.clone()), &HashSet::new());
@@ -917,7 +917,7 @@ fn every_route_plugin_input_uses_its_same_generation_owner() {
         );
         value["spec"]["resolvedStatusController"] = serde_json::Value::Null;
         assert!(
-            !input(value.clone()).attaches_to("apps/a", &gateway, &publisher.snapshot().indices),
+            !input(value.clone()).attaches_to("apps/a", &gateway, &publisher.snapshot().topology.indices),
             "{kind}"
         );
         publisher.replace_routes(route_kind, inputs(value));
@@ -2683,6 +2683,7 @@ fn http_route_deltas_match_full_publication_across_lifetimes_and_membership() {
     publish_http(&incremental, &[&sibling]);
     let sibling_key = Arc::as_ptr(&sibling) as usize;
     let original_scope = scope(&incremental, "apps/a");
+    let original_topology = Arc::clone(&incremental.snapshot().topology);
 
     // Add, replay, change backend, change refs, move between attachment types,
     // delete, recreate with the same key and relist the same object.
@@ -2713,6 +2714,7 @@ fn http_route_deltas_match_full_publication_across_lifetimes_and_membership() {
         let actual = incremental.snapshot();
         let expected = full.snapshot();
         if !relist {
+            assert!(Arc::ptr_eq(&original_topology, &actual.topology));
             assert!(std::ptr::eq(
                 &original_scope.rules[&sibling_key],
                 &actual.gateway("apps/a").unwrap().scope.rules[&sibling_key]

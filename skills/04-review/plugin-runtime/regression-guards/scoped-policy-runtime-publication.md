@@ -90,6 +90,49 @@ at one during backend replacement and verified a late old fill could not
 displace the new origin response. Re-evaluate on changes to class exceptions,
 attachment membership, admission token identity or response-cache epochs.
 
+### Listener topology on HTTPRoute watch updates
+
+For `http-route-listener-map-copy-cost`, a backend-only watch update used to
+copy three maps under the publisher lock: listener-to-Gateway names, listener
+indices (shared index values but owned keys), and Gateway version signatures.
+HTTPRoute add, update and delete now share the previous `Arc<ListenerTopology>`.
+Route grants, public-cache hints and HTTP tables still update in the same
+atomic publication. Other publication paths build a fresh topology and reuse
+individual indices by their existing signature. A Gateway metadata or port
+change can thus replace an index while an in-flight request holds its original
+`HttpListenerPublication`. Revisit sharing if a route delta ever mutates
+Gateway listener inputs.
+
+Local paired debug builds on Apple M4 (baseline `c08aef3db`) alternated two
+backends on one directly attached route with prebuilt HTTP tables, one class,
+fixed plugin references and no connection plugins. The target listener had
+one owner. Additional ports each had one or two distinct Gateway owners.
+Each cell gives before / after medians in microseconds for 101 publisher
+calls after 11 warmups, excluding input and route-table construction.
+Topology timing sums the three clone intervals per sample before the change
+and times the single Arc clone after it (near timer resolution). The
+connection column times the separate loop that builds and inserts connection
+views. Total time includes other publication work and snapshot retirement.
+
+| Extra listeners | Owners per extra listener | Publication | Topology | Connection views |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 1 | 15.67 / 16.46 | 0.67 / 0.00 | 0.54 / 0.62 |
+| 16 | 1 | 91.50 / 77.12 | 6.12 / 0.04 | 12.04 / 11.12 |
+| 128 | 1 | 604.00 / 554.67 | 41.79 / 0.04 | 93.58 / 95.29 |
+| 1024 | 1 | 4727.62 / 4271.21 | 335.12 / 0.04 | 745.88 / 750.25 |
+| 0 | 2 | 16.92 / 15.96 | 0.71 / 0.04 | 0.58 / 0.58 |
+| 16 | 2 | 143.79 / 127.92 | 7.42 / 0.00 | 14.96 / 13.96 |
+| 128 | 2 | 1043.42 / 977.17 | 54.21 / 0.04 | 119.67 / 120.17 |
+| 1024 | 2 | 7979.83 / 7491.71 | 409.54 / 0.04 | 920.29 / 936.17 |
+
+At 1024 extra listeners, individual baseline medians for names, indices
+and signatures were 141.00, 55.46 and 142.00 microseconds with one owner,
+and 173.88, 56.17 and 181.92 with two. The regression test
+`http_route_deltas_match_full_publication_across_lifetimes_and_membership`
+checks topology identity across route deltas. The
+`same_listener_key_updates_complete_gateway_entry_and_reuses_unchanged_view`
+test checks metadata replacement, port migration and captured views.
+
 ### Root route demand during listener policy updates
 
 For HTTPRoute and GRPCRoute roots, use the same accepted-parent grant compiler

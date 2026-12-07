@@ -295,15 +295,21 @@ pub(crate) struct PublicationInventory {
     pub ai_routes: Vec<String>,
 }
 
+/// Listener ownership and indices shared by HTTPRoute delta publications.
+#[derive(Default)]
+pub(super) struct ListenerTopology {
+    pub(super) listeners: HashMap<ListenerKey, Vec<String>>,
+    pub(super) indices: HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
+    pub(super) index_signatures: HashMap<ListenerKey, Vec<(String, u64)>>,
+}
+
 #[derive(Default)]
 pub(crate) struct PluginPublication {
     pub(crate) cache_epoch: crate::response_cache::PublicationEpoch,
     pub(super) gateways: HashMap<String, Arc<GatewayScope>>,
     pub(super) http_listeners: HashMap<ListenerKey, Arc<HttpListenerPublication>>,
     pub(super) scopes: HashMap<String, Arc<PluginScope>>,
-    pub(super) listeners: HashMap<ListenerKey, Vec<String>>,
-    pub(super) indices: HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
-    pub(super) index_signatures: HashMap<ListenerKey, Vec<(String, u64)>>,
+    pub(super) topology: Arc<ListenerTopology>,
     pub(super) connections: HashMap<ListenerKey, ConnectionView>,
     pub(super) http_sources: Arc<HashMap<String, Arc<EdgionPlugins>>>,
     pub(super) stream_sources: Arc<HashMap<String, Arc<EdgionStreamPlugins>>>,
@@ -343,7 +349,7 @@ impl PluginPublication {
     }
 
     pub fn listener_index(&self, key: &ListenerKey) -> Option<&Arc<GatewayInfoIndex>> {
-        self.indices.get(key)
+        self.topology.indices.get(key)
     }
 
     pub fn http_sources(&self) -> &HashMap<String, Arc<EdgionPlugins>> {

@@ -29,7 +29,7 @@ fn attaches_to(input: &RouteInput, key: &str, source: &Gateway) -> bool {
     let publisher = crate::plugins::publication::PluginPublisher::new();
     let gateway = GatewayInput::from_gateway(source);
     publisher.replace_gateways(HashMap::from([("apps/gateway".into(), gateway.clone())]));
-    input.attaches_to(key, &gateway, &publisher.snapshot().indices)
+    input.attaches_to(key, &gateway, &publisher.snapshot().topology.indices)
 }
 
 #[test]

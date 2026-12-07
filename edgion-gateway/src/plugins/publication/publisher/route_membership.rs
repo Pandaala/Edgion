@@ -58,7 +58,7 @@ pub(super) fn update_public_owners(
 ) {
     let Some(route) = &input.http_route else { return };
     let source = Arc::as_ptr(route) as usize;
-    for (listener, owner) in input.granted_listeners(&publication.indices, |key| {
+    for (listener, owner) in input.granted_listeners(&publication.topology.indices, |key| {
         publication
             .gateways
             .get(key)
