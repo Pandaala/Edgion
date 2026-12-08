@@ -459,7 +459,7 @@ merge threshold. Keep each consumer's policy, authorization, ordering and failur
 semantics, including global RealIp. Controller passive dependency/status observation
 is distinct from executable read authority; clear imported proofs before rebinding.
 Scalar addresses,
-DSL/WAF language operators, frozen inbound PROXY trust and the Controller Admin API
+DSL/WAF language operators, listener-scoped inbound PROXY trust and the Controller Admin API
 startup TCP-peer allowlist are separate boundaries.
 See the [canonical IP ownership contract](skills/01-architecture/00-common/05-unification-points.md#9-ipcidr-matching--unified).
 

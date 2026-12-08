@@ -71,7 +71,7 @@ async fn internal_policy_fatal_requests_fast_shutdown() {
     runtime.preflight_and_freeze([&initial]).unwrap();
 
     let changed = gateway(ResolvedInboundProxyProtocol::Ready {
-        listener_names: vec!["tcp".to_string()],
+        listener_names: vec!["absent".to_string()],
         policy: CanonicalProxyProtocolTrustPolicy::Required {},
         source: ProxyProtocolPolicySourceKind::Inline,
     });

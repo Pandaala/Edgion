@@ -264,8 +264,8 @@ impl BoundedProxyProtocolReferenceIdentity {
     }
 }
 
-/// Controller-resolved transport state. Only `Ready { policy: Required }` may
-/// later map to Pingora's mandatory `trusted_sources = None` mode.
+/// Controller-resolved transport state. Only a selected listener with a
+/// `Ready` policy of `Required` requires a PROXY header on every handshake.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(
     tag = "state",

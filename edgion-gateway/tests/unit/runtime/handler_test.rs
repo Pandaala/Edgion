@@ -200,3 +200,42 @@ async fn gateway_same_key_admission_refresh_preserves_bound_route_handles() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn bound_proxy_policy_follows_full_and_partial_publications() {
+    use pingora_core::protocols::l4::proxy_protocol::{ProxyProtocolAction, ProxyProtocolTrust};
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::handler::tests",
+        "bound_proxy_policy_follows_full_and_partial_publications",
+        "EDGION_BOUND_PROXY_HANDLER_CHILD",
+        "policy",
+        || async {
+            let gateway: Gateway = crate::test_current_status::from_value(serde_json::json!({
+                "metadata":{"name":"edge","namespace":"proxy-flow"},
+                "spec":{"gatewayClassName":"public","listeners":[{"name":"tcp","port":9856,"protocol":"TCP"}]}
+            }))
+            .unwrap();
+            let key = gateway.key_name();
+            let handler = GatewayHandler::new_scoped(Some(key.clone()));
+            let snapshots = |g: &Gateway| HashMap::from([(key.clone(), Arc::new(g.clone()))]);
+            handler.full_set(&snapshots(&gateway));
+            let prepared = handler.policy_runtime.preflight_and_freeze([&gateway]).unwrap();
+            let listener = edgion_resources::ListenerKey::new("0.0.0.0:9856".parse().unwrap(), "TCP");
+            let handle = prepared.get(&listener).unwrap();
+            assert_eq!(handle.action(None).unwrap(), ProxyProtocolAction::Skip);
+
+            let mut required = gateway.clone();
+            required.spec.resolved_inbound_proxy_protocol = serde_json::from_value(serde_json::json!({
+                "state":"ready","listenerNames":["tcp"],"policy":{"mode":"required"},"source":"inline"
+            }))
+            .unwrap();
+            handler.partial_update(HashMap::new(), snapshots(&required), HashSet::new());
+            assert_eq!(handle.action(None).unwrap(), ProxyProtocolAction::Required);
+            handler.full_set(&snapshots(&gateway));
+            assert_eq!(handle.action(None).unwrap(), ProxyProtocolAction::Skip);
+            assert!(!handler.policy_runtime.is_fatal());
+        },
+    )
+    .await;
+}

@@ -12,7 +12,6 @@ use edgion_gateway::runtime::server::downstream_h2::DownstreamH2Policy;
 use edgion_gateway::runtime::server::listener_builder::{
     add_tls_terminate_to_tcp_listener, ListenerContext, TlsOffloadBudget,
 };
-use edgion_gateway::runtime::server::proxy_protocol_policy::PreparedProxyProtocolPolicy;
 use edgion_gateway::tls::store::get_global_tls_store;
 use edgion_resources::{EdgionTls, ListenerKey};
 use pingora_core::server::configuration::ServerConf;
@@ -230,7 +229,7 @@ fn tls_to_tcp_builder_does_not_advertise_http_alpn() {
         ),
         enable_http2: true, // HTTP frontend policy must not affect this transport.
         gateway_annotations: HashMap::new(),
-        proxy_protocol_policy: PreparedProxyProtocolPolicy::Disabled,
+        proxy_protocol_policy: Default::default(),
         proxy_protocol_source: None,
     };
     drop(reservation);

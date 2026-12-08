@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Isolated file-system integration for inbound PROXY protocol references,
-# listener isolation and recovery, and restart-scoped runtime transitions.
+# listener isolation and recovery, live policy changes, and socket topology.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -95,9 +95,8 @@ wait_tcp() {
     return 1
 }
 
-# /ready is cache-ready, not listener-frozen. Writing a PROXY-policy change
-# before Pingora preflight would let the update become the startup baseline
-# and the process would never trip the runtime fatal guard.
+# /ready is cache-ready. Wait for the bound listener before testing changes
+# so the first update cannot accidentally become the startup baseline.
 wait_gateway_serving() {
     wait_url "http://127.0.0.1:${GW_PROBE_PORT}/ready" "$GW_PID" 200 600 || {
         tail -80 "$WORK_DIR/logs/gateway.log" >&2
@@ -754,28 +753,119 @@ wait_runtime_fatal() {
     GW_PID=""
 }
 
-test_runtime_transitions() {
+test_bound_policy_updates() {
     new_case runtime-inline
     start_test_server
-    cat > "$CASE_DIR/Gateway_edge_runtime.yaml" <<EOF
-apiVersion: gateway.networking.k8s.io/v1
-kind: Gateway
-metadata: {name: runtime, namespace: edge}
-spec:
-  gatewayClassName: edgion
-  listeners: [{name: tcp, protocol: HTTP, port: $LISTENER_PORT}]
+    write_healthy_gateway
+    write_http_route_resources runtime healthy
+    local file="$CASE_DIR/Gateway_edge_runtime.yaml"
+    cat > "$file" <<EOF
+{
+  "apiVersion": "gateway.networking.k8s.io/v1",
+  "kind": "Gateway",
+  "metadata": {"name": "runtime", "namespace": "edge"},
+  "spec": {
+    "gatewayClassName": "edgion",
+    "listeners": [{"name": "tcp", "protocol": "HTTP", "port": $LISTENER_PORT}]
+  }
+}
 EOF
-    write_http_route_resources runtime
     start_controller; launch_gateway
     wait_gateway_serving
-    plain=$(send_plain_request)
-    assert_http_200_with_identity "$plain" 127.0.0.1 "disabled baseline before transition"
-    write_inline_gateway runtime '{"source":"inline","config":{"mode":"required"}}' "$LISTENER_PORT" HTTP
-    wait_runtime_fatal
-    launch_gateway; wait_gateway_serving
-    assert_required_policy
-    cleanup_processes
+    assert_healthy_serving
+    python3 - "$file" "$GW_PID" "$LISTENER_PORT" "$HEALTHY_LISTENER_PORT" <<'PY'
+import http.client
+import json
+import os
+import socket
+import struct
+import sys
+import time
+from pathlib import Path
 
+path = Path(sys.argv[1])
+pid, port, healthy = map(int, sys.argv[2:])
+gateway = json.loads(path.read_text())
+peer, advertised = "127.0.0.1", "203.0.113.9"
+addresses = socket.inet_aton(advertised) + socket.inet_aton(peer) + struct.pack("!HH", 40000, port)
+v1 = f"PROXY TCP4 {advertised} {peer} 40000 {port}\r\n".encode()
+v2 = b"\r\n\r\n\0\r\nQUIT\n\x21\x11" + struct.pack("!H", len(addresses)) + addresses
+request = b"GET /headers HTTP/1.1\r\nHost: test\r\n\r\n"
+
+def identity(sock, prefix=b""):
+    sock.sendall(prefix + request)
+    with http.client.HTTPResponse(sock) as response:
+        response.begin()
+        if response.status == 400:
+            return "http-400"  # A skipped PROXY header reached the HTTP parser.
+        body = response.read()
+        if response.status == 200:
+            return json.loads(body)["headers"]["x-forwarded-for"]
+        raise AssertionError(f"unexpected response {response.status}: {body[:100]!r}")
+
+def probe(endpoint, prefix, expect_handshake_close=False):
+    with socket.create_connection((peer, endpoint), 2) as sock:
+        if expect_handshake_close:
+            try:
+                sock.sendall(request)
+                return "response-bytes" if sock.recv(1) else "closed"
+            except (ConnectionResetError, BrokenPipeError):
+                return "closed"
+        try:
+            return identity(sock, prefix)
+        except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+            return "closed"
+
+def expect(mode, cidrs=()):
+    trusts_peer = mode == "required" or f"{peer}/32" in cidrs
+    framed = {advertised} if trusts_peer else {"http-400", "closed"}
+    expected = ({"closed"} if mode == "required" else {peer}, framed, framed)
+    deadline = time.monotonic() + 30
+    while True:
+        os.kill(pid, 0)
+        assert probe(healthy, b"") == peer, "independent listener lost service"
+        observed = (probe(port, b"", mode == "required"), probe(port, v1), probe(port, v2))
+        if all(result in allowed for result, allowed in zip(observed, expected)):
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{mode} {cidrs}: plain/v1/v2 {observed}, expected {expected}")
+        time.sleep(0.1)
+
+def update(mode, cidrs=()):
+    annotations = gateway["metadata"].setdefault("annotations", {})
+    key = "edgion.io/inbound-proxy-protocol"
+    if mode == "disabled":
+        del annotations[key]
+    else:
+        config = {"mode": mode}
+        if mode == "trustedSources":
+            config["trustedCidrs"] = cidrs
+        annotations[key] = json.dumps({"source": "inline", "config": config})
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(gateway))
+    tmp.replace(path)
+    expect(mode, cidrs)
+
+trusted = ("192.0.2.0/24", f"{peer}/32")
+expect("disabled")
+update("required")
+update("trustedSources", trusted)
+with socket.create_connection((peer, port), 2) as established:
+    assert identity(established, v1) == advertised
+    update("trustedSources", ("192.0.2.0/24",))
+    assert identity(established) == advertised, "revocation changed an established connection"
+    update("trustedSources", trusted)
+update("disabled")
+update("trustedSources", trusted)
+update("required")
+update("disabled")
+PY
+    # A new required listener needs a real bind and still uses the topology guard.
+    write_inline_gateway added '{"source":"inline","config":{"mode":"required"}}' "$REPLACEMENT_PORT" HTTP
+    wait_runtime_fatal
+}
+
+test_reference_updates() {
     new_case runtime-ref
     start_test_server
     write_healthy_gateway
@@ -787,8 +877,7 @@ EOF
     assert_required_policy
     write_ecd_trusted edge runtime-policy Namespace "$CASE_DIR/runtime-policy.tmp"
     mv "$CASE_DIR/runtime-policy.tmp" "$CASE_DIR/EdgionConfigData_edge_runtime-policy.yaml"
-    wait_runtime_fatal
-    launch_gateway; wait_gateway_serving
+    wait_url "http://127.0.0.1:${LISTENER_PORT}/headers" "$GW_PID" 200 300
     assert_trusted_sources_policy
     rm "$CASE_DIR/EdgionConfigData_edge_runtime-policy.yaml"
     wait_runtime_blocked
@@ -1035,6 +1124,7 @@ run_invalid_case match-all Accepted InvalidProxyProtocolConfig 'InvalidPolicy'
 run_invalid_case missing ResolvedRefs InvalidProxyProtocolRef 'ReferenceNotFound'
 run_invalid_case denied ResolvedRefs RefNotPermitted 'ReferenceNotPermitted'
 run_invalid_case shared Conflicted ProxyProtocolPolicyConflict 'SharedListenerConflict|SharedListenerPolicyConflict'
-test_runtime_transitions
+test_bound_policy_updates
+test_reference_updates
 KEEP_WORK=0
 echo "PASS: inbound PROXY protocol policy lifecycle"

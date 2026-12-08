@@ -71,9 +71,10 @@ Before any Pingora service starts, the Gateway also performs typed inbound PROXY
 preflight over the complete Gateway snapshot. Explicit invalid states and shared conflicts
 isolate the affected listener keys. Malformed internal Ready states and noncanonical transported
 CIDRs fail preflight. See [inbound PROXY policy isolation](inbound-proxy-policy-isolation.md)
-for startup, withdrawal and recovery semantics. The validated map is frozen for the process lifetime; only
-`required` maps to Pingora's unbounded-source representation, while `trustedSources` always builds
-an explicit matcher.
+for startup, withdrawal and recovery semantics. Each retained TCP endpoint keeps a stable policy
+callback. At the start of each handshake it reads the published policy: `disabled` skips PROXY
+parsing, `required` requires a valid header, and `trustedSources` checks the transport peer
+against the current CIDR matcher before inspecting for an optional header.
 
 Shared HTTP-family policy admission is performed by the existing Controller Gateway queue. Startup excludes shared-policy-rejected and native Conflicted listeners before deduplicating physical services. Admitted declarations take priority over native readiness failures; absent a healthy declaration, native TLS placeholder services remain bound so a missing certificate Secret can recover without restarting. Runtime admission changes refresh eligible route, TLS and redirect ownership on existing listeners. HTTP/gRPC manager handles remain present while their Gateway declarations exist, with empty tables during complete rejection; true deletion retains the existing old-handle fail-closed behavior. This does not dynamically bind new ports or switch an existing service between HTTP, redirect or H2 policies: those physical changes require restart.
 
@@ -167,10 +168,11 @@ does not disable Controller dependency requeue, Route hot reload, or certificate
 hot reload under an existing Gateway. See the
 [lifecycle decision](../../04-review/listeners/intentional-design/gateway-recreation-requires-restart.md).
 
-Inbound PROXY protocol is part of the same socket boundary. After the baseline is frozen, a
-change in PROXY socket semantics (Required / TrustedSources presence, CIDRs, or bind address of
-an enabled policy) trips a process-wide monotonic fatal guard. Disabled-only listener keys may
-appear or disappear without a restart: the already-bound socket keeps parsing no PROXY header.
+Inbound PROXY modes and trusted CIDRs hot-reload on the same bound TCP endpoint.
+The parser selects its action once per handshake, before TLS. See
+[inbound PROXY policy publication](inbound-proxy-policy-isolation.md).
+Incompatible topology changes involving an enabled policy still trip the process-wide
+monotonic fatal guard. Disabled-only listener keys may appear or disappear.
 Readiness becomes 503, every TCP service's accept filter rejects new connections before optional
 stream plugins and before PROXY header parsing, and the internal shutdown watcher requests
 FastShutdown. The process returns non-zero so its supervisor can restart it with the newest

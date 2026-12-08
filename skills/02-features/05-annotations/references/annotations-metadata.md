@@ -63,7 +63,7 @@ Important:
         trustedCidrs: [10.0.0.0/8, 192.168.1.5]
   ```
 
-- Invalid JSON, policy, listener selection, reference, or shared policy blocks the affected TCP listeners. Startup skips their sockets. Bound sockets reject new connections until a matching policy is restored. A valid change to frozen socket policy still triggers process restart.
+- Invalid JSON, policy, listener selection, reference, or shared policy blocks the affected TCP listeners. Startup skips their sockets. Bound sockets reject new connections until a valid policy is published. A change of mode or trusted CIDRs on the same retained endpoint takes effect at the next PROXY handshake.
 - A PROXY header is unauthenticated. A trusted endpoint must generate it itself; a transparent relay can launder client-authored bytes and must not be trusted.
 - `edgion.io/edgion-stream-plugins` runs at accept time, **before** the PROXY header is parsed, so its IP rules match the load balancer rather than the real client. The gateway logs a warning when both are enabled on one listener.
 - Gateway-level StreamPlugins attachments are intentionally same-namespace. To reuse centrally managed lists or selectors across per-namespace policies, reference a shared `EdgionConfigData` from each local `EdgionStreamPlugins`; those cross-namespace data references use the existing `ReferenceGrant` and `visibility` controls.

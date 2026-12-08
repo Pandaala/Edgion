@@ -2,8 +2,8 @@
 //!
 //! Listener sockets are frozen when Pingora starts. This module validates the
 //! complete initial Gateway snapshot and prepares one matcher per physical
-//! listener. Invalid policy isolates a listener; a valid change to frozen
-//! socket semantics still requires a process restart.
+//! listener. Valid policy updates publish at handshake granularity on retained
+//! sockets. Invalid policy isolates a listener before connection admission.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -12,15 +12,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{anyhow, bail, Context, Result};
+use arc_swap::ArcSwap;
 use edgion_algo::matcher::radix_ip::IpRadixMatcher;
 use edgion_resources::listener_key::{gateway_local_bind_ip, resolve_listener_addr, ListenerKey};
-use edgion_resources::resources::gateway::Listener;
+use edgion_resources::resources::gateway::{gateway_listener_is_explicitly_ineligible, Listener};
 use edgion_resources::resources::proxy_protocol::{
     CanonicalProxyProtocolTrustPolicy, ProxyProtocolConfigErrorCode, ResolvedInboundProxyProtocol,
 };
+use edgion_resources::resources::refs::plugin_attachment_fields::StreamPluginAttachment;
 use edgion_resources::{Gateway, ResourceMeta};
 use parking_lot::Mutex;
-use pingora_core::protocols::l4::proxy_protocol::ProxyProtocolTrust;
+use pingora_core::protocols::l4::proxy_protocol::{ProxyProtocolAction, ProxyProtocolTrust};
 use tokio::sync::watch;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,6 +48,7 @@ impl From<&CanonicalProxyProtocolTrustPolicy> for ProxyProtocolPolicyDeclaration
 struct ContributorIdentity {
     gateway_key: String,
     listener_name: String,
+    stream_plugin_bind: Option<SocketAddr>,
 }
 
 #[derive(Clone, Debug)]
@@ -137,10 +140,18 @@ impl fmt::Display for ProxyProtocolFatalDiagnostic {
     }
 }
 
+struct BoundProxyListener {
+    addr: SocketAddr,
+    policy: Arc<ListenerProxyPolicy>,
+    stream_plugin_warning_active: bool,
+}
+
 #[derive(Default)]
 struct PolicyRuntimeState {
     baseline: Option<FrozenPolicySnapshot>,
-    retained: BTreeMap<ListenerKey, SocketAddr>,
+    retained: BTreeMap<ListenerKey, BoundProxyListener>,
+    // Some from observe_snapshot until the handler finishes publishing its stores.
+    pending: Option<Vec<PolicyUpdate>>,
     latest: Option<std::result::Result<FrozenPolicySnapshot, ProxyProtocolFatalDiagnostic>>,
     fatal_diagnostic: Option<ProxyProtocolFatalDiagnostic>,
     // Created at freeze for startup listeners only. An update can reach a
@@ -151,6 +162,30 @@ struct PolicyRuntimeState {
 pub enum SnapshotDisposition {
     Publish,
     RejectFatal,
+}
+
+impl PolicyRuntimeState {
+    fn update_stream_plugin_warnings(&mut self) {
+        let Some(Ok(latest)) = &self.latest else { return };
+        for (key, bound) in &mut self.retained {
+            let owner = latest.get(key).and_then(|policy| match policy.declaration {
+                ProxyProtocolPolicyDeclaration::Required | ProxyProtocolPolicyDeclaration::TrustedSources(_) => policy
+                    .contributors
+                    .iter()
+                    .find(|owner| owner.stream_plugin_bind == Some(bound.addr)),
+                _ => None,
+            });
+            if let Some(owner) = owner.filter(|_| !bound.stream_plugin_warning_active) {
+                tracing::warn!(
+                    component = "proxy_protocol_policy",
+                    gateway = %owner.gateway_key,
+                    listener = %owner.listener_name,
+                    "edgion-stream-plugins runs before the PROXY header is read, so its IP rules see the load balancer address, not the real client"
+                );
+            }
+            bound.stream_plugin_warning_active = owner.is_some();
+        }
+    }
 }
 
 pub struct ProxyProtocolPolicyRuntime {
@@ -230,7 +265,11 @@ impl ProxyProtocolPolicyRuntime {
     /// The Gateway handler serializes observe -> publish stores -> finish.
     /// Only this final step may reopen a bound listener.
     pub(crate) fn finish_publication(&self) {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        for (handle, policy) in state.pending.take().into_iter().flatten() {
+            handle.0.store(policy);
+        }
+        state.update_stream_plugin_warnings();
         if let Some(Ok(latest)) = &state.latest {
             for (key, gate) in &state.gates {
                 let unavailable =
@@ -242,8 +281,7 @@ impl ProxyProtocolPolicyRuntime {
 
     /// Record a prospective Gateway snapshot before its runtime stores are
     /// published. Initial lists establish only `latest`; startup preflight owns
-    /// the baseline. Once frozen, a change in PROXY socket semantics is
-    /// process-fatal. Disabled-only keys may appear or disappear.
+    /// the baseline. Prepare valid changes for the final publication boundary.
     pub fn observe_snapshot<'a>(&self, gateways: impl IntoIterator<Item = &'a Gateway>) -> SnapshotDisposition {
         if self.is_fatal() {
             return SnapshotDisposition::RejectFatal;
@@ -265,10 +303,18 @@ impl ProxyProtocolPolicyRuntime {
                     }
                 }
             }
-            let mismatch = state.baseline.as_ref().and_then(|baseline| match &prospective {
-                Ok(snapshot) => transition_diagnostic(baseline, snapshot),
-                Err(diagnostic) => Some(diagnostic.clone()),
-            });
+            let changes = match (&state.baseline, &prospective) {
+                (Some(baseline), Ok(snapshot)) => prepare_updates(&state, baseline, snapshot),
+                (Some(_), Err(diagnostic)) => Err(diagnostic.clone()),
+                (None, _) => Ok(Vec::new()),
+            };
+            let mismatch = match changes {
+                Ok(changes) => {
+                    state.pending = Some(changes);
+                    None
+                }
+                Err(diagnostic) => Some(diagnostic),
+            };
             state.latest = Some(prospective);
             mismatch
         };
@@ -317,19 +363,41 @@ impl ProxyProtocolPolicyRuntime {
         }) {
             bail!("Gateway policy snapshot changed while startup preflight was being prepared")
         }
-        if let Some(baseline) = &state.baseline {
-            if !same_startup_policies(baseline, &snapshot) || state.retained != retained {
-                bail!("Gateway policy startup baseline was already frozen with different content")
-            }
-        } else {
-            for key in snapshot.keys() {
-                state
-                    .gates
-                    .entry(key.clone())
-                    .or_insert_with(|| Arc::new(AtomicBool::new(blocked(&snapshot, key))));
-            }
-            state.baseline = Some(snapshot);
-            state.retained = retained;
+        // Each prepare_startup creates new socket callbacks. Installing a second
+        // set would leave one set detached from future policy publications.
+        if state.baseline.is_some() {
+            bail!("Gateway policy startup baseline was already frozen")
+        }
+        let bound = retained
+            .into_iter()
+            .map(|(key, addr)| {
+                let policy = startup
+                    .prepared
+                    .get(&key)
+                    .ok_or_else(|| anyhow!("selected listener {key} has no prepared PROXY policy"))?;
+                Ok((
+                    key,
+                    BoundProxyListener {
+                        addr: SocketAddr::new(addr.ip().to_canonical(), addr.port()),
+                        policy: Arc::clone(policy),
+                        stream_plugin_warning_active: false,
+                    },
+                ))
+            })
+            .collect::<Result<_>>()?;
+        for key in snapshot.keys() {
+            // Startup may race an observed repair before its stores are published.
+            let unavailable = state.pending.is_some() || blocked(&snapshot, key);
+            state
+                .gates
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(AtomicBool::new(unavailable)))
+                .store(unavailable, Ordering::Release);
+        }
+        state.baseline = Some(snapshot);
+        state.retained = bound;
+        if state.pending.is_none() {
+            state.update_stream_plugin_warnings();
         }
         Ok(())
     }
@@ -406,10 +474,10 @@ impl fmt::Debug for PreparedProxyProtocolPolicy {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct PreparedProxyProtocolPolicies(BTreeMap<ListenerKey, Option<PreparedProxyProtocolPolicy>>);
+pub struct PreparedProxyProtocolPolicies(BTreeMap<ListenerKey, Option<Arc<ListenerProxyPolicy>>>);
 
 impl PreparedProxyProtocolPolicies {
-    pub fn get(&self, listener_key: &ListenerKey) -> Option<&PreparedProxyProtocolPolicy> {
+    pub fn get(&self, listener_key: &ListenerKey) -> Option<&Arc<ListenerProxyPolicy>> {
         self.0.get(listener_key)?.as_ref()
     }
 
@@ -427,33 +495,60 @@ impl ProxyProtocolTrust for CidrProxyProtocolTrust {
     }
 }
 
+/// Stable socket callback. The decision never holds a policy guard across I/O.
+#[derive(Debug)]
+pub struct ListenerProxyPolicy(ArcSwap<PreparedProxyProtocolPolicy>);
+
+impl Default for ListenerProxyPolicy {
+    fn default() -> Self {
+        Self(ArcSwap::from_pointee(PreparedProxyProtocolPolicy::Disabled))
+    }
+}
+
+impl ListenerProxyPolicy {
+    pub(super) fn current(&self) -> arc_swap::Guard<Arc<PreparedProxyProtocolPolicy>> {
+        self.0.load()
+    }
+}
+
+impl ProxyProtocolTrust for ListenerProxyPolicy {
+    fn action(&self, peer: Option<&SocketAddr>) -> pingora_core::Result<ProxyProtocolAction> {
+        match self.current().as_ref() {
+            PreparedProxyProtocolPolicy::Disabled => Ok(ProxyProtocolAction::Skip),
+            PreparedProxyProtocolPolicy::Required => Ok(ProxyProtocolAction::Required),
+            PreparedProxyProtocolPolicy::TrustedSources { trust, .. } => trust.action(peer),
+        }
+    }
+}
+
+fn compile_policy(declaration: &ProxyProtocolPolicyDeclaration) -> Result<Option<PreparedProxyProtocolPolicy>> {
+    let policy = match declaration {
+        ProxyProtocolPolicyDeclaration::Blocked(_) => return Ok(None),
+        ProxyProtocolPolicyDeclaration::Disabled => PreparedProxyProtocolPolicy::Disabled,
+        ProxyProtocolPolicyDeclaration::Required => PreparedProxyProtocolPolicy::Required,
+        ProxyProtocolPolicyDeclaration::TrustedSources(cidrs) => {
+            let mut builder = IpRadixMatcher::builder();
+            for cidr in cidrs {
+                builder.insert(cidr, "proxy-protocol-trusted")?;
+            }
+            PreparedProxyProtocolPolicy::TrustedSources {
+                trust: Arc::new(CidrProxyProtocolTrust(builder.build()?)),
+                cidr_count: cidrs.len(),
+            }
+        }
+    };
+    Ok(Some(policy))
+}
+
 fn prepare_policies(snapshot: &FrozenPolicySnapshot) -> Result<PreparedProxyProtocolPolicies> {
     let mut prepared = BTreeMap::new();
-    for (listener_key, policy) in snapshot {
-        let runtime_policy = match &policy.declaration {
-            ProxyProtocolPolicyDeclaration::Blocked(_) => {
-                prepared.insert(listener_key.clone(), None);
-                continue;
-            }
-            ProxyProtocolPolicyDeclaration::Disabled => PreparedProxyProtocolPolicy::Disabled,
-            ProxyProtocolPolicyDeclaration::Required => PreparedProxyProtocolPolicy::Required,
-            ProxyProtocolPolicyDeclaration::TrustedSources(trusted_cidrs) => {
-                let mut builder = IpRadixMatcher::builder();
-                for cidr in trusted_cidrs {
-                    builder.insert(cidr, "proxy-protocol-trusted").with_context(|| {
-                        format!("failed to index inbound PROXY protocol policy for listener {listener_key}")
-                    })?;
-                }
-                let matcher = builder.build().with_context(|| {
-                    format!("failed to build inbound PROXY protocol matcher for listener {listener_key}")
-                })?;
-                PreparedProxyProtocolPolicy::TrustedSources {
-                    trust: Arc::new(CidrProxyProtocolTrust(matcher)),
-                    cidr_count: trusted_cidrs.len(),
-                }
-            }
-        };
-        prepared.insert(listener_key.clone(), Some(runtime_policy));
+    for (key, policy) in snapshot {
+        let compiled = compile_policy(&policy.declaration)
+            .with_context(|| format!("failed to prepare inbound PROXY policy for listener {key}"))?;
+        prepared.insert(
+            key.clone(),
+            compiled.map(|policy| Arc::new(ListenerProxyPolicy(ArcSwap::from_pointee(policy)))),
+        );
     }
     Ok(PreparedProxyProtocolPolicies(prepared))
 }
@@ -470,7 +565,7 @@ struct ListenerContributions {
 fn aggregate_snapshot<'a>(
     gateways: impl IntoIterator<Item = &'a Gateway>,
     bind_ip: IpAddr,
-    retained: Option<&BTreeMap<ListenerKey, SocketAddr>>,
+    retained: Option<&BTreeMap<ListenerKey, BoundProxyListener>>,
 ) -> std::result::Result<FrozenPolicySnapshot, ProxyProtocolFatalDiagnostic> {
     use ProxyProtocolPolicyDeclaration::Blocked;
     let mut inputs = BTreeMap::new();
@@ -531,7 +626,8 @@ fn aggregate_snapshot<'a>(
         }
         // A removed or moved declaration does not unbind its startup socket.
         // Represent that listener in the admission snapshot until it is safe.
-        for (key, addr) in retained.into_iter().flatten() {
+        for (key, bound) in retained.into_iter().flatten() {
+            let addr = &bound.addr;
             if overlaps(addr) {
                 let policy = snapshot.entry(key.clone()).or_insert_with(|| FrozenListenerPolicy {
                     declaration: Blocked("OverlappingBlockedListener"),
@@ -595,6 +691,7 @@ fn add_gateway_contributions(
         }
     };
 
+    let has_stream_plugins = matches!(StreamPluginAttachment::Gateway(gateway).key(), Ok(Some(_)));
     for listener in listeners.iter().filter(|listener| is_tcp_listener(listener)) {
         let declaration = if selected
             .as_ref()
@@ -605,18 +702,18 @@ fn add_gateway_contributions(
             &Disabled
         };
         let listener_key = ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol);
+        let addr = SocketAddr::new(bind_ip, listener.port as u16);
         let contributor = ContributorIdentity {
             gateway_key: gateway_key.clone(),
             listener_name: listener.name.clone(),
+            stream_plugin_bind: (has_stream_plugins
+                && !gateway_listener_is_explicitly_ineligible(gateway, &listener.name))
+            .then_some(addr),
         };
 
         let input = inputs.entry(listener_key).or_default();
         input.contributors.insert(contributor);
-        input
-            .declarations
-            .entry(declaration.clone())
-            .or_default()
-            .insert(SocketAddr::new(bind_ip, listener.port as u16));
+        input.declarations.entry(declaration.clone()).or_default().insert(addr);
     }
     Ok(())
 }
@@ -635,25 +732,64 @@ fn validated_selection<'a>(listeners: &[Listener], names: &'a [String]) -> Optio
     .then_some(selected)
 }
 
-fn transition_diagnostic(
+type PolicyUpdate = (Arc<ListenerProxyPolicy>, Arc<PreparedProxyProtocolPolicy>);
+
+#[allow(clippy::result_large_err)]
+fn prepare_updates(
+    state: &PolicyRuntimeState,
     baseline: &FrozenPolicySnapshot,
     prospective: &FrozenPolicySnapshot,
-) -> Option<ProxyProtocolFatalDiagnostic> {
-    let key = baseline.keys().chain(prospective.keys()).find(|key| {
-        !blocked(baseline, key)
-            && !blocked(prospective, key)
-            && declaration_or_disabled(baseline, key) != declaration_or_disabled(prospective, key)
-    })?;
-    let contributor = prospective
-        .get(key)
-        .or_else(|| baseline.get(key))
-        .and_then(|policy| policy.contributors.first());
-    Some(ProxyProtocolFatalDiagnostic {
-        code: "ListenerPolicyTransition",
-        gateway_key: contributor.map(|identity| identity.gateway_key.clone()),
-        listener_name: contributor.map(|identity| identity.listener_name.clone()),
-        listener_key: Some(key.clone()),
-    })
+) -> std::result::Result<Vec<PolicyUpdate>, ProxyProtocolFatalDiagnostic> {
+    use ProxyProtocolPolicyDeclaration::{Blocked, Disabled};
+    let mut updates = Vec::new();
+    let previous = state.latest.as_ref().and_then(|latest| latest.as_ref().ok());
+    // Include removed keys so dropping an enabled socket cannot silently disable its protection.
+    for key in prospective
+        .keys()
+        .chain(baseline.keys().filter(|key| !prospective.contains_key(*key)))
+    {
+        let next = declaration_or_disabled(prospective, key);
+        if matches!(next, Blocked(_)) || blocked(baseline, key) {
+            continue;
+        }
+        let problem = |code| {
+            let owner = prospective
+                .get(key)
+                .or_else(|| baseline.get(key))
+                .and_then(|p| p.contributors.first());
+            ProxyProtocolFatalDiagnostic {
+                code,
+                gateway_key: owner.map(|o| o.gateway_key.clone()),
+                listener_name: owner.map(|o| o.listener_name.clone()),
+                listener_key: Some(key.clone()),
+            }
+        };
+        let Some(bound) = state.retained.get(key) else {
+            if next != declaration_or_disabled(baseline, key) {
+                return Err(problem("ListenerPolicyTransition"));
+            }
+            continue;
+        };
+        let same_socket = prospective.get(key).is_some_and(|p| {
+            p.bindings.contains(&bound.addr) && baseline.get(key).is_some_and(|initial| initial.bindings == p.bindings)
+        });
+        if !same_socket {
+            if *next != Disabled || !matches!(bound.policy.current().as_ref(), PreparedProxyProtocolPolicy::Disabled) {
+                return Err(problem("ListenerPolicyTransition"));
+            }
+            continue;
+        }
+        if previous.is_some_and(|last| declaration_or_disabled(last, key) == next) {
+            continue;
+        }
+        if *next != Disabled && previous.is_some_and(|last| !last.contains_key(key)) {
+            return Err(problem("ListenerPolicyTransition"));
+        }
+        if let Some(policy) = compile_policy(next).map_err(|_| problem("InvalidTransportPolicy"))? {
+            updates.push((Arc::clone(&bound.policy), Arc::new(policy)));
+        }
+    }
+    Ok(updates)
 }
 
 fn error_code_name(code: ProxyProtocolConfigErrorCode) -> &'static str {

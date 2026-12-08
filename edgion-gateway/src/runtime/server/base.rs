@@ -4,9 +4,7 @@ use crate::observe::AccessLogger;
 use crate::runtime::server::downstream_connections::ConnectionCounter;
 use crate::runtime::server::downstream_h2::DownstreamH2Policy;
 use crate::runtime::server::listener_builder;
-use crate::runtime::server::proxy_protocol_policy::{
-    get_global_proxy_protocol_policy_runtime, is_tcp_listener, PreparedProxyProtocolPolicy,
-};
+use crate::runtime::server::proxy_protocol_policy::{get_global_proxy_protocol_policy_runtime, is_tcp_listener};
 use crate::runtime::store::listener_gateway_info::is_listener_conflicted;
 use anyhow::{Context, Result};
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
@@ -230,7 +228,7 @@ impl GatewayBase {
                                 )
                             })?
                         } else {
-                            PreparedProxyProtocolPolicy::Disabled
+                            Default::default()
                         },
                         proxy_protocol_source: match &gateway.spec.resolved_inbound_proxy_protocol {
                             ResolvedInboundProxyProtocol::Ready {

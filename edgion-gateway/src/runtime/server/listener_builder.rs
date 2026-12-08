@@ -7,7 +7,7 @@
 use crate::runtime::server::downstream_connections::{ConnectionCounter, ListenerAdmissionFilter};
 use crate::runtime::server::downstream_h2::DownstreamH2Policy;
 use crate::runtime::server::proxy_protocol_policy::{
-    get_global_proxy_protocol_policy_runtime, PreparedProxyProtocolPolicy,
+    get_global_proxy_protocol_policy_runtime, ListenerProxyPolicy, PreparedProxyProtocolPolicy,
 };
 use crate::runtime::ServerHeaderOpts;
 use anyhow::{bail, Context, Result};
@@ -29,7 +29,6 @@ use crate::routes::tls::{get_global_tls_route_managers, EdgionTlsPassthroughProx
 use crate::routes::udp::{get_global_udp_route_managers, get_udp_listener_registry, EdgionUdpProxy};
 #[cfg(feature = "boringssl")]
 use crate::tls::runtime::gateway::tls_pingora::TlsCallback;
-use edgion_resources::constants::annotations::edgion;
 use edgion_resources::resources::gateway::{GatewayTlsMode, Listener};
 use edgion_resources::resources::proxy_protocol::ProxyProtocolPolicySourceKind;
 use edgion_resources::ListenerKey;
@@ -58,8 +57,8 @@ pub struct ListenerContext {
     pub enable_http2: bool,
     /// Gateway annotations
     pub gateway_annotations: std::collections::HashMap<String, String>,
-    /// Startup-prepared socket policy for this physical listener.
-    pub proxy_protocol_policy: PreparedProxyProtocolPolicy,
+    /// Stable handshake policy handle for this physical listener.
+    pub proxy_protocol_policy: Arc<ListenerProxyPolicy>,
     /// Bounded source metadata for startup diagnostics.
     pub proxy_protocol_source: Option<ProxyProtocolPolicySourceKind>,
 }
@@ -137,50 +136,22 @@ fn probe_tcp_bind(addr: &str, gateway_key: &str, listener_name: &str) -> Result<
     Ok(())
 }
 
-/// Socket options for this listener, or `None` when there is nothing to set.
-///
-/// Returning `None` rather than a defaulted struct keeps the bind path
-/// byte-for-byte what it was before PROXY protocol support existed.
-fn tcp_sock_opts(context: &ListenerContext) -> Option<TcpSocketOptions> {
-    tcp_sock_opts_for_policy(&context.proxy_protocol_policy)
+/// Install the callback even on initially disabled TCP sockets so their next
+/// handshake can adopt a newly published mode without rebinding.
+fn tcp_sock_opts(policy: &Arc<ListenerProxyPolicy>) -> TcpSocketOptions {
+    let mut opts = TcpSocketOptions::default();
+    opts.proxy_protocol = true;
+    opts.proxy_protocol_trusted_sources = Some(policy.clone());
+    opts
 }
 
-fn tcp_sock_opts_for_policy(policy: &PreparedProxyProtocolPolicy) -> Option<TcpSocketOptions> {
-    match policy {
-        PreparedProxyProtocolPolicy::Disabled => None,
-        PreparedProxyProtocolPolicy::Required => {
-            let mut opts = TcpSocketOptions::default();
-            opts.proxy_protocol = true;
-            // Explicit Required is the only state that maps to Pingora's
-            // mandatory `None` trust mode.
-            opts.proxy_protocol_trusted_sources = None;
-            Some(opts)
-        }
-        PreparedProxyProtocolPolicy::TrustedSources { trust, .. } => {
-            let mut opts = TcpSocketOptions::default();
-            opts.proxy_protocol = true;
-            opts.proxy_protocol_trusted_sources = Some(trust.clone());
-            Some(opts)
-        }
-    }
-}
-
-/// Bind a plain TCP endpoint on a service, honouring the PROXY protocol flag.
 fn add_tcp_endpoint<A>(service: &mut Service<A>, addr: &str, context: &ListenerContext) {
-    match tcp_sock_opts(context) {
-        Some(opts) => service.add_tcp_with_settings(addr, opts),
-        None => service.add_tcp(addr),
-    }
+    service.add_tcp_with_settings(addr, tcp_sock_opts(&context.proxy_protocol_policy));
 }
 
-/// Build a single-endpoint [`Listeners`] for the services that construct their
-/// own listener set instead of using [`Service::add_tcp`].
 fn tcp_listeners(addr: &str, context: &ListenerContext) -> Listeners {
     let mut listeners = Listeners::new();
-    match tcp_sock_opts(context) {
-        Some(opts) => listeners.add_tcp_with_settings(addr, opts),
-        None => listeners.add_tcp(addr),
-    }
+    listeners.add_tcp_with_settings(addr, tcp_sock_opts(&context.proxy_protocol_policy));
     listeners
 }
 
@@ -286,7 +257,11 @@ pub fn add_http_listener(
             )?;
             tls_settings.set_offload_threadpool_from_server_conf(&context.server_conf);
             probe_tcp_bind(&addr, &context.gateway_key, &listener_name)?;
-            http_service.add_tls_with_settings(&addr, tcp_sock_opts(context), tls_settings);
+            http_service.add_tls_with_settings(
+                &addr,
+                Some(tcp_sock_opts(&context.proxy_protocol_policy)),
+                tls_settings,
+            );
             let protocol = if enable_http2 {
                 "HTTPS (HTTP/2 enabled)"
             } else {
@@ -444,7 +419,7 @@ pub fn add_tls_terminate_to_tcp_listener(
     probe_tcp_bind(&addr, &context.gateway_key, &listener_name)?;
     // Only bind the TLS endpoint; Listeners::tcp() would bind a plain TCP socket
     // on the same port, causing EEXIST when add_tls_with_settings tries to bind again.
-    tls_service.add_tls_with_settings(&addr, tcp_sock_opts(context), tls_settings);
+    tls_service.add_tls_with_settings(&addr, Some(tcp_sock_opts(&context.proxy_protocol_policy)), tls_settings);
 
     server.add_service(tls_service);
 
@@ -515,7 +490,8 @@ pub fn add_listener(
     context: ListenerContext,
     offload_budget: &mut TlsOffloadBudget,
 ) -> Result<()> {
-    match &context.proxy_protocol_policy {
+    let policy = context.proxy_protocol_policy.current();
+    match policy.as_ref() {
         PreparedProxyProtocolPolicy::Disabled => {}
         PreparedProxyProtocolPolicy::Required => tracing::info!(
             gateway=%context.gateway_key,
@@ -537,16 +513,6 @@ pub fn add_listener(
             );
         }
     }
-    if !matches!(&context.proxy_protocol_policy, PreparedProxyProtocolPolicy::Disabled)
-        && context.gateway_annotations.contains_key(edgion::EDGION_STREAM_PLUGINS)
-    {
-        tracing::warn!(
-            gateway=%context.gateway_key,
-            listener=%context.listener.name,
-            "edgion-stream-plugins runs before the PROXY header is read, so its IP rules see the load balancer address, not the real client"
-        );
-    }
-
     match context.listener.protocol.to_ascii_uppercase().as_str() {
         "HTTP" => add_http_listener(server, &context, false, context.enable_http2, offload_budget),
         "HTTPS" => add_http_listener(server, &context, true, context.enable_http2, offload_budget),

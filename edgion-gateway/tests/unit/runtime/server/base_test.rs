@@ -24,7 +24,7 @@ fn startup_context(gateway: &Gateway) -> listener_builder::ListenerContext {
             .unwrap_or_default()
             .into_iter()
             .collect(),
-        proxy_protocol_policy: PreparedProxyProtocolPolicy::Disabled,
+        proxy_protocol_policy: Default::default(),
         proxy_protocol_source: None,
     }
 }

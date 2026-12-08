@@ -150,13 +150,12 @@ class UdpClient:
 
 
 class Topology:
-    def __init__(self, root, label, binaries, cert_source, include_http=False, blocked_listener=False):
+    def __init__(self, root, label, binaries, cert_source, blocked_listener=False):
         self.root = root
         self.label = label
         self.work = root / label
         self.binaries = binaries
         self.cert_source = cert_source
-        self.include_http = include_http
         self.blocked_listener = blocked_listener
         self.processes = []
         self.gateway = None
@@ -222,8 +221,6 @@ class Topology:
             {"name": "udp-a", "protocol": "UDP", "port": self.ports["udp_a"]},
             {"name": "udp-b", "protocol": "UDP", "port": self.ports["udp_b"]},
         ]
-        if self.include_http:
-            listeners.append({"name": "control", "protocol": "HTTP", "port": self.ports["http"]})
         self.gateway_resource = {
             "apiVersion": "gateway.networking.k8s.io/v1",
             "kind": "Gateway",
@@ -503,6 +500,8 @@ udp_log:
 
     def trigger_policy_fatal(self):
         updated = json.loads(json.dumps(self.gateway_resource))
+        # A new required endpoint needs a bind; mode changes on bound endpoints hot-reload.
+        updated["spec"]["listeners"].append({"name": "control", "protocol": "HTTP", "port": self.ports["http"]})
         updated["metadata"]["annotations"] = {
             "edgion.io/inbound-proxy-protocol": json.dumps(
                 {"source": "inline", "config": {"mode": "required"}}, separators=(",", ":")
@@ -576,7 +575,7 @@ def run_signal_case(root, binaries, cert_source, name, sent_signal):
 
 
 def run_policy_fatal_case(root, binaries, cert_source):
-    topology = Topology(root, "policy-fatal", binaries, cert_source, include_http=True)
+    topology = Topology(root, "policy-fatal", binaries, cert_source)
     try:
         topology.prepare()
         topology.start_backend()

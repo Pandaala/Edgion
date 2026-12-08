@@ -90,10 +90,14 @@ For example, after a skipped wildcard declaration is removed, a withdrawal
 on another IP at the same port leaves a listener bound to a specific IP serving.
 A listener actually bound to the wildcard rejects new connections on overlap.
 When a shared conflict obscures a Gateway's original policy, all TCP listeners
-of that Gateway are conservatively isolated. Restoring the original policy
-reopens a bound listener. Roll the Gateway to bind a listener skipped at startup.
-A valid change to frozen socket policy, including a trusted CIDR change,
-still triggers a process restart.
+of that Gateway are conservatively isolated. Publishing a valid policy reopens
+the affected bound listener. Roll the Gateway to bind a listener skipped at startup.
+
+On the same bound TCP endpoint, changing the mode or trusted CIDRs takes effect
+at the next PROXY handshake after publication. Established connections retain
+their original client identity. Coordinate a switch to `required` with the
+sending load balancer: from that point every new handshake requires a valid
+PROXY header.
 
 The transport peer observed before parsing is `DirectPeerIp`; it is never
 rewritten. A header accepted from a trusted peer supplies `RemoteIp`, the client

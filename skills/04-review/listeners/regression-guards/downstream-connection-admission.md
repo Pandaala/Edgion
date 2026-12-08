@@ -32,7 +32,7 @@ listener at startup, so config reloads never reset or double-count them.
 
 For gw-core3-01, an explicit invalid policy or shared-key conflict withdraws
 new connection admission before publishing Gateway stores. The handler releases
-the gate after publishing a repair matching the frozen policy. A key skipped
+the gate after publishing the repaired policy on the same bound endpoint. A key skipped
 at startup stays unbound. Check the scope of the transported selection before
 inferring that another key is safe. Check actual TCP address overlap too:
 logical keys include protocol names, and the process bind IP can replace the
@@ -76,8 +76,29 @@ identity. For a startup-skipped socket, observe the published eligible listener
 count change from one to two in the two-listener fixture before probing the
 port for continued absence. The full lifecycle script passed three consecutive
 macOS runs with these checks.
-Valid CIDR and parser changes retain the restart behavior documented in the
-policy isolation guide above.
+For `inbound-proxy-valid-policy-updates`, a mode or trusted CIDR change on a
+retained TCP endpoint applies to each handshake that selects its parser action
+after publication. A required header remains mandatory, including immediately
+after a transition from conditional trust. Invalid policy closes admission
+before store publication; repair publishes the valid parser policy before
+admission reopens. Recheck these boundaries if the handshake, listener topology
+guard, or order of Gateway publication changes.
+
+Verification with the local fork passed the full/partial GatewayHandler
+publication test and the real-process PROXY lifecycle and UDP shutdown
+scenarios. The lifecycle scenario checks all six mode transitions on the same
+PID and endpoint, v1/v2 identity, CIDR revocation and rollback, and a live
+HTTP connection across revocation.
+
+The startup quarantine test uses fresh runtimes and checks the stale-snapshot
+diagnostic so a duplicate freeze cannot satisfy the assertion. When switching
+a live socket to Required, a plain HTTP request must close during the PROXY
+handshake before any HTTP response. An HTTP 400 is a distinct wire outcome.
+
+The pre-PROXY stream-plugin warning uses the canonical Gateway attachment
+parser. A whitespace-only annotation leaves the warning inactive. Publishing
+a valid attachment afterward emits the warning once on an eligible retained
+listener with PROXY enabled, including across repeated publications.
 
 ## Rationale and evidence
 

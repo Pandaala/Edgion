@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use edgion_resources::constants::annotations::edgion::EDGION_STREAM_PLUGINS;
 use edgion_resources::resources::gateway::GatewaySpec;
 use edgion_resources::resources::proxy_protocol::ProxyProtocolPolicySourceKind;
 
@@ -11,7 +12,14 @@ impl ProxyProtocolPolicyRuntime {
     ) -> Result<PreparedProxyProtocolPolicies> {
         let startup = self.prepare_startup(gateways)?;
         let prepared = startup.prepared.clone();
-        self.freeze_selected(startup, BTreeMap::new())?;
+        self.finish_publication();
+        let retained = startup
+            .snapshot
+            .iter()
+            .filter(|(key, _)| prepared.get(key).is_some())
+            .map(|(key, p)| (key.clone(), *p.bindings.first().unwrap()))
+            .collect();
+        self.freeze_selected(startup, retained)?;
         Ok(prepared)
     }
 }
@@ -82,11 +90,12 @@ fn preflight_mapping_and_trusted_matcher_are_exact() {
 
     let required_key = ListenerKey::new(resolve_listener_addr(&required, 18080), "TCP");
     assert!(matches!(
-        prepared.get(&required_key),
-        Some(PreparedProxyProtocolPolicy::Required)
+        prepared.get(&required_key).unwrap().current().as_ref(),
+        PreparedProxyProtocolPolicy::Required
     ));
     let trusted_key = ListenerKey::new(resolve_listener_addr(&trusted, 18081), "TCP");
-    let Some(PreparedProxyProtocolPolicy::TrustedSources { trust, cidr_count }) = prepared.get(&trusted_key) else {
+    let policy = prepared.get(&trusted_key).unwrap().current();
+    let PreparedProxyProtocolPolicy::TrustedSources { trust, cidr_count } = policy.as_ref() else {
         panic!("trustedSources must prepare a matcher")
     };
     assert_eq!(*cidr_count, 1);
@@ -127,30 +136,51 @@ fn shared_listener_requires_identical_declarations() {
 }
 
 #[test]
-fn initial_snapshot_does_not_trip_but_every_transition_is_monotonic() {
+fn bound_listener_publishes_all_mode_transitions_once_per_handshake() {
+    use ProxyProtocolAction::{Optional, Required, Skip};
+
     let runtime = ProxyProtocolPolicyRuntime::new();
     let disabled = gateway("a", 18083, ResolvedInboundProxyProtocol::Disabled);
-    assert!(matches!(
-        runtime.observe_snapshot([&disabled]),
-        SnapshotDisposition::Publish
-    ));
-    runtime.preflight_and_freeze([&disabled]).unwrap();
-    assert!(matches!(
-        runtime.observe_snapshot([&disabled]),
-        SnapshotDisposition::Publish
-    ));
-
     let required = gateway("a", 18083, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
-    assert!(matches!(
-        runtime.observe_snapshot([&required]),
-        SnapshotDisposition::RejectFatal
-    ));
-    assert!(runtime.is_fatal());
-    assert!(matches!(
-        runtime.observe_snapshot([&disabled]),
-        SnapshotDisposition::RejectFatal
-    ));
-    assert!(runtime.is_fatal(), "reverting must never clear the fatal guard");
+    let trusted = |cidr: &str| {
+        gateway(
+            "a",
+            18083,
+            ready(CanonicalProxyProtocolTrustPolicy::TrustedSources {
+                trusted_cidrs: vec![cidr.to_owned()],
+            }),
+        )
+    };
+    let trusted_a = trusted("10.0.0.0/8");
+    let trusted_b = trusted("192.0.2.0/24");
+    let peer = "10.1.1.1:4321".parse().unwrap();
+    runtime.observe_snapshot([&disabled]);
+    let prepared = runtime.preflight_and_freeze([&disabled]).unwrap();
+    let key = key_for(&disabled);
+    let handle = prepared.get(&key).unwrap();
+    let gate = runtime.listener_blocked(&key);
+    let mut old_action = Skip;
+    for (gateway, action) in [
+        (&required, Required),
+        (&trusted_a, Optional),
+        (&trusted_b, Skip),
+        (&trusted_a, Optional),
+        (&disabled, Skip),
+        (&trusted_a, Optional),
+        (&required, Required),
+        (&disabled, Skip),
+    ] {
+        assert!(matches!(
+            runtime.observe_snapshot([gateway]),
+            SnapshotDisposition::Publish
+        ));
+        let decision_before_commit = handle.action(Some(&peer)).unwrap();
+        assert_eq!(decision_before_commit, old_action);
+        assert!(!gate.load(Ordering::Acquire));
+        runtime.finish_publication();
+        assert_eq!(handle.action(Some(&peer)).unwrap(), action);
+        old_action = action;
+    }
 }
 
 #[test]
@@ -176,64 +206,28 @@ fn redundant_same_policy_contributor_add_remove_and_reorder_do_not_trip() {
 }
 
 #[test]
-fn every_restart_scoped_policy_dimension_trips_the_guard() {
-    let cases = [
-        (
-            gateway("a", 18100, ResolvedInboundProxyProtocol::Disabled),
-            gateway("a", 18100, ready(CanonicalProxyProtocolTrustPolicy::Required {})),
-        ),
-        (
-            gateway("a", 18101, ready(CanonicalProxyProtocolTrustPolicy::Required {})),
-            gateway(
-                "a",
-                18101,
-                ready(CanonicalProxyProtocolTrustPolicy::TrustedSources {
-                    trusted_cidrs: vec!["10.0.0.0/8".to_string()],
-                }),
-            ),
-        ),
-        (
-            gateway(
-                "a",
-                18102,
-                ready(CanonicalProxyProtocolTrustPolicy::TrustedSources {
-                    trusted_cidrs: vec!["10.0.0.0/8".to_string()],
-                }),
-            ),
-            gateway(
-                "a",
-                18102,
-                ready(CanonicalProxyProtocolTrustPolicy::TrustedSources {
-                    trusted_cidrs: vec!["192.0.2.0/24".to_string()],
-                }),
-            ),
-        ),
-        (
-            with_bind_ip(
-                gateway("a", 18103, ready(CanonicalProxyProtocolTrustPolicy::Required {})),
-                "127.0.0.1",
-            ),
-            with_bind_ip(
-                gateway("a", 18103, ready(CanonicalProxyProtocolTrustPolicy::Required {})),
-                "127.0.0.2",
-            ),
-        ),
-    ];
-
-    for (initial, changed) in cases {
-        let runtime = ProxyProtocolPolicyRuntime::new();
-        runtime.observe_snapshot([&initial]);
-        runtime.preflight_and_freeze([&initial]).unwrap();
-        assert!(matches!(
-            runtime.observe_snapshot([&changed]),
-            SnapshotDisposition::RejectFatal
-        ));
-    }
-
-    let runtime = ProxyProtocolPolicyRuntime::new();
-    let initial = gateway("remove", 18104, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+fn enabled_socket_topology_changes_trip_the_guard() {
+    let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("127.0.0.1".parse().unwrap()));
+    let initial = with_bind_ip(
+        gateway("a", 18103, ready(CanonicalProxyProtocolTrustPolicy::Required {})),
+        "0.0.0.0",
+    );
+    let changed = gateway("a", 18103, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    assert_eq!(key_for(&initial), key_for(&changed));
     runtime.observe_snapshot([&initial]);
     runtime.preflight_and_freeze([&initial]).unwrap();
+    assert!(matches!(
+        runtime.observe_snapshot([&changed]),
+        SnapshotDisposition::RejectFatal
+    ));
+
+    let runtime = ProxyProtocolPolicyRuntime::new();
+    let initial = gateway("remove", 18104, ResolvedInboundProxyProtocol::Disabled);
+    runtime.observe_snapshot([&initial]);
+    runtime.preflight_and_freeze([&initial]).unwrap();
+    let enabled = gateway("remove", 18104, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    runtime.observe_snapshot([&enabled]);
+    runtime.finish_publication();
     assert!(matches!(
         runtime.observe_snapshot(std::iter::empty()),
         SnapshotDisposition::RejectFatal
@@ -352,7 +346,7 @@ async fn fatal_guard_runs_before_connection_accounting_and_stream_filter() {
     let disabled = gateway("a", 18085, ResolvedInboundProxyProtocol::Disabled);
     runtime.observe_snapshot([&disabled]);
     runtime.preflight_and_freeze([&disabled]).unwrap();
-    let required = gateway("a", 18085, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    let required = gateway("new", 18086, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
     runtime.observe_snapshot([&required]);
     assert!(runtime.is_fatal());
 
@@ -407,9 +401,15 @@ fn startup_race_allows_equivalent_disabled_but_never_stale_quarantine() {
     let invalid = gateway("a", 18147, invalid_ref());
     runtime.observe_snapshot([&disabled]);
     assert!(runtime.preflight_and_freeze(std::iter::empty()).is_ok());
-    runtime.observe_snapshot([&invalid]);
-    assert!(runtime.preflight_and_freeze([&disabled]).is_err());
-    assert!(runtime.preflight_and_freeze(std::iter::empty()).is_err());
+    for stale in [vec![&disabled], vec![]] {
+        let runtime = ProxyProtocolPolicyRuntime::new();
+        runtime.observe_snapshot([&invalid]);
+        let error = runtime.preflight_and_freeze(stale).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Gateway policy snapshot changed while startup preflight was being prepared"
+        );
+    }
 }
 
 #[test]
@@ -428,7 +428,10 @@ fn invalid_listener_is_skipped_at_startup_and_needs_restart_after_repair() {
     let prepared = runtime.preflight_and_freeze([&invalid, &healthy]).unwrap();
     assert!(prepared.is_blocked(&bad));
     assert!(prepared.get(&bad).is_none());
-    assert!(matches!(prepared.get(&ok), Some(PreparedProxyProtocolPolicy::Disabled)));
+    assert!(matches!(
+        prepared.get(&ok).unwrap().current().as_ref(),
+        PreparedProxyProtocolPolicy::Disabled
+    ));
     assert!(matches!(
         runtime.observe_snapshot([&repaired, &healthy]),
         SnapshotDisposition::Publish
@@ -496,7 +499,7 @@ fn isolated_listener_does_not_mask_a_valid_transition_elsewhere() {
     runtime.observe_snapshot([&a, &b]);
     runtime.preflight_and_freeze([&a, &b]).unwrap();
     let invalid = gateway("a", 18142, invalid_ref());
-    let changed = gateway("b", 18143, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    let changed = gateway("b", 18148, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
     assert!(matches!(
         runtime.observe_snapshot([&invalid, &changed]),
         SnapshotDisposition::RejectFatal
@@ -573,6 +576,90 @@ fn key_for(gateway: &Gateway) -> ListenerKey {
 }
 
 #[test]
+fn stream_plugin_warning_tracks_published_transitions_on_bound_listeners() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.as_file().try_clone().unwrap())
+        .finish();
+    let count = || {
+        std::fs::read_to_string(log.path())
+            .unwrap()
+            .matches("edgion-stream-plugins runs before the PROXY header")
+            .count()
+    };
+    tracing::subscriber::with_default(subscriber, || {
+        let runtime = ProxyProtocolPolicyRuntime::new();
+        let required = crate::test_current_status::processed(gateway(
+            "active",
+            18158,
+            ready(CanonicalProxyProtocolTrustPolicy::Required {}),
+        ));
+        let mut combined = required.clone();
+        combined
+            .metadata
+            .annotations
+            .get_or_insert_with(Default::default)
+            .insert(EDGION_STREAM_PLUGINS.into(), "policy".into());
+        let mut blank = required.clone();
+        blank
+            .metadata
+            .annotations
+            .get_or_insert_with(Default::default)
+            .insert(EDGION_STREAM_PLUGINS.into(), "  \t ".into());
+        let mut disabled = combined.clone();
+        disabled.spec.resolved_inbound_proxy_protocol = ResolvedInboundProxyProtocol::Disabled;
+        let mut trusted = combined.clone();
+        trusted.spec.resolved_inbound_proxy_protocol = ready(CanonicalProxyProtocolTrustPolicy::TrustedSources {
+            trusted_cidrs: vec!["192.0.2.0/24".into()],
+        });
+        let mut invalid = combined.clone();
+        invalid.spec.resolved_inbound_proxy_protocol = invalid_ref();
+        let mut ineligible = combined.clone();
+        ineligible.spec.current_status = None;
+
+        runtime.observe_snapshot([&combined]);
+        runtime.preflight_and_freeze([&combined]).unwrap();
+        assert_eq!(count(), 1);
+        let mut skipped = combined.clone();
+        skipped.metadata.name = Some("skipped".into());
+        skipped.spec.listeners.as_mut().unwrap()[0].port += 1;
+        // No callback is installed for an isolated startup key.
+        let mut skipped_invalid = skipped.clone();
+        skipped_invalid.spec.resolved_inbound_proxy_protocol = invalid_ref();
+        let other_runtime = ProxyProtocolPolicyRuntime::new();
+        other_runtime.observe_snapshot([&skipped_invalid]);
+        other_runtime.preflight_and_freeze([&skipped_invalid]).unwrap();
+        other_runtime.observe_snapshot([&skipped]);
+        other_runtime.finish_publication();
+        assert_eq!(count(), 1);
+
+        for (next, expected) in [
+            (&combined, 1),
+            (&trusted, 1),
+            (&disabled, 1),
+            (&required, 1),
+            (&blank, 1),
+            (&combined, 2),
+            (&combined, 2),
+            (&invalid, 2),
+            (&combined, 3),
+            (&disabled, 3),
+            (&combined, 4),
+            (&ineligible, 4),
+            (&combined, 5),
+        ] {
+            let previous = count();
+            assert!(matches!(runtime.observe_snapshot([next]), SnapshotDisposition::Publish));
+            assert_eq!(count(), previous);
+            runtime.finish_publication();
+            assert_eq!(count(), expected);
+        }
+    });
+}
+
+#[test]
 fn startup_isolates_only_directly_overlapping_tcp_endpoints() {
     let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("127.0.0.1".parse().unwrap()));
     let invalid = gateway("bad-default", 18150, invalid_ref());
@@ -588,8 +675,8 @@ fn startup_isolates_only_directly_overlapping_tcp_endpoints() {
         assert!(prepared.is_blocked(&key_for(g)));
     }
     assert!(matches!(
-        prepared.get(&key_for(&separate)),
-        Some(PreparedProxyProtocolPolicy::Disabled)
+        prepared.get(&key_for(&separate)).unwrap().current().as_ref(),
+        PreparedProxyProtocolPolicy::Disabled
     ));
     assert!(!prepared.is_blocked(&key_for(&udp)));
 }
@@ -639,6 +726,7 @@ fn runtime_withdrawal_blocks_frozen_endpoint_after_removal_or_same_key_move() {
             "127.0.0.1",
         );
         runtime.observe_snapshot([&original, &good]);
+        runtime.finish_publication();
         let startup = runtime.prepare_startup([&original, &good]).unwrap();
         runtime
             .freeze_selected(
@@ -691,7 +779,65 @@ fn shared_key_does_not_turn_valid_contributors_into_wildcard_block_sources() {
     let prepared = runtime.preflight_and_freeze(inputs).unwrap();
     assert!(prepared.is_blocked(&key_for(&invalid)));
     assert!(matches!(
-        prepared.get(&key_for(&other)),
-        Some(PreparedProxyProtocolPolicy::Disabled)
+        prepared.get(&key_for(&other)).unwrap().current().as_ref(),
+        PreparedProxyProtocolPolicy::Disabled
     ));
+}
+
+#[test]
+fn freezing_while_repair_is_publishing_keeps_listener_closed() {
+    let runtime = ProxyProtocolPolicyRuntime::new();
+    let required = gateway("repair", 18156, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    let invalid = gateway("repair", 18156, invalid_ref());
+    runtime.observe_snapshot([&required]);
+    runtime.finish_publication();
+    let startup = runtime.prepare_startup([&required]).unwrap();
+    runtime.observe_snapshot([&invalid]);
+    runtime.finish_publication();
+    runtime.observe_snapshot([&required]);
+    let key = key_for(&required);
+    runtime
+        .freeze_selected(
+            startup,
+            BTreeMap::from([(key.clone(), "0.0.0.0:18156".parse().unwrap())]),
+        )
+        .unwrap();
+    let gate = runtime.listener_blocked(&key);
+    assert!(gate.load(Ordering::Acquire));
+    runtime.finish_publication();
+    assert!(!gate.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn unpublished_repair_keeps_the_last_valid_parser_for_already_admitted_connections() {
+    use crate::plugins::stream::StreamPluginConnectionFilter;
+    use crate::runtime::server::downstream_connections::{ConnectionCounter, ListenerAdmissionFilter};
+    use pingora_core::listeners::ConnectionAdmission;
+
+    let runtime = Arc::new(ProxyProtocolPolicyRuntime::new());
+    let required = gateway("repair", 18157, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    let disabled = gateway("repair", 18157, ResolvedInboundProxyProtocol::Disabled);
+    let invalid = gateway("repair", 18157, invalid_ref());
+    runtime.observe_snapshot([&required]);
+    let prepared = runtime.preflight_and_freeze([&required]).unwrap();
+    let key = key_for(&required);
+    let handle = prepared.get(&key).unwrap();
+    let gate = runtime.listener_blocked(&key);
+    let filter = ListenerAdmissionFilter::for_listener(
+        runtime.clone(),
+        Arc::new(ConnectionCounter::unlimited()),
+        StreamPluginConnectionFilter::new(key, 18157),
+    );
+    let admitted = filter.admit_with(|_| async { true }).await;
+    assert!(matches!(admitted, ConnectionAdmission::Accept(Some(_))));
+    runtime.observe_snapshot([&invalid]);
+    runtime.finish_publication();
+    assert!(gate.load(Ordering::Acquire));
+    runtime.observe_snapshot([&disabled]);
+    assert!(gate.load(Ordering::Acquire));
+    assert_eq!(handle.action(None).unwrap(), ProxyProtocolAction::Required);
+    runtime.finish_publication();
+    assert!(!gate.load(Ordering::Acquire));
+    assert_eq!(handle.action(None).unwrap(), ProxyProtocolAction::Skip);
+    drop(admitted);
 }
