@@ -169,7 +169,7 @@ pub mod host {
         trap(PROXY_CALL_FOREIGN_FUNCTION, &[I32, I32, I32, I32, I32, I32]),
         trap(PROXY_REGISTER_SHARED_QUEUE, &[I32, I32, I32]),
         trap(PROXY_GRPC_SEND, &[I32, I32, I32, I32]),
-        trap(PROXY_GET_LOG_LEVEL, &[I32]),
+        function(PROXY_GET_LOG_LEVEL, &[I32]),
         trap(PROXY_DEFINE_METRIC, &[I32, I32, I32, I32]),
         trap(PROXY_GET_METRIC, &[I32, I32]),
         trap(PROXY_RECORD_METRIC, &[I32, WasmValueType::I64]),

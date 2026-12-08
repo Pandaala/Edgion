@@ -86,11 +86,12 @@ Wasm 不能作为独立条目配置在 `upstreamResponsePlugins`。请求条目�
 | `proxy_get_property` / `proxy_set_property` | ✅（基础子集） | 可读键：`request.path`、`request.method`、`request.host`、`source.address`、`plugin_name`（固定为 `Wasm`）、`response.code`（仅响应阶段）。`proxy_set_property` 仅写入当前阶段的内存属性表 |
 | `proxy_get_buffer_bytes` | ✅ | `VmConfiguration`、`PluginConfiguration`、`HttpCallResponseBody`（callout 回调内）、`HttpRequestBody`（请求 body 钩子内的**完整缓冲 body**——见[请求 body 整体缓冲模式](#请求-body-整体缓冲模式)）、`HttpResponseBody`（响应 body 钩子内的**当前 chunk 窗口**） |
 | `proxy_set_buffer_bytes` | ✅（仅请求 body） | 在完整请求 body 钩子内替换、插入、追加或删除 `HttpRequestBody` 字节。响应 body 写入返回 `STATUS_UNIMPLEMENTED`（12） |
+| `proxy_get_log_level` | ✅ | 返回 `Trace`（0），即 `proxy_log` 接受的最低日志级别。只读钩子也能查询该值，写日志仍受阶段限制。 |
 | `proxy_log` | ✅ | Guest 文本仅在当前 hook 的有界内存诊断中暂存，随后丢弃；访问日志只记录有界行数，绝不记录 guest 控制的原文 |
 | `proxy_get_current_time_nanoseconds` | ✅ | 系统时钟 |
 | `proxy_get_configuration`（0.1 遗留） | ✅ | 返回与 `PluginConfiguration` buffer 相同的字节 |
 | `proxy_set_effective_context` / `proxy_done` / `proxy_continue_response` | 接受型 no-op | 返回 `STATUS_OK`，不做任何事 |
-| SDK 标准声明但 Edgion 未实现的调用（gRPC callout、shared queue、foreign function、guest metrics、log-level 查询） | ⚠️ | SDK 即使不使用也可能声明，因此其精确标准签名可通过加载。兼容性报告会标为 `known_unsupported_trap` 并给出 warning；一旦调用就会 trap，并进入[失败语义](#失败语义) |
+| SDK 标准声明但 Edgion 未实现的调用（gRPC callout、shared queue、foreign function、guest metrics） | ⚠️ | SDK 即使不使用也可能声明，因此其精确标准签名可通过加载。兼容性报告会标为 `known_unsupported_trap` 并给出 warning；一旦调用就会 trap，并进入[失败语义](#失败语义) |
 | 其余全部 | ❌ | 模块加载时由兼容性检查拒绝；即使 guest 从不调用，真正未知的 import 也不会被接受 |
 
 ### ABI 版本检查
@@ -456,11 +457,11 @@ trap 风暴表现为 `edgion_wasm_trap_total` 与 `edgion_wasm_instance_discard_
 
 ## `PluginLog` 格式
 
-- `wasm ok ops=N logs=M`——成功；应用了 `N` 个 header 操作，guest 输出 `M` 行日志（内容进 debug 日志）。
+- `wasm ok ops=N logs=M`——成功；应用了 `N` 个 header 操作，本次回调中计入 `M` 行 guest 日志。
 - `wasm ok ops=N pause-ignored`——guest 返回 `Pause` 但既没 dispatch callout 也没发本地响应；请求继续。
 - `wasm callouts=N leftover=M`——请求阶段解析了 `N` 个 callout（`M` 个被轮次上限丢弃）。
 请求头 callout 要求返回 Action::Pause，且目标 origin 已由 calloutAllowlist 授权。dispatch 后返回 Continue 会按 failOpen 处理并丢弃实例。body/响应阶段不能 dispatch；tick 使用所属插件的授权。
-- `wasm local <status>`——guest 发送了本地响应。
+- `wasm local <status>`——guest 发送了本地响应。统计 `wasm local 403` 条目即可汇总插件返回的 403 次数。需要按规则分组时，插件可以在本地响应头中写入可公开的非敏感规则 ID，再由运维配置 `AccessLogExtern`，通过 `from: respHeader` 采集实际写入的响应头。默认脱敏模式会把自定义头的值显示为 `***`；要区分不同规则，请把这个公开头的名称加入 `EdgionGatewayConfig.spec.accessLogExtern.unmaskedKeys.respHeader`。客户端也会收到这个响应头。
 - `wasm <reason>:fail-open` / `wasm <reason>:fail-close`——上文失败原因之一。
 
 ## 剩余限制

@@ -30,5 +30,6 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Guest metric compatibility and access-log aggregation](intentional-design/guest-metrics-and-access-logs.md)
 - [Wasm execution on request workers](intentional-design/request-worker-execution.md)
 - [Bounded OCI artifact memory cache](intentional-design/bounded-oci-artifact-memory-cache.md)

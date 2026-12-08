@@ -106,6 +106,32 @@ fn instantiate() -> (Store<HostState>, Instance) {
 }
 
 #[test]
+fn guest_log_level_writes_trace_and_checks_output_memory() {
+    for export in ["(export \"memory\")", ""] {
+        let wat = format!(
+            r#"(module
+            (import "env" "proxy_get_log_level" (func $level (param i32) (result i32)))
+            (memory {export} 1)
+            (func (export "level") (param i32) (result i32) local.get 0 call $level))"#
+        );
+        let (mut store, instance) = instantiate_guest(&wat);
+        let level = instance.get_typed_func::<i32, i32>(&mut store, "level").unwrap();
+        if let Some(memory) = instance.get_memory(&mut store, "memory") {
+            for read_only in [false, true] {
+                store.data_mut().frame.read_only = read_only;
+                memory.write(&mut store, 65531, &[0xff; 5]).unwrap();
+                assert_eq!(level.call(&mut store, 65533).unwrap(), STATUS_INVALID_MEMORY_ACCESS);
+                assert_eq!(&memory.data(&store)[65531..], &[0xff; 5]);
+                assert_eq!(level.call(&mut store, 65532).unwrap(), STATUS_OK);
+                assert_eq!(&memory.data(&store)[65531..], &[0xff, 0, 0, 0, 0]);
+            }
+        } else {
+            assert_eq!(level.call(&mut store, 0).unwrap(), STATUS_INVALID_MEMORY_ACCESS);
+        }
+    }
+}
+
+#[test]
 fn map_codec_roundtrip() {
     let pairs = vec![
         (":path".to_string(), "/a b".to_string()),

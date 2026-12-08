@@ -486,6 +486,7 @@ fn profile_separates_noops_traps_and_conditional_hooks() {
         (import "env" "proxy_set_effective_context" (func (param i32) (result i32)))
         (import "env" "proxy_continue_response" (func (result i32)))
         (import "env" "proxy_get_log_level" (func (param i32) (result i32)))
+        (import "env" "proxy_get_metric" (func (param i32 i32) (result i32)))
         (func (export "proxy_abi_version_0_2_1"))
         (func (export "proxy_on_response_trailers") (param i32 i32) (result i32) i32.const 0)
     )"#,
@@ -496,7 +497,8 @@ fn profile_separates_noops_traps_and_conditional_hooks() {
     assert!(report.imports[..3]
         .iter()
         .all(|i| i.support == ImportSupport::AcceptedNoop));
-    assert_eq!(report.imports[3].support, ImportSupport::KnownUnsupportedTrap);
+    assert_eq!(report.imports[3].support, ImportSupport::Implemented);
+    assert_eq!(report.imports[4].support, ImportSupport::KnownUnsupportedTrap);
     assert_eq!(
         report
             .warnings

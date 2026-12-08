@@ -123,11 +123,12 @@ such as DSL, but response-stage Wasm host phases do not expose that cache.
 | `proxy_get_property` / `proxy_set_property` | ✅ (basic subset) | Readable keys: `request.path`, `request.method`, `request.host`, `source.address`, `plugin_name` (fixed to `Wasm`), `response.code` (response phase only). `proxy_set_property` writes into the current phase's in-memory property map only |
 | `proxy_get_buffer_bytes` | ✅ | `VmConfiguration`, `PluginConfiguration`, `HttpCallResponseBody` (inside the callout callback), `HttpRequestBody` (the **whole buffered request body** in the request-body hook — see [Request-body buffer mode](#request-body-buffer-mode)), and `HttpResponseBody` (the **current chunk window** in the response-body hook) |
 | `proxy_set_buffer_bytes` | ✅ (request body only) | Replaces, inserts, appends, or deletes bytes in `HttpRequestBody` during the whole request-body hook. Response-body writes return `STATUS_UNIMPLEMENTED` (12) |
+| `proxy_get_log_level` | ✅ | Returns `Trace` (0), the lowest severity accepted by `proxy_log`. Read-only hooks can query this level even when logging is unavailable. |
 | `proxy_log` | ✅ | Guest text is retained only within the current hook's bounded in-memory diagnostics and then discarded; the access log records only the bounded line count, never the guest-controlled text |
 | `proxy_get_current_time_nanoseconds` | ✅ | Wall-clock time |
 | `proxy_get_configuration` (legacy 0.1) | ✅ | Returns the same bytes as the `PluginConfiguration` buffer |
 | `proxy_set_effective_context` / `proxy_done` / `proxy_continue_response` | Accepted no-ops | Return `STATUS_OK` without doing anything |
-| Standard SDK-declared but unimplemented calls (gRPC callouts, shared queues, foreign function calls, guest metrics, and log-level lookup) | ⚠️ | Their exact standard signatures are accepted because SDKs may declare them even when unused. The compatibility report marks them `known_unsupported_trap` and warns; invoking one traps and follows [failure semantics](#failure-semantics) |
+| Standard SDK-declared but unimplemented calls (gRPC callouts, shared queues, foreign function calls, and guest metrics) | ⚠️ | Their exact standard signatures are accepted because SDKs may declare them even when unused. The compatibility report marks them `known_unsupported_trap` and warns; invoking one traps and follows [failure semantics](#failure-semantics) |
 | Everything else | ❌ | Rejected by the compatibility check at module load. Truly unknown imports are not accepted even when the guest never calls them |
 
 ### ABI version check
@@ -517,11 +518,11 @@ A trap storm shows up as `edgion_wasm_trap_total` and `edgion_wasm_instance_disc
 
 ## `PluginLog` format
 
-- `wasm ok ops=N logs=M` — success; `N` header operations applied, `M` guest log lines (content goes to the debug log).
+- `wasm ok ops=N logs=M` — success; `N` header operations applied, `M` guest log lines counted during the callback.
 - `wasm ok ops=N pause-ignored` — the guest returned `Pause` without dispatching a callout or sending a local response; the request continues.
 - `wasm callouts=N leftover=M` — request phase resolved `N` callouts (`M` undelivered; any undelivered token discards the VM).
 - **Pause required**: request-header dispatch followed by Continue applies `failOpen` and discards the execution (`callout requires pause`). Tick callouts have no Pause action and are delivered after the hook returns.
-- `wasm local <status>` — the guest sent a local response.
+- `wasm local <status>` — the guest sent a local response. Count entries such as `wasm local 403` to aggregate plugin denials. To group them by rule, a plugin can include a public, non-sensitive rule ID in its local response headers. Configure `AccessLogExtern` to project that response header with `from: respHeader`. With default masking, custom header values appear as `***`. Add the public header name to `EdgionGatewayConfig.spec.accessLogExtern.unmaskedKeys.respHeader` to retain distinct rule IDs. The client also receives this header.
 - `wasm <reason>:fail-open` / `wasm <reason>:fail-close` — one of the failure reasons above.
 
 ## Remaining limitations

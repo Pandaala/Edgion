@@ -48,7 +48,8 @@ Primary sources inspected on 2026-10-15:
 | Root / tick | Persistent dedicated timer VM; request root fields are not shared with it | Real SDK tick field test |
 | Shared state | Explicit bounded host KV with CAS, private to configured runtime/generation; not cluster/persistent storage | Shared-data tests; shared counters alone do not prove HTTP continuity |
 | Terminal cleanup | Normal terminal done/delete once; cancellation discards without guest re-entry; deferred done unsupported | Request/lifecycle tests; no promise of cleanup callbacks after cancellation |
-| Unsupported operations | gRPC callouts, queues, foreign functions, guest metrics/log-level lookup trap if invoked | Existing trap/failure-policy test |
+| Log level | The query returns Trace (0) regardless of callback phase | Host ABI output-memory and read-only frame test |
+| Unsupported operations | gRPC callouts, queues, foreign functions, guest metrics trap if invoked | Existing trap/failure-policy test |
 
 ## WASI decision and priority gaps
 

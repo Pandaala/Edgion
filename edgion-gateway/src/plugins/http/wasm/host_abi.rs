@@ -1589,6 +1589,21 @@ pub fn add_to_linker(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
 
     linker.func_wrap(
         host::MODULE,
+        host::PROXY_GET_LOG_LEVEL,
+        |mut caller: Caller<'_, HostState>, ret_ptr: i32| -> i32 {
+            // proxy_log accepts every severity in logging-enabled hooks.
+            const TRACE: u32 = 0;
+            let Some(memory) = guest_memory(&mut caller) else {
+                return STATUS_INVALID_MEMORY_ACCESS;
+            };
+            match memory.write(&mut caller, ret_ptr as u32 as usize, &TRACE.to_le_bytes()) {
+                Ok(()) => STATUS_OK,
+                Err(_) => STATUS_INVALID_MEMORY_ACCESS,
+            }
+        },
+    )?;
+    linker.func_wrap(
+        host::MODULE,
         host::PROXY_GET_CURRENT_TIME_NANOSECONDS,
         |mut caller: Caller<'_, HostState>, ret_ptr: i32| -> i32 {
             let nanos = SystemTime::now()
