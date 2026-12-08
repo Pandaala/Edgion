@@ -173,8 +173,9 @@ async fn check_route_status_patch<K>(
                 state.object["metadata"]["generation"] = json!(generation);
                 state.object["metadata"]["resourceVersion"] = json!("updated");
                 for rule in state.object["spec"]["rules"].as_array_mut().unwrap() {
+                    // The CRD permits this name, but the Controller requires a DNS subdomain.
                     rule["filters"] = json!([{"type": "ExtensionRef", "extensionRef": {
-                        "group": "example.com", "kind": "Unsupported", "name": "filter"
+                        "group": "edgion.io", "kind": "EdgionPlugins", "name": "InvalidName"
                     }}]);
                 }
             }

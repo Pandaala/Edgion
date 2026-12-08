@@ -248,7 +248,7 @@ payload redaction, exact counting and cancellation. The FileWatcher process
 integration suite passed and its healthy metrics endpoint exported a zero
 panic counter. Both shipped rule formats matched and the Prometheus alert rule
 tests passed. The broader configuration-center run also exposed an independent
-[Route status fixture failure](../../../../tasks/improve-issues/route-status-rejected-rule-test-fixture.md).
+[Route status fixture failure](../../status/regression-guards/deterministic-condition-messages.md#route-reference-diagnostics).
 
 ### Earlier ARCH-092 evidence
 

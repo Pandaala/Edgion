@@ -44,7 +44,11 @@ independent of the [parent list capacity decision](../intentional-design/route-p
 
 `resolved_refs_message_fits_both_route_status_patches` exercises the two Route processors,
 their Kubernetes merge patches and the vendored schemas. It covers missing Services alone
-and with every rule rejected. Formatter tests cover an exact multibyte fit, overflow,
+and with every rule rejected. For `route-status-rejected-rule-test-fixture`, the
+second generation uses an EdgionPlugins ExtensionRef with an uppercase name. Both
+Route schemas admit the name, but both handlers reject the rule during DNS name
+validation. A well-formed unsupported target keeps the rule and cannot exercise
+this case. Formatter tests cover an exact multibyte fit, overflow,
 diagnostic boundaries and reason priority when an error is omitted. All three tests passed
 with `cargo test -p edgion-controller --lib resolved_refs_message`. The patch test applies
 the wire payload in memory and validates the merged object against the repository schema.
