@@ -94,12 +94,10 @@ key may a startup co-owner establish continuity. All declared addresses still
 participate in invalid-policy isolation. Recheck these boundaries if the bind
 override becomes listener-scoped or startup selection changes.
 
-The Gateway runtime tests and full PROXY lifecycle script passed with the
-local Pingora handshake-action implementation. The lifecycle cases exercise
+The Gateway runtime tests and full PROXY lifecycle script passed with
+Pingora locked to `9eb88ed1`. The lifecycle cases exercise
 both deletion with Required already active and deletion followed by enablement,
 checking the backend identity and the independent listener on the original PID.
-The locked fork revision `f5166596` lacks the handshake-action API used by
-the existing Gateway code. These results cover the local fork configuration.
 
 Verification with the local fork passed the full/partial GatewayHandler
 publication test and the real-process PROXY lifecycle and UDP shutdown
