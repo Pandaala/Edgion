@@ -27,6 +27,16 @@ declarations and frozen sockets that the process still owns. Use the same
 wildcard, IPv4-mapped IPv6 and dual-stack rules as startup bind validation.
 Independent specific addresses on the same port can continue to serve.
 
+Freeze the actual bind with the Gateway key from the selected service context
+and the Gateway keys of constructible candidates deduplicated on that endpoint.
+At freeze, the latest snapshot must still associate the primary Gateway with
+the selected bind. At publication, use the primary Gateway's current bind
+whenever it still declares the listener key. If it leaves the key, a startup
+co-owner still declaring the frozen bind can establish continuity. A listener
+section rename preserves continuity because the local bind belongs to the Gateway.
+A topology mismatch with either the installed or prospective valid policy
+enabled triggers the existing fatal transition before publishing any replacement.
+
 | State | Startup | Running Gateway |
 |---|---|---|
 | Valid, compatible declarations | Prepare the parser and bind normally | Continue accepting |

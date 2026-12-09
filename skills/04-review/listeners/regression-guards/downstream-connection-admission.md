@@ -84,6 +84,23 @@ before store publication; repair publishes the valid parser policy before
 admission reopens. Recheck these boundaries if the handshake, listener topology
 guard, or order of Gateway publication changes.
 
+For `inbound-proxy-retained-bind-ownership`, comparing all declared addresses
+can both reject removal of a skipped wildcard and miss two owners exchanging
+binds. Freeze the selected Gateway and its constructible same-bind co-owners
+at startup deduplication. Verify the primary's bind again before service
+installation. A runtime publication checks the primary's effective address
+before even the unchanged-policy shortcut. Only when the primary leaves the
+key may a startup co-owner establish continuity. All declared addresses still
+participate in invalid-policy isolation. Recheck these boundaries if the bind
+override becomes listener-scoped or startup selection changes.
+
+The Gateway runtime tests and full PROXY lifecycle script passed with the
+local Pingora handshake-action implementation. The lifecycle cases exercise
+both deletion with Required already active and deletion followed by enablement,
+checking the backend identity and the independent listener on the original PID.
+The locked fork revision `f5166596` lacks the handshake-action API used by
+the existing Gateway code. These results cover the local fork configuration.
+
 Verification with the local fork passed the full/partial GatewayHandler
 publication test and the real-process PROXY lifecycle and UDP shutdown
 scenarios. The lifecycle scenario checks all six mode transitions on the same

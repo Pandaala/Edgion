@@ -99,6 +99,12 @@ their original client identity. Coordinate a switch to `required` with the
 sending load balancer: from that point every new handshake requires a valid
 PROXY header.
 
+Removing a Gateway skipped at startup permits hot updates on the TCP endpoint
+that remains in service. If the serving Gateway moves that endpoint while the
+old or new policy is enabled, the process shuts down so it can restart with the
+new bind. If the serving Gateway leaves the listener key, a Gateway that shared
+the same bind at startup and still declares it can keep the endpoint serving.
+
 The transport peer observed before parsing is `DirectPeerIp`; it is never
 rewritten. A header accepted from a trusted peer supplies `RemoteIp`, the client
 identity used by later layers. A PROXY protocol header is unauthenticated, so a

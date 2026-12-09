@@ -4,7 +4,9 @@ use crate::observe::AccessLogger;
 use crate::runtime::server::downstream_connections::ConnectionCounter;
 use crate::runtime::server::downstream_h2::DownstreamH2Policy;
 use crate::runtime::server::listener_builder;
-use crate::runtime::server::proxy_protocol_policy::{get_global_proxy_protocol_policy_runtime, is_tcp_listener};
+use crate::runtime::server::proxy_protocol_policy::{
+    get_global_proxy_protocol_policy_runtime, is_tcp_listener, RetainedBind,
+};
 use crate::runtime::store::listener_gateway_info::is_listener_conflicted;
 use anyhow::{Context, Result};
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
@@ -13,7 +15,7 @@ use edgion_resources::resources::refs::gateway_class_fields::GatewayClassParamet
 use edgion_resources::{Gateway, GatewayClass, ResourceMeta};
 use kube::ResourceExt;
 use pingora_core::server::Server;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
@@ -243,12 +245,10 @@ impl GatewayBase {
             }
         }
 
-        let selected = select_startup_listener_contexts(candidates)?;
-        let retained = selected
-            .iter()
-            .filter(|context| is_tcp_listener(&context.listener))
-            .map(|context| (context.listener_key.clone(), context.socket_addr()))
-            .collect();
+        let StartupSelection {
+            contexts: selected,
+            retained,
+        } = select_startup_listener_contexts(candidates)?;
         policy_runtime.freeze_selected(startup, retained)?;
         // UDP construction binds immediately. Reject unsupported protocols before
         // constructing any service, even when its listener was selected first.
@@ -279,13 +279,19 @@ fn startup_listener_priority(gateway: &Gateway, listener_name: &str) -> Option<b
     Some(gateway_listener_is_explicitly_ineligible(gateway, listener_name))
 }
 
+struct StartupSelection {
+    contexts: Vec<listener_builder::ListenerContext>,
+    retained: BTreeMap<ListenerKey, RetainedBind>,
+}
+
 fn select_startup_listener_contexts(
     mut candidates: Vec<(bool, listener_builder::ListenerContext)>,
-) -> Result<Vec<listener_builder::ListenerContext>> {
+) -> Result<StartupSelection> {
     // Stable ordering preserves input precedence among equally eligible owners.
     candidates.sort_by_key(|(native_fallback, _)| *native_fallback);
     let mut bound_listeners: HashMap<ListenerKey, (SocketAddr, bool)> = HashMap::new();
     let mut selected = Vec::new();
+    let mut retained = BTreeMap::<ListenerKey, RetainedBind>::new();
     for (_, context) in candidates {
         let socket_addr = context.socket_addr();
         let is_udp = context.listener.protocol.eq_ignore_ascii_case("UDP");
@@ -299,6 +305,9 @@ fn select_startup_listener_contexts(
                 socket_addr,
                 previous_addr
             );
+            if let Some(bind) = retained.get_mut(&context.listener_key) {
+                bind.co_owners.insert(context.gateway_key.clone());
+            }
             tracing::info!(gateway = %context.gateway_key, listener = %context.listener.name,
                 key = %context.listener_key, "Listener skipped - already bound (routes served via global table)");
             continue;
@@ -318,9 +327,18 @@ fn select_startup_listener_contexts(
             );
         }
         bound_listeners.insert(context.listener_key.clone(), (socket_addr, is_udp));
+        if is_tcp_listener(&context.listener) {
+            retained.insert(
+                context.listener_key.clone(),
+                RetainedBind::new(context.gateway_key.clone(), socket_addr),
+            );
+        }
         selected.push(context);
     }
-    Ok(selected)
+    Ok(StartupSelection {
+        contexts: selected,
+        retained,
+    })
 }
 
 pub(super) fn socket_bindings_overlap(

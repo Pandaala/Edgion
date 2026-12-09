@@ -85,6 +85,12 @@ namespace 的 `visibility: Cluster` 无需 grant，跨 namespace 的 `visibility
 同一 TCP 端点上的模式和可信 CIDR 支持热更新。发布后的下一次 PROXY 握手采用新策略，
 已建立的连接保留原客户端身份。切换到 `required` 前，请先确认上游负载均衡器会发送
 有效的 PROXY 头，否则新的握手会失败。
+
+删除启动时跳过的 Gateway 后，仍在服务的 TCP 端点可以继续热更新。如果提供服务的
+Gateway 更改了该端点的绑定地址，且变更前后任一策略已启用，进程将退出，以便重启后
+绑定新地址。如果该 Gateway 移除了监听器，启动时共同使用该端点且仍声明原绑定地址的
+Gateway 可以让端点继续服务。
+
 `DirectPeerIp` 始终表示解析 header 前的物理 peer，永不被改写；可信 header 中的客户端地址
 成为后续层使用的 `RemoteIp`。
 

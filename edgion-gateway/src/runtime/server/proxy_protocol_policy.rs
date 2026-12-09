@@ -48,7 +48,8 @@ impl From<&CanonicalProxyProtocolTrustPolicy> for ProxyProtocolPolicyDeclaration
 struct ContributorIdentity {
     gateway_key: String,
     listener_name: String,
-    stream_plugin_bind: Option<SocketAddr>,
+    addr: SocketAddr,
+    has_stream_plugins: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -58,9 +59,8 @@ struct FrozenListenerPolicy {
     contributors: BTreeSet<ContributorIdentity>,
 }
 
-// Contributor identity is bounded diagnostic metadata, not part of the
-// effective socket fingerprint. Adding or removing a redundant logical
-// contributor with the same declaration does not require rebinding the socket.
+// Aggregate equality compares policy and declared addresses. Physical bind
+// continuity is checked separately against the startup selection.
 impl PartialEq for FrozenListenerPolicy {
     fn eq(&self, other: &Self) -> bool {
         self.declaration == other.declaration && self.bindings == other.bindings
@@ -140,8 +140,43 @@ impl fmt::Display for ProxyProtocolFatalDiagnostic {
     }
 }
 
-struct BoundProxyListener {
+pub(super) struct RetainedBind {
+    primary: String,
     addr: SocketAddr,
+    pub(super) co_owners: BTreeSet<String>,
+}
+
+impl RetainedBind {
+    pub(super) fn new(primary: String, addr: SocketAddr) -> Self {
+        Self {
+            primary,
+            addr: SocketAddr::new(addr.ip().to_canonical(), addr.port()),
+            co_owners: BTreeSet::new(),
+        }
+    }
+
+    fn primary_addr(&self, policy: &FrozenListenerPolicy) -> Option<SocketAddr> {
+        // The local bind override applies to every listener on the Gateway.
+        policy
+            .contributors
+            .iter()
+            .find(|c| c.gateway_key == self.primary)
+            .map(|c| c.addr)
+    }
+
+    fn matches(&self, policy: &FrozenListenerPolicy) -> bool {
+        match self.primary_addr(policy) {
+            Some(addr) => addr == self.addr,
+            None => policy
+                .contributors
+                .iter()
+                .any(|c| c.addr == self.addr && self.co_owners.contains(&c.gateway_key)),
+        }
+    }
+}
+
+struct BoundProxyListener {
+    bind: RetainedBind,
     policy: Arc<ListenerProxyPolicy>,
     stream_plugin_warning_active: bool,
 }
@@ -172,7 +207,7 @@ impl PolicyRuntimeState {
                 ProxyProtocolPolicyDeclaration::Required | ProxyProtocolPolicyDeclaration::TrustedSources(_) => policy
                     .contributors
                     .iter()
-                    .find(|owner| owner.stream_plugin_bind == Some(bound.addr)),
+                    .find(|owner| owner.has_stream_plugins && owner.addr == bound.bind.addr),
                 _ => None,
             });
             if let Some(owner) = owner.filter(|_| !bound.stream_plugin_warning_active) {
@@ -341,7 +376,7 @@ impl ProxyProtocolPolicyRuntime {
     pub(super) fn freeze_selected(
         &self,
         startup: StartupProxyPolicies,
-        retained: BTreeMap<ListenerKey, SocketAddr>,
+        retained: BTreeMap<ListenerKey, RetainedBind>,
     ) -> Result<()> {
         let snapshot = startup.snapshot;
         let mut state = self.state.lock();
@@ -356,10 +391,13 @@ impl ProxyProtocolPolicyRuntime {
             .latest
             .as_ref()
             .ok_or_else(|| anyhow!("Gateway policy preflight ran before the initial Gateway full snapshot"))?;
-        // An absent Disabled key is policy-equivalent, but its selected address
-        // was not checked against the latest blocked declarations before freeze.
+        // The service context was built for the primary Gateway. An equivalent
+        // aggregate can hide two Gateways exchanging addresses during startup.
         if !latest.as_ref().is_ok_and(|latest| {
-            same_startup_policies(latest, &snapshot) && retained.keys().all(|key| latest.contains_key(key))
+            same_startup_policies(latest, &snapshot)
+                && retained
+                    .iter()
+                    .all(|(key, bind)| latest.get(key).and_then(|p| bind.primary_addr(p)) == Some(bind.addr))
         }) {
             bail!("Gateway policy snapshot changed while startup preflight was being prepared")
         }
@@ -370,7 +408,7 @@ impl ProxyProtocolPolicyRuntime {
         }
         let bound = retained
             .into_iter()
-            .map(|(key, addr)| {
+            .map(|(key, bind)| {
                 let policy = startup
                     .prepared
                     .get(&key)
@@ -378,7 +416,7 @@ impl ProxyProtocolPolicyRuntime {
                 Ok((
                     key,
                     BoundProxyListener {
-                        addr: SocketAddr::new(addr.ip().to_canonical(), addr.port()),
+                        bind,
                         policy: Arc::clone(policy),
                         stream_plugin_warning_active: false,
                     },
@@ -627,7 +665,7 @@ fn aggregate_snapshot<'a>(
         // A removed or moved declaration does not unbind its startup socket.
         // Represent that listener in the admission snapshot until it is safe.
         for (key, bound) in retained.into_iter().flatten() {
-            let addr = &bound.addr;
+            let addr = &bound.bind.addr;
             if overlaps(addr) {
                 let policy = snapshot.entry(key.clone()).or_insert_with(|| FrozenListenerPolicy {
                     declaration: Blocked("OverlappingBlockedListener"),
@@ -706,9 +744,9 @@ fn add_gateway_contributions(
         let contributor = ContributorIdentity {
             gateway_key: gateway_key.clone(),
             listener_name: listener.name.clone(),
-            stream_plugin_bind: (has_stream_plugins
-                && !gateway_listener_is_explicitly_ineligible(gateway, &listener.name))
-            .then_some(addr),
+            addr,
+            has_stream_plugins: has_stream_plugins
+                && !gateway_listener_is_explicitly_ineligible(gateway, &listener.name),
         };
 
         let input = inputs.entry(listener_key).or_default();
@@ -770,9 +808,7 @@ fn prepare_updates(
             }
             continue;
         };
-        let same_socket = prospective.get(key).is_some_and(|p| {
-            p.bindings.contains(&bound.addr) && baseline.get(key).is_some_and(|initial| initial.bindings == p.bindings)
-        });
+        let same_socket = prospective.get(key).is_some_and(|policy| bound.bind.matches(policy));
         if !same_socket {
             if *next != Disabled || !matches!(bound.policy.current().as_ref(), PreparedProxyProtocolPolicy::Disabled) {
                 return Err(problem("ListenerPolicyTransition"));

@@ -62,8 +62,15 @@ fn startup_prefers_admitted_physical_policy_over_native_fallback_in_both_orders(
                     )
                 })
                 .collect();
-            let selected = select_startup_listener_contexts(contexts).unwrap();
+            let StartupSelection {
+                contexts: selected,
+                retained,
+            } = select_startup_listener_contexts(contexts).unwrap();
             assert_eq!(selected.len(), 1);
+            assert_eq!(
+                retained[&selected[0].listener_key].co_owners,
+                [pending.key_name()].into()
+            );
             assert_eq!(selected[0].gateway_name, "admitted");
             assert!(!selected[0].enable_http2);
             assert_eq!(
@@ -73,7 +80,9 @@ fn startup_prefers_admitted_physical_policy_over_native_fallback_in_both_orders(
                 HttpServiceDeclaration::from_gateway(&admitted, protocol)
             );
         }
-        let selected = select_startup_listener_contexts(vec![(true, startup_context(&pending))]).unwrap();
+        let selected = select_startup_listener_contexts(vec![(true, startup_context(&pending))])
+            .unwrap()
+            .contexts;
         assert_eq!(selected.len(), 1, "native fallback must retain a physical acceptor");
         assert_eq!(selected[0].gateway_name, "pending");
         let equal = select_startup_listener_contexts(vec![
@@ -82,7 +91,7 @@ fn startup_prefers_admitted_physical_policy_over_native_fallback_in_both_orders(
         ])
         .unwrap();
         assert_eq!(
-            equal[0].gateway_name, "admitted",
+            equal.contexts[0].gateway_name, "admitted",
             "equal priority preserves source order"
         );
     }

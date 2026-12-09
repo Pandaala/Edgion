@@ -102,7 +102,7 @@ wait_gateway_serving() {
         tail -80 "$WORK_DIR/logs/gateway.log" >&2
         return 1
     }
-    wait_tcp 127.0.0.1 "$LISTENER_PORT" "$GW_PID" 600 || {
+    wait_tcp "${1:-127.0.0.1}" "$LISTENER_PORT" "$GW_PID" 600 || {
         echo "ERROR: listener ${LISTENER_PORT} not bound after /ready" >&2
         tail -80 "$WORK_DIR/logs/gateway.log" >&2
         return 1
@@ -465,10 +465,10 @@ run_invalid_case() {
 }
 
 send_required_request() {
-    python3 - "$LISTENER_PORT" "${1:-/headers}" <<'PY'
+    python3 - "$LISTENER_PORT" "${1:-/headers}" "${2:-127.0.0.1}" "${3:-test}" <<'PY'
 import socket, sys
-port=int(sys.argv[1]); s=socket.create_connection(("127.0.0.1", port), 2)
-s.sendall(f"PROXY TCP4 203.0.113.9 127.0.0.1 40000 {port}\r\nGET {sys.argv[2]} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".encode())
+port=int(sys.argv[1]); s=socket.create_connection((sys.argv[3], port), 2)
+s.sendall(f"PROXY TCP4 203.0.113.9 127.0.0.1 40000 {port}\r\nGET {sys.argv[2]} HTTP/1.1\r\nHost: {sys.argv[4]}\r\nConnection: close\r\n\r\n".encode())
 s.settimeout(2)
 chunks=[]
 try:
@@ -823,7 +823,8 @@ def expect(mode, cidrs=()):
     deadline = time.monotonic() + 30
     while True:
         os.kill(pid, 0)
-        assert probe(healthy, b"") == peer, "independent listener lost service"
+        if probe(healthy, b"") != peer:
+            raise AssertionError("independent listener lost service")
         observed = (probe(port, b"", mode == "required"), probe(port, v1), probe(port, v2))
         if all(result in allowed for result, allowed in zip(observed, expected)):
             return
@@ -851,9 +852,11 @@ expect("disabled")
 update("required")
 update("trustedSources", trusted)
 with socket.create_connection((peer, port), 2) as established:
-    assert identity(established, v1) == advertised
+    if identity(established, v1) != advertised:
+        raise AssertionError("established connection did not report the advertised address")
     update("trustedSources", ("192.0.2.0/24",))
-    assert identity(established) == advertised, "revocation changed an established connection"
+    if identity(established) != advertised:
+        raise AssertionError("revocation changed an established connection")
     update("trustedSources", trusted)
 update("disabled")
 update("trustedSources", trusted)
@@ -1053,17 +1056,7 @@ spec:
   gatewayClassName: edgion
   listeners: [{name: tcp, protocol: HTTP, port: $LISTENER_PORT}]
 EOF
-    cat > "$CASE_DIR/Gateway_edge_skipped.yaml" <<EOF
-apiVersion: gateway.networking.k8s.io/v1
-kind: Gateway
-metadata:
-  name: skipped
-  namespace: edge
-  annotations: {edgion.io/local-bind-ip: "0.0.0.0"}
-spec:
-  gatewayClassName: missing
-  listeners: [{name: http, hostname: skipped.example.com, protocol: HTTP, port: $LISTENER_PORT}]
-EOF
+    write_same_key_gateway skipped missing 0.0.0.0 disabled
     start_controller
     launch_gateway --bind-ip ::1
     wait_gateway_serving
@@ -1074,6 +1067,82 @@ EOF
     wait_store_count gateway_config gateways 2
     rm "$CASE_DIR/EdgionConfigData_edge_runtime-policy.yaml"
     wait_runtime_blocked "$healthy_url"
+}
+
+write_same_key_gateway() {
+    local name="$1" class="$2" bind_ip="$3" mode="$4"
+    local policy='{"source":"inline","config":{"mode":"required"}}'
+    {
+        cat <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: $name
+  namespace: edge
+EOF
+        if [ -n "$bind_ip" ] || [ "$mode" = required ]; then
+            echo '  annotations:'
+            if [ -n "$bind_ip" ]; then echo "    edgion.io/local-bind-ip: '$bind_ip'"; fi
+            if [ "$mode" = required ]; then echo "    edgion.io/inbound-proxy-protocol: '$policy'"; fi
+        fi
+        cat <<EOF
+spec:
+  gatewayClassName: $class
+  listeners: [{name: http, hostname: $name.example.com, protocol: HTTP, port: $LISTENER_PORT}]
+EOF
+    } > "$CASE_DIR/gateway.tmp"
+    mv "$CASE_DIR/gateway.tmp" "$CASE_DIR/Gateway_edge_${name}.yaml"
+}
+
+wait_retained_required() {
+    local deadline=$((SECONDS + 30)) response
+    while (( SECONDS < deadline )); do
+        if response=$(send_required_request /headers ::1 retained.example.com 2>/dev/null) &&
+            assert_http_200_with_identity "$response" 203.0.113.9 "retained listener" 2>/dev/null; then
+            return 0
+        fi
+        kill -0 "$GW_PID" || return 1
+        sleep 0.1
+    done
+    echo "ERROR: retained IPv6 listener did not forward the required PROXY request" >&2
+    return 1
+}
+
+test_skipped_wildcard_policy_update() {
+    local mode="$1" url="http://[::1]:${LISTENER_PORT}/headers"
+    local healthy_url="http://[::1]:${HEALTHY_LISTENER_PORT}/headers" rc=0 status
+    new_case "skipped-wildcard-$mode"
+    start_test_server
+    write_healthy_gateway
+    write_http_route_resources retained healthy
+    write_same_key_gateway retained edgion "" "$mode"
+    write_same_key_gateway skipped missing 0.0.0.0 "$mode"
+    start_controller
+    launch_gateway --bind-ip ::1
+    wait_gateway_serving ::1
+    assert_healthy_serving "$healthy_url"
+    wait_store_count gateway_config gateways 3
+    grep -q 'GatewayClass not found, skipping Gateway' "$WORK_DIR/logs/gateway.log"
+    if [ "$mode" = required ]; then
+        wait_retained_required
+    else
+        curl --noproxy '*' -fsS -m 2 -H 'Host: retained.example.com' "$url" > /dev/null
+    fi
+
+    rm "$CASE_DIR/Gateway_edge_skipped.yaml"
+    wait_store_count gateway_config gateways 2
+    if [ "$mode" = disabled ]; then
+        write_same_key_gateway retained edgion "" required
+    fi
+    wait_retained_required
+    # A required listener closes the connected plain request before HTTP headers.
+    status=$(curl --noproxy '*' -s -m 2 -H 'Host: retained.example.com' \
+        -o /dev/null -w '%{http_code}' "$url") || rc=$?
+    if [[ "$status" != 000 || ( "$rc" != 52 && "$rc" != 56 ) ]]; then
+        echo "ERROR: expected plain request to close before HTTP, got HTTP $status (curl $rc)" >&2
+        return 1
+    fi
+    assert_healthy_serving "$healthy_url"
 }
 
 test_unsupported_listener_diagnostic() {
@@ -1116,6 +1185,8 @@ write_gateway_config
 test_unsupported_listener_diagnostic
 test_bound_wildcard_withdrawal_after_removal
 test_skipped_wildcard_is_not_a_retained_socket
+test_skipped_wildcard_policy_update disabled
+test_skipped_wildcard_policy_update required
 test_tcp_route_recovery
 test_reference_matrix
 run_invalid_case malformed Accepted InvalidProxyProtocolConfig 'MalformedJson'

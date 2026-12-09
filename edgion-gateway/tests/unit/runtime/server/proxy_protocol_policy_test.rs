@@ -17,7 +17,10 @@ impl ProxyProtocolPolicyRuntime {
             .snapshot
             .iter()
             .filter(|(key, _)| prepared.get(key).is_some())
-            .map(|(key, p)| (key.clone(), *p.bindings.first().unwrap()))
+            .map(|(key, policy)| {
+                let owner = policy.contributors.first().unwrap();
+                (key.clone(), RetainedBind::new(owner.gateway_key.clone(), owner.addr))
+            })
             .collect();
         self.freeze_selected(startup, retained)?;
         Ok(prepared)
@@ -56,6 +59,13 @@ fn ready(policy: CanonicalProxyProtocolTrustPolicy) -> ResolvedInboundProxyProto
         policy,
         source: ProxyProtocolPolicySourceKind::Inline,
     }
+}
+
+fn retained_gateway(gateway: &Gateway, addr: &str) -> (ListenerKey, RetainedBind) {
+    (
+        key_for(gateway),
+        RetainedBind::new(gateway.key_name(), addr.parse().unwrap()),
+    )
 }
 
 /// Listener identity follows the local bind IP, not `spec.addresses`.
@@ -692,6 +702,177 @@ fn stale_same_key_bind_address_fails_preflight() {
     runtime.preflight_and_freeze([&wildcard]).unwrap();
 }
 
+// Only the serving Gateway reaches listener construction. The policy runtime
+// receives both declarations in each full snapshot.
+fn bind_exchange(wildcard_serves: bool, state: ResolvedInboundProxyProtocol) -> [Gateway; 2] {
+    let mut serving = with_protocol(gateway("serving", 18158, state.clone()), "HTTP");
+    let mut skipped = with_protocol(gateway("skipped", 18158, state), "HTTP");
+    serving.spec.listeners.as_mut().unwrap()[0].hostname = Some("serving.example.com".into());
+    skipped.spec.listeners.as_mut().unwrap()[0].hostname = Some("skipped.example.com".into());
+    skipped.spec.gateway_class_name = "missing".into();
+    if wildcard_serves {
+        serving = with_bind_ip(serving, "0.0.0.0");
+    } else {
+        skipped = with_bind_ip(skipped, "0.0.0.0");
+    }
+    assert_eq!(key_for(&serving), key_for(&skipped));
+    [serving, skipped]
+}
+
+#[test]
+fn full_snapshot_bind_exchange_rejects_policy_replacement_even_after_isolation() {
+    for isolate_before_exchange in [false, true] {
+        let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("::1".parse().unwrap()));
+        let initial = bind_exchange(true, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+        runtime.observe_snapshot(&initial);
+        runtime.finish_publication();
+        let startup = runtime.prepare_startup(&initial).unwrap();
+        let (key, bound) = retained_gateway(&initial[0], "0.0.0.0:18158");
+        let handle = Arc::clone(startup.prepared.get(&key).unwrap());
+        runtime
+            .freeze_selected(startup, BTreeMap::from([(key.clone(), bound)]))
+            .unwrap();
+
+        if isolate_before_exchange {
+            let blocked = bind_exchange(false, invalid_ref());
+            assert!(matches!(
+                runtime.observe_snapshot(&blocked),
+                SnapshotDisposition::Publish
+            ));
+            runtime.finish_publication();
+            assert!(runtime.listener_blocked(&key).load(Ordering::Acquire));
+        }
+
+        let swapped = bind_exchange(
+            false,
+            ready(CanonicalProxyProtocolTrustPolicy::TrustedSources {
+                trusted_cidrs: vec!["192.0.2.0/24".into()],
+            }),
+        );
+        assert!(matches!(
+            runtime.observe_snapshot(&swapped),
+            SnapshotDisposition::RejectFatal
+        ));
+        let diagnostic = runtime.fatal_diagnostic().unwrap();
+        assert_eq!(diagnostic.code, "ListenerPolicyTransition");
+        assert_eq!(diagnostic.listener_key, Some(key));
+        assert_eq!(handle.action(None).unwrap(), ProxyProtocolAction::Required);
+    }
+}
+
+#[test]
+fn full_snapshot_bind_exchange_before_freeze_rejects_the_selected_wildcard() {
+    let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("::1".parse().unwrap()));
+    let required = ready(CanonicalProxyProtocolTrustPolicy::Required {});
+    let initial = bind_exchange(true, required.clone());
+    runtime.observe_snapshot(&initial);
+    runtime.finish_publication();
+    let stale = runtime.prepare_startup(&initial).unwrap();
+    let swapped = bind_exchange(false, required);
+    assert!(matches!(
+        runtime.observe_snapshot(&swapped),
+        SnapshotDisposition::Publish
+    ));
+    runtime.finish_publication();
+    let error = runtime
+        .freeze_selected(stale, BTreeMap::from([retained_gateway(&initial[0], "0.0.0.0:18158")]))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Gateway policy snapshot changed while startup preflight was being prepared"
+    );
+
+    let fresh = runtime.prepare_startup(&swapped).unwrap();
+    runtime
+        .freeze_selected(fresh, BTreeMap::from([retained_gateway(&swapped[0], "[::1]:18158")]))
+        .unwrap();
+}
+
+#[test]
+fn disabled_bind_exchange_cannot_enable_the_old_socket_later() {
+    let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("::1".parse().unwrap()));
+    let initial = bind_exchange(true, ResolvedInboundProxyProtocol::Disabled);
+    runtime.observe_snapshot(&initial);
+    runtime.finish_publication();
+    let startup = runtime.prepare_startup(&initial).unwrap();
+    runtime
+        .freeze_selected(
+            startup,
+            BTreeMap::from([retained_gateway(&initial[0], "0.0.0.0:18158")]),
+        )
+        .unwrap();
+    let moved = bind_exchange(false, ResolvedInboundProxyProtocol::Disabled);
+    assert!(matches!(runtime.observe_snapshot(&moved), SnapshotDisposition::Publish));
+    runtime.finish_publication();
+    let enabled = bind_exchange(false, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+    assert!(matches!(
+        runtime.observe_snapshot(&enabled),
+        SnapshotDisposition::RejectFatal
+    ));
+    assert_eq!(runtime.fatal_diagnostic().unwrap().code, "ListenerPolicyTransition");
+}
+
+#[test]
+fn primary_removal_requires_a_constructible_startup_co_owner_at_the_frozen_address() {
+    for constructible in [true, false] {
+        let runtime = ProxyProtocolPolicyRuntime::new();
+        let primary = gateway("primary", 18159, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+        let mut survivor = gateway("survivor", 18159, ready(CanonicalProxyProtocolTrustPolicy::Required {}));
+        let (key, mut bound) = retained_gateway(&primary, "0.0.0.0:18159");
+        if constructible {
+            bound.co_owners.insert(survivor.key_name());
+        } else {
+            survivor.spec.gateway_class_name = "missing".into();
+        }
+        runtime.observe_snapshot([&primary, &survivor]);
+        runtime.finish_publication();
+        let startup = runtime.prepare_startup([&primary, &survivor]).unwrap();
+        runtime
+            .freeze_selected(startup, BTreeMap::from([(key, bound)]))
+            .unwrap();
+        let outcome = runtime.observe_snapshot([&survivor]);
+        if constructible {
+            assert!(matches!(outcome, SnapshotDisposition::Publish));
+        } else {
+            assert!(matches!(outcome, SnapshotDisposition::RejectFatal));
+            assert_eq!(runtime.fatal_diagnostic().unwrap().code, "ListenerPolicyTransition");
+        }
+    }
+}
+
+#[test]
+fn startup_co_owner_cannot_validate_a_missing_primary_at_freeze_or_mask_its_later_move() {
+    let runtime = ProxyProtocolPolicyRuntime::with_bind_ip(Some("::1".parse().unwrap()));
+    let required = ready(CanonicalProxyProtocolTrustPolicy::Required {});
+    let moved = gateway("primary", 18160, required.clone());
+    let primary = with_bind_ip(moved.clone(), "0.0.0.0");
+    let co_owner = with_bind_ip(gateway("other", 18160, required), "0.0.0.0");
+    let selected = || {
+        let (key, mut bound) = retained_gateway(&primary, "0.0.0.0:18160");
+        bound.co_owners.insert(co_owner.key_name());
+        BTreeMap::from([(key, bound)])
+    };
+    let initial = [&primary, &co_owner];
+    runtime.observe_snapshot(initial);
+    let stale = runtime.prepare_startup(initial).unwrap();
+    runtime.observe_snapshot([&co_owner]);
+    let error = runtime.freeze_selected(stale, selected()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Gateway policy snapshot changed while startup preflight was being prepared"
+    );
+
+    runtime.observe_snapshot(initial);
+    runtime.finish_publication();
+    let startup = runtime.prepare_startup(initial).unwrap();
+    runtime.freeze_selected(startup, selected()).unwrap();
+    assert!(matches!(
+        runtime.observe_snapshot([&moved, &co_owner]),
+        SnapshotDisposition::RejectFatal
+    ));
+    assert_eq!(runtime.fatal_diagnostic().unwrap().code, "ListenerPolicyTransition");
+}
+
 #[test]
 fn withdrawal_during_selection_cannot_freeze_a_removed_disabled_endpoint() {
     let runtime = ProxyProtocolPolicyRuntime::new();
@@ -702,7 +883,7 @@ fn withdrawal_during_selection_cannot_freeze_a_removed_disabled_endpoint() {
     runtime.observe_snapshot([&selected]);
     let startup = runtime.prepare_startup([&selected]).unwrap();
     runtime.observe_snapshot([]);
-    let retained = BTreeMap::from([(key_for(&selected), "127.0.0.1:18152".parse().unwrap())]);
+    let retained = BTreeMap::from([retained_gateway(&selected, "127.0.0.1:18152")]);
     let error = runtime.freeze_selected(startup, retained).unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -732,8 +913,8 @@ fn runtime_withdrawal_blocks_frozen_endpoint_after_removal_or_same_key_move() {
             .freeze_selected(
                 startup,
                 BTreeMap::from([
-                    (key_for(&original), "0.0.0.0:18152".parse().unwrap()),
-                    (key_for(&good), "127.0.0.1:18153".parse().unwrap()),
+                    retained_gateway(&original, "0.0.0.0:18152"),
+                    retained_gateway(&good, "127.0.0.1:18153"),
                 ]),
             )
             .unwrap();
@@ -797,10 +978,7 @@ fn freezing_while_repair_is_publishing_keeps_listener_closed() {
     runtime.observe_snapshot([&required]);
     let key = key_for(&required);
     runtime
-        .freeze_selected(
-            startup,
-            BTreeMap::from([(key.clone(), "0.0.0.0:18156".parse().unwrap())]),
-        )
+        .freeze_selected(startup, BTreeMap::from([retained_gateway(&required, "0.0.0.0:18156")]))
         .unwrap();
     let gate = runtime.listener_blocked(&key);
     assert!(gate.load(Ordering::Acquire));
