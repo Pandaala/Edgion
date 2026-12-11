@@ -8,7 +8,7 @@ The DSL plugin supports two loading modes: `source` (source code) and `bytecode`
 
 **Bytecode mode**: Supply pre-compiled bytecode in the configuration. Both Controller validation and Gateway construction decode it, check its version, and statically validate it. Bytecode skips source parsing and compilation; it does not skip validation or Gateway VM initialization.
 
-At least one of `source` and `bytecode` is required. Both may be present; `bytecode` takes precedence, even if it is invalid (there is no fallback to source). Both configured fields remain serialized. Compilation and VM construction happen during configuration processing, not per request.
+Set exactly one of `source` and `bytecode`. Configuring both causes a validation error. Compilation and VM construction happen during configuration processing.
 
 ## Bytecode Format
 
@@ -124,22 +124,7 @@ spec:
     - type: Dsl
       config:
         name: "auth-check"
-        bytecode: "BASE64_ENCODED_BYTECODE_V4"
-```
-
-### Providing Both Source and Bytecode
-
-When both fields are configured, `bytecode` takes effect and the configured `source` remains serialized but is not executed. The bytecode may separately contain source metadata embedded when it was compiled; loading does not copy the configuration's `source` into that metadata.
-
-```yaml
-config:
-  name: "auth-check"
-  source: |
-    let token = req.header("Authorization")
-    if token == nil {
-      return deny(401, "Unauthorized")
-    }
-  bytecode: "BASE64_ENCODED_BYTECODE_V4"
+        bytecode: "BASE64_ENCODED_BYTECODE_V5"
 ```
 
 ## Related Documentation

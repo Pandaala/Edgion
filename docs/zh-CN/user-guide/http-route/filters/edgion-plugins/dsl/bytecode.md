@@ -8,7 +8,7 @@ DSL 插件支持两种加载方式：`source`（源码）和 `bytecode`（预编
 
 **字节码模式**：在配置中提供预编译字节码。Controller 校验和 Gateway 构建都会解码、检查版本并进行静态校验。字节码模式跳过源码解析和编译，不会跳过校验或 Gateway 的 VM 初始化。
 
-`source` 和 `bytecode` 至少提供一个，也可以同时提供；此时 `bytecode` 优先，即使字节码无效也不会回退到源码。两个已配置字段都会保留在序列化配置中。编译和 VM 构建发生在配置处理期间，不会逐请求执行。
+`source` 和 `bytecode` 必须且只能配置一个。同时配置会触发校验错误。编译和 VM 构建都在处理配置时完成。
 
 ## 字节码格式
 
@@ -122,22 +122,7 @@ spec:
     - type: Dsl
       config:
         name: "auth-check"
-        bytecode: "BASE64_ENCODED_BYTECODE_V4"
-```
-
-### 同时提供源码和字节码
-
-同时配置时，`bytecode` 优先生效；配置中的 `source` 仍参与序列化，但不会执行。字节码内部可以另带编译时嵌入的源码元数据；加载时不会把配置的 `source` 复制到该元数据中。
-
-```yaml
-config:
-  name: "auth-check"
-  source: |
-    let token = req.header("Authorization")
-    if token == nil {
-      return deny(401, "Unauthorized")
-    }
-  bytecode: "BASE64_ENCODED_BYTECODE_V4"
+        bytecode: "BASE64_ENCODED_BYTECODE_V5"
 ```
 
 ## 相关文档

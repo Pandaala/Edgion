@@ -46,16 +46,26 @@ Constraint legend: (1) cross-process bytecode, (2) built-in sandbox, (3) no user
 
 ### 1. Bytecode must be serialisable across processes
 
-**Current representation and transport.** `DslConfig` accepts inline `source`,
-base64-encoded JSON `bytecode`, or both; bytecode takes precedence. Both optional
-fields are serialized when present. Controller validation does not replace source
-with bytecode or strip source: ordinary config sync transports the resource's
-configured representation. `CompiledScript` can itself retain optional source
-metadata. A serializable bytecode format is supported; bytecode-only transport is
-not the current contract.
+**Current representation and transport.** `DslConfig` requires exactly one script
+input, inline `source` or base64-encoded JSON `bytecode`. Controller validation
+leaves the configured fields intact for ordinary config sync. `CompiledScript`
+can retain optional source metadata independently of the resource configuration.
+
+**`gw-ext-08` — resolved.** The former bytecode-priority rule let operators
+review a source field while the Gateway executed a different script. The shared
+`resolve_script` now rejects simultaneous inputs before compiling or decoding
+either one. Controller validation and Gateway construction report the same
+configuration error. Both individual input formats remain supported.
+`resolve_script_rejects_both_inputs_before_resolving_either` covers valid and
+empty dual input. `dsl_dual_input_update_retains_last_known_good_generation`
+checks Controller/Gateway validation parity and Gateway publication of a
+corrected generation after the rejected update.
+
+Verification for `gw-ext-08` passed 183 DSL unit tests, 953 resource plugin
+tests, and 12 targeted Gateway tests including the publication regression.
 
 **Independent validation boundaries.** The Controller's plugin handler calls
-schema-layer `validate_plugins()` → `DslConfig::validation_error()` →
+schema-layer `validate_plugins_before_waf_resolution()` → `DslConfig::validation_error()` →
 `compile_and_validate()`. That immutable validation path returns a temporary
 compiled script rather than mutating the transport fields. Gateway plugin
 construction independently calls `DslPlugin::resolve_parts()` →

@@ -52,17 +52,16 @@ fn has_jump_into_window(code: &[OpCode], first_arg_pos: usize, call_pos: usize) 
     })
 }
 
-/// Compile source code to CompiledScript, or deserialize from pre-compiled bytecode.
-///
-/// Priority: bytecode (pre-compiled) > source (compile on-the-fly).
-/// This allows YAML users to write inline `source` code directly, while
-/// pre-compiled `bytecode` remains supported for production use.
+/// Compile inline source or deserialize pre-compiled bytecode. Exactly one input is required.
 pub fn resolve_script(
     source: Option<&str>,
     bytecode: Option<&str>,
     val_limits: &ValidationLimits,
 ) -> Result<CompiledScript, String> {
-    // 1. Pre-compiled bytecode takes priority
+    if source.is_some() && bytecode.is_some() {
+        return Err("source and bytecode are mutually exclusive".to_string());
+    }
+
     if let Some(bytecode_str) = bytecode {
         let script = CompiledScript::deserialize_base64(bytecode_str)
             .map_err(|e| format!("bytecode deserialization failed: {}", e))?;
@@ -78,7 +77,6 @@ pub fn resolve_script(
         return Ok(script);
     }
 
-    // 2. Compile from source code
     if let Some(source) = source {
         let bytecode_b64 = compile_dsl_source(source, val_limits)
             .map_err(|errs| format!("DSL compile errors: {}", errs.join("; ")))?;

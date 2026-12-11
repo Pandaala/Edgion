@@ -32,8 +32,8 @@ future bytecode-format bug.
 
 The current direct-bytecode path is:
 
-1. `edgion-dsl/src/script.rs::resolve_script` selects `DslConfig.bytecode` when
-   present.
+1. `edgion-dsl/src/script.rs::resolve_script` loads `DslConfig.bytecode` when
+   it is the sole script input.
 2. `edgion-dsl/src/bytecode.rs::CompiledScript::deserialize_base64` checks the
    encoded length, decodes base64, checks the 256 KiB decoded limit, calls
    `serde_json::from_slice`, and checks `BYTECODE_VERSION`.
@@ -51,7 +51,7 @@ has no custom deserializer. The bounded string-regex compilation sites are:
 The complete regex-size rationale and all three regression sites are maintained
 in [the DSL DFA-size guard](../../dsl/regression-guards/dfa-size-limit.md).
 
-`Cargo.lock` currently pins serde_json 1.0.151. That version initializes
+`Cargo.lock` currently pins serde_json 1.0.154. That version initializes
 `Deserializer::remaining_depth` to 128 and enforces it unless the
 `unbounded_depth` feature's `disable_recursion_limit` API is explicitly invoked.
 The DSL loader uses `serde_json::from_slice` and does not disable the limit.

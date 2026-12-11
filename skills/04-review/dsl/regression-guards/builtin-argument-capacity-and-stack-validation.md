@@ -70,7 +70,7 @@ The template-provenance correction adds hand-crafted bytecode tests for dynamic
 request-header templates, local-variable and operation results, non-string
 constants, literal templates with nested value calls, branch joins, and loop
 back-edge weakening. A Gateway test checks shared config validation and both
-request/response factories with bytecode taking priority over valid source.
+request/response factories with bytecode supplied as the sole script input.
 
 Verification for the template-provenance correction (2026-09-23):
 

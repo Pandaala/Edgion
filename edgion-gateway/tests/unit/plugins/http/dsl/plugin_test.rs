@@ -10,7 +10,7 @@ fn xml_set_body_has_capture_and_response_stage_guards_for_source_and_bytecode() 
     assert!(DslPlugin::from_config(&cfg).is_some());
     assert!(DslPlugin::from_config_response(&cfg).is_none());
     cfg.bytecode = Some(script.serialize_base64().unwrap());
-    cfg.source = Some("return next()".into());
+    cfg.source = None;
     assert!(DslPlugin::from_config(&cfg).is_some());
     assert!(DslPlugin::from_config_response(&cfg).is_none());
 }
@@ -65,6 +65,7 @@ fn truncated_builtin_bytecode_is_rejected_by_both_factories() {
 
     let mut config = config(&format!("log_fmt(\"{}\"{})", "{}".repeat(254), ", nil".repeat(254)));
     let original = config.compile_and_validate().unwrap();
+    config.source = None;
     for argc in [0, 1] {
         let mut script = original.clone();
         for op in &mut script.code {
@@ -72,7 +73,6 @@ fn truncated_builtin_bytecode_is_rejected_by_both_factories() {
                 *count = argc;
             }
         }
-        // Bytecode has priority even when valid source is also supplied.
         config.bytecode = Some(script.serialize_base64().unwrap());
         let error = config.compile_and_validate().unwrap_err();
         assert!(
@@ -96,6 +96,7 @@ fn dynamic_log_template_bytecode_is_rejected_by_both_factories() {
 
     let mut config = config("log_fmt(\"static\")");
     let valid = config.compile_and_validate().unwrap().serialize_base64().unwrap();
+    config.source = None;
     config.bytecode = Some(valid);
     assert!(config.compile_and_validate().is_ok());
     assert!(DslPlugin::from_config(&config).is_some());

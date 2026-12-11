@@ -45,13 +45,21 @@ fn resolve_script_requires_source_or_bytecode() {
 }
 
 #[test]
-fn resolve_script_bytecode_takes_priority_and_roundtrips() {
+fn resolve_script_bytecode_roundtrips() {
     let script = compile("let a = 1");
     let b64 = script.serialize_base64().expect("serialize");
-    // bytecode wins even when source is also present (and uncompilable)
-    let resolved = resolve_script(Some("not valid @@@"), Some(&b64), &ValidationLimits::default())
-        .expect("bytecode path must succeed");
+    let resolved = resolve_script(None, Some(&b64), &ValidationLimits::default()).expect("bytecode must load");
     assert_eq!(resolved.code.len(), script.code.len());
+}
+
+#[test]
+fn resolve_script_rejects_both_inputs_before_resolving_either() {
+    let bytecode = compile("let a = 1").serialize_base64().unwrap();
+    let limits = ValidationLimits::default();
+    for (source, bytecode) in [("let a = 2", bytecode.as_str()), ("", "")] {
+        let error = resolve_script(Some(source), Some(bytecode), &limits).unwrap_err();
+        assert_eq!(error, "source and bytecode are mutually exclusive");
+    }
 }
 
 #[test]

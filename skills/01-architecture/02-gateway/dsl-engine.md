@@ -21,8 +21,8 @@ EdgionDSL is **not** a general-purpose embedded language (it deliberately stops 
 ## 1. Data flow
 
 ```text
-DslConfig { source?, bytecode? }             # bytecode wins if both are present
-    ├─ Controller validate_plugins
+DslConfig { source?, bytecode? }             # exactly one input is required
+    ├─ Controller validate_plugins_before_waf_resolution
     │    → compile_and_validate → resolve_script → static validation
     │    → status diagnostics (no Gateway VM, no source-to-bytecode field rewrite)
     └─ resource serialization → config sync → Gateway compile_plugins
@@ -80,7 +80,7 @@ Both factories call `resolve_parts()`, which:
    - Validate the plugin name, require `source` or `bytecode`, resolve every
      runtime-limit default/range through `DslConfig::resolve_runtime_limits()`,
      and validate the error-policy status.
-   - `edgion_dsl::resolve_script()` — prefers pre-compiled `bytecode` over inline `source`. Source is compiled via `compile_dsl_source()`. Bytecode is re-validated through `Validator` after `CompiledScript::deserialize_base64`.
+   - `edgion_dsl::resolve_script()` rejects simultaneous inputs. It compiles inline `source` via `compile_dsl_source()` or deserializes pre-compiled `bytecode` via `CompiledScript::deserialize_base64` and validates it through `Validator`.
    - Reject the unsupported proxied response-body API, then run
      `DslConfig::validate()` for LinkSys and Redis policy sanity.
    - `edgion_dsl::check_redis_link_names()` — a best-effort bytecode scan that rejects `redis.*` calls whose first-arg link name is not in `linkSysRefs`. False-positive / false-negative limitations are documented inline in `edgion-dsl/src/script.rs`; runtime `ok=false` is the fallback.

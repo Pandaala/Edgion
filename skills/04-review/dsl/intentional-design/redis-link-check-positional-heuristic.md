@@ -40,7 +40,7 @@ When every opcode in the window is a single push and no jump targets its interio
 
 **3. Why a bytecode-level fix, not the issue's "move to the AST/compiler layer"**
 
-`check_redis_link_names` operates on a `CompiledScript` and is reached for **both** input paths: source-compile *and* direct pre-compiled `bytecode` (the production path — `resolve_script` prefers `bytecode`). An AST-only check in the compiler would not run for a config that ships pre-compiled `bytecode`, so a typo'd link in a bytecode payload would go unchecked. The bytecode-level guard covers both paths with no change to the serialized bytecode format or the compiler.
+`check_redis_link_names` operates on a `CompiledScript` produced by either the source compiler or the pre-compiled bytecode loader. An AST-only check in the compiler would miss link-name typos in bytecode-only configurations. The bytecode-level guard covers both paths using the existing format and compiler.
 
 ## Fix Suggestions Not Accepted
 

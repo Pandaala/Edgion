@@ -889,6 +889,64 @@ fn dsl_condition_failure_replaces_last_known_good_generation() {
     assert_leading_reject(&published);
 }
 
+#[test]
+fn dsl_dual_input_update_retains_last_known_good_generation() {
+    let key = "default/condition-test".to_string();
+    let mut updated = DslConfig {
+        name: "script-input".into(),
+        source: Some("return next()".into()),
+        ..Default::default()
+    };
+    let valid = dsl_resource(RequestFilterEntry::new(EdgionPlugin::Dsl(updated.clone())));
+    let active = compile_plugins(&valid);
+    assert!(active.is_activatable);
+
+    updated.bytecode = Some(updated.compile_and_validate().unwrap().serialize_base64().unwrap());
+    let invalid = dsl_resource(RequestFilterEntry::new(EdgionPlugin::Dsl(updated.clone())));
+    let rejected = compile_plugins(&invalid);
+    assert!(!rejected.is_activatable);
+    assert_eq!(
+        rejected.preparse_errors,
+        ["requestPlugins[0] (Dsl): source and bytecode are mutually exclusive"]
+    );
+    assert_eq!(
+        rejected.preparse_errors,
+        invalid.validate_plugins_before_waf_resolution()
+    );
+
+    let store = PluginStore::new();
+    store.apply_delta(HashMap::from([(key.clone(), active)]), HashMap::new(), &HashSet::new());
+    let active = store.get_plugin_runtime(&key).unwrap();
+    store.apply_delta(
+        HashMap::new(),
+        HashMap::from([(key.clone(), rejected)]),
+        &HashSet::new(),
+    );
+    let retained = store.scope().http(&key).unwrap();
+    assert!(retained.is_activatable);
+    assert!(Arc::ptr_eq(
+        retained.plugin_runtime.request_plugins_iter().next().unwrap(),
+        active.request_plugins_iter().next().unwrap()
+    ));
+
+    updated.source = None;
+    let corrected = dsl_resource(RequestFilterEntry::new(EdgionPlugin::Dsl(updated)));
+    let corrected = compile_plugins(&corrected);
+    assert!(corrected.is_activatable);
+    store.apply_delta(
+        HashMap::new(),
+        HashMap::from([(key.clone(), corrected)]),
+        &HashSet::new(),
+    );
+    let published = store.scope().http(&key).unwrap();
+    assert!(published.is_activatable);
+    let EdgionPlugin::Dsl(config) = &published.spec.spec.request_plugins.as_ref().unwrap()[0].plugin else {
+        panic!("expected the corrected DSL plugin");
+    };
+    assert!(config.source.is_none());
+    assert!(config.bytecode.is_some());
+}
+
 #[tokio::test]
 async fn condition_invalid_entry_is_logged_once_across_all_condition_sites() {
     let mut entry = body_dsl_entry();

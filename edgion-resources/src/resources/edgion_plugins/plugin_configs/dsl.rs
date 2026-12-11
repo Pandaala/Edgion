@@ -160,12 +160,12 @@ pub struct DslConfig {
     pub name: String,
 
     /// EdgionDSL source code — inline script written by the user.
-    /// Automatically compiled to bytecode during preparse.
+    /// Compiled during preparse. Mutually exclusive with `bytecode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 
-    /// Pre-compiled bytecode (base64-encoded JSON, populated by controller
-    /// or via external tooling). Takes priority over `source` if both present.
+    /// Pre-compiled bytecode (base64-encoded JSON) supplied by the operator.
+    /// Mutually exclusive with `source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytecode: Option<String>,
 

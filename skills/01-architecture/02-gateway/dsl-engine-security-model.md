@@ -25,7 +25,7 @@ The compile-time layers (parser, validator, compiler, bytecode loader) now live 
 | Body operation layer | runtime | cumulative scan bytes, physical body cap, bounded returned strings, mutation ranges and segment count | `lang/body_ops.rs`, `lang/body_scan_budget.rs`, `lang/body_scanners.rs`, `request_body/operation.rs` |
 | Panic isolation | the whole `execute` | catches everything else | `lang/vm.rs` → `execute_safe` (`AssertUnwindSafe + catch_unwind`); see `dsl-engine.md` §5 |
 
-**Gateway validation is independent of Controller acceptance.** Config sync may carry inline source, pre-compiled bytecode, or both serialized `DslConfig` fields (bytecode wins). Controller validation does not convert the resource to bytecode-only transport. Gateway `DslConfig::compile_and_validate` first applies the resource-owned runtime-limit range contract, then `edgion_dsl::resolve_script` parses/compiles/validates selected source, or decodes and re-validates selected bytecode through `Validator` before VM initialization. Hand-crafted bytecode or an out-of-range runtime scalar cannot bypass those checks by having passed Controller admission. `Vm::new` is a separate Gateway-owned initialization step, not a replacement for static validation. See [the current data flow](dsl-engine.md#1-data-flow).
+**Gateway validation is independent of Controller acceptance.** Config sync carries the configured `DslConfig` fields. A valid configuration has exactly one script input, either inline source or pre-compiled bytecode. Gateway `DslConfig::compile_and_validate` first applies the resource-owned runtime-limit range contract. It then calls `edgion_dsl::resolve_script` to reject simultaneous inputs, parse and validate source, or decode and re-validate bytecode through `Validator`. These checks run before the separate Gateway-owned `Vm::new` step. See [the current data flow](dsl-engine.md#1-data-flow).
 
 ## 2. Runtime limit enforcement — source map
 
@@ -120,8 +120,8 @@ Map key expressions participate in the parser's existing AST-node account
 ordinary strings retain their existing `parse_atom` charge. The conservative
 extra map charge remains. Key-heavy and repeated-map sources therefore fail at
 the parser ceiling before extra AST/compiler work, independently of later
-instruction limits. Focused parser and schema tests cover exact admission,
-unchanged key values/order, and configured-bytecode precedence.
+instruction limits. Focused parser and schema tests cover the admission boundary
+and preservation of key values and order.
 
 
 XML has fixed producer bounds in `edgion-dsl/src/xml.rs`: source/output/decoded
