@@ -1,11 +1,8 @@
 use super::*;
 use crate::plugins::runtime::PluginSessionHeaderExt;
+use edgion_resources::common::is_valid_host_authority;
 
 impl OpenidConnect {
-    pub(super) fn trim_forwarded_header(value: &str) -> &str {
-        value.split(',').next().unwrap_or("").trim()
-    }
-
     /// Scheme used to expand a path-form `redirectUri` / `postLogoutRedirectUri`.
     ///
     /// Derived from the listener's real TLS state, never from `X-Forwarded-Proto`:
@@ -23,13 +20,11 @@ impl OpenidConnect {
     }
 
     pub(super) fn request_host(session: &dyn PluginSession) -> Option<&str> {
-        if let Some(v) = session.header_str("host") {
-            let host = Self::trim_forwarded_header(v);
-            if !host.is_empty() {
-                return Some(host);
-            }
-        }
-        None
+        // Validate the complete authority before interpolating it into a URL.
+        session
+            .request_authority()
+            .map(str::trim)
+            .filter(|authority| is_valid_host_authority(authority))
     }
 
     pub(super) fn callback_path(&self) -> &str {

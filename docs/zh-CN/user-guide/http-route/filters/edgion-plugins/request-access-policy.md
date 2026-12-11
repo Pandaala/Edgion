@@ -115,6 +115,6 @@ spec:
                             ipRefs: [{ name: vendor-networks }]
 ```
 
-`Exact` 和 `PathPrefix` 支持路由风格的 `:参数` 路径段，并统一编译到 profile 级 radix tree。host 会去掉端口和末尾 DNS 点、转为小写后精确匹配，不支持通配 host。
+`Exact` 和 `PathPrefix` 支持路由风格的 `:参数` 路径段，并统一编译到 profile 级 radix tree。`hosts` 按请求 authority 中的主机名精确匹配，支持 HTTP/2 `:authority`。匹配时去掉端口和末尾 DNS 点，忽略大小写。通配主机名会被拒绝。
 
 插件固定 fail-close。每个 required group 都必须找到一条成功的完整规则；配置错误或 profile 选择失败都会拒绝请求。

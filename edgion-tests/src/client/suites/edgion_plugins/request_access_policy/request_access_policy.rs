@@ -20,7 +20,7 @@ use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use crate::suites::edgion_plugins::hmac_test_utils::build_hmac_headers;
 use crate::suites::status::helpers;
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct RequestAccessPolicyTestSuite;
 
@@ -676,6 +676,52 @@ impl RequestAccessPolicyTestSuite {
         )
     }
 
+    fn test_host_scoped_url_matches_h2_authority() -> TestCase {
+        TestCase::new(
+            "host_scoped_url_matches_h2_authority",
+            "Host-scoped URL rules match HTTP/2 authority with an explicit port",
+            |ctx: TestContext| {
+                Box::pin(async move {
+                    let start = Instant::now();
+                    let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
+                        let denied_host = "wrong.example.com";
+                        let address = tokio::net::lookup_host((ctx.target_host.as_str(), ctx.http_port))
+                            .await?
+                            .next()
+                            .ok_or("Gateway address resolved to no IP")?;
+                        let client = reqwest::Client::builder()
+                            .no_proxy()
+                            .timeout(Duration::from_secs(10))
+                            .http2_prior_knowledge()
+                            .resolve(URL_REF_HOST, address)
+                            .resolve(denied_host, address)
+                            .build()?;
+                        for (host, status) in [(URL_REF_HOST, 200), (denied_host, 403)] {
+                            let response = client
+                                .get(format!("http://{host}:{}/test/gac/url/exact", ctx.http_port))
+                                .send()
+                                .await?;
+                            if response.version() != reqwest::Version::HTTP_2 || response.status().as_u16() != status {
+                                return Err(format!(
+                                    "Expected HTTP/2 {status} for {host}, got {:?} {}",
+                                    response.version(),
+                                    response.status()
+                                )
+                                .into());
+                            }
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    match result {
+                        Ok(()) => TestResult::passed(start.elapsed()),
+                        Err(error) => TestResult::failed(start.elapsed(), error.to_string()),
+                    }
+                })
+            },
+        )
+    }
+
     fn test_imported_url_hmac_dependency() -> TestCase {
         TestCase::new(
             "imported_url_hmac_dependency",
@@ -753,6 +799,7 @@ impl TestSuite for RequestAccessPolicyTestSuite {
             // Imported RequestAccessUrlAllowList, including nested second-level dependencies.
             Self::test_imported_url_secret_and_ip_dependencies(),
             Self::test_imported_url_path_matchers(),
+            Self::test_host_scoped_url_matches_h2_authority(),
             Self::test_imported_url_hmac_dependency(),
             Self::test_missing_url_ref_is_partial_not_unresolved(),
         ]

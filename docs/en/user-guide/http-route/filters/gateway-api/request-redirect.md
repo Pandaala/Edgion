@@ -31,7 +31,7 @@ spec:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `scheme` | Enum | none | Redirect scheme. Allowed values: `http` \| `https`; uses the incoming request scheme when omitted |
-| `hostname` | String | none | Hostname to redirect to; keeps the original host when omitted |
+| `hostname` | String | none | Hostname to redirect to. When omitted, uses the hostname from the request authority, including HTTP/2 `:authority` |
 | `port` | Integer | none | Port to redirect to (`1`–`65535`). When omitted, an explicit `scheme` selects its default port; otherwise the Gateway Listener port is preserved |
 | `statusCode` | Enum | `302` | Redirect status. Allowed values: `301` \| `302` \| `303` \| `307` \| `308` |
 | `path` | Object | none | Path rewrite to apply to the redirect target; keeps the original path when omitted |

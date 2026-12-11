@@ -729,15 +729,21 @@ fn select_jwk_kid_algorithm_mismatch_does_not_scan_later_duplicate_kid() {
 }
 
 #[test]
-fn request_host_borrows_trimmed_first_host_value() {
+fn request_host_borrows_validated_authority_without_splitting() {
     use crate::plugins::runtime::PluginSessionHeaderExt;
 
     for (raw, expected) in [
-        (Some("  api.example.com , ignored.example"), Some("api.example.com")),
+        (Some("  api.example.com:8443 "), Some("api.example.com:8443")),
         (Some("api.example.com"), Some("api.example.com")),
+        (Some("api,west.example"), Some("api,west.example")),
         (Some(""), None),
         (Some(" \t"), None),
-        (Some(",ignored.example"), None),
+        (Some("api.example.com , ignored.example"), None),
+        (Some("api.example.com/path"), None),
+        (Some("name@api.example.com"), None),
+        (Some("api.example.com:invalid"), None),
+        (Some("api.example.com:0"), None),
+        (Some(":8443"), None),
         (None, None),
     ] {
         let mut session = MockPluginSession::new();
@@ -745,6 +751,7 @@ fn request_host_borrows_trimmed_first_host_value() {
             setup_header_mocks(&mut session, &[("host", raw)]);
         } else {
             setup_header_mocks(&mut session, &[]);
+            session.expect_request_uri_authority().once().returning(|| None);
         }
         let host = OpenidConnect::request_host(&session);
         assert_eq!(host, expected);
@@ -777,6 +784,35 @@ fn path_redirect_uris_ignore_x_forwarded_host() {
         plugin.resolve_post_logout_redirect_uri_for_idp(&session),
         Some("https://api.example.com/after-logout".to_string())
     );
+}
+
+#[test]
+fn default_callback_and_path_logout_use_h2_authority() {
+    static AUTHORITIES: std::sync::LazyLock<[http::uri::Authority; 2]> = std::sync::LazyLock::new(|| {
+        ["[2001:db8::1]:8443", "api,west.example:8443"].map(|authority| authority.parse().unwrap())
+    });
+    let mut cfg = base_config();
+    cfg.redirect_uri = None;
+    cfg.post_logout_redirect_uri = Some("/after-logout".to_string());
+    let plugin = OpenidConnect::new(&cfg, "default".to_string());
+    for authority in &*AUTHORITIES {
+        let mut session = MockPluginSession::new();
+        setup_header_mocks(&mut session, &[("x-forwarded-host", "other.example")]);
+        session
+            .expect_request_uri_authority()
+            .times(2)
+            .returning(move || Some(authority));
+        session.expect_downstream_is_tls().returning(|| Some(true));
+
+        assert_eq!(
+            plugin.resolve_redirect_uri(&session).unwrap(),
+            format!("https://{authority}/.edgion/oidc/callback")
+        );
+        assert_eq!(
+            plugin.resolve_post_logout_redirect_uri_for_idp(&session),
+            Some(format!("https://{authority}/after-logout"))
+        );
+    }
 }
 
 #[test]
@@ -1313,6 +1349,7 @@ async fn test_logout_path_clears_cookies_and_redirects() {
         .expect_remove_request_cookies()
         .returning(|_| Ok(crate::request_cookie::CookieEditOutcome::Absent));
     setup_header_mocks(&mut session, &[]);
+    session.expect_request_uri_authority().returning(|| None);
     session.expect_downstream_is_tls().returning(|| Some(true));
     session.expect_write_response_header().returning(|resp, _| {
         assert_eq!(resp.status.as_u16(), 302);
@@ -1473,6 +1510,7 @@ async fn test_logout_with_revoke_enabled_and_no_session_cookie_still_redirects()
         .expect_remove_request_cookies()
         .returning(|_| Ok(crate::request_cookie::CookieEditOutcome::Absent));
     setup_header_mocks(&mut session, &[]);
+    session.expect_request_uri_authority().returning(|| None);
     session.expect_downstream_is_tls().returning(|| Some(true));
     session.expect_write_response_header().returning(|resp, _| {
         assert_eq!(resp.status.as_u16(), 302);

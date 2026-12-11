@@ -64,8 +64,7 @@ impl RequestRedirectFilter {
         let hostname = self
             .config
             .hostname()
-            .or_else(|| original_host.map(host_without_port))
-            .unwrap_or("localhost");
+            .or_else(|| original_host.map(host_without_port).filter(|host| !host.is_empty()))?;
 
         let final_port: u16 = if let Some(port) = self.config.port() {
             port.get()
@@ -126,7 +125,7 @@ impl RequestFilter for RequestRedirectFilter {
         };
 
         let location = {
-            let original_host = session.header_str("host");
+            let original_host = session.request_authority();
             let original_path = session.get_path();
             let original_query = session.request_query();
             let listener_port = session.ctx().request_info.listener_port;
@@ -150,7 +149,7 @@ impl RequestFilter for RequestRedirectFilter {
         };
 
         let Some(location) = location else {
-            plugin_log.push_err("redirect prefix context unavailable");
+            plugin_log.push_err("redirect authority or prefix context unavailable");
             return PluginRunningResult::ErrResponse {
                 status: 500,
                 body: None,

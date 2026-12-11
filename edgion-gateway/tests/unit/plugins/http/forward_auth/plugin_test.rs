@@ -83,6 +83,31 @@ fn context_metadata_describes_current_request_after_rewrite_or_without_rewrite()
     }
 }
 
+#[test]
+fn context_host_uses_h2_authority_and_observes_live_host_edits() {
+    static AUTHORITY: std::sync::LazyLock<http::uri::Authority> =
+        std::sync::LazyLock::new(|| "entry.test:8443".parse().unwrap());
+    for (headers, expected) in [
+        (&[][..], "entry.test:8443"),
+        (&[("host", "rewritten.test:9443")][..], "rewritten.test:9443"),
+    ] {
+        let mut session = MockPluginSession::new();
+        setup_header_mocks(&mut session, headers);
+        session
+            .expect_request_uri_authority()
+            .times(usize::from(headers.is_empty()))
+            .returning(|| Some(&AUTHORITY));
+        session.expect_get_path().return_const("/resource".to_string());
+        session.expect_get_method().return_const("GET".to_string());
+        session.expect_request_query().return_const(None);
+
+        assert_eq!(
+            ForwardAuth::context_headers(&session)[0],
+            ("X-Forwarded-Host", expected)
+        );
+    }
+}
+
 #[tokio::test]
 async fn forward_body_reads_current_committed_body_before_outbound_gate() {
     let mut fa = make_forward_auth(ForwardAuthDecision::default());

@@ -34,6 +34,20 @@ fn borrowed_accessors_work_through_trait_object() {
     assert_eq!(session.header_str("cookie"), None);
 }
 
+#[test]
+fn request_authority_borrows_uri_when_the_host_field_is_absent() {
+    static AUTHORITY: std::sync::LazyLock<http::uri::Authority> =
+        std::sync::LazyLock::new(|| "[2001:db8::1]:8443".parse().unwrap());
+    let mut mock = mock_with(&[]);
+    mock.expect_request_uri_authority()
+        .once()
+        .returning(|| Some(&AUTHORITY));
+    let authority = mock.request_authority().unwrap();
+    assert_eq!(authority, "[2001:db8::1]:8443");
+    assert_eq!(authority.as_ptr(), AUTHORITY.as_str().as_ptr());
+    assert_eq!(mock.header_str("host"), None);
+}
+
 /// A present-but-non-UTF-8 header reads as **absent** through `header_str`,
 /// exactly as it does through the owned `header_value`. Raw presence
 /// (`HeaderMap::contains_key`) disagrees, which is why a migration must use

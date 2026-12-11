@@ -5,6 +5,7 @@
 
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use async_trait::async_trait;
+use std::time::Duration;
 use std::time::Instant;
 
 pub struct FilterConflictTestSuite;
@@ -198,6 +199,55 @@ impl FilterConflictTestSuite {
             },
         )
     }
+
+    fn test_redirect_uses_h2_authority() -> TestCase {
+        TestCase::new(
+            "redirect_uses_h2_authority",
+            "RequestRedirect derives the Location hostname from HTTP/2 authority",
+            |ctx: TestContext| {
+                Box::pin(async move {
+                    let start = Instant::now();
+                    let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
+                        let host = "filter-conflict.example.com";
+                        let address = tokio::net::lookup_host((ctx.target_host.as_str(), ctx.http_port))
+                            .await?
+                            .next()
+                            .ok_or("Gateway address resolved to no IP")?;
+                        let client = reqwest::Client::builder()
+                            .no_proxy()
+                            .timeout(Duration::from_secs(10))
+                            .http2_prior_knowledge()
+                            .redirect(reqwest::redirect::Policy::none())
+                            .resolve(host, address)
+                            .build()?;
+                        let response = client
+                            .get(format!("http://{host}:{}/redirect-only?page=1", ctx.http_port))
+                            .send()
+                            .await?;
+                        let location = response.headers().get("location").and_then(|value| value.to_str().ok());
+                        let expected = "https://filter-conflict.example.com/redirect-only?page=1";
+                        if response.version() != reqwest::Version::HTTP_2
+                            || response.status() != reqwest::StatusCode::FOUND
+                            || location != Some(expected)
+                        {
+                            return Err(format!(
+                                "Expected HTTP/2 302 to {expected}, got {:?} {} {location:?}",
+                                response.version(),
+                                response.status()
+                            )
+                            .into());
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    match result {
+                        Ok(()) => TestResult::passed(start.elapsed()),
+                        Err(error) => TestResult::failed(start.elapsed(), error.to_string()),
+                    }
+                })
+            },
+        )
+    }
 }
 
 #[async_trait]
@@ -216,6 +266,7 @@ impl TestSuite for FilterConflictTestSuite {
             Self::test_conflict_resource_rejected(),
             Self::test_redirect_only_works(),
             Self::test_redirect_only_preserves_query(),
+            Self::test_redirect_uses_h2_authority(),
         ]
     }
 }

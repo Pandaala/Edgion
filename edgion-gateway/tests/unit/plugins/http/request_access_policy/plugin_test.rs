@@ -978,14 +978,18 @@ async fn profile_reads_only_primary_ip_sources_once_before_url_fallback() {
 #[tokio::test]
 async fn profile_host_demand_uses_imported_candidates_and_preserves_path_checks() {
     use serde_json::json;
-    for (hosts, header, expected) in [
-        (vec![], Some("Ignored.Example:443"), true),
-        (vec![], None, true),
-        (vec!["example.test"], Some("Example.Test.:443"), true),
-        (vec!["example.test"], Some("other.test"), false),
-        (vec!["example.test"], None, false),
-        (vec![""], Some("other.test"), false),
-        (vec![""], None, true),
+    static AUTHORITY: std::sync::LazyLock<http::uri::Authority> =
+        std::sync::LazyLock::new(|| "Example.Test.:443".parse().unwrap());
+    for (hosts, header, uri_authority, expected) in [
+        (vec![], Some("Ignored.Example:443"), None, true),
+        (vec![], None, None, true),
+        (vec!["example.test"], Some("Example.Test.:443"), None, true),
+        (vec!["example.test"], Some("other.test"), None, false),
+        (vec!["example.test"], None, Some(&*AUTHORITY), true),
+        (vec!["other.test"], None, Some(&*AUTHORITY), false),
+        (vec!["example.test"], None, None, false),
+        (vec![""], Some("other.test"), None, false),
+        (vec![""], None, None, true),
     ] {
         let mut config: RequestAccessProfile = serde_json::from_value(json!({"requiredRuleGroups": [{
             "name": "urls", "anyOfRules": [{"name": "imported", "type": "url", "config": {
@@ -1015,6 +1019,10 @@ async fn profile_host_demand_uses_imported_candidates_and_preserves_path_checks(
                 .expect_request_header_map()
                 .times(usize::from(!hosts.is_empty()))
                 .return_const(headers);
+            session
+                .expect_request_uri_authority()
+                .times(usize::from(!hosts.is_empty() && header.is_none()))
+                .returning(move || uri_authority);
             let mut log = PluginLog::new("RequestAccessPolicy");
             assert_eq!(
                 matches!(profile.allows(&mut session, &mut log).await, PolicyMatch::Matched),

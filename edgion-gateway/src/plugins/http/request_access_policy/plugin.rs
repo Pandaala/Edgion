@@ -348,7 +348,7 @@ impl RuntimeProfile {
         let host = if !self.url_index.needs_host {
             NormalizedHostname::new("")
         } else {
-            NormalizedHostname::new(session.header_str("host").unwrap_or_default())
+            NormalizedHostname::new(session.request_authority().unwrap_or_default())
         };
         for group in &self.groups {
             let mut group_matched = false;

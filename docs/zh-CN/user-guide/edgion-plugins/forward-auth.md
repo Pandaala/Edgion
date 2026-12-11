@@ -137,7 +137,7 @@ spec:
 
 | Header | 说明 | 示例 |
 |--------|------|------|
-| `X-Forwarded-Host` | 执行时请求的 Host 头，缺失时为空 | `api.example.com` |
+| `X-Forwarded-Host` | 执行时请求的 authority，保留显式端口。优先读取当前 `Host` 字段，缺失时读取 URI authority，例如常见的 HTTP/2 请求。无法取值时为空 | `api.example.com` |
 | `X-Forwarded-Uri` | 执行时请求的规范化路径，不包含 query | `/api/v1/users` |
 | `X-Forwarded-Method` | 执行时请求的 HTTP 方法 | `POST` |
 | `X-Forwarded-Query` | 执行时请求的原始 query 字符串，不含 `?`；缺失时为空 | `page=1&size=20` |

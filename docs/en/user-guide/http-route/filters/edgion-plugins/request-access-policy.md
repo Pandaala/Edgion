@@ -125,6 +125,6 @@ spec:
                               - name: vendor-networks
 ```
 
-`Exact` and `PathPrefix` entries support route-style `:parameter` segments and share one profile-wide radix tree. `PathPrefix` matches only at segment boundaries. `RegularExpression` uses a compiled Rust regex. Hosts are exact, case-insensitive matches after port and trailing-dot normalization; wildcard hosts are rejected.
+`Exact` and `PathPrefix` entries support route-style `:parameter` segments and share one profile-wide radix tree. `PathPrefix` matches only at segment boundaries. `RegularExpression` uses a compiled Rust regex. The `hosts` field matches the request authority, including HTTP/2 `:authority`, by exact case-insensitive hostname after stripping the port and trailing dot. Wildcard hosts are rejected.
 
 The plugin always fails closed. Every required group must find a successful complete rule; configuration or profile-selection failures deny the request.

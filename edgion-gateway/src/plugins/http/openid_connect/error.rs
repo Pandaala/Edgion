@@ -222,7 +222,7 @@ impl AuthFailure {
             Self::MalformedCookie => "Malformed OIDC cookie payload",
             Self::InvalidCookieSignature => "Invalid OIDC cookie signature",
             Self::InvalidRedirect => "Invalid redirectUri",
-            Self::MissingRedirectHost => "Missing host header for redirect",
+            Self::MissingRedirectHost => "Missing request authority for redirect",
             Self::InsufficientScope => "Insufficient scope",
             Self::NotYetValid => "Token not yet valid",
             Self::InvalidIssuer => "Invalid token issuer",

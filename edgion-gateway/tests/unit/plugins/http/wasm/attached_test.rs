@@ -54,7 +54,8 @@ fn session(marker: &'static str, header_eos: bool) -> (MockPluginSession, Sessio
         .returning(move || vec![("x-lifecycle-id".into(), marker.into())]);
     s.expect_get_path().return_const("/".to_string());
     s.expect_get_method().return_const("POST".to_string());
-    s.expect_header_value().returning(|_| None);
+    s.expect_request_header_map().return_const(http::HeaderMap::new());
+    s.expect_request_uri_authority().returning(|| None);
     s.expect_remote_ip().return_const("127.0.0.1".to_string());
     s.expect_request_headers_end_stream().return_const(Some(false));
     s.expect_ctx().return_const(crate::EdgionHttpContext::new());

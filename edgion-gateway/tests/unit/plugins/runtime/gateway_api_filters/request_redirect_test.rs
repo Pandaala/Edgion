@@ -45,6 +45,28 @@ fn build_location_without_query_has_no_question_mark() {
     );
 }
 
+#[tokio::test]
+async fn missing_authority_without_configured_hostname_fails_closed() {
+    let mut session = MockPluginSession::new();
+    setup_header_mocks(&mut session, &[]);
+    session.expect_request_uri_authority().once().returning(|| None);
+    session.expect_downstream_is_tls().return_const(Some(true));
+    session.expect_get_path().return_const("/login".to_string());
+    session.expect_request_query().return_const(None);
+    session.expect_ctx().return_const(EdgionHttpContext::new());
+    session.expect_executing_http_route_unit().return_const(None);
+    session.expect_write_response_header().never();
+
+    let mut log = PluginLog::new("test");
+    assert_eq!(
+        filter(None, None).run_request(&mut session, &mut log).await,
+        PluginRunningResult::ErrResponse {
+            status: 500,
+            body: None
+        }
+    );
+}
+
 #[test]
 fn build_location_appends_query_after_non_default_port() {
     let f = filter(None, Some(8443));
@@ -312,7 +334,6 @@ fn location_builder_uses_one_output_allocation_for_all_path_modes() {
         })
         .unwrap();
         for (host, expected_host) in [
-            (None, "localhost"),
             (Some("example.com:8080"), "example.com"),
             (Some("[2001:db8::1]:8080"), "[2001:db8::1]"),
         ] {

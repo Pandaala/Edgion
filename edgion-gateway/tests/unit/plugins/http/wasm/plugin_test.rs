@@ -1,5 +1,6 @@
 use super::*;
 use crate::plugins::runtime::traits::session::MockPluginSession;
+use crate::plugins::runtime::traits::test_helpers::setup_header_mocks;
 use crate::plugins::runtime::traits::StreamingResponseProcessor;
 use crate::plugins::runtime::{PluginLog, UpstreamResponse};
 use edgion_resources::plugin_configs::WasmConfig;
@@ -218,11 +219,9 @@ fn install_mock_wasm_owner(session: &mut MockPluginSession) {
 fn base_mock() -> MockPluginSession {
     let mut s = MockPluginSession::new();
     install_mock_wasm_owner(&mut s);
-    s.expect_request_headers()
-        .returning(|| vec![("host".to_string(), "t.example.com".to_string())]);
+    setup_header_mocks(&mut s, &[("host", "t.example.com")]);
     s.expect_get_path().return_const("/x".to_string());
     s.expect_get_method().return_const("GET".to_string());
-    s.expect_header_value().returning(|_| None);
     s.expect_remote_ip().return_const("1.2.3.4".to_string());
     // Default request-body-phase stubs: a WAT guest without a
     // `proxy_on_request_body` export never reaches these, but the real
@@ -235,6 +234,27 @@ fn base_mock() -> MockPluginSession {
     s.expect_read_request_body()
         .returning(|_| Err(crate::request_body::BodyReadError::Unimplemented));
     s
+}
+
+#[test]
+fn request_host_property_uses_h2_authority() {
+    static AUTHORITY: std::sync::LazyLock<http::uri::Authority> =
+        std::sync::LazyLock::new(|| "wasm.example:8443".parse().unwrap());
+    let mut session = MockPluginSession::new();
+    setup_header_mocks(&mut session, &[]);
+    session
+        .expect_request_uri_authority()
+        .once()
+        .returning(|| Some(&AUTHORITY));
+    session.expect_get_path().return_const("/x".to_string());
+    session.expect_get_method().return_const("GET".to_string());
+    session.expect_remote_ip().return_const("192.0.2.1".to_string());
+
+    let properties = WasmPlugin::properties(&session, super::super::host_abi::WasmPhase::RequestHeaders);
+    assert_eq!(
+        properties.get("request.host").map(String::as_str),
+        Some("wasm.example:8443")
+    );
 }
 
 #[tokio::test]
@@ -607,16 +627,9 @@ fn callout_mock(target: &str) -> MockPluginSession {
     let mut s = MockPluginSession::new();
     install_mock_wasm_owner(&mut s);
     s.expect_ctx().return_const(crate::EdgionHttpContext::new());
-    let target = target.to_string();
-    s.expect_request_headers().returning(move || {
-        vec![
-            ("host".to_string(), "t.example.com".to_string()),
-            ("x-callout-url".to_string(), target.clone()),
-        ]
-    });
+    setup_header_mocks(&mut s, &[("host", "t.example.com"), ("x-callout-url", target)]);
     s.expect_get_path().return_const("/x".to_string());
     s.expect_get_method().return_const("GET".to_string());
-    s.expect_header_value().returning(|_| None);
     s.expect_remote_ip().return_const("1.2.3.4".to_string());
     s
 }
@@ -1087,11 +1100,8 @@ fn ref_mock(headers: Vec<(&str, &str)>) -> MockPluginSession {
 fn ref_mock_body(headers: Vec<(&str, &str)>, body_available: bool) -> MockPluginSession {
     let mut s = MockPluginSession::new();
     install_mock_wasm_owner(&mut s);
-    let owned: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    s.expect_request_headers().returning(move || owned.clone());
-    let hmap: std::collections::HashMap<String, String> =
-        headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    s.expect_header_value().returning(move |name| hmap.get(name).cloned());
+    setup_header_mocks(&mut s, &headers);
+    s.expect_request_uri_authority().returning(|| None);
     s.expect_get_path().return_const("/x".to_string());
     s.expect_get_method().return_const("GET".to_string());
     s.expect_remote_ip().return_const("1.2.3.4".to_string());
@@ -1486,11 +1496,9 @@ const GUEST_REQUEST_BODY_REWRITE_THEN_TRAP: &str = r#"
 fn body_mock(read: crate::request_body::BodyReadResult) -> MockPluginSession {
     let mut s = MockPluginSession::new();
     install_mock_wasm_owner(&mut s);
-    s.expect_request_headers()
-        .returning(|| vec![("host".to_string(), "t.example.com".to_string())]);
+    setup_header_mocks(&mut s, &[("host", "t.example.com")]);
     s.expect_get_path().return_const("/x".to_string());
     s.expect_get_method().return_const("GET".to_string());
-    s.expect_header_value().returning(|_| None);
     s.expect_remote_ip().return_const("1.2.3.4".to_string());
     s.expect_ctx().return_const(crate::EdgionHttpContext::new());
     s.expect_read_request_body().return_once(move |_| read);
@@ -1945,12 +1953,9 @@ async fn body_gate_and_wasm_body_phase_both_read_request_body() {
 
             let mut session = MockPluginSession::new();
             install_mock_wasm_owner(&mut session);
-            session
-                .expect_request_headers()
-                .returning(|| vec![("host".to_string(), "t.example.com".to_string())]);
+            setup_header_mocks(&mut session, &[("host", "t.example.com")]);
             session.expect_get_path().return_const("/x".to_string());
             session.expect_get_method().return_const("GET".to_string());
-            session.expect_header_value().returning(|_| None);
             session.expect_remote_ip().return_const("1.2.3.4".to_string());
             session.expect_ctx().return_const(crate::EdgionHttpContext::new());
             let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));

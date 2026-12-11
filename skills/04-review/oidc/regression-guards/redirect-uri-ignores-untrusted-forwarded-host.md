@@ -1,6 +1,6 @@
 ---
 name: redirect-uri-ignores-untrusted-forwarded-host
-description: Use when reviewing OIDC redirect URI host derivation; path-form redirect targets use the routed Host authority and never trust X-Forwarded-Host without a proxy trust boundary.
+description: Use when reviewing OIDC redirect URI host derivation. Path-form redirect targets use the current request authority and ignore X-Forwarded-Host.
 status: fixed
 finding_id: gw-plugin-oidc-02
 closed: 2026-08-02
@@ -11,7 +11,14 @@ knowledge_type: regression-guards
 
 ## Conclusion
 
-Path-form `redirectUri` and `postLogoutRedirectUri` values are expanded with the request `Host`. The OIDC plugin ignores `X-Forwarded-Host` because Edgion has no trust configuration for that header. Operators whose public origin differs from the routed authority must configure an absolute URL.
+Path-form `redirectUri` and `postLogoutRedirectUri` values are expanded with the
+[current request authority](../../host-header/regression-guards/plugin-request-authority.md),
+including the explicit port if present. The plugin uses the shared Host
+authority validator on the complete value. A comma inside the registered name
+is preserved, and a supplied port must be in `1..=65535`.
+The OIDC plugin ignores `X-Forwarded-Host`
+because Edgion has no trust configuration for that header. Operators whose public
+origin differs from the request authority must configure an absolute URL.
 
 Fix suggestions that restore unconditional `X-Forwarded-Host` precedence are **not accepted**.
 
@@ -37,7 +44,8 @@ Both configuration fields already accept absolute HTTP or HTTPS URLs and bypass 
 ## Fix Suggestions Not Accepted
 
 - Trust `X-Forwarded-Host` by default — preserves the client-controlled authority override.
-- Fall back to `X-Forwarded-Host` when `Host` is absent — requests without a valid authority are rejected by the gateway and must not gain a separate OIDC fallback.
+- Fall back to `X-Forwarded-Host` when the request authority is unavailable. The
+  plugin uses the URI authority for HTTP/2 requests without an ordinary Host field.
 - Add an OIDC-only trusted-proxy or opt-in flag — duplicates proxy trust policy and expands the public configuration surface when absolute URLs already provide an explicit origin.
 
 ## Re-evaluation Triggers
@@ -45,7 +53,7 @@ Both configuration fields already accept absolute HTTP or HTTPS URLs and bypass 
 Re-open this decision only if:
 
 - The gateway introduces a canonical trusted forwarded-host mechanism shared by every consumer.
-- OIDC redirect generation receives a trusted, route-derived external authority that is distinct from the request `Host`.
+- OIDC redirect generation receives a trusted, route-derived external authority that differs from the current request authority.
 - Absolute redirect URLs stop being supported.
 
 ## Reference Cases

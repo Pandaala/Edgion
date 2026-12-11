@@ -12,3 +12,4 @@ before applying a decision to current code.
 ## Regression guards
 
 - [http1-05 — Empty Host / :authority rejected for gRPC](regression-guards/grpc-empty-authority.md)
+- [HTTP/2 authority in plugin requests](regression-guards/plugin-request-authority.md)

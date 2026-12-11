@@ -19,7 +19,7 @@ use super::host_abi::{
 use super::vm_manager::{global_vm_manager, CalloutGrant, ModuleEntry, VmLease, WasmRuntime};
 use crate::observe::metrics::registry::record_wasm_fail_mode;
 use crate::plugins::runtime::log::la;
-use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, RequestFilter};
+use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, PluginSessionHeaderExt, RequestFilter};
 use crate::request_body::BodyReadError;
 use edgion_resources::filters::PluginRunningResult;
 
@@ -168,14 +168,14 @@ impl WasmPlugin {
         }
     }
 
-    pub(super) fn properties(&self, session: &dyn PluginSession, phase: WasmPhase) -> HashMap<String, String> {
+    pub(super) fn properties(session: &dyn PluginSession, phase: WasmPhase) -> HashMap<String, String> {
         // Five common properties plus the optional response status.
         let mut p = HashMap::with_capacity(6);
         p.insert("request.path".to_string(), session.get_path().to_string());
         p.insert("request.method".to_string(), session.get_method().to_string());
         p.insert(
             "request.host".to_string(),
-            session.header_value("host").unwrap_or_default(),
+            session.request_authority().unwrap_or_default().to_owned(),
         );
         p.insert("source.address".to_string(), session.remote_ip().to_string());
         p.insert("plugin_name".to_string(), PLUGIN_NAME.to_string());
@@ -209,7 +209,7 @@ impl WasmPlugin {
         let lease = &mut loan.execution().lease;
         let request_headers = session.request_headers();
         let num_headers = request_headers.len() as i32;
-        let props = self.properties(session, WasmPhase::RequestHeaders);
+        let props = Self::properties(session, WasmPhase::RequestHeaders);
         // Whole-body mode always has its own terminal callback, even for an
         // empty body. Otherwise use actual transport evidence when available.
         let eos = !entry.has_request_body_hook() && session.request_headers_end_stream() == Some(true);
@@ -342,7 +342,7 @@ impl WasmPlugin {
         };
         let size = body.len() as i32;
         let request_headers = session.request_headers();
-        let props = self.properties(session, WasmPhase::RequestBody);
+        let props = Self::properties(session, WasmPhase::RequestBody);
         lease
             .state_mut()
             .begin_phase(WasmPhase::RequestBody, request_headers, Vec::new(), props);

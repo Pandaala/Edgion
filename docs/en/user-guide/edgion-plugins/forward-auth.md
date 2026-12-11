@@ -138,7 +138,7 @@ Regardless of the `forwardAll` setting, the plugin always injects the following 
 
 | Header | Description | Example |
 |--------|-------------|---------|
-| `X-Forwarded-Host` | Execution-time request Host header; empty when absent | `api.example.com` |
+| `X-Forwarded-Host` | Execution-time request authority, including an explicit port. Uses the current `Host` field or the URI authority when `Host` is absent, as on typical HTTP/2 requests. Empty when unavailable | `api.example.com` |
 | `X-Forwarded-Uri` | Execution-time normalized request path, without query | `/api/v1/users` |
 | `X-Forwarded-Method` | Execution-time request HTTP method | `POST` |
 | `X-Forwarded-Query` | Execution-time raw query string, without `?`; empty when absent | `page=1&size=20` |

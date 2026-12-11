@@ -9,8 +9,10 @@ knowledge_type: intentional-design
 ## Conclusion and scope
 
 ForwardAuth and inline HTTPRoute ExternalAuth share execution-time authorization
-context. The automatic X-Forwarded-Host/Uri/Method/Query headers read current Host,
-normalized path, method and raw query string. Ordinary forwarded headers/cookies
+context. The automatic X-Forwarded-Host/Uri/Method/Query headers read current
+request authority, normalized path, method and raw query string. The
+[authority accessor](../../host-header/regression-guards/plugin-request-authority.md)
+reads live Host or the URI authority when Host is absent. Ordinary forwarded headers/cookies
 and `forwardBody` also observe current values. `forwardBody` reads the current
 committed BodyStorage generation; there is no separate entry-body copy.
 
@@ -20,7 +22,7 @@ The hop's own query arguments come from `request.args`.
 
 Ordinary headers are built through forwardAll, origin, then custom. Automatic
 metadata is inserted last, replacing same-name values even with forwardAll false.
-Required origin fields must still be present before final injection. Missing Host
+Required origin fields must still be present before final injection. Missing authority
 or query produces empty metadata values. X-Forwarded-Uri contains no query.
 
 ## Rationale and evidence

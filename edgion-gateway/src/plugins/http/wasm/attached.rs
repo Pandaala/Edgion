@@ -59,7 +59,7 @@ impl UpstreamResponse for Arc<WasmPlugin> {
                 WasmPhase::ResponseHeaders,
                 session.request_headers(),
                 headers,
-                self.properties(session, WasmPhase::ResponseHeaders),
+                WasmPlugin::properties(session, WasmPhase::ResponseHeaders),
             );
             let Ok(action) = lease.call_bound("proxy_on_response_headers", count, eos) else {
                 return self.fail_mode(session, log, "trap");

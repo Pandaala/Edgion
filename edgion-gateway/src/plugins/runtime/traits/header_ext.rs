@@ -35,6 +35,12 @@ pub trait PluginSessionHeaderExt {
     /// replacement for `header_value(n).is_some()`.
     fn header_str(&self, name: &str) -> Option<&str>;
 
+    /// Borrow the execution-time request authority, including any explicit port.
+    /// Ingress validates the wire authority fields before plugins run. Preserve
+    /// edits to the live Host field here, and use the URI authority when the
+    /// field is absent, as it normally is on HTTP/2.
+    fn request_authority(&self) -> Option<&str>;
+
     /// Every value for `name`, as raw bytes, preserving duplicates and their
     /// insertion order for that requested name.
     fn header_all_bytes(&self, name: &str) -> impl Iterator<Item = &[u8]>;
@@ -61,6 +67,14 @@ impl<T: PluginSession + ?Sized> PluginSessionHeaderExt for T {
         self.request_header_map()
             .get(name)
             .and_then(|value| value.to_str().ok())
+    }
+
+    #[inline]
+    fn request_authority(&self) -> Option<&str> {
+        match self.request_header_map().get(http::header::HOST) {
+            Some(host) => host.to_str().ok(),
+            None => self.request_uri_authority().map(http::uri::Authority::as_str),
+        }
     }
 
     #[inline]

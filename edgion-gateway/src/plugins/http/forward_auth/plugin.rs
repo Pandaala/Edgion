@@ -106,7 +106,7 @@ impl ForwardAuth {
     /// The shared outbound engine inserts these after ordinary configured headers.
     fn context_headers(session: &dyn PluginSession) -> [(&'static str, &str); 4] {
         [
-            ("X-Forwarded-Host", session.header_str("host").unwrap_or_default()),
+            ("X-Forwarded-Host", session.request_authority().unwrap_or_default()),
             ("X-Forwarded-Uri", session.get_path()),
             ("X-Forwarded-Method", session.get_method()),
             ("X-Forwarded-Query", session.request_query().unwrap_or_default()),
