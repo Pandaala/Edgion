@@ -142,11 +142,12 @@ targets with `visibility: Cluster` are allowed without a grant. Only cross-names
 `visibility: Namespace` targets require the exact grant above. Disabling Controller reference
 validation allows all three cases.
 
-A missing or mismatched group, kind, namespace, target kind, or optional target name denies the
-reference. The Gateway reports `ResolvedRefs=False/RefNotPermitted`; the selected listener reports
-`ResolvedRefs=False/InvalidProxyProtocolRef`; `Programmed` remains false. The Controller still
-syncs an explicit Invalid transport state. The Gateway skips the affected listeners at startup
-or rejects new connections on them when a grant is withdrawn at runtime.
+With reference validation enabled in this example, an existing target with no matching grant
+causes both the Gateway and the selected listener to report `ResolvedRefs=False/RefNotPermitted`.
+If the target is missing, both report `ResolvedRefs=False/InvalidProxyProtocolRef`. In both
+cases, `Programmed` remains false. The Controller still syncs an explicit `Invalid` state.
+The Gateway skips the affected listeners at startup or rejects new connections on them when a
+grant is withdrawn at runtime.
 
 ## Field reference
 

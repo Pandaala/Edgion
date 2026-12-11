@@ -138,10 +138,10 @@ spec:
 `visibility: Cluster` 的目标无需 grant；只有跨 namespace 且
 `visibility: Namespace` 时需要上述精确 grant。关闭 Controller 引用校验时，三种情况均允许。
 
-group、kind、source namespace、target kind 或可选 target name 任一不匹配都会拒绝引用。
-Gateway 条件为 `ResolvedRefs=False/RefNotPermitted`，被选 listener 为
-`ResolvedRefs=False/InvalidProxyProtocolRef`，`Programmed` 保持 false。Controller 仍会同步显式
-Invalid transport state，Gateway 在启动时跳过受影响的监听器，运行中撤销授权则会让这些监听器拒绝新连接。
+在此示例中，开启引用校验后，如果目标存在且没有匹配的 ReferenceGrant，Gateway 和所选监听器均报告
+`ResolvedRefs=False/RefNotPermitted`。如果目标不存在，两者均报告
+`ResolvedRefs=False/InvalidProxyProtocolRef`。两种情况下 `Programmed` 均为 false。Controller 仍会同步显式的
+`Invalid` 状态。Gateway 在启动时跳过受影响的监听器，运行中撤销授权则会让这些监听器拒绝新连接。
 
 ## 字段参考
 

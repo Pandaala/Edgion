@@ -31,5 +31,6 @@ before applying a decision to current code.
 
 - [EdgionBackend partial pools keep ResolvedRefs false](regression-guards/ai-backend-partial-pool-keeps-resolvedrefs-false.md)
 - [Gateway backend client certificate drives Gateway ResolvedRefs](regression-guards/gateway-backend-client-certificate-resolved-refs.md)
+- [Inbound PROXY trust reference status reasons](regression-guards/inbound-proxy-trust-reference-status-reasons.md)
 
 - [Native status sidecar cleanup](regression-guards/native-status-sidecar-cleanup.md)
