@@ -9,7 +9,7 @@ use edgion_resources::resources::edgion_plugins::plugin_configs::dsl::{
     DslConfig, DSL_DEFAULT_HTTP_MAX_REQUEST_BODY_BYTES, DSL_DEFAULT_HTTP_MAX_RESPONSE_BODY_BYTES,
     DSL_DEFAULT_HTTP_MAX_TIMEOUT_MS, DSL_DEFAULT_MAX_BODY_SCAN_PASSES,
 };
-use edgion_resources::resources::edgion_plugins::RateLimitAlgorithm;
+use edgion_resources::resources::edgion_plugins::RateLimitPolicy;
 use std::time::Duration;
 
 use crate::link_sys::http_client::{build_outbound_client, OutboundClientConfig, OutboundRedirect};
@@ -63,8 +63,7 @@ pub struct DslRateLimits {
 pub(super) struct ResolvedRateLimitPolicy {
     pub link: String,
     pub prefix: String,
-    pub algorithm: RateLimitAlgorithm,
-    pub rate: u64,
+    pub limit: RateLimitPolicy,
     pub window_ms: i64,
     pub timeout: Duration,
 }
@@ -78,7 +77,7 @@ impl DslRateLimits {
         for policy in &config.rate_limit_policies {
             let window_ms = policy.validate()?;
             // Length-delimit operator identity; numeric parameters select a fresh
-            // generation on reload. No raw client key is truncated or hashed.
+            // generation on reload. The shared core hashes the client identity.
             let prefix = format!(
                 "edgion:dsl:rl:{}:{}:{}:{}:{}:{}:",
                 policy.namespace.len(),
@@ -93,8 +92,12 @@ impl DslRateLimits {
                 ResolvedRateLimitPolicy {
                     link: policy.link.clone(),
                     prefix,
-                    algorithm: policy.algorithm.clone(),
-                    rate: policy.rate,
+                    limit: RateLimitPolicy {
+                        algorithm: policy.algorithm.clone(),
+                        rate: policy.rate,
+                        interval: String::new(),
+                        interval_duration: Some(Duration::from_millis(window_ms as u64)),
+                    },
                     window_ms,
                     timeout: Duration::from_millis(policy.timeout_ms),
                 },

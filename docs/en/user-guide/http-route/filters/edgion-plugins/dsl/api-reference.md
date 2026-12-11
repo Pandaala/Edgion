@@ -1862,7 +1862,10 @@ if r["value"] > 100 {
 
 **Signature**: `redis.rate_limit(link, policy, key, cost)` → `Map { ok, value, error }`
 
-Atomically evaluates one named Redis rate-limit policy. Configure a Redis LinkSys
+Atomically evaluates one named rate-limit policy using the Redis server clock.
+The resolved business key is hashed before it becomes part of the Redis key. See
+the [Redis rate-limit upgrade notes](../rate-limit-redis.md#key-configuration)
+for counter and ACL changes. Configure a Redis LinkSys
 resource named `default/cache`, then attach this EdgionPlugins resource to your
 HTTPRoute using ExtensionRef:
 

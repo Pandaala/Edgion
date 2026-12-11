@@ -15,9 +15,10 @@ rejected. Controller validation and Gateway construction share Resources checks:
 names and a valid responseQuota. Ordinary multiple quotas require an explicit
 nonzero timeout. Failure defaults remain ordinary Allow and GraphQL Deny.
 
-Resources owns schema, HTTP preparation owns session key access, and the existing
-protocol-independent RedisRateLimiter owns unchanged Lua algorithms. LinkSys is
-the only client provider. Stream and AI consumers retain their own orchestration.
+Resources owns schema, HTTP preparation owns session key access, and the
+protocol-independent RedisRateLimiter owns Lua admission. HTTP, GraphQL, Stream,
+and DSL use the same request-quota script. LinkSys supplies the Redis client.
+AI token accounting uses its own operations in the shared executor.
 
 Key semantics remain omitted remoteIp, explicit-empty global and partial-missing
 positional composites. Key-miss Allow skips only its quota. Prepare identities
@@ -26,15 +27,19 @@ oversized backing allocations; SmallVec inline1 avoids an orchestration heap
 allocation for a single quota. Retained key payload is at most16*maxKeyLen.
 
 Cold prefixes include resource/entry identity and an unambiguous named quota
-segment. Names survive reordering; renaming creates new counters. Existing
-policy-index and key-truncation semantics remain. Do not claim arbitrary-length
-injectivity, cross-entry sharing or config-digest namespace isolation.
+segment. Names survive reordering; renaming creates new counters. The Redis
+key preserves that prefix and hashes the length-delimited scope and truncated
+identity. Within the stored bucket, policy index and algorithm identify records.
+Each fixed-window position retains up to four live interval variants so old
+and new Gateway snapshots can alternate without evicting charged counters.
+An unfamiliar fifth interval denies admission until a live variant expires.
+Previous-format counters age out under their original TTL during the key change.
 
 ## Results, timeout and debit boundaries
 
 Resolve one client Arc and sequentially check active quotas under one deadline.
-Each quota retains existing all-policy core evaluation and within-quota result
-merge. Stop at first denial or dependency error. Intermediate checks must not
+Each quota gets one script call on a warm script cache, with the existing
+within-quota result merge. Stop at first denial or dependency error. Intermediate checks must not
 queue HTTP headers or write a response. Render once outside the timed data-only
 future; release prepared keys before response awaits. The missing/unhealthy-client
 early branch also drops prepared jobs before entering its failure policy. Keys
@@ -47,19 +52,42 @@ only the denied quota's aggregate result. Never mix units across independent
 quotas. Dependency failure emits no partial-success quota headers; existing
 failure policy owns the outcome.
 
-Individual Lua counters are atomic; multiple counters are not transactional.
-Later rejection/failure retains earlier debits and timeout can leave uncertain
-committed work. Do not retry/refund uncertain debits. Exact NOSCRIPT fallback and
-single-key Cluster-compatible scripts remain unchanged.
+## Atomic admission within a quota
+
+`gw-plug3-03` exposed partial charges when the shared core executed and committed
+each policy independently. A shorter window could reject while a longer sibling
+window still spent the request's cost. A Gateway-provided timestamp also gave
+replicas different window and refill calculations.
+
+The shared `request_quota.lua` reads Redis TIME once, evaluates all policies,
+and uses one SET with expiry to apply all charges. A denial spends no units
+in that quota. Existing token buckets can record earned refill on denial.
+Policy records have independent logical expirations, and the Redis key retains
+live records through the greatest remaining expiry, bounded by twice the maximum
+window. The one-key script is compatible with Redis Cluster routing. Test-only
+clock injection uses the same script and state format.
+
+A later independent quota can reject after an earlier quota has committed.
+Timeout can leave an uncertain committed debit. The executor only falls back on
+exact NOSCRIPT, and uncertain outcomes have no automatic debit retry or refund.
 
 ## Evidence and re-evaluation
 
 Coverage includes Resources validation, Gateway preparation/memory tests, the
 shared live suite's tenant/user checks and counter reorder, and GraphQL root
-units/static/dynamic scenarios. These historical coverage notes do not establish
-fresh merged-tree verification. Re-review changed missing-source semantics, ownership across awaits,
-response selection, defaults, namespaces, parallelism, client generation pinning,
-Lua changes or transaction promises.
+units/static/dynamic scenarios. These are historical coverage notes.
+
+The `gw-plug3-03` fix passed 36 focused unit tests and seven integration tests on
+isolated Redis 7.4.11. `redis_script_lifecycle` exercised concurrent weighted
+admission, both policy orders, all three algorithms, independent expiry, rolling
+fixed intervals, clock rollback, malformed state, and one TIME and SET for warm
+admission. The Gateway integration test also checked cross-quota dependency
+failure, timeout and response selection. A single-node Cluster smoke test checked
+the Lua operation and scoped ACL commands. It did not exercise multi-node failover.
+
+Re-review changed missing-source semantics, ownership across awaits, response
+selection, defaults, namespaces, parallelism, client generation pinning, Lua
+changes or transaction promises.
 
 - [Current configuration contract](../../../../docs/en/user-guide/http-route/filters/edgion-plugins/rate-limit-redis.md)
 - [Resources schema](../../../../edgion-resources/src/resources/edgion_plugins/plugin_configs/rate_limit_redis.rs)

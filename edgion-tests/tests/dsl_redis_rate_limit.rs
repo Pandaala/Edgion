@@ -323,10 +323,13 @@ impl Fixture {
     async fn publish(&self, previous: Option<&Arc<RedisLinkClient>>, pool_size: usize) -> Result<Arc<RedisLinkClient>> {
         let mut config = json!({"endpoints": [self.endpoint], "db": 0,
             "pool": {"size": pool_size},
-            "timeout": {"connect": 3000, "read": 2000, "write": 2000}});
+            "timeout": {"connect": "3s", "command": "2s"}});
         if let Some(password) = &self.password {
             config["auth"] = json!({"secretRef": {"name": "isolated-redis"},
-                "secret": {"data": {"password": base64::engine::general_purpose::STANDARD.encode(password)}}});
+            "secret": {
+                "metadata": {"name": "isolated-redis", "namespace": self.namespace},
+                "data": {"password": base64::engine::general_purpose::STANDARD.encode(password)}
+            }});
         }
         let link: LinkSys = serde_json::from_value(json!({"apiVersion": "edgion.io/v1", "kind": "LinkSys",
             "metadata": {"namespace": self.namespace, "name": "cache"},
@@ -430,9 +433,12 @@ async fn scenarios(fixture: &Fixture) -> Result<()> {
     let loads = fixture.calls("script|load")?;
 
     for (generation, algorithm) in ["FixedWindow", "SlidingWindow", "TokenBucket"].into_iter().enumerate() {
-        // Real wall time belongs to the builtin. Keep these balance assertions
-        // away from a window rollover rather than assuming a frozen test clock.
-        let remaining_ms = 600_000 - chrono::Utc::now().timestamp_millis().rem_euclid(600_000);
+        // Use the same clock as the builtin when avoiding a window rollover.
+        let time = fixture.admin(&["TIME"])?;
+        let mut fields = time.lines();
+        let seconds = fields.next().context("missing Redis seconds")?.parse::<i64>()?;
+        let micros = fields.next().context("missing Redis microseconds")?.parse::<i64>()?;
+        let remaining_ms = 600_000 - (seconds * 1000 + micros / 1000).rem_euclid(600_000);
         if remaining_ms < 30_000 {
             tokio::time::sleep(Duration::from_millis(remaining_ms as u64 + 1)).await;
         }
@@ -498,12 +504,13 @@ async fn scenarios(fixture: &Fixture) -> Result<()> {
     assert_eq!(fixture.calls("eval")?, eval);
     assert_eq!(fixture.calls("evalsha")?, sha);
 
-    // Discover the concrete key by its unique business key, then corrupt its
-    // Redis type. Assertions drive the DSL adapter, not the shared limiter API.
-    let runtime = fixture.runtime("TokenBucket", 30, namespace, 2000)?;
+    // Discover the concrete key by its unique namespace, then corrupt its
+    // Redis payload. Assertions drive the DSL adapter through LinkSys.
+    let corrupt_namespace = format!("{namespace}-corrupt");
+    let runtime = fixture.runtime("TokenBucket", 30, &corrupt_namespace, 2000)?;
     let key = uuid::Uuid::new_v4().simple().to_string();
     decision(&invoke(&runtime, &args(&key, 3)).await?, true, 30);
-    let keys = fixture.admin(&["KEYS", &format!("edgion:dsl:rl:*{key}*")])?;
+    let keys = fixture.admin(&["KEYS", &format!("edgion:dsl:rl:*:{corrupt_namespace}:*")])?;
     ensure!(keys.lines().count() == 1, "expected one unique token bucket key");
     assert_eq!(
         fixture.admin(&["SET", &keys, "NOSCRIPT is only data", "PX", "600000"])?,
@@ -540,6 +547,7 @@ async fn scenarios(fixture: &Fixture) -> Result<()> {
 #[tokio::test]
 #[ignore = "requires exclusive Redis, redis-cli and EDGION_TEST_REDIS_ISOLATED=1"]
 async fn dsl_rate_limit_preserves_atomicity_errors_and_reload_contracts() -> Result<()> {
+    edgion_common::test_mode::init_integration_testing_mode(true);
     let fixture = Fixture::from_env()?;
     let outcome = AssertUnwindSafe(scenarios(&fixture)).catch_unwind().await;
     let cleanup = fixture.cleanup().await;

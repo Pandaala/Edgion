@@ -12,8 +12,8 @@ knowledge_type: regression-guards
 Each descriptor pairs the exact Lua source with its Redis SHA1 identifier. The
 constructor forces local initialization; operations do not preload remote scripts.
 
-All five script families use the same executor: HTTP and Stream rate limiting,
-cumulative AI quota, and credential reservation. Each operation tries `EVALSHA`
+The request quota, cumulative AI quota, and credential reservation scripts
+share one executor. Each operation tries `EVALSHA`
 and falls back once to `EVAL` only when redis-rs reports the typed server code `NOSCRIPT`. A timeout, disconnect,
 authorization error, or arbitrary message containing that word is not permission
 to replay a potentially completed operation.
@@ -53,7 +53,8 @@ from the committed evidence and are not a correctness premise for this guard.
 - There is no added application retry after uncertain execution. redis-rs's existing
   transport behavior is unchanged.
 - Script SHA1 is Redis's content identifier, not a cryptographic security claim.
-- Single-policy Lua atomicity does not make several policies one transaction.
+- The [request-quota script](redis-named-quotas.md#atomic-admission-within-a-quota)
+  admits all policies of one quota together. Independent quotas execute separately.
 - This optimization did not fix D0100's local token-bucket race or HTTP CMS
   concurrency. The local race was subsequently corrected independently; see the
   [local admission guard](local-connection-admission-transitions.md).
@@ -62,7 +63,8 @@ from the committed evidence and are not a correctness premise for this guard.
 
 ## Verification and re-evaluation
 
-Verified on 2026-09-09:
+Historical verification on 2026-09-09, before request-rate admission was
+consolidated into one script:
 
 - `cargo test -p edgion-gateway --lib rate_limit --locked`: 67 passed, including
   24 shared-core tests. Colocated coverage checks source/SHA pairing, descriptor

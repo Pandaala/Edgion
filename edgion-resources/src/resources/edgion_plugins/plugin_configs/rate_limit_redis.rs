@@ -17,7 +17,7 @@
 
 use crate::common::KeyGet;
 use crate::duration::parse_duration;
-use crate::redis_rate_limit::{validate_rate_limit_units, validate_rate_limit_window};
+use crate::redis_rate_limit::{validate_rate_limit_units, validate_rate_limit_window, MAX_POLICIES_PER_QUOTA};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -35,32 +35,18 @@ pub enum RateLimitAlgorithm {
     ///
     /// Uses weighted average of current + previous fixed window.
     /// Prevents boundary burst.
-    /// Redis: 1 HASH key per policy (stores cur, prev, cur_ts fields).
     #[default]
     SlidingWindow,
 
     /// Fixed window — simplest, but has boundary burst issue.
     ///
     /// Resets counter at each window boundary.
-    /// Redis: 1 STRING key per policy per window.
     FixedWindow,
 
     /// Token bucket — allows controlled bursts up to bucket capacity.
     ///
     /// `rate` = refill rate per interval. Bucket capacity = rate.
-    /// Redis: 1 HASH key per policy (tokens + timestamp fields).
     TokenBucket,
-}
-
-impl RateLimitAlgorithm {
-    /// Short identifier for Redis key prefix.
-    pub fn key_prefix(&self) -> &'static str {
-        match self {
-            RateLimitAlgorithm::SlidingWindow => "sw",
-            RateLimitAlgorithm::FixedWindow => "fw",
-            RateLimitAlgorithm::TokenBucket => "tb",
-        }
-    }
 }
 
 // ========== On Redis Failure ==========
@@ -179,8 +165,10 @@ pub fn validate_quotas(quotas: &[RateLimitQuota], response: Option<&str>) -> Opt
         if quota.policies.is_empty() {
             return Some("At least one rate limit policy is required".into());
         }
-        if quota.policies.len() > 10 {
-            return Some("Too many policies: max 10 allowed per quota".into());
+        if quota.policies.len() > MAX_POLICIES_PER_QUOTA {
+            return Some(format!(
+                "Too many policies: max {MAX_POLICIES_PER_QUOTA} allowed per quota"
+            ));
         }
         policy_count += quota.policies.len();
         for (i, policy) in quota.policies.iter().enumerate() {

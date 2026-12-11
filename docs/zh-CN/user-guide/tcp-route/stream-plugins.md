@@ -346,6 +346,9 @@ spec:
 
 下方组合示例使用本地 `perListener` 保护与 Redis `perSourceIp` 限额。Redis 连接限流按需启用，应根据预期新连接或 UDP 会话准入速率与依赖延迟评估容量。HTTP 业务配额优先使用请求级限流：长连接或多路复用连接的数量不能代表请求数量。
 
+Redis 共享限额使用 Redis 服务器时间。计数器重置和 Redis ACL 命令见
+[Redis 限流升级说明](../http-route/filters/edgion-plugins/rate-limit-redis.md#key-配置)。
+
 ### 为什么 `redisTimeout` 被硬上限封顶为 1s
 
 挂载到 Gateway 监听器时，每个 Pingora accept 任务在等待过滤器期间持有一个已接受的 socket。Pingora 默认每个监听 FD 只有一个 accept 任务，等待 Redis 时后续连接会在内核 backlog 中排队。这限制了每个 accept 任务中正在过滤的 socket 数量，但可能降低新连接接入吞吐。增加 Redis 连接池容量或进程 FD 上限不能消除这种串行等待；它不会直接阻塞已经建立的连接。

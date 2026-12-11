@@ -9,23 +9,22 @@
 //! ```
 //!
 //! `EDGION_TEST_REDIS_ENDPOINT` and `EDGION_TEST_REDIS_PASSWORD` may override
-//! the fixture defaults. Every scenario uses a unique hash-tagged key and
+//! the fixture defaults. Every scenario uses a unique bucket and
 //! removes only that key during cleanup.
 
-use std::{collections::HashMap, panic::AssertUnwindSafe};
+use std::{panic::AssertUnwindSafe, time::Duration};
 
 use anyhow::{Context, Result};
 use edgion_gateway::link_sys::credential::CredentialState;
 use edgion_gateway::link_sys::providers::redis::RedisLinkClient;
-use edgion_gateway::plugins::common::redis_rate_limiter::{build_redis_key, RateLimitResult, RedisRateLimiter};
+use edgion_gateway::plugins::common::redis_rate_limiter::{build_request_quota_key, RateLimitResult, RedisRateLimiter};
 use edgion_resources::credentials::materials::BasicAuthMaterial;
 use edgion_resources::resources::common::{SecretObjectReference, SecretSlot};
-use edgion_resources::resources::edgion_plugins::RateLimitAlgorithm;
+use edgion_resources::resources::edgion_plugins::{RateLimitAlgorithm, RateLimitPolicy};
 use edgion_resources::resources::link_sys::redis::{RedisAuth, RedisClientConfig, RedisPool, RedisTimeout};
 use futures::FutureExt;
 
 const KEY_PREFIX: &str = "edgion:test:rl:fractional:";
-const POLICY_IDX: usize = 0;
 const RATE: u64 = 3;
 const WINDOW_MS: i64 = 1_000;
 const BASE_MS: i64 = 1_700_000_000_000;
@@ -65,7 +64,7 @@ fn redis_config() -> (RedisClientConfig, CredentialState<BasicAuthMaterial>) {
 }
 
 fn redis_key(limit_key: &str) -> String {
-    build_redis_key(KEY_PREFIX, "tb", POLICY_IDX, limit_key, "")
+    build_request_quota_key(KEY_PREFIX, limit_key)
 }
 
 async fn attempt(
@@ -75,43 +74,20 @@ async fn attempt(
     now_ms: i64,
     cost: u32,
 ) -> Result<RateLimitResult> {
-    core.eval_policy(
+    core.check_at_for_test(
         client,
-        &RateLimitAlgorithm::TokenBucket,
+        &[RateLimitPolicy {
+            rate: RATE,
+            algorithm: RateLimitAlgorithm::TokenBucket,
+            interval: String::new(),
+            interval_duration: Some(Duration::from_millis(WINDOW_MS as u64)),
+        }],
         KEY_PREFIX,
-        POLICY_IDX,
-        limit_key,
-        RATE,
-        WINDOW_MS,
-        now_ms,
         cost,
+        limit_key,
+        now_ms,
     )
     .await
-}
-
-async fn seed_state(
-    client: &RedisLinkClient,
-    key: &str,
-    tokens: u64,
-    timestamp: i64,
-    remainder: Option<u64>,
-) -> Result<()> {
-    client.hset(key, "tokens", &tokens.to_string()).await?;
-    client.hset(key, "ts", &timestamp.to_string()).await?;
-    if let Some(remainder) = remainder {
-        client.hset(key, "refill_remainder", &remainder.to_string()).await?;
-    }
-    Ok(())
-}
-
-async fn state(client: &RedisLinkClient, key: &str) -> Result<HashMap<String, String>> {
-    client.hgetall(key).await.context("read persisted token-bucket state")
-}
-
-fn assert_state(state: &HashMap<String, String>, tokens: u64, timestamp: i64, remainder: u64) {
-    assert_eq!(state.get("tokens"), Some(&tokens.to_string()));
-    assert_eq!(state.get("ts"), Some(&timestamp.to_string()));
-    assert_eq!(state.get("refill_remainder"), Some(&remainder.to_string()));
 }
 
 async fn fractional_cadence(core: &RedisRateLimiter, client: &RedisLinkClient, limit_key: &str) -> Result<()> {
@@ -126,7 +102,6 @@ async fn fractional_cadence(core: &RedisRateLimiter, client: &RedisLinkClient, l
         (denied.allowed, denied.current, denied.remaining, denied.retry_ms),
         (false, 1, 0, 167)
     );
-    assert_state(&state(client, &redis_key(limit_key)).await?, 1, BASE_MS + 500, 500);
 
     for (offset, expected_balance) in [(1_000, 1), (1_500, 0), (2_000, 0)] {
         let allowed = attempt(core, client, limit_key, BASE_MS + offset, 2).await?;
@@ -136,7 +111,6 @@ async fn fractional_cadence(core: &RedisRateLimiter, client: &RedisLinkClient, l
         );
     }
 
-    assert_state(&state(client, &redis_key(limit_key)).await?, 0, BASE_MS + 2_000, 0);
     let ttl = client.ttl(&redis_key(limit_key)).await?;
     assert!(
         (1..=2).contains(&ttl),
@@ -145,27 +119,15 @@ async fn fractional_cadence(core: &RedisRateLimiter, client: &RedisLinkClient, l
     Ok(())
 }
 
-async fn legacy_state_migration(core: &RedisRateLimiter, client: &RedisLinkClient, limit_key: &str) -> Result<()> {
-    let key = redis_key(limit_key);
-    seed_state(client, &key, 1, BASE_MS, None).await?;
-    let allowed = attempt(core, client, limit_key, BASE_MS + 500, 2).await?;
-    assert_eq!(
-        (allowed.allowed, allowed.current, allowed.remaining, allowed.retry_ms),
-        (true, 0, 0, 0)
-    );
-    assert_state(&state(client, &key).await?, 0, BASE_MS + 500, 500);
-    Ok(())
-}
-
 async fn saturation_clears_credit(core: &RedisRateLimiter, client: &RedisLinkClient, limit_key: &str) -> Result<()> {
-    let key = redis_key(limit_key);
-    seed_state(client, &key, 2, BASE_MS, Some(500)).await?;
+    assert_eq!(attempt(core, client, limit_key, BASE_MS, 1).await?.remaining, 2);
     let allowed = attempt(core, client, limit_key, BASE_MS + 500, 1).await?;
     assert_eq!(
         (allowed.allowed, allowed.current, allowed.remaining, allowed.retry_ms),
         (true, 2, 2, 0)
     );
-    assert_state(&state(client, &key).await?, 2, BASE_MS + 500, 0);
+    let denied = attempt(core, client, limit_key, BASE_MS + 667, 3).await?;
+    assert_eq!((denied.allowed, denied.current, denied.retry_ms), (false, 2, 167));
     Ok(())
 }
 
@@ -174,39 +136,25 @@ async fn clock_rollback_preserves_refill_state(
     client: &RedisLinkClient,
     limit_key: &str,
 ) -> Result<()> {
-    let key = redis_key(limit_key);
-    seed_state(client, &key, 2, BASE_MS + 1_000, Some(500)).await?;
-    let allowed = attempt(core, client, limit_key, BASE_MS + 500, 1).await?;
+    assert_eq!(attempt(core, client, limit_key, BASE_MS, 2).await?.remaining, 1);
+    assert_eq!(attempt(core, client, limit_key, BASE_MS + 500, 1).await?.remaining, 1);
+    let allowed = attempt(core, client, limit_key, BASE_MS + 250, 1).await?;
     assert_eq!(
         (allowed.allowed, allowed.current, allowed.remaining, allowed.retry_ms),
-        (true, 1, 1, 0)
+        (true, 0, 0, 0)
     );
-    assert_state(&state(client, &key).await?, 1, BASE_MS + 1_000, 500);
-    Ok(())
-}
-
-async fn retry_uses_fractional_credit(
-    core: &RedisRateLimiter,
-    client: &RedisLinkClient,
-    limit_key: &str,
-) -> Result<()> {
-    let key = redis_key(limit_key);
-    seed_state(client, &key, 0, BASE_MS, Some(500)).await?;
-    let denied = attempt(core, client, limit_key, BASE_MS, 1).await?;
+    let denied = attempt(core, client, limit_key, BASE_MS + 500, 1).await?;
     assert_eq!(
         (denied.allowed, denied.current, denied.remaining, denied.retry_ms),
         (false, 0, 0, 167)
     );
-    assert_state(&state(client, &key).await?, 0, BASE_MS, 500);
     Ok(())
 }
 
 async fn run_scenarios(core: &RedisRateLimiter, client: &RedisLinkClient, limit_keys: &[String]) -> Result<()> {
     fractional_cadence(core, client, &limit_keys[0]).await?;
-    legacy_state_migration(core, client, &limit_keys[1]).await?;
-    saturation_clears_credit(core, client, &limit_keys[2]).await?;
-    clock_rollback_preserves_refill_state(core, client, &limit_keys[3]).await?;
-    retry_uses_fractional_credit(core, client, &limit_keys[4]).await
+    saturation_clears_credit(core, client, &limit_keys[1]).await?;
+    clock_rollback_preserves_refill_state(core, client, &limit_keys[2]).await
 }
 
 #[tokio::test]
@@ -215,11 +163,11 @@ async fn token_bucket_preserves_fractional_refill_state() -> Result<()> {
     let (config, auth) = redis_config();
     let client = RedisLinkClient::from_test_config("integration/token-bucket-fractional-refill", &config, &auth)?;
     client
-        .init()
+        .init_for_test()
         .await
         .context("connect to the integration Redis fixture")?;
     let core = RedisRateLimiter::new();
-    let limit_keys = (0..5)
+    let limit_keys = (0..3)
         .map(|_| format!("{{{}}}", uuid::Uuid::new_v4().simple()))
         .collect::<Vec<_>>();
 

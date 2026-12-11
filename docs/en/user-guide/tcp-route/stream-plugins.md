@@ -382,6 +382,8 @@ The combined example below uses local `perListener` protection plus Redis
 `perSourceIp` limits. Redis connection limiting remains an opt-in capability;
 size it against the expected new-connection or UDP session-admission rate and
 dependency latency.
+The [Redis rate-limit upgrade notes](../http-route/filters/edgion-plugins/rate-limit-redis.md#key-configuration)
+describe the shared server clock, counter reset, and Redis ACL commands.
 For HTTP business quotas, prefer request-level limits: connection counts do
 not represent request counts on persistent or multiplexed connections.
 

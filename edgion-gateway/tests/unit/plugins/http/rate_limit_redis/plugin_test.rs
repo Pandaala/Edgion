@@ -1,5 +1,5 @@
 use super::*;
-use crate::plugins::common::redis_rate_limiter::{build_redis_key, truncate_limit_key, RateLimitResult};
+use crate::plugins::common::redis_rate_limiter::{truncate_limit_key, RateLimitResult};
 use edgion_resources::common::KeyGet;
 use edgion_resources::resources::edgion_plugins::OnKeyMiss;
 use mockall::Sequence;
@@ -19,12 +19,6 @@ fn test_truncate_limit_key_utf8_boundary() {
 fn test_truncate_limit_key_over() {
     let key = "a".repeat(5000);
     assert_eq!(truncate_limit_key(&key, 4096).len(), 4096);
-}
-
-#[test]
-fn test_build_redis_key_sliding_window() {
-    let key = build_redis_key("edgion:rl:", "sw", 0, "192.168.1.1", "");
-    assert_eq!(key, "edgion:rl:sw:0:192.168.1.1");
 }
 
 #[test]

@@ -19,21 +19,19 @@
 //! the fixture defaults.
 
 use std::panic::AssertUnwindSafe;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use edgion_gateway::link_sys::credential::CredentialState;
 use edgion_gateway::link_sys::providers::redis::RedisLinkClient;
-use edgion_gateway::plugins::common::redis_rate_limiter::{build_redis_key, RateLimitResult, RedisRateLimiter};
+use edgion_gateway::plugins::common::redis_rate_limiter::{build_request_quota_key, RateLimitResult, RedisRateLimiter};
 use edgion_resources::credentials::materials::BasicAuthMaterial;
 use edgion_resources::resources::common::{SecretObjectReference, SecretSlot};
-use edgion_resources::resources::edgion_plugins::RateLimitAlgorithm;
+use edgion_resources::resources::edgion_plugins::{RateLimitAlgorithm, RateLimitPolicy};
 use edgion_resources::resources::link_sys::redis::{RedisAuth, RedisClientConfig, RedisPool, RedisTimeout};
 use futures::FutureExt;
 
-/// Key layout: `{KEY_PREFIX}tb:{POLICY_IDX}:{limit_key}`. The limit key carries
-/// the cluster hash tag so every attempt of one run lands on the same slot.
 const KEY_PREFIX: &str = "edgion:test:rl:";
-const POLICY_IDX: usize = 0;
 
 /// Bucket capacity and refill rate per `WINDOW_MS`, i.e. one token per second.
 const RATE: u64 = 3;
@@ -87,16 +85,18 @@ async fn attempt(
     limit_key: &str,
     now_ms: i64,
 ) -> Result<RateLimitResult> {
-    core.eval_policy(
+    core.check_at_for_test(
         client,
-        &RateLimitAlgorithm::TokenBucket,
+        &[RateLimitPolicy {
+            rate: RATE,
+            algorithm: RateLimitAlgorithm::TokenBucket,
+            interval: String::new(),
+            interval_duration: Some(Duration::from_millis(WINDOW_MS as u64)),
+        }],
         KEY_PREFIX,
-        POLICY_IDX,
-        limit_key,
-        RATE,
-        WINDOW_MS,
-        now_ms,
         COST,
+        limit_key,
+        now_ms,
     )
     .await
 }
@@ -165,7 +165,7 @@ async fn token_bucket_accumulates_partial_refills_across_denials() -> Result<()>
         .catch_unwind()
         .await;
 
-    let key = build_redis_key(KEY_PREFIX, "tb", POLICY_IDX, &limit_key, "");
+    let key = build_request_quota_key(KEY_PREFIX, &limit_key);
     let cleanup = client.del(&[key.as_str()]).await;
     let shutdown = client.shutdown().await;
     // Resume before propagating any cleanup error, so a failed assertion is

@@ -11,18 +11,15 @@ pub mod scripts;
 
 use crate::link_sys::providers::redis::RedisLinkClient;
 use edgion_resources::redis_rate_limit::{
-    validate_rate_limit_call, validate_rate_limit_policy, validate_rate_limit_units,
+    validate_rate_limit_cost, validate_rate_limit_policy, validate_rate_limit_units, MAX_POLICIES_PER_QUOTA,
 };
 use edgion_resources::resources::edgion_plugins::{RateLimitAlgorithm, RateLimitPolicy};
-use scripts::{
-    CREDENTIAL_RESERVATION_SCRIPT, CUMULATIVE_QUOTA_SCRIPT, FIXED_WINDOW_SCRIPT, SLIDING_WINDOW_SCRIPT,
-    TOKEN_BUCKET_SCRIPT,
-};
+use scripts::{CREDENTIAL_RESERVATION_SCRIPT, CUMULATIVE_QUOTA_SCRIPT, REQUEST_QUOTA_SCRIPT};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::fmt::Display;
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Largest integer represented exactly by the Redis Lua 5.1 number type.
 pub use edgion_resources::redis_rate_limit::MAX_SAFE_LUA_INTEGER;
@@ -363,33 +360,28 @@ pub struct RateLimitResult {
     pub retry_ms: i64,
 }
 
-fn validate_rate_limit_execution(rate: u64, window_ms: i64, now_ms: i64, cost: u32) -> anyhow::Result<()> {
-    let window_ms_u64 =
-        u64::try_from(window_ms).map_err(|_| anyhow::anyhow!("rate-limit interval milliseconds are invalid"))?;
-    let validated_window_ms = validate_rate_limit_policy(rate, Duration::from_millis(window_ms_u64))
-        .map_err(|error| anyhow::anyhow!("invalid rate-limit policy: {error}"))?;
-    if validated_window_ms != window_ms {
-        anyhow::bail!("rate-limit interval milliseconds are invalid");
+fn request_quota_args(policies: &[RateLimitPolicy], cost: u32, clock: i64) -> anyhow::Result<Vec<i64>> {
+    if !(1..=MAX_POLICIES_PER_QUOTA).contains(&policies.len()) {
+        anyhow::bail!("request quota requires 1..={MAX_POLICIES_PER_QUOTA} policies");
     }
-    validate_rate_limit_call(i64::from(cost), now_ms)
-        .map_err(|error| anyhow::anyhow!("invalid rate-limit call: {error}"))?;
-    Ok(())
-}
-
-fn validate_rate_limit_batch(policies: &[RateLimitPolicy], cost: u32, now_ms: i64) -> anyhow::Result<()> {
-    if policies.is_empty() {
-        anyhow::bail!("redis_rate_limiter: no policy after iteration — invariant violated");
-    }
-    validate_rate_limit_call(i64::from(cost), now_ms)
-        .map_err(|error| anyhow::anyhow!("invalid rate-limit call: {error}"))?;
+    validate_rate_limit_cost(i64::from(cost)).map_err(|error| anyhow::anyhow!("invalid rate-limit call: {error}"))?;
+    let mut args = Vec::with_capacity(2 + 3 * policies.len());
+    args.extend([i64::from(cost), clock]);
     for policy in policies {
         let interval = policy
             .interval_duration
             .ok_or_else(|| anyhow::anyhow!("rate-limit policy interval was not compiled"))?;
-        validate_rate_limit_policy(policy.rate, interval)
+        let window_ms = validate_rate_limit_policy(policy.rate, interval)
             .map_err(|error| anyhow::anyhow!("invalid rate-limit policy: {error}"))?;
+        let algorithm = match policy.algorithm {
+            RateLimitAlgorithm::SlidingWindow => 1,
+            RateLimitAlgorithm::FixedWindow => 2,
+            RateLimitAlgorithm::TokenBucket => 3,
+        };
+        // The validator bounds the rate to one million.
+        args.extend([algorithm, policy.rate as i64, window_ms]);
     }
-    Ok(())
+    Ok(args)
 }
 
 impl RateLimitResult {
@@ -453,25 +445,29 @@ impl RateLimitResult {
             }
         }
     }
-}
 
-/// Build a single Redis key: `{prefix}{algo}:{policy_idx}:{limit_key}[:{suffix}]`.
-pub fn build_redis_key(prefix: &str, algo: &str, policy_idx: usize, limit_key: &str, suffix: &str) -> String {
-    if suffix.is_empty() {
-        format!("{prefix}{algo}:{policy_idx}:{limit_key}")
-    } else {
-        build_redis_key_with_suffix(prefix, algo, policy_idx, limit_key, suffix)
+    fn from_quota_reply(values: &[i64], policies: &[RateLimitPolicy]) -> anyhow::Result<Self> {
+        let (replies, remainder) = values.as_chunks::<4>();
+        if !remainder.is_empty() || replies.len() != policies.len() {
+            anyhow::bail!("request quota script returned an invalid reply length");
+        }
+        let mut result = None;
+        for (reply, policy) in replies.iter().zip(policies) {
+            result = Some(Self::merge(result, Self::from_lua_result(reply, policy.rate)?));
+        }
+        result.ok_or_else(|| anyhow::anyhow!("request quota script returned no policy result"))
     }
 }
 
-fn build_redis_key_with_suffix(
-    prefix: &str,
-    algo: &str,
-    policy_idx: usize,
-    limit_key: &str,
-    suffix: impl Display,
-) -> String {
-    format!("{prefix}{algo}:{policy_idx}:{limit_key}:{suffix}")
+/// Keep the configured Redis prefix while hiding the resolved client identity.
+pub fn build_request_quota_key(prefix: &str, limit_key: &str) -> String {
+    let mut identity = Sha256::new();
+    identity.update((prefix.len() as u64).to_be_bytes());
+    identity.update(prefix.as_bytes());
+    identity.update(limit_key.as_bytes());
+    let mut buffer = [0u8; 64];
+    let digest = sha256_hex_into(identity.finalize().into(), &mut buffer);
+    format!("{prefix}quota-v2:{digest}")
 }
 
 /// Truncate the variable key segment on a UTF-8 boundary.
@@ -503,17 +499,13 @@ impl ScriptDescriptor {
 }
 
 struct ScriptDescriptors {
-    sliding_window: ScriptDescriptor,
-    fixed_window: ScriptDescriptor,
-    token_bucket: ScriptDescriptor,
+    request_quota: ScriptDescriptor,
     cumulative_quota: ScriptDescriptor,
     credential_reservation: ScriptDescriptor,
 }
 
 static SCRIPTS: LazyLock<ScriptDescriptors> = LazyLock::new(|| ScriptDescriptors {
-    sliding_window: ScriptDescriptor::new(SLIDING_WINDOW_SCRIPT),
-    fixed_window: ScriptDescriptor::new(FIXED_WINDOW_SCRIPT),
-    token_bucket: ScriptDescriptor::new(TOKEN_BUCKET_SCRIPT),
+    request_quota: ScriptDescriptor::new(REQUEST_QUOTA_SCRIPT),
     cumulative_quota: ScriptDescriptor::new(CUMULATIVE_QUOTA_SCRIPT),
     credential_reservation: ScriptDescriptor::new(CREDENTIAL_RESERVATION_SCRIPT),
 });
@@ -695,56 +687,8 @@ impl RedisRateLimiter {
         CredentialReservationResult::from_lua_result(&values, limits)
     }
 
-    /// Evaluate one policy against `limit_key` (already truncated). `now_ms` is
-    /// passed explicitly for testability.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn eval_policy(
-        &self,
-        client: &RedisLinkClient,
-        algorithm: &RateLimitAlgorithm,
-        key_prefix: &str,
-        policy_idx: usize,
-        limit_key: &str,
-        rate: u64,
-        window_ms: i64,
-        now_ms: i64,
-        cost: u32,
-    ) -> anyhow::Result<RateLimitResult> {
-        validate_rate_limit_execution(rate, window_ms, now_ms, cost)?;
-        // Validation bounds rate to 1,000,000 before the signed Redis argument cast.
-        let rate_arg = rate as i64;
-        let cost_arg = i64::from(cost);
-        match algorithm {
-            RateLimitAlgorithm::SlidingWindow => {
-                let key = build_redis_key(key_prefix, "sw", policy_idx, limit_key, "");
-                let args = script_args([rate_arg, window_ms, now_ms, cost_arg]);
-                let v = self
-                    .eval_script(client, &self.scripts.sliding_window, script_keys([key]), args)
-                    .await?;
-                RateLimitResult::from_lua_result(&v, rate)
-            }
-            RateLimitAlgorithm::FixedWindow => {
-                let window_id = now_ms / window_ms;
-                let key = build_redis_key_with_suffix(key_prefix, "fw", policy_idx, limit_key, window_id);
-                let args = script_args([rate_arg, window_ms, cost_arg]);
-                let v = self
-                    .eval_script(client, &self.scripts.fixed_window, script_keys([key]), args)
-                    .await?;
-                RateLimitResult::from_lua_result(&v, rate)
-            }
-            RateLimitAlgorithm::TokenBucket => {
-                let key = build_redis_key(key_prefix, "tb", policy_idx, limit_key, "");
-                let args = script_args([rate_arg, rate_arg, window_ms, now_ms, cost_arg]);
-                let v = self
-                    .eval_script(client, &self.scripts.token_bucket, script_keys([key]), args)
-                    .await?;
-                RateLimitResult::from_lua_result(&v, rate)
-            }
-        }
-    }
-
-    /// Multi-policy orchestration: truncate the key once, compute `now_ms`, run
-    /// every policy, return the most restrictive result.
+    /// Check every policy of one quota using the Redis server clock and charge
+    /// the request only when all policies admit it.
     pub async fn check(
         &self,
         client: &RedisLinkClient,
@@ -754,41 +698,47 @@ impl RedisRateLimiter {
         max_key_len: usize,
         limit_key: &str,
     ) -> anyhow::Result<RateLimitResult> {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        let now_ms = i64::try_from(now_ms).map_err(|_| anyhow::anyhow!("rate-limit timestamp overflow"))?;
-        validate_rate_limit_batch(policies, cost, now_ms)?;
+        let key = truncate_limit_key(limit_key, max_key_len);
+        self.check_with_clock(client, policies, key_prefix, cost, key, -1).await
+    }
+
+    #[cfg(feature = "test-util")]
+    pub async fn check_at_for_test(
+        &self,
+        client: &RedisLinkClient,
+        policies: &[RateLimitPolicy],
+        key_prefix: &str,
+        cost: u32,
+        limit_key: &str,
+        now_ms: i64,
+    ) -> anyhow::Result<RateLimitResult> {
+        use edgion_resources::redis_rate_limit::MAX_RATE_LIMIT_WINDOW_MS;
+
+        if !(0..=(MAX_SAFE_LUA_INTEGER - 2 * MAX_RATE_LIMIT_WINDOW_MS) as i64).contains(&now_ms) {
+            anyhow::bail!("invalid test quota timestamp");
+        }
+        self.check_with_clock(client, policies, key_prefix, cost, limit_key, now_ms)
+            .await
+    }
+
+    async fn check_with_clock(
+        &self,
+        client: &RedisLinkClient,
+        policies: &[RateLimitPolicy],
+        key_prefix: &str,
+        cost: u32,
+        limit_key: &str,
+        clock: i64,
+    ) -> anyhow::Result<RateLimitResult> {
+        let args = request_quota_args(policies, cost, clock)?;
         if !client.healthy() {
             anyhow::bail!("Redis client '{}' is not healthy", client.name());
         }
-        let safe_key = truncate_limit_key(limit_key, max_key_len);
-
-        let mut most_restrictive: Option<RateLimitResult> = None;
-        for (idx, policy) in policies.iter().enumerate() {
-            let interval = policy
-                .interval_duration
-                .ok_or_else(|| anyhow::anyhow!("rate-limit policy interval was not compiled"))?;
-            let window_ms = validate_rate_limit_policy(policy.rate, interval)
-                .map_err(|error| anyhow::anyhow!("invalid rate-limit policy: {error}"))?;
-            let result = self
-                .eval_policy(
-                    client,
-                    &policy.algorithm,
-                    key_prefix,
-                    idx,
-                    safe_key,
-                    policy.rate,
-                    window_ms,
-                    now_ms,
-                    cost,
-                )
-                .await?;
-            most_restrictive = Some(RateLimitResult::merge(most_restrictive, result));
-        }
-        most_restrictive
-            .ok_or_else(|| anyhow::anyhow!("redis_rate_limiter: no policy after iteration — invariant violated"))
+        let key = build_request_quota_key(key_prefix, limit_key);
+        let reply = self
+            .eval_script(client, &self.scripts.request_quota, script_keys([key]), args)
+            .await?;
+        RateLimitResult::from_quota_reply(&reply, policies)
     }
 }
 

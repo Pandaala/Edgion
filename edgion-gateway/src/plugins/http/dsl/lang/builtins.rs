@@ -4,7 +4,7 @@
 //! Each builtin maps to exactly one PluginSession API call.
 
 use bytes::Bytes;
-use edgion_resources::redis_rate_limit::validate_rate_limit_call;
+use edgion_resources::redis_rate_limit::validate_rate_limit_cost;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -1786,8 +1786,7 @@ impl Vm {
                 if key.len() > 4096 {
                     return Ok(redis_err(RedisFailure::InvalidArgument, self.limits.max_string_len));
                 }
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                let Ok(cost) = validate_rate_limit_call(cost, now_ms) else {
+                let Ok(cost) = validate_rate_limit_cost(cost) else {
                     return Ok(redis_err(RedisFailure::InvalidArgument, self.limits.max_string_len));
                 };
                 let Some(policy) = runtime.rate_limits.policies.get(policy_name.as_ref()) else {
@@ -1806,16 +1805,13 @@ impl Vm {
                 };
                 drop(policy_name);
                 drop(link);
-                let check = runtime.rate_limits.limiter.eval_policy(
+                let check = runtime.rate_limits.limiter.check(
                     &client,
-                    &policy.algorithm,
+                    std::slice::from_ref(&policy.limit),
                     &policy.prefix,
-                    0,
-                    &key,
-                    policy.rate,
-                    policy.window_ms,
-                    now_ms,
                     cost,
+                    4096,
+                    &key,
                 );
                 let result = match tokio::time::timeout(policy.timeout, check).await {
                     Ok(Ok(result)) => result,
@@ -1829,7 +1825,7 @@ impl Vm {
                 };
                 // Reject inconsistent values instead of exposing unbounded results
                 // from a Redis key modified outside this policy's ownership.
-                let limit = policy.rate as i64;
+                let limit = policy.limit.rate as i64;
                 if !(0..=limit).contains(&result.current)
                     || !(0..=limit).contains(&result.remaining)
                     || !(0..=i64::from(cost) * policy.window_ms).contains(&result.retry_ms)

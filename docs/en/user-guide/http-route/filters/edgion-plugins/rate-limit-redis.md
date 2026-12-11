@@ -17,11 +17,14 @@ and query identities retain their client-controlled semantics. Missing all key
 sources uses defaultKey/onKeyMiss; partial composites retain positional missing
 markers. Allow skips only that quota.
 
-Checks run sequentially under one deadline. A later rejection or Redis failure
+Within a quota, Redis evaluates all policies at the same server timestamp and
+charges the request only if all pass. Quotas run sequentially under one
+deadline. A later quota rejection or Redis failure
 retains earlier debits; timeout may leave an uncertain committed debit. There is
 no cross-quota transaction, refund or automatic debit retry. All-skipped requests
 proceed without Redis or quota headers. Stable quota names preserve counters when
-reordered; renamed quotas use new counters. Existing policy indexes still matter.
+reordered; renamed quotas use new counters. Policies are identified by position
+and algorithm within the quota.
 
 ### RateLimitLocal vs. RateLimitRedis
 
@@ -109,7 +112,7 @@ spec:
 | `quotas[].name` | String | required | Unique ASCII name of 1–32 letters, digits, `.`, `_`, or `-`; stable across reordering |
 | `responseQuota` | String | first checked quota | Select success headers from this named quota; skipped selection emits no quota headers. Denial headers always use the denying quota |
 | `quotas[].policies` | Array\<Object\> | — (required) | Rate limiting policy list. At least 1, maximum 10. See Policy Configuration below |
-| `quotas[].key` | Array\<Object\> | `[{type: remoteIp}]` | Rate limiting dimension list. A single key is used verbatim; multiple keys are length-prefixed and joined with `_`. See Key Configuration below |
+| `quotas[].key` | Array\<Object\> | `[{type: remoteIp}]` | Rate limiting dimensions. Multiple values are length-prefixed and joined with `_` before hashing. See Key Configuration below |
 | `quotas[].onKeyMiss` | Enum | `Allow` | Behavior when key cannot be extracted. Values: `Allow` \| `Deny` |
 | `quotas[].defaultKey` | String | none | Default key value when extraction fails, takes precedence over `onKeyMiss` |
 | `rejectStatus` | Integer | `429` | Final HTTP status code on rejection (200–599) |
@@ -124,7 +127,7 @@ spec:
 | `onRedisFailure` | Enum | `Allow` | Policy applied when Redis is unavailable **or** when `requestTimeout` elapses. Covers both (a) Redis detectably down — fast-eject with zero I/O, and (b) Redis healthy but slow/erroring — bounded wait then give up. Both cases route through this single policy. Values: `Allow` (fail-open) \| `Deny` (fail-close) |
 | `requestTimeout` | String | unset | Required for multiple quotas; optional for one quota. Wall-clock deadline for all Redis checks (e.g. `"500ms"`). When unset, no aggregate timeout is applied; the per-command timeout from the LinkSys Redis CRD still applies. When set and the deadline elapses, `onRedisFailure` applies |
 | `keyPrefix` | String | `"edgion:rl:"` | Redis key prefix. Must end with `:` and contain only printable ASCII characters |
-| `maxKeyLen` | Integer | `4096` | Maximum byte length of the key portion in Redis keys (64–65536). Prevents Redis OOM from maliciously long key values |
+| `maxKeyLen` | Integer | `4096` | Maximum identity length in bytes before hashing (64–65536) |
 
 ### Advanced Parameters
 
@@ -152,7 +155,11 @@ Each entry in the `policies` array contains:
 | `FixedWindow` | **Fixed window**. Simplest approach. Counter resets at each window boundary. Susceptible to boundary bursts |
 | `TokenBucket` | **Token bucket**. Allows controlled bursts up to bucket capacity (= rate). Suitable for scenarios where short-term bursts are acceptable |
 
-Multiple policies are evaluated **independently** — a request is allowed only when ALL policies pass. If any single policy triggers a rate limit, the request is rejected (the most restrictive policy wins).
+One Redis operation evaluates all policies in a quota. A denial leaves that
+quota's request cost uncharged. Token buckets can still record earned refill.
+During configuration rollout, each fixed-window policy position can retain up
+to four live interval counters. Redis denies requests using a fifth interval
+until an older counter expires.
 
 ---
 
@@ -192,7 +199,16 @@ processing as the client identity boundary. The two values are deliberately dist
 absolute-form URI authority, HTTP/1 Host, and HTTP/2 `:authority`; a plugin that later rewrites Host
 does not move the request into a different rate-limit bucket.
 
-The resulting Redis key looks like `{keyPrefix}{pluginScope}:{algorithm}:{policyIndex}:{rateLimitKey}`, e.g. `edgion:rl:default/api-limiter/#0:sw:0:11:192.168.1.1_9:apikey123` — with multiple keys configured, each part of the rate limiting key carries its `<byte-length>:` prefix so that two different value tuples can never share a bucket. A single configured key is used verbatim (`edgion:rl:default/api-limiter/#0:sw:0:192.168.1.1`).
+Redis stores one bucket per quota and resolved identity. The key uses the
+configured prefix and scoped quota name, followed by `quota-v2:` and a SHA-256
+digest of the scope and resolved identity. Composite identities use length-prefixed
+components, and `maxKeyLen` bounds the identity before hashing.
+
+When upgrading from the per-policy key layout, Redis-backed HTTP, GraphQL,
+connection and DSL rate limits start with new counters. Gateways on the old and
+new layouts use separate counters while both versions serve traffic. For Redis
+ACLs restricted to rate-limit commands, allow `EVALSHA`, `EVAL`, `TIME`,
+`GETRANGE`, `EXISTS`, and `SET` on the applicable keys.
 
 `{pluginScope}` identifies the plugin entry that owns the bucket: `<namespace>/<name>/<alias>` for the EdgionPlugins resource this plugin is declared in, or `<namespace>/<name>/#<index>` when the entry has no `alias`. Every Gateway instance derives the same string from the same resource, so cluster-wide counting is unaffected — but two unrelated EdgionPlugins resources can no longer index the same buckets, even when their `keyPrefix` and `key` sources are identical. Without it, a client that controls one plugin's key source could craft a value matching another plugin's composed key, and — more commonly — two default-configured plugins would silently share one set of per-IP buckets. Renaming the resource or its `alias`, or reordering unaliased entries, moves the plugin to a fresh namespace and restarts its counters; set an `alias` to pin the scope across reordering. An alias must be unique within its stage array: a duplicate sets `Accepted=False` on the resource, and the Gateway additionally drops the repeated alias so that entry falls back to its `#<index>` scope — a duplicate can never merge two entries' buckets.
 
@@ -208,10 +224,10 @@ or cookie must be present, enforce that requirement with a deny-capable plugin s
 condition only selects traffic to count; when it does not match, the limiter is skipped and the
 request continues. `onKeyMiss: Deny` alone does not require every component.
 
-Do not use secrets such as complete Authorization credentials as descriptors: generated Redis keys
-are operationally inspectable. `maxKeyLen` bounds bytes in each Redis key, not the number of
-distinct keys. Prefer stable, bounded-cardinality identifiers and size Redis for the number of
-active buckets a client-controlled descriptor can create.
+Use stable, bounded-cardinality identifiers as descriptors and keep raw
+credentials in the authentication layer. `maxKeyLen` limits
+the input to the digest. The number of active buckets depends on how many distinct
+identities the descriptors produce, including client-controlled values.
 
 ---
 
@@ -289,7 +305,8 @@ spec:
 
 ### 2. Multi-Policy Rate Limiting (Burst + Hourly Quota)
 
-Limit the same API Key to 50 requests per second AND 5000 per hour simultaneously. Both policies are evaluated independently — either one triggering causes rejection.
+Limit the same API key to 50 requests per second and 5000 per hour. A request
+rejected by the per-second limit consumes no hourly quota.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -487,7 +504,7 @@ plugin entries do not accidentally share the bucket.
 
 ### Q3: Are multiple policies "OR" or "AND" logic?
 
-**A**: **AND** logic — a request is allowed only when ALL policies pass. Any single policy triggering a rate limit causes the request to be rejected.
+**A**: **AND** logic. The quota charges the request when all its policies pass.
 
 ### Q4: Why must `keyPrefix` end with `:`?
 

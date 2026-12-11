@@ -30,11 +30,12 @@ Source entry points are `edgion-dsl/src/{bytecode.rs,compiler/builtins.rs,script
 - Exactly four arguments are checked through the shared compiler arity catalogue,
   including deserialized bytecode. The existing conservative alias check remains
   best-effort; dynamic calls still require the runtime result-map error path.
-- Policy identity length-delimits namespace and name and includes rate/window;
-  the shared key builder contributes algorithm and window suffix. Independent
+- Policy identity length-delimits namespace and name and includes rate/window.
+  The shared key builder hashes the business identity with that scope, and the
+  algorithm selects a record within the bucket. Independent
   namespaces cannot collide by delimiter composition. Identical explicit policy
   identity on the same Redis database deliberately shares counters. Changing
-  algorithm/rate/window selects fresh state; changing only timeout preserves it.
+  algorithm/rate/window selects separate state; changing only timeout preserves it.
 - Calls use one existing Lua operation and the shared exact-NOSCRIPT fallback.
   See [cache lifecycle](../../rate-limit/regression-guards/redis-script-cache-lifecycle.md).
 - `{ok:true,value:{allowed:false,...},error:nil}` is successful denial. Provider,
@@ -49,9 +50,10 @@ Source entry points are `edgion-dsl/src/{bytecode.rs,compiler/builtins.rs,script
 ## Numeric domain and limits
 
 `edgion-resources/src/redis_rate_limit.rs` owns the reusable input contract:
-rate/cost 1..1000000, whole-millisecond window 100..2147483647, and nonnegative
-timestamp at most 2^53-1. Rate/window is validated at configuration construction;
-dynamic cost/time is validated immediately before execution. The Gateway quota
+rate/cost 1..1000000 and whole-millisecond window 100..2147483647.
+Rate/window is validated at configuration construction and dynamic cost before
+execution. The request-quota script reads time from Redis and bounds its epoch
+and TTL arithmetic to exact Lua integers. The Gateway quota
 APIs import the same exact-integer constant; their distinct contracts are unchanged.
 
 Under valid script-owned state, rate/cost times window stay below 2^51. Token
@@ -60,9 +62,9 @@ elapsed at least one window fills the bucket even if the finite intermediate
 product rounds. This is an input/state/result bound, not a claim that every
 intermediate is exact. Sliding-window weighting remains approximate.
 
-Redis state is trusted and owned by these scripts. Numeric checks do not prove
-correctness against external key corruption, synchronize Gateway wall clocks,
-or remove the existing clock-rollback behavior. A timeout/cancellation may occur
+Redis state is owned by these scripts. The server clock provides a common
+reference for clients on the same primary. Clock rollback and failover still
+require care. A timeout/cancellation may occur
 after quota was charged. Existing LinkSys transport behavior applies; no new
 application replay or exactly-once guarantee is introduced. Separate policies
 are not a transaction. Retry delay is the existing algorithm's estimate; a cost
@@ -74,7 +76,7 @@ enforces it at construction.
 
 ## Verification and re-evaluation
 
-Fresh focused verification in this session:
+Historical focused verification from the original DSL feature:
 
 - `cargo test -p edgion-dsl --lib redis_rate_limit --locked`: 1 passed.
 - `cargo test -p edgion-resources --lib redis_rate_limit --locked`: 2 passed.

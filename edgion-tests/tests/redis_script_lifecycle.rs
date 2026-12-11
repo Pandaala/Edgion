@@ -17,24 +17,22 @@ use std::{panic::AssertUnwindSafe, process::Command, time::Duration};
 use anyhow::{ensure, Context, Result};
 use edgion_gateway::link_sys::{credential::CredentialState, providers::redis::RedisLinkClient};
 use edgion_gateway::plugins::common::redis_rate_limiter::{
-    build_credential_reservation_keys, build_cumulative_quota_keys, build_redis_key, scripts::*,
+    build_credential_reservation_keys, build_cumulative_quota_keys, build_request_quota_key, scripts::*,
     CredentialReservationLimits, CredentialReservationOperation, CredentialReservationStatus, CumulativeQuotaMode,
     CumulativeQuotaStatus, RedisRateLimiter,
 };
 use edgion_resources::credentials::materials::BasicAuthMaterial;
 use edgion_resources::resources::common::{SecretObjectReference, SecretSlot};
-use edgion_resources::resources::edgion_plugins::RateLimitAlgorithm;
+use edgion_resources::resources::edgion_plugins::{RateLimitAlgorithm, RateLimitPolicy};
 use edgion_resources::resources::link_sys::redis::{RedisAuth, RedisClientConfig, RedisPool, RedisTimeout};
 use futures::{future::try_join_all, FutureExt};
 use sha1::{Digest, Sha1};
 
 const PREFIX: &str = "edgion:test:script-lifecycle:";
-const WINDOW_MS: i64 = 600_000;
+const WINDOW_MS: u64 = 600_000;
 const NOW_MS: i64 = 1_800_000_000_000;
-const SOURCES: [&str; 5] = [
-    SLIDING_WINDOW_SCRIPT,
-    FIXED_WINDOW_SCRIPT,
-    TOKEN_BUCKET_SCRIPT,
+const SOURCES: [&str; 3] = [
+    REQUEST_QUOTA_SCRIPT,
     CUMULATIVE_QUOTA_SCRIPT,
     CREDENTIAL_RESERVATION_SCRIPT,
 ];
@@ -143,34 +141,31 @@ impl Fixture {
     }
 }
 
+fn policy(algorithm: RateLimitAlgorithm, rate: u64, window_ms: u64) -> RateLimitPolicy {
+    RateLimitPolicy {
+        rate,
+        algorithm,
+        interval: String::new(),
+        interval_duration: Some(Duration::from_millis(window_ms)),
+    }
+}
+
 async fn invoke(core: &RedisRateLimiter, client: &RedisLinkClient, script: usize, run: &str, step: u64) -> Result<()> {
     let key = format!("{{{run}-{script}}}");
-    if script < 3 {
-        let algorithms = [
-            RateLimitAlgorithm::SlidingWindow,
-            RateLimitAlgorithm::FixedWindow,
-            RateLimitAlgorithm::TokenBucket,
-        ];
+    if script == 0 {
         let result = core
-            .eval_policy(client, &algorithms[script], PREFIX, 0, &key, 30, WINDOW_MS, NOW_MS, 3)
+            .check_at_for_test(
+                client,
+                &[policy(RateLimitAlgorithm::FixedWindow, 30, WINDOW_MS)],
+                PREFIX,
+                3,
+                &key,
+                NOW_MS,
+            )
             .await?;
         assert!(result.allowed);
         assert_eq!(result.remaining, i64::try_from(30 - step * 3)?);
-        let suffix = if script == 1 {
-            (NOW_MS / WINDOW_MS).to_string()
-        } else {
-            String::new()
-        };
-        let redis_key = build_redis_key(PREFIX, ["sw", "fw", "tb"][script], 0, &key, &suffix);
-        let stored = match script {
-            0 => client.hget(&redis_key, "cur").await?,
-            1 => client.get(&redis_key).await?,
-            _ => client.hget(&redis_key, "tokens").await?,
-        }
-        .context("policy must persist its balance")?
-        .parse::<u64>()?;
-        assert_eq!(stored, if script == 2 { 30 - step * 3 } else { step * 3 });
-    } else if script == 3 {
+    } else if script == 1 {
         let keys = build_cumulative_quota_keys(PREFIX, run.as_bytes(), 1, b"request")?;
         let result = core
             .apply_cumulative_quota(
@@ -226,7 +221,7 @@ async fn invoke(core: &RedisRateLimiter, client: &RedisLinkClient, script: usize
 async fn lifecycle(fixture: &Fixture, client: &RedisLinkClient) -> Result<()> {
     let run = uuid::Uuid::new_v4().simple().to_string();
     let initial_loads = fixture.calls("script|load")?;
-    for script in 0..5 {
+    for script in 0..SOURCES.len() {
         fixture.flush_scripts()?;
         let core = RedisRateLimiter::new();
         fixture.assert_cached(None)?;
@@ -270,11 +265,12 @@ async fn lifecycle(fixture: &Fixture, client: &RedisLinkClient) -> Result<()> {
         fixture.flush_scripts()?;
         let core = RedisRateLimiter::new();
         let key = format!("{{{}}}", uuid::Uuid::new_v4().simple());
-        let attempts = (0..32).map(|_| core.eval_policy(client, &algorithm, PREFIX, 0, &key, 30, WINDOW_MS, NOW_MS, 3));
+        let policies = [policy(algorithm, 30, WINDOW_MS)];
+        let attempts = (0..32).map(|_| core.check_at_for_test(client, &policies, PREFIX, 3, &key, NOW_MS));
         let results = try_join_all(attempts).await?;
         assert_eq!(results.iter().filter(|result| result.allowed).count(), 10);
         let denied = core
-            .eval_policy(client, &algorithm, PREFIX, 0, &key, 30, WINDOW_MS, NOW_MS, 3)
+            .check_at_for_test(client, &policies, PREFIX, 3, &key, NOW_MS)
             .await?;
         assert!(!denied.allowed);
         assert_eq!(denied.remaining, 0);
@@ -283,27 +279,18 @@ async fn lifecycle(fixture: &Fixture, client: &RedisLinkClient) -> Result<()> {
     // A warm script that encounters a Redis execution error must not be replayed.
     let core = RedisRateLimiter::new();
     let key = format!("{{{}}}", uuid::Uuid::new_v4().simple());
-    let redis_key = build_redis_key(PREFIX, "tb", 0, &key, "");
+    let policies = [policy(RateLimitAlgorithm::TokenBucket, 30, WINDOW_MS)];
+    let redis_key = build_request_quota_key(PREFIX, &key);
     client
         .set(&redis_key, "NOSCRIPT is only data", Some(Duration::from_secs(600)))
         .await?;
     let before_eval = fixture.calls("eval")?;
     let before_sha = fixture.calls("evalsha")?;
     let error = core
-        .eval_policy(
-            client,
-            &RateLimitAlgorithm::TokenBucket,
-            PREFIX,
-            0,
-            &key,
-            30,
-            WINDOW_MS,
-            NOW_MS,
-            3,
-        )
+        .check_at_for_test(client, &policies, PREFIX, 3, &key, NOW_MS)
         .await
-        .expect_err("a string cannot be read as a token-bucket hash");
-    assert!(error.to_string().contains("WRONGTYPE"));
+        .expect_err("an invalid quota payload must fail");
+    assert!(error.to_string().contains("invalid request quota state"), "{error:#}");
     assert_eq!(fixture.calls("eval")?, before_eval);
     assert_eq!(fixture.calls("evalsha")?, before_sha + 1);
     assert_eq!(client.get(&redis_key).await?.as_deref(), Some("NOSCRIPT is only data"));
@@ -314,23 +301,172 @@ async fn lifecycle(fixture: &Fixture, client: &RedisLinkClient) -> Result<()> {
     let before_eval = fixture.calls("eval")?;
     let before_sha = fixture.calls("evalsha")?;
     let error = core
-        .eval_policy(
-            client,
-            &RateLimitAlgorithm::TokenBucket,
-            PREFIX,
-            0,
-            &key,
-            30,
-            WINDOW_MS,
-            NOW_MS,
-            3,
-        )
+        .check_at_for_test(client, &policies, PREFIX, 3, &key, NOW_MS)
         .await
-        .expect_err("the fallback must propagate the token-bucket type error");
-    assert!(error.to_string().contains("WRONGTYPE"));
+        .expect_err("the fallback must propagate the invalid quota payload");
+    assert!(error.to_string().contains("invalid request quota state"), "{error:#}");
     assert_eq!(fixture.calls("eval")?, before_eval + 1);
     assert_eq!(fixture.calls("evalsha")?, before_sha + 1);
     assert_eq!(client.get(&redis_key).await?.as_deref(), Some("NOSCRIPT is only data"));
+    client.set(&redis_key, "", Some(Duration::from_secs(600))).await?;
+    let error = core
+        .check_at_for_test(client, &policies, PREFIX, 3, &key, NOW_MS)
+        .await
+        .expect_err("a zero-byte quota payload must fail");
+    assert!(
+        error.to_string().contains("invalid empty request quota state"),
+        "{error:#}"
+    );
+    assert_eq!(client.get(&redis_key).await?.as_deref(), Some(""));
+    multi_policy_admission(fixture, client, &core, &run).await?;
+    quota_state_boundaries(client, &core, &run).await
+}
+
+async fn multi_policy_admission(
+    fixture: &Fixture,
+    client: &RedisLinkClient,
+    core: &RedisRateLimiter,
+    run: &str,
+) -> Result<()> {
+    use RateLimitAlgorithm::{FixedWindow, SlidingWindow, TokenBucket};
+
+    // A burst races for one weighted admission. After the short window
+    // expires, only that admitted cost should be missing from the long policy.
+    for algorithm in [FixedWindow, SlidingWindow, TokenBucket] {
+        for reverse in [false, true] {
+            let key = format!("{run}-{algorithm:?}-{reverse}");
+            let mut policies = [policy(FixedWindow, 2, 100), policy(algorithm.clone(), 6, WINDOW_MS)];
+            if reverse {
+                policies.reverse();
+            }
+            let attempts = (0..12).map(|_| core.check_at_for_test(client, &policies, PREFIX, 2, &key, NOW_MS));
+            let results = try_join_all(attempts).await?;
+            assert_eq!(results.iter().filter(|result| result.allowed).count(), 1);
+            for (offset, allowed) in [(100, true), (200, true), (300, false)] {
+                let decision = core
+                    .check_at_for_test(client, &policies, PREFIX, 2, &key, NOW_MS + offset)
+                    .await?;
+                assert_eq!(
+                    decision.allowed, allowed,
+                    "{algorithm:?}, reverse={reverse}, offset={offset}"
+                );
+            }
+        }
+    }
+
+    // Exercise the production clock path, including one Redis request when warm.
+    let policies = [policy(TokenBucket, 30, WINDOW_MS), policy(SlidingWindow, 25, WINDOW_MS)];
+    let key = format!("{run}-redis-clock");
+    let eval = fixture.calls("eval")?;
+    let evalsha = fixture.calls("evalsha")?;
+    let time = fixture.calls("time")?;
+    let writes = fixture.calls("set")?;
+    let outcome = core.check(client, &policies, PREFIX, 3, 4096, &key).await?;
+    assert!(outcome.allowed);
+    assert_eq!(outcome.remaining, 22);
+    assert_eq!(fixture.calls("time")?, time + 1);
+    assert_eq!(fixture.calls("set")?, writes + 1);
+    assert_eq!(fixture.calls("eval")?, eval);
+    assert_eq!(fixture.calls("evalsha")?, evalsha + 1);
+    Ok(())
+}
+
+async fn quota_state_boundaries(client: &RedisLinkClient, core: &RedisRateLimiter, run: &str) -> Result<()> {
+    use RateLimitAlgorithm::{FixedWindow, SlidingWindow, TokenBucket};
+
+    let key = format!("{run}-sliding-ceiling");
+    let policies = [policy(SlidingWindow, 25, 100)];
+    assert!(
+        core.check_at_for_test(client, &policies, PREFIX, 25, &key, NOW_MS)
+            .await?
+            .allowed
+    );
+    let decision = core
+        .check_at_for_test(client, &policies, PREFIX, 1, &key, NOW_MS + 144)
+        .await?;
+    assert_eq!((decision.current, decision.remaining), (15, 10));
+
+    let cases = [
+        (SlidingWindow, 10, [(0, 10, true), (110, 1, true), (99, 8, false)]),
+        (TokenBucket, 1, [(1000, 1, true), (700, 1, false), (901, 1, false)]),
+        (FixedWindow, 1, [(100, 1, true), (99, 1, false), (101, 1, false)]),
+    ];
+    for (algorithm, rate, steps) in cases {
+        let key = format!("{run}-rollback-{algorithm:?}");
+        let policies = [policy(algorithm, rate, 100)];
+        for (offset, cost, allowed) in steps {
+            let decision = core
+                .check_at_for_test(client, &policies, PREFIX, cost, &key, NOW_MS + offset)
+                .await?;
+            assert_eq!(decision.allowed, allowed, "{key}, offset={offset}");
+        }
+    }
+
+    let key = format!("{run}-fixed-widening");
+    let short = [policy(FixedWindow, 2, 100)];
+    let long = [policy(FixedWindow, 2, 1000)];
+    assert!(
+        core.check_at_for_test(client, &short, PREFIX, 1, &key, NOW_MS)
+            .await?
+            .allowed
+    );
+    assert!(
+        core.check_at_for_test(client, &long, PREFIX, 2, &key, NOW_MS + 1)
+            .await?
+            .allowed
+    );
+    assert!(
+        core.check_at_for_test(client, &short, PREFIX, 1, &key, NOW_MS + 2)
+            .await?
+            .allowed
+    );
+    assert!(
+        !core
+            .check_at_for_test(client, &long, PREFIX, 1, &key, NOW_MS + 3)
+            .await?
+            .allowed
+    );
+    assert!(
+        !core
+            .check_at_for_test(client, &long, PREFIX, 1, &key, NOW_MS + 100)
+            .await?
+            .allowed
+    );
+
+    let key = format!("{run}-live-fixed-intervals");
+    for window in [100, 200, 300, 400] {
+        let policies = [policy(FixedWindow, 1, window)];
+        assert!(
+            core.check_at_for_test(client, &policies, PREFIX, 1, &key, NOW_MS)
+                .await?
+                .allowed
+        );
+    }
+    let fifth = [policy(FixedWindow, 1, 500)];
+    let denied = core.check_at_for_test(client, &fifth, PREFIX, 1, &key, NOW_MS).await?;
+    assert_eq!((denied.allowed, denied.retry_ms), (false, 100));
+    assert!(
+        core.check_at_for_test(client, &fifth, PREFIX, 1, &key, NOW_MS + 100)
+            .await?
+            .allowed
+    );
+
+    let key = format!("{run}-independent-expiry");
+    let mut policies = [policy(SlidingWindow, 1, 100), policy(FixedWindow, 10, 1000)];
+    assert!(
+        core.check_at_for_test(client, &policies, PREFIX, 1, &key, NOW_MS)
+            .await?
+            .allowed
+    );
+    assert!(client.exists(&build_request_quota_key(PREFIX, &key)).await?);
+    // In the widened window, an unexpired record would still count its old
+    // charge. A sibling keeps the key live after the short record expires.
+    policies[0] = policy(SlidingWindow, 1, 1000);
+    assert!(
+        core.check_at_for_test(client, &policies, PREFIX, 1, &key, NOW_MS + 200)
+            .await?
+            .allowed
+    );
     Ok(())
 }
 

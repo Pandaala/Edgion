@@ -8,8 +8,15 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use edgion_gateway::ctx::EdgionHttpContext;
+use edgion_gateway::link_sys::providers::redis::RedisLinkClient;
+use edgion_gateway::plugins::common::redis_rate_limiter::{build_request_quota_key, RedisRateLimiter};
 use edgion_gateway::plugins::http::{compile_plugins, CompiledPlugins};
+use edgion_resources::resources::edgion_plugins::{RateLimitAlgorithm, RateLimitPolicy};
 use edgion_resources::resources::EdgionPlugins;
+
+// These fixtures publish into the process-wide LinkSys store from separate
+// Tokio runtimes. Finish one scenario before publishing the next fixture.
+static REDIS_FIXTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn overflow_resource(name: &str, failure: &str) -> Value {
     json!({
@@ -170,6 +177,7 @@ async fn redis_fixture_at(endpoint: &str) -> RedisFixture {
 #[tokio::test]
 #[ignore = "requires the LinkSys/Redis integration fixture on 127.0.0.1:16379"]
 async fn real_redis_shares_only_overflow_between_compiled_instances() {
+    let _fixture_guard = REDIS_FIXTURE_LOCK.lock().await;
     let fixture = redis_fixture().await;
     let RedisFixture {
         unique,
@@ -182,17 +190,17 @@ async fn real_redis_shares_only_overflow_between_compiled_instances() {
     value["spec"]["requestPlugins"][1]["config"]["keyPrefix"] = json!("overflow-test:");
     let first_instance = compile(value.clone());
     let second_instance = compile(value);
-    let bucket_key = format!("overflow-test:overflow-tests/{unique}/overflow-budget:q:7:default:tb:0:");
-    assert!(client.hgetall(&bucket_key).await.unwrap().is_empty());
+    let prefix = format!("overflow-test:overflow-tests/{unique}/overflow-budget:q:7:default:");
+    let bucket_key = build_request_quota_key(&prefix, "");
+    assert!(!client.exists(&bucket_key).await.unwrap());
 
     // Each compiled instance has independent CMS state. Neither local pass
     // creates Redis state; the two overflows then consume one shared token.
     assert!(request(&first_instance, false).await.0.is_none());
     assert!(request(&second_instance, false).await.0.is_none());
-    assert!(client.hgetall(&bucket_key).await.unwrap().is_empty());
+    assert!(!client.exists(&bucket_key).await.unwrap());
     assert!(request(&first_instance, false).await.0.is_none());
-    let state = client.hgetall(&bucket_key).await.unwrap();
-    assert_eq!(state.get("tokens").map(String::as_str), Some("0"));
+    assert!(client.exists(&bucket_key).await.unwrap());
     let (denied, wire) = request(&second_instance, false).await;
     assert_eq!(denied, Some(429));
     assert!(wire.to_ascii_lowercase().contains("x-ratelimit-remaining: 0"));
@@ -215,11 +223,29 @@ fn multi_resource(name: &str, link: &str, failure: &str, selected: Option<&str>)
     })
 }
 
+fn quota_prefix(name: &str, quota: &str) -> String {
+    format!("multi-test:overflow-tests/{name}/budgets:q:{}:{quota}:", quota.len())
+}
+
 fn quota_key(name: &str, quota: &str) -> String {
-    format!(
-        "multi-test:overflow-tests/{name}/budgets:q:{}:{quota}:sw:0:",
-        quota.len()
-    )
+    build_request_quota_key(&quota_prefix(name, quota), "")
+}
+
+async fn assert_one_window_charge(client: &RedisLinkClient, name: &str, quota: &str, rate: u64) {
+    let policies = [RateLimitPolicy {
+        rate,
+        algorithm: RateLimitAlgorithm::SlidingWindow,
+        interval: String::new(),
+        interval_duration: Some(Duration::from_secs(3600)),
+    }];
+    // Admit one more unit before cleanup, proving the earlier request already
+    // charged exactly one unit through the plugin.
+    let result = RedisRateLimiter::new()
+        .check(client, &policies, &quota_prefix(name, quota), 1, 4096, "")
+        .await
+        .unwrap();
+    assert!(result.allowed);
+    assert_eq!(result.current, 2);
 }
 
 fn assert_no_quota_headers(wire: &str, queued: &pingora_http::ResponseHeader) {
@@ -234,17 +260,18 @@ fn assert_no_quota_headers(wire: &str, queued: &pingora_http::ResponseHeader) {
 #[tokio::test]
 #[ignore = "requires the LinkSys/Redis integration fixture on 127.0.0.1:16379"]
 async fn real_redis_multi_quota_failure_and_skipped_response_selection() {
+    let _fixture_guard = REDIS_FIXTURE_LOCK.lock().await;
     let fixture = redis_fixture().await;
     let client = &fixture.client;
     for failure in ["Allow", "Deny"] {
-        let name = format!("{}-{failure}", fixture.unique);
+        let name = format!("{}-{}", fixture.unique, failure.to_ascii_lowercase());
         let keys = [
             quota_key(&name, "early"),
             quota_key(&name, "middle"),
             quota_key(&name, "later"),
         ];
-        // Corrupt only this test's second bucket: the sliding-window HMGET
-        // yields WRONGTYPE, after the first Lua check has already committed.
+        // Corrupt only the second quota's payload, so its Lua check fails
+        // after the first quota has already committed.
         client
             .set(&keys[1], "wrong-type", Some(Duration::from_secs(60)))
             .await
@@ -254,7 +281,7 @@ async fn real_redis_multi_quota_failure_and_skipped_response_selection() {
         assert_eq!(status, (failure == "Deny").then_some(429));
         assert_no_quota_headers(&wire, &queued);
         assert_eq!(wire.matches("HTTP/1.1 ").count(), usize::from(failure == "Deny"));
-        assert_eq!(client.hget(&keys[0], "cur").await.unwrap().as_deref(), Some("1"));
+        assert_one_window_charge(client, &name, "early", 100).await;
         assert_eq!(client.get(&keys[1]).await.unwrap().as_deref(), Some("wrong-type"));
         assert!(!client.exists(&keys[2]).await.unwrap(), "later quota ran after failure");
         client
@@ -272,7 +299,7 @@ async fn real_redis_multi_quota_failure_and_skipped_response_selection() {
         value["spec"]["requestPlugins"][0]["config"]["quotas"][1]["onKeyMiss"] = json!("Allow");
         let compiled = compile(value);
         let (status, wire, queued) = request_details(&compiled, false).await;
-        assert!(status.is_none());
+        assert!(status.is_none(), "selected={selected:?}, response={wire}");
         if selected.is_some() {
             assert_no_quota_headers(&wire, &queued);
         } else {
@@ -284,9 +311,8 @@ async fn real_redis_multi_quota_failure_and_skipped_response_selection() {
             quota_key(&name, "middle"),
             quota_key(&name, "later"),
         ];
-        for index in [0, 2] {
-            assert_eq!(client.hget(&keys[index], "cur").await.unwrap().as_deref(), Some("1"));
-        }
+        assert_one_window_charge(client, &name, "early", 10).await;
+        assert_one_window_charge(client, &name, "later", 100).await;
         assert!(
             !client.exists(&keys[1]).await.unwrap(),
             "missing selected quota was debited"
@@ -367,11 +393,12 @@ async fn delayed_redis_proxy() -> DelayedRedisProxy {
 #[tokio::test]
 #[ignore = "requires the LinkSys/Redis integration fixture on 127.0.0.1:16379"]
 async fn real_redis_multi_quota_aggregate_deadline_retains_early_debit() {
+    let _fixture_guard = REDIS_FIXTURE_LOCK.lock().await;
     let observer = redis_fixture().await;
     for failure in ["Allow", "Deny"] {
         let proxy = delayed_redis_proxy().await;
         let fixture = redis_fixture_at(&proxy.endpoint).await;
-        let name = format!("{}-deadline-{failure}", fixture.unique);
+        let name = format!("{}-deadline-{}", fixture.unique, failure.to_ascii_lowercase());
         let keys = [
             quota_key(&name, "early"),
             quota_key(&name, "middle"),
@@ -393,10 +420,7 @@ async fn real_redis_multi_quota_aggregate_deadline_retains_early_debit() {
         assert_eq!(status, (failure == "Deny").then_some(429));
         assert_no_quota_headers(&wire, &queued);
         assert_eq!(wire.matches("HTTP/1.1 ").count(), usize::from(failure == "Deny"));
-        assert_eq!(
-            observer.client.hget(&keys[0], "cur").await.unwrap().as_deref(),
-            Some("1")
-        );
+        assert_one_window_charge(&observer.client, &name, "early", 100).await;
         assert!(
             !observer.client.exists(&keys[2]).await.unwrap(),
             "later quota ran after timeout"
@@ -412,10 +436,7 @@ async fn real_redis_multi_quota_aggregate_deadline_retains_early_debit() {
         })
         .await
         .unwrap();
-        assert_eq!(
-            observer.client.hget(&keys[1], "cur").await.unwrap().as_deref(),
-            Some("1")
-        );
+        assert_one_window_charge(&observer.client, &name, "middle", 100).await;
         assert!(!observer.client.exists(&keys[2]).await.unwrap());
         observer
             .client

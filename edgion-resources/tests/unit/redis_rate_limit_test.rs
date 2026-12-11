@@ -19,15 +19,10 @@ fn policy_and_call_boundaries() {
     }
     assert!(validate_rate_limit_policy(1, Duration::from_micros(100_001)).is_err());
     assert_eq!(validate_rate_limit_policy(1, Duration::from_millis(100)), Ok(100));
-    assert_eq!(
-        validate_rate_limit_call(1_000_000, MAX_SAFE_LUA_INTEGER as i64),
-        Ok(1_000_000)
-    );
+    assert_eq!(validate_rate_limit_cost(1_000_000), Ok(1_000_000));
     for cost in [i64::MIN, -1, 0, 1_000_001, i64::MAX] {
-        assert!(validate_rate_limit_call(cost, 0).is_err());
+        assert!(validate_rate_limit_cost(cost).is_err());
     }
-    assert!(validate_rate_limit_call(1, -1).is_err());
-    assert!(validate_rate_limit_call(1, MAX_SAFE_LUA_INTEGER as i64 + 1).is_err());
 }
 
 #[test]

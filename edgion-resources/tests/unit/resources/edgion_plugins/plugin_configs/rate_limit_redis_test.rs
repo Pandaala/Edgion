@@ -249,13 +249,6 @@ fn test_multi_policy_config() {
 }
 
 #[test]
-fn test_algorithm_key_prefix() {
-    assert_eq!(RateLimitAlgorithm::SlidingWindow.key_prefix(), "sw");
-    assert_eq!(RateLimitAlgorithm::FixedWindow.key_prefix(), "fw");
-    assert_eq!(RateLimitAlgorithm::TokenBucket.key_prefix(), "tb");
-}
-
-#[test]
 fn test_yaml_deserialization_basic() {
     let yaml = r#"
 redisRef: default/shared-redis

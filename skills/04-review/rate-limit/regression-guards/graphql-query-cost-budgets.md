@@ -80,8 +80,9 @@ Regression coverage pins Unicode escape acceptance, invalid-scalar rejection,
 
 Schema/rule/representation mutations, executable extension support, downstream
 query sealing and new budget transaction promises require independent review.
-Multi-policy debit is individually atomic, and retries/backend failure do not
-refund the early request charge. Missing all key sources denies; partial-missing
+Debit of the query cost is atomic within [each quota](redis-named-quotas.md).
+Retries and backend failure do not refund the early charge. Missing all key
+sources denies; partial-missing
 composition and4096-byte key truncation retain canonical limiter semantics.
 
 ## Verification

@@ -76,8 +76,8 @@ All-missing identity sources deny; partially missing composite sources keep the
 canonical placeholders. Use authenticated keys and place their producer before
 this plugin. Buckets are scoped by plugin resource and entry identity: routes
 sharing that entry share its budget, across Gateway replicas. A request is charged
-once before backend selection; backend failure does not refund it. Multiple
-policies are individually atomic and can debit independently.
+once before backend selection; backend failure does not refund it. Redis charges
+the query cost to a quota only if all policies in that quota admit it.
 
 ## Requests and placement
 

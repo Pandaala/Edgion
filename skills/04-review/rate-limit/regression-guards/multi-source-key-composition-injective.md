@@ -25,18 +25,16 @@ first.
 
 ## Core Rationale
 
-**1. The composed string IS the bucket identity, end to end**
+**1. The composed string supplies the bucket identity**
 
-Neither consumer re-splits or re-hashes it: `RateLimitLocal` passes it to `Rate::observe(&limit_key, 1)`
-(CMS counter), and `RateLimitRedis` passes it to `build_redis_key(prefix, algo, policy_idx, limit_key, suffix)`,
-which interpolates it as one opaque segment. Any ambiguity introduced at composition time
-propagates unchanged to the actual quota counter.
+`RateLimitLocal` passes it to `Rate::observe(&limit_key, 1)` (CMS counter).
+`RateLimitRedis` passes it to `build_request_quota_key`, which hashes it with
+the quota scope. Distinct tuple encodings remain distinct inputs to the digest.
 
 The one exception bounds the guarantee: `RateLimitRedis` runs `truncate_limit_key(limit_key, max_key_len)`
 before building the Redis key, and prefix truncation is not injective for any encoding. Injectivity
-therefore holds for composed keys within `maxKeyLen` (default 4096, so unreachable in practice; the
-configurable minimum of 64 is reachable). This is not a regression — truncation was already
-non-injective, and before this fix the key was ambiguous even without it.
+therefore holds for the composed input within `maxKeyLen` (default 4096).
+The digest does not recover distinctions removed by truncation.
 
 **2. At least one source is normally client-controlled**
 

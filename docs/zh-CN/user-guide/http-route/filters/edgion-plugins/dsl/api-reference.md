@@ -1812,7 +1812,9 @@ if r["value"] > 100 {
 
 **签名**：`redis.rate_limit(link, policy, key, cost)` → `Map { ok, value, error }`
 
-原子执行一条命名 Redis 限流策略。先配置名为 `default/cache` 的 Redis LinkSys，
+使用 Redis 服务器时间原子执行一条命名限流策略。业务键会先计算摘要，再用于生成
+Redis 键。计数器和 ACL 的升级变化见 [Redis 限流升级说明](../rate-limit-redis.md#key-配置)。
+先配置名为 `default/cache` 的 Redis LinkSys，
 再通过 ExtensionRef 将以下 EdgionPlugins 绑定到 HTTPRoute：
 
 ```yaml

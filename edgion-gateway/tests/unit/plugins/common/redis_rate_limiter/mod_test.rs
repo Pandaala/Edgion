@@ -20,9 +20,7 @@ fn script_arguments_keep_integer_order_without_intermediate_storage() {
 fn script_descriptors_pair_each_source_with_its_redis_sha1() {
     let core = RedisRateLimiter::new();
     let cases = [
-        (&core.scripts.sliding_window, SLIDING_WINDOW_SCRIPT),
-        (&core.scripts.fixed_window, FIXED_WINDOW_SCRIPT),
-        (&core.scripts.token_bucket, TOKEN_BUCKET_SCRIPT),
+        (&core.scripts.request_quota, REQUEST_QUOTA_SCRIPT),
         (&core.scripts.cumulative_quota, CUMULATIVE_QUOTA_SCRIPT),
         (&core.scripts.credential_reservation, CREDENTIAL_RESERVATION_SCRIPT),
     ];
@@ -219,35 +217,54 @@ fn request_rate_reply_rejects_malformed_or_inexact_values() {
 
 #[test]
 fn request_rate_execution_domain_rejects_bypassed_inputs_before_io() {
-    assert!(
-        validate_rate_limit_execution(1_000_000, i64::from(i32::MAX), MAX_SAFE_LUA_INTEGER as i64, 1_000_000,).is_ok()
-    );
-    assert!(validate_rate_limit_execution(1_000_001, 100, 0, 1).is_err());
-    assert!(validate_rate_limit_execution(1, i64::from(i32::MAX) + 1, 0, 1).is_err());
-    assert!(validate_rate_limit_execution(1, 100, MAX_SAFE_LUA_INTEGER as i64 + 1, 1).is_err());
-    assert!(validate_rate_limit_execution(1, 100, 0, 1_000_001).is_err());
-
-    let policies = [
-        RateLimitPolicy {
-            rate: 1,
-            interval: String::new(),
-            algorithm: RateLimitAlgorithm::FixedWindow,
-            interval_duration: Some(Duration::from_millis(100)),
-        },
+    let policy = RateLimitPolicy {
+        rate: 1_000_000,
+        interval: String::new(),
+        algorithm: RateLimitAlgorithm::FixedWindow,
+        interval_duration: Some(Duration::from_millis(i32::MAX as u64)),
+    };
+    let policies = vec![policy.clone(); MAX_POLICIES_PER_QUOTA];
+    let args = request_quota_args(&policies, 1_000_000, -1).unwrap();
+    assert_eq!(&args[..2], &[1_000_000, -1]);
+    let (triples, remainder) = args[2..].as_chunks::<3>();
+    assert!(remainder.is_empty());
+    assert!(triples
+        .iter()
+        .all(|chunk| *chunk == [2, 1_000_000, i64::from(i32::MAX)]));
+    assert!(request_quota_args(&[], 1, -1).is_err());
+    assert!(request_quota_args(&vec![policy.clone(); MAX_POLICIES_PER_QUOTA + 1], 1, -1).is_err());
+    assert!(request_quota_args(&policies, 1_000_001, -1).is_err());
+    for invalid in [
         RateLimitPolicy {
             rate: 1_000_001,
-            interval: String::new(),
-            algorithm: RateLimitAlgorithm::FixedWindow,
-            interval_duration: Some(Duration::from_millis(100)),
+            ..policy.clone()
         },
-    ];
-    assert!(validate_rate_limit_batch(&policies, 1, 0).is_err());
+        RateLimitPolicy {
+            interval_duration: None,
+            ..policy.clone()
+        },
+        RateLimitPolicy {
+            interval_duration: Some(Duration::from_millis(i32::MAX as u64 + 1)),
+            ..policy.clone()
+        },
+    ] {
+        assert!(request_quota_args(&[policy.clone(), invalid], 1, -1).is_err());
+    }
 }
 
 #[test]
-fn build_key_with_and_without_suffix() {
-    assert_eq!(build_redis_key("p:", "sw", 0, "ip:1:2", ""), "p:sw:0:ip:1:2");
-    assert_eq!(build_redis_key("p:", "fw", 1, "lst:80", "42"), "p:fw:1:lst:80:42");
+fn request_quota_key_keeps_scope_and_hides_identity() {
+    let prefix = "edgion:rl:default/shared:#0:burst:";
+    let key = build_request_quota_key(prefix, "sensitive-identity{tag}");
+    let digest = key.strip_prefix(&format!("{prefix}quota-v2:")).unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(key, build_request_quota_key(prefix, "sensitive-identity{tag}"));
+    assert_ne!(key, build_request_quota_key(prefix, ""));
+    assert_ne!(
+        key,
+        build_request_quota_key("edgion:rl:default/shared:#0:hourly:", "sensitive-identity{tag}")
+    );
 }
 
 #[test]
@@ -711,67 +728,4 @@ fn credential_lua_uses_one_atomic_bounded_ledger() {
     assert!(CREDENTIAL_RESERVATION_SCRIPT.contains("redis.call('PEXPIRE', bucket_key, ttl_ms)"));
     assert!(CREDENTIAL_RESERVATION_SCRIPT.contains("redis.call('PEXPIRE', marker_key, ttl_ms)"));
     assert!(!CREDENTIAL_RESERVATION_SCRIPT.contains("math.random"));
-}
-
-#[test]
-fn fixed_window_key_bytes_cover_numeric_and_opaque_boundaries() {
-    let long_key = "key:".repeat(1024);
-    for (prefix, key) in [
-        ("", ""),
-        ("p:", "ip:1:2"),
-        ("{scope}:", "é:€"),
-        ("long:", long_key.as_str()),
-    ] {
-        for index in [0, 1, usize::MAX] {
-            for window in [0_i64, 9, 10, 99, 100, (MAX_SAFE_LUA_INTEGER / 100) as i64, i64::MAX] {
-                let suffix = window.to_string();
-                let expected = format!("{prefix}fw:{index}:{key}:{window}");
-                assert_eq!(build_redis_key(prefix, "fw", index, key, &suffix), expected);
-                assert_eq!(build_redis_key_with_suffix(prefix, "fw", index, key, window), expected);
-            }
-            assert_eq!(
-                build_redis_key(prefix, "fw", index, key, ""),
-                format!("{prefix}fw:{index}:{key}")
-            );
-        }
-    }
-}
-
-#[test]
-fn fixed_window_key_avoids_temporary_numeric_string_allocation() {
-    use std::hint::black_box;
-    let long_key = "key:".repeat(1024);
-    for (prefix, key) in [
-        ("", ""),
-        ("p:", "ip:1:2"),
-        ("{scope}:", "é:€"),
-        ("long:", long_key.as_str()),
-    ] {
-        for index in [0, 1, usize::MAX] {
-            for window in [0_i64, 9, 10, 99, 100, (MAX_SAFE_LUA_INTEGER / 100) as i64, i64::MAX] {
-                let (old, old_stats) = crate::test_allocation_counter::count_allocation_stats(|| {
-                    let suffix = black_box(window).to_string();
-                    build_redis_key(
-                        black_box(prefix),
-                        black_box("fw"),
-                        black_box(index),
-                        black_box(key),
-                        &suffix,
-                    )
-                });
-                let (new, new_stats) = crate::test_allocation_counter::count_allocation_stats(|| {
-                    build_redis_key_with_suffix(
-                        black_box(prefix),
-                        black_box("fw"),
-                        black_box(index),
-                        black_box(key),
-                        black_box(window),
-                    )
-                });
-                assert_eq!(new, old);
-                assert_eq!(new_stats.calls + 1, old_stats.calls, "{prefix:?}/{index}/{window}");
-                assert!(new_stats.requested_bytes < old_stats.requested_bytes);
-            }
-        }
-    }
 }

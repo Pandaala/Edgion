@@ -10,6 +10,7 @@ use std::time::Duration;
 /// Largest integer exactly representable by Redis Lua's double precision.
 pub const MAX_SAFE_LUA_INTEGER: u64 = (1_u64 << 53) - 1;
 pub const MAX_RATE_LIMIT_UNITS: u32 = 1_000_000;
+pub const MAX_POLICIES_PER_QUOTA: usize = 10;
 pub const MIN_RATE_LIMIT_WINDOW_MS: u64 = 100;
 pub const MAX_RATE_LIMIT_WINDOW_MS: u64 = i32::MAX as u64;
 
@@ -49,13 +50,10 @@ pub fn validate_rate_limit_policy(rate: u64, window: Duration) -> Result<i64, &'
     })
 }
 
-/// Validate request-dependent inputs before any Redis operation.
-pub fn validate_rate_limit_call(cost: i64, now_ms: i64) -> Result<u32, &'static str> {
+/// Validate the request charge before any Redis operation.
+pub fn validate_rate_limit_cost(cost: i64) -> Result<u32, &'static str> {
     let cost = u32::try_from(cost).map_err(|_| "invalid cost")?;
     validate_rate_limit_units(u64::from(cost)).map_err(|_| "invalid cost")?;
-    if now_ms < 0 || now_ms as u64 > MAX_SAFE_LUA_INTEGER {
-        return Err("invalid timestamp");
-    }
     Ok(cost)
 }
 

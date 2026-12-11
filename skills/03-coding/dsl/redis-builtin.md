@@ -83,7 +83,7 @@ current grammar, so `!r["ok"]` does not negate the selected field.
 `DslConfig.rate_limit_policies` declares policies resolved into `DslRateLimits`
 at plugin construction. `redis.rate_limit(link, policy, key, cost)` selects one
 policy and resolves its live LinkSys client per call. It uses the canonical
-`RedisRateLimiter::eval_policy`, with no additional Lua or uncertain-error retry.
+`RedisRateLimiter::check` with one policy, using the Redis server clock.
 The result envelope distinguishes successful denial from failure. Type/range
 errors use fixed result-map classes; VM limits still use runtime errors.
 
@@ -93,7 +93,8 @@ request-rate replies before using them. They do not make sliding-window floating
 weights exact or validate Redis state written by outsiders.
 The operator namespace and length-delimited policy identity prevent accidental key
 composition collisions. Equal explicit identity on the same database deliberately
-shares counters. Configuration changes to algorithm/rate/interval select fresh keys.
+shares counters. Rate and interval scope the key, and the algorithm selects a
+separate record within the bucket. The shared core digests the business identity.
 
 See [the script API](../../../docs/en/user-guide/http-route/filters/edgion-plugins/dsl/api-reference.md#redis-rate_limit)
 for configuration, bounds, timeout/cancellation and field semantics, and

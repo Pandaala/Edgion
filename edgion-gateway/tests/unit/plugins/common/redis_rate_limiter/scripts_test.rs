@@ -1,4 +1,4 @@
-use super::TOKEN_BUCKET_SCRIPT;
+use super::REQUEST_QUOTA_SCRIPT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BucketState {
@@ -57,46 +57,16 @@ fn attempt(
 }
 
 #[test]
-fn token_bucket_persists_complete_state_for_allow_and_deny() {
-    const PERSIST_STATE: &str =
-        "redis.call('HMSET', key, 'tokens', tokens, 'ts', last_ts, 'refill_remainder', refill_remainder)";
-    const ALLOW_TO_DENY_BOUNDARY: &str = "    return {1, tokens, tokens, 0}\nelse\n";
-    const DENY_RETURN_AND_END: &str = "    return {0, tokens, 0, retry_ms}\nend";
-
-    let (through_allow_branch, deny_branch_and_tail) = TOKEN_BUCKET_SCRIPT
-        .split_once(ALLOW_TO_DENY_BOUNDARY)
-        .expect("token-bucket script must contain the outer allow-return/deny boundary");
-    let allow_branch = through_allow_branch
-        .rsplit_once("if tokens >= cost then")
-        .expect("token-bucket script must contain the outer token-balance branch")
-        .1;
-    let deny_branch = deny_branch_and_tail
-        .split_once(DENY_RETURN_AND_END)
-        .expect("token-bucket script must contain the outer deny return and end")
-        .0;
-
-    assert!(allow_branch.contains(PERSIST_STATE));
-    assert!(deny_branch.contains(PERSIST_STATE));
-    assert_eq!(TOKEN_BUCKET_SCRIPT.matches(PERSIST_STATE).count(), 2);
-}
-
-#[test]
-fn token_bucket_script_carries_fractional_refill_and_uses_integer_retry_ceiling() {
-    for contract in [
-        "redis.call('HMGET', key, 'tokens', 'ts', 'refill_remainder')",
-        "local refill_remainder = tonumber(data[3]) or 0",
-        "if now >= last_ts then",
-        "if elapsed >= interval_ms then",
-        "local refill_numerator = elapsed * refill_rate + refill_remainder",
-        "refill_remainder = refill_numerator - refill * interval_ms",
-        "local required_numerator = needed * interval_ms - refill_remainder",
-        "local retry_ms = math.floor((required_numerator - 1) / refill_rate) + 1",
-    ] {
-        assert!(
-            TOKEN_BUCKET_SCRIPT.contains(contract),
-            "missing Lua contract: {contract}"
-        );
-    }
+fn request_quota_script_has_one_redis_clock_read_and_one_state_write() {
+    assert_eq!(REQUEST_QUOTA_SCRIPT.matches("redis.call('TIME')").count(), 1);
+    assert_eq!(REQUEST_QUOTA_SCRIPT.matches("redis.call('SET'").count(), 1);
+    let (decisions, commit) = REQUEST_QUOTA_SCRIPT
+        .split_once("local updates = allowed and charges or refills")
+        .expect("the quota must choose its write set after evaluating all policies");
+    assert!(!decisions.contains("redis.call('SET'"));
+    assert!(decisions.contains("remainder = numerator - refill * window"));
+    assert!(decisions.contains("local required = (cost - tokens) * window - remainder"));
+    assert!(commit.contains("redis.call('SET', key, cmsgpack.pack(state), 'PX'"));
 }
 
 #[test]
