@@ -21,10 +21,8 @@ pub mod dns {
 
 /// `edgion.io/managed-by` label — provenance marker for a system-managed resource.
 ///
-/// **This is not an enforcement mechanism, and these constants have no callers.** Nothing in the
-/// workspace reads the label: no handler consults it, and the two services that write it use
-/// their own local string literals rather than the values below. Keep it that way unless a
-/// design explicitly introduces a reader — a value here does not grant ownership of anything.
+/// ACME checks this label together with the issuer name and UID on certificate updates.
+/// The label alone never grants ownership.
 ///
 /// Written in practice on `Secret` and the ACME-generated `EdgionTls`:
 /// - `acme` — `edgion-controller/src/services/acme/service.rs`, `.../acme/secret_io.rs`

@@ -142,18 +142,13 @@ for the full schema, defaults, and conflict semantics.
 | Label | Value | Description |
 |-------|-------|-------------|
 | `edgion.io/leader` | `"true"\|"false"` | Pod leader-election marker; the leader Service selects `"true"` |
-| `edgion.io/managed-by` | see below | Provenance marker for a system-managed resource; read by nothing |
+| `edgion.io/managed-by` | see below | Provenance marker for a system-managed resource |
 | `edgion.io/acme-resource` | resource name | ACME resource association |
 
 ### `edgion.io/managed-by` Vocabulary
 
-Provenance only. **Nothing reads this label** — no handler consults it, and the `managed_by`
-constants in `edgion-resources/src/constants/labels.rs` have no callers anywhere in the workspace.
-Treat it as a marker for a human or a `kubectl get -l` selector, never as an enforcement or
-ownership mechanism.
-
-Two values are actually written, both by the service that owns the object's lifecycle, each via
-its own local string literal rather than the constants module:
+The ACME certificate writer checks this label together with the issuing resource
+name and UID. The label alone grants no authority. Service writers include the following.
 
 | Value | Written on | By |
 |-------|-----------|----|
@@ -177,6 +172,7 @@ The following annotations are managed automatically by the system; **do not set 
 |------------|-------------|
 | `edgion.io/leader-label-write-id` | Controller-written UUID on its Pod; forces a version change for conditional leader-label updates |
 | `edgion.io/hostname-resolution` | DNS resolution results injected by the Controller |
+| `edgion.io/acme-resource-uid` | Issuing EdgionAcme UID on certificate Secrets |
 | `edgion.io/sync-version` | Configuration sync version number |
 | `edgion.io/controller-ca-source` | Internal `ConfigMap` source marker on Controller-resolved CA material; stripped from ordinary fetched Secrets |
 

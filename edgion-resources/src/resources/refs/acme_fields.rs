@@ -187,13 +187,7 @@ pub struct AcmeOutputRefs<'a> {
 impl AcmeOutputRefs<'_> {
     pub fn certificate(&self) -> Result<ObjectIdentity<'_>, ReferenceError> {
         let owner = self.refs.acme;
-        let namespace = owner
-            .spec
-            .storage
-            .secret_namespace
-            .as_deref()
-            .or(owner.metadata.namespace.as_deref())
-            .unwrap_or("default");
+        let namespace = owner.metadata.namespace.as_deref().unwrap_or("default");
         ObjectIdentity::checked(
             "",
             "Secret",

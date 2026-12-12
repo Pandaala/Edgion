@@ -129,12 +129,8 @@ pub struct AcmeExternalAccountBinding {
 #[serde(rename_all = "camelCase")]
 pub struct AcmeStorageConfig {
     /// Name of the K8s Secret to store the certificate and private key.
-    /// The Secret will be created/updated automatically with keys: "tls.crt", "tls.key"
+    /// The Secret stays in the EdgionAcme namespace with keys: "tls.crt", "tls.key"
     pub secret_name: String,
-
-    /// Namespace for the certificate Secret (defaults to the EdgionAcme namespace)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub secret_namespace: Option<String>,
 }
 
 /// Configuration for automatically creating an EdgionTls resource

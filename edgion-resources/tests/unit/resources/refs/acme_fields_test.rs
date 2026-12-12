@@ -40,11 +40,12 @@ fn actual_account_and_eab_fields_are_distinct_strict_and_api_bound() {
 
 #[test]
 fn actual_generated_destinations_validate_active_fields_and_api_metadata() {
+    // An unknown namespace key in raw input cannot redirect the output.
     let owner: EdgionAcme = serde_json::from_value(serde_json::json!({"metadata":{"name":"issuer","namespace":"source-ns"},"spec":{"email":"ops@example.com","domains":["example.com"],"privateKeySecretRef":{"name":"account"},"challenge":{"type":"http-01","gatewayRef":{"name":"http-edge"}},"storage":{"secretName":"certificate","secretNamespace":"cert-ns"},"autoEdgionTls":{"name":"tls-output"}}})).unwrap();
     let refs = AcmeRefs::from_acme(&owner);
     let outputs = refs.outputs().unwrap();
     assert_eq!(outputs.certificate().unwrap().name(), "certificate");
-    assert_eq!(outputs.certificate().unwrap().scope().namespace(), Some("cert-ns"));
+    assert_eq!(outputs.certificate().unwrap().scope().namespace(), Some("source-ns"));
     assert_eq!(outputs.tls().unwrap().unwrap().name(), "tls-output");
     assert_eq!(outputs.tls().unwrap().unwrap().scope().namespace(), Some("source-ns"));
     for tls in [false, true] {
@@ -77,7 +78,6 @@ fn actual_generated_destinations_validate_active_fields_and_api_metadata() {
     for namespace in [None, Some("default".into())] {
         let mut defaulted = owner.clone();
         defaulted.metadata.namespace = namespace;
-        defaulted.spec.storage.secret_namespace = None;
         defaulted.spec.auto_edgion_tls.name = None;
         let refs = AcmeRefs::from_acme(&defaulted);
         let outputs = refs.outputs().unwrap();
@@ -91,7 +91,7 @@ fn actual_generated_destinations_validate_active_fields_and_api_metadata() {
             1 => invalid.metadata.namespace = Some(String::new()),
             2 => invalid.spec.storage.secret_name.clear(),
             3 => invalid.spec.storage.secret_name = "bad/name".into(),
-            4 => invalid.spec.storage.secret_namespace = Some(String::new()),
+            4 => invalid.metadata.namespace = Some("bad/name".into()),
             5 => invalid.spec.auto_edgion_tls.name = Some(String::new()),
             6 => invalid.spec.auto_edgion_tls.name = Some("bad/name".into()),
             7 => {

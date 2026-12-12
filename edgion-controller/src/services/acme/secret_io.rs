@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 use edgion_resources::credentials::ACME_ACCOUNT_KEY;
 
 const EDGION_IO_MANAGED_BY: &str = "edgion.io/managed-by";
-const EDGION_IO_ACME_RESOURCE: &str = "edgion.io/acme-resource";
+pub(super) const EDGION_IO_ACME_RESOURCE: &str = "edgion.io/acme-resource";
 
 /// Extract JSON bytes for the ACME account from Secret.data.
 ///

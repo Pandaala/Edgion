@@ -233,14 +233,8 @@ policy after validation. Consumers may pin the computed digest; an unpinned vali
   therefore not merely unenforced but wrong: the Controller's own Admin API failover endpoint
   (`edgion-controller/src/api/region_route_handlers.rs`) rewrites `spec.data.config.regions` on an
   EdgionConfigData, and consults no label while doing it.
-- The `managed_by` constants in `edgion-resources/src/constants/labels.rs` have **no callers**
-  anywhere in the workspace. They are declarations, not a mechanism.
-- The label's only live use is on `Secret` and `EdgionTls`, never on EdgionConfigData, and it does
-  not go through those constants: ACME writes `acme`
-  (`edgion-controller/src/services/acme/service.rs`,
-  `edgion-controller/src/services/acme/secret_io.rs`) and the conf-sync CA writes `conf-sync-ca`
-  (`edgion-controller/src/services/conf_sync_ca/secret_io.rs`), each via its own local string
-  literal.
+- The ACME certificate Secret writer checks the management label alongside the
+  issuer UID. This check has no effect on EdgionConfigData.
 
 Do not put `edgion.io/managed-by` on an EdgionConfigData manifest or sample: it changes no
 behavior and reads as an ownership guarantee that does not exist. See

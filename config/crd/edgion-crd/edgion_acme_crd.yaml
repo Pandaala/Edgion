@@ -130,10 +130,7 @@ spec:
                   properties:
                     secretName:
                       type: string
-                      description: "Name of the K8s Secret to store the certificate"
-                    secretNamespace:
-                      type: string
-                      description: "Namespace for the certificate Secret"
+                      description: "Name of the certificate Secret in the EdgionAcme namespace"
                 autoEdgionTls:
                   type: object
                   description: "Auto-create EdgionTls resource for the issued certificate"

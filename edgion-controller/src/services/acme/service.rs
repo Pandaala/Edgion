@@ -42,7 +42,7 @@ use zeroize::Zeroizing;
 use super::acme_client::{AcmeCertificateResult, AcmeClient, AcmeOperationGuard};
 use super::secret_io::{
     account_credentials_from_json, create_account_secret, extract_account_json_string,
-    patch_account_key_into_existing_secret,
+    patch_account_key_into_existing_secret, EDGION_IO_ACME_RESOURCE,
 };
 use super::validate_secret_references;
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::route_utils::{
@@ -51,6 +51,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::handlers::route_utils::{
 use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::acme_is_owned;
 use crate::conf_mgr::{ControllerRuntime, LeaderFence, LeaderFenceValidation, LeaderHandle};
 use edgion_common::time::now_rfc3339;
+use edgion_resources::constants::{annotations::edgion::ACME_RESOURCE_UID, labels::managed_by};
 use edgion_resources::duration::parse_duration;
 use edgion_resources::resources::common::RouteListenerAttachment;
 use edgion_resources::resources::edgion_acme::{
@@ -910,9 +911,23 @@ async fn run_attempt(plan: &AttemptPlan) -> AttemptOutcome {
         }
     };
 
+    finish_issued_attempt(api, attempt, &name, certificate, &account_uri).await
+}
+
+async fn finish_issued_attempt(
+    api: Api<EdgionAcme>,
+    attempt: &AcmeAttempt,
+    name: &str,
+    certificate: AcmeCertificateResult,
+    account_uri: &str,
+) -> AttemptOutcome {
     loop {
-        match publish_certificate(attempt.client_ref(), &api, attempt, &certificate, &account_uri).await {
+        match publish_certificate(attempt.client_ref(), &api, attempt, &certificate, account_uri).await {
             Ok(()) => break,
+            Err(error) if error.is::<CertificateSecretConflict>() => {
+                drop(certificate);
+                return report_certificate_conflict(&api, attempt, name).await;
+            }
             Err(error) => {
                 if attempt.await_current_resource(&api).await.is_err() {
                     return AttemptOutcome::Retired;
@@ -925,6 +940,7 @@ async fn run_attempt(plan: &AttemptPlan) -> AttemptOutcome {
             }
         }
     }
+    drop(certificate);
     loop {
         if attempt.await_current_resource(&api).await.is_err() {
             return AttemptOutcome::Retired;
@@ -1257,6 +1273,47 @@ async fn issue_acme_resource(
 
     let account_uri = acme_client.account_id().to_string();
     Ok((cert_result, account_uri))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("CertificateSecretConflict: choose a new storage.secretName or resolve the ownership conflict and retry")]
+struct CertificateSecretConflict;
+
+// The attempt is already checkpointed. Retry only the status write until it
+// succeeds or this attempt retires. A spec change or Admin trigger can retry.
+async fn report_certificate_conflict(api: &Api<EdgionAcme>, attempt: &AcmeAttempt, name: &str) -> AttemptOutcome {
+    let mut warned = false;
+    loop {
+        if attempt.await_current_resource(api).await.is_err() {
+            return AttemptOutcome::Retired;
+        }
+        let result = update_acme_status(api, attempt, name, AcmeCertPhase::Failed, |status| {
+            status.last_failure_reason = Some(CertificateSecretConflict.to_string());
+            status.last_failure_time = Some(now_rfc3339());
+        })
+        .await;
+        let Err(error) = result else {
+            return AttemptOutcome::Failed(None);
+        };
+        if !warned {
+            let api_code = match error.downcast_ref::<kube::Error>() {
+                Some(kube::Error::Api(response)) => Some(response.code),
+                _ => None,
+            };
+            tracing::warn!(
+                component = "acme_service",
+                kind = "EdgionAcme",
+                key_name = %attempt.key(),
+                rv = attempt.acme.metadata.resource_version.as_deref(),
+                api_code,
+                "Failed to persist certificate ownership conflict; retrying status only"
+            );
+            warned = true;
+        }
+        if attempt.wait_or_cancel(CONTROL_PLANE_RECHECK_DELAY).await.is_err() {
+            return AttemptOutcome::Retired;
+        }
+    }
 }
 
 /// Kept separate from CA IO so publication after a resource change is testable.
@@ -1773,6 +1830,13 @@ async fn create_or_update_cert_secret(
         .name
         .as_deref()
         .context("EdgionAcme has no name")?;
+    let issuer_uid = attempt
+        .acme
+        .metadata
+        .uid
+        .as_deref()
+        .filter(|uid| !uid.is_empty())
+        .context("EdgionAcme has no UID")?;
     let api: Api<Secret> = Api::namespaced(client.clone(), namespace);
     let current = api
         .get_opt(name)
@@ -1781,6 +1845,22 @@ async fn create_or_update_cert_secret(
     attempt.check("publish TLS certificate Secret").await?;
     if let Some(current) = &current {
         outputs.validate_certificate_metadata(&current.metadata)?;
+        let meta = &current.metadata;
+        let label = |key: &str| meta.labels.as_ref()?.get(key).map(String::as_str);
+        if current.type_.as_deref() != Some("kubernetes.io/tls")
+            || label(managed_by::KEY) != Some(managed_by::ACME)
+            || label(EDGION_IO_ACME_RESOURCE) != Some(acme_resource_name)
+            || meta
+                .annotations
+                .as_ref()
+                .and_then(|a| a.get(ACME_RESOURCE_UID))
+                .map(String::as_str)
+                != Some(issuer_uid)
+            || meta.uid.as_deref().is_none_or(str::is_empty)
+            || meta.resource_version.as_deref().is_none_or(str::is_empty)
+        {
+            return Err(CertificateSecretConflict.into());
+        }
     }
 
     // Zeroize the intermediate key bytes when this variable goes out of scope.
@@ -1796,9 +1876,13 @@ async fn create_or_update_cert_secret(
             resource_version: current
                 .as_ref()
                 .and_then(|secret| secret.metadata.resource_version.clone()),
+            annotations: Some(BTreeMap::from([(
+                ACME_RESOURCE_UID.to_string(),
+                issuer_uid.to_string(),
+            )])),
             labels: Some(BTreeMap::from([
-                ("edgion.io/managed-by".to_string(), "acme".to_string()),
-                ("edgion.io/acme-resource".to_string(), acme_resource_name.to_string()),
+                (managed_by::KEY.to_string(), managed_by::ACME.to_string()),
+                (EDGION_IO_ACME_RESOURCE.to_string(), acme_resource_name.to_string()),
             ])),
             ..Default::default()
         },
@@ -1813,15 +1897,18 @@ async fn create_or_update_cert_secret(
         ..Default::default()
     };
 
-    // `force`: this is the data-plane TLS Secret. Adopting a Secret that already exists
-    // (the common `kubectl create secret tls` -> switch-to-ACME migration) leaves its
-    // fields owned by another manager; an unforced apply would then 409 on every
-    // renewal until the certificate expires and TLS breaks. The controller is the sole
-    // authority for the content it writes here. (Guard: cicd/checks/check_ssa_force.py)
-    let pp = PatchParams::apply("edgion-acme-controller").force();
-    api.patch(name, &pp, &Patch::Apply(secret))
-        .await
-        .context("Failed to create/update TLS certificate Secret")?;
+    if current.is_some() {
+        // Force only after ownership validation, with the observed UID and version.
+        let pp = PatchParams::apply("edgion-acme-controller").force();
+        api.patch(name, &pp, &Patch::Apply(secret))
+            .await
+            .context("Failed to update TLS certificate Secret")?;
+    } else {
+        // A concurrent creator must win. The publication retry reads and checks it again.
+        api.create(&Default::default(), &secret)
+            .await
+            .context("Failed to create TLS certificate Secret")?;
+    }
 
     tracing::info!(
         component = "acme_service",

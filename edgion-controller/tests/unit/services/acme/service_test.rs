@@ -159,7 +159,7 @@ async fn certificate_publication_rechecks_authority_between_writes() {
         (
             "gateway-republish",
             vec![
-                "/api/v1/namespaces/default/secrets/certificate",
+                "/api/v1/namespaces/default/secrets",
                 "/apis/edgion.io/v1/namespaces/default/edgiontls/acme-test",
                 "/apis/edgion.io/v1/namespaces/default/edgionacmes/test/status",
             ],
@@ -167,7 +167,7 @@ async fn certificate_publication_rechecks_authority_between_writes() {
         (
             "current",
             vec![
-                "/api/v1/namespaces/default/secrets/certificate",
+                "/api/v1/namespaces/default/secrets",
                 "/apis/edgion.io/v1/namespaces/default/edgiontls/acme-test",
                 "/apis/edgion.io/v1/namespaces/default/edgionacmes/test/status",
             ],
@@ -179,11 +179,11 @@ async fn certificate_publication_rechecks_authority_between_writes() {
         ("stopped", vec![]),
         ("stop-during-get", vec![]),
         ("ownership", vec![]),
-        ("after-secret", vec!["/api/v1/namespaces/default/secrets/certificate"]),
+        ("after-secret", vec!["/api/v1/namespaces/default/secrets"]),
         (
             "after-tls",
             vec![
-                "/api/v1/namespaces/default/secrets/certificate",
+                "/api/v1/namespaces/default/secrets",
                 "/apis/edgion.io/v1/namespaces/default/edgiontls/acme-test",
             ],
         ),
@@ -263,11 +263,18 @@ async fn certificate_publication_rechecks_authority_between_writes() {
                                 .unwrap(),
                         );
                     } else {
-                        assert_eq!(parts.method, http::Method::PATCH);
+                        assert_eq!(
+                            parts.method,
+                            if parts.uri.path().ends_with("/secrets") {
+                                http::Method::POST
+                            } else {
+                                http::Method::PATCH
+                            }
+                        );
                         let value: serde_json::Value =
                             serde_json::from_slice(&body.collect_bytes().await.unwrap()).unwrap();
                         recorded.lock().push((parts.uri.path().to_string(), value.clone()));
-                        if scenario == "gateway-republish" && parts.uri.path().ends_with("/secrets/certificate") {
+                        if scenario == "gateway-republish" && parts.uri.path().ends_with("/secrets") {
                             let mut gateway = test_gateway();
                             gateway.metadata.resource_version = Some("22".into());
                             publish_test_gateway(&feedback_runtime, gateway);
@@ -1390,6 +1397,101 @@ async fn actual_account_persistence_rejects_initial_and_refreshed_target_mismatc
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn certificate_create_race_rechecks_ownership_then_retries_only_failed_status() {
+    let _guard = ACME_TEST_MUTEX.lock().await;
+    let capture = NotificationCapture::install();
+    let mut acme = test_acme();
+    acme.metadata.resource_version = Some("11".into());
+    let runtime = eligibility_runtime(&mut acme.clone());
+    let source = serde_json::to_value(&acme).unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let client = Client::new(
+        service_fn(move |request: http::Request<Body>| {
+            let source = source.clone();
+            let recorded = recorded.clone();
+            async move {
+                let (parts, body) = request.into_parts();
+                let path = parts.uri.path();
+                let issuer = "/apis/edgion.io/v1/namespaces/default/edgionacmes/test";
+                if parts.method == http::Method::GET && path == issuer {
+                    return Ok::<_, Infallible>(Response::new(Body::from(source.to_string().into_bytes())));
+                }
+                let step = {
+                    let mut calls = recorded.lock();
+                    calls.push((parts.method, path.to_string()));
+                    calls.len()
+                };
+                let (code, value) = match step {
+                    1 => (404, json!({"reason":"NotFound"})),
+                    2 => (409, json!({"reason":"AlreadyExists"})),
+                    3 => (
+                        200,
+                        json!({
+                            "apiVersion":"v1","kind":"Secret","type":"kubernetes.io/tls",
+                            "metadata":{"namespace":"default","name":"certificate","uid":"concurrent",
+                                "resourceVersion":"22","labels":{"edgion.io/managed-by":"acme","edgion.io/acme-resource":"test"},
+                                "annotations":{"edgion.io/acme-resource-uid":"other-uid"}}
+                        }),
+                    ),
+                    4 | 5 => {
+                        let patch: serde_json::Value =
+                            serde_json::from_slice(&body.collect_bytes().await.unwrap()).unwrap();
+                        assert_eq!(patch["status"]["phase"], "Failed");
+                        assert_eq!(
+                            patch["status"]["lastFailureReason"],
+                            CertificateSecretConflict.to_string()
+                        );
+                        if step == 4 {
+                            (503, json!({"reason":"ServiceUnavailable"}))
+                        } else {
+                            (200, source)
+                        }
+                    }
+                    _ => panic!("unexpected publication operation"),
+                };
+                let value = if code == 200 {
+                    value
+                } else {
+                    json!({"apiVersion":"v1","kind":"Status","status":"Failure","message":"test failure",
+                        "code":code,"reason":value["reason"]})
+                };
+                Ok(Response::builder()
+                    .status(code)
+                    .body(Body::from(value.to_string().into_bytes()))
+                    .unwrap())
+            }
+        }),
+        "default",
+    );
+    let api = Api::namespaced(client.clone(), "default");
+    let attempt = test_attempt(client, acme, runtime, capture.generation);
+    let certificate = AcmeCertificateResult {
+        certificate_pem: "certificate-sentinel".into(),
+        private_key_pem: Zeroizing::new("private-sentinel".into()),
+    };
+    let outcome = tokio::time::timeout(
+        CONTROL_PLANE_RECHECK_DELAY * 3,
+        finish_issued_attempt(api, &attempt, "test", certificate, "account-uri"),
+    )
+    .await
+    .expect("publication must stop after persisting the conflict");
+    assert!(matches!(outcome, AttemptOutcome::Failed(None)));
+    let secret = "/api/v1/namespaces/default/secrets/certificate";
+    let status = "/apis/edgion.io/v1/namespaces/default/edgionacmes/test/status";
+    assert_eq!(
+        *calls.lock(),
+        vec![
+            (http::Method::GET, secret.into()),
+            (http::Method::POST, "/api/v1/namespaces/default/secrets".into()),
+            (http::Method::GET, secret.into()),
+            (http::Method::PATCH, status.into()),
+            (http::Method::PATCH, status.into()),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_write_boundaries() {
     let _guard = ACME_TEST_MUTEX.lock().await;
@@ -1404,6 +1506,15 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
         "secret-namespace",
         "secret-missing-name",
         "secret-missing-namespace",
+        "secret-conflict-manual",
+        "secret-conflict-legacy",
+        "secret-conflict-recreated",
+        "secret-conflict-manager",
+        "secret-conflict-issuer",
+        "secret-conflict-type",
+        "secret-conflict-uid",
+        "secret-conflict-version",
+        "create-race",
         "tls-name",
         "tls-namespace",
         "tls-missing-name",
@@ -1420,7 +1531,6 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
                 .unwrap(),
         );
         acme.spec.storage.secret_name = "certificate-output".into();
-        acme.spec.storage.secret_namespace = (scenario != "defaults").then(|| "cert-ns".into());
         acme.spec.auto_edgion_tls.name = (scenario != "defaults").then(|| "tls-output".into());
         acme.spec.auto_edgion_tls.enabled = scenario != "disabled";
         acme.spec.auto_edgion_tls.parent_refs =
@@ -1495,11 +1605,32 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
                     let value = if parts.method == http::Method::GET && source {
                         serde_json::to_value(&current).unwrap()
                     } else if parts.method == http::Method::GET {
-                        if matches!(scenario, "absent" | "defaults" | "disabled") {
+                        if matches!(scenario, "absent" | "defaults" | "disabled" | "create-race") {
                             return Ok::<_,Infallible>(Response::builder().status(404).body(Body::from(json!({"apiVersion":"v1","kind":"Status","status":"Failure","message":"missing","reason":"NotFound","code":404}).to_string().into_bytes())).unwrap());
                         }
                         let tls = path.contains("/edgiontls/");
-                        let mut metadata = json!({"name":if tls {"tls-output"} else {"certificate-output"},"namespace":if tls {"source-ns"} else {"cert-ns"},"uid":if tls {"tls-uid"} else {"secret-uid"},"resourceVersion":if tls {"tls-rv"} else {"secret-rv"}});
+                        let mut metadata = json!({"name":if tls {"tls-output"} else {"certificate-output"},"namespace":"source-ns","uid":if tls {"tls-uid"} else {"secret-uid"},"resourceVersion":if tls {"tls-rv"} else {"secret-rv"}});
+                        if !tls && scenario != "secret-conflict-manual" {
+                            metadata["labels"] =
+                                json!({"edgion.io/managed-by":"acme","edgion.io/acme-resource":"issuer"});
+                            if scenario != "secret-conflict-legacy" {
+                                metadata["annotations"] = json!({"edgion.io/acme-resource-uid":"uid-1"});
+                            }
+                            match scenario {
+                                "secret-conflict-recreated" => {
+                                    metadata["annotations"]["edgion.io/acme-resource-uid"] = json!("old-uid")
+                                }
+                                "secret-conflict-manager" => {
+                                    metadata["labels"]["edgion.io/managed-by"] = json!("other")
+                                }
+                                "secret-conflict-issuer" => {
+                                    metadata["labels"]["edgion.io/acme-resource"] = json!("other")
+                                }
+                                "secret-conflict-uid" => metadata["uid"] = json!(null),
+                                "secret-conflict-version" => metadata["resourceVersion"] = json!(null),
+                                _ => {}
+                            }
+                        }
                         let prefix = if tls { "tls" } else { "secret" };
                         if scenario == format!("{prefix}-name") {
                             metadata["name"] = json!("decoy");
@@ -1513,16 +1644,27 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
                         if scenario == format!("{prefix}-missing-namespace") {
                             metadata.as_object_mut().unwrap().remove("namespace");
                         }
-                        json!({"apiVersion":if tls {"edgion.io/v1"} else {"v1"},"kind":if tls {"EdgionTls"} else {"Secret"},"metadata":metadata})
+                        if tls {
+                            json!({"apiVersion":"edgion.io/v1","kind":"EdgionTls","metadata":metadata})
+                        } else {
+                            json!({"apiVersion":"v1","kind":"Secret","metadata":metadata,"type":if scenario == "secret-conflict-type" {"Opaque"} else {"kubernetes.io/tls"}})
+                        }
                     } else {
-                        assert_eq!(parts.method, http::Method::PATCH);
-                        assert_eq!(
-                            parts.headers[http::header::CONTENT_TYPE],
-                            "application/apply-patch+yaml"
-                        );
-                        let query = parts.uri.query().unwrap();
-                        assert!(query.contains("fieldManager=edgion-acme-controller"));
-                        assert!(query.contains("force=true"));
+                        if path.ends_with("/secrets") {
+                            assert_eq!(parts.method, http::Method::POST);
+                            if scenario == "create-race" {
+                                return Ok::<_,Infallible>(Response::builder().status(409).body(Body::from(json!({"apiVersion":"v1","kind":"Status","status":"Failure","message":"exists","reason":"AlreadyExists","code":409}).to_string().into_bytes())).unwrap());
+                            }
+                        } else {
+                            assert_eq!(parts.method, http::Method::PATCH);
+                            assert_eq!(
+                                parts.headers[http::header::CONTENT_TYPE],
+                                "application/apply-patch+yaml"
+                            );
+                            let query = parts.uri.query().unwrap();
+                            assert!(query.contains("fieldManager=edgion-acme-controller"));
+                            assert!(query.contains("force=true"));
+                        }
                         let value: serde_json::Value =
                             serde_json::from_slice(&body.collect_bytes().await.unwrap()).unwrap();
                         recorded.lock().push((path, value.clone()));
@@ -1554,7 +1696,13 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
         .await;
         let successful = matches!(scenario, "absent" | "existing" | "defaults" | "disabled");
         assert_eq!(result.is_ok(), successful, "{scenario}: {result:?}");
-        let secret_namespace = if scenario == "defaults" { "default" } else { "cert-ns" };
+        let secret_namespace = namespace.as_str();
+        let creating = matches!(scenario, "absent" | "defaults" | "disabled" | "create-race");
+        let secret_write_path = if creating {
+            format!("/api/v1/namespaces/{namespace}/secrets")
+        } else {
+            format!("/api/v1/namespaces/{namespace}/secrets/certificate-output")
+        };
         let tls_name = if scenario == "defaults" {
             "acme-issuer"
         } else {
@@ -1566,8 +1714,15 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
         if !scenario.starts_with("invalid-") {
             expected_calls.push((http::Method::GET, secret_path.clone()));
             if !scenario.starts_with("secret-") {
-                expected_calls.push((http::Method::PATCH, secret_path));
-                if scenario != "disabled" {
+                expected_calls.push((
+                    if creating {
+                        http::Method::POST
+                    } else {
+                        http::Method::PATCH
+                    },
+                    secret_write_path.clone(),
+                ));
+                if scenario != "disabled" && scenario != "create-race" {
                     expected_calls.push((http::Method::GET, tls_path.clone()));
                     if !scenario.starts_with("tls-") {
                         expected_calls.push((http::Method::PATCH, tls_path));
@@ -1576,6 +1731,28 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
             }
         }
         assert_eq!(*output_calls.lock(), expected_calls, "{scenario}");
+        if scenario == "create-race" {
+            assert!(!result.unwrap_err().is::<CertificateSecretConflict>());
+            assert!(writes.lock().is_empty());
+            continue;
+        }
+        if scenario.starts_with("secret-conflict-") {
+            assert!(result.unwrap_err().is::<CertificateSecretConflict>());
+            assert!(writes.lock().is_empty());
+            assert!(matches!(
+                report_certificate_conflict(&api, &attempt, "issuer").await,
+                AttemptOutcome::Failed(None)
+            ));
+            let writes = writes.lock();
+            assert_eq!(writes.len(), 1);
+            assert!(writes[0].0.ends_with("/status"));
+            assert_eq!(writes[0].1["status"]["phase"], "Failed");
+            assert_eq!(
+                writes[0].1["status"]["lastFailureReason"],
+                CertificateSecretConflict.to_string()
+            );
+            continue;
+        }
         let writes = writes.lock();
         if scenario.starts_with("invalid-") {
             assert!(output_calls.lock().is_empty());
@@ -1594,9 +1771,10 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
             continue;
         }
         assert_eq!(writes.len(), if scenario == "disabled" { 2 } else { 3 });
+        assert_eq!(writes[0].0, secret_write_path);
         assert_eq!(
-            writes[0].0,
-            format!("/api/v1/namespaces/{secret_namespace}/secrets/certificate-output")
+            writes[0].1["metadata"]["annotations"]["edgion.io/acme-resource-uid"],
+            "uid-1"
         );
         let secret: Secret = serde_json::from_value(writes[0].1.clone()).unwrap();
         assert_eq!(secret.metadata.name.as_deref(), Some("certificate-output"));

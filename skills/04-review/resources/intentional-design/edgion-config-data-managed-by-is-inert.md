@@ -13,9 +13,10 @@ knowledge_type: intentional-design
 
 EdgionConfigData is the Center-controlled data overlay with a **single intended writer**, and it
 is deliberately not an ops-repo artifact. There is consequently no ownership to arbitrate, no
-`edgion.io/managed-by` reader, and none planned. The label is inert on this kind: nothing in the
-workspace reads it, and the `managed_by` constants in `edgion-resources/src/constants/labels.rs`
-have no callers at all.
+`edgion.io/managed-by` reader, and none planned. The label remains inert on this kind. The
+[ACME certificate writer](../../acme/regression-guards/certificate-secret-ownership.md)
+now checks it on TLS Secrets alongside issuer identity. This satisfies the original
+reader re-evaluation trigger without changing the EdgionConfigData decision.
 
 Fix suggestions of the form "honor `edgion.io/managed-by` on ingest and reject a non-owning
 writer", "implement the `center` / `controller` values", or "add an ownership-epoch field so a
@@ -34,18 +35,16 @@ rule has nothing to arbitrate. This is why the original finding's Option A (impl
 and Option B (declare last-writer-wins as the contract) were both the wrong frame — the answer is
 that the kind has one writer.
 
-**2. The label was never a mechanism, so "only two of four values are implemented" understated it — zero are.**
+**2. The label has no role in EdgionConfigData reconciliation.**
 
-`rg 'managed_by::|labels::managed_by'` returns no hits anywhere in the workspace. The
-EdgionConfigData handler (`resource_processor/handlers/edgion_config_data.rs`) has no label logic;
+The EdgionConfigData handler (`resource_processor/handlers/edgion_config_data.rs`) has no label logic;
 its reconcile path stores the spec, requeues dependents, and writes status, and never mutates a
 spec. The `operator` value's documented meaning — "controller never mutates spec" — was therefore
 a description of ambient default behavior, not a rule anything enforced, which is why it looked
 "active". Note the scoping: the *reconcile* path never mutates a spec, while the Controller's own
 Admin API failover endpoint (`edgion-controller/src/api/region_route_handlers.rs`) does — so the
 old `operator` row was not merely unenforced, it was wrong. The label's only live writers put it
-on `Secret` and the ACME-generated `EdgionTls`, via their own local string literals rather than
-the constants: `acme` (`edgion-controller/src/services/acme/service.rs`,
+on `Secret` and the ACME-generated `EdgionTls`, including `acme` (`edgion-controller/src/services/acme/service.rs`,
 `edgion-controller/src/services/acme/secret_io.rs`) and `conf-sync-ca`
 (`edgion-controller/src/services/conf_sync_ca/secret_io.rs`) — the latter a fifth value the
 documented four-value vocabulary omitted entirely.
@@ -83,9 +82,7 @@ vocabulary already exists" framing suggested.
 - **Honor the label at ingest / implement `center` and `controller`** — no competing writer exists
   by design, and the enforcement point would require a strict admission path that contradicts this
   repository's lenient-ingest convention.
-- **Delete the `managed_by` constants outright** — they are unreferenced, but the final shape of
-  any provenance keys belongs to the EdgionCenter write-model program, not to a narrow review fix.
-  The doc comments now state plainly that they have no readers and no writers.
+- **Delete the `managed_by` constants outright** — ACME now uses the key and ACME value.
 - **Record "last-writer-wins is the contract" for this kind** — accurate for the Controller Admin
   API in general (that is finding 16's subject, about preconditions being opt-in for *all*
   callers), but the wrong thing to say here: it implies a contended object where the design has a
@@ -102,8 +99,7 @@ Re-open this decision only if:
   flow that is expected to survive a Center write).
 - The EdgionCenter write-model program reintroduces durable Center-owned desired state for
   EdgionConfigData with plan/apply semantics — the rejected `global-resource-management` shape.
-- A reader for `edgion.io/managed-by` is added anywhere. The label is currently provenance only;
-  the first reader turns it into a contract and this entry must be rewritten.
+- A reader for `edgion.io/managed-by` is introduced on EdgionConfigData.
 
 ## Reference Cases
 
@@ -117,7 +113,7 @@ Re-open this decision only if:
   ownership of this kind.
 - [`../../01-architecture/05-resources/15-edgion-config-data.md`](../../../01-architecture/05-resources/15-edgion-config-data.md) — Ownership section.
 - [`../../02-features/05-annotations/00-annotations-overview.md`](../../../02-features/05-annotations/00-annotations-overview.md) — the label's actual vocabulary (ACME / conf-sync-CA `Secret`s plus the ACME-generated `EdgionTls`).
-- `edgion-resources/src/constants/labels.rs` — `managed_by` module (declarations, no callers).
+- `edgion-resources/src/constants/labels.rs` — `managed_by` module (ACME uses KEY and ACME).
 
 ## Resolution references
 

@@ -45,7 +45,6 @@ spec:
 
   storage:
     secretName: "my-acme-cert"                                 # Secret name for storing the certificate
-    secretNamespace: "default"                                 # Namespace of the certificate Secret
 
   autoEdgionTls:
     enabled: true                                              # Auto-create EdgionTls
@@ -114,8 +113,19 @@ Only selected `HTTP` listeners may serve the token. If both `sectionName` and
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `secretName` | `String` | Name of the K8s Secret storing the certificate |
-| `secretNamespace` | `String?` | Secret namespace (defaults to the same as EdgionAcme) |
+| `secretName` | `String` | Required name of the certificate Secret in the EdgionAcme namespace |
+
+The Controller creates a missing TLS Secret with a create-only request. Updates
+require type `kubernetes.io/tls`, the labels `edgion.io/managed-by=acme` and
+`edgion.io/acme-resource=<EdgionAcme name>`, and a matching nonempty
+`edgion.io/acme-resource-uid` annotation. These markers are Controller-managed.
+An ownership conflict leaves the Secret unchanged and sets the phase to `Failed`.
+The Controller adds no owner reference to the certificate Secret, so it survives
+EdgionAcme deletion. A recreated issuer has a new UID. Use a fresh Secret name
+for that issuer or when replacing unmanaged or unmarked certificates, then
+switch manual references only after Ready, a matching status.secretName and
+verification of the new TLS Secret. Renaming the destination alone can leave
+the previous Ready phase in place until the renewal window.
 
 ### autoEdgionTls — Auto EdgionTls
 
@@ -167,7 +177,7 @@ status:
 Generated certificate and enabled auto-EdgionTls destination names/namespaces must
 pass canonical Kubernetes identity validation. Omitted source namespace defaults
 to `default`; explicit empty values are invalid. Every active destination is
-validated before output publication. The auto resource stays in the EdgionAcme
-namespace even when `storage.secretNamespace` differs. Its `parentRefs` are the
+validated before output publication. Both outputs use the EdgionAcme namespace.
+The generated EdgionTls `parentRefs` are the
 auto resource's attachments, not the HTTP-01 challenge attachment. When automatic
 TLS is disabled its unused name does not block certificate storage.

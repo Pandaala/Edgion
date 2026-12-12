@@ -108,6 +108,9 @@ pub mod edgion {
     /// Value: integer, clamped to 1-20; absent = 9 (OS default).
     pub const TCP_KEEPALIVE_PROBES: &str = "edgion.io/tcp-keepalive-probes";
 
+    /// Controller-written UID of the EdgionAcme that issued a TLS Secret.
+    pub const ACME_RESOURCE_UID: &str = "edgion.io/acme-resource-uid";
+
     /// Sync version injected by gateway after gRPC sync.
     /// Used for correlating data-plane logs with control-plane events.
     pub const SYNC_VERSION: &str = "edgion.io/sync-version";
