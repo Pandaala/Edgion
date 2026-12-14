@@ -98,18 +98,30 @@ async fn selected(ctx: &ScenarioCtx, names: &[&str], current: Option<&str>) -> R
     .await
 }
 async fn traffic(ctx: &ScenarioCtx, path: &str, status: u16, marker: Option<&str>) -> Result<reqwest::Response> {
+    traced_traffic(ctx, path, status, marker, None).await
+}
+async fn traced_traffic(
+    ctx: &ScenarioCtx,
+    path: &str,
+    status: u16,
+    marker: Option<&str>,
+    trace: Option<&str>,
+) -> Result<reqwest::Response> {
     let port = crate::port_config::PortConfig::load()
         .map_err(anyhow::Error::msg)?
         .require_port("EdgionPlugins", crate::port_config::PortKind::Http)
         .map_err(anyhow::Error::msg)?;
-    let response = ctx
+    let mut request = ctx
         .test_ctx
         .http_client
         .get(format!("{}/{}", ctx.test_ctx.with_http_port(port).http_url(), path))
-        .header("host", "wasm-runtime-a.example.com")
-        .timeout(Duration::from_secs(65))
-        .send()
-        .await?;
+        .header("host", "wasm-runtime-a.example.com");
+    if let Some(trace) = trace {
+        request = request
+            .header("access_log", "test_store")
+            .header("traceparent", crate::access_log_client::traceparent_for_marker(trace));
+    }
+    let response = request.timeout(Duration::from_secs(65)).send().await?;
     ensure!(response.status() == status, "unexpected response {}", response.status());
     ensure!(
         response.headers().get("x-wasm-resp").and_then(|v| v.to_str().ok()) == marker,
@@ -335,11 +347,22 @@ pub(super) async fn rollout(ctx: &ScenarioCtx) -> Result<()> {
         selected(ctx, &[A], Some(A)).await?;
         traffic(ctx, "headers", 200, Some("yes")).await?;
         apply(ctx, "EdgionConfigData", B, descriptor("b", digest_b)).await?;
-        wait(ctx, B, |v| v["state"] == "FetchFailed").await?;
+        wait(ctx, B, |v| {
+            v["state"] == "FetchFailed" && v["refreshFailures"] == 0 && v["refreshFailed"] == false
+        })
+        .await?;
         plugin(ctx, &[B, A], false).await?;
         selected(ctx, &[B, A], Some(A)).await?;
         tokio::time::timeout(Duration::from_secs(3), traffic(ctx, "headers", 200, Some("yes"))).await??;
-        let stream = traffic(ctx, "stream-trickle/wasm-rollout/45/1000", 200, Some("yes")).await?;
+        let trace = uuid::Uuid::new_v4().to_string();
+        let stream = traced_traffic(
+            ctx,
+            "stream-trickle/wasm-rollout/45/1000",
+            200,
+            Some("yes"),
+            Some(&trace),
+        )
+        .await?;
         live.store(true, Ordering::SeqCst);
         selected(ctx, &[B, A], Some(B)).await?;
         traffic(ctx, "headers", 200, Some("new")).await?;
@@ -354,6 +377,18 @@ pub(super) async fn rollout(ctx: &ScenarioCtx) -> Result<()> {
         ensure!(
             stream.text().await?.contains("trickle-chunk-44;"),
             "pinned stream was cut short"
+        );
+        let entry = ctx
+            .test_ctx
+            .access_log_client()
+            .get_access_log_with_retry(&trace, 15, 200)
+            .await?;
+        let log = entry.data["stage_logs"].to_string();
+        ensure!(
+            log.matches(&format!("wasm fallback={NS}/{A}")).count() == 1
+                && !log.contains("signed-path")
+                && !log.contains(B),
+            "missing, duplicated or unsafe pinned fallback"
         );
         ensure!(count.load(Ordering::SeqCst) == 1, "unexpected refetch");
         count.store(0, Ordering::SeqCst);

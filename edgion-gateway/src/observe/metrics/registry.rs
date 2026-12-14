@@ -135,6 +135,7 @@ pub mod names {
     // source descriptor (file path / url / "inline:<sha8>"), NOT the raw
     // cache key: bounded by the number of configured modules and readable.
     pub const WASM_MODULE_LOAD_TOTAL: &str = "edgion_wasm_module_load_total";
+    pub const WASM_REFRESH_FAILURES_TOTAL: &str = "edgion_gateway_wasm_refresh_failures_total";
     pub const WASM_MODULE_COMPILE_DURATION_MS: &str = "edgion_wasm_module_compile_duration_ms";
     pub const WASM_MODULE_RELEASED_TOTAL: &str = "edgion_wasm_module_released_total";
     pub const WASM_INSTANCE_INSTANTIATE_TOTAL: &str = "edgion_wasm_instance_instantiate_total";
@@ -1026,6 +1027,12 @@ pub fn record_outbound_template_fallback(field: &'static str) {
 // stable across signed-query rotations. Private URLs use the fixed url:secret
 // label and unselected plugins use artifact. Cardinality is bounded by the number
 // of distinct configured source identities.
+
+/// One process-wide series. Publish zero before the first poll for rate queries.
+#[cfg(feature = "wasm")]
+pub(crate) fn wasm_refresh_failures() -> Counter {
+    fixed_counter!(names::WASM_REFRESH_FAILURES_TOTAL)
+}
 
 /// Record a Wasm module load attempt outcome. `result` is `"ok"` or `"error"`.
 pub fn record_wasm_module_load(module: &str, result: &'static str) {

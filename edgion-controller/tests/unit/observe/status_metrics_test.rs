@@ -111,6 +111,66 @@ mod registration_tests {
     use serde::Serialize;
     use std::sync::Arc;
 
+    #[tokio::test]
+    async fn wasm_artifact_abnormal_uses_processed_conditions_until_recovery_or_deletion() {
+        use crate::conf_mgr::sync_runtime::resource_processor::{handlers::EdgionConfigDataHandler, ResourceProcessor};
+        use crate::conf_mgr::ControllerRuntime;
+        use serde_json::json;
+
+        const KEY: &str = "apps/module";
+        let runtime = Arc::new(ControllerRuntime::default());
+        let processor = ResourceProcessor::new(
+            "EdgionConfigData",
+            10,
+            Arc::new(EdgionConfigDataHandler::default()),
+            runtime.clone(),
+        );
+        let raw = Arc::new(LocalRawStore::new());
+        processor.set_raw_store(raw.clone());
+        let spec: EdgionConfigData = serde_json::from_value(json!({
+            "metadata":{"namespace":"apps","name":"module"},
+            "spec":{"data":{"type":"WasmArtifact","config":{"sha256":"a".repeat(64),
+                "source":{"urlSecretRef":{"name":"private-url","key":"signed"}}}}}
+        }))
+        .unwrap();
+        raw.upsert(KEY.into(), Arc::new(spec.clone()));
+        processor.on_init_apply(spec.clone(), None).await;
+        processor.on_init_done();
+        let render = || {
+            let mut out = BoundedEntries::new(10);
+            render_local_config_data(raw.as_ref(), &processor, &mut out);
+            render_snapshot(&out.into_sorted_vec())
+        };
+        assert!(raw.get(KEY).unwrap().status.is_none());
+        let missing = render();
+        assert_eq!(missing.lines().filter(|line| line.starts_with(METRIC_NAME)).count(), 1);
+        assert!(missing.contains(r#"kind="EdgionConfigData",namespace="apps",name="module""#));
+        assert!(missing.contains(r#"ResolvedRefs\",\"status\":\"False"#));
+        assert!(!missing.contains("private-url"));
+
+        let secret = serde_json::from_value(json!({
+            "metadata":{"namespace":"apps","name":"private-url"},
+            "data":{"signed":"aHR0cHM6Ly9leGFtcGxlLmNvbS9maWxl"}
+        }))
+        .unwrap();
+        runtime
+            .secret_store
+            .replace_all(HashMap::from([("apps/private-url".into(), secret)]));
+        processor
+            .process_work_item(KEY, Some(spec.clone()), None, Default::default())
+            .await;
+        assert!(render().is_empty());
+        runtime.secret_store.replace_all(HashMap::new());
+        processor
+            .process_work_item(KEY, Some(spec), None, Default::default())
+            .await;
+        assert_eq!(render(), missing);
+        raw.remove(KEY);
+        assert!(render().is_empty(), "raw removal precedes worker deletion");
+        processor.process_work_item(KEY, None, None, Default::default()).await;
+        assert!(render().is_empty());
+    }
+
     #[derive(Clone, Debug, Serialize)]
     struct FakeRoute {
         metadata: FakeMeta,
@@ -161,7 +221,7 @@ mod registration_tests {
         });
 
         let mut buf = BoundedEntries::new(1000);
-        render_kind("FakeRoute", store.as_ref(), &mut buf);
+        render_kind("FakeRoute", store.snapshot(), &mut buf);
         let buf = buf.into_sorted_vec();
 
         assert_eq!(buf.len(), 2);
@@ -206,7 +266,7 @@ mod registration_tests {
         });
 
         let mut buf = BoundedEntries::new(1000);
-        render_kind("FakeRoute", store.as_ref(), &mut buf);
+        render_kind("FakeRoute", store.snapshot(), &mut buf);
         let buf = buf.into_sorted_vec();
 
         // Only the bloated resource yields an Entry; the normal one is clean and small.

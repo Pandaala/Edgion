@@ -347,10 +347,16 @@ async fn wasm_status(Query(query): Query<WasmQuery>) -> Json<serde_json::Value> 
         match query.kind {
             WasmKind::Artifact => {
                 let (state, digest) = artifact_status(&snap, &key);
+                let slot = snap.artifact(&key);
                 let meta = snap.get_raw_by_key(&key).map(|r| &r.metadata);
-                Json(
-                    json!({"key":key,"uid":meta.and_then(|m|m.uid.as_ref()),"generation":meta.and_then(|m|m.generation),"resourceVersion":meta.and_then(|m|m.resource_version.as_ref()),"sha256":digest,"state":state}),
-                )
+                Json(json!({
+                    "key":key, "uid":meta.and_then(|m|m.uid.as_ref()),
+                    "generation":meta.and_then(|m|m.generation),
+                    "resourceVersion":meta.and_then(|m|m.resource_version.as_ref()),
+                    "sha256":digest, "state":state,
+                    "refreshFailed":slot.is_some_and(|s| s.refresh_failed()),
+                    "refreshFailures":slot.map_or(0, |s| s.refresh_failures()),
+                }))
             }
             WasmKind::Plugin => {
                 let publication = crate::plugins::publication::global_publisher().snapshot();

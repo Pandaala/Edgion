@@ -1487,6 +1487,13 @@ pub static DEFINITIONS: &[Definition] = &[
         ],
         contribution: false,
     },
+    Definition {
+        name: "edgion_gateway_wasm_refresh_failures_total",
+        kind: MetricType::Counter,
+        class: MetricClass::Fixed,
+        labels: &[],
+        contribution: false,
+    },
 ];
 
 pub fn definition(name: &str) -> Option<&'static Definition> {
@@ -1599,6 +1606,7 @@ pub fn definition(name: &str) -> Option<&'static Definition> {
         "edgion_controller_sync_ready" => Some(&DEFINITIONS[105]),
         "edgion_controller_resource_task_panics_total" => Some(&DEFINITIONS[106]),
         "edgion_controller_workqueue_depth" => Some(&DEFINITIONS[107]),
+        "edgion_gateway_wasm_refresh_failures_total" => Some(&DEFINITIONS[108]),
         _ => None,
     }
 }

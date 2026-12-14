@@ -276,6 +276,16 @@ Set `type: WasmArtifact` in `EdgionConfigData.spec.data`. These fields belong to
 | `url` / `urlSecretRef` | **Recommended for production** — internal artifact repository (Nexus, Artifactory) | 64MiB hard cap | Gateway fetches directly, with `source.fetch` TLS/auth/retry and mandatory `sha256` |
 | `oci` | **Recommended for production** — Istio-style OCI image distribution | 64MiB blob and extracted-module hard caps | Gateway pulls directly from an OCI registry, with a bounded content-addressed process-memory cache |
 
+### Diagnose a stalled rollout
+
+Check the Controller first. A missing or denied Secret can set `ResolvedRefs=False` on the owning EdgionConfigData. Inspect its conditions and the bounded Controller snapshot with `edgion_controller_resource_abnormal{kind="EdgionConfigData",err=~".*ResolvedRefs.*"}`. Recovery or deletion removes the anomaly on the next snapshot.
+
+On each Gateway, alert on `increase(edgion_gateway_wasm_refresh_failures_total[15m]) > 0`. This single series counts failed OCI Always manifest probes and failed replacement preparations once per attempt, even without consumers. Initial loads have their own module-load metric. Unchanged tags, cancelled work and individual guest initialization errors add nothing.
+
+A serving artifact can remain `Ready`. Check the authenticated artifact status above for `refreshFailed` and `refreshFailures`. A healthy check of the serving tag or a successful replacement clears the flag. Probing an already rejected replacement adds no failure and leaves it flagged. Replacing or removing the runtime slot resets its local count. The process total continues across changes.
+
+A redacted request PluginLog example is `wasm fallback=apps/auth-v1`. Only the selected authorized key appears. `retained` indicates a previous guest, and `fallback-retained` indicates both. A request keeps its decision across a switch. Preferred success adds no message. An unavailable set uses one failure message, such as `wasm unavailable:fail-close`.
+
 ### `source.oci` — pull from an OCI registry
 
 ```yaml
@@ -516,7 +526,7 @@ Pre-commit failure decisions:
 
 | Reason | Trigger | PluginLog |
 |---|---|---|
-| `load` | The module fails to download, decode, compatibility-check, or compile; its `sha256` does not match; or instance init fails (`on_vm_start`/`on_configure` returned false). | `wasm load:fail-open` / `fail-close` |
+| `load` | The module fails to download, decode, compatibility-check, or compile; its `sha256` does not match; or instance init fails (`on_vm_start`/`on_configure` returned false). | `wasm unavailable:fail-open` / `fail-close` |
 | `acquire` | The instance pool cannot produce a usable VM at request time (e.g. pooling-allocator slots exhausted). | `wasm acquire:…` |
 | `trap` | The guest panics, hits `unreachable`, blows its CPU budget, or otherwise faults while running a hook (including the callout callback and context close). | `wasm trap:…` |
 | `callout` | Callout resolution failed structurally (e.g. the guest's callback trapped mid-delivery). | `wasm callout:…` |

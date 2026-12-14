@@ -268,6 +268,28 @@ async fn request_phase_applies_header_set() {
             let mut log = PluginLog::new("Wasm");
             let res = plugin.run_request(&mut session, &mut log).await;
             assert_eq!(res, PluginRunningResult::GoodNext);
+            assert_eq!(log.render_for_test(), "wasm ok ops=1 logs=0");
+            let mut config = config_for(GUEST_SET_HEADER, false);
+            let selected = config.artifact_refs[0].name.clone();
+            config.artifact_refs.insert(
+                0,
+                serde_json::from_value(serde_json::json!({
+                    "name":"private", "namespace":"forbidden"
+                }))
+                .unwrap(),
+            );
+            let plugin = actual_request(&config).unwrap();
+            let mut session = base_mock();
+            session.expect_set_request_header().returning(|_, _| Ok(()));
+            let mut log = PluginLog::new("Wasm");
+            assert_eq!(
+                plugin.run_request(&mut session, &mut log).await,
+                PluginRunningResult::GoodNext
+            );
+            assert_eq!(
+                log.render_for_test(),
+                format!("wasm fallback=default/{selected}\nwasm ok ops=1 logs=0")
+            );
         },
     )
     .await;
@@ -381,7 +403,9 @@ async fn failure_causes_preserve_normalization_and_both_policies() {
                     let mut log = PluginLog::new("Wasm");
                     let result = plugin.fail_mode(&mut session, &mut log, reason);
                     let mode = if fail_open { "open" } else { "close" };
-                    assert_eq!(log.render_for_test(), format!("wasm {reason}:fail-{mode}"));
+                    // Only the access log translates the existing load outcome.
+                    let logged = if reason == "load" { "unavailable" } else { reason };
+                    assert_eq!(log.render_for_test(), format!("wasm {logged}:fail-{mode}"));
                     if fail_open {
                         assert_eq!(result, PluginRunningResult::GoodNext);
                     } else {
@@ -2069,25 +2093,37 @@ async fn unready_artifact_preserves_both_failure_modes() {
         "unready_artifact_preserves_both_failure_modes",
         || async {
             for fail_open in [false, true] {
-                let plugin = actual_plugin(&unready_guest(fail_open));
-                let mut session = base_mock();
-                session
-                    .expect_record_outcome()
-                    .withf(move |outcome, _| {
-                        if fail_open {
-                            matches!(outcome, DyeOutcome::FailOpen)
-                        } else {
-                            matches!(outcome, DyeOutcome::FailClose)
-                        }
-                    })
-                    .times(1)
-                    .return_const(());
-                let mut log = PluginLog::new("Wasm");
-                let result = plugin.run_request(&mut session, &mut log).await;
-                if fail_open {
-                    assert_eq!(result, PluginRunningResult::GoodNext);
-                } else {
-                    assert!(matches!(result, PluginRunningResult::ErrResponse { status: 500, .. }));
+                for request_hooks in [false, true] {
+                    let mut config = unready_guest(fail_open);
+                    config.request_hooks = request_hooks;
+                    config.response.headers = true;
+                    let plugin = Arc::new(actual_plugin(&config));
+                    let mut session = base_mock();
+                    session
+                        .expect_record_outcome()
+                        .withf(move |outcome, _| {
+                            if fail_open {
+                                matches!(outcome, DyeOutcome::FailOpen)
+                            } else {
+                                matches!(outcome, DyeOutcome::FailClose)
+                            }
+                        })
+                        .times(1)
+                        .return_const(());
+                    let mut log = PluginLog::new("Wasm");
+                    let mut result = plugin.run_request(&mut session, &mut log).await;
+                    if !request_hooks {
+                        assert_eq!(result, PluginRunningResult::GoodNext);
+                        assert!(log.render_for_test().is_empty());
+                        result = plugin.run_upstream_response(&mut session, &mut log).await;
+                    }
+                    let mode = if fail_open { "open" } else { "close" };
+                    assert_eq!(log.render_for_test(), format!("wasm unavailable:fail-{mode}"));
+                    if fail_open {
+                        assert_eq!(result, PluginRunningResult::GoodNext);
+                    } else {
+                        assert!(matches!(result, PluginRunningResult::ErrResponse { status: 500, .. }));
+                    }
                 }
             }
         },

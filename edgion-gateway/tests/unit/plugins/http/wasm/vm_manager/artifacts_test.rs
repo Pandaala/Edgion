@@ -433,7 +433,8 @@ pub(in crate::plugins::http::wasm) fn initialize_fixture(
     .map_err(|error| error.to_string())?;
     let entry = prepared.entry;
     *entry.tick_owner.lock() = Arc::downgrade(runtime);
-    let candidate = &runtime.candidates[0];
+    // Populate the last choice so a fixture may prepend unavailable references.
+    let candidate = runtime.candidates.last().unwrap();
     if snapshot().artifact(&candidate.key).is_none() {
         use base64::Engine as _;
         let (namespace, name) = candidate.key.split_once('/').unwrap();
@@ -553,6 +554,34 @@ async fn advance_oci_poll(slot: &Slot) {
 }
 
 async fn exercise_oci_refresh() {
+    use edgion_common::observe::{
+        cardinality_guard::CardinalityMode,
+        metrics_api::{install_global_recorder, render_metrics, RecorderConfig},
+    };
+    install_global_recorder(RecorderConfig {
+        service: "edgion-gateway",
+        idle_timeout_secs: 60,
+        histogram_buckets: &[],
+        cardinality_cap: 10000,
+        cardinality_mode: CardinalityMode::Enforce,
+    })
+    .unwrap();
+    async fn assert_failures(expected: u64) {
+        let bytes = axum::body::to_bytes(render_metrics().into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let lines: Vec<_> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("edgion_gateway_wasm_refresh_failures_total"))
+            .collect();
+        assert_eq!(
+            lines,
+            [format!(
+                "edgion_gateway_wasm_refresh_failures_total{{service=\"edgion-gateway\"}} {expected}"
+            )]
+        );
+    }
     use super::super::tests::TICK_GUEST;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -596,6 +625,7 @@ async fn exercise_oci_refresh() {
     apply(&raw);
     let slot = snapshot().artifact(key).unwrap().clone();
     wait_until(|| *slot.state.lock() == State::CompileFailed).await;
+    assert_failures(0).await;
     advance_oci_poll(&slot).await;
     assert_eq!(
         server.received_requests().await.unwrap().len(),
@@ -605,19 +635,32 @@ async fn exercise_oci_refresh() {
     server.reset().await;
     mount(&server, &bytes).await;
     advance_oci_poll(&slot).await;
+    assert_failures(0).await;
+    // The artifact owner polls even without a single deployment.
+    server.reset().await;
+    advance_oci_poll(&slot).await;
+    assert!(slot.refresh_failed());
+    assert_eq!(slot.refresh_failures(), 1);
+    assert_eq!(*slot.state.lock(), State::Ready);
+    assert_failures(1).await;
+    mount(&server, &bytes).await;
+    advance_oci_poll(&slot).await;
+    assert!(!slot.refresh_failed());
+    assert_failures(1).await;
+    server.reset().await;
     let d = deployment(&["tag"], "consumer");
     publish(&[], std::slice::from_ref(&d), &HashSet::new(), || {});
     wait_until(|| d.select().is_some_and(|e| e.tick_task.lock().is_some())).await;
     let first = d.select().unwrap();
     let mut pinned = first.acquire(500).unwrap();
     let pending =
-        crate::plugins::http::wasm::request::WasmRequestBinding::pending_with(Arc::new(()), Some(first.clone()));
+        crate::plugins::http::wasm::request::WasmRequestBinding::pending_with(Arc::new(()), d.select_for_request());
     for _ in 0..100 {
         assert!(Arc::ptr_eq(&first, &d.select().unwrap()));
     }
     assert_eq!(
         server.received_requests().await.unwrap().len(),
-        3,
+        0,
         "no request-time registry access"
     );
 
@@ -639,10 +682,13 @@ async fn exercise_oci_refresh() {
         prepare(&mismatched, None, "oci").await,
         Err((State::DigestMismatch, Retry::OnManifestChange(_)))
     ));
-    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
 
     // Invalid replacement must leave the old guest selected. Wait for
     // the failed compilation to return the candidate permit.
+    let others: Vec<_> = (0..8).map(|i| deployment(&["tag"], &format!("other-{i}"))).collect();
+    publish(&[], &others, &HashSet::new(), || {});
+    wait_until(|| others.iter().all(|consumer| consumer.select().is_some())).await;
     server.reset().await;
     mount(&server, b"not a module").await;
     advance_oci_poll(&slot).await;
@@ -651,6 +697,26 @@ async fn exercise_oci_refresh() {
 
     assert!(Arc::ptr_eq(&first, &d.select().unwrap()));
     assert_eq!(*slot.state.lock(), State::Ready);
+    assert!(slot.refresh_failed());
+    assert_failures(2).await;
+    assert_eq!(d.decision(&d.select_for_request().unwrap()), Some(("retained", key)));
+    assert_eq!(d.decision(pending.pending_selection().unwrap()), None);
+    for consumer in &others {
+        assert!(consumer.select().is_some());
+    }
+    publish(&others, &[], &HashSet::new(), || {});
+    advance_oci_poll(&slot).await;
+    assert!(slot.refresh_failed());
+    server.reset().await;
+    mount(&server, &bytes).await;
+    advance_oci_poll(&slot).await;
+    assert!(!slot.refresh_failed());
+    server.reset().await;
+    mount(&server, b"not a module").await;
+    advance_oci_poll(&slot).await;
+    assert!(slot.refresh_failed());
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_failures(2).await;
 
     // A valid module can still fail at guest initialization. Keep A serving
     // while B retries. A later healthy C must supersede that retry.
@@ -673,10 +739,14 @@ async fn exercise_oci_refresh() {
     })
     .await;
     let failed = Arc::downgrade(&slot.compiled.load_full().unwrap());
+    assert!(!slot.refresh_failed());
+    assert_failures(2).await;
     assert_ne!(failed.as_ptr(), Arc::as_ptr(&first._artifact));
     assert!(Arc::ptr_eq(&first, &d.select().unwrap()));
     assert!(first.selected_for_tick());
     assert_eq!(d.observation("test", &snapshot()).references[0].state, State::Ready);
+    let retained = d.select_for_request().unwrap();
+    assert_eq!(d.decision(&retained), Some(("retained", key)));
 
     server.reset().await;
     bytes.extend_from_slice(&[0, 1, 0]); // Empty custom section changes only the digest.
@@ -695,20 +765,43 @@ async fn exercise_oci_refresh() {
         .begin_phase(WasmPhase::RequestHeaders, vec![], vec![], HashMap::new());
     assert_eq!(pinned.call_on_request_headers(0).unwrap(), 0);
     let second = d.select().unwrap();
+    assert_eq!(d.decision(&retained), Some(("retained", key)));
+    assert_eq!(d.decision(&d.select_for_request().unwrap()), None);
+    drop(retained);
     let loan = pending
-        .take_for_response(500)
+        .take_for_response(500, |selected| assert_eq!(d.decision(selected), None))
         .unwrap()
         .expect("retired guest is still pinned by response-only request");
     assert_eq!(second.pool_len(), 1, "response must not borrow the replacement");
     loan.complete();
     assert!(pending.finish());
+    assert_eq!(slot.refresh_failures(), 2);
+    assert_failures(2).await;
     raw.spec.enable = false;
     apply(&raw);
     assert!(d.select().is_none());
     assert!(!second.selected_for_tick());
     assert!(slot.compiled.load().is_none());
+    assert!(snapshot().artifact(key).is_none());
+    assert!(slot
+        .task
+        .handle()
+        .with_active(|| slot.record_refresh_failure())
+        .is_none());
+    assert_failures(2).await;
     wait_until(|| second.tick_task.lock().is_none()).await;
     publish(&[d], &[], &HashSet::new(), || {});
+    raw.spec.enable = true;
+    for i in 0..8 {
+        raw.metadata.uid = Some(format!("new-{i}"));
+        apply(&raw);
+        let current = snapshot().artifact(key).unwrap().clone();
+        assert_eq!(current.refresh_failures(), 0);
+        assert!(!current.refresh_failed());
+    }
+    store.full_set(&HashMap::new());
+    assert!(snapshot().artifact(key).is_none());
+    assert_failures(2).await;
 }
 
 #[tokio::test]
@@ -799,7 +892,7 @@ async fn http_rotation_cancels_stale_fetch_and_reuses_ready_guest_until_identity
             let mut stale = request(&listener, "one").await;
             let d = deployment(&["http"], "consumer");
             publish(&[], std::slice::from_ref(&d), &HashSet::new(), || {});
-            let pending = WasmRequestBinding::pending_with(Arc::new(()), d.select());
+            let pending = WasmRequestBinding::pending_with(Arc::new(()), d.select_for_request());
             let next = apply("two", "uid");
             let mut fresh = request(&listener, "two").await;
             assert!(!Arc::ptr_eq(&old, &next));
@@ -815,7 +908,10 @@ async fn http_rotation_cancels_stale_fetch_and_reuses_ready_guest_until_identity
             let ready = d.select().unwrap();
             assert!(old.compiled.load().is_none());
             assert!(
-                matches!(pending.take_for_response(100), Err("load")),
+                matches!(
+                    pending.take_for_response(100, |_| panic!("unavailable guest activated")),
+                    Err("load")
+                ),
                 "a cold request must retain its original miss"
             );
             assert!(Arc::ptr_eq(&next, &apply("three", "uid")));

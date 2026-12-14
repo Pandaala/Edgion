@@ -16,7 +16,10 @@ use super::callout::resolve_callouts_on;
 use super::host_abi::{
     HeaderOp, LocalResponse, StagedRequestBody, WasmPhase, MAP_HTTP_REQUEST_HEADERS, MAP_HTTP_RESPONSE_HEADERS,
 };
-use super::vm_manager::{artifacts::Deployment, CalloutGrant, ModuleEntry, VmLease};
+use super::vm_manager::{
+    artifacts::{Deployment, Selection},
+    CalloutGrant, ModuleEntry, VmLease,
+};
 use crate::observe::metrics::registry::record_wasm_fail_mode;
 use crate::plugins::runtime::log::la;
 use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, PluginSessionHeaderExt, RequestFilter};
@@ -126,19 +129,26 @@ impl WasmPlugin {
         } else {
             Cow::Borrowed(reason)
         };
+        let decision = if reason == "load" { "unavailable" } else { reason };
         if self.runtime.config().fail_open {
             record_wasm_fail_mode(label, reason, "open");
-            log.push_fmt("wasm {}:fail-open", la![reason]);
+            log.push_fmt("wasm {}:fail-open", la![decision]);
             session.record_outcome(DyeOutcome::FailOpen, &cause);
             PluginRunningResult::GoodNext
         } else {
             record_wasm_fail_mode(label, reason, "close");
-            log.push_fmt("wasm {}:fail-close", la![reason]);
+            log.push_fmt("wasm {}:fail-close", la![decision]);
             session.record_outcome(DyeOutcome::FailClose, &cause);
             PluginRunningResult::ErrResponse {
                 status: 500,
                 body: Some(Bytes::from_static(b"wasm plugin error")),
             }
+        }
+    }
+
+    pub(super) fn log_selection(&self, log: &mut PluginLog, selected: &Selection) {
+        if let Some((code, key)) = self.runtime.decision(selected) {
+            log.push_fmt("wasm {}={}", la![code, key]);
         }
     }
 
@@ -167,11 +177,12 @@ impl WasmPlugin {
     /// short-circuit (send_local_response).
     async fn run_leased_request(
         &self,
-        entry: Arc<ModuleEntry>,
+        selected: Selection,
         lease: VmLease,
         session: &mut dyn PluginSession,
         log: &mut PluginLog,
     ) -> PluginRunningResult {
+        let entry = &selected.entry;
         let binding = super::request::WasmRequestBinding::new(self.identity.clone(), lease);
         if !session.install_wasm_binding(binding.clone()) {
             binding.abort();
@@ -180,6 +191,7 @@ impl WasmPlugin {
         let Some(mut loan) = binding.take() else {
             return self.fail_with_label(session, log, "binding", &entry.metrics_label);
         };
+        self.log_selection(log, &selected);
         let lease = &mut loan.execution().lease;
         let request_headers = session.request_headers();
         let num_headers = request_headers.len() as i32;
@@ -230,7 +242,7 @@ impl WasmPlugin {
         }
         let headers_result = self.finish_callback(lease, session, log, action, had_callouts);
         let result = if matches!(headers_result, PluginRunningResult::GoodNext) {
-            self.run_request_body_phase(&entry, lease, session, log).await
+            self.run_request_body_phase(entry, lease, session, log).await
         } else {
             headers_result
         };
@@ -552,22 +564,24 @@ impl RequestFilter for WasmPlugin {
 
     async fn run_request(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {
         if !self.runtime.config().request_hooks {
-            let binding =
-                super::request::WasmRequestBinding::pending_with(self.identity.clone(), self.runtime.select());
+            let binding = super::request::WasmRequestBinding::pending_with(
+                self.identity.clone(),
+                self.runtime.select_for_request(),
+            );
             return if session.install_wasm_binding(binding) {
                 PluginRunningResult::GoodNext
             } else {
                 self.fail_mode(session, log, "binding")
             };
         }
-        let Some(entry) = self.runtime.select() else {
+        let Some(selected) = self.runtime.select_for_request() else {
             // Hot path: `fail_mode` records the metric and PluginLog entry; no tracing.
             return self.fail_mode(session, log, "load");
         };
-        let Ok(lease) = entry.acquire(self.runtime.config().timeout_ms) else {
-            return self.fail_with_label(session, log, "acquire", &entry.metrics_label);
+        let Ok(lease) = selected.entry.acquire(self.runtime.config().timeout_ms) else {
+            return self.fail_with_label(session, log, "acquire", &selected.entry.metrics_label);
         };
-        self.run_leased_request(entry, lease, session, log).await
+        self.run_leased_request(selected, lease, session, log).await
     }
 }
 

@@ -2,6 +2,7 @@
 //! preparation write these cells. Requests only borrow a snapshot and load Arcs.
 use super::super::{admission, oci};
 use super::*;
+use crate::observe::metrics::registry::wasm_refresh_failures;
 use crate::plugins::runtime::edgion_config_data::{
     capture_global_edgion_config_data_snapshot as snapshot, EdgionConfigDataSnapshot,
 };
@@ -99,6 +100,9 @@ pub(crate) struct Slot {
     task: PluginTaskOwner<1>,
     started: AtomicBool,
     compiled: ArcSwapOption<Compiled>,
+    // The artifact owns refresh diagnostics independently of serving readiness.
+    refresh_failures: AtomicU64,
+    refresh_failed: AtomicBool,
     state: Mutex<State>,
     tls_defaults: Mutex<Option<Arc<GlobalOutboundTlsSnapshot>>>,
     cache_owner: AtomicBool,
@@ -227,10 +231,27 @@ impl Slot {
             task: PluginTaskOwner::new(),
             started: AtomicBool::new(false),
             compiled: ArcSwapOption::from(compiled),
+            refresh_failures: AtomicU64::new(0),
+            refresh_failed: AtomicBool::new(false),
             state: Mutex::new(state),
             tls_defaults: Mutex::new(http.then_some(defaults)),
             cache_owner: AtomicBool::new(source.oci.is_some()),
         }))
+    }
+
+    pub(crate) fn refresh_failed(&self) -> bool {
+        self.refresh_failed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn refresh_failures(&self) -> u64 {
+        self.refresh_failures.load(Ordering::Relaxed)
+    }
+
+    // Only the active poller may publish an outcome, including after cancellation races.
+    fn record_refresh_failure(&self) {
+        self.refresh_failures.fetch_add(1, Ordering::Relaxed);
+        self.refresh_failed.store(true, Ordering::Release);
+        wasm_refresh_failures().increment(1);
     }
 
     pub(crate) fn cancel(&self) {
@@ -262,6 +283,9 @@ impl Slot {
                     .is_ok_and(|image| spec.effective_pull_policy(&image) == OciPullPolicy::Always)
             });
             let label = a.source.metrics_label();
+            if polling.is_some() {
+                wasm_refresh_failures().increment(0);
+            }
             loop {
                 if manifest.is_some() || rejected.is_some() {
                     let Some(spec) = polling else { return };
@@ -270,12 +294,31 @@ impl Slot {
                     });
                     tokio::time::sleep_until(deadline).await;
                     let resolved = oci::resolve_manifest_digest(spec).await;
-                    if gate.with_active(|| *generation.next_poll.lock() = None).is_none() {
+                    let Some(slot) = weak.upgrade() else { return };
+                    let Some(replace) = gate.with_active(|| {
+                        *generation.next_poll.lock() = None;
+                        match resolved {
+                            Err(_) => {
+                                slot.record_refresh_failure();
+                                false
+                            }
+                            Ok(digest) if Some(&digest) == manifest.as_ref() => {
+                                slot.refresh_failed.store(false, Ordering::Release);
+                                false
+                            }
+                            // A tag can roll back to the serving image and then point
+                            // at the same rejected image again. No new preparation.
+                            Ok(digest) if Some(&digest) == rejected.as_ref() => {
+                                slot.refresh_failed.store(manifest.is_some(), Ordering::Release);
+                                false
+                            }
+                            Ok(_) => true,
+                        }
+                    }) else {
                         return;
-                    }
-                    match resolved {
-                        Ok(digest) if Some(&digest) != manifest.as_ref() && Some(&digest) != rejected.as_ref() => (),
-                        _ => continue,
+                    };
+                    if !replace {
+                        continue;
                     }
                 }
                 let result = prepare(&raw, defaults.as_deref(), &label).await;
@@ -286,6 +329,7 @@ impl Slot {
                         record_wasm_module_load(&label, if result.is_ok() { "ok" } else { "error" });
                         match result {
                             Ok(module) => {
+                                slot.refresh_failed.store(false, Ordering::Release);
                                 if manifest.is_some() && manifest == module.manifest_digest {
                                     return;
                                 }
@@ -296,6 +340,9 @@ impl Slot {
                                 *state = State::Ready;
                             }
                             Err((state, policy)) => {
+                                if manifest.is_some() || rejected.is_some() {
+                                    slot.record_refresh_failure();
+                                }
                                 // A mutable tag can recover from an invalid first image.
                                 // Poll the manifest without recompiling identical bad bytes.
                                 if let Retry::OnManifestChange(digest) = policy {
@@ -474,14 +521,24 @@ impl Candidate {
         }
         snap.artifact(&self.key).ok_or(State::Invalid)
     }
-    fn selected(&self, snap: &EdgionConfigDataSnapshot) -> Option<Arc<ModuleEntry>> {
+    fn selected(&self, snap: &EdgionConfigDataSnapshot, index: usize) -> Option<Selection> {
         let slot = self.authorized(snap).ok()?;
         let guest = self.guest.load();
         let guest = guest.as_ref()?;
         if !Arc::ptr_eq(&guest.generation, &slot.generation) {
             return None;
         }
-        guest.ready.load_full()
+        let entry = guest.ready.load_full()?;
+        // A published replacement can precede the consumer's wake-up. Compare
+        // the actual serving entry with the slot, even before guest init starts.
+        let retained = entry._artifact.manifest_digest.is_some()
+            && (slot.refresh_failed()
+                || slot
+                    .compiled
+                    .load()
+                    .as_ref()
+                    .is_some_and(|m| !Arc::ptr_eq(m, &entry._artifact)));
+        Some(Selection { entry, index, retained })
     }
     fn update(&self, snap: &EdgionConfigDataSnapshot, config: &Arc<WasmConfig>, grant: &CalloutGrant) {
         let Ok(slot) = self.authorized(snap) else {
@@ -632,6 +689,14 @@ pub(crate) struct Deployment {
     watcher: Mutex<Option<PluginTaskOwner<1>>>,
     active: AtomicBool,
 }
+/// The identity shared by request and response hooks fixes one immutable
+/// candidate list. Keep its authorized position without copying resource names.
+pub(in crate::plugins::http::wasm) struct Selection {
+    pub(in crate::plugins::http::wasm) entry: Arc<ModuleEntry>,
+    index: usize,
+    retained: bool,
+}
+
 impl Deployment {
     pub(crate) fn new(
         entry: &BoundPluginEntry<'_>,
@@ -696,18 +761,38 @@ impl Deployment {
     }
 
     pub(crate) fn select(&self) -> Option<Arc<ModuleEntry>> {
+        self.select_for_request().map(|selected| selected.entry)
+    }
+
+    pub(in crate::plugins::http::wasm) fn select_for_request(&self) -> Option<Selection> {
         if !self.active.load(Ordering::Acquire) {
             return None;
         }
-        let snap = snapshot();
-        self.candidates.iter().find_map(|c| c.selected(&snap))
+        self.first_ready(&snapshot())
+    }
+
+    fn first_ready(&self, snap: &EdgionConfigDataSnapshot) -> Option<Selection> {
+        self.candidates
+            .iter()
+            .enumerate()
+            .find_map(|(i, c)| c.selected(snap, i))
+    }
+
+    pub(in crate::plugins::http::wasm) fn decision(&self, selected: &Selection) -> Option<(&'static str, &str)> {
+        let code = match (selected.index, selected.retained) {
+            (0, false) => return None,
+            (0, true) => "retained",
+            (_, false) => "fallback",
+            (_, true) => "fallback-retained",
+        };
+        Some((code, &self.candidates.get(selected.index)?.key))
     }
     fn update(self: &Arc<Self>) {
         let snap = snapshot();
         for c in &self.candidates {
             c.update(&snap, &self.config, &self.grant)
         }
-        let selected = self.candidates.iter().find_map(|c| c.selected(&snap));
+        let selected = self.first_ready(&snap).map(|selected| selected.entry);
         for c in &self.candidates {
             if let Some(e) = c.guest.load().as_ref().and_then(|g| g.ready.load_full()) {
                 if selected.as_ref().is_none_or(|v| !Arc::ptr_eq(v, &e)) {

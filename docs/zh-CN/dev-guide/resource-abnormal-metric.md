@@ -92,7 +92,7 @@ metrics:
 ## 运行时内部机制（给 operator / dev 读）
 
 - 一个后台 `tokio::spawn` 任务每 `tick_secs` 轮询所有注册的 per-kind renderer
-- 每个 renderer 扫 `RawStore<K>::snapshot()`，序列化为 JSON，递归找所有 `conditions[]`，`classify` 后产生 `Entry`（`err_conditions` + `warn_conditions` 两个列表）
+- 默认扫描 `RawStore<K>::snapshot()`，序列化为 JSON，递归查找 `conditions[]`，分类后产生 `Entry`。FileSystem 和 etcd 将状态单独保存，因此 WasmArtifact 直接读取已发布资源的条件类型和状态，不序列化已解析的凭据。
 - 有界收集器保留的 `Entry` 排序后，通过 `ArcSwap::store` 原子替换当前快照；重复条目和完整排序规则保持不变
 - `/metrics` 被 scrape 时读取当前快照并 append 到 common handler 输出后面
 - 任意 renderer panic 会中止整轮收集，`catch_unwind` 保留上一次快照，后台循环在下一轮重试；不会发布本轮的部分结果

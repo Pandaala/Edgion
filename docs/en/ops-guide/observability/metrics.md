@@ -168,8 +168,9 @@ The `edgion_controller_resource_abnormal` snapshot is rebuilt on a timer and cap
 `edgion_controller_unknown_config_fields` is a live (not timer-based) scan appended at the
 same `/metrics` seam, rendered fresh on every scrape from `EdgionPlugins`, `EdgionStreamPlugins`,
 `EdgionConfigData`, and `LinkSys` `spec.unknown_fields`. It emits one count series per affected resource
-kind; a healthy fleet emits nothing. Unlike `resource_abnormal`, this gauge is populated in FileSystem
-and etcd conf_center mode too, not Kubernetes-mode only — see
+kind. A healthy fleet emits nothing. This gauge covers Kubernetes, FileSystem
+and etcd. The periodic `resource_abnormal` snapshot also covers WasmArtifact
+conditions in FileSystem and etcd. See
 [Unknown Config Field Detection](../plugin-config-unknown-fields.md) for why.
 
 The only label is the bounded `kind` enum. Resource names and finding paths stay in the

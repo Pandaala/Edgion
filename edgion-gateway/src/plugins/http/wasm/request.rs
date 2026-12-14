@@ -1,14 +1,14 @@
 //! Request-owned guest execution. Only short ownership transfers lock; guest
 //! callbacks and network waits run with an exclusive loan outside that lock.
 
-use super::vm_manager::VmLease;
+use super::vm_manager::{artifacts::Selection, VmLease};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
 pub struct WasmRequestBinding {
     pub(crate) identity: Arc<()>,
     state: Mutex<BindingState>,
-    pinned: Option<Arc<super::vm_manager::ModuleEntry>>,
+    pinned: Option<Selection>,
 }
 
 // Allocate the execution once per admitted request. Each streamed callback
@@ -33,10 +33,10 @@ pub(crate) struct ExecutionLoan {
 }
 
 impl WasmRequestBinding {
-    pub(super) fn pending_label(&self) -> Option<&str> {
-        self.pinned.as_ref().map(|e| e.metrics_label.as_str())
+    pub(super) fn pending_selection(&self) -> Option<&Selection> {
+        self.pinned.as_ref()
     }
-    pub(super) fn pending_with(identity: Arc<()>, pinned: Option<Arc<super::vm_manager::ModuleEntry>>) -> Arc<Self> {
+    pub(super) fn pending_with(identity: Arc<()>, pinned: Option<Selection>) -> Arc<Self> {
         Arc::new(Self {
             identity,
             pinned,
@@ -77,18 +77,24 @@ impl WasmRequestBinding {
         })
     }
 
-    /// Claim the response binding before awaiting a cold load. Dropping the
-    /// loan during activation closes the claim just like an interrupted hook.
-    pub(crate) fn take_for_response(self: &Arc<Self>, timeout_ms: u64) -> Result<Option<ExecutionLoan>, &'static str> {
+    /// Only an activating response-only loan reports its pinned selection.
+    /// Report before guest context creation, which can itself trap.
+    pub(super) fn take_for_response(
+        self: &Arc<Self>,
+        timeout_ms: u64,
+        on_activation: impl FnOnce(&Selection),
+    ) -> Result<Option<ExecutionLoan>, &'static str> {
         let Some(mut loan) = self.borrow(true) else {
             return Ok(None);
         };
         if loan.execution.is_none() {
-            let entry = self.pinned.as_ref().ok_or("load")?;
+            let selected = self.pinned.as_ref().ok_or("load")?;
+            let entry = &selected.entry;
             if !entry.needs_response_context || !matches!(*self.state.lock(), BindingState::Borrowed) {
                 return Ok(None);
             }
             let mut lease = entry.acquire(timeout_ms).map_err(|_| "acquire")?;
+            on_activation(selected);
             // Context creation is a lifecycle event without header mutations,
             // local replies or request callouts.
             lease.state_mut().frame.read_only = true;

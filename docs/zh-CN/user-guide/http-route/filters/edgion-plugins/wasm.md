@@ -238,6 +238,16 @@ spec:
 | `url` / `urlSecretRef` | **生产推荐**——内部制品库（Nexus、Artifactory） | 64MiB 硬上限 | 网关直拉，配合 `source.fetch` 的 TLS/认证/重试与强制 `sha256` |
 | `oci` | **生产推荐**——对齐 Istio 的 OCI 镜像分发 | blob 与解压后模块均为 64MiB 硬上限 | 网关直接从 OCI 镜像仓库拉取，配合有界内存缓存 |
 
+### 排查制品升级停滞
+
+先检查 Controller。Secret 缺失或授权不足时，所属 EdgionConfigData 可能出现 `ResolvedRefs=False`。查看资源条件，并用 `edgion_controller_resource_abnormal{kind="EdgionConfigData",err=~".*ResolvedRefs.*"}` 查询有容量上限的异常快照。资源恢复或删除后，下一轮快照会移除该异常。
+
+在每台 Gateway 上用 `increase(edgion_gateway_wasm_refresh_failures_total[15m]) > 0` 告警。每台只有一条序列，OCI Always 清单探测失败或替换准备失败时，每次尝试计一次，无消费者时也生效。首次加载由已有模块加载指标覆盖。标签未变化、任务已取消或单个插件实例初始化失败均不增加计数。
+
+旧版仍能服务时，制品可以保持 `Ready`。在上文需要鉴权的制品状态接口查看 `refreshFailed` 和 `refreshFailures`。确认当前服务标签健康或成功替换后，失败标记清除。再次探测到同一份已拒绝的制品时，保留标记且不重复计数。运行时制品槽位被替换或删除后，局部计数重置，进程总数继续累计。
+
+请求 PluginLog 脱敏示例为 `wasm fallback=apps/auth-v1`，只显示实际选中的已授权制品。保留旧实例时使用 `retained`，同时发生回退和保留时使用 `fallback-retained`。切换版本不会改变在途请求的决策。正常命中首选时不增加日志。没有可用候选时只记一条失败消息，例如 `wasm unavailable:fail-close`。
+
 ### `source.oci`——从 OCI 镜像仓库拉取
 
 ```yaml
@@ -456,7 +466,7 @@ impl HttpContext for BodyScanner {
 
 | Reason | 触发条件 | PluginLog |
 |---|---|---|
-| `load` | 模块下载、解码、兼容性检查或编译失败，`sha256` 不匹配，或实例初始化失败（`on_vm_start`/`on_configure` 返回 false）。 | `wasm load:fail-open` / `fail-close` |
+| `load` | 模块下载、解码、兼容性检查或编译失败，`sha256` 不匹配，或实例初始化失败（`on_vm_start`/`on_configure` 返回 false）。 | `wasm unavailable:fail-open` / `fail-close` |
 | `acquire` | 请求时实例池无法产出可用 VM（如 pooling allocator 槽位耗尽）。 | `wasm acquire:…` |
 | `trap` | guest panic、`unreachable`、CPU 预算超限，或在钩子（含 callout 回调与上下文关闭）中出错。 | `wasm trap:…` |
 | `callout` | callout 解析结构性失败（如 guest 回调在投递中 trap）。 | `wasm callout:…` |

@@ -198,6 +198,14 @@ async fn response_only_entries_keep_separate_stream_contexts_without_request_cal
             let mut config = guest_bytes(guest);
             config.request_hooks = false;
             config.response.body = true;
+            let selected = config.artifact_refs[0].name.clone();
+            config.artifact_refs.insert(
+                0,
+                serde_json::from_value(serde_json::json!({
+                    "name":"private", "namespace":"forbidden"
+                }))
+                .unwrap(),
+            );
             let entries = [
                 Arc::new(super::super::plugin::tests::actual_plugin(&config)),
                 Arc::new(super::super::plugin::tests::actual_plugin(&config)),
@@ -212,6 +220,16 @@ async fn response_only_entries_keep_separate_stream_contexts_without_request_cal
                 );
                 assert_eq!(module.pool_len(), 1, "pending binding took a VM");
             }
+            assert!(log.render_for_test().is_empty());
+            // Retire one deployment before activation. Its pinned decision must
+            // survive even though a fresh selection would now be unavailable.
+            super::super::vm_manager::artifacts::publish(
+                std::slice::from_ref(&entries[1].runtime),
+                &[],
+                &Default::default(),
+                || {},
+            );
+            assert!(entries[1].runtime.select().is_none());
             for plugin in &entries {
                 for _ in 0..2 {
                     assert_eq!(
@@ -220,6 +238,8 @@ async fn response_only_entries_keep_separate_stream_contexts_without_request_cal
                     );
                 }
             }
+            let expected = format!("wasm fallback=default/{selected}");
+            assert_eq!(log.render_for_test(), format!("{expected}\n{expected}"));
             let mut observers = std::mem::take(&mut *state.body.lock());
             assert_eq!(observers.len(), entries.len(), "one observer per matched entry");
             let mut sink = ResponseBodySink::new();

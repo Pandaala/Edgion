@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Artifact refresh failures and pinned fallback decisions](regression-guards/artifact-refresh-and-fallback.md)
+
 - [Request execution, process-wide instance admission and attached response lifecycle](regression-guards/request-execution-lifecycle.md)
 
 - [Terminal-safe inspection text](regression-guards/terminal-safe-inspection.md)

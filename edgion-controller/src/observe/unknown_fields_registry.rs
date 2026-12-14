@@ -256,21 +256,12 @@ pub(crate) fn collect_unknown_fields(cap: usize) -> (usize, bool, Vec<UnknownFie
 // Deliberately built on the same bounded collector and live
 // `spec.unknown_fields` sources as `collect_unknown_fields` above, NOT on
 // `status_metrics::classify()`.
-// `edgion_controller_resource_abnormal` is derived from resource STATUS
-// CONDITIONS, which per the "Controller metrics" section of
-// `docs/zh-CN/ops-guide/plugin-policy.md` makes that gauge Kubernetes-mode only:
-// in FileSystem/etcd
-// mode the scanner reads pre-processed objects that never carry status
-// conditions at all. Our findings live on `spec.unknown_fields`, which
-// the registered sources read straight from the typed `RawStore` in ALL
-// THREE conf_center modes. Routing this metric through `classify()` would
-// silently produce zero coverage in FileSystem/etcd mode — see
-// `status_metrics.rs`'s `classify()` doc comment and the pin test
-// `unknown_config_fields_true_produces_no_series`, both of which this
-// metric must NOT disturb: it is a separate gauge, on purpose.
-//
-// Like `edgion_controller_resource_abnormal`, there is no background loop:
-// both diagnostics and `/metrics` perform the same cheap live scan on demand.
+// `edgion_controller_resource_abnormal` periodically classifies status
+// conditions. FileSystem and etcd keep status outside the raw document,
+// with a published-condition projection for WasmArtifacts only. Unknown
+// fields remain advisory even there (see `unknown_config_fields_true_produces_no_series`).
+// Both diagnostics and this gauge read `spec.unknown_fields` directly from
+// the typed RawStore on demand in all three modes.
 
 pub(crate) const METRIC_NAME: &str = "edgion_controller_unknown_config_fields";
 pub(crate) const METRIC_HELP: &str = "Resources whose submitted document contains a key the EdgionPlugins, EdgionStreamPlugins, EdgionConfigData, or LinkSys schema does not recognize, aggregated by resource kind. Detailed findings are available from GET /api/v1/diagnostics/unknown-fields. Advisory only; does not affect Accepted or block sync.";

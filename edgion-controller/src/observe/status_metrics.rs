@@ -4,7 +4,8 @@
 //! for the full design. Short version:
 //!
 //! * A background task rebuilds a bounded, sorted snapshot every `tick_secs` by
-//!   reading every registered `RawStore`, serializing each resource to JSON,
+//!   reading every registered `RawStore` (published conditions for local
+//!   WasmArtifacts, whose raw specs exclude status), serializing raw data to JSON,
 //!   recursively scanning for `"conditions": [...]` arrays, and partitioning
 //!   the matching triggers into `err_conditions` / `warn_conditions`.
 //! * The snapshot is published atomically via `ArcSwap<Vec<Entry>>`.
@@ -23,7 +24,10 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use crate::conf_mgr::sync_runtime::resource_processor::raw_store::RawStore;
+use crate::conf_mgr::sync_runtime::resource_processor::raw_store::{LocalRawStore, RawStore};
+use crate::conf_mgr::sync_runtime::ProcessorObj;
+use edgion_resources::resources::edgion_config_data::ConfigEntry;
+use edgion_resources::EdgionConfigData;
 
 pub(crate) const METRIC_NAME: &str = "edgion_controller_resource_abnormal";
 pub(crate) const METRIC_HELP: &str = "Resource currently has at least one False status condition. The `err` label is a JSON array of err-level condition triggers (Accepted/ResolvedRefs/Programmed:False, Conflicted/ListenersNotValid:True). The `warn` label is a JSON array of warn-level condition triggers (Ready:False, PartiallyInvalid:True). Empty string means no condition at that severity.";
@@ -417,12 +421,11 @@ pub(crate) fn append_escaped(out: &mut String, s: &str) {
 ///
 /// Any resource that fails to serialize is skipped with a single
 /// `tracing::warn!`; we do not propagate the failure.
-fn render_kind<K>(kind: &'static str, store: &dyn RawStore<K>, out: &mut BoundedEntries)
+fn render_kind<K>(kind: &'static str, resources: impl IntoIterator<Item = Arc<K>>, out: &mut BoundedEntries)
 where
     K: serde::Serialize,
 {
-    let threshold = cond_count_threshold();
-    for obj in store.snapshot() {
+    for obj in resources {
         let json = match serde_json::to_value(&*obj) {
             Ok(v) => v,
             Err(e) => {
@@ -439,23 +442,34 @@ where
         let (ns, name) = extract_identity(&json);
         let conds = scan_conditions(&json);
         let max_conditions_len = max_conditions_array_len(&json);
-        let classified = classify(&conds);
-        // Emit an Entry when the resource is abnormal (has err/warn conditions)
-        // OR when its largest conditions array is bloated past the threshold —
-        // a bloated array is often all-`True`/clean, so `classify` alone would
-        // miss it. Both predicates keep the series set bounded to anomalies.
-        let bloated = max_conditions_len >= threshold;
-        if classified.is_some() || bloated {
-            let (err_conditions, warn_conditions) = classified.unwrap_or_default();
-            out.push(Entry {
-                kind,
-                namespace: ns,
-                name,
-                err_conditions,
-                warn_conditions,
-                max_conditions_len,
-            });
-        }
+        push_conditions(out, kind, ns, name, &conds, max_conditions_len);
+    }
+}
+
+fn push_conditions(
+    out: &mut BoundedEntries,
+    kind: &'static str,
+    ns: String,
+    name: String,
+    conds: &[Condition],
+    max_conditions_len: usize,
+) {
+    let classified = classify(conds);
+    // Emit an Entry when the resource is abnormal (has err/warn conditions)
+    // OR when its largest conditions array is bloated past the threshold —
+    // a bloated array is often all-`True`/clean, so `classify` alone would
+    // miss it. Both predicates keep the series set bounded to anomalies.
+    let bloated = max_conditions_len >= cond_count_threshold();
+    if classified.is_some() || bloated {
+        let (err_conditions, warn_conditions) = classified.unwrap_or_default();
+        out.push(Entry {
+            kind,
+            namespace: ns,
+            name,
+            err_conditions,
+            warn_conditions,
+            max_conditions_len,
+        });
     }
 }
 
@@ -482,12 +496,71 @@ where
     K: serde::Serialize + Send + Sync + 'static,
 {
     let renderer: Renderer = Box::new(move |buf: &mut BoundedEntries| {
-        render_kind(kind, store.as_ref(), buf);
+        render_kind(kind, store.snapshot(), buf);
     });
     // Keyed by `kind`: a reload-time second call for the same kind drops
     // the prior closure (and with it the Arc to the old RawStore), so
     // we don't accumulate duplicate renderers nor pin dead stores.
     renderers_slot().lock().insert(kind, renderer);
+}
+
+/// FS and etcd persist status separately from authored documents. Read only
+/// the published WasmArtifact condition pairs, never its resolved credentials.
+pub(crate) fn register_local_status_renderer<K>(store: Arc<LocalRawStore<K>>, processor: Arc<dyn ProcessorObj>)
+where
+    K: serde::Serialize + Send + Sync + 'static,
+{
+    let kind = processor.kind();
+    if kind != "EdgionConfigData" {
+        return register_status_renderer(kind, store);
+    }
+    let processor = Arc::downgrade(&processor);
+    let renderer: Renderer = Box::new(move |out| {
+        let Some(processor) = processor.upgrade() else { return };
+        render_local_config_data(store.as_ref(), processor.as_ref(), out);
+    });
+    renderers_slot().lock().insert(kind, renderer);
+}
+
+fn render_local_config_data<K>(store: &LocalRawStore<K>, processor: &dyn ProcessorObj, out: &mut BoundedEntries)
+where
+    K: serde::Serialize + Send + Sync + 'static,
+{
+    const KIND: &str = "EdgionConfigData";
+    fn artifact(obj: &dyn std::any::Any) -> Option<&EdgionConfigData> {
+        obj.downcast_ref::<EdgionConfigData>()
+            .filter(|ed| matches!(ed.spec.data, ConfigEntry::WasmArtifact(_)))
+    }
+    let others = store
+        .snapshot()
+        .into_iter()
+        .filter(|raw| artifact(raw.as_ref()).is_none());
+    render_kind(KIND, others, out);
+    processor.visit_cached(&mut |key, obj| {
+        let Some(ed) = artifact(obj) else { return };
+        let Some(status) = &ed.spec.current_status else { return };
+        // Local delete and variant replacement can precede worker publication.
+        // LocalRawStore never holds a guard across a processor call.
+        if !store.get(key).is_some_and(|raw| artifact(raw.as_ref()).is_some()) {
+            return;
+        }
+        let conditions: Vec<_> = status
+            .conditions
+            .iter()
+            .map(|c| Condition {
+                type_: c.type_.clone(),
+                status: c.status.clone(),
+            })
+            .collect();
+        push_conditions(
+            out,
+            KIND,
+            ed.metadata.namespace.clone().unwrap_or_default(),
+            ed.metadata.name.clone().unwrap_or_default(),
+            &conditions,
+            conditions.len(),
+        );
+    });
 }
 
 use std::time::Duration;

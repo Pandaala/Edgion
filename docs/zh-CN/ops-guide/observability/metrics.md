@@ -161,14 +161,14 @@ Controller 在独立的指标监听器（`:12190`，与 Admin 端口 `:12101` �
 | `edgion_controller_status_writes_skipped_total` | Counter | `kind` | 语义差异检查后跳过的状态写入次数 |
 | `edgion_controller_unexpected_apply_during_init_total` | Counter | `kind` | 初始化期间收到的 Apply 事件（应保持为 0；非零表示 watcher 流排序异常） |
 | `edgion_controller_resource_abnormal` | Gauge | `kind`、`namespace`、`name`、`err`、`warn` | 至少有一个失败状态条件的每个资源的一个序列。`err` / `warn` 是触发条件的 JSON 数组；该严重级别无条件时为空字符串 |
-| `edgion_controller_unknown_config_fields` | Gauge | `kind` | 每个存在未知配置字段的资源类型一个序列，值为该类型受影响的资源数（仅告警，从不阻断）。详细资源名与路径仅通过诊断接口、状态和日志提供，不进入 Prometheus 标签。数据来自对 `spec.unknown_fields` 的实时扫描，因此与仅限 Kubernetes 模式的 `resource_abnormal` 不同，FileSystem/etcd 模式下同样会产生该指标 |
+| `edgion_controller_unknown_config_fields` | Gauge | `kind` | 每个存在未知配置字段的资源类型一个序列，值为该类型受影响的资源数（仅告警，从不阻断）。详细资源名与路径仅通过诊断接口、状态和日志提供，不进入 Prometheus 标签。数据来自对 `spec.unknown_fields` 的实时扫描，FileSystem/etcd 模式下同样会产生该指标 |
 | `edgion_controller_leader_job_alive` | Gauge | `leader_job`（`acme` \| `conf_sync_rotation` \| `credential_manager`） | Leader-job worker 的存活状态：`1` = 正在运行，`0` = 已停止或死亡。标签刻意使用 `leader_job` 而非 `job`——Prometheus 把 `job` 保留作为 target 标签，在默认 `honor_labels: false` 下会把导出的 `job` 标签重命名为 `exported_job`，从而破坏按文档名称编写的告警 |
 
 `edgion_controller_resource_abnormal` 快照定时重建，默认上限 1000 条，以控制基数。用于对卡在异常状态的资源告警，如 `edgion_controller_resource_abnormal{err!=""}`。
 
 ### 未知配置字段告警
 
-`edgion_controller_unknown_config_fields` 是在同一个 `/metrics` 拼接点附加的实时扫描（不是定时快照），每次抓取时都从 `EdgionPlugins`、`EdgionStreamPlugins`、`EdgionConfigData` 和 `LinkSys` 的 `spec.unknown_fields` 现场重新渲染。每个存在发现的资源类型一个计数序列；健康的集群不产生任何序列。与 `resource_abnormal` 不同，该指标在 FileSystem 和 etcd conf_center 模式下同样会产生数据，而非仅限 Kubernetes 模式——原因见[未知配置字段检测](../plugin-config-unknown-fields.md)。
+`edgion_controller_unknown_config_fields` 是在同一个 `/metrics` 拼接点附加的实时扫描（不是定时快照），每次抓取时都从 `EdgionPlugins`、`EdgionStreamPlugins`、`EdgionConfigData` 和 `LinkSys` 的 `spec.unknown_fields` 现场重新渲染。每个存在发现的资源类型一个计数序列；健康的集群不产生任何序列。该指标覆盖 Kubernetes、FileSystem 和 etcd。`resource_abnormal` 定时快照也覆盖 FileSystem 和 etcd 中的 WasmArtifact 条件。详见[未知配置字段检测](../plugin-config-unknown-fields.md)。
 
 唯一标签是值域有界的 `kind` 枚举。资源名和发现路径只保留在诊断接口、状态条件和 Controller 警告日志中；它们的历史值域无界，因此不会进入 Prometheus 标签。该指标纯属提示性质，从不阻断同步。
 
