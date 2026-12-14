@@ -195,8 +195,8 @@ spec:
 ```
 
 The identical `config` block also registers as an `EdgionStreamPlugins.spec.plugins` entry for
-listener (including TLS), TCPRoute, and UDP transport-route enforcement, with one restriction:
-`source: RemoteIp` is rejected at L4 (see below).
+listener (including TLS), TCPRoute, and UDPRoute enforcement. Only TCPRoute supports
+`source: RemoteIp` at L4.
 
 To exempt office peers from an HTTP country block, attach a `conditions.skip` predicate
 to the GeoIpLocation entry. Matching office peers skip this entry. Other peers proceed
@@ -247,10 +247,8 @@ spec:
 ### Rule shape
 
 - **`source`**: `DirectPeerIp` is the immediate TCP peer — the previous hop, never rewritten,
-  unforgeable, valid at both L4 and L7. `RemoteIp` is the client resolved from
-  `X-Forwarded-For` against the trusted-proxy set — **L7 only**; a rule using `RemoteIp` in an
-  L4 `GeoIpLocation` config is a hard admission error, since L4 has no HTTP headers to resolve a
-  forwarded-for chain from. See [`RemoteIp` is spoofable](#remoteip-is-spoofable-directpeerip-is-not).
+  valid at both L4 and L7. `RemoteIp` uses the effective transport client on TCPRoute.
+  HTTP can additionally resolve `X-Forwarded-For` against trusted proxies.
 - **`key`**: `cidr` matches the address through nonempty ordered `ipRefs` to central IpLists;
   addresses belong to those lists' named `items`/IpGroups. It needs no GeoIP database — see
   [CIDR-only rules](#cidr-only-rules-never-touch-failopen). `country` / `continent` /
@@ -403,12 +401,12 @@ to be loaded.
 
 ### `RemoteIp` is spoofable; `DirectPeerIp` is not
 
-`RemoteIp` resolves from an address that is **derived from `X-Forwarded-For`**, which is
+On HTTP, `RemoteIp` can come from `X-Forwarded-For`, which is
 client-controlled input. It is only trustworthy when the deployment genuinely terminates behind
 a trusted proxy — i.e., a `RealIp` plugin is configured with a `trustedIpRefs` set that actually,
 tightly matches your real proxy/CDN egress ranges, and the connection's TCP peer is inside that
-set. If those conditions don't hold, `RemoteIp` is just a clone of the effective L4 peer address, and
-a `RemoteIp` rule degrades to (harmlessly) the same value a `DirectPeerIp` rule would read.
+set. Without trusted HTTP forwarding, `RemoteIp` keeps the effective transport address.
+An accepted PROXY source can still make it different from `DirectPeerIp`.
 
 The dangerous configuration is a `trustedIpRefs` set scoped far too broadly — the extreme case being
 a default route:
@@ -449,8 +447,7 @@ every client full control over the geo decision.
 > verify by inspecting the `RealIp` plugin config for the same route/gateway. If your deployment
 > does not genuinely terminate behind a trusted, tightly-scoped proxy, prefer `DirectPeerIp` for
 > any rule that matters for security — it always reads the raw TCP peer and cannot be influenced
-> by request headers. `RemoteIp` is rejected outright in L4 `GeoIpLocation` configs, so this
-> concern only applies to HTTP.
+> by request headers. On TCPRoute, restrict PROXY protocol trust to the actual load balancers.
 
 ### No `registered_country` fallback
 
@@ -522,7 +519,7 @@ The L4 config is the same structure as the HTTP one, with two layer-specific adm
 
 | Rule | Why |
 |---|---|
-| `source: RemoteIp` is rejected | L4 has no `X-Forwarded-For` to resolve a real client from. Use `DirectPeerIp`. |
+| `source: RemoteIp` requires TCPRoute | Listener admission precedes PROXY parsing. UDPRoute has no PROXY identity. Either attachment denies admission when a rule requires this source. |
 | **Parse-only (no rule groups) is rejected** | Stream plugins do not populate the HTTP access log's `geo` block, and protocol logs do not consume resolved GeoIP facts. An L4 entry must carry at least one `denyRuleGroups`/`allowRuleGroups` group. |
 
 The second rule is the reason observe-without-enforcing is an **HTTP-layer capability**: at L7 a
@@ -550,15 +547,12 @@ spec:
                 values: ["RU"]
 ```
 
-`source: RemoteIp` is a hard admission error in an L4 config — rejected identically at controller
-ingest and at gateway construction (both call the same shared validation function) — since L4 has
-no `X-Forwarded-For` to resolve a real client from.
+### Choosing a transport identity
 
-### Always the physical transport peer
-
-Every L4 invocation receives `StreamContext.direct_peer_ip`, the physical transport peer that is
-never rewritten by PROXY protocol. The lifecycle layer changes where the chain runs, not the
-meaning of `DirectPeerIp`: `Stage1` and `Tcp` both evaluate that same transport identity.
+`DirectPeerIp` always matches the physical peer. TCPRoute can also match `RemoteIp`
+after inbound PROXY processing. Without an accepted source address, this is the socket peer.
+Rules can mix both sources. Each distinct address needing geographic facts is looked up once.
+CIDR rules require no database. See [stream plugin sources](../../user-guide/tcp-route/stream-plugins.md).
 
 ### No readiness gating; the operator owns the cold-start window
 
@@ -688,7 +682,7 @@ backoff is used, and the next request is unconditional.
 | A `country` + `city` rule group never matches anything | The loaded database's records don't carry city data for this rule — see [no "database tier" concept](#absent-dimensions-are-ordinary-rule-misses) | Check the access log's `geo` block against your provider's documentation for what the loaded database actually resolves; drop the `city`/`subdivision` rule if it's structurally never going to match |
 | A `city` rule with a translated-language value never matches | `city` only ever compares against `names["en"]` | Use the English city name |
 | A blacklist-mode rule sourced on `RemoteIp` is trivially bypassed by any client | `RealIp`'s `trustedIpRefs` is scoped too broadly (e.g. `0.0.0.0/0`) — `RemoteIp` degrades to attacker-controlled input | Scope `trustedIpRefs` to your actual proxy egress ranges, or switch the rule to `DirectPeerIp` |
-| L4 config rejected at ingest/compile mentioning `RemoteIp` | `source: RemoteIp` is a hard admission error in an L4 `GeoIpLocation` config | Use `source: DirectPeerIp` — L4 has no `X-Forwarded-For` to resolve a real client from |
+| Listener or UDPRoute denies every new client with a `RemoteIp` rule | The attachment cannot supply this identity | Move the rule to TCPRoute or select `DirectPeerIp`. |
 | A listener-stage geo denial has no log line | Expected — `Stage1` has only the connection-filter boolean and bounded metric | Use `edgion_geoip_denied_total{layer="stage1",reason=...}` |
 | A TCP/UDP route-stage geo denial log lacks GeoIP details | Expected — route paths keep canonical protocol logs but replace GeoIP facts and plugin reasons with a generic stream-plugin denial | Correlate the protocol log with `edgion_geoip_denied_total{layer="tcp",reason=...}`; TLS listener denials use the Stage1 metric-only path above |
 | A "block this country unless it's on the office allowlist" rule doesn't behave as expected | Check the ordering of `IpRestriction`/other admission plugins relative to `GeoIpLocation` on the plugin list — composition is by chain order, not by a single merged plugin | Reorder the plugin-list entries; there is no cross-plugin exemption semantics to configure |

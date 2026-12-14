@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::net::IpAddr;
 
 use edgion_resources::diagnostic::IpListUnavailable;
-use edgion_resources::resources::edgion_plugins::{AccessDecision, DefaultAction};
+use edgion_resources::resources::edgion_plugins::{AccessDecision, DefaultAction, IpSource};
 
 /// Result of stream plugin execution
 #[derive(Debug, Clone)]
@@ -82,6 +82,9 @@ pub(crate) fn access_decision_to_stream_result(
 pub struct StreamContext {
     /// Physical downstream transport peer IP.
     pub direct_peer_ip: IpAddr,
+    /// Effective transport identity after TCP handshake trust processing.
+    /// Unavailable at listener admission and on UDP.
+    pub remote_ip: Option<IpAddr>,
     /// Listener port that received the connection
     pub listener_port: u16,
     /// Explicit execution layer used by bounded per-layer metrics.
@@ -96,9 +99,17 @@ impl StreamContext {
     pub fn new(direct_peer_ip: IpAddr, listener_port: u16, layer: StreamLayer, active_connections: u64) -> Self {
         Self {
             direct_peer_ip,
+            remote_ip: None,
             listener_port,
             layer,
             active_connections,
+        }
+    }
+
+    pub(crate) fn select_ip(&self, source: &IpSource) -> Option<IpAddr> {
+        match source {
+            IpSource::DirectPeerIp => Some(self.direct_peer_ip),
+            IpSource::RemoteIp => self.remote_ip,
         }
     }
 }
@@ -110,6 +121,11 @@ impl StreamContext {
 pub trait StreamPlugin: Send + Sync {
     /// Get the plugin name
     fn name(&self) -> &str;
+
+    /// Evaluated when compiling a view, before any admission can consume quota.
+    fn requires_remote_ip(&self) -> bool {
+        false
+    }
 
     /// Evaluate the supplied [`StreamContext`] for this lifecycle invocation.
     async fn on_connection(&self, ctx: &StreamContext) -> StreamPluginResult;

@@ -34,7 +34,7 @@ pub enum EdgionStreamPlugin {
 
     /// L4 connection-phase geo resolution/restriction. Same config shape as
     /// the HTTP `GeoIpLocation` (`edgion_plugins::plugin_configs::GeoIpLocationConfig`);
-    /// only `DirectPeerIp`-sourced rules are legal here (no XFF at L4).
+    /// `RemoteIp` requires TCPRoute admission after PROXY processing.
     GeoIpLocation(GeoIpLocationConfig),
     /// Non-executable marker; source validation rejects even disabled entries.
     #[serde(other, deserialize_with = "crate::resources::common::discard_unsupported_config")]

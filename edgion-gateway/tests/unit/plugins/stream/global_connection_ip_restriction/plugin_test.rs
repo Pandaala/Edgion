@@ -58,6 +58,7 @@ fn make_config(
     deny_cidr: Option<&str>,
 ) -> GlobalConnectionIpRestrictionConfig {
     GlobalConnectionIpRestrictionConfig {
+        ip_source: IpSource::DirectPeerIp,
         enable: true,
         active_profile: active_profile.to_string(),
         profiles: HashMap::from([(
@@ -91,6 +92,21 @@ fn insert_ed(ns: &str, name: &str, enable: bool, data: ConfigEntry) -> String {
     ed.metadata.namespace = Some(ns.to_string());
     get_global_edgion_config_data_store().insert_raw_for_test(&key, Arc::new(ed));
     key
+}
+
+#[tokio::test]
+async fn global_acl_selects_remote_only_when_enabled_and_available() {
+    let mut config = make_config("main", DefaultAction::Deny, Some("127.0.0.0/8"), None);
+    config.ip_source = IpSource::RemoteIp;
+    let plugin = from_owner(&fixture_owner(&config, "default")).unwrap();
+    assert!(plugin.requires_remote_ip());
+    let mut ctx = StreamContext::new("192.0.2.5".parse().unwrap(), 8080, StreamLayer::Tcp, 1);
+    assert!(matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(_)));
+    ctx.remote_ip = Some("127.0.0.1".parse().unwrap());
+    assert!(matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Allow));
+    config.enable = false;
+    let disabled = from_owner(&fixture_owner(&config, "default")).unwrap();
+    assert!(!disabled.requires_remote_ip());
 }
 
 #[tokio::test]
@@ -136,6 +152,7 @@ async fn enable_false_allows_all_connections() {
 /// active "deny" by default, referencing a Selector under `ref_key`.
 fn two_profile_config(ns: &str, ref_name: &str) -> GlobalConnectionIpRestrictionConfig {
     GlobalConnectionIpRestrictionConfig {
+        ip_source: IpSource::DirectPeerIp,
         enable: true,
         active_profile: "deny".to_string(),
         profiles: HashMap::from([
@@ -264,6 +281,7 @@ async fn envelope_disabled_falls_back_to_base() {
 fn invalid_base_returns_error() {
     // active_profile not present in profiles → construction error.
     let config = GlobalConnectionIpRestrictionConfig {
+        ip_source: IpSource::DirectPeerIp,
         enable: true,
         active_profile: "nonexistent".to_string(),
         profiles: HashMap::from([("p1".to_string(), profile(DefaultAction::Deny, Some("10.0.0.0/8"), None))]),
@@ -326,6 +344,7 @@ async fn profile_deny_refs_block_referenced_ip() {
         ..Default::default()
     }]);
     let config = GlobalConnectionIpRestrictionConfig {
+        ip_source: IpSource::DirectPeerIp,
         enable: true,
         active_profile: "main".to_string(),
         profiles: HashMap::from([("main".to_string(), profile)]),

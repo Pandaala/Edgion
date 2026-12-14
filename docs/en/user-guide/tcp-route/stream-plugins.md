@@ -60,6 +60,36 @@ In both TLSRoute modes, an admitted connection records the first unavailable den
 Each entry under `spec.plugins` has an optional `enable` flag (default `true`),
 a `type`, and a `config` object.
 
+### Choosing the client IP behind a load balancer
+
+By default, connection policies use `DirectPeerIp`, the physical peer. To distinguish clients
+behind the same load balancer, attach the resource to **TCPRoute** and set the following fields
+to `RemoteIp` as needed.
+
+| Plugin | Field |
+|---|---|
+| IpRestriction and GlobalConnectionIpRestriction | `config.ipSource` (applies to every profile) |
+| ConnectionRateLimit | `config.perSourceIp.ipSource` (Redis source key only) |
+| GeoIpLocation | `source` on each allow or deny rule |
+
+```yaml
+spec:
+  plugins:
+    - type: IpRestriction
+      config:
+        ipSource: RemoteIp
+        allowRefs: [{name: office}]
+```
+
+TCPRoute uses the address accepted by the inbound PROXY policy. Without a supplied client
+address it uses the socket peer. Restrict trusted sources to your load balancers. In required
+mode, isolate the listener from untrusted clients that could supply a forged header.
+Gateway listener filters run before parsing and UDPRoute has no PROXY client identity.
+An active rule requiring `RemoteIp` at either location denies new connections or sessions
+before any plugin runs, even when the resource itself is valid. Use separate attachments.
+Review existing connection ACLs before upgrading because a previously ignored `ipSource`
+now takes effect.
+
 ### `IpRestriction` config
 
 | Field | Type | Default | Description |

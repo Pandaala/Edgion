@@ -27,6 +27,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Stream transport identity and TCPRoute source selection](regression-guards/stream-transport-identity.md)
+
 - [Response callback downstream cancellation](regression-guards/response-callback-downstream-cancellation.md)
 
 - [ProxyRewrite path-token boundaries](regression-guards/proxy-rewrite-path-token-boundaries.md)

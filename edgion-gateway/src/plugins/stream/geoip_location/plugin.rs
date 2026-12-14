@@ -5,15 +5,13 @@
 //!
 //! Same config shape and matching core as the HTTP `GeoIpLocation`
 //! (`edgion_resources::resources::edgion_plugins::plugin_configs::GeoIpLocationConfig`),
-//! constrained to `DirectPeerIp`-sourced rules only (enforced at validation —
-//! see the config's `check_fields(is_stream: true)`).
+//! with `RemoteIp` available only at TCPRoute admission.
 //!
 //! Unlike the HTTP side, stream lifecycles do not populate an HTTP access-log
 //! `geo` block, so L4 configuration must include at least one allow or deny rule
 //! group; rule-less parse-only configuration is rejected because nothing would
-//! consume the resolved facts. Valid rule mode performs at most one lookup
-//! (`ctx.direct_peer_ip`, the physical direct-peer address); CIDR-only rule sets
-//! perform zero lookups. Every deny is reported via
+//! consume the resolved facts. Resolve each distinct address at most once.
+//! CIDR-only rule sets perform zero lookups. GeoIP denials are reported via
 //! `edgion_geoip_denied_total{layer,reason}`. A listener Stage 1 denial is
 //! otherwise metric-only, including on TLS listeners. TCP/UDP route denials retain their
 //! canonical protocol logs, but those records contain neither GeoIP facts nor
@@ -21,7 +19,7 @@
 
 use async_trait::async_trait;
 
-use crate::geoip::{GeoInfo, GeoIpProvider, GeoLookup};
+use crate::geoip::{GeoIpProvider, GeoLookup};
 use crate::observe::metrics::record_geoip_denied;
 use crate::plugins::common::geo_ip_refs::CompiledGeoIpRefs;
 use crate::plugins::runtime::edgion_config_data::capture_global_edgion_config_data_snapshot;
@@ -33,7 +31,10 @@ use edgion_resources::resources::edgion_plugins::plugin_configs::{
 
 const PLUGIN_NAME: &str = "GeoIpLocation";
 
-fn dim_facts(info: &GeoInfo) -> GeoDimFacts<'_> {
+fn dim_facts(lookup: Option<&GeoLookup>) -> GeoDimFacts<'_> {
+    let Some(GeoLookup::Found(info)) = lookup else {
+        return GeoDimFacts::default();
+    };
     GeoDimFacts {
         country: info.country_iso.as_deref(),
         continent: info.continent.as_deref(),
@@ -44,7 +45,9 @@ fn dim_facts(info: &GeoInfo) -> GeoDimFacts<'_> {
 
 pub struct GeoIpLocationStreamPlugin {
     config: GeoIpLocationConfig,
-    needs_facts: bool,
+    needs_direct_facts: bool,
+    needs_remote_facts: bool,
+    uses_remote: bool,
     refs: CompiledGeoIpRefs,
 }
 
@@ -55,11 +58,15 @@ impl GeoIpLocationStreamPlugin {
         config.validate_and_init(true)?;
         let refs = CompiledGeoIpRefs::from_stream(entry)
             .map_err(|_| "GeoIpLocation owning IP references are invalid".to_string())?;
-        let needs_facts = config.source_needs_geo_facts(GeoRuleSource::DirectPeerIp);
+        let needs_direct_facts = config.source_needs_geo_facts(GeoRuleSource::DirectPeerIp);
+        let needs_remote_facts = config.source_needs_geo_facts(GeoRuleSource::RemoteIp);
+        let uses_remote = config.source_is_used(GeoRuleSource::RemoteIp);
         CompiledGeoIpRefs::sanitize(&mut config);
         Ok(Self {
             config,
-            needs_facts,
+            needs_direct_facts,
+            needs_remote_facts,
+            uses_remote,
             refs,
         })
     }
@@ -71,7 +78,14 @@ impl StreamPlugin for GeoIpLocationStreamPlugin {
         PLUGIN_NAME
     }
 
+    fn requires_remote_ip(&self) -> bool {
+        self.uses_remote
+    }
+
     async fn on_connection(&self, ctx: &StreamContext) -> StreamPluginResult {
+        if self.uses_remote && ctx.remote_ip.is_none() {
+            return StreamPluginResult::Deny("stream:remote_ip_unavailable".into());
+        }
         let view = self.refs.has_refs().then(capture_global_edgion_config_data_snapshot);
         if let Some(reason) = view.as_ref().and_then(|view| self.refs.check_in(view).err()) {
             record_geoip_denied(ctx.layer, "ref_unavailable");
@@ -85,16 +99,17 @@ impl StreamPlugin for GeoIpLocationStreamPlugin {
         // A CIDR-only config needs no GeoIP database at all — skip the lookup
         // (and the Unavailable fail-open/close branch below) entirely when no
         // configured rule actually needs resolved dimensions.
-        let lookup = self
-            .needs_facts
+        let direct = self
+            .needs_direct_facts
             .then(|| GeoIpProvider::global().lookup(ctx.direct_peer_ip));
-        let (facts, unavailable, failed) = match &lookup {
-            None => (GeoDimFacts::default(), false, false),
-            Some(GeoLookup::Unavailable) => (GeoDimFacts::default(), true, false),
-            Some(GeoLookup::Failed) => (GeoDimFacts::default(), false, true),
-            Some(GeoLookup::NotFound) => (GeoDimFacts::default(), false, false),
-            Some(GeoLookup::Found(info)) => (dim_facts(info), false, false),
-        };
+        let share_lookup = self.needs_remote_facts && direct.is_some() && ctx.remote_ip == Some(ctx.direct_peer_ip);
+        let remote = ctx
+            .remote_ip
+            .filter(|_| self.needs_remote_facts && !share_lookup)
+            .map(|ip| GeoIpProvider::global().lookup(ip));
+        let failed = matches!(direct, Some(GeoLookup::Failed)) || matches!(remote, Some(GeoLookup::Failed));
+        let unavailable =
+            matches!(direct, Some(GeoLookup::Unavailable)) || matches!(remote, Some(GeoLookup::Unavailable));
 
         if failed || unavailable {
             let fail_open = self.config.fail_open.unwrap_or(false);
@@ -115,9 +130,9 @@ impl StreamPlugin for GeoIpLocationStreamPlugin {
 
         let rule_ctx = GeoRuleContext {
             direct_peer_ip: Some(ctx.direct_peer_ip),
-            direct_peer: facts,
-            remote_ip: None,
-            remote: GeoDimFacts::default(),
+            direct_peer: dim_facts(direct.as_ref()),
+            remote_ip: ctx.remote_ip,
+            remote: dim_facts(if share_lookup { direct.as_ref() } else { remote.as_ref() }),
         };
 
         match self.config.decide(&rule_ctx, |side, group, rule, ip| {

@@ -191,6 +191,7 @@ impl EdgionTcpProxy {
             unit.stream_plugin_store_key(),
             resource.as_deref(),
             &ctx.direct_peer_ip,
+            Some(&ctx.remote_ip),
             self.listener_port,
             route_ordinal,
         )
@@ -362,6 +363,7 @@ pub(crate) async fn check_stream_plugins(
     store_key: Option<&str>,
     resource: Option<&CompiledStreamPlugins>,
     direct_peer_ip: &str,
+    remote_ip: Option<&str>,
     listener_port: u16,
     route_ordinal: u64,
 ) -> StreamPluginCheck {
@@ -386,7 +388,11 @@ pub(crate) async fn check_stream_plugins(
         return StreamPluginCheck::Allow;
     }
 
-    let stream_ctx = StreamContext::new(direct_peer_ip, listener_port, StreamLayer::Tcp, route_ordinal);
+    let mut stream_ctx = StreamContext::new(direct_peer_ip, listener_port, StreamLayer::Tcp, route_ordinal);
+    // Consume the handshake's effective peer. Do not re-read a reloaded trust policy.
+    if runtime.requires_remote_ip() {
+        stream_ctx.remote_ip = remote_ip.and_then(|ip| ip.parse().ok());
+    }
     match runtime.run(&stream_ctx).await {
         StreamPluginResult::Allow | StreamPluginResult::AllowWithIpListWarning(_) => StreamPluginCheck::Allow,
         StreamPluginResult::DenyIpList(reason) => StreamPluginCheck::Deny(reason.code()),

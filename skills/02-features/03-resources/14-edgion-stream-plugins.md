@@ -139,7 +139,7 @@ attach the resource to `UDPRoute` for UDP admission.
 | `GlobalConnectionIpRestriction` | Stage 1 only | The plugin owns named reference-only `profiles` and a validated `activeProfile`. Optional `activeProfileRef` targets a Selector that names one local profile; each profile separately references IpLists. No geo block — combine with `GeoIpLocation` (below) as a separate, ordered Stage-1 entry instead. |
 | `ConnectionRateLimit` | Stage 1 only | Limits new TCP/TLS connections or UDP session-admission attempts using the current rate configuration; it does not count packets on established UDP sessions. |
 | `ConnectionLimit` | Stage 1 only | `maxConnections` (1..=10000000) caps concurrent connections in the attachment scope: live sockets per physical listener (Gateway, enforced before PROXY/TLS), connections in the TCP listener's route stage (TCPRoute), or sessions of the UDP listener (UDPRoute). Counts are owned by the listener (the route-stage count includes relays of routes that previously served the listener; a route on several listeners is capped per listener), are never shared between attachments of one resource, count all clients together (no per-client limit), and survive reloads; see `skills/04-review/listeners/regression-guards/downstream-connection-admission.md`. |
-| `GeoIpLocation` | Stage 1 only | Same config shape as the HTTP `GeoIpLocation` plugin (`defaultAction`/`failOpen`/`denyRuleGroups`/`allowRuleGroups`), sharing its matching core; `source: RemoteIp` is rejected at L4 (no `X-Forwarded-For` to resolve). L4 configuration requires at least one allow or deny rule group because no L4 sink consumes resolved facts; rule-less `config: {}` is invalid and the generation fails closed. Denials from valid rules increment the bounded `edgion_geoip_denied_total{layer,reason}` metric. A Stage-1 listener denial is otherwise metric-only; TCP/UDP route denials retain their canonical protocol logs without GeoIP facts or sensitive denial reasons. See `docs/en/ops-guide/gateway/geoip.md`. |
+| `GeoIpLocation` | Stage 1 only | Same config shape as the HTTP `GeoIpLocation` plugin (`defaultAction`/`failOpen`/`denyRuleGroups`/`allowRuleGroups`), sharing its matching core; `source: RemoteIp` requires TCPRoute admission. L4 configuration requires at least one allow or deny rule group because no L4 sink consumes resolved facts; rule-less `config: {}` is invalid and the generation fails closed. Denials from valid rules increment the bounded `edgion_geoip_denied_total{layer,reason}` metric. A Stage-1 listener denial is otherwise metric-only; TCP/UDP route denials retain their canonical protocol logs without GeoIP facts or sensitive denial reasons. See `docs/en/ops-guide/gateway/geoip.md`. |
 
 Entries are flattened as `enable + type + config`; the older nested
 `plugin: {type, config}` shape is not the current wire contract. Stage 2 admits
@@ -183,12 +183,21 @@ a global restriction condition on the shared plugin resource.
 See [spec.pluginPolicy](../02-config/02-edgion-gateway-config.md#specpluginpolicy)
 for allow/deny semantics, lifecycle boundaries and unavailable-policy behavior.
 
+## Connection identity
+
+`IpRestriction.config.ipSource`, `GlobalConnectionIpRestriction.config.ipSource`
+and `ConnectionRateLimit.config.perSourceIp.ipSource` default to `DirectPeerIp`.
+Geo rules choose their own `source`. TCPRoute supports `RemoteIp` from the
+effective socket peer after PROXY trust processing. A listener or UDPRoute
+attachment of an active remote-dependent chain denies admission before any
+entry runs. This is attachment-specific, so the shared resource can be valid.
+
 ## Unknown config keys (`UnknownConfigFields` condition)
 
 Ordinary advisory unknown-key handling follows `EdgionPlugins`: entry config
 interiors preserve unknown fields, the Controller reports `UnknownConfigFields`,
 and a clean apply removes that condition without changing Accepted.
-Connection IpRestriction ignores HTTP-only `ipSource`, `message` and `status`:
+Connection IpRestriction ignores HTTP-only `message` and `status`:
 valid `allowRefs`/`denyRefs` remain accepted with advisory unknown-key feedback.
 These keys do not select a client identity or customize an HTTP response at L4.
 Removed inline `allow`/`deny` is different: its presence is invalid even alongside

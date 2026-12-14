@@ -132,6 +132,35 @@ async fn repeated_listener_route_attachment_consumes_twice_and_other_entries_are
     assert!(matches!(second_entry.run(&listener).await, StreamPluginResult::Deny(_)));
 }
 
+#[tokio::test]
+async fn missing_remote_identity_denies_before_consuming_listener_quota() {
+    let mut cfg = cfg_local_only(1);
+    cfg.per_listener.as_mut().unwrap().interval = "1h".to_string();
+    let acl = serde_json::from_value(serde_json::json!({
+        "ipSource":"RemoteIp", "denyRefs":[{"name":"absent"}]
+    }))
+    .unwrap();
+    let runtime = StreamPluginRuntime::from_stream_plugins(
+        &[
+            entry(EdgionStreamPlugin::ConnectionRateLimit(cfg)),
+            entry(EdgionStreamPlugin::IpRestriction(acl)),
+        ],
+        "remote-preflight",
+        "remote-preflight/filter",
+    );
+    let mut ctx = StreamContext::new(IpAddr::from([127, 0, 0, 1]), 18092, StreamLayer::Stage1, 1);
+    for layer in [StreamLayer::Stage1, StreamLayer::Tcp] {
+        ctx.layer = layer;
+        assert!(matches!(
+            runtime.run(&ctx).await,
+            StreamPluginResult::Deny(Cow::Borrowed("stream:remote_ip_unavailable"))
+        ));
+    }
+    ctx.remote_ip = Some(IpAddr::from([192, 0, 2, 1]));
+    assert!(matches!(runtime.run(&ctx).await, StreamPluginResult::Allow));
+    assert!(matches!(runtime.run(&ctx).await, StreamPluginResult::Deny(_)));
+}
+
 async fn assert_invalid_gate_precedes_rate_limit(
     invalid_plugin: EdgionStreamPlugin,
     expected_reason: &str,
@@ -253,6 +282,7 @@ async fn invalid_connection_rate_limit_is_a_front_gate_without_state_consumption
 #[tokio::test]
 async fn invalid_disabled_inner_gcir_is_a_front_gate_without_state_consumption() {
     let invalid = GlobalConnectionIpRestrictionConfig {
+        ip_source: edgion_resources::resources::edgion_plugins::IpSource::DirectPeerIp,
         enable: false,
         active_profile: "missing".to_string(),
         profiles: HashMap::new(),

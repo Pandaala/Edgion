@@ -26,7 +26,7 @@ use crate::plugins::common::redis_rate_limiter::RedisRateLimiter;
 use crate::plugins::stream::stream_plugin_trait::{StreamContext, StreamPlugin, StreamPluginResult};
 use edgion_resources::duration::parse_duration;
 use edgion_resources::resources::edgion_plugins::{
-    OnRedisFailure, PluginValidation, RateLimitAlgorithm, RateLimitPolicy,
+    IpSource, OnRedisFailure, PluginValidation, RateLimitAlgorithm, RateLimitPolicy,
 };
 use edgion_resources::resources::edgion_stream_plugins::ConnectionRateLimitConfig;
 
@@ -57,7 +57,7 @@ pub struct ConnectionRateLimitPlugin {
     pl_redis_distributed: bool,
     pl_on_redis_failure: OnRedisFailure,
     // perSourceIp
-    ip_rate: Option<u64>,
+    ip_rate: Option<(u64, IpSource)>,
     ip_interval_ms: u64,
     ip_on_redis_failure: OnRedisFailure,
     redis_timeout: Duration,
@@ -95,7 +95,11 @@ impl ConnectionRateLimitPlugin {
             None => (None, 1000, false, OnRedisFailure::Deny),
         };
         let (ip_rate, ip_interval_ms, ip_fail) = match &cfg.per_source_ip {
-            Some(s) => (Some(s.rate), parse_ms(&s.interval), s.on_redis_failure.clone()),
+            Some(s) => (
+                Some((s.rate, s.ip_source.clone())),
+                parse_ms(&s.interval),
+                s.on_redis_failure.clone(),
+            ),
             None => (None, 1000, OnRedisFailure::Allow),
         };
         let redis_timeout_ms = parse_duration(&cfg.redis_timeout)
@@ -149,6 +153,12 @@ impl ConnectionRateLimitPlugin {
         }
     }
 
+    fn source_key(ctx: &StreamContext, source: &IpSource) -> Option<impl FnOnce() -> String> {
+        let port = ctx.listener_port;
+        let ip = ctx.select_ip(source)?;
+        Some(move || format!("ip:{port}:{ip}"))
+    }
+
     /// Run one Redis dimension with the configured accept-path timeout.
     /// Returns true=allow, false=deny. On any Redis failure it records the
     /// failure metric (so fail-open is observable) and applies `on_failure`.
@@ -195,6 +205,9 @@ impl StreamPlugin for ConnectionRateLimitPlugin {
         PLUGIN_NAME
     }
 
+    fn requires_remote_ip(&self) -> bool {
+        matches!(self.ip_rate, Some((_, IpSource::RemoteIp)))
+    }
     async fn on_connection(&self, ctx: &StreamContext) -> StreamPluginResult {
         if self.init_failed {
             return StreamPluginResult::Deny("connrate:deny:invalid-config".into());
@@ -225,15 +238,12 @@ impl StreamPlugin for ConnectionRateLimitPlugin {
         }
 
         // ---- Step 2: perSourceIp (Redis) ----
-        if let Some(rate) = self.ip_rate {
+        if let Some((rate, source)) = &self.ip_rate {
+            let Some(key) = Self::source_key(ctx, source) else {
+                return StreamPluginResult::Deny("stream:remote_ip_unavailable".into());
+            };
             let allowed = self
-                .redis_dimension(
-                    "source_ip",
-                    || format!("ip:{}:{}", port, ctx.direct_peer_ip),
-                    rate,
-                    self.ip_interval_ms,
-                    &self.ip_on_redis_failure,
-                )
+                .redis_dimension("source_ip", key, *rate, self.ip_interval_ms, &self.ip_on_redis_failure)
                 .await;
             if !allowed {
                 record_connection_rate_limit_reject("source_ip", "redis");

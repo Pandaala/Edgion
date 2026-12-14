@@ -178,7 +178,7 @@ async fn removed_http_fields_do_not_change_reference_acl_runtime_decisions() {
     let ns = "arch056-advisory-acl";
     seed_iplist(ns, "blocked", "192.0.2.1/32");
     let rules: ConnectionIpRestrictionRules = serde_json::from_value(serde_json::json!({
-        "denyRefs":[{"name":"blocked"}], "ipSource":"RemoteIp", "message":"ignored", "status":200,
+        "denyRefs":[{"name":"blocked"}], "message":"ignored", "status":200,
         "legacyHttpFields":7
     }))
     .unwrap();
@@ -201,4 +201,22 @@ async fn removed_http_fields_do_not_change_reference_acl_runtime_decisions() {
     ));
     assert!(matches!(runtime.run(&denied).await, StreamPluginResult::Deny(_)));
     assert!(matches!(runtime.run(&allowed).await, StreamPluginResult::Allow));
+}
+
+#[tokio::test]
+async fn remote_acl_checks_the_effective_client_and_denies_missing_identity() {
+    let ns = "tcp-remote-acl";
+    seed_iplist(ns, "blocked", "192.0.2.1/32");
+    let rules = serde_json::from_value(serde_json::json!({
+        "denyRefs":[{"name":"blocked"}], "ipSource":"RemoteIp"
+    }))
+    .unwrap();
+    let plugin = from_owner(&owner(&rules, ns));
+    assert!(plugin.requires_remote_ip());
+    let mut ctx = StreamContext::new("198.51.100.1".parse().unwrap(), 8080, StreamLayer::Tcp, 1);
+    assert!(matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(_)));
+    ctx.remote_ip = Some("192.0.2.1".parse().unwrap());
+    assert!(matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(_)));
+    ctx.remote_ip = Some("192.0.2.2".parse().unwrap());
+    assert!(matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Allow));
 }

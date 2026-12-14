@@ -22,6 +22,7 @@ pub(super) type StreamEntryOutcome = Result<Arc<dyn StreamPlugin>, &'static str>
 pub struct StreamPluginRuntime {
     /// Ordered list of plugins to execute
     plugins: Vec<Arc<dyn StreamPlugin>>,
+    requires_remote_ip: bool,
 }
 
 impl std::fmt::Debug for StreamPluginRuntime {
@@ -41,12 +42,16 @@ impl Default for StreamPluginRuntime {
 impl StreamPluginRuntime {
     /// Create an empty runtime
     pub fn new() -> Self {
-        Self { plugins: Vec::new() }
+        Self {
+            plugins: Vec::new(),
+            requires_remote_ip: false,
+        }
     }
 
     /// Reject every attachment of a source containing an unsupported type.
     pub(crate) fn unsupported_source() -> Self {
         Self {
+            requires_remote_ip: false,
             plugins: vec![Arc::new(FailClosedStreamPlugin {
                 reason: "unsupported stream plugin type".into(),
             })],
@@ -193,11 +198,20 @@ impl StreamPluginRuntime {
             }
         }
 
-        if let Some(reason) = policy_block_reason.or(invalid_config_reason) {
+        let gate = policy_block_reason.or(invalid_config_reason);
+        let requires_remote_ip = gate.is_none() && plugins.iter().any(|plugin| plugin.requires_remote_ip());
+        if let Some(reason) = gate {
             plugins.insert(0, Arc::new(FailClosedStreamPlugin { reason }));
         }
 
-        Self { plugins }
+        Self {
+            plugins,
+            requires_remote_ip,
+        }
+    }
+
+    pub(crate) fn requires_remote_ip(&self) -> bool {
+        self.requires_remote_ip
     }
 
     fn build_entry(
@@ -246,6 +260,9 @@ impl StreamPluginRuntime {
     /// Execute all plugins in order
     /// Returns Deny on first plugin that denies, otherwise Allow
     pub async fn run(&self, ctx: &StreamContext) -> StreamPluginResult {
+        if self.requires_remote_ip && ctx.remote_ip.is_none() {
+            return StreamPluginResult::Deny("stream:remote_ip_unavailable".into());
+        }
         for plugin in &self.plugins {
             match plugin.on_connection(ctx).await {
                 StreamPluginResult::Allow | StreamPluginResult::AllowWithIpListWarning(_) => continue,

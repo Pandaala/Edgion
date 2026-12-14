@@ -22,6 +22,19 @@ fn cfg_local_only(rate: u64) -> ConnectionRateLimitConfig {
     }
 }
 
+#[test]
+fn remote_buckets_separate_clients_behind_one_peer() {
+    let mut ctx = StreamContext::new(IpAddr::from([10, 0, 0, 1]), 9000, StreamLayer::Tcp, 1);
+    assert!(ConnectionRateLimitPlugin::source_key(&ctx, &IpSource::RemoteIp).is_none());
+    for last in [1, 2] {
+        ctx.remote_ip = Some(IpAddr::from([192, 0, 2, last]));
+        let direct = ConnectionRateLimitPlugin::source_key(&ctx, &IpSource::DirectPeerIp).unwrap();
+        let remote = ConnectionRateLimitPlugin::source_key(&ctx, &IpSource::RemoteIp).unwrap();
+        assert_eq!(direct(), "ip:9000:10.0.0.1");
+        assert_eq!(remote(), format!("ip:9000:192.0.2.{last}"));
+    }
+}
+
 #[tokio::test]
 async fn unavailable_redis_does_not_build_dimension_keys() {
     let mut plugin = ConnectionRateLimitPlugin::new(&cfg_local_only(1), "default/lazy-dimension-key/#0");
@@ -95,6 +108,7 @@ async fn redis_source_failure_default_allow_preserves_local_enforcement() {
     cfg.per_listener.as_mut().unwrap().interval = "1h".to_string();
     cfg.redis_ref = Some("default/local-source-test-unavailable".to_string());
     cfg.per_source_ip = Some(PerSourceIpLimit {
+        ip_source: IpSource::DirectPeerIp,
         rate: 1,
         interval: "1s".to_string(),
         on_redis_failure: OnRedisFailure::Allow,
@@ -175,6 +189,7 @@ async fn missing_redis_ref_denies_even_when_failure_policy_defaults_allow() {
     let mut cfg = cfg_local_only(1);
     cfg.per_listener = None;
     cfg.per_source_ip = Some(PerSourceIpLimit {
+        ip_source: IpSource::DirectPeerIp,
         rate: 1,
         interval: "1s".to_string(),
         on_redis_failure: OnRedisFailure::Allow,

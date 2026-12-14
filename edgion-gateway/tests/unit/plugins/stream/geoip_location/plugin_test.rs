@@ -50,10 +50,12 @@ async fn parse_only_config_is_rejected_at_construction() {
 }
 
 #[tokio::test]
-async fn remote_ip_source_is_rejected_at_construction() {
+async fn unavailable_remote_ip_denies_even_with_fail_open() {
+    let _lock = GEO_TEST_LOCK.lock();
+    GeoIpProvider::global().clear();
     let cfg = GeoIpLocationConfig {
         invalid_input: false,
-        fail_open: Some(false),
+        fail_open: Some(true),
         deny_rule_groups: vec![GeoRuleGroup {
             invalid_input: false,
             name: None,
@@ -61,8 +63,56 @@ async fn remote_ip_source_is_rejected_at_construction() {
         }],
         ..Default::default()
     };
-    let err = create_plugin(&cfg).err().unwrap();
-    assert!(err.contains("RemoteIp"), "got: {err}");
+    let plugin = create_plugin(&cfg).unwrap();
+    assert!(plugin.requires_remote_ip());
+    assert!(matches!(
+        plugin.on_connection(&stream_ctx("10.0.0.1")).await,
+        StreamPluginResult::Deny(reason) if reason == "stream:remote_ip_unavailable"
+    ));
+}
+
+#[tokio::test]
+async fn tcp_remote_cidr_uses_client_without_database() {
+    let _lock = GEO_TEST_LOCK.lock();
+    GeoIpProvider::global().clear();
+    let cfg: GeoIpLocationConfig = serde_json::from_value(serde_json::json!({
+        "failOpen": false,
+        "denyRuleGroups": [{"rules": [
+            {"source": "RemoteIp", "key": "cidr", "ipRefs": [{"name": "office"}]}
+        ]}]
+    }))
+    .unwrap();
+    let plugin = create_plugin(&cfg).unwrap();
+    assert!(plugin.requires_remote_ip());
+    let mut ctx = StreamContext::new("10.0.0.1".parse().unwrap(), 8080, StreamLayer::Tcp, 1);
+    ctx.remote_ip = Some("192.0.2.1".parse().unwrap());
+    assert!(matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Allow));
+    ctx.remote_ip = Some("10.2.3.4".parse().unwrap());
+    assert!(matches!(
+        plugin.on_connection(&ctx).await,
+        StreamPluginResult::Deny(reason) if reason == "geo:deny:deny_country"
+    ));
+}
+
+#[cfg(feature = "geoip")]
+#[tokio::test]
+async fn tcp_group_matches_direct_and_remote_country_independently() {
+    let _lock = GEO_TEST_LOCK.lock();
+    load_fixture_db();
+    let mut cfg = country_deny_cfg(false);
+    cfg.deny_rule_groups[0].rules = vec![
+        rule(GeoRuleSource::DirectPeerIp, GeoRuleKey::Country, &["US"]),
+        rule(GeoRuleSource::RemoteIp, GeoRuleKey::Country, &["RU"]),
+    ];
+    let plugin = create_plugin(&cfg).unwrap();
+    let mut ctx = StreamContext::new("127.0.0.6".parse().unwrap(), 8080, StreamLayer::Tcp, 1);
+    ctx.remote_ip = Some("127.0.0.5".parse().unwrap());
+    assert!(matches!(
+        plugin.on_connection(&ctx).await,
+        StreamPluginResult::Deny(reason) if reason == "geo:deny:deny_country"
+    ));
+    ctx.remote_ip = Some(ctx.direct_peer_ip);
+    assert!(matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Allow));
 }
 
 #[tokio::test]

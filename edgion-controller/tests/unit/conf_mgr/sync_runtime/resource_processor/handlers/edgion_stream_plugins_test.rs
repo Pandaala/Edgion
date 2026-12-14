@@ -138,11 +138,7 @@ fn preparse_accepts_current_references_with_advisory_http_fields() {
     let mut esp = advisory_yaml_esp();
     assert_eq!(
         esp.spec.unknown_fields,
-        vec![
-            "plugins[0].config.ipSource",
-            "plugins[0].config.message",
-            "plugins[0].config.status"
-        ]
+        vec!["plugins[0].config.message", "plugins[0].config.status"]
     );
     assert!(EdgionStreamPluginsHandler::new()
         .preparse(&mut esp, &make_ctx())

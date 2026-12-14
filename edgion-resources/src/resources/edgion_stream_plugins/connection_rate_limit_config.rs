@@ -5,9 +5,10 @@
 //! `perSourceIp` (Redis-backed per-source throttle). Per-dimension `onRedisFailure`
 //! defaults differ: perListener => Deny (fail-close), perSourceIp => Allow (fail-open).
 
+use super::connection_ip_restriction_rules::default_stream_ip_source;
 use crate::duration::parse_duration;
 use crate::redis_rate_limit::{validate_rate_limit_units, validate_rate_limit_window};
-use crate::resources::edgion_plugins::{OnRedisFailure, PluginValidation, RateLimitAlgorithm};
+use crate::resources::edgion_plugins::{IpSource, OnRedisFailure, PluginValidation, RateLimitAlgorithm};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -58,6 +59,9 @@ pub struct PerListenerLimit {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PerSourceIpLimit {
+    /// TCPRoute can select the trusted transport client after PROXY processing.
+    #[serde(default = "default_stream_ip_source")]
+    pub ip_source: IpSource,
     /// Max new connections per interval per source IP.
     #[schemars(range(min = 1, max = 1000000))]
     pub rate: u64,

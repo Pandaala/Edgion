@@ -11,12 +11,13 @@ use crate::plugins::stream::stream_plugin_trait::{
 use async_trait::async_trait;
 use edgion_resources::refs::ip_list_fields::GlobalIpListEntry;
 use edgion_resources::resources::edgion_config_data::ConfigEntry;
-use edgion_resources::resources::edgion_plugins::PluginValidation;
+use edgion_resources::resources::edgion_plugins::{IpSource, PluginValidation};
 use std::collections::HashMap;
 use std::sync::Arc;
 const PLUGIN_NAME: &str = "GlobalConnectionIpRestriction";
 pub struct GlobalConnectionIpRestrictionPlugin {
     enable: bool,
+    ip_source: IpSource,
     active_profile: String,
     profiles: HashMap<String, Arc<CompiledIpAcl>>,
     active_profile_ref_key: Option<String>,
@@ -46,6 +47,7 @@ impl GlobalConnectionIpRestrictionPlugin {
         };
         Ok(Self {
             enable: config.enable,
+            ip_source: config.ip_source.clone(),
             active_profile: config.active_profile.clone(),
             profiles,
             active_profile_ref_key,
@@ -96,10 +98,16 @@ impl StreamPlugin for GlobalConnectionIpRestrictionPlugin {
     fn name(&self) -> &str {
         PLUGIN_NAME
     }
+    fn requires_remote_ip(&self) -> bool {
+        self.enable && self.ip_source == IpSource::RemoteIp
+    }
     async fn on_connection(&self, ctx: &StreamContext) -> StreamPluginResult {
         if !self.enable {
             return StreamPluginResult::Allow;
         }
+        let Some(ip) = ctx.select_ip(&self.ip_source) else {
+            return StreamPluginResult::Deny("stream:remote_ip_unavailable".into());
+        };
         // Profile selection and all list reads use this one owned generation.
         let view = capture_global_edgion_config_data_snapshot();
         let plan = match self.active_profile_ref_key.as_deref() {
@@ -110,7 +118,7 @@ impl StreamPlugin for GlobalConnectionIpRestrictionPlugin {
             record_conn_ip_restriction_event("fail_closed_profile_missing");
             return StreamPluginResult::Deny("ip:deny:profile-missing".into());
         };
-        access_decision_to_stream_result(plan.evaluate_in(Some(&view), Some(ctx.direct_peer_ip)), || {
+        access_decision_to_stream_result(plan.evaluate_in(Some(&view), Some(ip)), || {
             record_conn_ip_restriction_event("denied")
         })
     }

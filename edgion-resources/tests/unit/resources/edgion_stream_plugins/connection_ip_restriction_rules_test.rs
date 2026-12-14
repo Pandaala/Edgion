@@ -108,6 +108,21 @@ fn deny_wins_over_allow() {
 }
 
 #[test]
+fn ip_source_defaults_to_direct_and_round_trips_explicit_remote() {
+    assert_eq!(
+        ConnectionIpRestrictionRules::default().ip_source,
+        IpSource::DirectPeerIp
+    );
+    let mut raw = json!({"allowRefs":[{"name":"office"}]});
+    assert_eq!(config(raw.clone()).ip_source, IpSource::DirectPeerIp);
+    raw["ipSource"] = json!("RemoteIp");
+    let wire = serde_json::to_value(config(raw)).unwrap();
+    assert_eq!(wire["ipSource"], "RemoteIp");
+    assert_eq!(config(wire).ip_source, IpSource::RemoteIp);
+    assert!(serde_json::from_value::<ConnectionIpRestrictionRules>(json!({"ipSource":"unknown"})).is_err());
+}
+
+#[test]
 fn removed_http_fields_are_ignored_and_not_transported() {
     for value in [
         json!(null),
@@ -115,7 +130,7 @@ fn removed_http_fields_are_ignored_and_not_transported() {
         json!("discarded"),
         json!({"nested":"discarded"}),
     ] {
-        let raw = json!({"allowRefs":[{"name":"office"}],"ipSource":value,"message":value,"status":value,"legacyHttpFields":value});
+        let raw = json!({"allowRefs":[{"name":"office"}],"message":value,"status":value,"legacyHttpFields":value});
         for c in [
             config(raw.clone()),
             yaml_serde::from_str::<ConnectionIpRestrictionRules>(&yaml_serde::to_string(&raw).unwrap()).unwrap(),
@@ -123,7 +138,7 @@ fn removed_http_fields_are_ignored_and_not_transported() {
             assert!(c.validation_error().is_none());
             assert!(matches!(c.default_action, DefaultAction::Allow));
             let wire = serde_json::to_value(c).unwrap();
-            for key in ["ipSource", "message", "status", "legacyHttpFields"] {
+            for key in ["message", "status", "legacyHttpFields"] {
                 assert!(wire.get(key).is_none(), "{key} must not be transported");
             }
             assert_eq!(wire["allowRefs"], raw["allowRefs"]);
@@ -164,11 +179,10 @@ fn inline_acl_invalidity_is_monotone_through_flattened_wire() {
 #[test]
 fn removed_http_fields_have_exact_advisory_schema_paths() {
     use crate::resources::edgion_stream_plugins::{edgion_stream_plugins_spec_schema, EdgionStreamPluginsSpec};
-    let raw = json!({"plugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"office"}],"ipSource":null,"message":"ignored","status":403,"legacyHttpFields":7}}]});
+    let raw = json!({"plugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"office"}],"ipSource":"RemoteIp","message":"ignored","status":403,"legacyHttpFields":7}}]});
     assert_eq!(
         crate::schema_check::unknown_key_paths(&raw, edgion_stream_plugins_spec_schema()),
         vec![
-            "plugins[0].config.ipSource",
             "plugins[0].config.legacyHttpFields",
             "plugins[0].config.message",
             "plugins[0].config.status"

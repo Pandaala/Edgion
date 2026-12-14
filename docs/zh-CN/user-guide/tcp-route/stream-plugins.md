@@ -41,6 +41,32 @@ TLSRoute 在终止和透传两种模式下都会在放行连接的日志中记�
 
 `spec.plugins` 下的每个条目都有可选的 `enable` 标志（默认 `true`）、一个 `type` 和一个 `config` 对象。
 
+### 在负载均衡器后选择客户端 IP
+
+连接策略默认使用直连对端 `DirectPeerIp`。要区分同一负载均衡器后的客户端，请将资源挂到
+**TCPRoute**，按需将下列字段设为 `RemoteIp`。
+
+| 插件 | 字段 |
+|---|---|
+| IpRestriction 和 GlobalConnectionIpRestriction | `config.ipSource`，对全部 profile 生效 |
+| ConnectionRateLimit | `config.perSourceIp.ipSource`，仅影响 Redis 按源限流键 |
+| GeoIpLocation | 每条允许或拒绝规则的 `source` |
+
+```yaml
+spec:
+  plugins:
+    - type: IpRestriction
+      config:
+        ipSource: RemoteIp
+        allowRefs: [{name: office}]
+```
+
+TCPRoute 使用入站 PROXY 策略采纳的客户端地址，没有此地址时使用直连地址。
+仅信任实际负载均衡器。使用 required 模式时，应隔离监听器，防止非可信客户端直接提交伪造的头。
+Gateway 监听器过滤早于 PROXY 解析，UDPRoute 也不提供 PROXY 客户端身份。
+即使资源本身合法，在这两个位置启用需要 `RemoteIp` 的规则也会在插件执行前拒绝新连接或会话。
+请分开挂载。升级前请检查已有连接名单，先前被忽略的 `ipSource` 现在会生效。
+
 ### `IpRestriction` 配置
 
 | 字段 | 类型 | 默认值 | 说明 |

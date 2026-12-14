@@ -13,7 +13,9 @@ canonical IpList alone owns grouped CIDR partial-good admission/compilation/stat
 
 ARCH-056 retires the connection-only HTTP-key presence mask, Controller migration
 reason and Gateway duplicate predicate. Connection rules derive deserialization
-through the shared IpAclReferenceSet wire: ipSource/message/status and the obsolete
+through the shared IpAclReferenceSet wire. The former advisory treatment of
+ipSource was superseded by [TCPRoute source selection](../../plugin-runtime/regression-guards/stream-transport-identity.md).
+The HTTP response fields message/status and the obsolete
 legacyHttpFields key are ignored, not transported or executable. Canonical raw-ingress
 schema walking supplies advisory paths; those diagnostics need not survive typed
 Admin persistence or conf_sync. A valid current reference policy remains accepted.

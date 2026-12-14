@@ -387,6 +387,7 @@ impl EdgionUdpProxy {
             unit.stream_plugin_store_key(),
             resource.as_deref(),
             &direct_peer_ip,
+            None,
             self.listener_port,
             route_ordinal,
         )

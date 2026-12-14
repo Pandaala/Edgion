@@ -1,8 +1,9 @@
 //! GCIR selects git-owned named policies whose collections are external IpLists.
 //! A Selector can only choose among validated policies; errors fall back to the base.
+use super::connection_ip_restriction_rules::default_stream_ip_source;
 use crate::resources::edgion_config_data::EdgionConfigDataRef;
 use crate::resources::edgion_plugins::ip_acl_refs::{IpAclReferenceSet, IpAclWire};
-use crate::resources::edgion_plugins::{DefaultAction, PluginValidation};
+use crate::resources::edgion_plugins::{DefaultAction, IpSource, PluginValidation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -12,6 +13,9 @@ use std::collections::HashMap;
 /// Choose a conservative base policy: Selector failures use `active_profile`.
 /// Missing deny references are omitted, so their default action remains significant.
 pub struct GlobalConnectionIpRestrictionConfig {
+    /// TCPRoute can select the trusted transport client after PROXY processing.
+    #[serde(default = "default_stream_ip_source")]
+    pub ip_source: IpSource,
     /// Explicit emergency switch; false allows connections without list reads.
     pub enable: bool,
     /// Base profile used when the genuine Selector is unavailable or invalid.

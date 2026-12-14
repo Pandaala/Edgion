@@ -87,6 +87,12 @@ edgion-gateway/src/plugins/stream/
   `DirectPeerIp`; IPv4-mapped IPv6 is canonicalized to IPv4 without changing
   peer ownership.
 
+TCPRoute passes the effective transport address from the accepted handshake to
+views requiring it. Implement `requires_remote_ip` for each plugin that consumes
+this address. The compiled view denies missing identity before executing any
+entry, including earlier quota consumers. Listener and UDP attachments never
+supply it. Disabled and bypassed entries do not contribute requirements.
+
 ### Stage 2: TlsRoute
 
 - The Stage-2 runtime (`run_tls_route_plugins`) is invoked from **both** TLS proxies: the TLS-terminate proxy [../../../edgion-gateway/src/routes/tls/proxy.rs](../../../edgion-gateway/src/routes/tls/proxy.rs) and the TLS-passthrough proxy [../../../edgion-gateway/src/routes/tls/passthrough_proxy.rs](../../../edgion-gateway/src/routes/tls/passthrough_proxy.rs). Any binding-site change must touch both paths.

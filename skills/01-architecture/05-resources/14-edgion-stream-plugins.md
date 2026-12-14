@@ -20,7 +20,7 @@ EdgionStreamPlugins is Edgion's custom-extension resource that defines Stream/TC
 
 Shared stateless `PluginValidation` checks enabled current-schema policies.
 Unknown connection IpRestriction keys, including removed HTTP-only
-`ipSource`/`message`/`status`, receive canonical raw-ingress advisory diagnostics;
+`message`/`status`, receive canonical raw-ingress advisory diagnostics;
 they are dropped from typed configuration and never change `Accepted` by themselves.
 Removed inline `allow`/`deny` remains structural invalidity even alongside valid
 references. Unsupported plugin types are rejected even when disabled.

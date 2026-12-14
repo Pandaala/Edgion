@@ -3,6 +3,7 @@ use crate::redis_rate_limit::{MAX_RATE_LIMIT_UNITS, MAX_RATE_LIMIT_WINDOW_MS};
 
 fn ip_dim(rate: u64, interval: &str) -> PerSourceIpLimit {
     PerSourceIpLimit {
+        ip_source: IpSource::DirectPeerIp,
         rate,
         interval: interval.to_string(),
         on_redis_failure: OnRedisFailure::Allow,

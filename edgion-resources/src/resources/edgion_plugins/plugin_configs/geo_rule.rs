@@ -46,10 +46,8 @@ use std::collections::HashMap;
 pub enum GeoRuleSource {
     /// The upstream-hop direct TCP peer. Un-forgeable. Valid at both L4 and L7.
     DirectPeerIp,
-    /// The XFF-resolved real client. Forgeable by anything not behind a
-    /// trusted proxy chain. **L7 only** — L4 has no HTTP headers to parse a
-    /// forwarded-for chain from; a rule using this source in an L4
-    /// `GeoIpLocation` config is a hard admission error.
+    /// The effective client after transport resolution at TCPRoute, or
+    /// trusted forwarding resolution at HTTP. Requires a trusted proxy boundary.
     RemoteIp,
     #[serde(other)]
     #[schemars(skip)]
@@ -259,7 +257,7 @@ pub struct GeoDimFacts<'a> {
 
 /// Everything a [`GeoRuleGroup`] needs to evaluate: the peer IP and resolved
 /// dimensions for BOTH sources. A caller that never consults `RemoteIp` rules
-/// (every valid L4 config) may pass `remote_ip: None` /
+/// may pass `remote_ip: None` /
 /// `remote: GeoDimFacts::default()` — those fields are simply never read.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GeoRuleContext<'a> {
@@ -272,18 +270,10 @@ pub struct GeoRuleContext<'a> {
 impl GeoRule {
     /// Stateless per-rule field validation. `None` = valid.
     ///
-    /// `is_stream` is the ONLY place layer awareness enters this shared
-    /// module: an L4 (`is_stream: true`) config using `RemoteIp` is a hard
-    /// admission error because one stream resource may run before PROXY
-    /// resolution, where only DirectPeerIp is uniformly available.
-    pub fn field_error(&self, is_stream: bool) -> Option<String> {
+    /// Source availability depends on the attachment and is checked by the runtime.
+    pub fn field_error(&self) -> Option<String> {
         if self.cidr.invalid_input || self.source == GeoRuleSource::Unsupported || self.key == GeoRuleKey::Unsupported {
             return Some("GeoIpLocation rule contains unsupported or removed fields".into());
-        }
-        if is_stream && self.source == GeoRuleSource::RemoteIp {
-            return Some(
-                "source RemoteIp is not valid in an L4 (stream) GeoIpLocation config; use DirectPeerIp".into(),
-            );
         }
         if self.key == GeoRuleKey::Cidr {
             if !self.values.is_empty() {
@@ -300,8 +290,8 @@ impl GeoRule {
     /// Compile: validate fields, uppercase ISO-coded values, WARN (never
     /// reject) on an unrecognized country/continent code. CIDR refs are validated;
     /// only the Gateway central IpList store owns their compiled matcher.
-    pub fn compile(&mut self, is_stream: bool) -> Result<(), String> {
-        if let Some(e) = self.field_error(is_stream) {
+    pub fn compile(&mut self) -> Result<(), String> {
+        if let Some(e) = self.field_error() {
             return Err(e);
         }
         match self.key {
@@ -364,7 +354,7 @@ impl GeoRule {
 }
 
 impl GeoRuleGroup {
-    pub fn check_fields(&self, is_stream: bool) -> Option<String> {
+    pub fn check_fields(&self) -> Option<String> {
         if self.invalid_input {
             return Some("GeoIpLocation group contains unsupported fields".into());
         }
@@ -372,19 +362,19 @@ impl GeoRuleGroup {
             return Some("a rule group must have at least one rule".to_string());
         }
         for (ri, rule) in self.rules.iter().enumerate() {
-            if let Some(e) = rule.field_error(is_stream) {
+            if let Some(e) = rule.field_error() {
                 return Some(format!("rules[{ri}]: {e}"));
             }
         }
         None
     }
 
-    pub fn compile(&mut self, is_stream: bool) -> Result<(), String> {
-        if let Some(e) = self.check_fields(is_stream) {
+    pub fn compile(&mut self) -> Result<(), String> {
+        if let Some(e) = self.check_fields() {
             return Err(e);
         }
         for (ri, rule) in self.rules.iter_mut().enumerate() {
-            rule.compile(is_stream).map_err(|e| format!("rules[{ri}]: {e}"))?;
+            rule.compile().map_err(|e| format!("rules[{ri}]: {e}"))?;
         }
         Ok(())
     }

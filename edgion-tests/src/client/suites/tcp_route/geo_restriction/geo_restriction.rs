@@ -10,9 +10,9 @@
 // resource, hot-swapped via `ctx.apply_yaml` before each test case (its flat
 // config has no per-profile Selector envelope to switch instead).
 //
-// Local-mode source addresses are the client's OWN bound loopback aliases,
-// never spoofed headers — L4 has no XFF at all, so `GeoIpLocation` accepts
-// only `DirectPeerIp`-sourced rules here (enforced at validation). In K8s the
+// Local tests bind loopback aliases. Only 127.0.0.1 may supply a PROXY source
+// on the TCPRoute listener. Ordinary probes from this peer must send at least
+// 12 bytes for Pingora's optional PROXY signature check. In K8s the
 // pod cannot bind synthetic loopback sources across the network, so each row
 // uses its real pod peer and hot-swaps an equivalent rule around the K8s-only
 // GeoIP mapping. The fixture's local authored address map
@@ -103,6 +103,42 @@ async fn probe_from(src: &str, addr: &str, test_data: &[u8]) -> TcpEchoProbe {
     };
 
     probe_stream(&mut stream, test_data).await
+}
+
+// The native fixture trusts only the loopback peer. Both reported clients
+// arrive from the same socket source and only the payload may be echoed.
+async fn proxy_echo(addr: &str, client: &str) -> Result<TcpEchoProbe, String> {
+    let stream = TcpSocket::new_v4().map_err(|e| e.to_string())?;
+    stream.bind(([127, 0, 0, 1], 0).into()).map_err(|e| e.to_string())?;
+    let destination: std::net::SocketAddr = addr.parse().map_err(|_| "invalid TCP destination")?;
+    let mut stream = stream.connect(destination).await.map_err(|e| e.to_string())?;
+    let wire = format!(
+        "PROXY TCP4 {client} 127.0.0.1 45678 {}\r\nsource-check",
+        destination.port()
+    );
+    stream.write_all(wire.as_bytes()).await.map_err(|e| e.to_string())?;
+    Ok(read_exact_echo(&mut stream, b"source-check").await)
+}
+
+async fn verify_proxy_source(ctx: &TestContext, addr: &str) -> Result<(), String> {
+    if !matches!(proxy_echo(addr, "127.0.0.5").await?, TcpEchoProbe::Echoed(_)) {
+        return Err("DirectPeerIp should allow the loopback proxy".into());
+    }
+    apply_esp(ctx, &GEO_DENY_CIDR_RU.replace("DirectPeerIp", "RemoteIp")).await?;
+    let before = geoip_denied_total(ctx, "tcp", "deny_country").await;
+    loop {
+        match proxy_echo(addr, "127.0.0.5").await? {
+            TcpEchoProbe::Echoed(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            TcpEchoProbe::Inconclusive(reason) => return Err(reason),
+            TcpEchoProbe::Closed(_) => break,
+        }
+    }
+    if !matches!(proxy_echo(addr, "127.0.0.6").await?, TcpEchoProbe::Echoed(_))
+        || geoip_denied_total(ctx, "tcp", "deny_country").await <= before
+    {
+        return Err("RemoteIp must deny only the listed PROXY client and record a Geo denial".into());
+    }
+    Ok(())
 }
 
 async fn probe_stream(stream: &mut TcpStream, test_data: &[u8]) -> TcpEchoProbe {
@@ -473,7 +509,7 @@ impl TcpGeoRestrictionTestSuite {
                         return TestResult::failed(start.elapsed(), format!("apply: {e}"));
                     }
                     let addr = ctx.tcp_addr();
-                    match wait_for_echo(test_source("127.0.0.1"), &addr, b"allow-hit").await {
+                    match wait_for_echo(test_source("127.0.0.1"), &addr, b"probe-tcp-allow-hit").await {
                         Ok(n) => TestResult::passed_with_message(start.elapsed(), format!("allowed, echoed {n} bytes")),
                         Err(e) => TestResult::failed(start.elapsed(), e),
                     }
@@ -546,8 +582,10 @@ impl TcpGeoRestrictionTestSuite {
                         if k8s_mode() {
                             apply_geo_cidrs(&ctx, "10.0.0.0/8").await?;
                             apply_esp(&ctx, GEO_DENY_OTHER_CIDR).await?;
+                        } else {
+                            verify_proxy_source(&ctx, &addr).await?;
                         }
-                        wait_for_echo(test_source("127.0.0.1"), &addr, b"cidr-miss").await
+                        wait_for_echo(test_source("127.0.0.1"), &addr, b"probe-tcp-cidr-miss").await
                     })
                     .await
                     .unwrap_or_else(|_| {
@@ -716,7 +754,7 @@ impl TcpGeoRestrictionTestSuite {
                         apply_esp(&ctx, config).await?;
                         wait_for_esp_accepted(&ctx, "True").await?;
                         let addr = ctx.tcp_addr();
-                        wait_for_echo(test_source("127.0.0.1"), &addr, b"chain-allow")
+                        wait_for_echo(test_source("127.0.0.1"), &addr, b"probe-tcp-chain-allow")
                             .await
                             .map(|n| format!("allowed, echoed {n} bytes"))
                     })
@@ -758,7 +796,7 @@ impl TcpGeoRestrictionTestSuite {
                         apply_esp(&ctx, config).await?;
                         wait_for_esp_accepted(&ctx, "True").await?;
                         let addr = ctx.tcp_addr();
-                        wait_for_echo(test_source("127.0.0.1"), &addr, b"no-geo")
+                        wait_for_echo(test_source("127.0.0.1"), &addr, b"probe-tcp-no-geo")
                             .await
                             .map(|n| format!("allowed, echoed {n} bytes"))
                     })

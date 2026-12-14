@@ -175,8 +175,7 @@ spec:
 ```
 
 完全相同的 `config` 块也可以作为 `EdgionStreamPlugins.spec.plugins` 条目注册，用于 Listener、
-TCPRoute、UDP 传输路由的判定（TLS 流量在 Listener 上执行），只有一处限制：`source: RemoteIp` 在 L4 会被拒绝
-（见下文）。
+TCPRoute、UDPRoute 的判定。四层仅 TCPRoute 支持 `source: RemoteIp`。
 
 要让办公室对端豁免 HTTP 国家封禁，在 GeoIpLocation 条目上设置 `conditions.skip`。
 办公室地址匹配时跳过该条目，其他地址继续执行国家规则。若在前面另放一个 IpRestriction，
@@ -226,9 +225,7 @@ spec:
 ### 规则形状
 
 - **`source`**：`DirectPeerIp` 是直接的 TCP 对端——上一跳，从不被改写，不可伪造，L4 和 L7
-  都可用。`RemoteIp` 是经过 `X-Forwarded-For` 解析、并对照可信代理集合确认后的客户端——**仅限
-  L7**；在 L4 的 `GeoIpLocation` 配置中使用 `RemoteIp` 会被判定为硬性接入错误，因为 L4 没有 HTTP
-  头可供解析转发链。参见[`RemoteIp` 可被伪造](#remoteip-可被伪造directpeerip-不可以)。
+  都可用。TCPRoute 的 `RemoteIp` 取传输层有效客户端地址。HTTP 还可以根据可信代理配置解析 `X-Forwarded-For`。
 - **`key`**：`cidr` 通过非空、有序的 `ipRefs` 引用中央 IpList；地址只写在这些列表的
   `items`/IpGroup 中。完全不需要 GeoIP 数据库——见[纯 CIDR 规则](#纯-cidr-规则永不触碰-failopen)。
   `country`/`continent`/`subdivision` 是 ISO 代码，编译期归一化为**大写**；未识别的代码只会
@@ -362,10 +359,10 @@ MMDB 查询。HTTP 和 L4 插件都会按来源（`source`）检测这一点（`
 
 ### `RemoteIp` 可被伪造；`DirectPeerIp` 不可以
 
-`RemoteIp` 的解析地址**来自 `X-Forwarded-For`**，属于客户端可控输入。只有当部署真正终结在可信
+在 HTTP 层，`RemoteIp` 可以来自 `X-Forwarded-For`，属于客户端可控输入。只有当部署真正终结在可信
 代理之后——即配置了 `RealIp` 插件，且其 `trustedIpRefs` 集合确实精确匹配你真实的代理/CDN 出口
-范围，同时连接的 TCP 对端也在该集合内——它才是可信的。如果这些条件不满足，`RemoteIp` 就只是
-TCP 对端地址的原样拷贝，`RemoteIp` 规则会（无害地）退化为与 `DirectPeerIp` 规则读取相同的值。
+范围，同时连接的 TCP 对端也在该集合内——它才是可信的。未采纳 HTTP 转发地址时，`RemoteIp`
+保留传输层有效地址。如果已经采纳 PROXY 源地址，它仍可能与 `DirectPeerIp` 不同。
 
 危险的配置是把 `trustedIpRefs` 配得过于宽泛——极端情况就是一条默认路由：
 
@@ -402,7 +399,7 @@ spec:
 > 与所在监听器的 `RealIp`/`trustedIpRefs` 配置做交叉检查。`RemoteIp` 是否可信完全需要运维方自行核对
 > 同一路由/网关上的 `RealIp` 插件配置来确认。如果你的部署并没有真正终结在一个可信、范围精确的
 > 代理之后，任何关乎安全的规则都应优先使用 `DirectPeerIp`——它总是读取原始 TCP 对端地址，不会受
-> 请求头影响。L4 的 `GeoIpLocation` 配置会直接拒绝 `RemoteIp`，所以这个问题只与 HTTP 层有关。
+> 请求头影响。TCPRoute 应仅信任来自实际负载均衡器的 PROXY 头。
 
 ### 没有 `registered_country` 兜底
 
@@ -462,7 +459,7 @@ L4 的配置结构与 HTTP 完全相同，但有两条特定于本层的准入�
 
 | 规则 | 原因 |
 |---|---|
-| 拒绝 `source: RemoteIp` | L4 没有 `X-Forwarded-For` 可用于解析真实客户端。请使用 `DirectPeerIp`。 |
+| `source: RemoteIp` 要求挂在 TCPRoute 上 | 监听器准入早于 PROXY 解析，UDPRoute 也不提供该身份。这两个位置需要该地址时都会拒绝准入。 |
 | **拒绝只解析模式（没有任何规则分组）** | Stream 插件不填充 HTTP 访问日志的 `geo` 块，协议日志也不消费解析出的地理信息。L4 条目必须至少携带一个 `denyRuleGroups`/`allowRuleGroups` 分组。 |
 
 第二条正是"只观察不拦截"属于 **HTTP 层能力**的原因：在 L7，只解析条目会填充访问日志的 `geo`
@@ -489,15 +486,11 @@ spec:
                 values: ["RU"]
 ```
 
-`source: RemoteIp` 在 L4 配置中是硬性接入错误——在控制器接入和 Gateway 构造两条路径上会被
-一致地拒绝（两者调用的是同一个共享校验函数），因为 L4 没有 `X-Forwarded-For` 可用来解析真实
-客户端。
+### 选择传输层地址
 
-### 始终使用物理传输层对端
-
-每次 L4 调用收到的都是 `StreamContext.direct_peer_ip`，即不会被 PROXY protocol 改写的物理传输层
-对端。生命周期层只决定插件链在哪里运行，不改变 `DirectPeerIp` 的含义：`Stage1` 和 `Tcp`
-都会判定同一个传输身份。
+`DirectPeerIp` 始终匹配直连对端。TCPRoute 还可以通过 `RemoteIp` 匹配入站 PROXY 解析后的有效客户端地址。
+没有采纳的源地址时，它等于直连地址。规则可混用两个来源，按需对每个不同地址查询一次地理信息。
+CIDR 规则无需数据库。详见[流插件选源](../../user-guide/tcp-route/stream-plugins.md)。
 
 ### 无就绪门控：运维方自行承担冷启动窗口
 
@@ -607,7 +600,7 @@ TLS 监听器拒绝使用上方 Stage1 的仅指标路径。HTTP 拒绝仍走普
 | 一个 `country` + `city` 规则分组永远不匹配任何内容 | 已加载数据库的记录不携带这条规则所需的 city 数据——见[不存在"数据库分级"这个概念](#缺失维度只是普通的规则未命中) | 查看访问日志的 `geo` 块并对照供应商文档，确认已加载的数据库实际能解析出哪些字段；如果 `city`/`subdivision` 规则在结构上永远不可能匹配，就去掉它 |
 | 带翻译语言取值的 `city` 规则永远不匹配 | `city` 只会与 `names["en"]` 比较 | 使用英文城市名 |
 | 黑名单模式下、来源为 `RemoteIp` 的规则被任意客户端轻易绕过 | `RealIp` 的 `trustedIpRefs` 配得过宽（例如 `0.0.0.0/0`）——`RemoteIp` 退化为攻击者可控输入 | 将 `trustedIpRefs` 收窄到你真实的代理出口范围，或改用 `DirectPeerIp` |
-| L4 配置在接入/编译时被拒绝，报错提到 `RemoteIp` | L4 的 `GeoIpLocation` 配置中出现 `source: RemoteIp` 是硬性接入错误 | 改用 `source: DirectPeerIp`——L4 没有 `X-Forwarded-For` 可用来解析真实客户端 |
+| 监听器或 UDPRoute 启用 `RemoteIp` 规则后拒绝所有新连接或会话 | 挂载位置无法提供该身份 | 将规则移至 TCPRoute 或使用 `DirectPeerIp`。 |
 | Listener 阶段发生地理拒绝，但没有日志行 | 符合预期——`Stage1` 只有连接过滤器布尔结果和有界指标 | 使用 `edgion_geoip_denied_total{layer="stage1",reason=...}` |
 | TCP/UDP 路由阶段的地理拒绝日志没有 GeoIP 详情 | 符合预期——路由路径保留标准协议日志，但会将 GeoIP 事实和插件原因替换为通用 Stream 插件拒绝 | 将协议日志与 `edgion_geoip_denied_total{layer="tcp",reason=...}` 关联分析；TLS 监听器拒绝使用上方 Stage1 的仅指标路径 |
 | "拦截这个国家，除非在办公室白名单里"这类规则表现不符合预期 | 检查 `IpRestriction`/其他准入插件相对 `GeoIpLocation` 在插件列表中的顺序——组合方式是按链上顺序生效，而不是靠单一合并插件 | 调整插件列表条目的顺序；没有可配置的跨插件豁免语义 |

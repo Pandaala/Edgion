@@ -123,7 +123,7 @@ impl GeoIpLocationConfig {
 
     /// Stateless field validation, shared verbatim by the controller ingest
     /// path and the gateway construction path. `is_stream` is the only
-    /// layer-specific input: an L4 config rejects `RemoteIp` rules.
+    /// layer-specific input: an L4 config rejects parse-only mode.
     pub fn check_fields(&self, is_stream: bool) -> Option<String> {
         if self.invalid_input {
             return Some("GeoIpLocation contains unsupported fields".into());
@@ -147,7 +147,7 @@ impl GeoIpLocationConfig {
             ("allowRuleGroups", &self.allow_rule_groups),
         ] {
             for (gi, group) in groups.iter().enumerate() {
-                if let Some(e) = group.check_fields(is_stream) {
+                if let Some(e) = group.check_fields() {
                     return Some(format!("{label}[{gi}]: {e}"));
                 }
             }
@@ -165,7 +165,7 @@ impl GeoIpLocationConfig {
             .iter_mut()
             .chain(self.allow_rule_groups.iter_mut())
         {
-            group.compile(is_stream)?;
+            group.compile()?;
         }
         Ok(())
     }

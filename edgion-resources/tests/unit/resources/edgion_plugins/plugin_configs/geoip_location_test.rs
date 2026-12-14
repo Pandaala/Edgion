@@ -80,7 +80,7 @@ fn rule_mode_with_fail_open_is_valid() {
 }
 
 #[test]
-fn remote_ip_rejected_in_stream_layer() {
+fn remote_ip_allowed_in_shared_stream_config() {
     let cfg = GeoIpLocationConfig {
         fail_open: Some(false),
         deny_rule_groups: vec![GeoRuleGroup {
@@ -91,7 +91,7 @@ fn remote_ip_rejected_in_stream_layer() {
         ..Default::default()
     };
     assert!(cfg.check_fields(false).is_none());
-    assert!(cfg.check_fields(true).unwrap().contains("RemoteIp"));
+    assert!(cfg.check_fields(true).is_none());
 }
 
 #[test]
@@ -338,7 +338,7 @@ fn config_and_group_unknown_presence_cannot_turn_invalid_policy_into_parse_only(
         let roundtrip: GeoIpLocationConfig = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
         assert!(roundtrip.check_fields(false).is_some());
         let group:GeoRuleGroup=serde_json::from_value(serde_json::json!({"rules":[{"source":"DirectPeerIp","key":"country","values":["US"]}],"geoipRefs":null,"invalidInput":false})).unwrap();
-        assert!(group.check_fields(false).is_some());
+        assert!(group.check_fields().is_some());
         let encoded = serde_json::to_value(group).unwrap();
         assert!(encoded.get("geoipRefs").is_none());
         assert_eq!(encoded["invalidInput"], true);
