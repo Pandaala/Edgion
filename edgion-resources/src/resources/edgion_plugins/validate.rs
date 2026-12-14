@@ -465,6 +465,13 @@ impl EdgionPlugins {
 
     fn validate_plugins_with_waf(&self, include_waf: bool) -> Vec<String> {
         let mut errors = self.unsupported_plugin_errors();
+        for entry in self.spec.request_plugins.iter().flatten().filter(|e| e.is_enabled()) {
+            if let EdgionPlugin::Wasm(c) = &entry.plugin {
+                if let Err(e) = c.artifact_keys(self.metadata.namespace.as_deref().unwrap_or("default")) {
+                    errors.push(e)
+                }
+            }
+        }
 
         if let Some(waf) = self.spec.waf.as_ref().filter(|_| include_waf) {
             if let Some(error) = waf.validation_error() {

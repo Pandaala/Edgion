@@ -29,6 +29,7 @@ impl Owner<'_> {
 /// Material roles are selected by the actual owning variant, not by a caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigDataRole {
+    WasmArtifact,
     Selector,
     ClusterRegion,
     UrlAllowList,
@@ -36,6 +37,7 @@ pub enum ConfigDataRole {
 impl ConfigDataRole {
     pub fn expected_type(self) -> &'static str {
         match self {
+            Self::WasmArtifact => "WasmArtifact",
             Self::Selector => "Selector",
             Self::ClusterRegion => "ClusterRegionSetting",
             Self::UrlAllowList => "RequestAccessUrlAllowList",
@@ -44,7 +46,8 @@ impl ConfigDataRole {
     pub fn matches(self, data: &ConfigEntry) -> bool {
         matches!(
             (self, data),
-            (Self::Selector, ConfigEntry::Selector(_))
+            (Self::WasmArtifact, ConfigEntry::WasmArtifact(_))
+                | (Self::Selector, ConfigEntry::Selector(_))
                 | (Self::ClusterRegion, ConfigEntry::ClusterRegionSetting(_))
                 | (Self::UrlAllowList, ConfigEntry::RequestAccessUrlAllowList(_))
         )
@@ -56,7 +59,17 @@ pub struct ConfigDataField<'a> {
     reference: &'a EdgionConfigDataRef,
     role: ConfigDataRole,
 }
-impl ConfigDataField<'_> {
+impl<'a> ConfigDataField<'a> {
+    pub fn artifact(owner: &'a EdgionPlugins, index: usize, slot: usize) -> Option<Self> {
+        let EdgionPlugin::Wasm(config) = &owner.spec.request_plugins.as_ref()?.get(index)?.plugin else {
+            return None;
+        };
+        Some(Self {
+            owner: Owner::Http(owner),
+            reference: config.artifact_refs.as_ref()?.get(slot)?,
+            role: ConfigDataRole::WasmArtifact,
+        })
+    }
     pub fn role(&self) -> ConfigDataRole {
         self.role
     }

@@ -202,6 +202,8 @@ pub struct PluginRuntime {
     /// Qualified names of policy-bypassed entries.
     policy_bypassed: Vec<String>,
     /// Present only when this runtime owns one compiled logical WAF.
+    #[cfg(feature = "wasm")]
+    pub(crate) deployments: Vec<Arc<crate::plugins::http::wasm::vm_manager::artifacts::Deployment>>,
     waf_candidate: Option<WafCandidate>,
     has_request_id: bool,
     invalid_early_request_id: bool,
@@ -347,6 +349,8 @@ impl PluginRuntime {
             ip_unavailable_gate: None,
             extension_checks: Vec::new(),
             has_unary_body_consumer: false,
+            #[cfg(feature = "wasm")]
+            deployments: Vec::new(),
             waf_candidate: None,
             has_request_id: false,
             invalid_early_request_id: false,
@@ -373,6 +377,8 @@ impl PluginRuntime {
             response_body: self.upstream_response_body_plugins,
             response: self.upstream_response_async_plugins,
             cors: self.cors_config,
+            #[cfg(feature = "wasm")]
+            deployments: self.deployments,
             waf: self.waf_candidate,
             invalid: self.invalid_plugins,
             errors,
@@ -385,6 +391,8 @@ impl PluginRuntime {
     }
 
     fn append_entry_bundle(&mut self, bundle: &EntryBundle) {
+        #[cfg(feature = "wasm")]
+        self.deployments.extend(bundle.deployments.iter().cloned());
         self.cache_capabilities.combine(&bundle.cache_capabilities);
         self.requires_complete_request_body |= bundle.requires_complete_request_body;
         self.has_ai_conversion_owner |= bundle.has_ai_conversion_owner;
@@ -1611,11 +1619,16 @@ impl PluginRuntime {
                     let entry_scope = crate::plugins::common::entry_scope(resource_key, entry_alias.as_deref(), index);
 
                     if matches!(&entry.plugin, EdgionPlugin::Wasm(config) if config.response.enabled()) {
-                        match descriptor_entries
-                            .get(index)
-                            .zip(wasm_defaults.as_deref())
-                            .and_then(|(entry, defaults)| WasmPlugin::create_attached(entry, defaults))
-                        {
+                        match descriptor_entries.get(index).zip(wasm_defaults.as_deref()).and_then(
+                            |(entry, defaults)| {
+                                WasmPlugin::create_attached(
+                                    #[cfg(feature = "wasm")]
+                                    &mut entry_runtime.deployments,
+                                    entry,
+                                    defaults,
+                                )
+                            },
+                        ) {
                             Some((request, response)) => {
                                 entry_runtime.has_unary_body_consumer =
                                     matches!(&entry.plugin, EdgionPlugin::Wasm(config) if config.response.body);
@@ -1748,12 +1761,18 @@ impl PluginRuntime {
 
                     let created =
                         match &entry.plugin {
-                            EdgionPlugin::Wasm(_) => CreateResult::Ok(
-                                descriptor_entries
-                                    .get(index)
-                                    .zip(wasm_defaults.as_deref())
-                                    .and_then(|(entry, defaults)| WasmPlugin::create_request(entry, defaults)),
-                            ),
+                            EdgionPlugin::Wasm(_) => {
+                                CreateResult::Ok(descriptor_entries.get(index).zip(wasm_defaults.as_deref()).and_then(
+                                    |(entry, defaults)| {
+                                        WasmPlugin::create_request(
+                                            #[cfg(feature = "wasm")]
+                                            &mut entry_runtime.deployments,
+                                            entry,
+                                            defaults,
+                                        )
+                                    },
+                                ))
+                            }
                             EdgionPlugin::OpenidConnect(_) => CreateResult::Ok(
                                 descriptor_entries
                                     .get(index)
@@ -3118,7 +3137,7 @@ impl PluginRuntime {
             .iter()
             .all(|extension| extension.ip_dependencies_available(session))
     }
-    fn policy_blocked(&self) -> bool {
+    pub(crate) fn policy_blocked(&self) -> bool {
         self.request_plugins
             .first()
             .is_some_and(|filter| filter.name() == "PluginPolicyBlock")

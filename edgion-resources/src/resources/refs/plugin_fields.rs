@@ -964,6 +964,15 @@ macro_rules! entry_access {
             self.plugin
         }
         /// Borrow the canonical namespace of the actual current entry owner.
+        pub fn artifact_owner(
+            &self,
+        ) -> Option<(
+            crate::resources::edgion_plugins::ip_reference_set::IpReadSource,
+            usize,
+        )> {
+            (self.prepared.stage == PluginStage::Request && matches!(self.plugin, EdgionPlugin::Wasm(_)))
+                .then(|| (self.topology.owner.ip_read_source(), self.prepared.index))
+        }
         pub fn owner_namespace(&self) -> Result<&str, ReferenceError> {
             self.references()?.validate_source()?;
             self.topology

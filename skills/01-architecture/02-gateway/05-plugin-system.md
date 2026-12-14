@@ -786,3 +786,9 @@ Monotonic runtime identities distinguish replacements even when filter Arcs are
 shared. Publisher retirement clears index visibility and fences pending commits.
 Actual discovery, TLS, traffic and eligible literal authority reports describe
 consumed reads, without selecting another backend or loading another snapshot.
+
+## Resource-owned Wasm
+
+The ConfigData snapshot publishes each WasmArtifact slot together with its raw visibility. Fetch, analysis and Wasmtime compilation run even without a plugin. Reconcile against the effective TLS fingerprint on EGC changes. The slot and each initialized ModuleEntry retain the compiled artifact reservation through drain. The OCI cache remains independent.
+
+EntryBundle carries a deployment across class views. The publisher transfers compatible guest cells for still-referenced keys before swapping views, then retires lost demand. Requests check the current ConfigData snapshot and pin one ready module. Response-only bindings defer the VM lease to final headers. The authenticated Wasm status route reports the process-local applied observations. See [operator examples](../../../docs/en/user-guide/http-route/filters/edgion-plugins/wasm.md#roll-out-versioned-http-artifacts).

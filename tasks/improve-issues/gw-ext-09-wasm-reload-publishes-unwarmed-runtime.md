@@ -108,3 +108,16 @@ the module bytes did not change.
 - **Verdict**: STILL-VALID (severity P1 unchanged)
 - `wasm/plugin.rs`, `wasm/vm_manager.rs` and `plugin_configs/wasm.rs` are unchanged; `LOAD_RETRY_SECS = 30` is still at `vm_manager.rs:92`, and `build` still only spawns a best-effort preload.
 - `05-plugin-system.md` changed only in its AI session capability section; the cited Wasm review pages are unchanged.
+
+## Resource-backed HTTP rollout
+
+**Still open for plugin-local sources.** A Wasm entry using `artifactRefs` now
+selects from authorized, initialized guests backed by resident ConfigData
+artifacts. The FS WasmRuntimeOwnership scenario verified a first reference
+after source withdrawal, fallback while the preferred URL returned 503,
+automatic promotion and an in-flight stream through version retirement.
+
+The legacy `source` path still creates a private cold slot on reconstruction.
+`WasmPlugin::build` requests best-effort preload and `WasmRuntime::get_or_load`
+can still wait on first use, including response-only acquisition. Migrating a
+plugin does not preserve that legacy slot as an implicit fallback.

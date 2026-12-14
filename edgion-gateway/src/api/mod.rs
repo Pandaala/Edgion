@@ -305,6 +305,68 @@ pub fn create_admin_router(config_client: Arc<ConfigClient>, admin_token: Option
     )
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum WasmKind {
+    Artifact,
+    Plugin,
+}
+#[derive(serde::Deserialize)]
+struct WasmQuery {
+    kind: WasmKind,
+    namespace: String,
+    name: String,
+}
+
+#[cfg(feature = "wasm")]
+fn wasm_plugin_source<'a>(
+    sources: &'a std::collections::HashMap<String, Arc<edgion_resources::EdgionPlugins>>,
+    key: &str,
+) -> Result<&'a edgion_resources::EdgionPlugins, &'static str> {
+    use edgion_resources::resources::refs::plugin_target::{classify, PluginTarget};
+    match classify(key, |raw| sources.get(raw)) {
+        Ok(PluginTarget::Unique { source, .. }) => Ok(source),
+        Ok(PluginTarget::Ambiguous) => Err("Ambiguous"),
+        Ok(PluginTarget::Missing) => Err("Missing"),
+        Err(_) => Err("Invalid"),
+    }
+}
+
+async fn wasm_status(Query(query): Query<WasmQuery>) -> Json<serde_json::Value> {
+    let key = format!("{}/{}", query.namespace, query.name);
+    #[cfg(not(feature = "wasm"))]
+    {
+        let _ = (query.kind, key);
+        Json(serde_json::json!({"state":"Unsupported"}))
+    }
+    #[cfg(feature = "wasm")]
+    {
+        use crate::plugins::http::wasm::vm_manager::artifacts::artifact_status;
+        use serde_json::json;
+        let snap = crate::plugins::runtime::edgion_config_data::capture_global_edgion_config_data_snapshot();
+        match query.kind {
+            WasmKind::Artifact => {
+                let (state, digest) = artifact_status(&snap, &key);
+                let meta = snap.get_raw_by_key(&key).map(|r| &r.metadata);
+                Json(
+                    json!({"key":key,"uid":meta.and_then(|m|m.uid.as_ref()),"generation":meta.and_then(|m|m.generation),"resourceVersion":meta.and_then(|m|m.resource_version.as_ref()),"sha256":digest,"state":state}),
+                )
+            }
+            WasmKind::Plugin => {
+                let publication = crate::plugins::publication::global_publisher().snapshot();
+                let raw = match wasm_plugin_source(publication.http_sources(), &key) {
+                    Ok(raw) => raw,
+                    Err(state) => return Json(json!({"key":key,"state":state})),
+                };
+                let views = publication.wasm_views(&key, &snap);
+                Json(
+                    json!({"key":key,"uid":raw.metadata.uid,"generation":raw.metadata.generation,"resourceVersion":raw.metadata.resource_version,"views":views}),
+                )
+            }
+        }
+    }
+}
+
 fn create_admin_router_with_testing_mode(
     config_client: Arc<ConfigClient>,
     admin_token: Option<String>,
@@ -316,6 +378,7 @@ fn create_admin_router_with_testing_mode(
         .route("/configclient/{kind}", get(get_resource))
         .route("/configclient/{kind}/list", get(list_resources))
         .route("/api/v1/access-log/backfill", post(access_log_backfill))
+        .route("/api/v1/wasm/status", get(wasm_status))
         .route("/api/v1/dns/endpoint-table", get(dns_endpoint_table_view))
         .with_state(config_client.clone());
 

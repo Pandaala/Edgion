@@ -18,6 +18,7 @@ impl GuestMemory {
         Arc::new(Self {
             budget,
             bytes: AtomicUsize::new(0),
+            contended: AtomicBool::new(false),
         })
     }
 }
@@ -355,4 +356,20 @@ fn configured_guest_limits_reject_initial_allocation_and_growth() {
             }
         },
     );
+}
+
+#[test]
+fn shared_pressure_can_recover_but_intrinsic_overflow_cannot() {
+    let budget = GuestBudget::new(16).unwrap();
+    let other = GuestMemory::for_test(budget.clone());
+    let guest = GuestMemory::for_test(budget.clone());
+    assert!(other.reserve(8));
+    assert!(guest.reserve(4));
+    assert!(!guest.reserve(8));
+    assert!(guest.contended());
+    drop(other);
+    let retry = GuestMemory::for_test(budget);
+    assert!(retry.reserve(12));
+    assert!(!retry.reserve(5));
+    assert!(!retry.contended());
 }

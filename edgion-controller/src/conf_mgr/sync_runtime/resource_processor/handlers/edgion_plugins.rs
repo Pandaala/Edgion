@@ -38,6 +38,78 @@ use edgion_resources::refs::config_data_fields::HttpConfigDataEntry;
 
 pub struct EdgionPluginsHandler;
 
+fn bind_artifacts(ep: &mut EdgionPlugins, owner: &ResourceRef, ctx: &HandlerContext) {
+    use edgion_resources::{
+        plugin_configs::wasm::ArtifactProof, refs::config_data_fields::ConfigDataField,
+        resources::edgion_plugins::ip_reference_set::IpReadScope,
+    };
+    let prepared = PreparedPluginReferences::from_plugins(ep);
+    let mut proofs = Vec::new();
+    if let Ok(bound) = prepared.bind(ep) {
+        for entry in bound.request_entries() {
+            let Some((source, index)) = entry.artifact_owner() else {
+                continue;
+            };
+            let EdgionPlugin::Wasm(cfg) = entry.config() else {
+                continue;
+            };
+            if !entry.is_enabled() || cfg.artifact_refs.is_none() {
+                continue;
+            }
+            let Ok(keys) = cfg.artifact_keys(source.namespace.as_deref().unwrap_or("default")) else {
+                continue;
+            };
+            let scopes = keys
+                .iter()
+                .enumerate()
+                .map(|(slot, key)| {
+                    let Some(field) = ConfigDataField::artifact(ep, index, slot) else {
+                        return IpReadScope::Denied;
+                    };
+                    let Ok(query) = field.query() else {
+                        return IpReadScope::Denied;
+                    };
+                    ctx.runtime()
+                        .edgion_config_data_refs
+                        .add_ref(key.clone(), format!("{}:{}", owner.kind_str(), owner.resource_key()));
+                    if query.source().scope() == query.target().scope() {
+                        return IpReadScope::SameNamespace;
+                    }
+                    ctx.runtime().cross_ns_ref_mgr.add_ref(
+                        query.target().scope().namespace().unwrap_or_default().to_owned(),
+                        owner.clone(),
+                    );
+                    if !crate::config::is_reference_grant_validation_enabled() {
+                        IpReadScope::ValidationDisabled
+                    } else if ctx.runtime().ref_grant_store.check_query(query) {
+                        IpReadScope::GrantAuthorized
+                    } else {
+                        IpReadScope::ClusterOnly
+                    }
+                })
+                .collect();
+            proofs.push(ArtifactProof {
+                owner: source,
+                index,
+                keys,
+                scopes,
+            });
+        }
+    }
+    if let Some(entries) = ep.spec.request_plugins.as_mut() {
+        for entry in entries.iter_mut() {
+            if let EdgionPlugin::Wasm(cfg) = &mut entry.plugin {
+                cfg.artifact_proof = None;
+            }
+        }
+        for proof in proofs {
+            if let EdgionPlugin::Wasm(cfg) = &mut entries[proof.index].plugin {
+                cfg.artifact_proof = Some(proof);
+            }
+        }
+    }
+}
+
 impl EdgionPluginsHandler {
     fn get_waf_policy_ref_key(ep: &EdgionPlugins) -> Option<String> {
         ep.spec.waf.as_ref()?.validate_shape().ok()?;
@@ -263,6 +335,7 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         // Clear existing EdgionConfigData refs for this EP, then re-register from scratch.
         Self::clear_config_data_refs(&ep, ctx);
 
+        bind_artifacts(&mut ep, &resource_ref, ctx);
         let ns = ep.metadata.namespace.as_deref().unwrap_or("default");
         let ep_key = format!("{}:{}", resource_ref.kind_str(), resource_ref.resource_key());
 
@@ -440,6 +513,18 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
             ctx,
         ));
         resolved_errors.extend(cred::wasm_status_errors(ep, &resource_ref, ctx));
+        for (index, entry) in ep.spec.request_plugins.iter().flatten().enumerate() {
+            if !entry.is_enabled() {
+                continue;
+            }
+            for slot in 0..4 {
+                if let Some(field) =
+                    edgion_resources::refs::config_data_fields::ConfigDataField::artifact(ep, index, slot)
+                {
+                    resolved_errors.extend(resolve_field(&field, ctx).error);
+                }
+            }
+        }
         resolved_errors.extend(resolve_cluster_region_refs(ep, ctx));
         resolved_errors.extend(resolve_active_profile_refs(ep, ctx));
         resolved_errors.extend(resolve_canary_active_profile_refs(ep, ctx));

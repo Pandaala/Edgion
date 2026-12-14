@@ -21,6 +21,46 @@ fn put(cache: &Arc<OciMemoryCache>, letter: char, bytes: Vec<u8>) -> ArtifactByt
 }
 
 #[test]
+fn failed_artifact_binding_preserves_last_owner_cleanup() {
+    crate::test_subprocess::assert_in_subprocess(
+        "plugins::http::wasm::oci::cache::tests",
+        "failed_artifact_binding_preserves_last_owner_cleanup",
+        "EDGION_WASM_FAILED_BIND_CHILD",
+        "isolated",
+        || {
+            use crate::plugins::http::wasm::vm_manager::{global_vm_manager, CalloutGrant};
+            use edgion_common::link_sys_core::outbound_tls::outbound_global_default;
+            use edgion_resources::refs::plugin_fields::PreparedPluginReferences;
+
+            let cache = cache(64, 2);
+            assert!(CACHE.set(cache.clone()).is_ok());
+            let pending = cache.access();
+            drop(put(&cache, 'a', vec![1]));
+            assert_eq!(cache.stats().entries, 1);
+            let owner = serde_json::from_value(serde_json::json!({
+                "metadata":{"name":"consumer","namespace":"apps"},
+                "spec":{"requestPlugins":[{"type":"Wasm","config":{
+                    "artifactRefs":[{"name":"a"},{"namespace":"apps","name":"a"}]
+                }}]}
+            }))
+            .unwrap();
+            let prepared = PreparedPluginReferences::from_plugins(&owner);
+            let bound = prepared.bind(&owner).unwrap();
+            let entry = bound.request_entries().next().unwrap();
+            assert!(global_vm_manager()
+                .new_runtime(&entry, &outbound_global_default(), CalloutGrant::none())
+                .is_err());
+            cache.unregister_owner();
+            assert_eq!(cache.stats().entries, 0);
+            cache.register_owner();
+            drop(pending.store_verified(CacheKind::Blob, &digest('b'), vec![2]));
+            assert_eq!(cache.stats().entries, 0);
+            cache.unregister_owner();
+        },
+    );
+}
+
+#[test]
 fn empty_reports_zero_and_metadata_configuration_is_bounded() {
     let cache = cache(64, 2);
     let stats = cache.stats();

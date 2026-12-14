@@ -351,3 +351,47 @@ async fn undecodable_http_plugin_config_never_replaces_the_authored_source() {
         assert_eq!(tokio::fs::read(&file).await.unwrap(), original);
     }
 }
+
+#[tokio::test]
+async fn empty_wasm_selector_never_overwrites_an_admin_source() {
+    let (state, tmp) = make_fs_state().await;
+    let path = || Path(("EdgionPlugins".into(), "default".into()));
+    let file = tmp.path().join("default/EdgionPlugins_default_chain.yaml");
+    let empty = |enable| {
+        Bytes::from(
+            serde_json::json!({
+                "apiVersion":"edgion.io/v1", "kind":"EdgionPlugins",
+                "metadata":{"name":"chain","namespace":"default"},
+                "spec":{"requestPlugins":[{"type":"Wasm","enable":enable,"config":{}}]}
+            })
+            .to_string(),
+        )
+    };
+    for enabled in [true, false] {
+        assert_eq!(
+            create_namespaced(State(state.clone()), path(), empty(enabled))
+                .await
+                .err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+    }
+    assert!(!file.exists());
+    let _ = create_namespaced(State(state.clone()), path(), plugins_body_clean("chain", "default"))
+        .await
+        .unwrap();
+    let original = tokio::fs::read(&file).await.unwrap();
+    for enabled in [true, false] {
+        assert_eq!(
+            update_namespaced(
+                State(state.clone()),
+                Path(("EdgionPlugins".into(), "default".into(), "chain".into())),
+                HeaderMap::new(),
+                empty(enabled)
+            )
+            .await
+            .err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(tokio::fs::read(&file).await.unwrap(), original);
+    }
+}

@@ -125,7 +125,8 @@ config:
 
 | 参数 | 类型 | 默认值 | 说明 |
 |-----------|------|---------|-------------|
-| `source.file` | String | — | 本地 `.wasm` 文件路径，相对路径基于网关工作目录解析。`file` / `inline` / `url` / `oci` 四者必须恰好设置一个。 |
+| `artifactRefs` | Array | — | 按优先级排列的 WasmArtifact 引用，与 source 和 sha256 互斥。 |
+| `source.file` | String | — | 本地 `.wasm` 文件路径，相对路径基于网关工作目录解析。使用 source 时，`file` / `inline` / `url` / `oci` 四者必须恰好设置一个。 |
 | `source.inline` | String (base64) | — | base64 编码、内嵌在资源里的字节码。**仅作为开发/测试便利**——解码后硬上限 1MiB（超出为校验错误），超过 512KiB 网关在加载时 WARN。见[来源形态选型](#来源形态选型)。 |
 | `source.url` | String | — | 网关拉取字节码的 `http://` / `https://` URL。**必须配 `sha256`。** 连接行为可通过 `source.fetch` 调整。 |
 | `source.fetch` | Object | — | `url` 来源的可选拉取强化（与 `file`/`inline`/`oci` 同用为校验错误）：TLS、认证、超时、重试。 |
@@ -165,6 +166,52 @@ string、number、boolean 与 null。Edgion 将解析后的 value 编码为紧�
 非 canonical 的 Standard padded base64，以及解码后超过 64KiB 的值都会被拒绝。
 字段缺省与显式 empty 的语义不同；不同形态若产生相同字节，guest 收到的配置等价，
 但分别配置的插件条目仍拥有独立运行时。
+
+## 分版本发布 HTTP 制品
+
+先升级 Controller 和 Gateway，并确保 Gateway 启用了 Wasm。插件的 `source` 和 `artifactRefs` 二选一。后者按优先级列出 1 至 4 个不同的 ConfigData，省略命名空间时使用插件所属的命名空间。下载凭据和摘要由制品管理，插件管理虚拟机、回调和失败策略。
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  namespace: apps
+  name: auth-v2
+spec:
+  visibility: Namespace
+  data:
+    type: WasmArtifact
+    config:
+      url: https://artifacts.example.com/wasm/auth-v2.wasm
+      sha256: "3b9ab01e317198d9a4db07491a98cfbf3a28c39adf178089323fedd5809846ac"
+---
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  namespace: apps
+  name: auth
+spec:
+  requestPlugins:
+    - type: Wasm
+      config:
+        artifactRefs:
+          - name: auth-v2
+          - name: auth-v1
+        pluginConfig:
+          json:
+            audience: orders-api
+        failOpen: false
+```
+
+将摘要替换为文件实际的 64 位十六进制 SHA-256。示例假设 `auth-v1` 已存在。URL 必须是绝对 HTTP(S) 地址，不能包含用户信息或片段。配置认证或 TLS 时必须用 HTTPS。`fetch` 与 `source.fetch` 的选项相同，Secret 和 CA 引用以制品为准。写入制品相当于发布可执行代码，请限制写权限。默认仅限同命名空间访问，跨命名空间可用 ReferenceGrant 授权。`Cluster` 允许所有命名空间引用。请省略 `spec.active`。
+
+1. 先用新名称创建制品。即使没有引用，每台 Gateway 也会预热。使用 Bearer 令牌逐台查询 `GET /api/v1/wasm/status?kind=artifact&namespace=apps&name=auth-v2`，确认状态为 `Ready`。
+2. 发布示例中的两个引用。逐台查询 `GET /api/v1/wasm/status?kind=plugin&namespace=apps&name=auth`，检查每个策略视图的条目序号、引用状态和 `selected`。制品编译后，各插件还需独立初始化。首次迁移不会自动回退到旧的本地来源。
+3. 所有实例都选中新版本后，移除旧引用。确认无需回滚且没有其他消费者后删除旧资源。远程文件会保留。需要回滚时可将旧版本排在前面。
+
+新请求按顺序跳过未就绪或无权限的版本。无可用版本时遵循 `failOpen`，默认返回 500。请求一旦选定版本，响应和清理都沿用该版本，执行失败不会重放。同名更新会立即撤下旧版本。
+
+`gateway.wasm_limits.max_artifacts` 默认 32，范围 1 至 256，重启后生效。下载中、驻留和仍有请求引用的退役制品均占用名额。单次下载上限 64 MiB。容量不足、传输错误和 5xx 会在 30 秒后后台重试。遇到 4xx、摘要不符、编译或初始化失败时需修正输入。
 
 ## 来源形态选型
 

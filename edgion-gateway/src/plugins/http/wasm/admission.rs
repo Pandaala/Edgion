@@ -7,7 +7,7 @@
 //! reachable; the runtime admission state is kept for a single definition.
 #![cfg_attr(not(feature = "wasm"), allow(dead_code))]
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, OnceLock,
 };
 
@@ -25,6 +25,7 @@ pub struct WasmLimits {
     pub guest_memory_bytes: usize,
     pub max_instances: usize,
     pub max_preparations: usize,
+    pub max_artifacts: usize,
     pub max_instance_memory_bytes: usize,
     pub max_instance_table_elements: usize,
     pub max_idle_instances: usize,
@@ -40,6 +41,7 @@ impl Default for WasmLimits {
             guest_memory_bytes: DEFAULT_GUEST_MEMORY_BYTES,
             max_instances: 128,
             max_preparations: 4,
+            max_artifacts: 32,
             max_instance_memory_bytes: MAX_GUEST_MEMORY_BYTES,
             max_instance_table_elements: MAX_GUEST_TABLE_ELEMENTS,
             max_idle_instances: 32,
@@ -55,6 +57,9 @@ impl WasmLimits {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.guest_memory_bytes == 0 || self.guest_memory_bytes > isize::MAX as usize {
             return Err("wasm_limits.guest_memory_bytes must be positive and fit the platform allocation range");
+        }
+        if !(1..=256).contains(&self.max_artifacts) {
+            return Err("wasm_limits.max_artifacts must be between 1 and 256");
         }
         if !(1..=1024).contains(&self.max_instances) {
             return Err("wasm_limits.max_instances must be between 1 and 1024");
@@ -92,6 +97,7 @@ struct Admission {
     guest: Arc<GuestBudget>,
     instances: Arc<Semaphore>,
     preparations: Arc<Semaphore>,
+    artifacts: Arc<Semaphore>,
     idle_slots: Arc<Semaphore>,
     idle_bytes: Arc<GuestBudget>,
 }
@@ -102,6 +108,7 @@ impl Admission {
         Ok(Self {
             guest: GuestBudget::new(limits.guest_memory_bytes)?,
             instances: Arc::new(Semaphore::new(limits.max_instances)),
+            artifacts: Arc::new(Semaphore::new(limits.max_artifacts)),
             preparations: Arc::new(Semaphore::new(limits.max_preparations)),
             idle_slots: Arc::new(Semaphore::new(limits.max_idle_instances)),
             idle_bytes: Arc::new(GuestBudget {
@@ -131,6 +138,9 @@ impl Admission {
     fn stats(&self) -> Stats {
         Stats {
             limits: self.limits,
+            artifacts: self.limits.max_artifacts - self.artifacts.available_permits(),
+            #[cfg(feature = "wasm")]
+            artifact_subscriptions: super::vm_manager::artifacts::subscription_count(),
             guest_bytes: self.guest.used.load(Ordering::Acquire),
             instances: self.limits.max_instances - self.instances.available_permits(),
             preparations: self.limits.max_preparations - self.preparations.available_permits(),
@@ -168,6 +178,10 @@ pub(super) fn limits() -> &'static WasmLimits {
     &global().limits
 }
 
+#[cfg(feature = "wasm")]
+pub(super) fn artifact_permits() -> Arc<Semaphore> {
+    global().artifacts.clone()
+}
 pub(super) fn instance_permits() -> &'static Arc<Semaphore> {
     &global().instances
 }
@@ -251,6 +265,7 @@ impl GuestBudget {
 /// The Store's limiter and its external destruction guard share this charge.
 /// It is released only after all owners, including the external guard, drop.
 pub(super) struct GuestMemory {
+    contended: AtomicBool,
     budget: Arc<GuestBudget>,
     bytes: AtomicUsize,
 }
@@ -260,6 +275,7 @@ impl Default for GuestMemory {
         Self {
             budget: global().guest.clone(),
             bytes: AtomicUsize::new(0),
+            contended: AtomicBool::new(false),
         }
     }
 }
@@ -269,8 +285,17 @@ impl GuestMemory {
         self.bytes.load(Ordering::Acquire)
     }
 
+    pub(super) fn contended(&self) -> bool {
+        self.contended.load(Ordering::Relaxed)
+    }
+
     pub(super) fn reserve(&self, bytes: usize) -> bool {
         if !self.budget.reserve(bytes) {
+            // An allocation larger than the entire budget cannot recover on drain.
+            self.contended.store(
+                bytes <= self.budget.limit.saturating_sub(self.bytes()),
+                Ordering::Relaxed,
+            );
             return false;
         }
         self.bytes.fetch_add(bytes, Ordering::AcqRel);
@@ -292,6 +317,9 @@ impl Drop for GuestMemory {
 /// Independently sampled counters, not a transactional heap/RSS measurement.
 #[derive(Serialize, Default)]
 pub struct Stats {
+    pub artifacts: usize,
+    #[cfg(feature = "wasm")]
+    pub artifact_subscriptions: usize,
     limits: WasmLimits,
     guest_bytes: usize,
     instances: usize,

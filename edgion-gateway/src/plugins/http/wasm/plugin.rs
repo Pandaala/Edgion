@@ -39,7 +39,7 @@ pub struct WasmPlugin {
     /// runtime keeps this owner alive while requests still use the plugin.
     pub(super) runtime: WasmRuntime,
     /// Bounded-cardinality source descriptor for metrics.
-    metrics_label: String,
+    pub(super) metrics_label: String,
     /// Normalized callout allowlist origins, shared into each phase's
     /// `HostState` via `arm_dispatch`. Empty = callouts disabled.
     callout_allowlist: Arc<[String]>,
@@ -47,6 +47,7 @@ pub struct WasmPlugin {
 
 impl WasmPlugin {
     pub(crate) fn create_attached(
+        deployments: &mut Vec<Arc<super::vm_manager::artifacts::Deployment>>,
         entry: &BoundPluginEntry<'_>,
         defaults: &GlobalOutboundTlsSnapshot,
     ) -> Option<(
@@ -54,6 +55,7 @@ impl WasmPlugin {
         Box<dyn crate::plugins::runtime::UpstreamResponse>,
     )> {
         let plugin = Arc::new(Self::build(entry, defaults).ok()?);
+        deployments.extend(plugin.runtime.deployment.iter().cloned());
         Some((Box::new(plugin.clone()), Box::new(plugin)))
     }
     pub(crate) fn validate_tls_entry<'a>(
@@ -123,13 +125,15 @@ impl WasmPlugin {
         Ok(plugin)
     }
 
-    pub fn create_request(
+    pub(crate) fn create_request(
+        deployments: &mut Vec<Arc<super::vm_manager::artifacts::Deployment>>,
         entry: &BoundPluginEntry<'_>,
         defaults: &GlobalOutboundTlsSnapshot,
     ) -> Option<Box<dyn RequestFilter>> {
-        Self::build(entry, defaults)
-            .ok()
-            .map(|plugin| Box::new(plugin) as Box<dyn RequestFilter>)
+        Self::build(entry, defaults).ok().map(|plugin| {
+            deployments.extend(plugin.runtime.deployment.iter().cloned());
+            Box::new(plugin) as Box<dyn RequestFilter>
+        })
     }
 
     /// Single choke point for every Wasm fail-open/fail-close decision
@@ -147,18 +151,28 @@ impl WasmPlugin {
         log: &mut PluginLog,
         reason: &str,
     ) -> PluginRunningResult {
+        self.fail_with_label(session, log, reason, &self.metrics_label)
+    }
+
+    pub(super) fn fail_with_label(
+        &self,
+        session: &mut dyn PluginSession,
+        log: &mut PluginLog,
+        reason: &str,
+        label: &str,
+    ) -> PluginRunningResult {
         let cause = if reason.contains(' ') {
             Cow::Owned(reason.replace(' ', "-"))
         } else {
             Cow::Borrowed(reason)
         };
         if self.runtime.config().fail_open {
-            record_wasm_fail_mode(&self.metrics_label, reason, "open");
+            record_wasm_fail_mode(label, reason, "open");
             log.push_fmt("wasm {}:fail-open", la![reason]);
             session.record_outcome(DyeOutcome::FailOpen, &cause);
             PluginRunningResult::GoodNext
         } else {
-            record_wasm_fail_mode(&self.metrics_label, reason, "close");
+            record_wasm_fail_mode(label, reason, "close");
             log.push_fmt("wasm {}:fail-close", la![reason]);
             session.record_outcome(DyeOutcome::FailClose, &cause);
             PluginRunningResult::ErrResponse {
@@ -201,10 +215,10 @@ impl WasmPlugin {
         let binding = super::request::WasmRequestBinding::new(self.identity.clone(), lease);
         if !session.install_wasm_binding(binding.clone()) {
             binding.abort();
-            return self.fail_mode(session, log, "binding");
+            return self.fail_with_label(session, log, "binding", &entry.metrics_label);
         }
         let Some(mut loan) = binding.take() else {
-            return self.fail_mode(session, log, "binding");
+            return self.fail_with_label(session, log, "binding", &entry.metrics_label);
         };
         let lease = &mut loan.execution().lease;
         let request_headers = session.request_headers();
@@ -220,33 +234,39 @@ impl WasmPlugin {
             .state_mut()
             .arm_dispatch(self.callout_allowlist.clone(), self.runtime.config().callout_timeout_ms);
         let Ok(action) = lease.open_request(num_headers, eos) else {
-            return self.fail_mode(session, log, "trap");
+            return self.fail_with_label(session, log, "trap", &entry.metrics_label);
         };
         let ctx_id = lease.context_id().expect("opened request context");
         let paused = action != 0;
         let had_callouts = !lease.state().frame.pending_callouts.is_empty();
         if paused && had_callouts {
             match self
-                .resolve_callouts(lease, ctx_id, log, request_deadline(session.ctx()))
+                .resolve_callouts(
+                    lease,
+                    ctx_id,
+                    log,
+                    request_deadline(session.ctx()),
+                    &entry.metrics_label,
+                )
                 .await
             {
                 Ok(true) => {}
                 Ok(false) if lease.state().frame.local_response.is_some() => {
                     return self.finish_callback(lease, session, log, action, true);
                 }
-                _ => return self.fail_mode(session, log, "callout"),
+                _ => return self.fail_with_label(session, log, "callout", &entry.metrics_label),
             }
         } else if had_callouts {
             // An undelivered SDK token can outlive a deleted HTTP context.
             // Reject the unsupported fire-and-forget contract and discard.
-            return self.fail_mode(session, log, "callout requires pause");
+            return self.fail_with_label(session, log, "callout requires pause", &entry.metrics_label);
         }
         if paused
             && had_callouts
             && !lease.state().frame.continue_requested
             && lease.state().frame.local_response.is_none()
         {
-            return self.fail_mode(session, log, "no-resume");
+            return self.fail_with_label(session, log, "no-resume", &entry.metrics_label);
         }
         let headers_result = self.finish_callback(lease, session, log, action, had_callouts);
         let result = if matches!(headers_result, PluginRunningResult::GoodNext) {
@@ -337,7 +357,7 @@ impl WasmPlugin {
                     BodyReadError::CapacityExceeded => EdgionErrorCode::BodyCaptureCapacityExceeded,
                     BodyReadError::GenerationConflict => EdgionErrorCode::BodyMutationConflict,
                 });
-                return self.fail_mode(session, log, "body read");
+                return self.fail_with_label(session, log, "body read", &entry.metrics_label);
             }
         };
         let size = body.len() as i32;
@@ -359,7 +379,7 @@ impl WasmPlugin {
             return body_capacity_exhausted(lease, session, log);
         }
         let Ok(action) = action else {
-            return self.fail_mode(session, log, "trap");
+            return self.fail_with_label(session, log, "trap", &entry.metrics_label);
         };
         if lease.state().frame.local_response.is_some() {
             // The proxied request has ended. Finish the deliberate local
@@ -385,7 +405,7 @@ impl WasmPlugin {
                     BodyReadError::Unimplemented => EdgionErrorCode::BodyReadUnimplemented,
                     BodyReadError::NotBuffered => EdgionErrorCode::BodyRefusedStage,
                 });
-                return self.fail_mode(session, log, "body mutation");
+                return self.fail_with_label(session, log, "body mutation", &entry.metrics_label);
             }
         }
         // Apply request-header operations only after the Body generation is
@@ -405,15 +425,10 @@ impl WasmPlugin {
         ctx_id: i32,
         log: &mut PluginLog,
         deadline: Option<tokio::time::Instant>,
+        label: &str,
     ) -> Result<bool, String> {
-        let outcome = resolve_callouts_on(
-            lease,
-            ctx_id,
-            self.runtime.config().callout_timeout_ms,
-            &self.metrics_label,
-            deadline,
-        )
-        .await?;
+        let outcome =
+            resolve_callouts_on(lease, ctx_id, self.runtime.config().callout_timeout_ms, label, deadline).await?;
         log.push_fmt("wasm callouts={} leftover={}", la![outcome.delivered, outcome.leftover]);
         Ok(outcome.leftover == 0)
     }
@@ -577,7 +592,10 @@ impl RequestFilter for WasmPlugin {
 
     async fn run_request(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {
         if !self.runtime.config().request_hooks {
-            let binding = super::request::WasmRequestBinding::pending(self.identity.clone());
+            let binding = super::request::WasmRequestBinding::pending_with(
+                self.identity.clone(),
+                self.runtime.deployment.as_ref().map(|d| d.select()),
+            );
             return if session.install_wasm_binding(binding) {
                 PluginRunningResult::GoodNext
             } else {
@@ -589,7 +607,7 @@ impl RequestFilter for WasmPlugin {
             return self.fail_mode(session, log, "load");
         };
         let Ok(lease) = entry.acquire(self.runtime.config().timeout_ms) else {
-            return self.fail_mode(session, log, "acquire");
+            return self.fail_with_label(session, log, "acquire", &entry.metrics_label);
         };
         self.run_leased_request(entry, lease, session, log).await
     }

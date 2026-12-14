@@ -1563,7 +1563,8 @@ async fn url_fetch_does_not_retry_4xx() {
 #[tokio::test]
 async fn preload_claim_is_single_flight_and_respects_retry_deadline() {
     let manager = WasmVmManager::new_for_test();
-    let runtime = actual_runtime(&manager, &WasmConfig::default(), CalloutGrant::none());
+    let file = write_temp_wasm(MINI_GUEST);
+    let runtime = actual_runtime(&manager, &file_config(file.path()), CalloutGrant::none());
     let state = &runtime.state;
     let claim = state.prepare_preload().expect("cold runtime admits preload");
     let mut callers = tokio::task::JoinSet::new();

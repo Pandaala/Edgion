@@ -74,6 +74,7 @@ Envelope (any variant): `enable: bool` (default true), `active: Option<String>`,
 
 | Group | Variant | Shape | Notes |
 |-------|---------|-------|-------|
+| executable | `WasmArtifact` | `{ url, sha256, fetch? }` | Versioned HTTP module, no active selector. The resource owns fetch references via `refs/artifact.rs`. A plugin owns its ordered read scopes. |
 | std primitive | `KeyList` | `{ matchMode: exact\|regex, items: [KeyGroup] }` | Unified string+regex via `matchMode` |
 | std primitive | `IpList` | `{ items: [IpGroup] }` | Radix-tree CIDR matcher; consumed by IpRestriction (HTTP/L4/TLS-route) and GCIR per-profile via `allowRefs`/`denyRefs` |
 | typed policy data | `RequestAccessUrlAllowList` | `{ items: [UrlAccessCandidate] }` | URL allow candidates expanded into RequestAccessPolicy by the Controller |

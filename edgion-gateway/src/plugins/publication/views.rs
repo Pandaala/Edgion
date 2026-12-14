@@ -318,6 +318,48 @@ pub(crate) struct PluginPublication {
 }
 
 impl PluginPublication {
+    #[cfg(feature = "wasm")]
+    pub(crate) fn wasm_views(
+        &self,
+        key: &str,
+        snap: &crate::plugins::runtime::edgion_config_data::EdgionConfigDataSnapshot,
+    ) -> Vec<crate::plugins::http::wasm::vm_manager::artifacts::Observation> {
+        let mut views = Vec::new();
+        for (class, scope) in &self.scopes {
+            if !scope.available {
+                continue;
+            }
+            for view in scope.http.values().filter(|v| {
+                v.has_executable_wasm_view()
+                    && Some((v.spec.namespace().unwrap_or("default"), v.spec.name())) == key.split_once('/')
+            }) {
+                views.extend(
+                    view.plugin_runtime
+                        .deployments
+                        .iter()
+                        .map(|d| d.observation(class, snap)),
+                );
+            }
+        }
+        views.sort_by(|a, b| a.view.cmp(&b.view));
+        views
+    }
+
+    #[cfg(feature = "wasm")]
+    pub(super) fn deployments(&self) -> Vec<Arc<crate::plugins::http::wasm::vm_manager::artifacts::Deployment>> {
+        #[cfg(test)]
+        super::tests::record_deployment_scan();
+        let mut seen = std::collections::HashSet::new();
+        self.scopes
+            .values()
+            .filter(|s| s.available)
+            .flat_map(|s| s.http.values())
+            .filter(|v| v.has_executable_wasm_view())
+            .flat_map(|v| v.plugin_runtime.deployments.iter())
+            .filter(|v| seen.insert(Arc::as_ptr(v)))
+            .cloned()
+            .collect()
+    }
     pub(super) fn stamp_cache_epoch(&mut self, epoch: crate::response_cache::PublicationEpoch) {
         if epoch.id == 0 && !epoch.is_initialized() {
             return;

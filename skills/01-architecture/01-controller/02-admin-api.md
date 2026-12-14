@@ -335,7 +335,7 @@ registered source schema before typed parsing. For other kinds it parses the typ
 without updating its version and validates the serialized resource against the CRD schema.
 The unknown-field walk inspects the original document. Shared business validation covers
 EdgionPlugins (including DSL compilation, with VM initialization left to the Gateway),
-LinkSys and supported HTTPRoute checks.
+LinkSys, intrinsic WasmArtifact validation in EdgionConfigData and supported HTTPRoute checks.
 
 `unknownFieldCheck` is `performed` when the unknown-field walk runs for EdgionPlugins,
 EdgionStreamPlugins, EdgionConfigData or LinkSys. An `unsupported` value means the response

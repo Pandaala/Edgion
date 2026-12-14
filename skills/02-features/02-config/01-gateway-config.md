@@ -847,6 +847,7 @@ There is no CLI/environment override or per-plugin bypass.
 | --- | --- | --- |
 | `guest_memory_bytes` | `536870912` | `1..=isize::MAX` |
 | `max_instances` | `128` | `1..=1024` |
+| `max_artifacts` | `32` | `1..=256` |
 | `max_preparations` | `4` | `1..=32` |
 | `max_instance_memory_bytes` | `134217728` | `1..=134217728` |
 | `max_instance_table_elements` | `20000` | `1..=20000` |

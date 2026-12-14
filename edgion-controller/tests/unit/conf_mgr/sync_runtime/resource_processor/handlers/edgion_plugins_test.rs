@@ -8742,3 +8742,97 @@ async fn oidc_secret_status_checks_only_used_secrets() {
     );
     assert!(message.contains("sessionSecretRef"), "{message}");
 }
+
+#[tokio::test]
+async fn wasm_artifact_credentials_and_read_proof_have_distinct_owners() {
+    use edgion_resources::{resources::edgion_plugins::ip_reference_set::IpReadScope, EdgionConfigData};
+    use serde_json::json;
+    let (ctx, runtime) = make_ctx_with_secrets(HashMap::from([(
+        "repo/token".into(),
+        build_secret("repo", "token", "authorization", "Bearer actual"),
+    )]));
+    let resource: EdgionConfigData = serde_json::from_value(json!({
+        "metadata":{"namespace":"repo","name":"a"},
+        "spec":{"data":{"type":"WasmArtifact","config":{"url":"https://host/module","sha256":"a".repeat(64),
+            "fetch":{"authHeaderSecretRef":{"name":"token"},"resolvedAuthHeader":"forged"}}}}
+    }))
+    .unwrap();
+    let handler = super::super::edgion_config_data::EdgionConfigDataHandler::default();
+    let ProcessResult::Continue(mut cooked) = handler.parse(resource, &ctx).await else {
+        panic!()
+    };
+    assert_eq!(
+        serde_json::to_value(&cooked).unwrap()["spec"]["data"]["config"]["fetch"]["resolvedAuthHeader"],
+        "Bearer actual"
+    );
+    assert_eq!(
+        runtime.secret_ref_manager.get_dependencies("EdgionConfigData/repo/a"),
+        ["repo/token"]
+    );
+    let ep:EdgionPlugins=serde_json::from_value(json!({
+        "metadata":{"namespace":"apps","name":"consumer"},
+        "spec":{"requestPlugins":[{"type":"Wasm","config":{"artifactRefs":[{"name":"a","namespace":"repo"},{"name":"b"}]}}]}
+    })).unwrap();
+    let ProcessResult::Continue(parsed) = EdgionPluginsHandler::new().parse(ep, &ctx).await else {
+        panic!()
+    };
+    let EdgionPlugin::Wasm(config) = &parsed.spec.request_plugins.as_ref().unwrap()[0].plugin else {
+        panic!()
+    };
+    let proof = config.artifact_proof.as_ref().unwrap();
+    assert_eq!(proof.keys, ["repo/a", "apps/b"]);
+    assert_eq!(proof.scopes, [IpReadScope::ClusterOnly, IpReadScope::SameNamespace]);
+    cooked.spec.data = ConfigEntry::Misc(json!({}));
+    handler.parse(cooked, &ctx).await;
+    assert!(runtime
+        .secret_ref_manager
+        .get_dependencies("EdgionConfigData/repo/a")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn wasm_artifact_named_grant_rebinds_even_when_missing() {
+    use edgion_resources::resources::{edgion_plugins::ip_reference_set::IpReadScope, ReferenceGrant};
+    use serde_json::json;
+    let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
+    let mut ep:EdgionPlugins=serde_json::from_value(json!({
+        "metadata":{"namespace":"apps","name":"rollout","uid":"owner-1"},
+        "spec":{"requestPlugins":[{"type":"Wasm","config":{"artifactRefs":[{"name":"preferred","namespace":"repo"},{"name":"stable","namespace":"repo"}]}}]}
+    })).unwrap();
+    let grant: ReferenceGrant = serde_json::from_value(json!({
+        "metadata":{"name":"allow","namespace":"repo"},
+        "spec":{"from":[{"group":"edgion.io","kind":"EdgionPlugins","namespace":"apps"}],
+            "to":[{"group":"edgion.io","kind":"EdgionConfigData","name":"stable"}]}
+    }))
+    .unwrap();
+    let handler = EdgionPluginsHandler::new();
+    for authorized in [false, true, false] {
+        if authorized {
+            runtime
+                .ref_grant_store
+                .upsert("repo/allow".into(), Arc::new(grant.clone()))
+        } else {
+            runtime.ref_grant_store.remove("repo/allow");
+        }
+        let ProcessResult::Continue(next) = handler.parse(ep, &ctx).await else {
+            panic!()
+        };
+        ep = next;
+        let EdgionPlugin::Wasm(config) = &mut ep.spec.request_plugins.as_mut().unwrap()[0].plugin else {
+            panic!()
+        };
+        let binding = config.artifact_proof.as_mut().unwrap();
+        assert_eq!(
+            binding.scopes,
+            [
+                IpReadScope::ClusterOnly,
+                if authorized {
+                    IpReadScope::GrantAuthorized
+                } else {
+                    IpReadScope::ClusterOnly
+                }
+            ]
+        );
+        binding.scopes.fill(IpReadScope::ValidationDisabled);
+    }
+}

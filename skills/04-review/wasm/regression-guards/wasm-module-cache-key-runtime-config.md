@@ -85,3 +85,13 @@ is introduced, or the common entry cache changes its resource/stage identity.
 - `contract-01`: historical source-only runtime aliasing correction.
 - `wasm-tick-callout-grant-eviction-race`: replacement of cross-plugin mutable
   runtime sharing with user-approved plugin instance ownership.
+
+## Resource-backed candidates
+
+On withdrawal (V2), close the slot publication gate before releasing its compiled
+module. An IP decision can hold an old ConfigData snapshot across asynchronous
+filters without using Wasm. Keep `withdrawn_artifact_releases_capacity_despite_old_config_snapshot`
+paired with `ordered_guest_reuse_isolation_and_delayed_acquire_after_retirement`:
+only the latter needs a live guest and its artifact reservation through drain.
+
+For artifactRefs, only immutable compiled code is shared. Check owner incarnation, request slot, effective guest settings, read scope and current artifact identity on reuse. Verify policy masking and last-good retention cannot revive removed permissions. The local source preload path still allows a cold request load. Exercise the two-version rollout in WasmRuntimeOwnership and the artifact lifetime tests before changing this boundary.

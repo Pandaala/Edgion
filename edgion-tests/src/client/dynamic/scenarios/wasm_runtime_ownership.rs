@@ -118,6 +118,7 @@ async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
         ("HTTPRoute", &["wasm-runtime-a", "wasm-runtime-b"][..]),
         ("EdgionPlugins", &["wasm-runtime-a", "wasm-runtime-b"][..]),
         ("Secret", &["wasm-runtime-a"][..]),
+        ("EdgionConfigData", &["wasm-artifact-a", "wasm-artifact-b"][..]),
     ] {
         for &name in names {
             match client.delete(kind, Some("edgion-default"), name).await {
@@ -142,7 +143,8 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.apply_dir("updates").await?;
             ctx.wait_phase(SCENARIO, "updated", Duration::from_secs(30)).await?;
             ctx.apply_dir("initial").await?;
-            ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(30)).await
+            ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(30)).await?;
+            super::wasm_artifacts::rollout(&ctx).await
         }
         .await;
         let cleanup = cleanup(&ctx).await;

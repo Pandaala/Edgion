@@ -18,7 +18,14 @@ use crate::plugins::runtime::traits::test_helpers::setup_header_mocks;
 use crate::plugins::runtime::{PluginLog, PluginRuntime, RequestFilter};
 
 thread_local! {
+    #[cfg(feature = "wasm")]
+    static DEPLOYMENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CONNECTION_VIEW_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "wasm")]
+pub(super) fn record_deployment_scan() {
+    DEPLOYMENT_SCANS.set(DEPLOYMENT_SCANS.get() + 1);
 }
 
 pub(super) fn record_connection_view() {
@@ -2750,6 +2757,8 @@ fn http_route_deltas_match_full_publication_across_lifetimes_and_membership() {
         sources.extend(current);
         publish_http(&full, &sources);
         let calls = CONNECTION_VIEW_CALLS.get();
+        #[cfg(feature = "wasm")]
+        let scans = DEPLOYMENT_SCANS.get();
         let http_table = Arc::new(DomainRouteRules::new());
         let tables = HashMap::from([(
             shared_listener.clone(),
@@ -2768,6 +2777,12 @@ fn http_route_deltas_match_full_publication_across_lifetimes_and_membership() {
         }
         if relist {
             assert!(CONNECTION_VIEW_CALLS.get() > calls);
+        }
+        #[cfg(feature = "wasm")]
+        if current.is_some_and(|route| Arc::ptr_eq(route, &changed)) {
+            assert_eq!(DEPLOYMENT_SCANS.get(), scans, "backend-only edit");
+        } else if current.is_some_and(|route| Arc::ptr_eq(route, &attached)) {
+            assert!(DEPLOYMENT_SCANS.get() > scans, "new plugin demand");
         }
         let actual = incremental.snapshot();
         let expected = full.snapshot();

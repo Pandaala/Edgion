@@ -597,6 +597,8 @@ async fn non_executable_entries_fail_closed_even_when_disabled_or_policy_masked(
             for policy in [None, Some(&bypass)] {
                 for entry in [
                     json!({"type":"FuturePlugin", "enable":enabled, "config":{}}),
+                    json!({"type":"Wasm", "enable":enabled, "config":{"source":{}}}),
+                    json!({"type":"Wasm", "enable":enabled, "config":{}}),
                     json!({"type":"LdapAuth", "enable":enabled, "config":{
                         "ldapHost":"ldap.example.com","baseDn":"dc=example","attribute":"uid","ldapPort":"invalid"
                     }}),
@@ -981,7 +983,9 @@ fn failed_transport_entries_never_publish_cached_raw_category() {
         ),
         (
             "upstreamResponseBodyFilterPlugins",
-            json!({"type":"Wasm","config":{"source":{}}}),
+            // A typed entry in the wrong stage is maskable. Decode errors
+            // must instead keep the non-executable gate above.
+            json!({"type":"Wasm","config":{"source":{"file":"unused.wasm"}}}),
         ),
     ] {
         let name = entry["type"].as_str().unwrap();
@@ -997,4 +1001,22 @@ fn failed_transport_entries_never_publish_cached_raw_category() {
         assert!(!masked.plugin_runtime.has_ai_conversion_owner());
         assert!(!masked.plugin_runtime.has_unary_body_consumer());
     }
+}
+
+#[cfg(feature = "wasm")]
+#[test]
+fn wasm_artifact_demand_excludes_a_blocked_sibling_view() {
+    let mut generation = PluginGeneration::new(resource(json!({"requestPlugins":[
+        {"type":"RequestHeaderModifier","config":{}},
+        {"type":"Wasm","config":{"artifactRefs":[{"name":"one"}]}}
+    ]})));
+    let block = restriction(&["RequestHeaderModifier"], PolicyActionKind::Block);
+    generation.set_class_policy("blocked", Some(&block));
+    generation.set_class_policy("allowed", None);
+    let blocked = generation.compile_for_class("blocked", &[]);
+    let allowed = generation.compile_for_class("allowed", &[]);
+    assert!(blocked.is_activatable);
+    assert!(!blocked.has_executable_wasm_view());
+    assert!(allowed.has_executable_wasm_view());
+    assert_eq!(allowed.plugin_runtime.deployments.len(), 1);
 }

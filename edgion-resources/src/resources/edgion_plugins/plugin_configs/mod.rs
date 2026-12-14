@@ -57,7 +57,7 @@ pub use response_cache::ResponseCacheConfig;
 mod tiny_ufo_ttl_cache_config;
 mod upstream_fallback;
 mod waf;
-mod wasm;
+pub mod wasm;
 mod wasm_oci;
 mod webhook_key_get;
 

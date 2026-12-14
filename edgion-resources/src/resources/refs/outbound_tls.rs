@@ -11,6 +11,7 @@ use crate::resources::common::{OutboundTlsConfig, OutboundTlsLocal};
 use k8s_openapi::api::core::v1::Secret;
 
 enum Origin<'a> {
+    Artifact(super::artifact::ArtifactTls<'a>),
     Plugin(PluginTlsField<'a>),
     LinkSys(LinkSysTlsField<'a>),
     RouteAuth(RouteAuthTlsField<'a>),
@@ -18,6 +19,7 @@ enum Origin<'a> {
 }
 
 enum Selection<'a> {
+    Artifact(&'a super::artifact::ArtifactFields<'a>),
     Active(BoundOutboundTls<'a>),
     InactivePlugin(EntryReferences<'a>),
     InactiveLinkSys(LinkSysReferences<'a>),
@@ -59,6 +61,16 @@ impl std::fmt::Debug for BoundLocalTlsSelection<'_> {
     }
 }
 impl<'a> BoundLocalTlsSelection<'a> {
+    pub fn artifact(fields: &'a super::artifact::ArtifactFields<'a>) -> Self {
+        match fields.active() {
+            Some(tls) => Self::from_active(BoundOutboundTls {
+                origin: Origin::Artifact(tls),
+            }),
+            None => Self {
+                selection: Selection::Artifact(fields),
+            },
+        }
+    }
     pub(super) fn from_active(field: BoundOutboundTls<'a>) -> Self {
         Self {
             selection: Selection::Active(field),
@@ -82,11 +94,15 @@ impl<'a> BoundLocalTlsSelection<'a> {
     pub fn active_field(&self) -> Option<&BoundOutboundTls<'a>> {
         match &self.selection {
             Selection::Active(field) => Some(field),
-            Selection::InactivePlugin(_) | Selection::InactiveLinkSys(_) | Selection::InactiveRouteAuth(_) => None,
+            Selection::Artifact(_)
+            | Selection::InactivePlugin(_)
+            | Selection::InactiveLinkSys(_)
+            | Selection::InactiveRouteAuth(_) => None,
         }
     }
     pub fn validate_source(&self) -> Result<(), ReferenceError> {
         match &self.selection {
+            Selection::Artifact(field) => field.validate_source(),
             Selection::Active(field) => field.validate_source(),
             Selection::InactivePlugin(references) => references.validate_source(),
             Selection::InactiveLinkSys(references) => references.validate_source(),
@@ -340,6 +356,7 @@ impl<'a> BoundOutboundTls<'a> {
             Origin::Plugin(field) => field.validate_source(),
             Origin::LinkSys(field) => field.validate_source(),
             Origin::RouteAuth(field) => field.validate_source(),
+            Origin::Artifact(field) => field.validate_source(),
             Origin::Health(field) => field.validate_source(),
         }
     }
@@ -348,6 +365,7 @@ impl<'a> BoundOutboundTls<'a> {
             Origin::Plugin(field) => field.policy(),
             Origin::LinkSys(field) => field.policy(),
             Origin::RouteAuth(field) => field.policy(),
+            Origin::Artifact(field) => field.policy(),
             Origin::Health(field) => field.policy(),
         }
     }
@@ -356,6 +374,7 @@ impl<'a> BoundOutboundTls<'a> {
             Origin::Plugin(field) => field.ca_material(),
             Origin::LinkSys(field) => field.ca_material(),
             Origin::RouteAuth(field) => field.ca_material(),
+            Origin::Artifact(field) => field.ca_material(),
             Origin::Health(field) => field.ca_material(),
         }
     }
@@ -364,6 +383,7 @@ impl<'a> BoundOutboundTls<'a> {
             Origin::Plugin(field) => field.client_material(),
             Origin::LinkSys(field) => field.client_material(),
             Origin::RouteAuth(field) => field.client_material(),
+            Origin::Artifact(field) => field.client_material(),
             Origin::Health(field) => field.client_material(),
         }
     }
@@ -387,6 +407,7 @@ impl<'a> BoundOutboundTls<'a> {
             ordinal += 1;
         };
         match &self.origin {
+            Origin::Artifact(field) => field.visit_ca(|reference| pair(TlsReferenceIdentity::authored(reference))),
             Origin::Health(field) => field.visit_ca(|reference| pair(TlsReferenceIdentity::authored(reference))),
             Origin::Plugin(field) => field.visit_ca(|reference| pair(TlsReferenceIdentity::authored(reference))),
             Origin::LinkSys(field) => field.visit_ca(|reference| pair(TlsReferenceIdentity::authored(reference))),
@@ -399,6 +420,7 @@ impl<'a> BoundOutboundTls<'a> {
     }
     pub fn client_certificate(&self) -> Option<BoundTlsMaterial<'_>> {
         let reference = match &self.origin {
+            Origin::Artifact(field) => field.client_reference().map(TlsReferenceIdentity::authored),
             Origin::Health(field) => field.client_reference().map(TlsReferenceIdentity::authored),
             Origin::Plugin(field) => field.client_reference().map(TlsReferenceIdentity::authored),
             Origin::LinkSys(field) => field.client_reference().map(TlsReferenceIdentity::authored),

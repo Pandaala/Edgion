@@ -138,3 +138,21 @@ async fn service_membership_requires_authenticated_testing_admin() {
     );
     assert_eq!(status_of(admin(true), path).await, StatusCode::CONFLICT);
 }
+
+#[cfg(feature = "wasm")]
+#[test]
+fn wasm_plugin_status_resolves_only_unique_default_owners() {
+    let mut sources = std::collections::HashMap::new();
+    let key = "default/example";
+    let status =
+        |map: &std::collections::HashMap<_, _>| wasm_plugin_source(map, key).map(|p| p.metadata.namespace.clone());
+    assert_eq!(status(&sources), Err("Missing"));
+    let mut plugin = edgion_resources::EdgionPlugins::new("example", Default::default());
+    sources.insert("example".to_string(), Arc::new(plugin.clone()));
+    assert_eq!(status(&sources), Ok(None));
+    plugin.metadata.namespace = Some("default".into());
+    sources.insert(key.into(), Arc::new(plugin));
+    assert_eq!(status(&sources), Err("Ambiguous"));
+    sources.remove("example");
+    assert_eq!(status(&sources), Ok(Some("default".into())));
+}

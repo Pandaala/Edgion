@@ -18,6 +18,7 @@
 //! The top-level envelope carries `enable` (kill switch, default `true`) and
 //! `active` (profile selector, optional). Consumers own their switch semantics.
 
+pub use crate::plugin_configs::wasm::WasmArtifact;
 pub mod ip_group;
 pub mod ip_list;
 pub mod key_list;
@@ -180,14 +181,34 @@ pub fn edgion_config_data_spec_schema() -> &'static schemars::Schema {
 
 impl<'de> Deserialize<'de> for EdgionConfigDataSpec {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !crate::schema_check::strict_ingest_enabled() {
-            return Ok(EdgionConfigDataSpecShadow::deserialize(deserializer)?.into());
-        }
         let value = serde_json::Value::deserialize(deserializer)?;
-        let unknown = crate::schema_check::unknown_key_paths(&value, edgion_config_data_spec_schema());
-        let mut spec: Self = EdgionConfigDataSpecShadow::deserialize(value)
-            .map_err(serde::de::Error::custom)?
-            .into();
+        let artifact = value.pointer("/data/type").and_then(|v| v.as_str()) == Some("WasmArtifact");
+        let unknown = if crate::schema_check::strict_ingest_enabled() {
+            crate::schema_check::unknown_key_paths(&value, edgion_config_data_spec_schema())
+        } else {
+            Vec::new()
+        };
+        let malformed = artifact && !WasmArtifact::valid_envelope(&value);
+        let parsed = EdgionConfigDataSpecShadow::deserialize(value);
+        let mut spec: Self = match parsed {
+            Ok(v) if !malformed => v.into(),
+            _ if artifact => Self {
+                current_status: None,
+                enable: false,
+                active: None,
+                visibility: Default::default(),
+                // Keep the known type and discard every untrusted value. Empty
+                // required fields remain invalid across a conf-sync round trip.
+                data: ConfigEntry::WasmArtifact(Box::new(WasmArtifact {
+                    url: String::new(),
+                    sha256: String::new(),
+                    fetch: None,
+                })),
+                unknown_fields: Vec::new(),
+            },
+            Ok(v) => v.into(),
+            Err(e) => return Err(serde::de::Error::custom(e)),
+        };
         spec.unknown_fields = unknown;
         Ok(spec)
     }
@@ -256,6 +277,7 @@ pub enum ConfigEntry {
 
     /// Named bundle combinations with one default, selected by a consuming plugin.
     WafPolicy(WafPolicyData),
+    WasmArtifact(Box<WasmArtifact>),
 
     /// Escape hatch for third-party, experimental, or unknown payloads.
     /// The `config` content is not validated — use sparingly and only when no
@@ -308,6 +330,11 @@ impl Serialize for ConfigEntry {
                 config,
             }
             .serialize(serializer),
+            Self::WasmArtifact(config) => ExtensionEnvelope {
+                kind: "WasmArtifact",
+                config,
+            }
+            .serialize(serializer),
             Self::Misc(config) => ExtensionEnvelope { kind: "Misc", config }.serialize(serializer),
             Self::Unsupported => ExtensionEnvelope {
                 kind: "Unsupported",
@@ -330,6 +357,7 @@ impl EdgionConfigData {
             ConfigEntry::ClusterRegionSetting(_) => "ClusterRegionSetting",
             ConfigEntry::WafRuleBundle(_) => "WafRuleBundle",
             ConfigEntry::WafPolicy(_) => "WafPolicy",
+            ConfigEntry::WasmArtifact(_) => "WasmArtifact",
             ConfigEntry::Misc(_) => "Misc",
             ConfigEntry::Unsupported => "Unsupported",
         }
@@ -346,6 +374,19 @@ impl EdgionConfigData {
             // IpList compilation is partial-good (see the partial-good spec): bad entries are
             // skipped at index-build time and surfaced via the PartiallyInvalid status condition,
             // NOT rejected here. KeyList/ClusterRegionSetting remain all-or-nothing.
+            ConfigEntry::WasmArtifact(a) => {
+                if self.spec.active.is_some() {
+                    errors.push("WasmArtifact does not accept active".into())
+                }
+                if let Err(e) = a.source() {
+                    errors.push(e)
+                }
+                if let Some(fields) = crate::refs::artifact::ArtifactFields::new(self) {
+                    if fields.tokens().any(|t| t.validated().is_err()) {
+                        errors.push("invalid artifact fetch reference".into())
+                    }
+                }
+            }
             ConfigEntry::IpList(_) => {}
             ConfigEntry::RequestAccessUrlAllowList(data) => {
                 if let Err(error) = data.validate() {

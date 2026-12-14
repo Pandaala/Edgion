@@ -12,6 +12,8 @@
 //!   RegionRoute reads its matching validation proof in that same snapshot.
 
 use super::super::conditions::ip_refs::IpListReadKey;
+#[cfg(feature = "wasm")]
+use crate::plugins::http::wasm::vm_manager::artifacts::{self, Slot};
 use arc_swap::ArcSwap;
 use edgion_resources::diagnostic::IpListUnavailable;
 use std::collections::{HashMap, HashSet};
@@ -55,7 +57,10 @@ type IpListMatcherMap = HashMap<String, Arc<IpRadixMatcher>>;
 /// `IpList` needs a precompiled matcher. RegionRoute needs only a compact proof,
 /// not a duplicate table. Selector uses the raw snapshot. Controller-expanded
 /// variants need no Gateway index.
+#[derive(Clone)]
 struct TypedIndexes {
+    #[cfg(feature = "wasm")]
+    artifacts: HashMap<String, Arc<Slot>>,
     ip_list: IpListMatcherMap,
     /// Validation proof only; region data stays in the matching raw resource.
     region_tables: HashMap<String, RegionTableValidation>,
@@ -133,6 +138,10 @@ impl EdgionConfigDataSnapshot {
             _ => ProfileSelection::Unavailable,
         }
     }
+    #[cfg(feature = "wasm")]
+    pub(crate) fn artifact(&self, key: &str) -> Option<&Arc<Slot>> {
+        self.inner.indexes.artifacts.get(key)
+    }
     pub(crate) fn get_raw_by_key(&self, key: &str) -> Option<&EdgionConfigData> {
         self.inner.raw.get(key).map(Arc::as_ref)
     }
@@ -147,6 +156,7 @@ pub struct EdgionConfigDataStore {
     /// Writer invariant: ConfHandler is driven by the single gRPC conf-sync task,
     /// so the load-clone-store RMW in `update` is race-free in practice. Adding a
     /// second writer would require external synchronization.
+    writer: parking_lot::Mutex<()>,
     snapshot: ArcSwap<Snapshot>,
 }
 
@@ -159,9 +169,12 @@ impl Default for EdgionConfigDataStore {
 impl EdgionConfigDataStore {
     pub fn new() -> Self {
         Self {
+            writer: parking_lot::Mutex::new(()),
             snapshot: ArcSwap::from_pointee(Snapshot {
                 raw: HashMap::new(),
                 indexes: TypedIndexes {
+                    #[cfg(feature = "wasm")]
+                    artifacts: HashMap::new(),
                     ip_list: HashMap::new(),
                     region_tables: HashMap::new(),
                 },
@@ -227,7 +240,7 @@ impl EdgionConfigDataStore {
 
         for (key, ed) in raw {
             match &ed.spec.data {
-                ConfigEntry::Unsupported => {}
+                ConfigEntry::WasmArtifact(_) | ConfigEntry::Unsupported => {}
                 ConfigEntry::KeyList(_) => {
                     // No typed index — no request-time consumer.
                 }
@@ -266,7 +279,12 @@ impl EdgionConfigDataStore {
             }
         }
 
-        TypedIndexes { ip_list, region_tables }
+        TypedIndexes {
+            #[cfg(feature = "wasm")]
+            artifacts: HashMap::new(),
+            ip_list,
+            region_tables,
+        }
     }
 
     /// Compare the wire-visible value of two resources. Object field ordering is
@@ -328,6 +346,8 @@ impl EdgionConfigDataStore {
         value: Arc<EdgionConfigData>,
         allow_typed_reuse: bool,
     ) {
+        #[cfg(feature = "wasm")]
+        Self::reconcile(&mut indexes.artifacts, &key, &value, allow_typed_reuse);
         let previous = raw.insert(key.clone(), Arc::clone(&value));
         let previous_ip_list = indexes.ip_list.remove(&key);
         indexes.region_tables.remove(&key);
@@ -360,6 +380,7 @@ impl EdgionConfigDataStore {
             | ConfigEntry::ProxyProtocolTrust(_)
             | ConfigEntry::WafRuleBundle(_)
             | ConfigEntry::WafPolicy(_)
+            | ConfigEntry::WasmArtifact(_)
             | ConfigEntry::Unsupported => {}
         }
     }
@@ -374,6 +395,8 @@ impl EdgionConfigDataStore {
     ) -> Option<Arc<Snapshot>> {
         let mut raw = current.raw.clone();
         let mut indexes = TypedIndexes {
+            #[cfg(feature = "wasm")]
+            artifacts: current.indexes.artifacts.clone(),
             ip_list: current.indexes.ip_list.clone(),
             region_tables: current.indexes.region_tables.clone(),
         };
@@ -381,6 +404,8 @@ impl EdgionConfigDataStore {
 
         for key in remove {
             changed |= raw.remove(key).is_some();
+            #[cfg(feature = "wasm")]
+            indexes.artifacts.remove(key);
             indexes.ip_list.remove(key);
             indexes.region_tables.remove(key);
         }
@@ -426,16 +451,95 @@ impl EdgionConfigDataStore {
         });
     }
 
+    #[cfg(feature = "wasm")]
+    fn reconcile(map: &mut HashMap<String, Arc<Slot>>, key: &str, value: &EdgionConfigData, reuse: bool) {
+        let previous = map.remove(key);
+        if !matches!(value.spec.data, ConfigEntry::WasmArtifact(_)) {
+            return;
+        }
+        let ns = value.metadata.namespace.as_deref().unwrap_or("default");
+        if key != format!("{ns}/{}", value.metadata.name.as_deref().unwrap_or("")) {
+            return;
+        }
+        if let Some(slot) = Slot::reconcile(value, previous.as_ref().filter(|_| reuse)) {
+            map.insert(key.to_owned(), slot);
+        }
+    }
+    #[cfg(feature = "wasm")]
+    fn signal(&self, previous: &Snapshot) {
+        let next = self.snapshot.load_full();
+        let new = &next.indexes.artifacts;
+        for (key, old) in &previous.indexes.artifacts {
+            if new.get(key).is_none_or(|v| !Arc::ptr_eq(v, old)) {
+                old.cancel();
+                if !new.contains_key(key) {
+                    artifacts::notify(key)
+                }
+            }
+        }
+        for (key, slot) in new {
+            if previous
+                .indexes
+                .artifacts
+                .get(key)
+                .is_none_or(|v| !Arc::ptr_eq(v, slot))
+                || previous.raw[key].spec.visibility != next.raw[key].spec.visibility
+            {
+                slot.start(key, next.raw[key].clone());
+                artifacts::notify(key)
+            }
+        }
+    }
+    #[cfg(feature = "wasm")]
+    pub(crate) fn refresh_artifacts(&self) {
+        let _guard = self.writer.lock();
+        let previous = self.snapshot.load_full();
+        if previous.indexes.artifacts.is_empty() {
+            return;
+        }
+        let mut indexes = previous.indexes.clone();
+        for key in previous.indexes.artifacts.keys() {
+            Self::reconcile(&mut indexes.artifacts, key, &previous.raw[key], true)
+        }
+        self.snapshot.store(Arc::new(Snapshot {
+            raw: previous.raw.clone(),
+            indexes,
+        }));
+        self.signal(&previous);
+    }
     fn replace_all(&self, data: RawMap) {
+        let _guard = self.writer.lock();
         let indexes = Self::build_indexes(&data);
+        #[cfg(feature = "wasm")]
+        let previous = self.snapshot.load_full();
+        #[cfg(feature = "wasm")]
+        let indexes = {
+            let mut indexes = indexes;
+            for (key, value) in &data {
+                if let Some(old) = previous.indexes.artifacts.get(key).filter(|_| {
+                    value.metadata.uid.is_some() || previous.raw.get(key).is_some_and(|v| Arc::ptr_eq(v, value))
+                }) {
+                    indexes.artifacts.insert(key.clone(), old.clone());
+                }
+                Self::reconcile(&mut indexes.artifacts, key, value, true);
+            }
+            indexes
+        };
         self.snapshot.store(Arc::new(Snapshot { raw: data, indexes }));
+        #[cfg(feature = "wasm")]
+        self.signal(&previous);
     }
 
     fn update(&self, add: RawMap, update: RawMap, remove: &HashSet<String>) {
+        let _guard = self.writer.lock();
+        #[cfg(feature = "wasm")]
+        let previous = self.snapshot.load_full();
         // Compare-and-swap so a concurrent writer's entries are never lost.
         self.snapshot.rcu(|current| {
             Self::build_incremental_snapshot(current, &add, &update, remove).unwrap_or_else(|| Arc::clone(current))
         });
+        #[cfg(feature = "wasm")]
+        self.signal(&previous);
     }
 }
 

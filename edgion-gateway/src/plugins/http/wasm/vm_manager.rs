@@ -59,6 +59,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
+pub(crate) mod artifacts;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use tokio::sync::OwnedSemaphorePermit;
@@ -445,9 +446,15 @@ impl WasmVmManager {
                 fetch.tls = None;
             }
         }
+        let deployment = if config.artifact_refs.is_some() {
+            Some(artifacts::Deployment::new(entry, config, grant.clone())?)
+        } else {
+            None
+        };
         let tasks = PluginTaskOwner::new();
         super::oci::cache::register_owner();
         Ok(WasmRuntime {
+            deployment,
             state: Arc::new(RuntimeState {
                 engine: self.engine.clone(),
                 config: owned_config,
@@ -463,6 +470,7 @@ impl WasmVmManager {
 
 /// One configured plugin owns its runtime. Tasks only retain `RuntimeState`.
 pub struct WasmRuntime {
+    pub(super) deployment: Option<Arc<artifacts::Deployment>>,
     state: Arc<RuntimeState>,
     tasks: PluginTaskOwner<2>,
 }
@@ -494,10 +502,15 @@ impl WasmRuntime {
     }
 
     pub fn spawn_preload(&self) {
-        self.state.spawn_preload();
+        if self.deployment.is_none() {
+            self.state.spawn_preload();
+        }
     }
 
     pub async fn get_or_load(&self) -> Result<Arc<ModuleEntry>, String> {
+        if let Some(d) = &self.deployment {
+            return d.select().ok_or_else(|| "artifact unavailable".into());
+        }
         self.state.get_or_load_with_linker(add_production_host_abi, None).await
     }
 
@@ -655,8 +668,7 @@ impl RuntimeState {
         if instance_permits().available_permits() == 0 {
             return Err(LoadError::InstanceCapacity);
         }
-        let vm_config = decode_guest_config("vmConfig", config.vm_config.as_ref())?;
-        let plugin_config = decode_guest_config("pluginConfig", config.plugin_config.as_ref())?;
+
         let (bytes, oci_meta, oci_pipeline) = match &config.source.oci {
             Some(spec) => {
                 let fetched = super::oci::fetch_oci_bytes(spec, preparation.clone()).await?;
@@ -682,25 +694,7 @@ impl RuntimeState {
         // Keep the entire ordered pipeline off Tokio worker threads. Measure
         // only Module::new inside the closure so the compile metric retains its
         // historical meaning.
-        let compile = move || -> Result<(Module, edgion_wasm::CompatibilityReport, Duration), String> {
-            if let Some(expected) = expected_sha256 {
-                let actual = hex::encode(Sha256::digest(&bytes));
-                if !actual.eq_ignore_ascii_case(&expected) {
-                    return Err(format!("sha256 mismatch: expected {expected}, got {actual}"));
-                }
-            }
-            let compatibility = edgion_wasm::analyze(&bytes);
-            if !compatibility.compatible {
-                return Err("wasm compatibility check failed".to_string());
-            }
-            let compile_start = Instant::now();
-            let module = Module::new(&compile_engine, &bytes).map_err(|_| "wasm compile failed".to_string())?;
-            Ok((
-                module,
-                compatibility,
-                Instant::now().saturating_duration_since(compile_start),
-            ))
-        };
+        let compile = move || compile_bytes(&compile_engine, &bytes, expected_sha256);
         let (compiled, _oci_pipeline) = super::admission::prepare_blocking(&preparation, move || {
             // Keep OCI admission beside even an undelivered compiler result.
             Ok((compile(), oci_pipeline))
@@ -715,62 +709,19 @@ impl RuntimeState {
         {
             tracing::warn!("wasm module exports no proxy_abi_version_* marker; loading anyway");
         }
-        let has_request_body_hook = compatibility
-            .hooks
-            .iter()
-            .any(|hook| hook.name == "proxy_on_request_body");
-        let needs_response_context = compatibility.hooks.iter().any(|hook| match hook.name.as_str() {
-            "proxy_on_context_create" | "proxy_on_done" | "proxy_on_delete" => true,
-            "proxy_on_response_headers" => config.response.headers,
-            "proxy_on_response_body" => config.response.body,
-            "proxy_on_response_trailers" => config.response.trailers,
-            _ => false,
-        });
-        let mut linker: Linker<HostState> = Linker::new(&engine);
-        add_host_abi(&mut linker)?;
-        // Defense in depth after the compatibility profile rejects unknown
-        // imports. Must run after add_to_linker so real host functions win.
-        linker
-            .define_unknown_imports_as_traps(&module)
-            .map_err(|e| format!("linker traps: {e}"))?;
-        let instance_pre = linker
-            .instantiate_pre(&module)
-            .map_err(|e| format!("instantiate_pre: {e}"))?;
-        let entry = Arc::new(ModuleEntry {
-            _metrics: wasm_module_metrics(&label),
-            engine,
-            instance_pre,
-            pool: Mutex::new(Vec::new()),
-            retired: AtomicBool::new(false),
-            pool_metric: wasm_pool_size_contribution(&label),
-            pool_cap: config.instance_pool_size,
-            vm_config,
-            plugin_config,
-            shared_data: Arc::new(SharedData::new(label.clone())),
-            metrics_label: label,
-            hook_timeout_ms: config.timeout_ms,
-            tick_task: Mutex::new(None),
-            tick_period_ms: AtomicU64::new(0),
-            tick_enabled: AtomicBool::new(false),
+        initialize_guest(
+            GuestInput {
+                engine,
+                module,
+                compatibility,
+                label,
+                artifact: None,
+            },
+            config,
             tick_callouts,
-            has_request_body_hook,
-            needs_response_context,
-        });
-        // Warm one instance to validate guest init. Ticks stay disabled until
-        // publication activates the period observed during initialization.
-        let warm = entry
-            .acquire_classified(entry.hook_timeout_ms)
-            .map_err(|error| match error {
-                LoadError::Module(error) => LoadError::Module(format!("wasm instance init failed: {error}")),
-                capacity => capacity,
-            })?;
-        let tick_period_ms = warm.state().tick_period_ms;
-        drop(warm);
-        Ok(PreparedModule {
-            entry,
-            oci: oci_meta,
-            tick_period_ms,
-        })
+            oci_meta,
+            add_host_abi,
+        )
     }
 
     fn schedule_oci_refresh(self: &Arc<Self>, old_entry: Arc<ModuleEntry>) {
@@ -1056,6 +1007,34 @@ async fn fetch_url_bytes_with_permits(
     fetch: Option<&edgion_resources::plugin_configs::WasmFetchSpec>,
     url_client: Option<&Result<reqwest::Client, String>>,
 ) -> Result<Vec<u8>, String> {
+    fetch_url_round(permits, url, fetch, url_client)
+        .await
+        .map_err(|e| match e {
+            FetchFailure::Stop(message) | FetchFailure::Retry(message) => message,
+        })
+}
+
+enum FetchFailure {
+    Stop(String),
+    Retry(String),
+}
+impl From<String> for FetchFailure {
+    fn from(message: String) -> Self {
+        Self::Stop(message)
+    }
+}
+impl From<&str> for FetchFailure {
+    fn from(message: &str) -> Self {
+        Self::Stop(message.to_owned())
+    }
+}
+
+async fn fetch_url_round(
+    permits: &tokio::sync::Semaphore,
+    url: &str,
+    fetch: Option<&edgion_resources::plugin_configs::WasmFetchSpec>,
+    url_client: Option<&Result<reqwest::Client, String>>,
+) -> Result<Vec<u8>, FetchFailure> {
     let timeout = Duration::from_millis(fetch.map(|f| f.timeout_ms).unwrap_or(URL_FETCH_TIMEOUT_SECS * 1000));
     let client = url_client
         .ok_or_else(|| "wasm fetch client was not prepared".to_string())?
@@ -1069,7 +1048,7 @@ async fn fetch_url_bytes_with_permits(
             Some(v) => Some(v.clone()),
             // Fail the load rather than silently fetching unauthenticated:
             // the controller has not (yet) resolved the referenced Secret.
-            None => return Err("wasm fetch auth header secret not resolved".to_string()),
+            None => return Err("wasm fetch auth header secret not resolved".into()),
         },
         _ => None,
     };
@@ -1077,7 +1056,7 @@ async fn fetch_url_bytes_with_permits(
     let attempts = fetch.and_then(|f| f.retry.as_ref()).map(|r| r.attempts).unwrap_or(1);
     let backoff_ms = fetch.and_then(|f| f.retry.as_ref()).map(|r| r.backoff_ms).unwrap_or(0);
 
-    let mut last_error = String::new();
+    let mut last_error = FetchFailure::Stop(String::new());
     for attempt in 0..attempts {
         if attempt > 0 {
             let delay = backoff_ms.saturating_mul(1u64 << (attempt - 1).min(10));
@@ -1101,7 +1080,7 @@ async fn fetch_url_bytes_with_permits(
                 } else {
                     "request failed"
                 };
-                last_error = format!("fetch wasm url: {kind}");
+                last_error = FetchFailure::Retry(format!("fetch wasm url: {kind}"));
             }
             Ok(resp) => {
                 let status = resp.status();
@@ -1110,17 +1089,26 @@ async fn fetch_url_bytes_with_permits(
                     // opening the body stream; the streaming counter below still
                     // guards absent/false/chunked lengths.
                     if resp.content_length().is_some_and(|cl| cl > MAX_MODULE_BYTES as u64) {
-                        return Err(format!("fetch wasm url: body exceeds {MAX_MODULE_BYTES} bytes"));
+                        return Err(FetchFailure::Stop(format!(
+                            "fetch wasm url: body exceeds {MAX_MODULE_BYTES} bytes"
+                        )));
                     }
                     let (body, truncated) = crate::util::http_body::stream_body_capped(resp, MAX_MODULE_BYTES)
                         .await
-                        .map_err(|_| "read wasm body: response error".to_string())?;
+                        .map_err(|_| FetchFailure::Retry("read wasm body: response error".into()))?;
                     if truncated {
-                        return Err(format!("fetch wasm url: body exceeds {MAX_MODULE_BYTES} bytes"));
+                        return Err(FetchFailure::Stop(format!(
+                            "fetch wasm url: body exceeds {MAX_MODULE_BYTES} bytes"
+                        )));
                     }
                     return Ok(body.to_vec());
                 }
-                last_error = format!("fetch wasm url: status {status}");
+                let message = format!("fetch wasm url: status {status}");
+                last_error = if status.is_server_error() {
+                    FetchFailure::Retry(message)
+                } else {
+                    FetchFailure::Stop(message)
+                };
                 if status.is_client_error() {
                     // 4xx is definitive — do not retry.
                     return Err(last_error);
@@ -1137,6 +1125,7 @@ async fn fetch_url_bytes_with_permits(
 /// A compiled module plus its instance pool. Cheaply shared (`Arc`) across
 /// concurrent requests once loaded.
 pub struct ModuleEntry {
+    _artifact: Option<Arc<artifacts::Compiled>>,
     _metrics: WasmModuleMetrics,
     engine: Engine,
     instance_pre: InstancePre<HostState>,
@@ -1147,7 +1136,7 @@ pub struct ModuleEntry {
     vm_config: Vec<u8>,
     plugin_config: Vec<u8>,
     /// Human-readable source descriptor for metrics labels.
-    metrics_label: String,
+    pub(super) metrics_label: String,
     /// Module-wide shared KV, cloned into every pooled VM's HostState.
     /// Freed after the plugin and its last in-flight lease release this entry.
     shared_data: Arc<SharedData>,
@@ -1162,6 +1151,7 @@ pub struct ModuleEntry {
     /// Publication/lifecycle gate. Prepared entries and entries being stopped
     /// for refresh cannot spawn a replacement task from a concurrent acquire.
     tick_enabled: AtomicBool,
+    tick_owner: Mutex<std::sync::Weak<artifacts::Deployment>>,
     /// Immutable authorization from the owning plugin configuration.
     tick_callouts: Arc<TickCalloutState>,
     /// Request-body callbacks require one complete bounded request body.
@@ -1271,6 +1261,16 @@ impl ModuleEntry {
     /// Idempotent; requires a tokio runtime (skipped otherwise, e.g. in
     /// sync-only unit tests). The resident timer lease retains its loaded entry;
     /// the separate plugin owner explicitly aborts the task when shutting down.
+    fn selected_for_tick(self: &Arc<Self>) -> bool {
+        if self._artifact.is_none() {
+            return true;
+        }
+        let owner = self.tick_owner.lock().upgrade();
+        owner
+            .and_then(|d| d.select())
+            .is_some_and(|selected| Arc::ptr_eq(&selected, self))
+    }
+
     fn activate_tick(self: &Arc<Self>, period_ms: u64) {
         self.tick_enabled.store(true, Ordering::Release);
         self.maybe_start_tick(period_ms);
@@ -1300,6 +1300,11 @@ impl ModuleEntry {
             loop {
                 tokio::time::sleep(Duration::from_millis(period)).await;
                 let Some(entry) = weak.upgrade() else { break };
+                // Watcher notifications can lag a preference or visibility change.
+                // Skip this round during handoff and keep the timer restartable.
+                if !entry.selected_for_tick() {
+                    continue;
+                }
                 let mut lease = match resident.take().map(Ok).unwrap_or_else(|| entry.acquire_timer()) {
                     Ok(l) => l,
                     Err(e) => {
@@ -1451,44 +1456,54 @@ impl ModuleEntry {
         // within `MAX_GUEST_MEMORY_BYTES`. Must be set before instantiation so
         // the initial memory allocation is also limited.
         store.limiter(|state| state as &mut dyn wasmtime::ResourceLimiter);
-        let instance = run_guest_boundary(|| {
-            self.instance_pre
-                .instantiate(&mut store)
-                .map_err(|e| format!("instantiate: {e}"))
+        let instance = (|| -> Result<_, String> {
+            let instance = run_guest_boundary(|| {
+                self.instance_pre
+                    .instantiate(&mut store)
+                    .map_err(|e| format!("instantiate: {e}"))
+            })?;
+            // Optional module initializers (WASI-style reactors/commands). Not
+            // every guest exports one; absence is not an error.
+            for init in ["_initialize", "_start"] {
+                if let Ok(f) = instance.get_typed_func::<(), ()>(&mut store, init) {
+                    run_guest_boundary(|| f.call(&mut store, ()).map_err(|e| format!("{init}: {e}")))?;
+                    break;
+                }
+            }
+            // proxy-wasm lifecycle: root context -> vm_start -> configure.
+            if let Ok(f) = instance.get_typed_func::<(i32, i32), ()>(&mut store, "proxy_on_context_create") {
+                run_guest_boundary(|| {
+                    f.call(&mut store, (ROOT_CONTEXT_ID, 0))
+                        .map_err(|e| format!("proxy_on_context_create(root): {e}"))
+                })?;
+            }
+            if let Ok(f) = instance.get_typed_func::<(i32, i32), i32>(&mut store, "proxy_on_vm_start") {
+                let ok = run_guest_boundary(|| {
+                    f.call(&mut store, (ROOT_CONTEXT_ID, self.vm_config.len() as i32))
+                        .map_err(|e| format!("proxy_on_vm_start: {e}"))
+                })?;
+                if ok == 0 {
+                    return Err("proxy_on_vm_start returned false".to_string());
+                }
+            }
+            if let Ok(f) = instance.get_typed_func::<(i32, i32), i32>(&mut store, "proxy_on_configure") {
+                let ok = run_guest_boundary(|| {
+                    f.call(&mut store, (ROOT_CONTEXT_ID, self.plugin_config.len() as i32))
+                        .map_err(|e| format!("proxy_on_configure: {e}"))
+                })?;
+                if ok == 0 {
+                    return Err("proxy_on_configure returned false".to_string());
+                }
+            }
+            Ok(instance)
+        })()
+        .map_err(|error| {
+            if self._artifact.is_some() && guest_memory.contended() {
+                LoadError::InstanceCapacity
+            } else {
+                LoadError::Module(error)
+            }
         })?;
-        // Optional module initializers (WASI-style reactors/commands). Not
-        // every guest exports one; absence is not an error.
-        for init in ["_initialize", "_start"] {
-            if let Ok(f) = instance.get_typed_func::<(), ()>(&mut store, init) {
-                run_guest_boundary(|| f.call(&mut store, ()).map_err(|e| format!("{init}: {e}")))?;
-                break;
-            }
-        }
-        // proxy-wasm lifecycle: root context -> vm_start -> configure.
-        if let Ok(f) = instance.get_typed_func::<(i32, i32), ()>(&mut store, "proxy_on_context_create") {
-            run_guest_boundary(|| {
-                f.call(&mut store, (ROOT_CONTEXT_ID, 0))
-                    .map_err(|e| format!("proxy_on_context_create(root): {e}"))
-            })?;
-        }
-        if let Ok(f) = instance.get_typed_func::<(i32, i32), i32>(&mut store, "proxy_on_vm_start") {
-            let ok = run_guest_boundary(|| {
-                f.call(&mut store, (ROOT_CONTEXT_ID, self.vm_config.len() as i32))
-                    .map_err(|e| format!("proxy_on_vm_start: {e}"))
-            })?;
-            if ok == 0 {
-                return Err("proxy_on_vm_start returned false".to_string().into());
-            }
-        }
-        if let Ok(f) = instance.get_typed_func::<(i32, i32), i32>(&mut store, "proxy_on_configure") {
-            let ok = run_guest_boundary(|| {
-                f.call(&mut store, (ROOT_CONTEXT_ID, self.plugin_config.len() as i32))
-                    .map_err(|e| format!("proxy_on_configure: {e}"))
-            })?;
-            if ok == 0 {
-                return Err("proxy_on_configure returned false".to_string().into());
-            }
-        }
         let callbacks = super::callbacks::GuestCallbacks::resolve(instance, &mut store);
         Ok(PooledVm {
             _instance_permit: instance_permit,
@@ -1913,3 +1928,109 @@ impl Drop for VmLease {
 #[cfg(test)]
 #[path = "../../../../tests/unit/plugins/http/wasm/vm_manager_test.rs"]
 pub(crate) mod tests;
+
+fn compile_bytes(
+    compile_engine: &Engine,
+    bytes: &[u8],
+    expected_sha256: Option<String>,
+) -> Result<(Module, edgion_wasm::CompatibilityReport, Duration), String> {
+    if let Some(expected) = expected_sha256 {
+        let actual = hex::encode(Sha256::digest(bytes));
+        if !actual.eq_ignore_ascii_case(&expected) {
+            return Err(format!("sha256 mismatch: expected {expected}, got {actual}"));
+        }
+    }
+    let compatibility = edgion_wasm::analyze(bytes);
+    if !compatibility.compatible {
+        return Err("wasm compatibility check failed".to_string());
+    }
+    let compile_start = Instant::now();
+    let module = Module::new(compile_engine, bytes).map_err(|_| "wasm compile failed".to_string())?;
+    Ok((
+        module,
+        compatibility,
+        Instant::now().saturating_duration_since(compile_start),
+    ))
+}
+struct GuestInput {
+    engine: Engine,
+    module: Module,
+    compatibility: edgion_wasm::CompatibilityReport,
+    label: String,
+    artifact: Option<Arc<artifacts::Compiled>>,
+}
+fn initialize_guest(
+    input: GuestInput,
+    config: &WasmConfig,
+    tick_callouts: Arc<TickCalloutState>,
+    oci_meta: Option<OciLoadedMeta>,
+    add_host_abi: impl FnOnce(&mut Linker<HostState>) -> Result<(), String>,
+) -> Result<PreparedModule, LoadError> {
+    let GuestInput {
+        engine,
+        module,
+        compatibility,
+        label,
+        artifact,
+    } = input;
+    let vm_config = decode_guest_config("vmConfig", config.vm_config.as_ref())?;
+    let plugin_config = decode_guest_config("pluginConfig", config.plugin_config.as_ref())?;
+    let has_request_body_hook = compatibility
+        .hooks
+        .iter()
+        .any(|hook| hook.name == "proxy_on_request_body");
+    let needs_response_context = compatibility.hooks.iter().any(|hook| match hook.name.as_str() {
+        "proxy_on_context_create" | "proxy_on_done" | "proxy_on_delete" => true,
+        "proxy_on_response_headers" => config.response.headers,
+        "proxy_on_response_body" => config.response.body,
+        "proxy_on_response_trailers" => config.response.trailers,
+        _ => false,
+    });
+    let mut linker: Linker<HostState> = Linker::new(&engine);
+    add_host_abi(&mut linker)?;
+    // Defense in depth after the compatibility profile rejects unknown
+    // imports. Must run after add_to_linker so real host functions win.
+    linker
+        .define_unknown_imports_as_traps(&module)
+        .map_err(|e| format!("linker traps: {e}"))?;
+    let instance_pre = linker
+        .instantiate_pre(&module)
+        .map_err(|e| format!("instantiate_pre: {e}"))?;
+    let entry = Arc::new(ModuleEntry {
+        _artifact: artifact,
+        _metrics: wasm_module_metrics(&label),
+        engine,
+        instance_pre,
+        pool: Mutex::new(Vec::new()),
+        retired: AtomicBool::new(false),
+        pool_metric: wasm_pool_size_contribution(&label),
+        pool_cap: config.instance_pool_size,
+        vm_config,
+        plugin_config,
+        shared_data: Arc::new(SharedData::new(label.clone())),
+        metrics_label: label,
+        hook_timeout_ms: config.timeout_ms,
+        tick_task: Mutex::new(None),
+        tick_period_ms: AtomicU64::new(0),
+        tick_enabled: AtomicBool::new(false),
+        tick_owner: Mutex::new(std::sync::Weak::new()),
+        tick_callouts,
+        has_request_body_hook,
+        needs_response_context,
+    });
+    // Warm one instance to validate guest init. Ticks stay disabled until
+    // publication activates the period observed during initialization.
+    let warm = entry
+        .acquire_classified(entry.hook_timeout_ms)
+        .map_err(|error| match error {
+            LoadError::Module(error) => LoadError::Module(format!("wasm instance init failed: {error}")),
+            capacity => capacity,
+        })?;
+    let tick_period_ms = warm.state().tick_period_ms;
+    drop(warm);
+    Ok(PreparedModule {
+        entry,
+        oci: oci_meta,
+        tick_period_ms,
+    })
+}

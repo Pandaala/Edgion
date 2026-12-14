@@ -22,7 +22,9 @@ use super::types::*;
 fn admit_http_plugins(state: &AdminState, content: &str) -> Result<String, StatusCode> {
     let is_k8s = state.is_k8s_mode();
     let plugins: EdgionPlugins = parse_resource_and_update_version(content, !is_k8s)?;
-    if plugins.has_undecodable_plugin_config() {
+    if plugins.has_undecodable_plugin_config() || plugins.spec.request_plugins.iter().flatten().any(|entry|{
+        matches!(&entry.plugin,edgion_resources::EdgionPlugin::Wasm(c) if c.artifact_refs.is_some() && (c.validate().is_err()||c.artifact_keys(plugins.namespace().unwrap_or("default")).is_err()))
+    }) {
         return Err(StatusCode::BAD_REQUEST);
     }
     validate_resource(
@@ -277,6 +279,11 @@ pub async fn create_namespaced(
         }
         edgion_resources::ResourceKind::EdgionConfigData => {
             let metadata: EdgionConfigData = parse_resource_and_update_version(&content, !is_k8s)?;
+            if matches!(metadata.spec.data, edgion_resources::ConfigEntry::WasmArtifact(_))
+                && !metadata.validate_pre_parse().is_empty()
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
             validate_resource(state.schema_validator.as_ref(), kind, &metadata, is_k8s)?;
             warnings = unknown_field_warnings(kind, &content);
             if !warnings.is_empty() {
@@ -631,6 +638,11 @@ pub async fn update_namespaced(
         }
         edgion_resources::ResourceKind::EdgionConfigData => {
             let metadata: EdgionConfigData = parse_resource_and_update_version(&content, !is_k8s)?;
+            if matches!(metadata.spec.data, edgion_resources::ConfigEntry::WasmArtifact(_))
+                && !metadata.validate_pre_parse().is_empty()
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
             validate_resource(state.schema_validator.as_ref(), kind, &metadata, is_k8s)?;
             warnings = unknown_field_warnings(kind, &content);
             if !warnings.is_empty() {

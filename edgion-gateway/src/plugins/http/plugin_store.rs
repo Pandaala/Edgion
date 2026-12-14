@@ -63,6 +63,11 @@ pub struct CompiledPlugins {
 }
 
 impl CompiledPlugins {
+    #[cfg(feature = "wasm")]
+    pub(crate) fn has_executable_wasm_view(&self) -> bool {
+        self.is_activatable && !self.plugin_runtime.policy_blocked()
+    }
+
     /// Present denial for a target with two raw owners. Never expose either spec.
     pub(crate) fn ambiguous_reference() -> Self {
         Self {
@@ -78,7 +83,17 @@ impl CompiledPlugins {
     /// Cross-namespace mirrors in either generation therefore require publishing
     /// the incoming sealed runtime, even when a DSL/WAF update is invalid.
     pub(crate) fn can_retain_previous(&self, previous: &Self) -> bool {
-        self.retain_previous_on_invalid_update
+        let artifact = |view: &Self| {
+            view.spec
+                .spec
+                .request_plugins
+                .iter()
+                .flatten()
+                .any(|e| matches!(&e.plugin,edgion_resources::EdgionPlugin::Wasm(c) if c.artifact_refs.is_some()))
+        };
+        !artifact(self)
+            && !artifact(previous)
+            && self.retain_previous_on_invalid_update
             && previous.is_activatable
             && !self.has_cross_namespace_mirror()
             && !previous.has_cross_namespace_mirror()

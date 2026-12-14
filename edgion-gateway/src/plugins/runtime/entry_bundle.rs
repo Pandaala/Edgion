@@ -120,6 +120,8 @@ impl CacheCapabilities {
 /// A request entry may also own a response companion. These filters are always
 /// cached and selected together; no extra dispatch wrapper is introduced.
 pub(crate) struct EntryBundle {
+    #[cfg(feature = "wasm")]
+    pub(crate) deployments: Vec<Arc<crate::plugins::http::wasm::vm_manager::artifacts::Deployment>>,
     pub cache_capabilities: CacheCapabilities,
     pub requires_complete_request_body: bool,
     pub has_ai_conversion_owner: bool,

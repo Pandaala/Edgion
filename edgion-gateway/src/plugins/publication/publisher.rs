@@ -69,6 +69,8 @@ impl PublicationChange {
 
 #[derive(Default)]
 struct Inputs {
+    #[cfg(feature = "wasm")]
+    artifact_resets: HashSet<String>,
     class_policies: HashMap<String, ClassPolicy>,
     gateway_configs: HashMap<String, Arc<EdgionGatewayConfig>>,
     gateway_classes: HashMap<String, Arc<GatewayClass>>,
@@ -232,6 +234,21 @@ impl PluginPublisher {
                 (previous.cache_epoch.clone(), Default::default())
             };
         next.stamp_cache_epoch(epoch);
+        #[cfg(feature = "wasm")]
+        if delta.is_some() && state.artifact_resets.is_empty() && Arc::ptr_eq(&previous.inventory, &next.inventory) {
+            // compose retains the inventory only when every class reused its plugin views.
+            self.publication.store(Arc::new(next));
+        } else {
+            let old = previous.deployments();
+            let new = next.deployments();
+            crate::plugins::http::wasm::vm_manager::artifacts::publish(
+                &old,
+                &new,
+                &std::mem::take(&mut state.artifact_resets),
+                || self.publication.store(Arc::new(next)),
+            );
+        }
+        #[cfg(not(feature = "wasm"))]
         self.publication.store(Arc::new(next));
         drop(state);
         drop(retired_cache);
@@ -455,6 +472,8 @@ impl Inputs {
 
     fn set_http(&mut self, key: String, source: Arc<EdgionPlugins>, fresh: bool) -> PublicationChange {
         if fresh {
+            #[cfg(feature = "wasm")]
+            self.artifact_resets.insert(key.clone());
             for selected in self.selected.values_mut() {
                 selected.retain(|_, selection| selection.raw_key != key);
             }

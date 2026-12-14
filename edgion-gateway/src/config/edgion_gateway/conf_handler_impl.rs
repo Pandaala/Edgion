@@ -594,6 +594,8 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
         publish_snapshot(configs, runtime_configs, &mut bindings);
         drop(bindings);
         if outbound_tls_changed {
+            #[cfg(feature = "wasm")]
+            crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store().refresh_artifacts();
             crate::link_sys::get_global_link_sys_store().rebuild_clients();
         }
         crate::plugins::publication::global_publisher().replace_gateway_configs(data.clone());
@@ -666,6 +668,8 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
         publish_snapshot(configs, runtime_configs, &mut bindings);
         drop(bindings);
         if outbound_tls_changed {
+            #[cfg(feature = "wasm")]
+            crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store().refresh_artifacts();
             crate::link_sys::get_global_link_sys_store().rebuild_clients();
         }
         crate::plugins::publication::global_publisher().update_gateway_configs(policy_inputs, &remove);

@@ -4,7 +4,147 @@
 //! subset: request/response header hooks, local responses, logging, basic
 //! properties). Each configured entry owns its loaded generations and instances.
 
+use crate::resources::edgion_config_data::EdgionConfigDataRef;
+use crate::resources::edgion_plugins::ip_reference_set::{IpReadScope, IpReadSource};
 use schemars::JsonSchema;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactProof {
+    pub owner: IpReadSource,
+    pub index: usize,
+    pub keys: Vec<String>,
+    pub scopes: Vec<IpReadScope>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WasmArtifact {
+    #[serde(serialize_with = "crate::redact::redact_required::serialize")]
+    pub url: String,
+    pub sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<WasmFetchSpec>,
+}
+crate::redact::impl_redacted_debug!(WasmArtifact);
+
+impl WasmArtifact {
+    // Flattened Secret references and preserved nested CRD bodies otherwise
+    // silently discard unknown keys before reconciliation.
+    pub(crate) fn valid_envelope(spec: &Value) -> bool {
+        fn only(value: &Value, allowed: &[&str]) -> bool {
+            value
+                .as_object()
+                .is_some_and(|m| m.keys().all(|k| allowed.contains(&k.as_str())))
+        }
+        const OBJECT: &[&str] = &["group", "kind", "namespace", "name"];
+        if !only(spec, &["enable", "visibility", "data", "currentStatus"]) || !only(&spec["data"], &["type", "config"])
+        {
+            return false;
+        }
+        let Some(fetch) = spec.pointer("/data/config/fetch") else {
+            return true;
+        };
+        if fetch
+            .get("authHeaderSecretRef")
+            .is_some_and(|r| !only(r, &["group", "kind", "namespace", "name", "key"]))
+        {
+            return false;
+        }
+        if let Some(tls) = fetch.get("tls") {
+            if tls.get("clientCertificateRef").is_some_and(|r| !only(r, OBJECT)) {
+                return false;
+            }
+            if let Some(v) = tls.get("validation") {
+                if !only(
+                    v,
+                    &[
+                        "caCertificateRefs",
+                        "wellKnownCACertificates",
+                        "hostname",
+                        "subjectAltNames",
+                    ],
+                ) {
+                    return false;
+                }
+                if v.get("caCertificateRefs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|refs| refs.iter().any(|r| !only(r, OBJECT)))
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    pub fn source(&self) -> Result<WasmSourceSpec, String> {
+        let invalid = || "invalid WasmArtifact URL or fetch policy".to_string();
+        let url = url::Url::parse(&self.url).map_err(|_| invalid())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || self.url.split_once("://").is_none_or(|(_, rest)| {
+                rest.split(['/', '?', '\\'])
+                    .next()
+                    .is_none_or(|a| a.is_empty() || a.contains('@'))
+            })
+            || self.url.trim() != self.url
+            || self.url.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+        if let Some(fetch) = &self.fetch {
+            if (fetch.auth_header_secret_ref.is_some() || fetch.tls.is_some()) && url.scheme() != "https" {
+                return Err(invalid());
+            }
+            if fetch
+                .auth_header_secret_ref
+                .as_ref()
+                .is_some_and(|a| a.key.trim().is_empty() || a.key.trim() != a.key)
+            {
+                return Err(invalid());
+            }
+        }
+        let cfg = WasmConfig {
+            source: WasmSourceSpec {
+                url: Some(url.into()),
+                fetch: self.fetch.clone(),
+                ..Default::default()
+            },
+            sha256: Some(self.sha256.to_ascii_lowercase()),
+            ..Default::default()
+        };
+        cfg.validate()?;
+        Ok(cfg.source)
+    }
+}
+fn empty_source(s: &WasmSourceSpec) -> bool {
+    s.file.is_none() && s.url.is_none() && s.fetch.is_none() && s.inline.is_none() && s.oci.is_none()
+}
+fn explicit_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<WasmSourceSpec, D::Error> {
+    let source = WasmSourceSpec::deserialize(d)?;
+    if empty_source(&source) {
+        return Err(serde::de::Error::custom("empty Wasm source"));
+    }
+    Ok(source)
+}
+fn artifact_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<EdgionConfigDataRef>>, D::Error> {
+    let values = Vec::<Value>::deserialize(d)?;
+    if values.iter().any(|v| {
+        v.as_object()
+            .is_none_or(|m| m.keys().any(|k| !matches!(k.as_str(), "namespace" | "name")))
+            || v.get("namespace").is_some_and(Value::is_null)
+    }) {
+        return Err(serde::de::Error::custom("invalid artifact reference"));
+    }
+    values
+        .into_iter()
+        .map(|v| serde_json::from_value(v).map_err(serde::de::Error::custom))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
 
 crate::redact::impl_redacted_debug!(WasmFetchSpec);
 use serde::{Deserialize, Serialize};
@@ -43,7 +183,7 @@ pub struct WasmSourceSpec {
 /// than referencing a LinkSys resource: a one-shot module fetch does not need
 /// long-lived connection governance (rate limit / health check).
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WasmFetchSpec {
     /// TLS settings for the fetch (custom CA bundle and/or client identity).
     /// CA / client-cert Secret refs are resolved by the controller.
@@ -79,7 +219,7 @@ pub struct WasmFetchSpec {
 
 /// Retry policy for the url fetch.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WasmFetchRetry {
     /// Total attempts including the first one (1 = no retry).
     #[serde(default = "default_fetch_attempts")]
@@ -232,10 +372,16 @@ fn url_metrics_label(raw: &str) -> String {
 ///   timeoutMs: 100
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WasmConfig {
     /// Bytecode source (exactly one of file / inline / url / oci).
+    #[serde(default, deserialize_with = "explicit_source", skip_serializing_if = "empty_source")]
     pub source: WasmSourceSpec,
+    #[serde(default, deserialize_with = "artifact_refs", skip_serializing_if = "Option::is_none")]
+    pub artifact_refs: Option<Vec<EdgionConfigDataRef>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub artifact_proof: Option<ArtifactProof>,
 
     /// Hex-encoded SHA-256 of the bytecode. Optional for file/inline,
     /// REQUIRED for url sources. Verified before compilation.
@@ -523,6 +669,8 @@ impl Default for WasmConfig {
     fn default() -> Self {
         WasmConfig {
             source: WasmSourceSpec::default(),
+            artifact_refs: None,
+            artifact_proof: None,
             sha256: None,
             plugin_config: None,
             vm_config: None,
@@ -549,6 +697,40 @@ pub const MAX_INLINE_DECODED_BYTES: usize = 1024 * 1024;
 pub const INLINE_WARN_DECODED_BYTES: usize = 512 * 1024;
 
 impl WasmConfig {
+    pub fn artifact_keys(&self, owner: &str) -> Result<Vec<String>, String> {
+        let mut keys = Vec::new();
+        let Some(refs) = &self.artifact_refs else {
+            return Ok(keys);
+        };
+        if !(1..=4).contains(&refs.len()) || !empty_source(&self.source) || self.sha256.is_some() {
+            return Err("expected one source or 1 to 4 artifactRefs without sha256".into());
+        }
+        for item in refs {
+            let ns = item.namespace.as_deref().unwrap_or(owner);
+            let valid = |s: &str| {
+                !s.is_empty()
+                    && !s.starts_with('-')
+                    && !s.ends_with('-')
+                    && s.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            };
+            let key = format!("{ns}/{}", item.name);
+            if (!(owner.is_empty() && item.namespace.is_none()) && !valid(ns))
+                || ns.len() > 63
+                || item.name.len() > 253
+                || !item.name.split('.').all(valid)
+                || keys.contains(&key)
+            {
+                return Err("invalid or duplicate artifact reference".into());
+            }
+            keys.push(key);
+        }
+        Ok(keys)
+    }
+    pub(crate) fn has_source_selector(&self) -> bool {
+        empty_source(&self.source) == self.artifact_refs.is_some()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !self.request_hooks && !self.response.enabled() {
             return Err("requestHooks: false requires response.headers, response.body or response.trailers".into());
@@ -562,7 +744,18 @@ impl WasmConfig {
         .iter()
         .filter(|b| **b)
         .count();
-        if set != 1 {
+        if self.artifact_refs.is_some() {
+            // Resolve omitted namespaces only when the actual owner is available.
+            let mut seen = std::collections::HashSet::new();
+            if self
+                .artifact_refs
+                .as_ref()
+                .is_some_and(|refs| refs.iter().any(|item| !seen.insert((&item.namespace, &item.name))))
+            {
+                return Err("duplicate artifact reference".into());
+            }
+            self.artifact_keys("")?;
+        } else if set != 1 {
             return Err("source: exactly one of file/inline/url/oci must be set".to_string());
         }
         if let Some(url) = &self.source.url {

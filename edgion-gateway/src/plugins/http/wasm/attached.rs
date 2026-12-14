@@ -41,7 +41,14 @@ impl UpstreamResponse for Arc<WasmPlugin> {
         let mut loan = match binding.take_for_response(&self.runtime).await {
             Ok(Some(loan)) => loan,
             Ok(None) => return PluginRunningResult::GoodNext,
-            Err(reason) => return self.fail_mode(session, log, reason),
+            Err(reason) => {
+                return self.fail_with_label(
+                    session,
+                    log,
+                    reason,
+                    binding.pending_label().unwrap_or(&self.metrics_label),
+                )
+            }
         };
         let hooks = self.runtime.config().response;
         let execution = loan.execution();
@@ -62,10 +69,10 @@ impl UpstreamResponse for Arc<WasmPlugin> {
                 WasmPlugin::properties(session, WasmPhase::ResponseHeaders),
             );
             let Ok(action) = lease.call_bound("proxy_on_response_headers", count, eos) else {
-                return self.fail_mode(session, log, "trap");
+                return self.fail_with_label(session, log, "trap", &lease.state().metrics_label);
             };
             if action != 0 && lease.state().frame.local_response.is_none() {
-                return self.fail_mode(session, log, "response pause unsupported");
+                return self.fail_with_label(session, log, "response pause unsupported", &lease.state().metrics_label);
             }
             let result = self.finish_callback(lease, session, log, action, false);
             if !matches!(result, PluginRunningResult::GoodNext) {
@@ -80,12 +87,12 @@ impl UpstreamResponse for Arc<WasmPlugin> {
                 hooks,
             }))
         {
-            return self.fail_mode(session, log, "response installation");
+            return self.fail_with_label(session, log, "response installation", &lease.state().metrics_label);
         }
         if (hooks.body || hooks.trailers)
             && !session.install_upstream_response_trailer(Box::new(WasmResponseObserver { binding, hooks }))
         {
-            return self.fail_mode(session, log, "trailer installation");
+            return self.fail_with_label(session, log, "trailer installation", &lease.state().metrics_label);
         }
         loan.complete();
         PluginRunningResult::GoodNext

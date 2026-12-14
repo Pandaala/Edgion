@@ -92,6 +92,13 @@ attachment membership, admission token identity or response-cache epochs.
 
 ### Listener topology on HTTPRoute watch updates
 
+For Wasm publication (P1), a backend-only HTTPRoute delta used to scan all HTTP
+plugin views twice under the publisher lock, even without Wasm consumers.
+Skip deployment reconciliation for a route delta only when the inventory Arc
+is reused and no owner reset is pending. Recheck this shortcut if inventory
+sharing stops implying identical plugin views. The route delta equivalence
+test counts scans for a backend edit and a new plugin attachment.
+
 For `http-route-listener-map-copy-cost`, a backend-only watch update used to
 copy three maps under the publisher lock: listener-to-Gateway names, listener
 indices (shared index values but owned keys), and Gateway version signatures.

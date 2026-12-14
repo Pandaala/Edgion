@@ -59,6 +59,10 @@ Required review boundaries:
   trust/egress checks, and last-known-good publication remain unchanged.
 - Cache owners are paired with every Wasm plugin registration/unregistration.
   Last-owner removal clears entries and prevents late ownerless admission.
+  Register only after fallible artifact binding (V1). A relative and a qualified
+  reference can collide when the owner namespace becomes known. Keep
+  `failed_artifact_binding_preserves_last_owner_cleanup` covering both cleanup
+  and late admission when changing runtime construction.
   Debug store-stats exposes entries, keys and allocation bytes, including
   allocations still pinned after cache removal.
 

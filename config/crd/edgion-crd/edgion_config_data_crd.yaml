@@ -16,7 +16,7 @@ spec:
               type: object
               required:
                 - data
-              description: "EdgionConfigData defines named typed data resources. Exactly one ConfigEntry variant (KeyList, IpList, RequestAccessUrlAllowList, ProxyProtocolTrust, Selector, ClusterRegionSetting, WafRuleBundle, WafPolicy, Misc) is selected by `data.type`. ProxyProtocolTrust, WafRuleBundle and WafPolicy are strict, non-overlay data and require enable=true with active absent. WafRuleBundle may change executable WAF policy; writing it grants control over WAF rules used by its consumers."
+              description: "EdgionConfigData defines named typed data resources. Exactly one ConfigEntry variant (KeyList, IpList, RequestAccessUrlAllowList, ProxyProtocolTrust, Selector, ClusterRegionSetting, WafRuleBundle, WafPolicy, WasmArtifact, Misc) is selected by `data.type`. ProxyProtocolTrust, WafRuleBundle and WafPolicy are strict, non-overlay data and require enable=true with active absent. WafRuleBundle may change executable WAF policy; writing it grants control over WAF rules used by its consumers."
               properties:
                 enable:
                   type: boolean
@@ -46,6 +46,7 @@ spec:
                       type: object
                       description: |
                         Variant-specific configuration. Shape depends on `type`:
+                          - WasmArtifact: { url, sha256, fetch? } for executable HTTP Wasm code. Restrict write access and omit active.
                           - KeyList: { matchMode?: "exact"|"regex", items: [{ name, description?, items: [{ key, code?, priority?, id?, behavior? }] }] }
                           - IpList: { items: [{ name, description?, cidrs: string[] }] }   (grouped CIDRs / bare IPs, v4/v6)
                           - RequestAccessUrlAllowList: { items: [{ name, hosts?, paths, conditions? }] }; data-only URL allow candidates bound and expanded by the referring RequestAccessPolicy. conditions uses the shared ConditionSet grammar; IP leaves accept ipRefs only, with addresses owned by IpList items[].cidrs

@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub struct WasmRequestBinding {
     pub(crate) identity: Arc<()>,
     state: Mutex<BindingState>,
+    pinned: Option<Option<Arc<super::vm_manager::ModuleEntry>>>,
 }
 
 // Allocate the execution once per admitted request. Each streamed callback
@@ -32,9 +33,16 @@ pub(crate) struct ExecutionLoan {
 }
 
 impl WasmRequestBinding {
-    pub(crate) fn pending(identity: Arc<()>) -> Arc<Self> {
+    pub(super) fn pending_label(&self) -> Option<&str> {
+        self.pinned.as_ref()?.as_ref().map(|e| e.metrics_label.as_str())
+    }
+    pub(super) fn pending_with(
+        identity: Arc<()>,
+        pinned: Option<Option<Arc<super::vm_manager::ModuleEntry>>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             identity,
+            pinned,
             state: Mutex::new(BindingState::PendingResponse),
         })
     }
@@ -42,6 +50,7 @@ impl WasmRequestBinding {
     pub(crate) fn new(identity: Arc<()>, lease: VmLease) -> Arc<Self> {
         Arc::new(Self {
             identity,
+            pinned: None,
             state: Mutex::new(BindingState::Active(Box::new(Execution {
                 lease,
                 response_ended: false,
@@ -81,7 +90,10 @@ impl WasmRequestBinding {
             return Ok(None);
         };
         if loan.execution.is_none() {
-            let entry = runtime.get_or_load().await.map_err(|_| "load")?;
+            let entry = match &self.pinned {
+                Some(pin) => pin.clone().ok_or("load")?,
+                None => runtime.get_or_load().await.map_err(|_| "load")?,
+            };
             if !entry.needs_response_context || !matches!(*self.state.lock(), BindingState::Borrowed) {
                 return Ok(None);
             }

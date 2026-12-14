@@ -447,3 +447,32 @@ async fn http_plugin_decode_failure_has_an_indexed_validation_error() {
         .iter()
         .any(|error| error.contains("requestPlugins[0]")));
 }
+
+#[tokio::test]
+async fn wasm_artifact_preflight_checks_the_descriptor_before_write() {
+    let (state, _tmp) = make_state().await;
+    let digest = "a".repeat(64);
+    for (url, sha, expected) in [
+        ("https://example.org/module", digest.as_str(), true),
+        ("https://example.org/module", "bad", false),
+        ("file:///module", digest.as_str(), false),
+    ] {
+        let raw = serde_json::json!({
+            "apiVersion":"edgion.io/v1","kind":"EdgionConfigData",
+            "metadata":{"name":"module","namespace":"default"},
+            "spec":{"data":{"type":"WasmArtifact","config":{"url":url,"sha256":sha}}}
+        });
+        let verdict = validate_kind(
+            State(state.clone()),
+            Path("EdgionConfigData".into()),
+            Bytes::from(raw.to_string()),
+        )
+        .await
+        .unwrap()
+        .0
+        .data
+        .unwrap();
+        assert_eq!(verdict.validation_errors.is_empty(), expected);
+        assert_eq!(verdict.ok, expected);
+    }
+}

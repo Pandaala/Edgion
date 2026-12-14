@@ -10,13 +10,13 @@ const GUEST: &str = r#"(module
 
 #[test]
 fn response_only_without_upstream_response_finishes_without_a_guest() {
-    let binding = WasmRequestBinding::pending(Arc::new(()));
+    let binding = WasmRequestBinding::pending_with(Arc::new(()), None);
     assert!(binding.take().is_none());
     assert!(binding.finish());
     assert!(binding.finish());
     assert!(binding.borrow(true).is_none());
 
-    let cancelled = WasmRequestBinding::pending(Arc::new(()));
+    let cancelled = WasmRequestBinding::pending_with(Arc::new(()), None);
     let activation = cancelled.borrow(true).unwrap();
     drop(activation);
     assert!(cancelled.borrow(true).is_none());

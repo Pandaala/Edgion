@@ -52,6 +52,46 @@ impl EdgionConfigDataHandler {
     }
 }
 
+fn resolve_artifact(ed: &mut EdgionConfigData, ctx: &HandlerContext) {
+    use super::super::credential::{
+        ca_refs::resolve_tls_tokens,
+        pipeline::{fetch_bound_secret, BoundFetchOutcome},
+    };
+    let owner = EdgionConfigDataHandler::resource_ref(ed);
+    ctx.secret_ref_manager().clear_value_refs(&owner);
+    let ConfigEntry::WasmArtifact(a) = &mut ed.spec.data else {
+        return;
+    };
+    let Some(fetch) = a.fetch.as_mut() else { return };
+    fetch.resolved_auth_header = None;
+    if let Some(tls) = fetch.tls.as_mut() {
+        tls.resolved_ca_certificates = None;
+        tls.resolved_client_certificate = None;
+    }
+    let key = fetch.auth_header_secret_ref.as_ref().map(|r| r.key.clone());
+    let Some(fields) = edgion_resources::refs::artifact::ArtifactFields::new(ed) else {
+        return;
+    };
+    let auth = fields.auth().and_then(|token| {
+        let BoundFetchOutcome::Ok(secret) = fetch_bound_secret(ctx, &owner, token) else {
+            return None;
+        };
+        super::plugins::resolve_credential::read_secret_utf8(&secret.secret, &[key.as_deref()?])
+            .filter(|v| v.bytes().all(|b| (32..=126).contains(&b)))
+            .map(str::to_owned)
+    });
+    let material = resolve_tls_tokens(ctx, &owner, fields.ca(), fields.client());
+    if let ConfigEntry::WasmArtifact(a) = &mut ed.spec.data {
+        if let Some(fetch) = a.fetch.as_mut() {
+            fetch.resolved_auth_header = auth;
+            if let Some(tls) = fetch.tls.as_mut() {
+                tls.resolved_ca_certificates = material.ca_certificates;
+                tls.resolved_client_certificate = material.client_certificate;
+            }
+        }
+    }
+}
+
 fn register_policy_refs(ed: &EdgionConfigData, ctx: &HandlerContext) {
     let owner = EdgionConfigDataHandler::resource_ref(ed);
     ctx.runtime()
@@ -194,8 +234,9 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
         ed.validate_pre_parse()
     }
 
-    async fn parse(&self, ed: EdgionConfigData, ctx: &HandlerContext) -> ProcessResult<EdgionConfigData> {
+    async fn parse(&self, mut ed: EdgionConfigData, ctx: &HandlerContext) -> ProcessResult<EdgionConfigData> {
         register_policy_refs(&ed, ctx);
+        resolve_artifact(&mut ed, ctx);
         let key = EdgionConfigDataStore::make_key(
             ed.metadata.namespace.as_deref(),
             ed.metadata.name.as_deref().unwrap_or(""),
@@ -215,6 +256,7 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
             ed.metadata.namespace.as_deref(),
             ed.metadata.name.as_deref().unwrap_or(""),
         );
+        ctx.secret_ref_manager().clear_value_refs(&Self::resource_ref(ed));
         let previous = ctx.runtime().edgion_config_data_store.remove(&key);
         notify_trusted_list_change(previous.as_ref(), None, &self.class_ownership, ctx).await;
 
@@ -253,6 +295,26 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
 
         let mut required_errors = Vec::new();
         let mut optional_errors = Vec::new();
+        if let ConfigEntry::WasmArtifact(a) = &ed.spec.data {
+            if let Some(fetch) = &a.fetch {
+                if fetch.auth_header_secret_ref.is_some() && fetch.resolved_auth_header.is_none() {
+                    required_errors.push("Artifact authorization Secret is unavailable".into());
+                }
+                if let Some(tls) = fetch.tls.as_ref().filter(|t| t.enabled) {
+                    if tls.outbound.client_certificate_ref.is_some() != tls.resolved_client_certificate.is_some()
+                        || tls
+                            .outbound
+                            .validation
+                            .as_ref()
+                            .and_then(|v| v.ca_certificate_refs.as_ref())
+                            .map_or(0, Vec::len)
+                            != tls.resolved_ca_certificates.as_ref().map_or(0, Vec::len)
+                    {
+                        required_errors.push("Artifact TLS material is unavailable".into());
+                    }
+                }
+            }
+        }
         if let ConfigEntry::WafPolicy(policy) = &ed.spec.data {
             if policy.validate_shape().is_ok() {
                 match WafPolicyReferences::from_policy(ed) {

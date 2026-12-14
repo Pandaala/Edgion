@@ -162,7 +162,8 @@ config:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `source.file` | String | — | Local filesystem path to a `.wasm` file. Relative paths resolve against the gateway work directory. Exactly one of `source.file` / `source.inline` / `source.url` / `source.oci` must be set. |
+| `artifactRefs` | Array | — | Ordered references to WasmArtifact resources. Mutually exclusive with source and sha256. |
+| `source.file` | String | — | Local filesystem path to a `.wasm` file. Relative paths resolve against the gateway work directory. When using a local source, exactly one of `source.file` / `source.inline` / `source.url` / `source.oci` must be set. |
 | `source.inline` | String (base64) | — | Wasm bytecode carried inline in the resource, base64-encoded. **Dev/test convenience only** — decoded size is capped at 1MiB (hard validation error above), and above 512KiB the gateway logs a WARN at load time. See [Choosing a source form](#choosing-a-source-form). |
 | `source.url` | String | — | An `http://` or `https://` URL the gateway fetches the bytecode from. **Requires `sha256`.** Connection behavior is tunable via `source.fetch`. |
 | `source.fetch` | Object | — | Optional fetch hardening for `url` sources (invalid with `file`/`inline`/`oci`): TLS, auth, timeout, retry. See below. |
@@ -204,6 +205,52 @@ selectors, unknown fields, a bare legacy string, non-canonical Standard padded
 base64, or a decoded value above 64KiB is rejected. Absence differs from an
 explicit empty value. Different forms that produce the same bytes give the
 guest equivalent configuration, but separate plugin entries retain independent runtimes.
+
+## Roll out versioned HTTP artifacts
+
+Upgrade both Controller and Gateway before using this form. Build the Gateway with Wasm support. Use either one plugin-local `source` or an ordered `artifactRefs` list of one to four distinct ConfigData names. An omitted namespace means the plugin's namespace. Keep the digest and optional `fetch` on the artifact. Keep guest settings, hooks, callout permissions and failure policy on the plugin.
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  namespace: apps
+  name: auth-v2
+spec:
+  visibility: Namespace
+  data:
+    type: WasmArtifact
+    config:
+      url: https://artifacts.example.com/wasm/auth-v2.wasm
+      sha256: "3b9ab01e317198d9a4db07491a98cfbf3a28c39adf178089323fedd5809846ac"
+---
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  namespace: apps
+  name: auth
+spec:
+  requestPlugins:
+    - type: Wasm
+      config:
+        artifactRefs:
+          - name: auth-v2
+          - name: auth-v1
+        pluginConfig:
+          json:
+            audience: orders-api
+        failOpen: false
+```
+
+Replace the example SHA-256 with the 64 hex digits for your file. This example assumes `auth-v1` exists. Use an absolute HTTP(S) URL without userinfo or a fragment. Authorization and TLS settings require HTTPS. The artifact's `fetch` accepts the same fields as `source.fetch`. Its Secret and CA references resolve relative to the artifact. Restrict write access to these resources as you would access to executable code. Prefer namespace visibility and a named ReferenceGrant for foreign consumers. Cluster visibility permits every namespace to use the module. Omit `spec.active`.
+
+1. Create the new version under a distinct name. Each Gateway prewarms it even with no consumers. Check for `Ready` on each serving Gateway through the bearer-authenticated `GET /api/v1/wasm/status?kind=artifact&namespace=apps&name=auth-v2`.
+2. Publish both references as shown. Check `GET /api/v1/wasm/status?kind=plugin&namespace=apps&name=auth` on each Gateway. Inspect `views[].index`, ordered `references` and `selected` in each policy view. Artifact readiness covers compilation. Selection additionally requires successful private guest initialization. A first migration from a local source has no automatic fallback to the old source.
+3. Once the new version serves everywhere, remove the old reference. Delete the old ConfigData when no consumers need it for rollback. This leaves the remote file intact. To roll back earlier, reverse the preference order.
+
+Status is local to one process. A missing, disabled, unauthorized or unready candidate is skipped. Without an eligible candidate the usual `failOpen` policy applies (default HTTP 500). Selection is pinned through cleanup, including response-only entries. A trap or VM capacity failure after selection cannot replay the exchange on another version. Same-name replacement immediately withdraws the old version for new traffic.
+
+The restart-only `gateway.wasm_limits.max_artifacts` defaults to 32 (1–256). Allow room for overlap. Each admitted download, resident artifact or still-pinned retired artifact occupies a slot. Each download is capped at 64 MiB. Capacity, transport and 5xx failures retry in the background after 30 seconds. Fix the input for 4xx, digest, compilation or guest configuration failures.
 
 ## Choosing a source form
 

@@ -121,6 +121,7 @@ const IGNORE_PATHS: &[&str] = &[
     "gateway.wasm_admission.limits.guest_memory_bytes",
     "gateway.wasm_admission.limits.max_instances",
     "gateway.wasm_admission.limits.max_preparations",
+    "gateway.wasm_admission.limits.max_artifacts",
     "gateway.wasm_admission.limits.max_instance_memory_bytes",
     "gateway.wasm_admission.limits.max_instance_table_elements",
     "gateway.wasm_admission.limits.max_idle_instances",
@@ -1675,6 +1676,7 @@ mod walk_tests {
             "guest_bytes",
             "instances",
             "preparations",
+            "artifacts",
             "idle_instances",
             "idle_guest_bytes",
         ] {

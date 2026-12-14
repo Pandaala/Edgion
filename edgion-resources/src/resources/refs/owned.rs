@@ -41,6 +41,7 @@ pub(super) enum TopologyLoan<'a> {
     BackendTls(&'a OwnerSnapshot),
     HealthTls(&'a OwnerSnapshot),
     EdgionTls(&'a OwnerSnapshot),
+    Artifact(&'a OwnerSnapshot),
     Acme(&'a OwnerSnapshot),
 }
 impl<'a> TopologyLoan<'a> {
@@ -56,6 +57,7 @@ impl<'a> TopologyLoan<'a> {
             | Self::BackendTls(owner)
             | Self::HealthTls(owner)
             | Self::EdgionTls(owner)
+            | Self::Artifact(owner)
             | Self::Acme(owner) => owner,
         }
     }
@@ -73,6 +75,7 @@ impl<'a> TopologyLoan<'a> {
             | Self::BackendTls(_)
             | Self::HealthTls(_)
             | Self::EdgionTls(_)
+            | Self::Artifact(_)
             | Self::Acme(_) => Err(ReferenceError::UnsupportedTarget),
         }
     }
@@ -485,6 +488,9 @@ pub(super) enum FieldSlot {
     BackendCredential {
         index: usize,
     },
+    ArtifactAuth,
+    ArtifactCa(usize),
+    ArtifactClient,
     EgcTls {
         ca: Option<usize>,
     },
@@ -576,6 +582,9 @@ impl FieldSlot {
             | Self::Condition { .. }
             | Self::PluginTemplate { .. }
             | Self::LinkSysTemplate { .. }
+            | Self::ArtifactAuth
+            | Self::ArtifactCa(_)
+            | Self::ArtifactClient
             | Self::EgcTls { .. } => false,
         }
     }

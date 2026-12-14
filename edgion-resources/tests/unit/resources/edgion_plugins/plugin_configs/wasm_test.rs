@@ -563,3 +563,93 @@ fn explicit_response_hooks_validate() {
     }))
     .is_err());
 }
+
+#[test]
+fn artifact_reference_transport_is_exclusive_ordered_and_owner_relative() {
+    use serde_json::json;
+    let refs = json!([{"name":"b"},{"name":"a","namespace":"other"}]);
+    let config: WasmConfig = serde_json::from_value(json!({"artifactRefs":refs})).unwrap();
+    config.validate().unwrap();
+    assert_eq!(config.artifact_keys("apps").unwrap(), ["apps/b", "other/a"]);
+    let wire = serde_json::to_value(&config).unwrap();
+    assert!(wire.get("source").is_none());
+    assert_eq!(wire["artifactRefs"], refs);
+    assert!(serde_json::to_value(file_config())
+        .unwrap()
+        .get("artifactRefs")
+        .is_none());
+    for bad in [
+        json!({"artifactRefs":[]}),
+        json!({"artifactRefs":[{"name":"a"},{"namespace":"apps","name":"a"}]}),
+        json!({"artifactRefs":[{"name":"a","namespace":""}]}),
+        json!({"artifactRefs":[{"name":"a/b"}]}),
+        json!({"artifactRefs":[{"name":"a","refDenied":null}]}),
+        json!({"artifactRefs":[{"name":"a"},{"name":"b"},{"name":"c"},{"name":"d"},{"name":"e"}]}),
+        json!({"artifactRefs":refs,"sha256":"0".repeat(64)}),
+        json!({"artifactRefs":refs,"source":{}}),
+        json!({"artifactRefs":refs,"source":{"file":"demo"}}),
+    ] {
+        if let Ok(c) = serde_json::from_value::<WasmConfig>(bad.clone()) {
+            assert!(c.validate().is_err() || c.artifact_keys("apps").is_err(), "{bad}");
+        }
+    }
+}
+
+#[test]
+fn wasm_artifact_invalidity_and_redaction_survive_transport() {
+    use serde_json::json;
+    let resource = |config: Value| {
+        serde_json::from_value::<crate::EdgionConfigData>(json!({
+            "metadata":{"namespace":"apps","name":"demo"},"spec":{"data":{"type":"WasmArtifact","config":config}}
+        }))
+        .unwrap()
+    };
+    let sha = "A".repeat(64);
+    let valid = resource(json!({"url":"HTTPS://host/private?signature=hidden","sha256":sha,
+        "fetch":{"authHeaderSecretRef":{"name":"token"},"resolvedAuthHeader":"Bearer sensitive"}}));
+    assert_eq!(valid.validate_pre_parse(), Vec::<String>::new());
+    assert!(serde_json::to_string(&valid).unwrap().contains("Bearer sensitive"));
+    {
+        let _guard = crate::redact::AdminRedactGuard::new();
+        let admin = serde_json::to_string(&valid).unwrap();
+        assert!(!admin.contains("sensitive") && !admin.contains("private"));
+        assert!(!format!("{valid:?}").contains("hidden"));
+    }
+    for config in [
+        json!({}),
+        json!({"url":"http://host","sha256":"not-a-digest"}),
+        json!({"url":"http://host","sha256":sha,"unknown":true}),
+        json!({"url":"http://host","sha256":sha,"fetch":{"authHeaderSecretRef":{"name":"auth"}}}),
+        json!({"url":"http://host","sha256":sha,"fetch":{"tls":{"enabled":true}}}),
+        json!({"url":"https://user@host","sha256":sha}),
+        json!({"url":"https://host/#a","sha256":sha}),
+        json!({"url":"https:///no-authority","sha256":sha}),
+        json!({"url":"file:///tmp/demo","sha256":sha}),
+    ] {
+        let invalid = resource(config.clone());
+        assert!(!invalid.validate_pre_parse().is_empty(), "{config}");
+        let synced: crate::EdgionConfigData = serde_json::from_value(serde_json::to_value(invalid).unwrap()).unwrap();
+        assert!(!synced.validate_pre_parse().is_empty(), "{config}");
+    }
+}
+
+#[test]
+fn wasm_missing_or_mixed_selectors_preserve_invalid_entry_even_when_disabled() {
+    use crate::EdgionPlugins;
+    use serde_json::json;
+    for enable in [true, false] {
+        for config in [
+            json!({}),
+            json!({"source":{"file":"example.wasm"},"artifactRefs":[{"name":"a"}]}),
+        ] {
+            let plugins: EdgionPlugins = serde_json::from_value(json!({
+                "metadata":{"name":"example","namespace":"default"},
+                "spec":{"requestPlugins":[{"type":"Wasm","enable":enable,"config":config}]}
+            }))
+            .unwrap();
+            assert!(plugins.has_undecodable_plugin_config());
+            let synced: EdgionPlugins = serde_json::from_value(serde_json::to_value(plugins).unwrap()).unwrap();
+            assert!(synced.has_undecodable_plugin_config());
+        }
+    }
+}

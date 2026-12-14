@@ -24,9 +24,22 @@ pub(crate) fn resolve_bound_tls(
     owner: &ResourceRef,
     references: edgion_resources::resources::refs::plugin_fields::TlsReferences<'_>,
 ) -> BoundTlsMaterial {
+    resolve_tls_tokens(
+        ctx,
+        owner,
+        references.ca_certificates(),
+        references.client_certificate(),
+    )
+}
+pub(crate) fn resolve_tls_tokens<'a>(
+    ctx: &HandlerContext,
+    owner: &ResourceRef,
+    ca: impl Iterator<Item = edgion_resources::refs::ReferenceToken<'a>>,
+    client: Option<edgion_resources::refs::ReferenceToken<'a>>,
+) -> BoundTlsMaterial {
     use super::pipeline::{fetch_bound_configmap, fetch_bound_secret, BoundFetchOutcome};
     let mut ca_certificates = Vec::new();
-    for token in references.ca_certificates() {
+    for token in ca {
         let Ok(reference) = token.validated() else { continue };
         match reference.target().group_kind().kind() {
             "Secret" => {
@@ -44,13 +57,10 @@ pub(crate) fn resolve_bound_tls(
             _ => {}
         }
     }
-    let client_certificate =
-        references
-            .client_certificate()
-            .and_then(|token| match fetch_bound_secret(ctx, owner, token) {
-                BoundFetchOutcome::Ok(authorized) => Some(authorized.secret),
-                BoundFetchOutcome::Pending(_) | BoundFetchOutcome::Invalid(_) => None,
-            });
+    let client_certificate = client.and_then(|token| match fetch_bound_secret(ctx, owner, token) {
+        BoundFetchOutcome::Ok(authorized) => Some(authorized.secret),
+        BoundFetchOutcome::Pending(_) | BoundFetchOutcome::Invalid(_) => None,
+    });
     BoundTlsMaterial {
         ca_certificates: (!ca_certificates.is_empty()).then_some(ca_certificates),
         client_certificate,
