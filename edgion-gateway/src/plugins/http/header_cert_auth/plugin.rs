@@ -418,6 +418,9 @@ impl RequestFilter for HeaderCertAuth {
     }
 
     async fn run_request(&self, session: &mut dyn PluginSession, plugin_log: &mut PluginLog) -> PluginRunningResult {
+        if self.config.require_backend_mtls && session.require_backend_mtls().is_err() {
+            return self.header_failure(session, plugin_log).await;
+        }
         let credential = self.authenticate(session);
         let name = &self.config.certificate_header_name;
         if self.clear_identity_headers(session).is_err() || session.remove_request_header(name).is_err() {

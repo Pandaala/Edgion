@@ -77,6 +77,7 @@ fn make_certificates() -> Result<Certificates> {
 enum HeaderSuite {
     Absent,
     Connection(&'static str),
+    BackendMtls,
     Trusted,
     Revoked,
     Anonymous,
@@ -105,6 +106,7 @@ impl TestSuite for HeaderSuite {
                     let started = Instant::now();
                     let result = match phase {
                         Self::Connection(name) => probe_outputs(&ctx, name).await,
+                        Self::BackendMtls => probe_backend_mtls(&ctx).await,
                         Self::Absent => assert_absent(&ctx).await,
                         _ => probe_trust(&ctx, phase).await,
                     };
@@ -150,6 +152,19 @@ async fn client(ctx: &TestContext, identity: Option<&[u8]>) -> Result<reqwest::C
         builder = builder.identity(reqwest::Identity::from_pem(pem)?);
     }
     Ok(builder.build()?)
+}
+
+async fn probe_backend_mtls(ctx: &TestContext) -> Result<()> {
+    let certs = certificates()?;
+    for identity in [Some(certs.with_san.as_slice()), None] {
+        let response = client(ctx, identity)
+            .await?
+            .get(format!("https://{HOST}:{}/echo", ctx.https_port))
+            .send()
+            .await?;
+        ensure!(response.status().as_u16() == 502, "plaintext backend was not denied");
+    }
+    Ok(())
 }
 
 async fn probe_outputs(ctx: &TestContext, destination: &str) -> Result<()> {
@@ -322,7 +337,7 @@ async fn apply(ctx: &ScenarioCtx, resource: &Value) -> Result<()> {
     .await
 }
 
-async fn set_projection(ctx: &ScenarioCtx, destination: &str) -> Result<()> {
+async fn set_projection(ctx: &ScenarioCtx, destination: &str, require_backend_mtls: bool) -> Result<()> {
     let policy = if destination == "x-san-b" {
         "SanitizeSet"
     } else {
@@ -334,6 +349,7 @@ async fn set_projection(ctx: &ScenarioCtx, destination: &str) -> Result<()> {
         "spec":{"requestPlugins":[{"type":"HeaderCertAuth","config":{
             "mode":"Connection", "skipConsumerLookup":true, "allowAnonymous":true,
             "forwardPolicy":policy,
+            "requireBackendMtls":require_backend_mtls,
             "upstreamHeaders":{"dnHeader":"x-cert-dn","sanHeader":destination,"fingerprintHeader":"x-cert-fingerprint"}
         }}]}
     })).await
@@ -389,7 +405,7 @@ async fn setup(ctx: &ScenarioCtx) -> Result<()> {
         }),
     )
     .await?;
-    set_projection(ctx, "x-san-a").await?;
+    set_projection(ctx, "x-san-a", false).await?;
     apply(ctx, &json!({
         "apiVersion":"gateway.networking.k8s.io/v1", "kind":"HTTPRoute",
         "metadata":{"name":NAME,"namespace":NAMESPACE},
@@ -443,6 +459,10 @@ static PHASES: &[PhaseSuite] = &[
         factory: updated,
     },
     PhaseSuite {
+        name: "backend-mtls",
+        factory: || Box::new(HeaderSuite::BackendMtls),
+    },
+    PhaseSuite {
         name: "trusted",
         factory: || Box::new(HeaderSuite::Trusted),
     },
@@ -462,9 +482,14 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             cleanup(&ctx).await?;
             setup(&ctx).await?;
             ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
-            set_projection(&ctx, "x-san-b").await?;
+            set_projection(&ctx, "x-san-b", false).await?;
             ctx.wait_phase(SCENARIO, "updated", Duration::from_secs(20)).await?;
-            set_projection(&ctx, "x-san-a").await?;
+            set_projection(&ctx, "x-san-b", true).await?;
+            ctx.wait_phase(SCENARIO, "backend-mtls", Duration::from_secs(20))
+                .await?;
+            set_projection(&ctx, "x-san-b", false).await?;
+            ctx.wait_phase(SCENARIO, "updated", Duration::from_secs(20)).await?;
+            set_projection(&ctx, "x-san-a", false).await?;
             ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
             set_peer_trust(&ctx, true).await?;
             set_header_auth(&ctx, false).await?;

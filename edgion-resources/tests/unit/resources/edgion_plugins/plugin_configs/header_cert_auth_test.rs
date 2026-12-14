@@ -7,6 +7,22 @@ fn test_default_config() {
     assert_eq!(cfg.certificate_header_name, "X-Client-Cert");
     assert_eq!(cfg.error_status, 401);
     assert_eq!(cfg.forward_policy, CertForwardPolicy::Sanitize);
+    assert!(!cfg.require_backend_mtls);
+}
+
+#[test]
+fn backend_mtls_is_opt_in_and_survives_sync() {
+    let mut input = serde_json::json!({"mode":"Connection"});
+    let parse = |v| serde_json::from_value::<HeaderCertAuthConfig>(v);
+    assert!(!parse(input.clone()).unwrap().require_backend_mtls);
+    input["requireBackendMtls"] = true.into();
+    let cfg = parse(input.clone()).unwrap();
+    assert!(cfg.detect_validation_error().is_none());
+    let wire = serde_json::to_value(cfg).unwrap();
+    assert_eq!(wire["requireBackendMtls"], true);
+    assert!(parse(wire).unwrap().require_backend_mtls);
+    input["requireBackendMtls"] = "true".into();
+    assert!(parse(input).is_err());
 }
 
 #[test]

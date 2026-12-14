@@ -152,6 +152,7 @@ async fn certificate_projection_replaces_duplicates_and_clears_missing_or_unsafe
             mode: CertSourceMode::Connection,
             skip_consumer_lookup: true,
             allow_anonymous: true,
+            require_backend_mtls: matches!(state, "present" | "anonymous"),
             ..Default::default()
         };
         config.upstream_headers.san_header = "X-Authenticated-San".into();
@@ -186,6 +187,7 @@ async fn certificate_projection_replaces_duplicates_and_clears_missing_or_unsafe
             )
             .await;
         assert_eq!(result, PluginRunningResult::GoodNext);
+        assert_eq!(ctx.backend_mtls_required(), config.require_backend_mtls);
         assert_header_values(
             &session,
             "x-authenticated-san",

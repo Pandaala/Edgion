@@ -315,14 +315,19 @@ impl TestSuite for BackendTlsTestSuite {
     }
 
     fn test_cases(&self) -> Vec<TestCase> {
-        vec![
+        let mut cases = vec![
             Self::test_backend_tls_health(),
             Self::test_backend_tls_echo(),
             Self::test_backend_tls_headers(),
             Self::test_backend_mtls_echo(),
             Self::test_backend_mtls_without_client_cert_fails(),
             super::pool_isolation::test_case(),
-        ]
+        ];
+        // The local fixture shares one process-wide counter across all listeners.
+        if std::env::var("EDGION_TEST_K8S_MODE").as_deref() != Ok("true") {
+            cases.push(super::header_cert::test_case());
+        }
+        cases
     }
 }
 

@@ -42,7 +42,14 @@ The BackendTLSPolicy lookup happens inside `pg_upstream_peer.rs`, where the rout
 When BackendTLSPolicy requires mTLS, the Gateway must:
 
 1. Verify the backend's server certificate.
-2. Present its own client certificate to the backend.
+2. Supply its own client certificate when requested by the backend.
+
+HeaderCertAuth can require this configuration per request with
+`requireBackendMtls`. The final HTTP/gRPC peer must enable TLS, certificate
+and hostname verification, have nonempty SNI and carry a loaded client identity.
+This check runs before dialing or pool reuse on every attempt. The backend
+must require and validate client certificates. See the
+[request and mirror guard](../../../04-review/header-cert-auth/regression-guards/certificate-identity-header-projection.md#backend-client-identity).
 
 ### Verify callback setup
 

@@ -69,6 +69,7 @@ spec:
 | `certificateHeaderFormat` | Enum | ❌ | `base64Encoded` | 证书编码格式：`base64Encoded`（不含分隔行的 base64 PEM 正文）/ `urlEncoded`（URL 编码的完整 PEM） |
 | `trustedIpRefs` | Array | ✅* | `[]` | 可信 TLS 终止代理的 IpList 引用，仅限 Header 模式 |
 | `forwardPolicy` | Enum | ❌ | `Sanitize` | 清理或转发证书的策略，见下表 |
+| `requireBackendMtls` | Boolean | ❌ | `false` | 要求每次选中的后端连接使用 TLS，且网关已加载用于该连接的客户端证书和私钥 |
 | `caSecretRefs` | Array | ✅* | `[]` | 用于验证客户端证书的 CA Secret 引用。所引用 Secret 中的所有证书都作为信任锚加载；若叶证书由中间 CA 签发，请同时包含中间 CA。Connection 模式不需要 |
 | `skipConsumerLookup` | Boolean | ❌ | `false` | 是否跳过消费者映射，直接透传证书 DN/SAN |
 | `consumerBy` | Enum | ❌ | `sanOrCn` | 消费者身份提取方式：`sanOrCn`（首个 SAN，缺失时回退到 CN）/ `cn`（仅 CN）/ `fingerprint`（证书 SHA-256 指纹） |
@@ -136,6 +137,26 @@ requestPlugins:
       allowAnonymous: true
 ```
 
+### 场景 4：要求网关为后端连接配置 mTLS
+
+先为目标 Service 配置 `BackendTLSPolicy`，并通过 `Gateway.spec.tls.backend.clientCertificateRef` 引用网关的客户端证书和私钥。仅配置证书或打开此开关都不会自动启用后端 TLS。
+
+```yaml
+requestPlugins:
+  - type: HeaderCertAuth
+    config:
+      mode: Connection
+      requireBackendMtls: true
+```
+
+此开关适用于 `Header` 和 `Connection` 两种模式。插件执行后，即使允许匿名访问，网关也会在每次连接或复用连接前检查所选后端，重试时重新检查。如果选中明文连接，或 TLS 连接缺少网关的客户端证书或私钥，网关会在本地拒绝请求，不向该后端发送请求。
+
+普通 HTTP 请求会收到 HTTP 502。原生 gRPC 和 gRPC-Web 请求会收到 HTTP 200，错误状态为 `grpc-status: 13`（`INTERNAL`）。排查时，原生 gRPC 请查看仅含尾部元数据的响应（Trailers-Only），gRPC-Web 请查看响应体末尾的 trailer 帧。
+
+**后端必须要求并验证网关的客户端证书。** 网关只能检查自身的连接配置，无法据此确认后端是否接受了网关身份。
+
+`RequestMirror` 使用独立的客户端。只要全局、Gateway、路由、委托路由或任一候选后端的插件链中有启用了此开关的有效 HeaderCertAuth 插件，网关就会跳过镜像，无论镜像排在认证之前还是之后。即使插件条件未命中或最终选中了其他后端，也会跳过镜像。主请求仅在该插件实际执行后才受此开关约束。
+
 ---
 
 ## 行为细节
@@ -172,7 +193,9 @@ DN/SAN 和指纹值（例如包含控制字符）会被省略，不会保留客�
 认证失败仍采用原有的拒绝或匿名策略。禁用或条件跳过的插件不执行清理；未启用的输出名
 以及无关请求头不属于保留名称。
 
-证书头不能与启用的身份输出头或匿名标记同名。主请求每次向后端发送前都会复查证书头，后续改写造成冲突时会在本地拒绝请求。请将认证放在镜像之前。认证后执行的镜像不会复制该证书头的值。镜像客户端仍可能添加 `Accept: */*` 等默认值。先前已发送的镜像无法撤回。
+证书头不能与启用的身份输出头或匿名标记同名。主请求每次向后端发送前都会复查证书头，后续改写造成冲突时会在本地拒绝请求。
+
+当 `requireBackendMtls` 关闭时，请将认证放在镜像之前。认证后执行的镜像不会复制该证书头的值。镜像客户端仍可能添加 `Accept: */*` 等默认值。先前已发送的镜像无法撤回。
 
 使用 EdgionTls 的 Connection 模式需要在 EdgionTls 上设置
 `edgion.io/expose-client-cert: "true"`。通过 Gateway 的 `spec.tls.frontend.default` 或

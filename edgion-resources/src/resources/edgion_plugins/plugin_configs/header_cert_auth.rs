@@ -98,6 +98,10 @@ pub struct HeaderCertAuthConfig {
     #[serde(default)]
     pub forward_policy: CertForwardPolicy,
 
+    /// Require verified TLS and a configured client identity on every upstream attempt.
+    #[serde(default)]
+    pub require_backend_mtls: bool,
+
     // === Header mode CA verification ===
     /// CA Secret references for Header mode certificate verification.
     ///
@@ -231,6 +235,7 @@ impl Default for HeaderCertAuthConfig {
             certificate_header_format: CertHeaderFormat::Base64Encoded,
             trusted: IpReferenceSet::default(),
             forward_policy: CertForwardPolicy::Sanitize,
+            require_backend_mtls: false,
             ca_secret_refs: Vec::new(),
             skip_consumer_lookup: false,
             consumer_by: ConsumerBy::SanOrCn,

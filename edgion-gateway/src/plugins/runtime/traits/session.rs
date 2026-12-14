@@ -484,6 +484,11 @@ pub trait PluginSession: Send + Sync {
         None
     }
 
+    /// Irreversibly require a TLS peer with a client identity for this request.
+    fn require_backend_mtls(&mut self) -> PluginSessionResult<()> {
+        Err("backend mTLS enforcement unavailable".into())
+    }
+
     /// Pin the certificate forwarding decision for subsequent upstream attempts.
     fn seal_certificate_header(&mut self, _name: &str) -> PluginSessionResult<()> {
         Err("certificate header sealing unavailable".into())

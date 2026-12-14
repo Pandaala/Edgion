@@ -1864,6 +1864,7 @@ async fn test_parse_resolves_header_cert_auth_ca_secrets_and_registers_refs() {
     ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::HeaderCertAuth(
         HeaderCertAuthConfig {
             mode: CertSourceMode::Header,
+            require_backend_mtls: true,
             trusted: serde_json::from_value(serde_json::json!({"ipRefs":[{"name":"proxies"}]})).unwrap(),
             ca_secret_refs: vec![SecretObjectReference {
                 group: None,
@@ -1890,6 +1891,7 @@ async fn test_parse_resolves_header_cert_auth_ca_secrets_and_registers_refs() {
     let EdgionPlugin::HeaderCertAuth(config) = &entry.plugin else {
         panic!("unexpected plugin type")
     };
+    assert!(config.require_backend_mtls);
 
     let resolved = config
         .resolved_ca_secrets

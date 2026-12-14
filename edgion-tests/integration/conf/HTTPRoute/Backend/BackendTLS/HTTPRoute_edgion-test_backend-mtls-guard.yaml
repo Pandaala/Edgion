@@ -1,0 +1,137 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: backend-mtls-guard
+  namespace: edgion-test
+spec:
+  parentRefs:
+    - name: backend-tls-gateway
+  hostnames:
+    - backend-mtls-guard.example.com
+  rules:
+    - matches:
+        - headers:
+            - name: x-guard-case
+              value: missing-identity
+      backendRefs:
+        - name: test-backend-mtls-no-client-cert
+          port: 30052
+          filters:
+            - type: ExtensionRef
+              extensionRef:
+                group: edgion.io
+                kind: EdgionPlugins
+                name: backend-mtls-guard
+    - matches:
+        - headers:
+            - name: x-guard-case
+              value: mirror-before-backend
+      filters:
+        - type: RequestMirror
+          requestMirror:
+            backendRef:
+              name: test-http
+              port: 30001
+      backendRefs:
+        - name: test-backend-mtls
+          port: 30052
+          filters:
+            - type: ExtensionRef
+              extensionRef:
+                group: edgion.io
+                kind: EdgionPlugins
+                name: backend-mtls-guard
+    - matches:
+        - headers:
+            - name: x-guard-case
+              value: plaintext
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: edgion.io
+            kind: EdgionPlugins
+            name: backend-mtls-guard
+      backendRefs:
+        - name: test-http
+          port: 30001
+    - matches:
+        - headers:
+            - name: x-guard-case
+              value: server-only
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: edgion.io
+            kind: EdgionPlugins
+            name: backend-mtls-guard
+      backendRefs:
+        - name: test-backend-tls
+          port: 30051
+    - matches:
+        - headers:
+            - name: x-guard-case
+              value: mirror-first
+      filters:
+        - type: RequestMirror
+          requestMirror:
+            backendRef:
+              name: test-http
+              port: 30001
+        - type: ExtensionRef
+          extensionRef:
+            group: edgion.io
+            kind: EdgionPlugins
+            name: backend-mtls-guard
+      backendRefs:
+        - name: test-backend-mtls
+          port: 30052
+    - matches:
+        - headers:
+            - name: x-guard-case
+              value: mirror-last
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: edgion.io
+            kind: EdgionPlugins
+            name: backend-mtls-guard
+        - type: RequestMirror
+          requestMirror:
+            backendRef:
+              name: test-http
+              port: 30001
+      backendRefs:
+        - name: test-backend-mtls
+          port: 30052
+    - matches:
+        - headers:
+            - name: x-guard-case
+              value: mirror-control
+      filters:
+        - type: RequestMirror
+          requestMirror:
+            backendRef:
+              name: test-http
+              port: 30001
+      backendRefs:
+        - name: test-backend-mtls
+          port: 30052
+    - matches:
+        - headers:
+            - name: x-guard-case
+              value: guarded
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: edgion.io
+            kind: EdgionPlugins
+            name: backend-mtls-guard
+      retry:
+        attempts: 1
+        codes: [503]
+      backendRefs:
+        - name: test-backend-mtls
+          port: 30052
+    - backendRefs:
+        - name: test-http
+          port: 30001

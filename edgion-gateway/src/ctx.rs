@@ -1833,6 +1833,7 @@ struct PluginAuxState {
     pending_response_header_ops: Vec<PendingHeaderOp>,
     deferred_credential_mutations: DeferredCredentialMutations,
     certificate_headers: Vec<(http::HeaderName, Option<http::HeaderValue>)>,
+    require_backend_mtls: bool,
     current_dye_plan: Option<Arc<crate::plugins::runtime::CompiledDyePlan>>,
     dye_handled_request_names: Vec<String>,
     mirror_state: Option<MirrorState>,
@@ -2487,6 +2488,61 @@ impl EdgionHttpContext {
     pub(crate) fn pending_response_header_ops(&self) -> &[PendingHeaderOp] {
         self.plugin_aux()
             .map_or(&[], |state| state.pending_response_header_ops.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn require_backend_mtls(&mut self) {
+        self.ensure_plugin_aux().require_backend_mtls = true;
+    }
+
+    pub(crate) fn backend_mtls_required(&self) -> bool {
+        self.plugin_aux().is_some_and(|aux| aux.require_backend_mtls)
+    }
+
+    /// A detached mirror cannot be recalled. Inspect the request's immutable
+    /// publication before arming it, including not-yet-selected backend filters.
+    pub(crate) fn backend_mtls_blocks_mirror(&self) -> bool {
+        let execution = &self.plugin_execution;
+        let guarded = |runtime: &Arc<PluginRuntime>| runtime.may_require_backend_mtls();
+        let backend_guarded = |runtime: &PluginRuntime| {
+            runtime.may_require_backend_mtls()
+                || runtime.backend_ext_ref_keys().iter().any(|key| {
+                    execution
+                        .publication
+                        .as_ref()
+                        .and_then(|p| p.unique_gateway())
+                        .and_then(|gateway| gateway.scope.http_runtime(key))
+                        .is_some_and(|target| target.may_require_backend_mtls())
+                })
+        };
+        self.backend_mtls_required()
+            || execution
+                .resolved_global_plugins
+                .iter()
+                .chain(&execution.resolved_gateway_plugins)
+                .flat_map(|plugins| plugins.iter())
+                .any(guarded)
+            || execution
+                .resolved_route_ext_refs
+                .iter()
+                .flat_map(|refs| refs.iter().flatten())
+                .any(guarded)
+            || self.delegated.as_ref().is_some_and(|chain| {
+                chain
+                    .ext_refs
+                    .iter()
+                    .flatten()
+                    .flat_map(|refs| refs.iter().flatten())
+                    .any(guarded)
+            })
+            || self
+                .route_unit
+                .as_ref()
+                .is_some_and(|unit| unit.backends.iter().any(|b| backend_guarded(&b.plugin_runtime)))
+            || self
+                .grpc_route_unit
+                .as_ref()
+                .is_some_and(|unit| unit.backends.iter().any(|b| backend_guarded(&b.plugin_runtime)))
     }
 
     #[inline]

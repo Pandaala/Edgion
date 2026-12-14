@@ -34,7 +34,40 @@ their later writers, including for identity outputs. An enabled HeaderCertAuth
 in either generation under the current GatewayClass policy blocks
 [DSL/WAF runtime retention](../../plugin-runtime/intentional-design/edgionplugins-key-scoped-last-known-good.md)
 so a revoked read grant cannot survive an invalid program update.
-The optional backend mTLS guard is deferred and cannot establish inbound trust.
+
+## Backend client identity
+
+The gw-plugin-02 follow-up `header-cert-auth-backend-mtls` implements a
+Gateway-side credential requirement. In either mode, executing an entry with
+`requireBackendMtls: true` latches the requirement in request plugin state,
+including anonymous continuation. The default is false. Controller validation
+cannot predict which peer will serve a request. Preserve the existing
+[policy and identity precedence](../../tls/regression-guards/backend-client-identity-tls-selection.md).
+
+`pg_upstream_peer::enforce_backend_mtls` checks the final peer after authority
+composition on every attempt, before dialing or pooling. Reject plaintext,
+missing client credentials, disabled certificate or hostname verification and
+empty SNI locally with 502. Pingora's BoringSSL connector disables verification
+for empty SNI. The server must request and verify the certificate. Neither a
+configured key nor a successful handshake proves remote acceptance, including
+on resumed sessions (RFC 8446 Appendix E.1.2). Ingress trust remains independent.
+
+The [separate mirror client](../../request-mirror/intentional-design/mirror-uses-separate-http-client-bypasses-lb-tls-policy.md)
+can dispatch first. Before arming a writer, inspect the captured global,
+Gateway, ancestor, leaf and candidate backend runtimes. Skip mirrors even
+for a conditional requirement or an unselected backend. Only actual plugin
+execution constrains the primary peer. Re-evaluate on changes to dispatch,
+runtime publication, TLS connector verification, pooling or peer selection.
+
+Verification on 2026-12-14 passed 11 resource, 2 Controller, 74 Gateway
+and 9 request-state tests, 39 CRD checks and all nine quick checks.
+Local `TLS/BackendTLS` counters confirmed zero protected HTTP deliveries
+for plaintext, server-only and missing-identity selections, suppressed
+mirrors in three orders, and successful mTLS retry and keepalive.
+`HeaderCertHeadersDynamic` verified enable/disable on live traffic.
+Both runs reused freshly built binaries and checked only the required
+127.0.0.1 loopback address on macOS. The shared counter needs one local
+server process. Kubernetes and TLS session resumption were not tested.
 
 ## Identity projection and scope
 

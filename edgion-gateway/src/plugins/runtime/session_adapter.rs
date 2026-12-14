@@ -1775,6 +1775,11 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         meta.exposed_client_leaf.as_ref()?.0.to_der().ok()
     }
 
+    fn require_backend_mtls(&mut self) -> PluginSessionResult<()> {
+        self.ctx.require_backend_mtls();
+        Ok(())
+    }
+
     fn seal_certificate_header(&mut self, name: &str) -> PluginSessionResult<()> {
         let name = http::HeaderName::from_bytes(name.as_bytes())?;
         if !self.ctx.seal_certificate_header(name, &self.inner.req_header().headers) {

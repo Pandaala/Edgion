@@ -245,6 +245,7 @@ pub async fn upstream_peer(
     }
 
     apply_upstream_authority(session, ctx, &mut peer)?;
+    enforce_backend_mtls(ctx, &peer)?;
     ctx.ensure_target_synced(session.req_header_mut()).map_err(|_| {
         if ctx.grpc_transcoding.is_some() {
             crate::plugins::http::grpc_json_transcoder::failure()
@@ -271,6 +272,27 @@ pub async fn upstream_peer(
     }
 
     Ok(peer)
+}
+
+/// Check the final SNI before Pingora can dial or reuse a connection.
+/// The backend owns requesting and validating the supplied client identity.
+fn enforce_backend_mtls(ctx: &mut EdgionHttpContext, peer: &HttpPeer) -> pingora_core::Result<()> {
+    if !ctx.backend_mtls_required()
+        || (peer.is_tls()
+            && !peer.sni.is_empty()
+            && peer.options.verify_cert
+            && peer.options.verify_hostname
+            && peer.client_cert_key.is_some())
+    {
+        return Ok(());
+    }
+    ctx.record_error(EdgionErrorCode::BackendMtlsRequired);
+    if let Some(upstream) = ctx.get_current_upstream_mut() {
+        upstream.status = Some(502);
+    }
+    let mut error = PingoraError::explain(ErrorType::HTTPStatus(502), "backend mTLS required");
+    error.set_retry(false);
+    Err(error)
 }
 
 /// What `upstream_peer` should do about the upstream authority for this request.

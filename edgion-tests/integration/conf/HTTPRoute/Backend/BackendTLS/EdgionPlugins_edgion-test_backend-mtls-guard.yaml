@@ -1,0 +1,13 @@
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: backend-mtls-guard
+  namespace: edgion-test
+spec:
+  requestPlugins:
+    - type: HeaderCertAuth
+      config:
+        mode: Connection
+        skipConsumerLookup: true
+        allowAnonymous: true
+        requireBackendMtls: true

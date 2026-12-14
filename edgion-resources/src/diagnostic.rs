@@ -240,6 +240,9 @@ pub enum EdgionErrorCode {
     /// the gateway must not construct a plaintext peer.
     BackendTlsPolicyInvalid,
 
+    /// The selected peer lacks verified TLS or a required client identity.
+    BackendMtlsRequired,
+
     /// The dynamic `upstreamAuthority` template rendered to an empty label, or
     /// the rendered label failed DNS-label validation. Fail-closed: silently
     /// keeping the static SNI/Host would present the right TLS identity to the
@@ -481,6 +484,7 @@ impl EdgionErrorCode {
             Self::BackendTlsSanValidationFailed => "BackendTlsSanValidationFailed",
             Self::BackendTlsCaInvalid => "BackendTlsCaInvalid",
             Self::BackendTlsPolicyInvalid => "BackendTlsPolicyInvalid",
+            Self::BackendMtlsRequired => "BackendMtlsRequired",
             Self::UpstreamAuthorityRejected => "UpstreamAuthorityRejected",
             Self::PluginTerminateWithoutResponse => "PluginTerminateWithoutResponse",
             Self::CredentialExpired => "CredentialExpired",

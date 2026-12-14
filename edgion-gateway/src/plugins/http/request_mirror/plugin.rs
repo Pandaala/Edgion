@@ -306,6 +306,10 @@ impl RequestFilter for RequestMirrorPlugin {
             return PluginRunningResult::GoodNext;
         };
 
+        if session.ctx().backend_mtls_blocks_mirror() {
+            log.push("mirror skipped backend mTLS");
+            return PluginRunningResult::GoodNext;
+        }
         let (target, base_url) = match self.resolve_target(session.ctx().allow_loopback_upstream) {
             Ok(v) => v,
             Err(_e) => {

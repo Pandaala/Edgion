@@ -69,6 +69,7 @@ spec:
 | `certificateHeaderFormat` | Enum | `base64Encoded` | Certificate encoding. Allowed values: `base64Encoded` (base64 PEM body without delimiters) / `urlEncoded` (URL-encoded full PEM) |
 | `trustedIpRefs` | Array | Required in Header mode | IpList references for trusted TLS terminators. Omit in Connection mode. |
 | `forwardPolicy` | Enum | `Sanitize` | Certificate forwarding policy, described below |
+| `requireBackendMtls` | Boolean | `false` | Require TLS and a loaded Gateway client certificate and private key for every selected backend connection |
 | `caSecretRefs` | Array\<Object\> | **Required** in Header mode | CA Secret references used to verify the client certificate. All certs in the referenced Secrets are loaded as trust anchors; include intermediates if the leaf is signed by one. Connection mode does not require this. |
 | `skipConsumerLookup` | Boolean | `false` | Skip consumer mapping and pass the cert DN/SAN through directly |
 | `consumerBy` | Enum | `sanOrCn` | Consumer identity resolution. Allowed values: `sanOrCn` (first SAN, fall back to CN) / `cn` (CN only) / `fingerprint` (cert SHA-256 fingerprint) |
@@ -134,6 +135,26 @@ requestPlugins:
       allowAnonymous: true
 ```
 
+### Scenario 4: Require Gateway mTLS Credentials for Backend Connections
+
+Configure a `BackendTLSPolicy` for the target Service and reference the Gateway's client certificate and private key through `Gateway.spec.tls.backend.clientCertificateRef`. Neither the certificate reference nor this option enables backend TLS by itself.
+
+```yaml
+requestPlugins:
+  - type: HeaderCertAuth
+    config:
+      mode: Connection
+      requireBackendMtls: true
+```
+
+This option works in both `Header` and `Connection` modes. Once the plugin runs, the Gateway checks the selected backend before opening or reusing a connection, including on retries and for requests allowed through anonymously. If the connection would use plaintext or lacks the Gateway's client certificate or private key, the Gateway rejects the request locally without sending it to the backend.
+
+For ordinary HTTP requests, the Gateway returns HTTP 502. For native gRPC and gRPC-Web, it returns HTTP 200 with `grpc-status: 13` (`INTERNAL`). Check the gRPC status in the native gRPC trailers-only response or in the final trailer frame of the gRPC-Web response body.
+
+**Configure the backend to require and verify the Gateway's client certificate.** The Gateway can check its own connection settings but cannot infer whether the backend accepted its identity.
+
+`RequestMirror` uses a separate client. The Gateway skips mirroring in either plugin order if an enabled HeaderCertAuth entry requires backend mTLS anywhere in the global, Gateway, route, delegated route, or candidate backend plugin chains. This applies even if the entry's conditions do not match or the Gateway selects a different backend. The main request incurs the backend check only when that entry runs.
+
 ---
 
 ## Behavior Details
@@ -174,7 +195,9 @@ masking mode. Authentication failures still use the configured rejection or
 anonymous policy. Disabled or condition-skipped plugins do not perform cleanup, and inactive
 output names and unrelated headers are not reserved.
 
-Keep the certificate name distinct from active identity outputs and the anonymous marker. The Gateway checks the certificate header before each upstream attempt and rejects conflicting later changes locally. Place authentication before mirroring. Subsequent mirrors do not copy the certificate value. The mirror client can still add its own defaults such as `Accept: */*`. Earlier mirrors have already captured their headers.
+Keep the certificate name distinct from active identity outputs and the anonymous marker. The Gateway checks the certificate header before each upstream attempt and rejects conflicting later changes locally.
+
+When `requireBackendMtls` is off, place authentication before mirroring. Subsequent mirrors do not copy the certificate value. The mirror client can still add its own defaults such as `Accept: */*`. Earlier mirrors have already captured their headers.
 
 For Connection mode with EdgionTls, enable `edgion.io/expose-client-cert: "true"` on the
 EdgionTls resource. Gateway mTLS configured through `spec.tls.frontend.default` or

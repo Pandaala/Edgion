@@ -23,6 +23,40 @@ use pingora_load_balancing::Backend;
 use pingora_proxy::Session;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[test]
+fn backend_mtls_checks_each_final_peer_before_reuse() {
+    use pingora_core::tls::{pkey::PKey, x509::X509};
+    use pingora_core::utils::tls::CertKey;
+    let addr = "127.0.0.1:443";
+    let host = "backend.example";
+    let mut ctx = EdgionHttpContext::default();
+    let plain = HttpPeer::new(addr, false, String::new());
+    let tls = HttpPeer::new(addr, true, host.into());
+    super::enforce_backend_mtls(&mut ctx, &plain).unwrap();
+    super::enforce_backend_mtls(&mut ctx, &tls).unwrap();
+    ctx.require_backend_mtls();
+    let cert = rcgen::generate_simple_self_signed(vec![host.into()]).unwrap();
+    let identity = CertKey::new(
+        vec![X509::from_der(cert.cert.der()).unwrap()],
+        PKey::private_key_from_pem(cert.signing_key.serialize_pem().as_bytes()).unwrap(),
+    );
+    let mut peer = HttpPeer::new_mtls(addr, host.into(), Arc::new(identity));
+    super::enforce_backend_mtls(&mut ctx, &peer).unwrap();
+    ctx.try_cnt = 1;
+    for invalid in [&plain, &tls] {
+        let err = super::enforce_backend_mtls(&mut ctx, invalid).unwrap_err();
+        assert_eq!(err.etype(), &ErrorType::HTTPStatus(502));
+    }
+    peer.options.verify_cert = false;
+    assert!(super::enforce_backend_mtls(&mut ctx, &peer).is_err());
+    peer.options.verify_cert = true;
+    peer.options.verify_hostname = false;
+    assert!(super::enforce_backend_mtls(&mut ctx, &peer).is_err());
+    peer.options.verify_hostname = true;
+    peer.sni.clear();
+    assert!(super::enforce_backend_mtls(&mut ctx, &peer).is_err());
+}
 use tokio::io::AsyncWriteExt;
 
 #[tokio::test]

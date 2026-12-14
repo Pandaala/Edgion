@@ -2865,6 +2865,33 @@ async fn managed_template_publication_replaces_missing_material_repairs_and_pres
     }
 }
 
+#[test]
+fn backend_mtls_mirror_preflight_survives_entry_reuse() {
+    for required in [false, true] {
+        let owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
+            "metadata":{"name":"auth","namespace":"apps"},
+            "spec":{"requestPlugins":[{"type":"HeaderCertAuth","config":{
+                "mode":"Connection","requireBackendMtls":required
+            }}]}
+        }))
+        .unwrap();
+        let mut cache = EntryCache::default();
+        for layer in ["global", "gateway", "route"] {
+            let mut runtime = PluginRuntime::new();
+            assert!(runtime.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
+            let mut ctx = EdgionHttpContext::default();
+            let runtime = Arc::new(runtime);
+            match layer {
+                "global" => ctx.install_resolved_global_plugins(Some(Arc::from([runtime]))),
+                "gateway" => ctx.install_resolved_gateway_plugins(Some(Arc::from([runtime]))),
+                _ => ctx.install_resolved_route_ext_refs(vec![Some(runtime)]),
+            }
+            assert_eq!(ctx.backend_mtls_blocks_mirror(), required);
+            assert!(!ctx.backend_mtls_required());
+        }
+    }
+}
+
 #[tokio::test]
 async fn header_ca_owner_preflight_precedes_cache_and_new_generations_recover() {
     use crate::plugins::runtime::traits::session::MockPluginSession;

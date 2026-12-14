@@ -154,6 +154,7 @@ pub struct PluginRuntime {
     /// Effective executable membership, published only by successful typed construction.
     has_ai_conversion_owner: bool,
     has_unary_body_consumer: bool,
+    may_require_backend_mtls: bool,
     rate_limit_local_outcome_slots: usize,
     has_upstream_jump_plugin: bool,
     has_grpc_transcoder: bool,
@@ -349,6 +350,7 @@ impl PluginRuntime {
             ip_unavailable_gate: None,
             extension_checks: Vec::new(),
             has_unary_body_consumer: false,
+            may_require_backend_mtls: false,
             #[cfg(feature = "wasm")]
             deployments: Vec::new(),
             waf_candidate: None,
@@ -531,6 +533,14 @@ impl PluginRuntime {
 
     pub(crate) fn has_grpc_transcoder(&self) -> bool {
         self.has_grpc_transcoder
+    }
+
+    pub(crate) fn may_require_backend_mtls(&self) -> bool {
+        self.may_require_backend_mtls
+    }
+
+    pub(crate) fn backend_ext_ref_keys(&self) -> &[String] {
+        &self.backend_ext_ref_keys
     }
 
     pub(crate) fn has_unary_body_consumer(&self) -> bool {
@@ -1171,6 +1181,11 @@ impl PluginRuntime {
             self.invalid_plugins.record_non_retainable("GrpcJsonTranscoder");
             errors.extend(transcoding_errors);
         }
+        // A mirror can precede conditional execution, including on an entry-cache hit.
+        self.may_require_backend_mtls |= entries.iter().any(|entry| {
+            entry.is_enabled()
+                && matches!(&entry.plugin, EdgionPlugin::HeaderCertAuth(config) if config.require_backend_mtls)
+        });
         self.has_graphql_operation_router |= entries
             .iter()
             .any(|e| e.is_enabled() && matches!(e.plugin, EdgionPlugin::GraphqlOperationRouter(_)));
