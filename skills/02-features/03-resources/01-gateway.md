@@ -182,4 +182,5 @@ Configuration recovery does not rebuild physical services. New ports or changes 
 | `edgion.io/enable-http2` | `"true"\|"false"` | `"true"` | Listener-side HTTP/2: HTTP listener enables h2c, HTTPS listener enables ALPN h2. Does not affect the backend protocol (the backend is determined by Service `appProtocol`). |
 | `edgion.io/http-to-https-redirect` | `"true"\|"false"` | `"false"` | Automatic HTTP→HTTPS redirect |
 | `edgion.io/https-redirect-port` | `port` | `"443"` | HTTPS redirect target port |
-| `edgion.io/edgion-stream-plugins` | `ns/name` | — | Gateway-level StreamPlugins |
+| `edgion.io/edgion-stream-plugins` | `name` | — | Unqualified Gateway-local StreamPlugins only |
+| `edgion.io/edgion-plugins` | comma/space-separated references | — | HTTP plugins in the Gateway namespace, optionally qualified with that namespace |

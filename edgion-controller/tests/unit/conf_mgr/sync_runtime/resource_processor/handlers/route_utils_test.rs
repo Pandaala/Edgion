@@ -1,5 +1,48 @@
 use edgion_resources::resources::http_route::LocalObjectReference;
 
+#[tokio::test]
+async fn stream_annotation_updates_each_parent_even_without_a_generation_change() {
+    use crate::conf_mgr::sync_runtime::resource_processor::{
+        handlers::{TcpRouteHandler, TlsRouteHandler, UdpRouteHandler},
+        HandlerContext, ProcessorHandler,
+    };
+    use edgion_resources::{TCPRoute, TLSRoute, UDPRoute};
+    use serde_json::json;
+
+    let ctx = HandlerContext::new(None, None, Default::default(), 3, 20, Default::default());
+    macro_rules! check {
+        ($route:ty, $handler:ident) => {{
+            let handler = $handler::new("edgion.io/gateway-controller".into());
+            let mut route: $route = serde_json::from_value(json!({
+                "metadata":{"namespace":"apps","name":"route","generation":4},
+                "spec":{"parentRefs":[{"name":"one"},{"name":"two"}],"rules":[{}]}
+            })).unwrap();
+            for (value, valid) in [
+                ("policy", true), ("other/policy", false), ("apps/policy", true),
+                ("apps/a/b", false), (" ", true),
+            ] {
+                route.metadata.annotations = Some(std::collections::BTreeMap::from([(
+                    "edgion.io/edgion-stream-plugins".into(), value.into(),
+                )]));
+                handler.update_status(&mut route, &ctx, &[]);
+                let parents = &route.status.as_ref().unwrap().parents;
+                assert_eq!(parents.len(), 2);
+                for parent in parents {
+                    let mut refs = parent.conditions.iter().filter(|c| c.type_ == "ResolvedRefs");
+                    let condition = refs.next().unwrap();
+                    assert!(refs.next().is_none());
+                    assert_eq!(condition.observed_generation, Some(4));
+                    assert_eq!(condition.status, if valid { "True" } else { "False" });
+                    assert_eq!(condition.reason, if valid { "ResolvedRefs" } else { "InvalidStreamPluginsRef" });
+                }
+            }
+        }};
+    }
+    check!(TCPRoute, TcpRouteHandler);
+    check!(TLSRoute, TlsRouteHandler);
+    check!(UDPRoute, UdpRouteHandler);
+}
+
 #[test]
 fn distinct_gateway_parents_keep_authored_order_and_listener_selectors() {
     use super::*;

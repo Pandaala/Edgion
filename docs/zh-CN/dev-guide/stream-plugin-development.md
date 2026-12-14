@@ -155,7 +155,7 @@ metadata:
 
 在 `Gateway` 上，该值必须是不带命名空间的资源名，并在 Gateway 自身命名空间内解析。
 包含 `/` 的值会被 Controller 拒绝，Gateway 还会以 fail-close 方式进行防御。
-`TCPRoute`、`TLSRoute` 和 `UDPRoute` 保留各自的 `name` 或 `namespace/name` 约定。
+`TCPRoute`、`TLSRoute` 和 `UDPRoute` 接受 `name` 或 `namespace/name`。显式指定其他命名空间会导致新连接或新 UDP 会话被拒绝。
 Gateway 级附件不覆盖 UDP 监听器；要控制 UDP 会话接入，应把资源直接附加到 `UDPRoute`。该路由检查只在新的来源地址会话建立时执行一次，不会逐数据报执行，并且只运行 `spec.plugins`。
 如果需要集中维护数据并让各命名空间自行拥有插件策略，可为每个命名空间保留本地
 `EdgionStreamPlugins`，并通过现有授权机制引用共享 `EdgionConfigData`。
@@ -185,7 +185,7 @@ Gateway 级附件不覆盖 UDP 监听器；要控制 UDP 会话接入，应把�
 
 ### 2. 引用层
 
-- `Gateway` 注解只接受同命名空间的 `name`；`TCPRoute` / `TLSRoute` / `UDPRoute` 注解仍可解析 `name` 或 `namespace/name`
+- `Gateway` 仅接受本地 `name`。`TCPRoute` / `TLSRoute` / `UDPRoute` 还接受显式指定路由自身命名空间的 `namespace/name`。
 - 删除资源后，store 和后续准入不再解析该资源；已经建立的 UDP 会话仍保持固定状态，不会立即撤销
 
 ### 3. 运行层

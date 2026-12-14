@@ -200,8 +200,20 @@ async fn invalid_actual_stream_owner_stays_configured_and_denies_at_admission() 
     let mut route = (**route_unit("owner").route()).clone();
     route.metadata.annotations = Some(std::collections::BTreeMap::from([(
         "edgion.io/edgion-stream-plugins".into(),
-        "stream".into(),
+        "other/stream".into(),
     )]));
+    let unit = TcpRouteUnit::from_route(Arc::new(route.clone())).unwrap();
+    assert_eq!(unit.stream_plugin_store_key(), Some(""));
+    assert!(matches!(
+        check_stream_plugins(unit.stream_plugin_store_key(), None, "127.0.0.1", None, 9000, 1).await,
+        StreamPluginCheck::Deny(_)
+    ));
+    route
+        .metadata
+        .annotations
+        .as_mut()
+        .unwrap()
+        .insert("edgion.io/edgion-stream-plugins".into(), "stream".into());
     route.metadata.name = None;
     assert!(TcpRouteUnit::from_route(Arc::new(route.clone())).is_err());
     let key = resolve_stream_plugin_store_key(StreamPluginAttachment::Tcp(&route));

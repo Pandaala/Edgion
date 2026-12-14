@@ -1,5 +1,9 @@
 # Stream Plugins
 
+> ⚠️ **不兼容变更（v0.1.0 预发布版）**
+>
+> `TCPRoute`、`TLSRoute` 和 `UDPRoute` 只能引用路由所在命名空间的 `EdgionStreamPlugins`。升级前，请先在路由所在命名空间创建插件资源，再将注解改为本地资源名。跨命名空间引用会导致新连接或新 UDP 会话被拒绝，`ReferenceGrant` 也无法放宽此限制。
+
 > **🔌 Edgion 扩展**
 >
 > Stream 插件是 `EdgionStreamPlugins` CRD 提供的连接级（L4）插件；它们在 HTTP 解析之前运行，不属于标准 Gateway API。
@@ -18,12 +22,15 @@ Stream 插件在转发任何 payload 之前，对原始 TCP/TLS 连接或 UDP �
 
 ## 附加方式
 
-Stream 插件**不**内联在路由中。你先定义一个 `EdgionStreamPlugins` 资源，然后通过路由上的 `edgion.io/edgion-stream-plugins` 注解引用它。注解的值为 `namespace/name`（若插件与路由位于同一命名空间，则只写 `name`）。
+在路由所在命名空间创建 `EdgionStreamPlugins`，再通过路由的 `edgion.io/edgion-stream-plugins` 注解引用它。路由接受 `name` 或显式指定本命名空间的 `namespace/name`。Gateway 上的同一注解仅接受不带命名空间的 `name`。
+
+对 TCPRoute、TLSRoute 和 UDPRoute，跨命名空间、斜杠后名称为空或含多余斜杠的引用会让 Edgion 管理的每个父级状态显示 `ResolvedRefs=False`。原因是 `InvalidStreamPluginsRef`，同时存在后端错误时优先显示后端原因。此错误不改变 `Accepted`，修正注解后会清除。这里仅检查引用格式和命名空间。即使 `ResolvedRefs=True`，缺失本地插件仍会导致新连接或新 UDP 会话被拒绝。
 
 ```yaml
 metadata:
+  namespace: edgion-test
   annotations:
-    edgion.io/edgion-stream-plugins: "edgion-test/tcp-ip-restriction-deny"
+    edgion.io/edgion-stream-plugins: "tcp-ip-restriction-deny"
 ```
 
 同一注解适用于 `TCPRoute`、`TLSRoute`、`UDPRoute` 以及 Gateway 监听器级别，但不同协议的附件生命周期不同。在 `UDPRoute` 上，由于 UDP 没有 TLS 握手，只会在接纳新会话时执行连接上下文运行时（`spec.plugins`）。Gateway 级附件不覆盖 UDP 监听器，因为 UDP 监听器不使用 Pingora `Service` 或监听器 `ConnectionFilter`；要保护 UDP 会话接入，应把资源直接附加到 `UDPRoute`。TLSRoute 只执行 `spec.tlsRoutePlugins`；引用非空的 Stage-1-only 资源会拒绝连接。详见 [TLSRoute 阶段契约](../../dev-guide/stream-plugin-development.md#tlsroute-阶段契约)。
@@ -265,9 +272,9 @@ spec:
 新规则、也无法一键全开——那必须是 git 中经过评审的 profile。若 Selector 被删除或
 指向不存在的 profile，插件回退到内联的 `activeProfile`（`locked`）。
 
-## 跨命名空间引用
+## 跨命名空间共享数据
 
-使用 `namespace/name` 格式指向其他命名空间的插件：
+假设 `app` 命名空间中的路由需要使用 `security` 团队维护的 IP 列表。请在 `app` 中创建 `common-policy`，通过 `EdgionConfigData` 的可见性设置或 `ReferenceGrant` 授权它读取共享列表。路由只引用本地的 `app/common-policy`。
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -276,7 +283,7 @@ metadata:
   name: app-route
   namespace: app
   annotations:
-    edgion.io/edgion-stream-plugins: "security/common-policy"
+    edgion.io/edgion-stream-plugins: "app/common-policy"
 spec:
   parentRefs:
     - name: stream-gateway
@@ -519,7 +526,7 @@ spec:
    ```bash
    kubectl get edgionstreamplugins -A
    ```
-2. 检查注解值（必须为 `name` 或 `namespace/name`）：
+2. 检查注解中的资源名及命名空间。显式指定的命名空间必须与路由一致。
    ```bash
    kubectl get tcproute <name> -o yaml | grep -A2 annotations
    ```

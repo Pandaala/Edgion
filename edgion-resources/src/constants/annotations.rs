@@ -124,7 +124,7 @@ pub mod edgion {
     pub const METRICS_TEST_TYPE: &str = "edgion.io/metrics-test-type";
 
     /// Reference an EdgionStreamPlugins resource for TCP-level connection filtering.
-    /// Value format: "namespace/name" pointing to an EdgionStreamPlugins resource.
+    /// Use a local name. L4 routes may also qualify it with their own namespace.
     pub const EDGION_STREAM_PLUGINS: &str = "edgion.io/edgion-stream-plugins";
 
     /// Per-Gateway override for SNI-Host mismatch detection (421 Misdirected Request).
@@ -144,7 +144,7 @@ pub mod edgion {
 
     /// Reference EdgionPlugins resources to run for every request on this Gateway
     /// (L7, before route-level plugins). Value: comma/space-separated "namespace/name"
-    /// list (bare names use the Gateway's namespace).
+    /// list (bare names and explicit references must resolve in the Gateway namespace).
     pub const EDGION_PLUGINS: &str = "edgion.io/edgion-plugins";
 
     /// Per-Service DNS resolution mode for an `ExternalName` Service backend.
@@ -179,7 +179,7 @@ pub mod edgion {
     /// `DNS_RESOLVER`. Mutually exclusive with `DNS_RESOLVER`.
     pub const DNS_RESOLVER_REF: &str = "edgion.io/dns-resolver-ref";
 
-    /// Parse the `edgion.io/edgion-plugins` (or stream) annotation value into an ordered,
+    /// Tokenize `edgion.io/edgion-plugins` before owner validation into an ordered,
     /// de-duplicated list of "namespace/name" store keys. Bare names (no `/`) are expanded
     /// with `default_ns`. Blank entries are skipped.
     pub fn parse_plugin_ref_list(value: &str, default_ns: &str) -> Vec<String> {

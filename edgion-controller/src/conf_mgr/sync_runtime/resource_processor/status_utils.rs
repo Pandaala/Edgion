@@ -117,7 +117,7 @@ pub mod condition_reasons {
     /// Gateway API upstream reason — see the "Edgion extension" note above
     /// the Secret-focused reasons for the general caveat.
     pub const INVALID_EDGION_CONFIG_DATA_REF: &str = "InvalidEdgionConfigDataRef";
-    /// Gateway-level: edgion.io/edgion-stream-plugins annotation references a missing resource.
+    /// Invalid stream attachment on a Gateway or L4 route, or missing Gateway target.
     pub const INVALID_STREAM_PLUGINS_REF: &str = "InvalidStreamPluginsRef";
     /// Gateway-level: edgion.io/edgion-plugins annotation references a missing EdgionPlugins resource.
     pub const INVALID_PLUGINS_REF: &str = "InvalidPluginsRef";
@@ -235,6 +235,8 @@ pub enum ResolvedRefsError {
     },
     /// Two raw plugin sources identify one semantic reference target.
     AmbiguousEdgionPlugins { namespace: String, name: String },
+    /// The L4 annotation does not identify a local stream plugin.
+    InvalidStreamPluginsRef,
     /// An owning reference failed identity or supported-target validation.
     /// The typed error contains no authored values or credential material.
     InvalidReference {
@@ -344,6 +346,7 @@ impl ResolvedRefsError {
     pub fn reason(&self) -> &'static str {
         match self {
             Self::AmbiguousEdgionPlugins { .. } => condition_reasons::INVALID_PLUGINS_REF,
+            Self::InvalidStreamPluginsRef => condition_reasons::INVALID_STREAM_PLUGINS_REF,
             Self::UnsupportedExtensionRef { .. } | Self::InvalidReference { .. } => condition_reasons::INVALID_KIND,
             Self::InvalidKind { .. } => condition_reasons::INVALID_KIND,
             Self::BackendNotFound { .. } => condition_reasons::BACKEND_NOT_FOUND,
@@ -380,6 +383,9 @@ impl ResolvedRefsError {
                 format!("EdgionPlugins reference {namespace}/{name} is ambiguous")
             }
             Self::InvalidReference { error } => format!("Invalid resource reference: {error}"),
+            Self::InvalidStreamPluginsRef => {
+                "Use name or namespace/name in the route namespace for edgion.io/edgion-stream-plugins".into()
+            }
             Self::InvalidKind { kind, name } => {
                 format!("Invalid backend ref kind '{}' for backend '{}'", kind, name)
             }
@@ -582,14 +588,18 @@ pub fn partially_invalid_condition(entry_message: Option<String>, observed_gener
     }
 }
 
-/// Format whole diagnostics within the Kubernetes Condition.message maxLength (Unicode characters).
 fn resolved_refs_message(errors: &[ResolvedRefsError]) -> String {
+    bounded_diagnostics(errors.iter().map(ResolvedRefsError::message))
+}
+
+/// Format whole diagnostics within the Kubernetes Condition.message maxLength (Unicode characters).
+pub(super) fn bounded_diagnostics(messages: impl ExactSizeIterator<Item = String>) -> String {
+    let total = messages.len();
     const MAX_CHARS: usize = 32_768;
     const SEPARATOR: &str = "; ";
     let mut diagnostics = Vec::new();
     let mut chars = 0;
-    for error in errors {
-        let diagnostic = error.message();
+    for diagnostic in messages {
         let separator_chars = if diagnostics.is_empty() { 0 } else { SEPARATOR.len() };
         let next_chars = chars + separator_chars + diagnostic.chars().count();
         if next_chars > MAX_CHARS {
@@ -599,10 +609,10 @@ fn resolved_refs_message(errors: &[ResolvedRefsError]) -> String {
         chars = next_chars;
     }
 
-    if diagnostics.len() < errors.len() {
+    if diagnostics.len() < total {
         // Make room for the exact omission count, including its separator.
         loop {
-            let summary = format!("omitted diagnostics: {}", errors.len() - diagnostics.len());
+            let summary = format!("omitted diagnostics: {}", total - diagnostics.len());
             if diagnostics.is_empty() || chars + SEPARATOR.len() + summary.len() <= MAX_CHARS {
                 diagnostics.push(summary);
                 break;
@@ -647,6 +657,7 @@ pub fn resolved_refs_condition(errors: &[ResolvedRefsError], observed_generation
 /// 7. SecretNotFound / ConfigMapNotFound — target credential material missing
 /// 8. DecodeError — Secret content unusable (parse failure)
 /// 9. MissingKeys — Secret content incomplete
+/// 10. Implementation-specific plugin attachment errors
 ///
 /// Exposed as `pub(crate)` so other handlers (e.g. `EdgionPluginsHandler`,
 /// which still maintains its own Condition construction) can use
@@ -665,8 +676,7 @@ pub(crate) fn pick_resolved_refs_reason(errors: &[ResolvedRefsError]) -> &'stati
             ResolvedRefsError::InvalidKind { .. }
             | ResolvedRefsError::InvalidReference { .. }
             | ResolvedRefsError::UnsupportedExtensionRef { .. } => 0,
-            // Implementation-specific ambiguity follows all existing reference diagnostics.
-            ResolvedRefsError::AmbiguousEdgionPlugins { .. } => 9,
+            ResolvedRefsError::AmbiguousEdgionPlugins { .. } | ResolvedRefsError::InvalidStreamPluginsRef => 9,
             ResolvedRefsError::RefNotPermitted { .. } => 1,
             ResolvedRefsError::CertContentInvalid { .. } => 2,
             ResolvedRefsError::InvalidSecretType { .. } => 3,

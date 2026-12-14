@@ -211,7 +211,7 @@ fn delta_schema_sharing_preserves_siblings_and_old_generations() {
         "new-service"
     );
     assert_eq!(old_unit.stream_plugin_store_key(), Some("default/old-policy"));
-    assert_eq!(new_unit.stream_plugin_store_key(), Some("other/new-policy"));
+    assert_eq!(new_unit.stream_plugin_store_key(), Some(""));
     assert_eq!(
         old_unit.route().spec.resolved_listeners.as_ref().unwrap(),
         &[old_listener]

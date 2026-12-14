@@ -161,7 +161,7 @@ fn annotation_projection_preserves_plugin_namespace_fallback() {
                     // gw-core-02b: an invalid owner keeps each slot as a sentinel.
                     vec!["", ""]
                 } else {
-                    vec![expected, "shared/plugin"]
+                    vec![expected, ""]
                 },
             ),
             ("", vec![]),
@@ -477,7 +477,7 @@ fn actual_http_attachment_keys_match_publication_and_pin_old_listener_info() {
     let old = store.get(&key);
     let expected = crate::plugins::publication::inputs::GatewayInput::from_gateway(&owner).http_keys;
     // gw-core-02b: invalid slots stay in place as empty fail-closed sentinels.
-    assert_eq!(expected, ["default/local", "", "other/good", "", "default/missing"]);
+    assert_eq!(expected, ["default/local", "", "", "", "default/missing"]);
     assert_eq!(old[0].plugin_store_keys, expected);
     owner.metadata.name = None;
     store.rebuild(&[owner.clone()]);

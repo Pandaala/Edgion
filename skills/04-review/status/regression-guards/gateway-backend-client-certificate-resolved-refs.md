@@ -32,7 +32,9 @@ loads the parsed DER into BoringSSL. Listener serving keys retain their strict
 single-key PEM contract.
 
 Inside the merged condition, a backend client-certificate failure supplies the
-reason even if an Edgion extension also fails. All messages are retained. Messages are
+reason even if an Edgion extension also fails. Its diagnostic comes first. The
+[shared message limit](deterministic-condition-messages.md#gateway-reference-diagnostics)
+preserves whole diagnostics and adds an omission count on overflow. Messages are
 built from fixed text, the reference identity and, for a mismatch, the validator's
 error text, so they are deterministic for a given input.
 

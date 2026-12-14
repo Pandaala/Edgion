@@ -229,8 +229,8 @@ metadata:
 ```
 
 On `Gateway`, the annotation accepts only an unqualified name and resolves it in the
-Gateway namespace. TCPRoute, TLSRoute, and UDPRoute retain their separate `name` or
-`namespace/name` contract.
+Gateway namespace. TCPRoute, TLSRoute, and UDPRoute accept `name` or a local
+`namespace/name` key. A foreign namespace denies traffic.
 
 Existing binding sites:
 
@@ -295,7 +295,7 @@ metadata:
 
 ### Reference it from a `TCPRoute` / `UDPRoute`
 
-Route-level attachments retain their separate `name` or `namespace/name` contract:
+Routes in `edgion-test` can use `name` or `edgion-test/name`:
 
 ```yaml
 metadata:
@@ -548,7 +548,7 @@ For registration and CLI usage, see the
 - Are the enum, runtime, and module exports all wired?
 - Is an existing configuration struct reused instead of copying a near-duplicate one?
 - Does `PluginPublisher` select the scoped policy and demanded stages before `StreamPluginGeneration` builds the executable view?
-- Does Gateway annotation parsing accept only a same-namespace `name`, while route annotation parsing still supports both `name` and `namespace/name`?
+- Does Gateway annotation parsing accept only a same-namespace `name`, while routes accept bare and same-namespace names and reject foreign keys?
 - After updating / deleting the resource, does the Gateway store hot-reload correctly?
 
 ## Related

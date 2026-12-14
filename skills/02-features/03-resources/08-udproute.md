@@ -61,6 +61,6 @@ spec:
 - **No match conditions**: UDP routes forward by port only.
 - **Per-listener isolation**: each Listener (indexed by `ListenerKey`) routes independently.
 - **Pinned client sessions**: the first packet selects an upstream; later packets reuse that address until the session is removed or expires after 60 seconds of inactivity. Route changes affect newly created sessions.
-- **StreamPlugins**: `edgion.io/edgion-stream-plugins` runs the route-stage
+- **StreamPlugins**: `edgion.io/edgion-stream-plugins` accepts `name` or local `ns/name` and runs the route-stage
   stream check before a new session is created. Established sessions bypass it. UDP has no TLS plugin
   stage and does not use TCP keepalive, Proxy Protocol, or connect retries.

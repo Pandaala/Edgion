@@ -169,7 +169,8 @@ The repository historically had older forms such as `edgion.io/stream-plugins`. 
 
 On a `Gateway`, the value must be an unqualified name and resolves in the Gateway's own namespace.
 Slash-containing values are rejected by the Controller and fail closed defensively in the Gateway.
-`TCPRoute`, `TLSRoute`, and `UDPRoute` retain their separate `name` or `namespace/name` contract.
+`TCPRoute`, `TLSRoute`, and `UDPRoute` accept `name` or `namespace/name`.
+Specifying a different namespace denies new connections or UDP sessions.
 Gateway attachment does not cover a UDP listener; attach the resource directly
 to `UDPRoute` for UDP session admission. That route check runs once for a new
 source-address session, not once per datagram, and executes only `spec.plugins`.
@@ -201,7 +202,7 @@ At minimum, cover three layers.
 
 ### 2. Reference Layer
 
-- `Gateway` annotations accept only a same-namespace `name`; `TCPRoute` / `TLSRoute` / `UDPRoute` annotations resolve both `name` and `namespace/name`
+- `Gateway` accepts only an unqualified local `name`. `TCPRoute`, `TLSRoute`, and `UDPRoute` also accept `namespace/name` in the route namespace.
 - the store and subsequent admissions stop resolving a deleted resource; an
   already-established UDP session remains pinned and is not immediately revoked
 

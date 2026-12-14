@@ -8,6 +8,43 @@ description: Plugin system architecture — 4-phase execution, PluginRuntime pre
 > The plugin system is Edgion Gateway's request-handling extension mechanism.
 > Four execution phases cover the full lifecycle of a request; the Gateway builds and shares plugin runtimes during configuration publication to avoid per-request construction.
 
+## Plugin attachment namespace contract
+
+Namespaced resources may attach executable plugin bundles only in their own namespace.
+Bind annotations and globals in `refs::plugin_attachment_fields` and standard
+route filters in `refs::route_fields` before target lookup, dependency
+registration or publication. A missing owner namespace defaults to
+`default`. An explicitly invalid owner cannot attach a configured plugin.
+
+| Owner and field | Accepted target |
+|---|---|
+| Cluster-scoped EdgionGatewayConfig `globalPluginsRef` | Explicit namespace or the existing `default` |
+| Gateway `edgion.io/edgion-plugins` | Ordered, deduplicated local names or explicitly same-namespace keys |
+| Gateway `edgion.io/edgion-stream-plugins` | One unqualified local name only |
+| TCPRoute, TLSRoute, UDPRoute `edgion.io/edgion-stream-plugins` | One local name or explicitly same-namespace key |
+| HTTPRoute and GRPCRoute `ExtensionRef` | LocalObjectReference in the route namespace |
+
+Neither ReferenceGrant nor the presence of a foreign plugin in the same class
+scope expands this contract. Keep plugin chains flat. Share supported data via
+EdgionConfigData under its own visibility and grant rules. For upgrades, create
+local bundles before switching references, or use class-wide policy if intended.
+
+Acceptance criteria for initial publication and updates:
+
+- Blank annotations remain absent. A foreign key must never fall back to a local
+  namesake, create demand for the foreign source or silently drop a configured filter.
+- Gateway HTTP errors retain their ordered rejection slot, report an unresolved
+  reference and register no edge for that slot. Requests reaching the invalid
+  plugin gate fail with 500 before upstream dispatch.
+- A rejected stream key remains configured and denies the affected connection
+  or new UDP session through the existing missing-plugin path. Keep TLS route staging.
+- L4 route handlers report intrinsic target errors per owned parent through
+  `ResolvedRefs=False/InvalidStreamPluginsRef`. Backend reasons take priority.
+  Keep `Accepted` independent. No local plugin existence lookup or dependency
+  tracking is implied by this annotation check.
+- A valid-to-invalid update removes old demand from that attachment. Correcting
+  it restores new traffic without changing already captured snapshots.
+
 ## Four-phase execution model
 
 | Phase | trait | Timing | Async/sync | Method signature | Return |

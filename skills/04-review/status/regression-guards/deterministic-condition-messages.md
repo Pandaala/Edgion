@@ -54,6 +54,25 @@ with `cargo test -p edgion-controller --lib resolved_refs_message`. The patch te
 the wire payload in memory and validates the merged object against the repository schema.
 Revisit if the vendored message limit or the shared diagnostic ordering changes.
 
+### Gateway reference diagnostics
+
+For the `res-01-gateway-plugin-annotation-cross-namespace-without-referencegrant`
+follow-up, 320 distinct foreign plugin names previously produced 33,278 characters
+in Gateway `status.conditions[ResolvedRefs].message`, exceeding the same 32,768
+character limit and preventing the entire status patch from being admitted.
+[GatewayHandler](../../../../edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/gateway.rs)
+reports each target-independent plugin reference error once and passes individual
+target diagnostics to the shared formatter after merging all reference categories.
+The native client certificate error comes first when present so its higher-priority
+reason retains context. Truncation never determines the reason or changes lookup policy.
+
+The two `gateway_resolved_refs_message_` tests exercise the repeated denial and
+500 missing local plugins combined with certificate denial at the handler boundary.
+Both passed in the 134-test Controller run filtered by `handlers::gateway::`,
+`status_utils::` and `resolved_refs_message`. They do not exercise a live API server.
+Revisit when changing annotation parsing,
+diagnostic priority, or the Gateway condition schema.
+
 ### Gateway listener conflict diagnostics
 
 - `ListenerPortManager::tests::conflict_messages_are_stable_across_registration_order`

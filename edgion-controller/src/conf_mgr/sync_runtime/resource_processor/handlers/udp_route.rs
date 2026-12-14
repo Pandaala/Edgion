@@ -10,6 +10,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::{
 };
 use edgion_resources::prelude_resources::UDPRoute;
 use edgion_resources::resources::common::RefDenied;
+use edgion_resources::resources::refs::plugin_attachment_fields::StreamPluginAttachment;
 use edgion_resources::resources::refs::route_fields::UdpRouteBackendRefs;
 use edgion_resources::resources::udp_route::UDPRouteStatus;
 use edgion_resources::ResourceKind;
@@ -216,6 +217,9 @@ impl ProcessorHandler<UDPRoute> for UdpRouteHandler {
             route_ns,
             ResourceKind::UDPRoute,
             &ref_denied_list,
+        ));
+        resolved_refs_errors.extend(super::route_utils::stream_plugin_ref_error(
+            StreamPluginAttachment::Udp(route),
         ));
 
         let status = route.status.get_or_insert_with(|| UDPRouteStatus { parents: vec![] });

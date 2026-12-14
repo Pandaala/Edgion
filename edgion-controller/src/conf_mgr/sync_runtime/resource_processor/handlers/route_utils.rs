@@ -4,6 +4,7 @@
 //! grpc_route.rs, and other route handlers.
 
 use edgion_resources::resources::refs::extension_ref::ExtensionRefValidationError;
+use edgion_resources::resources::refs::plugin_attachment_fields::{StreamAttachmentError, StreamPluginAttachment};
 use edgion_resources::resources::refs::plugin_target::{classify, PluginTarget};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -187,6 +188,13 @@ pub(super) fn plugin_target(runtime: &ControllerRuntime, key: &str) -> PluginTar
             .ok()
     })
     .unwrap_or(PluginTarget::Missing)
+}
+
+/// Only intrinsic route target errors belong here. Owner errors already have
+/// their own status and valid local targets need no store read or requeue.
+pub(super) fn stream_plugin_ref_error(field: StreamPluginAttachment<'_>) -> Option<ResolvedRefsError> {
+    matches!(field.key(), Err(StreamAttachmentError::InvalidRouteTarget))
+        .then_some(ResolvedRefsError::InvalidStreamPluginsRef)
 }
 
 /// Unresolvable targets stay at their original rule or backend filter position.

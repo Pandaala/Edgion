@@ -1,5 +1,9 @@
 # Stream Plugins
 
+> ⚠️ **Breaking change (v0.1.0 pre-release)**
+>
+> `TCPRoute`, `TLSRoute`, and `UDPRoute` can only use `EdgionStreamPlugins` in the route namespace. Before upgrading, create the plugin resource in that namespace and update the annotation to its local name. A cross-namespace reference denies new connections or UDP sessions even with a `ReferenceGrant`.
+
 > **🔌 Edgion extension**
 > 
 > Stream plugins are connection-level (L4) plugins provided by the `EdgionStreamPlugins` CRD; they run before HTTP parsing and are not part of standard Gateway API.
@@ -25,16 +29,23 @@ missing/invalid-policy behavior.
 
 ## How attachment works
 
-Stream plugins are **not** inline in the route. You define an
-`EdgionStreamPlugins` resource and reference it from the route with the
-`edgion.io/edgion-stream-plugins` annotation. The annotation value is
-`namespace/name` (or just `name` when the plugin lives in the same namespace as
-the route).
+Create `EdgionStreamPlugins` in the route namespace and reference it with the
+`edgion.io/edgion-stream-plugins` annotation. Routes accept `name` or
+`namespace/name` with the route’s own namespace. On a Gateway, the same
+annotation accepts only an unqualified `name`.
+
+For TCPRoute, TLSRoute and UDPRoute, a foreign namespace, empty name after
+`/` or extra slash sets `ResolvedRefs=False` on each Edgion parent status.
+The reason is `InvalidStreamPluginsRef` unless a backend error takes priority.
+This does not change `Accepted`. Correcting the annotation clears this error.
+The check validates the reference syntax and namespace only. A missing local
+plugin still denies new traffic even if `ResolvedRefs=True`.
 
 ```yaml
 metadata:
+  namespace: edgion-test
   annotations:
-    edgion.io/edgion-stream-plugins: "edgion-test/tcp-ip-restriction-deny"
+    edgion.io/edgion-stream-plugins: "tcp-ip-restriction-deny"
 ```
 
 The same annotation works on `TCPRoute`, `TLSRoute`, `UDPRoute`, and at the
@@ -290,9 +301,12 @@ profile; the selector cannot inject new rules or open everything — that must b
 reviewed profile in git. If the Selector is removed or names an unknown profile,
 the plugin falls back to the inline `activeProfile` (`locked`).
 
-## Cross-namespace reference
+## Sharing data across namespaces
 
-Point at a plugin in another namespace using `namespace/name`:
+Suppose a route in `app` needs an IP list maintained by the `security` team.
+Create `common-policy` in `app` and authorize it to read the shared list via
+`EdgionConfigData` visibility or a `ReferenceGrant`. The route references the
+local `app/common-policy` resource.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -301,7 +315,7 @@ metadata:
   name: app-route
   namespace: app
   annotations:
-    edgion.io/edgion-stream-plugins: "security/common-policy"
+    edgion.io/edgion-stream-plugins: "app/common-policy"
 spec:
   parentRefs:
     - name: stream-gateway
@@ -630,7 +644,7 @@ in the gateway configuration.
    ```bash
    kubectl get edgionstreamplugins -A
    ```
-2. Check the annotation value (must be `name` or `namespace/name`):
+2. Check the resource name and verify that any explicit namespace matches the route namespace.
    ```bash
    kubectl get tcproute <name> -o yaml | grep -A2 annotations
    ```

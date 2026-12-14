@@ -42,9 +42,12 @@ fn make_route(annotations: Option<std::collections::BTreeMap<String, String>>) -
 #[test]
 fn test_stream_plugin_store_key_resolved_on_unit() {
     let mut a = std::collections::BTreeMap::new();
-    a.insert("edgion.io/edgion-stream-plugins".to_string(), "ns/plugins".to_string());
+    a.insert(
+        "edgion.io/edgion-stream-plugins".to_string(),
+        "default/plugins".to_string(),
+    );
     let unit = UdpRouteUnit::from_route(make_route(Some(a))).unwrap();
-    assert_eq!(unit.stream_plugin_store_key, Some("ns/plugins".to_string()));
+    assert_eq!(unit.stream_plugin_store_key(), Some("default/plugins"));
 }
 
 #[test]

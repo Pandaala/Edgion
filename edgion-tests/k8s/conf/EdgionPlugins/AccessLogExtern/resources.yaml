@@ -15,7 +15,7 @@ metadata:
   name: als-gateway
   namespace: edgion-test
   annotations:
-    edgion.io/edgion-plugins: "edgion-default/als-gateway-tier"
+    edgion.io/edgion-plugins: "edgion-test/als-gateway-tier"
 spec:
   gatewayClassName: public-gateway
   listeners:
@@ -65,7 +65,7 @@ apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:
   name: als-gateway-tier
-  namespace: edgion-default
+  namespace: edgion-test
 spec:
   accessLogExtern:
     - key: collide

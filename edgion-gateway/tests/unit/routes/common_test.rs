@@ -434,11 +434,13 @@ fn resolve_stream_plugin_store_key_returns_none_when_whitespace_only() {
 
 #[test]
 fn resolve_stream_plugin_store_key_preserves_already_qualified_key() {
-    let meta = meta_with(Some("ns-a"), Some("  other-ns/plugins-1  "));
+    let meta = meta_with(Some("ns-a"), Some("  ns-a/plugins-1  "));
     assert_eq!(
         resolve_stream_plugin_store_key(&meta),
-        Some("other-ns/plugins-1".to_string())
+        Some("ns-a/plugins-1".to_string())
     );
+    let foreign = meta_with(Some("ns-a"), Some("  other-ns/plugins-1  "));
+    assert_eq!(resolve_stream_plugin_store_key(&foreign).as_deref(), Some(""));
 }
 
 #[test]

@@ -58,7 +58,10 @@ impl HttpPluginAttachments<'_> {
                 keys.into_iter()
                     .map(|key| {
                         identity?;
-                        let (namespace, name) = key.split_once('/').ok_or(ReferenceError::MissingNamespace)?;
+                        let (target_ns, name) = key.split_once('/').ok_or(ReferenceError::MissingNamespace)?;
+                        if target_ns != namespace {
+                            return Err(ReferenceError::InvalidNamespace);
+                        }
                         PluginAttachmentKey::checked(namespace, name)
                     })
                     .collect()
@@ -117,6 +120,8 @@ pub enum StreamAttachmentError {
     InvalidOwner(ReferenceError),
     #[error("Gateway edgion-stream-plugins reference must be an unqualified resource name")]
     QualifiedGatewayName,
+    #[error("Route edgion-stream-plugins reference must name a plugin in the route namespace")]
+    InvalidRouteTarget,
 }
 
 impl StreamPluginAttachment<'_> {
@@ -146,9 +151,11 @@ impl StreamPluginAttachment<'_> {
             metadata.name.as_deref().unwrap_or_default(),
         )
         .map_err(StreamAttachmentError::InvalidOwner)?;
-        if value.contains('/') {
+        if let Some((target_ns, name)) = value.split_once('/') {
             if gateway {
                 Err(StreamAttachmentError::QualifiedGatewayName)
+            } else if target_ns != namespace || name.is_empty() || name.contains('/') {
+                Err(StreamAttachmentError::InvalidRouteTarget)
             } else {
                 Ok(Some(value.to_owned()))
             }

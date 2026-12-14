@@ -98,7 +98,8 @@ entry denies. A missing referenced resource fails closed. See the
 
 ## Binding
 
-Bind to different levels via annotations:
+Gateway accepts an unqualified name only. Routes accept `name` or `namespace/name`
+in their own namespace. A foreign key denies new admissions. These examples use `default`:
 
 ```yaml
 # Gateway level — Pingora Service listeners (not UDP listeners)

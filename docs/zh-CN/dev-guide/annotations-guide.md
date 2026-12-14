@@ -36,7 +36,8 @@
 | `edgion.io/https-redirect-port` | 重定向目标端口 |
 | `edgion.io/metrics-test-key` | 集成测试 metrics 关联键 |
 | `edgion.io/metrics-test-type` | 集成测试 metrics 模式 |
-| `edgion.io/edgion-stream-plugins` | Gateway 级连接过滤入口 |
+| `edgion.io/edgion-plugins` | 以逗号或空白分隔的本地 HTTP 插件列表。可写 `name` 或指定 Gateway 自身命名空间的 `namespace/name` |
+| `edgion.io/edgion-stream-plugins` | Gateway 级连接过滤，仅接受本地资源名 `name` |
 | `edgion.io/inbound-proxy-protocol` | 在选定的 TCP 类 listener 上接收 PROXY protocol v1/v2；值为严格 JSON，见下文 |
 
 #### 入站 PROXY protocol
@@ -98,7 +99,7 @@ Gateway 可以让端点继续服务。
 
 | Key | 资源 | 作用 |
 |-----|------|------|
-| `edgion.io/edgion-stream-plugins` | `TCPRoute` / `TLSRoute` / `UDPRoute` | 解析 `EdgionStreamPlugins` 引用。UDPRoute 在接纳新会话时执行 `spec.plugins`，不使用 Gateway 监听器的 `ConnectionFilter` |
+| `edgion.io/edgion-stream-plugins` | `TCPRoute` / `TLSRoute` / `UDPRoute` | 以 `name` 或 `namespace/name` 引用路由所在命名空间的 `EdgionStreamPlugins`。UDPRoute 在接纳新会话时执行 `spec.plugins`，不使用 Gateway 监听器的 `ConnectionFilter` |
 | `edgion.io/proxy-protocol` | `TLSRoute` | 当前实现只识别 `"v2"` |
 | `edgion.io/max-connect-retries` | `TLSRoute` | 上游连接尝试次数，默认 2 次，最高 5 次 |
 | `edgion.io/tcp-keepalive-time` | `TCPRoute` / `TLSRoute` | 上游 L4 连接在发送首个 keepalive 探针前的空闲秒数（正整数，1–7200）。设置该值即启用 keepalive；不设置则禁用（默认行为） |

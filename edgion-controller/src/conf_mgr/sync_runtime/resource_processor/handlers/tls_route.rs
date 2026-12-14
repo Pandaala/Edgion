@@ -10,6 +10,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::{
 };
 use edgion_resources::prelude_resources::TLSRoute;
 use edgion_resources::resources::common::RefDenied;
+use edgion_resources::resources::refs::plugin_attachment_fields::StreamPluginAttachment;
 use edgion_resources::resources::refs::route_fields::TlsRouteBackendRefs;
 use edgion_resources::resources::tls_route::TLSRouteStatus;
 use edgion_resources::ResourceKind;
@@ -203,6 +204,9 @@ impl TlsRouteHandler {
             route_ns,
             ResourceKind::TLSRoute,
             &ref_denied_list,
+        ));
+        resolved_refs_errors.extend(super::route_utils::stream_plugin_ref_error(
+            StreamPluginAttachment::Tls(route),
         ));
 
         let status = route.status.get_or_insert_with(|| TLSRouteStatus { parents: vec![] });

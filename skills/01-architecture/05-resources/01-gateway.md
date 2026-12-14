@@ -120,7 +120,7 @@ After the Gateway resource is synced to the Gateway side, it is used to configur
 
 ### Actual HTTP attachment field binding (C1)
 
-HTTP plugin annotations use the shared `HttpPluginAttachments::Gateway` actual-field adapter at Controller registration/status and Gateway cold projection. Omitted Gateway namespace means `default` for reference identity, without rewriting the raw dependency owner namespace. Existing comma/whitespace tokenization and ordered deduplication remain. A configured invalid source or target yields no plugin key, dependency, or lookup; an absent/empty token list does not itself require an owner identity. Gateway-level InvalidPluginsRef diagnostics do not change native listener eligibility. Valid missing targets retain recovery edges and the existing diagnostic.
+HTTP plugin annotations use the shared `HttpPluginAttachments::Gateway` actual-field adapter at Controller registration/status and Gateway cold projection. Omitted Gateway namespace means `default` for reference identity, without rewriting the raw dependency owner namespace. After comma/whitespace tokenization and ordered deduplication, reject any target outside the Gateway namespace, including targets authorized for other uses. A configured invalid source or target yields no plugin key, dependency, or lookup; an absent/empty token list does not itself require an owner identity. Gateway-level InvalidPluginsRef diagnostics do not change native listener eligibility. Valid missing targets retain recovery edges and the existing diagnostic.
 
 ### Actual inbound PROXY reference field (C3)
 

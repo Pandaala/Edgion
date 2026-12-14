@@ -8,15 +8,18 @@ use tokio::net::{TcpStream, UdpSocket};
 
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use crate::metrics_helper::counter_value;
-use crate::suites::status::helpers::{controller_local_status, fetch_resource_status};
+use crate::suites::status::helpers::{controller_local_status, fetch_resource_status, parent_entry_has};
 use crate::suites::tls_route::probe_tls_policy;
 
 pub const MOCK_BODY: &str = "PP-MOCK-TERMINATED";
 const BLOCK_BODY: &str = r#"{"message":"plugin disabled by policy"}"#;
+const FOREIGN_TARGETS: &[(&str, &str)] = &[("edgionplugins", "pp-response"), ("edgionstreamplugins", "pp-stream")];
 
 #[derive(Clone, Copy)]
 pub enum Outcome {
     Allowed,
+    LocalAttachment,
+    ForeignAttachment,
     Block(u16),
     Bypass,
     Unavailable,
@@ -62,6 +65,17 @@ async fn http_probe(ctx: &TestContext, label: &str, port: u16, path: &str, outco
         .await;
     let response = response?;
     let status = response.status().as_u16();
+    // The /body route has no response header modifier of its own.
+    if matches!(outcome, Outcome::LocalAttachment) {
+        ensure!(
+            status == 200
+                && response
+                    .headers()
+                    .get("x-policy-response")
+                    .is_some_and(|v| v == "active"),
+            "local Gateway plugin did not apply to {label}/{path} (status {status})"
+        );
+    }
     if path == "response" {
         ensure!(
             response.headers().contains_key("x-policy-response") == matches!(outcome, Outcome::Allowed),
@@ -70,6 +84,21 @@ async fn http_probe(ctx: &TestContext, label: &str, port: u16, path: &str, outco
     }
     let body = response.text().await?;
     match outcome {
+        Outcome::ForeignAttachment => {
+            ensure!(
+                status == 500,
+                "{label}/{path}: foreign plugin reference returned {status}"
+            );
+            let logs = ctx.access_log_client();
+            let entry = logs.get_access_log_with_retry(&trace, 20, 100).await?;
+            logs.delete_access_log(&trace).await?;
+            ensure!(
+                entry.status_code() == Some(500)
+                    && entry.upstream_count() == 0
+                    && serde_json::to_string(&entry.data)?.contains("MissingEdgionPlugins"),
+                "foreign plugin reference was not rejected at the plugin gate"
+            );
+        }
         Outcome::Block(expected) => {
             ensure!(status == expected, "{label}/{path}: expected {expected}, got {status}");
             ensure!(body == BLOCK_BODY, "policy block must have only its generic body");
@@ -86,7 +115,7 @@ async fn http_probe(ctx: &TestContext, label: &str, port: u16, path: &str, outco
                 "{label}/{path}: allowed or retained Mock did not execute ({status})"
             );
         }
-        Outcome::Allowed | Outcome::Bypass => {
+        Outcome::Allowed | Outcome::Bypass | Outcome::LocalAttachment => {
             ensure!(status == 200, "{label}/{path}: expected upstream success, got {status}");
             ensure!(
                 body.starts_with("Server: 0.0.0.0:30001\n"),
@@ -194,6 +223,32 @@ pub async fn udp_echo(socket: &UdpSocket, allowed: bool) -> Result<()> {
     }
 }
 
+async fn stream_route_status(ctx: &TestContext, foreign: bool) -> Result<()> {
+    let (status, reason) = if foreign {
+        ("False", "InvalidStreamPluginsRef")
+    } else {
+        ("True", "ResolvedRefs")
+    };
+    for (kind, name) in [
+        ("TCPRoute", "pp-a"),
+        ("UDPRoute", "pp-a"),
+        ("TLSRoute", "pp-a-passthrough"),
+    ] {
+        let route = fetch_resource_status(ctx, kind, "edgion-test", name)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            parent_entry_has(&route, "edgion-test", "pp-a", "Accepted", "True", "Accepted"),
+            "{kind}/{name} lost parent acceptance"
+        );
+        ensure!(
+            parent_entry_has(&route, "edgion-test", "pp-a", "ResolvedRefs", status, reason),
+            "{kind}/{name} expected ResolvedRefs={status} ({reason})"
+        );
+    }
+    Ok(())
+}
+
 async fn source_status(ctx: &TestContext, invalid: bool) -> Result<()> {
     for (name, expected) in [
         ("pp-mock", true),
@@ -226,6 +281,21 @@ async fn source_status(ctx: &TestContext, invalid: bool) -> Result<()> {
     Ok(())
 }
 
+async fn gateway_objects(ctx: &TestContext, kind: &str) -> Result<Vec<serde_json::Value>> {
+    let gateway =
+        std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL").unwrap_or_else(|_| format!("http://{}:12001", ctx.target_host));
+    let mut request = ctx.http_client.get(format!("{gateway}/configclient/{kind}/list"));
+    if let Ok(token) = std::env::var("EDGION_GATEWAY_ADMIN_TOKEN") {
+        request = request.bearer_auth(token);
+    }
+    let mut response: serde_json::Value = request.send().await?.error_for_status()?.json().await?;
+    ensure!(response["success"] == true, "Gateway cache query failed");
+    let objects = response["data"]
+        .as_array_mut()
+        .context("Gateway cache query has no resource array")?;
+    Ok(std::mem::take(objects))
+}
+
 impl TestSuite for PolicySuite {
     fn name(&self) -> &str {
         "PluginPolicyDynamic"
@@ -242,14 +312,48 @@ impl TestSuite for PolicySuite {
                 Box::pin(async move {
                     let started = Instant::now();
                     let result = async {
+                        // Establish both foreign targets before changing the attachment.
+                        // Missing resources would otherwise produce the same denial.
+                        if matches!(phase.a, Outcome::LocalAttachment | Outcome::ForeignAttachment) {
+                            stream_route_status(&ctx, matches!(phase.a, Outcome::ForeignAttachment)).await?;
+                            let gateway = fetch_resource_status(&ctx, "Gateway", "edgion-test", "pp-a")
+                                .await
+                                .map_err(anyhow::Error::msg)?;
+                            let resolved = gateway["status"]["conditions"]
+                                .as_array()
+                                .and_then(|conditions| conditions.iter().find(|c| c["type"] == "ResolvedRefs"))
+                                .context("Gateway has no ResolvedRefs condition")?;
+                            if matches!(phase.a, Outcome::ForeignAttachment) {
+                                ensure!(
+                                    resolved["status"] == "False" && resolved["reason"] == "InvalidPluginsRef",
+                                    "Gateway did not report the foreign attachment"
+                                );
+                            } else {
+                                ensure!(resolved["status"] == "True", "local Gateway references did not recover");
+                            }
+                            for &(kind, name) in FOREIGN_TARGETS {
+                                ensure!(
+                                    gateway_objects(&ctx, kind).await?.iter().any(|object| {
+                                        object["metadata"]["namespace"] == "edgion-default"
+                                            && object["metadata"]["name"] == name
+                                    }),
+                                    "foreign target {kind}/{name} has not reached the Gateway"
+                                );
+                            }
+                        }
                         for (label, http, tcp, tls, passthrough, outcome, host) in [
                             ("a", 58330, 58331, 58334, 58335, phase.a, "pp-a.example.com"),
                             ("b", 58332, 58333, 58336, 58337, phase.b, "pp-b.example.com"),
                         ] {
-                            for path in ["mock", "dsl", "waf", "response", "body", "async"] {
-                                http_probe(&ctx, label, http, path, outcome).await?;
+                            if matches!(outcome, Outcome::LocalAttachment | Outcome::ForeignAttachment) {
+                                http_probe(&ctx, label, http, "body", outcome).await?;
+                            } else {
+                                for path in ["mock", "dsl", "waf", "response", "body", "async"] {
+                                    http_probe(&ctx, label, http, path, outcome).await?;
+                                }
                             }
-                            let allowed = matches!(outcome, Outcome::Allowed | Outcome::Bypass);
+                            let allowed =
+                                matches!(outcome, Outcome::Allowed | Outcome::Bypass | Outcome::LocalAttachment);
                             ensure!(
                                 tcp_probe(&ctx, tcp).await? == allowed,
                                 "{label}: incorrect TCP admission"
@@ -295,8 +399,6 @@ impl TestSuite for AbsentSuite {
                 Box::pin(async move {
                     let started = Instant::now();
                     let result = async {
-                        let gateway = std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL")
-                            .unwrap_or_else(|_| format!("http://{}:12001", ctx.target_host));
                         for kind in [
                             "gateway",
                             "gatewayclass",
@@ -311,18 +413,13 @@ impl TestSuite for AbsentSuite {
                             "service",
                             "endpointslice",
                         ] {
-                            let mut request = ctx.http_client.get(format!("{gateway}/configclient/{kind}/list"));
-                            if let Ok(token) = std::env::var("EDGION_GATEWAY_ADMIN_TOKEN") {
-                                request = request.bearer_auth(token);
-                            }
-                            let response: serde_json::Value = request.send().await?.error_for_status()?.json().await?;
-                            ensure!(response["success"] == true, "Gateway cache query failed");
-                            let objects = response["data"]
-                                .as_array()
-                                .context("Gateway cache query has no resource array")?;
+                            let objects = gateway_objects(&ctx, kind).await?;
                             ensure!(
                                 !objects.iter().any(|object| {
                                     let name = object["metadata"]["name"].as_str().unwrap_or_default();
+                                    if object["metadata"]["namespace"] == "edgion-default" {
+                                        return FOREIGN_TARGETS.contains(&(kind, name));
+                                    }
                                     (matches!(
                                         name,
                                         "pp-backend"

@@ -36,7 +36,8 @@ If the placement is wrong, the code path and the documentation usually drift wit
 | `edgion.io/https-redirect-port` | Target redirect port |
 | `edgion.io/metrics-test-key` | Integration-test metrics correlation key |
 | `edgion.io/metrics-test-type` | Integration-test metrics mode |
-| `edgion.io/edgion-stream-plugins` | Gateway-level connection-filter entry |
+| `edgion.io/edgion-plugins` | Comma- or whitespace-separated HTTP plugin references. Use `name` or `namespace/name` in the Gateway namespace. |
+| `edgion.io/edgion-stream-plugins` | Gateway connection filter. Use only an unqualified local `name`. |
 | `edgion.io/inbound-proxy-protocol` | Strict JSON policy for receiving PROXY protocol v1/v2 on selected Gateway listeners. See below. **Inbound only** — unrelated to `edgion.io/proxy-protocol`, which sends a header upstream. |
 
 #### Inbound PROXY protocol
@@ -124,7 +125,7 @@ client-authored bytes.
 
 | Key | Resource | Effect |
 |-----|----------|--------|
-| `edgion.io/edgion-stream-plugins` | `TCPRoute` / `TLSRoute` / `UDPRoute` | Resolves an `EdgionStreamPlugins` reference. UDPRoute runs `spec.plugins` when admitting a new session; it does not use the Gateway listener `ConnectionFilter` |
+| `edgion.io/edgion-stream-plugins` | `TCPRoute` / `TLSRoute` / `UDPRoute` | Use `name` or `namespace/name` for an `EdgionStreamPlugins` in the route namespace. UDPRoute runs `spec.plugins` on new session admission without the Gateway listener `ConnectionFilter`. |
 | `edgion.io/proxy-protocol` | `TLSRoute` | Current implementation recognizes `"v2"` |
 | `edgion.io/max-connect-retries` | `TLSRoute` | Max upstream connection attempts; default 2, capped at 5 |
 | `edgion.io/tcp-keepalive-time` | `TCPRoute` / `TLSRoute` | Idle seconds before the first TCP keepalive probe on the upstream L4 connection. Presence (positive integer, 1–7200) enables keepalive; absent = disabled (default) |

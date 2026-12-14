@@ -33,7 +33,7 @@ configurable in Kubernetes mode (e.g. session-persistence `strict`, which the ve
 - Annotations apply to the whole object (all rules of a route; all listeners of a Gateway); there is no
   per-rule/per-listener scoping (`preparse` copies one value into every rule).
 - `inbound-proxy-protocol` carries a strict JSON document inside an annotation value; `edgion-plugins` /
-  `edgion-stream-plugins` carry object references (see res-01 for the authorization gap this creates).
+  `edgion-stream-plugins` carry object references (see the [res-01 namespace guard](../../skills/04-review/security/regression-guards/gateway-stream-plugins-same-namespace.md)).
 - EBTP `PolicyTargetRef` has `group/kind/name` only; per-port policy on a multi-port Service is impossible,
   and route/Gateway targets are rejected (`target_kind()` accepts only `Service`/`EdgionBackend`).
 

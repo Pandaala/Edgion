@@ -16,7 +16,7 @@ metadata:
   name: als-gateway
   namespace: edgion-test
   annotations:
-    edgion.io/edgion-plugins: "edgion-default/als-gateway-tier"
+    edgion.io/edgion-plugins: "edgion-test/als-gateway-tier"
 spec:
   gatewayClassName: als-class
   listeners:

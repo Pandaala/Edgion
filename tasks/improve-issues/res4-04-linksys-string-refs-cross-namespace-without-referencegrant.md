@@ -71,7 +71,7 @@ infrastructure connector except CredentialInjector.
 
 ## Notes
 
-- Distinct from `res-01` (Gateway annotation attaches another namespace's whole EdgionPlugins). Here the
+- Distinct from the [res-01 attachment fix](../../skills/04-review/security/regression-guards/gateway-stream-plugins-same-namespace.md). Here the
   EdgionPlugins/EdgionBackend is in the attacker's own namespace and directly names the victim's LinkSys.
 - `skills/01-architecture/00-common/06-resource-reference-contract.md` lists these fields under "Fixed identities" (DSL `linksys_refs[]`, Redis/Webhook LinkSys
   strings): they keep their own grammar and failure policy. It does not record a decision that

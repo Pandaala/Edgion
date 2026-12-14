@@ -9,6 +9,8 @@ EdgionPlugins/edgion-test/pp-response
 EdgionPlugins/edgion-test/pp-body
 EdgionPlugins/edgion-test/pp-async
 EdgionStreamPlugins/edgion-test/pp-stream
+EdgionPlugins/edgion-default/pp-response
+EdgionStreamPlugins/edgion-default/pp-stream
 EdgionGatewayConfig//pp-a
 GatewayClass//pp-a
 Gateway/edgion-test/pp-a

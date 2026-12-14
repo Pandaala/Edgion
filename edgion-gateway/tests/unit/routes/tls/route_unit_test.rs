@@ -126,12 +126,12 @@ fn test_proxy_protocol_invalid_resolves_none() {
 fn test_stream_plugin_store_key_full_path() {
     let unit = TlsRouteUnit::from_route(annotated(&[(
         "edgion.io/edgion-stream-plugins",
-        "sandbox/sandbox-stream-plugins",
+        "default/sandbox-stream-plugins",
     )]))
     .unwrap();
     assert_eq!(
         unit.stream_plugin_store_key,
-        Some("sandbox/sandbox-stream-plugins".to_string())
+        Some("default/sandbox-stream-plugins".to_string())
     );
 }
 
@@ -143,7 +143,7 @@ fn test_combined_annotations() {
     ]))
     .unwrap();
     assert_eq!(unit.proxy_protocol_version(), Some(2));
-    assert_eq!(unit.stream_plugin_store_key, Some("ns/plugins".to_string()));
+    assert_eq!(unit.stream_plugin_store_key(), Some(""));
 }
 
 #[test]

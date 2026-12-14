@@ -1,5 +1,9 @@
 # EdgionGatewayConfig
 
+> ⚠️ **Breaking change (v0.1.0 pre-release)**
+>
+> The Gateway annotation `edgion.io/edgion-plugins` can only reference `EdgionPlugins` in the Gateway namespace. Before upgrading, create local plugin resources and update the annotation to use their names. Cluster-scoped `spec.globalPluginsRef` can still specify another namespace and applies to the entire GatewayClass.
+
 EdgionGatewayConfig is a cluster-scoped CRD (`edgion.io/v1alpha1`) that configures behavior at the GatewayClass level. It is referenced via `GatewayClass.spec.parametersRef`. Updates propagate to existing Gateways without restarting the process; the field determines which new request, connection, or operation adopts the update.
 
 ## Downstream TLS defaults
@@ -364,7 +368,10 @@ A reference whose `EdgionPlugins` resource does not exist fails closed: requests
 that would run the global plugins of this GatewayClass are rejected with `500`
 before reaching the upstream, rather than being served without that plugin. The
 same rule applies to the Gateway `edgion.io/edgion-plugins` annotation, for
-requests on that Gateway. On a listener served by a single Gateway the rejection
+requests on that Gateway. Use `name` or `namespace/name` in the Gateway namespace.
+A cross-namespace annotation entry sets `ResolvedRefs=False` on the Gateway and
+returns `500` for affected requests even with a `ReferenceGrant`.
+On a listener served by a single Gateway the rejection
 happens before route matching, so it also blocks ACME HTTP-01 challenges on that
 listener. Create the `EdgionPlugins` resource before referencing it, and remove
 the reference before deleting the resource. A missing target is reported on the

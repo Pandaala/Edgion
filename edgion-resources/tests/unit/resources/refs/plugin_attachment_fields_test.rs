@@ -13,9 +13,10 @@ fn gateway_actual_fields_keep_order_default_and_dedup_before_target_checks() {
             .iter()
             .filter_map(|r| r.as_ref().ok().map(PluginAttachmentKey::as_str))
             .collect::<Vec<_>>(),
-        vec!["default/first", "default/second", "other/third"]
+        vec!["default/first", "default/second"]
     );
-    assert_eq!(entries.iter().filter(|r| r.is_err()).count(), 2);
+    assert_eq!(entries[2], Err(ReferenceError::InvalidNamespace));
+    assert_eq!(entries.iter().filter(|r| r.is_err()).count(), 3);
     let reads = Cell::new(0);
     for entry in entries.into_iter().flatten() {
         let _ = super::super::plugin_target::classify::<()>(entry.as_str(), |_| {
@@ -25,7 +26,7 @@ fn gateway_actual_fields_keep_order_default_and_dedup_before_target_checks() {
     }
     assert_eq!(
         reads.get(),
-        5,
+        4,
         "only valid targets reach canonical lookup; default has two raw candidates"
     );
     assert!(
@@ -99,6 +100,10 @@ fn stream_actual_owners_preserve_finite_lexical_grammars_and_absence() {
                 Some(" \t "),
                 Some(" plugin "),
                 Some(" shared/plugin "),
+                Some(" apps/plugin "),
+                Some("default/plugin"),
+                Some("apps/"),
+                Some("apps/a/b"),
                 Some("a/b/c"),
                 Some("/"),
                 Some("UPPER name"),
@@ -120,14 +125,16 @@ fn stream_actual_owners_preserve_finite_lexical_grammars_and_absence() {
                     assert!(matches!(result, Err(StreamAttachmentError::InvalidOwner(_))));
                 } else if kind == "Gateway" && value.contains('/') {
                     assert_eq!(result, Err(StreamAttachmentError::QualifiedGatewayName));
+                } else if value.contains('/') {
+                    let expected = match (namespace, value) {
+                        (Some("apps"), "apps/plugin") | (None, "default/plugin") => Ok(Some(value.to_owned())),
+                        _ => Err(StreamAttachmentError::InvalidRouteTarget),
+                    };
+                    assert_eq!(result, expected);
                 } else {
                     assert_eq!(
                         result,
-                        Ok(Some(if value.contains('/') {
-                            value.into()
-                        } else {
-                            format!("{}/{}", namespace.unwrap_or("default"), value)
-                        }))
+                        Ok(Some(format!("{}/{}", namespace.unwrap_or("default"), value)))
                     );
                 }
             }

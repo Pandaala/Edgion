@@ -1,5 +1,9 @@
 # EdgionGatewayConfig
 
+> ⚠️ **不兼容变更（v0.1.0 预发布版）**
+>
+> Gateway 的 `edgion.io/edgion-plugins` 注解只能引用本命名空间的 `EdgionPlugins`。升级前，请先在 Gateway 所在命名空间创建插件资源，再将注解改为本地名称。集群级 `spec.globalPluginsRef` 仍可指定其他命名空间，适用于整个 GatewayClass。
+
 ## 下游 TLS 默认策略
 
 `EdgionGatewayConfig.spec.downstreamTls` 为绑定到该 GatewayClass 配置的 TLS 终结监听器提供默认策略，
@@ -302,6 +306,7 @@ globalPluginsRef:
 若引用的 `EdgionPlugins` 资源不存在，将按 fail-closed 处理：本应执行该 GatewayClass
 全局插件的请求在到达上游之前会被拒绝并返回 `500`，而不是在缺少该插件的情况下继续放行。
 Gateway 上的 `edgion.io/edgion-plugins` 注解遵循同样的规则（作用于该 Gateway 的请求）。
+注解接受 `name` 或显式指定 Gateway 自身命名空间的 `namespace/name`。跨命名空间引用即使有 `ReferenceGrant` 也会使 Gateway 报告 `ResolvedRefs=False`，受影响的请求返回 `500`。
 在只由单个 Gateway 使用的 listener 上，拒绝发生在路由匹配之前，因此该 listener 上的
 ACME HTTP-01 校验请求也会被拒绝。请先创建 `EdgionPlugins` 资源再引用它；删除资源前先移除引用。目标缺失会在消费该配置的 GatewayClass 上报告为 `ResolvedRefs=False`（见 GatewayClass 页面）。
 

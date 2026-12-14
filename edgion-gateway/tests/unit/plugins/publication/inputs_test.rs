@@ -92,7 +92,7 @@ fn gateway_projection_preserves_annotation_and_serving_listener_contracts() {
     ]));
     let input = GatewayInput::from_gateway(&gateway);
     assert_eq!(input.class_name, "public");
-    assert_eq!(input.http_keys, ["apps/local", "shared/plugin"]);
+    assert_eq!(input.http_keys, ["apps/local", ""]);
     assert_eq!(input.connection_key.as_deref(), Some(""));
     assert_eq!(input.listeners[0].hostname.as_deref(), Some("example.com"));
     assert_eq!(input.listeners[0].key, ListenerKey("0.0.0.0:8080/HTTP".to_owned()));
@@ -271,7 +271,7 @@ fn stream_routes_select_their_existing_stage_and_annotation_contract() {
     }]);
     raw["metadata"]["annotations"] = json!({annotations::EDGION_STREAM_PLUGINS: " shared/policy "});
     let tls = RouteInput::from_tls(&crate::test_current_status::from_value(raw).unwrap());
-    assert_eq!(tls.stream_key.as_deref(), Some("shared/policy"));
+    assert_eq!(tls.stream_key.as_deref(), Some(""));
     assert!(!tls.stages.connection && tls.stages.tls_route);
     assert!(tls.http_keys.is_empty() && tls.http_route.is_none());
 }
@@ -325,7 +325,7 @@ fn actual_gateway_attachment_projection_keeps_invalid_slots_and_owner_as_sentine
     // gw-core-02b: invalid slots keep their position as empty fail-closed sentinels.
     assert_eq!(
         GatewayInput::from_gateway(&owner).http_keys,
-        ["default/local", "", "other/good", "", "default/missing"]
+        ["default/local", "", "", "", "default/missing"]
     );
     assert!(owner.metadata.namespace.is_none());
     owner.metadata.name = None;

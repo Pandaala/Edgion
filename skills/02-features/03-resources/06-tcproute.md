@@ -63,7 +63,7 @@ spec:
 
 | Annotation | Type | Default | Description |
 |------------|------|---------|-------------|
-| `edgion.io/edgion-stream-plugins` | `ns/name` | — | Bind to an EdgionStreamPlugins resource |
+| `edgion.io/edgion-stream-plugins` | `name` or local `ns/name` | — | Bind to an EdgionStreamPlugins resource in the route namespace |
 | `edgion.io/tcp-keepalive-time` | positive integer seconds | disabled | Enable upstream TCP keepalive and set idle time; clamped to 1–7200 |
 | `edgion.io/tcp-keepalive-interval` | integer seconds | `75` | Probe interval when keepalive is enabled; clamped to 1–75 |
 | `edgion.io/tcp-keepalive-probes` | integer | `9` | Failed probes before closing; clamped to 1–20 |

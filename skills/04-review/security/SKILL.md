@@ -32,7 +32,7 @@ before applying a decision to current code.
 - [Anthropic translated responses rebuild their headers](regression-guards/anthropic-translated-responses-rebuild-headers.md)
 - [Elasticsearch bulk NDJSON index-action header — serde_json construction](regression-guards/es-ndjson-index-header-serde-json.md)
 - [File-backend `namespace` path traversal — FIXED (fr-csync-01, 2026-05-29)](regression-guards/file-backend-namespace-path-traversal.md)
-- [Gateway StreamPlugins attachments are same-namespace](regression-guards/gateway-stream-plugins-same-namespace.md)
+- [Gateway and route plugin annotations are same-namespace](regression-guards/gateway-stream-plugins-same-namespace.md)
 - [L4 Relay Upstream Connect Timeout — FIXED](regression-guards/l4-relay-connect-timeout.md)
 - [L4 Relay Idle Timeout — NOT-AN-ISSUE](regression-guards/l4-relay-idle-timeout.md)
 - [Proxy-Wasm Runtime Hardening](regression-guards/proxy-wasm-runtime-hardening.md)

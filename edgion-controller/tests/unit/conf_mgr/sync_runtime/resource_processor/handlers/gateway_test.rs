@@ -1,9 +1,8 @@
 use super::{
     assigned_service_addresses, classify_dedicated_addresses, compute_supported_kinds, dedicated_gateway_service_name,
-    derive_gateway_addresses, gateway_service_lookup_candidates, has_all_ca_refs_invalid,
+    derive_gateway_addresses, gateway_plugin_ref_errors, gateway_service_lookup_candidates, has_all_ca_refs_invalid,
     requested_addresses_match_assigned, resolve_inbound_proxy_protocol, validate_gateway_dns_resolver_ref,
-    validate_gateway_plugin_ref, validate_gateway_stream_plugin_ref, validate_listener_resolved_refs,
-    DedicatedAddressState, GatewayHandler,
+    validate_gateway_stream_plugin_ref, validate_listener_resolved_refs, DedicatedAddressState, GatewayHandler,
 };
 use crate::conf_mgr::sync_runtime::resource_processor::{
     frontend_ca_ref::{FrontendCaSourceKey, FrontendCaSourceKind},
@@ -1440,27 +1439,29 @@ async fn real_serving_certificate_and_private_key_are_resolved_and_validated() {
     assert_eq!(payload.metadata.namespace.as_deref(), Some("gw-ns"));
 }
 
-/// Verify that processing a Gateway with `edgion.io/edgion-plugins` annotation registers
-/// both the explicit-namespace ref ("ns1/p1") and the bare-name ref (expanded to the
-/// Gateway's namespace) into `plugin_ref_mgr`.
+/// Reject foreign slots without losing either form of local dependency.
 #[tokio::test]
 async fn gateway_plugin_annotation_registers_refs() {
     let runtime = Arc::new(ControllerRuntime::default());
     let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime.clone());
 
-    // Build a Gateway in "gw-ns" with two plugin refs: one fully-qualified, one bare.
     let mut gw = make_test_gateway("gw-ns");
     gw.metadata.name = Some("my-gateway".to_string());
     let mut annotations = BTreeMap::new();
-    annotations.insert("edgion.io/edgion-plugins".to_string(), "ns1/p1, p2".to_string());
+    annotations.insert(
+        "edgion.io/edgion-plugins".to_string(),
+        "gw-ns/p1, ns1/p1, p2".to_string(),
+    );
     gw.metadata.annotations = Some(annotations);
 
     let handler = GatewayHandler::new(None, None);
-    handler.parse(gw, &ctx).await;
-
-    // "ns1/p1" ref must be registered under the explicit namespace.
-    let refs_p1 = runtime.plugin_ref_mgr.get_refs("ns1/p1");
-    assert_eq!(refs_p1.len(), 1, "expected one Gateway ref for ns1/p1");
+    handler.parse(gw.clone(), &ctx).await;
+    let error = gateway_plugin_ref_errors(&gw, &runtime).join("; ");
+    assert!(error.contains("invalid reference namespace"));
+    assert!(!error.contains("not found: ns1/p1"));
+    assert!(runtime.plugin_ref_mgr.get_refs("ns1/p1").is_empty());
+    let refs_p1 = runtime.plugin_ref_mgr.get_refs("gw-ns/p1");
+    assert_eq!(refs_p1.len(), 1);
     assert_eq!(refs_p1[0].resource_key(), "gw-ns/my-gateway");
 
     // "p2" (bare name) must be expanded with the Gateway's namespace "gw-ns".
@@ -2002,17 +2003,70 @@ fn make_gateway_with_plugin_annotation(ns: &str, annotation_value: &str) -> Gate
 }
 
 #[test]
+fn gateway_resolved_refs_message_deduplicates_invalid_namespaces() {
+    let refs = (0..320).map(|i| format!("other/p{i}")).collect::<Vec<_>>().join(",");
+    let mut gateway = make_gateway_with_plugin_annotation("apps", &refs);
+    let ctx = proxy_protocol_test_context(Arc::new(ControllerRuntime::default()));
+    GatewayHandler::new(None, None).update_status(&mut gateway, &ctx, &[]);
+    let conditions = gateway.status.unwrap().conditions.unwrap();
+    let resolved = conditions.iter().find(|c| c.type_ == "ResolvedRefs").unwrap();
+    assert_eq!(resolved.status, "False");
+    assert_eq!(resolved.reason, "InvalidPluginsRef");
+    assert_eq!(
+        resolved.message,
+        "EdgionPlugins reference: invalid reference namespace. Use a valid plugin name in the Gateway namespace"
+    );
+}
+
+#[test]
+fn gateway_resolved_refs_message_bounds_merged_diagnostics() {
+    use edgion_resources::resources::gateway::ClientCertificateResolutionError;
+
+    let names = (0..500).map(|i| format!("p{i:050}")).collect::<Vec<_>>();
+    let mut gateway = make_gateway_with_plugin_annotation("apps", &names.join(","));
+    gateway.spec.tls = Some(GatewaySpecTLS {
+        backend: Some(GatewayBackendTLS {
+            client_certificate_ref: Some(SecretObjectReference {
+                group: None,
+                kind: None,
+                name: "client".into(),
+                namespace: Some("certs".into()),
+            }),
+            resolved_client_certificate: None,
+            resolved_client_certificate_error: Some(ClientCertificateResolutionError::RefNotPermitted),
+        }),
+        frontend: None,
+    });
+    let ctx = proxy_protocol_test_context(Arc::new(ControllerRuntime::default()));
+    GatewayHandler::new(None, None).update_status(&mut gateway, &ctx, &[]);
+    let conditions = gateway.status.unwrap().conditions.unwrap();
+    let resolved = conditions.iter().find(|c| c.type_ == "ResolvedRefs").unwrap();
+    assert_eq!(resolved.status, "False");
+    assert_eq!(resolved.reason, "RefNotPermitted");
+    assert!(resolved.message.chars().count() <= 32_768);
+    let (details, summary) = resolved.message.rsplit_once("; ").unwrap();
+    let (certificate, plugins) = details.split_once("; ").unwrap();
+    assert!(certificate.contains("certs/client"));
+    let kept = plugins.split("; ").count();
+    assert!((1..names.len()).contains(&kept));
+    assert_eq!(summary, format!("omitted diagnostics: {}", names.len() - kept));
+    for (part, name) in plugins.split("; ").zip(names) {
+        assert_eq!(part, format!("EdgionPlugins not found: apps/{name}"));
+    }
+}
+
+#[test]
 fn validate_plugin_ref_no_annotation_returns_none() {
     let runtime = ControllerRuntime::default();
     let gw = make_test_gateway("default");
-    assert!(validate_gateway_plugin_ref(&gw, &runtime).is_none());
+    assert!(gateway_plugin_ref_errors(&gw, &runtime).is_empty());
 }
 
 #[test]
 fn validate_plugin_ref_empty_annotation_returns_none() {
     let runtime = ControllerRuntime::default();
     let gw = make_gateway_with_plugin_annotation("default", "  ");
-    assert!(validate_gateway_plugin_ref(&gw, &runtime).is_none());
+    assert!(gateway_plugin_ref_errors(&gw, &runtime).is_empty());
 }
 
 #[test]
@@ -2020,9 +2074,8 @@ fn validate_plugin_ref_missing_resource_returns_error() {
     let runtime = ControllerRuntime::default();
     // "default/my-plugin" does not exist in the (empty) registry.
     let gw = make_gateway_with_plugin_annotation("default", "default/my-plugin");
-    let result = validate_gateway_plugin_ref(&gw, &runtime);
-    assert!(result.is_some());
-    assert!(result.unwrap().contains("default/my-plugin"));
+    let result = gateway_plugin_ref_errors(&gw, &runtime);
+    assert_eq!(result, ["EdgionPlugins not found: default/my-plugin"]);
 }
 
 #[test]
@@ -2030,9 +2083,8 @@ fn validate_plugin_ref_fallback_to_gateway_ns() {
     let runtime = ControllerRuntime::default();
     // Bare name "my-plugin" should be expanded to "my-ns/my-plugin".
     let gw = make_gateway_with_plugin_annotation("my-ns", "my-plugin");
-    let result = validate_gateway_plugin_ref(&gw, &runtime);
-    assert!(result.is_some());
-    assert!(result.unwrap().contains("my-ns/my-plugin"));
+    let result = gateway_plugin_ref_errors(&gw, &runtime);
+    assert_eq!(result, ["EdgionPlugins not found: my-ns/my-plugin"]);
 }
 
 #[test]
@@ -2087,15 +2139,15 @@ async fn gateway_plugin_reference_resolves_bare_source_but_reports_collision() {
     let mut source = EdgionPlugins::new("plugins", Default::default());
     raw.upsert("plugins".into(), Arc::new(source.clone()));
     let gateway = make_gateway_with_plugin_annotation("default", "plugins");
-    assert!(validate_gateway_plugin_ref(&gateway, &runtime).is_none());
+    assert!(gateway_plugin_ref_errors(&gateway, &runtime).is_empty());
     source.metadata.namespace = Some("default".into());
     raw.upsert("default/plugins".into(), Arc::new(source));
     assert_eq!(
-        validate_gateway_plugin_ref(&gateway, &runtime).as_deref(),
-        Some("EdgionPlugins reference default/plugins is ambiguous")
+        gateway_plugin_ref_errors(&gateway, &runtime),
+        ["EdgionPlugins reference default/plugins is ambiguous"]
     );
     raw.remove("plugins");
-    assert!(validate_gateway_plugin_ref(&gateway, &runtime).is_none());
+    assert!(gateway_plugin_ref_errors(&gateway, &runtime).is_empty());
 }
 
 #[tokio::test]
@@ -2152,8 +2204,8 @@ async fn actual_http_attachment_replaces_raw_dependencies_and_rejects_invalid_ow
     assert!(runtime.plugin_ref_mgr.get_refs("/bad").is_empty());
     assert!(runtime.plugin_ref_mgr.get_refs("bad/a/b").is_empty());
     assert!(
-        validate_gateway_plugin_ref(&source, &runtime)
-            .unwrap()
+        gateway_plugin_ref_errors(&source, &runtime)
+            .join("; ")
             .contains("not found"),
         "unwatched EP remains Missing error"
     );
@@ -2172,8 +2224,8 @@ async fn actual_http_attachment_replaces_raw_dependencies_and_rejects_invalid_ow
     source.metadata.name = None;
     let _ = handler.parse(source.clone(), &ctx).await;
     assert!(runtime.plugin_ref_mgr.get_refs("default/replacement").is_empty());
-    assert!(validate_gateway_plugin_ref(&source, &runtime)
-        .unwrap()
+    assert!(gateway_plugin_ref_errors(&source, &runtime)
+        .join("; ")
         .contains("invalid reference name"));
     source
         .metadata
@@ -2181,7 +2233,7 @@ async fn actual_http_attachment_replaces_raw_dependencies_and_rejects_invalid_ow
         .as_mut()
         .unwrap()
         .insert("edgion.io/edgion-plugins".into(), " , \t\n".into());
-    assert!(validate_gateway_plugin_ref(&source, &runtime).is_none());
+    assert!(gateway_plugin_ref_errors(&source, &runtime).is_empty());
 }
 
 #[tokio::test]
@@ -2219,18 +2271,18 @@ async fn actual_invalid_gateway_owner_is_rejected_before_watched_plugin_selectio
     let mut source = EdgionPlugins::new("plugins", Default::default());
     raw.raw.upsert("plugins".into(), Arc::new(source.clone()));
     let mut owner = make_gateway_with_plugin_annotation("default", "plugins");
-    assert!(validate_gateway_plugin_ref(&owner, &runtime).is_none());
+    assert!(gateway_plugin_ref_errors(&owner, &runtime).is_empty());
     assert_eq!(raw.reads.swap(0, Ordering::SeqCst), 2);
     owner.metadata.name = None;
-    let error = validate_gateway_plugin_ref(&owner, &runtime).unwrap();
+    let error = gateway_plugin_ref_errors(&owner, &runtime).join("; ");
     assert!(error.contains("invalid reference name"), "{error}");
     source.metadata.namespace = Some("default".into());
     raw.raw.upsert("default/plugins".into(), Arc::new(source));
-    assert_eq!(validate_gateway_plugin_ref(&owner, &runtime), Some(error));
+    assert_eq!(gateway_plugin_ref_errors(&owner, &runtime).join("; "), error);
     assert_eq!(raw.reads.load(Ordering::SeqCst), 0);
     owner.metadata.name = Some("plugin-gateway".into());
-    assert!(validate_gateway_plugin_ref(&owner, &runtime)
-        .unwrap()
+    assert!(gateway_plugin_ref_errors(&owner, &runtime)
+        .join("; ")
         .contains("ambiguous"));
     assert_eq!(raw.reads.load(Ordering::SeqCst), 2);
 }

@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn stream_annotation_error_preserves_backend_reason_and_both_messages() {
+    let plugin = ResolvedRefsError::InvalidStreamPluginsRef;
+    for backend in [
+        ResolvedRefsError::BackendNotFound {
+            namespace: "apps".into(),
+            name: "missing".into(),
+        },
+        ResolvedRefsError::RefNotPermitted {
+            from_namespace: "apps".into(),
+            from_kind: "TCPRoute",
+            target_namespace: "other".into(),
+            target_name: "service".into(),
+        },
+    ] {
+        for errors in [[plugin.clone(), backend.clone()], [backend.clone(), plugin.clone()]] {
+            let condition = resolved_refs_condition(&errors, Some(1));
+            assert_eq!(condition.reason, backend.reason());
+            assert!(condition.message.contains(&backend.message()));
+            assert!(condition.message.contains("edgion.io/edgion-stream-plugins"));
+        }
+    }
+}
+
+#[test]
 fn test_partially_invalid_condition_true_and_false() {
     let t = partially_invalid_condition(Some("group 'a' cidr 'x': invalid CIDR".into()), Some(1));
     assert_eq!(t.type_, "PartiallyInvalid");

@@ -5,7 +5,7 @@ apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:
   name: als-gateway-tier
-  namespace: edgion-default
+  namespace: edgion-test
 spec:
   accessLogExtern:
     - key: collide

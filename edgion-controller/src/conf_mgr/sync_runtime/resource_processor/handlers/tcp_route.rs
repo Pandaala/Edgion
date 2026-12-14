@@ -10,6 +10,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::{
 };
 use edgion_resources::prelude_resources::TCPRoute;
 use edgion_resources::resources::common::RefDenied;
+use edgion_resources::resources::refs::plugin_attachment_fields::StreamPluginAttachment;
 use edgion_resources::resources::refs::route_fields::TcpRouteBackendRefs;
 use edgion_resources::resources::tcp_route::TCPRouteStatus;
 use edgion_resources::ResourceKind;
@@ -216,6 +217,9 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
             route_ns,
             ResourceKind::TCPRoute,
             &ref_denied_list,
+        ));
+        resolved_refs_errors.extend(super::route_utils::stream_plugin_ref_error(
+            StreamPluginAttachment::Tcp(route),
         ));
 
         let status = route.status.get_or_insert_with(|| TCPRouteStatus { parents: vec![] });

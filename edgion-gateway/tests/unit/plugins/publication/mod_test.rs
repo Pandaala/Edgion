@@ -1974,13 +1974,16 @@ fn invalid_l4_owner_has_no_executable_decoy_demand_and_valid_lexical_key_recover
         let publisher = publisher();
         let mut executable = (*stream_source()).clone();
         executable.spec.tls_route_plugins=Some(serde_json::from_value(json!([{"type":"IpRestriction","config":{"ipSource":"DirectPeerIp","deny":[{"name":"blocked","cidrs":["192.0.2.0/24"]}]}}])).unwrap());
+        let mut foreign = executable.clone();
+        foreign.metadata.namespace = Some("other".into());
         let executable = Arc::new(executable);
         publisher.replace_stream_plugins(HashMap::from([
             ("".into(), executable.clone()),
             ("apps/stream".into(), executable),
+            ("other/stream".into(), Arc::new(foreign)),
         ]));
-        let make_input = |invalid| {
-            let mut raw = json!({"metadata":{"name":"r","namespace":"apps","annotations":{"edgion.io/edgion-stream-plugins":"apps/stream"}},
+        let make_input = |invalid, key: &str| {
+            let mut raw = json!({"metadata":{"name":"r","namespace":"apps","annotations":{"edgion.io/edgion-stream-plugins":key}},
                 "spec":{"resolvedStatusController":"edgion.io/gateway-controller","parentRefs":[{"name":"a","sectionName":"web"}],"resolvedListeners":["0.0.0.0:18080/HTTP"],"rules":[{}]}});
             if invalid {
                 raw["metadata"]["name"] = serde_json::Value::Null;
@@ -1995,7 +1998,7 @@ fn invalid_l4_owner_has_no_executable_decoy_demand_and_valid_lexical_key_recover
                 }
             }
         };
-        let valid = make_input(false);
+        let valid = make_input(false, "apps/stream");
         let route_kind = valid.kind;
         publisher.replace_routes(route_kind, HashMap::from([("apps/r".into(), valid)]));
         let pinned = scope(&publisher, "apps/a");
@@ -2005,13 +2008,29 @@ fn invalid_l4_owner_has_no_executable_decoy_demand_and_valid_lexical_key_recover
         } else {
             assert!(!active.stream_plugin_runtime.is_empty());
         }
-        let invalid = make_input(true);
+        let foreign = make_input(false, "other/stream");
+        assert_eq!(foreign.stream_key.as_deref(), Some(""));
+        publisher.update_routes(route_kind, HashMap::from([("apps/r".into(), foreign)]), &HashSet::new());
+        let denied = scope(&publisher, "apps/a");
+        for key in ["", "apps/stream", "other/stream"] {
+            assert!(denied.stream(key).is_none(), "{kind}: {key}");
+        }
+        publisher.update_routes(
+            route_kind,
+            HashMap::from([("apps/r".into(), make_input(false, "stream"))]),
+            &HashSet::new(),
+        );
+        assert!(scope(&publisher, "apps/a").stream("apps/stream").is_some());
+        let invalid = make_input(true, "apps/stream");
         assert_eq!(invalid.stream_key.as_deref(), Some(""));
         publisher.replace_routes(route_kind, HashMap::from([("apps/r".into(), invalid)]));
         assert!(scope(&publisher, "apps/a").stream("").is_none());
         assert_eq!(publisher.snapshot().stats().stream_cached_entries, 0);
         assert!(pinned.stream("apps/stream").is_some());
-        publisher.replace_routes(route_kind, HashMap::from([("apps/r".into(), make_input(false))]));
+        publisher.replace_routes(
+            route_kind,
+            HashMap::from([("apps/r".into(), make_input(false, "apps/stream"))]),
+        );
         assert!(scope(&publisher, "apps/a").stream("apps/stream").is_some());
     }
 }
@@ -3030,6 +3049,35 @@ fn annotated_gateway(annotation: &str) -> GatewayInput {
         }))
         .unwrap(),
     )
+}
+
+#[test]
+fn gateway_annotation_rejects_foreign_plugin_even_when_class_global_and_recovers() {
+    let publisher = publisher();
+    publisher.replace_http_plugins(HashMap::from([
+        ("apps/plugins".into(), plugin("dsl", true)),
+        ("default/plugins".into(), default_source(false, true, "foreign")),
+    ]));
+    set_global_refs(&publisher, Some(json!([{"namespace":"default","name":"plugins"}])));
+    let publish = |annotation| {
+        publisher.update_gateways(
+            HashMap::from([("apps/a".into(), annotated_gateway(annotation))]),
+            &HashSet::new(),
+        );
+        publisher.snapshot().gateway("apps/a").unwrap()
+    };
+    let local = publish("plugins");
+    let denied = publish("default/plugins");
+    assert_eq!(denied.http_keys, [""]);
+    assert!(denied.scope.http("apps/plugins").is_none());
+    assert!(denied.scope.http("default/plugins").unwrap().is_activatable);
+    same_runtimes(&denied.scope.resolved_globals, &denied.scope, &["default/plugins"]);
+    let recovered = publish("apps/plugins");
+    for owner in [local, recovered] {
+        assert!(owner.scope.http("apps/plugins").unwrap().is_activatable);
+        same_runtimes(&owner.resolved_http, &owner.scope, &["apps/plugins"]);
+    }
+    same_runtimes(&denied.resolved_http, &denied.scope, &[""]);
 }
 
 #[test]

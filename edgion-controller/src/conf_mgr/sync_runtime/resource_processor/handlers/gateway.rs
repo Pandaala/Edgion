@@ -941,7 +941,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
 
         // Pre-compute stream plugin ref validation before taking a mutable borrow of gateway.
         let stream_plugin_ref_error = validate_gateway_stream_plugin_ref(gateway, _ctx.runtime());
-        let plugin_ref_error = validate_gateway_plugin_ref(gateway, _ctx.runtime());
+        let plugin_errors = gateway_plugin_ref_errors(gateway, _ctx.runtime());
         // Cross-namespace dns-resolver-ref grant denial (Gateway → httpdns LinkSys).
         let dns_resolver_ref_error = validate_gateway_dns_resolver_ref(gateway, _ctx.runtime());
 
@@ -1081,19 +1081,19 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         // type. The native certificate reference determines the reason whenever it fails.
         {
             let mut parts: Vec<String> = Vec::new();
+            // Keep the native reason's diagnostic visible even for long plugin lists.
+            if let Some((_, message)) = backend_client_ref_error.as_ref() {
+                parts.push(message.clone());
+            }
             if let Some(s) = stream_plugin_ref_error.as_ref() {
                 parts.push(s.clone());
             }
-            if let Some(p) = plugin_ref_error.as_ref() {
-                parts.push(p.clone());
-            }
+            let has_plugin_errors = !plugin_errors.is_empty();
+            parts.extend(plugin_errors);
             if let Some(d) = dns_resolver_ref_error.as_ref() {
                 parts.push(d.clone());
             }
             if let Some((_, message)) = proxy_reference_error {
-                parts.push(message.clone());
-            }
-            if let Some((_, message)) = backend_client_ref_error.as_ref() {
                 parts.push(message.clone());
             }
             let merged = if parts.is_empty() {
@@ -1101,7 +1101,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
             } else {
                 let reason = if let Some((reason, _)) = backend_client_ref_error.as_ref() {
                     reason
-                } else if plugin_ref_error.is_some() {
+                } else if has_plugin_errors {
                     condition_reasons::INVALID_PLUGINS_REF
                 } else if stream_plugin_ref_error.is_some() {
                     condition_reasons::INVALID_STREAM_PLUGINS_REF
@@ -1113,7 +1113,10 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                 } else {
                     INVALID_PROXY_PROTOCOL_REF
                 };
-                Some((reason, parts.join("; ")))
+                Some((
+                    reason,
+                    super::super::status_utils::bounded_diagnostics(parts.into_iter()),
+                ))
             };
             match merged {
                 None => {
@@ -2754,35 +2757,37 @@ fn validate_gateway_stream_plugin_ref(gateway: &Gateway, runtime: &ControllerRun
     }
 }
 
-/// Returns `Some(error_message)` when the Gateway's `edgion.io/edgion-plugins` annotation
-/// references one or more EdgionPlugins resources that do not exist. `None` when the
-/// annotation is absent/empty or all referenced resources are found.
-fn validate_gateway_plugin_ref(gateway: &Gateway, runtime: &ControllerRuntime) -> Option<String> {
-    let errors: Vec<String> = HttpPluginAttachments::Gateway(gateway)
-        .entries()
-        .into_iter()
-        .flat_map(|reference| {
-            let key = match reference {
-                Ok(reference) => reference.into_key(),
-                Err(error) => return vec![format!("EdgionPlugins reference: {error}")],
-            };
-            let plugins = super::route_utils::plugin_target(runtime, &key);
-            match plugins {
-                PluginTarget::Unique { source: plugins, .. } => plugins
+/// Report invalid Gateway attachments before lookup, then check local targets
+/// for availability, ambiguity and early RequestId placement.
+fn gateway_plugin_ref_errors(gateway: &Gateway, runtime: &ControllerRuntime) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut reported = Vec::new();
+    for reference in HttpPluginAttachments::Gateway(gateway).entries() {
+        let key = match reference {
+            Ok(reference) => reference.into_key(),
+            Err(error) => {
+                // Invalid references have no target-specific diagnostic. Report each kind once.
+                if !reported.contains(&error) {
+                    reported.push(error);
+                    errors.push(format!(
+                        "EdgionPlugins reference: {error}. Use a valid plugin name in the Gateway namespace"
+                    ));
+                }
+                continue;
+            }
+        };
+        match super::route_utils::plugin_target(runtime, &key) {
+            PluginTarget::Unique { source: plugins, .. } => errors.extend(
+                plugins
                     .validate_request_id_early_attachment()
                     .into_iter()
-                    .map(|error| format!("EdgionPlugins {key}: {error}"))
-                    .collect::<Vec<_>>(),
-                PluginTarget::Missing => vec![format!("EdgionPlugins not found: {key}")],
-                PluginTarget::Ambiguous => vec![format!("EdgionPlugins reference {key} is ambiguous")],
-            }
-        })
-        .collect();
-    if errors.is_empty() {
-        None
-    } else {
-        Some(errors.join("; "))
+                    .map(|error| format!("EdgionPlugins {key}: {error}")),
+            ),
+            PluginTarget::Missing => errors.push(format!("EdgionPlugins not found: {key}")),
+            PluginTarget::Ambiguous => errors.push(format!("EdgionPlugins reference {key} is ambiguous")),
+        }
     }
+    errors
 }
 
 /// Returns `Some(error_message)` when the Gateway's `edgion.io/dns-resolver-ref`

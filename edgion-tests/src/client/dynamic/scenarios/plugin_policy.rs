@@ -22,6 +22,8 @@ macro_rules! suite {
     };
 }
 suite!(allowed, Outcome::Allowed, false);
+suite!(local, Outcome::LocalAttachment, false);
+suite!(foreign, Outcome::ForeignAttachment, false);
 suite!(blocked, Outcome::Block(451), false);
 suite!(changed_status, Outcome::Block(429), false);
 suite!(bypassed, Outcome::Bypass, false);
@@ -85,6 +87,14 @@ static PHASES: &[PhaseSuite] = &[
         name: "binding-restored",
         factory: blocked,
     },
+    PhaseSuite {
+        name: "local-attachment",
+        factory: local,
+    },
+    PhaseSuite {
+        name: "foreign-attachment",
+        factory: foreign,
+    },
 ];
 
 async fn phase(ctx: &ScenarioCtx, name: &str) -> Result<()> {
@@ -99,6 +109,29 @@ async fn apply_value(ctx: &ScenarioCtx, value: serde_json::Value) -> Result<()> 
         &yaml_serde::to_string(&value)?,
     )
     .await
+}
+
+// Only class A changes. Both namespaces have permissive targets with identical
+// names, so accepting the foreign key or falling back to the local key fails the test.
+async fn attach_plugins(ctx: &ScenarioCtx, namespace: &str) -> Result<()> {
+    for owner in [
+        "Gateway_pp-a",
+        "TCPRoute_pp-a",
+        "UDPRoute_pp-a",
+        "TLSRoute_pp-a-terminate",
+        "TLSRoute_pp-a-passthrough",
+    ] {
+        let path = ctx.resolve(&format!("initial/{owner}.yaml"));
+        let mut value: serde_json::Value = yaml_serde::from_str(&tokio::fs::read_to_string(path).await?)?;
+        let (annotation, name) = if owner == "Gateway_pp-a" {
+            ("edgion.io/edgion-plugins", "pp-response")
+        } else {
+            ("edgion.io/edgion-stream-plugins", "pp-stream")
+        };
+        value["metadata"]["annotations"][annotation] = json!(format!("{namespace}/{name}"));
+        apply_value(ctx, value).await?;
+    }
+    Ok(())
 }
 
 async fn policy(ctx: &ScenarioCtx, action: Option<&str>, status: u16) -> Result<()> {
@@ -265,7 +298,29 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             apply_value(&ctx, class).await?;
             phase(&ctx, "rebound").await?;
             ctx.apply_dir("initial/GatewayClass_pp-a.yaml").await?;
-            phase(&ctx, "binding-restored").await
+            phase(&ctx, "binding-restored").await?;
+
+            policy(&ctx, None, 503).await?;
+            let mut foreign: serde_json::Value = yaml_serde::from_str(
+                &tokio::fs::read_to_string(ctx.resolve("initial/EdgionPlugins_pp-response.yaml")).await?,
+            )?;
+            foreign["metadata"]["namespace"] = json!("edgion-default");
+            apply_value(&ctx, foreign).await?;
+            apply_value(
+                &ctx,
+                json!({
+                    "apiVersion": "edgion.io/v1", "kind": "EdgionStreamPlugins",
+                    "metadata": {"namespace": "edgion-default", "name": "pp-stream"},
+                    "spec": {"plugins": [], "tlsRoutePlugins": []}
+                }),
+            )
+            .await?;
+            attach_plugins(&ctx, "edgion-test").await?;
+            phase(&ctx, "local-attachment").await?;
+            attach_plugins(&ctx, "edgion-default").await?;
+            phase(&ctx, "foreign-attachment").await?;
+            attach_plugins(&ctx, "edgion-test").await?;
+            phase(&ctx, "local-attachment").await
         }
         .await;
         let cleaned = cleanup(&ctx).await;
