@@ -1305,24 +1305,13 @@ impl PluginRuntime {
                         continue;
                     }
                 }
-                let wasm_defaults = matches!(entry.plugin, EdgionPlugin::Wasm(_))
-                    .then(edgion_common::link_sys_core::outbound_tls::outbound_global_default);
-                if let Some(defaults) = wasm_defaults.as_deref() {
-                    if descriptor_entries
-                        .get(index)
-                        .ok_or_else(|| "wasm TLS configuration is invalid".to_string())
-                        .and_then(|entry| WasmPlugin::validate_tls_entry(entry, defaults))
-                        .is_err()
-                    {
-                        self.invalid_plugins.record_non_retainable("Wasm");
-                        errors.push(format!(
-                            "requestPlugins[{index}] (Wasm): {}",
-                            config_validation_errors[index]
-                                .as_deref()
-                                .unwrap_or("plugin construction failed")
-                        ));
-                        continue;
-                    }
+                #[cfg(not(feature = "wasm"))]
+                if matches!(entry.plugin, EdgionPlugin::Wasm(_)) {
+                    self.invalid_plugins.record_non_retainable("Wasm");
+                    errors.push(format!(
+                        "requestPlugins[{index}] (Wasm): Wasm is not compiled into this gateway build"
+                    ));
+                    continue;
                 }
                 let ext_proc_defaults = matches!(entry.plugin, EdgionPlugin::ExtProc(_))
                     .then(edgion_common::link_sys_core::outbound_tls::outbound_global_default);
@@ -1619,16 +1608,13 @@ impl PluginRuntime {
                     let entry_scope = crate::plugins::common::entry_scope(resource_key, entry_alias.as_deref(), index);
 
                     if matches!(&entry.plugin, EdgionPlugin::Wasm(config) if config.response.enabled()) {
-                        match descriptor_entries.get(index).zip(wasm_defaults.as_deref()).and_then(
-                            |(entry, defaults)| {
-                                WasmPlugin::create_attached(
-                                    #[cfg(feature = "wasm")]
-                                    &mut entry_runtime.deployments,
-                                    entry,
-                                    defaults,
-                                )
-                            },
-                        ) {
+                        match descriptor_entries.get(index).and_then(|entry| {
+                            WasmPlugin::create_attached(
+                                #[cfg(feature = "wasm")]
+                                &mut entry_runtime.deployments,
+                                entry,
+                            )
+                        }) {
                             Some((request, response)) => {
                                 entry_runtime.has_unary_body_consumer =
                                     matches!(&entry.plugin, EdgionPlugin::Wasm(config) if config.response.body);
@@ -1759,111 +1745,107 @@ impl PluginRuntime {
                         break 'build_entry;
                     }
 
-                    let created =
-                        match &entry.plugin {
-                            EdgionPlugin::Wasm(_) => {
-                                CreateResult::Ok(descriptor_entries.get(index).zip(wasm_defaults.as_deref()).and_then(
-                                    |(entry, defaults)| {
-                                        WasmPlugin::create_request(
-                                            #[cfg(feature = "wasm")]
-                                            &mut entry_runtime.deployments,
-                                            entry,
-                                            defaults,
-                                        )
-                                    },
-                                ))
-                            }
-                            EdgionPlugin::OpenidConnect(_) => CreateResult::Ok(
-                                descriptor_entries
-                                    .get(index)
-                                    .zip(oidc_defaults.as_deref())
-                                    .and_then(|(entry, defaults)| OpenidConnect::try_new(entry, defaults).ok())
-                                    .map(|plugin| Box::new(plugin) as Box<dyn RequestFilter>),
-                            ),
-                            EdgionPlugin::LdapAuth(_) => CreateResult::Ok(
-                                descriptor_entries
-                                    .get(index)
-                                    .zip(ldap_defaults.as_deref())
-                                    .and_then(|(entry, defaults)| LdapAuth::create(entry, defaults)),
-                            ),
-                            EdgionPlugin::HeaderCertAuth(_) => CreateResult::Ok(
-                                header_ca_field
-                                    .as_ref()
-                                    .map(|field| Box::new(HeaderCertAuth::new(field)) as Box<dyn RequestFilter>),
-                            ),
-                            EdgionPlugin::ForwardAuth(_) => CreateResult::Ok(
-                                managed_input
-                                    .as_ref()
-                                    .and_then(|input| ForwardAuth::from_owned(input).ok())
-                                    .map(|plugin| Box::new(plugin) as Box<dyn RequestFilter>),
-                            ),
-                            EdgionPlugin::AiGuard(config) if config.evaluator.is_some() => CreateResult::Ok(
-                                managed_input
-                                    .as_ref()
-                                    .and_then(|input| AiGuard::create_owned(input, &entry_scope)),
-                            ),
-                            EdgionPlugin::IpRestriction(_) => {
-                                let bound = ip_binding.as_ref().and_then(|binding| binding.http_entry(index));
-                                CreateResult::Ok(bound.and_then(|entry| {
+                    let created = match &entry.plugin {
+                        EdgionPlugin::Wasm(_) => CreateResult::Ok(descriptor_entries.get(index).and_then(|entry| {
+                            WasmPlugin::create_request(
+                                #[cfg(feature = "wasm")]
+                                &mut entry_runtime.deployments,
+                                entry,
+                            )
+                        })),
+                        EdgionPlugin::OpenidConnect(_) => CreateResult::Ok(
+                            descriptor_entries
+                                .get(index)
+                                .zip(oidc_defaults.as_deref())
+                                .and_then(|(entry, defaults)| OpenidConnect::try_new(entry, defaults).ok())
+                                .map(|plugin| Box::new(plugin) as Box<dyn RequestFilter>),
+                        ),
+                        EdgionPlugin::LdapAuth(_) => CreateResult::Ok(
+                            descriptor_entries
+                                .get(index)
+                                .zip(ldap_defaults.as_deref())
+                                .and_then(|(entry, defaults)| LdapAuth::create(entry, defaults)),
+                        ),
+                        EdgionPlugin::HeaderCertAuth(_) => CreateResult::Ok(
+                            header_ca_field
+                                .as_ref()
+                                .map(|field| Box::new(HeaderCertAuth::new(field)) as Box<dyn RequestFilter>),
+                        ),
+                        EdgionPlugin::ForwardAuth(_) => CreateResult::Ok(
+                            managed_input
+                                .as_ref()
+                                .and_then(|input| ForwardAuth::from_owned(input).ok())
+                                .map(|plugin| Box::new(plugin) as Box<dyn RequestFilter>),
+                        ),
+                        EdgionPlugin::AiGuard(config) if config.evaluator.is_some() => CreateResult::Ok(
+                            managed_input
+                                .as_ref()
+                                .and_then(|input| AiGuard::create_owned(input, &entry_scope)),
+                        ),
+                        EdgionPlugin::IpRestriction(_) => {
+                            let bound = ip_binding.as_ref().and_then(|binding| binding.http_entry(index));
+                            CreateResult::Ok(
+                                bound.and_then(|entry| {
                                     ip.and_then(|compiler| IpRestriction::create_bound(entry, compiler))
-                                }))
-                            }
+                                }),
+                            )
+                        }
 
-                            EdgionPlugin::RequestAccessPolicy(config) => CreateResult::Ok(match data_entry {
-                                Some(entry) => RequestAccessPolicy::create_bound(entry, body_req.clone(), ip),
-                                None => RequestAccessPolicy::create_inline(config, body_req.clone(), ip),
-                            }),
-                            EdgionPlugin::Canary(config) => CreateResult::Ok(match data_entry {
-                                Some(entry) => Canary::create_bound(entry),
-                                None => Canary::create_inline(config),
-                            }),
-                            EdgionPlugin::RegionRoute(config) => CreateResult::Ok(match data_entry {
-                                Some(entry) => RegionRoute::create_bound(entry),
-                                None => RegionRoute::create_inline(config),
-                            }),
-                            EdgionPlugin::GrpcJsonTranscoder(config) => {
-                                CreateResult::Ok(descriptor_entries.get(index).map_or_else(
-                                    || {
-                                        GrpcJsonTranscoder::create_inline(
-                                            config,
-                                            body_req.clone().unwrap_or_else(BodyRequirement::fail_close),
-                                        )
-                                    },
-                                    |entry| {
-                                        GrpcJsonTranscoder::create(
-                                            entry,
-                                            body_req.clone().unwrap_or_else(BodyRequirement::fail_close),
-                                        )
-                                    },
-                                ))
-                            }
-                            EdgionPlugin::RequestMirror(config) => CreateResult::Ok(
-                                mirror_field
-                                    .and_then(|field| RequestMirrorPlugin::new(field, config.tuning.clone()))
-                                    .map(|plugin| Box::new(plugin) as Box<dyn RequestFilter>),
-                            ),
-                            EdgionPlugin::RateLimitLocal(config) => {
-                                CreateResult::Ok(Some(RateLimitLocal::create_with_outcome_slot(
-                                    config,
-                                    source_aliases[index]
-                                        .as_deref()
-                                        .and_then(|alias| outcome_aliases.get(alias).copied()),
-                                )))
-                            }
-                            _ if link_sys_config.is_some() => Self::create_link_sys_request_filter(
-                                link_sys_config.expect("owning config checked above"),
-                                namespace,
-                                body_req.clone(),
-                                &entry_scope,
-                            ),
-                            _ => Self::create_request_filter_from_edgion(
-                                &entry.plugin,
-                                namespace,
-                                body_req.clone(),
-                                &entry_scope,
-                                ip,
-                            ),
-                        };
+                        EdgionPlugin::RequestAccessPolicy(config) => CreateResult::Ok(match data_entry {
+                            Some(entry) => RequestAccessPolicy::create_bound(entry, body_req.clone(), ip),
+                            None => RequestAccessPolicy::create_inline(config, body_req.clone(), ip),
+                        }),
+                        EdgionPlugin::Canary(config) => CreateResult::Ok(match data_entry {
+                            Some(entry) => Canary::create_bound(entry),
+                            None => Canary::create_inline(config),
+                        }),
+                        EdgionPlugin::RegionRoute(config) => CreateResult::Ok(match data_entry {
+                            Some(entry) => RegionRoute::create_bound(entry),
+                            None => RegionRoute::create_inline(config),
+                        }),
+                        EdgionPlugin::GrpcJsonTranscoder(config) => {
+                            CreateResult::Ok(descriptor_entries.get(index).map_or_else(
+                                || {
+                                    GrpcJsonTranscoder::create_inline(
+                                        config,
+                                        body_req.clone().unwrap_or_else(BodyRequirement::fail_close),
+                                    )
+                                },
+                                |entry| {
+                                    GrpcJsonTranscoder::create(
+                                        entry,
+                                        body_req.clone().unwrap_or_else(BodyRequirement::fail_close),
+                                    )
+                                },
+                            ))
+                        }
+                        EdgionPlugin::RequestMirror(config) => CreateResult::Ok(
+                            mirror_field
+                                .and_then(|field| RequestMirrorPlugin::new(field, config.tuning.clone()))
+                                .map(|plugin| Box::new(plugin) as Box<dyn RequestFilter>),
+                        ),
+                        EdgionPlugin::RateLimitLocal(config) => {
+                            CreateResult::Ok(Some(RateLimitLocal::create_with_outcome_slot(
+                                config,
+                                source_aliases[index]
+                                    .as_deref()
+                                    .and_then(|alias| outcome_aliases.get(alias).copied()),
+                            )))
+                        }
+                        _ if link_sys_config.is_some() => Self::create_link_sys_request_filter(
+                            link_sys_config.expect("owning config checked above"),
+                            namespace,
+                            body_req.clone(),
+                            &entry_scope,
+                        ),
+                        _ => Self::create_request_filter_from_edgion(
+                            &entry.plugin,
+                            namespace,
+                            body_req.clone(),
+                            &entry_scope,
+                            ip,
+                        ),
+                    };
                     match created {
                         CreateResult::Ok(Some(filter)) => {
                             // Condition-owned body HMAC on RequestRestriction and

@@ -138,10 +138,9 @@ struct Policy {
     generation: u64,
 }
 
-#[derive(Debug)]
 pub(super) struct OciMemoryCache {
     cfg: OciMemoryCacheConfig,
-    entries: ShardedLruCache<String, Entry>,
+    entries: ShardedLruCache<(String, [u8; 32]), Entry>,
     policy: Mutex<Policy>,
     budget: Arc<AtomicU64>,
     claims: [Arc<Semaphore>; CLAIM_STRIPES],
@@ -237,7 +236,7 @@ impl OciMemoryCache {
         self.sweep(Instant::now());
         OciMemoryCacheStats {
             entries: self.entries.len(),
-            keys: self.entries.get_keys(),
+            keys: self.entries.get_keys().into_iter().map(|(key, _)| key).collect(),
             retained_bytes: self.budget.load(Ordering::Acquire),
         }
     }
@@ -246,6 +245,7 @@ impl OciMemoryCache {
         self.ensure_maintenance();
         CacheAccess {
             cache: Some(self.clone()),
+            scope: [0; 32],
             generation: self.policy.lock().generation,
         }
     }
@@ -256,17 +256,26 @@ impl OciMemoryCache {
 #[derive(Clone, Default)]
 pub(super) struct CacheAccess {
     cache: Option<Arc<OciMemoryCache>>,
+    // Private cache partition. Never include this value in stats or labels.
+    scope: [u8; 32],
     generation: u64,
 }
 
 impl CacheAccess {
-    pub(super) fn active() -> Self {
-        CACHE.get().map(|cache| cache.access()).unwrap_or_default()
+    pub(super) fn active(registry: &str, repository: &str, auth: Option<&super::RegistryAuth>) -> Self {
+        let mut scope = edgion_common::link_sys_core::fingerprint::FingerprintHasher::new();
+        scope.bytes(registry.as_bytes());
+        scope.bytes(repository.as_bytes());
+        scope.opt_str(auth.map(|a| a.username.as_str()));
+        scope.opt_str(auth.map(|a| a.password.as_str()));
+        let mut access = CACHE.get().map(|cache| cache.access()).unwrap_or_default();
+        access.scope = scope.finish();
+        access
     }
 
     pub(super) fn load(&self, kind: CacheKind, digest: &str) -> Option<ArtifactBytes> {
         let cache = self.cache.as_ref()?;
-        let key = kind.key(digest)?;
+        let key = (kind.key(digest)?, self.scope);
         let policy = cache.policy.lock();
         if policy.owners == 0 || policy.generation != self.generation {
             return None;
@@ -292,6 +301,7 @@ impl CacheAccess {
         let Some(key) = kind.key(digest) else {
             return bytes.into();
         };
+        let key = (key, self.scope);
         let policy = cache.policy.lock();
         let incoming = bytes.capacity() as u64;
         if policy.owners == 0
@@ -345,7 +355,7 @@ impl CacheAccess {
     /// Callers recheck after acquiring and hold at most one claim at a time.
     pub(super) async fn claim(&self, kind: CacheKind, digest: &str) -> Option<OwnedSemaphorePermit> {
         let cache = self.cache.as_ref()?;
-        let key = kind.key(digest)?;
+        let key = (kind.key(digest)?, self.scope);
         let mut hash = DefaultHasher::new();
         key.hash(&mut hash);
         cache.claims[hash.finish() as usize % CLAIM_STRIPES]

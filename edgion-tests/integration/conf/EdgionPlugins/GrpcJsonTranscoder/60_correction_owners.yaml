@@ -268,8 +268,8 @@ spec:
       requestHooks: false
       response:
         body: true
-      source:
-        file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
+      artifactRefs:
+        - name: wasm-grpc-module
       pluginConfig:
         string: response-body-probe
       failOpen: false

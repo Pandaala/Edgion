@@ -16,7 +16,7 @@ fn typed_ai_conversion_category_excludes_other_transport_plugins() {
         ),
         (json!({"type":"BandwidthLimit","config":{"rate":"100kb"}}), false),
         (
-            json!({"type":"Wasm","config":{"source":{"file":"missing.wasm"}}}),
+            json!({"type":"Wasm","config":{"artifactRefs":[{"name":"missing"}]}}),
             false,
         ),
         (

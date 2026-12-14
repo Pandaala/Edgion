@@ -38,7 +38,7 @@ impl UpstreamResponse for Arc<WasmPlugin> {
         let Some(binding) = session.wasm_binding(&self.identity) else {
             return PluginRunningResult::GoodNext;
         };
-        let mut loan = match binding.take_for_response(&self.runtime).await {
+        let mut loan = match binding.take_for_response(self.runtime.config().timeout_ms) {
             Ok(Some(loan)) => loan,
             Ok(None) => return PluginRunningResult::GoodNext,
             Err(reason) => {
@@ -46,7 +46,7 @@ impl UpstreamResponse for Arc<WasmPlugin> {
                     session,
                     log,
                     reason,
-                    binding.pending_label().unwrap_or(&self.metrics_label),
+                    binding.pending_label().unwrap_or(WasmPlugin::UNSELECTED_LABEL),
                 )
             }
         };

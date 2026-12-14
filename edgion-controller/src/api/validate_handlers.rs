@@ -177,7 +177,11 @@ pub async fn validate_kind(
         }
         ResourceKind::EdgionPlugins => {
             let plugins: EdgionPlugins = parse_resource_and_update_version(&content, false)?;
-            plugins.validate_plugins()
+            let mut errors = plugins.validate_plugins();
+            if plugins.has_artifact_proof() {
+                errors.push("artifactProof is reserved for the Controller".into());
+            }
+            errors
         }
         ResourceKind::HTTPRoute => {
             let route: HTTPRoute = parse_resource_and_update_version(&content, false)?;

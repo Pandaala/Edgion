@@ -1,9 +1,10 @@
+use super::super::vm_manager::tests::{guest_bytes, guest_wat};
+use super::super::vm_manager::tests::{unready_guest, GuestFixture};
 use super::*;
 use crate::plugins::runtime::traits::session::MockPluginSession;
 use crate::plugins::runtime::traits::test_helpers::setup_header_mocks;
 use crate::plugins::runtime::traits::StreamingResponseProcessor;
 use crate::plugins::runtime::{PluginLog, UpstreamResponse};
-use edgion_resources::plugin_configs::WasmConfig;
 use edgion_resources::plugin_configs::WasmRawConfig;
 use edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences;
 use pingora_proxy::ResponseBodySink;
@@ -188,16 +189,8 @@ const GUEST_CALLOUT_NO_RESUME: &str = r#"
     )
     "#;
 
-fn write_temp_wasm(wat: &str) -> tempfile::NamedTempFile {
-    let bytes = wat::parse_str(wat).expect("wat parses");
-    let f = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(f.path(), &bytes).unwrap();
-    f
-}
-
-fn config_for(path: &std::path::Path, fail_open: bool) -> WasmConfig {
-    let mut c = WasmConfig::default();
-    c.source.file = Some(path.to_string_lossy().into_owned());
+fn config_for(wat: &str, fail_open: bool) -> GuestFixture {
+    let mut c = guest_wat(wat);
     c.fail_open = fail_open;
     c
 }
@@ -265,8 +258,7 @@ async fn request_phase_applies_header_set() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "request_phase_applies_header_set",
         || async {
-            let f = write_temp_wasm(GUEST_SET_HEADER);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_SET_HEADER, false)).expect("plugin");
             let mut session = base_mock();
             session
                 .expect_set_request_header()
@@ -289,12 +281,11 @@ async fn separate_plugin_instances_isolate_state_and_drop_independently() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "separate_plugin_instances_isolate_state_and_drop_independently",
         || async {
-            let f = write_temp_wasm(GUEST_SET_HEADER);
-            let config = config_for(f.path(), false);
+            let config = config_for(GUEST_SET_HEADER, false);
             let first = actual_plugin(&config);
             let second = actual_plugin(&config);
-            let first_entry = first.runtime.get_or_load().await.expect("first runtime loads");
-            let second_entry = second.runtime.get_or_load().await.expect("second runtime loads");
+            let first_entry = first.runtime.select().expect("first runtime loads");
+            let second_entry = second.runtime.select().expect("second runtime loads");
             assert!(!Arc::ptr_eq(&first_entry, &second_entry));
             first_entry
                 .shared_data_for_test()
@@ -329,8 +320,7 @@ async fn trap_fail_closed_returns_500() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "trap_fail_closed_returns_500",
         || async {
-            let f = write_temp_wasm(GUEST_TRAP);
-            let plugin = actual_request(&config_for(f.path(), false)).unwrap();
+            let plugin = actual_request(&config_for(GUEST_TRAP, false)).unwrap();
             let mut session = base_mock();
             // Task 9: the VM-trap fail-close arm records `FailClose` with the
             // kebab-cased reason ("trap") as cause.
@@ -355,9 +345,8 @@ async fn failure_causes_preserve_normalization_and_both_policies() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "failure_causes_preserve_normalization_and_both_policies",
         || async {
-            let file = write_temp_wasm(GUEST_TRAP);
             for fail_open in [false, true] {
-                let plugin = actual_plugin(&config_for(file.path(), fail_open));
+                let plugin = actual_plugin(&config_for(GUEST_TRAP, fail_open));
                 for reason in [
                     "trap",
                     "binding",
@@ -417,8 +406,7 @@ async fn trap_fail_open_continues() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "trap_fail_open_continues",
         || async {
-            let f = write_temp_wasm(GUEST_TRAP);
-            let plugin = actual_request(&config_for(f.path(), true)).unwrap();
+            let plugin = actual_request(&config_for(GUEST_TRAP, true)).unwrap();
             let mut session = base_mock();
             // Task 9: the VM-trap fail-open arm records `FailOpen` with the same cause.
             session
@@ -442,8 +430,7 @@ async fn known_unsupported_sdk_import_traps_through_failure_policy() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "known_unsupported_sdk_import_traps_through_failure_policy",
         || async {
-            let f = write_temp_wasm(GUEST_KNOWN_UNSUPPORTED_TRAP);
-            let plugin = actual_request(&config_for(f.path(), false)).unwrap();
+            let plugin = actual_request(&config_for(GUEST_KNOWN_UNSUPPORTED_TRAP, false)).unwrap();
             let mut session = base_mock();
             session
                 .expect_record_outcome()
@@ -466,8 +453,7 @@ async fn gateway_survives_trap_then_serves_next_request() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "gateway_survives_trap_then_serves_next_request",
         || async {
-            let f = write_temp_wasm(GUEST_TRAP);
-            let plugin = actual_request(&config_for(f.path(), true)).unwrap();
+            let plugin = actual_request(&config_for(GUEST_TRAP, true)).unwrap();
             for _ in 0..3 {
                 let mut session = base_mock();
                 session.expect_record_outcome().return_const(());
@@ -488,8 +474,7 @@ async fn load_failure_fail_closed() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "load_failure_fail_closed",
         || async {
-            let mut c = WasmConfig::default();
-            c.source.file = Some("/nonexistent/missing.wasm".to_string());
+            let c = unready_guest(false);
             let plugin = actual_request(&c).unwrap();
             let mut session = base_mock();
             // Task 9: the module-load-failure fail-close arm records `FailClose`
@@ -634,8 +619,8 @@ fn callout_mock(target: &str) -> MockPluginSession {
     s
 }
 
-fn callout_config(path: &std::path::Path, allowlist: Vec<String>, fail_open: bool) -> WasmConfig {
-    let mut c = config_for(path, fail_open);
+fn callout_config(wat: &str, allowlist: Vec<String>, fail_open: bool) -> GuestFixture {
+    let mut c = config_for(wat, fail_open);
     c.callout_allowlist = allowlist;
     c
 }
@@ -662,8 +647,7 @@ async fn callout_success_resumes_request() {
                 .mount(&server)
                 .await;
 
-            let f = write_temp_wasm(GUEST_CALLOUT);
-            let config = callout_config(f.path(), vec![server.uri()], false);
+            let config = callout_config(GUEST_CALLOUT, vec![server.uri()], false);
             let plugin = actual_request(&config).unwrap();
             let mut session = callout_mock(&server.uri());
             let mut log = PluginLog::new("Wasm");
@@ -685,11 +669,10 @@ async fn callout_failure_guest_denies() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "callout_failure_guest_denies",
         || async {
-            let f = write_temp_wasm(GUEST_CALLOUT);
             // Port 1 is unreachable; the origin is allowlisted so dispatch
             // succeeds and the failure surfaces via the callback.
             let target = "http://127.0.0.1:1";
-            let config = callout_config(f.path(), vec![target.to_string()], false);
+            let config = callout_config(GUEST_CALLOUT, vec![target.to_string()], false);
             let plugin = actual_request(&config).unwrap();
             let mut session = callout_mock(target);
             let mut log = PluginLog::new("Wasm");
@@ -713,8 +696,7 @@ async fn callout_denied_by_allowlist() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "callout_denied_by_allowlist",
         || async {
-            let f = write_temp_wasm(GUEST_CALLOUT);
-            let config = callout_config(f.path(), vec!["https://allowed.example.com".to_string()], false);
+            let config = callout_config(GUEST_CALLOUT, vec!["https://allowed.example.com".to_string()], false);
             let plugin = actual_request(&config).unwrap();
             let mut session = callout_mock("http://127.0.0.1:9999");
             let mut log = PluginLog::new("Wasm");
@@ -748,9 +730,8 @@ async fn callout_no_resume_falls_back_to_fail_mode() {
                 .mount(&server)
                 .await;
 
-            let f = write_temp_wasm(GUEST_CALLOUT_NO_RESUME);
             for (fail_open, expect_500) in [(false, true), (true, false)] {
-                let config = callout_config(f.path(), vec![server.uri()], fail_open);
+                let config = callout_config(GUEST_CALLOUT_NO_RESUME, vec![server.uri()], fail_open);
                 let plugin = actual_request(&config).unwrap();
                 let mut session = callout_mock(&server.uri());
                 // Task 9: the no-resume fail-mode fallback records the matching
@@ -823,11 +804,10 @@ async fn body_observation_guest_sees_chunk_window() {
         "body_observation_guest_sees_chunk_window",
         || async {
             use crate::plugins::http::wasm::vm_manager::WasmVmManager;
-            let f = write_temp_wasm(GUEST_BODY_OBSERVER);
-            let c = config_for(f.path(), false);
+            let c = config_for(GUEST_BODY_OBSERVER, false);
             let mgr = WasmVmManager::new_for_test();
             let runtime = super::super::vm_manager::tests::actual_runtime(&mgr, &c, CalloutGrant::none());
-            let entry = runtime.get_or_load().await.expect("loads");
+            let entry = runtime.initialize().expect("loads");
             let mut lease = entry.acquire(100).expect("lease");
             lease.state_mut().begin_phase(
                 WasmPhase::ResponseBody,
@@ -937,8 +917,7 @@ async fn body_filter_is_nonintrusive() {
                 (GUEST_TRAP, 0),
                 (GUEST_BODY_TRAP, 1),
             ] {
-                let file = write_temp_wasm(wat);
-                let mut config = config_for(file.path(), false);
+                let mut config = config_for(wat, false);
                 config.request_hooks = false;
                 config.response.body = true;
                 let plugin = Arc::new(actual_plugin(&config));
@@ -981,16 +960,7 @@ async fn reference_guest_module_loads_and_runs() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "reference_guest_module_loads_and_runs",
         || async {
-            let path = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../edgion-tests/wasm/artifacts/header_demo.wasm"
-            );
-            if !std::path::Path::new(path).exists() {
-                eprintln!("skipping: reference artifact not built");
-                return;
-            }
-            let mut c = WasmConfig::default();
-            c.source.file = Some(path.to_string());
+            let mut c = reference_guest();
             // This test is about the header phase, not body-read policy; the SDK
             // guest also exports `proxy_on_request_body`, and `base_mock`'s
             // `Unimplemented` stub now runs through `fail_mode` (Task 7), so
@@ -1026,21 +996,7 @@ async fn reference_guest_response_phase_sets_header() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "reference_guest_response_phase_sets_header",
         || async {
-            let src_path = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../edgion-tests/wasm/artifacts/header_demo.wasm"
-            );
-            if !std::path::Path::new(src_path).exists() {
-                eprintln!("skipping: reference artifact not built");
-                return;
-            }
-            let bytes = std::fs::read(src_path).expect("read reference artifact");
-            let f = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(f.path(), &bytes).unwrap();
-
-            let mut c = WasmConfig::default();
-            c.source.file = Some(f.path().to_string_lossy().into_owned());
-
+            let mut c = reference_guest();
             c.request_hooks = false;
             c.response.headers = true;
             let plugin = Arc::new(actual_plugin(&c));
@@ -1080,17 +1036,8 @@ const REF_ARTIFACT: &str = concat!(
     "/../edgion-tests/wasm/artifacts/header_demo.wasm"
 );
 
-/// Copy the committed reference artifact to a fresh temp file.
-/// Returns None when the artifact has not been built.
-fn ref_artifact_temp() -> Option<tempfile::NamedTempFile> {
-    if !std::path::Path::new(REF_ARTIFACT).exists() {
-        eprintln!("skipping: reference artifact not built");
-        return None;
-    }
-    let bytes = std::fs::read(REF_ARTIFACT).expect("read reference artifact");
-    let f = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(f.path(), &bytes).unwrap();
-    Some(f)
+fn reference_guest() -> GuestFixture {
+    guest_bytes(std::fs::read(REF_ARTIFACT).expect("required pinned Rust SDK artifact"))
 }
 
 fn ref_mock(headers: Vec<(&str, &str)>) -> MockPluginSession {
@@ -1137,7 +1084,6 @@ async fn reference_guest_callout_authorized_resumes() {
             use wiremock::matchers::{header, method, path};
             use wiremock::{Mock, MockServer, ResponseTemplate};
 
-            let f = ref_artifact_temp().expect("required pinned Rust SDK artifact");
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/verify"))
@@ -1146,8 +1092,7 @@ async fn reference_guest_callout_authorized_resumes() {
                 .mount(&server)
                 .await;
 
-            let mut c = WasmConfig::default();
-            c.source.file = Some(f.path().to_string_lossy().into_owned());
+            let mut c = reference_guest();
             c.callout_allowlist = vec![server.uri()];
             // Fail closed: the real SDK callback asserts its originating object state,
             // and the body phase must complete without masking a read error.
@@ -1189,7 +1134,6 @@ async fn reference_guest_callout_unauthorized_denies() {
             use wiremock::matchers::{method, path};
             use wiremock::{Mock, MockServer, ResponseTemplate};
 
-            let Some(f) = ref_artifact_temp() else { return };
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/verify"))
@@ -1197,8 +1141,7 @@ async fn reference_guest_callout_unauthorized_denies() {
                 .mount(&server)
                 .await;
 
-            let mut c = WasmConfig::default();
-            c.source.file = Some(f.path().to_string_lossy().into_owned());
+            let mut c = reference_guest();
             c.callout_allowlist = vec![server.uri()];
 
             let plugin = actual_request(&c).unwrap();
@@ -1229,9 +1172,7 @@ async fn reference_guest_tick_increments_shared_counter() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "reference_guest_tick_increments_shared_counter",
         || async {
-            let Some(f) = ref_artifact_temp() else { return };
-            let mut c = WasmConfig::default();
-            c.source.file = Some(f.path().to_string_lossy().into_owned());
+            let mut c = reference_guest();
             // Not testing body-read policy here; the SDK guest also exports
             // `proxy_on_request_body`, whose `Unimplemented` stub now runs through
             // `fail_mode` (Task 7), so `fail_open` keeps that phase a no-op.
@@ -1240,7 +1181,7 @@ async fn reference_guest_tick_increments_shared_counter() {
             // Load warms one instance, which runs on_configure (sets the 1s tick)
             // and arms the module tick task.
             let plugin = actual_plugin(&c);
-            plugin.runtime.get_or_load().await.expect("module loads");
+            plugin.runtime.select().expect("module loads");
             // Wait for at least two ticks.
             tokio::time::sleep(std::time::Duration::from_millis(2300)).await;
 
@@ -1287,7 +1228,6 @@ async fn reference_guest_tick_callout_polls_and_publishes() {
             use wiremock::matchers::{header, method, path};
             use wiremock::{Mock, MockServer, ResponseTemplate};
 
-            let Some(f) = ref_artifact_temp() else { return };
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/verify"))
@@ -1296,8 +1236,7 @@ async fn reference_guest_tick_callout_polls_and_publishes() {
                 .mount(&server)
                 .await;
 
-            let mut c = WasmConfig::default();
-            c.source.file = Some(f.path().to_string_lossy().into_owned());
+            let mut c = reference_guest();
             c.plugin_config = Some(WasmRawConfig::string(server.uri()));
             c.callout_allowlist = vec![server.uri()];
             // Not testing body-read policy here; the SDK guest also exports
@@ -1305,8 +1244,8 @@ async fn reference_guest_tick_callout_polls_and_publishes() {
             // `fail_mode` (Task 7), so `fail_open` keeps that phase a no-op.
             c.fail_open = true;
 
-            // Building the plugin binds its callout grant and preloads its
-            // runtime; the eager warm instance runs on_configure (1s tick).
+            // The fixture initializes a warm guest with its plugin callout grant.
+            // Its on_configure callback requests a one-second tick.
             let plugin = actual_request(&c).unwrap();
 
             // Poll until a tick's callout has been published, rather than sleeping a fixed 2.5s
@@ -1365,9 +1304,7 @@ async fn reference_guest_body_observation_accumulates_bytes() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "reference_guest_body_observation_accumulates_bytes",
         || async {
-            let Some(f) = ref_artifact_temp() else { return };
-            let mut c = WasmConfig::default();
-            c.source.file = Some(f.path().to_string_lossy().into_owned());
+            let mut c = reference_guest();
             // Not testing request body-read policy here; the SDK guest also
             // exports `proxy_on_request_body`, whose `Unimplemented` stub now runs
             // through `fail_mode` (Task 7), so `fail_open` keeps that phase a
@@ -1516,8 +1453,7 @@ async fn request_body_guest_receives_full_body_and_can_deny() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "request_body_guest_receives_full_body_and_can_deny",
         || async {
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_DENY);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_DENY, false)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"scan-me")));
             let mut log = PluginLog::new("Wasm");
             let res = plugin.run_request(&mut session, &mut log).await;
@@ -1547,9 +1483,8 @@ async fn completed_body_phase_releases_unchanged_body_on_continue_and_denial() {
                 } else {
                     GUEST_REQUEST_BODY_DENY.replace("i32.gt_s", "i32.lt_s")
                 };
-                let file = write_temp_wasm(&guest);
-                let plugin = actual_plugin(&config_for(file.path(), false));
-                let entry = plugin.runtime.get_or_load().await.unwrap();
+                let plugin = actual_plugin(&config_for(&guest, false));
+                let entry = plugin.runtime.select().unwrap();
                 let mut session = body_mock(Ok(bytes::Bytes::from(vec![b'x'; 64 * 1024])));
                 let mut log = PluginLog::new("Wasm");
                 let result = plugin.run_request(&mut session, &mut log).await;
@@ -1576,8 +1511,7 @@ async fn request_body_guest_commits_rewrite_to_shared_body() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "request_body_guest_commits_rewrite_to_shared_body",
         || async {
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_REWRITE);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_REWRITE, false)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
             session
                 .expect_overwrite_admitted_request_body()
@@ -1608,8 +1542,7 @@ async fn request_body_local_response_skips_irrelevant_rewrite_publication() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "request_body_local_response_skips_irrelevant_rewrite_publication",
         || async {
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_REWRITE_THEN_DENY);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_REWRITE_THEN_DENY, false)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
             let mut log = PluginLog::new("Wasm");
 
@@ -1634,8 +1567,7 @@ async fn request_body_trap_discards_staged_rewrite() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "request_body_trap_discards_staged_rewrite",
         || async {
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_REWRITE_THEN_TRAP);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_REWRITE_THEN_TRAP, false)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
             session.expect_overwrite_admitted_request_body().times(0);
             session
@@ -1662,8 +1594,7 @@ async fn request_body_publication_failure_is_fail_closed_and_observable() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "request_body_publication_failure_is_fail_closed_and_observable",
         || async {
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_REWRITE);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_REWRITE, false)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
             session
                 .expect_overwrite_admitted_request_body()
@@ -1700,8 +1631,7 @@ async fn request_body_publication_fail_open_leaks_no_partial_header_commit() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "request_body_publication_fail_open_leaks_no_partial_header_commit",
         || async {
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_REWRITE);
-            let plugin = actual_request(&config_for(f.path(), true)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_REWRITE, true)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
             session
                 .expect_overwrite_admitted_request_body()
@@ -1745,8 +1675,7 @@ async fn request_body_read_failure_fails_closed_by_default() {
         "request_body_read_failure_fails_closed_by_default",
         || async {
             use crate::request_body::BodyReadError;
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_DENY);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_DENY, false)).expect("plugin");
             let mut session = body_mock(Err(BodyReadError::Unimplemented));
             session
                 .expect_record_error()
@@ -1777,8 +1706,7 @@ async fn ungated_body_read_unimplemented_records_error_diagnostic() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "ungated_body_read_unimplemented_records_error_diagnostic",
         || async {
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_DENY);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_DENY, false)).expect("plugin");
             let mut session = body_mock(Err(BodyReadError::Unimplemented));
             session
                 .expect_record_error()
@@ -1809,8 +1737,7 @@ async fn wasm_refusal_is_fail_close_even_with_fail_open_configured() {
         "wasm_refusal_is_fail_close_even_with_fail_open_configured",
         || async {
             use crate::request_body::BodyReadError;
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_DENY);
-            let plugin = actual_request(&config_for(f.path(), true)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_DENY, true)).expect("plugin");
             let mut session = body_mock(Err(BodyReadError::NotBuffered));
             let mut log = PluginLog::new("Wasm");
 
@@ -1837,8 +1764,7 @@ async fn wasm_read_failure_honors_fail_open() {
         "wasm_read_failure_honors_fail_open",
         || async {
             use crate::request_body::BodyReadError;
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_DENY);
-            let plugin = actual_request(&config_for(f.path(), true)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_DENY, true)).expect("plugin");
             let mut session = body_mock(Err(BodyReadError::Unimplemented));
             session
                 .expect_record_error()
@@ -1910,8 +1836,7 @@ async fn request_body_guest_can_read_request_header_and_body() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "request_body_guest_can_read_request_header_and_body",
         || async {
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_READS_HEADER);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_READS_HEADER, false)).expect("plugin");
             let mut session = body_mock(Ok(bytes::Bytes::from_static(b"scan-me")));
             let mut log = PluginLog::new("Wasm");
             let res = plugin.run_request(&mut session, &mut log).await;
@@ -1944,8 +1869,7 @@ async fn body_gate_and_wasm_body_phase_both_read_request_body() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "body_gate_and_wasm_body_phase_both_read_request_body",
         || async {
-            let f = write_temp_wasm(GUEST_REQUEST_BODY_DENY);
-            let plugin = actual_request(&config_for(f.path(), false)).expect("plugin");
+            let plugin = actual_request(&config_for(GUEST_REQUEST_BODY_DENY, false)).expect("plugin");
             let gate = crate::plugins::runtime::BodyGatedRequestFilter::new(
                 plugin,
                 edgion_resources::resources::edgion_plugins::BodyRequirement::fail_close(),
@@ -2113,63 +2037,39 @@ async fn response_policy_replace_all_and_individual_ops_preserve_transport_field
     );
 }
 
-fn wasm_owner(config: &WasmConfig) -> edgion_resources::EdgionPlugins {
+fn wasm_owner(config: &GuestFixture) -> edgion_resources::EdgionPlugins {
     serde_json::from_value(serde_json::json!({
         "metadata": {"name": "wasm-test", "namespace": "default"},
-        "spec": {"requestPlugins": [{"type": "Wasm", "config": config}]}
+        "spec": {"requestPlugins": [{"type": "Wasm", "config": config.config}]}
     }))
     .unwrap()
 }
 
-pub(in crate::plugins::http::wasm) fn actual_plugin(config: &WasmConfig) -> WasmPlugin {
+pub(in crate::plugins::http::wasm) fn actual_plugin(config: &GuestFixture) -> WasmPlugin {
     let owner = wasm_owner(config);
     let prepared = PreparedPluginReferences::from_plugins(&owner);
     let binding = prepared.bind(&owner).unwrap();
     let entry = binding.request_entries().next().unwrap();
-    WasmPlugin::build(
-        &entry,
-        &edgion_common::link_sys_core::outbound_tls::outbound_global_default(),
-    )
-    .unwrap()
+    let plugin = WasmPlugin::build(&entry).unwrap();
+    if let Some(bytes) = &config.bytes {
+        super::super::vm_manager::tests::initialize_plugin(&plugin.runtime, bytes).unwrap();
+    }
+    plugin
 }
-fn actual_request(config: &WasmConfig) -> Option<Box<dyn RequestFilter>> {
+fn actual_request(config: &GuestFixture) -> Option<Box<dyn RequestFilter>> {
     Some(Box::new(actual_plugin(config)))
 }
 
 #[tokio::test]
-async fn wasm_bound_crypto_load_failure_preserves_both_failure_modes() {
+async fn unready_artifact_preserves_both_failure_modes() {
     crate::test_subprocess::assert_in_subprocess_async(
         "plugins::http::wasm::plugin::tests",
-        "wasm_bound_crypto_load_failure_preserves_both_failure_modes",
+        "unready_artifact_preserves_both_failure_modes",
         "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "wasm_bound_crypto_load_failure_preserves_both_failure_modes",
+        "unready_artifact_preserves_both_failure_modes",
         || async {
             for fail_open in [false, true] {
-                let (mut owner, _, _) = super::super::vm_manager::tests::wasm_tls_owner();
-                let EdgionPlugin::Wasm(config) = &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin else {
-                    panic!()
-                };
-                config.fail_open = fail_open;
-                config
-                    .source
-                    .fetch
-                    .as_mut()
-                    .unwrap()
-                    .tls
-                    .as_mut()
-                    .unwrap()
-                    .resolved_ca_certificates
-                    .as_mut()
-                    .unwrap()[0]
-                    .data
-                    .as_mut()
-                    .unwrap()
-                    .insert("ca.crt".into(), k8s_openapi::ByteString(b"invalid PEM".to_vec()));
-                let defaults = edgion_common::link_sys_core::outbound_tls::test_util::snapshot(Default::default());
-                let prepared = PreparedPluginReferences::from_plugins(&owner);
-                let binding = prepared.bind(&owner).unwrap();
-                let entry = binding.request_entries().next().unwrap();
-                let plugin = WasmPlugin::build(&entry, &defaults).unwrap();
+                let plugin = actual_plugin(&unready_guest(fail_open));
                 let mut session = base_mock();
                 session
                     .expect_record_outcome()
@@ -2219,8 +2119,7 @@ async fn staging_admission_failure_overrides_guest_result_and_fail_open() {
                 GUEST_REQUEST_BODY_REWRITE_THEN_DENY,
                 GUEST_REQUEST_BODY_REWRITE_THEN_TRAP,
             ] {
-                let file = write_temp_wasm(guest);
-                let plugin = actual_plugin(&config_for(file.path(), true));
+                let plugin = actual_plugin(&config_for(guest, true));
                 let mut session = body_mock(Ok(bytes::Bytes::from_static(b"abcdef")));
                 session.expect_overwrite_admitted_request_body().times(0);
                 session.expect_set_request_header().times(0);
@@ -2259,9 +2158,8 @@ async fn request_body_capacity_exhaustion_cannot_fail_open() {
         "request_body_capacity_exhaustion_cannot_fail_open",
         || async {
             for mutation in [false, true] {
-                let f = write_temp_wasm(GUEST_REQUEST_BODY_REWRITE);
-                let plugin = actual_plugin(&config_for(f.path(), true));
-                plugin.runtime.get_or_load().await.expect("body fixture loads");
+                let plugin = actual_plugin(&config_for(GUEST_REQUEST_BODY_REWRITE, true));
+                plugin.runtime.select().expect("body fixture loads");
                 let mut session = body_mock(if mutation {
                     Ok(bytes::Bytes::from_static(b"abcdef"))
                 } else {

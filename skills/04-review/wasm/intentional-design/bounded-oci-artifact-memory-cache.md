@@ -55,14 +55,11 @@ Required review boundaries:
   state or mutex guards across network I/O. Deduplication depends on retention;
   disabled or bypassed entries can be fetched again by subsequent callers.
 - Only digest-verified successes are shared. Credential failures are not
-  artifact-cache negative entries. Existing per-runtime-key negative caching,
-  trust/egress checks, and last-known-good publication remain unchanged.
-- Cache owners are paired with every Wasm plugin registration/unregistration.
-  Last-owner removal clears entries and prevents late ownerless admission.
-  Register only after fallible artifact binding (V1). A relative and a qualified
-  reference can collide when the owner namespace becomes known. Keep
-  `failed_artifact_binding_preserves_last_owner_cleanup` covering both cleanup
-  and late admission when changing runtime construction.
+  artifact-cache negative entries. Validate the target registry before admitting a slot.
+- A valid OCI artifact slot registers a cache owner even without plugin demand.
+  On cancellation or drop, unregister it once. Last-owner removal clears the
+  cache and fences delayed writes. Cover retirement and failed binding with
+  `oci_slot_rejection_and_retirement_preserve_last_owner_cleanup`.
   Debug store-stats exposes entries, keys and allocation bytes, including
   allocations still pinned after cache removal.
 
@@ -73,7 +70,7 @@ manifest parsing and gzip/tar extraction. Both manifest/index parse call sites
 and compatibility extraction in `oci/mod.rs::fetch_oci_inner` invoke
 `blocking_stage`. The helper moves the work closure into `spawn_blocking`;
 artifact handles share their immutable allocation rather than copying bodies.
-`vm_manager.rs::load_inner_with_linker` consumes OCI bytes through the all-source
+`vm_manager/artifacts.rs::prepare` consumes OCI bytes through the all-source
 `admission::prepare_blocking` helper for digest validation, compatibility analysis,
 and compilation. It retains the OCI pipeline permit beside the result as well as
 the process preparation permit; cancellation releases neither before the work
@@ -83,7 +80,7 @@ The pipeline permit survives asynchronous cancellation inside the blocking
 closure and beside its output. Abandoned output drops before the permit,
 preventing admission of another pipeline while those buffers are still owned.
 Blocking work returns results; the async runtime owner retains publication,
-single-flight, negative-cache, and last-known-good decisions.
+retry, refresh and last-known-good decisions.
 
 The existing 4 MiB manifest, 64 MiB blob/output/decompressed-stream limits,
 4,096-descriptor/header limits, and archive metadata/path bounds still apply.
@@ -107,10 +104,11 @@ An external agent/cache service would add a deployment component and is not
 needed for this process-local change. TinyUFO does not supply the required
 explicit removal semantics; the canonical LRU is used instead.
 
-A reload that temporarily removes the last plugin can lose artifact reuse;
-compiled-module grace and active requests remain unaffected. Content-address
-reuse is an integrity mechanism, not a fresh registry authorization check
-on each cache hit; it preserves the previous digest-cache trust scope.
+The final OCI slot clears the cache. Verified manifest and blob hits require the
+same registry endpoint, repository and effective credentials. Anonymous sessions
+have their own partition. The private partition fingerprint never enters debug
+stats. Always validate the current binding before lookup. Within a matching
+partition the registry is contacted on a cache miss or a mutable tag check.
 
 ## Verification and re-evaluation
 

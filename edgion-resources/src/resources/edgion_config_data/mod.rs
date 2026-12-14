@@ -13,6 +13,7 @@
 //! | Regional settings | `ClusterRegionSetting` | Required local identity and destination table via `clusterRegionRef` |
 //! | Executable policy data | `WafRuleBundle` | Strict WAF inputs with optional content pins |
 //! | WAF policy | `WafPolicy` | Named bundle combinations selected by a consuming plugin |
+//! | Wasm module | `WasmArtifact` | Source, optional byte digest and download credentials |
 //! | Escape hatch | `Misc` | Third-party / unknown payloads |
 //!
 //! The top-level envelope carries `enable` (kill switch, default `true`) and
@@ -188,11 +189,14 @@ impl<'de> Deserialize<'de> for EdgionConfigDataSpec {
         } else {
             Vec::new()
         };
-        let malformed = artifact && !WasmArtifact::valid_envelope(&value);
+        let valid_artifact_envelope = artifact && WasmArtifact::valid_envelope(&value);
         let parsed = EdgionConfigDataSpecShadow::deserialize(value);
         let mut spec: Self = match parsed {
-            Ok(v) if !malformed => v.into(),
-            _ if artifact => Self {
+            // Serde can also decode a tagged enum from [tag, payload]. Require
+            // the named envelope for every decoded artifact, regardless of tag syntax.
+            Ok(v) if valid_artifact_envelope || !matches!(v.data, ConfigEntry::WasmArtifact(_)) => v.into(),
+            Err(e) if !artifact => return Err(serde::de::Error::custom(e)),
+            _ => Self {
                 current_status: None,
                 enable: false,
                 active: None,
@@ -200,16 +204,11 @@ impl<'de> Deserialize<'de> for EdgionConfigDataSpec {
                 // Keep the known type and discard every untrusted value. Empty
                 // required fields remain invalid across a conf-sync round trip.
                 data: ConfigEntry::WasmArtifact(Box::new(WasmArtifact {
-                    url: None,
-                    url_secret_ref: None,
-                    resolved_url: None,
-                    sha256: String::new(),
-                    fetch: None,
+                    source: Default::default(),
+                    sha256: None,
                 })),
                 unknown_fields: Vec::new(),
             },
-            Ok(v) => v.into(),
-            Err(e) => return Err(serde::de::Error::custom(e)),
         };
         spec.unknown_fields = unknown;
         Ok(spec)
@@ -220,8 +219,7 @@ impl<'de> Deserialize<'de> for EdgionConfigDataSpec {
 ///
 /// Conditions follow Gateway API conventions:
 /// - `Accepted`: spec is syntactically and semantically valid (per-variant validation passed).
-/// - `ResolvedRefs`: cross-resource references resolve. Currently all variants always report
-///   `True` since no typed variant carries external cross-resource references.
+/// - `ResolvedRefs`: required references resolve with the current grants and material.
 #[derive(Default, Serialize, Deserialize, Debug, PartialEq, Clone, JsonSchema)]
 pub struct EdgionConfigDataStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -279,6 +277,8 @@ pub enum ConfigEntry {
 
     /// Named bundle combinations with one default, selected by a consuming plugin.
     WafPolicy(WafPolicyData),
+
+    /// Shared Wasm bytecode source. Consumers reference this resource using artifactRefs.
     WasmArtifact(Box<WasmArtifact>),
 
     /// Escape hatch for third-party, experimental, or unknown payloads.

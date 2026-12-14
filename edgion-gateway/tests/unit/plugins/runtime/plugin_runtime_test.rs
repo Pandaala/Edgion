@@ -1358,8 +1358,8 @@ async fn add_from_request_filters_wraps_wasm_with_operator_body() {
     // through an operator `body:` block on the entry. Proof, mirroring the
     // HMAC case above: with `body:` set, the built filter must force-read
     // the body (the mock returns Unimplemented) and fail-close 500 BEFORE ever
-    // reaching WasmPlugin's own logic (which would otherwise try to load
-    // the module and fail differently). If the gate were not wired for
+    // reaching WasmPlugin's own logic (which would otherwise select
+    // a missing module and fail differently). If the gate were not wired for
     // Wasm, `read_request_body` would never be called by the gate at all
     // and this assertion would not observe a 500 from the gate.
     use crate::plugins::runtime::traits::session::MockPluginSession;
@@ -1368,8 +1368,7 @@ async fn add_from_request_filters_wraps_wasm_with_operator_body() {
     use edgion_resources::resources::edgion_plugins::plugin_configs::WasmConfig;
     use edgion_resources::resources::edgion_plugins::BodyRequirement;
 
-    let mut cfg = WasmConfig::default();
-    cfg.source.file = Some("plugin.wasm".to_string());
+    let cfg: WasmConfig = serde_json::from_value(serde_json::json!({"artifactRefs":[{"name":"module"}]})).unwrap();
     let mut entry = RequestFilterEntry::new(EdgionPlugin::Wasm(cfg));
     entry.body = Some(BodyRequirement::fail_close());
 
@@ -3434,15 +3433,15 @@ async fn ext_proc_actual_tls_preflight_precedes_cache_and_fresh_generations_reco
 
 #[test]
 #[cfg(feature = "wasm")]
-fn wasm_actual_tls_precedes_request_entry_cache_in_every_hook_mode() {
+fn wasm_artifact_refs_use_generation_scoped_cache_in_every_hook_mode() {
     for (request_hooks, response) in [
         (true, serde_json::json!({})),
         (true, serde_json::json!({"headers":true})),
         (false, serde_json::json!({"body":true})),
     ] {
         let stage = "requestPlugins";
-        let (owner, _, _) = crate::plugins::http::wasm::vm_manager::tests::wasm_tls_owner();
-        let mut value = serde_json::to_value(owner).unwrap();
+        let mut value = serde_json::json!({"metadata":{"name":"wasm-test","namespace":"apps"},
+        "spec":{"requestPlugins":[{"type":"Wasm","config":{"artifactRefs":[{"name":"module"}]}}]}});
         value["spec"][stage][0]["config"]["requestHooks"] = serde_json::json!(request_hooks);
         value["spec"][stage][0]["config"]["response"] = response;
         let owner: edgion_resources::EdgionPlugins = serde_json::from_value(value.clone()).unwrap();
@@ -3458,17 +3457,13 @@ fn wasm_actual_tls_precedes_request_entry_cache_in_every_hook_mode() {
         let (same, errors) = compile(&owner, &mut cache);
         assert!(errors.is_empty());
         assert!(Arc::ptr_eq(&first.request_plugins[0], &same.request_plugins[0]));
-        for case in ["material", "owner", "retarget", "schema"] {
+        for case in ["empty", "owner", "duplicate", "schema"] {
             let mut bad = value.clone();
             match case {
-                "material" => {
-                    bad["spec"][stage][0]["config"]["source"]["fetch"]["tls"]["resolvedCaCertificates"][0]["metadata"]
-                        ["name"] = serde_json::json!("wrong")
-                }
+                "empty" => bad["spec"][stage][0]["config"]["artifactRefs"] = serde_json::json!([]),
                 "owner" => bad["metadata"]["name"] = serde_json::Value::Null,
-                "retarget" => {
-                    bad["spec"][stage][0]["config"]["source"]["fetch"]["tls"]["validation"]["caCertificateRefs"][0]
-                        ["name"] = serde_json::json!("next")
+                "duplicate" => {
+                    bad["spec"][stage][0]["config"]["artifactRefs"] = serde_json::json!([{"name":"a"},{"name":"a"}])
                 }
                 "schema" => {
                     bad["metadata"]["name"] = serde_json::Value::Null;
@@ -3477,9 +3472,15 @@ fn wasm_actual_tls_precedes_request_entry_cache_in_every_hook_mode() {
                 _ => unreachable!(),
             }
             let bad: edgion_resources::EdgionPlugins = serde_json::from_value(bad).unwrap();
-            let (rejected, errors) = compile(&bad, &mut cache);
+            // Source changes create a new PluginGeneration. Only policy views
+            // of that immutable source can share its successful or failed slots.
+            let mut invalid_cache = EntryCache::default();
+            let (rejected, errors) = compile(&bad, &mut invalid_cache);
             assert_eq!(rejected.request_plugins.len(), 0, "{stage}/{case}");
-            assert!(!errors.is_empty());
+            assert!(!errors.is_empty(), "{stage}/{case}");
+            let (again, cached_errors) = compile(&bad, &mut invalid_cache);
+            assert!(again.request_plugins.is_empty(), "{stage}/{case}");
+            assert_eq!(cached_errors, errors, "{stage}/{case}");
             if case == "schema" {
                 assert!(errors.iter().any(|error| error.contains("timeoutMs")), "{errors:?}");
             }
@@ -3498,9 +3499,8 @@ fn wasm_actual_tls_precedes_request_entry_cache_in_every_hook_mode() {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(inert.request_plugins.len(), 0);
     }
-    let (owner, _, _) = crate::plugins::http::wasm::vm_manager::tests::wasm_tls_owner();
     let entry: edgion_resources::resources::edgion_plugins::UpstreamResponseEntry =
-        serde_json::from_value(serde_json::to_value(&owner.spec.request_plugins.as_ref().unwrap()[0]).unwrap())
+        serde_json::from_value(serde_json::json!({"type":"Wasm","config":{"artifactRefs":[{"name":"module"}]}}))
             .unwrap();
     let mut unsupported = PluginRuntime::new();
     let errors = unsupported.add_from_upstream_responses(&[entry], "default");
@@ -3932,11 +3932,18 @@ async fn wasm_hook_modes_and_dsl_append_response_headers_in_stage_order() {
                     (i32.const 0)))"#,
             )
             .unwrap();
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), guest).unwrap();
+            use crate::plugins::http::wasm::vm_manager::artifacts::publish;
+            use crate::plugins::runtime::edgion_config_data::create_edgion_config_data_handler;
+            use base64::Engine as _;
+            let store=create_edgion_config_data_handler();
+            let artifact=serde_json::from_value(serde_json::json!({
+                "metadata":{"name":"module","namespace":"apps","uid":"order"},
+                "spec":{"data":{"type":"WasmArtifact","config":{"source":{"inline":base64::engine::general_purpose::STANDARD.encode(guest)}}}}
+            })).unwrap();
+            store.full_set(&std::collections::HashMap::from([("apps/module".into(),Arc::new(artifact))]));
             let wasm = |request_hooks| {
                 serde_json::json!({"type":"Wasm","config":{
-                    "source":{"file":file.path()},"requestHooks":request_hooks,"response":{"headers":true}
+                    "artifactRefs":[{"name":"module"}],"requestHooks":request_hooks,"response":{"headers":true}
                 }})
             };
             let resource: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
@@ -3950,6 +3957,13 @@ async fn wasm_hook_modes_and_dsl_append_response_headers_in_stage_order() {
             let compiled = crate::plugins::http::compile_plugins(&resource);
             assert!(compiled.is_activatable, "{:?}", compiled.preparse_errors);
             let runtime = &compiled.plugin_runtime;
+            assert_eq!(runtime.deployments.len(),2);
+            publish(&[], &runtime.deployments,&Default::default(),||{});
+            tokio::time::timeout(std::time::Duration::from_secs(10),async {
+                while runtime.deployments.iter().any(|d|d.select().is_none()) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
             let (mut session, _client) = plugin_test_session().await;
             let mut ctx = EdgionHttpContext::new();
             runtime.run_request_plugins(&mut session, &mut ctx).await;
@@ -3965,6 +3979,8 @@ async fn wasm_hook_modes_and_dsl_append_response_headers_in_stage_order() {
                 .collect();
             assert_eq!(visible, ["A", "B", "D"]);
             assert!(ctx.wasm.take().unwrap().finish());
+            publish(&runtime.deployments,&[],&Default::default(),||{});
+            store.full_set(&Default::default());
         },
     )
     .await;
@@ -3978,7 +3994,7 @@ async fn wasm_attached_bundle_retains_body_metadata_and_skipped_companion_is_ine
         "metadata": {"name": "wasm-attached", "namespace": "apps"},
         "spec": {"requestPlugins": [{"type": "Wasm",
             "conditions": {"skip": {"allOf": [{"type": "probability", "ratio": 1.0}]}},
-            "config": {"source": {"file": "absent-lifecycle-test.wasm"},
+            "config": {"artifactRefs":[{"name":"module"}],
                 "response": {"body": true, "trailers": true}}
         }]}
     }))
@@ -4171,9 +4187,9 @@ async fn region_route_unavailable_policy_survives_compilation_and_real_dispatch(
 #[test]
 fn compiled_out_wasm_request_and_attached_entries_fail_closed() {
     for config in [
-        serde_json::json!({"source": {"file": "absent.wasm"}}),
-        serde_json::json!({"source": {"file": "absent.wasm"}, "response": {"body": true}}),
-        serde_json::json!({"source": {"file": "absent.wasm"}, "requestHooks": false, "response": {"body": true}}),
+        serde_json::json!({"artifactRefs":[{"name":"module"}]}),
+        serde_json::json!({"artifactRefs":[{"name":"module"}], "response": {"body": true}}),
+        serde_json::json!({"artifactRefs":[{"name":"module"}], "requestHooks": false, "response": {"body": true}}),
     ] {
         let owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
             "metadata": {"name": "wasm-off", "namespace": "apps"},

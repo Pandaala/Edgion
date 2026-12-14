@@ -195,7 +195,7 @@ pub(super) fn try_prepare() -> Result<Arc<OwnedSemaphorePermit>, String> {
         .map_err(|_| "wasm preparation capacity exhausted".to_string())
 }
 
-/// Only the single claimed background preload for a live runtime may wait here.
+/// Only background artifact and guest preparation workers may wait here.
 pub(super) async fn wait_to_prepare() -> Result<Arc<OwnedSemaphorePermit>, String> {
     global()
         .preparations

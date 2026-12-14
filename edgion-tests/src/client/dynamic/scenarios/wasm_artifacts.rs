@@ -131,10 +131,15 @@ async fn private_url(ctx: &ScenarioCtx, ip: std::net::IpAddr) -> Result<()> {
     let listener = tokio::net::TcpListener::bind((ip, 0)).await?;
     let addr = listener.local_addr()?;
     let server = axum_server::from_tcp_rustls(listener.into_std()?, tls)?;
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let observed = downloads.clone();
     let routes = Router::new().route(
         "/signed-path/module",
-        get(|uri: axum::http::Uri| async move {
-            if uri.query() == Some("sig=second") {
+        get(move |uri: axum::http::Uri| async move {
+            if uri.query() != Some("witness") {
+                observed.fetch_add(1, Ordering::SeqCst);
+            }
+            if matches!(uri.query(), Some("sig=second" | "sig=third" | "witness")) {
                 GUEST
             } else {
                 b"wrong digest" as &[u8]
@@ -142,31 +147,78 @@ async fn private_url(ctx: &ScenarioCtx, ip: std::net::IpAddr) -> Result<()> {
         }),
     );
     let task = tokio::spawn(server.serve(routes.into_make_service()));
-    let result = async {
-        let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
-        apply(
+    let result =
+        async {
+            let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
+            apply(
             ctx,
             "EdgionConfigData",
             A,
             json!({"data":{"type":"WasmArtifact","config":{
-                "urlSecretRef":{"name":SECRET,"key":"url"},"sha256":format!("{:x}",Sha256::digest(GUEST)),
-                "fetch":{"tls":{"enabled":true,"verify":false}}
+                "sha256":format!("{:x}",Sha256::digest(GUEST)),
+                "source":{"urlSecretRef":{"name":SECRET,"key":"url"},"fetch":{"tls":{"enabled":true,"verify":false}}}
             }}}),
         )
         .await?;
-        wait(ctx, A, |v| v["state"] == "Invalid").await?;
-        for (sig, expected) in [("first", "DigestMismatch"), ("second", "Ready")] {
-            let url = format!("https://{addr}/signed-path/module?sig={sig}");
-            let secret = json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":SECRET,"namespace":NS},
-                "data":{"url":base64::engine::general_purpose::STANDARD.encode(url)}});
-            crate::dynamic::apply::apply_yaml_documents(&client, &ctx.scenario_dir(), &yaml_serde::to_string(&secret)?)
-                .await?;
-            wait(ctx, A, |v| v["state"] == expected).await?;
+            wait(ctx, A, |v| v["state"] == "Invalid").await?;
+            let secret = |sig: &str| {
+                let url = format!("https://{addr}/signed-path/module?sig={sig}");
+                let mut data = json!({"url":base64::engine::general_purpose::STANDARD.encode(url)});
+                if sig == "third" {
+                    data["probe"] = json!(base64::engine::general_purpose::STANDARD
+                        .encode(format!("https://{addr}/signed-path/module?witness")));
+                }
+                yaml_serde::to_string(
+                    &json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":SECRET,"namespace":NS},"data":data}),
+                )
+            };
+            for (sig, expected) in [("first", "DigestMismatch"), ("second", "Ready")] {
+                crate::dynamic::apply::apply_yaml_documents(&client, &ctx.scenario_dir(), &secret(sig)?).await?;
+                wait(ctx, A, |v| v["state"] == expected).await?;
+            }
+            plugin(ctx, &[A], false).await?;
+            selected(ctx, &[A], Some(A)).await?;
+            traffic(ctx, "headers", 200, Some("yes")).await?;
+            // A second consumer can become ready only after the rotation is delivered.
+            apply(ctx, "EdgionConfigData", B, json!({"data":{"type":"WasmArtifact","config":{
+            "sha256":format!("{:x}",Sha256::digest(GUEST)),
+            "source":{"urlSecretRef":{"name":SECRET,"key":"probe"},"fetch":{"tls":{"enabled":true,"verify":false}}}
+        }}})).await?;
+            wait(ctx, B, |v| v["state"] == "Invalid").await?;
+            let before = downloads.load(Ordering::SeqCst);
+            crate::dynamic::apply::apply_yaml_documents(&client, &ctx.scenario_dir(), &secret("third")?).await?;
+            let synced = wait(ctx, B, |v| v["state"] == "Ready");
+            tokio::pin!(synced);
+            loop {
+                tokio::select! {
+                    result = &mut synced => {result?;break;}
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                        traffic(ctx, "headers", 200, Some("yes")).await?;
+                    }
+                }
+            }
+            remove(ctx, B).await?;
+            wait(ctx, B, |v| v["state"] == "Missing").await?;
+            traffic(ctx, "headers", 200, Some("yes")).await?;
+            ensure!(
+                downloads.load(Ordering::SeqCst) == before,
+                "valid credential rotation refetched ready module"
+            );
+            client.delete("Secret", Some(NS), SECRET).await?.error_for_status()?;
+            wait(ctx, A, |v| v["state"] == "Invalid").await?;
+            selected(ctx, &[A], None).await?;
+            traffic(ctx, "headers", 500, None).await?;
+            crate::dynamic::apply::apply_yaml_documents(&client, &ctx.scenario_dir(), &secret("third")?).await?;
+            selected(ctx, &[A], Some(A)).await?;
+            traffic(ctx, "headers", 200, Some("yes")).await?;
+            ensure!(
+                downloads.load(Ordering::SeqCst) == before + 1,
+                "restored authority must fetch again"
+            );
+            client.delete("Secret", Some(NS), SECRET).await?.error_for_status()?;
+            wait(ctx, A, |v| v["state"] == "Invalid").await
         }
-        client.delete("Secret", Some(NS), SECRET).await?.error_for_status()?;
-        wait(ctx, A, |v| v["state"] == "Invalid").await
-    }
-    .await;
+        .await;
     task.abort();
     result
 }
@@ -231,7 +283,7 @@ pub(super) async fn rollout(ctx: &ScenarioCtx) -> Result<()> {
     let task = tokio::spawn(async move { axum::serve(listener, server).await });
     let descriptor = |path: &str, digest: String| {
         json!({"data":{"type":"WasmArtifact","config":{
-            "url":format!("http://{addr}/signed-path/{path}?signed-path=private"),"sha256":digest,"fetch":{"retry":{"attempts":1}}
+            "sha256":digest,"source":{"url":format!("http://{addr}/signed-path/{path}?signed-path=private"),"fetch":{"retry":{"attempts":1}}}
         }}})
     };
     let result = async {
@@ -243,9 +295,22 @@ pub(super) async fn rollout(ctx: &ScenarioCtx) -> Result<()> {
             matches!(rejected.status().as_u16(), 401 | 403),
             "status auth is missing"
         );
+        use base64::Engine as _;
+        let inline = base64::engine::general_purpose::STANDARD.encode(GUEST);
+        apply(
+            ctx,
+            "EdgionConfigData",
+            A,
+            json!({"data":{"type":"WasmArtifact","config":{"source":{"inline":inline}}}}),
+        )
+        .await?;
+        wait(ctx, A, |v| v["state"] == "Ready").await?;
+        plugin(ctx, &[A], false).await?;
+        selected(ctx, &[A], Some(A)).await?;
+        traffic(ctx, "headers", 200, Some("yes")).await?;
         private_url(ctx, addr.ip()).await?;
         let mut pending = descriptor("pending", "a".repeat(64));
-        pending["data"]["config"]["fetch"]["timeoutMs"] = json!(60000);
+        pending["data"]["config"]["source"]["fetch"]["timeoutMs"] = json!(60000);
         apply(ctx, "EdgionConfigData", A, pending).await?;
         tokio::time::timeout(Duration::from_secs(15), started.notified())
             .await

@@ -66,7 +66,7 @@ impl<'a> ConfigDataField<'a> {
         };
         Some(Self {
             owner: Owner::Http(owner),
-            reference: config.artifact_refs.as_ref()?.get(slot)?,
+            reference: config.artifact_refs.get(slot)?,
             role: ConfigDataRole::WasmArtifact,
         })
     }

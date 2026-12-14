@@ -1,0 +1,11 @@
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: wasm-body-module
+  namespace: edgion-default
+spec:
+  data:
+    type: WasmArtifact
+    config:
+      source:
+        file: header_demo.wasm

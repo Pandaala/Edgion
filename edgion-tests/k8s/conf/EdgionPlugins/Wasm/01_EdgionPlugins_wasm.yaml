@@ -3,11 +3,6 @@
 # x-wasm-deny:1 -> local 403 body "wasm denied"; otherwise adds request header
 # x-wasm-added: yes. Response phase: adds response header x-wasm-resp: yes.
 #
-# source.file is resolved against the gateway work directory. The integration
-# harness runs the gateway with work-dir
-# ${PROJECT_ROOT}/tmp/integration_testing/testing_<TS> (three levels below the
-# repo root), so "../../../edgion-tests/wasm/artifacts/header_demo.wasm"
-# resolves back to the committed artifact regardless of checkout location.
 apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:
@@ -23,8 +18,8 @@ spec:
             - type: keyExist
               key: { type: header, name: x-test-response-only }
       config:
-        source:
-          file: /usr/local/edgion/test-assets/header_demo.wasm
+        artifactRefs:
+          - name: wasm-demo-module
         failOpen: false
         timeoutMs: 500
     - type: Wasm
@@ -33,7 +28,7 @@ spec:
         requestHooks: false
         response:
           headers: true
-        source:
-          file: /usr/local/edgion/test-assets/header_demo.wasm
+        artifactRefs:
+          - name: wasm-demo-module
         failOpen: false
         timeoutMs: 500

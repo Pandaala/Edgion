@@ -9,6 +9,7 @@ use k8s_openapi::api::core::v1::Secret;
 pub struct ArtifactFields<'a> {
     owner: OwnerSnapshot,
     url: Option<PreparedSlot>,
+    pull: Option<PreparedSlot>,
     auth: Option<PreparedSlot>,
     ca: Vec<PreparedSlot>,
     client: Option<PreparedSlot>,
@@ -20,7 +21,7 @@ impl<'a> ArtifactFields<'a> {
             return None;
         };
         let owner = OwnerSnapshot::namespaced("edgion.io", "EdgionConfigData", &resource.metadata);
-        let url = a.url_secret_ref.as_ref().map(|v| {
+        let url = a.source.url_secret_ref.as_ref().map(|v| {
             PreparedSlot::new(
                 &owner,
                 FieldWire::Secret(v.secret.clone()),
@@ -28,7 +29,20 @@ impl<'a> ArtifactFields<'a> {
                 FieldSlot::ArtifactUrl,
             )
         });
-        let fetch = a.fetch.as_ref();
+        let pull = a
+            .source
+            .oci
+            .as_ref()
+            .and_then(|oci| oci.pull_secret_ref.as_ref())
+            .map(|v| {
+                PreparedSlot::new(
+                    &owner,
+                    FieldWire::Secret(v.clone()),
+                    FieldContract::CustomSecret,
+                    FieldSlot::ArtifactPull,
+                )
+            });
+        let fetch = a.source.fetch.as_ref();
         let tls = fetch.and_then(|f| f.tls.as_ref()).filter(|t| t.enabled);
         let auth = fetch.and_then(|f| f.auth_header_secret_ref.as_ref()).map(|v| {
             PreparedSlot::new(
@@ -63,6 +77,7 @@ impl<'a> ArtifactFields<'a> {
         Some(Self {
             owner,
             url,
+            pull,
             auth,
             ca,
             client,
@@ -71,6 +86,9 @@ impl<'a> ArtifactFields<'a> {
     }
     pub fn url(&self) -> Option<ReferenceToken<'_>> {
         self.url.as_ref().map(|v| v.token(TopologyLoan::Artifact(&self.owner)))
+    }
+    pub fn pull(&self) -> Option<ReferenceToken<'_>> {
+        self.pull.as_ref().map(|v| v.token(TopologyLoan::Artifact(&self.owner)))
     }
     pub fn auth(&self) -> Option<ReferenceToken<'_>> {
         self.auth.as_ref().map(|v| v.token(TopologyLoan::Artifact(&self.owner)))
@@ -84,7 +102,11 @@ impl<'a> ArtifactFields<'a> {
             .map(|v| v.token(TopologyLoan::Artifact(&self.owner)))
     }
     pub fn tokens(&self) -> impl Iterator<Item = ReferenceToken<'_>> {
-        self.ca().chain(self.client()).chain(self.auth()).chain(self.url())
+        self.ca()
+            .chain(self.client())
+            .chain(self.auth())
+            .chain(self.url())
+            .chain(self.pull())
     }
     pub(super) fn validate_source(&self) -> Result<(), ReferenceError> {
         self.owner.source().map(|_| ())

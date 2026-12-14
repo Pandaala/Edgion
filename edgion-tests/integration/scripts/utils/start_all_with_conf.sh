@@ -1360,7 +1360,8 @@ main() {
     
     # : Workdirectory
     log_section "Workdirectory"
-    mkdir -p "$LOG_DIR" "$PID_DIR" "$CONFIG_DIR" "$GENERATED_SECRET_DIR"
+    mkdir -p "$LOG_DIR" "$PID_DIR" "$CONFIG_DIR" "$GENERATED_SECRET_DIR" "$WORK_DIR/wasm"
+    cp "${PROJECT_ROOT}/edgion-tests/wasm/artifacts/header_demo.wasm" "$WORK_DIR/wasm/"
     if [ -n "$WORK_DIR_HANDOFF" ]; then
         case "$WORK_DIR_HANDOFF" in
             "${PROJECT_ROOT}/tmp/integration_testing/startup-workdir."*) ;;

@@ -381,7 +381,7 @@ fn rejected_wasm_never_reserves_its_siblings_alias_before_policy_masking() {
             json!({"type":"Dsl","config":{"name":"pass","source":"return next()"}}),
         ),
     ] {
-        let mut wasm = json!({"type":"Wasm","alias":"shared","config":{"source":{"file":"unused.wasm"}}});
+        let mut wasm = json!({"type":"Wasm","alias":"shared","config":{"artifactRefs":[{"name":"module"}]}});
         if stage == "requestPlugins" {
             wasm["config"]["requestHooks"] = json!(false);
         }
@@ -890,7 +890,7 @@ fn transport_facts_follow_policy_views_cache_release_and_retained_generations() 
         ),
         (
             "requestPlugins",
-            json!({"type":"Wasm","config":{"requestHooks":false,"response":{"body":true},"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"generation-transport-probe"}}}),
+            json!({"type":"Wasm","config":{"requestHooks":false,"response":{"body":true},"artifactRefs":[{"name":"module"}],"pluginConfig":{"string":"generation-transport-probe"}}}),
             false,
             true,
         ),
@@ -985,7 +985,7 @@ fn failed_transport_entries_never_publish_cached_raw_category() {
             "upstreamResponseBodyFilterPlugins",
             // A typed entry in the wrong stage is maskable. Decode errors
             // must instead keep the non-executable gate above.
-            json!({"type":"Wasm","config":{"source":{"file":"unused.wasm"}}}),
+            json!({"type":"Wasm","config":{"artifactRefs":[{"name":"module"}]}}),
         ),
     ] {
         let name = entry["type"].as_str().unwrap();
@@ -1019,4 +1019,17 @@ fn wasm_artifact_demand_excludes_a_blocked_sibling_view() {
     assert!(!blocked.has_executable_wasm_view());
     assert!(allowed.has_executable_wasm_view());
     assert_eq!(allowed.plugin_runtime.deployments.len(), 1);
+}
+
+#[test]
+fn duplicate_wasm_candidates_after_namespace_resolution_cannot_be_masked() {
+    for enable in [true, false] {
+        let source = resource(json!({"requestPlugins":[{"type":"Wasm","enable":enable,
+            "config":{"artifactRefs":[{"name":"m"},{"namespace":"apps","name":"m"}]}}]}));
+        assert!(source.has_invalid_wasm_config());
+        let mut generation = PluginGeneration::new(source);
+        let masked = prepare_view(&mut generation, Some(&restriction(&["Wasm"], PolicyActionKind::Bypass)));
+        assert!(!masked.is_activatable);
+        assert!(!masked.retain_previous_on_invalid_update);
+    }
 }

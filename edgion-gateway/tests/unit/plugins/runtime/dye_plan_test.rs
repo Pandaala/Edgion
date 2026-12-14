@@ -64,8 +64,8 @@ fn dye_producer_inventory_matches_declared_capability_union() {
         (
             "Wasm",
             &[
-                r#"{"source":{"file":"plugin.wasm"},"failOpen":true}"#,
-                r#"{"source":{"file":"plugin.wasm"},"failOpen":false}"#,
+                r#"{"artifactRefs":[{"name":"module"}],"failOpen":true}"#,
+                r#"{"artifactRefs":[{"name":"module"}],"failOpen":false}"#,
             ],
             &[include_str!("../../../../src/plugins/http/wasm/plugin.rs")],
         ),

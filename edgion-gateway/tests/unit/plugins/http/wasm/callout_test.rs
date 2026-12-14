@@ -1,3 +1,4 @@
+use super::super::vm_manager::tests::guest_wat;
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -222,7 +223,6 @@ async fn fast_second_callout_resumes_and_abandons_slow_first_token() {
         || async {
             use super::super::host_abi::WasmPhase;
             use super::super::vm_manager::{tests::actual_runtime, CalloutGrant, WasmVmManager};
-            use edgion_resources::plugin_configs::WasmConfig;
             let guest = r#"(module
                 (import "env" "proxy_continue_request" (func $resume (result i32)))
                 (memory (export "memory") 1)
@@ -231,13 +231,10 @@ async fn fast_second_callout_resumes_and_abandons_slow_first_token() {
                     local.get 1 i32.const 2 i32.ne if unreachable end
                     local.get 2 i32.eqz if unreachable end
                     call $resume drop))"#;
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), wat::parse_str(guest).unwrap()).unwrap();
-            let mut config = WasmConfig::default();
-            config.source.file = Some(file.path().to_string_lossy().into_owned());
+            let config = guest_wat(guest);
             let manager = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-            let entry = runtime.get_or_load().await.unwrap();
+            let entry = runtime.initialize().unwrap();
             let mut lease = entry.acquire(100).unwrap();
             lease
                 .state_mut()
@@ -332,13 +329,10 @@ async fn expired_request_abandons_tokens_without_guest_callback() {
             let guest = r#"(module (memory (export "memory") 1)
                 (func (export "proxy_on_request_headers") (param i32 i32 i32) (result i32) i32.const 1)
                 (func (export "proxy_on_http_call_response") (param i32 i32 i32 i32 i32) unreachable))"#;
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), wat::parse_str(guest).unwrap()).unwrap();
-            let mut config = edgion_resources::plugin_configs::WasmConfig::default();
-            config.source.file = Some(file.path().to_string_lossy().into_owned());
+            let config = guest_wat(guest);
             let manager = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-            let entry = runtime.get_or_load().await.unwrap();
+            let entry = runtime.initialize().unwrap();
             let mut lease = entry.acquire(100).unwrap();
             lease.open_request(0, true).unwrap();
             lease

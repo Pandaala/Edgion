@@ -172,8 +172,7 @@ fn with_request_plugins(entries: Vec<RequestFilterEntry>) -> EdgionPlugins {
 
 #[test]
 fn controller_validate_plugins_matches_wasm_raw_config_validation() {
-    let mut config = WasmConfig::default();
-    config.source.file = Some("./demo.wasm".to_string());
+    let mut config: WasmConfig = serde_json::from_value(serde_json::json!({"artifactRefs":[{"name":"demo"}]})).unwrap();
     config.plugin_config = Some(WasmRawConfig::base64("/wA="));
     let valid = RequestFilterEntry::new(EdgionPlugin::Wasm(config.clone()));
     assert!(with_request_plugins(vec![valid]).validate_plugins().is_empty());
@@ -888,8 +887,7 @@ fn request_config_results_do_not_survive_source_or_bytecode_changes() {
 
 #[test]
 fn wasm_attached_response_hooks_require_request_placement() {
-    let mut config = WasmConfig::default();
-    config.source.file = Some("demo.wasm".into());
+    let mut config: WasmConfig = serde_json::from_value(serde_json::json!({"artifactRefs":[{"name":"demo"}]})).unwrap();
     config.response.body = true;
     let request = with_request_plugins(vec![RequestFilterEntry::new(EdgionPlugin::Wasm(config.clone()))]);
     assert!(request.validate_plugins().is_empty());
@@ -905,7 +903,7 @@ fn wasm_attached_response_hooks_require_request_placement() {
 #[test]
 fn wasm_response_only_requires_a_subscription_and_excludes_request_body_capture() {
     let mut config: WasmConfig = serde_json::from_value(serde_json::json!({
-        "source": {"file":"observer.wasm"}
+        "artifactRefs":[{"name":"demo"}]
     }))
     .unwrap();
     assert!(config.request_hooks);

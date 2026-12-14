@@ -283,11 +283,6 @@ build_one_image() {
   local runtime_base="${4:-ubuntu:24.04}"
   local extra_packages="${5:-}"
   local auxiliary_binaries="${6:-}"
-  local include_test_wasm="false"
-
-  if [[ "${name}" == "gateway" ]]; then
-    include_test_wasm="true"
-  fi
 
   # For bin type, binary name is edgion-<name>, for example it's just <name>
   local binary_name="${name}"
@@ -305,7 +300,6 @@ build_one_image() {
     --build-arg "RUNTIME_BASE=${runtime_base}" \
     --build-arg "EXTRA_PACKAGES=${extra_packages}" \
     --build-arg "AUXILIARY_BINARIES=${auxiliary_binaries}" \
-    --build-arg "INCLUDE_TEST_WASM=${include_test_wasm}" \
     --platform "${PLATFORM}" \
     -t "${image_tag}" \
     "${PROJECT_ROOT}" \

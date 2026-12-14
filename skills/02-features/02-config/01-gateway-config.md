@@ -791,7 +791,7 @@ production enablement even when the startup WARN goes unread.
 - Tune the default RateLimitLocal precision: change `rate_limit`
 - Require BoringSSL FIPS mode at startup (FIPS builds only): change `require_fips` or set `EDGION_REQUIRE_FIPS`
 - Trust a private CA: reference it with `caCertificateRefs` (backend: BackendTLSPolicy; outbound: the resource or EGC `outboundTls`); `System` is the fixed OS bundle and has no setting
-- Tune the Wasm `source.oci` memory cache / pull behavior: change `gateway.wasm_oci_cache_max_entries` / `wasm_oci_cache_ttl_secs` / `wasm_oci_cache_purge_interval_secs` / `wasm_oci_cache_max_bytes` / `wasm_oci_pull_timeout_secs` / `wasm_oci_pull_attempts`. Artifacts are not persisted across restart. Up to four OCI acquisition pipelines bound transient work separately from retained cache allocations. Last-plugin removal clears retained entries; active compiled modules follow their existing reference lifecycle.
+- Tune the Wasm `source.oci` memory cache / pull behavior: change `gateway.wasm_oci_cache_max_entries` / `wasm_oci_cache_ttl_secs` / `wasm_oci_cache_purge_interval_secs` / `wasm_oci_cache_max_bytes` / `wasm_oci_pull_timeout_secs` / `wasm_oci_pull_attempts`. Artifacts are not persisted across restart. Up to four OCI acquisition pipelines bound transient work separately from retained cache allocations. The last OCI slot clears retained entries on retirement. Cache lookup requires the same registry endpoint, repository and credential partition. In-flight requests retain their pinned generation.
 
 ## OTLP output references
 

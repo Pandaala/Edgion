@@ -735,12 +735,10 @@ fn check_root_plugin_demand(change: ListenerChange) {
             assert_eq!(scope(&publisher, "apps/a").http("apps/plugins").is_some(), shared);
             let wasm = serde_json::from_value(json!({
                 "metadata": {"namespace": "apps", "name": "plugins"},
-                "spec": {"requestPlugins": [{"type": "Wasm", "config": {"source": {
-                    "file": concat!(env!("CARGO_MANIFEST_DIR"), "/../edgion-tests/wasm/artifacts/header_demo.wasm")
-                }}}]}
+                "spec": {"requestPlugins": [{"type": "Wasm", "config": {"artifactRefs":[{"name":"module"}]}}]}
             }))
             .unwrap();
-            // With no yield on this private runtime, a scheduled preload is
+            // With no yield on this private runtime, a scheduled deployment watcher is
             // still observable even if a publisher constructs then discards it.
             let runtime = tokio::runtime::Handle::current().metrics();
             let before_wasm = runtime.num_alive_tasks();

@@ -1023,7 +1023,8 @@ pub fn record_outbound_template_fallback(field: &'static str) {
 // Per-module Wasm metrics carry the source descriptor produced by
 // `WasmSourceSpec::metrics_label()`. URL sources use a 96-byte-capped,
 // credential-free `url:<canonical-origin>#<path-sha8>` identity that remains
-// stable across signed-query rotations. Cardinality is bounded by the number
+// stable across signed-query rotations. Private URLs use the fixed url:secret
+// label and unselected plugins use artifact. Cardinality is bounded by the number
 // of distinct configured source identities.
 
 /// Record a Wasm module load attempt outcome. `result` is `"ok"` or `"error"`.

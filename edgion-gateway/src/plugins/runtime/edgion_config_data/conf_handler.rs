@@ -494,12 +494,14 @@ impl EdgionConfigDataStore {
     pub(crate) fn refresh_artifacts(&self) {
         let _guard = self.writer.lock();
         let previous = self.snapshot.load_full();
-        if previous.indexes.artifacts.is_empty() {
-            return;
-        }
+        // Missing or invalid inherited TLS material can leave no eligible
+        // slot. A repaired global default must also wake those descriptors.
         let mut indexes = previous.indexes.clone();
-        for key in previous.indexes.artifacts.keys() {
-            Self::reconcile(&mut indexes.artifacts, key, &previous.raw[key], true)
+        for (key, raw) in &previous.raw {
+            if matches!(&raw.spec.data, ConfigEntry::WasmArtifact(a) if a.source.url.is_some() || a.source.url_secret_ref.is_some())
+            {
+                Self::reconcile(&mut indexes.artifacts, key, raw, true);
+            }
         }
         self.snapshot.store(Arc::new(Snapshot {
             raw: previous.raw.clone(),

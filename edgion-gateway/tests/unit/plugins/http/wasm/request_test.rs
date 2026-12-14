@@ -1,6 +1,6 @@
+use super::super::vm_manager::tests::guest_wat;
 use super::super::vm_manager::{tests::actual_runtime, CalloutGrant, WasmVmManager};
 use super::*;
-use edgion_resources::plugin_configs::WasmConfig;
 
 const GUEST: &str = r#"(module
  (memory (export "memory") 1)
@@ -31,13 +31,10 @@ async fn terminal_pools_once_and_cancellation_discards_the_instance() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "terminal_pools_once_and_cancellation_discards_the_instance",
         || async {
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), wat::parse_str(GUEST).unwrap()).unwrap();
-            let mut config = WasmConfig::default();
-            config.source.file = Some(file.path().to_string_lossy().into_owned());
+            let config = guest_wat(GUEST);
             let manager = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-            let entry = runtime.get_or_load().await.unwrap();
+            let entry = runtime.initialize().unwrap();
             for cancel in [false, true] {
                 let mut lease = entry.acquire(100).unwrap();
                 lease.open_request(0, true).unwrap();
@@ -75,13 +72,10 @@ async fn one_plugin_can_open_requests_up_to_the_process_instance_limit() {
                 ..Default::default()
             })
             .unwrap();
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), wat::parse_str(GUEST).unwrap()).unwrap();
-            let mut config = WasmConfig::default();
-            config.source.file = Some(file.path().to_string_lossy().into_owned());
+            let config = guest_wat(GUEST);
             let manager = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-            let entry = runtime.get_or_load().await.unwrap();
+            let entry = runtime.initialize().unwrap();
             let mut requests = Vec::new();
             for _ in 0..limit {
                 let mut lease = entry.acquire(100).unwrap();
@@ -112,13 +106,10 @@ async fn closing_owner_while_loaned_prevents_resurrection() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "closing_owner_while_loaned_prevents_resurrection",
         || async {
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), wat::parse_str(GUEST).unwrap()).unwrap();
-            let mut config = WasmConfig::default();
-            config.source.file = Some(file.path().to_string_lossy().into_owned());
+            let config = guest_wat(GUEST);
             let manager = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-            let entry = runtime.get_or_load().await.unwrap();
+            let entry = runtime.initialize().unwrap();
             let mut lease = entry.acquire(100).unwrap();
             lease.open_request(0, false).unwrap();
             let binding = WasmRequestBinding::new(Arc::new(()), lease);
@@ -141,18 +132,15 @@ async fn terminal_while_borrowed_and_deferred_done_discard_execution() {
         "terminal_while_borrowed_and_deferred_done_discard_execution",
         || async {
             for deferred in [false, true] {
-                let file = tempfile::NamedTempFile::new().unwrap();
                 let guest = if deferred {
                     GUEST.replace("(result i32) (i32.const 1)", "(result i32) (i32.const 0)")
                 } else {
                     GUEST.into()
                 };
-                std::fs::write(file.path(), wat::parse_str(guest).unwrap()).unwrap();
-                let mut config = WasmConfig::default();
-                config.source.file = Some(file.path().to_string_lossy().into_owned());
+                let config = guest_wat(&guest);
                 let manager = WasmVmManager::new_for_test();
                 let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-                let entry = runtime.get_or_load().await.unwrap();
+                let entry = runtime.initialize().unwrap();
                 let mut lease = entry.acquire(100).unwrap();
                 lease.open_request(0, true).unwrap();
                 let binding = WasmRequestBinding::new(Arc::new(()), lease);

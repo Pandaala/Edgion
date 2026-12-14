@@ -2,8 +2,8 @@
 
 > Migrating from Envoy? `edgion-cli wasm inspect` checks a module against
 > Edgion's exact host profile, and `edgion-cli wasm convert-envoy` strictly
-> converts one v3 HTTP Wasm filter or bare PluginConfig into a `WasmConfig`
-> fragment. See the [CLI guide](../../../../ops-guide/edgion-cli.md#wasm---local-inspection-and-envoy-migration).
+> converts one v3 HTTP Wasm filter or bare PluginConfig into an artifact and a matching
+> plugin configuration. See the [CLI guide](../../../../ops-guide/edgion-cli.md#wasm---local-inspection-and-envoy-migration).
 > This is a migration assistant, not seamless-compatibility proof. You must
 > configure the converted entry under `requestPlugins` and select its hooks, and response-body processing remains
 > per-chunk streaming. Edgion also fixes the guest-visible `plugin_name` to
@@ -25,8 +25,7 @@ The implemented ABI is a deliberate subset (see below): header read/write, local
 requestPlugins:
   - type: Wasm
     config:
-      source:
-        file: plugins/example.wasm
+      artifactRefs: [{name: auth-v2}]
       response:
         headers: true
         body: true
@@ -151,8 +150,7 @@ In compatibility reports, `compatible: true` means **accepted by static analysis
 ```yaml
 type: Wasm
 config:
-  source:
-    file: ./plugins/header_demo.wasm
+  artifactRefs: [{name: auth-v2}]
   pluginConfig:
     json:
       add_header: x-wasm-added
@@ -162,17 +160,7 @@ config:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `artifactRefs` | Array | — | Ordered references to WasmArtifact resources. Mutually exclusive with source and sha256. |
-| `source.file` | String | — | Local filesystem path to a `.wasm` file. Relative paths resolve against the gateway work directory. When using a local source, exactly one of `source.file` / `source.inline` / `source.url` / `source.oci` must be set. |
-| `source.inline` | String (base64) | — | Wasm bytecode carried inline in the resource, base64-encoded. **Dev/test convenience only** — decoded size is capped at 1MiB (hard validation error above), and above 512KiB the gateway logs a WARN at load time. See [Choosing a source form](#choosing-a-source-form). |
-| `source.url` | String | — | An `http://` or `https://` URL the gateway fetches the bytecode from. **Requires `sha256`.** Connection behavior is tunable via `source.fetch`. |
-| `source.fetch` | Object | — | Optional fetch hardening for `url` sources (invalid with `file`/`inline`/`oci`): TLS, auth, timeout, retry. See below. |
-| `source.fetch.tls` | Object | — | The shared `TlsConfig` block: custom CA bundle (`validation.caCertificateRefs`) and/or client identity (`clientCertificateRef`) for mTLS to the artifact repository. Secret and ConfigMap CA refs are resolved by the controller (cross-namespace refs need a kind-matching `ReferenceGrant`); a missing ConfigMap reports `ResolvedRefs=False/ConfigMapNotFound`. |
-| `source.fetch.authHeaderSecretRef` | Object | — | `{name, namespace?, key}` of a Secret whose `key` (default `authorization`) holds the full `Authorization` header value sent with the fetch (e.g. `Bearer <token>`). If the ref is set but the Secret is not yet resolved, the load **fails** rather than silently fetching unauthenticated. |
-| `source.fetch.timeoutMs` | Integer | `10000` | Per-attempt fetch timeout. Range `1..=60000`. |
-| `source.fetch.retry` | Object | — | `{attempts, backoffMs}` — total attempts including the first (`1..=10`, default 3) and base backoff doubled per retry (default 500, max 30000). Fixed policy: transport errors and `5xx` retry; **`4xx` never retries**. |
-| `source.oci` | Object | — | Pull the module from an OCI registry: `{image, pullPolicy?, pullSecretRef?}`. See [`source.oci` — pull from an OCI registry](#sourceoci--pull-from-an-oci-registry). |
-| `sha256` | String (64 hex chars) | — | SHA-256 of the raw bytecode, verified before compilation. Optional for `file` / `inline` / `oci`; **required** for `url`. |
+| `artifactRefs` | Array | — | Required. Reference one to four distinct WasmArtifact resources in priority order. |
 | `pluginConfig` | Raw bytes object | — | Opaque bytes passed to `proxy_on_configure`, readable via the `PluginConfiguration` buffer. See [Guest configuration bytes](#guest-configuration-bytes). |
 | `vmConfig` | Raw bytes object | — | Opaque bytes passed to `proxy_on_vm_start`, readable via the `VmConfiguration` buffer. See [Guest configuration bytes](#guest-configuration-bytes). |
 | `failOpen` | Boolean | `false` | Governs behavior on load failure / trap / timeout / Body access failure / callout no-resume — see [Failure semantics](#failure-semantics). |
@@ -208,7 +196,7 @@ guest equivalent configuration, but separate plugin entries retain independent r
 
 ## Roll out versioned HTTP artifacts
 
-Upgrade both Controller and Gateway before using this form. Build the Gateway with Wasm support. Use either one plugin-local `source` or an ordered `artifactRefs` list of one to four distinct ConfigData names. An omitted namespace means the plugin's namespace. Keep the digest and optional `fetch` on the artifact. Keep guest settings, hooks, callout permissions and failure policy on the plugin.
+This is a breaking upgrade. Upgrade Controller and Wasm-enabled Gateways together. Roll back binaries and manifests together. Move plugin `source` and `sha256` to the artifact’s `spec.data.config`. Nest legacy artifact `url`, `urlSecretRef` and `fetch` under `source`. Select artifacts only through `artifactRefs`. The namespace defaults to the plugin namespace. Keep execution policy on the plugin.
 
 ```yaml
 apiVersion: edgion.io/v1
@@ -221,7 +209,8 @@ spec:
   data:
     type: WasmArtifact
     config:
-      url: https://artifacts.example.com/wasm/auth-v2.wasm
+      source:
+        url: https://artifacts.example.com/wasm/auth-v2.wasm
       sha256: "3b9ab01e317198d9a4db07491a98cfbf3a28c39adf178089323fedd5809846ac"
 ---
 apiVersion: edgion.io/v1
@@ -242,17 +231,17 @@ spec:
         failOpen: false
 ```
 
-**Private downloads.** Source GET and LIST expose the literal `url` to every reader of EdgionConfigData. For signed downloads replace the entire `url` line above with this reference and keep `sha256` beside it.
+**Private downloads.** Source GET and LIST expose the literal `url` to every reader of EdgionConfigData. For signed downloads replace the entire `url` line above with this reference and keep `sha256` alongside `source`.
 
 ```yaml
-      urlSecretRef:
-        name: wasm-download
-        key: url
+        urlSecretRef:
+          name: wasm-download
+          key: url
 ```
 
-Store the complete HTTPS URL in that Secret key without a trailing newline. Set exactly one of `url` and `urlSecretRef`. The Secret defaults to the artifact namespace. A foreign Secret requires a ReferenceGrant for the owning EdgionConfigData. Restrict Secret writers because they can change the destination of fetch credentials. Rotate before expiry. Missing, denied or malformed values prevent loading. When migrating, remove old URLs from last-applied annotations and rotate exposed signatures. For header authentication use `fetch.authHeaderSecretRef`.
+Store the complete HTTPS URL in that Secret key without a trailing newline. Set exactly one of `url` and `urlSecretRef`. The Secret defaults to the artifact namespace. A foreign Secret requires a ReferenceGrant for the owning EdgionConfigData. Restrict Secret writers because they can change the destination of fetch credentials. Rotate before expiry. Missing, denied or malformed values prevent loading. When migrating, remove old URLs from last-applied annotations and rotate exposed signatures. For header authentication use `source.fetch.authHeaderSecretRef`.
 
-Replace the example SHA-256 with the 64 hex digits for your file. This example assumes `auth-v1` exists. Use an absolute HTTP(S) URL without userinfo or a fragment. Authorization and TLS settings require HTTPS. The artifact's `fetch` accepts the same fields as `source.fetch`. Its Secret and CA references resolve relative to the artifact. Restrict write access to these resources as you would access to executable code. Prefer namespace visibility and a named ReferenceGrant for foreign consumers. Cluster visibility permits every namespace to use the module. Omit `spec.active`.
+Replace the example SHA-256 with the 64 hex digits for your file. This example assumes `auth-v1` exists. Use an absolute HTTP(S) URL without userinfo or a fragment. Authorization and TLS settings require HTTPS. The artifact’s Secret and CA references resolve relative to the artifact. Restrict write access to these resources as you would access to executable code. Prefer namespace visibility and a named ReferenceGrant for foreign consumers. Cluster visibility permits every namespace to use the module. Omit `spec.active`.
 
 1. Create the new version under a distinct name. Each Gateway prewarms it even with no consumers. Check for `Ready` on each serving Gateway through the bearer-authenticated `GET /api/v1/wasm/status?kind=artifact&namespace=apps&name=auth-v2`.
 2. Publish both references as shown. Check `GET /api/v1/wasm/status?kind=plugin&namespace=apps&name=auth` on each Gateway. Inspect `views[].index`, ordered `references` and `selected` in each policy view. Artifact readiness covers compilation. Selection additionally requires successful private guest initialization. A first migration from a local source has no automatic fallback to the old source.
@@ -264,14 +253,28 @@ The restart-only `gateway.wasm_limits.max_artifacts` defaults to 32 (1–256). A
 
 ## Choosing a source form
 
+Set `type: WasmArtifact` in `EdgionConfigData.spec.data`. These fields belong to its `config`. Select exactly one of the five sources.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `source.file` | String | — | Stage identical regular files under `work_dir/wasm/` on each Gateway. Use a relative path without `.`, `..` or symlinks. |
+| `source.urlSecretRef` | Object | — | Secret containing the full HTTPS URL. Requires `sha256`. |
+| `source.inline` | String (base64) | — | Wasm bytecode carried inline in the resource, base64-encoded. **Dev/test convenience only** — decoded size is capped at 1MiB (hard validation error above). See [Choosing a source form](#choosing-a-source-form). |
+| `source.url` | String | — | An `http://` or `https://` URL the gateway fetches the bytecode from. **Requires `sha256`.** Connection behavior is tunable via `source.fetch`. |
+| `source.fetch` | Object | — | Optional fetch hardening for HTTP(S) sources (invalid with `file`/`inline`/`oci`): TLS, auth, timeout, retry. See below. |
+| `source.fetch.tls` | Object | — | The shared `TlsConfig` block: custom CA bundle (`validation.caCertificateRefs`) and/or client identity (`clientCertificateRef`) for mTLS to the artifact repository. Secret and ConfigMap CA refs are resolved by the controller (cross-namespace refs need a kind-matching `ReferenceGrant`); a missing ConfigMap reports `ResolvedRefs=False/ConfigMapNotFound`. |
+| `source.fetch.authHeaderSecretRef` | Object | — | `{name, namespace?, key}` of a Secret whose `key` (default `authorization`) holds the full `Authorization` header value sent with the fetch (e.g. `Bearer <token>`). If the ref is set but the Secret is not yet resolved, the load **fails** rather than silently fetching unauthenticated. |
+| `source.fetch.timeoutMs` | Integer | `10000` | Per-attempt fetch timeout. Range `1..=60000`. |
+| `source.fetch.retry` | Object | — | `{attempts, backoffMs}` — total attempts including the first (`1..=10`, default 3) and base backoff doubled per retry (default 500, max 30000). Fixed policy: transport errors and `5xx` retry; **`4xx` never retries**. |
+| `source.oci` | Object | — | Pull the module from an OCI registry: `{image, pullPolicy?, pullSecretRef?}`. See [`source.oci` — pull from an OCI registry](#sourceoci--pull-from-an-oci-registry). |
+| `sha256` | String (64 hex chars) | — | SHA-256 of the raw bytecode, verified before compilation. Optional for `file` / `inline` / `oci`; **required** for both HTTP(S) forms. |
+
 | Form | Position | Size bound | Distribution path |
 |---|---|---|---|
 | `inline` | **Dev/test convenience.** Not a production distribution mechanism. | 1MiB decoded (hard cap); K8s object + etcd limits apply on top | Rides the CR through etcd; every conf_sync carries it in full |
 | `file` | Modules baked into the gateway image or mounted via initContainer | 64MiB hard cap | Image build / volume mount |
-| `url` | **Recommended for production** — internal artifact repository (Nexus, Artifactory, S3 presigned) | 64MiB hard cap | Gateway fetches directly, with `source.fetch` TLS/auth/retry and mandatory `sha256` |
+| `url` / `urlSecretRef` | **Recommended for production** — internal artifact repository (Nexus, Artifactory) | 64MiB hard cap | Gateway fetches directly, with `source.fetch` TLS/auth/retry and mandatory `sha256` |
 | `oci` | **Recommended for production** — Istio-style OCI image distribution | 64MiB blob and extracted-module hard caps | Gateway pulls directly from an OCI registry, with a bounded content-addressed process-memory cache |
-
-This mirrors Istio's posture: Istio's `WasmPlugin` has **no inline field** at all and treats `oci://` as the primary channel with `http(s)` as the second. Edgion keeps `inline` for fast iteration but caps and warns on it; a ConfigMap-based form was evaluated and rejected (same etcd object cap as inline, plus ref-tracking complexity, no added value).
 
 ### `source.oci` — pull from an OCI registry
 
@@ -288,7 +291,9 @@ source:
 |---|---|
 | `image` | `registry/repo:tag` or `registry/repo@sha256:<digest>`. The registry host is required. |
 | `pullPolicy` | Unset follows the Kubernetes convention: `Always` for `latest` / missing tag, `IfNotPresent` otherwise. A digest reference is always pinned. `Always` re-resolves the tag's digest at most every 60s and reloads only when it changed. |
-| `pullSecretRef` | A `kubernetes.io/dockerconfigjson` Secret. Cross-namespace references require a ReferenceGrant. If the Secret cannot be resolved, the plugin load fails — there is no silent anonymous fallback. |
+| `pullSecretRef` | Reference a `kubernetes.io/dockerconfigjson` Secret. For cross-namespace access grant the owning EdgionConfigData permission. Missing or unmatched credentials block the pull. |
+
+Reserve extra `max_artifacts` and instance capacity for concurrent `Always` refreshes. When A is serving and B compiles but fails guest initialization, loading a corrected C can require a third slot. Older requests may hold additional slots. After a bad initial image, the Gateway continues polling and retries when the manifest digest changes.
 
 Accepted image shapes (Istio parity): a layer with media type
 `application/vnd.module.wasm.content.layer.v1+wasm` (pushed by `oras`), or a
@@ -297,7 +302,7 @@ scratch). `sha256` stays optional for OCI sources — the digest chain already
 covers transport integrity — and, when set, is verified against the final
 wasm bytes as for every other source.
 
-Verified manifests and blobs are cached in process memory, keyed by content
+Only pulls for the same registry, repository and effective credentials share cache entries. Anonymous pulls have a separate partition. Verified manifests and blobs are cached in process memory, keyed by content
 digest. Defaults are 256 MiB of retained payload allocations and 256 entries.
 LRU eviction makes room for new entries; entries idle for 24 hours expire,
 with a background sweep every 60 seconds. Set `wasm_oci_cache_max_bytes` or
@@ -307,7 +312,7 @@ may bypass caching without failing an otherwise valid module load.
 There is no OCI disk cache or cache-directory setting. A Gateway restart
 requires downloading the artifacts again, including digest-pinned images.
 Existing cache files from older builds are not read or automatically deleted.
-Removing the last Wasm plugin clears the artifact cache. This does not evict
+Removing the last OCI artifact clears the artifact cache. This does not evict
 live compiled modules or interrupt requests holding a module reference.
 
 The byte budget counts payload allocation capacity, including evicted bytes
@@ -335,8 +340,9 @@ that must hot-load without a pod restart.
 ### `url` with fetch hardening (production example)
 
 ```yaml
-requestPlugins:
-  - type: Wasm
+spec:
+  data:
+    type: WasmArtifact
     config:
       source:
         url: "https://artifacts.internal/wasm/header-demo-1.2.0.wasm"
@@ -351,15 +357,13 @@ requestPlugins:
             key: authorization        # Secret value e.g. "Bearer eyJ..."
           timeoutMs: 10000
           retry: { attempts: 3, backoffMs: 500 }
-      sha256: "3b1c...e4"
+      sha256: "3b9ab01e317198d9a4db07491a98cfbf3a28c39adf178089323fedd5809846ac"
 ```
 
 Notes:
 
 - Retries apply to transport errors and `5xx` only; a `401`/`403`/`404` fails immediately (an auth error will not heal by retrying, and retrying it floods the repository's logs).
-- All retry attempts exhausting counts as ONE load failure, which is negative-cached for 30s like any other load error.
 - The resolved `Authorization` value is redacted in the admin `/configclient` output.
-- Distinct-URL fetches are capped at 4 in flight process-wide (startup-storm protection); same-URL callers already share one in-flight load.
 
 ## HTTP callouts (Pause/resume)
 
@@ -512,7 +516,7 @@ Pre-commit failure decisions:
 
 | Reason | Trigger | PluginLog |
 |---|---|---|
-| `load` | The module fails to download, decode, compatibility-check, or compile; its `sha256` does not match; or instance init fails (`on_vm_start`/`on_configure` returned false). Load errors are cached for 30s. | `wasm load:fail-open` / `fail-close` |
+| `load` | The module fails to download, decode, compatibility-check, or compile; its `sha256` does not match; or instance init fails (`on_vm_start`/`on_configure` returned false). | `wasm load:fail-open` / `fail-close` |
 | `acquire` | The instance pool cannot produce a usable VM at request time (e.g. pooling-allocator slots exhausted). | `wasm acquire:…` |
 | `trap` | The guest panics, hits `unreachable`, blows its CPU budget, or otherwise faults while running a hook (including the callout callback and context close). | `wasm trap:…` |
 | `callout` | Callout resolution failed structurally (e.g. the guest's callback trapped mid-delivery). | `wasm callout:…` |
@@ -542,22 +546,19 @@ Separately, a **per-phase header-write cap** of **1,024** writes (see [Host call
 
 ## Plugin runtime lifecycle
 
-Each configured Wasm entry owns its loaded module, instance pool, shared data, and background work. References to the same plugin instance share that runtime through the common plugin layer.
+The artifact owns background acquisition, verification, compilation and OCI refresh. Plugins can share compiled code. Each plugin entry owns its pool, shared data, timers and callout grants. A request pins the first ready, authorized candidate through cleanup.
 
-- **Configuration replacement.** Rebuilding an entry creates a fresh runtime. Different entries do not share mutable state, even with identical source/configuration. In-flight requests may complete on their captured old plugin generation.
-- **Automatic cleanup.** Releasing the last plugin owner cancels preload, refresh, and tick work and drops its published module. Outstanding leases may retain the old module until they finish. There is no global runtime registry or 60-second module eviction grace; `edgion_wasm_module_released_total` counts released loaded generations.
-- **Reload tradeoff.** Rebuilds may recompile and reset shared data. Only the process-wide engine and bounded OCI artifact-byte cache remain shared. Old and new generations may briefly overlap; state continuity across configuration replacement is not guaranteed.
-- **File replacement.** Overwriting a `.wasm` file takes effect when the owning plugin is rebuilt and loads the file again. A bare overwrite does not replace an already-loaded runtime.
-- **Preload and refresh.** Background preload waits for preparation capacity without delaying gateway startup and can start configured ticks before the first request. Source, compilation and guest initialization failures are cached for 30 seconds. Preparation or process instance capacity refusals allow an immediate retry. OCI `Always` refresh keeps the last successful generation on failure; successful replacement cancels the old tick and starts the new generation.
+- Rotating valid signed query parameters or credentials preserves a ready module when artifact identity, digest, location, references and security policy remain stable. After Secret removal or grant revocation, new requests try the next candidate and apply `failOpen` if none is available.
+- OCI `Always` retains the last authorized working generation through transient refresh failures. A replacement takes over after guest initialization. Removing a plugin releases its runtime state. The artifact can stay warm.
 - **Capacity.** Each request-stage execution holds an exclusive VM until request cleanup, including while streaming a response. All plugins and module generations share `gateway.wasm_limits.max_instances` (default 128), which counts active, idle, and dedicated timer VMs. One busy plugin can consume all available slots. When a new instance cannot be admitted, acquisition fails immediately and the configured failure policy applies.
 
 ## Metrics
 
-Source-scoped metrics carry a `module` label; `edgion_wasm_modules_loaded` is process-wide. File sources use `file:<path>`, inline sources use `inline:<sha8>`, and URL sources use `url:<canonical-origin>#<path-sha8>`. A URL label is capped at 96 bytes, never contains userinfo, clear-text path, query, or fragment, and stays stable when only signed-query credentials change. The real URL remains part of the internal fetch and cache identity; it is not exposed through metrics or load-error logs.
+The `module` label identifies the source. Keep signed URLs in Secrets. Private labels omit the actual URL. `edgion_wasm_modules_loaded` is process-wide.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `edgion_wasm_module_load_total` | counter | `result=ok\|error` | `ok` counts module publications. `error` counts cold-load module failures and failed OCI replacement loads. Cold-load preparation or instance capacity refusals, negative-cache hits, and OCI digest checks are excluded. |
+| `edgion_wasm_module_load_total` | counter | `result=ok\|error` | Counts artifact preparation results. Capacity refusals and failed replacements count as `error`. Manifest probes and guest initialization are excluded. |
 | `edgion_wasm_module_compile_duration_ms` | histogram | | `Module::new` wall time |
 | `edgion_wasm_module_released_total` | counter | | Loaded runtime generations released after their last holder exits |
 | `edgion_wasm_instance_instantiate_total` | counter | | Fresh instantiations (pool misses) |
@@ -678,11 +679,11 @@ Place Wasm under `requestPlugins`. To migrate a response-only entry from `upstre
 
 ### Q: The controller rejected my EdgionPlugins resource?
 
-Common causes: `source` has zero or more than one of `file`/`inline`/`url`/`oci` set; `source.url` without `sha256`; `sha256` isn't 64 hex chars; `source.inline` isn't valid base64 or decodes to more than 1MiB; `source.fetch` without `source.url`; `source.oci.image` isn't a valid `registry/repo:tag` or `registry/repo@sha256:<digest>` reference; `calloutAllowlist` entries that aren't clean `scheme://host[:port]` origins; `timeoutMs`/`calloutTimeoutMs` out of `1..=10000`; `instancePoolSize` out of `1..=64`, a Wasm entry in a response stage, or `requestHooks: false` without any selected response hook.
+Common causes: `source` has zero or more than one of `file`/`inline`/`url`/`urlSecretRef`/`oci` set; `source.url` without `sha256`; `sha256` isn't 64 hex chars; `source.inline` isn't valid base64 or decodes to more than 1MiB; `source.fetch` without an HTTP(S) source; `source.oci.image` isn't a valid `registry/repo:tag` or `registry/repo@sha256:<digest>` reference; `calloutAllowlist` entries that aren't clean `scheme://host[:port]` origins; `timeoutMs`/`calloutTimeoutMs` out of `1..=10000`; `instancePoolSize` out of `1..=64`, a Wasm entry in a response stage, or `requestHooks: false` without any selected response hook.
 
 ### Q: I replaced the `.wasm` file on disk but the gateway still runs the old build?
 
-After overwriting the file, update the owning `EdgionPlugins` resource to rebuild its plugin instance. The new runtime loads the file again; the old runtime is released after its last plugin reference and outstanding leases finish. A bare file overwrite does not replace an already-loaded runtime.
+Overwriting a file does not trigger a reload. Publish a new filename and artifact name, wait for readiness on each Gateway, then update `artifactRefs`.
 
 ### Q: Can two requests share state?
 
@@ -709,7 +710,7 @@ gateway:
   wasm_limits:
     guest_memory_bytes: 536870912          # 512 MiB across all Stores
     max_instances: 128                    # active + idle + timer + retiring
-    max_preparations: 4                   # acquisition and compilation
+    max_preparations: 4                   # preparation and compilation
     max_instance_memory_bytes: 134217728   # 128 MiB per linear memory
     max_instance_table_elements: 20000
     max_idle_instances: 32
@@ -738,12 +739,9 @@ returns the normal Wasm failure result; failed initialization or exhausted
 instance/preparation capacity follows existing load/admission failure and
 `failOpen` policy. `failOpen: true` may bypass an optional plugin, but never
 bypasses a resource limit. Use `failOpen: false` for mandatory enforcement.
-Only one background preload per configured runtime can wait for preparation
-capacity. Removing the runtime cancels its preload. Requests never enqueue a
-preparation permit waiter. Slow downloads occupy capacity until they finish.
+The artifact owns background preparation. Requests never wait for a preparation permit. Slow downloads occupy capacity until they finish.
 
-All source types share preparation capacity before config decoding, fetching and
-compilation. Blocking work and undelivered results retain their slot after caller
+HTTP downloads use a separate network limit of four before waiting for compilation. A downloaded module can occupy up to 64 MiB while waiting. `max_artifacts` bounds these buffers together with resident and draining artifacts. File, inline and OCI acquisition use preparation capacity before reading the source. Blocking work and undelivered results retain their slot after caller
 cancellation. Source-specific network limits still apply independently.
 
 Healthy idle instances must fit both global idle limits in addition to their

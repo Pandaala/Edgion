@@ -16,7 +16,6 @@ fn plugin(variant: &str, stage: &str, enabled: bool, tls: serde_json::Value) -> 
             "tls":{"verify":tls["verify"],"validation":tls["validation"],"clientCertificateRef":tls["clientCertificateRef"]},
             "resolvedCaCertificates":tls["resolvedCaCertificates"],"resolvedClientCertificate":tls["resolvedClientCertificate"]}),
         "ExtProc" => serde_json::json!({"grpcService":{"target":"processor.example:9000","tls":tls}}),
-        "Wasm" => serde_json::json!({"source":{"url":"https://repo.example/module.wasm","fetch":{"tls":tls}}}),
         "ForwardAuth" => serde_json::json!({"target":{"url":"https://auth.example"},"decision":{},"tls":tls}),
         "Guardrail" => serde_json::json!({"target":{"url":"https://guard.example"},"request":{},"tls":tls}),
         "AiGuard" => {
@@ -60,7 +59,6 @@ fn every_plugin_tls_location_pairs_only_its_actual_active_field() {
         "OpenidConnect",
         "LdapAuth",
         "ExtProc",
-        "Wasm",
         "ForwardAuth",
         "Guardrail",
         "AiGuard",
@@ -182,7 +180,7 @@ fn missing_optional_tls_fetch_evaluator_or_connection_has_no_local_loan() {
     use crate::resources::link_sys::SystemConfig;
     use crate::resources::refs::link_sys_fields::PreparedLinkSysReferences;
     use crate::resources::refs::plugin_fields::PreparedPluginReferences;
-    for variant in ["Wasm", "ForwardAuth", "Guardrail", "AiGuard"] {
+    for variant in ["ForwardAuth", "Guardrail", "AiGuard"] {
         let owner = plugin(variant, "requestPlugins", true, serde_json::Value::Null);
         let prepared = PreparedPluginReferences::from_plugins(&owner);
         let binding = prepared.bind(&owner).unwrap();
@@ -197,10 +195,10 @@ fn missing_optional_tls_fetch_evaluator_or_connection_has_no_local_loan() {
             "{variant}"
         );
     }
-    for variant in ["Wasm", "AiGuard"] {
+    {
+        let variant = "AiGuard";
         let mut owner = plugin(variant, "requestPlugins", true, tls());
         match &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin {
-            EdgionPlugin::Wasm(config) => config.source.fetch = None,
             EdgionPlugin::AiGuard(config) => config.evaluator = None,
             _ => unreachable!(),
         }
@@ -241,22 +239,6 @@ fn missing_optional_tls_fetch_evaluator_or_connection_has_no_local_loan() {
     config.connection = None;
     let prepared = PreparedLinkSysReferences::from_link_sys(&owner);
     assert!(prepared.bind(&owner).unwrap().outbound_tls().unwrap().is_none());
-}
-
-#[test]
-fn wasm_standalone_response_stages_have_no_fetch_tls_loan() {
-    use crate::resources::refs::plugin_fields::PreparedPluginReferences;
-    for stage in ["upstreamResponseFilterPlugins", "upstreamResponseBodyFilterPlugins"] {
-        let owner = plugin("Wasm", stage, true, tls());
-        let prepared = PreparedPluginReferences::from_plugins(&owner);
-        let binding = prepared.bind(&owner).unwrap();
-        let entry = if stage == "upstreamResponseFilterPlugins" {
-            binding.response_filter_entries().next().unwrap()
-        } else {
-            binding.response_body_filter_entries().next().unwrap()
-        };
-        assert!(entry.outbound_tls().unwrap().is_none());
-    }
 }
 
 #[test]

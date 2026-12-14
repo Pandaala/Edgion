@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use base64::Engine as _;
 use clap::{Args, Subcommand, ValueEnum};
+use edgion_resources::resources::edgion_config_data::{
+    ConfigEntry, EdgionConfigData, EdgionConfigDataRef, EdgionConfigDataSpec, WasmArtifact,
+};
 use edgion_resources::resources::edgion_plugins::plugin_configs::{
     WasmConfig, WasmFetchRetry, WasmFetchSpec, WasmRawConfig, WasmSourceSpec, MAX_INLINE_DECODED_BYTES,
 };
@@ -44,12 +47,12 @@ pub enum WasmCommand {
         #[arg(long, value_enum, default_value = "text")]
         format: InspectFormat,
     },
-    /// Convert one Envoy v3 HTTP Wasm filter or PluginConfig to Edgion WasmConfig.
+    /// Convert one Envoy v3 HTTP Wasm filter or PluginConfig to an artifact and a referencing plugin config.
     ConvertEnvoy {
         /// Envoy YAML or protobuf-JSON input (stdin is not supported).
         #[arg(long, value_name = "ENVOY.YAML")]
         file: PathBuf,
-        /// Generated WasmConfig format written to stdout.
+        /// Generated artifact and plugin output format written to stdout.
         #[arg(long, value_enum, default_value = "yaml")]
         format: ConfigFormat,
         /// Write a stable JSON conversion report without overwriting an existing file.
@@ -141,10 +144,10 @@ fn convert_envoy_file(path: &Path, format: ConfigFormat, report_path: Option<&Pa
     let report_json = serde_json::to_vec_pretty(&outcome.report).context("failed to serialize conversion report")?;
     let output = match (&outcome.config, format) {
         (Some(config), ConfigFormat::Yaml) => {
-            Some(yaml_serde::to_string(config).context("failed to serialize generated WasmConfig")?)
+            Some(yaml_serde::to_string(config).context("failed to serialize generated Wasm configuration")?)
         }
         (Some(config), ConfigFormat::Json) => {
-            Some(serde_json::to_string_pretty(config).context("failed to serialize generated WasmConfig")?)
+            Some(serde_json::to_string_pretty(config).context("failed to serialize generated Wasm configuration")?)
         }
         (None, _) => None,
     };
@@ -152,7 +155,7 @@ fn convert_envoy_file(path: &Path, format: ConfigFormat, report_path: Option<&Pa
     if let Some(path) = report_path {
         write_create_new(path, &report_json)?;
     } else {
-        // Stdout is reserved for the generated WasmConfig fragment. Without
+        // Stdout is reserved for the generated pair. Without
         // --report, emit the same structured report on stderr so warnings and
         // blockers are never silently discarded.
         eprintln!("{}", String::from_utf8_lossy(&report_json));
@@ -219,9 +222,15 @@ fn read_bounded(path: &Path, cap: u64, label: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[derive(Debug, Serialize)]
+struct ConvertedWasm {
+    artifact: EdgionConfigData,
+    plugin: WasmConfig,
+}
+
 #[derive(Debug)]
 struct ConversionOutcome {
-    config: Option<WasmConfig>,
+    config: Option<ConvertedWasm>,
     report: EnvoyWasmConversionReport,
 }
 
@@ -318,7 +327,7 @@ impl ReportBuilder {
         });
     }
 
-    fn finish(mut self, config: Option<WasmConfig>) -> ConversionOutcome {
+    fn finish(mut self, config: Option<ConvertedWasm>) -> ConversionOutcome {
         if config.is_none()
             && !self
                 .findings
@@ -329,7 +338,7 @@ impl ReportBuilder {
                 "output_not_generated",
                 "/",
                 Some("/"),
-                "Conversion completed without generating a WasmConfig.",
+                "Conversion completed without generating the artifact and plugin.",
                 "Report this internal converter error; no output is safe to deploy.",
             );
         }
@@ -383,12 +392,12 @@ fn convert_envoy(input: &[u8]) -> ConversionOutcome {
     };
     let config = convert_plugin(plugin, &mut report);
     if let Some(config) = &config {
-        if config.validate().is_err() {
+        if config.plugin.validate().is_err() || !config.artifact.validate_pre_parse().is_empty() {
             report.blocker(
                 "generated_config_invalid",
                 "/",
                 Some("/"),
-                "The mechanically generated WasmConfig did not pass Edgion validation.",
+                "The mechanically generated Wasm configuration did not pass Edgion validation.",
                 "Review the source, timeout, retry, digest, and configuration byte limits.",
             );
         }
@@ -680,7 +689,7 @@ where
     }
 }
 
-fn convert_plugin(plugin: PluginConfigDto, report: &mut ReportBuilder) -> Option<WasmConfig> {
+fn convert_plugin(plugin: PluginConfigDto, report: &mut ReportBuilder) -> Option<ConvertedWasm> {
     if !plugin.name.is_empty() {
         report.blocker(
             "plugin_identity_unsupported",
@@ -730,7 +739,12 @@ fn convert_plugin(plugin: PluginConfigDto, report: &mut ReportBuilder) -> Option
     }
 
     let fail_open = convert_failure_policy(&plugin, report);
-    let plugin_config = convert_any(plugin.configuration.as_ref(), "/configuration", "/pluginConfig", report);
+    let plugin_config = convert_any(
+        plugin.configuration.as_ref(),
+        "/configuration",
+        "/plugin/pluginConfig",
+        report,
+    );
     let Some(vm) = plugin.vm_config else {
         report.blocker(
             "missing_vm_config",
@@ -775,14 +789,14 @@ fn convert_plugin(plugin: PluginConfigDto, report: &mut ReportBuilder) -> Option
     let vm_config = convert_any(
         vm.configuration.as_ref(),
         "/vm_config/configuration",
-        "/vmConfig",
+        "/plugin/vmConfig",
         report,
     );
     let Some(code) = vm.code.as_ref() else {
         report.blocker(
             "missing_code",
             "/vm_config/code",
-            Some("/source"),
+            Some("/artifact/spec/data/config/source"),
             "VmConfig has no Wasm code source.",
             "Provide exactly one supported local or remote code source.",
         );
@@ -794,33 +808,52 @@ fn convert_plugin(plugin: PluginConfigDto, report: &mut ReportBuilder) -> Option
     report.warning(
         "failure_semantics_differ",
         "/failure_policy",
-        Some("/failOpen"),
+        Some("/plugin/failOpen"),
         "Edgion fail-closed HTTP status and module startup timing differ from Envoy.",
         "Test load failures, traps, and startup behavior before deployment.",
     );
     report.warning(
         "callouts_disabled_by_default",
         "/",
-        Some("/calloutAllowlist"),
+        Some("/plugin/calloutAllowlist"),
         "Generated calloutAllowlist is empty, so guest HTTP callouts are disabled.",
         "Add reviewed exact origins only if the guest requires callouts.",
     );
     report.warning(
         "edgion_runtime_defaults",
         "/",
-        Some("/timeoutMs"),
+        Some("/plugin/timeoutMs"),
         "Edgion hook timeout and instance-pool defaults have no direct Envoy equivalents.",
         "Review timeoutMs, instancePoolSize, and calloutTimeoutMs.",
     );
 
-    Some(WasmConfig {
-        source: WasmSourceSpec { fetch, ..source },
-        sha256,
+    let name = format!("wasm-{}", &report.input_sha256[..16]);
+    let artifact = EdgionConfigData::new(
+        &name,
+        EdgionConfigDataSpec {
+            data: ConfigEntry::WasmArtifact(Box::new(WasmArtifact {
+                source: WasmSourceSpec { fetch, ..source },
+                sha256,
+            })),
+            enable: true,
+            visibility: Default::default(),
+            active: None,
+            current_status: None,
+            unknown_fields: Vec::new(),
+        },
+    );
+    let plugin = WasmConfig {
+        artifact_refs: vec![EdgionConfigDataRef {
+            name,
+            namespace: None,
+            ref_denied: None,
+        }],
         plugin_config,
         vm_config,
         fail_open,
         ..Default::default()
-    })
+    };
+    Some(ConvertedWasm { artifact, plugin })
 }
 
 fn block_nonempty_id(report: &mut ReportBuilder, path: &str, value: &str, field: &str) {
@@ -863,7 +896,7 @@ fn convert_failure_policy(plugin: &PluginConfigDto, report: &mut ReportBuilder) 
         report.blocker(
             "failure_policy_conflict",
             "/failure_policy",
-            Some("/failOpen"),
+            Some("/plugin/failOpen"),
             "Deprecated fail_open conflicts with a non-UNSPECIFIED failure_policy.",
             "Keep fail_open only with an absent or UNSPECIFIED failure_policy.",
         );
@@ -1050,7 +1083,7 @@ fn convert_source(
         report.blocker(
             "code_source_oneof_conflict",
             "/vm_config/code",
-            Some("/source"),
+            Some("/artifact/spec/data/config/source"),
             "Envoy code must set exactly one of local or remote.",
             "Keep one code source.",
         );
@@ -1077,7 +1110,7 @@ fn convert_local_source(
         report.blocker(
             "local_source_oneof_conflict",
             "/vm_config/code/local",
-            Some("/source"),
+            Some("/artifact/spec/data/config/source"),
             "Envoy local code must set exactly one DataSource specifier.",
             "Keep one of filename, inline_bytes, or inline_string.",
         );
@@ -1107,28 +1140,37 @@ fn convert_local_source(
             report.blocker(
                 "local_filename_empty",
                 "/vm_config/code/local/filename",
-                Some("/source/file"),
+                Some("/artifact/spec/data/config/source/file"),
                 "The local filename is empty.",
                 "Provide a non-empty module path.",
             );
+        }
+        let file = filename.strip_prefix("./").unwrap_or(filename).to_owned();
+        let source = WasmSourceSpec {
+            file: Some(file),
+            ..Default::default()
+        };
+        let artifact = WasmArtifact { source, sha256: None };
+        if !filename.is_empty() && artifact.validate_descriptor().is_err() {
+            report.blocker(
+                "local_filename_unsupported",
+                "/vm_config/code/local/filename",
+                Some("/artifact/spec/data/config/source/file"),
+                "The file path is outside the supported relative path format.",
+                "Stage the module under work_dir/wasm/ and specify its relative path without parent segments.",
+            );
+            return None;
         }
         if Path::new(filename).is_relative() {
             report.warning(
                 "relative_file_semantics",
                 "/vm_config/code/local/filename",
-                Some("/source/file"),
-                "Relative file paths resolve against the Edgion gateway work directory.",
-                "Verify the deployed work directory or use an absolute mounted path.",
+                Some("/artifact/spec/data/config/source/file"),
+                "Relative file paths resolve beneath the wasm subdirectory of the Gateway work directory.",
+                "Stage the module at the corresponding relative path on every Gateway.",
             );
         }
-        return Some((
-            WasmSourceSpec {
-                file: Some(filename.clone()),
-                ..Default::default()
-            },
-            None,
-            None,
-        ));
+        return Some((artifact.source, None, None));
     }
     let bytes = if let Some(encoded) = &local.inline_bytes {
         match decode_proto_json_base64(encoded) {
@@ -1137,7 +1179,7 @@ fn convert_local_source(
                 report.blocker(
                     "inline_bytes_invalid",
                     "/vm_config/code/local/inline_bytes",
-                    Some("/source/inline"),
+                    Some("/artifact/spec/data/config/source/inline"),
                     "inline_bytes is not valid protobuf JSON base64.",
                     "Use a standard or URL-safe protobuf JSON base64 spelling.",
                 );
@@ -1153,7 +1195,7 @@ fn convert_local_source(
         report.blocker(
             "inline_module_too_large",
             "/vm_config/code/local",
-            Some("/source/inline"),
+            Some("/artifact/spec/data/config/source/inline"),
             "Inline Wasm code exceeds Edgion's 1MiB decoded limit.",
             "Use source.file or source.url for a larger module.",
         );
@@ -1176,7 +1218,7 @@ fn convert_remote_source(
         report.blocker(
             "remote_sha256_required",
             "/vm_config/code/remote/sha256",
-            Some("/sha256"),
+            Some("/artifact/spec/data/config/sha256"),
             "Remote Envoy Wasm code has no mandatory SHA-256 digest.",
             "Set the 64-character hexadecimal digest.",
         );
@@ -1212,7 +1254,7 @@ fn convert_remote_source(
             report.blocker(
                 "remote_timeout_out_of_range",
                 "/vm_config/code/remote/http_uri/timeout",
-                Some("/source/fetch/timeoutMs"),
+                Some("/artifact/spec/data/config/source/fetch/timeoutMs"),
                 "Converted timeout is outside Edgion's 1..=60000ms range.",
                 "Use an Envoy timeout between 1 millisecond and 60 seconds.",
             );
@@ -1222,7 +1264,7 @@ fn convert_remote_source(
         report.blocker(
             "remote_timeout_required",
             "/vm_config/code/remote/http_uri/timeout",
-            Some("/source/fetch/timeoutMs"),
+            Some("/artifact/spec/data/config/source/fetch/timeoutMs"),
             "Envoy v3 HttpUri requires a positive timeout.",
             "Set an explicit timeout greater than zero.",
         );
@@ -1231,7 +1273,7 @@ fn convert_remote_source(
     report.warning(
         "remote_retry_semantics_differ",
         "/vm_config/code/remote/retry_policy",
-        Some("/source/fetch/retry"),
+        Some("/artifact/spec/data/config/source/fetch/retry"),
         "Retry attempts and base backoff are mapped, but Envoy and Edgion retry scheduling details differ.",
         "Test artifact-server failure and recovery timing before deployment.",
     );
@@ -1258,7 +1300,7 @@ fn validate_remote_uri(uri: &str, report: &mut ReportBuilder) {
         report.blocker(
             "remote_uri_invalid",
             "/vm_config/code/remote/http_uri/uri",
-            Some("/source/url"),
+            Some("/artifact/spec/data/config/source/url"),
             "Remote URI is not a valid absolute URL.",
             "Use an absolute HTTP(S) URL without userinfo.",
         );
@@ -1268,7 +1310,7 @@ fn validate_remote_uri(uri: &str, report: &mut ReportBuilder) {
         report.blocker(
             "remote_uri_scheme_unsupported",
             "/vm_config/code/remote/http_uri/uri",
-            Some("/source/url"),
+            Some("/artifact/spec/data/config/source/url"),
             "Remote URI is not HTTP or HTTPS.",
             "Use an HTTP(S) artifact URL.",
         );
@@ -1277,7 +1319,7 @@ fn validate_remote_uri(uri: &str, report: &mut ReportBuilder) {
         report.blocker(
             "remote_uri_invalid",
             "/vm_config/code/remote/http_uri/uri",
-            Some("/source/url"),
+            Some("/artifact/spec/data/config/source/url"),
             "Remote HTTP(S) URI has no host.",
             "Use a full absolute artifact URL.",
         );
@@ -1286,7 +1328,7 @@ fn validate_remote_uri(uri: &str, report: &mut ReportBuilder) {
         report.blocker(
             "remote_uri_userinfo_forbidden",
             "/vm_config/code/remote/http_uri/uri",
-            Some("/source/url"),
+            Some("/artifact/spec/data/config/source/url"),
             "Remote URI userinfo is forbidden and has not been included in this report.",
             "Remove credentials from the URL and configure an Edgion Secret reference manually.",
         );
@@ -1314,7 +1356,7 @@ fn convert_retry(retry: Option<&RetryPolicyDto>, report: &mut ReportBuilder) -> 
                 None => report.blocker(
                     "retry_count_out_of_range",
                     "/vm_config/code/remote/retry_policy/num_retries",
-                    Some("/source/fetch/retry/attempts"),
+                    Some("/artifact/spec/data/config/source/fetch/retry/attempts"),
                     "Envoy retry count cannot be represented.",
                     "Use at most 9 retries (10 total attempts).",
                 ),
@@ -1358,7 +1400,7 @@ fn convert_retry(retry: Option<&RetryPolicyDto>, report: &mut ReportBuilder) -> 
         report.blocker(
             "retry_count_out_of_range",
             "/vm_config/code/remote/retry_policy/num_retries",
-            Some("/source/fetch/retry/attempts"),
+            Some("/artifact/spec/data/config/source/fetch/retry/attempts"),
             "Converted total attempts are outside Edgion's 1..=10 range.",
             "Use at most 9 Envoy retries.",
         );
@@ -1367,7 +1409,7 @@ fn convert_retry(retry: Option<&RetryPolicyDto>, report: &mut ReportBuilder) -> 
         report.blocker(
             "retry_backoff_out_of_range",
             "/vm_config/code/remote/retry_policy/retry_back_off/base_interval",
-            Some("/source/fetch/retry/backoffMs"),
+            Some("/artifact/spec/data/config/source/fetch/retry/backoffMs"),
             "Converted retry backoff is outside the supported 1..=30000ms range.",
             "Use a base interval from 1 millisecond through 30 seconds.",
         );

@@ -415,25 +415,6 @@ fn managed_output_is_derived_from_the_actual_injector_owner() {
 }
 
 #[test]
-fn disabled_plugin_tls_preserves_independent_wasm_auth_reference() {
-    let mut owner = plugins();
-    owner.spec.request_plugins = serde_json::from_value(json!([{
-        "type":"Wasm", "config":{"source":{"url":"https://artifact.example/module.wasm", "fetch":{
-            "authHeaderSecretRef":{"name":"artifact-auth", "key":"authorization"},
-            "tls":{"enabled":false, "validation":{"caCertificateRefs":[{"kind":"Secret", "name":"ca"}]},
-                "clientCertificateRef":{"name":"identity"}}
-        }}}
-    }]))
-    .unwrap();
-    let prepared = PreparedPluginReferences::from_plugins(&owner);
-    let binding = prepared.bind(&owner).unwrap();
-    let entry = binding.request_entries().next().unwrap();
-    let references = entry.references().unwrap();
-    assert!(references.tls().is_none());
-    assert!(references.wasm_auth_header_secret().unwrap().validated().is_ok());
-}
-
-#[test]
 fn managed_output_rejects_static_and_non_credential_fields_and_inactive_entries() {
     let owner = plugins();
     let prepared = PreparedPluginReferences::from_plugins(&owner);

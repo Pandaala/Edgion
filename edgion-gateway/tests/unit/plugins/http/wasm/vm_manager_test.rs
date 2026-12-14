@@ -4,20 +4,52 @@ use edgion_resources::plugin_configs::WasmRawConfig;
 use edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences;
 use std::collections::HashMap;
 
-impl WasmRuntime {
-    fn try_get(&self) -> Option<Arc<ModuleEntry>> {
-        self.state.slot.published.load_full()
+use edgion_common::link_sys_core::outbound_tls::validate_local_tls_selection;
+use edgion_resources::{
+    plugin_configs::{WasmConfig, WasmSourceSpec},
+    refs::{artifact::ArtifactFields, outbound_tls::BoundLocalTlsSelection},
+    resources::edgion_config_data::ConfigEntry,
+    EdgionConfigData,
+};
+
+#[derive(Clone)]
+pub(in crate::plugins::http::wasm) struct GuestFixture {
+    pub(in crate::plugins::http::wasm) config: WasmConfig,
+    pub(in crate::plugins::http::wasm) bytes: Option<Arc<[u8]>>,
+}
+impl std::ops::Deref for GuestFixture {
+    type Target = WasmConfig;
+    fn deref(&self) -> &WasmConfig {
+        &self.config
+    }
+}
+impl std::ops::DerefMut for GuestFixture {
+    fn deref_mut(&mut self) -> &mut WasmConfig {
+        &mut self.config
     }
 }
 
-fn write_temp_wasm(wat: &str) -> tempfile::NamedTempFile {
-    // wat text compiles via `Module::new` directly, but the file loader
-    // reads raw bytes off disk, so serialize real wasm bytes via the
-    // `wat` crate first.
-    let bytes = wat::parse_str(wat).expect("wat parses");
-    let f = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(f.path(), &bytes).unwrap();
-    f
+pub(in crate::plugins::http::wasm) struct TestGuest<'a> {
+    deployment: Arc<artifacts::Deployment>,
+    manager: &'a WasmVmManager,
+    bytes: Arc<[u8]>,
+}
+impl TestGuest<'_> {
+    pub(in crate::plugins::http::wasm) fn initialize(&self) -> Result<Arc<ModuleEntry>, String> {
+        self.initialize_with_linker(add_production_host_abi)
+    }
+    fn initialize_with_linker(
+        &self,
+        linker: impl FnOnce(&mut Linker<HostState>) -> Result<(), String>,
+    ) -> Result<Arc<ModuleEntry>, String> {
+        artifacts::tests::initialize_fixture(&self.deployment, self.manager, &self.bytes, linker)
+    }
+}
+pub(in crate::plugins::http::wasm) fn initialize_plugin(
+    runtime: &Arc<artifacts::Deployment>,
+    bytes: &[u8],
+) -> Result<Arc<ModuleEntry>, String> {
+    artifacts::tests::initialize_fixture(runtime, global_vm_manager(), bytes, add_production_host_abi)
 }
 
 const MINI_GUEST: &str = r#"
@@ -163,15 +195,13 @@ fn panicking_linker(
     }
 }
 
-async fn load_with_panicking_linker(
-    runtime: &WasmRuntime,
+fn load_with_panicking_linker(
+    runtime: &TestGuest<'_>,
     should_panic: Arc<AtomicBool>,
     calls: Arc<AtomicUsize>,
     failed_tick_period: Option<u64>,
 ) -> Result<Arc<ModuleEntry>, String> {
-    runtime
-        .get_or_load_with_linker(panicking_linker(should_panic, calls, failed_tick_period))
-        .await
+    runtime.initialize_with_linker(panicking_linker(should_panic, calls, failed_tick_period))
 }
 
 /// Initialization-only guest that rejects unless both Proxy-Wasm config
@@ -236,17 +266,29 @@ const RAW_CONFIG_GUEST: &str = r#"
     )
     "#;
 
-fn file_config(path: &std::path::Path) -> edgion_resources::plugin_configs::WasmConfig {
-    let mut c = edgion_resources::plugin_configs::WasmConfig::default();
-    c.source.file = Some(path.to_string_lossy().into_owned());
-    c
+pub(in crate::plugins::http::wasm) fn unready_guest(fail_open: bool) -> GuestFixture {
+    GuestFixture {
+        config: serde_json::from_value(serde_json::json!({"artifactRefs":[{"name":"guest"}],"failOpen":fail_open}))
+            .unwrap(),
+        bytes: None,
+    }
+}
+pub(in crate::plugins::http::wasm) fn guest_bytes(bytes: Vec<u8>) -> GuestFixture {
+    let mut fixture = unready_guest(false);
+    fixture.artifact_refs[0].name = format!("guest-{}", &hex::encode(Sha256::digest(&bytes))[..16]);
+    fixture.bytes = Some(bytes.into());
+    fixture
+}
+
+pub(in crate::plugins::http::wasm) fn guest_wat(wat: &str) -> GuestFixture {
+    guest_bytes(wat::parse_str(wat).expect("guest WAT"))
 }
 
 /// Keep publication alive for synchronous lease/pool tests. A naked entry Arc
 /// intentionally no longer preserves an idle pool after runtime retirement.
 struct LoadedTestEntry {
     entry: Arc<ModuleEntry>,
-    _runtime: WasmRuntime,
+    _runtime: Arc<artifacts::Deployment>,
 }
 impl std::ops::Deref for LoadedTestEntry {
     type Target = Arc<ModuleEntry>;
@@ -259,15 +301,12 @@ impl std::fmt::Debug for LoadedTestEntry {
         self.entry.fmt(f)
     }
 }
-async fn load(
-    mgr: &WasmVmManager,
-    config: &edgion_resources::plugin_configs::WasmConfig,
-) -> Result<LoadedTestEntry, String> {
+fn load(mgr: &WasmVmManager, config: &GuestFixture) -> Result<LoadedTestEntry, String> {
     let runtime = actual_runtime(mgr, config, CalloutGrant::none());
-    let entry = runtime.get_or_load().await?;
+    let entry = runtime.initialize()?;
     Ok(LoadedTestEntry {
         entry,
-        _runtime: runtime,
+        _runtime: runtime.deployment,
     })
 }
 
@@ -346,27 +385,19 @@ async fn host_panics_during_initialization_are_redacted_and_never_published() {
                 PanicSite::VmStart,
                 PanicSite::Configure,
             ] {
-                let file = write_temp_wasm(&panic_guest(site));
-                let config = file_config(file.path());
+                let config = guest_wat(&panic_guest(site));
                 let manager = WasmVmManager::new_for_test();
                 let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
                 let should_panic = Arc::new(AtomicBool::new(true));
                 let calls = Arc::new(AtomicUsize::new(0));
 
                 let error = load_with_panicking_linker(&runtime, should_panic, calls.clone(), None)
-                    .await
                     .expect_err("host panic must fail eager initialization");
 
                 assert!(error.ends_with(WASM_HOST_PANIC_ERROR), "{site:?}: {error}");
                 assert!(!error.contains(HOST_PANIC_SENTINEL), "{site:?}: {error}");
                 assert_eq!(calls.load(Ordering::SeqCst), 1, "{site:?}");
-                assert!(runtime.try_get().is_none(), "{site:?} was published");
-                let slot = runtime.state.slot.clone();
-                assert!(slot.published.load_full().is_none(), "{site:?} published a candidate");
-                assert!(
-                    matches!(&*slot.state.lock().await, LoadState::Failed { .. }),
-                    "{site:?}"
-                );
+                assert!(runtime.deployment.select().is_none(), "{site:?} was published");
             }
         },
     )
@@ -394,14 +425,12 @@ async fn runtime_host_panics_record_phase_traps_discard_and_recover() {
                 (PanicSite::Done, "context_close"),
                 (PanicSite::Delete, "context_close"),
             ] {
-                let file = write_temp_wasm(&panic_guest(site));
-                let config = file_config(file.path());
+                let config = guest_wat(&panic_guest(site));
                 let manager = WasmVmManager::new_for_test();
                 let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
                 let should_panic = Arc::new(AtomicBool::new(false));
                 let calls = Arc::new(AtomicUsize::new(0));
                 let entry = load_with_panicking_linker(&runtime, should_panic.clone(), calls, None)
-                    .await
                     .expect("guest initializes while panic is disabled");
                 assert_eq!(entry.pool_len(), 1, "{site:?} eager pool");
 
@@ -450,15 +479,14 @@ async fn same_source_distinct_plugin_config_do_not_alias() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "same_source_distinct_plugin_config_do_not_alias",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
-            let mut cfg_a = file_config(f.path());
+            let mut cfg_a = guest_wat(MINI_GUEST);
+            let mut cfg_b = cfg_a.clone();
             cfg_a.plugin_config = Some(WasmRawConfig::string("tenant-a"));
-            let mut cfg_b = file_config(f.path());
             cfg_b.plugin_config = Some(WasmRawConfig::string("tenant-b"));
 
             let mgr = WasmVmManager::new_for_test();
-            let entry_a = load(&mgr, &cfg_a).await.expect("loads a");
-            let entry_b = load(&mgr, &cfg_b).await.expect("loads b");
+            let entry_a = load(&mgr, &cfg_a).expect("loads a");
+            let entry_b = load(&mgr, &cfg_b).expect("loads b");
 
             assert!(
                 !Arc::ptr_eq(&entry_a, &entry_b),
@@ -482,17 +510,16 @@ async fn plugin_config_only_reload_lands_new_entry() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "plugin_config_only_reload_lands_new_entry",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
-            let mut cfg = file_config(f.path());
+            let mut cfg = guest_wat(MINI_GUEST);
             cfg.plugin_config = Some(WasmRawConfig::string("v1"));
             let mgr = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&mgr, &cfg, CalloutGrant::none());
-            let e1 = runtime.get_or_load().await.expect("loads v1");
-            let e1b = runtime.get_or_load().await.expect("cached v1");
+            let e1 = runtime.initialize().expect("loads v1");
+            let e1b = runtime.deployment.select().expect("published v1");
             assert!(Arc::ptr_eq(&e1, &e1b), "unchanged config shares the entry");
 
             cfg.plugin_config = Some(WasmRawConfig::string("v2"));
-            let e2 = load(&mgr, &cfg).await.expect("loads v2");
+            let e2 = load(&mgr, &cfg).expect("loads v2");
             assert!(
                 !Arc::ptr_eq(&e1, &e2),
                 "pluginConfig-only reload must produce a new entry"
@@ -511,16 +538,16 @@ async fn plugin_drop_releases_publication_but_preserves_in_flight_lease() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "plugin_drop_releases_publication_but_preserves_in_flight_lease",
         || async {
-            let file = write_temp_wasm(MINI_GUEST);
+            let fixture = guest_wat(MINI_GUEST);
             let manager = WasmVmManager::new_for_test();
-            let runtime = actual_runtime(&manager, &file_config(file.path()), CalloutGrant::none());
-            let state = runtime.state.clone();
-            let entry = runtime.get_or_load().await.unwrap();
+            let runtime = actual_runtime(&manager, &fixture, CalloutGrant::none());
+            let state = Arc::downgrade(&runtime.deployment);
+            let entry = runtime.initialize().unwrap();
             let weak = Arc::downgrade(&entry);
             let mut lease = entry.acquire(100).unwrap();
             drop(entry);
             drop(runtime);
-            assert!(state.slot.published.load_full().is_none());
+            assert!(state.upgrade().is_none());
             lease
                 .state_mut()
                 .begin_phase(WasmPhase::RequestHeaders, vec![], vec![], HashMap::new());
@@ -552,50 +579,16 @@ async fn shared_data_metric_handle_follows_plugin_and_lease_lifetime() {
                 cardinality_mode: CardinalityMode::Enforce,
             })
             .unwrap();
-            let file = write_temp_wasm(MINI_GUEST);
+            let fixture = guest_wat(MINI_GUEST);
             let manager = WasmVmManager::new_for_test();
-            let runtime = actual_runtime(&manager, &file_config(file.path()), CalloutGrant::none());
-            let entry = recorder
-                .with(|| {
-                    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(runtime.get_or_load()))
-                })
-                .unwrap();
+            let runtime = actual_runtime(&manager, &fixture, CalloutGrant::none());
+            let entry = recorder.with(|| runtime.initialize()).unwrap();
             let lease = entry.acquire(100).unwrap();
             drop(entry);
             drop(runtime);
             assert!(recorder.stats().gauge_owners >= 2);
             drop(lease);
             assert_eq!(recorder.stats().gauge_owners, 0);
-        },
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn dropped_plugin_rejects_late_load_publication_and_tick_start() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "dropped_plugin_rejects_late_load_publication_and_tick_start",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "dropped_plugin_rejects_late_load_publication_and_tick_start",
-        || async {
-            let file = write_temp_wasm(TICK_GUEST);
-            let manager = WasmVmManager::new_for_test();
-            let runtime = actual_runtime(&manager, &file_config(file.path()), CalloutGrant::none());
-            let state = runtime.state.clone();
-            let guard = state.slot.state.lock().await;
-            let late = state.clone();
-            let (started, ready) = tokio::sync::oneshot::channel();
-            let load = tokio::spawn(async move {
-                let _ = started.send(());
-                late.get_or_load_with_linker(add_production_host_abi, None).await
-            });
-            ready.await.unwrap();
-            drop(runtime);
-            drop(guard);
-            assert_eq!(load.await.unwrap().unwrap_err(), "wasm plugin runtime stopped");
-            assert!(state.slot.published.load_full().is_none());
-            assert_eq!(state.tick_callouts.active_tick_tasks.load(Ordering::Acquire), 0);
         },
     )
     .await;
@@ -609,15 +602,14 @@ async fn identical_sources_keep_plugin_grants_pools_and_shared_data_independent(
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "identical_sources_keep_plugin_grants_pools_and_shared_data_independent",
         || async {
-            let file = write_temp_wasm(MINI_GUEST);
-            let config = file_config(file.path());
+            let config = guest_wat(MINI_GUEST);
             let manager = WasmVmManager::new_for_test();
             let grant_a = grant(vec!["https://a.example".to_string()], 100);
             let grant_b = grant(vec!["https://b.example".to_string()], 200);
             let a = actual_runtime(&manager, &config, grant_a.clone());
             let b = actual_runtime(&manager, &config, grant_b.clone());
-            let entry_a = a.get_or_load().await.unwrap();
-            let entry_b = b.get_or_load().await.unwrap();
+            let entry_a = a.initialize().unwrap();
+            let entry_b = b.initialize().unwrap();
             assert!(!Arc::ptr_eq(&entry_a, &entry_b));
             assert!(!Arc::ptr_eq(&entry_a.shared_data, &entry_b.shared_data));
             assert_eq!(entry_a.tick_callouts.grant, grant_a);
@@ -626,36 +618,9 @@ async fn identical_sources_keep_plugin_grants_pools_and_shared_data_independent(
             assert_eq!(entry_a.pool_len(), 0);
             assert_eq!(entry_b.pool_len(), 1);
             drop(a);
-            assert!(Arc::ptr_eq(&b.get_or_load().await.unwrap(), &entry_b));
+            assert!(Arc::ptr_eq(&b.deployment.select().unwrap(), &entry_b));
             assert_eq!(entry_b.tick_callouts.grant, grant_b);
             drop(lease);
-        },
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn recreated_plugin_reads_replaced_file_and_owns_new_policy() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "recreated_plugin_reads_replaced_file_and_owns_new_policy",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "recreated_plugin_reads_replaced_file_and_owns_new_policy",
-        || async {
-            let file = write_temp_wasm(MINI_GUEST);
-            let config = file_config(file.path());
-            let manager = WasmVmManager::new_for_test();
-            let old = actual_runtime(&manager, &config, CalloutGrant::none());
-            let old_entry = old.get_or_load().await.unwrap();
-            std::fs::write(file.path(), wat::parse_str(TRAP_GUEST).unwrap()).unwrap();
-            let new = actual_runtime(&manager, &config, CalloutGrant::none());
-            let new_entry = new.get_or_load().await.unwrap();
-            let mut lease = new_entry.acquire(100).unwrap();
-            lease
-                .state_mut()
-                .begin_phase(WasmPhase::RequestHeaders, vec![], vec![], HashMap::new());
-            assert!(lease.call_on_request_headers(0).is_err());
-            assert!(!Arc::ptr_eq(&old_entry, &new_entry));
         },
     )
     .await;
@@ -669,15 +634,13 @@ async fn real_guest_receives_exact_non_utf8_vm_and_plugin_config_bytes() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "real_guest_receives_exact_non_utf8_vm_and_plugin_config_bytes",
         || async {
-            let file = write_temp_wasm(RAW_CONFIG_GUEST);
-            let mut config = file_config(file.path());
+            let mut config = guest_wat(RAW_CONFIG_GUEST);
             config.vm_config = Some(WasmRawConfig::base64("/gF/"));
             config.plugin_config = Some(WasmRawConfig::base64("/wCA"));
 
             let manager = WasmVmManager::new_for_test();
-            let entry = load(&manager, &config)
-                .await
-                .expect("guest accepts exact VM, plugin, and legacy configuration bytes");
+            let entry =
+                load(&manager, &config).expect("guest accepts exact VM, plugin, and legacy configuration bytes");
             assert_eq!(entry.vm_config, [0xfe, 0x01, 0x7f]);
             assert_eq!(entry.plugin_config, [0xff, 0x00, 0x80]);
         },
@@ -693,12 +656,10 @@ async fn gateway_rejects_invalid_raw_config_without_assuming_controller_validati
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "gateway_rejects_invalid_raw_config_without_assuming_controller_validation",
         || async {
-            let file = write_temp_wasm(MINI_GUEST);
-            let mut config = file_config(file.path());
+            let mut config = guest_wat(MINI_GUEST);
             config.plugin_config = Some(WasmRawConfig::base64("YR=="));
 
             let error = load(&WasmVmManager::new_for_test(), &config)
-                .await
                 .expect_err("non-canonical base64 must be rejected at the Gateway boundary");
             assert_eq!(error, "pluginConfig must be canonical padded Standard base64");
         },
@@ -707,16 +668,15 @@ async fn gateway_rejects_invalid_raw_config_without_assuming_controller_validati
 }
 
 #[tokio::test]
-async fn load_from_file_and_lease() {
+async fn initialize_and_lease_guest() {
     crate::test_subprocess::assert_in_subprocess_async(
         "plugins::http::wasm::vm_manager::tests",
-        "load_from_file_and_lease",
+        "initialize_and_lease_guest",
         "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "load_from_file_and_lease",
+        "initialize_and_lease_guest",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.expect("loads");
+            let entry = load(&mgr, &guest_wat(MINI_GUEST)).expect("loads");
             let mut lease = entry.acquire(100).expect("lease");
             // Instance is initialized: request-headers hook is callable.
             lease
@@ -752,9 +712,8 @@ async fn request_body_hook_probe_and_call() {
                   (func (export "proxy_on_delete") (param i32))
                 )
                 "#;
-            let f = write_temp_wasm(REQUEST_BODY_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.expect("loads");
+            let entry = load(&mgr, &guest_wat(REQUEST_BODY_GUEST)).expect("loads");
             assert!(entry.has_request_body_hook());
             let mut lease = entry.acquire(1000).expect("lease");
             lease
@@ -775,9 +734,8 @@ async fn pool_reuses_instance() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "pool_reuses_instance",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.unwrap();
+            let entry = load(&mgr, &guest_wat(MINI_GUEST)).unwrap();
             {
                 let _lease = entry.acquire(100).unwrap();
             } // returned to pool on drop
@@ -797,9 +755,8 @@ async fn idle_store_releases_phase_payloads_without_resetting_persistent_state()
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "idle_store_releases_phase_payloads_without_resetting_persistent_state",
         || async {
-            let file = write_temp_wasm(MINI_GUEST);
             let manager = WasmVmManager::new_for_test();
-            let entry = load(&manager, &file_config(file.path())).await.unwrap();
+            let entry = load(&manager, &guest_wat(MINI_GUEST)).unwrap();
             let shared = entry.shared_data.clone();
             let mut lease = entry.acquire(100).unwrap();
             let state = lease.state_mut();
@@ -847,11 +804,11 @@ async fn repeated_test_manager_drop_releases_engine_pooling_state() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "repeated_test_manager_drop_releases_engine_pooling_state",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
+            let f = guest_wat(MINI_GUEST);
             for _ in 0..24 {
                 let mgr = WasmVmManager::new_for_test();
                 assert!(mgr.epoch_ticker.is_some());
-                let entry = load(&mgr, &file_config(f.path())).await.expect("manager loads module");
+                let entry = load(&mgr, &f).expect("manager loads module");
                 let mut lease = entry.acquire(100).expect("manager leases VM");
                 lease
                     .state_mut()
@@ -863,7 +820,7 @@ async fn repeated_test_manager_drop_releases_engine_pooling_state() {
             // mappings and run a module; leaked ticker Engine clones used to make
             // this eventually fail after the wider suite created many managers.
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.expect("final manager loads");
+            let entry = load(&mgr, &f).expect("final manager loads");
             let mut lease = entry.acquire(100).expect("final manager leases VM");
             lease
                 .state_mut()
@@ -882,9 +839,8 @@ async fn abandoned_open_request_context_is_not_returned_to_pool() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "abandoned_open_request_context_is_not_returned_to_pool",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.unwrap();
+            let entry = load(&mgr, &guest_wat(MINI_GUEST)).unwrap();
             {
                 let mut lease = entry.acquire(100).expect("lease");
                 lease
@@ -911,9 +867,8 @@ async fn closed_request_context_returns_vm_to_pool_for_reuse() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "closed_request_context_returns_vm_to_pool_for_reuse",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.unwrap();
+            let entry = load(&mgr, &guest_wat(MINI_GUEST)).unwrap();
             {
                 let mut lease = entry.acquire(100).expect("lease");
                 lease
@@ -943,9 +898,8 @@ async fn close_context_trap_discards_vm() {
                 "(func (export \"proxy_on_done\") (param i32) (result i32) (i32.const 1))",
                 "(func (export \"proxy_on_done\") (param i32) (result i32) unreachable)",
             );
-            let f = write_temp_wasm(&wat);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.unwrap();
+            let entry = load(&mgr, &guest_wat(&wat)).unwrap();
             {
                 let mut lease = entry.acquire(100).expect("lease");
                 lease
@@ -969,9 +923,8 @@ async fn second_open_request_context_poisons_lease() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "second_open_request_context_poisons_lease",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.unwrap();
+            let entry = load(&mgr, &guest_wat(MINI_GUEST)).unwrap();
             {
                 let mut lease = entry.acquire(100).expect("lease");
                 lease
@@ -995,9 +948,8 @@ async fn poisoned_lease_not_returned() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "poisoned_lease_not_returned",
         || async {
-            let f = write_temp_wasm(TRAP_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.unwrap();
+            let entry = load(&mgr, &guest_wat(TRAP_GUEST)).unwrap();
             {
                 let mut lease = entry.acquire(100).unwrap();
                 lease
@@ -1041,9 +993,8 @@ async fn lease_survives_idle_gap_between_hook_calls() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "lease_survives_idle_gap_between_hook_calls",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.unwrap();
+            let entry = load(&mgr, &guest_wat(MINI_GUEST)).unwrap();
             let mut lease = entry.acquire(30).expect("lease");
             lease
                 .state_mut()
@@ -1065,84 +1016,6 @@ async fn lease_survives_idle_gap_between_hook_calls() {
     .await;
 }
 
-#[tokio::test]
-async fn sha256_mismatch_rejected() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "sha256_mismatch_rejected",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "sha256_mismatch_rejected",
-        || async {
-            let f = write_temp_wasm(MINI_GUEST);
-            let mut config = file_config(f.path());
-            config.sha256 = Some("0".repeat(64));
-            let mgr = WasmVmManager::new_for_test();
-            let err = load(&mgr, &config).await.unwrap_err();
-            assert!(err.contains("sha256"), "got: {err}");
-        },
-    )
-    .await;
-}
-
-/// Regression (contract-04): the per-resource `sha256` pin is enforced even
-/// against a warm cache. Two plugins share one file source but pin different
-/// digests; the mismatching one must fail rather than receive the first
-/// plugin's already-loaded (verified) bytes on a cache hit.
-#[tokio::test]
-async fn sha256_pin_enforced_on_warm_cache_hit() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "sha256_pin_enforced_on_warm_cache_hit",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "sha256_pin_enforced_on_warm_cache_hit",
-        || async {
-            let f = write_temp_wasm(MINI_GUEST);
-            let bytes = std::fs::read(f.path()).unwrap();
-            let correct = hex::encode(Sha256::digest(&bytes));
-
-            let mut good = file_config(f.path());
-            good.sha256 = Some(correct.clone());
-
-            // Same file source, contradictory pin.
-            let mut bad = file_config(f.path());
-            bad.sha256 = Some("0".repeat(64));
-
-            let mgr = WasmVmManager::new_for_test();
-            // Warm the cache with the correct pin.
-            let runtime = actual_runtime(&mgr, &good, CalloutGrant::none());
-            let verified = runtime.get_or_load().await.expect("correct pin loads");
-
-            // The mismatching config must still fail even though the bytes are warm.
-            let err = load(&mgr, &bad).await.unwrap_err();
-            assert!(err.contains("sha256"), "warm cache must not bypass the pin; got: {err}");
-
-            // Digest comparison remains case-insensitive for independent plugins.
-            let mut good2 = file_config(f.path());
-            good2.sha256 = Some(correct.to_ascii_uppercase());
-            let uppercase = load(&mgr, &good2).await.expect("uppercase pin loads");
-            assert!(!Arc::ptr_eq(&verified, &uppercase));
-        },
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn missing_file_is_load_error() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "missing_file_is_load_error",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "missing_file_is_load_error",
-        || async {
-            let mut config = edgion_resources::plugin_configs::WasmConfig::default();
-            config.source.file = Some("/nonexistent/definitely-missing.wasm".to_string());
-            let mgr = WasmVmManager::new_for_test();
-            assert!(load(&mgr, &config).await.is_err());
-        },
-    )
-    .await;
-}
-
 /// ABI check branch 1: a supported version export loads fine.
 #[tokio::test]
 async fn abi_supported_version_loads() {
@@ -1156,9 +1029,9 @@ async fn abi_supported_version_loads() {
                     "(func (export \"proxy_on_context_create\") (param i32 i32))",
                     "(func (export \"proxy_on_context_create\") (param i32 i32))\n      (func (export \"proxy_abi_version_0_2_1\"))",
                 );
-            let f = write_temp_wasm(&wat);
+            let f = guest_wat(&wat);
             let mgr = WasmVmManager::new_for_test();
-            assert!(load(&mgr, &file_config(f.path())).await.is_ok());
+            assert!(load(&mgr, &f).is_ok());
         },
     ).await;
 }
@@ -1177,9 +1050,9 @@ async fn abi_unsupported_version_rejected() {
                     "(func (export \"proxy_on_context_create\") (param i32 i32))",
                     "(func (export \"proxy_on_context_create\") (param i32 i32))\n      (func (export \"proxy_abi_version_0_1_0\"))",
                 );
-            let f = write_temp_wasm(&wat);
+            let f = guest_wat(&wat);
             let mgr = WasmVmManager::new_for_test();
-            let err = load(&mgr, &file_config(f.path())).await.unwrap_err();
+            let err = load(&mgr, &f).unwrap_err();
             assert_eq!(err, "wasm compatibility check failed");
         },
     ).await;
@@ -1197,9 +1070,9 @@ async fn unknown_proxy_hook_export_is_rejected_before_compilation() {
                     "(func (export \"proxy_on_request_headers\") (param i32 i32 i32) (result i32) (i32.const 0))",
                     "(func (export \"proxy_on_request_headers\") (param i32 i32 i32) (result i32) (i32.const 0))\n      (func (export \"proxy_on_request_header\") (param i32 i32 i32) (result i32) (i32.const 0))",
                 );
-            let file = write_temp_wasm(&wat);
+            let fixture = guest_wat(&wat);
             let manager = WasmVmManager::new_for_test();
-            let error = load(&manager, &file_config(file.path())).await.unwrap_err();
+            let error = load(&manager, &fixture).unwrap_err();
             assert_eq!(error, "wasm compatibility check failed");
         },
     ).await;
@@ -1215,9 +1088,9 @@ async fn abi_missing_version_allowed() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "abi_missing_version_allowed",
         || async {
-            let f = write_temp_wasm(MINI_GUEST);
+            let f = guest_wat(MINI_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            assert!(load(&mgr, &file_config(f.path())).await.is_ok());
+            assert!(load(&mgr, &f).is_ok());
         },
     )
     .await;
@@ -1241,38 +1114,6 @@ fn reference_guest_matches_host_compatibility_profile() {
         .any(|warning| warning.code == edgion_wasm::CompatibilityCode::KnownNotInvokedHook));
 }
 
-#[tokio::test]
-async fn refresh_claim_is_released_when_task_is_aborted() {
-    let slot = Arc::new(LoadSlot::new(true));
-    let claim = slot.try_claim_refresh().expect("first task claims refresh");
-    let task = tokio::spawn(async move {
-        let _claim = claim;
-        std::future::pending::<()>().await;
-    });
-    tokio::task::yield_now().await;
-    task.abort();
-    let _ = task.await;
-
-    assert!(
-        !slot.refresh_in_flight.load(Ordering::Acquire),
-        "aborting the task must release the refresh claim"
-    );
-    assert!(
-        slot.try_claim_refresh().is_some(),
-        "a later refresh must be able to claim the slot"
-    );
-}
-
-#[test]
-fn non_always_slot_disables_refresh_without_runtime_config_parsing() {
-    let slot = LoadSlot::new(false);
-    assert_eq!(
-        next_oci_refresh_deadline(&slot, true),
-        u64::MAX,
-        "the precomputed slot policy alone disables refresh"
-    );
-}
-
 /// url fetch: the resolved auth header is sent as `Authorization`.
 #[tokio::test]
 async fn url_fetch_sends_resolved_auth_header() {
@@ -1294,25 +1135,26 @@ async fn url_fetch_sends_resolved_auth_header() {
                 .mount(&server)
                 .await;
 
-            let mut config = edgion_resources::plugin_configs::WasmConfig::default();
-            config.source.url = Some(format!("{}/m.wasm", server.uri()));
-            config.source.fetch = Some(edgion_resources::plugin_configs::WasmFetchSpec {
-                auth_header_secret_ref: Some(edgion_resources::plugin_configs::WasmAuthHeaderSecretRef {
-                    secret: edgion_resources::resources::common::SecretObjectReference {
-                        group: None,
-                        kind: None,
-                        name: "repo-token".to_string(),
-                        namespace: None,
-                    },
-                    key: "authorization".to_string(),
+            let config = WasmSourceSpec {
+                url: Some(format!("{}/m.wasm", server.uri())),
+                fetch: Some(edgion_resources::plugin_configs::WasmFetchSpec {
+                    auth_header_secret_ref: Some(edgion_resources::plugin_configs::WasmAuthHeaderSecretRef {
+                        secret: edgion_resources::resources::common::SecretObjectReference {
+                            group: None,
+                            kind: None,
+                            name: "repo-token".to_string(),
+                            namespace: None,
+                        },
+                        key: "authorization".to_string(),
+                    }),
+                    resolved_auth_header: Some("Bearer repo-token".to_string()),
+                    timeout_ms: 5000,
+                    ..Default::default()
                 }),
-                resolved_auth_header: Some("Bearer repo-token".to_string()),
-                timeout_ms: 5000,
                 ..Default::default()
-            });
+            };
 
-            let mgr = WasmVmManager::new_for_test();
-            assert!(load(&mgr, &config).await.is_ok());
+            assert!(fetch_fixture(&config).await.is_ok());
         },
     )
     .await;
@@ -1328,24 +1170,25 @@ async fn url_fetch_unresolved_auth_secret_fails_load() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "url_fetch_unresolved_auth_secret_fails_load",
         || async {
-            let mut config = edgion_resources::plugin_configs::WasmConfig::default();
-            config.source.url = Some("http://localhost:1/m.wasm".to_string());
-            config.source.fetch = Some(edgion_resources::plugin_configs::WasmFetchSpec {
-                auth_header_secret_ref: Some(edgion_resources::plugin_configs::WasmAuthHeaderSecretRef {
-                    secret: edgion_resources::resources::common::SecretObjectReference {
-                        group: None,
-                        kind: None,
-                        name: "repo-token".to_string(),
-                        namespace: None,
-                    },
-                    key: "authorization".to_string(),
+            let config = WasmSourceSpec {
+                url: Some("http://localhost:1/m.wasm".to_string()),
+                fetch: Some(edgion_resources::plugin_configs::WasmFetchSpec {
+                    auth_header_secret_ref: Some(edgion_resources::plugin_configs::WasmAuthHeaderSecretRef {
+                        secret: edgion_resources::resources::common::SecretObjectReference {
+                            group: None,
+                            kind: None,
+                            name: "repo-token".to_string(),
+                            namespace: None,
+                        },
+                        key: "authorization".to_string(),
+                    }),
+                    resolved_auth_header: None,
+                    timeout_ms: 500,
+                    ..Default::default()
                 }),
-                resolved_auth_header: None,
-                timeout_ms: 500,
                 ..Default::default()
-            });
-            let mgr = WasmVmManager::new_for_test();
-            let err = load(&mgr, &config).await.unwrap_err();
+            };
+            let err = fetch_fixture(&config).await.unwrap_err();
             assert!(err.contains("auth header secret not resolved"), "got: {err}");
         },
     )
@@ -1360,7 +1203,7 @@ async fn url_fetch_transport_error_does_not_expose_configured_url() {
     let configured_url =
         format!("http://alice:password@127.0.0.1:{port}/private/module.wasm?token=repo-secret#fragment");
 
-    let error = fetch_url_bytes(&configured_url, None, Some(&actual_url_client(&configured_url, None)))
+    let error = fetch_url_bytes_with_permits(&tokio::sync::Semaphore::new(1), &configured_url, None)
         .await
         .unwrap_err();
     assert!(error.starts_with("fetch wasm url: "), "got: {error}");
@@ -1406,19 +1249,20 @@ async fn url_fetch_retries_5xx_then_succeeds() {
                 .mount(&server)
                 .await;
 
-            let mut config = edgion_resources::plugin_configs::WasmConfig::default();
-            config.source.url = Some(format!("{}/m.wasm", server.uri()));
-            config.source.fetch = Some(edgion_resources::plugin_configs::WasmFetchSpec {
-                timeout_ms: 5000,
-                retry: Some(edgion_resources::plugin_configs::WasmFetchRetry {
-                    attempts: 3,
-                    backoff_ms: 1,
+            let config = WasmSourceSpec {
+                url: Some(format!("{}/m.wasm", server.uri())),
+                fetch: Some(edgion_resources::plugin_configs::WasmFetchSpec {
+                    timeout_ms: 5000,
+                    retry: Some(edgion_resources::plugin_configs::WasmFetchRetry {
+                        attempts: 3,
+                        backoff_ms: 1,
+                    }),
+                    ..Default::default()
                 }),
                 ..Default::default()
-            });
+            };
 
-            let mgr = WasmVmManager::new_for_test();
-            assert!(load(&mgr, &config).await.is_ok());
+            assert!(fetch_fixture(&config).await.is_ok());
             assert_eq!(server.received_requests().await.unwrap().len(), 2);
         },
     )
@@ -1480,20 +1324,10 @@ async fn url_retry_backoff_releases_permit_for_another_fetch() {
     let url_a = format!("{}/a.wasm", server.uri());
     let url_b = format!("{}/b.wasm", server.uri());
     let permits_a = permits.clone();
-    let a = tokio::spawn(async move {
-        fetch_url_bytes_with_permits(
-            &permits_a,
-            &url_a,
-            Some(&retry),
-            Some(&actual_url_client(&url_a, Some(&retry))),
-        )
-        .await
-    });
+    let a = tokio::spawn(async move { fetch_url_bytes_with_permits(&permits_a, &url_a, Some(&retry)).await });
     first_a_seen.notified().await;
     let permits_b = permits.clone();
-    let b = tokio::spawn(async move {
-        fetch_url_bytes_with_permits(&permits_b, &url_b, None, Some(&actual_url_client(&url_b, None))).await
-    });
+    let b = tokio::spawn(async move { fetch_url_bytes_with_permits(&permits_b, &url_b, None).await });
 
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), b)
@@ -1533,20 +1367,21 @@ async fn url_fetch_does_not_retry_4xx() {
                 .mount(&server)
                 .await;
 
-            let mut config = edgion_resources::plugin_configs::WasmConfig::default();
             let configured_url = format!("{}/m.wasm?token=repo-secret#fragment", server.uri());
-            config.source.url = Some(configured_url.clone());
-            config.source.fetch = Some(edgion_resources::plugin_configs::WasmFetchSpec {
-                timeout_ms: 5000,
-                retry: Some(edgion_resources::plugin_configs::WasmFetchRetry {
-                    attempts: 3,
-                    backoff_ms: 1,
+            let config = WasmSourceSpec {
+                url: Some(configured_url.clone()),
+                fetch: Some(edgion_resources::plugin_configs::WasmFetchSpec {
+                    timeout_ms: 5000,
+                    retry: Some(edgion_resources::plugin_configs::WasmFetchRetry {
+                        attempts: 3,
+                        backoff_ms: 1,
+                    }),
+                    ..Default::default()
                 }),
                 ..Default::default()
-            });
+            };
 
-            let mgr = WasmVmManager::new_for_test();
-            let err = load(&mgr, &config).await.unwrap_err();
+            let err = fetch_fixture(&config).await.unwrap_err();
             assert!(err.contains("status 401"), "got: {err}");
             assert!(!err.contains(&configured_url), "got: {err}");
             assert!(!err.contains("repo-secret"), "got: {err}");
@@ -1558,180 +1393,6 @@ async fn url_fetch_does_not_retry_4xx() {
         },
     )
     .await;
-}
-
-#[tokio::test]
-async fn preload_claim_is_single_flight_and_respects_retry_deadline() {
-    let manager = WasmVmManager::new_for_test();
-    let file = write_temp_wasm(MINI_GUEST);
-    let runtime = actual_runtime(&manager, &file_config(file.path()), CalloutGrant::none());
-    let state = &runtime.state;
-    let claim = state.prepare_preload().expect("cold runtime admits preload");
-    let mut callers = tokio::task::JoinSet::new();
-    for _ in 0..64 {
-        let state = state.clone();
-        callers.spawn(async move { state.prepare_preload().is_none() });
-    }
-    while let Some(result) = callers.join_next().await {
-        assert!(result.unwrap());
-    }
-    drop(claim);
-    state.slot.load_retry_due_ms.store(u64::MAX, Ordering::Release);
-    assert!(state.prepare_preload().is_none());
-    state.slot.load_retry_due_ms.store(0, Ordering::Release);
-    assert!(state.prepare_preload().is_some());
-}
-
-#[tokio::test]
-async fn preload_is_single_flight_and_respects_negative_cache_deadline() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "preload_is_single_flight_and_respects_negative_cache_deadline",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "preload_is_single_flight_and_respects_negative_cache_deadline",
-        || async {
-            use wiremock::matchers::{method, path};
-            use wiremock::{Mock, MockServer, ResponseTemplate};
-
-            let bytes = wat::parse_str(MINI_GUEST).unwrap();
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/ok.wasm"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_delay(Duration::from_millis(250))
-                        .set_body_bytes(bytes),
-                )
-                .mount(&server)
-                .await;
-            let manager = Arc::new(WasmVmManager::new_for_test());
-
-            let mut ok = WasmConfig::default();
-            ok.source.url = Some(format!("{}/ok.wasm", server.uri()));
-            let ok_runtime = actual_runtime(&manager, &ok, CalloutGrant::none());
-            for _ in 0..64 {
-                ok_runtime.spawn_preload();
-            }
-            ok_runtime.wait_for_preload_for_test().await;
-            assert_eq!(
-                server.received_requests().await.unwrap().len(),
-                1,
-                "repeated sync misses must create one preload request"
-            );
-
-            server.reset().await;
-            Mock::given(method("GET"))
-                .and(path("/bad.wasm"))
-                .respond_with(ResponseTemplate::new(400))
-                .mount(&server)
-                .await;
-            let mut bad = WasmConfig::default();
-            bad.source.url = Some(format!("{}/bad.wasm", server.uri()));
-            let bad_runtime = actual_runtime(&manager, &bad, CalloutGrant::none());
-            // Leave just one slot. A failed remote load must release it for
-            // another plugin's background preload without a request or restart.
-            let _reserved: Vec<_> = (1..super::super::admission::limits().max_preparations)
-                .map(|_| super::super::admission::try_prepare().unwrap())
-                .collect();
-
-            for _ in 0..64 {
-                bad_runtime.spawn_preload();
-            }
-            bad_runtime.wait_for_preload_for_test().await;
-            assert_eq!(server.received_requests().await.unwrap().len(), 1);
-            let file = write_temp_wasm(MINI_GUEST);
-            let local = actual_runtime(&manager, &file_config(file.path()), CalloutGrant::none());
-            local.spawn_preload();
-            local.wait_for_preload_for_test().await;
-            assert!(local.try_get().is_some());
-
-            // During the negative-cache window no task (and therefore no request)
-            // is created, even if a response-body hook reports the miss per chunk.
-            for _ in 0..64 {
-                bad_runtime.spawn_preload();
-            }
-            assert_eq!(server.received_requests().await.unwrap().len(), 1);
-
-            bad_runtime.backdate_load_retry_for_test();
-            for _ in 0..64 {
-                bad_runtime.spawn_preload();
-            }
-            bad_runtime.wait_for_preload_for_test().await;
-            assert_eq!(
-                server.received_requests().await.unwrap().len(),
-                2,
-                "an expired negative-cache deadline permits exactly one retry"
-            );
-        },
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn aborted_preload_releases_claim_for_retry() {
-    let slot = Arc::new(LoadSlot::new(false));
-    let claim = slot.try_claim_preload().expect("first preload claims slot");
-    let task = tokio::spawn(async move {
-        let _claim = claim;
-        std::future::pending::<()>().await;
-    });
-    tokio::task::yield_now().await;
-    task.abort();
-    let _ = task.await;
-
-    assert!(
-        !slot.preload_in_flight.load(Ordering::Acquire),
-        "aborting preload must release its claim"
-    );
-    assert!(
-        slot.try_claim_preload().is_some(),
-        "a later preload must be able to retry"
-    );
-}
-
-#[tokio::test]
-async fn engine_unavailable_preload_creates_no_task() {
-    let manager = Arc::new(WasmVmManager::new_with_engine_result(Err(
-        "wasm engine unavailable: test".to_string(),
-    )));
-    let mut config = WasmConfig::default();
-    config.source.inline = Some("AAAA".to_string());
-    let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-    runtime.spawn_preload();
-    assert!(runtime.try_get().is_none());
-    assert!(!runtime.state.slot.preload_in_flight.load(Ordering::Acquire));
-}
-
-#[tokio::test]
-async fn bounded_file_reader_accepts_exact_limit() {
-    let expected = vec![b'x'; 32];
-    let actual = read_open_file_bounded(std::io::Cursor::new(expected.clone()), 32, 32)
-        .await
-        .expect("a file exactly at the cap is accepted");
-    assert_eq!(actual, expected);
-}
-
-#[tokio::test]
-async fn file_fetch_fast_rejects_sparse_metadata_over_limit() {
-    let file = tempfile::NamedTempFile::new().expect("temporary file");
-    file.as_file()
-        .set_len(MAX_MODULE_BYTES as u64 + 1)
-        .expect("create sparse oversized file");
-
-    let error = read_file_bounded(file.path()).await.unwrap_err();
-    assert_eq!(error, module_too_large_error());
-    assert!(!error.contains(&file.path().display().to_string()));
-}
-
-#[tokio::test]
-async fn bounded_file_reader_rejects_actual_bytes_over_metadata_hint() {
-    // The initial capacity represents a metadata length observed before a
-    // concurrent writer grew the already-open file. The read limit remains
-    // authoritative and detects the extra byte.
-    let error = read_open_file_bounded(std::io::Cursor::new(vec![b'x'; 33]), 32, 32)
-        .await
-        .unwrap_err();
-    assert!(matches!(error, BoundedFileReadError::TooLarge));
 }
 
 /// url fetch: a body exceeding the module cap is rejected by the streaming
@@ -1757,15 +1418,16 @@ async fn url_fetch_rejects_oversized_body_at_the_cap() {
                 .mount(&server)
                 .await;
 
-            let mut config = edgion_resources::plugin_configs::WasmConfig::default();
-            config.source.url = Some(format!("{}/m.wasm", server.uri()));
-            config.source.fetch = Some(edgion_resources::plugin_configs::WasmFetchSpec {
-                timeout_ms: 30000,
+            let config = WasmSourceSpec {
+                url: Some(format!("{}/m.wasm", server.uri())),
+                fetch: Some(edgion_resources::plugin_configs::WasmFetchSpec {
+                    timeout_ms: 30000,
+                    ..Default::default()
+                }),
                 ..Default::default()
-            });
+            };
 
-            let mgr = WasmVmManager::new_for_test();
-            let err = load(&mgr, &config).await.unwrap_err();
+            let err = fetch_fixture(&config).await.unwrap_err();
             assert!(err.contains("body exceeds"), "got: {err}");
         },
     )
@@ -1809,7 +1471,7 @@ const SHARED_GUEST: &str = r#"
 /// Tick guest: on_configure requests a 100ms tick period; every
 /// proxy_on_tick overwrites shared key `t` (each set bumps the CAS, so
 /// the host can observe tick liveness through the CAS counter).
-const TICK_GUEST: &str = r#"
+pub(super) const TICK_GUEST: &str = r#"
     (module
       (import "env" "proxy_set_tick_period_milliseconds"
         (func $set_tick (param i32) (result i32)))
@@ -1984,9 +1646,8 @@ async fn shared_data_guest_roundtrip_and_cross_lease_visibility() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "shared_data_guest_roundtrip_and_cross_lease_visibility",
         || async {
-            let f = write_temp_wasm(SHARED_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let entry = load(&mgr, &file_config(f.path())).await.expect("loads");
+            let entry = load(&mgr, &guest_wat(SHARED_GUEST)).expect("loads");
             let mut lease = entry.acquire(100).expect("lease");
             lease
                 .state_mut()
@@ -2011,14 +1672,12 @@ async fn tick_host_panic_discards_vm_without_adopting_failed_state() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "tick_host_panic_discards_vm_without_adopting_failed_state",
         || async {
-            let file = write_temp_wasm(&panic_guest(PanicSite::Tick));
-            let config = file_config(file.path());
+            let config = guest_wat(&panic_guest(PanicSite::Tick));
             let manager = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
             let should_panic = Arc::new(AtomicBool::new(false));
             let calls = Arc::new(AtomicUsize::new(0));
             let entry = load_with_panicking_linker(&runtime, should_panic.clone(), calls.clone(), Some(0))
-                .await
                 .expect("tick panic guest loads");
 
             should_panic.store(true, Ordering::SeqCst);
@@ -2050,20 +1709,18 @@ async fn tick_callout_callback_panic_discards_vm_without_adopting_failed_state()
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "tick_callout_callback_panic_discards_vm_without_adopting_failed_state",
         || async {
-            let file = write_temp_wasm(TICK_CALLOUT_PANIC_GUEST);
-            let config = file_config(file.path());
+            let config = guest_wat(TICK_CALLOUT_PANIC_GUEST);
             let manager = WasmVmManager::new_for_test();
             let should_panic = Arc::new(AtomicBool::new(false));
             let callback_calls = Arc::new(AtomicUsize::new(0));
             let dispatch_calls = Arc::new(AtomicUsize::new(0));
             let runtime = actual_runtime(&manager, &config, grant(vec!["http://example.invalid".to_string()], 10));
             let entry = runtime
-                .get_or_load_with_linker(panicking_tick_callout_linker(
+                .initialize_with_linker(panicking_tick_callout_linker(
                     should_panic.clone(),
                     callback_calls.clone(),
                     dispatch_calls.clone(),
                 ))
-                .await
                 .expect("tick callout panic guest loads");
 
             should_panic.store(true, Ordering::SeqCst);
@@ -2114,16 +1771,14 @@ async fn plugin_drop_stops_a_tick_round_blocked_in_a_callout() {
                 }
             });
 
-            let file = write_temp_wasm(TICK_CALLOUT_PANIC_GUEST);
-            let config = file_config(file.path());
+            let config = guest_wat(TICK_CALLOUT_PANIC_GUEST);
             let mgr = WasmVmManager::new_for_test();
 
             let callout_grant = grant(vec![origin.clone()], u64::from(BLOCKED_CALLOUT_TIMEOUT_MS));
             let runtime = actual_runtime(&mgr, &config, callout_grant);
             let dispatch_calls = Arc::new(AtomicUsize::new(0));
             let entry = runtime
-                .get_or_load_with_linker(blocking_tick_callout_linker(origin, dispatch_calls.clone()))
-                .await
+                .initialize_with_linker(blocking_tick_callout_linker(origin, dispatch_calls.clone()))
                 .expect("tick callout guest loads");
             let tick_state = entry.tick_callouts.clone();
             entry.activate_tick(MIN_TICK_PERIOD_MS);
@@ -2133,7 +1788,7 @@ async fn plugin_drop_stops_a_tick_round_blocked_in_a_callout() {
             wait_for_test_calls(&dispatch_calls, 1).await;
             wait_for_test_calls(&connected, 1).await;
 
-            let state = runtime.state.clone();
+            let state = Arc::downgrade(&runtime.deployment);
             drop(runtime);
             wait_for_active_tick_tasks(
                 &tick_state,
@@ -2141,10 +1796,7 @@ async fn plugin_drop_stops_a_tick_round_blocked_in_a_callout() {
                 "plugin drop must stop a tick round still inside its callout",
             )
             .await;
-            assert!(
-                state.slot.published.load_full().is_none(),
-                "dropped plugin must clear publication"
-            );
+            assert!(state.upgrade().is_none(), "dropped plugin must clear publication");
 
             accept_task.abort();
         },
@@ -2162,10 +1814,10 @@ async fn tick_task_drives_guest_on_tick() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "tick_task_drives_guest_on_tick",
         || async {
-            let f = write_temp_wasm(TICK_GUEST);
+            let f = guest_wat(TICK_GUEST);
             let mgr = WasmVmManager::new_for_test();
-            let runtime = actual_runtime(&mgr, &file_config(f.path()), CalloutGrant::none());
-            let entry = runtime.get_or_load().await.expect("loads");
+            let runtime = actual_runtime(&mgr, &f, CalloutGrant::none());
+            let entry = runtime.initialize().expect("loads");
             // The eager warm instance created at load time already ran
             // on_configure, so the tick task is armed. Wait a few periods.
             let mut cas_seen = 0u32;
@@ -2285,13 +1937,12 @@ async fn tick_callout_dispatches_and_delivers_response() {
                 .mount(&server)
                 .await;
 
-            let f = write_temp_wasm(TICK_CALLOUT_GUEST);
-            let mut config = file_config(f.path());
+            let mut config = guest_wat(TICK_CALLOUT_GUEST);
             config.plugin_config = Some(WasmRawConfig::string(server.uri()));
             let mgr = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&mgr, &config, grant(vec![server.uri()], 1000));
 
-            let entry = runtime.get_or_load().await.expect("loads");
+            let entry = runtime.initialize().expect("loads");
             assert!(
                 wait_shared_key(&entry, "cb").await,
                 "success callback must be delivered to the root context"
@@ -2315,14 +1966,13 @@ async fn tick_callout_unreachable_delivers_failure_callback() {
         "EDGION_R0001_ISOLATED_TEST_CHILD",
         "tick_callout_unreachable_delivers_failure_callback",
         || async {
-            let f = write_temp_wasm(TICK_CALLOUT_GUEST);
-            let mut config = file_config(f.path());
+            let mut config = guest_wat(TICK_CALLOUT_GUEST);
             // Port 1 is unreachable; still allowlisted so dispatch succeeds.
             config.plugin_config = Some(WasmRawConfig::string("http://127.0.0.1:1"));
             let mgr = WasmVmManager::new_for_test();
             let runtime = actual_runtime(&mgr, &config, grant(vec!["http://127.0.0.1:1".to_string()], 300));
 
-            let entry = runtime.get_or_load().await.expect("loads");
+            let entry = runtime.initialize().expect("loads");
             assert!(
                 wait_shared_key(&entry, "cf").await,
                 "failed callout must deliver the 0-header callback"
@@ -2350,8 +2000,7 @@ async fn tick_callout_denied_by_allowlist() {
                 .mount(&server)
                 .await;
 
-            let f = write_temp_wasm(TICK_CALLOUT_GUEST);
-            let mut config = file_config(f.path());
+            let mut config = guest_wat(TICK_CALLOUT_GUEST);
             config.plugin_config = Some(WasmRawConfig::string(server.uri()));
             let mgr = WasmVmManager::new_for_test();
             for denied_grant in [
@@ -2359,7 +2008,7 @@ async fn tick_callout_denied_by_allowlist() {
                 grant(vec!["http://allowed.example.com".to_string()], 1000),
             ] {
                 let runtime = actual_runtime(&mgr, &config, denied_grant);
-                let entry = runtime.get_or_load().await.expect("loads");
+                let entry = runtime.initialize().expect("loads");
                 assert!(wait_shared_key(&entry, "df").await, "guest must observe the denial");
             }
             assert!(
@@ -2379,15 +2028,17 @@ async fn tick_callout_denied_by_allowlist() {
 #[tokio::test]
 async fn engine_init_failure_fails_closed_not_panic() {
     let mgr = WasmVmManager::new_with_engine_result(Err("wasm engine init failed: test".to_string()));
-    let f = write_temp_wasm(MINI_GUEST);
-    let config = file_config(f.path());
+    let config = guest_wat(MINI_GUEST);
 
-    let err = load(&mgr, &config).await.unwrap_err();
+    let err = load(&mgr, &config).unwrap_err();
     assert!(err.contains("wasm engine init failed"), "got: {err}");
 
     // The module never gets far enough to populate the cache, so a
     // sync-path caller sees a plain miss rather than a panic too.
-    assert!(actual_runtime(&mgr, &config, CalloutGrant::none()).try_get().is_none());
+    assert!(actual_runtime(&mgr, &config, CalloutGrant::none())
+        .deployment
+        .select()
+        .is_none());
 }
 
 #[tokio::test]
@@ -2399,398 +2050,10 @@ async fn epoch_ticker_spawn_failure_uses_engine_unavailable_path() {
     let engine_error = manager.engine().expect_err("ticker failure disables the engine");
     assert!(engine_error.starts_with("wasm epoch ticker init failed:"));
 
-    let file = write_temp_wasm(MINI_GUEST);
-    let config = file_config(file.path());
+    let config = guest_wat(MINI_GUEST);
     let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-    assert!(runtime.get_or_load().await.unwrap_err().contains("epoch ticker"));
-    runtime.spawn_preload();
-    assert!(runtime.try_get().is_none());
-    assert!(!runtime.state.slot.preload_in_flight.load(Ordering::Acquire));
-}
-
-#[tokio::test]
-async fn oci_source_loads_and_always_recheck_swaps_on_digest_change() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "oci_source_loads_and_always_recheck_swaps_on_digest_change",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "oci_source_loads_and_always_recheck_swaps_on_digest_change",
-        || async {
-            use sha2::{Digest as _, Sha256};
-            use wiremock::matchers::{method, path};
-            use wiremock::{Mock, MockServer, ResponseTemplate};
-
-            const WASM_A: &[u8] = b"\0asm\x01\x00\x00\x00";
-            // Same module plus an empty custom section: different bytes, still valid.
-            const WASM_B: &[u8] = b"\0asm\x01\x00\x00\x00\x00\x01\x00";
-
-            fn digest_of(bytes: &[u8]) -> String {
-                format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
-            }
-            fn manifest_for(blob: &[u8]) -> Vec<u8> {
-                serde_json::to_vec(&serde_json::json!({
-                    "schemaVersion": 2,
-                    "mediaType": "application/vnd.oci.image.manifest.v1+json",
-                    "layers": [{
-                        "mediaType": "application/vnd.module.wasm.content.layer.v1+wasm",
-                        "digest": digest_of(blob),
-                        "size": blob.len()
-                    }]
-                }))
-                .unwrap()
-            }
-            async fn mount(server: &MockServer, blob: &'static [u8]) {
-                Mock::given(method("GET"))
-                    .and(path("/v2/test/wasm/manifests/latest"))
-                    .respond_with(ResponseTemplate::new(200).set_body_bytes(manifest_for(blob)))
-                    .mount(server)
-                    .await;
-                Mock::given(method("GET"))
-                    .and(path(format!("/v2/test/wasm/blobs/{}", digest_of(blob))))
-                    .respond_with(ResponseTemplate::new(200).set_body_bytes(blob.to_vec()))
-                    .mount(server)
-                    .await;
-            }
-
-            let server = MockServer::start().await;
-            mount(&server, WASM_A).await;
-            let host = server.uri().trim_start_matches("http://").to_string();
-            let config: WasmConfig = serde_json::from_value(serde_json::json!({
-                // tag `latest` => effective pullPolicy Always
-                "source": { "oci": { "image": format!("{host}/test/wasm:latest") } },
-                "timeoutMs": 500
-            }))
-            .unwrap();
-
-            let mgr = WasmVmManager::new_for_test();
-            let runtime = actual_runtime(&mgr, &config, CalloutGrant::none());
-            let entry1 = runtime.get_or_load().await.unwrap();
-            // Within the re-check interval: cached entry, no new resolution.
-            let entry1b = runtime.get_or_load().await.unwrap();
-            assert!(Arc::ptr_eq(&entry1, &entry1b));
-
-            let pinned = entry1.acquire(100).unwrap();
-            // Registry moves the tag to new content; backdate to force a re-check.
-            server.reset().await;
-            mount(&server, WASM_B).await;
-            runtime.backdate_oci_check_for_test().await;
-            let during_refresh = runtime.get_or_load().await.unwrap();
-            assert!(
-                Arc::ptr_eq(&entry1, &during_refresh),
-                "the last-known-good entry must remain published while refresh runs"
-            );
-            runtime.wait_for_oci_refresh_for_test().await;
-            let entry2 = runtime.try_get().expect("refreshed entry is published");
-            assert!(!Arc::ptr_eq(&entry1, &entry2), "digest change must reload the module");
-            let current = entry2
-                .acquire(100)
-                .expect("new generation serves alongside old requests");
-            drop(pinned);
-            drop(current);
-
-            // Unchanged digest after another backdate: entry is kept.
-            runtime.backdate_oci_check_for_test().await;
-            let entry2b = runtime.get_or_load().await.unwrap();
-            assert!(Arc::ptr_eq(&entry2, &entry2b));
-            runtime.wait_for_oci_refresh_for_test().await;
-            assert!(Arc::ptr_eq(
-                &entry2,
-                &runtime.try_get().expect("unchanged entry stays published")
-            ));
-
-            // A moved tag whose bytes fail compilation must not replace the
-            // healthy entry or turn the slot into the cold-load Failed state.
-            const INVALID_WASM: &[u8] = b"not a wasm module";
-            server.reset().await;
-            mount(&server, INVALID_WASM).await;
-            runtime.backdate_oci_check_for_test().await;
-            assert!(Arc::ptr_eq(&entry2, &runtime.get_or_load().await.unwrap()));
-            runtime.wait_for_oci_refresh_for_test().await;
-            assert!(Arc::ptr_eq(
-                &entry2,
-                &runtime.try_get().expect("compile failure preserves LKG")
-            ));
-
-            // A policy-only reload gets a distinct slot. The old Always task may
-            // finish after the IfNotPresent slot is published, but cannot commit
-            // into or replace that new-policy slot.
-            server.reset().await;
-            Mock::given(method("GET"))
-                .and(path("/v2/test/wasm/manifests/latest"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_delay(Duration::from_millis(250))
-                        .set_body_bytes(manifest_for(WASM_A)),
-                )
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(path(format!("/v2/test/wasm/blobs/{}", digest_of(WASM_A))))
-                .respond_with(ResponseTemplate::new(200).set_body_bytes(WASM_A.to_vec()))
-                .mount(&server)
-                .await;
-            runtime.backdate_oci_check_for_test().await;
-            assert!(Arc::ptr_eq(&entry2, &runtime.get_or_load().await.unwrap()));
-            let mut if_not_present = config.clone();
-            if_not_present.source.oci.as_mut().unwrap().pull_policy =
-                Some(edgion_resources::plugin_configs::OciPullPolicy::IfNotPresent);
-            let new_runtime = actual_runtime(&mgr, &if_not_present, CalloutGrant::none());
-            let if_not_present_entry = new_runtime
-                .get_or_load()
-                .await
-                .expect("new-policy slot loads independently");
-            runtime.wait_for_oci_refresh_for_test().await;
-            assert!(
-                Arc::ptr_eq(
-                    &if_not_present_entry,
-                    &new_runtime.try_get().expect("new-policy entry remains published")
-                ),
-                "the old Always task must not publish into the new-policy slot"
-            );
-        },
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn oci_always_refresh_is_non_blocking_single_flight_and_keeps_lkg_on_failure() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "oci_always_refresh_is_non_blocking_single_flight_and_keeps_lkg_on_failure",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "oci_always_refresh_is_non_blocking_single_flight_and_keeps_lkg_on_failure",
-        || async {
-            use sha2::{Digest as _, Sha256};
-            use wiremock::matchers::{method, path};
-            use wiremock::{Mock, MockServer, ResponseTemplate};
-
-            const WASM: &[u8] = b"\0asm\x01\x00\x00\x00";
-            let digest = format!("sha256:{}", hex::encode(Sha256::digest(WASM)));
-            let manifest = serde_json::to_vec(&serde_json::json!({
-                "schemaVersion": 2,
-                "mediaType": "application/vnd.oci.image.manifest.v1+json",
-                "layers": [{
-                    "mediaType": "application/vnd.module.wasm.content.layer.v1+wasm",
-                    "digest": digest,
-                    "size": WASM.len()
-                }]
-            }))
-            .unwrap();
-            let manifest_path = "/v2/test/wasm/manifests/latest";
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path(manifest_path))
-                .respond_with(ResponseTemplate::new(200).set_body_bytes(manifest.clone()))
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(path(format!("/v2/test/wasm/blobs/{digest}")))
-                .respond_with(ResponseTemplate::new(200).set_body_bytes(WASM.to_vec()))
-                .mount(&server)
-                .await;
-
-            let host = server.uri().trim_start_matches("http://").to_string();
-            let config: WasmConfig = serde_json::from_value(serde_json::json!({
-                "source": { "oci": { "image": format!("{host}/test/wasm:latest") } },
-                "timeoutMs": 500
-            }))
-            .unwrap();
-            let mgr = WasmVmManager::new_for_test();
-            let runtime = actual_runtime(&mgr, &config, CalloutGrant::none());
-            let lkg = runtime.get_or_load().await.unwrap();
-
-            server.reset().await;
-            Mock::given(method("GET"))
-                .and(path(manifest_path))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_delay(Duration::from_millis(250))
-                        .set_body_bytes(manifest),
-                )
-                .mount(&server)
-                .await;
-            runtime.backdate_oci_check_for_test().await;
-
-            let request_entry = tokio::time::timeout(Duration::from_millis(50), runtime.get_or_load())
-                .await
-                .expect("request lookup must not wait for the delayed manifest")
-                .unwrap();
-            assert!(Arc::ptr_eq(&lkg, &request_entry));
-            for _ in 0..32 {
-                let response_entry = runtime.get_or_load().await.expect("response-only lookup serves LKG");
-                assert!(Arc::ptr_eq(&lkg, &response_entry));
-            }
-            runtime.wait_for_oci_refresh_for_test().await;
-            assert_eq!(
-                server.received_requests().await.unwrap().len(),
-                1,
-                "concurrent request/response claims must share one manifest re-check"
-            );
-            assert!(Arc::ptr_eq(
-                &lkg,
-                &runtime.try_get().expect("unchanged LKG remains published")
-            ));
-
-            // A definitive registry failure advances the refresh deadline but
-            // cannot clear or replace the healthy published module.
-            server.reset().await;
-            Mock::given(method("GET"))
-                .and(path(manifest_path))
-                .respond_with(ResponseTemplate::new(400))
-                .mount(&server)
-                .await;
-            runtime.backdate_oci_check_for_test().await;
-            let response_entry = runtime.get_or_load().await.expect("failed refresh still serves LKG");
-            assert!(Arc::ptr_eq(&lkg, &response_entry));
-            runtime.wait_for_oci_refresh_for_test().await;
-            assert!(Arc::ptr_eq(
-                &lkg,
-                &runtime.try_get().expect("failed refresh preserves LKG")
-            ));
-        },
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn oci_refresh_stops_old_tick_and_starts_new_tick() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "oci_refresh_stops_old_tick_and_starts_new_tick",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "oci_refresh_stops_old_tick_and_starts_new_tick",
-        || async {
-            use sha2::{Digest as _, Sha256};
-            use wiremock::matchers::{method, path};
-            use wiremock::{Mock, MockServer, ResponseTemplate};
-
-            fn digest_of(bytes: &[u8]) -> String {
-                format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
-            }
-            fn manifest_for(blob: &[u8]) -> Vec<u8> {
-                serde_json::to_vec(&serde_json::json!({
-                    "schemaVersion": 2,
-                    "mediaType": "application/vnd.oci.image.manifest.v1+json",
-                    "layers": [{
-                        "mediaType": "application/vnd.module.wasm.content.layer.v1+wasm",
-                        "digest": digest_of(blob),
-                        "size": blob.len()
-                    }]
-                }))
-                .unwrap()
-            }
-            async fn mount(server: &MockServer, blob: Vec<u8>) {
-                let digest = digest_of(&blob);
-                Mock::given(method("GET"))
-                    .and(path("/v2/test/tick/manifests/latest"))
-                    .respond_with(ResponseTemplate::new(200).set_body_bytes(manifest_for(&blob)))
-                    .mount(server)
-                    .await;
-                Mock::given(method("GET"))
-                    .and(path(format!("/v2/test/tick/blobs/{digest}")))
-                    .respond_with(ResponseTemplate::new(200).set_body_bytes(blob))
-                    .mount(server)
-                    .await;
-            }
-            let wasm_a = wat::parse_str(TICK_GUEST).unwrap();
-            let wasm_b = wat::parse_str(TICK_GUEST.replace(
-                "(func (export \"proxy_on_tick\")",
-                "(func (export \"version_b\"))\n      (func (export \"proxy_on_tick\")",
-            ))
-            .unwrap();
-            let server = MockServer::start().await;
-            mount(&server, wasm_a).await;
-            let server_uri = server.uri();
-            let host = server_uri.trim_start_matches("http://");
-            let config: WasmConfig = serde_json::from_value(serde_json::json!({
-                "source": { "oci": { "image": format!("{host}/test/tick:latest") } },
-                "timeoutMs": 500
-            }))
-            .unwrap();
-            let mgr = WasmVmManager::new_for_test();
-            let runtime = actual_runtime(&mgr, &config, CalloutGrant::none());
-            let old_entry = runtime.get_or_load().await.unwrap();
-            let tick_state = old_entry.tick_callouts.clone();
-            wait_for_active_tick_tasks(&tick_state, 1, "the published entry owns the tick task").await;
-
-            server.reset().await;
-            mount(&server, wasm_b).await;
-            runtime.backdate_oci_check_for_test().await;
-            let served_during_refresh = runtime.get_or_load().await.unwrap();
-            assert!(Arc::ptr_eq(&old_entry, &served_during_refresh));
-            runtime.wait_for_oci_refresh_for_test().await;
-            let new_entry = runtime.try_get().expect("new entry published");
-            assert!(!Arc::ptr_eq(&old_entry, &new_entry));
-            wait_for_active_tick_tasks(&tick_state, 1, "the refreshed entry owns the tick task").await;
-
-            assert!(old_entry.tick_task.lock().is_none(), "old tick task must be stopped");
-            assert!(!old_entry.tick_enabled.load(Ordering::Acquire));
-            assert!(new_entry.tick_enabled.load(Ordering::Acquire));
-
-            // Holding the old Arc models an in-flight request. Tick shutdown must
-            // not poison or otherwise prevent its ordinary hooks from completing.
-            let mut old_lease = old_entry.acquire(500).expect("old request lease remains usable");
-            old_lease
-                .state_mut()
-                .begin_phase(WasmPhase::RequestHeaders, vec![], vec![], HashMap::new());
-            assert_eq!(old_lease.call_on_request_headers(0).unwrap(), 0);
-        },
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn oci_source_verifies_top_level_sha256_against_final_bytes() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "oci_source_verifies_top_level_sha256_against_final_bytes",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "oci_source_verifies_top_level_sha256_against_final_bytes",
-        || async {
-            use sha2::{Digest as _, Sha256};
-            use wiremock::matchers::{method, path};
-            use wiremock::{Mock, MockServer, ResponseTemplate};
-
-            const WASM: &[u8] = b"\0asm\x01\x00\x00\x00";
-            let digest = format!("sha256:{}", hex::encode(Sha256::digest(WASM)));
-            let manifest = serde_json::to_vec(&serde_json::json!({
-                "schemaVersion": 2,
-                "mediaType": "application/vnd.oci.image.manifest.v1+json",
-                "layers": [{
-                    "mediaType": "application/vnd.module.wasm.content.layer.v1+wasm",
-                    "digest": digest,
-                    "size": WASM.len()
-                }]
-            }))
-            .unwrap();
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/v2/test/wasm/manifests/1.0"))
-                .respond_with(ResponseTemplate::new(200).set_body_bytes(manifest))
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(path(format!("/v2/test/wasm/blobs/{digest}")))
-                .respond_with(ResponseTemplate::new(200).set_body_bytes(WASM.to_vec()))
-                .mount(&server)
-                .await;
-
-            let host = server.uri().trim_start_matches("http://").to_string();
-            let config: WasmConfig = serde_json::from_value(serde_json::json!({
-                "source": { "oci": { "image": format!("{host}/test/wasm:1.0") } },
-                "sha256": "0".repeat(64),
-                "timeoutMs": 500
-            }))
-            .unwrap();
-            let mgr = WasmVmManager::new_for_test();
-            let err = actual_runtime(&mgr, &config, CalloutGrant::none())
-                .get_or_load()
-                .await
-                .unwrap_err();
-            assert!(err.contains("sha256 mismatch"), "got: {err}");
-        },
-    )
-    .await;
+    assert!(runtime.initialize().unwrap_err().contains("epoch ticker"));
+    assert!(runtime.deployment.select().is_none());
 }
 
 fn wasm_owner(config: &WasmConfig) -> edgion_resources::EdgionPlugins {
@@ -2801,42 +2064,43 @@ fn wasm_owner(config: &WasmConfig) -> edgion_resources::EdgionPlugins {
     .unwrap()
 }
 
-pub(in crate::plugins::http::wasm) fn actual_runtime(
-    manager: &WasmVmManager,
-    config: &WasmConfig,
+pub(in crate::plugins::http::wasm) fn actual_runtime<'a>(
+    manager: &'a WasmVmManager,
+    fixture: &GuestFixture,
     grant: CalloutGrant,
-) -> WasmRuntime {
-    let owner = wasm_owner(config);
+) -> TestGuest<'a> {
+    let owner = wasm_owner(fixture);
     let prepared = PreparedPluginReferences::from_plugins(&owner);
     let binding = prepared.bind(&owner).unwrap();
     let entry = binding.request_entries().next().unwrap();
-    manager
-        .new_runtime(
-            &entry,
-            &edgion_common::link_sys_core::outbound_tls::outbound_global_default(),
-            grant,
-        )
-        .unwrap()
+    let deployment = artifacts::Deployment::new(&entry, fixture, grant).unwrap();
+    TestGuest {
+        manager,
+        deployment,
+        bytes: fixture.bytes.clone().expect("initialized guest fixture"),
+    }
 }
 fn actual_url_client(
     url: &str,
     fetch: Option<&edgion_resources::plugin_configs::WasmFetchSpec>,
 ) -> Result<reqwest::Client, String> {
-    let mut config = WasmConfig::default();
-    config.source.url = Some(url.to_string());
-    config.source.fetch = fetch.cloned();
-    let owner = wasm_owner(&config);
-    let prepared = PreparedPluginReferences::from_plugins(&owner);
-    let binding = prepared.bind(&owner).unwrap();
-    let entry = binding.request_entries().next().unwrap();
+    let raw: EdgionConfigData = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"url","namespace":"default"},
+        "spec":{"data":{"type":"WasmArtifact","config":{"source":{"url":url,"fetch":fetch},"sha256":"0".repeat(64)}}}
+    }))
+    .unwrap();
     let defaults = edgion_common::link_sys_core::outbound_tls::outbound_global_default();
-    let proof = super::super::plugin::WasmPlugin::validate_tls_entry(&entry, &defaults)
-        .unwrap()
-        .unwrap();
+    let fields = ArtifactFields::new(&raw).unwrap();
+    let proof = validate_local_tls_selection(BoundLocalTlsSelection::artifact(&fields)).unwrap();
     prepare_url_client(fetch, &proof, &defaults)
 }
+async fn fetch_fixture(source: &WasmSourceSpec) -> Result<Vec<u8>, String> {
+    let url = source.url.as_deref().unwrap();
+    let fetch = source.fetch.as_ref();
+    fetch_url_bytes_with_permits(&tokio::sync::Semaphore::new(1), url, fetch).await
+}
 
-pub(crate) fn wasm_tls_owner() -> (edgion_resources::EdgionPlugins, Vec<u8>, Vec<u8>) {
+pub(super) fn wasm_tls_owner() -> (EdgionConfigData, Vec<u8>, Vec<u8>) {
     let generated = rcgen::generate_simple_self_signed(vec!["artifact.example.com".into()]).unwrap();
     let pem = generated.cert.pem().into_bytes();
     let key = generated.signing_key.serialize_pem().into_bytes();
@@ -2857,7 +2121,7 @@ pub(crate) fn wasm_tls_owner() -> (edgion_resources::EdgionPlugins, Vec<u8>, Vec
     };
     let owner = serde_json::from_value(serde_json::json!({
         "metadata":{"name":"wasm-test","uid":"owner"},
-        "spec":{"requestPlugins":[{"type":"Wasm","config":{"sha256":"0".repeat(64),"source":{
+        "spec":{"data":{"type":"WasmArtifact","config":{"sha256":"0".repeat(64),"source":{
             "url":"https://artifact.example.com/module.wasm","fetch":{"tls":{
                 "enabled":true,"verify":true,
                 "validation":{"caCertificateRefs":[{"kind":"Secret","group":"core","name":"ca"}]},
@@ -2865,295 +2129,100 @@ pub(crate) fn wasm_tls_owner() -> (edgion_resources::EdgionPlugins, Vec<u8>, Vec
                 "resolvedCaCertificates":[secret("ca", &[("ca.crt", &pem)])],
                 "resolvedClientCertificate":secret("client", &[("tls.crt", &pem),("tls.key", &key)])
             }}}
-        }}]}
+        }}}
     }))
     .unwrap();
     (owner, pem, key)
 }
 
 #[test]
-fn wasm_url_material_is_bound_before_private_runtime_creation() {
+fn wasm_artifact_url_material_is_bound_before_client_creation() {
     use edgion_common::link_sys_core::outbound_tls::{
         resolve_validated_outbound_tls, test_util::snapshot, EffectiveCa,
     };
     use edgion_resources::constants::annotations::edgion::CONTROLLER_CA_SOURCE;
     let defaults = snapshot(Default::default());
-    let manager = WasmVmManager::new_for_test();
     let (owner, pem, key) = wasm_tls_owner();
-    for fail_open in [false, true] {
-        for case in [
-            "matching",
-            "configmap",
-            "name",
-            "missing-name",
-            "ns",
-            "missing-ns",
-            "empty-ns",
-            "client-name",
-            "client-missing-name",
-            "client-ns",
-            "client-missing-ns",
-            "client-empty-ns",
-            "provenance",
-            "client-provenance",
-            "retarget",
-            "no-ref",
-            "no-material",
-            "no-client",
-            "owner-name",
-            "owner-ns",
-        ] {
-            let mut candidate = serde_json::to_value(&owner).unwrap();
-            let config = &mut candidate["spec"]["requestPlugins"][0]["config"];
-            config["failOpen"] = serde_json::json!(fail_open);
-            let tls = &mut config["source"]["fetch"]["tls"];
-            match case {
-                "configmap" => {
-                    tls["validation"]["caCertificateRefs"][0]["kind"] = serde_json::json!("ConfigMap");
-                    tls["resolvedCaCertificates"][0]["metadata"]["annotations"] =
-                        serde_json::json!({(CONTROLLER_CA_SOURCE):"ConfigMap"});
-                }
-                "name" => tls["resolvedCaCertificates"][0]["metadata"]["name"] = serde_json::json!("wrong"),
-                "missing-name" => tls["resolvedCaCertificates"][0]["metadata"]["name"] = serde_json::Value::Null,
-                "ns" => tls["resolvedCaCertificates"][0]["metadata"]["namespace"] = serde_json::json!("other"),
-                "missing-ns" => tls["resolvedCaCertificates"][0]["metadata"]["namespace"] = serde_json::Value::Null,
-                "empty-ns" => tls["resolvedCaCertificates"][0]["metadata"]["namespace"] = serde_json::json!(""),
-                "client-name" => tls["resolvedClientCertificate"]["metadata"]["name"] = serde_json::json!("wrong"),
-                "client-missing-name" => tls["resolvedClientCertificate"]["metadata"]["name"] = serde_json::Value::Null,
-                "client-ns" => tls["resolvedClientCertificate"]["metadata"]["namespace"] = serde_json::json!("other"),
-                "client-missing-ns" => {
-                    tls["resolvedClientCertificate"]["metadata"]["namespace"] = serde_json::Value::Null
-                }
-                "client-empty-ns" => tls["resolvedClientCertificate"]["metadata"]["namespace"] = serde_json::json!(""),
-                "provenance" => {
-                    tls["resolvedCaCertificates"][0]["metadata"]["annotations"] =
-                        serde_json::json!({(CONTROLLER_CA_SOURCE):"ConfigMap"})
-                }
-                "client-provenance" => {
-                    tls["resolvedClientCertificate"]["metadata"]["annotations"] =
-                        serde_json::json!({(CONTROLLER_CA_SOURCE):"ConfigMap"})
-                }
-                "retarget" => tls["validation"]["caCertificateRefs"][0]["name"] = serde_json::json!("next"),
-                "no-ref" => tls["validation"]["caCertificateRefs"] = serde_json::Value::Null,
-                "no-material" => tls["resolvedCaCertificates"] = serde_json::Value::Null,
-                "no-client" => tls["resolvedClientCertificate"] = serde_json::Value::Null,
-                "owner-name" => candidate["metadata"]["name"] = serde_json::Value::Null,
-                "owner-ns" => candidate["metadata"]["namespace"] = serde_json::json!(""),
-                _ => {}
+    for case in [
+        "matching",
+        "configmap",
+        "name",
+        "missing-name",
+        "ns",
+        "missing-ns",
+        "empty-ns",
+        "client-name",
+        "client-missing-name",
+        "client-ns",
+        "client-missing-ns",
+        "client-empty-ns",
+        "provenance",
+        "client-provenance",
+        "retarget",
+        "no-ref",
+        "no-material",
+        "no-client",
+        "owner-name",
+        "owner-ns",
+    ] {
+        let mut candidate = serde_json::to_value(&owner).unwrap();
+        let config = &mut candidate["spec"]["data"]["config"];
+        let tls = &mut config["source"]["fetch"]["tls"];
+        match case {
+            "configmap" => {
+                tls["validation"]["caCertificateRefs"][0]["kind"] = serde_json::json!("ConfigMap");
+                tls["resolvedCaCertificates"][0]["metadata"]["annotations"] =
+                    serde_json::json!({(CONTROLLER_CA_SOURCE):"ConfigMap"});
             }
-            let candidate: edgion_resources::EdgionPlugins = serde_json::from_value(candidate).unwrap();
-            let prepared = PreparedPluginReferences::from_plugins(&candidate);
-            let binding = prepared.bind(&candidate).unwrap();
-            let entry = binding.request_entries().next().unwrap();
-            if matches!(case, "matching" | "configmap") {
-                let proof = super::super::plugin::WasmPlugin::validate_tls_entry(&entry, &defaults)
-                    .unwrap()
-                    .unwrap();
-                let resolved = resolve_validated_outbound_tls(&proof, true, &defaults).unwrap();
-                let EffectiveCa::Custom(bundles) = resolved.ca else {
-                    panic!("expected bound CA")
-                };
-                assert_eq!(bundles, vec![pem.clone()]);
-                let (cert, actual_key) = resolved.client_identity.unwrap();
-                assert_eq!(cert, pem);
-                assert_eq!(actual_key.as_slice(), key.as_slice());
-                let runtime = manager.new_runtime(&entry, &defaults, CalloutGrant::none()).unwrap();
-                assert!(runtime.state.url_client.as_ref().unwrap().is_ok());
-                assert!(runtime.config().source.fetch.as_ref().unwrap().tls.is_none());
-                let EdgionPlugin::Wasm(authored) = entry.config() else {
-                    panic!()
-                };
-                assert!(authored.source.fetch.as_ref().unwrap().tls.is_some());
-            } else {
-                assert_eq!(
-                    manager
-                        .new_runtime(&entry, &defaults, CalloutGrant::none())
-                        .err()
-                        .as_deref(),
-                    Some("wasm TLS configuration is invalid"),
-                    "{case}"
-                );
+            "name" => tls["resolvedCaCertificates"][0]["metadata"]["name"] = serde_json::json!("wrong"),
+            "missing-name" => tls["resolvedCaCertificates"][0]["metadata"]["name"] = serde_json::Value::Null,
+            "ns" => tls["resolvedCaCertificates"][0]["metadata"]["namespace"] = serde_json::json!("other"),
+            "missing-ns" => tls["resolvedCaCertificates"][0]["metadata"]["namespace"] = serde_json::Value::Null,
+            "empty-ns" => tls["resolvedCaCertificates"][0]["metadata"]["namespace"] = serde_json::json!(""),
+            "client-name" => tls["resolvedClientCertificate"]["metadata"]["name"] = serde_json::json!("wrong"),
+            "client-missing-name" => tls["resolvedClientCertificate"]["metadata"]["name"] = serde_json::Value::Null,
+            "client-ns" => tls["resolvedClientCertificate"]["metadata"]["namespace"] = serde_json::json!("other"),
+            "client-missing-ns" => tls["resolvedClientCertificate"]["metadata"]["namespace"] = serde_json::Value::Null,
+            "client-empty-ns" => tls["resolvedClientCertificate"]["metadata"]["namespace"] = serde_json::json!(""),
+            "provenance" => {
+                tls["resolvedCaCertificates"][0]["metadata"]["annotations"] =
+                    serde_json::json!({(CONTROLLER_CA_SOURCE):"ConfigMap"})
             }
+            "client-provenance" => {
+                tls["resolvedClientCertificate"]["metadata"]["annotations"] =
+                    serde_json::json!({(CONTROLLER_CA_SOURCE):"ConfigMap"})
+            }
+            "retarget" => tls["validation"]["caCertificateRefs"][0]["name"] = serde_json::json!("next"),
+            "no-ref" => tls["validation"]["caCertificateRefs"] = serde_json::Value::Null,
+            "no-material" => tls["resolvedCaCertificates"] = serde_json::Value::Null,
+            "no-client" => tls["resolvedClientCertificate"] = serde_json::Value::Null,
+            "owner-name" => candidate["metadata"]["name"] = serde_json::Value::Null,
+            "owner-ns" => candidate["metadata"]["namespace"] = serde_json::json!(""),
+            _ => {}
+        }
+        let candidate: EdgionConfigData = serde_json::from_value(candidate).unwrap();
+        let fields = ArtifactFields::new(&candidate);
+        let proof = fields
+            .as_ref()
+            .and_then(|f| validate_local_tls_selection(BoundLocalTlsSelection::artifact(f)).ok());
+        if matches!(case, "matching" | "configmap") {
+            let proof = proof.unwrap();
+            let resolved = resolve_validated_outbound_tls(&proof, true, &defaults).unwrap();
+            let EffectiveCa::Custom(bundles) = resolved.ca else {
+                panic!("expected bound CA")
+            };
+            assert_eq!(bundles, vec![pem.clone()]);
+            let (cert, actual_key) = resolved.client_identity.unwrap();
+            assert_eq!(cert, pem);
+            assert_eq!(actual_key.as_slice(), key.as_slice());
+            let ConfigEntry::WasmArtifact(a) = &candidate.spec.data else {
+                panic!()
+            };
+            prepare_url_client(a.source.fetch.as_ref(), &proof, &defaults).unwrap();
+        } else {
+            assert!(proof.is_none(), "{case}");
         }
     }
-}
-
-#[tokio::test]
-async fn wasm_valid_identity_crypto_failure_remains_negative_cached_load_error() {
-    crate::test_subprocess::assert_in_subprocess_async(
-        "plugins::http::wasm::vm_manager::tests",
-        "wasm_valid_identity_crypto_failure_remains_negative_cached_load_error",
-        "EDGION_R0001_ISOLATED_TEST_CHILD",
-        "wasm_valid_identity_crypto_failure_remains_negative_cached_load_error",
-        || async {
-            let (mut owner, _, _) = wasm_tls_owner();
-            let EdgionPlugin::Wasm(config) = &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin else {
-                panic!()
-            };
-            config
-                .source
-                .fetch
-                .as_mut()
-                .unwrap()
-                .tls
-                .as_mut()
-                .unwrap()
-                .resolved_ca_certificates
-                .as_mut()
-                .unwrap()[0]
-                .data
-                .as_mut()
-                .unwrap()
-                .insert("ca.crt".into(), k8s_openapi::ByteString(b"invalid PEM".to_vec()));
-            let defaults = edgion_common::link_sys_core::outbound_tls::test_util::snapshot(Default::default());
-            let prepared = PreparedPluginReferences::from_plugins(&owner);
-            let binding = prepared.bind(&owner).unwrap();
-            let entry = binding.request_entries().next().unwrap();
-            let manager = WasmVmManager::new_for_test();
-            let runtime = manager.new_runtime(&entry, &defaults, CalloutGrant::none()).unwrap();
-            assert!(runtime.state.url_client.as_ref().unwrap().is_err());
-            let first = runtime.get_or_load().await.unwrap_err();
-            assert!(first.starts_with("wasm fetch client:"), "{first}");
-            assert_eq!(runtime.get_or_load().await.unwrap_err(), first);
-            assert!(runtime.try_get().is_none());
-            assert!(runtime.state.prepare_preload().is_none());
-        },
-    )
-    .await;
-}
-
-#[test]
-fn wasm_captured_globals_and_disabled_https_are_process_isolated() {
-    crate::test_subprocess::assert_in_subprocess(
-        "plugins::http::wasm::vm_manager::tests",
-        "wasm_captured_globals_and_disabled_https_are_process_isolated",
-        "EDGION_WASM_CAPTURED_GLOBAL_CHILD",
-        "captured",
-        || {
-            use edgion_common::link_sys_core::outbound_tls::{
-                outbound_global_default, resolve_validated_outbound_tls, set_outbound_global_default,
-                test_util::snapshot, EffectiveCa,
-            };
-            use edgion_resources::resources::common::OutboundTlsConfig;
-            let previous = outbound_global_default();
-            let (mut owner, pem, key) = wasm_tls_owner();
-            let EdgionPlugin::Wasm(config) = &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin else {
-                panic!()
-            };
-            let tls = config.source.fetch.as_mut().unwrap().tls.as_mut().unwrap();
-            let mut global = OutboundTlsConfig {
-                verify: true,
-                validation: tls.outbound.validation.take(),
-                client_certificate_ref: tls.outbound.client_certificate_ref.take(),
-                resolved_ca_certificates: tls.resolved_ca_certificates.take(),
-                resolved_client_certificate: tls.resolved_client_certificate.take(),
-            };
-            global.client_certificate_ref.as_mut().unwrap().namespace = Some("default".into());
-            global
-                .validation
-                .as_mut()
-                .unwrap()
-                .ca_certificate_refs
-                .as_mut()
-                .unwrap()[0]
-                .namespace = Some("default".into());
-            let captured = snapshot(global.clone());
-            global.resolved_client_certificate.as_mut().unwrap().metadata.name = Some("wrong".into());
-            let invalid = snapshot(global);
-            set_outbound_global_default(invalid.clone());
-            let manager = WasmVmManager::new_for_test();
-            let runtime = {
-                let prepared = PreparedPluginReferences::from_plugins(&owner);
-                let binding = prepared.bind(&owner).unwrap();
-                let entry = binding.request_entries().next().unwrap();
-                let proof = super::super::plugin::WasmPlugin::validate_tls_entry(&entry, &captured)
-                    .unwrap()
-                    .unwrap();
-                let resolved = resolve_validated_outbound_tls(&proof, true, &captured).unwrap();
-                let EffectiveCa::Custom(bundles) = resolved.ca else {
-                    panic!("captured CA")
-                };
-                assert_eq!(bundles, vec![pem.clone()]);
-                let (cert, actual_key) = resolved.client_identity.unwrap();
-                assert_eq!(cert, pem);
-                assert_eq!(actual_key.as_slice(), key.as_slice());
-                let runtime = manager.new_runtime(&entry, &captured, CalloutGrant::none()).unwrap();
-                set_outbound_global_default(captured.clone());
-                assert!(manager.new_runtime(&entry, &invalid, CalloutGrant::none()).is_err());
-                runtime
-            };
-            drop(owner);
-            drop(captured);
-            assert!(runtime.state.url_client.as_ref().unwrap().is_ok());
-            assert_eq!(
-                runtime.config().source.url.as_deref(),
-                Some("https://artifact.example.com/module.wasm")
-            );
-            let (mut local, _, _) = wasm_tls_owner();
-            {
-                let prepared = PreparedPluginReferences::from_plugins(&local);
-                let binding = prepared.bind(&local).unwrap();
-                assert!(manager
-                    .new_runtime(
-                        &binding.request_entries().next().unwrap(),
-                        &invalid,
-                        CalloutGrant::none()
-                    )
-                    .is_ok());
-            }
-            let EdgionPlugin::Wasm(config) = &mut local.spec.request_plugins.as_mut().unwrap()[0].plugin else {
-                panic!()
-            };
-            let tls = config.source.fetch.as_mut().unwrap().tls.as_mut().unwrap();
-            tls.enabled = false;
-            tls.outbound.verify = Some(false);
-            tls.resolved_ca_certificates.as_mut().unwrap()[0].metadata.name = Some("wrong".into());
-            tls.resolved_client_certificate.as_mut().unwrap().metadata.name = Some("wrong".into());
-            {
-                let prepared = PreparedPluginReferences::from_plugins(&local);
-                let binding = prepared.bind(&local).unwrap();
-                let entry = binding.request_entries().next().unwrap();
-                let proof = super::super::plugin::WasmPlugin::validate_tls_entry(&entry, &invalid)
-                    .unwrap()
-                    .unwrap();
-                assert!(proof.active_field().is_none());
-                // The canonical HTTP factory skips TLS resolution for inactive
-                // selection; a direct low-level resolver call would inherit globals.
-                let runtime = manager.new_runtime(&entry, &invalid, CalloutGrant::none()).unwrap();
-                assert!(runtime.state.url_client.as_ref().unwrap().is_ok());
-                assert!(runtime.config().source.url.as_ref().unwrap().starts_with("https://"));
-            }
-            let mut absent = local.clone();
-            let EdgionPlugin::Wasm(config) = &mut absent.spec.request_plugins.as_mut().unwrap()[0].plugin else {
-                panic!()
-            };
-            config.source.fetch.as_mut().unwrap().tls = None;
-            {
-                let prepared = PreparedPluginReferences::from_plugins(&absent);
-                let binding = prepared.bind(&absent).unwrap();
-                let entry = binding.request_entries().next().unwrap();
-                let runtime = manager.new_runtime(&entry, &invalid, CalloutGrant::none()).unwrap();
-                assert!(runtime.state.url_client.as_ref().unwrap().is_ok());
-                assert!(runtime.config().source.url.as_ref().unwrap().starts_with("https://"));
-            }
-            let EdgionPlugin::Wasm(config) = &mut local.spec.request_plugins.as_mut().unwrap()[0].plugin else {
-                panic!()
-            };
-            config.source.url = None;
-            config.source.file = Some("inactive.wasm".into());
-            config.source.fetch.as_mut().unwrap().tls.as_mut().unwrap().enabled = true;
-            let prepared = PreparedPluginReferences::from_plugins(&local);
-            let binding = prepared.bind(&local).unwrap();
-            let entry = binding.request_entries().next().unwrap();
-            assert!(super::super::plugin::WasmPlugin::validate_tls_entry(&entry, &invalid)
-                .unwrap()
-                .is_none());
-            let inactive = manager.new_runtime(&entry, &invalid, CalloutGrant::none()).unwrap();
-            assert!(inactive.state.url_client.is_none());
-            assert!(inactive.config().source.fetch.as_ref().unwrap().tls.is_some());
-            set_outbound_global_default(previous);
-        },
-    );
 }
 
 #[test]
@@ -3171,8 +2240,8 @@ fn actual_instance_admission_includes_idle_and_releases_failed_initialization() 
                     .try_acquire_many_owned((super::super::admission::limits().max_instances - 1) as u32)
                     .unwrap();
                 let manager = WasmVmManager::new_for_test();
-                let file = write_temp_wasm(MINI_GUEST);
-                let entry = load(&manager, &file_config(file.path())).await.unwrap();
+                let fixture = guest_wat(MINI_GUEST);
+                let entry = load(&manager, &fixture).unwrap();
                 assert_eq!(permits.available_permits(), 0, "warm idle VM counts");
                 let lease = entry.acquire(100).unwrap();
                 assert!(
@@ -3182,42 +2251,33 @@ fn actual_instance_admission_includes_idle_and_releases_failed_initialization() 
                 assert!(entry.acquire_timer().is_err(), "dedicated timer counts too");
                 drop(lease);
                 assert_eq!(permits.available_permits(), 0);
-                let directory = tempfile::tempdir().unwrap();
-                let path = directory.path().join("waiting.wasm");
-                let waiting = actual_runtime(&manager, &file_config(&path), CalloutGrant::none());
+                let waiting = actual_runtime(&manager, &fixture, CalloutGrant::none());
                 for _ in 0..2 {
-                    let error = waiting.get_or_load().await.unwrap_err();
-                    assert!(
-                        error.contains("instance limit"),
-                        "source read before capacity check: {error}"
-                    );
+                    let error = waiting.initialize().unwrap_err();
+                    assert!(error.contains("instance limit"), "{error}");
                 }
-                std::fs::copy(file.path(), &path).unwrap();
                 drop(entry);
                 assert_eq!(permits.available_permits(), 1);
                 let mut last_permit = None;
                 let error = waiting
-                    .get_or_load_with_linker(|linker| {
+                    .initialize_with_linker(|linker| {
                         last_permit = Some(permits.clone().try_acquire_owned().unwrap());
                         add_production_host_abi(linker)
                     })
-                    .await
                     .unwrap_err();
                 assert!(error.contains("instance limit"), "{error}");
                 drop(last_permit);
                 waiting
-                    .get_or_load()
-                    .await
+                    .initialize()
                     .expect("same runtime retries warm instance admission");
                 drop(waiting);
-                let bad = write_temp_wasm(
+                let bad = guest_wat(
                     r#"(module (memory (export "memory") 1)
                     (func (export "proxy_on_vm_start") (param i32 i32) (result i32) (i32.const 0)))"#,
                 );
-                let invalid = actual_runtime(&manager, &file_config(bad.path()), CalloutGrant::none());
-                let error = invalid.get_or_load().await.unwrap_err();
+                let invalid = actual_runtime(&manager, &bad, CalloutGrant::none());
+                let error = invalid.initialize().unwrap_err();
                 assert!(error.contains("proxy_on_vm_start returned false"), "{error}");
-                assert!(invalid.state.slot.load_retry_due_ms.load(Ordering::Acquire) > monotonic_millis());
                 assert_eq!(
                     permits.available_permits(),
                     1,
@@ -3253,25 +2313,15 @@ async fn pool_metric_aggregates_generations_and_old_retirement_does_not_resurrec
                 cardinality_mode: CardinalityMode::Enforce,
             })
             .unwrap();
-            let file = write_temp_wasm(MINI_GUEST);
             let manager = WasmVmManager::new_for_test();
-            let mut old_cfg = file_config(file.path());
+            let mut old_cfg = guest_wat(MINI_GUEST);
             old_cfg.instance_pool_size = 1;
             old_cfg.plugin_config = Some(WasmRawConfig::string("old"));
             let mut new_cfg = old_cfg.clone();
             new_cfg.plugin_config = Some(WasmRawConfig::string("replacement"));
             let old_runtime = actual_runtime(&manager, &old_cfg, CalloutGrant::none());
             let new_runtime = actual_runtime(&manager, &new_cfg, CalloutGrant::none());
-            let (old, new) = recorder.with(|| {
-                tokio::task::block_in_place(|| {
-                    tokio::runtime::Handle::current().block_on(async {
-                        (
-                            old_runtime.get_or_load().await.unwrap(),
-                            new_runtime.get_or_load().await.unwrap(),
-                        )
-                    })
-                })
-            });
+            let (old, new) = recorder.with(|| (old_runtime.initialize().unwrap(), new_runtime.initialize().unwrap()));
             assert!(!Arc::ptr_eq(&old, &new));
             assert_eq!(old.metrics_label, new.metrics_label);
             let label = old.metrics_label.clone();
@@ -3366,9 +2416,9 @@ async fn retirement_drains_idle_guests_and_late_returns_do_not_repopulate() {
         "retirement_drains_idle_guests_and_late_returns_do_not_repopulate",
         || async {
             let manager = WasmVmManager::new_for_test();
-            let file = write_temp_wasm(MINI_GUEST);
-            let runtime = actual_runtime(&manager, &file_config(file.path()), CalloutGrant::none());
-            let entry = runtime.get_or_load().await.unwrap();
+            let fixture = guest_wat(MINI_GUEST);
+            let runtime = actual_runtime(&manager, &fixture, CalloutGrant::none());
+            let entry = runtime.initialize().unwrap();
             let mut active = entry.acquire(100).unwrap();
             active.open_request(0, true).unwrap();
             let spare = entry.acquire(100).unwrap();
@@ -3395,8 +2445,8 @@ async fn engine_rejects_shared_memory_that_would_bypass_guest_admission() {
         "engine_rejects_shared_memory_that_would_bypass_guest_admission",
         || async {
             let manager = WasmVmManager::new_for_test();
-            let file = write_temp_wasm("(module (memory (export \"memory\") 1 1 shared))");
-            assert!(load(&manager, &file_config(file.path())).await.is_err());
+            let fixture = guest_wat("(module (memory (export \"memory\") 1 1 shared))");
+            assert!(load(&manager, &fixture).is_err());
         },
     )
     .await;
@@ -3424,16 +2474,15 @@ fn process_guest_budget_survives_runtime_replacement_and_cancellation() {
                 };
                 assert_eq!(bytes(), 0);
                 let manager = WasmVmManager::new_for_test();
-                let file = write_temp_wasm(MINI_GUEST);
-                let config = file_config(file.path());
+                let config = guest_wat(MINI_GUEST);
                 let old_runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-                let old = old_runtime.get_or_load().await.unwrap();
+                let old = old_runtime.initialize().unwrap();
                 let mut lease = old.acquire(100).unwrap();
                 lease.open_request(0, true).unwrap();
                 drop(old_runtime);
                 assert_eq!(bytes(), 65536, "active retired guest remains charged");
                 let new_runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-                let new = new_runtime.get_or_load().await.unwrap();
+                let new = new_runtime.initialize().unwrap();
                 assert_eq!(bytes(), 2 * 65536);
                 assert!(new.acquire_timer().is_err());
                 assert_eq!(
@@ -3448,59 +2497,6 @@ fn process_guest_budget_survives_runtime_replacement_and_cancellation() {
                 drop(lease);
                 assert_eq!(bytes(), 0);
                 assert_eq!(old.pool_len(), 0);
-            });
-        },
-    );
-}
-
-#[test]
-fn all_source_preparation_rejects_before_fetch_when_full() {
-    crate::test_subprocess::assert_in_subprocess(
-        "plugins::http::wasm::vm_manager::tests",
-        "all_source_preparation_rejects_before_fetch_when_full",
-        "EDGION_WASM_PREPARATION_CHILD",
-        "bounded",
-        || {
-            tokio::runtime::Runtime::new().unwrap().block_on(async {
-                let mut permits: Vec<_> = (0..super::super::admission::limits().max_preparations)
-                    .map(|_| super::super::admission::try_prepare().unwrap())
-                    .collect();
-                assert!(super::super::admission::try_prepare().is_err());
-                let manager = WasmVmManager::new_for_test();
-                let file = write_temp_wasm(MINI_GUEST);
-                let config = file_config(file.path());
-                let runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-                let claim = runtime
-                    .state
-                    .prepare_preload()
-                    .expect("preload claims the cold runtime");
-                let preload = runtime
-                    .state
-                    .get_or_load_with_linker(add_production_host_abi, Some(&claim));
-                tokio::pin!(preload);
-                assert!(
-                    futures::poll!(&mut preload).is_pending(),
-                    "preload must wait for capacity"
-                );
-                assert!(
-                    runtime.state.slot.state.try_lock().is_ok(),
-                    "waiter must release the state lock"
-                );
-                let error = tokio::time::timeout(Duration::from_secs(2), runtime.get_or_load())
-                    .await
-                    .expect("a request does not wait for a preparation slot")
-                    .unwrap_err();
-                assert!(error.contains("preparation capacity"), "{error}");
-                assert_eq!(runtime.state.slot.load_retry_due_ms.load(Ordering::Acquire), 0);
-                drop(permits.pop().unwrap());
-                tokio::time::timeout(Duration::from_secs(5), preload)
-                    .await
-                    .expect("one free slot must wake the preload")
-                    .expect("preload succeeds");
-                let entry = runtime.try_get().expect("preload publishes without a request");
-                assert_eq!(entry.pool_len(), 1);
-                let stats = serde_json::to_value(super::super::admission::stats()).unwrap();
-                assert_eq!(stats["preparations"], permits.len());
             });
         },
     );
@@ -3548,12 +2544,11 @@ fn configured_idle_limits_span_entries_and_release_on_checkout_and_retirement() 
                     .unwrap();
                     let counter = |name: &str| serde_json::to_value(stats()).unwrap()[name].as_u64().unwrap();
                     let manager = WasmVmManager::new_for_test();
-                    let file = write_temp_wasm(MINI_GUEST);
-                    let config = file_config(file.path());
+                    let config = guest_wat(MINI_GUEST);
                     let first_runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-                    let first = first_runtime.get_or_load().await.unwrap();
+                    let first = first_runtime.initialize().unwrap();
                     let second_runtime = actual_runtime(&manager, &config, CalloutGrant::none());
-                    let second = second_runtime.get_or_load().await.unwrap();
+                    let second = second_runtime.initialize().unwrap();
                     let retained = u64::from(case != "disabled");
                     assert_eq!(first.pool_len(), retained as usize);
                     assert_eq!(second.pool_len(), 0);
@@ -3580,8 +2575,8 @@ fn configured_idle_limits_span_entries_and_release_on_checkout_and_retirement() 
                     assert_eq!(counter("idle_guest_bytes"), 0);
                     assert_eq!(first.pool_len(), 0);
                     assert_eq!(second.pool_len(), 0);
-                    let oversized_table = write_temp_wasm("(module (table 3 funcref))");
-                    assert!(load(&manager, &file_config(oversized_table.path())).await.is_err());
+                    let oversized_table = guest_wat("(module (table 3 funcref))");
+                    assert!(load(&manager, &oversized_table).is_err());
                     assert_eq!(counter("instances"), 0);
                     assert_eq!(counter("guest_bytes"), 0);
                 });
@@ -3597,9 +2592,20 @@ async fn url_fetch_rejects_configured_cidr_before_network_admission() {
     let url = format!("http://{BLOCKED_CIDR_TEST_IP}/module.wasm");
     let permits = tokio::sync::Semaphore::new(0);
     permits.close();
-    let result = fetch_url_bytes_with_permits(&permits, &url, None, Some(&actual_url_client(&url, None))).await;
+    let result = fetch_url_bytes_with_permits(&permits, &url, None).await;
     assert_eq!(
         result.unwrap_err(),
         "Wasm destination blocked by configured egress CIDR"
     );
+}
+
+async fn fetch_url_bytes_with_permits(
+    permits: &tokio::sync::Semaphore,
+    url: &str,
+    fetch: Option<&edgion_resources::plugin_configs::WasmFetchSpec>,
+) -> Result<Vec<u8>, String> {
+    let client = actual_url_client(url, fetch)?;
+    fetch_url_round(permits, url, fetch, &client)
+        .await
+        .map_err(|error| error.to_string())
 }

@@ -1898,12 +1898,7 @@ async fn test_parse_resolves_header_cert_auth_ca_secrets_and_registers_refs() {
     assert_eq!(ctx.secret_ref_manager().get_refs("default/header-cert-ca").len(), 1);
 }
 
-// ── Wasm fetch/OCI ref status resolution tests (contract-02) ──────────
-
 use crate::conf_mgr::sync_runtime::resource_processor::status_utils::ResolvedRefsError;
-use edgion_resources::resources::edgion_plugins::plugin_configs::{
-    WasmAuthHeaderSecretRef, WasmConfig, WasmFetchSpec, WasmOciSpec, WasmSourceSpec,
-};
 
 fn build_secret_typed(namespace: &str, name: &str, type_: Option<&str>, data: &[(&str, &[u8])]) -> Secret {
     let mut bmap = BTreeMap::new();
@@ -1920,541 +1915,6 @@ fn build_secret_typed(namespace: &str, name: &str, type_: Option<&str>, data: &[
         type_: type_.map(str::to_string),
         ..Default::default()
     }
-}
-
-fn wasm_status_errors_for_test(ep: &EdgionPlugins, ctx: &HandlerContext) -> Vec<ResolvedRefsError> {
-    let owner = ResourceRef::new(
-        edgion_resources::ResourceKind::EdgionPlugins,
-        ep.metadata.namespace.clone(),
-        ep.metadata.name.clone().unwrap(),
-    );
-    super::cred::wasm_status_errors(ep, &owner, ctx)
-}
-
-#[tokio::test]
-async fn wasm_handler_activity_preserves_auth_and_pull_independently_of_tls() {
-    use edgion_resources::resources::common::{OutboundTlsLocal, OutboundTlsValidation, TlsConfig};
-    for mode in ["fetch", "oci"] {
-        for stage in [
-            "requestPlugins",
-            "upstreamResponseFilterPlugins",
-            "upstreamResponseBodyFilterPlugins",
-            "upstreamResponsePlugins",
-        ] {
-            for (enabled, tls_enabled) in [(false, true), (true, false), (true, true)] {
-                let mut ep = if mode == "fetch" {
-                    wasm_ep_with_fetch_auth("default", None, "auth", "authorization")
-                } else {
-                    wasm_ep_with_oci("default", None, "pull")
-                };
-                let EdgionPlugin::Wasm(config) = &mut ep.spec.request_plugins.as_mut().unwrap()[0].plugin else {
-                    panic!("wrong fixture")
-                };
-                if let Some(fetch) = config.source.fetch.as_mut() {
-                    fetch.resolved_auth_header = Some("forged".into());
-                    fetch.tls = Some(TlsConfig {
-                        enabled: tls_enabled,
-                        outbound: OutboundTlsLocal {
-                            validation: Some(OutboundTlsValidation {
-                                ca_certificate_refs: Some(vec![ca_ref("Secret", "ca", None)]),
-                                ..Default::default()
-                            }),
-                            client_certificate_ref: Some(SecretObjectReference {
-                                name: "client".into(),
-                                group: None,
-                                kind: None,
-                                namespace: None,
-                            }),
-                            ..Default::default()
-                        },
-                        resolved_ca_certificates: Some(vec![build_secret("default", "forged", "ca.crt", "forged")]),
-                        resolved_client_certificate: Some(build_secret("default", "forged", "tls.crt", "forged")),
-                    });
-                }
-                if let Some(oci) = config.source.oci.as_mut() {
-                    oci.resolved_pull_secret = Some("forged".into());
-                }
-                let mut wire = serde_json::to_value(ep).unwrap();
-                let mut entries = wire["spec"]["requestPlugins"].take();
-                entries[0]["enable"] = serde_json::json!(enabled);
-                wire["spec"][stage] = entries;
-                let ep: EdgionPlugins = serde_json::from_value(wire).unwrap();
-                let (ctx, runtime) = make_ctx_with_secrets(HashMap::from([
-                    (
-                        "default/auth".into(),
-                        build_secret("default", "auth", "authorization", "Bearer actual"),
-                    ),
-                    (
-                        "default/ca".into(),
-                        build_secret("default", "ca", "ca.crt", "actual-ca"),
-                    ),
-                    (
-                        "default/client".into(),
-                        build_secret("default", "client", "tls.crt", "actual-cert"),
-                    ),
-                    (
-                        "default/pull".into(),
-                        build_secret_typed(
-                            "default",
-                            "pull",
-                            Some("kubernetes.io/dockerconfigjson"),
-                            &[(".dockerconfigjson", br#"{"auths":{}}"#)],
-                        ),
-                    ),
-                ]));
-                let ProcessResult::Continue(parsed) = EdgionPluginsHandler::new().parse(ep, &ctx).await else {
-                    panic!("unexpected skip")
-                };
-                let active = enabled && stage == "requestPlugins";
-                macro_rules! assert_material {
-                    ($entries:expr) => {
-                        for entry in $entries.iter().flatten() {
-                            let EdgionPlugin::Wasm(config) = &entry.plugin else {
-                                panic!("wrong fixture")
-                            };
-                            if let Some(fetch) = config.source.fetch.as_ref() {
-                                assert_eq!(
-                                    fetch.resolved_auth_header.as_deref(),
-                                    active.then_some("Bearer actual"),
-                                    "{stage}/{enabled}/{tls_enabled}"
-                                );
-                                let tls = fetch.tls.as_ref().unwrap();
-                                assert_eq!(
-                                    tls.resolved_ca_certificates.is_some(),
-                                    active && tls_enabled
-                                );
-                                assert_eq!(
-                                    tls.resolved_client_certificate.is_some(),
-                                    active && tls_enabled
-                                );
-                                if active && tls_enabled {
-                                    assert_eq!(
-                                        tls.resolved_ca_certificates.as_ref().unwrap()[0]
-                                            .metadata
-                                            .name
-                                            .as_deref(),
-                                        Some("ca")
-                                    );
-                                    assert_eq!(
-                                        tls.resolved_client_certificate
-                                            .as_ref()
-                                            .unwrap()
-                                            .metadata
-                                            .name
-                                            .as_deref(),
-                                        Some("client")
-                                    );
-                                }
-                            }
-                            if let Some(oci) = config.source.oci.as_ref() {
-                                assert_eq!(
-                                    oci.resolved_pull_secret.as_deref(),
-                                    active.then_some(r#"{"auths":{}}"#)
-                                );
-                            }
-                        }
-                    };
-                }
-                assert_material!(parsed.spec.request_plugins);
-                assert_material!(parsed.spec.upstream_response_filter_plugins);
-                assert_material!(parsed.spec.upstream_response_body_filter_plugins);
-                assert_material!(parsed.spec.upstream_response_plugins);
-                let mut dependencies = runtime
-                    .secret_ref_manager
-                    .get_dependencies("EdgionPlugins/default/wasm-ep");
-                dependencies.sort();
-                let expected: Vec<String> = if !active {
-                    vec![]
-                } else if mode == "oci" {
-                    vec!["default/pull".into()]
-                } else if tls_enabled {
-                    vec!["default/auth".into(), "default/ca".into(), "default/client".into()]
-                } else {
-                    vec!["default/auth".into()]
-                };
-                assert_eq!(dependencies, expected, "{mode}/{stage}/{enabled}/{tls_enabled}");
-                assert!(wasm_status_errors_for_test(&parsed, &ctx).is_empty());
-            }
-        }
-    }
-}
-
-fn wasm_ep_with_fetch_auth(ns: &str, secret_ns: Option<&str>, secret_name: &str, key: &str) -> EdgionPlugins {
-    let mut ep = EdgionPlugins::new("wasm-ep", EdgionPluginsSpec::default());
-    ep.metadata.namespace = Some(ns.to_string());
-    let config = WasmConfig {
-        source: WasmSourceSpec {
-            url: Some("https://repo.example.com/mod.wasm".to_string()),
-            fetch: Some(WasmFetchSpec {
-                auth_header_secret_ref: Some(WasmAuthHeaderSecretRef {
-                    secret: SecretObjectReference {
-                        group: None,
-                        kind: None,
-                        name: secret_name.to_string(),
-                        namespace: secret_ns.map(|s| s.to_string()),
-                    },
-                    key: key.to_string(),
-                }),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::Wasm(config))]);
-    ep
-}
-
-fn wasm_ep_with_oci(ns: &str, secret_ns: Option<&str>, secret_name: &str) -> EdgionPlugins {
-    let mut ep = EdgionPlugins::new("wasm-ep", EdgionPluginsSpec::default());
-    ep.metadata.namespace = Some(ns.to_string());
-    let config = WasmConfig {
-        source: WasmSourceSpec {
-            oci: Some(WasmOciSpec {
-                image: "registry.example.com/wasm/mod:latest".to_string(),
-                pull_secret_ref: Some(SecretObjectReference {
-                    group: None,
-                    kind: None,
-                    name: secret_name.to_string(),
-                    namespace: secret_ns.map(|s| s.to_string()),
-                }),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::Wasm(config))]);
-    ep
-}
-
-#[test]
-fn test_wasm_auth_header_missing_key_reports_decode_error() {
-    // Secret object present, but the configured key is absent → present-but-unusable.
-    let secret = build_secret_typed("default", "wasm-auth", None, &[("other", b"x")]);
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::from([("default/wasm-auth".to_string(), secret)]));
-    let ep = wasm_ep_with_fetch_auth("default", None, "wasm-auth", "authorization");
-
-    let errors = wasm_status_errors_for_test(&ep, &ctx);
-    assert_eq!(errors.len(), 1, "got {errors:?}");
-    match &errors[0] {
-        ResolvedRefsError::DecodeError { key, detail } => {
-            assert_eq!(*key, "authHeaderSecretRef");
-            assert!(detail.contains("authorization"), "detail: {detail}");
-        }
-        other => panic!("expected DecodeError, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_wasm_auth_header_usable_reports_no_error() {
-    let secret = build_secret_typed("default", "wasm-auth", None, &[("authorization", b"Bearer tok")]);
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::from([("default/wasm-auth".to_string(), secret)]));
-    let ep = wasm_ep_with_fetch_auth("default", None, "wasm-auth", "authorization");
-
-    assert!(wasm_status_errors_for_test(&ep, &ctx).is_empty());
-}
-
-#[test]
-fn test_wasm_auth_header_missing_secret_reports_not_found() {
-    // Owning status reports absence even when no parse dependency was registered.
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::new());
-    let ep = wasm_ep_with_fetch_auth("default", None, "wasm-auth", "authorization");
-
-    assert!(matches!(
-        wasm_status_errors_for_test(&ep, &ctx).as_slice(),
-        [ResolvedRefsError::SecretNotFound { .. }]
-    ));
-}
-
-#[test]
-fn test_wasm_pull_secret_wrong_type_reports_invalid_secret_type() {
-    let secret = build_secret_typed("default", "pull", Some("Opaque"), &[(".dockerconfigjson", b"{}")]);
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::from([("default/pull".to_string(), secret)]));
-    let ep = wasm_ep_with_oci("default", None, "pull");
-
-    let errors = wasm_status_errors_for_test(&ep, &ctx);
-    assert_eq!(errors.len(), 1, "got {errors:?}");
-    match &errors[0] {
-        ResolvedRefsError::InvalidSecretType { got, .. } => assert_eq!(got, "Opaque"),
-        other => panic!("expected InvalidSecretType, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_wasm_pull_secret_missing_dockerconfig_key_reports_decode_error() {
-    let secret = build_secret_typed(
-        "default",
-        "pull",
-        Some("kubernetes.io/dockerconfigjson"),
-        &[("wrong-key", b"{}")],
-    );
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::from([("default/pull".to_string(), secret)]));
-    let ep = wasm_ep_with_oci("default", None, "pull");
-
-    let errors = wasm_status_errors_for_test(&ep, &ctx);
-    assert_eq!(errors.len(), 1, "got {errors:?}");
-    match &errors[0] {
-        ResolvedRefsError::DecodeError { key, .. } => assert_eq!(*key, ".dockerconfigjson"),
-        other => panic!("expected DecodeError, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_wasm_pull_secret_usable_reports_no_error() {
-    let secret = build_secret_typed(
-        "default",
-        "pull",
-        Some("kubernetes.io/dockerconfigjson"),
-        &[(".dockerconfigjson", br#"{"auths":{}}"#)],
-    );
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::from([("default/pull".to_string(), secret)]));
-    let ep = wasm_ep_with_oci("default", None, "pull");
-
-    assert!(wasm_status_errors_for_test(&ep, &ctx).is_empty());
-}
-
-#[test]
-fn test_wasm_cross_ns_grant_missing_reports_ref_not_permitted() {
-    // Target Secret exists and is otherwise usable, but the cross-namespace
-    // reference has no ReferenceGrant → the grant check short-circuits.
-    let secret = build_secret_typed("other-ns", "wasm-auth", None, &[("authorization", b"Bearer tok")]);
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::from([("other-ns/wasm-auth".to_string(), secret)]));
-    let ep = wasm_ep_with_fetch_auth("default", Some("other-ns"), "wasm-auth", "authorization");
-
-    let errors = wasm_status_errors_for_test(&ep, &ctx);
-    assert_eq!(errors.len(), 1, "got {errors:?}");
-    match &errors[0] {
-        ResolvedRefsError::RefNotPermitted {
-            from_namespace,
-            target_namespace,
-            target_name,
-            ..
-        } => {
-            assert_eq!(from_namespace, "default");
-            assert_eq!(target_namespace, "other-ns");
-            assert_eq!(target_name, "wasm-auth");
-        }
-        other => panic!("expected RefNotPermitted, got {other:?}"),
-    }
-}
-
-fn ca_ref(kind: &str, name: &str, ns: Option<&str>) -> CustomCACertificateRef {
-    CustomCACertificateRef {
-        group: Some(String::new()),
-        kind: kind.to_string(),
-        name: name.to_string(),
-        namespace: ns.map(str::to_string),
-    }
-}
-
-fn wasm_ep_with_fetch_tls(
-    ns: &str,
-    ca_refs: Vec<CustomCACertificateRef>,
-    client_cert: Option<SecretObjectReference>,
-) -> EdgionPlugins {
-    use edgion_resources::resources::common::{OutboundTlsLocal, OutboundTlsValidation, TlsConfig};
-    let mut ep = EdgionPlugins::new("wasm-ep", EdgionPluginsSpec::default());
-    ep.metadata.namespace = Some(ns.to_string());
-    let tls = TlsConfig {
-        enabled: true,
-        outbound: OutboundTlsLocal {
-            validation: (!ca_refs.is_empty()).then_some(OutboundTlsValidation {
-                ca_certificate_refs: Some(ca_refs),
-                ..Default::default()
-            }),
-            client_certificate_ref: client_cert,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let config = WasmConfig {
-        source: WasmSourceSpec {
-            url: Some("https://repo.example.com/mod.wasm".to_string()),
-            fetch: Some(WasmFetchSpec {
-                tls: Some(tls),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::Wasm(config))]);
-    ep
-}
-
-#[test]
-fn test_wasm_tls_ca_ref_cross_ns_grant_missing_reports_ref_not_permitted() {
-    // Cross-namespace CA Secret ref with no ReferenceGrant: the resolver
-    // leaves it out of resolved_ca_certificates, so status must not stay green.
-    let secret = build_secret_typed("other-ns", "wasm-ca", None, &[("ca.crt", b"pem")]);
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::from([("other-ns/wasm-ca".to_string(), secret)]));
-    let ep = wasm_ep_with_fetch_tls("default", vec![ca_ref("Secret", "wasm-ca", Some("other-ns"))], None);
-
-    let errors = wasm_status_errors_for_test(&ep, &ctx);
-    assert_eq!(errors.len(), 1, "got {errors:?}");
-    match &errors[0] {
-        ResolvedRefsError::RefNotPermitted {
-            target_namespace,
-            target_name,
-            ..
-        } => {
-            assert_eq!(target_namespace, "other-ns");
-            assert_eq!(target_name, "wasm-ca");
-        }
-        other => panic!("expected RefNotPermitted, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_wasm_tls_ca_configmap_cross_ns_grant_missing_reports_ref_not_permitted() {
-    // Same gap for a ConfigMap-kind CA ref.
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::new());
-    let ep = wasm_ep_with_fetch_tls(
-        "default",
-        vec![ca_ref("ConfigMap", "wasm-ca-cm", Some("other-ns"))],
-        None,
-    );
-
-    let errors = wasm_status_errors_for_test(&ep, &ctx);
-    assert_eq!(errors.len(), 1, "got {errors:?}");
-    assert!(
-        matches!(&errors[0], ResolvedRefsError::RefNotPermitted { target_name, .. } if target_name == "wasm-ca-cm")
-    );
-}
-
-#[tokio::test]
-async fn wasm_tls_ca_configmap_cross_ns_granted_reports_resolved() {
-    use edgion_resources::resources::{ReferenceGrant, ReferenceGrantFrom, ReferenceGrantSpec, ReferenceGrantTo};
-
-    let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
-    let configmap = ConfigMap {
-        metadata: ObjectMeta {
-            namespace: Some("other-ns".to_string()),
-            name: Some("wasm-ca-cm".to_string()),
-            ..Default::default()
-        },
-        data: Some(BTreeMap::from([("ca.crt".to_string(), "pem".to_string())])),
-        ..Default::default()
-    };
-    runtime
-        .configmap_store
-        .replace_all(HashMap::from([("other-ns/wasm-ca-cm".to_string(), configmap)]));
-    let mut grant = ReferenceGrant::new(
-        "allow-configmap-ca",
-        ReferenceGrantSpec {
-            from: vec![ReferenceGrantFrom {
-                group: "edgion.io".to_string(),
-                kind: "EdgionPlugins".to_string(),
-                namespace: "default".to_string(),
-            }],
-            to: vec![ReferenceGrantTo {
-                group: String::new(),
-                kind: "ConfigMap".to_string(),
-                name: Some("wasm-ca-cm".to_string()),
-            }],
-        },
-    );
-    grant.metadata.namespace = Some("other-ns".to_string());
-    runtime
-        .ref_grant_store
-        .upsert("other-ns/allow-configmap-ca".to_string(), Arc::new(grant));
-
-    let ep = wasm_ep_with_fetch_tls(
-        "default",
-        vec![ca_ref("ConfigMap", "wasm-ca-cm", Some("other-ns"))],
-        None,
-    );
-    let handler = EdgionPluginsHandler::new();
-    let mut parsed = match handler.parse(ep, &ctx).await {
-        ProcessResult::Continue(value) => value,
-        ProcessResult::Skip { reason } => panic!("unexpected skip: {reason}"),
-    };
-    handler.update_status(&mut parsed, &ctx, &[]);
-
-    let resolved = parsed
-        .status
-        .as_ref()
-        .unwrap()
-        .as_local()
-        .expect("native test status")
-        .conditions
-        .iter()
-        .find(|condition| condition.type_ == "ResolvedRefs")
-        .unwrap();
-    assert_eq!(resolved.status, "True", "unexpected status: {resolved:?}");
-    assert_eq!(
-        ctx.secret_ref_manager().get_refs("ConfigMap/other-ns/wasm-ca-cm").len(),
-        1
-    );
-    assert!(ctx.secret_ref_manager().get_refs("other-ns/wasm-ca-cm").is_empty());
-}
-
-#[tokio::test]
-async fn wasm_tls_ca_configmap_missing_reports_configmap_not_found() {
-    let (ctx, _runtime) = make_ctx_with_secrets(HashMap::new());
-    let ep = wasm_ep_with_fetch_tls("default", vec![ca_ref("ConfigMap", "missing-ca", None)], None);
-    let handler = EdgionPluginsHandler::new();
-    let mut parsed = match handler.parse(ep, &ctx).await {
-        ProcessResult::Continue(value) => value,
-        ProcessResult::Skip { reason } => panic!("unexpected skip: {reason}"),
-    };
-    handler.update_status(&mut parsed, &ctx, &[]);
-
-    let resolved = parsed
-        .status
-        .as_ref()
-        .unwrap()
-        .as_local()
-        .expect("native test status")
-        .conditions
-        .iter()
-        .find(|condition| condition.type_ == "ResolvedRefs")
-        .unwrap();
-    assert_eq!(resolved.status, "False");
-    assert_eq!(resolved.reason, "ConfigMapNotFound");
-    assert!(resolved.message.contains("default/missing-ca"));
-}
-
-#[test]
-fn test_wasm_tls_client_cert_cross_ns_grant_missing_reports_ref_not_permitted() {
-    let secret = build_secret_typed("other-ns", "wasm-cc", Some("kubernetes.io/tls"), &[("tls.crt", b"c")]);
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::from([("other-ns/wasm-cc".to_string(), secret)]));
-    let cc = SecretObjectReference {
-        group: None,
-        kind: None,
-        name: "wasm-cc".to_string(),
-        namespace: Some("other-ns".to_string()),
-    };
-    let ep = wasm_ep_with_fetch_tls("default", vec![], Some(cc));
-
-    let errors = wasm_status_errors_for_test(&ep, &ctx);
-    assert_eq!(errors.len(), 1, "got {errors:?}");
-    assert!(matches!(&errors[0], ResolvedRefsError::RefNotPermitted { target_name, .. } if target_name == "wasm-cc"));
-}
-
-#[test]
-fn test_wasm_tls_refs_same_ns_report_no_error() {
-    // Present same-namespace CA and client refs need no ReferenceGrant.
-    let (ctx, _rt) = make_ctx_with_secrets(HashMap::from([
-        (
-            "default/wasm-ca".into(),
-            build_secret("default", "wasm-ca", "ca.crt", "certificate"),
-        ),
-        (
-            "default/wasm-cc".into(),
-            build_secret("default", "wasm-cc", "tls.crt", "certificate"),
-        ),
-    ]));
-    let cc = SecretObjectReference {
-        group: None,
-        kind: None,
-        name: "wasm-cc".to_string(),
-        namespace: None,
-    };
-    let ep = wasm_ep_with_fetch_tls("default", vec![ca_ref("Secret", "wasm-ca", None)], Some(cc));
-
-    assert!(wasm_status_errors_for_test(&ep, &ctx).is_empty());
 }
 
 // ── RegionRoute + clusterRegionRef resolution tests ────────────────────────
@@ -3949,7 +3409,7 @@ async fn cross_ns_request_access_policy_ref_registered_for_grant_revalidation() 
 #[test]
 fn ep_ref_bearing_variants_are_classified() {
     // Exhaustive match: a new ref-bearing variant forces an update here.
-    // Only RegionRoute, IpRestriction, RequestAccessPolicy, and Canary carry
+    // RegionRoute, IpRestriction, RequestAccessPolicy, Canary and Wasm carry
     // EdgionConfigData refs; everything else must map to false.
     fn carries_config_data_ref(p: &EdgionPlugin) -> bool {
         match p {
@@ -3957,6 +3417,7 @@ fn ep_ref_bearing_variants_are_classified() {
             EdgionPlugin::RegionRoute(_)
             | EdgionPlugin::IpRestriction(_)
             | EdgionPlugin::RequestAccessPolicy(_)
+            | EdgionPlugin::Wasm(_)
             | EdgionPlugin::Canary(_) => true,
             EdgionPlugin::RequestHeaderModifier(_)
             | EdgionPlugin::AiProxy(_)
@@ -4007,8 +3468,7 @@ fn ep_ref_bearing_variants_are_classified() {
             | EdgionPlugin::ExtProc(_)
             | EdgionPlugin::Guardrail(_)
             | EdgionPlugin::AiGuard(_)
-            | EdgionPlugin::GeoIpLocation(_)
-            | EdgionPlugin::Wasm(_) => false,
+            | EdgionPlugin::GeoIpLocation(_) => false,
         }
     }
     let _ = carries_config_data_ref; // referenced for exhaustiveness guard
@@ -7101,18 +6561,6 @@ fn readonly_reference_families() -> Vec<EdgionPlugins> {
         ));
     }
     families.push(owning_condition_fixture("requestPlugins", true, reference));
-    families.push(wasm_ep_with_fetch_auth("default", None, "shared", "authorization"));
-    families.push(wasm_ep_with_oci("default", None, "shared"));
-    families.push(wasm_ep_with_fetch_tls(
-        "default",
-        vec![ca_ref("ConfigMap", "shared", None)],
-        Some(SecretObjectReference {
-            name: "shared".into(),
-            group: None,
-            kind: None,
-            namespace: None,
-        }),
-    ));
     families.push(descriptor_owner("requestPlugins", true, "shared", "test.pb"));
     families
 }
@@ -8432,7 +7880,7 @@ fn wasm_callout_rejection_status_does_not_disclose_authored_origin() {
         let mut resource: EdgionPlugins = serde_json::from_value(serde_json::json!({
             "metadata": {"name": "wasm-redaction", "namespace": "default", "generation": 1},
             "spec": {"requestPlugins": [{"type": "Wasm", "config": {
-                "source": {"file": "./demo.wasm"}, "calloutAllowlist": [raw]
+                "artifactRefs": [{"name":"demo"}], "calloutAllowlist": [raw]
             }}]}
         }))
         .unwrap();
@@ -8744,14 +8192,307 @@ async fn oidc_secret_status_checks_only_used_secrets() {
 }
 
 #[tokio::test]
+async fn wasm_artifact_pull_requires_usable_material_and_rechecks_permission() {
+    use serde_json::json;
+    let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
+    let handler = super::super::edgion_config_data::EdgionConfigDataHandler::default();
+    let mut resource: EdgionConfigData = serde_json::from_value(json!({
+        "metadata":{"namespace":"apps","name":"image"},
+        "spec":{"data":{"type":"WasmArtifact","config":{"source":{"oci":{
+            "image":"registry.example.com/wasm/mod:v1",
+            "pullSecretRef":{"namespace":"repo","name":"pull"},
+            "resolvedPullSecret":"forged"
+        }}}}}
+    }))
+    .unwrap();
+    assert!(resource.validate_pre_parse().is_empty());
+    let docker = "kubernetes.io/dockerconfigjson";
+    let key = ".dockerconfigjson";
+    let valid = br#"{"auths":{"registry.example.com":{"username":"test","password":"fake"},"other.example.com":{"username":"other","password":"unrelated"}}}"#.as_slice();
+    for (kind, field, bytes, allowed, enabled, ready) in [
+        ("Opaque", key, b"{}".as_slice(), true, true, false),
+        (docker, "other", b"{}", true, true, false),
+        (docker, key, b" ", true, true, false),
+        (docker, key, b"\xff", true, true, false),
+        (docker, key, b"{}", true, true, false),
+        (
+            docker,
+            key,
+            br#"{"auths":{"other.io":{"auth":"dTpw"}}}"#,
+            true,
+            true,
+            false,
+        ),
+        (docker, key, valid, true, true, true),
+        (docker, key, valid, false, true, false),
+        (docker, key, valid, true, true, true),
+        (docker, key, valid, true, false, false),
+    ] {
+        resource.spec.enable = enabled;
+        let secret = build_secret_typed("repo", "pull", Some(kind), &[(field, bytes)]);
+        runtime
+            .secret_store
+            .replace_all(HashMap::from([("repo/pull".into(), secret)]));
+        if allowed {
+            let grant = serde_json::from_value(json!({"metadata":{"name":"allow","namespace":"repo"},
+                "spec":{"from":[{"group":"edgion.io","kind":"EdgionConfigData","namespace":"apps"}],"to":[{"group":"","kind":"Secret","name":"pull"}]}})).unwrap();
+            runtime.ref_grant_store.upsert("repo/allow".into(), Arc::new(grant));
+        } else {
+            runtime.ref_grant_store.remove("repo/allow");
+        }
+        let dependencies = || {
+            runtime
+                .secret_ref_manager
+                .get_dependencies("EdgionConfigData/apps/image")
+        };
+        let before = dependencies();
+        handler.update_status(&mut resource, &ctx, &[]);
+        assert_eq!(before, dependencies());
+        let condition = resource
+            .status
+            .as_ref()
+            .unwrap()
+            .conditions
+            .iter()
+            .find(|c| c.type_ == "ResolvedRefs")
+            .unwrap();
+        assert_eq!(condition.status == "True", ready || !enabled, "{condition:?}");
+        if !allowed {
+            assert_eq!(condition.reason, "RefNotPermitted");
+        }
+        let ProcessResult::Continue(cooked) = handler.parse(resource, &ctx).await else {
+            panic!()
+        };
+        let ConfigEntry::WasmArtifact(a) = &cooked.spec.data else {
+            panic!()
+        };
+        let material = a.source.oci.as_ref().unwrap().resolved_pull_secret.as_deref();
+        assert_eq!(material.is_some(), ready);
+        if let Some(material) = material {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(material).unwrap(),
+                json!({"auths":{"registry.example.com":{"username":"test","password":"fake"}}})
+            );
+        }
+        assert_eq!(dependencies().is_empty(), !enabled);
+        assert_eq!(
+            runtime
+                .cross_ns_ref_mgr
+                .get_dependencies("EdgionConfigData/apps/image")
+                .is_empty(),
+            !enabled
+        );
+        resource = cooked;
+    }
+}
+
+#[tokio::test]
+async fn wasm_artifact_status_rechecks_each_tls_key_without_writing_dependencies() {
+    use serde_json::json;
+    let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
+    let handler = super::super::edgion_config_data::EdgionConfigDataHandler::default();
+    let mut resource: EdgionConfigData = serde_json::from_value(json!({
+        "metadata":{"namespace":"apps","name":"module"},
+        "spec":{"data":{"type":"WasmArtifact","config":{"sha256":"a".repeat(64),"source":{
+            "url":"https://example.com/module","fetch":{"tls":{"enabled":true,
+                "validation":{"caCertificateRefs":[{"kind":"Secret","name":"ca"},{"kind":"ConfigMap","name":"ca"}]},
+                "clientCertificateRef":{"name":"client"}
+            }}
+        }}}}
+    }))
+    .unwrap();
+    assert!(resource.validate_pre_parse().is_empty());
+    for (object, key) in [
+        ("ca", "ca.crt"),
+        ("configmap", "ca.crt"),
+        ("client", "tls.crt"),
+        ("client", "tls.key"),
+    ] {
+        for repaired in [false, true] {
+            let mut ca = build_secret("apps", "ca", "ca.crt", "pem");
+            let mut client = build_secret_typed(
+                "apps",
+                "client",
+                Some("kubernetes.io/tls"),
+                &[("tls.crt", b"pem"), ("tls.key", b"key")],
+            );
+            let mut pem = "pem";
+            if !repaired {
+                match object {
+                    "ca" => {
+                        ca.data.as_mut().unwrap().remove(key);
+                    }
+                    "client" => {
+                        client.data.as_mut().unwrap().remove(key);
+                    }
+                    _ => pem = "  ",
+                }
+            }
+            runtime
+                .secret_store
+                .replace_all(HashMap::from([("apps/ca".into(), ca), ("apps/client".into(), client)]));
+            runtime.configmap_store.replace_all(HashMap::from([(
+                "apps/ca".into(),
+                ConfigMap {
+                    metadata: ObjectMeta {
+                        namespace: Some("apps".into()),
+                        name: Some("ca".into()),
+                        ..Default::default()
+                    },
+                    data: Some(BTreeMap::from([("ca.crt".into(), pem.into())])),
+                    ..Default::default()
+                },
+            )]));
+            handler.update_status(&mut resource, &ctx, &[]);
+            let condition = resource
+                .status
+                .as_ref()
+                .unwrap()
+                .conditions
+                .iter()
+                .find(|c| c.type_ == "ResolvedRefs")
+                .unwrap();
+            assert_eq!(condition.status == "True", repaired, "{object} {key}: {condition:?}");
+            if !repaired {
+                assert!(condition.message.contains(key), "{condition:?}");
+            }
+            assert!(runtime
+                .secret_ref_manager
+                .get_dependencies("EdgionConfigData/apps/module")
+                .is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn wasm_artifact_tls_and_auth_use_independent_current_owner_fields() {
+    use serde_json::json;
+    let (ctx, runtime) = make_ctx_with_secrets(HashMap::from([
+        (
+            "apps/auth".into(),
+            build_secret("apps", "auth", "authorization", "Bearer token"),
+        ),
+        ("repo/ca".into(), build_secret("repo", "ca", "ca.crt", "pem")),
+        (
+            "repo/client".into(),
+            build_secret_typed(
+                "repo",
+                "client",
+                Some("kubernetes.io/tls"),
+                &[("tls.crt", b"pem"), ("tls.key", b"key")],
+            ),
+        ),
+    ]));
+    runtime.configmap_store.replace_all(HashMap::from([(
+        "repo/ca".into(),
+        ConfigMap {
+            metadata: ObjectMeta {
+                namespace: Some("repo".into()),
+                name: Some("ca".into()),
+                ..Default::default()
+            },
+            data: Some(BTreeMap::from([("ca.crt".to_string(), "pem".to_string())])),
+            ..Default::default()
+        },
+    )]));
+    let handler = super::super::edgion_config_data::EdgionConfigDataHandler::default();
+    let mut resource: EdgionConfigData = serde_json::from_value(json!({
+        "metadata":{"namespace":"apps","name":"module"},
+        "spec":{"data":{"type":"WasmArtifact","config":{"sha256":"a".repeat(64),"source":{
+            "url":"https://example.com/module","fetch":{"authHeaderSecretRef":{"name":"auth"},
+            "tls":{"enabled":true,"validation":{"caCertificateRefs":[
+                {"kind":"ConfigMap","namespace":"repo","name":"ca"},
+                {"kind":"Secret","namespace":"repo","name":"ca"}
+            ]},"clientCertificateRef":{"name":"client","namespace":"repo"}}}
+        }}}}
+    }))
+    .unwrap();
+    assert!(resource.validate_pre_parse().is_empty());
+    for (secrets, maps, tls_enabled) in [
+        (false, false, true),
+        (true, false, true),
+        (true, true, true),
+        (false, true, true),
+        (true, true, false),
+    ] {
+        let mut grants = Vec::new();
+        if secrets {
+            grants.push(json!({"group":"","kind":"Secret"}));
+        }
+        if maps {
+            grants.push(json!({"group":"","kind":"ConfigMap"}));
+        }
+        if grants.is_empty() {
+            runtime.ref_grant_store.remove("repo/allow");
+        } else {
+            let grant = serde_json::from_value(json!({"metadata":{"name":"allow","namespace":"repo"},
+                "spec":{"from":[{"group":"edgion.io","kind":"EdgionConfigData","namespace":"apps"}],"to":grants}}))
+            .unwrap();
+            runtime.ref_grant_store.upsert("repo/allow".into(), Arc::new(grant));
+        }
+        let ConfigEntry::WasmArtifact(a) = &mut resource.spec.data else {
+            panic!()
+        };
+        a.source.fetch.as_mut().unwrap().tls.as_mut().unwrap().enabled = tls_enabled;
+        let ProcessResult::Continue(mut cooked) = handler.parse(resource, &ctx).await else {
+            panic!()
+        };
+        handler.update_status(&mut cooked, &ctx, &[]);
+        let condition = cooked
+            .status
+            .as_ref()
+            .unwrap()
+            .conditions
+            .iter()
+            .find(|c| c.type_ == "ResolvedRefs")
+            .unwrap();
+        assert_eq!(
+            condition.status == "True",
+            !tls_enabled || secrets && maps,
+            "{condition:?}"
+        );
+        let ConfigEntry::WasmArtifact(a) = &cooked.spec.data else {
+            panic!()
+        };
+        let fetch = a.source.fetch.as_ref().unwrap();
+        assert_eq!(fetch.resolved_auth_header.as_deref(), Some("Bearer token"));
+        let tls = fetch.tls.as_ref().unwrap();
+        assert_eq!(tls.resolved_client_certificate.is_some(), secrets && tls_enabled);
+        assert_eq!(
+            tls.resolved_ca_certificates.as_ref().map_or(0, Vec::len),
+            if tls_enabled {
+                usize::from(secrets) + usize::from(maps)
+            } else {
+                0
+            }
+        );
+        for key in ["ConfigMap/repo/ca", "repo/ca", "repo/client"] {
+            assert_eq!(
+                !runtime.secret_ref_manager.get_refs(key).is_empty(),
+                tls_enabled,
+                "{key}"
+            );
+        }
+        resource = cooked;
+    }
+    runtime.secret_store.replace_all(HashMap::new());
+    handler.update_status(&mut resource, &ctx, &[]);
+    assert!(resource
+        .status
+        .unwrap()
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "ResolvedRefs" && c.status == "False"));
+}
+
+#[tokio::test]
 async fn wasm_artifact_url_secret_rebinds_without_fetch_and_clears_imported_material() {
     use serde_json::json;
     let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
     let handler = super::super::edgion_config_data::EdgionConfigDataHandler::default();
     let mut resource: edgion_resources::EdgionConfigData = serde_json::from_value(json!({
         "metadata":{"namespace":"repo","name":"module"},
-        "spec":{"data":{"type":"WasmArtifact","config":{"urlSecretRef":{"name":"link","key":"signed"},
-            "sha256":"a".repeat(64),"resolvedUrl":"https://forged.invalid"}}}
+        "spec":{"data":{"type":"WasmArtifact","config":{"source":{"urlSecretRef":{"name":"link","key":"signed"},"resolvedUrl":"https://forged.invalid"},"sha256":"a".repeat(64)}}}
     }))
     .unwrap();
     for value in [
@@ -8772,7 +8513,10 @@ async fn wasm_artifact_url_secret_rebinds_without_fetch_and_clears_imported_mate
         let ConfigEntry::WasmArtifact(a) = &cooked.spec.data else {
             panic!()
         };
-        assert_eq!(a.resolved_url.as_deref(), value.filter(|s| s.starts_with("https:")));
+        assert_eq!(
+            a.source.resolved_url.as_deref(),
+            value.filter(|s| s.starts_with("https:"))
+        );
         assert_eq!(
             runtime
                 .secret_ref_manager
@@ -8793,8 +8537,7 @@ async fn wasm_artifact_url_requires_a_grant_from_the_config_data_owner() {
     let handler = super::super::edgion_config_data::EdgionConfigDataHandler::default();
     let mut resource: EdgionConfigData = serde_json::from_value(json!({
         "metadata":{"namespace":"apps","name":"module"},
-        "spec":{"data":{"type":"WasmArtifact","config":{"urlSecretRef":{"namespace":"repo","name":"link","key":"url"},
-            "sha256":"a".repeat(64)}}}
+        "spec":{"data":{"type":"WasmArtifact","config":{"source":{"urlSecretRef":{"namespace":"repo","name":"link","key":"url"}},"sha256":"a".repeat(64)}}}
     }))
     .unwrap();
     for from in ["EdgionPlugins", "EdgionConfigData", "EdgionPlugins"] {
@@ -8807,7 +8550,7 @@ async fn wasm_artifact_url_requires_a_grant_from_the_config_data_owner() {
         let ConfigEntry::WasmArtifact(a) = &cooked.spec.data else {
             panic!()
         };
-        assert_eq!(a.resolved_url.is_some(), from == "EdgionConfigData");
+        assert_eq!(a.source.resolved_url.is_some(), from == "EdgionConfigData");
         assert_eq!(
             runtime
                 .cross_ns_ref_mgr
@@ -8828,8 +8571,8 @@ async fn wasm_artifact_credentials_and_read_proof_have_distinct_owners() {
     )]));
     let resource: EdgionConfigData = serde_json::from_value(json!({
         "metadata":{"namespace":"repo","name":"a"},
-        "spec":{"data":{"type":"WasmArtifact","config":{"url":"https://host/module","sha256":"a".repeat(64),
-            "fetch":{"authHeaderSecretRef":{"name":"token"},"resolvedAuthHeader":"forged"}}}}
+        "spec":{"data":{"type":"WasmArtifact","config":{"sha256":"a".repeat(64),"source":{"url":"https://host/module",
+            "fetch":{"authHeaderSecretRef":{"name":"token"},"resolvedAuthHeader":"forged"}}}}}
     }))
     .unwrap();
     let handler = super::super::edgion_config_data::EdgionConfigDataHandler::default();
@@ -8837,7 +8580,7 @@ async fn wasm_artifact_credentials_and_read_proof_have_distinct_owners() {
         panic!()
     };
     assert_eq!(
-        serde_json::to_value(&cooked).unwrap()["spec"]["data"]["config"]["fetch"]["resolvedAuthHeader"],
+        serde_json::to_value(&cooked).unwrap()["spec"]["data"]["config"]["source"]["fetch"]["resolvedAuthHeader"],
         "Bearer actual"
     );
     assert_eq!(

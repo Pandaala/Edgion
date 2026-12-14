@@ -28,6 +28,15 @@ fn parse_localhost_and_bare_repo() {
 fn parse_rejects_missing_registry_and_bad_digest() {
     assert!(OciImageRef::parse("just-a-repo:tag").is_err());
     assert!(OciImageRef::parse("repo-only").is_err());
+    for image in [
+        "r.io?token=value/demo",
+        "r.io:bogus/demo",
+        "r.io//demo",
+        "r.io/a/../demo",
+        "r.io/./demo",
+    ] {
+        assert!(OciImageRef::parse(image).is_err());
+    }
     assert!(OciImageRef::parse("reg.io/repo@sha256:short").is_err());
     assert!(OciImageRef::parse("reg.io/repo@md5:abcd").is_err());
     assert!(OciImageRef::parse("reg.io/UPPER/repo:1").is_err());

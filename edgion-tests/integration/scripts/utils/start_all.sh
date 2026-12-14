@@ -377,7 +377,8 @@ main() {
     
     # : Workdirectory
     log_section "Workdirectory"
-    mkdir -p "$LOG_DIR" "$PID_DIR" "$CONFIG_DIR"
+    mkdir -p "$LOG_DIR" "$PID_DIR" "$CONFIG_DIR" "$WORK_DIR/wasm"
+    cp "${PROJECT_ROOT}/edgion-tests/wasm/artifacts/header_demo.wasm" "$WORK_DIR/wasm/"
     log_success "Workdirectorycompleted: $WORK_DIR"
     
     # :  CRD schemas 

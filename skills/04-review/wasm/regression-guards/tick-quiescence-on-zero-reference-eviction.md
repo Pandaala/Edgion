@@ -8,40 +8,7 @@ knowledge_type: regression-guards
 
 ## Conclusion and scope
 
-The configured plugin owns a non-Clone `WasmRuntime` and its `PluginTaskOwner`.
-Background preload/refresh tasks may retain shared runtime state, and a tick may
-retain a module entry for one round, but neither owns the plugin/runtime owner.
-The last common plugin Arc therefore triggers destruction even while background
-work is awaiting a response.
-
-Destruction closes the task scope, aborts preload/refresh, disables and aborts the
-published tick, and releases publication. Task creation and publication use the
-same short active-scope gate as closure: work completing after closure cannot
-publish or start a new tick. No gate is held across an await. Fixed task slots
-bound retained task handles rather than accumulating a history of completed tasks.
-
-Tick startup rechecks enablement while holding its task mutex; shutdown disables
-it and takes its handle under that same mutex. An old request can keep using its
-entry, but acquiring another VM cannot restart the disabled background task.
-Successful OCI refresh stops the old tick and publishes the replacement while the
-owner is active. Failed refresh retains the last successful entry.
-
-## Cancellation and limits
-
-Shutdown requests synchronous abort; it does not wait in Drop. Abort lands at a
-host await point; a synchronous guest call remains bounded by the engine epoch
-deadline. Brief overlap between retiring and replacement generations is permitted
-by the approved design. There is no rollback or zero-overlap handoff promise.
-
-A tick lease is poisoned during callout resolution and restored only after a
-clean round. Cancelling a pending callout therefore discards the VM rather than
-pooling partial guest state. An aborted response is not delivered to the guest.
-Ordinary request leases retain their own entry until they finish.
-
-The ownership decision is recorded in
-[plugin runtime isolation](wasm-module-cache-key-runtime-config.md).
-It does not add new observability, alter request authorization, or weaken outbound
-call caps and egress checks.
+A WasmArtifact slot owns acquisition and registry polling. Each private guest generation owns tick work and its callout grant. Close publication and cancel work for the retired owner, including late completions after a replacement. Keep live requests pinned through cleanup. Test removal of the final plugin while an artifact is still warm, slot withdrawal while requests drain, and repeated OCI refresh with no duplicate timer.
 
 ## Historical correction
 

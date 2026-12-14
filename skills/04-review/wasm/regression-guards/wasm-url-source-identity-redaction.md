@@ -10,11 +10,11 @@ knowledge_type: regression-guards
 
 For an EdgionConfigData WasmArtifact, the Controller source API returns the
 authored document. Typed redaction cannot mask a signature in that document
-or a last-applied annotation. Keep public addresses in `url`. Use the mutually
-exclusive `urlSecretRef` for private HTTPS URLs. The Controller binds the
+or a last-applied annotation. Keep public addresses in `source.url`. Use the mutually
+exclusive `source.urlSecretRef` for private HTTPS URLs. The Controller binds the
 selected key with ArtifactFields under the artifact owner and clears imported
 material before resolution. Only trusted conf_sync carries the internal
-`resolvedUrl` field. Follow the [schema and transport rules](../../../01-architecture/05-resources/00-schema-transport-contract.md).
+`source.resolvedUrl` field. Follow the [schema and transport rules](../../../01-architecture/05-resources/00-schema-transport-contract.md).
 The Gateway validates the result, fingerprints the effective URL for rotation,
 and uses a fixed `url:secret` metric label to hide even the Secret's origin.
 Withdrawal must invalidate a previously ready slot. Recheck source GET, both
@@ -32,8 +32,7 @@ Gateway URL-fetch errors retain only fixed failure categories, safe HTTP status,
 and the existing byte cap. They never render the configured URL or a reqwest
 error that may carry it. This applies to negative-cache state and cold-path logs
 because both consume the same returned error. The real URL remains unchanged in
-the plugin configuration and fetch request. Runtime ownership is per configured
-plugin instance, with no global URL-keyed module cache.
+the artifact configuration and fetch request. Verified code may be shared by authorized consumers of one artifact.
 
 ## Rationale and evidence
 

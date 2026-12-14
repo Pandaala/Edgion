@@ -53,7 +53,7 @@ fn bind_artifacts(ep: &mut EdgionPlugins, owner: &ResourceRef, ctx: &HandlerCont
             let EdgionPlugin::Wasm(cfg) = entry.config() else {
                 continue;
             };
-            if !entry.is_enabled() || cfg.artifact_refs.is_none() {
+            if !entry.is_enabled() {
                 continue;
             }
             let Ok(keys) = cfg.artifact_keys(source.namespace.as_deref().unwrap_or("default")) else {
@@ -96,12 +96,20 @@ fn bind_artifacts(ep: &mut EdgionPlugins, owner: &ResourceRef, ctx: &HandlerCont
             });
         }
     }
-    if let Some(entries) = ep.spec.request_plugins.as_mut() {
-        for entry in entries.iter_mut() {
-            if let EdgionPlugin::Wasm(cfg) = &mut entry.plugin {
-                cfg.artifact_proof = None;
+    macro_rules! clear_proofs {
+        ($entries:expr) => {
+            for entry in $entries.iter_mut().flatten() {
+                if let EdgionPlugin::Wasm(cfg) = &mut entry.plugin {
+                    cfg.artifact_proof = None;
+                }
             }
-        }
+        };
+    }
+    clear_proofs!(ep.spec.request_plugins);
+    clear_proofs!(ep.spec.upstream_response_filter_plugins);
+    clear_proofs!(ep.spec.upstream_response_body_filter_plugins);
+    clear_proofs!(ep.spec.upstream_response_plugins);
+    if let Some(entries) = ep.spec.request_plugins.as_mut() {
         for proof in proofs {
             if let EdgionPlugin::Wasm(cfg) = &mut entries[proof.index].plugin {
                 cfg.artifact_proof = Some(proof);
@@ -330,7 +338,6 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         cred::resolve_ldap_auth(&mut ep, &credential_references, &resource_ref, ctx);
         cred::resolve_csrf(&mut ep, &credential_references, &resource_ref, ctx);
         cred::resolve_managed_http(&mut ep, &credential_references, &resource_ref, ctx);
-        cred::resolve_wasm(&mut ep, &credential_references, &resource_ref, ctx);
 
         // Clear existing EdgionConfigData refs for this EP, then re-register from scratch.
         Self::clear_config_data_refs(&ep, ctx);
@@ -512,7 +519,6 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
             &resource_ref,
             ctx,
         ));
-        resolved_errors.extend(cred::wasm_status_errors(ep, &resource_ref, ctx));
         for (index, entry) in ep.spec.request_plugins.iter().flatten().enumerate() {
             if !entry.is_enabled() {
                 continue;

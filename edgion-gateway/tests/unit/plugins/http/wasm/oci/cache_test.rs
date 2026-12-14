@@ -21,41 +21,42 @@ fn put(cache: &Arc<OciMemoryCache>, letter: char, bytes: Vec<u8>) -> ArtifactByt
 }
 
 #[test]
-fn failed_artifact_binding_preserves_last_owner_cleanup() {
+fn oci_slot_rejection_and_retirement_preserve_last_owner_cleanup() {
     crate::test_subprocess::assert_in_subprocess(
         "plugins::http::wasm::oci::cache::tests",
-        "failed_artifact_binding_preserves_last_owner_cleanup",
+        "oci_slot_rejection_and_retirement_preserve_last_owner_cleanup",
         "EDGION_WASM_FAILED_BIND_CHILD",
         "isolated",
         || {
-            use crate::plugins::http::wasm::vm_manager::{global_vm_manager, CalloutGrant};
-            use edgion_common::link_sys_core::outbound_tls::outbound_global_default;
-            use edgion_resources::refs::plugin_fields::PreparedPluginReferences;
-
+            use crate::plugins::http::wasm::vm_manager::artifacts::Slot;
             let cache = cache(64, 2);
+            cache.unregister_owner();
             assert!(CACHE.set(cache.clone()).is_ok());
+            let source = |oci: serde_json::Value| {
+                serde_json::from_value(serde_json::json!({
+                    "metadata":{"name":"module","namespace":"apps"},
+                    "spec":{"data":{"type":"WasmArtifact","config":{"source":{"oci":oci}}}}
+                }))
+                .unwrap()
+            };
+            let valid = source(serde_json::json!({"image":"private.test/mod:v1"}));
+            let slot = Slot::reconcile(&valid, None).unwrap();
             let pending = cache.access();
             drop(put(&cache, 'a', vec![1]));
+            let unresolved =
+                source(serde_json::json!({"image":"private.test/mod:v1","pullSecretRef":{"name":"missing"}}));
+            assert!(Slot::reconcile(&unresolved, Some(&slot)).is_none());
             assert_eq!(cache.stats().entries, 1);
-            let owner = serde_json::from_value(serde_json::json!({
-                "metadata":{"name":"consumer","namespace":"apps"},
-                "spec":{"requestPlugins":[{"type":"Wasm","config":{
-                    "artifactRefs":[{"name":"a"},{"namespace":"apps","name":"a"}]
-                }}]}
-            }))
-            .unwrap();
-            let prepared = PreparedPluginReferences::from_plugins(&owner);
-            let bound = prepared.bind(&owner).unwrap();
-            let entry = bound.request_entries().next().unwrap();
-            assert!(global_vm_manager()
-                .new_runtime(&entry, &outbound_global_default(), CalloutGrant::none())
-                .is_err());
-            cache.unregister_owner();
+            slot.cancel();
             assert_eq!(cache.stats().entries, 0);
-            cache.register_owner();
+            let next = Slot::reconcile(&valid, None).unwrap();
+            drop(slot);
             drop(pending.store_verified(CacheKind::Blob, &digest('b'), vec![2]));
             assert_eq!(cache.stats().entries, 0);
-            cache.unregister_owner();
+            drop(put(&cache, 'c', vec![3]));
+            assert_eq!(cache.stats().entries, 1);
+            drop(next);
+            assert_eq!(cache.stats().entries, 0);
         },
     );
 }
@@ -184,7 +185,7 @@ fn touch_extends_idle_ttl_and_sweep_preserves_lru() {
     let cache = cache(64, 4);
     drop(put(&cache, 'a', vec![1; 8]));
     drop(put(&cache, 'b', vec![2; 8]));
-    let key = CacheKind::Blob.key(&digest('a')).unwrap();
+    let key = (CacheKind::Blob.key(&digest('a')).unwrap(), [0; 32]);
     {
         let _policy = cache.policy.lock();
         let mut entry = cache.entries.get(&key).unwrap();
@@ -211,7 +212,7 @@ fn touch_extends_idle_ttl_and_sweep_preserves_lru() {
 async fn maintenance_physically_releases_idle_entries_without_lookups_and_drops() {
     let cache = cache(64, 4);
     drop(put(&cache, 'a', vec![1; 8]));
-    let key = CacheKind::Blob.key(&digest('a')).unwrap();
+    let key = (CacheKind::Blob.key(&digest('a')).unwrap(), [0; 32]);
     {
         let _policy = cache.policy.lock();
         let mut entry = cache.entries.get(&key).unwrap();
@@ -253,4 +254,54 @@ async fn cancelled_claim_owner_and_waiter_release_bounded_coordination() {
         .unwrap();
     assert!(claim.is_some());
     assert_eq!(cache.claims.len(), CLAIM_STRIPES);
+}
+
+#[tokio::test]
+async fn private_registry_cache_is_scoped_without_disclosing_credentials() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "plugins::http::wasm::oci::cache::tests",
+        "private_registry_cache_is_scoped_without_disclosing_credentials",
+        "EDGION_WASM_PRIVATE_CACHE_CHILD",
+        "isolated",
+        || async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let cache = cache(64, 8);
+            assert!(CACHE.set(cache.clone()).is_ok());
+            let session = |registry: &str, repo: &str, credentials: Option<(&str, &str)>| {
+                use super::super::{OciImageRef, RegistrySession, WasmOciSpec};
+                let mut spec = WasmOciSpec {
+                    image: format!("{registry}/{repo}:v1"),
+                    ..Default::default()
+                };
+                if let Some((user, password)) = credentials {
+                    spec.pull_secret_ref = Some(serde_json::from_value(serde_json::json!({"name":"docker"})).unwrap());
+                    spec.resolved_pull_secret = Some(
+                        serde_json::json!({"auths":{(registry):{"username":user,"password":password}}}).to_string(),
+                    );
+                }
+                let image = OciImageRef::parse(&spec.image).unwrap();
+                RegistrySession::new(&image, &spec).unwrap().cache
+            };
+            let auth = Some(("alice", "private-token"));
+            let source = session("r.test", "a", auth);
+            let sum = digest('a');
+            for kind in [CacheKind::Manifest, CacheKind::Blob] {
+                drop(source.store_verified(kind, &sum, vec![1]));
+                assert!(session("r.test", "a", auth).load(kind, &sum).is_some());
+                for denied in [
+                    session("r.test", "a", None),
+                    session("r.test", "a", Some(("alice", "another-token"))),
+                    session("r.test", "a", Some(("bob", "private-token"))),
+                    session("r.test", "b", auth),
+                    session("other.test", "a", auth),
+                ] {
+                    assert!(denied.load(kind, &sum).is_none());
+                }
+            }
+            let mut keys = cache.stats().keys;
+            keys.sort();
+            assert_eq!(keys, [format!("blob:{sum}"), format!("manifest:{sum}")]);
+        },
+    )
+    .await;
 }

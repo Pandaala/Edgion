@@ -7,8 +7,20 @@ pub(super) fn artifact_source_errors(data: &edgion_resources::EdgionConfigData) 
     let edgion_resources::ConfigEntry::WasmArtifact(artifact) = &data.spec.data else {
         return Vec::new();
     };
-    if artifact.resolved_url.is_some() {
-        return vec!["resolvedUrl is reserved for the Controller".into()];
+    let source = &artifact.source;
+    if source.resolved_url.is_some()
+        || source
+            .oci
+            .as_ref()
+            .is_some_and(|oci| oci.resolved_pull_secret.is_some())
+        || source.fetch.as_ref().is_some_and(|fetch| {
+            fetch.resolved_auth_header.is_some()
+                || fetch.tls.as_ref().is_some_and(|tls| {
+                    tls.resolved_client_certificate.is_some() || tls.resolved_ca_certificates.is_some()
+                })
+        })
+    {
+        return vec!["Resolved artifact material is reserved for the Controller".into()];
     }
     data.validate_pre_parse()
 }

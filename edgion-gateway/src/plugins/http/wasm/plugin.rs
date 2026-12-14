@@ -16,17 +16,13 @@ use super::callout::resolve_callouts_on;
 use super::host_abi::{
     HeaderOp, LocalResponse, StagedRequestBody, WasmPhase, MAP_HTTP_REQUEST_HEADERS, MAP_HTTP_RESPONSE_HEADERS,
 };
-use super::vm_manager::{global_vm_manager, CalloutGrant, ModuleEntry, VmLease, WasmRuntime};
+use super::vm_manager::{artifacts::Deployment, CalloutGrant, ModuleEntry, VmLease};
 use crate::observe::metrics::registry::record_wasm_fail_mode;
 use crate::plugins::runtime::log::la;
 use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, PluginSessionHeaderExt, RequestFilter};
 use crate::request_body::BodyReadError;
 use edgion_resources::filters::PluginRunningResult;
 
-use edgion_common::link_sys_core::outbound_tls::{
-    validate_active_tls_inheritance, validate_local_tls_selection, GlobalOutboundTlsSnapshot,
-    ValidatedLocalTlsSelection,
-};
 use edgion_resources::resources::refs::plugin_fields::BoundPluginEntry;
 use edgion_resources::{EdgionErrorCode, EdgionPlugin};
 
@@ -37,76 +33,45 @@ pub struct WasmPlugin {
     name: String,
     /// Mutable Wasm state belongs to this plugin instance. The common plugin
     /// runtime keeps this owner alive while requests still use the plugin.
-    pub(super) runtime: WasmRuntime,
-    /// Bounded-cardinality source descriptor for metrics.
-    pub(super) metrics_label: String,
+    pub(super) runtime: Arc<Deployment>,
     /// Normalized callout allowlist origins, shared into each phase's
     /// `HostState` via `arm_dispatch`. Empty = callouts disabled.
     callout_allowlist: Arc<[String]>,
 }
 
 impl WasmPlugin {
+    pub(super) const UNSELECTED_LABEL: &'static str = "artifact";
+
     pub(crate) fn create_attached(
-        deployments: &mut Vec<Arc<super::vm_manager::artifacts::Deployment>>,
+        deployments: &mut Vec<Arc<Deployment>>,
         entry: &BoundPluginEntry<'_>,
-        defaults: &GlobalOutboundTlsSnapshot,
     ) -> Option<(
         Box<dyn RequestFilter>,
         Box<dyn crate::plugins::runtime::UpstreamResponse>,
     )> {
-        let plugin = Arc::new(Self::build(entry, defaults).ok()?);
-        deployments.extend(plugin.runtime.deployment.iter().cloned());
+        let plugin = Arc::new(Self::build(entry).ok()?);
+        deployments.push(plugin.runtime.clone());
         Some((Box::new(plugin.clone()), Box::new(plugin)))
     }
-    pub(crate) fn validate_tls_entry<'a>(
-        entry: &'a BoundPluginEntry<'_>,
-        defaults: &GlobalOutboundTlsSnapshot,
-    ) -> Result<Option<ValidatedLocalTlsSelection<'a>>, String> {
-        let error = || "wasm TLS configuration is invalid".to_string();
+    fn build(entry: &BoundPluginEntry<'_>) -> Result<Self, String> {
         let EdgionPlugin::Wasm(config) = entry.config() else {
-            return Err(error());
-        };
-        entry.owner_namespace().map_err(|_| error())?;
-        if config.source.url.is_none() {
-            return Ok(None);
-        }
-        let selection = entry.outbound_tls_selection().map_err(|_| error())?;
-        let proof = validate_local_tls_selection(selection).map_err(|_| error())?;
-        validate_active_tls_inheritance(&proof, defaults).map_err(|_| error())?;
-        Ok(Some(proof))
-    }
-
-    fn build(entry: &BoundPluginEntry<'_>, defaults: &GlobalOutboundTlsSnapshot) -> Result<Self, String> {
-        Self::validate_tls_entry(entry, defaults)?;
-        let EdgionPlugin::Wasm(config) = entry.config() else {
-            return Err("wasm TLS configuration is invalid".to_string());
+            return Err("wasm configuration is invalid".to_string());
         };
         config
             .validate()
             .map_err(|_| "wasm configuration is invalid".to_string())?;
-        // Admission validation already rejects malformed entries; a residual
-        // bad entry here (e.g. a file-mode gateway without the controller
-        // validation) is dropped with a WARN rather than failing the plugin.
         let mut callout_allowlist: Vec<String> = config
             .callout_allowlist
             .iter()
-            .filter_map(
-                |raw| match edgion_resources::plugin_configs::normalize_callout_origin(raw) {
-                    Ok(o) => Some(o),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "wasm calloutAllowlist entry dropped");
-                        None
-                    }
-                },
-            )
-            .collect();
+            .map(|raw| edgion_resources::plugin_configs::normalize_callout_origin(raw))
+            .collect::<Result<_, _>>()?;
         // Keep the normalized authorization set stable and duplicate-free.
         callout_allowlist.sort();
         callout_allowlist.dedup();
         let callout_allowlist: Arc<[String]> = Arc::from(callout_allowlist);
-        let runtime = global_vm_manager().new_runtime(
+        let runtime = Deployment::new(
             entry,
-            defaults,
+            config,
             CalloutGrant {
                 allowlist: callout_allowlist.clone(),
                 timeout_ms: config.callout_timeout_ms,
@@ -116,22 +81,17 @@ impl WasmPlugin {
             identity: Arc::new(()),
             name: PLUGIN_NAME.to_string(),
             runtime,
-            metrics_label: config.source.metrics_label(),
             callout_allowlist,
         };
-        // Warm this runtime so the first request does not pay compile
-        // latency (best-effort; lazy load covers the miss).
-        plugin.runtime.spawn_preload();
         Ok(plugin)
     }
 
     pub(crate) fn create_request(
-        deployments: &mut Vec<Arc<super::vm_manager::artifacts::Deployment>>,
+        deployments: &mut Vec<Arc<Deployment>>,
         entry: &BoundPluginEntry<'_>,
-        defaults: &GlobalOutboundTlsSnapshot,
     ) -> Option<Box<dyn RequestFilter>> {
-        Self::build(entry, defaults).ok().map(|plugin| {
-            deployments.extend(plugin.runtime.deployment.iter().cloned());
+        Self::build(entry).ok().map(|plugin| {
+            deployments.push(plugin.runtime.clone());
             Box::new(plugin) as Box<dyn RequestFilter>
         })
     }
@@ -151,7 +111,7 @@ impl WasmPlugin {
         log: &mut PluginLog,
         reason: &str,
     ) -> PluginRunningResult {
-        self.fail_with_label(session, log, reason, &self.metrics_label)
+        self.fail_with_label(session, log, reason, Self::UNSELECTED_LABEL)
     }
 
     pub(super) fn fail_with_label(
@@ -592,17 +552,15 @@ impl RequestFilter for WasmPlugin {
 
     async fn run_request(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {
         if !self.runtime.config().request_hooks {
-            let binding = super::request::WasmRequestBinding::pending_with(
-                self.identity.clone(),
-                self.runtime.deployment.as_ref().map(|d| d.select()),
-            );
+            let binding =
+                super::request::WasmRequestBinding::pending_with(self.identity.clone(), self.runtime.select());
             return if session.install_wasm_binding(binding) {
                 PluginRunningResult::GoodNext
             } else {
                 self.fail_mode(session, log, "binding")
             };
         }
-        let Ok(entry) = self.runtime.get_or_load().await else {
+        let Some(entry) = self.runtime.select() else {
             // Hot path: `fail_mode` records the metric and PluginLog entry; no tracing.
             return self.fail_mode(session, log, "load");
         };

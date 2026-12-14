@@ -39,7 +39,7 @@ fn deserialize_entry_plugin<'de, D: serde::Deserializer<'de>>(deserializer: D) -
 
     match Wire::deserialize(deserializer)? {
         Wire::ObjectTag { .. } => Err(serde::de::Error::custom("plugin type must be a string")),
-        Wire::Typed(EdgionPlugin::Wasm(config)) if !config.has_source_selector() => {
+        Wire::Typed(EdgionPlugin::Wasm(config)) if config.artifact_keys("").is_err() => {
             Ok(EdgionPlugin::InvalidConfig(InvalidPluginConfig::from_type_name("Wasm")))
         }
         Wire::Typed(plugin) => Ok(plugin),

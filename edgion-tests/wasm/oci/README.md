@@ -2,7 +2,7 @@
 
 This is a manual companion to the automated Wasm plugin suite
 (`edgion-tests/integration/conf/EdgionPlugins/Wasm/01_EdgionPlugins_wasm.yaml`),
-which only exercises `source.file`. There is deliberately no automated
+which exercises file, inline and HTTP(S) sources. There is deliberately no automated
 integration test that pulls from a real OCI registry (spinning up
 `registry:2` is out of scope for the fast local-process harness), so this
 procedure is how a human verifies `source.oci` end to end: start a local
@@ -34,7 +34,7 @@ gateway's OCI puller understands:
   again. A loaded compiled module does not periodically re-pull a pinned ref.
 - `pullPolicy: Always` re-checks the tag's manifest digest against the
   registry at most once every 60 seconds (`OCI_ALWAYS_RECHECK_SECS` in
-  `edgion-gateway/src/plugins/http/wasm/vm_manager.rs`); an unchanged digest
+  `edgion-gateway/src/plugins/http/wasm/vm_manager/artifacts.rs`); an unchanged digest
   keeps the already-loaded module, a changed digest reloads it in place.
 - The process-memory artifact cache defaults to 256 MiB and 256 entries,
   with a 24-hour idle TTL and 60-second sweep. Zero byte or entry capacity
@@ -105,20 +105,27 @@ pinned: localhost:5000/wasm/header-demo@sha256:<manifest-digest>
 Keep the `pinned:` digest around — it is the exact `@sha256:...` reference
 used in Step 3's digest-pinned example.
 
-## Step 3: Point an `EdgionPlugins` `Wasm` plugin at the image
+## Step 3. Reference an OCI artifact
 
-This mirrors
-`edgion-tests/integration/conf/EdgionPlugins/Wasm/01_EdgionPlugins_wasm.yaml`
-(same request/response phase wiring, same behavior contract — see that
-file's header comment for the full `x-wasm-*` header contract), swapping
-`source.file` for `source.oci`. No CRD change is required for either form:
-`source.oci` rides the `EdgionPlugins` CRD's
-`x-kubernetes-preserve-unknown-fields` plugin `config` schema.
+Both entries use the same compiled artifact while retaining independent guest state.
 
 **Tag form** (uses the default pull policy — `IfNotPresent` since `1.0.0`
 is not `latest`):
 
 ```yaml
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: wasm-oci-demo-module
+  namespace: edgion-default
+spec:
+  data:
+    type: WasmArtifact
+    config:
+      source:
+        oci:
+          image: localhost:5000/wasm/header-demo:1.0.0
+---
 apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:
@@ -129,9 +136,7 @@ spec:
     - type: Wasm
       enable: true
       config:
-        source:
-          oci:
-            image: localhost:5000/wasm/header-demo:1.0.0
+        artifactRefs: [{name: wasm-oci-demo-module}]
         failOpen: false
         timeoutMs: 500
     - type: Wasm
@@ -140,9 +145,7 @@ spec:
         requestHooks: false
         response:
           headers: true
-        source:
-          oci:
-            image: localhost:5000/wasm/header-demo:1.0.0
+        artifactRefs: [{name: wasm-oci-demo-module}]
         failOpen: false
         timeoutMs: 500
 ```
@@ -151,6 +154,19 @@ spec:
 never re-pulls regardless of `pullPolicy`):
 
 ```yaml
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: wasm-oci-demo-pinned-module
+  namespace: edgion-default
+spec:
+  data:
+    type: WasmArtifact
+    config:
+      source:
+        oci:
+          image: "localhost:5000/wasm/header-demo@sha256:<manifest-digest-from-step-2>"
+---
 apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:
@@ -161,9 +177,7 @@ spec:
     - type: Wasm
       enable: true
       config:
-        source:
-          oci:
-            image: "localhost:5000/wasm/header-demo@sha256:<manifest-digest-from-step-2>"
+        artifactRefs: [{name: wasm-oci-demo-pinned-module}]
         failOpen: false
         timeoutMs: 500
     - type: Wasm
@@ -172,9 +186,7 @@ spec:
         requestHooks: false
         response:
           headers: true
-        source:
-          oci:
-            image: "localhost:5000/wasm/header-demo@sha256:<manifest-digest-from-step-2>"
+        artifactRefs: [{name: wasm-oci-demo-pinned-module}]
         failOpen: false
         timeoutMs: 500
 ```
@@ -277,9 +289,8 @@ python3 edgion-tests/wasm/oci/push_wasm_image.py \
   --username testuser --password testpassword
 ```
 
-Build the matching `kubernetes.io/dockerconfigjson` Secret. The gateway
-reads `resolved_pull_secret` (the controller-resolved raw dockerconfigjson
-document) and picks the entry keyed by the registry host, so the `Secret`
+Build the matching `kubernetes.io/dockerconfigjson` Secret. The Controller
+selects only the entry for the target registry. The `Secret`
 must be created against the *registry* host+port used in `source.oci.image`
 (`localhost:5001` here):
 
@@ -325,6 +336,21 @@ EOF
 
 ```yaml
 apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: wasm-oci-private-demo-module
+  namespace: edgion-default
+spec:
+  data:
+    type: WasmArtifact
+    config:
+      source:
+        oci:
+          image: localhost:5001/wasm/header-demo:1.0.0
+          pullSecretRef:
+            name: wasm-oci-pull-creds
+---
+apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:
   name: wasm-oci-private-demo
@@ -334,26 +360,18 @@ spec:
     - type: Wasm
       enable: true
       config:
-        source:
-          oci:
-            image: localhost:5001/wasm/header-demo:1.0.0
-            pullSecretRef:
-              name: wasm-oci-pull-creds
+        artifactRefs: [{name: wasm-oci-private-demo-module}]
         failOpen: false
         timeoutMs: 500
 ```
 
 Apply and re-run the Step 4 `curl` against a route wired to
 `wasm-oci-private-demo`. If the Secret is missing or not yet resolved, the
-gateway fails the load rather than falling back to an anonymous pull (see
-`resolve_oci_pull_secret` in
-`edgion-controller/.../resolve_credential/wasm.rs`); check the controller
-logs for `"Wasm oci: pull secret not found yet"` if it doesn't come up
-immediately.
+Gateway rejects the pull. Check the artifact’s ResolvedRefs condition and ensure the Secret contains credentials for the image registry.
 
 ## Step 7: `pullPolicy: Always` — live reload
 
-Set an explicit `pullPolicy: Always` on the tag-form plugin from Step 3:
+Set an explicit `pullPolicy: Always` on the tag-form artifact from Step 3:
 
 ```yaml
         source:

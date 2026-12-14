@@ -476,9 +476,11 @@ fn publish(port: u16, origin: u16) {
         "currentStatus":{"listeners":[{"name":"http","supportedKinds":[],"attachedRoutes":0,"conditions":[accepted()]}]}}})).expect("gateway");
     edgion_gateway::runtime::create_gateway_handler()
         .full_set(&HashMap::from([("default/wasm-wire".into(), Arc::new(gateway))]));
-    let plugin: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"wasm-wire","namespace":"default"},"spec":{
-        "requestPlugins":[{"type":"Wasm","config":{"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/lifecycle_demo.wasm")},
-        "timeoutMs":500,"instancePoolSize":4,"response":{"headers":true,"body":true,"trailers":true}}}]}})).expect("lifecycle plugin");
+    let plugin: EdgionPlugins =
+        serde_json::from_value(json!({"metadata":{"name":"wasm-wire","namespace":"default"},"spec":{
+        "requestPlugins":[{"type":"Wasm","config":{"artifactRefs":[{"name":"lifecycle"}],
+        "timeoutMs":500,"instancePoolSize":4,"response":{"headers":true,"body":true,"trailers":true}}}]}}))
+        .expect("lifecycle plugin");
     let wasm =
         wat::parse_str(include_str!("support/wasm_stream_transport/lifecycle_probe.wat")).expect("proof WAT compile");
     println!(
@@ -488,9 +490,31 @@ fn publish(port: u16, origin: u16) {
             "support/wasm_stream_transport/lifecycle_probe.wat"
         )))
     );
-    let proof: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"wasm-proof","namespace":"default"},"spec":{
-        "requestPlugins":[{"type":"Wasm","config":{"source":{"inline":base64::engine::general_purpose::STANDARD.encode(wasm)},
-        "timeoutMs":500,"instancePoolSize":4,"response":{"headers":true,"body":true,"trailers":true}}}]}})).expect("proof plugin");
+    let proof: EdgionPlugins =
+        serde_json::from_value(json!({"metadata":{"name":"wasm-proof","namespace":"default"},"spec":{
+        "requestPlugins":[{"type":"Wasm","config":{"artifactRefs":[{"name":"probe"}],
+        "timeoutMs":500,"instancePoolSize":4,"response":{"headers":true,"body":true,"trailers":true}}}]}}))
+        .expect("proof plugin");
+    let artifact = |name: &str, bytes: &[u8]| {
+        let config = serde_json::from_value(json!({
+            "metadata":{"name":name,"namespace":"default","uid":name},
+            "spec":{"data":{"type":"WasmArtifact","config":{
+                "source":{"inline":base64::engine::general_purpose::STANDARD.encode(bytes)},
+                "sha256":hex::encode(Sha256::digest(bytes))
+            }}}
+        }))
+        .expect("inline artifact");
+        (format!("default/{name}"), Arc::new(config))
+    };
+    edgion_gateway::plugins::runtime::edgion_config_data::create_edgion_config_data_handler().full_set(&HashMap::from(
+        [
+            artifact(
+                "lifecycle",
+                include_bytes!("../../edgion-tests/wasm/artifacts/lifecycle_demo.wasm"),
+            ),
+            artifact("probe", &wasm),
+        ],
+    ));
     edgion_gateway::plugins::http::create_plugin_handler().full_set(&HashMap::from([
         ("default/wasm-wire".into(), Arc::new(plugin)),
         ("default/wasm-proof".into(), Arc::new(proof)),
@@ -680,6 +704,10 @@ impl Harness {
         let port = listener.local_addr().expect("gateway address").port();
         let origin = TcpListener::bind("127.0.0.1:0").await.expect("origin listener");
         publish(port, origin.local_addr().expect("origin address").port());
+        until("both artifact guests initialized", || {
+            stats()["idle_instances"] == 2 && stats()["preparations"] == 0
+        })
+        .await;
         let (tx, logs) = mpsc::channel(128);
         let mut logger = edgion_gateway::observe::AccessLogger::new();
         logger.register(Box::new(Capture(tx)));
@@ -846,6 +874,8 @@ impl Harness {
         );
         edgion_gateway::routes::http::create_route_manager_handler().full_set(&HashMap::new());
         edgion_gateway::plugins::http::create_plugin_handler().full_set(&HashMap::new());
+        edgion_gateway::plugins::runtime::edgion_config_data::create_edgion_config_data_handler()
+            .full_set(&HashMap::new());
         edgion_gateway::runtime::create_gateway_handler().full_set(&HashMap::new());
         edgion_gateway::config::gateway_class::create_gateway_class_handler().full_set(&HashMap::new());
         edgion_gateway::config::edgion_gateway::create_edgion_gateway_config_handler().full_set(&HashMap::new());

@@ -8,69 +8,7 @@ knowledge_type: regression-guards
 
 ## Conclusion and scope
 
-Best-effort plugin preload uses the configured plugin's private runtime slot. Engine/runtime availability, publication, retry deadline,
-and the atomic preload claim are checked before copying task inputs or spawning
-work. Warm access reads the private atomic publication directly; no global map
-lookup or runtime key is needed.
-
-For `gw-ext3-03`, a claimed background preload releases the slot state mutex
-before waiting for preparation capacity. It also releases an unused permit
-before joining a competing load. The task is cancelled on runtime retirement.
-Request loads only try a permit. A preparation refusal and process-instance
-refusal during warmup leave the runtime retryable. A check before source I/O
-avoids repeated fetches during sustained instance saturation. Warmup still
-acquires the instance permit to handle races. Source, compile and guest
-initialization errors still set the retry deadline. Check same-runtime recovery
-with `all_source_preparation_rejects_before_fetch_when_full` and
-`actual_instance_admission_includes_idle_and_releases_failed_initialization`
-when changing load admission or the preload claim.
-
-Local verification on 2026-12-07 passed all 72 VM manager tests, including
-background publication after saturation, recovery after a failed URL fetch
-with one slot available, and the race for the last warm instance permit.
-
-URL artifact fetch now validates the actual bound Wasm entry before request-stage
-cache admission, private runtime creation, and preload. The canonical
-local TLS proof and one captured global snapshot prepare an immutable HTTP
-client result owned by RuntimeState. Async module loading borrows that result;
-it does not reload defaults or reinterpret detached TLS material. The runtime's
-config clone drops consumed TLS carriers while the original resource stays intact.
-
-Identity or inheritance failures reject construction before runtime ownership.
-Crypto/client construction failures remain module-load errors, retaining the
-existing negative cache and failOpen decision. Absent or disabled custom TLS is
-inert: HTTPS still uses native system TLS, ignores disabled verify/CA/client
-settings, and does not inherit custom global TLS. Non-URL sources skip fetch TLS
-preparation. OCI and guest callout behavior remain outside this change.
-
-## Rationale and evidence
-
-Finding `avoid-wasm-response-inflight-cache-key-allocation` (campaign source
-`D0098`) identified a real, low-severity performance defect: response misses
-cloned the key before checking whether preload was already claimed. Each chunk
-during a cold load or negative-cache window could allocate a discarded String.
-
-The mechanism lives in `edgion-gateway/src/plugins/http/wasm/plugin.rs` (plugin construction) and `vm_manager.rs` (runtime preload).
-The engine/runtime checks, published-module check, retry deadline, and atomic
-preload claim precede creation of task-owned inputs. `PreloadClaimGuard` still
-releases the claim on drop, including task cancellation.
-
-This follows the hot-path performance rules in
-[the design index](../../../00-design-rules.md#u-gateway-hot-path-performance--bounded-memory).
-The [plugin instance isolation guard](wasm-module-cache-key-runtime-config.md)
-now replaces runtime-key identity and registration. The original allocation
-correction remains relevant as a claim-before-copy rule even though the key
-itself has been removed.
-
-## Alternatives and limits
-
-The preload claim remains atomic; the task ownership gate is entered only for
-work that won the claim. No response buffering or per-chunk diagnostics are added.
-Response fail-open/fail-close handling, body trap behavior, streaming, and
-request-owned diagnostics remain unchanged. The private slot is constructed with
-the plugin; a successful task still owns its inputs. This rule does not claim
-that the entire Wasm body callback allocates zero.
-There is no measured throughput improvement or allocation-count benchmark.
+Only the ConfigData slot starts acquisition. Claim the slot once before spawning background preparation and retain bounded permits through expensive work. Never copy sources, fetch, compile or start preload tasks on request or response misses. Recheck cancellation before publication. See [plugin runtime isolation](wasm-module-cache-key-runtime-config.md).
 
 ## Historical integration readiness after preparation saturation
 

@@ -115,10 +115,10 @@ Only these custom fields accept literal `core` as the empty group:
   `issuerGroups[].secretRefs[]`, HeaderCertAuth `caSecretRefs[]`, Csrf and
   JweDecrypt `secretRef`, OpenidConnect `clientSecretRef`/`sessionSecretRef`,
   LdapAuth `bindPasswordRef`,
-  Wasm `source.fetch.authHeaderSecretRef`/`source.oci.pullSecretRef`,
   CredentialInjector `credentialRef` (Secret branch only), plus SecretMatch and
   HmacMatch condition leaves in their bounded ConditionSet contexts. Source and
   default namespace is the owning EdgionPlugins / LinkSys / EdgionBackend.
+- **EdgionConfigData** owns WasmArtifact `source.urlSecretRef`, `source.fetch.authHeaderSecretRef`, `source.fetch.tls` CA/client references and `source.oci.pullSecretRef`. EdgionPlugins binds only `artifactRefs` for Wasm source selection. Each reference defaults to its own owner namespace.
 - **TLS** (`T.validation.caCertificateRefs[]`, `T.clientCertificateRef`):
   EdgionGatewayConfig `outboundTls` (true Cluster source, explicit target
   namespace, administrative selection — never an invented source namespace);
@@ -126,7 +126,7 @@ Only these custom fields accept literal `core` as the empty group:
   cross-namespace rejected regardless of Grants); LinkSys `config.tls`,
   `config.connection.tls` (httpdns), `config.provider.tls` (Secret-only CA,
   existing Grant checks); EdgionPlugins OpenidConnect/LdapAuth `tls`, ExtProc
-  `grpcService.tls`, Wasm `source.fetch.tls`, Guardrail `tls`, AiGuard
+  `grpcService.tls`, Guardrail `tls`, AiGuard
   `evaluator.tls`, ForwardAuth `tls` (Secret/ConfigMap CA, Grant-gated).
 - **Service/policy**: LinkSys webhook `config.target`, ForwardAuth/Guardrail
   `target`, AiGuard `evaluator.target` (omitted namespace = owning resource

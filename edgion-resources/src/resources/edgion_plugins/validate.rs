@@ -454,24 +454,43 @@ impl EdgionPlugins {
             .any(|(_, _, plugin)| matches!(plugin, EdgionPlugin::InvalidConfig(_)))
     }
 
+    /// The proof is only accepted on trusted Controller-to-Gateway sync.
+    pub fn has_artifact_proof(&self) -> bool {
+        self.stage_plugins()
+            .any(|(_, _, plugin)| matches!(plugin, EdgionPlugin::Wasm(c) if c.artifact_proof.is_some()))
+    }
+
+    /// Resolve omitted namespaces before any enable flag or policy mask is applied.
+    pub fn artifact_selector_error(&self, plugin: &EdgionPlugin) -> Option<String> {
+        let EdgionPlugin::Wasm(config) = plugin else {
+            return None;
+        };
+        config
+            .artifact_keys(self.metadata.namespace.as_deref().unwrap_or("default"))
+            .err()
+    }
+
+    pub fn has_invalid_wasm_config(&self) -> bool {
+        self.stage_plugins().any(|(_, _, plugin)| {
+            matches!(plugin, EdgionPlugin::Wasm(c) if c.validate().is_err() || self.artifact_selector_error(plugin).is_some())
+        })
+    }
+
     /// Entry decoding failures invalidate the source even when disabled or policy-masked.
     pub fn unsupported_plugin_errors(&self) -> Vec<String> {
         self.stage_plugins()
             .filter_map(|(stage, index, plugin)| {
-                plugin.decode_error().map(|error| format!("{stage}[{index}]: {error}"))
+                plugin
+                    .decode_error()
+                    .map(str::to_owned)
+                    .or_else(|| self.artifact_selector_error(plugin))
+                    .map(|error| format!("{stage}[{index}]: {error}"))
             })
             .collect()
     }
 
     fn validate_plugins_with_waf(&self, include_waf: bool) -> Vec<String> {
         let mut errors = self.unsupported_plugin_errors();
-        for entry in self.spec.request_plugins.iter().flatten().filter(|e| e.is_enabled()) {
-            if let EdgionPlugin::Wasm(c) = &entry.plugin {
-                if let Err(e) = c.artifact_keys(self.metadata.namespace.as_deref().unwrap_or("default")) {
-                    errors.push(e)
-                }
-            }
-        }
 
         if let Some(waf) = self.spec.waf.as_ref().filter(|_| include_waf) {
             if let Some(error) = waf.validation_error() {

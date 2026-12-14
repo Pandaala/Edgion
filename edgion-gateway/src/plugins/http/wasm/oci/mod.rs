@@ -30,9 +30,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use sha2::{Digest, Sha256};
 use url::{Host, Origin, Url};
 
-use edgion_resources::plugin_configs::{OciImageRef, WasmOciSpec};
+use edgion_resources::plugin_configs::{OciImageRef, RegistryAuth, WasmOciSpec};
 
-use self::auth::{parse_bearer_challenge, select_registry_auth, BearerChallenge, RegistryAuth};
+use self::auth::{parse_bearer_challenge, BearerChallenge};
 use self::cache::{ArtifactBytes, CacheAccess, CacheKind};
 use self::manifest::{
     extract_wasm_from_tar_gz, parse_manifest, select_wasm_layer, OciManifest, ParsedManifest, WasmLayer,
@@ -114,7 +114,7 @@ pub(super) struct OciPipeline {
 }
 
 /// Fetch bytes under the caller's existing all-source preparation admission.
-/// The caller serializes same-runtime loads through its LoadSlot.
+/// The artifact slot serializes acquisition for one published source.
 pub(super) async fn fetch_oci_bytes(
     spec: &WasmOciSpec,
     preparation: Arc<OwnedSemaphorePermit>,
@@ -246,19 +246,32 @@ struct RegistrySession {
     client_blob: reqwest::Client,
 }
 
+/// Validate the binding even when a verified digest can be served from cache.
+pub(super) fn validate_credentials(spec: &WasmOciSpec) -> Result<(), String> {
+    let image = OciImageRef::parse(&spec.image).map_err(|_| "invalid Wasm OCI image")?;
+    let host = image.api_host();
+    let registry_url = Url::parse(&registry_base(&host)).map_err(|_| "invalid Wasm OCI registry URL")?;
+    super::admit_configured_destination(&registry_url)?;
+    registry_auth(&image, spec).map(|_| ())
+}
+
+fn registry_auth(image: &OciImageRef, spec: &WasmOciSpec) -> Result<Option<RegistryAuth>, String> {
+    match (&spec.pull_secret_ref, spec.resolved_pull_secret.as_deref()) {
+        (None, None) => Ok(None),
+        (Some(_), None) => Err("wasm oci pull secret not resolved".into()),
+        (None, Some(_)) => Err("unbound Wasm OCI credentials".into()),
+        (Some(_), Some(json)) => image
+            .registry_auth(json)
+            .map(Some)
+            .ok_or_else(|| "missing Wasm OCI registry credentials".into()),
+    }
+}
+
 impl RegistrySession {
     fn new(image: &OciImageRef, spec: &WasmOciSpec) -> Result<Self, String> {
         use crate::link_sys::http_client::OutboundRedirect;
-        // Fail the load rather than silently pulling anonymously when the
-        // controller has not (yet) resolved the referenced Secret.
-        if spec.pull_secret_ref.is_some() && spec.resolved_pull_secret.is_none() {
-            return Err("wasm oci pull secret not resolved".to_string());
-        }
         let api_host = image.api_host();
-        let auth = match spec.resolved_pull_secret.as_deref() {
-            Some(json) => select_registry_auth(json, &api_host)?,
-            None => None,
-        };
+        let auth = registry_auth(image, spec)?;
         let base = registry_base(&api_host);
         let registry_url = Url::parse(&base).map_err(|_| "wasm oci registry URL is invalid".to_string())?;
         super::admit_configured_destination(&registry_url)?;
@@ -268,7 +281,7 @@ impl RegistrySession {
             block_private: default_block_private(),
         };
         Ok(RegistrySession {
-            cache: CacheAccess::active(),
+            cache: CacheAccess::active(&base, &image.repository, auth.as_ref()),
             base,
             repo: image.repository.clone(),
             auth,
@@ -673,6 +686,10 @@ where
 #[cfg(test)]
 #[path = "../../../../../tests/unit/plugins/http/wasm/oci/mod_test/memory_pipeline_tests.rs"]
 mod memory_pipeline_tests;
+
+#[cfg(test)]
+#[path = "../../../../../tests/unit/plugins/http/wasm/oci/mod_test/credentials_tests.rs"]
+mod credentials_tests;
 
 #[cfg(test)]
 #[path = "../../../../../tests/unit/plugins/http/wasm/oci/mod_test.rs"]

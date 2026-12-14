@@ -460,7 +460,7 @@ async fn wasm_artifact_preflight_checks_the_descriptor_before_write() {
         let raw = serde_json::json!({
             "apiVersion":"edgion.io/v1","kind":"EdgionConfigData",
             "metadata":{"name":"module","namespace":"default"},
-            "spec":{"data":{"type":"WasmArtifact","config":{"url":url,"sha256":sha}}}
+            "spec":{"data":{"type":"WasmArtifact","config":{"source":{"url":url},"sha256":sha}}}
         });
         let verdict = validate_kind(
             State(state.clone()),

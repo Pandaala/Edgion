@@ -323,10 +323,6 @@ fn dye_stage_policy_and_inert_entries_have_controller_gateway_parity() {
     use edgion_resources::resources::edgion_plugins::{
         DyeStage, UpstreamResponseBodyFilterEntry, UpstreamResponseEntry,
     };
-    let module = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../edgion-tests/wasm/artifacts/header_demo.wasm"
-    );
     for stage in [
         DyeStage::Request,
         DyeStage::UpstreamResponseFilter,
@@ -345,7 +341,7 @@ fn dye_stage_policy_and_inert_entries_have_controller_gateway_parity() {
                 ] {
                     let plugin: EdgionPlugin = serde_json::from_value(serde_json::json!({
                         "type": "Wasm", "config": {
-                            "source": { "file": module }, "failOpen": fail_open,
+                            "artifactRefs":[{"name":"module"}], "failOpen": fail_open,
                             "requestHooks": false, "response": { "headers": true }
                         }
                     }))
@@ -3068,7 +3064,7 @@ fn wasm_callout_rejection_is_redacted_and_fails_closed() {
         let resource: EdgionPlugins = serde_json::from_value(serde_json::json!({
             "metadata": {"name": "wasm-redaction", "namespace": "default"},
             "spec": {"requestPlugins": [{"type": "Wasm", "config": {
-                "source": {"file": "./demo.wasm"}, "calloutAllowlist": [raw]
+                "artifactRefs":[{"name":"module"}], "calloutAllowlist": [raw]
             }}]}
         }))
         .unwrap();

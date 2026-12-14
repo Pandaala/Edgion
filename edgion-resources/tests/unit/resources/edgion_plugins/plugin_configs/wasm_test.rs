@@ -1,41 +1,57 @@
 use super::*;
 
-fn file_config() -> WasmConfig {
-    WasmConfig {
-        source: WasmSourceSpec {
-            file: Some("./demo.wasm".to_string()),
-            ..Default::default()
-        },
-        ..Default::default()
+fn plugin_config() -> WasmConfig {
+    serde_json::from_value(serde_json::json!({"artifactRefs":[{"name":"demo"}]})).unwrap()
+}
+
+fn empty_artifact() -> WasmArtifact {
+    WasmArtifact {
+        source: Default::default(),
+        sha256: None,
+    }
+}
+
+fn file_artifact() -> WasmArtifact {
+    let mut artifact = empty_artifact();
+    artifact.source.file = Some("modules/demo.wasm".into());
+    artifact
+}
+
+#[test]
+fn file_paths_cannot_escape_the_wasm_directory() {
+    let mut artifact = empty_artifact();
+    for name in ["", "../a", "a/../b", "/a", "./a", "a//b", "a/", "C:\\a", "a\0b"] {
+        artifact.source.file = Some(name.into());
+        assert!(artifact.validate_descriptor().is_err());
     }
 }
 
 #[test]
 fn validation_error_returns_field_error_without_validate_call() {
-    // No source set at all → invalid.
+    // No references set at all → invalid.
     let config = WasmConfig::default();
     assert!(config.validation_error().is_some());
 }
 
 #[test]
 fn valid_file_source_passes() {
-    assert!(file_config().validate().is_ok());
+    assert!(file_artifact().validate_descriptor().is_ok());
 }
 
 #[test]
 fn two_sources_rejected() {
-    let mut c = file_config();
+    let mut c = file_artifact();
     c.source.inline = Some("AA==".to_string());
-    assert!(c.validate().unwrap_err().contains("exactly one"));
+    assert!(c.validate_descriptor().unwrap_err().contains("exactly one"));
 }
 
 #[test]
 fn url_requires_sha256() {
-    let mut c = WasmConfig::default();
+    let mut c = empty_artifact();
     c.source.url = Some("https://example.com/m.wasm".to_string());
-    assert!(c.validate().unwrap_err().contains("sha256"));
+    assert!(c.validate_descriptor().unwrap_err().contains("sha256"));
     c.sha256 = Some("a".repeat(64));
-    assert!(c.validate().is_ok());
+    assert!(c.validate_descriptor().is_ok());
 }
 
 #[test]
@@ -74,48 +90,48 @@ fn url_metrics_label_is_redacted_bounded_and_generation_stable() {
 
 #[test]
 fn invalid_url_validation_does_not_echo_the_configured_value() {
-    let mut c = WasmConfig::default();
+    let mut c = empty_artifact();
     let configured = "file://user:password@host/private/module.wasm?token=secret";
     c.source.url = Some(configured.to_string());
     c.sha256 = Some("a".repeat(64));
-    let error = c.validate().unwrap_err();
+    let error = c.validate_descriptor().unwrap_err();
     assert!(!error.contains(configured), "got: {error}");
     assert!(!error.contains("password"), "got: {error}");
 }
 
 #[test]
 fn bad_sha256_rejected() {
-    let mut c = file_config();
+    let mut c = file_artifact();
     c.sha256 = Some("xyz".to_string());
-    assert!(c.validate().is_err());
+    assert!(c.validate_descriptor().is_err());
 }
 
 #[test]
 fn bad_inline_base64_rejected() {
-    let mut c = WasmConfig::default();
+    let mut c = empty_artifact();
     c.source.inline = Some("!!not-base64!!".to_string());
-    assert!(c.validate().unwrap_err().contains("base64"));
+    assert!(c.validate_descriptor().unwrap_err().contains("base64"));
 }
 
 #[test]
 fn fetch_requires_url_source() {
-    let mut c = file_config();
+    let mut c = file_artifact();
     c.source.fetch = Some(WasmFetchSpec::default());
-    assert!(c.validate().unwrap_err().contains("source.url"));
+    assert!(c.validate_descriptor().unwrap_err().contains("source.url"));
 
-    let mut c = WasmConfig::default();
+    let mut c = empty_artifact();
     c.source.url = Some("https://artifacts.internal/m.wasm".to_string());
     c.sha256 = Some("a".repeat(64));
     c.source.fetch = Some(WasmFetchSpec {
         timeout_ms: default_fetch_timeout_ms(),
         ..Default::default()
     });
-    assert!(c.validate().is_ok());
+    assert!(c.validate_descriptor().is_ok());
 }
 
 #[test]
 fn fetch_bounds_validated() {
-    let mut c = WasmConfig::default();
+    let mut c = empty_artifact();
     c.source.url = Some("https://artifacts.internal/m.wasm".to_string());
     c.sha256 = Some("a".repeat(64));
     let mut fetch = WasmFetchSpec {
@@ -123,7 +139,7 @@ fn fetch_bounds_validated() {
         ..Default::default()
     };
     c.source.fetch = Some(fetch.clone());
-    assert!(c.validate().unwrap_err().contains("timeoutMs"));
+    assert!(c.validate_descriptor().unwrap_err().contains("timeoutMs"));
 
     fetch.timeout_ms = 5000;
     fetch.retry = Some(WasmFetchRetry {
@@ -131,14 +147,14 @@ fn fetch_bounds_validated() {
         backoff_ms: 100,
     });
     c.source.fetch = Some(fetch.clone());
-    assert!(c.validate().unwrap_err().contains("attempts"));
+    assert!(c.validate_descriptor().unwrap_err().contains("attempts"));
 
     fetch.retry = Some(WasmFetchRetry {
         attempts: 3,
         backoff_ms: 60_000,
     });
     c.source.fetch = Some(fetch);
-    assert!(c.validate().unwrap_err().contains("backoffMs"));
+    assert!(c.validate_descriptor().unwrap_err().contains("backoffMs"));
 }
 
 #[test]
@@ -154,14 +170,14 @@ fn fetch_serde_camel_case_and_resolved_field_not_deserializable_from_crd_path() 
             },
             "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         }"#;
-    let c: WasmConfig = serde_json::from_str(json).unwrap();
+    let c: WasmArtifact = serde_json::from_str(json).unwrap();
     let fetch = c.source.fetch.as_ref().unwrap();
     assert_eq!(fetch.timeout_ms, 3000);
     assert_eq!(fetch.retry.as_ref().unwrap().attempts, 2);
     let auth = fetch.auth_header_secret_ref.as_ref().unwrap();
     assert_eq!(auth.secret.name, "repo-token");
     assert_eq!(auth.key, "authorization");
-    assert!(c.validate().is_ok());
+    assert!(c.validate_descriptor().is_ok());
 }
 
 #[test]
@@ -189,7 +205,7 @@ fn callout_origin_normalization() {
 
 #[test]
 fn callout_config_validated() {
-    let mut c = file_config();
+    let mut c = plugin_config();
     c.callout_allowlist = vec!["https://auth.example.com".to_string()];
     assert!(c.validate().is_ok());
     c.callout_allowlist = vec!["https://a.example.com/deny-path".to_string()];
@@ -216,38 +232,23 @@ fn resolved_auth_header_redacted_under_admin_guard() {
 }
 
 #[test]
-fn fetch_does_not_change_cache_key() {
-    let mut a = WasmSourceSpec {
-        url: Some("https://artifacts.internal/m.wasm".to_string()),
-        ..Default::default()
-    };
-    let key_plain = a.cache_key();
-    a.fetch = Some(WasmFetchSpec::default());
-    assert_eq!(
-        a.cache_key(),
-        key_plain,
-        "fetch settings must not affect module identity"
-    );
-}
-
-#[test]
 fn oversized_inline_rejected_with_guidance() {
     use base64::Engine as _;
-    let mut c = WasmConfig::default();
+    let mut c = empty_artifact();
     let bytes = vec![0u8; MAX_INLINE_DECODED_BYTES + 1];
     c.source.inline = Some(base64::engine::general_purpose::STANDARD.encode(&bytes));
-    let err = c.validate().unwrap_err();
+    let err = c.validate_descriptor().unwrap_err();
     assert!(err.contains("inline cap"), "got: {err}");
     assert!(err.contains("file or url"), "got: {err}");
     // At the cap exactly it still passes.
     let bytes = vec![0u8; MAX_INLINE_DECODED_BYTES];
     c.source.inline = Some(base64::engine::general_purpose::STANDARD.encode(&bytes));
-    assert!(c.validate().is_ok());
+    assert!(c.validate_descriptor().is_ok());
 }
 
 #[test]
 fn timeout_and_pool_bounds() {
-    let mut c = file_config();
+    let mut c = plugin_config();
     c.timeout_ms = 0;
     assert!(c.validate().is_err());
     c.timeout_ms = 10_001;
@@ -260,46 +261,9 @@ fn timeout_and_pool_bounds() {
 }
 
 #[test]
-fn cache_key_distinguishes_equal_length_inline_sources() {
-    // Two different inline base64 strings of equal length must not
-    // collide in the module cache key (previously keyed by length only).
-    let a = WasmSourceSpec {
-        inline: Some("AAAAAAAAAAAAAAAAAAAA".to_string()),
-        ..Default::default()
-    };
-    let b = WasmSourceSpec {
-        inline: Some("BBBBBBBBBBBBBBBBBBBB".to_string()),
-        ..Default::default()
-    };
-    assert_eq!(a.inline.as_deref().unwrap().len(), b.inline.as_deref().unwrap().len());
-    assert_ne!(
-        a.cache_key(),
-        b.cache_key(),
-        "different inline content must not collide"
-    );
-}
-
-#[test]
-fn cache_key_stable_for_identical_inline_source() {
-    let a = WasmSourceSpec {
-        inline: Some("AAAAAAAAAAAAAAAAAAAA".to_string()),
-        ..Default::default()
-    };
-    let b = WasmSourceSpec {
-        inline: Some("AAAAAAAAAAAAAAAAAAAA".to_string()),
-        ..Default::default()
-    };
-    assert_eq!(
-        a.cache_key(),
-        b.cache_key(),
-        "identical inline content must key identically"
-    );
-}
-
-#[test]
 fn serde_camel_case_roundtrip() {
     let json = r#"{
-            "source": { "file": "./demo.wasm" },
+            "artifactRefs": [{"name":"demo"}],
             "pluginConfig": { "json": {} },
             "vmConfig": { "base64": "/wA=" },
             "failOpen": true,
@@ -307,7 +271,7 @@ fn serde_camel_case_roundtrip() {
             "instancePoolSize": 4
         }"#;
     let c: WasmConfig = serde_json::from_str(json).unwrap();
-    assert_eq!(c.source.file.as_deref(), Some("./demo.wasm"));
+    assert_eq!(c.artifact_refs[0].name, "demo");
     assert!(c.fail_open);
     assert_eq!(c.timeout_ms, 50);
     assert_eq!(c.instance_pool_size, 4);
@@ -432,7 +396,7 @@ fn raw_json_canonical_bytes_obey_cap() {
 #[test]
 fn wasm_validation_names_raw_config_field_without_echoing_content() {
     let marker = "sensitive-marker";
-    let mut config = file_config();
+    let mut config = plugin_config();
     config.plugin_config = Some(WasmRawConfig::string(format!(
         "{marker}{}",
         "x".repeat(MAX_WASM_RAW_CONFIG_BYTES)
@@ -445,31 +409,66 @@ fn wasm_validation_names_raw_config_field_without_echoing_content() {
 #[test]
 fn oci_source_counts_in_exactly_one() {
     // oci alone is a valid single source (sha256 not required).
-    let mut c = WasmConfig::default();
+    let mut c = empty_artifact();
     c.source.oci = Some(super::super::wasm_oci::WasmOciSpec {
         image: "registry.internal/wasm/demo:1.0".to_string(),
         ..Default::default()
     });
-    assert!(c.validate().is_ok());
-    // oci + file violates exactly-one, and the message names oci.
+    assert!(c.validate_descriptor().is_ok());
+    // oci + file violates exactly-one.
     c.source.file = Some("./demo.wasm".to_string());
-    let err = c.validate().unwrap_err();
-    assert!(err.contains("file/inline/url/oci"), "got: {err}");
+    let err = c.validate_descriptor().unwrap_err();
+    assert!(err.contains("exactly one"), "got: {err}");
 }
 
 #[test]
 fn oci_image_syntax_validated() {
-    let mut c = WasmConfig::default();
+    let mut c = empty_artifact();
     c.source.oci = Some(super::super::wasm_oci::WasmOciSpec {
         image: "no-registry-host:1.0".to_string(),
         ..Default::default()
     });
-    let err = c.validate().unwrap_err();
+    let err = c.validate_descriptor().unwrap_err();
     assert!(err.contains("source.oci.image"), "got: {err}");
 }
 
 #[test]
-fn oci_cache_key_and_metrics_label() {
+fn file_and_oci_metrics_labels_bound_the_complete_utf8_label() {
+    let file = |path: String| {
+        WasmSourceSpec {
+            file: Some(path),
+            ..Default::default()
+        }
+        .metrics_label()
+    };
+    let exact = "x".repeat(MAX_SOURCE_METRICS_LABEL_BYTES - "file:".len());
+    assert_eq!(file(exact.clone()), format!("file:{exact}"));
+    let long = "€".repeat(40);
+    let first = file(format!("{long}/a.wasm"));
+    assert!(first.starts_with("file:#"));
+    assert_eq!(first.len(), "file:#".len() + 16);
+    assert_eq!(first, file(format!("{long}/a.wasm")));
+    assert_ne!(first, file(format!("{long}/b.wasm")));
+
+    let image = |tag: &str| {
+        WasmSourceSpec {
+            oci: Some(WasmOciSpec {
+                image: format!("registry.example.com/{}:{tag}", "m".repeat(90)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .metrics_label()
+    };
+    let label = image("v1");
+    assert!(label.starts_with("oci:#"));
+    assert_eq!(label.len(), "oci:#".len() + 16);
+    assert_eq!(label, image("v1"));
+    assert_ne!(label, image("v2"));
+}
+
+#[test]
+fn oci_metrics_label() {
     let mk = |image: &str| WasmSourceSpec {
         oci: Some(super::super::wasm_oci::WasmOciSpec {
             image: image.to_string(),
@@ -479,15 +478,15 @@ fn oci_cache_key_and_metrics_label() {
     };
     let a = mk("r.io/mod:1.0");
     let b = mk("r.io/mod:2.0");
-    assert_ne!(a.cache_key(), b.cache_key());
+    assert_ne!(a.metrics_label(), b.metrics_label());
     assert_eq!(a.metrics_label(), "oci:r.io/mod:1.0");
     let digest = format!("sha256:{}", "c".repeat(64));
     let pinned = mk(&format!("r.io/mod@{digest}"));
     assert_eq!(pinned.metrics_label(), format!("oci:r.io/mod@{}", &"c".repeat(64)[..8]));
-    // resolved_pull_secret must not affect module identity.
+    // resolved_pull_secret must not affect the metrics label.
     let mut c = mk("r.io/mod:1.0");
     c.oci.as_mut().unwrap().resolved_pull_secret = Some("x".to_string());
-    assert_eq!(c.cache_key(), a.cache_key());
+    assert_eq!(c.metrics_label(), a.metrics_label());
 }
 
 #[test]
@@ -527,7 +526,7 @@ fn rejected_callout_origins_never_enter_validation_diagnostics() {
     ] {
         assert_eq!(normalize_callout_origin(raw).unwrap_err(), expected);
         assert!(normalize_callout_origin_quiet(raw).is_none());
-        let mut config = file_config();
+        let mut config = plugin_config();
         config.callout_allowlist = vec![raw.to_string()];
         assert_eq!(config.validate().unwrap_err(), format!("calloutAllowlist: {expected}"));
         let original = serde_json::to_value(&config).unwrap();
@@ -552,14 +551,14 @@ fn rejected_callout_origins_never_enter_validation_diagnostics() {
 #[test]
 fn explicit_response_hooks_validate() {
     let config: WasmConfig = serde_json::from_value(serde_json::json!({
-        "source": {"file": "demo.wasm"},
+        "artifactRefs": [{"name":"demo"}],
         "response": {"headers": true, "body": true, "trailers": true}
     }))
     .unwrap();
     assert!(config.response.enabled());
     assert!(config.validate().is_ok());
     assert!(serde_json::from_value::<WasmConfig>(serde_json::json!({
-        "source": {"file": "demo.wasm"}, "response": {"header": true}
+        "artifactRefs": [{"name":"demo"}], "response": {"header": true}
     }))
     .is_err());
 }
@@ -567,6 +566,10 @@ fn explicit_response_hooks_validate() {
 #[test]
 fn artifact_reference_transport_is_exclusive_ordered_and_owner_relative() {
     use serde_json::json;
+    assert!(serde_json::from_str::<WasmConfig>(r#"[[{"name":"a"}]]"#).is_err());
+    assert!(
+        serde_json::from_str::<WasmConfig>(r#"{"artifactRefs":[{"name":"a"}],"artifactRefs":[{"name":"b"}]}"#).is_err()
+    );
     let refs = json!([{"name":"b"},{"name":"a","namespace":"other"}]);
     let config: WasmConfig = serde_json::from_value(json!({"artifactRefs":refs})).unwrap();
     config.validate().unwrap();
@@ -574,10 +577,6 @@ fn artifact_reference_transport_is_exclusive_ordered_and_owner_relative() {
     let wire = serde_json::to_value(&config).unwrap();
     assert!(wire.get("source").is_none());
     assert_eq!(wire["artifactRefs"], refs);
-    assert!(serde_json::to_value(file_config())
-        .unwrap()
-        .get("artifactRefs")
-        .is_none());
     for bad in [
         json!({"artifactRefs":[]}),
         json!({"artifactRefs":[{"name":"a"},{"namespace":"apps","name":"a"}]}),
@@ -596,6 +595,24 @@ fn artifact_reference_transport_is_exclusive_ordered_and_owner_relative() {
 }
 
 #[test]
+fn positional_wasm_artifact_envelope_remains_invalid_across_sync() {
+    use serde_json::json;
+    let mut resource: crate::EdgionConfigData = serde_json::from_value(json!({
+        "metadata":{"namespace":"apps","name":"demo"},
+        "spec":{"data":["WasmArtifact",{"source":{"file":"demo.wasm"}}]}
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        assert!(!resource.spec.enable);
+        assert!(matches!(resource.spec.data, crate::ConfigEntry::WasmArtifact(_)));
+        assert!(!resource.validate_pre_parse().is_empty());
+        let wire = serde_json::to_value(&resource).unwrap();
+        assert!(!wire.to_string().contains("demo.wasm"));
+        resource = serde_json::from_value(wire).unwrap();
+    }
+}
+
+#[test]
 fn wasm_artifact_invalidity_and_redaction_survive_transport() {
     use serde_json::json;
     let resource = |config: Value| {
@@ -606,14 +623,14 @@ fn wasm_artifact_invalidity_and_redaction_survive_transport() {
     };
     let sha = "A".repeat(64);
     let reference = json!({"name":"download","key":"url"});
-    let mut config = json!({"urlSecretRef":reference,"sha256":sha});
+    let mut config = json!({"source":{"urlSecretRef":reference},"sha256":sha});
     let pending = resource(config.clone());
     assert!(pending.validate_pre_parse().is_empty());
     let crate::ConfigEntry::WasmArtifact(a) = &pending.spec.data else {
         panic!()
     };
-    assert!(a.source().is_err());
-    config["resolvedUrl"] = json!("https://host/private?signature=hidden");
+    assert!(a.effective_url().is_err());
+    config["source"]["resolvedUrl"] = json!("https://host/private?signature=hidden");
     let resolved = resource(config);
     let wire = serde_json::to_value(&resolved).unwrap();
     assert!(wire.to_string().contains("signature=hidden"));
@@ -622,8 +639,8 @@ fn wasm_artifact_invalidity_and_redaction_survive_transport() {
         panic!()
     };
     assert_eq!(
-        a.source().unwrap().url.as_deref(),
-        Some("https://host/private?signature=hidden")
+        a.effective_url().unwrap().as_str(),
+        "https://host/private?signature=hidden"
     );
     assert!(!format!("{synced:?}").contains("hidden"));
     {
@@ -632,8 +649,10 @@ fn wasm_artifact_invalidity_and_redaction_survive_transport() {
         assert!(admin.contains("urlSecretRef"));
         assert!(!admin.contains("private"));
     }
-    let valid = resource(json!({"url":"HTTPS://host/private?signature=hidden","sha256":sha,
-        "fetch":{"authHeaderSecretRef":{"name":"token"},"resolvedAuthHeader":"Bearer sensitive"}}));
+    let valid = resource(
+        json!({"sha256":sha,"source":{"url":"HTTPS://host/private?signature=hidden",
+        "fetch":{"authHeaderSecretRef":{"name":"token"},"resolvedAuthHeader":"Bearer sensitive"}}}),
+    );
     assert_eq!(valid.validate_pre_parse(), Vec::<String>::new());
     assert!(serde_json::to_string(&valid).unwrap().contains("Bearer sensitive"));
     {
@@ -644,21 +663,33 @@ fn wasm_artifact_invalidity_and_redaction_survive_transport() {
     }
     for config in [
         json!({}),
-        json!({"url":"http://host","sha256":"not-a-digest"}),
-        json!({"urlSecretRef":reference,"url":"https://host","sha256":sha}),
-        json!({"urlSecretRef":reference,"sha256":"invalid"}),
-        json!({"urlSecretRef":reference,"sha256":sha,"fetch":{"timeoutMs":0}}),
-        json!({"urlSecretRef":{"name":"download"},"sha256":sha}),
-        json!({"urlSecretRef":{"name":"download","key":" "},"sha256":sha}),
-        json!({"urlSecretRef":{"name":"download","key":"url","extra":true},"sha256":sha}),
-        json!({"urlSecretRef":{"name":"download","kind":"ConfigMap","key":"url"},"sha256":sha}),
-        json!({"url":"http://host","sha256":sha,"unknown":true}),
-        json!({"url":"http://host","sha256":sha,"fetch":{"authHeaderSecretRef":{"name":"auth"}}}),
-        json!({"url":"http://host","sha256":sha,"fetch":{"tls":{"enabled":true}}}),
-        json!({"url":"https://user@host","sha256":sha}),
-        json!({"url":"https://host/#a","sha256":sha}),
-        json!({"url":"https:///no-authority","sha256":sha}),
-        json!({"url":"file:///tmp/demo","sha256":sha}),
+        json!([{"file":"demo.wasm"},null]),
+        json!({"source":["demo.wasm",null,null,null,null,null,null]}),
+        json!({"source":{"oci":["registry.internal/module:1",null,null,null]}}),
+        json!({"source":{"url":"https://host","fetch":[null,null,null,5000,null]},"sha256":sha}),
+        json!({"source":{"url":"https://host","fetch":{"retry":[1,100]}},"sha256":sha}),
+        json!({"source":{"url":"https://host","fetch":{"tls":[]}},"sha256":sha}),
+        json!({"source":{"url":"https://host","fetch":{"tls":{"enabled":false,"validation":{"subjectAltNames":[{"type":"Hostname","hostname":"example.com","extra":1}]}}}},"sha256":sha}),
+        json!({"source":{"url":"https://host","fetch":{"tls":{"enabled":false,"validation":{"subjectAltNames":[["Hostname","example.com",null]]}}}},"sha256":sha}),
+        json!({"url":"https://host","sha256":sha}),
+        json!({"source":{"oci":{"image":"repo.example/mod:v1","pullSecretRef":{"name":"pull","extra":true}}}}),
+        json!({"source":{"url":"http://host"},"sha256":"not-a-digest"}),
+        json!({"source":{"urlSecretRef":reference,"url":"https://host"},"sha256":sha}),
+        json!({"source":{"urlSecretRef":reference},"sha256":"invalid"}),
+        json!({"source":{"urlSecretRef":reference,"fetch":{"timeoutMs":0}},"sha256":sha}),
+        json!({"source":{"urlSecretRef":{"name":"download"}},"sha256":sha}),
+        json!({"source":{"urlSecretRef":{"name":"download","key":" "}},"sha256":sha}),
+        json!({"source":{"urlSecretRef":{"name":"download","key":"url","extra":true}},"sha256":sha}),
+        json!({"source":{"urlSecretRef":{"name":"download","kind":"ConfigMap","key":"url"}},"sha256":sha}),
+        json!({"source":{"url":"http://host","unknown":true},"sha256":sha}),
+        json!({"source":{"url":"http://host","fetch":{"authHeaderSecretRef":{"name":"auth"}}},"sha256":sha}),
+        json!({"source":{"url":"http://host","fetch":{"tls":{"enabled":true}}},"sha256":sha}),
+        json!({"source":{"url":"https://host","fetch":{"tls":{"enabled":true,"validation":{"hostname":"alternate.example.com"}}}},"sha256":sha}),
+        json!({"source":{"url":"https://host","fetch":{"tls":{"enabled":true,"validation":{"subjectAltNames":[{"type":"Hostname","hostname":"alternate.example.com","extra":1}]}}}},"sha256":sha}),
+        json!({"source":{"url":"https://user@host"},"sha256":sha}),
+        json!({"source":{"url":"https://host/#a"},"sha256":sha}),
+        json!({"source":{"url":"https:///no-authority"},"sha256":sha}),
+        json!({"source":{"url":"file:///tmp/demo"},"sha256":sha}),
     ] {
         let invalid = resource(config.clone());
         assert!(!invalid.validate_pre_parse().is_empty(), "{config}");
@@ -674,6 +705,10 @@ fn wasm_missing_or_mixed_selectors_preserve_invalid_entry_even_when_disabled() {
     for enable in [true, false] {
         for config in [
             json!({}),
+            json!([[{"name":"a"}]]),
+            json!({"source":{"file":"example.wasm"}}),
+            json!({"artifactRefs":[]}),
+            json!({"artifactRefs":[{"name":"a"}],"sha256":"a".repeat(64)}),
             json!({"source":{"file":"example.wasm"},"artifactRefs":[{"name":"a"}]}),
         ] {
             let plugins: EdgionPlugins = serde_json::from_value(json!({

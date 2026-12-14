@@ -8,8 +8,8 @@ spec:
     - type: Wasm
       enable: true
       config:
-        source:
-          file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
+        artifactRefs:
+          - name: wasm-runtime-module
         pluginConfig:
           string: "http://127.0.0.1:30040"
         failOpen: false

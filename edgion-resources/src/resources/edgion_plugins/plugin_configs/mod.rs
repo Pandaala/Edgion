@@ -59,6 +59,7 @@ mod upstream_fallback;
 mod waf;
 pub mod wasm;
 mod wasm_oci;
+mod wasm_registry;
 mod webhook_key_get;
 
 pub use super::conditions::{
@@ -179,9 +180,10 @@ pub use waf::{
 pub use wasm::{
     normalize_callout_origin, normalize_callout_origin_quiet, WasmAuthHeaderSecretRef, WasmConfig, WasmFetchRetry,
     WasmFetchSpec, WasmRawBase64, WasmRawConfig, WasmRawJson, WasmRawString, WasmResponseHooks, WasmSourceSpec,
-    INLINE_WARN_DECODED_BYTES, MAX_INLINE_DECODED_BYTES, MAX_WASM_RAW_CONFIG_BYTES,
+    MAX_INLINE_DECODED_BYTES, MAX_WASM_RAW_CONFIG_BYTES,
 };
 pub use wasm_oci::{OciImageRef, OciPullPolicy, WasmOciSpec};
+pub use wasm_registry::RegistryAuth;
 pub use webhook_key_get::{WebhookExtract, WebhookKeyGetConfig, WebhookVar};
 
 /// Validate a security-sensitive template against the restricted variable

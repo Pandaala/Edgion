@@ -29,7 +29,7 @@ Do not assume that every relative path is resolved against `work_dir`:
 |------|------|
 | `--config-file` | Process current working directory (it is read before `work_dir` is installed) |
 | Controller FileSystem `conf_center.conf_dir` / `--conf-dir` | Process current working directory |
-| Log paths, conf_sync certificate paths, Gateway Wasm OCI cache path | Effective `work_dir` |
+| Log paths, conf_sync certificate paths, Gateway Wasm file root (`wasm/`) | Effective `work_dir` |
 
 See `docs/en/dev-guide/work-directory.md` before adding another path-valued field.
 
@@ -161,9 +161,7 @@ edgion-cli wasm convert-envoy --file envoy-wasm.yaml --format yaml --report repo
 ```
 
 The `wasm` command group short-circuits before token resolution, client
-construction, authentication, and network access. `convert-envoy` emits only a
-`WasmConfig` fragment; the operator still chooses the EdgionPlugins resource
-identity and installs the entry under `requestPlugins` with its desired hooks.
+construction, authentication, and network access. `convert-envoy` emits an `artifact` EdgionConfigData and a `plugin` WasmConfig. Create the artifact in the plugin namespace and use the configuration under `requestPlugins` with the desired hooks.
 
 ### Subcommand Argument Schemas
 

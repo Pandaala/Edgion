@@ -20,24 +20,10 @@ pub struct ArtifactProof {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WasmArtifact {
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "crate::redact::redact_opt::serialize"
-    )]
-    pub url: Option<String>,
+    pub source: WasmSourceSpec,
+    /// Digest of the final Wasm bytes. Mandatory for HTTP(S), independent of OCI manifest digests.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub url_secret_ref: Option<WasmUrlSecretRef>,
-    /// Only the selected key is transported over trusted conf_sync.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "crate::redact::redact_opt::serialize"
-    )]
-    #[schemars(skip)]
-    pub resolved_url: Option<String>,
-    pub sha256: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fetch: Option<WasmFetchSpec>,
+    pub sha256: Option<String>,
 }
 crate::redact::impl_redacted_debug!(WasmArtifact);
 
@@ -50,6 +36,15 @@ pub struct WasmUrlSecretRef {
 }
 
 fn validate_fetch_bounds(fetch: &WasmFetchSpec) -> Result<(), String> {
+    if fetch
+        .tls
+        .as_ref()
+        .filter(|tls| tls.enabled)
+        .and_then(|tls| tls.outbound.validation.as_ref())
+        .is_some_and(|v| v.hostname.is_some() || v.subject_alt_names.as_ref().is_some_and(|names| !names.is_empty()))
+    {
+        return Err("Wasm fetch TLS does not support hostname or subjectAltNames overrides".into());
+    }
     if fetch.timeout_ms == 0 || fetch.timeout_ms > 60_000 {
         return Err(format!(
             "source.fetch.timeoutMs must be in 1..=60000, got {}",
@@ -94,15 +89,28 @@ impl WasmArtifact {
         {
             return false;
         }
-        if spec
-            .pointer("/data/config/urlSecretRef")
+        let config = &spec["data"]["config"];
+        let source = &config["source"];
+        // Serde's derived struct decoders also accept positional sequences.
+        // Require named fields before those decoders can reinterpret an array.
+        if !config.is_object() || !source.is_object() || source.get("oci").is_some_and(|oci| !oci.is_object()) {
+            return false;
+        }
+        if source
+            .get("urlSecretRef")
             .is_some_and(|r| !only(r, &["group", "kind", "namespace", "name", "key"]))
         {
             return false;
         }
-        let Some(fetch) = spec.pointer("/data/config/fetch") else {
+        if source.pointer("/oci/pullSecretRef").is_some_and(|r| !only(r, OBJECT)) {
+            return false;
+        }
+        let Some(fetch) = source.get("fetch") else {
             return true;
         };
+        if !fetch.is_object() || fetch.get("retry").is_some_and(|retry| !retry.is_object()) {
+            return false;
+        }
         if fetch
             .get("authHeaderSecretRef")
             .is_some_and(|r| !only(r, &["group", "kind", "namespace", "name", "key"]))
@@ -110,7 +118,7 @@ impl WasmArtifact {
             return false;
         }
         if let Some(tls) = fetch.get("tls") {
-            if tls.get("clientCertificateRef").is_some_and(|r| !only(r, OBJECT)) {
+            if !tls.is_object() || tls.get("clientCertificateRef").is_some_and(|r| !only(r, OBJECT)) {
                 return false;
             }
             if let Some(v) = tls.get("validation") {
@@ -128,6 +136,9 @@ impl WasmArtifact {
                 if v.get("caCertificateRefs")
                     .and_then(Value::as_array)
                     .is_some_and(|refs| refs.iter().any(|r| !only(r, OBJECT)))
+                    || v.get("subjectAltNames")
+                        .and_then(Value::as_array)
+                        .is_some_and(|names| names.iter().any(|name| !only(name, &["type", "hostname", "uri"])))
                 {
                     return false;
                 }
@@ -136,9 +147,54 @@ impl WasmArtifact {
         true
     }
     /// Check authored settings even while the Secret is pending.
-    pub(crate) fn validate_descriptor(&self) -> Result<Option<url::Url>, String> {
-        validate_digest(&self.sha256)?;
-        if let Some(fetch) = &self.fetch {
+    pub fn validate_descriptor(&self) -> Result<(), String> {
+        if let Some(sum) = &self.sha256 {
+            validate_digest(sum)?;
+        }
+        let source = &self.source;
+        let selectors = [
+            source.url.is_some(),
+            source.url_secret_ref.is_some(),
+            source.file.is_some(),
+            source.inline.is_some(),
+            source.oci.is_some(),
+        ];
+        if selectors.iter().filter(|&&present| present).count() != 1 {
+            return Err("WasmArtifact requires exactly one source".into());
+        }
+        if source.url.is_some() || source.url_secret_ref.is_some() {
+            if self.sha256.is_none() {
+                return Err("sha256 is required for a WasmArtifact URL".into());
+            }
+        } else if source.fetch.is_some() {
+            return Err("source.fetch requires source.url or urlSecretRef".into());
+        }
+        if let Some(file) = &source.file {
+            if file.contains(['\\', ':'])
+                || file.chars().any(char::is_control)
+                || file.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                return Err("source.file must be a relative path below the wasm directory".into());
+            }
+        }
+        if let Some(oci) = &source.oci {
+            OciImageRef::parse(&oci.image).map_err(|_| "invalid source.oci.image")?;
+        }
+        if let Some(inline) = &source.inline {
+            use base64::Engine as _;
+            if inline.is_empty()
+                || inline.len() > MAX_INLINE_DECODED_BYTES.div_ceil(3) * 4
+                || base64::engine::general_purpose::STANDARD
+                    .decode(inline)
+                    .map_or(true, |bytes| bytes.len() > MAX_INLINE_DECODED_BYTES)
+            {
+                return Err(
+                    "source.inline must be nonempty base64 within the inline cap, use file or url for larger modules"
+                        .into(),
+                );
+            }
+        }
+        if let Some(fetch) = &source.fetch {
             validate_fetch_bounds(fetch)?;
             if fetch
                 .auth_header_secret_ref
@@ -148,16 +204,22 @@ impl WasmArtifact {
                 return Err("invalid WasmArtifact authorization key".into());
             }
         }
-        match (&self.url, &self.url_secret_ref) {
-            (Some(url), None) => self.parse_url(url).map(Some),
-            (None, Some(r)) if !r.key.is_empty() && r.key.trim() == r.key => Ok(None),
-            _ => Err("WasmArtifact requires exactly one url or urlSecretRef with a key".into()),
+        if let Some(reference) = &source.url_secret_ref {
+            if reference.key.is_empty() || reference.key.trim() != reference.key {
+                return Err("invalid WasmArtifact URL key".into());
+            }
         }
+        if let Some(raw) = &source.url {
+            self.parse_url(raw)?;
+        }
+        Ok(())
     }
 
-    fn parse_url(&self, raw: &str) -> Result<url::Url, String> {
-        let private = self.url_secret_ref.is_some()
+    /// Validate a freshly resolved URL before it enters the synced resource.
+    pub fn parse_url(&self, raw: &str) -> Result<url::Url, String> {
+        let private = self.source.url_secret_ref.is_some()
             || self
+                .source
                 .fetch
                 .as_ref()
                 .is_some_and(|f| f.auth_header_secret_ref.is_some() || f.tls.is_some());
@@ -184,44 +246,34 @@ impl WasmArtifact {
 
     /// Resolution is mandatory at consumption time, including after revocation.
     pub fn effective_url(&self) -> Result<url::Url, String> {
-        if let Some(url) = self.validate_descriptor()? {
-            return Ok(url);
-        }
-        self.parse_url(self.resolved_url.as_deref().ok_or("WasmArtifact URL unavailable")?)
+        let raw = match (&self.source.url, &self.source.url_secret_ref) {
+            (Some(url), None) => url,
+            (None, Some(_)) => self
+                .source
+                .resolved_url
+                .as_ref()
+                .ok_or("WasmArtifact URL unavailable")?,
+            _ => return Err("invalid WasmArtifact URL selector".into()),
+        };
+        self.parse_url(raw)
     }
+}
 
-    pub fn source(&self) -> Result<WasmSourceSpec, String> {
-        Ok(WasmSourceSpec {
-            url: Some(self.effective_url()?.into()),
-            fetch: self.fetch.clone(),
-            ..Default::default()
-        })
-    }
-}
-fn empty_source(s: &WasmSourceSpec) -> bool {
-    s.file.is_none() && s.url.is_none() && s.fetch.is_none() && s.inline.is_none() && s.oci.is_none()
-}
-fn explicit_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<WasmSourceSpec, D::Error> {
-    let source = WasmSourceSpec::deserialize(d)?;
-    if empty_source(&source) {
-        return Err(serde::de::Error::custom("empty Wasm source"));
-    }
-    Ok(source)
-}
-fn artifact_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<EdgionConfigDataRef>>, D::Error> {
+fn artifact_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<EdgionConfigDataRef>, D::Error> {
     let values = Vec::<Value>::deserialize(d)?;
-    if values.iter().any(|v| {
-        v.as_object()
-            .is_none_or(|m| m.keys().any(|k| !matches!(k.as_str(), "namespace" | "name")))
-            || v.get("namespace").is_some_and(Value::is_null)
-    }) {
+    if !(1..=4).contains(&values.len())
+        || values.iter().any(|v| {
+            v.as_object()
+                .is_none_or(|m| m.keys().any(|k| !matches!(k.as_str(), "namespace" | "name")))
+                || v.get("namespace").is_some_and(Value::is_null)
+        })
+    {
         return Err(serde::de::Error::custom("invalid artifact reference"));
     }
     values
         .into_iter()
         .map(|v| serde_json::from_value(v).map_err(serde::de::Error::custom))
         .collect::<Result<Vec<_>, _>>()
-        .map(Some)
 }
 
 crate::redact::impl_redacted_debug!(WasmFetchSpec, WasmSourceSpec);
@@ -235,20 +287,32 @@ const MAX_SOURCE_METRICS_LABEL_BYTES: usize = 96;
 
 /// Where the Wasm bytecode comes from. Exactly one field must be set.
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WasmSourceSpec {
-    /// Local filesystem path to a `.wasm` file (resolved against the gateway
-    /// work directory when relative).
+    /// Relative path under the Gateway work directory's wasm/ subdirectory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// Base64-encoded Wasm bytecode carried inline in the resource.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inline: Option<String>,
     /// HTTP(S) URL to fetch the bytecode from (requires `sha256`).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::redact::redact_opt::serialize"
+    )]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url_secret_ref: Option<WasmUrlSecretRef>,
+    /// Only the selected key is transported over trusted conf_sync.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::redact::redact_opt::serialize"
+    )]
+    #[schemars(skip)]
+    pub resolved_url: Option<String>,
     /// Connection settings for the `url` fetch (TLS, auth, timeout, retry).
-    /// Only meaningful when `url` is set.
+    /// Only meaningful with `url` or `urlSecretRef`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fetch: Option<WasmFetchSpec>,
     /// OCI registry source (pull an image whose layer carries the bytecode).
@@ -342,36 +406,15 @@ fn default_auth_header_key() -> String {
 }
 
 impl WasmSourceSpec {
-    /// Stable cache key for the module cache (does not include timeouts etc.).
-    ///
-    /// Inline sources are keyed by a SHA-256 hash of the base64 string
-    /// bytes, not by length: two different inline modules of equal base64
-    /// length would otherwise collide in the module cache, causing one
-    /// plugin to execute the other's module.
-    pub fn cache_key(&self) -> String {
-        let inline_key = match &self.inline {
-            Some(b64) => {
-                use sha2::{Digest, Sha256};
-                format!("inline_sha256={}", hex::encode(Sha256::digest(b64.as_bytes())))
-            }
-            None => "inline_sha256=".to_string(),
-        };
-        format!(
-            "file={};{};url={};oci={}",
-            self.file.as_deref().unwrap_or(""),
-            inline_key,
-            self.url.as_deref().unwrap_or(""),
-            self.oci.as_ref().map(|o| o.image.as_str()).unwrap_or("")
-        )
-    }
-
     /// Human-readable source descriptor for metrics labels. URL identities
     /// exclude userinfo, query, fragment, and clear-text path content so
     /// signed URL generations share one bounded, credential-free label.
-    /// Unlike `cache_key`, this is safe to expose in observability output.
     pub fn metrics_label(&self) -> String {
         if let Some(f) = &self.file {
-            return format!("file:{f}");
+            return bounded_source_label("file:", f);
+        }
+        if self.url_secret_ref.is_some() {
+            return "url:secret".into();
         }
         if let Some(u) = &self.url {
             return url_metrics_label(u);
@@ -382,25 +425,34 @@ impl WasmSourceSpec {
             return format!("inline:{}", &digest[..8]);
         }
         if let Some(oci) = &self.oci {
-            return match OciImageRef::parse(&oci.image) {
+            let label = match OciImageRef::parse(&oci.image) {
                 Ok(r) => match &r.digest {
                     Some(d) => {
                         let hex_part = &d["sha256:".len()..];
-                        format!("oci:{}/{}@{}", r.registry, r.repository, &hex_part[..8])
+                        format!("{}/{}@{}", r.registry, r.repository, &hex_part[..8])
                     }
                     None => format!(
-                        "oci:{}/{}:{}",
+                        "{}/{}:{}",
                         r.registry,
                         r.repository,
                         r.tag.as_deref().unwrap_or("latest")
                     ),
                 },
-                // validate() rejects unparseable refs; keep a readable fallback.
-                Err(_) => format!("oci:{}", oci.image),
+                Err(_) => return "oci:invalid".to_string(),
             };
+            return bounded_source_label("oci:", &label);
         }
         "unknown".to_string()
     }
+}
+
+fn bounded_source_label(prefix: &str, value: &str) -> String {
+    use sha2::Digest as _;
+    if prefix.len() + value.len() <= MAX_SOURCE_METRICS_LABEL_BYTES {
+        return format!("{prefix}{value}");
+    }
+    let digest = hex::encode(sha2::Sha256::digest(value.as_bytes()));
+    format!("{prefix}#{}", &digest[..16])
 }
 
 fn url_metrics_label(raw: &str) -> String {
@@ -441,8 +493,8 @@ fn url_metrics_label(raw: &str) -> String {
 /// ```yaml
 /// type: Wasm
 /// config:
-///   source:
-///     file: ./plugins/header_demo.wasm
+///   artifactRefs:
+///     - name: header-demo
 ///   pluginConfig:
 ///     json:
 ///       add_header: x-wasm-added
@@ -450,21 +502,15 @@ fn url_metrics_label(raw: &str) -> String {
 ///   timeoutMs: 100
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
 pub struct WasmConfig {
-    /// Bytecode source (exactly one of file / inline / url / oci).
-    #[serde(default, deserialize_with = "explicit_source", skip_serializing_if = "empty_source")]
-    pub source: WasmSourceSpec,
-    #[serde(default, deserialize_with = "artifact_refs", skip_serializing_if = "Option::is_none")]
-    pub artifact_refs: Option<Vec<EdgionConfigDataRef>>,
+    /// Ordered candidates, most preferred first. At least one and at most four.
+    #[serde(deserialize_with = "artifact_refs")]
+    #[schemars(length(min = 1, max = 4))]
+    pub artifact_refs: Vec<EdgionConfigDataRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub artifact_proof: Option<ArtifactProof>,
-
-    /// Hex-encoded SHA-256 of the bytecode. Optional for file/inline,
-    /// REQUIRED for url sources. Verified before compilation.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
 
     /// Opaque bytes passed to the guest `on_configure` hook (readable via the
     /// PluginConfiguration buffer).
@@ -509,6 +555,32 @@ pub struct WasmConfig {
     /// milliseconds. Also the effective timeout when the guest passes 0.
     #[serde(default = "default_callout_timeout_ms")]
     pub callout_timeout_ms: u64,
+}
+
+// Keep the derived field decoder so duplicate keys are rejected before they
+// could be collapsed by a JSON Value round trip. Only lend it map access.
+impl<'de> Deserialize<'de> for WasmConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ConfigVisitor;
+        impl<'de> serde::de::Visitor<'de> for ConfigVisitor {
+            type Value = WasmConfig;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Wasm configuration object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<WasmConfig, A::Error> {
+                WasmConfig::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        deserializer.deserialize_map(ConfigVisitor)
+    }
+}
+
+impl Serialize for WasmConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WasmConfig::serialize(self, serializer)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
@@ -746,10 +818,8 @@ fn default_callout_timeout_ms() -> u64 {
 impl Default for WasmConfig {
     fn default() -> Self {
         WasmConfig {
-            source: WasmSourceSpec::default(),
-            artifact_refs: None,
+            artifact_refs: Vec::new(),
             artifact_proof: None,
-            sha256: None,
             plugin_config: None,
             vm_config: None,
             fail_open: false,
@@ -770,20 +840,14 @@ const MAX_POOL_SIZE: usize = 64;
 /// minus base64 overhead) and every conf_sync carries them in full. Anything
 /// larger must use a `file` or `url` source.
 pub const MAX_INLINE_DECODED_BYTES: usize = 1024 * 1024;
-/// Above this decoded size the gateway logs a WARN at load time: still
-/// accepted, but the operator should move to a `file`/`url` source.
-pub const INLINE_WARN_DECODED_BYTES: usize = 512 * 1024;
 
 impl WasmConfig {
     pub fn artifact_keys(&self, owner: &str) -> Result<Vec<String>, String> {
         let mut keys = Vec::new();
-        let Some(refs) = &self.artifact_refs else {
-            return Ok(keys);
-        };
-        if !(1..=4).contains(&refs.len()) || !empty_source(&self.source) || self.sha256.is_some() {
-            return Err("expected one source or 1 to 4 artifactRefs without sha256".into());
+        if !(1..=4).contains(&self.artifact_refs.len()) {
+            return Err("expected 1 to 4 artifactRefs".into());
         }
-        for item in refs {
+        for item in &self.artifact_refs {
             let ns = item.namespace.as_deref().unwrap_or(owner);
             let valid = |s: &str| {
                 !s.is_empty()
@@ -805,72 +869,12 @@ impl WasmConfig {
         }
         Ok(keys)
     }
-    pub(crate) fn has_source_selector(&self) -> bool {
-        empty_source(&self.source) == self.artifact_refs.is_some()
-    }
 
     pub fn validate(&self) -> Result<(), String> {
         if !self.request_hooks && !self.response.enabled() {
             return Err("requestHooks: false requires response.headers, response.body or response.trailers".into());
         }
-        let set = [
-            self.source.file.is_some(),
-            self.source.inline.is_some(),
-            self.source.url.is_some(),
-            self.source.oci.is_some(),
-        ]
-        .iter()
-        .filter(|b| **b)
-        .count();
-        if self.artifact_refs.is_some() {
-            // Resolve omitted namespaces only when the actual owner is available.
-            let mut seen = std::collections::HashSet::new();
-            if self
-                .artifact_refs
-                .as_ref()
-                .is_some_and(|refs| refs.iter().any(|item| !seen.insert((&item.namespace, &item.name))))
-            {
-                return Err("duplicate artifact reference".into());
-            }
-            self.artifact_keys("")?;
-        } else if set != 1 {
-            return Err("source: exactly one of file/inline/url/oci must be set".to_string());
-        }
-        if let Some(url) = &self.source.url {
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err("source.url must use http or https".to_string());
-            }
-            if self.sha256.is_none() {
-                return Err("sha256 is required when source.url is used".to_string());
-            }
-        }
-        if let Some(fetch) = &self.source.fetch {
-            if self.source.url.is_none() {
-                return Err("source.fetch is only valid together with source.url".to_string());
-            }
-            validate_fetch_bounds(fetch)?;
-        }
-        if let Some(oci) = &self.source.oci {
-            OciImageRef::parse(&oci.image).map_err(|e| format!("source.oci.image: {e}"))?;
-        }
-        if let Some(sum) = &self.sha256 {
-            validate_digest(sum)?;
-        }
-        if let Some(inline) = &self.source.inline {
-            use base64::Engine as _;
-            match base64::engine::general_purpose::STANDARD.decode(inline) {
-                Err(_) => return Err("source.inline is not valid base64".to_string()),
-                Ok(decoded) if decoded.len() > MAX_INLINE_DECODED_BYTES => {
-                    return Err(format!(
-                        "source.inline decodes to {} bytes, exceeding the {}KiB inline cap; \
-                         inline is a dev/test convenience — use a file or url source for larger modules",
-                        decoded.len(),
-                        MAX_INLINE_DECODED_BYTES / 1024
-                    ));
-                }
-                Ok(_) => {}
-            }
-        }
+        self.artifact_keys("")?;
         if let Some(config) = &self.plugin_config {
             config.guest_bytes().map_err(|error| format!("pluginConfig {error}"))?;
         }

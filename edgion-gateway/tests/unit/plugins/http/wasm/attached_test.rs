@@ -1,18 +1,17 @@
 use super::super::request::WasmRequestState;
+use super::super::vm_manager::tests::guest_bytes;
 use super::super::vm_manager::ModuleEntry;
 use super::*;
 use crate::plugins::runtime::traits::session::MockPluginSession;
-use edgion_resources::plugin_configs::WasmConfig;
 use parking_lot::Mutex;
 
 fn plugin() -> Arc<WasmPlugin> {
-    let mut config = WasmConfig::default();
-    config.source.file = Some(
-        concat!(
+    let mut config = guest_bytes(
+        std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../edgion-tests/wasm/artifacts/lifecycle_demo.wasm"
-        )
-        .into(),
+        ))
+        .unwrap(),
     );
     config.response = WasmResponseHooks {
         headers: true,
@@ -128,15 +127,12 @@ async fn response_only_activation_requires_a_selected_export_or_context_lifecycl
                 ),
             ] {
                 let guest = wat::parse_str(format!(r#"(module (memory (export "memory") 1) {callback})"#)).unwrap();
-                let file = tempfile::NamedTempFile::new().unwrap();
-                std::fs::write(file.path(), guest).unwrap();
-                let mut config = WasmConfig::default();
-                config.source.file = Some(file.path().to_string_lossy().into_owned());
+                let mut config = guest_bytes(guest);
                 config.request_hooks = false;
                 config.response.body = true;
                 config.fail_open = false;
                 let plugin = Arc::new(super::super::plugin::tests::actual_plugin(&config));
-                let entry = plugin.runtime.get_or_load().await.unwrap();
+                let entry = plugin.runtime.select().unwrap();
                 let (mut first, first_state) = session("first", false);
                 start(&plugin, &mut first).await;
                 if needs_context {
@@ -199,10 +195,7 @@ async fn response_only_entries_keep_separate_stream_contexts_without_request_cal
                                          (i32.eq (global.get $bytes) (i32.const 8)))))))"#,
             )
             .unwrap();
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), guest).unwrap();
-            let mut config = WasmConfig::default();
-            config.source.file = Some(file.path().to_string_lossy().into_owned());
+            let mut config = guest_bytes(guest);
             config.request_hooks = false;
             config.response.body = true;
             let entries = [
@@ -212,7 +205,7 @@ async fn response_only_entries_keep_separate_stream_contexts_without_request_cal
             let (mut request, state) = session("unused", false);
             let mut log = PluginLog::new("Wasm");
             for plugin in &entries {
-                let module = plugin.runtime.get_or_load().await.unwrap();
+                let module = plugin.runtime.select().unwrap();
                 assert_eq!(
                     RequestFilter::run_request(plugin, &mut request, &mut log).await,
                     PluginRunningResult::GoodNext
@@ -275,7 +268,7 @@ async fn sdk_fields_survive_interleaved_requests_chunks_trailers_and_generation_
         "sdk_fields_survive_interleaved_requests_chunks_trailers_and_generation_retirement",
         || async {
             let plugin = plugin();
-            let entry = plugin.runtime.get_or_load().await.unwrap();
+            let entry = plugin.runtime.select().unwrap();
             let (mut a, a_state) = session("A", false);
             let (mut b, b_state) = session("B", false);
             start(&plugin, &mut a).await;
@@ -287,7 +280,7 @@ async fn sdk_fields_survive_interleaved_requests_chunks_trailers_and_generation_
             // A rebuilt configured generation has distinct mutable state. Old bindings
             // remain executable even after their plugin owner stops its background task.
             let replacement = self::plugin();
-            let replacement_entry = replacement.runtime.get_or_load().await.unwrap();
+            let replacement_entry = replacement.runtime.select().unwrap();
             assert!(!Arc::ptr_eq(&entry, &replacement_entry));
             drop(plugin);
             let mut sink = ResponseBodySink::new();
@@ -364,7 +357,7 @@ async fn sdk_header_eos_suppresses_duplicate_body_and_cancellation_never_calls_d
         "sdk_header_eos_suppresses_duplicate_body_and_cancellation_never_calls_done",
         || async {
             let plugin = plugin();
-            let entry = plugin.runtime.get_or_load().await.unwrap();
+            let entry = plugin.runtime.select().unwrap();
             let (mut s, state) = session("empty", true);
             start(&plugin, &mut s).await;
             let mut body = state.body.lock().pop().unwrap();
@@ -396,7 +389,7 @@ async fn sdk_timer_root_fields_survive_multiple_rounds() {
         "sdk_timer_root_fields_survive_multiple_rounds",
         || async {
             let plugin = plugin();
-            let entry = plugin.runtime.get_or_load().await.unwrap();
+            let entry = plugin.runtime.select().unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(3), async {
                 loop {
                     if counter(&entry, "root-ticks").is_some_and(|n| n >= 3) {
@@ -443,16 +436,11 @@ async fn attached_body_deadline_discards_binding_and_preserves_later_chunks() {
                 )"#,
             )
             .unwrap();
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), guest).unwrap();
-            let mut config = WasmConfig {
-                timeout_ms: 10_000,
-                ..Default::default()
-            };
-            config.source.file = Some(file.path().to_string_lossy().into_owned());
+            let mut config = guest_bytes(guest);
+            config.timeout_ms = 10_000;
             config.response.body = true;
             let plugin = Arc::new(super::super::plugin::tests::actual_plugin(&config));
-            let entry = plugin.runtime.get_or_load().await.unwrap();
+            let entry = plugin.runtime.select().unwrap();
             let (mut s, state) = session("timeout", false);
             s.expect_record_error()
                 .withf(|error| *error == EdgionErrorCode::WasmExecutionError)
@@ -503,7 +491,7 @@ async fn trailer_snapshot_bounds_preserve_guest_dispatch_and_cleanup() {
                 (2, Some(65537), false),
             ] {
                 let plugin = plugin();
-                let entry = plugin.runtime.get_or_load().await.unwrap();
+                let entry = plugin.runtime.select().unwrap();
                 let (mut session, state) = session("limits", false);
                 session
                     .expect_record_error()

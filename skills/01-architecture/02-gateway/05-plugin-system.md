@@ -541,32 +541,15 @@ Gateway HTTP/stream source and EGC/binding/attachment callbacks
 
 ## Wasm runtime ownership
 
-Each constructed `WasmPlugin` owns a private `WasmRuntime`, including its load
-slot, atomic module publication, pool, shared data, tick, and callout grant.
-`PluginGeneration` / `EntryCache` already shares constructed filters by Arc
-within one immutable source generation and one stage/index entry. Multiple
-route or policy views of that entry therefore reuse its runtime; separate
-entries, resources, and rebuilt generations do not share mutable Wasm
-state, even with identical module bytes.
+Every Wasm entry selects a WasmArtifact through its ordered artifactRefs.
+The ConfigData slot owns bounded acquisition, compilation and OCI refresh.
+Each deployment owns private guest instances, shared data, ticks and grants.
+Policy views can share one entry. Different entries can share compiled code
+without sharing mutable state. Requests pin the selected module through drain.
+Withdrawing the artifact stops new selection even when old requests retain it.
+Dropping a plugin releases its guests while live artifact slots remain warm.
 
-The global Wasm manager retains the Engine and epoch ticker. The existing bounded
-OCI artifact byte cache remains a separate fetch optimization. There is no global
-mutable runtime map, manual plugin refcount, grant aggregation, or 60-second
-module eviction grace. Configuration reconstruction may reset shared data and
-repeat compilation; in-flight requests may finish using their captured generation.
-
-The private runtime owner closes background task admission/publication and aborts
-preload, refresh, and tick on destruction. Background tasks retain execution state,
-never the owner that issues cancellation. Late completion cannot publish or restart
-work after closure. Cancellation is eventual at host await points or bounded guest
-execution boundaries; old/new generations may briefly overlap. OCI refresh failures
-retain that runtime's last successful entry without rollback choreography.
-
-Warm callbacks read the private atomic publication directly. Cold work preserves
-single-flight preload, negative-cache retry deadlines, and claim-before-copy
-allocation discipline. Request and tick callouts use the same plugin's immutable
-grant; separate plugins neither contribute authorization nor disable each other's
-ticks. See [runtime isolation](../../04-review/wasm/regression-guards/wasm-module-cache-key-runtime-config.md)
+See [runtime isolation](../../04-review/wasm/regression-guards/wasm-module-cache-key-runtime-config.md)
 and [background shutdown](../../04-review/wasm/regression-guards/tick-quiescence-on-zero-reference-eviction.md)
 for evidence, history, and verification limits.
 
@@ -826,6 +809,6 @@ consumed reads, without selecting another backend or loading another snapshot.
 
 ## Resource-owned Wasm
 
-The ConfigData snapshot publishes each WasmArtifact slot together with its raw visibility. Fetch, analysis and Wasmtime compilation run even without a plugin. Reconcile against the effective TLS fingerprint on EGC changes. The slot and each initialized ModuleEntry retain the compiled artifact reservation through drain. The OCI cache remains independent.
+The ConfigData snapshot publishes each WasmArtifact slot together with its raw visibility. Fetch, analysis and Wasmtime compilation run even without a plugin. Reconcile against the effective TLS fingerprint on EGC changes. The slot and each initialized ModuleEntry retain the compiled artifact reservation through drain. OCI credentials must match the registry even on a cache hit. Only an authorized slot can reuse a ready generation on credential rotation.
 
 EntryBundle carries a deployment across class views. The publisher transfers compatible guest cells for still-referenced keys before swapping views, then retires lost demand. Requests check the current ConfigData snapshot and pin one ready module. Response-only bindings defer the VM lease to final headers. The authenticated Wasm status route reports the process-local applied observations. See [operator examples](../../../docs/en/user-guide/http-route/filters/edgion-plugins/wasm.md#roll-out-versioned-http-artifacts).

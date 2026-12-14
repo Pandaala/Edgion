@@ -104,7 +104,7 @@ spec:
           mountPath: /usr/local/edgion/test-assets/geoip
           readOnly: true
         - name: wasm-test-fixture
-          mountPath: /usr/local/edgion/test-assets/header_demo.wasm
+          mountPath: /usr/local/edgion/wasm/header_demo.wasm
           subPath: header_demo.wasm
           readOnly: true
       volumes:

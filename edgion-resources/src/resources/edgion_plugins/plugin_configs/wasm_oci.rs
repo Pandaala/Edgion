@@ -21,7 +21,7 @@ pub enum OciPullPolicy {
 
 /// `source.oci`: pull the Wasm bytecode from an OCI registry.
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WasmOciSpec {
     /// Image reference: `registry/repo:tag` or `registry/repo@sha256:<digest>`.
     /// The registry host is required (no default-registry shorthand).
@@ -38,7 +38,7 @@ pub struct WasmOciSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_secret_ref: Option<SecretObjectReference>,
 
-    /// Controller-resolved raw dockerconfigjson content. Never enters the
+    /// Controller-resolved single-registry dockerconfigjson content. Never enters the
     /// CRD schema; redacted in admin output; shipped to the gateway over
     /// conf_sync.
     #[serde(
@@ -99,6 +99,16 @@ impl OciImageRef {
         let (registry, path) = rest
             .split_once('/')
             .ok_or_else(|| format!("'{image}' must include a registry host (e.g. registry.example.com/repo)"))?;
+        // The registry is an authority, never a URL path, query, or credential.
+        let authority = registry
+            .parse::<http::uri::Authority>()
+            .map_err(|_| "invalid registry authority")?;
+        if authority.host().is_empty()
+            || registry.contains(['@', '%', '\\'])
+            || (registry != authority.host() && authority.port_u16().is_none())
+        {
+            return Err("invalid registry authority".into());
+        }
         if !(registry.contains('.') || registry.contains(':') || registry == "localhost") {
             return Err(format!(
                 "'{registry}' does not look like a registry host; a full host is required \
@@ -109,7 +119,7 @@ impl OciImageRef {
             Some((repo, t)) if !t.contains('/') => (repo.to_string(), Some(t.to_string())),
             _ => (path.to_string(), None),
         };
-        if repository.is_empty()
+        if repository.split('/').any(|part| matches!(part, "" | "." | ".."))
             || !repository
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-' | b'/'))

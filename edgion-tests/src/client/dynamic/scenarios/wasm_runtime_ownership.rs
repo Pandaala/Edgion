@@ -118,7 +118,10 @@ async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
         ("HTTPRoute", &["wasm-runtime-a", "wasm-runtime-b"][..]),
         ("EdgionPlugins", &["wasm-runtime-a", "wasm-runtime-b"][..]),
         ("Secret", &["wasm-runtime-a", "wasm-download"][..]),
-        ("EdgionConfigData", &["wasm-artifact-a", "wasm-artifact-b"][..]),
+        (
+            "EdgionConfigData",
+            &["wasm-artifact-a", "wasm-artifact-b", "wasm-runtime-module"][..],
+        ),
     ] {
         for &name in names {
             match client.delete(kind, Some("edgion-default"), name).await {

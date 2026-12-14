@@ -116,10 +116,7 @@ JSON/YAML reports retain the original values.
 
 `convert-envoy` accepts one `envoy.filters.http.wasm` wrapper, its v3
 `typed_config`, or one bare `envoy.extensions.wasm.v3.PluginConfig`. It does not
-walk a bootstrap, listener, or filter chain. Generated stdout is a `WasmConfig`
-fragment suitable for an EdgionPlugins entry's `config` field; the converter
-leaves the namespace to the operator. Install under `requestPlugins` and select
-`requestHooks` and `response` according to the callbacks the module needs.
+walk a bootstrap, listener, or filter chain. Stdout pairs `artifact` (an EdgionConfigData resource) with `plugin` (the matching Wasm configuration). Create the artifact in the plugin namespace. Use `plugin` as the `config` of a `requestPlugins` Wasm entry and select the hooks. Stage local files relative to `work_dir/wasm/` on every Gateway.
 
 Conversion is strict and has no lossy override. Unsupported runtime, context
 identity, a non-empty Envoy plugin name, environment/capability injection, cluster-based remote fetch,

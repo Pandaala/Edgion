@@ -30,8 +30,6 @@ pub(super) enum Role {
     OidcClient,
     OidcSession,
     LdapBind,
-    WasmAuth,
-    WasmPull,
     Credential,
     Tls,
     TlsEnabled,
@@ -483,21 +481,6 @@ fn visit_fields<'a>(plugin: &'a EdgionPlugin, visitor: &mut impl FnMut(Atom<'a>)
                 visitor(Atom::ExtProcService(reference));
             }
             switched_tls(Some(&config.grpc_service.tls), visitor);
-        }
-        EdgionPlugin::Wasm(config) => {
-            visitor(Atom::Presence(Role::WasmAuth, config.source.fetch.is_some()));
-            if let Some(fetch) = &config.source.fetch {
-                single(
-                    Role::WasmAuth,
-                    fetch.auth_header_secret_ref.as_ref().map(|reference| &reference.secret),
-                    visitor,
-                );
-                switched_tls(fetch.tls.as_ref(), visitor);
-            }
-            visitor(Atom::Presence(Role::WasmPull, config.source.oci.is_some()));
-            if let Some(oci) = &config.source.oci {
-                single(Role::WasmPull, oci.pull_secret_ref.as_ref(), visitor);
-            }
         }
         EdgionPlugin::CredentialInjector(config) => single(Role::Credential, Some(&config.credential_ref), visitor),
         EdgionPlugin::ForwardAuth(config) => {
@@ -1273,7 +1256,6 @@ fn tls_parts(plugin: &EdgionPlugin) -> Option<TlsParts<'_>> {
             config.resolved_client_certificate.as_ref(),
         )),
         EdgionPlugin::ExtProc(config) => switched_parts(Some(&config.grpc_service.tls)),
-        EdgionPlugin::Wasm(config) => switched_parts(config.source.fetch.as_ref().and_then(|fetch| fetch.tls.as_ref())),
         EdgionPlugin::ForwardAuth(config) => switched_parts(config.conn.tls.as_ref()),
         EdgionPlugin::Guardrail(config) => switched_parts(config.conn.tls.as_ref()),
         EdgionPlugin::AiGuard(config) => switched_parts(
@@ -1384,12 +1366,6 @@ impl EntryReferences<'_> {
     }
     pub fn ldap_bind_secret(&self) -> Option<ReferenceToken<'_>> {
         self.single(Role::LdapBind)
-    }
-    pub fn wasm_auth_header_secret(&self) -> Option<ReferenceToken<'_>> {
-        self.single(Role::WasmAuth)
-    }
-    pub fn wasm_pull_secret(&self) -> Option<ReferenceToken<'_>> {
-        self.single(Role::WasmPull)
     }
     pub fn credential(&self) -> Option<ReferenceToken<'_>> {
         self.single(Role::Credential)

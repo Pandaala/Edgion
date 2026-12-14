@@ -17,7 +17,7 @@ async fn wasm_artifact_source_readers_and_edit_preserve_only_the_reference() {
     let reference = json!({"name":"download","key":"signed"});
     let kind = "EdgionConfigData";
     let mut doc = json!({"apiVersion":"edgion.io/v1","kind":kind,"metadata":{"name":"artifact","namespace":"apps"},
-        "spec":{"data":{"type":"WasmArtifact","config":{"urlSecretRef":reference,"sha256":"a".repeat(64)}}}});
+        "spec":{"data":{"type":"WasmArtifact","config":{"source":{"urlSecretRef":reference},"sha256":"a".repeat(64)}}}});
     let annotation = "kubectl.kubernetes.io/last-applied-configuration";
     doc["metadata"]["annotations"] = json!({(annotation):doc.to_string()});
     let create = |body: Value| {
@@ -27,9 +27,17 @@ async fn wasm_artifact_source_readers_and_edit_preserve_only_the_reference() {
             body.to_string().into(),
         )
     };
-    let mut forged = doc.clone();
-    forged["spec"]["data"]["config"]["resolvedUrl"] = json!("https://host/private");
-    assert!(matches!(create(forged).await, Err(StatusCode::BAD_REQUEST)));
+    for source in [
+        json!({"urlSecretRef":reference,"resolvedUrl":"https://host/private"}),
+        json!({"url":"https://host/private","fetch":{"resolvedAuthHeader":"forged"}}),
+        json!({"url":"https://host/private","fetch":{"tls":{"resolvedCaCertificates":[]}}}),
+        json!({"url":"https://host/private","fetch":{"tls":{"resolvedClientCertificate":{}}}}),
+        json!({"oci":{"image":"registry.internal/mod:v1","resolvedPullSecret":"forged"}}),
+    ] {
+        let mut forged = doc.clone();
+        forged["spec"]["data"]["config"]["source"] = source;
+        assert!(matches!(create(forged).await, Err(StatusCode::BAD_REQUEST)));
+    }
     create(doc).await.unwrap();
 
     let az = Arc::new(Authorizer::new(CenterPolicy::from_config(&FedRbacConfig {
@@ -63,7 +71,7 @@ async fn wasm_artifact_source_readers_and_edit_preserve_only_the_reference() {
         } else {
             body["data"][0].clone()
         };
-        assert_eq!(item["spec"]["data"]["config"]["urlSecretRef"], reference);
+        assert_eq!(item["spec"]["data"]["config"]["source"]["urlSecretRef"], reference);
         assert!(!item.to_string().contains("resolvedUrl"));
         assert!(!item.to_string().contains("https://"));
         if suffix.ends_with("artifact") {
@@ -81,7 +89,7 @@ async fn wasm_artifact_source_readers_and_edit_preserve_only_the_reference() {
         .unwrap();
     let stored: Value = yaml_serde::from_str(&stored).unwrap();
     assert_eq!(stored["spec"]["data"]["config"]["sha256"], "b".repeat(64));
-    assert_eq!(stored["spec"]["data"]["config"]["urlSecretRef"], reference);
+    assert_eq!(stored["spec"]["data"]["config"]["source"]["urlSecretRef"], reference);
     assert!(!stored.to_string().contains("resolvedUrl"));
     assert!(!stored.to_string().contains("https://"));
 }

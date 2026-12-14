@@ -14,7 +14,7 @@
 
 > 从 Envoy 迁移时，可使用 `edgion-cli wasm inspect` 按 Edgion 精确 Host
 > Profile 检查模块，并使用 `edgion-cli wasm convert-envoy` 将单个 v3 HTTP
-> Wasm Filter 或裸 PluginConfig 严格转换为 `WasmConfig` 片段。参见
+> Wasm Filter 或裸 PluginConfig 严格转换为制品与配套的插件配置。参见
 > [CLI 指南](../../../../ops-guide/edgion-cli.md#wasm---本地检查与-envoy-迁移)。
 > 这是迁移助手，不是无缝兼容证明；用户须在 `requestPlugins` 中选择回调，响应 body
 > 仍保持逐 chunk 流式处理。Edgion 还会把 guest 可见的 `plugin_name` 固定为
@@ -114,8 +114,7 @@ Wasm 不能作为独立条目配置在 `upstreamResponsePlugins`。请求条目�
 ```yaml
 type: Wasm
 config:
-  source:
-    file: ./plugins/header_demo.wasm
+  artifactRefs: [{name: auth-v2}]
   pluginConfig:
     json:
       add_header: x-wasm-added
@@ -125,17 +124,7 @@ config:
 
 | 参数 | 类型 | 默认值 | 说明 |
 |-----------|------|---------|-------------|
-| `artifactRefs` | Array | — | 按优先级排列的 WasmArtifact 引用，与 source 和 sha256 互斥。 |
-| `source.file` | String | — | 本地 `.wasm` 文件路径，相对路径基于网关工作目录解析。使用 source 时，`file` / `inline` / `url` / `oci` 四者必须恰好设置一个。 |
-| `source.inline` | String (base64) | — | base64 编码、内嵌在资源里的字节码。**仅作为开发/测试便利**——解码后硬上限 1MiB（超出为校验错误），超过 512KiB 网关在加载时 WARN。见[来源形态选型](#来源形态选型)。 |
-| `source.url` | String | — | 网关拉取字节码的 `http://` / `https://` URL。**必须配 `sha256`。** 连接行为可通过 `source.fetch` 调整。 |
-| `source.fetch` | Object | — | `url` 来源的可选拉取强化（与 `file`/`inline`/`oci` 同用为校验错误）：TLS、认证、超时、重试。 |
-| `source.fetch.tls` | Object | — | 共享 `TlsConfig` 结构：自定义 CA（`validation.caCertificateRefs`）和/或 mTLS 客户端身份（`clientCertificateRef`）。Controller 会解析 Secret 和 ConfigMap CA 引用（跨 namespace 时需要 kind 匹配的 `ReferenceGrant`）；ConfigMap 缺失时报告 `ResolvedRefs=False/ConfigMapNotFound`。 |
-| `source.fetch.authHeaderSecretRef` | Object | — | `{name, namespace?, key}`：Secret 的 `key`（默认 `authorization`）保存拉取时发送的完整 `Authorization` 头值（如 `Bearer <token>`）。设置了引用但 Secret 尚未解析时，加载**失败**而不是静默匿名拉取。 |
-| `source.fetch.timeoutMs` | Integer | `10000` | 单次尝试超时。范围 `1..=60000`。 |
-| `source.fetch.retry` | Object | — | `{attempts, backoffMs}`——含首次的总尝试数（`1..=10`，默认 3）与逐次翻倍的基础退避（默认 500，上限 30000）。策略固定：传输错误与 `5xx` 重试；**`4xx` 永不重试**。 |
-| `source.oci` | Object | — | 从 OCI 镜像仓库拉取模块：`{image, pullPolicy?, pullSecretRef?}`。见[`source.oci`——从 OCI 镜像仓库拉取](#sourceoci从-oci-镜像仓库拉取)。 |
-| `sha256` | String (64 hex) | — | 原始字节码的 SHA-256，编译前校验。`file` / `inline` / `oci` 可选；`url` **必填**。 |
+| `artifactRefs` | Array | — | 必填。按优先级引用 1 至 4 个不同的 WasmArtifact。 |
 | `pluginConfig` | 原始字节对象 | — | 传给 `proxy_on_configure` 的不透明字节，经 `PluginConfiguration` buffer 可读。见[Guest 配置字节](#guest-配置字节)。 |
 | `vmConfig` | 原始字节对象 | — | 传给 `proxy_on_vm_start` 的不透明字节，经 `VmConfiguration` buffer 可读。见[Guest 配置字节](#guest-配置字节)。 |
 | `failOpen` | Boolean | `false` | 加载失败 / trap / 超时 / body 访问失败 / callout 不恢复时的行为——见[失败语义](#失败语义)。 |
@@ -169,7 +158,7 @@ string、number、boolean 与 null。Edgion 将解析后的 value 编码为紧�
 
 ## 分版本发布 HTTP 制品
 
-先升级 Controller 和 Gateway，并确保 Gateway 启用了 Wasm。插件的 `source` 和 `artifactRefs` 二选一。后者按优先级列出 1 至 4 个不同的 ConfigData，省略命名空间时使用插件所属的命名空间。下载凭据和摘要由制品管理，插件管理虚拟机、回调和失败策略。
+这是不兼容升级。同步升级 Controller 和启用 Wasm 的 Gateway，回滚时同步恢复配置与二进制。将插件的 `source` 和 `sha256` 移到制品的 `spec.data.config` 下。旧制品的 `url`、`urlSecretRef` 和 `fetch` 移入 `source`。插件只用 `artifactRefs` 选择制品，省略命名空间时默认使用插件的命名空间。执行策略仍由插件管理。
 
 ```yaml
 apiVersion: edgion.io/v1
@@ -182,7 +171,8 @@ spec:
   data:
     type: WasmArtifact
     config:
-      url: https://artifacts.example.com/wasm/auth-v2.wasm
+      source:
+        url: https://artifacts.example.com/wasm/auth-v2.wasm
       sha256: "3b9ab01e317198d9a4db07491a98cfbf3a28c39adf178089323fedd5809846ac"
 ---
 apiVersion: edgion.io/v1
@@ -203,17 +193,17 @@ spec:
         failOpen: false
 ```
 
-**私有制品下载**。有权读取 EdgionConfigData 的用户可以通过源配置 GET 和 LIST 看到完整的 `url`。使用签名地址时，将上例的 `url` 整行替换为以下引用，保留同级的 `sha256`。
+**私有制品下载**。有权读取 EdgionConfigData 的用户可以通过源配置 GET 和 LIST 看到完整的 `url`。使用签名地址时，将上例的 `url` 整行替换为以下引用，保留与 `source` 同级的 `sha256`。
 
 ```yaml
-      urlSecretRef:
-        name: wasm-download
-        key: url
+        urlSecretRef:
+          name: wasm-download
+          key: url
 ```
 
-将完整 HTTPS 地址存入 Secret 的指定键，末尾不要带换行符。`url` 和 `urlSecretRef` 必须二选一。Secret 默认与制品同命名空间，跨命名空间时需要用 ReferenceGrant 授权制品所属的 EdgionConfigData。Secret 写入者可以改变接收下载凭据的服务器，请严格限制写权限，并在签名到期前更新 Secret。缺失、无权读取或格式错误的地址会阻止加载。迁移时请清理 last-applied 注解中的旧地址，并轮换曾经暴露的签名。使用请求头鉴权时可配置 `fetch.authHeaderSecretRef`。
+将完整 HTTPS 地址存入 Secret 的指定键，末尾不要带换行符。`url` 和 `urlSecretRef` 必须二选一。Secret 默认与制品同命名空间，跨命名空间时需要用 ReferenceGrant 授权制品所属的 EdgionConfigData。Secret 写入者可以改变接收下载凭据的服务器，请严格限制写权限，并在签名到期前更新 Secret。缺失、无权读取或格式错误的地址会阻止加载。迁移时请清理 last-applied 注解中的旧地址，并轮换曾经暴露的签名。使用请求头鉴权时可配置 `source.fetch.authHeaderSecretRef`。
 
-将摘要替换为文件实际的 64 位十六进制 SHA-256。示例假设 `auth-v1` 已存在。URL 必须是绝对 HTTP(S) 地址，不能包含用户信息或片段。配置认证或 TLS 时必须用 HTTPS。`fetch` 与 `source.fetch` 的选项相同，Secret 和 CA 引用以制品为准。写入制品相当于发布可执行代码，请限制写权限。默认仅限同命名空间访问，跨命名空间可用 ReferenceGrant 授权。`Cluster` 允许所有命名空间引用。请省略 `spec.active`。
+将摘要替换为文件实际的 64 位十六进制 SHA-256。示例假设 `auth-v1` 已存在。URL 必须是绝对 HTTP(S) 地址，不能包含用户信息或片段。配置认证或 TLS 时必须用 HTTPS。Secret 和 CA 引用以制品为准。写入制品相当于发布可执行代码，请限制写权限。默认仅限同命名空间访问，跨命名空间可用 ReferenceGrant 授权。`Cluster` 允许所有命名空间引用。请省略 `spec.active`。
 
 1. 先用新名称创建制品。即使没有引用，每台 Gateway 也会预热。使用 Bearer 令牌逐台查询 `GET /api/v1/wasm/status?kind=artifact&namespace=apps&name=auth-v2`，确认状态为 `Ready`。
 2. 发布示例中的两个引用。逐台查询 `GET /api/v1/wasm/status?kind=plugin&namespace=apps&name=auth`，检查每个策略视图的条目序号、引用状态和 `selected`。制品编译后，各插件还需独立初始化。首次迁移不会自动回退到旧的本地来源。
@@ -225,14 +215,28 @@ spec:
 
 ## 来源形态选型
 
+在 `EdgionConfigData.spec.data` 中设置 `type: WasmArtifact`。下表字段属于 `config`，五种来源必须且只能选一种。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `source.file` | String | — | 在每台 Gateway 的 `work_dir/wasm/` 下放置相同的普通文件。使用相对路径，禁止绝对路径、`.`、`..` 和符号链接。 |
+| `source.urlSecretRef` | Object | — | 保存完整 HTTPS 地址的 Secret 引用，要求 `sha256`。 |
+| `source.inline` | String (base64) | — | base64 编码、内嵌在资源里的字节码。**仅作为开发/测试便利**——解码后硬上限 1MiB（超出为校验错误）。见[来源形态选型](#来源形态选型)。 |
+| `source.url` | String | — | 网关拉取字节码的 `http://` / `https://` URL。**必须配 `sha256`。** 连接行为可通过 `source.fetch` 调整。 |
+| `source.fetch` | Object | — | HTTP(S) 来源的可选拉取强化（与 `file`/`inline`/`oci` 同用为校验错误）：TLS、认证、超时、重试。 |
+| `source.fetch.tls` | Object | — | 共享 `TlsConfig` 结构：自定义 CA（`validation.caCertificateRefs`）和/或 mTLS 客户端身份（`clientCertificateRef`）。Controller 会解析 Secret 和 ConfigMap CA 引用（跨 namespace 时需要 kind 匹配的 `ReferenceGrant`）；ConfigMap 缺失时报告 `ResolvedRefs=False/ConfigMapNotFound`。 |
+| `source.fetch.authHeaderSecretRef` | Object | — | `{name, namespace?, key}`：Secret 的 `key`（默认 `authorization`）保存拉取时发送的完整 `Authorization` 头值（如 `Bearer <token>`）。设置了引用但 Secret 尚未解析时，加载**失败**而不是静默匿名拉取。 |
+| `source.fetch.timeoutMs` | Integer | `10000` | 单次尝试超时。范围 `1..=60000`。 |
+| `source.fetch.retry` | Object | — | `{attempts, backoffMs}`——含首次的总尝试数（`1..=10`，默认 3）与逐次翻倍的基础退避（默认 500，上限 30000）。策略固定：传输错误与 `5xx` 重试；**`4xx` 永不重试**。 |
+| `source.oci` | Object | — | 从 OCI 镜像仓库拉取模块：`{image, pullPolicy?, pullSecretRef?}`。见[`source.oci`——从 OCI 镜像仓库拉取](#sourceoci从-oci-镜像仓库拉取)。 |
+| `sha256` | String (64 hex) | — | 原始字节码的 SHA-256，编译前校验。`file` / `inline` / `oci` 可选；两种 HTTP(S) 来源均**必填**。 |
+
 | 形态 | 定位 | 大小上限 | 分发路径 |
 |---|---|---|---|
 | `inline` | **开发/测试便利**，不是生产分发机制 | 解码后 1MiB（硬上限）；另受 K8s 对象/etcd 限制 | 随 CR 进 etcd；每次 conf_sync 全量携带 |
 | `file` | 打进网关镜像或 initContainer 挂载的模块 | 64MiB 硬上限 | 镜像构建 / volume 挂载 |
-| `url` | **生产推荐**——内部制品库（Nexus、Artifactory、S3 presigned） | 64MiB 硬上限 | 网关直拉，配合 `source.fetch` 的 TLS/认证/重试与强制 `sha256` |
-| `oci` | **生产推荐**——对齐 Istio 的 OCI 镜像分发 | blob 与解压后模块均为 64MiB 硬上限 | 网关直接从 OCI 镜像仓库拉取，配合内容寻址的磁盘缓存 |
-
-这与 Istio 的取向一致：Istio 的 `WasmPlugin` **根本没有 inline 字段**，以 `oci://` 为主通道、`http(s)` 次之。Edgion 保留 inline 用于快速迭代，但加上限并告警；ConfigMap 形态经评估后否决（与 inline 同受 etcd 对象上限，还引入 ref 追踪复杂度，无增量价值）。
+| `url` / `urlSecretRef` | **生产推荐**——内部制品库（Nexus、Artifactory） | 64MiB 硬上限 | 网关直拉，配合 `source.fetch` 的 TLS/认证/重试与强制 `sha256` |
+| `oci` | **生产推荐**——对齐 Istio 的 OCI 镜像分发 | blob 与解压后模块均为 64MiB 硬上限 | 网关直接从 OCI 镜像仓库拉取，配合有界内存缓存 |
 
 ### `source.oci`——从 OCI 镜像仓库拉取
 
@@ -249,7 +253,9 @@ source:
 |---|---|
 | `image` | `registry/repo:tag` 或 `registry/repo@sha256:<digest>`。registry host 部分必填。 |
 | `pullPolicy` | 不设置时遵循 Kubernetes 惯例：`latest` 或缺省 tag 为 `Always`，其余为 `IfNotPresent`。digest 引用永远视为已固定。`Always` 最多每 60s 重新解析一次 tag 对应的 digest，且仅在 digest 变化时才重新加载。 |
-| `pullSecretRef` | `kubernetes.io/dockerconfigjson` 类型 Secret。跨 namespace 引用需要 ReferenceGrant。如果 Secret 无法解析，插件加载**失败**——不存在静默匿名回退。 |
+| `pullSecretRef` | 引用 `kubernetes.io/dockerconfigjson` Secret。跨命名空间时，ReferenceGrant 的来源是 EdgionConfigData。凭据必须匹配目标仓库，缺失时拒绝拉取。 |
+
+为每个并发的 `Always` 刷新预留额外的 `max_artifacts` 名额和实例容量。若 A 正在服务，B 编译成功但初始化失败，加载修复后的 C 可能需要第三个名额。在途请求保留旧版本时也会占用名额。首次镜像编译或校验失败后，Gateway 继续检查 tag，摘要变化后重试。
 
 支持的镜像形态（对齐 Istio）：媒体类型为
 `application/vnd.module.wasm.content.layer.v1+wasm` 的层（由 `oras` 推送），或
@@ -257,14 +263,14 @@ source:
 OCI 来源的 `sha256` 仍是可选项——digest 链路本身已覆盖传输完整性——若设置，
 会像其他来源一样对最终 wasm 字节做校验。
 
-通过摘要校验的 manifest 与 blob 按内容摘要缓存在进程内存中。默认保留预算为
+只有仓库地址、镜像路径和实际凭据都相同的拉取才共享缓存。匿名拉取单独隔离。通过摘要校验的 manifest 与 blob 按内容摘要缓存在进程内存中。默认保留预算为
 256 MiB、最多 256 个条目；容量不足时按 LRU 淘汰，闲置 24 小时过期，后台每
 60 秒清理一次。将 `wasm_oci_cache_max_bytes` 或 `wasm_oci_cache_max_entries`
 设为 `0` 可禁用缓存保留。预算不足时可以跳过缓存，不影响有效模块的本次加载。
 
 OCI 不再使用磁盘缓存或缓存目录配置。网关重启后需要重新下载制品，包括按
-摘要固定的镜像。旧版本留下的缓存文件不会被读取或自动删除。最后一个 Wasm
-插件移除时会清空制品缓存；正在使用的编译模块及在途请求持有的模块引用不受影响。
+摘要固定的镜像。旧版本留下的缓存文件不会被读取或自动删除。最后一个 OCI
+制品移除时会清空制品缓存；正在使用的编译模块及在途请求持有的模块引用不受影响。
 
 字节预算统计载荷的实际分配容量，包括已从缓存淘汰、但仍被加载任务引用的字节。
 它不是全部 Wasm 或进程内存的上限：最多四条 OCI 加载流水线还可持有受大小限制的
@@ -287,8 +293,9 @@ OCI 不再使用磁盘缓存或缓存目录配置。网关重启后需要重新�
 ### url + 拉取强化（生产示例）
 
 ```yaml
-requestPlugins:
-  - type: Wasm
+spec:
+  data:
+    type: WasmArtifact
     config:
       source:
         url: "https://artifacts.internal/wasm/header-demo-1.2.0.wasm"
@@ -303,15 +310,13 @@ requestPlugins:
             key: authorization        # Secret 值形如 "Bearer eyJ..."
           timeoutMs: 10000
           retry: { attempts: 3, backoffMs: 500 }
-      sha256: "3b1c...e4"
+      sha256: "3b9ab01e317198d9a4db07491a98cfbf3a28c39adf178089323fedd5809846ac"
 ```
 
 说明：
 
 - 重试仅针对传输错误与 `5xx`；`401`/`403`/`404` 立即失败（认证错误重试无意义，且会刷爆制品库日志）。
-- 全部尝试失败按一次加载失败计，与其他加载错误一样进入 30s 负缓存。
 - 解析出的 `Authorization` 值在 admin `/configclient` 输出中显示为 `[redacted]`。
-- 不同 URL 的并发拉取全进程上限 4（防启动风暴）；同 URL 的并发调用本就共享一次在途加载。
 
 ## HTTP callout（Pause/恢复）
 
@@ -451,7 +456,7 @@ impl HttpContext for BodyScanner {
 
 | Reason | 触发条件 | PluginLog |
 |---|---|---|
-| `load` | 模块下载、解码、兼容性检查或编译失败，`sha256` 不匹配，或实例初始化失败（`on_vm_start`/`on_configure` 返回 false）。加载错误缓存 30s。 | `wasm load:fail-open` / `fail-close` |
+| `load` | 模块下载、解码、兼容性检查或编译失败，`sha256` 不匹配，或实例初始化失败（`on_vm_start`/`on_configure` 返回 false）。 | `wasm load:fail-open` / `fail-close` |
 | `acquire` | 请求时实例池无法产出可用 VM（如 pooling allocator 槽位耗尽）。 | `wasm acquire:…` |
 | `trap` | guest panic、`unreachable`、CPU 预算超限，或在钩子（含 callout 回调与上下文关闭）中出错。 | `wasm trap:…` |
 | `callout` | callout 解析结构性失败（如 guest 回调在投递中 trap）。 | `wasm callout:…` |
@@ -481,22 +486,19 @@ trap（或其他故障）的 VM 实例会被**污染**：直接丢弃而不回�
 
 ## 插件运行时生命周期
 
-每个配置中的 Wasm 条目拥有自己的加载模块、实例池、shared data 和后台任务。对同一插件实例的引用通过通用插件层共享该运行时。
+制品负责后台下载、校验、编译和 OCI 刷新。多个插件可共享编译结果。每个插件条目独立管理实例池、共享数据、定时器和外呼权限。请求选择首个就绪且有权使用的版本，并持有到请求结束。
 
-- **配置替换。** 重建条目会创建新的运行时。不同条目不共享可变状态，即使来源与配置相同。在途请求可以使用捕获的旧插件代次完成处理。
-- **自动回收。** 最后一个插件持有者释放时，取消预加载、刷新和 tick，释放已发布模块。尚未结束的租约可以继续持有旧模块。没有全局运行时注册表或 60 秒模块回收宽限；`edgion_wasm_module_released_total` 统计已释放的加载代次。
-- **重载代价。** 重建可能重新编译并重置 shared data。进程级引擎和有界 OCI 原始字节缓存继续共享。新旧代次允许短暂交叠，不保证配置替换前后的状态连续。
-- **文件替换。** 覆写 `.wasm` 文件后，所属插件重建并重新加载文件时生效。单纯覆写不会替换已经加载的运行时。
-- **预加载与刷新。** 网关启动无需等待后台预加载。准备槽已满时，每个运行时最多有一个后台任务等待空位，移除运行时会取消该任务。慢下载完成前会占用准备槽。请求不会排队获取准备槽。准备槽或预热实例名额不足时允许立即重试，模块源、编译或 guest 初始化失败会缓存 30 秒。预初始化可在首个请求前启动 tick。OCI `Always` 刷新失败保留最后成功版本；刷新成功取消旧 tick 并启动新代次。
+- 同一制品的摘要、下载位置、引用与安全策略不变时，仅轮换有效的签名查询参数或鉴权凭据会保留已就绪的模块。删除 Secret 或撤销授权后，新请求改选下一项。无可用项时按 `failOpen` 处理。
+- OCI `Always` 刷新失败时保留仍获授权的可用版本。新版本初始化成功后接管请求。移除插件会释放其运行状态，制品仍可预热。
 - **容量规划。** 所有运行时使用共享引擎的 pooling allocator。容量需覆盖全部插件条目及短暂并存的新旧代次；`edgion_wasm_modules_loaded` 统计存活的编译运行时代次。
 
 ## 指标
 
-按来源统计的指标带 `module` label；`edgion_wasm_modules_loaded` 是进程级指标。文件来源使用 `file:<path>`，内联来源使用 `inline:<sha8>`，URL 来源使用 `url:<canonical-origin>#<path-sha8>`。URL label 最长 96 字节，不含 userinfo、明文路径、查询参数或片段；仅签名查询凭据变化时，label 保持稳定。真实 URL 仍用于内部下载和缓存身份，不会进入指标或模块加载错误日志。
+`module` 标签区分制品来源。签名地址应放入 Secret，私有来源标签不携带真实 URL。`edgion_wasm_modules_loaded` 为进程级指标。
 
 | 指标 | 类型 | Labels | 含义 |
 |---|---|---|---|
-| `edgion_wasm_module_load_total` | counter | `result=ok\|error` | `ok` 统计模块成功发布次数。`error` 统计冷加载时的模块错误和 OCI 替换模块加载失败次数。冷加载时准备槽或实例名额不足、负缓存命中以及 OCI 摘要检查均不计数。 |
+| `edgion_wasm_module_load_total` | counter | `result=ok\|error` | 统计制品准备结果。容量不足和 OCI 替换失败计入 `error`。仅检查清单摘要与插件实例初始化不计入。 |
 | `edgion_wasm_module_compile_duration_ms` | histogram | | `Module::new` 耗时 |
 | `edgion_wasm_module_released_total` | counter | | 最后一个持有者退出后释放的加载运行时代次数 |
 | `edgion_wasm_instance_instantiate_total` | counter | | 新实例化（池 miss） |
@@ -617,11 +619,11 @@ impl Context for AuthPlugin {
 
 ### Q：controller 拒绝了我的 EdgionPlugins 资源？
 
-常见原因：`source` 的 `file`/`inline`/`url`/`oci` 设置了零个或多个；`source.url` 未配 `sha256`；`sha256` 不是 64 位十六进制；`source.inline` 不是合法 base64 或解码超过 1MiB；`source.fetch` 未配 `source.url`；`source.oci.image` 不是合法的 `registry/repo:tag` 或 `registry/repo@sha256:<digest>` 引用；`calloutAllowlist` 条目不是干净的 `scheme://host[:port]` origin；`timeoutMs`/`calloutTimeoutMs` 超出 `1..=10000`；`instancePoolSize` 超出 `1..=64`。
+常见原因：`source` 的 `file`/`inline`/`url`/`urlSecretRef`/`oci` 设置了零个或多个；`source.url` 未配 `sha256`；`sha256` 不是 64 位十六进制；`source.inline` 不是合法 base64 或解码超过 1MiB；非 HTTP(S) 来源使用 `source.fetch`；`source.oci.image` 不是合法的 `registry/repo:tag` 或 `registry/repo@sha256:<digest>` 引用；`calloutAllowlist` 条目不是干净的 `scheme://host[:port]` origin；`timeoutMs`/`calloutTimeoutMs` 超出 `1..=10000`；`instancePoolSize` 超出 `1..=64`。
 
 ### Q：我覆写了磁盘上的 `.wasm` 文件，但网关还在跑旧构建？
 
-覆写文件后更新所属 `EdgionPlugins` 资源，触发插件实例重建。新运行时会重新加载文件；旧运行时随最后一个插件引用和在途租约结束而释放。单纯覆写不会替换已经加载的运行时。
+就地覆盖文件不会触发重载。使用新文件名和新制品名，确认各 Gateway 就绪后再更新 `artifactRefs`。
 
 ### Q：两个请求之间能共享状态吗？
 

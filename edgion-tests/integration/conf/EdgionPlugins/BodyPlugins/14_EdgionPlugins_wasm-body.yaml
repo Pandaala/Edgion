@@ -17,8 +17,8 @@ spec:
                   type: method
                 values: [POST]
       config:
-        source:
-          file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
+        artifactRefs:
+          - name: wasm-body-module
         failOpen: false
         timeoutMs: 1000
     - enable: true
@@ -27,8 +27,8 @@ spec:
         requestHooks: false
         response:
           body: true
-        source:
-          file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
+        artifactRefs:
+          - name: wasm-body-module
         pluginConfig:
           string: response-body-probe
         failOpen: false
@@ -46,8 +46,8 @@ spec:
       body:
         maxBodySize: 1MiB
       config:
-        source:
-          file: ../../../edgion-tests/wasm/artifacts/header_demo.wasm
+        artifactRefs:
+          - name: wasm-body-module
         failOpen: false
         timeoutMs: 1000
     - enable: true

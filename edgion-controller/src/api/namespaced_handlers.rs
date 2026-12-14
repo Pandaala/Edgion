@@ -22,9 +22,7 @@ use super::types::*;
 fn admit_http_plugins(state: &AdminState, content: &str) -> Result<String, StatusCode> {
     let is_k8s = state.is_k8s_mode();
     let plugins: EdgionPlugins = parse_resource_and_update_version(content, !is_k8s)?;
-    if plugins.has_undecodable_plugin_config() || plugins.spec.request_plugins.iter().flatten().any(|entry|{
-        matches!(&entry.plugin,edgion_resources::EdgionPlugin::Wasm(c) if c.artifact_refs.is_some() && (c.validate().is_err()||c.artifact_keys(plugins.namespace().unwrap_or("default")).is_err()))
-    }) {
+    if plugins.has_undecodable_plugin_config() || plugins.has_artifact_proof() || plugins.has_invalid_wasm_config() {
         return Err(StatusCode::BAD_REQUEST);
     }
     validate_resource(

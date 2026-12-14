@@ -89,7 +89,7 @@ impl CompiledPlugins {
                 .request_plugins
                 .iter()
                 .flatten()
-                .any(|e| matches!(&e.plugin,edgion_resources::EdgionPlugin::Wasm(c) if c.artifact_refs.is_some()))
+                .any(|e| matches!(&e.plugin, edgion_resources::EdgionPlugin::Wasm(_)))
         };
         !artifact(self)
             && !artifact(previous)
@@ -303,7 +303,7 @@ pub(crate) fn compile_plugins_with_cache(
         macro_rules! disable_non_executable {
             ($entries:expr) => {
                 for entry in $entries.iter_mut().flatten() {
-                    if entry.plugin.is_non_executable() {
+                    if entry.plugin.is_non_executable() || ep.artifact_selector_error(&entry.plugin).is_some() {
                         runtime.record_non_executable_entry(&entry.plugin);
                         entry.enable = false;
                     }

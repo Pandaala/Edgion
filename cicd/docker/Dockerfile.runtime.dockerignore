@@ -11,10 +11,6 @@
 !target/**/test_client
 !target/**/cache_residue
 !target/**/ext_proc_external_processor
-!edgion-tests/
-!edgion-tests/wasm/
-!edgion-tests/wasm/artifacts/
-!edgion-tests/wasm/artifacts/header_demo.wasm
 
 !edgion-waf/
 !edgion-waf/licenses/

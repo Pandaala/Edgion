@@ -157,8 +157,15 @@ pub(crate) fn bound_secret_status_result(
     owner: &ResourceRef,
     token: ReferenceToken<'_>,
 ) -> Result<AuthorizedSecret, super::super::ResolvedRefsError> {
+    bound_secret_result(owner, fetch_bound_secret_readonly(ctx, owner, token))
+}
+
+pub(crate) fn bound_secret_result(
+    owner: &ResourceRef,
+    outcome: BoundFetchOutcome<AuthorizedSecret>,
+) -> Result<AuthorizedSecret, super::super::ResolvedRefsError> {
     use super::super::ResolvedRefsError;
-    match fetch_bound_secret_readonly(ctx, owner, token) {
+    match outcome {
         BoundFetchOutcome::Ok(authorized) => Ok(authorized),
         BoundFetchOutcome::Invalid(error) => Err(ResolvedRefsError::InvalidReference { error }),
         BoundFetchOutcome::Pending(PendingReason::SecretNotFound { namespace, name }) => {
@@ -255,25 +262,7 @@ fn resolve_bound_outcome<R: SecretMaterialResolver>(
     resolver: &R,
 ) -> Result<AuthorizedSecret, super::super::ResolvedRefsError> {
     use super::super::ResolvedRefsError;
-    let authorized = match outcome {
-        BoundFetchOutcome::Ok(authorized) => authorized,
-        BoundFetchOutcome::Invalid(error) => return Err(ResolvedRefsError::InvalidReference { error }),
-        BoundFetchOutcome::Pending(PendingReason::SecretNotFound { namespace, name }) => {
-            return Err(ResolvedRefsError::SecretNotFound { namespace, name })
-        }
-        BoundFetchOutcome::Pending(PendingReason::ReferenceGrantMissing {
-            from_ns,
-            to_ns,
-            secret_name,
-        }) => {
-            return Err(ResolvedRefsError::RefNotPermitted {
-                from_namespace: from_ns,
-                from_kind: owner.kind_str(),
-                target_namespace: to_ns,
-                target_name: secret_name,
-            })
-        }
-    };
+    let authorized = bound_secret_result(owner, outcome)?;
     validate_secret(&authorized.secret, resolver).map_err(|error| match error {
         InvalidCredentialError::MissingKeys(keys) => ResolvedRefsError::MissingKeys { keys },
         InvalidCredentialError::DecodeError { key, detail } => ResolvedRefsError::DecodeError { key, detail },

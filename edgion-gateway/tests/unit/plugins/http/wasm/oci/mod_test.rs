@@ -109,6 +109,7 @@ async fn private_pull_via_bearer_token_flow() {
     let host = server.uri().trim_start_matches("http://").to_string();
     let auth_b64 = base64::engine::general_purpose::STANDARD.encode("alice:s3cret");
     let mut spec = spec_for(&server, "test/wasm:1.0.0");
+    spec.pull_secret_ref = Some(serde_json::from_value(serde_json::json!({"name":"creds"})).unwrap());
     spec.resolved_pull_secret = Some(format!(r#"{{"auths":{{"{host}":{{"auth":"{auth_b64}"}}}}}}"#));
     let fetched = fetch_oci_bytes(&spec).await.unwrap();
     assert_eq!(fetched.bytes.as_ref(), WASM);
@@ -683,6 +684,7 @@ async fn token_endpoint_5xx_retries_and_then_succeeds() {
     let host = server.uri().trim_start_matches("http://").to_string();
     let auth_b64 = base64::engine::general_purpose::STANDARD.encode("alice:s3cret");
     let mut spec = spec_for(&server, "test/wasm:1.0.0");
+    spec.pull_secret_ref = Some(serde_json::from_value(serde_json::json!({"name":"creds"})).unwrap());
     spec.resolved_pull_secret = Some(format!(r#"{{"auths":{{"{host}":{{"auth":"{auth_b64}"}}}}}}"#));
     let fetched = fetch_oci_bytes(&spec).await.unwrap();
     assert_eq!(fetched.bytes.as_ref(), WASM);
@@ -710,6 +712,7 @@ async fn token_endpoint_403_is_definitive_no_retry() {
     let host = server.uri().trim_start_matches("http://").to_string();
     let auth_b64 = base64::engine::general_purpose::STANDARD.encode("alice:s3cret");
     let mut spec = spec_for(&server, "test/wasm:1.0.0");
+    spec.pull_secret_ref = Some(serde_json::from_value(serde_json::json!({"name":"creds"})).unwrap());
     spec.resolved_pull_secret = Some(format!(r#"{{"auths":{{"{host}":{{"auth":"{auth_b64}"}}}}}}"#));
     let err = fetch_oci_bytes(&spec).await.unwrap_err();
     assert!(err.contains("token endpoint: status 403"), "got: {err}");
@@ -919,6 +922,7 @@ async fn oversized_token_response_is_rejected_at_the_cap() {
     let host = server.uri().trim_start_matches("http://").to_string();
     let auth_b64 = base64::engine::general_purpose::STANDARD.encode("alice:s3cret");
     let mut spec = spec_for(&server, "test/wasm:1.0.0");
+    spec.pull_secret_ref = Some(serde_json::from_value(serde_json::json!({"name":"creds"})).unwrap());
     spec.resolved_pull_secret = Some(format!(r#"{{"auths":{{"{host}":{{"auth":"{auth_b64}"}}}}}}"#));
     let err = fetch_oci_bytes(&spec).await.unwrap_err();
     assert!(err.contains("response exceeds"), "got: {err}");

@@ -154,7 +154,7 @@ configuration:
 "#,
     );
     assert!(inline.report.compatible, "{:?}", inline.report.findings);
-    let config = inline.config.expect("config");
+    let config = inline.config.expect("config").plugin;
     assert_eq!(
         config
             .plugin_config
@@ -324,7 +324,7 @@ fn maps_envoy_failure_policy_and_rejects_legacy_conflicts() {
         );
         if expected_compatible {
             assert_eq!(
-                outcome.config.expect("config").fail_open,
+                outcome.config.expect("config").plugin.fail_open,
                 expected_fail_open,
                 "policy={policy:?}, legacy_fail_open={legacy_fail_open}"
             );
@@ -420,9 +420,23 @@ vm_config:
     assert!(outcome.report.compatible, "{:?}", outcome.report.findings);
     assert!(has_code(&outcome, "runtime_defaulted_to_wasmtime"));
     assert!(has_code(&outcome, "callouts_disabled_by_default"));
-    let json = serde_json::to_string(&outcome.config.expect("config")).expect("JSON");
-    let config: WasmConfig = serde_json::from_str(&json).expect("WasmConfig");
-    config.validate().expect("valid");
+    let output = serde_json::to_value(outcome.config.expect("config")).unwrap();
+    let artifact: EdgionConfigData = serde_json::from_value(output["artifact"].clone()).unwrap();
+    let plugin: WasmConfig = serde_json::from_value(output["plugin"].clone()).unwrap();
+    assert!(artifact.validate_pre_parse().is_empty());
+    plugin.validate().expect("valid");
+    assert_eq!(
+        artifact.metadata.name.as_deref(),
+        Some(plugin.artifact_refs[0].name.as_str())
+    );
+    assert_eq!(
+        output["artifact"]["spec"]["data"]["config"]["source"]["file"],
+        "demo.wasm"
+    );
+    assert!(output["plugin"].get("source").is_none());
+    for file in ["/etc/demo.wasm", "../outside.wasm"] {
+        blocked(&LOCAL.replace("./demo.wasm", file), "local_filename_unsupported");
+    }
 }
 
 #[test]

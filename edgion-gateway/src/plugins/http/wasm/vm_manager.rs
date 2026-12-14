@@ -10,25 +10,8 @@
 //!   `timeout_ms` before running guest code, so a stuck/looping guest traps
 //!   instead of hanging a worker thread. Dropping a test manager stops and
 //!   joins its ticker so its Engine and pooling mappings can be released.
-//! - Each plugin owns one load slot. Each slot publishes
-//!   its last-known-good entry through an `ArcSwapOption`, while an async
-//!   mutex serializes only the initial load / failure state. Concurrent
-//!   `get_or_load` callers for a cold plugin share one in-flight compile.
-//!   OCI `Always` refresh runs in the background and never makes readers
-//!   wait for registry IO or compilation. A cold-load error is cached for
-//!   `LOAD_RETRY_SECS` so a broken source doesn't get hammered on every
-//!   request; after that window it is retried.
-//! - Bytecode fetch supports `file` (read relative to the gateway work dir),
-//!   `inline` (base64), `url` (plain `reqwest::get` with a fixed timeout,
-//!   200-only), and `oci` (pulled via `super::oci::fetch_oci_bytes`, which is
-//!   memory-cache-first; see `oci::cache` for bounded artifact retention). An `oci`
-//!   source with `pullPolicy: Always` is re-checked against the registry at
-//!   most every `OCI_ALWAYS_RECHECK_SECS`: request and response paths can
-//!   claim one background refresh with lock-free checks. An unchanged digest
-//!   keeps the cached entry; a changed digest is fully loaded before an
-//!   atomic swap; and any refresh failure keeps the loaded module. When
-//!   `sha256` is configured it is verified before compilation, covering
-//!   OCI-fetched bytes too; a mismatch is a load error (never compiled).
+//! - Artifact slots own acquisition and compilation. Plugin deployments own
+//!   guest initialization and selection, including background replacement.
 //! - The optional SHA-256 check, compatibility analysis, and Wasmtime
 //!   compilation run in that order inside one `spawn_blocking` task. Analysis
 //!   rejects malformed/component binaries, unsupported or mixed ABI markers,
@@ -36,7 +19,7 @@
 //!   may scan the full module and must not block the async executor.
 //! - Per module: a `Linker` gets the proxy-wasm host functions registered
 //!   via `host_abi::add_to_linker`, then
-//!   `linker.define_unknown_imports_as_traps(&module)` is called *after* —
+//!   `linker.define_unknown_imports_as_traps(module)` is called *after* —
 //!   compatibility analysis has already rejected unknown imports, but the trap
 //!   linker remains defense in depth. It must come after `add_to_linker` so
 //!   real host functions win. The resulting `InstancePre` is stored on
@@ -75,11 +58,11 @@ use crate::observe::metrics::registry::{
     record_wasm_instance_instantiate, record_wasm_module_load, record_wasm_trap, wasm_module_metrics,
     wasm_pool_size_contribution, WasmModuleMetrics,
 };
-use crate::plugins::runtime::task_scope::{PluginTaskHandle, PluginTaskOwner};
+use crate::plugins::runtime::task_scope::PluginTaskOwner;
 use edgion_common::link_sys_core::outbound_tls::GlobalOutboundTlsSnapshot;
 use edgion_common::startup::catch_redacted_panic;
-use edgion_resources::plugin_configs::{WasmConfig, WasmSourceSpec};
-use edgion_resources::{resources::refs::plugin_fields::BoundPluginEntry, EdgionPlugin};
+use edgion_resources::plugin_configs::WasmConfig;
+use edgion_resources::resources::refs::plugin_fields::BoundPluginEntry;
 
 /// How often the background thread bumps the engine epoch. Guest deadlines
 /// are expressed in multiples of this tick.
@@ -89,8 +72,7 @@ const EPOCH_TICK_MS: u64 = 10;
 pub(super) fn response_body_timeout_ms(timeout_ms: u64) -> u64 {
     (timeout_ms / 10).max(10)
 }
-/// How long a load error is cached before a fresh `get_or_load` retries the
-/// source instead of returning the cached failure immediately.
+/// Backoff between transient preparation failures.
 const LOAD_RETRY_SECS: u64 = 30;
 /// Minimum interval between manifest re-resolutions for an OCI source with
 /// `pullPolicy: Always`. Bounds registry traffic on hot request paths.
@@ -110,8 +92,6 @@ const MIN_TICK_PERIOD_MS: u64 = 100;
 /// Panic payloads may contain request or configuration data and are never
 /// propagated to callers.
 const WASM_HOST_PANIC_ERROR: &str = "wasm host call panicked";
-const PRELOAD_TASK: usize = 0;
-const REFRESH_TASK: usize = 1;
 
 use super::admission::instance_permits;
 
@@ -133,82 +113,6 @@ fn add_production_host_abi(linker: &mut Linker<HostState>) -> Result<(), String>
 pub fn global_vm_manager() -> &'static WasmVmManager {
     static GLOBAL: OnceLock<WasmVmManager> = OnceLock::new();
     GLOBAL.get_or_init(WasmVmManager::new)
-}
-
-type SharedLoadSlot = Arc<LoadSlot>;
-
-/// One plugin-owned slot. Readers never take `state`: a fully initialized,
-/// last-known-good module is published independently and remains available
-/// throughout an OCI registry re-check, download, compile, or init failure.
-struct LoadSlot {
-    published: ArcSwapOption<ModuleEntry>,
-    state: tokio::sync::Mutex<LoadState>,
-    /// Monotonic process-relative millisecond deadline for an OCI `Always`
-    /// re-check. `u64::MAX` disables refresh for cold/non-Always entries.
-    refresh_due_ms: AtomicU64,
-    /// Single-flight claim for the background refresh task on module lookup.
-    refresh_in_flight: AtomicBool,
-    /// Effective OCI policy, resolved once when the plugin-owned slot is
-    /// created. Hot-path lookups never parse the image ref.
-    refresh_always: bool,
-    /// Single-flight claim for best-effort preload tasks. The cold-load state
-    /// mutex still serializes actual loads; claim before spawning a waiter.
-    preload_in_flight: AtomicBool,
-    /// Earliest monotonic time at which a failed cold load may be preloaded
-    /// again. Checked before task creation, so the negative-cache window does
-    /// not create no-op tasks.
-    load_retry_due_ms: AtomicU64,
-}
-
-impl LoadSlot {
-    fn new(refresh_always: bool) -> Self {
-        Self {
-            published: ArcSwapOption::empty(),
-            state: tokio::sync::Mutex::new(LoadState::NotLoaded),
-            refresh_due_ms: AtomicU64::new(u64::MAX),
-            refresh_in_flight: AtomicBool::new(false),
-            refresh_always,
-            preload_in_flight: AtomicBool::new(false),
-            load_retry_due_ms: AtomicU64::new(0),
-        }
-    }
-
-    fn try_claim_refresh(self: &Arc<Self>) -> Option<RefreshClaimGuard> {
-        self.refresh_in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| RefreshClaimGuard { slot: self.clone() })
-    }
-
-    fn try_claim_preload(self: &Arc<Self>) -> Option<PreloadClaimGuard> {
-        self.preload_in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| PreloadClaimGuard { slot: self.clone() })
-    }
-}
-
-/// Cancellation-safe ownership of one refresh claim. Tokio task abort,
-/// runtime shutdown, panic, and every early return all release the claim.
-struct RefreshClaimGuard {
-    slot: SharedLoadSlot,
-}
-
-impl Drop for RefreshClaimGuard {
-    fn drop(&mut self) {
-        self.slot.refresh_in_flight.store(false, Ordering::Release);
-    }
-}
-
-/// Cancellation-safe ownership of one preload task claim.
-struct PreloadClaimGuard {
-    slot: SharedLoadSlot,
-}
-
-impl Drop for PreloadClaimGuard {
-    fn drop(&mut self) {
-        self.slot.preload_in_flight.store(false, Ordering::Release);
-    }
 }
 
 /// One plugin instance's normalized callout authorization.
@@ -252,17 +156,6 @@ include!("../../../../tests/support/plugins/http/wasm/vm_manager_test/243_impl_i
 #[cfg(test)]
 include!("../../../../tests/support/plugins/http/wasm/vm_manager_test/250_impl_item.rs");
 
-enum LoadState {
-    NotLoaded,
-    Loaded {
-        /// OCI digest bookkeeping (`Always` re-check); `None` for other sources.
-        oci: Option<OciLoadedMeta>,
-    },
-    Failed {
-        error: String,
-    },
-}
-
 #[derive(Debug, thiserror::Error)]
 enum LoadError {
     #[error("wasm process instance limit reached")]
@@ -277,14 +170,8 @@ impl From<String> for LoadError {
     }
 }
 
-/// Digest bookkeeping for a loaded OCI-sourced module.
-struct OciLoadedMeta {
-    manifest_digest: String,
-}
-
 struct PreparedModule {
     entry: Arc<ModuleEntry>,
-    oci: Option<OciLoadedMeta>,
     tick_period_ms: u64,
 }
 
@@ -424,519 +311,16 @@ impl WasmVmManager {
     fn engine(&self) -> Result<&Engine, String> {
         self.engine.as_ref().map_err(|e| e.clone())
     }
-
-    pub fn new_runtime(
-        &self,
-        entry: &BoundPluginEntry<'_>,
-        defaults: &GlobalOutboundTlsSnapshot,
-        grant: CalloutGrant,
-    ) -> Result<WasmRuntime, String> {
-        let proof = super::plugin::WasmPlugin::validate_tls_entry(entry, defaults)?;
-        let EdgionPlugin::Wasm(config) = entry.config() else {
-            return Err("wasm TLS configuration is invalid".to_string());
-        };
-        // Identity failures reject publication. Crypto/client failures remain load
-        // failures so the existing negative cache and failOpen policy still own them.
-        let url_client = proof
-            .as_ref()
-            .map(|proof| prepare_url_client(config.source.fetch.as_ref(), proof, defaults));
-        let mut owned_config = config.clone();
-        if url_client.is_some() {
-            if let Some(fetch) = owned_config.source.fetch.as_mut() {
-                fetch.tls = None;
-            }
-        }
-        let deployment = if config.artifact_refs.is_some() {
-            Some(artifacts::Deployment::new(entry, config, grant.clone())?)
-        } else {
-            None
-        };
-        let tasks = PluginTaskOwner::new();
-        super::oci::cache::register_owner();
-        Ok(WasmRuntime {
-            deployment,
-            state: Arc::new(RuntimeState {
-                engine: self.engine.clone(),
-                config: owned_config,
-                url_client,
-                slot: Arc::new(LoadSlot::new(effective_oci_always(config))),
-                tick_callouts: Arc::new(TickCalloutState::new(grant)),
-                tasks: tasks.handle(),
-            }),
-            tasks,
-        })
-    }
 }
 
-/// One configured plugin owns its runtime. Tasks only retain `RuntimeState`.
-pub struct WasmRuntime {
-    pub(super) deployment: Option<Arc<artifacts::Deployment>>,
-    state: Arc<RuntimeState>,
-    tasks: PluginTaskOwner<2>,
-}
-
-struct RuntimeState {
-    engine: Result<Engine, String>,
-    config: WasmConfig,
-    url_client: Option<Result<reqwest::Client, String>>,
-    slot: SharedLoadSlot,
-    tick_callouts: Arc<TickCalloutState>,
-    tasks: PluginTaskHandle<2>,
-}
-
-impl Drop for WasmRuntime {
-    fn drop(&mut self) {
-        // Closing the publication gate first makes the slot stable even if a
-        // cancelled compile completes later on a blocking worker.
-        self.tasks.close();
-        if let Some(entry) = self.state.slot.published.swap(None) {
-            entry.retire();
-        }
-        super::oci::cache::unregister_owner();
-    }
-}
-
-impl WasmRuntime {
-    pub(super) fn config(&self) -> &WasmConfig {
-        &self.state.config
-    }
-
-    pub fn spawn_preload(&self) {
-        if self.deployment.is_none() {
-            self.state.spawn_preload();
-        }
-    }
-
-    pub async fn get_or_load(&self) -> Result<Arc<ModuleEntry>, String> {
-        if let Some(d) = &self.deployment {
-            return d.select().ok_or_else(|| "artifact unavailable".into());
-        }
-        self.state.get_or_load_with_linker(add_production_host_abi, None).await
-    }
-
-    #[cfg(test)]
-    async fn get_or_load_with_linker<F>(&self, add_host_abi: F) -> Result<Arc<ModuleEntry>, String>
-    where
-        F: FnOnce(&mut Linker<HostState>) -> Result<(), String> + Send,
-    {
-        self.state.get_or_load_with_linker(add_host_abi, None).await
-    }
-}
-
-impl RuntimeState {
-    fn prepare_preload(&self) -> Option<PreloadClaimGuard> {
-        if self.engine.is_err() || tokio::runtime::Handle::try_current().is_err() {
-            return None;
-        }
-        if self.slot.published.load_full().is_some()
-            || monotonic_millis() < self.slot.load_retry_due_ms.load(Ordering::Acquire)
-        {
-            return None;
-        }
-        self.slot.try_claim_preload()
-    }
-
-    fn spawn_preload(self: &Arc<Self>) {
-        let Some(claim) = self.prepare_preload() else {
-            return;
-        };
-        // Only the winner clones task inputs; response misses stay allocation-free.
-        let state = self.clone();
-        self.tasks.spawn(PRELOAD_TASK, async move {
-            if let Err(error) = state
-                .get_or_load_with_linker(add_production_host_abi, Some(&claim))
-                .await
-            {
-                tracing::warn!(error = %error, "wasm module preload failed");
-            }
-        });
-    }
-
-    async fn get_or_load_with_linker<F>(
-        self: &Arc<Self>,
-        add_host_abi: F,
-        preload: Option<&PreloadClaimGuard>,
-    ) -> Result<Arc<ModuleEntry>, String>
-    where
-        F: FnOnce(&mut Linker<HostState>) -> Result<(), String> + Send,
-    {
-        let engine = self.engine.as_ref().map_err(Clone::clone)?.clone();
-        if let Some(entry) = self.slot.published.load_full() {
-            self.schedule_oci_refresh(entry.clone());
-            return Ok(entry);
-        }
-        let mut prepaid = None;
-        let (mut guard, preparation) = loop {
-            let guard = match self.slot.state.try_lock() {
-                Ok(guard) => guard,
-                Err(_) => {
-                    // Join an existing load without occupying a second preparation slot.
-                    drop(prepaid.take());
-                    self.slot.state.lock().await
-                }
-            };
-            if let Some(entry) = self.slot.published.load_full() {
-                return Ok(entry);
-            }
-            if let LoadState::Failed { error } = &*guard {
-                if monotonic_millis() < self.slot.load_retry_due_ms.load(Ordering::Acquire) {
-                    return Err(error.clone());
-                }
-            }
-            if let Some(permit) = prepaid.take() {
-                break (guard, permit);
-            }
-            match super::admission::try_prepare() {
-                Ok(permit) => break (guard, permit),
-                Err(error) if preload.is_none() => return Err(error),
-                Err(_) => {
-                    drop(guard);
-                    prepaid = Some(super::admission::wait_to_prepare().await?);
-                }
-            }
-        };
-        let label = self.config.source.metrics_label();
-        match Self::load_inner_with_linker(
-            engine,
-            &self.config,
-            self.url_client.as_ref(),
-            self.tick_callouts.clone(),
-            preparation,
-            add_host_abi,
-        )
-        .await
-        {
-            Ok(prepared) => self
-                .tasks
-                .with_active(|| {
-                    self.slot.load_retry_due_ms.store(u64::MAX, Ordering::Release);
-                    self.slot.refresh_due_ms.store(
-                        next_oci_refresh_deadline(&self.slot, prepared.oci.is_some()),
-                        Ordering::Release,
-                    );
-                    *guard = LoadState::Loaded { oci: prepared.oci };
-                    self.slot.published.store(Some(prepared.entry.clone()));
-                    prepared.entry.activate_tick(prepared.tick_period_ms);
-                    record_wasm_module_load(&label, "ok");
-                    prepared.entry
-                })
-                .ok_or_else(|| "wasm plugin runtime stopped".to_string()),
-            Err(error @ LoadError::InstanceCapacity) => Err(error.to_string()),
-            Err(LoadError::Module(error)) => {
-                record_wasm_module_load(&label, "error");
-                self.slot.load_retry_due_ms.store(
-                    monotonic_millis().saturating_add(LOAD_RETRY_SECS * 1000),
-                    Ordering::Release,
-                );
-                *guard = LoadState::Failed { error: error.clone() };
-                Err(error)
-            }
-        }
-    }
-
-    async fn load_inner(
-        engine: Engine,
-        config: &WasmConfig,
-        url_client: Option<&Result<reqwest::Client, String>>,
-        tick_callouts: Arc<TickCalloutState>,
-    ) -> Result<PreparedModule, String> {
-        Self::load_inner_with_linker(
-            engine,
-            config,
-            url_client,
-            tick_callouts,
-            super::admission::try_prepare()?,
-            add_production_host_abi,
-        )
-        .await
-        .map_err(|e| e.to_string())
-    }
-
-    async fn load_inner_with_linker<F>(
-        engine: Engine,
-        config: &WasmConfig,
-        url_client: Option<&Result<reqwest::Client, String>>,
-        tick_callouts: Arc<TickCalloutState>,
-        preparation: Arc<OwnedSemaphorePermit>,
-        add_host_abi: F,
-    ) -> Result<PreparedModule, LoadError>
-    where
-        F: FnOnce(&mut Linker<HostState>) -> Result<(), String> + Send,
-    {
-        // Warmup needs an instance. Avoid fetching or compiling on every retry
-        // during sustained saturation; new_vm still takes the actual permit.
-        if instance_permits().available_permits() == 0 {
-            return Err(LoadError::InstanceCapacity);
-        }
-
-        let (bytes, oci_meta, oci_pipeline) = match &config.source.oci {
-            Some(spec) => {
-                let fetched = super::oci::fetch_oci_bytes(spec, preparation.clone()).await?;
-                (
-                    fetched.bytes,
-                    Some(OciLoadedMeta {
-                        manifest_digest: fetched.manifest_digest,
-                    }),
-                    Some(fetched.pipeline),
-                )
-            }
-            None => (
-                super::oci::cache::ArtifactBytes::from(fetch_bytes(&config.source, url_client).await?),
-                None,
-                None,
-            ),
-        };
-        let label = config.source.metrics_label();
-        let expected_sha256 = config.sha256.clone();
-        let compile_engine = engine.clone();
-        // Hashing, full wasmparser validation/reporting, and Wasmtime
-        // compilation are all CPU-bound and may process the full 64 MiB input.
-        // Keep the entire ordered pipeline off Tokio worker threads. Measure
-        // only Module::new inside the closure so the compile metric retains its
-        // historical meaning.
-        let compile = move || compile_bytes(&compile_engine, &bytes, expected_sha256);
-        let (compiled, _oci_pipeline) = super::admission::prepare_blocking(&preparation, move || {
-            // Keep OCI admission beside even an undelivered compiler result.
-            Ok((compile(), oci_pipeline))
-        })
-        .await?;
-        let (module, compatibility, compile_duration) = compiled?;
-        record_wasm_compile_duration(&label, compile_duration.as_secs_f64() * 1000.0);
-        if compatibility
-            .warnings
-            .iter()
-            .any(|warning| warning.code == edgion_wasm::CompatibilityCode::MissingAbiMarker)
-        {
-            tracing::warn!("wasm module exports no proxy_abi_version_* marker; loading anyway");
-        }
-        initialize_guest(
-            GuestInput {
-                engine,
-                module,
-                compatibility,
-                label,
-                artifact: None,
-            },
-            config,
-            tick_callouts,
-            oci_meta,
-            add_host_abi,
-        )
-    }
-
-    fn schedule_oci_refresh(self: &Arc<Self>, old_entry: Arc<ModuleEntry>) {
-        if monotonic_millis() < self.slot.refresh_due_ms.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(claim) = self.slot.try_claim_refresh() else {
-            return;
-        };
-        if self.engine.is_err() {
-            return;
-        }
-        let state = self.clone();
-        self.tasks.spawn(REFRESH_TASK, async move {
-            let _claim = claim;
-            state.refresh_oci_entry(old_entry).await;
-        });
-    }
-
-    async fn refresh_oci_entry(&self, old_entry: Arc<ModuleEntry>) {
-        let previous_digest = {
-            let guard = self.slot.state.lock().await;
-            match &*guard {
-                LoadState::Loaded { oci: Some(oci) } => oci.manifest_digest.clone(),
-                _ => return,
-            }
-        };
-        let Some(spec) = self.config.source.oci.as_ref() else {
-            return;
-        };
-        let resolved_digest = match super::oci::resolve_manifest_digest(spec).await {
-            Ok(digest) => digest,
-            Err(error) => {
-                tracing::warn!(error = %error, "wasm oci Always re-check failed; keeping the loaded module");
-                finish_oci_refresh(&self.slot);
-                return;
-            }
-        };
-        if resolved_digest == previous_digest {
-            finish_oci_refresh(&self.slot);
-            return;
-        }
-        let Ok(engine) = &self.engine else {
-            return;
-        };
-        let label = self.config.source.metrics_label();
-        let prepared = match Self::load_inner(
-            engine.clone(),
-            &self.config,
-            self.url_client.as_ref(),
-            self.tick_callouts.clone(),
-        )
-        .await
-        {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                record_wasm_module_load(&label, "error");
-                tracing::warn!(error = %error, "wasm oci Always refresh failed; keeping the loaded module");
-                finish_oci_refresh(&self.slot);
-                return;
-            }
-        };
-        let mut state = self.slot.state.lock().await;
-        self.tasks.with_active(|| {
-            // No await between stopping the old task and publishing its successor.
-            // A running old guest may finish its bounded call during the swap.
-            old_entry.retire();
-            self.slot.refresh_due_ms.store(
-                next_oci_refresh_deadline(&self.slot, prepared.oci.is_some()),
-                Ordering::Release,
-            );
-            *state = LoadState::Loaded { oci: prepared.oci };
-            self.slot.published.store(Some(prepared.entry.clone()));
-            prepared.entry.activate_tick(prepared.tick_period_ms);
-            record_wasm_module_load(&label, "ok");
-        });
-    }
-}
-
-#[cfg(test)]
-include!("../../../../tests/support/plugins/http/wasm/vm_manager_test/755_impl_item.rs");
-
-/// Whether this source's effective OCI pull policy requires periodic
-/// re-resolution. Admission validates the image reference; a residual parse
-/// failure safely disables refresh rather than affecting an already-loaded
-/// module.
-fn effective_oci_pull_policy_key(config: &WasmConfig) -> &'static str {
-    use edgion_resources::plugin_configs::{OciImageRef, OciPullPolicy};
-    let Some(spec) = &config.source.oci else {
-        return "none";
-    };
-    let Ok(image) = OciImageRef::parse(&spec.image) else {
-        return "invalid";
-    };
-    match spec.effective_pull_policy(&image) {
-        OciPullPolicy::Always => "always",
-        OciPullPolicy::IfNotPresent => "if-not-present",
-    }
-}
-
-fn effective_oci_always(config: &WasmConfig) -> bool {
-    effective_oci_pull_policy_key(config) == "always"
-}
-
-/// Process-monotonic clock encoded as milliseconds for atomic deadlines.
-fn monotonic_millis() -> u64 {
-    static ORIGIN: OnceLock<Instant> = OnceLock::new();
-    let elapsed = Instant::now()
-        .saturating_duration_since(*ORIGIN.get_or_init(Instant::now))
-        .as_millis();
-    elapsed.min(u64::MAX as u128) as u64
-}
-
-fn next_oci_refresh_deadline(slot: &LoadSlot, has_oci_meta: bool) -> u64 {
-    if has_oci_meta && slot.refresh_always {
-        monotonic_millis().saturating_add(OCI_ALWAYS_RECHECK_SECS.saturating_mul(1000))
-    } else {
-        u64::MAX
-    }
-}
-
-fn finish_oci_refresh(slot: &LoadSlot) {
-    slot.refresh_due_ms
-        .store(next_oci_refresh_deadline(slot, true), Ordering::Release);
-}
-
-async fn fetch_bytes(
-    source: &WasmSourceSpec,
-    url_client: Option<&Result<reqwest::Client, String>>,
-) -> Result<Vec<u8>, String> {
-    if let Some(path) = &source.file {
-        // Relative paths resolve against the gateway work dir, same as other
-        // file-backed configs (access log LocalFile fallback, etc.).
-        let resolved = edgion_resources::work_dir().resolve(path);
-        return read_file_bounded(&resolved).await;
-    }
-    if let Some(b64) = &source.inline {
-        use base64::Engine as _;
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .map_err(|e| format!("decode inline wasm: {e}"))?;
-        if decoded.len() > edgion_resources::plugin_configs::INLINE_WARN_DECODED_BYTES {
-            tracing::warn!(
-                bytes = decoded.len(),
-                "large inline wasm module: every conf_sync carries it in full; prefer a file or url source"
-            );
-        }
-        return Ok(decoded);
-    }
-    if let Some(url) = &source.url {
-        return fetch_url_bytes(url, source.fetch.as_ref(), url_client).await;
-    }
-    Err("wasm source has no file/inline/url".to_string())
-}
-
-#[derive(Debug)]
-enum BoundedFileReadError {
-    Io(std::io::Error),
-    TooLarge,
-}
-
-async fn read_file_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|e| format!("read wasm file '{}': {e}", path.display()))?;
-    // This metadata check cheaply rejects large and sparse files. It is only
-    // an optimization: the bounded read below uses the already-open file and
-    // remains authoritative if the file grows after this check.
-    let metadata = file
-        .metadata()
-        .await
-        .map_err(|e| format!("read wasm file '{}': {e}", path.display()))?;
-    if metadata.len() > MAX_MODULE_BYTES as u64 {
-        return Err(module_too_large_error());
-    }
-    let initial_capacity = usize::try_from(metadata.len())
-        .unwrap_or(MAX_MODULE_BYTES)
-        .min(MAX_MODULE_BYTES);
-    match read_open_file_bounded(file, initial_capacity, MAX_MODULE_BYTES).await {
-        Ok(bytes) => Ok(bytes),
-        Err(BoundedFileReadError::TooLarge) => Err(module_too_large_error()),
-        Err(BoundedFileReadError::Io(error)) => Err(format!("read wasm file '{}': {error}", path.display())),
-    }
-}
-
-async fn read_open_file_bounded<R>(
-    reader: R,
-    initial_capacity: usize,
-    max_bytes: usize,
-) -> Result<Vec<u8>, BoundedFileReadError>
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    use tokio::io::AsyncReadExt as _;
-
-    let mut bytes = Vec::with_capacity(initial_capacity.min(max_bytes));
-    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
-    reader
-        .take(limit)
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(BoundedFileReadError::Io)?;
-    if bytes.len() > max_bytes {
-        return Err(BoundedFileReadError::TooLarge);
-    }
-    Ok(bytes)
-}
+mod local_file;
+use local_file::read_file_bounded;
 
 fn module_too_large_error() -> String {
     format!("wasm module exceeds {MAX_MODULE_BYTES} bytes")
 }
 
-/// Bound on concurrently in-flight URL/OCI fetches across all plugins.
-/// Each plugin serializes its own cold loads; this also caps fetches from
-/// independent plugins, including plugins configured with the same URL.
+/// Bound concurrent HTTP attempts across independently owned artifact slots.
 pub(super) fn url_fetch_permits() -> &'static tokio::sync::Semaphore {
     static PERMITS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     PERMITS.get_or_init(|| tokio::sync::Semaphore::new(4))
@@ -947,8 +331,7 @@ pub(super) fn url_fetch_permits() -> &'static tokio::sync::Semaphore {
 /// a resolved Secret, per-attempt timeout, and retry with exponential
 /// backoff. Retry policy is fixed: transport errors and 5xx responses retry;
 /// 4xx never does (an auth failure will not heal, and retrying it only
-/// floods the artifact repository's logs). Total failure surfaces one error
-/// to `get_or_load`, which negative-caches it for `LOAD_RETRY_SECS`.
+/// floods the artifact repository's logs).
 fn prepare_url_client(
     fetch: Option<&edgion_resources::plugin_configs::WasmFetchSpec>,
     proof: &edgion_common::link_sys_core::outbound_tls::ValidatedLocalTlsSelection<'_>,
@@ -993,29 +376,11 @@ fn prepare_url_client(
     .map_err(|e| format!("wasm fetch client: {e}"))
 }
 
-async fn fetch_url_bytes(
-    url: &str,
-    fetch: Option<&edgion_resources::plugin_configs::WasmFetchSpec>,
-    url_client: Option<&Result<reqwest::Client, String>>,
-) -> Result<Vec<u8>, String> {
-    fetch_url_bytes_with_permits(url_fetch_permits(), url, fetch, url_client).await
-}
-
-async fn fetch_url_bytes_with_permits(
-    permits: &tokio::sync::Semaphore,
-    url: &str,
-    fetch: Option<&edgion_resources::plugin_configs::WasmFetchSpec>,
-    url_client: Option<&Result<reqwest::Client, String>>,
-) -> Result<Vec<u8>, String> {
-    fetch_url_round(permits, url, fetch, url_client)
-        .await
-        .map_err(|e| match e {
-            FetchFailure::Stop(message) | FetchFailure::Retry(message) => message,
-        })
-}
-
+#[derive(Debug, thiserror::Error)]
 enum FetchFailure {
+    #[error("{0}")]
     Stop(String),
+    #[error("{0}")]
     Retry(String),
 }
 impl From<String> for FetchFailure {
@@ -1033,14 +398,9 @@ async fn fetch_url_round(
     permits: &tokio::sync::Semaphore,
     url: &str,
     fetch: Option<&edgion_resources::plugin_configs::WasmFetchSpec>,
-    url_client: Option<&Result<reqwest::Client, String>>,
+    client: &reqwest::Client,
 ) -> Result<Vec<u8>, FetchFailure> {
     let timeout = Duration::from_millis(fetch.map(|f| f.timeout_ms).unwrap_or(URL_FETCH_TIMEOUT_SECS * 1000));
-    let client = url_client
-        .ok_or_else(|| "wasm fetch client was not prepared".to_string())?
-        .as_ref()
-        .map_err(Clone::clone)?;
-
     let url = reqwest::Url::parse(url).map_err(|_| "invalid Wasm source URL")?;
     super::admit_configured_destination(&url)?;
     let auth_header = match fetch {
@@ -1125,7 +485,6 @@ async fn fetch_url_round(
 /// A compiled module plus its instance pool. Cheaply shared (`Arc`) across
 /// concurrent requests once loaded.
 pub struct ModuleEntry {
-    _artifact: Option<Arc<artifacts::Compiled>>,
     _metrics: WasmModuleMetrics,
     engine: Engine,
     instance_pre: InstancePre<HostState>,
@@ -1158,6 +517,8 @@ pub struct ModuleEntry {
     has_request_body_hook: bool,
     /// A response-only binding has a selected callback or HTTP context lifecycle work.
     pub(super) needs_response_context: bool,
+    // Drop the compiled-module permit after InstancePre and all pooled Stores.
+    _artifact: Arc<artifacts::Compiled>,
 }
 
 impl Drop for ModuleEntry {
@@ -1257,14 +618,8 @@ impl ModuleEntry {
         })
     }
 
-    /// Start the module tick task once a guest requested a nonzero period.
-    /// Idempotent; requires a tokio runtime (skipped otherwise, e.g. in
-    /// sync-only unit tests). The resident timer lease retains its loaded entry;
-    /// the separate plugin owner explicitly aborts the task when shutting down.
+    /// Recheck current authorization and preference before each timer round.
     fn selected_for_tick(self: &Arc<Self>) -> bool {
-        if self._artifact.is_none() {
-            return true;
-        }
         let owner = self.tick_owner.lock().upgrade();
         owner
             .and_then(|d| d.select())
@@ -1284,7 +639,7 @@ impl ModuleEntry {
             return;
         }
         let mut guard = self.tick_task.lock();
-        if !self.tick_enabled.load(Ordering::Acquire) || guard.is_some() {
+        if self.retired.load(Ordering::Acquire) || !self.tick_enabled.load(Ordering::Acquire) || guard.is_some() {
             return;
         }
         self.tick_period_ms.store(period_ms, Ordering::Release);
@@ -1498,7 +853,7 @@ impl ModuleEntry {
             Ok(instance)
         })()
         .map_err(|error| {
-            if self._artifact.is_some() && guest_memory.contended() {
+            if guest_memory.contended() {
                 LoadError::InstanceCapacity
             } else {
                 LoadError::Module(error)
@@ -1952,27 +1307,16 @@ fn compile_bytes(
         Instant::now().saturating_duration_since(compile_start),
     ))
 }
-struct GuestInput {
-    engine: Engine,
-    module: Module,
-    compatibility: edgion_wasm::CompatibilityReport,
-    label: String,
-    artifact: Option<Arc<artifacts::Compiled>>,
-}
 fn initialize_guest(
-    input: GuestInput,
+    input: Arc<artifacts::Compiled>,
     config: &WasmConfig,
     tick_callouts: Arc<TickCalloutState>,
-    oci_meta: Option<OciLoadedMeta>,
     add_host_abi: impl FnOnce(&mut Linker<HostState>) -> Result<(), String>,
 ) -> Result<PreparedModule, LoadError> {
-    let GuestInput {
-        engine,
-        module,
-        compatibility,
-        label,
-        artifact,
-    } = input;
+    let engine = input.module.engine().clone();
+    let module = &input.module;
+    let compatibility = &input.report;
+    let label = input.label.clone();
     let vm_config = decode_guest_config("vmConfig", config.vm_config.as_ref())?;
     let plugin_config = decode_guest_config("pluginConfig", config.plugin_config.as_ref())?;
     let has_request_body_hook = compatibility
@@ -1991,13 +1335,12 @@ fn initialize_guest(
     // Defense in depth after the compatibility profile rejects unknown
     // imports. Must run after add_to_linker so real host functions win.
     linker
-        .define_unknown_imports_as_traps(&module)
+        .define_unknown_imports_as_traps(module)
         .map_err(|e| format!("linker traps: {e}"))?;
     let instance_pre = linker
-        .instantiate_pre(&module)
+        .instantiate_pre(module)
         .map_err(|e| format!("instantiate_pre: {e}"))?;
     let entry = Arc::new(ModuleEntry {
-        _artifact: artifact,
         _metrics: wasm_module_metrics(&label),
         engine,
         instance_pre,
@@ -2017,6 +1360,7 @@ fn initialize_guest(
         tick_callouts,
         has_request_body_hook,
         needs_response_context,
+        _artifact: input,
     });
     // Warm one instance to validate guest init. Ticks stay disabled until
     // publication activates the period observed during initialization.
@@ -2028,9 +1372,5 @@ fn initialize_guest(
         })?;
     let tick_period_ms = warm.state().tick_period_ms;
     drop(warm);
-    Ok(PreparedModule {
-        entry,
-        oci: oci_meta,
-        tick_period_ms,
-    })
+    Ok(PreparedModule { entry, tick_period_ms })
 }

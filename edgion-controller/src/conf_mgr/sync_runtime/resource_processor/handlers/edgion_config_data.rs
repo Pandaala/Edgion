@@ -10,6 +10,14 @@
 //! - On update_status: set `Accepted` (from preparse errors) and `ResolvedRefs`
 //!   (from ref resolution) conditions per Gateway API conventions.
 
+use super::super::credential::{
+    ca_refs::{configmap_ca_material, resolve_tls_tokens},
+    pipeline::{
+        bound_configmap_status_result, bound_secret_result, bound_secret_status_result, fetch_bound_secret,
+        AuthorizedSecret,
+    },
+};
+use super::super::status_utils::{resolved_refs_condition, ResolvedRefsError};
 use super::gateway_class::{notify_trusted_list_change, GatewayClassOwnership};
 use crate::conf_mgr::sync_runtime::resource_processor::ref_grant::decide_edgion_config_data_ref;
 use crate::conf_mgr::sync_runtime::resource_processor::status_utils::{
@@ -20,6 +28,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::{
 };
 use crate::observe::unknown_fields_registry::bounded_unknown_field_paths;
 use edgion_resources::prelude_resources::EdgionConfigData;
+use edgion_resources::refs::{artifact::ArtifactFields, ReferenceToken};
 use edgion_resources::resources::edgion_config_data::{ConfigEntry, EdgionConfigDataStatus};
 use edgion_resources::resources::refs::waf_fields::{WafPolicyReferences, WafReference};
 use edgion_resources::ResourceKind;
@@ -52,51 +61,156 @@ impl EdgionConfigDataHandler {
     }
 }
 
-fn resolve_artifact(ed: &mut EdgionConfigData, ctx: &HandlerContext) {
-    use super::super::credential::{
-        ca_refs::resolve_tls_tokens,
-        pipeline::{fetch_bound_secret, BoundFetchOutcome},
+#[derive(Default)]
+struct ArtifactInputs {
+    url: Option<String>,
+    auth: Option<String>,
+    pull: Option<String>,
+    errors: Vec<ResolvedRefsError>,
+}
+
+/// Parse and read-only status use the same owning fields and material checks.
+/// Keep looking up independent fields after an error to register all recovery edges.
+fn artifact_inputs<'a>(
+    a: &edgion_resources::resources::edgion_config_data::WasmArtifact,
+    fields: &'a ArtifactFields<'_>,
+    lookup: impl Fn(ReferenceToken<'a>) -> Result<AuthorizedSecret, ResolvedRefsError>,
+) -> ArtifactInputs {
+    use super::plugins::resolve_credential::read_secret_utf8;
+    let mut inputs = ArtifactInputs::default();
+    let mut read = |token, key: &str, field: &'static str, pull: bool, bind: &dyn Fn(&str) -> Option<String>| {
+        let result = lookup(token).and_then(|authorized| {
+            let secret = &authorized.secret;
+            if pull && secret.type_.as_deref() != Some("kubernetes.io/dockerconfigjson") {
+                return Err(ResolvedRefsError::InvalidSecretType {
+                    got: secret.type_.clone().unwrap_or_default(),
+                    allowed: &["kubernetes.io/dockerconfigjson"],
+                });
+            }
+            read_secret_utf8(secret, &[key])
+                .and_then(bind)
+                .ok_or_else(|| ResolvedRefsError::DecodeError {
+                    key: field,
+                    detail: "Artifact Secret value is missing or invalid".into(),
+                })
+        });
+        result.map_err(|error| inputs.errors.push(error)).ok()
     };
+    if let (Some(token), Some(reference)) = (fields.url(), &a.source.url_secret_ref) {
+        inputs.url = read(token, &reference.key, "urlSecretRef", false, &|v| {
+            a.parse_url(v).ok().map(|_| v.to_owned())
+        });
+    }
+    if let (Some(token), Some(reference)) = (
+        fields.auth(),
+        a.source.fetch.as_ref().and_then(|f| f.auth_header_secret_ref.as_ref()),
+    ) {
+        inputs.auth = read(token, &reference.key, "authHeaderSecretRef", false, &|v| {
+            (!v.trim().is_empty() && v.bytes().all(|b| (32..=126).contains(&b))).then(|| v.to_owned())
+        });
+    }
+    if let (Some(token), Some(spec)) = (fields.pull(), &a.source.oci) {
+        let image = edgion_resources::plugin_configs::OciImageRef::parse(&spec.image).ok();
+        inputs.pull = read(token, ".dockerconfigjson", ".dockerconfigjson", true, &|value| {
+            // Never distribute credentials for other registries in a shared Secret.
+            let image = image.as_ref()?;
+            let auth = image.registry_auth(value)?;
+            Some(
+                serde_json::json!({"auths":{(image.api_host()):{"username":auth.username,"password":auth.password}}})
+                    .to_string(),
+            )
+        });
+    }
+    inputs
+}
+
+fn artifact_status_errors(ed: &EdgionConfigData, ctx: &HandlerContext) -> Vec<ResolvedRefsError> {
+    use super::plugins::resolve_credential::read_secret_utf8;
+    use edgion_resources::constants::secret_keys::tls::{CA_CERT, CERT, KEY};
+
+    let ConfigEntry::WasmArtifact(a) = &ed.spec.data else {
+        return Vec::new();
+    };
+    let Some(fields) = ArtifactFields::new(ed).filter(|_| ed.spec.enable) else {
+        return Vec::new();
+    };
+    let owner = EdgionConfigDataHandler::resource_ref(ed);
+    let mut errors = artifact_inputs(a, &fields, |token| bound_secret_status_result(ctx, &owner, token)).errors;
+    // Inspect the current authorized objects, never a previous generation's
+    // resolved material. Certificate parsing remains a Gateway responsibility.
+    let check_secret = |token, keys: &[&'static str]| {
+        let authorized = bound_secret_status_result(ctx, &owner, token)?;
+        let missing: Vec<_> = keys
+            .iter()
+            .copied()
+            .filter(|key| read_secret_utf8(&authorized.secret, &[*key]).is_none())
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(ResolvedRefsError::MissingKeys { keys: missing })
+        }
+    };
+    for token in fields.ca() {
+        let result = match token.validated() {
+            Err(error) => Err(ResolvedRefsError::InvalidReference { error }),
+            Ok(reference) if reference.target().group_kind().kind() == "ConfigMap" => {
+                bound_configmap_status_result(ctx, &owner, token).and_then(|map| {
+                    configmap_ca_material(&map)
+                        .map(|_| ())
+                        .ok_or_else(|| ResolvedRefsError::DecodeError {
+                            key: CA_CERT,
+                            detail: "Artifact CA ConfigMap value is missing or empty".into(),
+                        })
+                })
+            }
+            Ok(_) => check_secret(token, &[CA_CERT]),
+        };
+        errors.extend(result.err());
+    }
+    if let Some(token) = fields.client() {
+        errors.extend(check_secret(token, &[CERT, KEY]).err());
+    }
+    errors
+}
+
+fn resolve_artifact(ed: &mut EdgionConfigData, ctx: &HandlerContext) {
     let owner = EdgionConfigDataHandler::resource_ref(ed);
     ctx.secret_ref_manager().clear_value_refs(&owner);
     let ConfigEntry::WasmArtifact(a) = &mut ed.spec.data else {
         return;
     };
-    a.resolved_url = None;
-    if let Some(fetch) = &mut a.fetch {
+    a.source.resolved_url = None;
+    if let Some(oci) = &mut a.source.oci {
+        oci.resolved_pull_secret = None;
+    }
+    if let Some(fetch) = &mut a.source.fetch {
         fetch.resolved_auth_header = None;
         if let Some(tls) = fetch.tls.as_mut() {
             tls.resolved_ca_certificates = None;
             tls.resolved_client_certificate = None;
         }
     }
+    if !ed.spec.enable || !ed.validate_pre_parse().is_empty() {
+        return;
+    }
     let ConfigEntry::WasmArtifact(a) = &ed.spec.data else {
         return;
     };
-    let Some(fields) = edgion_resources::refs::artifact::ArtifactFields::new(ed) else {
+    let Some(fields) = ArtifactFields::new(ed) else {
         return;
     };
-    let read = |token, key: &str| {
-        let BoundFetchOutcome::Ok(secret) = fetch_bound_secret(ctx, &owner, token) else {
-            return None;
-        };
-        super::plugins::resolve_credential::read_secret_utf8(&secret.secret, &[key]).map(str::to_owned)
-    };
-    let url = fields
-        .url()
-        .and_then(|token| read(token, &a.url_secret_ref.as_ref()?.key));
-    let auth = fields
-        .auth()
-        .and_then(|token| read(token, &a.fetch.as_ref()?.auth_header_secret_ref.as_ref()?.key))
-        .filter(|v| v.bytes().all(|b| (32..=126).contains(&b)));
+    let inputs = artifact_inputs(a, &fields, |token| {
+        bound_secret_result(&owner, fetch_bound_secret(ctx, &owner, token))
+    });
     let material = resolve_tls_tokens(ctx, &owner, fields.ca(), fields.client());
     if let ConfigEntry::WasmArtifact(a) = &mut ed.spec.data {
-        a.resolved_url = url;
-        if a.resolved_url.is_some() && a.effective_url().is_err() {
-            a.resolved_url = None;
+        if let Some(oci) = &mut a.source.oci {
+            oci.resolved_pull_secret = inputs.pull;
         }
-        if let Some(fetch) = a.fetch.as_mut() {
-            fetch.resolved_auth_header = auth;
+        a.source.resolved_url = inputs.url;
+        if let Some(fetch) = a.source.fetch.as_mut() {
+            fetch.resolved_auth_header = inputs.auth;
             if let Some(tls) = fetch.tls.as_mut() {
                 tls.resolved_ca_certificates = material.ca_certificates;
                 tls.resolved_client_certificate = material.client_certificate;
@@ -308,29 +422,6 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
 
         let mut required_errors = Vec::new();
         let mut optional_errors = Vec::new();
-        if let ConfigEntry::WasmArtifact(a) = &ed.spec.data {
-            if a.url_secret_ref.is_some() && a.resolved_url.is_none() {
-                required_errors.push("Artifact URL Secret is unavailable or invalid".into());
-            }
-            if let Some(fetch) = &a.fetch {
-                if fetch.auth_header_secret_ref.is_some() && fetch.resolved_auth_header.is_none() {
-                    required_errors.push("Artifact authorization Secret is unavailable".into());
-                }
-                if let Some(tls) = fetch.tls.as_ref().filter(|t| t.enabled) {
-                    if tls.outbound.client_certificate_ref.is_some() != tls.resolved_client_certificate.is_some()
-                        || tls
-                            .outbound
-                            .validation
-                            .as_ref()
-                            .and_then(|v| v.ca_certificate_refs.as_ref())
-                            .map_or(0, Vec::len)
-                            != tls.resolved_ca_certificates.as_ref().map_or(0, Vec::len)
-                    {
-                        required_errors.push("Artifact TLS material is unavailable".into());
-                    }
-                }
-            }
-        }
         if let ConfigEntry::WafPolicy(policy) = &ed.spec.data {
             if policy.validate_shape().is_ok() {
                 match WafPolicyReferences::from_policy(ed) {
@@ -353,7 +444,9 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
                 }
             }
         }
-        let resolved_refs = if required_errors.is_empty() {
+        let resolved_refs = if matches!(ed.spec.data, ConfigEntry::WasmArtifact(_)) {
+            resolved_refs_condition(&artifact_status_errors(ed, ctx), generation)
+        } else if required_errors.is_empty() {
             condition_true(
                 condition_types::RESOLVED_REFS,
                 condition_reasons::RESOLVED_REFS,

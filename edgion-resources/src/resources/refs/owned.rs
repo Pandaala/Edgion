@@ -490,6 +490,7 @@ pub(super) enum FieldSlot {
     },
     ArtifactUrl,
     ArtifactAuth,
+    ArtifactPull,
     ArtifactCa(usize),
     ArtifactClient,
     EgcTls {
@@ -585,6 +586,7 @@ impl FieldSlot {
             | Self::LinkSysTemplate { .. }
             | Self::ArtifactUrl
             | Self::ArtifactAuth
+            | Self::ArtifactPull
             | Self::ArtifactCa(_)
             | Self::ArtifactClient
             | Self::EgcTls { .. } => false,

@@ -95,7 +95,7 @@ fn invalid_ai_owner_cannot_publish_or_replay_cached_membership() {
 #[test]
 #[cfg(feature = "wasm")]
 fn unary_membership_is_stage_specific_and_requires_executable_body_filter() {
-    let wasm = json!({"type":"Wasm","config":{"source":{"file":concat!(env!("CARGO_MANIFEST_DIR"),"/../edgion-tests/wasm/artifacts/header_demo.wasm")},"pluginConfig":{"string":"transport-probe"}}});
+    let wasm = json!({"type":"Wasm","config":{"artifactRefs":[{"name":"module"}],"pluginConfig":{"string":"transport-probe"}}});
     for (request_hooks, response, body_consumer) in [
         (true, json!({}), false),
         (false, json!({"headers":true}), false),
@@ -128,10 +128,9 @@ fn unary_membership_is_stage_specific_and_requires_executable_body_filter() {
             .any(|error| error.contains("requestHooks: false")));
         assert!(!rejected.plugin_runtime.has_unary_body_consumer());
     }
-    // A missing local module still constructs an executable runtime: module
-    // loading is best-effort preload plus request-time failure policy.
+    // A missing artifact still allows construction. Each request applies its failure policy.
     let lazy = crate::plugins::http::compile_plugins(&owner(json!({
-        "requestPlugins":[{"type":"Wasm","config":{"source":{"file":"missing-transport-fixture.wasm"},"requestHooks":false,"response":{"body":true}}}]
+        "requestPlugins":[{"type":"Wasm","config":{"artifactRefs":[{"name":"module"}],"requestHooks":false,"response":{"body":true}}}]
     })));
     assert!(lazy.is_activatable);
     assert!(lazy.plugin_runtime.has_unary_body_consumer());

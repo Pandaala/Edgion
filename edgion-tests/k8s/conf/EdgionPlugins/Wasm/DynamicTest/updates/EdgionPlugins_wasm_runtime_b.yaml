@@ -8,8 +8,8 @@ spec:
     - type: Wasm
       enable: true
       config:
-        source:
-          file: /usr/local/edgion/test-assets/header_demo.wasm
+        artifactRefs:
+          - name: wasm-runtime-module
         pluginConfig:
           string: "http://edgion-test-server.edgion-test.svc.cluster.local:30040"
         failOpen: false

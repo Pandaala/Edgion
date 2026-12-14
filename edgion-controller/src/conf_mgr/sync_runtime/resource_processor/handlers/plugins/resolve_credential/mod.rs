@@ -20,7 +20,6 @@ mod key_auth;
 mod ldap_auth;
 mod managed_http;
 mod openid_connect;
-mod wasm;
 
 pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) use basic_auth::resolve as resolve_basic_auth;
 pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) use credential_injector::{
@@ -40,9 +39,6 @@ pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) use key_auth
 pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) use ldap_auth::resolve as resolve_ldap_auth;
 pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) use managed_http::resolve as resolve_managed_http;
 pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) use openid_connect::resolve as resolve_openid_connect;
-pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) use wasm::{
-    resolve as resolve_wasm, status_errors as wasm_status_errors,
-};
 
 use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ResourceRef};
 
@@ -249,11 +245,6 @@ fn material_status_error(
 /// `SecretHandler::parse` normalizes `stringData` into `data` and clears
 /// `stringData`, so Secrets coming from `secret_store` always have
 /// `string_data == None`; only the `data` map needs to be inspected.
-///
-/// Visible to the whole `handlers` module so `edgion_plugins.rs`'s status
-/// derivation (`wasm::status_errors`) can re-run the *exact* same usable-material
-/// check the Wasm resolver used at `parse` time — sharing this one function is
-/// what guarantees status and the resolver never disagree.
 pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn read_secret_utf8<'a>(
     secret: &'a k8s_openapi::api::core::v1::Secret,
     keys: &[&str],

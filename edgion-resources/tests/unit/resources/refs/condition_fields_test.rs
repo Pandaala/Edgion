@@ -7,7 +7,7 @@ fn leaf(name: &str) -> serde_json::Value {
 fn owner() -> EdgionPlugins {
     serde_json::from_value(serde_json::json!({
         "metadata":{"name":"plugins","namespace":"apps","uid":"owner-uid","generation":1},
-        "spec":{"requestPlugins":[{"type":"Wasm","config":{"source":{"url":"https://repo.example/module.wasm"}},
+        "spec":{"requestPlugins":[{"type":"Wasm","config":{"artifactRefs":[{"name":"demo"}]},
             "conditions":{"run":{"anyOf":[leaf("first"),{"name":"nested","allOf":[leaf("second"),{
                 "type":"hmacAuth","secretGroups":[{"name":"group","secretRefs":[{"group":"core","name":"hmac","namespace":"ops"}]}]
             }]}]}}}]}
@@ -181,7 +181,7 @@ fn root_fixture() -> EdgionPlugins {
             "conditions":set("authored-url"),"resolvedCandidates":[{"name":"imported","paths":[{"type":"Exact","value":"/"}],"conditions":set("effective-url")}]}}
     ]}]});
     let entries = serde_json::json!([
-        {"type":"Wasm","config":{"source":{"url":"https://repo.example/module.wasm"}},"conditions":gates("entry"),
+        {"type":"Wasm","config":{"artifactRefs":[{"name":"demo"}]},"conditions":gates("entry"),
             "body":{"conditions":gates("body")},"dye":{"request":[{"name":"X-Request","conditions":gates("request-dye")}],
                 "response":[{"name":"X-Response","conditions":gates("response-dye")}] }},
         {"type":"RequestRestriction","config":{"mode":"Deny","conditions":set("restriction")}},
@@ -204,7 +204,7 @@ fn response_only_wasm_keeps_entry_conditions_and_clears_inactive_request_body_co
     let gates = |name: &str| serde_json::json!({"run":{"allOf":[leaf(name)]}});
     let mut owner: EdgionPlugins = serde_json::from_value(serde_json::json!({
         "metadata":{"name":"observer","namespace":"apps"},
-        "spec":{"requestPlugins":[{"type":"Wasm","config":{"source":{"file":"demo.wasm"},
+        "spec":{"requestPlugins":[{"type":"Wasm","config":{"artifactRefs":[{"name":"demo"}],
             "requestHooks":false,"response":{"headers":true}},"conditions":gates("entry"),
             "body":{"conditions":gates("body")}}]}
     }))
