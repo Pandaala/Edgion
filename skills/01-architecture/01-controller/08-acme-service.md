@@ -86,7 +86,7 @@ This is fencing, not a multi-object transaction. A request already accepted by
 the CA cannot be recalled, and source, Secret, EdgionTls, and status writes are
 separate Kubernetes operations. Target writes use the target UID/resourceVersion
 when it already exists, and every following operation revalidates authority.
-After issuance, publication failures are retried with the certificate retained
+After issuance, transient publication failures are retried with the certificate retained
 in memory, so they do not create another CA order in the same service run.
 After issuance each write revalidates eligibility and the same selected Gateway
 namespace, name, listener names and physical keys. The output Secret can reload
@@ -172,14 +172,16 @@ no account/EAB authorization parity or new Grant policy is claimed. Generated ou
 The actual attempt owner supplies both certificate Secret and optional EdgionTls
 destinations through the canonical ACME field adapter. All active identities are
 validated before the first output read/write. Missing source namespace means
-`default`; omitted storage namespace inherits it. Explicit empty/invalid values
+`default`; the certificate always uses the source namespace. Explicit empty/invalid values
 fail. Enabled TLS uses its explicit name or `acme-{source name}`; disabled TLS
 ignores its unused name. No missing source name becomes `unknown`.
 
 EdgionTls remains in the source namespace and references the certificate in the
-storage namespace. Its `autoEdgionTls.parentRefs` are copied independently of the
-HTTP-01 challenge Gateway. Existing targets require explicit matching API name
-and namespace before their optional UID/resourceVersion are reused. Forced SSA,
-adoption, current-attempt/Lease and between-write checks remain independent.
+same namespace. Its `autoEdgionTls.parentRefs` are copied independently of the
+HTTP-01 challenge Gateway. Both outputs check API name and namespace before reuse. Certificate creation uses
+POST. Updates require matching ACME labels, issuer UID and target UID/version
+preconditions. A [certificate ownership conflict](../../04-review/acme/regression-guards/certificate-secret-ownership.md)
+sets Failed without scheduling another CA attempt. EdgionTls adoption and
+current-attempt/Lease and between-write checks remain independent.
 This is not a multi-object transaction: a TLS response mismatch after successful
 Secret publication prevents TLS/status writes but does not roll back the Secret.

@@ -103,7 +103,7 @@ The shared custom core alias does not override these strict ACME fields. Generat
 certificate Secret and auto-EdgionTls outputs now have a separate finite checked
 view of the actual attempt owner. Both active identities are preflighted before
 output IO; disabled TLS has no target. Returned target metadata must match before
-optional UID/resourceVersion reuse. Output identity does not replace the existing
+UID/resourceVersion reuse. [Certificate updates](certificate-secret-ownership.md) require both. Output identity does not replace the existing
 Lease/source/attempt fences or grant new ReferenceGrant authority.
 
 ## Verification and re-evaluation

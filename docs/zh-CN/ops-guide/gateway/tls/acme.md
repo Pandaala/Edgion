@@ -88,7 +88,7 @@ spec:
 | `storage` | Object | **必填** | 已签发证书的存储位置；见[证书存储](#证书存储storage) |
 | `autoEdgionTls` | Object | （已启用） | 自动创建/更新 EdgionTls；见[自动 EdgionTls](#自动-edgiontlsautoedgiontls) |
 
-> `privateKeySecretRef`（ACME **账号**密钥）和 `storage.secretName`（签发的**证书**）是两个不同的 Secret。账号 Secret 在续期中复用；证书 Secret 每次签发时覆盖。
+> 请用两个不同的 Secret 分别存放 `privateKeySecretRef`（ACME **账号**密钥）和 `storage.secretName`（签发的**证书**及其私钥）。续期时 Controller 会复用账号密钥。
 
 `privateKeySecretRef` 和 `externalAccountBinding.keySecretRef` 接受 `name`，以及可选的
 `namespace`、`group` 和 `kind`。仅支持 Kubernetes 核心 API 的 Secret：
@@ -157,8 +157,19 @@ Let's Encrypt 不需要 EAB，完全省略 `externalAccountBinding` 即可。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `storage.secretName` | String | **必填** | 存储已签发的 `tls.crt` 和 `tls.key` 的 Secret 名称 |
-| `storage.secretNamespace` | String | EdgionAcme 所在命名空间 | 证书 Secret 的命名空间 |
+| `storage.secretName` | String | **必填** | 在 EdgionAcme 所在命名空间中存储 `tls.crt` 和 `tls.key` 的 Secret 名称 |
+
+首次签发时，请选择尚未使用的名称。Controller 会创建 TLS Secret 并记录 EdgionAcme 的名称和 UID。续期时，只有标记为 ACME 管理且记录的名称和 UID 均匹配的 TLS Secret 才会被更新。归属冲突时，Controller 保留原 Secret，将 EdgionAcme 的阶段设为 `Failed`。可查看 `status.lastFailureReason` 了解原因。
+
+删除 EdgionAcme 后，证书 Secret 会保留。同名重建的 EdgionAcme 会获得新的 UID。此时，或需要替换手工创建的 Secret、缺少归属信息的旧版 Secret 时，请为 `storage.secretName` 选择新名称。
+
+修改 `storage.secretName` 后，旧证书的 `Ready` 状态可能仍然保留。如果尚未进入续期窗口，即使通过 Admin 触发，新 Secret 也可能要等到续期时才会创建。请保留现有引用，逐项确认以下条件。
+
+1. `status.phase` 为 `Ready`。
+2. `status.secretName` 与新的 `spec.storage.secretName` 一致。
+3. 签发资源所在命名空间中已存在新的 TLS Secret，证书在有效期内、覆盖预期域名，且与私钥匹配。
+
+全部确认后再切换手动配置的证书引用。确认没有使用方仍在引用旧 Secret 后，方可清理。
 
 ### 自动 EdgionTls（autoEdgionTls）
 
@@ -280,7 +291,7 @@ curl -X POST "http://<controller-admin>:12101/api/v1/services/acme/<namespace>/<
 | `Issuing` | ACME 订单进行中（校验或签发中） |
 | `Ready` | 证书已签发且有效 |
 | `Renewing` | 续期进行中 |
-| `Failed` | 最近一次操作失败；同一 spec generation 最多预留 5 次尝试，期间使用指数退避重试，之后保持 `Failed`，直到修改 spec 或通过 [Admin 触发](#手动触发)重置重试预算 |
+| `Failed` | 证书归属冲突需要人工处理。签发失败时，同一 spec generation 最多预留 5 次尝试，期间使用指数退避重试，之后保持 `Failed`，直到修改 spec 或通过 [Admin 触发](#手动触发)重置重试预算 |
 
 ### 常用状态字段
 

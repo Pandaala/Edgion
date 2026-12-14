@@ -88,7 +88,7 @@ After creation the Controller registers the ACME account (storing its key in `pr
 | `storage` | Object | **Required** | Where the issued certificate is stored; see [Certificate storage](#certificate-storage) |
 | `autoEdgionTls` | Object | (enabled) | Auto-create/update an EdgionTls; see [Auto EdgionTls](#auto-edgiontls) |
 
-> `privateKeySecretRef` (the ACME **account** key) and `storage.secretName` (the issued **certificate**) are two different Secrets. The account Secret is reused across renewals; the certificate Secret is overwritten on each issuance.
+> Use separate Secrets for `privateKeySecretRef` (the ACME **account** key) and `storage.secretName` (the issued **certificate** and its private key). The Controller reuses the account key across renewals.
 
 `privateKeySecretRef` and `externalAccountBinding.keySecretRef` accept `name` and
 optional `namespace`, `group` and `kind`. Only core Kubernetes Secrets are
@@ -160,8 +160,19 @@ Omit `externalAccountBinding` entirely for Let's Encrypt, which does not require
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `storage.secretName` | String | **Required** | Secret to hold the issued `tls.crt` and `tls.key` |
-| `storage.secretNamespace` | String | EdgionAcme namespace | Namespace for the certificate Secret |
+| `storage.secretName` | String | **Required** | Name of the Secret for `tls.crt` and `tls.key` in the EdgionAcme namespace |
+
+Choose an unused name for the first issuance. The Controller creates a TLS Secret and records the EdgionAcme name and UID. It updates only a TLS Secret marked as managed by ACME with that same name and UID. An ownership conflict leaves the Secret unchanged and sets the EdgionAcme phase to `Failed`. Check `status.lastFailureReason` for details.
+
+Deleting an EdgionAcme leaves its certificate Secret in place. Recreating the EdgionAcme with the same name gives it a new UID. In that case, or when replacing a manual or older Secret without ownership metadata, choose a new `storage.secretName`.
+
+Changing `storage.secretName` can leave the previous certificate's `Ready` status in place. Outside the renewal window, even an Admin trigger can leave the new Secret uncreated until renewal. Keep existing references in place until all three checks pass.
+
+1. `status.phase` is `Ready`.
+2. `status.secretName` matches the new `spec.storage.secretName`.
+3. The new TLS Secret exists in the issuer namespace and contains a valid certificate for the expected domains and its matching private key.
+
+Switch manually configured references only after these checks. Remove the old Secret only after verifying that no consumers still use it.
 
 ### Auto EdgionTls
 
@@ -283,7 +294,7 @@ If the ACME service is not running on the contacted replica (for example one tha
 | `Issuing` | ACME order in progress (validating or issuing) |
 | `Ready` | Certificate issued and valid |
 | `Renewing` | Renewal in progress |
-| `Failed` | Last operation failed; retried with exponential backoff for up to 5 reserved attempts in one spec generation, then stays `Failed` until the spec changes or an [Admin trigger](#manual-trigger) resets the retry counter |
+| `Failed` | Certificate ownership conflicts require intervention. Issuance failures are retried with exponential backoff for up to 5 reserved attempts in one spec generation, then the resource stays `Failed` until the spec changes or an [Admin trigger](#manual-trigger) resets the retry counter |
 
 ### Useful status fields
 

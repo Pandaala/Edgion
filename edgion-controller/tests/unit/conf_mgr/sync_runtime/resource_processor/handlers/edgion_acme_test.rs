@@ -147,7 +147,6 @@ fn make_acme(ns: &str, name: &str, secret_name: &str) -> EdgionAcme {
             external_account_binding: None,
             storage: AcmeStorageConfig {
                 secret_name: "cert".to_string(),
-                secret_namespace: None,
             },
             auto_edgion_tls: Default::default(),
         },

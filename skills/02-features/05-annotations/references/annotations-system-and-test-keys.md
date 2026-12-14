@@ -8,6 +8,7 @@ Use this file when a key is reserved, injected by the system, or only intended f
 |-----|--------|---------|----------|
 | `edgion.io/leader-label-write-id` | Controller Kubernetes election owner | Fresh UUID with every conditional Pod leader-label patch, including same-value label updates | Internal only; do not author or mutate. Not a leadership credential. |
 | `edgion.io/hostname-resolution` | controller route handlers | Diagnostic summary of effective hostname resolution for `HTTPRoute` / `GRPCRoute` | Do not hand-author. Treat as system-reserved. |
+| `edgion.io/acme-resource-uid` | Controller ACME service | Exact issuing EdgionAcme UID on TLS Secrets. Missing or mismatched values block updates. | Never hand-author. |
 | `edgion.io/sync-version` | Gateway sync/meta layer | Correlates data-plane state with control-plane sync version | Do not hand-author in manifests. |
 | `edgion.io/controller-ca-source` | Controller CA material wrapper | Exact `ConfigMap` source kind on synthetic CA Secret material inside resolved transport | Internal only; never author in manifests. Ordinary fetched Secrets have the key removed regardless of value. |
 

@@ -118,7 +118,7 @@ ACME certificate issuance is handled by an independent background Service:
 | Direction | Target resource | Mechanism | Notes |
 |---------|---------|---------|------|
 | EdgionAcme → Secret | Secret | `spec.privateKeySecretRef` + `AcmeAccountResolver` | ACME account private key (`accountCredentials`), written by `AcmeService` on first registration; protected by `Zeroizing<String>` |
-| EdgionAcme → Secret | Secret | create/update (SSA) | Issued certificate (`tls.crt` / `tls.key` / `ca.crt`) is written into `storage.secretName` |
+| EdgionAcme → Secret | Secret | create or ownership-checked SSA | Issued certificate (`tls.crt` / `tls.key`) is written in the source namespace to `storage.secretName` |
 | EdgionAcme ← SecretRefManager | Secret | cascading requeue | Reprocess on changes to the account Secret |
 | EdgionAcme → Gateway | Gateway | `GatewayRouteIndex` + selected listeners | Reprocess on listener or ownership changes and Gateway withdrawal |
 | EdgionAcme → ReferenceGrant | ReferenceGrant | `CrossNsRefManager` | Required for a cross-namespace `gatewayRef`; changes re-resolve the attachment |
@@ -141,8 +141,8 @@ and corrupt-data rejection stay independent. Credentials are not transported on
 EdgionAcme. Generated certificate/EdgionTls identities use the same actual-owner adapter
 through a separate finite output view; all active outputs are checked before
 publication begins. API response metadata must match before target UID/version
-reuse. EdgionTls remains in the source namespace, its Secret reference uses the
-storage namespace, and auto parentRefs remain distinct from HTTP-01 gatewayRef.
+reuse. EdgionTls remains in the source namespace, its Secret reference uses that
+same namespace, and auto parentRefs remain distinct from HTTP-01 gatewayRef.
 
 HTTP-01 resolution receives the actual owner and uses canonical parent defaults;
 it does not add name grammar, change sectionName/port conjunction, allowedRoutes,

@@ -76,11 +76,11 @@ test run was performed for this documentation-only correction.
 The attempt guard runs before account registration/persistence, order creation,
 each challenge activation, finalization, challenge/lifecycle status writes, and
 Secret/EdgionTls publication. Long CA polling and propagation waits select on
-the same cancellation token. Existing target objects carry optional UID/resourceVersion
-into their forced SSA update only after explicit API name/namespace match the
-checked destination derived from the actual attempt. All active generated output
+the same cancellation token. Existing certificate Secrets require UID and resourceVersion.
+EdgionTls reuses them when present. Both forced SSA updates check the API
+name and namespace against the destination derived from the actual attempt. All active generated output
 identities are validated before the first output IO. These identity checks do not
-replace the fences or change adoption policy. The Lease and source resource are re-read around
+replace the fences or the separate [certificate ownership check](certificate-secret-ownership.md). The Lease and source resource are re-read around
 the authority decision; transient reads fail closed and wait inside the guard,
 without discarding an order or registered credentials. Existing account Secrets
 use the original UID/resourceVersion for merge-patch; after a conflict, valid
@@ -91,8 +91,10 @@ This is not exactly-once ACME and not a multi-object Kubernetes transaction. A
 CA request accepted immediately before cancellation cannot be recalled. An
 absent target can also be created concurrently after its read. Later authority
 checks prevent further stale progress. Once a certificate has been returned,
-publication and checkpoint clearing retry from the retained certificate and do
-not submit a second order within that service generation.
+transient publication and checkpoint failures retry without another order.
+Certificate ownership conflicts instead stop publication and retry only the
+Failed status write. A later startup or eligibility change can recheck the
+resource within the persisted retry budget.
 
 ## Recovery and classification
 
