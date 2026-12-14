@@ -88,9 +88,11 @@ collisions reach the data plane unguarded.
 - Every `tracing::warn!` lives only in a rebuild path, never in `match_sni`/`match_route`,
   so the data-plane handshake hot-path tracing prohibition
   ([03-coding/01-log-safety.md](../../../03-coding/01-log-safety.md)) is respected.
-- `Rfc6125HostnameMatcher::get_mut_exact` wildcard normalization (the GatewayTlsMatcher companion fix)
-  has exactly one caller, so the behavior change is contained; it still refuses to fall
-  back to a wildcard for a concrete subdomain.
+- The original Gateway fix used `Rfc6125HostnameMatcher::get_mut_exact`.
+  Since [res-02 follow-up B](wildcard-depth-gateway-api-vs-rfc6125.md),
+  Gateway groups entries by the exact normalized `RadixHostnamePattern`
+  before building the listener index. An exact name never merges into a
+  wildcard slot. Equal patterns retain the same deterministic sort.
 
 ## Why not the other directions
 

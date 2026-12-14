@@ -595,37 +595,43 @@ impl TlsCallback {
                 // logical attachment identifies that exact winning listener.
                 let et_matcher_snapshot = get_tls_cert_matcher().snapshot();
                 let gateway_snapshot = crate::runtime::matching::tls::get_gateway_tls_matcher().snapshot();
-                let gw = gateway_snapshot.match_sni(&lk, sni);
-                if let Some(gw) = gw
+                let Some(selected) = gateway_snapshot.resolve_sni(&lk, sni) else {
+                    ssl_ctx.meta.err_log = Some("cert not found".to_string());
+                    log_ssl(&ssl_ctx.meta);
+                    return Err(SelectCertError::ERROR);
+                };
+                if let Some(gw) = selected
+                    .gateway
                     .as_ref()
                     .filter(|entry| entry.frontend_mtls != FrontendMtlsOutcome::NotConfigured)
-                    .cloned()
                 {
                     if let FrontendMtlsOutcome::StrictReject { reason } = gw.frontend_mtls {
                         ssl_ctx.meta.err_log = Some(reason.to_string());
                         log_ssl(&ssl_ctx.meta);
                         return Err(SelectCertError::ERROR);
                     }
-                    let Ok(exact_overlay) = select_gateway_edgion_tls_overlay(&et_matcher_snapshot, &gw, sni) else {
+                    let Ok(exact_overlay) = select_gateway_edgion_tls_overlay(&et_matcher_snapshot, gw, sni) else {
                         ssl_ctx.meta.err_log = Some("frontend mTLS conflict".to_string());
                         log_ssl(&ssl_ctx.meta);
                         return Err(SelectCertError::ERROR);
                     };
                     // An EdgionTls-only listener can own a more specific name
                     // without publishing a frontend entry. Never bypass mTLS.
-                    if exact_overlay.is_some() && !gateway_snapshot.owns_sni(&gw.attachment, sni) {
+                    if (selected.requires_overlay && exact_overlay.is_none())
+                        || (exact_overlay.is_some() && !selected.owns_sni(&gw.attachment))
+                    {
                         ssl_ctx.meta.err_log = Some("frontend TLS hostname conflict".to_string());
                         log_ssl(&ssl_ctx.meta);
                         return Err(SelectCertError::ERROR);
                     }
                     ssl_ctx.gateway_edgion_tls_overlay = exact_overlay;
-                    ssl_ctx.matched_gateway_tls = Some(gw);
+                    ssl_ctx.matched_gateway_tls = selected.gateway;
                 } else if let Some(et) =
-                    et_matcher_snapshot.match_eligible_sni(&lk, sni, gateway_snapshot.eligible_for_sni(&lk, sni))
+                    et_matcher_snapshot.match_eligible_sni(&lk, sni, |ns, grant| selected.eligible(ns, grant))
                 {
                     ssl_ctx.meta.is_mtls = et.tls.is_mtls_enabled();
                     ssl_ctx.matched_edgion_tls = Some(et);
-                } else if let Some(gw) = gw {
+                } else if let Some(gw) = selected.gateway {
                     ssl_ctx.matched_gateway_tls = Some(gw);
                 } else {
                     ssl_ctx.meta.err_log = Some("cert not found".to_string());

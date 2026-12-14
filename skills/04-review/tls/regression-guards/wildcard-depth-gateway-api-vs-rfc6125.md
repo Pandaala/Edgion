@@ -1,103 +1,82 @@
 ---
 name: wildcard-depth-gateway-api-vs-rfc6125
-description: Use when reviewing wildcard hostname matching depth findings; explains why Route hostname matching is multi-level while RFC 6125 validation and certificate selection are single-level.
+description: Review Gateway API listener ownership, EdgionTls attachment and single-label certificate coverage independently.
 knowledge_type: regression-guards
 ---
 
-# Wildcard Depth: Three Layers, Two Standards
+# Wildcard depth for listeners and certificates
 
-## Conclusion
+## Conclusion and scope
 
-Edgion has **three** wildcard-hostname code paths. All three are correctly aligned with
-the standards that govern their domains.
+The [vendored Gateway API listener contract](../../../../config/crd/gateway-api/gateway-api-standard-v1.6.2.yaml#L2623)
+defines `*.example.com` as a suffix match at any subdomain depth. It excludes
+`example.com` itself. Route hostnames and listener ownership use this rule.
+Certificate DNS wildcards cover exactly one leftmost label (RFC 6125 §6.4.3).
 
-| Layer | Code | Wildcard depth | Governing standard | Status |
-|-------|------|----------------|--------------------|--------|
-| HTTP / TLS route matching | `route::hostname_matches_listener` | multi-level | Gateway API §4.3 | ✅ correct |
-| TLS cert SAN ↔ listener config validation | `edgion_algo::matcher::rfc6125_hostname::matches` (+ `is_valid_san_pattern` pre-pass) | single-level | RFC 6125 §6.4.3 | ✅ correct |
-| TLS cert selection by SNI at handshake time | `edgion_algo::matcher::rfc6125_hostname::lookup`, called by persistent `TlsCertMatcher` slots and `Rfc6125HostnameMatcher::get` for Gateway TLS | single-level | RFC 6125 §6.4.3 | ✅ correct |
+| Listener hostname | EdgionTls host | Overlap |
+|---|---|---|
+| `*.internal` | `api.internal` | Yes, the exact certificate name is indexable |
+| `*.example.com` | `deep.shop.example.com` | Yes, the exact certificate can serve the deeper name |
+| `*.example.com` | `*.shop.example.com` | Yes, for one label below `shop.example.com` |
+| `*.shop.example.com` | `*.example.com` | No, the certificate wildcard ends one level too early |
+| `deep.shop.example.com` | `*.example.com` | No, the certificate cannot cover the deeper name |
 
-The first two diverge intentionally — they govern different domains:
+## Rationale and evidence
 
-- `hostname_matches_listener` — per the Gateway API spec: `*.example.com` matches
-  any subdomain depth (`api.example.com`, `a.b.example.com`, …). Correct for
-  HTTPRoute / TLSRoute selection.
-- `rfc6125_hostname::matches` — per RFC 6125 §6.4.3: `*.example.com` matches only a
-  single label (`api.example.com`), not `a.b.example.com`. Correct for TLS
-  certificate SAN validation at config load time.
+For `res-02 follow-up B`, the Controller previously accepted `api.internal` on
+`*.internal`, but Gateway publication ignored a failed certificate-matcher
+insertion. `rfc6125_hostname::canonical_key` requires at least two labels in the
+wildcard suffix. A missing named owner made an unnamed listener eligible instead.
+The same certificate matcher also limited listener wildcard depth to one label.
 
-These two functions do not call each other and do not produce a code-level
-conflict. The operational divergence (route matches but TLS handshake fails for
-deep subdomains) comes from **RFC 6125-compliant client TLS libraries** rejecting
-the handshake — not from a bug in Edgion's code.
+- In Controller `handlers/route_utils.rs`, `edgion_tls_hosts_intersect` gates
+  both parent status and `resolve_edgion_tls_grants`. An exact listener must
+  match a declared certificate pattern. For a wildcard listener, the declared
+  host must lie within its suffix scope. A symmetric Route intersection alone
+  would wrongly admit the fourth row above.
+- In Gateway `runtime/matching/tls.rs`, resolve ownership on the current
+  `ListenerKey` using the Gateway API hostname radix. Prefer exact names, then
+  the longest matching wildcard suffix, then an unnamed listener. Distinguish
+  an indexing failure from an ordinary miss. Skip invalid listener patterns
+  before recording grants. If the radix cannot be built, withhold that
+  physical key including its fallback. An IP fallback SNI can still select
+  an unnamed listener. Keep namespace checks and
+  [exact attachment authorization](edgion-tls-incremental-atomic-publication.md)
+  on the captured snapshot, including frontend client validation.
+- In `edgion-common/src/tls_validation.rs`, `validate_cert` checks wildcard
+  syntax with `is_valid_san_pattern` before SAN comparison. In Gateway
+  `tls/store/cert_matcher.rs`, `match_eligible_sni` uses the shared
+  `rfc6125_hostname::lookup` to try exact names before a one-label wildcard.
+  An attachment alone grants no coverage for a deeper SNI. Keep this boundary
+  for frontend overlays and native certificate selection too.
 
-The third path — `Rfc6125HostnameMatcher::get` used at TLS cert **selection** by SNI — also
-diverges intentionally from the route layer: it follows RFC 6125 §6.4.3 (single-label)
-to align with what RFC 6125-compliant client TLS stacks expect, and with what
-`rfc6125_hostname::matches` already enforces at config load time. This convergence was
-completed on 2026-05-19; the previous multi-label behavior is no longer reachable.
-Envoy's `source/common/tls/default_tls_certificate_selector.cc::findTlsContext`
-(single-strip, no loop) is the reference behavior at this layer.
+## Verification and re-evaluation
 
-**Original closure (g8-006, 2026-05-15)**: rustdoc cross-references added to both
-`hostname_matches_listener` and `rfc6125_hostname::matches`, plus an acknowledgement
-note on `TlsCertMatcher::match_sni`; operator-facing notes added to
-`tls-termination.md` and `edgion-tls.md`. The cert-selection convergence was
-completed shortly after on 2026-05-19 via `Rfc6125HostnameMatcher::get`.
+For `res-02 follow-up B`, the Controller EdgionTls and route utility tests
+passed, including parent status and grant projection with and without a
+competing unnamed listener. Both Algo hostname matcher suites passed.
+The `frontend_overlay_ownership` integration test exercised the production
+Pingora/BoringSSL callback over a Unix stream pair with TLS 1.2 and manually
+published grants. It confirmed the named leaf (serial 33) for `api.internal`
+with and without competition, then the fallback leaf (44) after changing
+the named listener. The deep exact leaf (66) served with ordinary TLS and
+authenticated mTLS. An anonymous mTLS client and a wildcard-only certificate
+for that deep SNI failed. This test checks the peer serial with server trust
+verification disabled. It does not exercise cross-process configuration sync.
 
-## Decision Rule
-
-When a review/audit report claims any of the following, close as "documented tradeoff":
-
-1. "`hostname_matches_listener` and `rfc6125_hostname::matches` have inconsistent
-   wildcard semantics — should unify" → still **rejected**; intentional.
-2. "Route matching accepts `a.b.example.com` but TLS rejects it — latent bug"
-   → still **rejected**; the route layer is correct per Gateway API, the
-   client-side TLS rejection is per RFC 6125. The two are independent.
-3. "`rfc6125_hostname::matches` should use multi-level matching to align with route
-   matching" → still **rejected**; would silently weaken cert SAN validation.
-4. "`TlsCertMatcher::match_sni` / `GatewayTlsMatcher::match_sni` returns a cert
-   for a multi-label SNI like `a.b.example.com` against `*.example.com`":
-   - **Now a real bug — raise it.** As of 2026-05-19, cert selection uses
-     `Rfc6125HostnameMatcher::get` (single-label per RFC 6125 §6.4.3). Multi-label
-     matches at this layer are a regression and should be filed as findings.
-5. "BoringSSL should be configured to accept multi-level wildcard SANs"
-   → **rejected**; BoringSSL implements the same RFC 6125 §6.4.3 rule and is
-   correct. The fix lives in Edgion's cert-selection path, not in BoringSSL.
-6. "Validator and matcher disagree on multi-star patterns; a declared host like
-   `*.*.example.com` yields a confusing `SanMismatch`" (tls-05)
-   → **resolved 2026-05-20.** `validate_cert` now runs an `is_valid_san_pattern`
-   pre-pass (`validation/cert.rs`) that emits a dedicated
-   `CertValidationError::InvalidSanPattern { pattern }` for any multi-label,
-   partial-label, or non-leftmost wildcard, instead of a generic `SanMismatch`.
-   The runtime SNI matcher already rejects these via `Rfc6125HostnameMatcher::get`
-   (single-label). The original resolution left the disconnected permissive
-   `EdgionTls::matches_hostname` / `wildcard_match` helpers untouched. They have
-   since been removed together with their 14 helper-only tests after confirming
-   that no production caller remained; the historical `get_tls_by_host` caller
-   was also already absent. Canonical Algo RFC 6125 matching tests and Common
-   `InvalidSanPattern` tests retain the live contract. This removal changes no
-   certificate-selection or validation behavior. Re-reports must verify the
-   current live owners before claiming a validator/matcher inconsistency.
-
-Verify before closing:
-
-- `hostname_matches_listener` in `route.rs` still contains the Gateway API §4.3 note.
-- `rfc6125_hostname::matches` in `edgion-algo/src/matcher/rfc6125_hostname/mod.rs` still enforces the RFC 6125 §6.4.3 rule.
-- `TlsCertMatcher::match_sni` in `cert_matcher.rs` still contains the RFC 6125 §6.4.3 + Gateway API §4.3 cross-reference note.
-- `tls-termination.md` Example 2 still includes the wildcard depth warning.
-
-## Exceptional Scenarios (need reassessment)
-
-- If Gateway API changes its wildcard spec to single-label — reassess
-  `hostname_matches_listener`.
-- If BoringSSL adopts multi-level wildcard matching — reassess the BoringSSL
-  note in `match_sni`.
-- If a future Gateway API conformance suite asserts multi-label cert selection
-  (unlikely — would contradict RFC 6125) — reassess whether to add an opt-in
-  legacy mode to `Rfc6125HostnameMatcher::get`.
+Check parent status and the projected grant, then the actual certificate
+presented by the handshake. A matching listener alone cannot establish which
+certificate was served. Exercise mixed case, competing names, listener changes
+with old grants, and an exact deep name separately from a wildcard-only
+certificate. Revisit on changes to Gateway API hostname rules, TLS wildcard
+validation, frontend policy selection, or listener publication and fallback.
 
 ## Resolution references
 
-- `tls-01` — 2026-05-19 (resolved).
-- `tls-05` — 2026-05-20.
+- `res-02 follow-up B` — separate listener suffix matching from certificate coverage.
+- `g8-006` — 2026-05-15 documentation of Route and certificate wildcard depth.
+- `tls-01` — 2026-05-19 single-label SNI certificate wildcard selection.
+- `tls-05` — 2026-05-20 invalid wildcard syntax such as `*.*.example.com`
+  reports `InvalidSanPattern`. The unused `EdgionTls::matches_hostname` and
+  `wildcard_match` helpers were subsequently removed. Verify the live Algo
+  matcher and Common validator when reviewing these patterns.

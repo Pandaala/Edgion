@@ -23,7 +23,9 @@ Client --[TLS + SNI]--> Gateway listener
 
 监听器的 `allowedRoutes.namespaces` 决定哪些命名空间可以跨命名空间挂载证书。可用 `parentRefs[].sectionName` 指定监听器。`hosts` 中至少一个域名必须与获准挂载的 HTTPS 或 TLS 监听器的 `hostname` 有交集。若均无交集，该父引用的状态为 `Accepted=False`，原因为 `NoMatchingListenerHostname`。
 
-每次握手的 SNI 必须同时匹配证书的 `hosts` 和所挂载的监听器。共享地址、端口和协议时，精确域名优先，其次是单级通配符，最后才是未指定域名的监听器。例如，挂载到 `*.example.com` 的 EdgionTls 可为 `shop.example.com` 提供证书，但不能覆盖另一个监听器单独声明的 `api.example.com`。
+每次握手的 SNI 必须同时匹配 EdgionTls 的 `hosts` 和所挂载的监听器。共享地址、端口和协议时，精确域名优先，其次是匹配后缀最长的通配监听器，最后才是未指定域名的监听器。例如，`*.internal` 监听器可以为 `api.internal` 提供该域名的精确证书，但不能匹配 `internal`。
+
+如果同时配置了 `*.example.com` 和 `api.example.com` 两个监听器，挂载到通配监听器的 EdgionTls 无法覆盖精确域名监听器。
 
 如果前端客户端证书校验为 `api.example.com` 选中了通配监听器及其 EdgionTls 证书，Gateway 会拒绝握手。要为该域名启用 mTLS，请在精确域名监听器上配置客户端证书校验，并为它挂载自己的 EdgionTls 证书。
 
@@ -473,7 +475,11 @@ openssl x509 -in cert.pem -noout -text
 
 ### Q2：通配符覆盖多少子域名层级？
 
-**A**：精确地只有一个标签。`*.example.com` 匹配 `api.example.com`，但不匹配顶级域名 `example.com`，也不匹配 `deep.sub.example.com`。`hosts` 中只允许单个最左侧标签的通配符——如 `*.*.example.com`、`foo*.example.com` 或 `a.*.example.com` 等格式会在配置加载时因 `InvalidSanPattern` 错误而被拒绝（RFC 6125 §6.4.3）。
+**A** 监听器的 `hostname` 通配符可以匹配一层或多层子域名。EdgionTls 的 `hosts` 和证书 DNS SAN 中的通配符只覆盖一层（RFC 6125 §6.4.3）。两者都不匹配后缀本身。
+
+例如，`*.example.com` 监听器匹配 `deep.shop.example.com`。要为该域名提供服务，可以将它写入 `hosts` 并挂载包含该精确域名的证书。只覆盖 `*.example.com` 的证书可以用于 `shop.example.com`，无法用于 `deep.shop.example.com`。
+
+`hosts` 中的通配符必须单独占据最左侧的一个标签。`*.*.example.com`、`foo*.example.com` 和 `a.*.example.com` 会在配置加载时触发 `InvalidSanPattern` 错误。
 
 ### Q3：`Mutual` 和 `OptionalMutual` 有什么区别？
 
@@ -500,7 +506,7 @@ openssl x509 -in cert.pem -noout -text
 | 症状 | 可能原因 | 解决方法 |
 |------|---------|---------|
 | `Secret not found` | `secretRef` 指向不存在的 Secret | 创建 Secret 或修正引用 |
-| 已知良好证书的 TLS 握手失败 | SNI 主机不在 `hosts` 中，或通配符深度太深 | 将主机添加到 `hosts`；记住通配符只覆盖一个标签 |
+| 有效证书的 TLS 握手失败 | 监听器匹配了 SNI，但 `hosts` 或证书未覆盖该域名 | 检查匹配的监听器，确保 `hosts` 和证书 SAN 均覆盖该域名 |
 | `Client certificate required` | `mode: Mutual` 且客户端未发送证书 | 让客户端发送 `--cert`/`--key`，或使用 `OptionalMutual` |
 | CA 验证失败 | `caSecretRef` Secret 缺少 `ca.crt` 键 | 使用 `--from-file=ca.crt=...` 重新创建 Secret |
 | 证书链太长 | `verifyDepth` 对中间 CA 链不够大 | 增大 `verifyDepth`（2 或 3） |

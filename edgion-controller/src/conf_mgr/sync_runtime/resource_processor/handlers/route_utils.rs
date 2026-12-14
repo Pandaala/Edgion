@@ -891,16 +891,26 @@ fn supports_edgion_tls(listener: &Listener) -> bool {
     matches!(listener.protocol.as_str(), "HTTPS" | "TLS")
 }
 
-/// Certificate wildcards cover one label, unlike Route wildcards. Either side
-/// may be the exact name. The Gateway still checks each SNI against its listener.
+/// A listener wildcard covers any depth, but a certificate wildcard covers one
+/// label. For two wildcards the certificate suffix must equal or descend from
+/// the listener suffix. The Gateway still checks each SNI against both.
 fn edgion_tls_hosts_intersect(listener: &Listener, hosts: &[String]) -> bool {
     use edgion_algo::matcher::rfc6125_hostname::matches;
+
     let Some(pattern) = listener.hostname.as_deref() else {
         return !hosts.is_empty();
     };
-    hosts
-        .iter()
-        .any(|host| matches(pattern, host) || matches(host, pattern))
+    let pattern = pattern.to_ascii_lowercase();
+    let Ok(listener) = RadixHostnamePatternRef::parse(&pattern) else {
+        return false;
+    };
+    if !listener.is_wildcard() {
+        return hosts.iter().any(|host| matches(host, listener.as_str()));
+    }
+    hosts.iter().any(|host| {
+        RadixHostnamePatternRef::parse(&host.to_ascii_lowercase())
+            .is_ok_and(|host| listener.intersection(host) == Some(host))
+    })
 }
 
 /// Resolve the namespace and hostname authorization attached to an EdgionTls server certificate.

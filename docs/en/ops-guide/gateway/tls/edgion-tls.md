@@ -25,7 +25,9 @@ Client --[TLS + SNI]--> Gateway listener
 
 Cross-namespace attachment follows the listener's `allowedRoutes.namespaces`. Use `parentRefs[].sectionName` to select a specific listener. At least one name in `hosts` must overlap an allowed HTTPS or TLS listener's `hostname`. If none overlap, the parent reports `Accepted=False` with `NoMatchingListenerHostname`.
 
-Each connection must match both the certificate's `hosts` and the attached listener. On a shared address, port and protocol, an exact name takes precedence over a single-label wildcard, then a listener without a hostname. For example, an EdgionTls attached to `*.example.com` can serve `shop.example.com`, but cannot override a separate listener for `api.example.com`.
+Each connection's SNI must match both the EdgionTls `hosts` and the attached listener. On a shared address, port and protocol, an exact listener name takes priority, followed by the longest matching wildcard suffix, then a listener without a hostname. For example, a `*.internal` listener can serve an exact certificate for `api.internal`. The listener excludes `internal` itself.
+
+If you configure both `*.example.com` and `api.example.com` listeners, an EdgionTls attached to the wildcard listener cannot override the exact listener.
 
 If frontend client validation selects the wildcard listener and its EdgionTls certificate for `api.example.com`, the Gateway rejects the handshake. Configure client validation on the exact listener and attach its own EdgionTls certificate to serve that name with mTLS.
 
@@ -479,7 +481,11 @@ openssl x509 -in cert.pem -noout -text
 
 ### Q2: How many subdomain levels does a wildcard cover?
 
-**A**: Exactly one label. `*.example.com` matches `api.example.com` but not the apex `example.com` and not `deep.sub.example.com`. Only a single left-most-label wildcard is a valid `hosts` entry — patterns like `*.*.example.com`, `foo*.example.com`, or `a.*.example.com` are rejected at config-load time with an `InvalidSanPattern` error (RFC 6125 §6.4.3).
+**A** A listener `hostname` wildcard matches one or more subdomain labels. Wildcards in EdgionTls `hosts` and certificate DNS SANs cover exactly one label (RFC 6125 §6.4.3). Both rules exclude the suffix itself.
+
+For example, a `*.example.com` listener matches `deep.shop.example.com`. To serve that name, list it in `hosts` and attach a certificate with that exact name. A certificate covering only `*.example.com` works for `shop.example.com` but cannot serve `deep.shop.example.com`.
+
+A wildcard in `hosts` must occupy the entire leftmost label. Patterns like `*.*.example.com`, `foo*.example.com`, and `a.*.example.com` produce an `InvalidSanPattern` error at configuration load time.
 
 ### Q3: What is the difference between `Mutual` and `OptionalMutual`?
 
@@ -506,7 +512,7 @@ openssl x509 -in cert.pem -noout -text
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | `Secret not found` | `secretRef` points at a missing Secret | Create the Secret or correct the reference |
-| TLS handshake fails for a known-good cert | SNI host not in `hosts`, or wildcard depth too deep | Add the host to `hosts`; remember wildcards cover one label only |
+| TLS handshake fails for a valid certificate | The SNI matches a listener but falls outside `hosts` or the certificate's coverage | Check the matching listener and ensure both `hosts` and the certificate SAN cover the name |
 | `Client certificate required` | `mode: Mutual` and the client sent none | Have the client send `--cert`/`--key`, or use `OptionalMutual` |
 | CA verification fails | `caSecretRef` Secret missing the `ca.crt` key | Recreate the Secret with `--from-file=ca.crt=...` |
 | Chain too long | `verifyDepth` too small for the intermediate chain | Increase `verifyDepth` (2 or 3) |

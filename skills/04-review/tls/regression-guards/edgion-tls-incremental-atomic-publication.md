@@ -76,17 +76,17 @@ key. Deterministic sorting of certificates did not constrain their eligibility.
 One overlapping name suffices for attachment. The other names in a multi-host
 certificate do not inherit permission from that overlap.
 
-`GatewayTlsMatcherSnapshot::eligible_for_sni` resolves the winning listener
+`GatewayTlsMatcherSnapshot::resolve_sni` resolves the winning listener
 pattern in the same snapshot as namespace authorization, including eligible
 listeners without their own Gateway certificate. Ordinary selection in
 `tls_pingora` uses that predicate inside `match_eligible_sni`, so a stale
-grant cannot outlive a change to its listener's hostname. Exact names precede
-[single-label wildcards](wildcard-depth-gateway-api-vs-rfc6125.md), which
-precede listeners without a hostname. Equal patterns retain existing collision
+grant cannot authorize an SNI outside the listener's current scope. Exact names
+precede the [longest matching wildcard suffix](wildcard-depth-gateway-api-vs-rfc6125.md)
+(`res-02 follow-up B`), then listeners without a hostname. Equal patterns retain existing collision
 ordering. The separate frontend-validation overlay still requires exact
 attachment identity. Revisit if either path changes how it selects a listener.
 
-The Controller EdgionTls and route utility suites passed 48 tests, including
+In the original `res-02` verification, the Controller EdgionTls and route utility suites passed 48 tests, including
 `edgion_tls_grants_and_status_follow_each_listener_hostname`. Gateway matching
 passed 35 tests including `edgion_tls_sni_is_scoped_to_the_most_specific_live_listener`,
 and 56 TLS callback and store tests passed. The six focused harness tests and
@@ -97,17 +97,19 @@ certificate material. Shared-listener specificity was verified in unit tests.
 ### Frontend overlay hostname ownership
 
 For `res-02 follow-up A`, a valid EdgionTls-only listener with no native
-certificate or frontend validation can be absent from `listener_map` (`Omit`)
+certificate or frontend validation can omit its frontend entry (`Omit`)
 while still owning an exact name in `listener_names`. A wildcard frontend
 decision could then select its own EdgionTls certificate for that exact name.
 The defect affected server identity selection. Client authentication still ran.
 
 The ClientHello callback checks a selected overlay's exact attachment with
-`GatewayTlsMatcherSnapshot::owns_sni` before installing session policy.
-`owner_policy_for_sni` shares the ordinary selection rule and uses the same
+`TlsSniSelection::owns_sni` before installing session policy.
+`owner_policy` shares the ordinary selection rule and uses the same
 Gateway snapshot as the frontend decision. An ownership conflict aborts the
 handshake without trying a native certificate or ordinary EdgionTls. A missing
-overlay retains the native path. Exact attachment authorization, namespace
+overlay retains the native path only within native certificate coverage.
+For a deeper SNI, frontend policy still applies and a matching EdgionTls
+overlay is required. Exact attachment authorization, namespace
 checks, equal-pattern ordering and strict rejection remain independent gates.
 Revisit when changing frontend eligibility, SNI precedence or fallback order.
 

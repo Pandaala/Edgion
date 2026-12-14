@@ -174,8 +174,7 @@ fn make_tls(parent_refs: Option<Vec<ParentReference>>, secret_name: &str) -> Edg
     }
 }
 
-#[tokio::test]
-async fn edgion_tls_grants_and_status_follow_each_listener_hostname() {
+fn make_ctx_with_edge(gateway: Gateway) -> HandlerContext {
     let ctx = make_ctx();
     let processor = Arc::new(ResourceProcessor::<Gateway>::new(
         "Gateway",
@@ -186,6 +185,49 @@ async fn edgion_tls_grants_and_status_follow_each_listener_hostname() {
     let store = Arc::new(LocalRawStore::<Gateway>::new());
     processor.set_raw_store(store.clone());
     ctx.runtime().processor_registry.register(processor.clone());
+    store.upsert("infra/edge".into(), Arc::new(gateway.clone()));
+    processor.save(gateway, None);
+    ctx
+}
+
+#[tokio::test]
+async fn edgion_tls_internal_suffix_grants_with_and_without_catch_all() {
+    let handler = EdgionTlsHandler::default();
+    for catch_all in [false, true] {
+        let mut gateway = make_https_gateway("infra", "edge");
+        let listeners = gateway.spec.listeners.as_mut().unwrap();
+        listeners[0].allowed_routes = Some(serde_json::from_str(r#"{"namespaces":{"from":"All"}}"#).unwrap());
+        if catch_all {
+            let mut fallback = listeners[0].clone();
+            fallback.name = "fallback".into();
+            listeners.push(fallback);
+        }
+        listeners[0].hostname = Some("*.internal".into());
+        let ctx = make_ctx_with_edge(gateway);
+        let mut parent = make_parent_ref("edge", "infra");
+        parent.section_name = Some("https".into());
+        for (host, allowed) in [("api.internal", true), ("internal", false), ("api.notinternal", false)] {
+            let mut tls = make_tls(Some(vec![parent.clone()]), "server");
+            tls.spec.hosts = vec![host.into()];
+            let ProcessResult::Continue(mut tls) = handler.parse(tls, &ctx).await else {
+                panic!("expected a parsed TLS resource");
+            };
+            let grants = tls.spec.resolved_listener_attachments.as_deref().unwrap_or_default();
+            assert_eq!(grants.len(), usize::from(allowed));
+            if allowed {
+                assert_eq!(grants[0].attachment.gateway_namespace, "infra");
+                assert_eq!(grants[0].attachment.listener_name, "https");
+            }
+            handler.update_status(&mut tls, &ctx, &[]);
+            let conditions = &tls.status.as_ref().unwrap().parents[0].conditions;
+            let accepted = conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
+            assert_eq!(accepted.status, if allowed { "True" } else { "False" });
+        }
+    }
+}
+
+#[tokio::test]
+async fn edgion_tls_grants_and_status_follow_each_listener_hostname() {
     let mut gateway = make_https_gateway("infra", "edge");
     let listeners = gateway.spec.listeners.as_mut().unwrap();
     listeners[0].hostname = Some("*.tenants.example.com".into());
@@ -194,14 +236,17 @@ async fn edgion_tls_grants_and_status_follow_each_listener_hostname() {
     api.name = "api".into();
     api.hostname = Some("api.example.com".into());
     listeners.push(api);
+    let mut deep = listeners[0].clone();
+    deep.name = "deep".into();
+    deep.hostname = Some("deep.shop.example.com".into());
+    listeners.push(deep);
     let mut http = listeners[0].clone();
     http.name = "http".into();
     http.protocol = "HTTP".into();
     http.port = 80;
     http.hostname = None;
     listeners.push(http);
-    store.upsert("infra/edge".into(), Arc::new(gateway.clone()));
-    processor.save(gateway, None);
+    let ctx = make_ctx_with_edge(gateway);
 
     let handler = EdgionTlsHandler::default();
     // A catch-all HTTP listener cannot satisfy the hostname check for HTTPS.
@@ -220,12 +265,18 @@ async fn edgion_tls_grants_and_status_follow_each_listener_hostname() {
     tenant.section_name = Some("https".into());
     let mut api = tenant.clone();
     api.section_name = Some("api".into());
-    let mut tls = make_tls(Some(vec![tenant, api]), "server");
+    let mut deep = tenant.clone();
+    deep.section_name = Some("deep".into());
+    let mut tls = make_tls(Some(vec![tenant, api, deep]), "server");
     for (hosts, expected) in [
         (vec!["Shop.Tenants.Example.com", "other.org"], Some("https")),
+        // The certificate wildcard cannot cover the deep listener or any tenant subdomain.
         (vec!["*.example.com"], Some("api")),
         (vec!["api.example.com"], Some("api")),
-        (vec!["deep.shop.tenants.example.com"], None),
+        (vec!["deep.shop.example.com"], Some("deep")),
+        (vec!["Deep.Shop.Tenants.Example.com"], Some("https")),
+        (vec!["*.shop.tenants.example.com"], Some("https")),
+        (vec!["tenants.example.com"], None),
         (vec!["*.tenants.example.com"], Some("https")),
     ] {
         tls.spec.hosts = hosts.into_iter().map(str::to_owned).collect();
@@ -239,7 +290,7 @@ async fn edgion_tls_grants_and_status_follow_each_listener_hostname() {
         assert_eq!(tls.spec.resolved_listeners.is_some(), expected.is_some());
         handler.update_status(&mut tls, &ctx, &[]);
         let parents = &tls.status.as_ref().unwrap().parents;
-        assert_eq!(parents.len(), 2);
+        assert_eq!(parents.len(), 3);
         for parent in parents {
             let accepted = parent.conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
             if parent.parent_ref.section_name.as_deref() == expected {

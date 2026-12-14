@@ -69,7 +69,7 @@ before applying a decision to current code.
 - [tls-F001 — `configure_mtls` returns before CA loading for `Terminate` mode](regression-guards/terminate-mtls-ca-ordering.md)
 - [Typed SAN display prefixes are not DNS](regression-guards/typed-san-display-prefix-not-dns.md)
 - [tls-05 — Upstream TLS ALPN for gRPC backends is set by the gRPC peer path, not `create_tls_peer` — FALSE-POSITIVE (primary) + ACCEPTED-TRADEOFF (residual)](regression-guards/upstream-grpc-tls-alpn-set-by-grpc-peer-path.md)
-- [Wildcard Depth: Three Layers, Two Standards](regression-guards/wildcard-depth-gateway-api-vs-rfc6125.md)
+- [Wildcard depth for listeners and certificates](regression-guards/wildcard-depth-gateway-api-vs-rfc6125.md)
 - [gw-infra-01 — Session resumption is isolated per selected downstream TLS policy](regression-guards/session-resumption-policy-isolation.md)
 
 ## Superseded

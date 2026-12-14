@@ -601,6 +601,14 @@ fn test_no_hostname() {
     // Hostname-less listeners serve as catch-all fallback for any SNI on the same listener.
     let result = matcher.match_sni(&key, "example.com");
     assert!(result.is_some(), "Catch-all listener should match any SNI");
+    for fallback in ["10.0.0.1", ""] {
+        let snapshot = matcher.snapshot();
+        let entry = snapshot.match_sni(&key, fallback).unwrap();
+        assert!(snapshot
+            .resolve_sni(&key, fallback)
+            .unwrap()
+            .owns_sni(&entry.attachment));
+    }
     let entry = result.unwrap();
     assert_eq!(entry.attachment.gateway_name, "test-gw");
     assert_eq!(entry.attachment.listener_name, "https");
@@ -1473,8 +1481,8 @@ fn edgion_tls_sni_is_scoped_to_the_most_specific_live_listener() {
     assert!(!shop("apps", &fallback));
     assert!(!shop("infra", &exact));
     let deep = pinned.eligible_for_sni(&key, "deep.shop.example.com");
-    assert!(!deep("apps", &wildcard));
-    assert!(deep("apps", &fallback));
+    assert!(deep("apps", &wildcard));
+    assert!(!deep("apps", &fallback));
 
     // Keep the old grants while only the Gateway snapshot changes.
     shared.spec.listeners.as_mut().unwrap()[0].hostname = Some("other.example.com".into());
@@ -1484,6 +1492,87 @@ fn edgion_tls_sni_is_scoped_to_the_most_specific_live_listener() {
     assert!(!updated("apps", &wildcard));
     assert!(updated("apps", &fallback));
     assert!(shop("apps", &wildcard));
+    assert!(!current.eligible_for_sni(&key, "deep.shop.example.com")(
+        "apps", &wildcard
+    ));
+    assert!(deep("apps", &wildcard));
+}
+
+#[test]
+fn listener_suffix_ownership_is_ordered_and_excludes_the_apex() {
+    let matcher = GatewayTlsMatcher::new();
+    let key = test_listener_key(443);
+    let mut listeners = vec![
+        create_test_listener("internal", Some("*.internal"), None),
+        create_test_listener("shop", Some("*.shop.internal"), None),
+        create_test_listener("api", Some("api.internal"), None),
+    ];
+    for fallback in [false, true] {
+        if fallback {
+            listeners.push(create_test_listener("default", None, None));
+        }
+        matcher.rebuild_from_gateways(&[create_test_gateway("edge", "default", listeners.clone())]);
+        let snapshot = matcher.snapshot();
+        for (sni, expected) in [
+            ("Api.Internal", "api"),
+            ("shop.internal", "internal"),
+            ("Deep.Shop.INTERNAL", "shop"),
+            ("internal", "default"),
+            ("notinternal", "default"),
+            ("api.external", "default"),
+        ] {
+            for listener in &listeners {
+                let attachment = RouteListenerAttachment {
+                    gateway_namespace: "default".into(),
+                    gateway_name: "edge".into(),
+                    listener_name: listener.name.clone(),
+                    listener_key: key.clone(),
+                };
+                assert_eq!(
+                    snapshot.resolve_sni(&key, sni).unwrap().owns_sni(&attachment),
+                    listener.name == expected,
+                    "{sni}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_listener_is_not_a_catch_all_and_does_not_displace_a_peer() {
+    let matcher = GatewayTlsMatcher::new();
+    let gateway = create_test_gateway(
+        "edge",
+        "default",
+        vec![create_test_listener(
+            "invalid",
+            Some("*.*.example.com"),
+            Some(make_tls_config("invalid", None)),
+        )],
+    );
+    let peer = create_test_gateway(
+        "peer",
+        "default",
+        vec![create_test_listener(
+            "valid",
+            Some("api.example.com"),
+            Some(make_tls_config("cert", None)),
+        )],
+    );
+    matcher.rebuild_from_gateways(&[gateway, peer]);
+    let snapshot = matcher.snapshot();
+    let key = test_listener_key(443);
+    assert_eq!(
+        snapshot
+            .match_sni(&key, "api.example.com")
+            .unwrap()
+            .attachment
+            .gateway_name,
+        "peer"
+    );
+    assert!(snapshot.match_sni(&key, "other.example.com").is_none());
+    assert_eq!(matcher.stats().eligible_listener_count, 1);
+    assert_eq!(matcher.stats().listener_count, 1);
 }
 
 #[test]
@@ -1517,12 +1606,19 @@ fn frontend_overlay_respects_an_edgion_tls_only_owner_in_the_captured_snapshot()
     let entry = pinned.match_sni(&key, api).unwrap();
     assert_eq!(entry.frontend_mtls, FrontendMtlsOutcome::StrictEffective);
     assert_eq!(entry.attachment.gateway_name, "shared");
-    assert!(!pinned.owns_sni(&entry.attachment, api));
-    assert!(pinned.owns_sni(&entry.attachment, "shop.example.com"));
+    assert!(!pinned.resolve_sni(&key, api).unwrap().owns_sni(&entry.attachment));
+    assert!(pinned
+        .resolve_sni(&key, "shop.example.com")
+        .unwrap()
+        .owns_sni(&entry.attachment));
 
     matcher.rebuild_from_gateways(&[shared]);
-    assert!(matcher.snapshot().owns_sni(&entry.attachment, api));
-    assert!(!pinned.owns_sni(&entry.attachment, api));
+    assert!(matcher
+        .snapshot()
+        .resolve_sni(&key, api)
+        .unwrap()
+        .owns_sni(&entry.attachment));
+    assert!(!pinned.resolve_sni(&key, api).unwrap().owns_sni(&entry.attachment));
 }
 
 #[test]

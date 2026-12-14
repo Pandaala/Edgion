@@ -22,7 +22,8 @@
 //! without touching any HashMap.
 
 use arc_swap::ArcSwapOption;
-use edgion_algo::matcher::rfc6125_hostname::Rfc6125HostnameMatcher;
+use edgion_algo::matcher::radix_hostname::{normalize_route_sni, RadixHostnameMatcher, RadixHostnamePattern};
+use edgion_algo::matcher::rfc6125_hostname;
 use edgion_common::cert_util::LeafValidity;
 use edgion_common::link_sys_core::fingerprint::FingerprintHasher;
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
@@ -533,56 +534,103 @@ impl TlsNamespacePolicy {
     }
 }
 
-/// Combined matcher data atomically swapped via `ArcSwap`.
-struct TlsMatcherData {
-    eligible_listeners: HashMap<RouteListenerAttachment, (TlsNamespacePolicy, Option<Arc<str>>)>,
-    // Include eligible listeners even when they have no Gateway certificate entry.
-    // Their names still take precedence over broader EdgionTls attachments.
-    listener_names: HashMap<ListenerKey, Rfc6125HostnameMatcher<Arc<str>>>,
-    /// Hostname-based matcher: listener_key -> (hostname/SNI -> entries)
-    listener_map: HashMap<ListenerKey, Rfc6125HostnameMatcher<Vec<Arc<GatewayTlsEntry>>>>,
-    /// Catch-all fallback: listener_key -> entries (listeners without hostname)
-    fallback_listener_map: HashMap<ListenerKey, Vec<Arc<GatewayTlsEntry>>>,
+/// One Gateway API pattern can own EdgionTls grants without publishing
+/// a native serving certificate, or carry a rejection without owning grants.
+struct ListenerSlot {
+    // Unique within one physical key and snapshot. Equal patterns share an ID.
+    id: usize,
+    pattern: String,
+    native_pattern: bool,
+    eligible: bool,
+    entries: Vec<Arc<GatewayTlsEntry>>,
 }
 
-/// Gateway TLS Matcher for listener and hostname-based certificate lookup
-///
-/// Uses ArcSwap for lock-free reads during TLS handshake.
-/// The inner Option provides fast-path for the common case where
-/// no Gateway TLS is configured (avoids HashMap allocation and lookup).
-///
-/// ## Lookup priority (per listener)
-/// 1. Exact hostname match (via Rfc6125HostnameMatcher)
-/// 2. Wildcard hostname match (via Rfc6125HostnameMatcher)
-/// 3. Catch-all fallback (listeners without hostname)
+struct TlsMatcherData {
+    eligible_listeners: HashMap<RouteListenerAttachment, (TlsNamespacePolicy, Option<usize>)>,
+    listener_names: HashMap<ListenerKey, RadixHostnameMatcher<ListenerSlot>>,
+    fallback_listener_map: HashMap<ListenerKey, Vec<Arc<GatewayTlsEntry>>>,
+    entry_keys: usize,
+}
+
+/// One lookup resolves both logical ownership and frontend policy. A suffix
+/// may own the SNI even when the native certificate wildcard cannot cover it.
+pub(crate) struct TlsSniSelection<'a> {
+    data: &'a TlsMatcherData,
+    key: &'a ListenerKey,
+    owner: Option<usize>,
+    pub(crate) gateway: Option<Arc<GatewayTlsEntry>>,
+    pub(crate) requires_overlay: bool,
+}
+
+impl TlsSniSelection<'_> {
+    fn owner_policy(&self, attachment: &RouteListenerAttachment) -> Option<TlsNamespacePolicy> {
+        if &attachment.listener_key != self.key {
+            return None;
+        }
+        let (policy, slot) = self.data.eligible_listeners.get(attachment)?;
+        (*slot == self.owner).then_some(*policy)
+    }
+
+    pub(crate) fn owns_sni(&self, attachment: &RouteListenerAttachment) -> bool {
+        self.owner_policy(attachment).is_some()
+    }
+
+    pub(crate) fn eligible(&self, namespace: &str, grant: &RouteListenerGrant) -> bool {
+        self.owner_policy(&grant.attachment)
+            .is_some_and(|policy| policy.allows(&grant.attachment.gateway_namespace, namespace, grant.policy_digest))
+    }
+}
+
+/// Gateway TLS matcher published atomically for lock-free handshake reads.
 pub struct GatewayTlsMatcher {
     data: ArcSwapOption<TlsMatcherData>,
 }
 
-/// One captured native matcher and logical admission generation per handshake.
 pub struct GatewayTlsMatcherSnapshot {
     data: Option<Arc<TlsMatcherData>>,
 }
-impl GatewayTlsMatcherSnapshot {
-    /// Resolve specificity once per handshake, before checking individual grants.
-    fn owner_policy_for_sni<'a>(
-        &'a self,
-        key: &'a ListenerKey,
-        sni: &str,
-    ) -> impl Fn(&RouteListenerAttachment) -> Option<TlsNamespacePolicy> + 'a {
-        let data = self.data.as_deref();
-        let owner = data.and_then(|data| data.listener_names.get(key)?.get(sni));
-        move |attachment| {
-            if &attachment.listener_key != key {
-                return None;
-            }
-            let (policy, hostname) = data?.eligible_listeners.get(attachment)?;
-            (hostname.as_ref() == owner).then_some(*policy)
-        }
-    }
 
-    pub(crate) fn owns_sni(&self, attachment: &RouteListenerAttachment, sni: &str) -> bool {
-        self.owner_policy_for_sni(&attachment.listener_key, sni)(attachment).is_some()
+impl GatewayTlsMatcherSnapshot {
+    pub(crate) fn resolve_sni<'a>(&'a self, key: &'a ListenerKey, sni: &str) -> Option<TlsSniSelection<'a>> {
+        let data = self.data.as_deref()?;
+        let mut selection = TlsSniSelection {
+            data,
+            key,
+            owner: None,
+            gateway: None,
+            requires_overlay: false,
+        };
+        // Only DNS names enter the listener radix. An unnamed listener
+        // can still serve a configured fallback SNI such as an IP SAN.
+        if let (Some(names), Ok(normalized)) = (data.listener_names.get(key), normalize_route_sni(sni)) {
+            // Exact, then longest suffix first. The two winners can differ
+            // when an EdgionTls-only listener shadows a broader frontend.
+            for slot in names.matching_values(normalized.query()) {
+                if selection.owner.is_none() && slot.eligible {
+                    selection.owner = Some(slot.id);
+                }
+                if selection.gateway.is_none() {
+                    if let Some(entry) = slot.entries.first() {
+                        let covered = slot.native_pattern && rfc6125_hostname::matches(&slot.pattern, sni);
+                        if covered || entry.frontend_mtls != FrontendMtlsOutcome::NotConfigured {
+                            selection.gateway = Some(entry.clone());
+                            selection.requires_overlay = !covered;
+                        }
+                    }
+                }
+                if selection.owner.is_some() && selection.gateway.is_some() {
+                    break;
+                }
+            }
+        }
+        if selection.gateway.is_none() {
+            selection.gateway = data
+                .fallback_listener_map
+                .get(key)
+                .and_then(|entries| entries.first())
+                .cloned();
+        }
+        Some(selection)
     }
 
     pub fn eligible_for_sni<'a>(
@@ -590,26 +638,17 @@ impl GatewayTlsMatcherSnapshot {
         key: &'a ListenerKey,
         sni: &str,
     ) -> impl Fn(&str, &RouteListenerGrant) -> bool + 'a {
-        let owner_policy = self.owner_policy_for_sni(key, sni);
-        move |tls_namespace, grant| {
-            owner_policy(&grant.attachment).is_some_and(|policy| {
-                policy.allows(&grant.attachment.gateway_namespace, tls_namespace, grant.policy_digest)
-            })
+        let selection = self.resolve_sni(key, sni);
+        move |namespace, grant| {
+            selection
+                .as_ref()
+                .is_some_and(|selected| selected.eligible(namespace, grant))
         }
     }
+
     pub fn match_sni(&self, key: &ListenerKey, sni: &str) -> Option<Arc<GatewayTlsEntry>> {
-        let data = self.data.as_ref()?;
-        data.listener_map
-            .get(key)
-            .and_then(|matcher| matcher.get(sni))
-            .and_then(|entries| entries.first())
-            .cloned()
-            .or_else(|| {
-                data.fallback_listener_map
-                    .get(key)
-                    .and_then(|entries| entries.first())
-                    .cloned()
-            })
+        let selected = self.resolve_sni(key, sni)?;
+        selected.gateway.filter(|_| !selected.requires_overlay)
     }
 }
 
@@ -684,10 +723,7 @@ impl GatewayTlsMatcher {
     /// This is a fast O(1) check.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.data
-            .load()
-            .as_ref()
-            .is_none_or(|data| data.listener_map.is_empty() && data.fallback_listener_map.is_empty())
+        self.data.load().as_ref().is_none_or(|data| data.entry_keys == 0)
     }
 
     /// Match SNI against Gateway Listener hostnames with listener key dimension.
@@ -702,10 +738,9 @@ impl GatewayTlsMatcher {
     /// namespace, name) and logs a warning, so the `entries.first()` selected here is
     /// deterministic across rebuilds rather than dependent on upstream HashMap iteration order.
     ///
-    /// Hostname matching follows RFC 6125 §6.4.3 single-label wildcard semantics —
-    /// `*.example.com` matches `foo.example.com` but NOT `a.b.example.com`. Route
-    /// matching at `TlsRouteTable::match_route` keeps multi-label semantics per
-    /// Gateway API §4.3 — the two layers diverge deliberately.
+    /// Native certificate selection keeps RFC 6125 single-label wildcards.
+    /// The handshake uses `resolve_sni` to also enforce frontend policy on
+    /// deeper names served by a separately authorized EdgionTls certificate.
     ///
     /// ## Parameters
     /// - `key`: The listener key identifying the physical listener
@@ -726,13 +761,12 @@ impl GatewayTlsMatcher {
     /// Extracts TLS configurations from all Gateway Listeners and builds
     /// a listener_key -> hostname-based matcher for certificate lookup.
     pub fn rebuild_from_gateways(&self, gateways: &[Gateway]) {
-        let mut listener_map: HashMap<ListenerKey, Rfc6125HostnameMatcher<Vec<Arc<GatewayTlsEntry>>>> = HashMap::new();
+        let mut named = HashMap::<ListenerKey, HashMap<RadixHostnamePattern, ListenerSlot>>::new();
         let mut fallback_listener_map: HashMap<ListenerKey, Vec<Arc<GatewayTlsEntry>>> = HashMap::new();
         let mut eligible_listeners = HashMap::new();
-        let mut listener_names = HashMap::<ListenerKey, Rfc6125HostnameMatcher<Arc<str>>>::new();
         let mut hostname_entry_count = 0usize;
         let mut fallback_entry_count = 0usize;
-        let mut listener_count = 0usize;
+        let mut entry_keys = HashSet::new();
 
         for gateway in gateways {
             let gateway_namespace = gateway.namespace().unwrap_or_else(|| "default".to_string());
@@ -760,30 +794,46 @@ impl GatewayTlsMatcher {
                     continue;
                 }
                 let namespace_policy = TlsNamespacePolicy::new(listener.allowed_routes.as_ref());
+                let listener_key = ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol);
+                let mut slot = if let Some(name) = &listener.hostname {
+                    let pattern = name.to_ascii_lowercase();
+                    let parsed = match RadixHostnamePattern::parse(&pattern) {
+                        Ok(parsed) => parsed,
+                        Err(error) => {
+                            tracing::warn!(component = "gateway_tls_matcher", %gateway_namespace, %gateway_name,
+                                listener = %listener.name, %error, "Skipping invalid TLS listener; correct its hostname");
+                            continue;
+                        }
+                    };
+                    let slots = named.entry(listener_key.clone()).or_default();
+                    let id = slots.len();
+                    Some(slots.entry(parsed).or_insert_with(|| ListenerSlot {
+                        id,
+                        native_pattern: rfc6125_hostname::canonical_key(&pattern).is_some(),
+                        pattern,
+                        eligible: false,
+                        entries: Vec::new(),
+                    }))
+                } else {
+                    None
+                };
                 if tls_listener
                     && !edgion_resources::resources::gateway::gateway_listener_is_explicitly_ineligible(
                         gateway,
                         &listener.name,
                     )
                 {
-                    let listener_key =
-                        ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol);
-                    let hostname = listener.hostname.as_deref().map(|name| {
-                        let pattern: Arc<str> = name.to_ascii_lowercase().into();
-                        listener_names
-                            .entry(listener_key.clone())
-                            .or_default()
-                            .insert(name, pattern.clone());
-                        pattern
-                    });
+                    if let Some(slot) = &mut slot {
+                        slot.eligible = true;
+                    }
                     eligible_listeners.insert(
                         RouteListenerAttachment {
                             gateway_namespace: gateway_namespace.clone(),
                             gateway_name: gateway_name.clone(),
                             listener_name: listener.name.clone(),
-                            listener_key,
+                            listener_key: listener_key.clone(),
                         },
-                        (namespace_policy, hostname),
+                        (namespace_policy, slot.as_ref().map(|slot| slot.id)),
                     );
                 }
                 // Skip listeners without TLS config
@@ -834,8 +884,6 @@ impl GatewayTlsMatcher {
                     _ => continue,
                 };
 
-                let addr = resolve_listener_addr(gateway, listener.port);
-                let listener_key = ListenerKey::new(addr, &listener.protocol);
                 let compiled_serving = compile_serving_certificates(
                     &cert_refs,
                     tls_config.resolved_certificate_refs.as_deref(),
@@ -877,58 +925,56 @@ impl GatewayTlsMatcher {
                     session_context,
                 });
 
-                match &listener.hostname {
-                    Some(hostname) => {
-                        let host_matcher = listener_map.entry(listener_key).or_insert_with(|| {
-                            listener_count += 1;
-                            Rfc6125HostnameMatcher::new()
-                        });
-
-                        if let Some(existing) = host_matcher.get_mut_exact(hostname) {
-                            // Cross-Gateway collision: another listener already serves this same
-                            // hostname pattern (exact or wildcard) on the same physical listener.
-                            // The controller's conflict detection is intra-gateway only, so this
-                            // case is never admission-blocked.
-                            // Keep the slot sorted by Gateway API precedence (oldest
-                            // creationTimestamp, then namespace, name, listener_name) so
-                            // match_sni's entries.first() is deterministic across rebuilds
-                            // instead of following upstream HashMap iteration order.
-                            existing.push(entry);
-                            existing.sort_by(tls_entry_order);
-                            let total = existing.len();
-                            warn_tls_sni_collision(
-                                hostname,
-                                &existing[..existing.len().min(MAX_COLLISION_PARTICIPANTS)],
-                                total,
-                            );
-                        } else {
-                            host_matcher.insert(hostname, vec![entry]);
-                        }
-                        hostname_entry_count += 1;
-                    }
-                    None => {
-                        // Catch-all listener (no hostname) — register as fallback for this listener
-                        let slot = fallback_listener_map.entry(listener_key).or_default();
-                        slot.push(entry);
-                        if slot.len() > 1 {
-                            // Multiple catch-all listeners (from different Gateways) on the same
-                            // physical listener — same non-deterministic-winner problem as the
-                            // hostname branch above. Sort for a deterministic fallback cert.
-                            slot.sort_by(tls_entry_order);
-                            let total = slot.len();
-                            warn_tls_sni_collision(
-                                "(catch-all)",
-                                &slot[..slot.len().min(MAX_COLLISION_PARTICIPANTS)],
-                                total,
-                            );
-                        }
-                        fallback_entry_count += 1;
-                    }
+                entry_keys.insert(listener_key.clone());
+                let (entries, label) = if let Some(slot) = slot {
+                    hostname_entry_count += 1;
+                    (&mut slot.entries, slot.pattern.as_str())
+                } else {
+                    fallback_entry_count += 1;
+                    (fallback_listener_map.entry(listener_key).or_default(), "(catch-all)")
+                };
+                entries.push(entry);
+                if entries.len() > 1 {
+                    entries.sort_by(tls_entry_order);
+                    warn_tls_sni_collision(
+                        label,
+                        &entries[..entries.len().min(MAX_COLLISION_PARTICIPANTS)],
+                        entries.len(),
+                    );
                 }
             }
         }
 
-        let total_entries = hostname_entry_count + fallback_entry_count;
+        let mut listener_names = HashMap::new();
+        let mut failed = HashSet::new();
+        for (key, slots) in named {
+            let patterns = slots
+                .into_iter()
+                .filter(|(_, slot)| slot.eligible || !slot.entries.is_empty())
+                .map(|(name, slot)| (name, Arc::new(slot)))
+                .collect();
+            match RadixHostnameMatcher::build(patterns) {
+                Ok(index) => {
+                    listener_names.insert(key, index);
+                }
+                Err(error) => {
+                    // Never turn a missing owner or frontend policy into catch-all access.
+                    tracing::warn!(
+                        component = "gateway_tls_matcher",
+                        protocol = %key.protocol(), %error,
+                        "Withholding TLS listener after hostname index failure"
+                    );
+                    fallback_listener_map.remove(&key);
+                    entry_keys.remove(&key);
+                    failed.insert(key);
+                }
+            }
+        }
+        if !failed.is_empty() {
+            eligible_listeners.retain(|attachment, _| !failed.contains(&attachment.listener_key));
+        }
+
+        let listener_count = entry_keys.len();
 
         tracing::info!(
             component = "gateway_tls_matcher",
@@ -939,11 +985,11 @@ impl GatewayTlsMatcher {
             "Rebuilt Gateway TLS matcher"
         );
 
-        if total_entries > 0 || !eligible_listeners.is_empty() {
+        if listener_count > 0 || !eligible_listeners.is_empty() {
             self.data.store(Some(Arc::new(TlsMatcherData {
                 eligible_listeners,
                 listener_names,
-                listener_map,
+                entry_keys: listener_count,
                 fallback_listener_map,
             })));
         } else {
@@ -966,8 +1012,7 @@ impl GatewayTlsMatcher {
         let data = self.data.load();
         match data.as_deref() {
             Some(d) => {
-                let mut all_keys: std::collections::HashSet<&ListenerKey> = d.listener_map.keys().collect();
-                all_keys.extend(d.fallback_listener_map.keys());
+                let listener_count = d.entry_keys;
                 let mut eligible_listener_keys = d
                     .eligible_listeners
                     .keys()
@@ -985,8 +1030,8 @@ impl GatewayTlsMatcher {
                 GatewayTlsMatcherStats {
                     eligible_listener_count: eligible_listener_keys.len(),
                     eligible_listener_keys,
-                    listener_count: all_keys.len(),
-                    is_empty: all_keys.is_empty(),
+                    listener_count,
+                    is_empty: listener_count == 0,
                 }
             }
             None => GatewayTlsMatcherStats {

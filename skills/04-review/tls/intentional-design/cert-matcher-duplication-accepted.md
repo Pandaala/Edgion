@@ -18,10 +18,10 @@ proposal as a documented design decision.
 `TlsCertMatcher` (`edgion-gateway/src/tls/store/cert_matcher.rs`) and
 `GatewayTlsMatcher` (`edgion-gateway/src/runtime/matching/tls.rs`) both wrap
 listener/hostname indexes + `ArcSwap*` for lock-free SNI lookup at
-TLS handshake time. The two `match_sni` hot paths share the same shape:
-`load snapshot → get(listener_key) → RFC6125 lookup → entries.first()`.
-The TLS resource store now uses persistent hostname maps; Gateway listener
-matching retains `Rfc6125HostnameMatcher`. Both call the shared `lookup` algorithm.
+TLS handshake time. The TLS resource store uses persistent hostname maps.
+Both products require one-label certificate wildcard coverage. Gateway also
+resolves listener ownership and frontend policy using Gateway API suffix
+matching, including for listeners without a native certificate.
 
 The proposal to factor both out into a generic
 `ListenerSniMatcher<T: Clone>` exposing
@@ -37,7 +37,7 @@ The shape is similar; the substrate is not:
 |---|---|---|
 | Value type | `Arc<CompiledEdgionTls>` (the accepted resource plus its cold-compiled serving identity, client CA store, cipher and session context, since D0014) | `GatewayTlsEntry` (carries deterministic precedence metadata, compiled serving certificates, and a compiled frontend mTLS outcome/store) |
 | Container | `ArcSwap<TlsSnapshotData>` (entries and indexes together) | `ArcSwapOption<TlsMatcherData>` (`None` = empty fast-path, common case) |
-| Layers | single hostname matcher | two: `listener_map` (hostname) + `fallback_listener_map` (catch-all listeners without hostname) |
+| Layers | certificate hostname slots and exact attachment candidates | listener ownership, frontend policy, native certificates and unnamed listener fallback |
 | Rebuild source | EdgionTls CRD store | Gateway listener spec plus Controller-projected ordered serving-certificate and frontend-CA outcomes; unusable serving sets and strict frontend errors remain explicit reject entries |
 | Precedence sort | `edgion_tls_precedence` in each affected hostname/attachment slot | `tls_entry_order` (creationTimestamp, namespace, name, listener_name) for cross-Gateway collisions |
 | Collision logging | transition-bounded warnings in `TlsStore` | `warn_tls_sni_collision` at rebuild time |
@@ -62,13 +62,11 @@ to one matcher but missed in the other silently diverges behavior for
 EdgionTls-backed vs. Gateway-TLS-backed certificates" — is real but already
 managed:
 
-- Both matchers route their hostname lookup through the **single shared**
-  `lookup` (also used by `Rfc6125HostnameMatcher::get`) (see `wildcard-depth-gateway-api-vs-rfc6125.md`). RFC
-  6125 §6.4.3 single-label wildcard semantics live there; changing them changes
-  both call sites at once.
-- Both `match_sni` doc comments cite RFC 6125 §6.4.3 + Gateway API §4.3 and
-  cross-reference `TlsRouteTable::match_route` to spell out the intentional
-  divergence from the multi-label route layer.
+- Check changes to RFC 6125 certificate coverage in both products. The
+  [wildcard depth guard](../regression-guards/wildcard-depth-gateway-api-vs-rfc6125.md)
+  explains why extending this rule to listener ownership caused
+  `res-02 follow-up B`. The accepted separation of the wrappers leaves
+  correctness of each listener and certificate lookup subject to review.
 - Both resource families can collide across resources on one hostname.
   EdgionTls precedence is maintained by `TlsSnapshotData::apply_indexes` /
   `edgion_tls_precedence`; Gateway listener precedence stays in its own builder.
@@ -85,9 +83,8 @@ When a review/audit report claims any of the following, close as "accepted trade
    (`ArcSwap` vs `ArcSwapOption`-with-fallback) and value-type contracts do not
    share enough to make a generic wrapper a net win.
 2. "Future SNI normalization / wildcard fixes will diverge between the two
-   matchers" → **rejected as a refactor trigger**; the actual normalization
-   lives in `lookup`, also called by `Rfc6125HostnameMatcher::get`. Wildcard depth
-   semantics are governed by `wildcard-depth-gateway-api-vs-rfc6125.md`.
+   matchers" → **rejected as a refactor trigger**. Verify normalization and
+   wildcard depth against each lookup's domain before proposing a shared wrapper.
 3. "`GatewayTlsMatcher`'s fallback layer should also exist on `TlsCertMatcher`
    for symmetry" → **rejected**; EdgionTls is keyed by hostname by
    construction (the CRD requires `spec.hosts`), so there is no catch-all
@@ -111,11 +108,10 @@ Re-evaluation triggers (re-open under a new ID, not this one):
 - Code:
   - `edgion-gateway/src/tls/store/cert_matcher.rs` — `TlsCertMatcher`
   - `edgion-gateway/src/runtime/matching/tls.rs` — `GatewayTlsMatcher`
-  - `edgion-algo/src/matcher/rfc6125_hostname/mod.rs` — shared `Rfc6125HostnameMatcher::get`
+  - `edgion-algo/src/matcher/rfc6125_hostname/mod.rs` — certificate key normalization, matching and lookup
 - Related rules:
-  - `edgion-tls/wildcard-depth-gateway-api-vs-rfc6125.md` (the shared SNI
-    semantics this entry depends on)
-  - `edgion-tls/cross-gateway-sni-collision-deterministic.md` (the
+  - [Listener and certificate wildcard semantics](../regression-guards/wildcard-depth-gateway-api-vs-rfc6125.md)
+  - [Cross-Gateway SNI collisions](../regression-guards/cross-gateway-sni-collision-deterministic.md) (the
     earlier `tls-F007` — different finding, same matcher pair)
 
 ## Resolution references

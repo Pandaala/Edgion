@@ -171,4 +171,35 @@ async fn frontend_overlay_respects_live_hostname_ownership() {
         .frontend_matcher_eligibility = Some(FrontendMatcherEligibility::StrictReject);
     matcher.rebuild_from_gateways(&[broad, protected]);
     assert_eq!(handshake(&server, &client, API).await, None);
+
+    // Keep both grants and certificates while changing only the listener generation.
+    let internal = "api.internal";
+    let named = gateway("named", "*.internal", None);
+    let mut fallback = gateway("fallback", "unused.example.com", None);
+    fallback.spec.listeners.as_mut().unwrap()[0].hostname = None;
+    store.replace_all_tls(
+        [
+            identity(&key, "named", internal, 33),
+            identity(&key, "fallback", internal, 44),
+        ]
+        .into(),
+    );
+    matcher.rebuild_from_gateways(std::slice::from_ref(&named));
+    assert_eq!(handshake(&server, &anonymous, internal).await, Some(vec![33]));
+    matcher.rebuild_from_gateways(&[named, fallback.clone()]);
+    assert_eq!(handshake(&server, &anonymous, "Api.Internal").await, Some(vec![33]));
+    matcher.rebuild_from_gateways(&[gateway("named", "*.other", None), fallback]);
+    assert_eq!(handshake(&server, &anonymous, internal).await, Some(vec![44]));
+
+    let deep = "deep.shop.example.com";
+    matcher.rebuild_from_gateways(&[gateway("broad", WILDCARD, None)]);
+    store.replace_all_tls([identity(&key, "broad", WILDCARD, 55)].into());
+    assert_eq!(handshake(&server, &anonymous, deep).await, None);
+    store.replace_all_tls([identity(&key, "broad", deep, 66)].into());
+    assert_eq!(handshake(&server, &anonymous, deep).await, Some(vec![66]));
+    matcher.rebuild_from_gateways(&[gateway("broad", WILDCARD, Some(&ca))]);
+    assert_eq!(handshake(&server, &anonymous, deep).await, None);
+    assert_eq!(handshake(&server, &client, deep).await, Some(vec![66]));
+    store.replace_all_tls([identity(&key, "broad", WILDCARD, 55)].into());
+    assert_eq!(handshake(&server, &client, deep).await, None);
 }

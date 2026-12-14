@@ -116,16 +116,10 @@ pub struct TlsCertMatcher {
 
 ### GatewayTlsMatcher
 
-`GatewayTlsMatcher` matches TLS configuration and compiled serving/client-auth state for Gateway listeners. A matched Gateway frontend client-auth decision owns the connection; ordinary certificate-only Gateway entries remain the fallback after EdgionTls matching:
-
-```rust
-struct TlsMatcherData {
-    listener_map: HashMap<ListenerKey, Rfc6125HostnameMatcher<Vec<GatewayTlsEntry>>>,
-}
-```
+`GatewayTlsMatcher` matches TLS configuration and compiled serving/client-auth state for Gateway listeners. A matched Gateway frontend client-auth decision owns the connection. Ordinary certificate-only Gateway entries remain the fallback after EdgionTls matching.
 
 - Extracts certificate references and resolved ordered outcomes from Gateway Listener TLS configuration, and cold-compiles a complete non-empty serving-certificate set before publication.
-- Same two-level index `ListenerKey → Rfc6125HostnameMatcher(hostname → GatewayTlsEntry)`.
+- Resolves EdgionTls listener ownership and frontend policy by Gateway API hostname specificity within each `ListenerKey`. Exact names precede the longest matching wildcard suffix, then listeners without a hostname. A listener can own a name even without a native serving certificate. [Certificate wildcard coverage](../../../04-review/tls/regression-guards/wildcard-depth-gateway-api-vs-rfc6125.md) remains limited to one label.
 - `ArcSwap` for lock-free reads; the inner `Option` provides a fast path (returns immediately when no Gateway TLS configuration exists).
 - Global singleton: `GATEWAY_TLS_MATCHER`.
 - Rebuilt via `rebuild_from_gateways` whenever Gateway configuration changes.
