@@ -74,6 +74,12 @@ async fn call_traced(
         return Err(format!("unexpected downstream version {:?}", response.version()));
     }
     let status = response.status().as_u16();
+    if ["grpc-status", "grpc-message", "grpc-status-details-bin"]
+        .iter()
+        .any(|name| response.headers().contains_key(*name))
+    {
+        return Err("raw gRPC status metadata leaked into REST headers".into());
+    }
     let media = response
         .headers()
         .get("content-type")
@@ -89,6 +95,36 @@ async fn call_traced(
         String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?,
         media,
     ))
+}
+async fn check_status_response(
+    ctx: &TestContext,
+    h2: bool,
+    host: &str,
+    fixture: &str,
+    convert: bool,
+) -> Result<(), String> {
+    let (status, body, media) = call(ctx, h2, host, "/v1/hello/name", None, Some(fixture)).await?;
+    let expected = if !convert {
+        serde_json::json!({"error": "gRPC upstream exchange failed"})
+    } else {
+        match fixture {
+            "binary-probe" => serde_json::json!({"code":3,"message":"Invalid field","details":[
+                {"@type":"type.googleapis.com/test.HelloRequest","name":"email"}
+            ]}),
+            "unknown-detail" => serde_json::json!({"code":3,"message":"Invalid field"}),
+            "large-status" => serde_json::json!({"code":3,"message":"x".repeat(6139)}),
+            _ => serde_json::json!({"code":3,"message":"Invalid email"}),
+        }
+    };
+    if status != 400
+        || media != "application/json"
+        || serde_json::from_str::<serde_json::Value>(&body).ok() != Some(expected)
+    {
+        return Err(format!(
+            "unexpected error conversion (fixture={fixture}, h2={h2}, convert={convert}, status={status})"
+        ));
+    }
+    Ok(())
 }
 fn unary_case(name: &'static str, h2: bool, host: &'static str) -> TestCase {
     TestCase::new(
@@ -403,15 +439,43 @@ impl TestSuite for GrpcJsonTranscoderTestSuite {
                     )
                     .await
                     {
-                        Ok((403, body, media)) if media == "application/json" && !body.contains("private fixture") => {
+                        Ok((403, body, media))
+                            if media == "application/json"
+                                && body == r#"{"error":"gRPC upstream exchange failed"}"# =>
+                        {
                             TestResult::passed(start.elapsed())
                         }
-                        other => TestResult::failed(start.elapsed(), format!("unexpected error mapping: {other:?}")),
+                        _ => TestResult::failed(start.elapsed(), "unexpected post-message error mapping".into()),
                     }
                 })
             },
         ));
         for h2 in [false, true] {
+            cases.push(TestCase::new(
+                format!("transcoder_status_without_body_{}", if h2 { "h2" } else { "h1" }),
+                "Only opted-in routes convert backend errors before the first message",
+                move |ctx| {
+                    Box::pin(async move {
+                        let start = Instant::now();
+                        for (host, fixture, convert) in [
+                            ("grpc-transcoder-raw.example.com", "trailer-error", true),
+                            ("grpc-transcoder-raw.example.com", "binary-probe", true),
+                            ("grpc-transcoder-raw.example.com", "unknown-detail", true),
+                            ("grpc-transcoder-raw.example.com", "large-status", true),
+                            ("grpc-transcoder-raw.example.com", "oversized-status", true),
+                            ("grpc-transcoder-inline.example.com", "binary-probe", true),
+                            ("grpc-transcoder-configmap.example.com", "binary-probe", false),
+                            ("grpc-transcoder-inline.example.com", "status-probe", true),
+                            ("grpc-transcoder-configmap.example.com", "status-probe", false),
+                        ] {
+                            if let Err(e) = check_status_response(&ctx, h2, host, fixture, convert).await {
+                                return TestResult::failed(start.elapsed(), format!("{host}: {e}"));
+                            }
+                        }
+                        TestResult::passed(start.elapsed())
+                    })
+                },
+            ));
             for (mode, status) in [
                 ("header-only-error", 403),
                 ("header-only-missing", 502),
@@ -526,6 +590,7 @@ impl TestSuite for GrpcJsonTranscoderTestSuite {
 pub struct GrpcJsonTranscoderDynamicSuite {
     pub valid: bool,
     pub timeout_short: bool,
+    pub convert_status: bool,
 }
 impl TestSuite for GrpcJsonTranscoderDynamicSuite {
     fn name(&self) -> &str {
@@ -534,6 +599,7 @@ impl TestSuite for GrpcJsonTranscoderDynamicSuite {
     fn test_cases(&self) -> Vec<TestCase> {
         let valid = self.valid;
         let timeout_short = self.timeout_short;
+        let convert_status = self.convert_status;
         vec![TestCase::new(
             "transcoder_descriptor_generation",
             "ConfigMap apply/delete replaces a mixed DSL/transcoder generation",
@@ -576,6 +642,17 @@ impl TestSuite for GrpcJsonTranscoderDynamicSuite {
                         {
                             if valid {
                                 for h2 in [false, true] {
+                                    if let Err(e) = check_status_response(
+                                        &ctx,
+                                        h2,
+                                        "grpc-transcoder-dynamic.example.com",
+                                        "status-probe",
+                                        convert_status,
+                                    )
+                                    .await
+                                    {
+                                        return TestResult::failed(start.elapsed(), e);
+                                    }
                                     match call(
                                         &ctx,
                                         h2,

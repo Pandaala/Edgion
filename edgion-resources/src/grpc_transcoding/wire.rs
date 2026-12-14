@@ -8,7 +8,7 @@ pub(super) fn preflight(
     limits: TranscodingLimits,
 ) -> Result<(), TranscodingError> {
     let mut nodes = 0;
-    walk::<false>(desc, bytes, limits, 1, &mut nodes)
+    walk::<false, false>(desc, bytes, limits, 1, &mut nodes)
 }
 pub(super) fn preflight_descriptor(
     desc: &MessageDescriptor,
@@ -16,7 +16,7 @@ pub(super) fn preflight_descriptor(
     limits: TranscodingLimits,
 ) -> Result<(), TranscodingError> {
     let mut nodes = 0;
-    walk::<true>(desc, bytes, limits, 1, &mut nodes)
+    walk::<true, false>(desc, bytes, limits, 1, &mut nodes)
 }
 
 fn count(nodes: &mut u64, limits: TranscodingLimits) -> Result<(), TranscodingError> {
@@ -26,7 +26,7 @@ fn count(nodes: &mut u64, limits: TranscodingLimits) -> Result<(), TranscodingEr
     }
     Ok(())
 }
-fn varint(bytes: &mut &[u8]) -> Result<u64, TranscodingError> {
+pub(super) fn varint(bytes: &mut &[u8]) -> Result<u64, TranscodingError> {
     let mut result = 0;
     for shift in (0..70).step_by(7) {
         let (&first, rest) = bytes.split_first().ok_or(TranscodingError::Invalid)?;
@@ -46,14 +46,27 @@ fn take<'a>(bytes: &mut &'a [u8], len: usize) -> Result<&'a [u8], TranscodingErr
     *bytes = &bytes[len..];
     Ok(output)
 }
-fn walk<const DESCRIPTOR: bool>(
+pub(super) fn length_delimited<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], TranscodingError> {
+    let len = usize::try_from(varint(bytes)?).map_err(|_| TranscodingError::Invalid)?;
+    take(bytes, len)
+}
+pub(super) fn preflight_detail(
+    desc: &MessageDescriptor,
+    bytes: &[u8],
+    limits: TranscodingLimits,
+    nodes: &mut u64,
+) -> Result<(), TranscodingError> {
+    walk::<false, true>(desc, bytes, limits, 1, nodes)
+}
+fn walk<const DESCRIPTOR: bool, const DETAIL: bool>(
     desc: &MessageDescriptor,
     mut bytes: &[u8],
     limits: TranscodingLimits,
     depth: usize,
     nodes: &mut u64,
 ) -> Result<(), TranscodingError> {
-    if depth > limits.depth {
+    // A status detail may name a descriptor outside the RPC's validated message graph.
+    if depth > limits.depth || (DETAIL && desc.extension_ranges().len() != 0) {
         return Err(TranscodingError::Invalid);
     }
     count(nodes, limits)?;
@@ -87,11 +100,12 @@ fn walk<const DESCRIPTOR: bool>(
                 take(&mut bytes, 8)?;
             }
             2 => {
-                let len = usize::try_from(varint(&mut bytes)?).map_err(|_| TranscodingError::Invalid)?;
-                let contents = take(&mut bytes, len)?;
+                let contents = length_delimited(&mut bytes)?;
                 if let Some((kind, list)) = &shape {
                     match kind {
-                        Kind::Message(message) => walk::<DESCRIPTOR>(message, contents, limits, depth + 1, nodes)?,
+                        Kind::Message(message) => {
+                            walk::<DESCRIPTOR, DETAIL>(message, contents, limits, depth + 1, nodes)?
+                        }
                         Kind::String | Kind::Bytes => {}
                         kind if *list => {
                             packed(kind, contents, limits, nodes)?;

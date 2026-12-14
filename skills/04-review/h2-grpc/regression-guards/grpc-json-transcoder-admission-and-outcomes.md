@@ -305,8 +305,57 @@ overrun that expiration until the existing I/O bound or next callback fires.
 Do not claim a total streaming deadline or add a new fork cancellation seam.
 Check deadlines at frame conversion, capped serialization and unary replacement
 consumption. Error-terminal credit exhaustion aborts without an uncapped fallback.
-No raw grpc-message or descriptor/payload/error strings enter client errors or logs.
-Use static PluginLog tags and canonical access-log diagnostics; add no metrics.
+Keep gateway errors fixed. Never put upstream error text, details, payloads or
+descriptors in logs. Use static PluginLog tags and canonical access-log diagnostics.
+
+### Opt-in public backend errors (gw-plug3-04)
+
+The original status-only snapshot and fixed error body intentionally discarded
+all backend text. The [current contract](../../../01-architecture/02-gateway/grpc-json-status.md)
+retains that default. Only a compiled `convertGrpcStatus: true` permits bounded
+backend error JSON before the first unary message. The operator must trust the
+backend to produce public messages and details. Do not forward raw headers.
+Revisit this boundary if streaming commit timing, metadata ownership, descriptor
+admission or the response memory budget changes.
+
+`status_evidence` pins the original values before mutable trailer companions.
+`GrpcResponseProcessor` separately pins header-only evidence and validates EOS.
+`settle` maps the transport code even if binary metadata disagrees. The optional
+path fits the response allowance above in place of normal unary decoding. At
+most 12 KiB of encoded values per evidence source, 6 KiB of binary status,
+4 KiB of decoded text and a 64 KiB capped writer fit within the buffer budget.
+`CompiledGrpcTranscoder::render_status` preflights up to 16 sequential detail payloads
+against a shared node limit. The opted-in generation indexes required fields
+once. Reject queries and fragments before resolving the final type path segment.
+Splitting the entire URL at its last slash previously accepted a descriptor name
+inside a query. Check presence after protobuf merge and reject invalid Timestamp
+and Duration values before normalization. Mixed signs can change the rendered
+Duration sign, while zero seconds allow negative fractional values. Guard both
+cases in the Resources status tests. Invalid or unresolvable details drop the array. Failed rendering
+discards partial output before retrying. No general Any admission is added.
+
+The framed message limit must not discard bodyless error metadata. After
+trailer companions and successful unary error settlement, discard consumed
+status fields on the opted-in path before returning to Pingora. Waiting for
+downstream trailer filtering lets Hold charge the original fields against its
+8 KiB total before the replacement boundary, turning valid errors into 502s.
+Keep the aggregate limit for all unrelated metadata.
+
+Regression coverage lives in the Resources grpc_transcoding and Gateway
+grpc_json_transcoder unit tests and the GrpcJsonTranscoder static and dynamic
+integration suites. Check disabled mode, invalid status, post-message errors,
+original evidence, detail limits and reload in both directions.
+Initial verification for gw-plug3-04 passed 38 Resources and 36 Gateway focused unit
+tests, both CRD guards, workspace check and Clippy, and the local HTTP/1.1 and
+HTTP/2 suite including GrpcJsonTranscoderDynamic and cache cleanup.
+Follow-up R1-R5 verification passed 41 Resources and 37 Gateway focused tests,
+workspace check and Clippy, 42 local integration cases and the dynamic scenario.
+Both downstream protocols exercised binary precedence, unknown details, the
+8 KiB trailer boundary and oversized fallback. No Kubernetes run was performed.
+The later type URL and Duration regressions reproduced query-based type
+selection and a mixed-sign duration rendered as `-0.500s` before the fix.
+After correction, 43 Resources and 37 Gateway focused tests and the workspace
+checks passed. This follow-up did not rerun the integration suites.
 
 
 ## Verification and re-evaluation

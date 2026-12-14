@@ -4,6 +4,7 @@ mod descriptor;
 mod mapping;
 mod normalize;
 mod serialize;
+mod status;
 mod wire;
 
 use crate::resources::edgion_plugins::PluginValidation;
@@ -62,6 +63,9 @@ pub struct GrpcJsonTranscoderConfig {
     pub auto_mapping: bool,
     #[serde(default)]
     pub ignore_unknown_query_parameters: bool,
+    /// Expose public upstream status messages and details on bodyless unary errors.
+    #[serde(default)]
+    pub convert_grpc_status: bool,
     #[serde(default)]
     pub stream_format: GrpcJsonStreamFormat,
     /// Conversion lifetime budget, from 1ms through 30s (default 30s).
@@ -100,6 +104,7 @@ pub struct CompiledGrpcTranscoder {
     pub timeout: std::time::Duration,
     pub format: GrpcJsonStreamFormat,
     pub ignore_unknown_query: bool,
+    status_schema: Option<status::StatusSchema>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TranscodingError {
@@ -301,6 +306,7 @@ impl GrpcJsonTranscoderConfig {
             limits,
             format: self.stream_format,
             ignore_unknown_query: self.ignore_unknown_query_parameters,
+            status_schema: self.convert_grpc_status.then(|| status::StatusSchema::new(pool)),
         })
     }
 }
@@ -386,24 +392,7 @@ fn validate_message_shape(message: &prost_reflect::MessageDescriptor) -> Result<
             return Err("invalid map entry shape".into());
         }
     }
-    if matches!(
-        message.full_name(),
-        "google.protobuf.Timestamp"
-            | "google.protobuf.Duration"
-            | "google.protobuf.FieldMask"
-            | "google.protobuf.Struct"
-            | "google.protobuf.Value"
-            | "google.protobuf.ListValue"
-            | "google.protobuf.DoubleValue"
-            | "google.protobuf.FloatValue"
-            | "google.protobuf.Int64Value"
-            | "google.protobuf.UInt64Value"
-            | "google.protobuf.Int32Value"
-            | "google.protobuf.UInt32Value"
-            | "google.protobuf.BoolValue"
-            | "google.protobuf.StringValue"
-            | "google.protobuf.BytesValue"
-    ) {
+    if has_custom_json(message.full_name()) {
         let pool = DescriptorPool::global();
         let canonical = pool
             .get_message_by_name(message.full_name())
@@ -423,6 +412,27 @@ fn validate_message_shape(message: &prost_reflect::MessageDescriptor) -> Result<
         }
     }
     Ok(())
+}
+
+fn has_custom_json(name: &str) -> bool {
+    matches!(
+        name,
+        "google.protobuf.Timestamp"
+            | "google.protobuf.Duration"
+            | "google.protobuf.FieldMask"
+            | "google.protobuf.Struct"
+            | "google.protobuf.Value"
+            | "google.protobuf.ListValue"
+            | "google.protobuf.DoubleValue"
+            | "google.protobuf.FloatValue"
+            | "google.protobuf.Int64Value"
+            | "google.protobuf.UInt64Value"
+            | "google.protobuf.Int32Value"
+            | "google.protobuf.UInt32Value"
+            | "google.protobuf.BoolValue"
+            | "google.protobuf.StringValue"
+            | "google.protobuf.BytesValue"
+    )
 }
 
 #[cfg(test)]

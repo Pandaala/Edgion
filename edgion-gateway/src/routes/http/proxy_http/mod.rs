@@ -339,6 +339,9 @@ impl ProxyHttp for EdgionHttpProxy {
         Self::CTX: Send + Sync,
     {
         pg_upstream_response_trailer_filter::dispatch_upstream_response_trailers(session, ctx, Some(trailers)).await?;
+        if let Some(plan) = &ctx.grpc_transcoding {
+            plan.discard_consumed_status(trailers);
+        }
         crate::ai::conversion::chat_to_anthropic::head::compact_trailers(trailers, ctx)
     }
 

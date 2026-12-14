@@ -173,6 +173,7 @@ fn clone_for_compilation_with(
                     services: config.services.clone(),
                     auto_mapping: config.auto_mapping,
                     ignore_unknown_query_parameters: config.ignore_unknown_query_parameters,
+                    convert_grpc_status: config.convert_grpc_status,
                     stream_format: config.stream_format,
                     timeout: config.timeout.clone(),
                     max_request_message_size: config.max_request_message_size.clone(),

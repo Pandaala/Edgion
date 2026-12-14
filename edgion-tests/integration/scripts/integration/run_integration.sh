@@ -2006,6 +2006,9 @@ run_all_tests() {
                     if [ "$G_ITEM" = "GraphqlGuard" ]; then
                         run_test "Dyn_GraphqlGuardDynamic" "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario GraphqlGuardDynamic" || test_failed=true
                     fi
+                    if [ "$G_ITEM" = "GrpcJsonTranscoder" ]; then
+                        run_test "Dyn_GrpcJsonTranscoderDynamic" "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario GrpcJsonTranscoderDynamic" || test_failed=true
+                    fi
                     if [ "$G_ITEM" = "ResponseCache" ]; then
                         run_test "Dyn_ResponseCacheDynamic" "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario ResponseCacheDynamic" || test_failed=true
                     fi

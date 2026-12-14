@@ -56,10 +56,10 @@ async fn run_leased_trailers(
     mut lease: crate::response::driver::TrailerExecutionLease<'_>,
     policy: Option<ResponseTrailerPolicy>,
 ) -> pingora_core::Result<()> {
-    let grpc_evidence = ctx.grpc_transcoding.as_ref().and_then(|_| {
+    let grpc_evidence = ctx.grpc_transcoding.as_ref().and_then(|plan| {
         trailers
             .as_deref()
-            .map(crate::plugins::http::grpc_json_transcoder::status_evidence)
+            .map(|headers| crate::plugins::http::grpc_json_transcoder::status_evidence(headers, plan))
     });
     let Some(policy) = policy else {
         lease.complete();

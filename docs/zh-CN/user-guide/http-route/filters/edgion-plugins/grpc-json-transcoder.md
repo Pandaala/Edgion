@@ -25,6 +25,7 @@ spec:
           - example.Greeter
         autoMapping: false
         streamFormat: ndjson
+        convertGrpcStatus: false
         timeout: 30s
         maxRequestMessageSize: 1m
         maxResponseMessageSize: 512k
@@ -76,8 +77,23 @@ ProtoJSON 保留 int64 字符串、枚举名称、bytes base64、map 和受支�
 已有消费者冻结请求体时，转码可能被拒绝；不能与 AI 转换 owner、原生 gRPC、gRPC-web 或 WebSocket 共用。
 
 一元成功响应是一个 ProtoJSON 文档，真实 gRPC status 到达后才提交。
-格式错误、截断、超限或缺失 status 返回固定 JSON 502。真实 gRPC 错误映射到 REST 状态，不暴露原始 grpc-message。
+格式错误、截断、超限或缺失 status 返回固定 JSON 502。默认情况下，网关把 gRPC 错误映射到 HTTP 状态并返回固定 JSON 错误体。
 当前 Unary Hold replacement 会阻止复用该上游连接。
+
+仅当后端的错误消息和详情可向所有调用方公开时，才设置 `convertGrpcStatus: true`。
+例如，一元 RPC 在发送任何响应消息前返回状态码 3 和 `grpc-message: Invalid%20email`，
+客户端会收到 HTTP 400 和 `{"code":3,"message":"Invalid email"}`。仅通过响应头结束的错误也支持转换。
+网关自身故障、已发出消息后的错误和流式响应保留原有格式。
+
+有效且状态码一致的 `grpc-status-details-bin` 优先提供消息和可选的 `details`。
+请在描述符集中包含具体的详情类型。类型 URL 应使用可见 ASCII 字符，路径末段必须是完整消息名，
+例如 `type.googleapis.com/google.rpc.BadRequest`。不接受查询参数、片段或反斜杠。
+类型未知、详情格式错误或超过 16 项时，网关会省略整个详情数组。
+重复或超限的元数据按字段忽略，编码后的消息上限为 4 KiB，Base64 状态上限为 8 KiB。
+这两项上限独立于 `maxResponseMessageSize`。详情中缺少 proto2 必填字段或 Timestamp、Duration 无效时，网关会省略整个详情数组。
+Duration 的秒数和纳秒数均非零时必须同号。秒数为零时，纳秒数可以为正或负。
+二进制状态无效时使用解码后的消息，消息不可用时返回空字符串。JSON 超过 64 KiB 或
+`maxResponseJsonSize` 时先去掉详情重试，仍然超限则返回固定错误体。
 
 服务端流每条消息生成一个 record，结束时生成一个明确的 terminal：
 

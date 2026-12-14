@@ -25,6 +25,7 @@ use super::recorder::{self, TransportEvent, LISTENER_H2};
 use super::script::{AfterResponse, Behavior, RetryFailure, UpScript};
 
 mod grpc_transcoding;
+pub(crate) use grpc_transcoding::binary_status;
 mod lifecycle;
 mod retry_wire;
 
@@ -404,6 +405,11 @@ async fn handle_stream(
                     | "compressed"
                     | "bad-status"
                     | "error-status"
+                    | "trailer-error"
+                    | "binary-probe"
+                    | "unknown-detail"
+                    | "large-status"
+                    | "oversized-status"
                     | "success"
                     | "header-only-error"
                     | "header-only-missing"

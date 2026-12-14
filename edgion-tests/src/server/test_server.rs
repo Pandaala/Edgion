@@ -3936,14 +3936,22 @@ impl TestServiceImpl {
 #[tonic::async_trait]
 impl TestService for TestServiceImpl {
     async fn say_hello(&self, request: Request<HelloRequest>) -> Result<Response<HelloResponse>, Status> {
-        // Bounded fixture for transcoder timeout hot-reload acceptance.
-        if request
+        // Bounded fixtures for transcoder hot-reload acceptance.
+        match request
             .metadata()
             .get("x-transcoding-fixture")
             .and_then(|v| v.to_str().ok())
-            == Some("deadline-probe")
         {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            Some("deadline-probe") => tokio::time::sleep(Duration::from_millis(500)).await,
+            Some("status-probe") => return Err(Status::invalid_argument("Invalid email")),
+            Some("binary-probe") => {
+                return Err(Status::with_details(
+                    tonic::Code::InvalidArgument,
+                    "Invalid email",
+                    transport::h2::binary_status("binary-probe"),
+                ))
+            }
+            _ => {}
         }
         // Echo any `x-*` request metadata into the response message. gRPC has
         // no generic header-echo endpoint the way the HTTP catch-all handler

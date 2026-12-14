@@ -13,6 +13,7 @@ description: edgion-gateway data plane architecture — Pingora integration, rou
 | File | Topic | Recommended reading scenario |
 |------|-------|------------------------------|
 | [00-overview.md](00-overview.md) | Gateway overall architecture | First-time understanding of Gateway design |
+| [gRPC status conversion](grpc-json-status.md) | Unary REST errors | Review opt-in error disclosure and conversion limits |
 | [01-startup-shutdown.md](01-startup-shutdown.md) | Startup / shutdown + Pingora integration | Debug startup issues, understand initialization order |
 | [Inbound PROXY policy isolation](inbound-proxy-policy-isolation.md) | Startup binding and runtime admission | Diagnose invalid policies, shared conflicts and recovery |
 | [02-pingora-lifecycle.md](02-pingora-lifecycle.md) | ProxyHttp callbacks, ConnectionFilter | Modify request handling flow, understand proxy lifecycle |

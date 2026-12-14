@@ -8,6 +8,307 @@ fn config() -> GrpcJsonTranscoderConfig {
     }))
     .unwrap()
 }
+
+#[test]
+fn status_conversion_is_opt_in_and_round_trips() {
+    let config = config();
+    assert!(!config.compile().unwrap().converts_status());
+    let mut value = serde_json::to_value(config).unwrap();
+    value["convertGrpcStatus"] = true.into();
+    let enabled: GrpcJsonTranscoderConfig = serde_json::from_value(value).unwrap();
+    assert!(enabled.compile().unwrap().converts_status());
+}
+
+#[derive(prost::Message)]
+struct TestStatus {
+    #[prost(int32, tag = "1")]
+    code: i32,
+    #[prost(string, tag = "2")]
+    message: String,
+    #[prost(message, repeated, tag = "3")]
+    details: Vec<prost_types::Any>,
+}
+
+#[test]
+fn status_metadata_is_independent_of_framed_message_limit() {
+    let mut cfg = config();
+    cfg.max_response_message_size = "8".into();
+    cfg.convert_grpc_status = true;
+    let compiled = cfg.compile().unwrap();
+    for message in ["mail", "email", &"x".repeat(6139), &"x".repeat(6140)] {
+        let status = TestStatus {
+            code: 3,
+            message: message.into(),
+            details: vec![],
+        };
+        let encoded = STANDARD.encode(status.encode_to_vec());
+        let output = compiled.render_status(3, "fallback", Some(encoded.as_bytes())).unwrap();
+        let expected = if encoded.len() <= 8192 { message } else { "fallback" };
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap()["message"],
+            expected
+        );
+    }
+}
+
+#[test]
+fn status_required_fields_are_checked_after_merging_nested_messages() {
+    use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet};
+    let required = |name: &str, number| FieldDescriptorProto {
+        name: Some(name.into()),
+        number: Some(number),
+        label: Some(2),
+        r#type: Some(9),
+        ..Default::default()
+    };
+    let child = |name: &str, number, label| FieldDescriptorProto {
+        name: Some(name.into()),
+        number: Some(number),
+        label: Some(label),
+        r#type: Some(11),
+        type_name: Some(".demo.Reason".into()),
+        ..Default::default()
+    };
+    let extra = FileDescriptorSet {
+        file: vec![FileDescriptorProto {
+            name: Some("reason.proto".into()),
+            package: Some("demo".into()),
+            syntax: Some("proto2".into()),
+            message_type: vec![
+                DescriptorProto {
+                    name: Some("Reason".into()),
+                    field: vec![required("a", 1), required("b", 2)],
+                    ..Default::default()
+                },
+                DescriptorProto {
+                    name: Some("Outer".into()),
+                    field: vec![child("reason", 1, 1), child("items", 2, 3)],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }],
+    };
+    let mut bytes = DESCRIPTOR.to_vec();
+    extra.encode(&mut bytes).unwrap();
+    let mut cfg = config();
+    cfg.convert_grpc_status = true;
+    cfg.descriptor = GrpcDescriptorSource::Inline {
+        base64: STANDARD.encode(bytes),
+    };
+    let compiled = cfg.compile().unwrap();
+    for (name, value, valid) in [
+        ("Reason", &b""[..], false),
+        ("Outer", b"\x0a\x02\x0a\x00", false),
+        ("Outer", b"\x12\x02\x0a\x00\x12\x02\x12\x00", false),
+        ("Outer", b"\x0a\x02\x0a\x00\x0a\x02\x12\x00", true),
+    ] {
+        let status = TestStatus {
+            code: 3,
+            message: "reason".into(),
+            details: vec![prost_types::Any {
+                type_url: format!("type.googleapis.com/demo.{name}"),
+                value: value.into(),
+            }],
+        };
+        let encoded = STANDARD.encode(status.encode_to_vec());
+        let output = compiled.render_status(3, "fallback", Some(encoded.as_bytes())).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["message"], "reason");
+        assert_eq!(json.get("details").is_some(), valid);
+    }
+}
+
+#[test]
+fn status_type_url_requires_a_real_type_path() {
+    let mut cfg = config();
+    cfg.convert_grpc_status = true;
+    let compiled = cfg.compile().unwrap();
+    for (url, valid) in [
+        ("type.googleapis.com/test.HelloRequest", true),
+        ("/test.HelloRequest", true),
+        ("https://example.org/types/test.HelloRequest", true),
+        ("https://example.org/other?name=/test.HelloRequest", false),
+        ("example.org/other#/test.HelloRequest", false),
+        ("https://test.HelloRequest", false),
+        ("//test.HelloRequest", false),
+        ("bad prefix/test.HelloRequest", false),
+        ("test.HelloRequest", false),
+        ("types/.test.HelloRequest", false),
+    ] {
+        let status = TestStatus {
+            code: 3,
+            message: "field".into(),
+            details: vec![prost_types::Any {
+                type_url: url.into(),
+                value: vec![],
+            }],
+        };
+        let encoded = STANDARD.encode(status.encode_to_vec());
+        let output = compiled.render_status(3, "fallback", Some(encoded.as_bytes())).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["message"], "field");
+        assert_eq!(json.get("details").is_some(), valid, "{url}: {json}");
+        if valid {
+            assert_eq!(json["details"][0]["@type"], url);
+        }
+    }
+}
+
+#[test]
+fn status_duration_checks_sign_before_normalization() {
+    let mut cfg = config();
+    cfg.convert_grpc_status = true;
+    let mut bytes = DESCRIPTOR.to_vec();
+    let duration = DescriptorPool::global()
+        .get_message_by_name("google.protobuf.Duration")
+        .unwrap();
+    prost_types::FileDescriptorSet {
+        file: vec![duration.parent_file().file_descriptor_proto().clone()],
+    }
+    .encode(&mut bytes)
+    .unwrap();
+    cfg.descriptor = GrpcDescriptorSource::Inline {
+        base64: STANDARD.encode(bytes),
+    };
+    let compiled = cfg.compile().unwrap();
+    for (seconds, nanos, expected) in [
+        (0, 0, Some("0s")),
+        (0, -1, Some("-0.000000001s")),
+        (0, 1, Some("0.000000001s")),
+        (315_576_000_000, 999_999_999, Some("315576000000.999999999s")),
+        (-315_576_000_000, -999_999_999, Some("-315576000000.999999999s")),
+        (1, -500_000_000, None),
+        (-1, 500_000_000, None),
+        (315_576_000_001, 0, None),
+        (-315_576_000_001, 0, None),
+        (0, 1_000_000_000, None),
+        (0, -1_000_000_000, None),
+    ] {
+        let status = TestStatus {
+            code: 3,
+            message: "time".into(),
+            details: vec![prost_types::Any {
+                type_url: "type.googleapis.com/google.protobuf.Duration".into(),
+                value: prost_types::Duration { seconds, nanos }.encode_to_vec(),
+            }],
+        };
+        let encoded = STANDARD.encode(status.encode_to_vec());
+        let output = compiled.render_status(3, "fallback", Some(encoded.as_bytes())).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["message"], "time");
+        assert_eq!(
+            json.get("details").is_some(),
+            expected.is_some(),
+            "{seconds} {nanos}: {json}"
+        );
+        if let Some(value) = expected {
+            assert_eq!(json["details"][0]["value"], value);
+        }
+    }
+}
+
+#[test]
+fn status_timestamp_must_be_valid_before_formatting() {
+    let mut cfg = config();
+    cfg.convert_grpc_status = true;
+    let compiled = cfg.compile().unwrap();
+    for (seconds, nanos, valid) in [
+        (-62_135_596_800, 0, true),
+        (-62_135_596_801, 0, false),
+        (0, -1, false),
+        (0, 1_000_000_000, false),
+        (253_402_300_799, 999_999_999, true),
+        (253_402_300_799, 1_000_000_000, false),
+        (253_402_300_800, 0, false),
+    ] {
+        let status = TestStatus {
+            code: 3,
+            message: "time".into(),
+            details: vec![prost_types::Any {
+                type_url: "type.googleapis.com/google.protobuf.Timestamp".into(),
+                value: prost_types::Timestamp { seconds, nanos }.encode_to_vec(),
+            }],
+        };
+        let encoded = STANDARD.encode(status.encode_to_vec());
+        let output = compiled.render_status(3, "fallback", Some(encoded.as_bytes())).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["message"], "time");
+        assert_eq!(json.get("details").is_some(), valid, "{seconds} {nanos}");
+    }
+}
+
+#[test]
+fn status_details_use_admitted_descriptors_and_shared_bounds() {
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
+    let mut cfg = config();
+    cfg.convert_grpc_status = true;
+    let mut compiled = cfg.compile().unwrap();
+    let limits = compiled.limits;
+    compiled.limits.json = 2;
+    assert!(compiled.render_status(3, "fallback", None).is_none());
+    let mut render = |raw: &[u8], limits| {
+        compiled.limits = limits;
+        let output = compiled.render_status(3, "fallback", Some(raw)).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output).unwrap()
+    };
+    let item = prost_types::Any {
+        type_url: "type.googleapis.com/test.HelloRequest".into(),
+        value: b"\x0a\x03abc".to_vec(),
+    };
+    let mut status = TestStatus {
+        code: 3,
+        message: "invalid".into(),
+        details: vec![
+            item.clone(),
+            prost_types::Any {
+                type_url: "type.googleapis.com/google.protobuf.StringValue".into(),
+                value: item.value.clone(),
+            },
+        ],
+    };
+    let expected = serde_json::json!({"code":3,"message":"invalid","details":[
+        {"@type":"type.googleapis.com/test.HelloRequest","name":"abc"},
+        {"@type":"type.googleapis.com/google.protobuf.StringValue","value":"abc"}
+    ]});
+    let raw = status.encode_to_vec();
+    let encoded = STANDARD.encode(&raw);
+    assert_eq!(render(encoded.as_bytes(), limits), expected);
+    assert_eq!(render(STANDARD_NO_PAD.encode(&raw).as_bytes(), limits), expected);
+    let minimal = serde_json::json!({"code":3,"message":"invalid"});
+    for reduced in [
+        TranscodingLimits { nodes: 3, ..limits },
+        TranscodingLimits { json: 40, ..limits },
+    ] {
+        assert_eq!(render(encoded.as_bytes(), reduced), minimal);
+    }
+    status.details[1].type_url = "type.googleapis.com/test.Unknown".into();
+    assert_eq!(
+        render(STANDARD.encode(status.encode_to_vec()).as_bytes(), limits),
+        minimal
+    );
+    status.details = vec![item.clone(); 17];
+    assert_eq!(
+        render(STANDARD.encode(status.encode_to_vec()).as_bytes(), limits),
+        minimal
+    );
+    status.details = vec![item];
+    status.details[0].value = vec![10, 255];
+    assert_eq!(
+        render(STANDARD.encode(status.encode_to_vec()).as_bytes(), limits),
+        minimal
+    );
+    status.code = 4;
+    let fallback = serde_json::json!({"code":3,"message":"fallback"});
+    for encoded in [
+        STANDARD.encode(status.encode_to_vec()),
+        "!".into(),
+        STANDARD.encode([8, 3, 8, 3]),
+        "A".repeat(8193),
+    ] {
+        assert_eq!(render(encoded.as_bytes(), limits), fallback);
+    }
+}
 #[test]
 fn http_annotations_additional_bindings_and_current_parameters() {
     let c = config().compile().unwrap();

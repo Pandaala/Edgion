@@ -39,15 +39,33 @@ fn status(headers: &HeaderMap) -> Result<Option<u8>, ()> {
     }
 }
 
-/// Pin only validated transport status before mutable trailer companions run.
+fn pin_metadata(headers: &HeaderMap, evidence: &mut HeaderMap) {
+    for (name, cap) in [("grpc-message", 4096), ("grpc-status-details-bin", 8192)] {
+        let mut values = headers.get_all(name).iter();
+        if let Some(value) = values.next() {
+            // Detach from the transport buffer before awaiting trailer companions.
+            if values.next().is_none() && value.len() <= cap {
+                if let Ok(mut copy) = http::HeaderValue::from_bytes(value.as_bytes()) {
+                    copy.set_sensitive(true);
+                    evidence.insert(name, copy);
+                }
+            }
+        }
+    }
+}
+
+/// Pin validated transport evidence before mutable trailer companions run.
 /// An empty evidence map deliberately preserves missing/invalid status failure.
-pub(crate) fn status_evidence(headers: &HeaderMap) -> HeaderMap {
+pub(crate) fn status_evidence(headers: &HeaderMap, plan: &GrpcTranscodingPlan) -> HeaderMap {
     let mut evidence = HeaderMap::new();
     if let Ok(Some(code)) = status(headers) {
         const CODES: [&str; 17] = [
             "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
         ];
         evidence.insert("grpc-status", http::HeaderValue::from_static(CODES[code as usize]));
+        if code != 0 && plan.converts_status() {
+            pin_metadata(headers, &mut evidence);
+        }
     }
     evidence
 }
@@ -88,6 +106,7 @@ pub(super) fn json_headers_valid(header: &ResponseHeader, streaming: bool, forma
             "grpc-encoding",
             "grpc-status",
             "grpc-message",
+            "grpc-status-details-bin",
             "trailer",
         ]
         .iter()
@@ -124,6 +143,7 @@ pub(crate) struct GrpcResponseProcessor {
     unary: Vec<u8>,
     messages: usize,
     header_status: Result<Option<u8>, ()>,
+    header_metadata: Option<Box<HeaderMap>>,
     finished: bool,
 }
 impl GrpcResponseProcessor {
@@ -138,6 +158,7 @@ impl GrpcResponseProcessor {
             unary: Vec::new(),
             messages: 0,
             header_status: Ok(None),
+            header_metadata: None,
             finished: false,
         }
     }
@@ -215,7 +236,7 @@ impl GrpcResponseProcessor {
         }
         Ok(output.map_or_else(Vec::new, CappedWriter::into_bytes))
     }
-    fn settle(&mut self, code: Option<u8>) -> pingora_core::Result<()> {
+    fn settle(&mut self, code: Option<u8>, metadata: Option<&HeaderMap>) -> pingora_core::Result<()> {
         if self.finished {
             return Err(failure());
         }
@@ -261,6 +282,20 @@ impl GrpcResponseProcessor {
                     self.plan.record(Outcome::InvalidFraming);
                     failure()
                 })?
+        } else if self.messages == 0 && self.plan.converts_status() {
+            let message = metadata
+                .and_then(|h| h.get("grpc-message"))
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.contains('%') || !edgion_resources::path_normalization::has_invalid_percent_encoding(v))
+                .and_then(|v| percent_encoding::percent_decode_str(v).decode_utf8().ok())
+                .unwrap_or_default();
+            let details = metadata
+                .and_then(|h| h.get("grpc-status-details-bin"))
+                .map(|v| v.as_bytes());
+            self.plan
+                .compiled
+                .render_status(code, &message, details)
+                .unwrap_or_else(|| ERROR_JSON.to_vec())
         } else {
             ERROR_JSON.to_vec()
         };
@@ -292,6 +327,7 @@ impl GrpcResponseProcessor {
     fn release(&mut self) {
         self.plan.interrupted();
         self.finished = true;
+        self.header_metadata = None;
         self.unary = Vec::new();
         let _ = self.window.finish(WindowDecision::Discard);
         self.plan.clear_output();
@@ -301,6 +337,13 @@ impl GrpcResponseProcessor {
 impl StreamingResponseProcessor for GrpcResponseProcessor {
     fn on_response_header(&mut self, response: &mut ResponseHeader) {
         self.header_status = status(&response.headers);
+        self.header_metadata = if matches!(self.header_status, Ok(Some(1..))) && self.plan.converts_status() {
+            let mut metadata = Box::new(HeaderMap::new());
+            pin_metadata(&response.headers, &mut metadata);
+            Some(metadata)
+        } else {
+            None
+        };
         let valid = response.status.as_u16() == 200
             && response
                 .headers
@@ -357,7 +400,8 @@ impl StreamingResponseProcessor for GrpcResponseProcessor {
             None if header_end_stream => self.header_status.ok().flatten(),
             None => None,
         };
-        self.settle(code)
+        let header_metadata = self.header_metadata.take();
+        self.settle(code, trailers.or(header_metadata.as_deref()))
     }
     async fn on_event(
         &mut self,
@@ -392,7 +436,7 @@ impl StreamingResponseProcessor for GrpcResponseProcessor {
                 self.plan.record(Outcome::InvalidFraming);
                 if self.plan.streaming() {
                     match self
-                        .settle(None)
+                        .settle(None, None)
                         .and_then(|_| self.plan.terminal.lock().take().ok_or_else(failure))
                     {
                         Ok(error) => {

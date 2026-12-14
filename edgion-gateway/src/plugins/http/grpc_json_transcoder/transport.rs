@@ -169,6 +169,18 @@ impl GrpcTranscodingPlan {
     pub(crate) fn streaming(&self) -> bool {
         self.binding.method.is_server_streaming()
     }
+    pub(super) fn converts_status(&self) -> bool {
+        self.compiled.converts_status() && !self.streaming()
+    }
+    pub(crate) fn discard_consumed_status(&self, trailers: &mut http::HeaderMap) {
+        // Hold charges the original trailers before downstream trailer filtering.
+        // Keep all unrelated metadata subject to its existing aggregate limit.
+        if self.converts_status() && self.outcome.lock().kind == Outcome::RpcStatus {
+            for name in ["grpc-status", "grpc-message", "grpc-status-details-bin"] {
+                trailers.remove(name);
+            }
+        }
+    }
     pub(crate) fn expired(&self) -> bool {
         Instant::now() >= self.deadline
     }

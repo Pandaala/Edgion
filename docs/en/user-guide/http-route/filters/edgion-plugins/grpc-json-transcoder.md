@@ -28,6 +28,7 @@ spec:
           - example.Greeter
         autoMapping: false
         streamFormat: ndjson
+        convertGrpcStatus: false
         timeout: 30s
         maxRequestMessageSize: 1m
         maxResponseMessageSize: 512k
@@ -87,8 +88,30 @@ AI conversion owners, native gRPC, gRPC-web and WebSocket requests cannot share 
 
 Unary success is one ProtoJSON document, committed only after the actual gRPC status.
 A malformed/truncated/oversized response or missing status returns a fixed JSON 502.
-Actual gRPC errors map to REST statuses without exposing raw grpc-message. The bounded
+By default, gRPC errors map to HTTP statuses with a fixed JSON error body. The bounded
 Unary Hold replacement currently prevents reuse of that upstream connection.
+
+Set `convertGrpcStatus: true` only when the backend's error messages and details
+are safe for every caller. For example, a unary RPC ending with status 3 and
+`grpc-message: Invalid%20email` before any response message returns HTTP 400
+with `{"code":3,"message":"Invalid email"}`. This also works for errors delivered
+entirely in the response headers. Gateway failures, errors after a message and
+streaming responses keep their existing formats.
+
+A valid `grpc-status-details-bin` with matching code supplies the message and
+optional `details`. Include the concrete detail types in the descriptor set.
+Use a visible ASCII type URL ending in the fully qualified message name, such
+as `type.googleapis.com/google.rpc.BadRequest`. Queries, fragments and
+backslashes are rejected. Unknown or malformed details, or more than 16
+entries, omit the entire array.
+Duplicate or oversized metadata is ignored per field (4 KiB encoded message,
+8 KiB base64 status). These metadata limits are independent of
+`maxResponseMessageSize`. Missing proto2 required fields or invalid Timestamp
+or Duration values omit the entire details array. For Duration, nonzero
+seconds and nonzero nanos must have the same sign.
+Invalid binary status falls back to the decoded message
+or an empty string. If the JSON exceeds 64 KiB or `maxResponseJsonSize`, the
+gateway retries without details, then falls back to the fixed error.
 
 Server streaming emits one record per message and one explicit terminal:
 

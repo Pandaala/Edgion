@@ -343,7 +343,9 @@ bounded message and uses the canonical Hold/Replace transport with per-exchange 
 process-wide memory limits; no response BodyStorage or general whole-body API exists.
 Server streaming uses canonical RawWindow binary message windows and bounded output
 capacity. Finalization consumes immutable original grpc-status evidence after ordinary
-trailer companions. The [operator guide](../../../docs/en/user-guide/http-route/filters/edgion-plugins/grpc-json-transcoder.md)
+trailer companions. [Optional status conversion](grpc-json-status.md) pins bounded
+error metadata at the same boundary for bodyless unary errors.
+The [operator guide](../../../docs/en/user-guide/http-route/filters/edgion-plugins/grpc-json-transcoder.md)
 records scope, limits and lifetime/reuse limitations.
 
 RPC ownership excludes streamed request-body mutators in either plugin order. A late

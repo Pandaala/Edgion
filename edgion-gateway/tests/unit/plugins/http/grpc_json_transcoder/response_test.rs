@@ -5,9 +5,13 @@ use edgion_resources::grpc_transcoding::GrpcJsonTranscoderConfig;
 use pingora_proxy::{ResponseHeadBoundary, ResponseHeadBoundaryAction, ResponseHeadSource};
 use tokio::sync::Semaphore;
 fn processor(streaming: bool, format: GrpcJsonStreamFormat) -> GrpcResponseProcessor {
+    configured_processor(streaming, format, false)
+}
+fn configured_processor(streaming: bool, format: GrpcJsonStreamFormat, convert: bool) -> GrpcResponseProcessor {
     let descriptor = include_bytes!("../../../../../../edgion-tests/proto/grpc_json_transcoding/test.pb");
     let mut config: GrpcJsonTranscoderConfig = serde_json::from_value(serde_json::json!({ "descriptor":{"type":"inline","base64":STANDARD.encode(descriptor)},"services":["test.TestService"] })).unwrap();
     config.stream_format = format;
+    config.convert_grpc_status = convert;
     processor_from_config(config, "GET", if streaming { "/v1/numbers" } else { "/v1/hello/name" })
 }
 fn processor_from_config(config: GrpcJsonTranscoderConfig, method: &str, path: &str) -> GrpcResponseProcessor {
@@ -34,6 +38,129 @@ fn trailers(code: &str) -> HeaderMap {
     let mut trailers = HeaderMap::new();
     trailers.insert("grpc-status", code.parse().unwrap());
     trailers
+}
+
+#[tokio::test]
+async fn status_conversion_requires_original_unary_error_without_data() {
+    for (enabled, header_only, data) in [
+        (true, false, false),
+        (true, true, false),
+        (false, false, false),
+        (true, false, true),
+    ] {
+        let mut p = configured_processor(false, GrpcJsonStreamFormat::Ndjson, enabled);
+        let mut actual = trailers("5");
+        actual.insert("grpc-message", "missing%20%22book%22%0A".parse().unwrap());
+        if header_only {
+            let mut header = ResponseHeader::build(200, None).unwrap();
+            header
+                .insert_header("grpc-status", actual["grpc-status"].clone())
+                .unwrap();
+            header
+                .insert_header("grpc-message", actual["grpc-message"].clone())
+                .unwrap();
+            header.insert_header("content-type", "application/grpc").unwrap();
+            p.on_response_header(&mut header);
+            assert!(!header.headers.contains_key("grpc-message"));
+            p.plan.head_plan(ResponseHeadSource::Origin, &header).unwrap();
+            p.on_actual_upstream_trailers(None, true).await.unwrap();
+        } else {
+            if data {
+                p.feed(frame(&[])).unwrap();
+            }
+            let evidence = status_evidence(&actual, &p.plan);
+            assert_eq!(evidence.contains_key("grpc-message"), enabled);
+            actual.insert("grpc-message", "modified".parse().unwrap());
+            p.on_actual_upstream_trailers(Some(&evidence), false).await.unwrap();
+        }
+        let ResponseHeadBoundaryAction::Replace(reply) =
+            p.plan.boundary(ResponseHeadBoundary::CleanTerminalWithoutDecision)
+        else {
+            panic!("missing unary replacement");
+        };
+        assert_eq!(reply.header().status.as_u16(), 404);
+        assert!(!reply.header().headers.contains_key("grpc-message"));
+        assert_eq!(
+            reply.header().headers["content-length"],
+            reply.body()[0].len().to_string()
+        );
+        if enabled && !data {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&reply.body()[0]).unwrap(),
+                serde_json::json!({"code":5,"message":"missing \"book\"\n"})
+            );
+        } else {
+            assert_eq!(reply.body()[0], ERROR_JSON);
+        }
+    }
+}
+
+#[test]
+fn only_settled_opted_in_unary_errors_release_status_before_hold() {
+    for (enabled, streaming, outcome, consumed) in [
+        (true, false, Outcome::RpcStatus, true),
+        (true, false, Outcome::Success, false),
+        (true, true, Outcome::RpcStatus, false),
+        (false, false, Outcome::RpcStatus, false),
+    ] {
+        let p = configured_processor(streaming, GrpcJsonStreamFormat::Ndjson, enabled);
+        let mut fields = trailers("3");
+        fields.insert("grpc-message", "fallback".parse().unwrap());
+        fields.insert("grpc-status-details-bin", "a".repeat(8192).parse().unwrap());
+        fields.insert("x-other", "keep".parse().unwrap());
+        p.plan.discard_consumed_status(&mut fields);
+        assert_eq!(fields.len(), 4);
+        p.plan.record(outcome);
+        p.plan.discard_consumed_status(&mut fields);
+        assert_eq!(fields.len(), if consumed { 1 } else { 4 });
+        assert_eq!(fields["x-other"], "keep");
+    }
+}
+
+#[test]
+fn cancelled_status_releases_header_metadata() {
+    let mut p = configured_processor(false, GrpcJsonStreamFormat::Ndjson, true);
+    let mut header = ResponseHeader::build(200, None).unwrap();
+    header.insert_header("content-type", "application/grpc").unwrap();
+    header.insert_header("grpc-status", "3").unwrap();
+    header.insert_header("grpc-message", "invalid").unwrap();
+    p.on_response_header(&mut header);
+    assert!(p.header_metadata.is_some());
+    p.release_inflight();
+    assert!(p.header_metadata.is_none());
+}
+
+#[tokio::test]
+async fn malformed_message_never_overrides_status() {
+    for value in ["%", "%ZZ", "%FF"] {
+        let mut p = configured_processor(false, GrpcJsonStreamFormat::Ndjson, true);
+        let mut actual = trailers("3");
+        actual.insert("grpc-message", value.parse().unwrap());
+        let evidence = status_evidence(&actual, &p.plan);
+        p.on_actual_upstream_trailers(Some(&evidence), false).await.unwrap();
+        let reply = p.plan.ready.lock().take().unwrap();
+        assert_eq!(reply.header().status.as_u16(), 400);
+        assert_eq!(reply.body()[0], br#"{"code":3,"message":""}"#.as_slice());
+    }
+}
+
+#[test]
+fn status_evidence_bounds_optional_fields_and_skips_streams_and_success() {
+    let p = configured_processor(false, GrpcJsonStreamFormat::Ndjson, true);
+    let stream = configured_processor(true, GrpcJsonStreamFormat::Sse, true);
+    for (name, cap) in [("grpc-message", 4096), ("grpc-status-details-bin", 8192)] {
+        let mut actual = trailers("3");
+        actual.insert(name, "a".repeat(cap).parse().unwrap());
+        assert_eq!(status_evidence(&actual, &p.plan)[name].len(), cap);
+        assert!(!status_evidence(&actual, &stream.plan).contains_key(name));
+        actual.append(name, "extra".parse().unwrap());
+        assert!(!status_evidence(&actual, &p.plan).contains_key(name));
+        actual.insert(name, "a".repeat(cap + 1).parse().unwrap());
+        assert!(!status_evidence(&actual, &p.plan).contains_key(name));
+        actual.insert("grpc-status", "0".parse().unwrap());
+        actual.insert(name, "unused".parse().unwrap());
+        assert!(!status_evidence(&actual, &p.plan).contains_key(name));
+    }
 }
 
 #[test]
@@ -228,9 +355,9 @@ async fn immediate_stream_credit_exhaustion_cancels_the_transport() {
 async fn mutable_companions_cannot_manufacture_transport_success() {
     for original in [Some("7"), None, Some("invalid")] {
         let mut actual = original.map(trailers).unwrap_or_default();
-        let evidence = status_evidence(&actual);
-        actual.insert("grpc-status", "0".parse().unwrap());
         let mut p = processor(false, GrpcJsonStreamFormat::Ndjson);
+        let evidence = status_evidence(&actual, &p.plan);
+        actual.insert("grpc-status", "0".parse().unwrap());
         p.feed(frame(&[10, 2, b'o', b'k'])).unwrap();
         let result = p.on_actual_upstream_trailers(Some(&evidence), false).await;
         if original == Some("7") {
