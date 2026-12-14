@@ -46,6 +46,29 @@ Controller and Gateway deliberately preserve service continuity for the logical
 configuration slot rather than making UID change an unconditional revocation
 boundary.
 
+## Wasm exclusion
+
+For `wasm-artifact-resources/03-last-good`, the user accepted the existing
+availability cost and declined a code change. `CompiledPlugins::can_retain_previous`
+rejects whole-resource fallback if either request plugin list contains Wasm,
+even when unchanged, disabled or masked by GatewayClass policy. On an otherwise
+retainable invalid DSL/WAF edit, `Selection::resolve` publishes the incoming
+sealed view. Requests using it can receive HTTP 500 until a valid update.
+This decision concerns plugin publication, independent of artifact refresh.
+
+This keeps a removed reference or old read proof from returning through
+fallback. Checking only enabled entries would help inactive views alone.
+Matching unchanged entries would still allow one class bypassing DSL to run
+the new generation while another retains the old one. Wasm `artifacts::publish`
+transfers guests only from retiring deployments. Overlapping deployments could
+therefore start duplicate guests and timers if the guard were relaxed.
+
+Revisit if availability requirements change or deployment sharing becomes
+available. Verify raw owner, UID, slot, effective configuration and read proof,
+keep conditions and outcome IDs generation-local, and test mixed bypass,
+withdrawal, narrower grants, resets and a single active timer. See the
+[Wasm isolation guard](../../wasm/regression-guards/wasm-module-cache-key-runtime-config.md).
+
 ## Rationale and evidence
 
 `CacheData::reset` publishes List results through `ConfHandler::full_set`, and
