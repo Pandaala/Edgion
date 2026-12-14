@@ -33,9 +33,6 @@ pub struct AcceptedResult {
     /// Names of listeners that accept this route (namespace + hostname intersection pass).
     /// Empty when the route is rejected.
     pub matched_listeners: Vec<String>,
-    /// Protocols of the matched listeners (e.g. "HTTPS", "TLS", "HTTP").
-    /// Populated alongside matched_listeners; same order is NOT guaranteed.
-    pub matched_listener_protocols: Vec<String>,
 }
 
 /// Failure to resolve the single Gateway attachment used by an EdgionAcme
@@ -502,7 +499,6 @@ pub fn validate_parent_ref_accepted(
     let parent_ns = parent_ref.namespace.as_deref().unwrap_or(route_ns);
     let gateway = lookup_gateway(parent_ns, &parent_ref.name, runtime);
     let mut matched_listeners = Vec::new();
-    let mut matched_listener_protocols = Vec::new();
     let errors = validate_on_gateway(
         &RouteNamespace::new(route_ns),
         parent_ref,
@@ -510,15 +506,11 @@ pub fn validate_parent_ref_accepted(
         route_kind,
         runtime,
         gateway.as_deref(),
-        |listener| {
-            matched_listeners.push(listener.name.clone());
-            matched_listener_protocols.push(listener.protocol.clone());
-        },
+        |listener| matched_listeners.push(listener.name.clone()),
     );
     AcceptedResult {
         errors,
         matched_listeners,
-        matched_listener_protocols,
     }
 }
 
@@ -641,6 +633,7 @@ fn validate_on_gateway(
     let require_namespace = matches!(route_kind, "HTTPRoute" | "GRPCRoute") && runtime.status_identity().is_some();
     let mut matched_parent = false;
     let mut matched_namespace = false;
+    let mut matched_tls_listener = false;
     let mut matched_hostname = false;
     let mut accepted = false;
     for listener in gateway.spec.listeners.iter().flatten() {
@@ -663,7 +656,15 @@ fn validate_on_gateway(
             continue;
         }
         matched_namespace = true;
-        if let (Some(listener_hostname), Some(hostnames)) = (&listener.hostname, route_hostnames) {
+        if route_kind == "EdgionTls" {
+            if !supports_edgion_tls(listener) {
+                continue;
+            }
+            matched_tls_listener = true;
+            if !route_hostnames.is_some_and(|hosts| edgion_tls_hosts_intersect(listener, hosts)) {
+                continue;
+            }
+        } else if let (Some(listener_hostname), Some(hostnames)) = (&listener.hostname, route_hostnames) {
             if !hostnames.is_empty()
                 && !hostnames
                     .iter()
@@ -694,6 +695,11 @@ fn validate_on_gateway(
     if !matched_namespace {
         return vec![AcceptedError::NotAllowedByListeners {
             resource_ns: route_ns.to_owned(),
+        }];
+    }
+    if route_kind == "EdgionTls" && !matched_tls_listener {
+        return vec![AcceptedError::Invalid {
+            message: "EdgionTls requires HTTPS or TLS listener".to_string(),
         }];
     }
     if !matched_hostname {
@@ -881,10 +887,27 @@ pub fn resolve_route_listener_attachments(
     attachments
 }
 
-/// Resolve the namespace authorization attached to an EdgionTls server certificate.
+fn supports_edgion_tls(listener: &Listener) -> bool {
+    matches!(listener.protocol.as_str(), "HTTPS" | "TLS")
+}
+
+/// Certificate wildcards cover one label, unlike Route wildcards. Either side
+/// may be the exact name. The Gateway still checks each SNI against its listener.
+fn edgion_tls_hosts_intersect(listener: &Listener, hosts: &[String]) -> bool {
+    use edgion_algo::matcher::rfc6125_hostname::matches;
+    let Some(pattern) = listener.hostname.as_deref() else {
+        return !hosts.is_empty();
+    };
+    hosts
+        .iter()
+        .any(|host| matches(pattern, host) || matches(host, pattern))
+}
+
+/// Resolve the namespace and hostname authorization attached to an EdgionTls server certificate.
 pub fn resolve_edgion_tls_grants(
     parent_refs: &[ParentReference],
     namespace: &str,
+    hosts: &[String],
     runtime: &ControllerRuntime,
 ) -> Vec<RouteListenerGrant> {
     let mut grants = resolve_parent_listeners(
@@ -893,7 +916,7 @@ pub fn resolve_edgion_tls_grants(
         ResourceKind::EdgionTls,
         runtime,
         |listener, attachment| {
-            Some(RouteListenerGrant {
+            edgion_tls_hosts_intersect(listener, hosts).then(|| RouteListenerGrant {
                 attachment,
                 policy_digest: ListenerPolicyDigest::for_namespace_selector(listener.allowed_routes.as_ref()),
             })
@@ -1013,7 +1036,7 @@ fn resolve_parent_listeners<T>(
                 return;
             }
             if kind == ResourceKind::EdgionTls
-                && (!matches!(l.protocol.as_str(), "HTTPS" | "TLS")
+                && (!supports_edgion_tls(l)
                     || resolved.len() > edgion_resources::resources::edgion_tls::MAX_EDGION_TLS_RESOLVED_ATTACHMENTS)
             {
                 return;

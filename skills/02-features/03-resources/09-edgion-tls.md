@@ -58,7 +58,7 @@ spec:
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `parentRefs` | `Vec<ParentReference>` | No | Attach to Gateway Listener |
-| `hosts` | `Vec<String>` | Yes | List of applicable hostnames |
+| `hosts` | `Vec<String>` | Yes | At least one name must overlap the selected listener. Each SNI must match both the certificate and the listener. Exact listener names take priority over single-label wildcards, then unnamed host patterns. |
 | `secretRef` | `SecretObjectReference` | Yes | TLS certificate Secret reference |
 | `minTlsVersion` | `TlsVersion?` | No | Minimum TLS version |
 | `ciphers` | `Vec<String>?` | No | OpenSSL-format cipher suites (BoringSSL default when omitted) |

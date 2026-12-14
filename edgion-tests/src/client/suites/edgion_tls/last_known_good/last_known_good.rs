@@ -52,11 +52,12 @@ fn stash_path(ctx: &TestContext) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("logs/lkg_stashed_serial.txt"))
 }
 
-/// Drive `openssl s_client` against the HTTPS listener and return the served
-/// leaf certificate's serial (via `openssl x509 -noout -serial`). An Err here
-/// also means the handshake did not complete (no server certificate in output).
-async fn get_served_serial(host: &str, port: u16, servername: &str) -> Result<String, String> {
-    let deadline = TokioInstant::now() + OPERATION_TIMEOUT;
+async fn handshake(
+    host: &str,
+    port: u16,
+    servername: &str,
+    deadline: TokioInstant,
+) -> Result<std::process::Output, String> {
     let mut command = Command::new("openssl");
     command.args([
         "s_client",
@@ -65,10 +66,15 @@ async fn get_served_serial(host: &str, port: u16, servername: &str) -> Result<St
         "-servername",
         servername,
     ]);
-    let s_out = tls_child::output(command, None, deadline)
+    tls_child::output(command, None, deadline)
         .await
-        .map_err(|e| format!("failed to run openssl s_client: {e}"))?;
+        .map_err(|e| format!("failed to run openssl s_client: {e}"))
+}
 
+/// Read the served leaf certificate's serial within the handshake deadline.
+async fn get_served_serial(host: &str, port: u16, servername: &str) -> Result<String, String> {
+    let deadline = TokioInstant::now() + OPERATION_TIMEOUT;
+    let s_out = handshake(host, port, servername, deadline).await?;
     let stdout = String::from_utf8_lossy(&s_out.stdout);
     let begin = "-----BEGIN CERTIFICATE-----";
     let end = "-----END CERTIFICATE-----";
@@ -104,11 +110,16 @@ async fn get_pem_serial(pem: &[u8], deadline: TokioInstant) -> Result<String, St
     Ok(serial)
 }
 
-/// Fetch the EdgionTls `lkg-tls` per-parent status conditions via the Controller
-/// Admin API. EdgionTls uses the Gateway-API per-parent status shape
-/// (`status.parents[].conditions`), so we flatten the conditions across all
-/// parents (there is a single parentRef in this scenario).
+/// Observe only the fixture's exact listener and controller.
 async fn fetch_tls_conditions(ctx: &TestContext) -> Result<Vec<serde_json::Value>, String> {
+    let parent = edgion_resources::resources::common::ParentReference {
+        group: None,
+        kind: None,
+        namespace: Some(NS.into()),
+        name: "lkg-gateway".into(),
+        section_name: Some("https-lkg".into()),
+        port: None,
+    };
     let url = format!(
         "{}/configserver/EdgionTls?namespace={}&name={}",
         ctx.admin_api_url(),
@@ -127,19 +138,10 @@ async fn fetch_tls_conditions(ctx: &TestContext) -> Result<Vec<serde_json::Value
         match req.send().await {
             Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
                 Ok(body) if body["success"].as_bool().unwrap_or(false) => {
-                    if let Some(parents) = body["data"]["status"]["parents"].as_array() {
-                        let mut all: Vec<serde_json::Value> = Vec::new();
-                        for parent in parents {
-                            if let Some(conditions) = parent["conditions"].as_array() {
-                                all.extend(conditions.iter().cloned());
-                            }
-                        }
-                        if !all.is_empty() {
-                            return Ok(all);
-                        }
-                        last_err = format!("EdgionTls '{}' found but status.parents has no conditions", TLS_NAME);
-                    } else {
-                        last_err = format!("EdgionTls '{}' found but status.parents not present", TLS_NAME);
+                    match crate::dynamic::status::attachment_conditions(&body["data"], "parents", "parentRef", &parent)
+                    {
+                        Ok(conditions) => return Ok(conditions.clone()),
+                        Err(error) => last_err = error.to_string(),
                     }
                 }
                 Ok(body) => {
@@ -191,6 +193,45 @@ fn contains_wall_clock_year(s: &str) -> bool {
 pub struct LastKnownGoodInitialTestSuite;
 
 impl LastKnownGoodInitialTestSuite {
+    pub(crate) fn excluded_hostname() -> TestCase {
+        TestCase::new(
+            "lkg_listener_hostname_excluded",
+            "Listener hostname narrowing withdraws the certificate and rejects its attachment",
+            |ctx: TestContext| {
+                Box::pin(async move {
+                    let start = Instant::now();
+                    let conditions = match fetch_tls_conditions(&ctx).await {
+                        Ok(conditions) => conditions,
+                        Err(error) => return TestResult::failed(start.elapsed(), error),
+                    };
+                    if !find_condition(&conditions, "Accepted").is_some_and(|condition| {
+                        condition["status"] == "False" && condition["reason"] == "NoMatchingListenerHostname"
+                    }) {
+                        return TestResult::failed(
+                            start.elapsed(),
+                            "expected Accepted=False/NoMatchingListenerHostname".into(),
+                        );
+                    }
+                    match handshake(&ctx.target_host, PORT, HOST, TokioInstant::now() + OPERATION_TIMEOUT).await {
+                        Ok(output)
+                            if !output.status.success()
+                                && String::from_utf8_lossy(&output.stdout)
+                                    .contains("no peer certificate available")
+                                && String::from_utf8_lossy(&output.stderr).contains("alert") =>
+                        {
+                            TestResult::passed(start.elapsed())
+                        }
+                        Ok(_) => TestResult::failed(
+                            start.elapsed(),
+                            "expected a TLS alert without a peer certificate".into(),
+                        ),
+                        Err(error) => TestResult::failed(start.elapsed(), error),
+                    }
+                })
+            },
+        )
+    }
+
     /// Seed the dynamic baseline from the exact Secret being applied, so an old
     /// certificate plus an already-True status cannot satisfy its initial phase.
     pub(crate) async fn stash_fixture_serial(ctx: &TestContext, fixture: &Path) -> Result<String, String> {
@@ -270,10 +311,17 @@ impl LastKnownGoodInitialTestSuite {
                     match fetch_tls_conditions(&ctx).await {
                         Err(e) => TestResult::failed(start.elapsed(), e),
                         Ok(conditions) => match find_condition(&conditions, "ResolvedRefs") {
-                            Some(c) if c["status"].as_str() == Some("True") => {
+                            Some(c)
+                                if c["status"].as_str() == Some("True")
+                                    && find_condition(&conditions, "Accepted")
+                                        .is_some_and(|accepted| accepted["status"] == "True") =>
+                            {
                                 TestResult::passed_with_message(start.elapsed(), "ResolvedRefs=True".to_string())
                             }
-                            Some(c) => TestResult::failed(start.elapsed(), format!("ResolvedRefs not True: {:?}", c)),
+                            Some(_) => TestResult::failed(
+                                start.elapsed(),
+                                "expected Accepted=True and ResolvedRefs=True".into(),
+                            ),
                             None => TestResult::failed(
                                 start.elapsed(),
                                 format!("ResolvedRefs condition not found: {:?}", conditions),

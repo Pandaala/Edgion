@@ -29,7 +29,7 @@ EdgionTls is Edgion's custom-extension resource that provides richer TLS certifi
 2. **Clear stale references**: clear records for this EdgionTls in SecretRefManager
 3. **Resolve server-side certificate Secret**: borrow `EdgionTlsRefs::server`, register valid pending dependencies, authorize through canonical bound acquisition before local-store reads, and populate the scrubbed transport slot
 4. **Resolve CA certificate Secret (mTLS)**: if `spec.client_auth.ca_secret_ref` is configured, similarly register and resolve the CA Secret, populating `client_auth.ca_secret`
-5. **Capture listener attachment identity**: `resolved_listener_attachments` holds `RouteListenerGrant` records with Gateway namespace/name, listener section name and `ListenerKey`. The Gateway checks the current allowed namespace on certificate selection. Only explicit namespace selectors need a digest of the selector evaluated by the Controller. The Gateway TLS callback requires an exact listener identity match before an EdgionTls certificate may overlay a standard Gateway frontend-validation winner.
+5. **Capture listener attachment identity**: `resolved_listener_attachments` holds `RouteListenerGrant` records with Gateway namespace/name, listener section name and `ListenerKey`. Status and grant resolution require hostname overlap per listener using single-label TLS wildcards. The Gateway checks the current allowed namespace and restricts ordinary certificate selection to the most specific live listener pattern matching the SNI on that physical key. Only explicit namespace selectors need a digest of the selector evaluated by the Controller. The Gateway TLS callback requires an exact listener identity match before an EdgionTls certificate may overlay a standard Gateway frontend-validation winner.
 6. **Resolve resolved_listeners**: resolve `Vec<ListenerKey>` from parentRef; at most 2,048 resolved attachments are admitted, bounding the cold attachment×host index to 32,768 entries.
 
 ### publication barrier
@@ -43,7 +43,7 @@ Clear SecretRefManager references and the GatewayRouteIndex registration.
 ### update_status
 
 Produce an independent RouteParentStatus for each parentRef:
-- `Accepted`: True when there are no validation_errors; False (reason=Invalid) when errors exist; also validates whether the Gateway corresponding to parentRef exists
+- `Accepted` requires valid configuration and an allowed HTTPS or TLS listener on the selected parent. If the authorized TLS listeners have no hostname overlap with `spec.hosts`, the parent reports `Accepted=False` with `NoMatchingListenerHostname`.
 - `ResolvedRefs`: validates actual server/CA fields and carried material; readonly authorization distinguishes RefNotPermitted from SecretNotFound without payload reads or dependency registration.
 - Present authorized server material is checked with the shared certificate validator. Missing `tls.crt` or `tls.key` remains `ResolvedRefs=False/InvalidCertificate` with its fixed diagnostic; a missing Secret remains `SecretNotFound`. All validator errors are projected without re-reading payloads or changing Accepted (ARCH-136).
 - Sets only the Accepted and ResolvedRefs Conditions; does not set Programmed/Ready

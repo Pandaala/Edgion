@@ -597,8 +597,8 @@ impl TlsCallback {
                     };
                     ssl_ctx.gateway_edgion_tls_overlay = exact_overlay;
                     ssl_ctx.matched_gateway_tls = Some(gw);
-                } else if let Some(et) = et_matcher_snapshot
-                    .match_eligible_sni(&lk, sni, |ns, grant| gateway_snapshot.listener_is_eligible(ns, grant))
+                } else if let Some(et) =
+                    et_matcher_snapshot.match_eligible_sni(&lk, sni, gateway_snapshot.eligible_for_sni(&lk, sni))
                 {
                     ssl_ctx.meta.is_mtls = et.tls.is_mtls_enabled();
                     ssl_ctx.matched_edgion_tls = Some(et);

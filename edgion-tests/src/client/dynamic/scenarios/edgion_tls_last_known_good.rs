@@ -9,6 +9,7 @@
 // rotated:   apply a fresh valid certificate B and verify its new serial.
 // fallback: reject another invalid update while continuing to serve B.
 // cleanup: restore the valid Secret on both success and failure.
+// narrow: exclude the certificate's SNI, then restore the original Gateway.
 // The controller may reject the bad Secret before gateway publication; gateway
 // store unit tests separately verify its last-known-good and rejection-log state.
 
@@ -33,6 +34,18 @@ fn initial() -> Box<dyn TestSuite> {
 }
 fn fallback() -> Box<dyn TestSuite> {
     Box::new(suites::LastKnownGoodFallbackTestSuite)
+}
+
+struct ExcludedHostname;
+
+impl TestSuite for ExcludedHostname {
+    fn name(&self) -> &str {
+        "TLS Last-Known-Good - Listener Hostname Excludes Certificate"
+    }
+
+    fn test_cases(&self) -> Vec<TestCase> {
+        vec![suites::LastKnownGoodInitialTestSuite::excluded_hostname()]
+    }
 }
 
 struct ValidFixtureTestSuite {
@@ -114,6 +127,10 @@ static PHASES: &[PhaseSuite] = &[
         factory: initial,
     },
     PhaseSuite {
+        name: "excluded",
+        factory: || Box::new(ExcludedHostname),
+    },
+    PhaseSuite {
         name: "fallback",
         factory: fallback,
     },
@@ -170,7 +187,21 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.apply_dir(VALID_SECRET).await?;
             ctx.wait_phase(scenario, "recovered", Duration::from_secs(15)).await
         })
-        .await
+        .await?;
+
+        // Keep certificate material valid throughout this authorization change.
+        let excluded = async {
+            ctx.apply_dir("DynamicTest/updates/hostname/Gateway.yaml").await?;
+            ctx.wait_phase(scenario, "excluded", Duration::from_secs(15)).await
+        }
+        .await;
+        let restored = async {
+            ctx.apply_dir("initial/Gateway.yaml").await?;
+            ctx.wait_phase(scenario, "recovered", Duration::from_secs(15)).await
+        }
+        .await;
+        restored.context("failed to restore the original Gateway listener")?;
+        excluded
     })
 }
 

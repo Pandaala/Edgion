@@ -252,7 +252,8 @@ impl ProcessorHandler<EdgionTls> for EdgionTlsHandler {
         }
 
         if let Some(parent_refs) = &tls.spec.parent_refs {
-            let attachments = super::route_utils::resolve_edgion_tls_grants(parent_refs, resource_ns, ctx.runtime());
+            let attachments =
+                super::route_utils::resolve_edgion_tls_grants(parent_refs, resource_ns, &tls.spec.hosts, ctx.runtime());
             if attachments.len() > edgion_resources::resources::edgion_tls::MAX_EDGION_TLS_RESOLVED_ATTACHMENTS {
                 tracing::warn!(
                     edgion_tls = %resource_ref.key(),
@@ -367,24 +368,11 @@ impl ProcessorHandler<EdgionTls> for EdgionTlsHandler {
                 let accepted_result = super::route_utils::validate_parent_ref_accepted(
                     resource_ns,
                     parent_ref,
-                    None,
+                    Some(&tls.spec.hosts),
                     "EdgionTls",
                     ctx.runtime(),
                 );
                 let mut accepted_errors = accepted_result.errors;
-
-                // EdgionTls only makes sense on HTTPS/TLS listeners — reject non-TLS ones.
-                if accepted_errors.is_empty()
-                    && !accepted_result.matched_listener_protocols.is_empty()
-                    && !accepted_result
-                        .matched_listener_protocols
-                        .iter()
-                        .any(|p| p == "HTTPS" || p == "TLS")
-                {
-                    accepted_errors.push(AcceptedError::Invalid {
-                        message: "EdgionTls requires HTTPS or TLS listener".to_string(),
-                    });
-                }
 
                 accepted_errors.extend(validation_accepted_errors.clone());
 

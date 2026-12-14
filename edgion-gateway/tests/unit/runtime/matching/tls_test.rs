@@ -1391,12 +1391,15 @@ fn logical_tls_membership_survives_republication_and_withdraws_rejected_owner() 
         attachment,
         policy_digest: None,
     };
-    assert!(pinned.listener_is_eligible("default", &grant));
+    let admits = |snapshot: &GatewayTlsMatcherSnapshot| {
+        snapshot.eligible_for_sni(&grant.attachment.listener_key, "example.com")("default", &grant)
+    };
+    assert!(admits(&pinned));
     assert_eq!(matcher.stats().eligible_listener_count, 1);
     assert_eq!(matcher.stats().eligible_listener_keys.len(), 1);
     gateway.metadata.generation = Some(2);
     matcher.rebuild_from_gateways(std::slice::from_ref(&gateway));
-    assert!(matcher.snapshot().listener_is_eligible("default", &grant));
+    assert!(admits(&matcher.snapshot()));
     let accepted = &mut gateway
         .spec
         .current_status
@@ -1409,8 +1412,8 @@ fn logical_tls_membership_survives_republication_and_withdraws_rejected_owner() 
     accepted.status = "False".into();
     accepted.reason = "SharedListenerPolicyConflict".into();
     matcher.rebuild_from_gateways(std::slice::from_ref(&gateway));
-    assert!(!matcher.snapshot().listener_is_eligible("default", &grant));
-    assert!(pinned.listener_is_eligible("default", &grant));
+    assert!(!admits(&matcher.snapshot()));
+    assert!(admits(&pinned));
     assert_eq!(matcher.stats().eligible_listener_count, 0);
     assert!(matcher.stats().eligible_listener_keys.is_empty());
     gateway.spec.listeners.as_mut().unwrap()[0].protocol = "HTTP".into();
@@ -1419,6 +1422,68 @@ fn logical_tls_membership_survives_republication_and_withdraws_rejected_owner() 
     matcher.rebuild_from_gateways(&[gateway]);
     assert!(matcher.is_empty());
     assert_eq!(matcher.stats().eligible_listener_count, 0);
+}
+
+#[test]
+fn edgion_tls_sni_is_scoped_to_the_most_specific_live_listener() {
+    let matcher = GatewayTlsMatcher::new();
+    let key = test_listener_key(443);
+    let grant = |gateway: &str, name: &str| RouteListenerGrant {
+        attachment: RouteListenerAttachment {
+            gateway_namespace: "infra".into(),
+            gateway_name: gateway.into(),
+            listener_name: name.into(),
+            listener_key: key.clone(),
+        },
+        policy_digest: None,
+    };
+    let exact = grant("platform", "api");
+    let wildcard = grant("shared", "tenant");
+    let fallback = grant("shared", "default");
+    let platform = create_test_gateway(
+        "platform",
+        "infra",
+        vec![create_test_listener(
+            "api",
+            Some("API.example.com"),
+            Some(make_tls_config("api", None)),
+        )],
+    );
+    let mut shared = create_test_gateway(
+        "shared",
+        "infra",
+        vec![
+            create_test_listener("tenant", Some("*.example.com"), None),
+            create_test_listener("default", None, None),
+        ],
+    );
+    for listener in shared.spec.listeners.iter_mut().flatten() {
+        listener.allowed_routes =
+            Some(serde_json::from_value(serde_json::json!({"namespaces":{"from":"All"}})).unwrap());
+    }
+    matcher.rebuild_from_gateways(&[platform, shared.clone()]);
+    let pinned = matcher.snapshot();
+    let api = pinned.eligible_for_sni(&key, "api.example.com");
+    assert!(api("infra", &exact));
+    assert!(!api("apps", &exact));
+    assert!(!api("apps", &wildcard));
+    assert!(!api("apps", &fallback));
+    let shop = pinned.eligible_for_sni(&key, "shop.example.com");
+    assert!(shop("apps", &wildcard));
+    assert!(!shop("apps", &fallback));
+    assert!(!shop("infra", &exact));
+    let deep = pinned.eligible_for_sni(&key, "deep.shop.example.com");
+    assert!(!deep("apps", &wildcard));
+    assert!(deep("apps", &fallback));
+
+    // Keep the old grants while only the Gateway snapshot changes.
+    shared.spec.listeners.as_mut().unwrap()[0].hostname = Some("other.example.com".into());
+    matcher.rebuild_from_gateways(&[shared]);
+    let current = matcher.snapshot();
+    let updated = current.eligible_for_sni(&key, "shop.example.com");
+    assert!(!updated("apps", &wildcard));
+    assert!(updated("apps", &fallback));
+    assert!(shop("apps", &wildcard));
 }
 
 #[test]

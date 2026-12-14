@@ -250,8 +250,11 @@ fn frontend_tls_reuses_edgion_certificate_when_gateway_is_republished() {
         );
         assert_eq!(
             snapshot
-                .match_eligible_sni(&listener_key, "example.com", |ns, grant| current
-                    .listener_is_eligible(ns, grant))
+                .match_eligible_sni(
+                    &listener_key,
+                    "example.com",
+                    current.eligible_for_sni(&listener_key, "example.com")
+                )
                 .is_some(),
             expected
         );

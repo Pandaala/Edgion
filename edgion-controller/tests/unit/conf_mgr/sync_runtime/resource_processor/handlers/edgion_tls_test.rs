@@ -99,7 +99,12 @@ async fn edgion_tls_only_stamps_authorized_namespace_selectors() {
     let mut gateway = make_https_gateway("infra", "edge");
     let parent: ParentReference = serde_json::from_value(json!({"namespace":"infra","name":"edge"})).unwrap();
     let resolve = |namespace| {
-        super::super::route_utils::resolve_edgion_tls_grants(std::slice::from_ref(&parent), namespace, &runtime)
+        super::super::route_utils::resolve_edgion_tls_grants(
+            std::slice::from_ref(&parent),
+            namespace,
+            &["example.com".into()],
+            &runtime,
+        )
     };
     let selector = json!({"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":"blue"}}},
         "kinds":[{"kind":"HTTPRoute"}]});
@@ -166,6 +171,84 @@ fn make_tls(parent_refs: Option<Vec<ParentReference>>, secret_name: &str) -> Edg
             resolved_log_labels: None,
         },
         status: None,
+    }
+}
+
+#[tokio::test]
+async fn edgion_tls_grants_and_status_follow_each_listener_hostname() {
+    let ctx = make_ctx();
+    let processor = Arc::new(ResourceProcessor::<Gateway>::new(
+        "Gateway",
+        16,
+        Arc::new(NoopHandler),
+        ctx.runtime_arc().clone(),
+    ));
+    let store = Arc::new(LocalRawStore::<Gateway>::new());
+    processor.set_raw_store(store.clone());
+    ctx.runtime().processor_registry.register(processor.clone());
+    let mut gateway = make_https_gateway("infra", "edge");
+    let listeners = gateway.spec.listeners.as_mut().unwrap();
+    listeners[0].hostname = Some("*.tenants.example.com".into());
+    listeners[0].allowed_routes = Some(serde_json::from_str(r#"{"namespaces":{"from":"All"}}"#).unwrap());
+    let mut api = listeners[0].clone();
+    api.name = "api".into();
+    api.hostname = Some("api.example.com".into());
+    listeners.push(api);
+    let mut http = listeners[0].clone();
+    http.name = "http".into();
+    http.protocol = "HTTP".into();
+    http.port = 80;
+    http.hostname = None;
+    listeners.push(http);
+    store.upsert("infra/edge".into(), Arc::new(gateway.clone()));
+    processor.save(gateway, None);
+
+    let handler = EdgionTlsHandler::default();
+    // A catch-all HTTP listener cannot satisfy the hostname check for HTTPS.
+    for (section, reason) in [(None, "NoMatchingListenerHostname"), (Some("http"), "Invalid")] {
+        let mut parent = make_parent_ref("edge", "infra");
+        parent.section_name = section.map(str::to_owned);
+        let mut tls = make_tls(Some(vec![parent]), "server");
+        handler.update_status(&mut tls, &ctx, &[]);
+        let conditions = &tls.status.as_ref().unwrap().parents[0].conditions;
+        let accepted = conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
+        assert_eq!(accepted.status, "False");
+        assert_eq!(accepted.reason, reason);
+    }
+
+    let mut tenant = make_parent_ref("edge", "infra");
+    tenant.section_name = Some("https".into());
+    let mut api = tenant.clone();
+    api.section_name = Some("api".into());
+    let mut tls = make_tls(Some(vec![tenant, api]), "server");
+    for (hosts, expected) in [
+        (vec!["Shop.Tenants.Example.com", "other.org"], Some("https")),
+        (vec!["*.example.com"], Some("api")),
+        (vec!["api.example.com"], Some("api")),
+        (vec!["deep.shop.tenants.example.com"], None),
+        (vec!["*.tenants.example.com"], Some("https")),
+    ] {
+        tls.spec.hosts = hosts.into_iter().map(str::to_owned).collect();
+        let ProcessResult::Continue(parsed) = handler.parse(tls, &ctx).await else {
+            panic!("expected a parsed TLS resource");
+        };
+        tls = parsed;
+        let grants = tls.spec.resolved_listener_attachments.as_deref().unwrap_or_default();
+        assert_eq!(grants.len(), usize::from(expected.is_some()));
+        assert_eq!(grants.first().map(|g| g.attachment.listener_name.as_str()), expected);
+        assert_eq!(tls.spec.resolved_listeners.is_some(), expected.is_some());
+        handler.update_status(&mut tls, &ctx, &[]);
+        let parents = &tls.status.as_ref().unwrap().parents;
+        assert_eq!(parents.len(), 2);
+        for parent in parents {
+            let accepted = parent.conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
+            if parent.parent_ref.section_name.as_deref() == expected {
+                assert_eq!(accepted.status, "True");
+            } else {
+                assert_eq!(accepted.status, "False");
+                assert_eq!(accepted.reason, "NoMatchingListenerHostname");
+            }
+        }
     }
 }
 

@@ -21,7 +21,11 @@ Client --[TLS + SNI]--> Gateway listener
                              enforce clientAuth / minTlsVersion / ciphers
 ```
 
-要让监听器使用 EdgionTls 解析证书，需在 Gateway 的监听器选项中设置 `edgion.io/cert-provider: "edgion-tls"`。详见[在监听器上选择 EdgionTls](#在监听器上选择-edgiontls)。
+监听器的 `allowedRoutes.namespaces` 决定哪些命名空间可以跨命名空间挂载证书。可用 `parentRefs[].sectionName` 指定监听器。`hosts` 中至少一个域名必须与获准挂载的 HTTPS 或 TLS 监听器的 `hostname` 有交集。若均无交集，该父引用的状态为 `Accepted=False`，原因为 `NoMatchingListenerHostname`。
+
+每次握手的 SNI 必须同时匹配证书的 `hosts` 和所挂载的监听器。共享地址、端口和协议时，精确域名优先，其次是单级通配符，最后才是未指定域名的监听器。例如，挂载到 `*.example.com` 的 EdgionTls 可为 `shop.example.com` 提供证书，但不能覆盖另一个监听器单独声明的 `api.example.com`。
+
+如需省略标准 `certificateRefs`，详见[在监听器上选择 EdgionTls](#在监听器上选择-edgiontls)。
 
 如需自动签发和续期证书，可将 EdgionTls 与 [EdgionAcme](./acme.md) 配合使用——ACME 可自动创建和更新 EdgionTls。
 
@@ -66,7 +70,9 @@ curl -v https://example.com
 
 ### 在监听器上选择 EdgionTls
 
-EdgionTls 通过 `parentRefs` 附加，但监听器本身也需要主动开启 EdgionTls 作为证书来源。在监听器选项中设置 `edgion.io/cert-provider` 为 `edgion-tls`，Gateway 将从匹配的 EdgionTls 解析证书（及握手选项），而不使用标准的 `tls.certificateRefs`：
+要使用 EdgionTls 作为监听器的证书来源，请将 `edgion.io/cert-provider` 设置为 `EdgionTls`，注意大小写。
+
+此示例的监听器仅匹配 `example.com`。使用后文的 `api.example.com` 或 `www.example.com` 示例时，请将监听器的 `hostname` 改为 `"*.example.com"`。若还需服务根域名，请为它单独配置监听器。
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -85,7 +91,7 @@ spec:
         mode: Terminate
         # 从 EdgionTls 解析证书和握手选项。
         options:
-          edgion.io/cert-provider: "edgion-tls"
+          edgion.io/cert-provider: "EdgionTls"
         # EdgionTls 提供证书时，certificateRefs 可以为空。
         certificateRefs: []
 ```

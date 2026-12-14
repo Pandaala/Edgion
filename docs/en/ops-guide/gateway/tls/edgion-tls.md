@@ -23,7 +23,11 @@ Client --[TLS + SNI]--> Gateway listener
                              enforce clientAuth / minTlsVersion / ciphers
 ```
 
-To make a listener resolve its certificate from EdgionTls instead of the standard `tls.certificateRefs`, set the listener option `edgion.io/cert-provider: "edgion-tls"` on the Gateway. See [Selecting EdgionTls on a listener](#selecting-edgiontls-on-a-listener).
+Cross-namespace attachment follows the listener's `allowedRoutes.namespaces`. Use `parentRefs[].sectionName` to select a specific listener. At least one name in `hosts` must overlap an allowed HTTPS or TLS listener's `hostname`. If none overlap, the parent reports `Accepted=False` with `NoMatchingListenerHostname`.
+
+Each connection must match both the certificate's `hosts` and the attached listener. On a shared address, port and protocol, an exact name takes precedence over a single-label wildcard, then a listener without a hostname. For example, an EdgionTls attached to `*.example.com` can serve `shop.example.com`, but cannot override a separate listener for `api.example.com`.
+
+See [Selecting EdgionTls on a listener](#selecting-edgiontls-on-a-listener) to configure a listener without standard `certificateRefs`.
 
 For automatic certificate issuance and renewal, pair EdgionTls with [EdgionAcme](./acme.md) — ACME can create and keep an EdgionTls up to date for you.
 
@@ -68,7 +72,9 @@ curl -v https://example.com
 
 ### Selecting EdgionTls on a listener
 
-EdgionTls attaches through `parentRefs`, but the listener itself must opt in to using EdgionTls as its certificate source. Set the listener option `edgion.io/cert-provider` to `edgion-tls` so the Gateway resolves the certificate (and handshake options) from the matching EdgionTls rather than from the standard `tls.certificateRefs`:
+To use EdgionTls as the listener's certificate source, set `edgion.io/cert-provider` to the case-sensitive value `EdgionTls`.
+
+This example limits the listener to `example.com`. For the later examples using `api.example.com` or `www.example.com`, change the listener's `hostname` to `"*.example.com"`. Use a separate listener for the apex if you need both.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -87,7 +93,7 @@ spec:
         mode: Terminate
         # Resolve the certificate and handshake options from EdgionTls.
         options:
-          edgion.io/cert-provider: "edgion-tls"
+          edgion.io/cert-provider: "EdgionTls"
         # certificateRefs may be empty when EdgionTls supplies the certificate.
         certificateRefs: []
 ```

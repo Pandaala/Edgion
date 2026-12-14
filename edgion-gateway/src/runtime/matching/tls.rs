@@ -535,7 +535,10 @@ impl TlsNamespacePolicy {
 
 /// Combined matcher data atomically swapped via `ArcSwap`.
 struct TlsMatcherData {
-    eligible_listeners: HashMap<RouteListenerAttachment, TlsNamespacePolicy>,
+    eligible_listeners: HashMap<RouteListenerAttachment, (TlsNamespacePolicy, Option<Arc<str>>)>,
+    // Include eligible listeners even when they have no Gateway certificate entry.
+    // Their names still take precedence over broader EdgionTls attachments.
+    listener_names: HashMap<ListenerKey, Rfc6125HostnameMatcher<Arc<str>>>,
     /// Hostname-based matcher: listener_key -> (hostname/SNI -> entries)
     listener_map: HashMap<ListenerKey, Rfc6125HostnameMatcher<Vec<Arc<GatewayTlsEntry>>>>,
     /// Catch-all fallback: listener_key -> entries (listeners without hostname)
@@ -561,13 +564,23 @@ pub struct GatewayTlsMatcherSnapshot {
     data: Option<Arc<TlsMatcherData>>,
 }
 impl GatewayTlsMatcherSnapshot {
-    pub fn listener_is_eligible(&self, tls_namespace: &str, grant: &RouteListenerGrant) -> bool {
-        self.data
-            .as_ref()
-            .and_then(|data| data.eligible_listeners.get(&grant.attachment))
-            .is_some_and(|policy| {
-                policy.allows(&grant.attachment.gateway_namespace, tls_namespace, grant.policy_digest)
-            })
+    /// Resolve specificity once per handshake, before checking individual grants.
+    pub fn eligible_for_sni<'a>(
+        &'a self,
+        key: &'a ListenerKey,
+        sni: &str,
+    ) -> impl Fn(&str, &RouteListenerGrant) -> bool + 'a {
+        let data = self.data.as_deref();
+        let owner = data.and_then(|data| data.listener_names.get(key)?.get(sni));
+        move |tls_namespace, grant| {
+            &grant.attachment.listener_key == key
+                && data
+                    .and_then(|data| data.eligible_listeners.get(&grant.attachment))
+                    .is_some_and(|(policy, hostname)| {
+                        hostname.as_ref() == owner
+                            && policy.allows(&grant.attachment.gateway_namespace, tls_namespace, grant.policy_digest)
+                    })
+        }
     }
     pub fn match_sni(&self, key: &ListenerKey, sni: &str) -> Option<Arc<GatewayTlsEntry>> {
         let data = self.data.as_ref()?;
@@ -701,6 +714,7 @@ impl GatewayTlsMatcher {
         let mut listener_map: HashMap<ListenerKey, Rfc6125HostnameMatcher<Vec<Arc<GatewayTlsEntry>>>> = HashMap::new();
         let mut fallback_listener_map: HashMap<ListenerKey, Vec<Arc<GatewayTlsEntry>>> = HashMap::new();
         let mut eligible_listeners = HashMap::new();
+        let mut listener_names = HashMap::<ListenerKey, Rfc6125HostnameMatcher<Arc<str>>>::new();
         let mut hostname_entry_count = 0usize;
         let mut fallback_entry_count = 0usize;
         let mut listener_count = 0usize;
@@ -737,17 +751,24 @@ impl GatewayTlsMatcher {
                         &listener.name,
                     )
                 {
+                    let listener_key =
+                        ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol);
+                    let hostname = listener.hostname.as_deref().map(|name| {
+                        let pattern: Arc<str> = name.to_ascii_lowercase().into();
+                        listener_names
+                            .entry(listener_key.clone())
+                            .or_default()
+                            .insert(name, pattern.clone());
+                        pattern
+                    });
                     eligible_listeners.insert(
                         RouteListenerAttachment {
                             gateway_namespace: gateway_namespace.clone(),
                             gateway_name: gateway_name.clone(),
                             listener_name: listener.name.clone(),
-                            listener_key: ListenerKey::new(
-                                resolve_listener_addr(gateway, listener.port),
-                                &listener.protocol,
-                            ),
+                            listener_key,
                         },
-                        namespace_policy,
+                        (namespace_policy, hostname),
                     );
                 }
                 // Skip listeners without TLS config
@@ -906,6 +927,7 @@ impl GatewayTlsMatcher {
         if total_entries > 0 || !eligible_listeners.is_empty() {
             self.data.store(Some(Arc::new(TlsMatcherData {
                 eligible_listeners,
+                listener_names,
                 listener_map,
                 fallback_listener_map,
             })));

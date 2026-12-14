@@ -67,6 +67,33 @@ and single-label wildcard semantics. Other resource stores retain their represen
 
 ## Verification and re-evaluation
 
+### Ordinary EdgionTls selection on shared listeners
+
+For `res-02`, a namespace grant for one logical listener could previously
+select an EdgionTls certificate for a different hostname on the same physical
+key. Deterministic sorting of certificates did not constrain their eligibility.
+`edgion_tls_hosts_intersect` now gates both parent status and grant projection.
+One overlapping name suffices for attachment. The other names in a multi-host
+certificate do not inherit permission from that overlap.
+
+`GatewayTlsMatcherSnapshot::eligible_for_sni` resolves the winning listener
+pattern in the same snapshot as namespace authorization, including eligible
+listeners without their own Gateway certificate. Ordinary selection in
+`tls_pingora` uses that predicate inside `match_eligible_sni`, so a stale
+grant cannot outlive a change to its listener's hostname. Exact names precede
+[single-label wildcards](wildcard-depth-gateway-api-vs-rfc6125.md), which
+precede listeners without a hostname. Equal patterns retain existing collision
+ordering. The separate frontend-validation overlay still requires exact
+attachment identity. Revisit if either path changes how it selects a listener.
+
+The Controller EdgionTls and route utility suites passed 48 tests, including
+`edgion_tls_grants_and_status_follow_each_listener_hostname`. Gateway matching
+passed 35 tests including `edgion_tls_sni_is_scoped_to_the_most_specific_live_listener`,
+and 56 TLS callback and store tests passed. The six focused harness tests and
+the local `TlsLastKnownGood` dynamic scenario passed. The latter changed only
+the listener hostname and verified rejection and recovery with unchanged
+certificate material. Shared-listener specificity was verified in unit tests.
+
 ### Exact overlay selection after SAN compilation
 
 For CAND-P1-1, a former per-resource index could be lost when SAN compilation
@@ -99,13 +126,15 @@ metrics-inventory, Pingora-source-policy, Gateway no-tracing, and git diff check
 passed. Clippy has workspace warnings, including the retained Arc<Vec<...>>
 candidate representation; this is not a warning-free result. Independent review
 returned LGTM, including a second review of the dynamic fixture-serial barrier.
-Cross-process execution is pending because another workspace occupies the shared
-integration ports; its running binaries are not evidence for this implementation.
+Cross-process execution was pending in the earlier review because another
+workspace occupied the integration ports. The later run is recorded above.
 
 Re-evaluate on changes to event compression, writer ownership, hostname semantics,
 attachment bounds, precedence, or snapshot consumers.
 
 ## Resolution references
+
+- res-02 — confirmed incorrect EdgionTls hostname authorization on shared listeners.
 
 - incremental-publication-03-edgion-tls — validated performance and publication
   consistency defect; implemented and independently reviewed, dynamic execution pending.

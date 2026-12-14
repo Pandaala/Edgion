@@ -187,9 +187,11 @@ fn tls_to_tcp_builder_does_not_advertise_http_alpn() {
     assert!(
         get_global_tls_store()
             .snapshot()
-            .match_eligible_sni(&listener_key, "test.example.com", |ns, grant| {
-                gateway_snapshot.listener_is_eligible(ns, grant)
-            })
+            .match_eligible_sni(
+                &listener_key,
+                "test.example.com",
+                gateway_snapshot.eligible_for_sni(&listener_key, "test.example.com")
+            )
             .is_some(),
         "published identity must satisfy the handshake's current Gateway attachment eligibility"
     );
