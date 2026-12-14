@@ -62,26 +62,39 @@ fn resolve_artifact(ed: &mut EdgionConfigData, ctx: &HandlerContext) {
     let ConfigEntry::WasmArtifact(a) = &mut ed.spec.data else {
         return;
     };
-    let Some(fetch) = a.fetch.as_mut() else { return };
-    fetch.resolved_auth_header = None;
-    if let Some(tls) = fetch.tls.as_mut() {
-        tls.resolved_ca_certificates = None;
-        tls.resolved_client_certificate = None;
+    a.resolved_url = None;
+    if let Some(fetch) = &mut a.fetch {
+        fetch.resolved_auth_header = None;
+        if let Some(tls) = fetch.tls.as_mut() {
+            tls.resolved_ca_certificates = None;
+            tls.resolved_client_certificate = None;
+        }
     }
-    let key = fetch.auth_header_secret_ref.as_ref().map(|r| r.key.clone());
+    let ConfigEntry::WasmArtifact(a) = &ed.spec.data else {
+        return;
+    };
     let Some(fields) = edgion_resources::refs::artifact::ArtifactFields::new(ed) else {
         return;
     };
-    let auth = fields.auth().and_then(|token| {
+    let read = |token, key: &str| {
         let BoundFetchOutcome::Ok(secret) = fetch_bound_secret(ctx, &owner, token) else {
             return None;
         };
-        super::plugins::resolve_credential::read_secret_utf8(&secret.secret, &[key.as_deref()?])
-            .filter(|v| v.bytes().all(|b| (32..=126).contains(&b)))
-            .map(str::to_owned)
-    });
+        super::plugins::resolve_credential::read_secret_utf8(&secret.secret, &[key]).map(str::to_owned)
+    };
+    let url = fields
+        .url()
+        .and_then(|token| read(token, &a.url_secret_ref.as_ref()?.key));
+    let auth = fields
+        .auth()
+        .and_then(|token| read(token, &a.fetch.as_ref()?.auth_header_secret_ref.as_ref()?.key))
+        .filter(|v| v.bytes().all(|b| (32..=126).contains(&b)));
     let material = resolve_tls_tokens(ctx, &owner, fields.ca(), fields.client());
     if let ConfigEntry::WasmArtifact(a) = &mut ed.spec.data {
+        a.resolved_url = url;
+        if a.resolved_url.is_some() && a.effective_url().is_err() {
+            a.resolved_url = None;
+        }
         if let Some(fetch) = a.fetch.as_mut() {
             fetch.resolved_auth_header = auth;
             if let Some(tls) = fetch.tls.as_mut() {
@@ -296,6 +309,9 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
         let mut required_errors = Vec::new();
         let mut optional_errors = Vec::new();
         if let ConfigEntry::WasmArtifact(a) = &ed.spec.data {
+            if a.url_secret_ref.is_some() && a.resolved_url.is_none() {
+                required_errors.push("Artifact URL Secret is unavailable or invalid".into());
+            }
             if let Some(fetch) = &a.fetch {
                 if fetch.auth_header_secret_ref.is_some() && fetch.resolved_auth_header.is_none() {
                     required_errors.push("Artifact authorization Secret is unavailable".into());

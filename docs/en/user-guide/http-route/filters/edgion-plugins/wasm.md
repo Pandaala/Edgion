@@ -242,6 +242,16 @@ spec:
         failOpen: false
 ```
 
+**Private downloads.** Source GET and LIST expose the literal `url` to every reader of EdgionConfigData. For signed downloads replace the entire `url` line above with this reference and keep `sha256` beside it.
+
+```yaml
+      urlSecretRef:
+        name: wasm-download
+        key: url
+```
+
+Store the complete HTTPS URL in that Secret key without a trailing newline. Set exactly one of `url` and `urlSecretRef`. The Secret defaults to the artifact namespace. A foreign Secret requires a ReferenceGrant for the owning EdgionConfigData. Restrict Secret writers because they can change the destination of fetch credentials. Rotate before expiry. Missing, denied or malformed values prevent loading. When migrating, remove old URLs from last-applied annotations and rotate exposed signatures. For header authentication use `fetch.authHeaderSecretRef`.
+
 Replace the example SHA-256 with the 64 hex digits for your file. This example assumes `auth-v1` exists. Use an absolute HTTP(S) URL without userinfo or a fragment. Authorization and TLS settings require HTTPS. The artifact's `fetch` accepts the same fields as `source.fetch`. Its Secret and CA references resolve relative to the artifact. Restrict write access to these resources as you would access to executable code. Prefer namespace visibility and a named ReferenceGrant for foreign consumers. Cluster visibility permits every namespace to use the module. Omit `spec.active`.
 
 1. Create the new version under a distinct name. Each Gateway prewarms it even with no consumers. Check for `Ready` on each serving Gateway through the bearer-authenticated `GET /api/v1/wasm/status?kind=artifact&namespace=apps&name=auth-v2`.

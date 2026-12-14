@@ -488,6 +488,7 @@ pub(super) enum FieldSlot {
     BackendCredential {
         index: usize,
     },
+    ArtifactUrl,
     ArtifactAuth,
     ArtifactCa(usize),
     ArtifactClient,
@@ -582,6 +583,7 @@ impl FieldSlot {
             | Self::Condition { .. }
             | Self::PluginTemplate { .. }
             | Self::LinkSysTemplate { .. }
+            | Self::ArtifactUrl
             | Self::ArtifactAuth
             | Self::ArtifactCa(_)
             | Self::ArtifactClient

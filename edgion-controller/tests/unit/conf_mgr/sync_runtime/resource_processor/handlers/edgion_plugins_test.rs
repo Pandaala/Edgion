@@ -8744,6 +8744,81 @@ async fn oidc_secret_status_checks_only_used_secrets() {
 }
 
 #[tokio::test]
+async fn wasm_artifact_url_secret_rebinds_without_fetch_and_clears_imported_material() {
+    use serde_json::json;
+    let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
+    let handler = super::super::edgion_config_data::EdgionConfigDataHandler::default();
+    let mut resource: edgion_resources::EdgionConfigData = serde_json::from_value(json!({
+        "metadata":{"namespace":"repo","name":"module"},
+        "spec":{"data":{"type":"WasmArtifact","config":{"urlSecretRef":{"name":"link","key":"signed"},
+            "sha256":"a".repeat(64),"resolvedUrl":"https://forged.invalid"}}}
+    }))
+    .unwrap();
+    for value in [
+        None,
+        Some("https://host/first"),
+        Some("https://host/second"),
+        Some("http://host/invalid"),
+        None,
+    ] {
+        runtime.secret_store.replace_all(
+            value
+                .map(|v| HashMap::from([("repo/link".into(), build_secret("repo", "link", "signed", v))]))
+                .unwrap_or_default(),
+        );
+        let ProcessResult::Continue(cooked) = handler.parse(resource, &ctx).await else {
+            panic!()
+        };
+        let ConfigEntry::WasmArtifact(a) = &cooked.spec.data else {
+            panic!()
+        };
+        assert_eq!(a.resolved_url.as_deref(), value.filter(|s| s.starts_with("https:")));
+        assert_eq!(
+            runtime
+                .secret_ref_manager
+                .get_dependencies("EdgionConfigData/repo/module"),
+            ["repo/link"]
+        );
+        resource = cooked;
+    }
+}
+
+#[tokio::test]
+async fn wasm_artifact_url_requires_a_grant_from_the_config_data_owner() {
+    use serde_json::json;
+    let (ctx, runtime) = make_ctx_with_secrets(HashMap::from([(
+        "repo/link".into(),
+        build_secret("repo", "link", "url", "https://host/module"),
+    )]));
+    let handler = super::super::edgion_config_data::EdgionConfigDataHandler::default();
+    let mut resource: EdgionConfigData = serde_json::from_value(json!({
+        "metadata":{"namespace":"apps","name":"module"},
+        "spec":{"data":{"type":"WasmArtifact","config":{"urlSecretRef":{"namespace":"repo","name":"link","key":"url"},
+            "sha256":"a".repeat(64)}}}
+    }))
+    .unwrap();
+    for from in ["EdgionPlugins", "EdgionConfigData", "EdgionPlugins"] {
+        let grant = serde_json::from_value(json!({"metadata":{"name":"allow","namespace":"repo"},
+            "spec":{"from":[{"group":"edgion.io","kind":from,"namespace":"apps"}],"to":[{"group":"","kind":"Secret","name":"link"}]}})).unwrap();
+        runtime.ref_grant_store.upsert("repo/allow".into(), Arc::new(grant));
+        let ProcessResult::Continue(cooked) = handler.parse(resource, &ctx).await else {
+            panic!()
+        };
+        let ConfigEntry::WasmArtifact(a) = &cooked.spec.data else {
+            panic!()
+        };
+        assert_eq!(a.resolved_url.is_some(), from == "EdgionConfigData");
+        assert_eq!(
+            runtime
+                .cross_ns_ref_mgr
+                .get_dependencies("EdgionConfigData/apps/module"),
+            ["repo"]
+        );
+        resource = cooked;
+    }
+}
+
+#[tokio::test]
 async fn wasm_artifact_credentials_and_read_proof_have_distinct_owners() {
     use edgion_resources::{resources::edgion_plugins::ip_reference_set::IpReadScope, EdgionConfigData};
     use serde_json::json;

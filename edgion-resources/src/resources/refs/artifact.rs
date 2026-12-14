@@ -8,6 +8,7 @@ use crate::resources::{
 use k8s_openapi::api::core::v1::Secret;
 pub struct ArtifactFields<'a> {
     owner: OwnerSnapshot,
+    url: Option<PreparedSlot>,
     auth: Option<PreparedSlot>,
     ca: Vec<PreparedSlot>,
     client: Option<PreparedSlot>,
@@ -19,6 +20,14 @@ impl<'a> ArtifactFields<'a> {
             return None;
         };
         let owner = OwnerSnapshot::namespaced("edgion.io", "EdgionConfigData", &resource.metadata);
+        let url = a.url_secret_ref.as_ref().map(|v| {
+            PreparedSlot::new(
+                &owner,
+                FieldWire::Secret(v.secret.clone()),
+                FieldContract::CustomSecret,
+                FieldSlot::ArtifactUrl,
+            )
+        });
         let fetch = a.fetch.as_ref();
         let tls = fetch.and_then(|f| f.tls.as_ref()).filter(|t| t.enabled);
         let auth = fetch.and_then(|f| f.auth_header_secret_ref.as_ref()).map(|v| {
@@ -53,11 +62,15 @@ impl<'a> ArtifactFields<'a> {
         });
         Some(Self {
             owner,
+            url,
             auth,
             ca,
             client,
             tls,
         })
+    }
+    pub fn url(&self) -> Option<ReferenceToken<'_>> {
+        self.url.as_ref().map(|v| v.token(TopologyLoan::Artifact(&self.owner)))
     }
     pub fn auth(&self) -> Option<ReferenceToken<'_>> {
         self.auth.as_ref().map(|v| v.token(TopologyLoan::Artifact(&self.owner)))
@@ -71,7 +84,7 @@ impl<'a> ArtifactFields<'a> {
             .map(|v| v.token(TopologyLoan::Artifact(&self.owner)))
     }
     pub fn tokens(&self) -> impl Iterator<Item = ReferenceToken<'_>> {
-        self.ca().chain(self.client()).chain(self.auth())
+        self.ca().chain(self.client()).chain(self.auth()).chain(self.url())
     }
     pub(super) fn validate_source(&self) -> Result<(), ReferenceError> {
         self.owner.source().map(|_| ())

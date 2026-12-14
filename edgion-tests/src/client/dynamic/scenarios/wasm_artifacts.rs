@@ -118,6 +118,59 @@ async fn traffic(ctx: &ScenarioCtx, path: &str, status: u16, marker: Option<&str
     Ok(response)
 }
 
+// Change only the Secret, then withdraw it while the descriptor still exists.
+async fn private_url(ctx: &ScenarioCtx, ip: std::net::IpAddr) -> Result<()> {
+    use base64::Engine as _;
+    const SECRET: &str = "wasm-download";
+    let cert = rcgen::generate_simple_self_signed(vec![ip.to_string()])?;
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+        cert.cert.pem().into_bytes(),
+        cert.signing_key.serialize_pem().into_bytes(),
+    )
+    .await?;
+    let listener = tokio::net::TcpListener::bind((ip, 0)).await?;
+    let addr = listener.local_addr()?;
+    let server = axum_server::from_tcp_rustls(listener.into_std()?, tls)?;
+    let routes = Router::new().route(
+        "/signed-path/module",
+        get(|uri: axum::http::Uri| async move {
+            if uri.query() == Some("sig=second") {
+                GUEST
+            } else {
+                b"wrong digest" as &[u8]
+            }
+        }),
+    );
+    let task = tokio::spawn(server.serve(routes.into_make_service()));
+    let result = async {
+        let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
+        apply(
+            ctx,
+            "EdgionConfigData",
+            A,
+            json!({"data":{"type":"WasmArtifact","config":{
+                "urlSecretRef":{"name":SECRET,"key":"url"},"sha256":format!("{:x}",Sha256::digest(GUEST)),
+                "fetch":{"tls":{"enabled":true,"verify":false}}
+            }}}),
+        )
+        .await?;
+        wait(ctx, A, |v| v["state"] == "Invalid").await?;
+        for (sig, expected) in [("first", "DigestMismatch"), ("second", "Ready")] {
+            let url = format!("https://{addr}/signed-path/module?sig={sig}");
+            let secret = json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":SECRET,"namespace":NS},
+                "data":{"url":base64::engine::general_purpose::STANDARD.encode(url)}});
+            crate::dynamic::apply::apply_yaml_documents(&client, &ctx.scenario_dir(), &yaml_serde::to_string(&secret)?)
+                .await?;
+            wait(ctx, A, |v| v["state"] == expected).await?;
+        }
+        client.delete("Secret", Some(NS), SECRET).await?.error_for_status()?;
+        wait(ctx, A, |v| v["state"] == "Invalid").await
+    }
+    .await;
+    task.abort();
+    result
+}
+
 pub(super) async fn rollout(ctx: &ScenarioCtx) -> Result<()> {
     let mut second = GUEST.to_vec();
     let marker = second.windows(3).position(|s| s == b"yes").context("fixture marker")?;
@@ -190,6 +243,7 @@ pub(super) async fn rollout(ctx: &ScenarioCtx) -> Result<()> {
             matches!(rejected.status().as_u16(), 401 | 403),
             "status auth is missing"
         );
+        private_url(ctx, addr.ip()).await?;
         let mut pending = descriptor("pending", "a".repeat(64));
         pending["data"]["config"]["fetch"]["timeoutMs"] = json!(60000);
         apply(ctx, "EdgionConfigData", A, pending).await?;

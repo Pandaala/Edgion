@@ -200,7 +200,9 @@ impl<'de> Deserialize<'de> for EdgionConfigDataSpec {
                 // Keep the known type and discard every untrusted value. Empty
                 // required fields remain invalid across a conf-sync round trip.
                 data: ConfigEntry::WasmArtifact(Box::new(WasmArtifact {
-                    url: String::new(),
+                    url: None,
+                    url_secret_ref: None,
+                    resolved_url: None,
                     sha256: String::new(),
                     fetch: None,
                 })),
@@ -378,7 +380,7 @@ impl EdgionConfigData {
                 if self.spec.active.is_some() {
                     errors.push("WasmArtifact does not accept active".into())
                 }
-                if let Err(e) = a.source() {
+                if let Err(e) = a.validate_descriptor() {
                     errors.push(e)
                 }
                 if let Some(fields) = crate::refs::artifact::ArtifactFields::new(self) {

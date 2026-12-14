@@ -2,6 +2,17 @@ use crate::conf_mgr::ConfWriterError;
 use axum::http::{header::IF_MATCH, HeaderMap, StatusCode};
 use edgion_resources::ResourceKind;
 
+/// Source writes cannot supply material owned by the Controller.
+pub(super) fn artifact_source_errors(data: &edgion_resources::EdgionConfigData) -> Vec<String> {
+    let edgion_resources::ConfigEntry::WasmArtifact(artifact) = &data.spec.data else {
+        return Vec::new();
+    };
+    if artifact.resolved_url.is_some() {
+        return vec!["resolvedUrl is reserved for the Controller".into()];
+    }
+    data.validate_pre_parse()
+}
+
 pub(super) fn source_get_response(
     value: Option<serde_json::Value>,
 ) -> axum::response::Result<super::bounded_json::BoundedJson<serde_json::Value>> {

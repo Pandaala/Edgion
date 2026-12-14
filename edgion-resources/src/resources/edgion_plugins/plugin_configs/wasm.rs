@@ -20,13 +20,65 @@ pub struct ArtifactProof {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WasmArtifact {
-    #[serde(serialize_with = "crate::redact::redact_required::serialize")]
-    pub url: String,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::redact::redact_opt::serialize"
+    )]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url_secret_ref: Option<WasmUrlSecretRef>,
+    /// Only the selected key is transported over trusted conf_sync.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::redact::redact_opt::serialize"
+    )]
+    #[schemars(skip)]
+    pub resolved_url: Option<String>,
     pub sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fetch: Option<WasmFetchSpec>,
 }
 crate::redact::impl_redacted_debug!(WasmArtifact);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WasmUrlSecretRef {
+    #[serde(flatten)]
+    pub secret: SecretObjectReference,
+    pub key: String,
+}
+
+fn validate_fetch_bounds(fetch: &WasmFetchSpec) -> Result<(), String> {
+    if fetch.timeout_ms == 0 || fetch.timeout_ms > 60_000 {
+        return Err(format!(
+            "source.fetch.timeoutMs must be in 1..=60000, got {}",
+            fetch.timeout_ms
+        ));
+    }
+    if let Some(retry) = &fetch.retry {
+        if retry.attempts == 0 || retry.attempts > 10 {
+            return Err(format!(
+                "source.fetch.retry.attempts must be in 1..=10, got {}",
+                retry.attempts
+            ));
+        }
+        if retry.backoff_ms > 30_000 {
+            return Err(format!(
+                "source.fetch.retry.backoffMs must be <= 30000, got {}",
+                retry.backoff_ms
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_digest(sum: &str) -> Result<(), String> {
+    if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("sha256 must be 64 hex characters".to_string());
+    }
+    Ok(())
+}
 
 impl WasmArtifact {
     // Flattened Secret references and preserved nested CRD bodies otherwise
@@ -39,6 +91,12 @@ impl WasmArtifact {
         }
         const OBJECT: &[&str] = &["group", "kind", "namespace", "name"];
         if !only(spec, &["enable", "visibility", "data", "currentStatus"]) || !only(&spec["data"], &["type", "config"])
+        {
+            return false;
+        }
+        if spec
+            .pointer("/data/config/urlSecretRef")
+            .is_some_and(|r| !only(r, &["group", "kind", "namespace", "name", "key"]))
         {
             return false;
         }
@@ -77,47 +135,67 @@ impl WasmArtifact {
         }
         true
     }
-    pub fn source(&self) -> Result<WasmSourceSpec, String> {
+    /// Check authored settings even while the Secret is pending.
+    pub(crate) fn validate_descriptor(&self) -> Result<Option<url::Url>, String> {
+        validate_digest(&self.sha256)?;
+        if let Some(fetch) = &self.fetch {
+            validate_fetch_bounds(fetch)?;
+            if fetch
+                .auth_header_secret_ref
+                .as_ref()
+                .is_some_and(|r| r.key.is_empty() || r.key.trim() != r.key)
+            {
+                return Err("invalid WasmArtifact authorization key".into());
+            }
+        }
+        match (&self.url, &self.url_secret_ref) {
+            (Some(url), None) => self.parse_url(url).map(Some),
+            (None, Some(r)) if !r.key.is_empty() && r.key.trim() == r.key => Ok(None),
+            _ => Err("WasmArtifact requires exactly one url or urlSecretRef with a key".into()),
+        }
+    }
+
+    fn parse_url(&self, raw: &str) -> Result<url::Url, String> {
+        let private = self.url_secret_ref.is_some()
+            || self
+                .fetch
+                .as_ref()
+                .is_some_and(|f| f.auth_header_secret_ref.is_some() || f.tls.is_some());
         let invalid = || "invalid WasmArtifact URL or fetch policy".to_string();
-        let url = url::Url::parse(&self.url).map_err(|_| invalid())?;
+        let url = url::Url::parse(raw).map_err(|_| invalid())?;
         if !matches!(url.scheme(), "http" | "https")
+            || (private && url.scheme() != "https")
             || !url.has_host()
             || !url.username().is_empty()
             || url.password().is_some()
             || url.fragment().is_some()
-            || self.url.split_once("://").is_none_or(|(_, rest)| {
+            || raw.split_once("://").is_none_or(|(_, rest)| {
                 rest.split(['/', '?', '\\'])
                     .next()
                     .is_none_or(|a| a.is_empty() || a.contains('@'))
             })
-            || self.url.trim() != self.url
-            || self.url.chars().any(char::is_control)
+            || raw.trim() != raw
+            || raw.chars().any(char::is_control)
         {
             return Err(invalid());
         }
-        if let Some(fetch) = &self.fetch {
-            if (fetch.auth_header_secret_ref.is_some() || fetch.tls.is_some()) && url.scheme() != "https" {
-                return Err(invalid());
-            }
-            if fetch
-                .auth_header_secret_ref
-                .as_ref()
-                .is_some_and(|a| a.key.trim().is_empty() || a.key.trim() != a.key)
-            {
-                return Err(invalid());
-            }
+        Ok(url)
+    }
+
+    /// Resolution is mandatory at consumption time, including after revocation.
+    pub fn effective_url(&self) -> Result<url::Url, String> {
+        if let Some(url) = self.validate_descriptor()? {
+            return Ok(url);
         }
-        let cfg = WasmConfig {
-            source: WasmSourceSpec {
-                url: Some(url.into()),
-                fetch: self.fetch.clone(),
-                ..Default::default()
-            },
-            sha256: Some(self.sha256.to_ascii_lowercase()),
+        self.parse_url(self.resolved_url.as_deref().ok_or("WasmArtifact URL unavailable")?)
+    }
+
+    pub fn source(&self) -> Result<WasmSourceSpec, String> {
+        Ok(WasmSourceSpec {
+            url: Some(self.effective_url()?.into()),
+            fetch: self.fetch.clone(),
             ..Default::default()
-        };
-        cfg.validate()?;
-        Ok(cfg.source)
+        })
     }
 }
 fn empty_source(s: &WasmSourceSpec) -> bool {
@@ -146,7 +224,7 @@ fn artifact_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Ed
         .map(Some)
 }
 
-crate::redact::impl_redacted_debug!(WasmFetchSpec);
+crate::redact::impl_redacted_debug!(WasmFetchSpec, WasmSourceSpec);
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -156,7 +234,7 @@ use crate::resources::common::{SecretObjectReference, TlsConfig};
 const MAX_SOURCE_METRICS_LABEL_BYTES: usize = 96;
 
 /// Where the Wasm bytecode comes from. Exactly one field must be set.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WasmSourceSpec {
     /// Local filesystem path to a `.wasm` file (resolved against the gateway
@@ -770,34 +848,13 @@ impl WasmConfig {
             if self.source.url.is_none() {
                 return Err("source.fetch is only valid together with source.url".to_string());
             }
-            if fetch.timeout_ms == 0 || fetch.timeout_ms > 60_000 {
-                return Err(format!(
-                    "source.fetch.timeoutMs must be in 1..=60000, got {}",
-                    fetch.timeout_ms
-                ));
-            }
-            if let Some(retry) = &fetch.retry {
-                if retry.attempts == 0 || retry.attempts > 10 {
-                    return Err(format!(
-                        "source.fetch.retry.attempts must be in 1..=10, got {}",
-                        retry.attempts
-                    ));
-                }
-                if retry.backoff_ms > 30_000 {
-                    return Err(format!(
-                        "source.fetch.retry.backoffMs must be <= 30000, got {}",
-                        retry.backoff_ms
-                    ));
-                }
-            }
+            validate_fetch_bounds(fetch)?;
         }
         if let Some(oci) = &self.source.oci {
             OciImageRef::parse(&oci.image).map_err(|e| format!("source.oci.image: {e}"))?;
         }
         if let Some(sum) = &self.sha256 {
-            if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("sha256 must be 64 hex characters".to_string());
-            }
+            validate_digest(sum)?;
         }
         if let Some(inline) = &self.source.inline {
             use base64::Engine as _;

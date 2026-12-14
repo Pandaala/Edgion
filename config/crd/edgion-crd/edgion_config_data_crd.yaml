@@ -46,7 +46,7 @@ spec:
                       type: object
                       description: |
                         Variant-specific configuration. Shape depends on `type`:
-                          - WasmArtifact: { url, sha256, fetch? } for executable HTTP Wasm code. Restrict write access and omit active.
+                          - WasmArtifact: { url or urlSecretRef, sha256, fetch? } for executable HTTP Wasm code. Restrict write access and omit active.
                           - KeyList: { matchMode?: "exact"|"regex", items: [{ name, description?, items: [{ key, code?, priority?, id?, behavior? }] }] }
                           - IpList: { items: [{ name, description?, cidrs: string[] }] }   (grouped CIDRs / bare IPs, v4/v6)
                           - RequestAccessUrlAllowList: { items: [{ name, hosts?, paths, conditions? }] }; data-only URL allow candidates bound and expanded by the referring RequestAccessPolicy. conditions uses the shared ConditionSet grammar; IP leaves accept ipRefs only, with addresses owned by IpList items[].cidrs

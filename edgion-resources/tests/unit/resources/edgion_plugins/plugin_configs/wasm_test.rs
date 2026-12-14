@@ -605,6 +605,33 @@ fn wasm_artifact_invalidity_and_redaction_survive_transport() {
         .unwrap()
     };
     let sha = "A".repeat(64);
+    let reference = json!({"name":"download","key":"url"});
+    let mut config = json!({"urlSecretRef":reference,"sha256":sha});
+    let pending = resource(config.clone());
+    assert!(pending.validate_pre_parse().is_empty());
+    let crate::ConfigEntry::WasmArtifact(a) = &pending.spec.data else {
+        panic!()
+    };
+    assert!(a.source().is_err());
+    config["resolvedUrl"] = json!("https://host/private?signature=hidden");
+    let resolved = resource(config);
+    let wire = serde_json::to_value(&resolved).unwrap();
+    assert!(wire.to_string().contains("signature=hidden"));
+    let synced: crate::EdgionConfigData = serde_json::from_value(wire).unwrap();
+    let crate::ConfigEntry::WasmArtifact(a) = &synced.spec.data else {
+        panic!()
+    };
+    assert_eq!(
+        a.source().unwrap().url.as_deref(),
+        Some("https://host/private?signature=hidden")
+    );
+    assert!(!format!("{synced:?}").contains("hidden"));
+    {
+        let _guard = crate::redact::AdminRedactGuard::new();
+        let admin = serde_json::to_string(&synced).unwrap();
+        assert!(admin.contains("urlSecretRef"));
+        assert!(!admin.contains("private"));
+    }
     let valid = resource(json!({"url":"HTTPS://host/private?signature=hidden","sha256":sha,
         "fetch":{"authHeaderSecretRef":{"name":"token"},"resolvedAuthHeader":"Bearer sensitive"}}));
     assert_eq!(valid.validate_pre_parse(), Vec::<String>::new());
@@ -618,6 +645,13 @@ fn wasm_artifact_invalidity_and_redaction_survive_transport() {
     for config in [
         json!({}),
         json!({"url":"http://host","sha256":"not-a-digest"}),
+        json!({"urlSecretRef":reference,"url":"https://host","sha256":sha}),
+        json!({"urlSecretRef":reference,"sha256":"invalid"}),
+        json!({"urlSecretRef":reference,"sha256":sha,"fetch":{"timeoutMs":0}}),
+        json!({"urlSecretRef":{"name":"download"},"sha256":sha}),
+        json!({"urlSecretRef":{"name":"download","key":" "},"sha256":sha}),
+        json!({"urlSecretRef":{"name":"download","key":"url","extra":true},"sha256":sha}),
+        json!({"urlSecretRef":{"name":"download","kind":"ConfigMap","key":"url"},"sha256":sha}),
         json!({"url":"http://host","sha256":sha,"unknown":true}),
         json!({"url":"http://host","sha256":sha,"fetch":{"authHeaderSecretRef":{"name":"auth"}}}),
         json!({"url":"http://host","sha256":sha,"fetch":{"tls":{"enabled":true}}}),

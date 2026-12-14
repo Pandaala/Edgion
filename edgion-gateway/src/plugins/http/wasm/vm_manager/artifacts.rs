@@ -110,7 +110,11 @@ impl Slot {
     ) -> Option<Arc<Self>> {
         let mut hash = FingerprintHasher::new();
         hash.opt_str(raw.metadata.uid.as_deref());
-        hash.bytes(a.url.as_bytes());
+        // A rotation can change only the signed query. Never reuse a ready
+        // slot after the bound URL is withdrawn or fails validation.
+        // A public-to-private migration also changes the compiled metric label.
+        hash.u64(u64::from(a.url_secret_ref.is_some()));
+        hash.bytes(a.effective_url().ok()?.as_str().as_bytes());
         hash.bytes(a.sha256.to_ascii_lowercase().as_bytes());
         let mut fetch = a.fetch.clone();
         let tls = fetch.as_mut().and_then(|f| f.tls.take());
@@ -215,7 +219,11 @@ async fn prepare(raw: &EdgionConfigData, defaults: &GlobalOutboundTlsSnapshot) -
         .clone()
         .map_err(|_| (State::CompileFailed, false))?;
     let digest = a.sha256.clone();
-    let label = source.metrics_label();
+    let label = if a.url_secret_ref.is_some() {
+        "url:secret".to_owned()
+    } else {
+        source.metrics_label()
+    };
     admission::prepare_blocking(&prep, move || {
         let (module, report, duration) = compile_bytes(&engine, &bytes, Some(digest))?;
         record_wasm_compile_duration(&label, duration.as_secs_f64() * 1000.0);

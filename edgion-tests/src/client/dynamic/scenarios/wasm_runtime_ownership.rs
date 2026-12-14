@@ -117,7 +117,7 @@ async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
     for (kind, names) in [
         ("HTTPRoute", &["wasm-runtime-a", "wasm-runtime-b"][..]),
         ("EdgionPlugins", &["wasm-runtime-a", "wasm-runtime-b"][..]),
-        ("Secret", &["wasm-runtime-a"][..]),
+        ("Secret", &["wasm-runtime-a", "wasm-download"][..]),
         ("EdgionConfigData", &["wasm-artifact-a", "wasm-artifact-b"][..]),
     ] {
         for &name in names {

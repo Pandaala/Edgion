@@ -169,11 +169,7 @@ pub async fn validate_kind(
     let validation_errors: Vec<String> = match kind {
         ResourceKind::EdgionConfigData => {
             let data: EdgionConfigData = parse_resource_and_update_version(&content, false)?;
-            if matches!(data.spec.data, edgion_resources::ConfigEntry::WasmArtifact(_)) {
-                data.validate_pre_parse()
-            } else {
-                Vec::new()
-            }
+            super::common::artifact_source_errors(&data)
         }
         ResourceKind::LinkSys => {
             let linksys: LinkSys = parse_resource_and_update_version(&content, false)?;

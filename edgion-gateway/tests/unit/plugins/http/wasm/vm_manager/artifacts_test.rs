@@ -13,6 +13,41 @@ fn artifact(name: &str) -> EdgionConfigData {
 }
 
 #[test]
+fn wasm_artifact_secret_url_rotation_and_withdrawal() {
+    let make = |url: Option<&str>| -> EdgionConfigData {
+        serde_json::from_value(json!({"metadata":{"name":"private","namespace":"apps","uid":"one"},
+        "spec":{"data":{"type":"WasmArtifact","config":{"urlSecretRef":{"name":"signed","key":"url"},
+            "resolvedUrl":url,"sha256":"a".repeat(64)}}}}))
+        .unwrap()
+    };
+    let first = make(Some("https://host/module?signature=1"));
+    let slot = Slot::reconcile(&first, None).unwrap();
+    assert!(Arc::ptr_eq(&slot, &Slot::reconcile(&first, Some(&slot)).unwrap()));
+    let mut public = first.clone();
+    let ConfigEntry::WasmArtifact(a) = &mut public.spec.data else {
+        panic!()
+    };
+    a.url = a.resolved_url.take();
+    a.url_secret_ref = None;
+    let public_slot = Slot::reconcile(&public, Some(&slot)).unwrap();
+    assert!(!Arc::ptr_eq(&slot, &public_slot));
+    assert!(!Arc::ptr_eq(
+        &public_slot,
+        &Slot::reconcile(&first, Some(&public_slot)).unwrap()
+    ));
+    let next = make(Some("https://host/module?signature=2"));
+    assert!(!Arc::ptr_eq(&slot, &Slot::reconcile(&next, Some(&slot)).unwrap()));
+    for url in [
+        None,
+        Some("http://host/module"),
+        Some("https://user@host/module"),
+        Some("https://host/module#fragment"),
+    ] {
+        assert!(Slot::reconcile(&make(url), Some(&slot)).is_none());
+    }
+}
+
+#[test]
 fn relist_visibility_add_replacement_and_withdrawal() {
     let store = EdgionConfigDataStore::new();
     let mut raw = artifact("a");
@@ -171,7 +206,7 @@ fn tls_inheritance_follows_the_effective_client_selection() {
         (Some(json!({"enabled":true,"verify":true})), true),
     ] {
         let mut a = a.clone();
-        a.url = "https://example.invalid/guest".into();
+        a.url = Some("https://example.invalid/guest".into());
         a.fetch = Some(WasmFetchSpec {
             timeout_ms: 1000,
             tls: tls.map(|v| serde_json::from_value(v).unwrap()),

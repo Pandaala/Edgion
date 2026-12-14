@@ -8,6 +8,19 @@ knowledge_type: regression-guards
 
 ## Conclusion and scope
 
+For an EdgionConfigData WasmArtifact, the Controller source API returns the
+authored document. Typed redaction cannot mask a signature in that document
+or a last-applied annotation. Keep public addresses in `url`. Use the mutually
+exclusive `urlSecretRef` for private HTTPS URLs. The Controller binds the
+selected key with ArtifactFields under the artifact owner and clears imported
+material before resolution. Only trusted conf_sync carries the internal
+`resolvedUrl` field. Follow the [schema and transport rules](../../../01-architecture/05-resources/00-schema-transport-contract.md).
+The Gateway validates the result, fingerprints the effective URL for rotation,
+and uses a fixed `url:secret` metric label to hide even the Secret's origin.
+Withdrawal must invalidate a previously ready slot. Recheck source GET, both
+LIST scopes, PUT, stored annotations and cache serialization whenever these
+boundaries change. Existing inline secrets require migration and rotation.
+
 `WasmSourceSpec::metrics_label()` is the canonical observability identity for a
 Wasm URL source. It emits `url:<canonical-origin>#<path-sha8>`, capped at 96
 bytes. Userinfo, clear-text path, query, and fragment are absent. The digest is
@@ -65,6 +78,14 @@ Re-evaluate if the source-label format changes, another error/log consumes
 canonical label or error boundary.
 
 ## Resolution references
+
+- `01-admin-url` — private WasmArtifact URLs use Secret references. The
+  `wasm_artifact` tests cover source editing, transport redaction, binding
+  and slot withdrawal. The WasmRuntimeOwnership scenario exercises HTTPS
+  rotation with an unchanged ConfigData document. On 2026-12-14 the Wasm
+  library filter passed 24 Controller, 313 Gateway and 51 Resources tests.
+  The FS scenario passed missing Secret, digest mismatch, successful signed
+  query rotation and withdrawal. Kubernetes was not exercised.
 
 - `wasm-source-url-label-and-error-redaction` — task created 2026-09-07;
   confirmed and fixed 2026-09-13 from
