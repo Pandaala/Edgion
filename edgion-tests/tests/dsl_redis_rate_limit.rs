@@ -242,6 +242,9 @@ impl PluginSession for ResultSession {
     fn ctx(&self) -> &EdgionHttpContext {
         panic!("unexpected session operation")
     }
+    fn protect_failed_certificate_header(&mut self, _name: &str) {
+        panic!("unexpected session operation")
+    }
     fn record_error(&mut self, _status: EdgionErrorCode) {
         panic!("unexpected session operation")
     }

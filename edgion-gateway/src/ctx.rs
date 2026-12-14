@@ -2496,6 +2496,15 @@ impl EdgionHttpContext {
         if values.next().is_some() || value.is_some_and(|v| !v.is_sensitive()) {
             return false;
         }
+        self.pin_certificate_header(name, value)
+    }
+
+    pub(crate) fn protect_failed_certificate_header(&mut self, name: http::HeaderName) {
+        // A conflict already protects this name. The request is being denied.
+        let _ = self.pin_certificate_header(name, None);
+    }
+
+    fn pin_certificate_header(&mut self, name: http::HeaderName, value: Option<&http::HeaderValue>) -> bool {
         let seals = &mut self.ensure_plugin_aux().certificate_headers;
         if let Some((_, previous)) = seals.iter().find(|(target, _)| target == name) {
             return previous.as_ref() == value;

@@ -6,7 +6,7 @@ use pingora_core::upstreams::peer::{HttpPeer, Peer};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
-fn context() -> EdgionHttpContext {
+pub(crate) fn context() -> EdgionHttpContext {
     context_with_timeout("30s")
 }
 fn context_with_timeout(timeout: &str) -> EdgionHttpContext {

@@ -254,9 +254,7 @@ pub(crate) fn route_annotations(ctx: &EdgionHttpContext) -> Option<&BTreeMap<Str
         .and_then(|u| u.matched_info.annotations_meta.as_deref())
 }
 
-/// Read one field's value from its source. `None` means "the source had no
-/// value" — the field is then absent from `ext`, which is distinct from a
-/// whitelist miss (present, masked).
+/// A missing or excluded source leaves any earlier tier's value intact.
 fn resolve_field<'a>(
     field: &AccessLogExternField,
     session: &'a Session,
@@ -266,11 +264,10 @@ fn resolve_field<'a>(
     // and `GrpcMatchInfo` (gRPC) are distinct types with identical fields, so
     // each side is picked explicitly. Absent on a 404, where neither unit exists.
     match field.from {
-        // Repeated headers: `HeaderMap::get` returns the FIRST value. Caveat to
-        // document, not to defend against: if the upstream is last-wins, an
-        // attacker can make the log record a value the backend did not act on.
-        // The access log records what the gateway saw at entry, not what the
-        // backend processed. Non-UTF-8 values yield None (field absent).
+        // Request headers reflect plugin writes. Exclude sealed certificate
+        // names before lookup since even a masked value survives wrap and off.
+        LogExtSource::Header if ctx.certificate_header_owned(&field.name) => None,
+        // HeaderMap::get selects the first value even for a last-wins backend.
         LogExtSource::Header => session
             .req_header()
             .headers

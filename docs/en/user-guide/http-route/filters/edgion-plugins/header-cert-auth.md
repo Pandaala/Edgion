@@ -168,7 +168,9 @@ Header removal or write failures (a configuration problem such as a header name 
 cannot write) are rejected like an authentication failure — the configured `errorStatus`
 after `authFailureDelayMs` — without forwarding, even with `allowAnonymous: true`. The access
 log records `certificate header mutation failed` and the diagnostic
-`AuthHeaderMutationRejected`. Authentication failures still use the configured rejection or
+`AuthHeaderMutationRejected`. Even if cleanup leaves the certificate header in
+the request, `accessLogExtern` skips direct collection of that header in every
+masking mode. Authentication failures still use the configured rejection or
 anonymous policy. Disabled or condition-skipped plugins do not perform cleanup, and inactive
 output names and unrelated headers are not reserved.
 

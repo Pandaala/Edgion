@@ -334,3 +334,6 @@ pub(crate) fn validate_attempt(request: &RequestHeader, ctx: &EdgionHttpContext)
 #[cfg(test)]
 #[path = "../../../../tests/unit/plugins/http/grpc_json_transcoder/transport_test.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::context as test_transcoding_context;

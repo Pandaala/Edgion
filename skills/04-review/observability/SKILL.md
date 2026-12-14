@@ -36,6 +36,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Exclude certificate headers from direct access log collection](regression-guards/certificate-header-log-projection.md)
+
 - [Outbound presence warnings belong to the calling plugin](regression-guards/outbound-presence-diagnostics.md)
 
 - [Streaming connection-established logs need live-connection output coverage](regression-guards/streaming-connection-established-log-coverage.md)

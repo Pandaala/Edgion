@@ -168,6 +168,7 @@ DN/SAN 和指纹值（例如包含控制字符）会被省略，不会保留客�
 请求头删除或写入失败（通常是配置问题，例如网关无法写入的头名）按认证失败处理：在
 `authFailureDelayMs` 之后返回配置的 `errorStatus`，不转发请求，即使配置了 `allowAnonymous: true`。
 访问日志记录 `certificate header mutation failed` 和诊断码 `AuthHeaderMutationRejected`。
+即使清理失败后请求中仍保留原始证书头，`accessLogExtern` 在所有脱敏模式下都会跳过对该请求头的直接采集。
 认证失败仍采用原有的拒绝或匿名策略。禁用或条件跳过的插件不执行清理；未启用的输出名
 以及无关请求头不属于保留名称。
 

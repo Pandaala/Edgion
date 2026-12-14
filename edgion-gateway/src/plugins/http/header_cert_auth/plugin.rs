@@ -182,6 +182,8 @@ impl HeaderCertAuth {
     /// Deny a failed identity-header or credential-hiding mutation with the
     /// configured authentication-failure response, never an anonymous fallback.
     async fn header_failure(&self, session: &mut dyn PluginSession, plugin_log: &mut PluginLog) -> PluginRunningResult {
+        // Cleanup may have left the input intact. Protect it before the first await.
+        session.protect_failed_certificate_header(&self.config.certificate_header_name);
         session.record_error(EdgionErrorCode::AuthHeaderMutationRejected);
         self.reject(session, plugin_log, CERTIFICATE_HEADER_MUTATION_FAILED)
             .await

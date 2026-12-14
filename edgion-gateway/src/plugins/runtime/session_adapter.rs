@@ -1783,6 +1783,14 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         Ok(())
     }
 
+    fn protect_failed_certificate_header(&mut self, name: &str) {
+        // HeaderCertAuth validates the configured token at construction.
+        // An invalid name cannot identify a field in the HTTP header map.
+        if let Ok(name) = http::HeaderName::from_bytes(name.as_bytes()) {
+            self.ctx.protect_failed_certificate_header(name);
+        }
+    }
+
     fn client_cert_info(&self) -> Option<&crate::ctx::ClientCertInfo> {
         self.ctx.request_info.client_cert_info()
     }

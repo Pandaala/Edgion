@@ -55,6 +55,9 @@ failure delay, push_err `certificate header mutation failed`, and
 source-credential removal (since 2026-11-09; formerly a fixed undelayed 500, changed by user
 decision so the response matches an authentication failure and does not reveal a valid
 certificate by status or timing). They cannot enter `allowAnonymous` fallback.
+Before awaiting denial, `header_failure` protects the configured certificate
+name even if removal failed. A new seal requires absence and an existing seal
+stays intact. See the [direct access log projection guard](../../observability/regression-guards/certificate-header-log-projection.md).
 Authentication/identity errors retain the existing authentication-failure policy. Static
 PluginLog errors carry no certificate, header name/value, or underlying adapter detail.
 

@@ -472,12 +472,16 @@ type — `header`, `respHeader`, `query`, `cookie`, `ctx`). See
 [EdgionGatewayConfig](../configuration/edgion-gateway-config.md) for the
 whitelist schema and default entries.
 
-A whitelist **miss still emits the field** — masked, not dropped — so an
-operator sees `"ext":{"session":"***"}` and knows the value resolved but is
-unwhitelisted, rather than staring at an absent field wondering whether the
-source had no value, whether the field name was misspelled, or whether it was
-a blocked name reported on `Accepted=False` and dropped when the gateway
-loaded the resource.
+The gateway skips a `from: header` declaration when HeaderCertAuth has sealed
+that certificate header for the current request. This includes requests
+rejected because header cleanup failed. Matching ignores case.
+Neither `unmaskedKeys` nor `off`, `wrap`, or `replace` can expose the value
+through that declaration. For example, if the plugin forwards a certificate
+in `Accept`, other requests that use `Accept` for content negotiation still
+follow the usual logging policy.
+
+For collected values, a whitelist miss still emits the field. With the default
+masking policy, a session value appears as `"ext":{"session":"***"}`.
 
 Masked rendering follows the same global `access_log_sensitive.mode` switch
 as the log's built-in sensitive fields (see [gateway configuration →

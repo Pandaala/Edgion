@@ -250,9 +250,14 @@ same list as the old mechanism — but the *enforcement point* moved: the
 controller's `preparse` only reports `Accepted=False` (lenient admission, the
 resource is still cached and synced), so the actual drop now happens in
 `compile_plugins`, which `retain()`s out any field `validation_error()`
-rejects before the compiled spec is stored). A whitelist **miss** still emits
-the key, masked — absence from `ext` means only "the source had no value",
-never "was blocked".
+rejects before the compiled spec is stored).
+
+At request time, `log_ext::resolve_field` skips direct `header` declarations
+for names sealed by HeaderCertAuth on that request. Check
+`ctx.certificate_header_owned` before reading the value, regardless of case,
+whitelist or rendering mode. A skipped declaration leaves earlier tiers intact.
+A whitelist miss for a collected value still emits the key under the global
+masking policy.
 
 **Output** lands in a nested `ext` block, one level deep, values always
 strings:

@@ -415,7 +415,11 @@ spec:
 
 `routeLabel` 与 `routeAnnotation` 的值从不脱敏——它们是操作员在路由自身元数据中编写的配置，而非请求数据。其余所有来源默认脱敏，除非该具体 key 在 `EdgionGatewayConfig.spec.accessLogExtern.unmaskedKeys` 中被列入白名单（按来源类型分——`header`、`respHeader`、`query`、`cookie`、`ctx`）。白名单 schema 与默认条目见 [EdgionGatewayConfig](../configuration/edgion-gateway-config.md)。
 
-白名单**未命中仍会输出该字段**——是脱敏而非丢弃——因此操作员看到的是 `"ext":{"session":"***"}`，能明确知道该值已解析出来只是未加入白名单，而不是面对一个缺失的字段去猜测：究竟是来源没有值、字段名写错了，还是一个被禁止的名称已在 `Accepted=False` 中上报、并在网关加载该资源时被丢弃了。
+如果 HeaderCertAuth 已在当前请求中保护某个证书头，网关会跳过针对该头的 `from: header` 声明，匹配时忽略大小写。即使将该头加入 `unmaskedKeys`，或选择 `off`、`wrap`、`replace` 中的任一模式，该声明也不会输出证书值。例如，插件通过 `Accept` 转发证书时，其他使用 `Accept` 做内容协商的普通请求仍遵循原有日志策略。
+
+因请求头清理失败而被 HeaderCertAuth 拒绝的请求也受此保护，即使证书头仍留在请求中。
+
+对于已采集的值，未命中白名单时仍会输出该字段。例如，默认脱敏策略下的会话值显示为 `"ext":{"session":"***"}`。
 
 脱敏渲染遵循与内置敏感字段相同的全局开关 `access_log_sensitive.mode`（见[网关配置 → access_log_sensitive](../configuration/gateway-config.md#access_log_sensitive)）。**从本版本起 `access_log_sensitive.mode` 默认值为 `replace`**，因此开箱即可、无需任何额外配置：`ext` 字段只要未加入白名单就会渲染为 `***`；而 `path`、`direct_peer_ip`、`remote_ip`、`x-forwarded-for`、`sni`、`request_uri` 这六个内置字段则是**无条件**渲染为 `***`——白名单对这六个内置字段不生效，它们始终经由 `masked::serialize` 脱敏，与 `unmaskedKeys` 无关。
 

@@ -489,6 +489,10 @@ pub trait PluginSession: Send + Sync {
         Err("certificate header sealing unavailable".into())
     }
 
+    /// On mutation denial, require absence for a previously unsealed name.
+    /// Never adopt the current request value or replace an earlier seal.
+    fn protect_failed_certificate_header(&mut self, name: &str);
+
     /// Whether the downstream connection terminated TLS on this gateway.
     ///
     /// Read from the real connection state, not from a request header. `None`

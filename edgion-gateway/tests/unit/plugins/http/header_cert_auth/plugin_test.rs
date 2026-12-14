@@ -100,6 +100,11 @@ fn expect_default_identity_cleanup(session: &mut MockPluginSession) {
 /// Expect the configured authentication-failure response for a header mutation deny.
 fn expect_mutation_deny(session: &mut MockPluginSession, status: u16) {
     session
+        .expect_protect_failed_certificate_header()
+        .withf(|name| name == "X-Client-Cert")
+        .times(1)
+        .return_const(());
+    session
         .expect_record_error()
         .withf(|code| *code == edgion_resources::EdgionErrorCode::AuthHeaderMutationRejected)
         .times(1)
@@ -1047,7 +1052,11 @@ fn make_ca_secret(ca_pem: &str) -> k8s_openapi::api::core::v1::Secret {
     }
 }
 
-fn header_mode_plugin_with_ca(mut secrets: Vec<k8s_openapi::api::core::v1::Secret>) -> HeaderCertAuth {
+fn header_mode_plugin_with_ca(secrets: Vec<k8s_openapi::api::core::v1::Secret>) -> HeaderCertAuth {
+    actual_plugin(&header_config_with_ca(secrets))
+}
+
+fn header_config_with_ca(mut secrets: Vec<k8s_openapi::api::core::v1::Secret>) -> HeaderCertAuthConfig {
     let refs = secrets
         .iter_mut()
         .enumerate()
@@ -1058,13 +1067,12 @@ fn header_mode_plugin_with_ca(mut secrets: Vec<k8s_openapi::api::core::v1::Secre
             serde_json::from_value(serde_json::json!({"name":name})).unwrap()
         })
         .collect();
-    let config = HeaderCertAuthConfig {
+    HeaderCertAuthConfig {
         mode: CertSourceMode::Header,
         ca_secret_refs: refs,
         resolved_ca_secrets: Some(secrets),
         ..Default::default()
-    };
-    actual_plugin(&config)
+    }
 }
 
 #[test]
@@ -1401,4 +1409,297 @@ fn url_header_extraction_rejects_multiple_leaves_and_mismatched_envelopes() {
         extract_header_value(&empty, &url_pem(&mismatched)).unwrap_err(),
         "no-ca-configured"
     );
+}
+
+mod access_log {
+    use super::*;
+    use crate::plugins::publication::{inputs::GatewayInput, GatewayScope, PluginPublisher};
+    use crate::plugins::runtime::{edgion_config_data::get_global_edgion_config_data_store, PingoraSessionAdapter};
+    use crate::EdgionHttpContext;
+    use edgion_resources::sensitive::{SensitiveMode, SENSITIVE_MODE};
+    use pingora_core::protocols::tls::{SslDigest, TlsRef};
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    // Pingora only installs digest extensions through a handshake callback. Supply
+    // the exposed test leaf at that boundary without opening a network socket.
+    struct TestLeaf(X509);
+
+    #[async_trait]
+    impl pingora_core::listeners::TlsAccept for TestLeaf {
+        async fn handshake_complete_callback(&self, _: &TlsRef) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+            Some(Arc::new(crate::TlsConnMeta {
+                ts: 0,
+                start_at: std::time::Instant::now(),
+                handshake_complete_time: Some(0),
+                port: Some(443),
+                tls_id: None,
+                sni: None,
+                log: None,
+                matched: None,
+                err_log: None,
+                client_cert_info: Some(extract_client_cert_info_from_cert(&self.0)),
+                exposed_client_leaf: Some(crate::ctx::ExposedClientLeaf(self.0.clone())),
+                is_mtls: true,
+            }))
+        }
+    }
+
+    async fn test_digest(leaf: X509) -> Arc<SslDigest> {
+        use pingora_core::protocols::tls::{server::handshake_with_callback, SslStream};
+        use pingora_core::tls::{
+            pkey::PKey,
+            ssl::{Ssl, SslAcceptor, SslContext, SslMethod},
+        };
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let mut server = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+        server.set_certificate(&X509::from_der(cert.der()).unwrap()).unwrap();
+        server
+            .set_private_key(&PKey::private_key_from_der(&key.serialize_der()).unwrap())
+            .unwrap();
+        let server = server.build();
+        let client = SslContext::builder(SslMethod::tls()).unwrap().build();
+        let (a, b) = tokio::io::duplex(65536);
+        let mut client = SslStream::new(Ssl::new(&client).unwrap(), a).unwrap();
+        let callback = TestLeaf(leaf);
+        let (accepted, connected) = tokio::join!(handshake_with_callback(&server, b, &callback), client.connect());
+        connected.unwrap();
+        accepted.unwrap().ssl_digest().unwrap()
+    }
+
+    fn log_scope(explicit: bool) -> Arc<GatewayScope> {
+        let publisher = PluginPublisher::new();
+        let class = serde_json::from_value(json!({"metadata":{"name":"class"},"spec":{
+            "controllerName":"edgion.io/gateway-controller",
+            "parametersRef":{"group":"edgion.io","kind":"EdgionGatewayConfig","name":"policy"}
+        }}))
+        .unwrap();
+        let mut policy = json!({"metadata":{"name":"policy"},"spec":{
+            "globalPluginsRef":[{"namespace":"default","name":"logs"}]
+        }});
+        if explicit {
+            policy["spec"]["accessLogExtern"] = json!({"unmaskedKeys":{"header":["x-client-cert","accept","origin"]}});
+        }
+        let gateway = crate::test_current_status::from_value(json!({"metadata":{"namespace":"default","name":"gw"},
+            "spec":{"gatewayClassName":"class","listeners":[{"name":"web","port":8080,"protocol":"HTTP"}]}}))
+        .unwrap();
+        let logs = serde_json::from_value(json!({"metadata":{"namespace":"default","name":"logs"},
+        "spec":{"accessLogExtern":[
+            {"key":"custom","from":"header","name":"aCcEpT"},
+            {"key":"media","from":"header","name":"cOnTeNt-TyPe"},
+            {"key":"default","from":"header","name":"x-CLIENT-cert"},
+            {"key":"control","from":"header","name":"origin"}
+        ]}}))
+        .unwrap();
+        publisher
+            .replace_gateway_configs([("policy".into(), Arc::new(serde_json::from_value(policy).unwrap()))].into());
+        publisher.replace_gateway_classes([("class".into(), Arc::new(class))].into());
+        publisher.replace_gateways([("default/gw".into(), GatewayInput::from_gateway(&gateway))].into());
+        publisher.replace_http_plugins([("default/logs".into(), Arc::new(logs))].into());
+        publisher.snapshot().gateway("default/gw").unwrap()
+    }
+
+    #[tokio::test]
+    async fn forwarded_certificate_never_enters_access_log() {
+        crate::test_subprocess::assert_in_subprocess_async(
+            "plugins::http::header_cert_auth::plugin::tests::access_log",
+            "forwarded_certificate_never_enters_access_log",
+            "EDGION_CERT_LOG_CHILD",
+            "modes",
+            check_projections,
+        )
+        .await;
+    }
+
+    fn install_trusted_peer() {
+        for name in ["header-cert-proxy", "header-cert-backup"] {
+            let list = serde_json::from_value(json!({"metadata":{"name":name,"namespace":"default"},
+            "spec":{"enable":true,"data":{"type":"IpList","config":{"items":[
+                {"name":"proxies","cidrs":["192.0.2.10/32"]}
+            ]}}}}))
+            .unwrap();
+            get_global_edgion_config_data_store().insert_raw_for_test(format!("default/{name}"), Arc::new(list));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_certificate_cleanup_excludes_unremoved_input() {
+        crate::test_subprocess::assert_in_subprocess_async(
+            "plugins::http::header_cert_auth::plugin::tests::access_log",
+            "rejected_certificate_cleanup_excludes_unremoved_input",
+            "EDGION_CERT_LOG_CHILD",
+            "rejected",
+            check_rejected_cleanup,
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_during_failure_delay_keeps_certificate_protection() {
+        let mut ctx = crate::plugins::http::grpc_json_transcoder::transport::test_transcoding_context();
+        let mut session = crate::plugins::runtime::session_adapter::record_outcome_tests::test_session().await;
+        let mut plugin = connection_plugin(ConsumerBy::SanOrCn, false);
+        plugin.config.upstream_headers.consumer_header = "Content-Type".into();
+        plugin.config.auth_failure_delay_ms = 250;
+        {
+            let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+            let mut log = PluginLog::new("HeaderCertAuth");
+            tokio::select! {
+                biased;
+                _ = plugin.run_request(&mut adapter, &mut log) => panic!("expected pending authentication delay"),
+                _ = std::future::ready(()) => {}
+            }
+        }
+        assert!(ctx.certificate_header_owned("X-Client-Cert"));
+    }
+
+    async fn check_rejected_cleanup() {
+        install_trusted_peer();
+        let (ca, pem) = make_ca_and_leaf(-1, 30, -1, 30);
+        let encoded = base64_leaf(&pem);
+        let scope = log_scope(false);
+        // The live transcoder protects Content-Type. Fail either the earlier
+        // identity cleanup or the removal of the certificate header itself.
+        for (name, output, key) in [
+            ("Accept", "Content-Type", "custom"),
+            ("Content-Type", "X-Consumer-Username", "media"),
+        ] {
+            let mut ctx = crate::plugins::http::grpc_json_transcoder::transport::test_transcoding_context();
+            assert!(ctx.capture_plugin_scope(scope.clone()));
+            ctx.request_info.direct_peer_ip = "192.0.2.10".into();
+            let mut session = crate::plugins::runtime::session_adapter::record_outcome_tests::test_session().await;
+            session.req_header_mut().insert_header(name, encoded.as_str()).unwrap();
+            let mut control = http::HeaderValue::from_static("ordinary");
+            control.set_sensitive(true);
+            session.req_header_mut().insert_header("origin", control).unwrap();
+            let mut config = header_config_with_ca(vec![make_ca_secret(&ca)]);
+            config.certificate_header_name = name.into();
+            config.upstream_headers.consumer_header = output.into();
+            config.auth_failure_delay_ms = 0;
+            let plugin = actual_plugin(&config);
+            let mut log = PluginLog::new("HeaderCertAuth");
+            let result = plugin
+                .run_request(&mut PingoraSessionAdapter::new(&mut session, &mut ctx), &mut log)
+                .await;
+            assert_eq!(result, PluginRunningResult::ErrTerminateRequest);
+            assert!(log.render_for_test() == "err: certificate header mutation failed");
+            assert!(session
+                .req_header()
+                .headers
+                .get(name)
+                .is_some_and(|v| v.as_bytes() == encoded.as_bytes()));
+            for mode in [SensitiveMode::Replace, SensitiveMode::Wrap, SensitiveMode::Off] {
+                SENSITIVE_MODE.store(mode as u8, Ordering::Release);
+                let mut entry = crate::observe::AccessLogEntry::from_context(&ctx);
+                entry.ext = crate::observe::access_log::collect(&session, &ctx);
+                let wire = serde_json::to_string(&entry).unwrap();
+                assert!(
+                    !wire.contains(&encoded[..32]),
+                    "certificate prefix after rejected cleanup: {name} {mode:?}"
+                );
+                let log: serde_json::Value = serde_json::from_str(&wire).unwrap();
+                assert!(log["ext"].get(key).is_none());
+                assert!(log["ext"]["control"] == "ordinary");
+            }
+            assert!(ctx.certificate_header_owned(name));
+            assert!(!ctx.certificate_headers_intact(&session.req_header().headers));
+        }
+    }
+
+    async fn check_projections() {
+        install_trusted_peer();
+        let (ca, pem) = make_ca_and_leaf(-1, 30, -1, 30);
+        let leaf = X509::from_pem(pem.as_bytes()).unwrap();
+        let digest = test_digest(leaf.clone()).await;
+        for explicit in [false, true] {
+            let scope = log_scope(explicit);
+            for (name, key) in [("Accept", "custom"), ("X-Client-Cert", "default")] {
+                for (format, encoded) in [
+                    (CertHeaderFormat::Base64Encoded, base64_leaf(&pem)),
+                    (
+                        CertHeaderFormat::UrlEncoded,
+                        url_pem(std::str::from_utf8(&leaf.to_pem().unwrap()).unwrap()),
+                    ),
+                ] {
+                    for case in ["connection", "header", "anonymous", "ordinary"] {
+                        let mut session =
+                            crate::plugins::runtime::session_adapter::record_outcome_tests::test_session().await;
+                        let mut ctx = EdgionHttpContext::default();
+                        assert!(ctx.capture_plugin_scope(scope.clone()));
+                        session.req_header_mut().insert_header("origin", "control").unwrap();
+                        session
+                            .req_header_mut()
+                            .insert_header(name, if case == "header" { encoded.as_str() } else { "ordinary" })
+                            .unwrap();
+                        if case != "ordinary" {
+                            let mut plugin = if case == "header" {
+                                ctx.request_info.direct_peer_ip = "192.0.2.10".into();
+                                let mut plugin = header_mode_plugin_with_ca(vec![make_ca_secret(&ca)]);
+                                plugin.config.forward_policy = CertForwardPolicy::ForwardOnly;
+                                plugin
+                            } else {
+                                if case == "connection" {
+                                    session.as_downstream_mut().digest_mut().unwrap().ssl_digest = Some(digest.clone());
+                                    ctx.request_info.install_tls_info(
+                                        None,
+                                        None,
+                                        Some(extract_client_cert_info_from_cert(&leaf)),
+                                        None,
+                                        None,
+                                    );
+                                }
+                                let mut plugin = connection_plugin(ConsumerBy::SanOrCn, case == "anonymous");
+                                plugin.config.forward_policy = CertForwardPolicy::SanitizeSet;
+                                plugin
+                            };
+                            plugin.config.certificate_header_name = name.into();
+                            plugin.config.certificate_header_format = format.clone();
+                            let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+                            assert_eq!(
+                                plugin
+                                    .run_request(&mut adapter, &mut PluginLog::new("HeaderCertAuth"))
+                                    .await,
+                                PluginRunningResult::GoodNext
+                            );
+                            assert!(ctx.certificate_header_owned(name));
+                            let value = session.req_header().headers.get(name);
+                            if case == "anonymous" {
+                                assert!(value.is_none());
+                            } else {
+                                assert!(value.is_some_and(|v| v.is_sensitive() && v.as_bytes() == encoded.as_bytes()));
+                            }
+                        }
+                        for mode in [SensitiveMode::Replace, SensitiveMode::Wrap, SensitiveMode::Off] {
+                            SENSITIVE_MODE.store(mode as u8, Ordering::Release);
+                            let mut entry = crate::observe::AccessLogEntry::from_context(&ctx);
+                            entry.ext = crate::observe::access_log::collect(&session, &ctx);
+                            let wire = serde_json::to_string(&entry).unwrap();
+                            assert!(
+                                !wire.contains(&encoded[..32]),
+                                "certificate prefix in {case} {name} {mode:?}"
+                            );
+                            let log: serde_json::Value = serde_json::from_str(&wire).unwrap();
+                            let ext = &log["ext"];
+                            assert!(ext["control"] == "control");
+                            if case == "ordinary" {
+                                let expected = match mode {
+                                    _ if explicit || name == "Accept" => "ordinary",
+                                    SensitiveMode::Replace => "***",
+                                    SensitiveMode::Wrap => "<E>ordinary</E>",
+                                    SensitiveMode::Off => "ordinary",
+                                };
+                                assert!(ext[key] == expected);
+                            } else {
+                                assert!(ext.get(key).is_none());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

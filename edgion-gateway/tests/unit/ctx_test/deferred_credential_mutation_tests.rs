@@ -27,6 +27,29 @@ fn certificate_header_seals_survive_retries_and_reject_late_changes() {
     assert!(!anonymous.certificate_headers_intact(&headers));
 }
 
+#[test]
+fn failed_certificate_protection_requires_absence_and_preserves_prior_seals() {
+    let mut ctx = super::EdgionHttpContext::new();
+    let mut headers = http::HeaderMap::new();
+    let verified = HeaderName::from_static("x-verified");
+    let mut leaf = HeaderValue::from_static("verified");
+    leaf.set_sensitive(true);
+    headers.insert(verified.clone(), leaf);
+    assert!(ctx.seal_certificate_header(verified.clone(), &headers));
+    ctx.protect_failed_certificate_header(verified.clone());
+    let failed = HeaderName::from_static("x-failed");
+    ctx.protect_failed_certificate_header(failed.clone());
+    ctx.protect_failed_certificate_header(failed.clone());
+    assert!(ctx.certificate_header_owned("X-Failed"));
+    assert_eq!(ctx.plugin_aux().unwrap().certificate_headers.len(), 2);
+    assert!(ctx.certificate_headers_intact(&headers));
+    headers.append(failed.clone(), HeaderValue::from_static("untrusted"));
+    assert!(!ctx.certificate_headers_intact(&headers));
+    headers.remove(failed);
+    headers.remove(verified);
+    assert!(!ctx.certificate_headers_intact(&headers));
+}
+
 fn value(raw: &'static str) -> Arc<HeaderValue> {
     Arc::new(HeaderValue::from_static(raw))
 }
