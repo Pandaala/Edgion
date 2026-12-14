@@ -1,0 +1,26 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: lkg-gateway
+  namespace: edgion-test
+spec:
+  gatewayClassName: public-gateway
+  tls:
+    frontend:
+      default:
+        validation:
+          # Exercise frontend selection without requiring a client identity.
+          mode: AllowInsecureFallback
+          caCertificateRefs:
+            - name: lkg-secret
+              kind: Secret
+              group: ""
+  listeners:
+    - name: https-lkg
+      protocol: HTTPS
+      hostname: "*.example.com"
+      port: 31201
+      tls:
+        mode: Terminate
+        options:
+          edgion.io/cert-provider: EdgionTls

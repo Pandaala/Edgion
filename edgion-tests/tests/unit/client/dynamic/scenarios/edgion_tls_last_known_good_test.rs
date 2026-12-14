@@ -108,7 +108,7 @@ async fn restoration_runs_for_both_outcomes_and_keeps_both_failures() {
     let only_restore = restore_after_result(Ok(()), async { anyhow::bail!("restore failure") })
         .await
         .unwrap_err();
-    assert!(format!("{only_restore:#}").contains("failed to restore the valid TLS Secret: restore failure"));
+    assert!(format!("{only_restore:#}").contains("failed to restore TLS fixtures: restore failure"));
     let both = restore_after_result(Err(anyhow::anyhow!("transition failure")), async {
         anyhow::bail!("restore failure")
     })
@@ -116,5 +116,5 @@ async fn restoration_runs_for_both_outcomes_and_keeps_both_failures() {
     .unwrap_err();
     let message = format!("{both:#}");
     assert!(message.contains("transition failure"));
-    assert!(message.contains("also failed to restore the valid TLS Secret: restore failure"));
+    assert!(message.contains("also failed to restore TLS fixtures: restore failure"));
 }

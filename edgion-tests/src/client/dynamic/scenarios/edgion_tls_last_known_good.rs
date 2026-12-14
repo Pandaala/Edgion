@@ -36,15 +36,21 @@ fn fallback() -> Box<dyn TestSuite> {
     Box::new(suites::LastKnownGoodFallbackTestSuite)
 }
 
-struct ExcludedHostname;
+struct RejectedHostname {
+    overlay: bool,
+}
 
-impl TestSuite for ExcludedHostname {
+impl TestSuite for RejectedHostname {
     fn name(&self) -> &str {
-        "TLS Last-Known-Good - Listener Hostname Excludes Certificate"
+        if self.overlay {
+            "TLS Last-Known-Good - Exact Listener Shadows Wildcard Overlay"
+        } else {
+            "TLS Last-Known-Good - Listener Hostname Excludes Certificate"
+        }
     }
 
     fn test_cases(&self) -> Vec<TestCase> {
-        vec![suites::LastKnownGoodInitialTestSuite::excluded_hostname()]
+        vec![suites::LastKnownGoodInitialTestSuite::rejected_hostname(self.overlay)]
     }
 }
 
@@ -128,7 +134,11 @@ static PHASES: &[PhaseSuite] = &[
     },
     PhaseSuite {
         name: "excluded",
-        factory: || Box::new(ExcludedHostname),
+        factory: || Box::new(RejectedHostname { overlay: false }),
+    },
+    PhaseSuite {
+        name: "shadowed",
+        factory: || Box::new(RejectedHostname { overlay: true }),
     },
     PhaseSuite {
         name: "fallback",
@@ -144,10 +154,13 @@ static PHASES: &[PhaseSuite] = &[
     },
 ];
 
+const VALID_SECRET: &str = "initial/Secret_lkg-secret.yaml";
+const OWNER: &str = "initial/Gateway_owner.yaml";
+const FIXTURES: &[&str] = &[VALID_SECRET, "initial/Gateway.yaml", OWNER, "initial/EdgionTls.yaml"];
+
 fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
     Box::pin(async move {
         let scenario = SCENARIO;
-        const VALID_SECRET: &str = "initial/Secret_lkg-secret.yaml";
         let initial_serial =
             suites::LastKnownGoodInitialTestSuite::stash_fixture_serial(&ctx.test_ctx, &ctx.resolve(VALID_SECRET))
                 .await
@@ -158,7 +171,9 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             "updates_garbage"
         };
         let result = async {
-            ctx.apply_dir(VALID_SECRET).await?;
+            for fixture in FIXTURES {
+                ctx.apply_dir(fixture).await?;
+            }
             ctx.wait_phase(scenario, "initial", Duration::from_secs(15)).await?;
             ctx.apply_dir(update_path).await?;
             ctx.wait_phase(scenario, "fallback", Duration::from_secs(15)).await?;
@@ -176,32 +191,43 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             crate::dynamic::apply::apply_path(&client, &rotated_secret).await?;
             ctx.wait_phase(scenario, "rotated", Duration::from_secs(15)).await?;
             ctx.apply_dir(update_path).await?;
-            ctx.wait_phase(scenario, "fallback", Duration::from_secs(15)).await
-        }
-        .await;
-
-        restore_after_result(result, async {
+            ctx.wait_phase(scenario, "fallback", Duration::from_secs(15)).await?;
             suites::LastKnownGoodInitialTestSuite::stash_fixture_serial(&ctx.test_ctx, &ctx.resolve(VALID_SECRET))
                 .await
                 .map_err(anyhow::Error::msg)?;
             ctx.apply_dir(VALID_SECRET).await?;
+            ctx.wait_phase(scenario, "recovered", Duration::from_secs(15)).await?;
+
+            // The negative phase prevents the old ordinary selection from
+            // satisfying the following wildcard overlay convergence barrier.
+            ctx.apply_dir("DynamicTest/updates/hostname/Gateway.yaml").await?;
+            ctx.wait_phase(scenario, "excluded", Duration::from_secs(15)).await?;
+            ctx.apply_dir("DynamicTest/updates/overlay/Gateway.yaml").await?;
+            ctx.wait_phase(scenario, "recovered", Duration::from_secs(15)).await?;
+            ctx.apply_dir("DynamicTest/updates/overlay/Gateway_owner.yaml").await?;
+            ctx.wait_phase(scenario, "shadowed", Duration::from_secs(15)).await?;
+            // Only remove the competing name. The same wildcard grant and
+            // original leaf must become usable again before final cleanup.
+            ctx.apply_dir(OWNER).await?;
+            ctx.wait_phase(scenario, "recovered", Duration::from_secs(15)).await
+        }
+        .await;
+        restore_after_result(result, async {
+            let mut errors = Vec::new();
+            for fixture in FIXTURES {
+                if let Err(error) = ctx.apply_dir(fixture).await {
+                    errors.push(format!("{fixture}: {error:#}"));
+                }
+            }
+            if !errors.is_empty() {
+                anyhow::bail!("{}", errors.join("; "));
+            }
+            suites::LastKnownGoodInitialTestSuite::stash_fixture_serial(&ctx.test_ctx, &ctx.resolve(VALID_SECRET))
+                .await
+                .map_err(anyhow::Error::msg)?;
             ctx.wait_phase(scenario, "recovered", Duration::from_secs(15)).await
         })
-        .await?;
-
-        // Keep certificate material valid throughout this authorization change.
-        let excluded = async {
-            ctx.apply_dir("DynamicTest/updates/hostname/Gateway.yaml").await?;
-            ctx.wait_phase(scenario, "excluded", Duration::from_secs(15)).await
-        }
-        .await;
-        let restored = async {
-            ctx.apply_dir("initial/Gateway.yaml").await?;
-            ctx.wait_phase(scenario, "recovered", Duration::from_secs(15)).await
-        }
-        .await;
-        restored.context("failed to restore the original Gateway listener")?;
-        excluded
+        .await
     })
 }
 
@@ -212,10 +238,10 @@ async fn restore_after_result(
     match (result, restore.await) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
-        (Ok(()), Err(error)) => Err(error.context("failed to restore the valid TLS Secret")),
-        (Err(error), Err(restore_error)) => Err(error.context(format!(
-            "also failed to restore the valid TLS Secret: {restore_error:#}"
-        ))),
+        (Ok(()), Err(error)) => Err(error.context("failed to restore TLS fixtures")),
+        (Err(error), Err(restore_error)) => {
+            Err(error.context(format!("also failed to restore TLS fixtures: {restore_error:#}")))
+        }
     }
 }
 

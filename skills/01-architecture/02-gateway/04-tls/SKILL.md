@@ -143,7 +143,7 @@ Responsibilities (this is the only true effective point for `min_tls_version`):
 
 - Extract the SNI from ClientHello (`ch.servername(NameType::HOST_NAME)`).
 - Capture both the EdgionTls and Gateway matcher results for the listener/SNI.
-- If the Gateway entry has a frontend client-auth decision, process it first. `StrictReject` closes the connection immediately; an EdgionTls certificate may overlay a usable decision only when its resolved attachment identifies that exact winning Gateway listener.
+- If the Gateway entry has a frontend client-auth decision, process it first. `StrictReject` closes the connection immediately. An EdgionTls overlay must attach to that exact listener and match the winning hostname pattern in the same Gateway snapshot, including eligible listeners without frontend entries. A conflicting overlay aborts the handshake before session selection or certificate installation.
 - Otherwise use the ordinary EdgionTls match first, then the certificate-only Gateway entry as fallback.
 - Resolve selected EdgionTls minimum over the EGC default, then call `ssl.set_min_proto_version(...)` per connection.
   - On failure, fail-closed: `err_log = "minimum TLS version rejected"` + `log_ssl` + return `Err(SelectCertError::ERROR)`.

@@ -193,18 +193,28 @@ fn contains_wall_clock_year(s: &str) -> bool {
 pub struct LastKnownGoodInitialTestSuite;
 
 impl LastKnownGoodInitialTestSuite {
-    pub(crate) fn excluded_hostname() -> TestCase {
+    pub(crate) fn rejected_hostname(overlay: bool) -> TestCase {
         TestCase::new(
-            "lkg_listener_hostname_excluded",
-            "Listener hostname narrowing withdraws the certificate and rejects its attachment",
-            |ctx: TestContext| {
+            if overlay {
+                "lkg_overlay_shadowed"
+            } else {
+                "lkg_listener_hostname_excluded"
+            },
+            "Expect a TLS alert without a peer certificate and verify attachment status",
+            move |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
                     let conditions = match fetch_tls_conditions(&ctx).await {
                         Ok(conditions) => conditions,
                         Err(error) => return TestResult::failed(start.elapsed(), error),
                     };
-                    if !find_condition(&conditions, "Accepted").is_some_and(|condition| {
+                    if overlay {
+                        if !["Accepted", "ResolvedRefs"].iter().all(|kind| {
+                            find_condition(&conditions, kind).is_some_and(|condition| condition["status"] == "True")
+                        }) {
+                            return TestResult::failed(start.elapsed(), "wildcard attachment must stay valid".into());
+                        }
+                    } else if !find_condition(&conditions, "Accepted").is_some_and(|condition| {
                         condition["status"] == "False" && condition["reason"] == "NoMatchingListenerHostname"
                     }) {
                         return TestResult::failed(

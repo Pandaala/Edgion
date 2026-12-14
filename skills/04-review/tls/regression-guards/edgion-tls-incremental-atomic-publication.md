@@ -94,6 +94,33 @@ the local `TlsLastKnownGood` dynamic scenario passed. The latter changed only
 the listener hostname and verified rejection and recovery with unchanged
 certificate material. Shared-listener specificity was verified in unit tests.
 
+### Frontend overlay hostname ownership
+
+For `res-02 follow-up A`, a valid EdgionTls-only listener with no native
+certificate or frontend validation can be absent from `listener_map` (`Omit`)
+while still owning an exact name in `listener_names`. A wildcard frontend
+decision could then select its own EdgionTls certificate for that exact name.
+The defect affected server identity selection. Client authentication still ran.
+
+The ClientHello callback checks a selected overlay's exact attachment with
+`GatewayTlsMatcherSnapshot::owns_sni` before installing session policy.
+`owner_policy_for_sni` shares the ordinary selection rule and uses the same
+Gateway snapshot as the frontend decision. An ownership conflict aborts the
+handshake without trying a native certificate or ordinary EdgionTls. A missing
+overlay retains the native path. Exact attachment authorization, namespace
+checks, equal-pattern ordering and strict rejection remain independent gates.
+Revisit when changing frontend eligibility, SNI precedence or fallback order.
+
+Verification for this change passed 36 Gateway TLS matcher tests and 56
+callback/store tests. The Unix `frontend_overlay_ownership` test drove ten
+TLS 1.2 handshakes with pinned cross-namespace grants and distinct leaf serials
+(11 exact, 22 wildcard), including listener addition/removal, a sibling name,
+anonymous clients, ordinary selection, exact overlay and strict rejection.
+The local `TlsLastKnownGood` scenario passed the wildcard-to-shadowed-to-restored
+transition with a valid attachment and a hostname conflict in the SSL log.
+It uses `AllowInsecureFallback` to isolate selection. The handshake test covers
+mandatory client authentication. No live Kubernetes run was performed.
+
 ### Exact overlay selection after SAN compilation
 
 For CAND-P1-1, a former per-resource index could be lost when SAN compilation

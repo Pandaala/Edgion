@@ -25,6 +25,8 @@ Client --[TLS + SNI]--> Gateway listener
 
 每次握手的 SNI 必须同时匹配证书的 `hosts` 和所挂载的监听器。共享地址、端口和协议时，精确域名优先，其次是单级通配符，最后才是未指定域名的监听器。例如，挂载到 `*.example.com` 的 EdgionTls 可为 `shop.example.com` 提供证书，但不能覆盖另一个监听器单独声明的 `api.example.com`。
 
+如果前端客户端证书校验为 `api.example.com` 选中了通配监听器及其 EdgionTls 证书，Gateway 会拒绝握手。要为该域名启用 mTLS，请在精确域名监听器上配置客户端证书校验，并为它挂载自己的 EdgionTls 证书。
+
 如需省略标准 `certificateRefs`，详见[在监听器上选择 EdgionTls](#在监听器上选择-edgiontls)。
 
 如需自动签发和续期证书，可将 EdgionTls 与 [EdgionAcme](./acme.md) 配合使用——ACME 可自动创建和更新 EdgionTls。

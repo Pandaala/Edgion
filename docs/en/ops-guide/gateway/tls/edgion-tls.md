@@ -27,6 +27,8 @@ Cross-namespace attachment follows the listener's `allowedRoutes.namespaces`. Us
 
 Each connection must match both the certificate's `hosts` and the attached listener. On a shared address, port and protocol, an exact name takes precedence over a single-label wildcard, then a listener without a hostname. For example, an EdgionTls attached to `*.example.com` can serve `shop.example.com`, but cannot override a separate listener for `api.example.com`.
 
+If frontend client validation selects the wildcard listener and its EdgionTls certificate for `api.example.com`, the Gateway rejects the handshake. Configure client validation on the exact listener and attach its own EdgionTls certificate to serve that name with mTLS.
+
 See [Selecting EdgionTls on a listener](#selecting-edgiontls-on-a-listener) to configure a listener without standard `certificateRefs`.
 
 For automatic certificate issuance and renewal, pair EdgionTls with [EdgionAcme](./acme.md) — ACME can create and keep an EdgionTls up to date for you.

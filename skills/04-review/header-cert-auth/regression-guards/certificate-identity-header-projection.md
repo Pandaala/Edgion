@@ -34,8 +34,7 @@ their later writers, including for identity outputs. An enabled HeaderCertAuth
 in either generation under the current GatewayClass policy blocks
 [DSL/WAF runtime retention](../../plugin-runtime/intentional-design/edgionplugins-key-scoped-last-known-good.md)
 so a revoked read grant cannot survive an invalid program update.
-The [optional backend mTLS guard](../../../../tasks/todo/header-cert-auth-backend-mtls.md)
-is deferred and cannot establish inbound trust.
+The optional backend mTLS guard is deferred and cannot establish inbound trust.
 
 ## Identity projection and scope
 

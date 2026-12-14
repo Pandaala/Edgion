@@ -611,6 +611,13 @@ impl TlsCallback {
                         log_ssl(&ssl_ctx.meta);
                         return Err(SelectCertError::ERROR);
                     };
+                    // An EdgionTls-only listener can own a more specific name
+                    // without publishing a frontend entry. Never bypass mTLS.
+                    if exact_overlay.is_some() && !gateway_snapshot.owns_sni(&gw.attachment, sni) {
+                        ssl_ctx.meta.err_log = Some("frontend TLS hostname conflict".to_string());
+                        log_ssl(&ssl_ctx.meta);
+                        return Err(SelectCertError::ERROR);
+                    }
                     ssl_ctx.gateway_edgion_tls_overlay = exact_overlay;
                     ssl_ctx.matched_gateway_tls = Some(gw);
                 } else if let Some(et) =

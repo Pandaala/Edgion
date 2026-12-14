@@ -1487,6 +1487,45 @@ fn edgion_tls_sni_is_scoped_to_the_most_specific_live_listener() {
 }
 
 #[test]
+fn frontend_overlay_respects_an_edgion_tls_only_owner_in_the_captured_snapshot() {
+    let matcher = GatewayTlsMatcher::new();
+    let key = test_listener_key(443);
+    let provider = serde_json::json!({"edgion.io/cert-provider": "EdgionTls"});
+    let mut tls = make_tls_config("unused", None);
+    tls.certificate_refs = None;
+    tls.options = Some(provider);
+    tls.frontend_matcher_eligibility = Some(FrontendMatcherEligibility::Omit);
+    let wildcard = with_frontend(
+        tls.clone(),
+        None,
+        vec![frontend_ref("ca")],
+        Some(vec![valid_ca_secret()]),
+    );
+    let shared = create_test_gateway(
+        "shared",
+        "default",
+        vec![create_test_listener("web", Some("*.example.com"), Some(wildcard))],
+    );
+    let exact = create_test_gateway(
+        "api",
+        "default",
+        vec![create_test_listener("web", Some("api.example.com"), Some(tls))],
+    );
+    let api = "api.example.com";
+    matcher.rebuild_from_gateways(&[shared.clone(), exact]);
+    let pinned = matcher.snapshot();
+    let entry = pinned.match_sni(&key, api).unwrap();
+    assert_eq!(entry.frontend_mtls, FrontendMtlsOutcome::StrictEffective);
+    assert_eq!(entry.attachment.gateway_name, "shared");
+    assert!(!pinned.owns_sni(&entry.attachment, api));
+    assert!(pinned.owns_sni(&entry.attachment, "shop.example.com"));
+
+    matcher.rebuild_from_gateways(&[shared]);
+    assert!(matcher.snapshot().owns_sni(&entry.attachment, api));
+    assert!(!pinned.owns_sni(&entry.attachment, api));
+}
+
+#[test]
 fn shared_policy_rejection_preserves_native_strict_reject_shadow() {
     let matcher = GatewayTlsMatcher::new();
     let mut tls = make_tls_config("cert", None);

@@ -565,21 +565,36 @@ pub struct GatewayTlsMatcherSnapshot {
 }
 impl GatewayTlsMatcherSnapshot {
     /// Resolve specificity once per handshake, before checking individual grants.
+    fn owner_policy_for_sni<'a>(
+        &'a self,
+        key: &'a ListenerKey,
+        sni: &str,
+    ) -> impl Fn(&RouteListenerAttachment) -> Option<TlsNamespacePolicy> + 'a {
+        let data = self.data.as_deref();
+        let owner = data.and_then(|data| data.listener_names.get(key)?.get(sni));
+        move |attachment| {
+            if &attachment.listener_key != key {
+                return None;
+            }
+            let (policy, hostname) = data?.eligible_listeners.get(attachment)?;
+            (hostname.as_ref() == owner).then_some(*policy)
+        }
+    }
+
+    pub(crate) fn owns_sni(&self, attachment: &RouteListenerAttachment, sni: &str) -> bool {
+        self.owner_policy_for_sni(&attachment.listener_key, sni)(attachment).is_some()
+    }
+
     pub fn eligible_for_sni<'a>(
         &'a self,
         key: &'a ListenerKey,
         sni: &str,
     ) -> impl Fn(&str, &RouteListenerGrant) -> bool + 'a {
-        let data = self.data.as_deref();
-        let owner = data.and_then(|data| data.listener_names.get(key)?.get(sni));
+        let owner_policy = self.owner_policy_for_sni(key, sni);
         move |tls_namespace, grant| {
-            &grant.attachment.listener_key == key
-                && data
-                    .and_then(|data| data.eligible_listeners.get(&grant.attachment))
-                    .is_some_and(|(policy, hostname)| {
-                        hostname.as_ref() == owner
-                            && policy.allows(&grant.attachment.gateway_namespace, tls_namespace, grant.policy_digest)
-                    })
+            owner_policy(&grant.attachment).is_some_and(|policy| {
+                policy.allows(&grant.attachment.gateway_namespace, tls_namespace, grant.policy_digest)
+            })
         }
     }
     pub fn match_sni(&self, key: &ListenerKey, sni: &str) -> Option<Arc<GatewayTlsEntry>> {

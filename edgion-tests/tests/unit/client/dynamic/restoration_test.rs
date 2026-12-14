@@ -71,6 +71,37 @@ pub(crate) fn context(root: &Path, scenario: &Scenario, recorder: Recorder) -> S
 fn fixture_root(kubernetes: bool) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if kubernetes { "k8s/conf" } else { "integration/conf" })
 }
+
+#[tokio::test]
+async fn edgion_tls_last_known_good_restores_every_fixture_after_initial_barrier_failure() {
+    crate::install_test_crypto_provider();
+    let scenario = crate::dynamic::scenarios::edgion_tls_last_known_good::SCENARIO;
+    let fixtures = [
+        "apply:initial/Secret_lkg-secret.yaml",
+        "apply:initial/Gateway.yaml",
+        "apply:initial/Gateway_owner.yaml",
+        "apply:initial/EdgionTls.yaml",
+    ];
+    for root in [fixture_root(false), fixture_root(true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let recorder = Recorder::default();
+        recorder.0.lock().failures = vec![4, 5, 7];
+        let mut ctx = context(temp.path(), scenario, recorder.clone());
+        ctx.conf_root = root;
+        for apply in fixtures {
+            assert!(ctx.resolve(apply.trim_start_matches("apply:")).is_file());
+        }
+        let error = (scenario.run)(ctx).await.unwrap_err();
+        let calls = recorder.calls();
+        assert_eq!(calls[..4], fixtures);
+        assert_eq!(calls[4], "phase:initial");
+        assert_eq!(calls[5..], fixtures);
+        for index in [4, 5, 7] {
+            assert!(format!("{error:#}").contains(&format!("injected operation {index}")));
+        }
+    }
+}
+
 async fn execute(scenario: &'static Scenario, root: &Path, failures: &[usize]) -> (Result<()>, Vec<String>) {
     let recorder = Recorder::default();
     recorder.0.lock().failures = failures.to_vec();
