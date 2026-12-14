@@ -26,7 +26,22 @@ data:
 
 ### Configure the Plugin
 
+Replace the example address with the physical address of the TLS terminator that connects to the Gateway.
+
 ```yaml
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: trusted-proxies
+spec:
+  visibility: Namespace
+  data:
+    type: IpList
+    config:
+      items:
+        - name: edge
+          cidrs: ["192.0.2.10/32"]
+---
 apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:
@@ -36,6 +51,8 @@ spec:
     - type: HeaderCertAuth
       config:
         mode: Header
+        trustedIpRefs:
+          - name: trusted-proxies
         certificateHeaderName: X-Client-Cert
         caSecretRefs:
           - name: client-ca-cert
@@ -48,9 +65,10 @@ spec:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `mode` | Enum | `Header` | Certificate source mode. Allowed values: `Header` / `Connection` |
-| `certificateHeaderName` | String | `"X-Client-Cert"` | Header name containing the certificate (Header mode only) |
-| `certificateHeaderFormat` | Enum | `base64Encoded` | Certificate encoding (Header mode). Allowed values: `base64Encoded` (base64 PEM body without delimiters) / `urlEncoded` (URL-encoded full PEM) |
-| `hideCredentials` | Boolean | `true` | Remove the source certificate header before forwarding upstream |
+| `certificateHeaderName` | String | `"X-Client-Cert"` | Header name containing the certificate |
+| `certificateHeaderFormat` | Enum | `base64Encoded` | Certificate encoding. Allowed values: `base64Encoded` (base64 PEM body without delimiters) / `urlEncoded` (URL-encoded full PEM) |
+| `trustedIpRefs` | Array | Required in Header mode | IpList references for trusted TLS terminators. Omit in Connection mode. |
+| `forwardPolicy` | Enum | `Sanitize` | Certificate forwarding policy, described below |
 | `caSecretRefs` | Array\<Object\> | **Required** in Header mode | CA Secret references used to verify the client certificate. All certs in the referenced Secrets are loaded as trust anchors; include intermediates if the leaf is signed by one. Connection mode does not require this. |
 | `skipConsumerLookup` | Boolean | `false` | Skip consumer mapping and pass the cert DN/SAN through directly |
 | `consumerBy` | Enum | `sanOrCn` | Consumer identity resolution. Allowed values: `sanOrCn` (first SAN, fall back to CN) / `cn` (CN only) / `fingerprint` (cert SHA-256 fingerprint) |
@@ -80,11 +98,13 @@ requestPlugins:
   - type: HeaderCertAuth
     config:
       mode: Header
+      trustedIpRefs:
+        - name: trusted-proxies
       certificateHeaderName: X-Client-Cert
       certificateHeaderFormat: urlEncoded
       caSecretRefs:
         - name: client-ca-cert
-      hideCredentials: true
+      forwardPolicy: ForwardOnly
 ```
 
 ### Scenario 2: Connection (mTLS) Mode
@@ -96,6 +116,7 @@ requestPlugins:
   - type: HeaderCertAuth
     config:
       mode: Connection
+      forwardPolicy: SanitizeSet
       consumerBy: sanOrCn
 ```
 
@@ -106,6 +127,8 @@ requestPlugins:
   - type: HeaderCertAuth
     config:
       mode: Header
+      trustedIpRefs:
+        - name: trusted-proxies
       caSecretRefs:
         - name: client-ca-cert
       allowAnonymous: true
@@ -118,7 +141,17 @@ requestPlugins:
 - **Header mode**: Reads the certificate from the configured header, validates against the CA certificates in `caSecretRefs`
 - **Connection mode**: Obtains the verified client certificate directly from the mTLS handshake context
 - **Consumer identity**: Extracts identity from the certificate SAN, CN, or fingerprint based on `consumerBy`, and writes it to `upstreamHeaders.consumerHeader` (default `X-Consumer-Username`)
-- With `hideCredentials: true` (the default), the source certificate header is not forwarded upstream
+- Anonymous requests always remove the certificate header. Remove the old `hideCredentials` field and add `trustedIpRefs` in Header mode when upgrading. Otherwise the configuration is invalid.
+
+| Policy | Mode | Certificate header sent upstream |
+|---|---|---|
+| `Sanitize` (default) | Both | Remove all occurrences |
+| `ForwardOnly` | Header | Preserve one verified certificate supplied by a trusted proxy |
+| `SanitizeSet` | Connection | Replace all input with the verified TLS client leaf in the configured encoding |
+
+Header mode checks the physical peer before decoding. XFF, RemoteIp and PROXY protocol assertions cannot establish trust. Every list must be authorized and available, and at least one must match. List updates apply to new requests. Exclude shared NATs and passthrough load balancers. The proxy must authenticate the client, strip every incoming copy even when authentication is absent or fails, and set a new value only after success.
+
+Header mode accepts one field value and one leaf. The encoded header is limited to 64 KiB and DER to 16 KiB, subject to HTTP header limits. The same limits apply to Connection mode with `SanitizeSet`.
 
 ### Certificate identity header ownership
 
@@ -139,18 +172,19 @@ log records `certificate header mutation failed` and the diagnostic
 anonymous policy. Disabled or condition-skipped plugins do not perform cleanup, and inactive
 output names and unrelated headers are not reserved.
 
-Use distinct output names when the backend needs separate fields. Aliased output names
-retain the existing write order (DN, then first SAN, then fingerprint; or consumer, then
-fingerprint). Header-mode certificate extraction happens before cleanup, so an input name
-can also be an output name; `hideCredentials: true` still removes that name at the end.
-Later plugins can modify these headers according to their execution order.
+Keep the certificate name distinct from active identity outputs and the anonymous marker. The Gateway checks the certificate header before each upstream attempt and rejects conflicting later changes locally. Place authentication before mirroring. Subsequent mirrors do not copy the certificate value. The mirror client can still add its own defaults such as `Accept: */*`. Earlier mirrors have already captured their headers.
 
 For Connection mode with EdgionTls, enable `edgion.io/expose-client-cert: "true"` on the
-EdgionTls resource. Gateway `frontendValidation` mTLS exposes certificate metadata automatically.
+EdgionTls resource. Gateway mTLS configured through `spec.tls.frontend.default` or
+`spec.tls.frontend.perPort` exposes certificate metadata automatically on the Gateway path.
+Use strict verification for Gateway client authentication. `AllowInsecureFallback` can expose unverified identity metadata and cannot supply a verified leaf for `SanitizeSet`.
 
 ---
 
 ## Troubleshooting
+
+- The Gateway reserves `X-Forwarded-For`, `X-Mirror`, `traceparent`, `tracestate`, `X-Trace-Id` and `grpc-timeout`. Choose other names for `certificateHeaderName` and all `upstreamHeaders` fields. Also avoid the configured `remoteIpHeader` and custom RequestId destinations.
+- If HeaderCertAuth is enabled in either generation under the current GatewayClass policy, a DSL or WAF error that invalidates the update causes requests to fail closed. Fix the program to restore service. Reusing the old configuration could preserve revoked proxy access.
 
 ### Problem 1: Certificate Verification Fails
 
@@ -176,14 +210,14 @@ openssl verify -CAfile ca.crt client.crt
 - Supply a trusted `caSecretRefs` bundle and keep verification on; include intermediate CAs when the leaf is signed by one.
 - In Header mode, ensure only the trusted TLS terminator can set `certificateHeaderName`; strip that header from untrusted ingress so clients cannot spoof a certificate.
 - Restrict access with `consumerBy` plus upstream authorization where the set of clients is known.
-- Keep `hideCredentials: true` (the default) unless the backend itself needs the certificate.
+- Keep `forwardPolicy: Sanitize` (the default) unless the backend itself needs the certificate.
 - Prefer Connection (mTLS) mode when the gateway terminates TLS directly — the certificate is verified during the handshake and cannot be header-spoofed.
 
 ### ❌ To avoid
 
 - Trusting `certificateHeaderName` from sources other than your TLS terminator (header spoofing).
 - Enabling `allowAnonymous: true` on routes that must require a client certificate.
-- Forwarding the certificate header upstream (`hideCredentials: false`) when the backend does not need it.
+- Forwarding the certificate header upstream when the backend does not need it.
 
 ---
 

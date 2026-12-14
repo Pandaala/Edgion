@@ -26,7 +26,22 @@ data:
 
 ### 配置插件
 
+将示例地址替换为直接连接网关的 TLS 终止代理地址。
+
 ```yaml
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: trusted-proxies
+spec:
+  visibility: Namespace
+  data:
+    type: IpList
+    config:
+      items:
+        - name: edge
+          cidrs: ["192.0.2.10/32"]
+---
 apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:
@@ -36,6 +51,8 @@ spec:
     - type: HeaderCertAuth
       config:
         mode: Header
+        trustedIpRefs:
+          - name: trusted-proxies
         certificateHeaderName: X-Client-Cert
         caSecretRefs:
           - name: client-ca-cert
@@ -48,9 +65,10 @@ spec:
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
 | `mode` | Enum | ❌ | `Header` | 证书来源模式：`Header` / `Connection` |
-| `certificateHeaderName` | String | ❌ | `"X-Client-Cert"` | Header 模式下包含证书的 header 名 |
-| `certificateHeaderFormat` | Enum | ❌ | `base64Encoded` | 证书编码格式（Header 模式）：`base64Encoded`（不含分隔行的 base64 PEM 正文）/ `urlEncoded`（URL 编码的完整 PEM） |
-| `hideCredentials` | Boolean | ❌ | `true` | 转发上游前是否移除证书 header |
+| `certificateHeaderName` | String | ❌ | `"X-Client-Cert"` | 证书输入或输出头名称 |
+| `certificateHeaderFormat` | Enum | ❌ | `base64Encoded` | 证书编码格式：`base64Encoded`（不含分隔行的 base64 PEM 正文）/ `urlEncoded`（URL 编码的完整 PEM） |
+| `trustedIpRefs` | Array | ✅* | `[]` | 可信 TLS 终止代理的 IpList 引用，仅限 Header 模式 |
+| `forwardPolicy` | Enum | ❌ | `Sanitize` | 清理或转发证书的策略，见下表 |
 | `caSecretRefs` | Array | ✅* | `[]` | 用于验证客户端证书的 CA Secret 引用。所引用 Secret 中的所有证书都作为信任锚加载；若叶证书由中间 CA 签发，请同时包含中间 CA。Connection 模式不需要 |
 | `skipConsumerLookup` | Boolean | ❌ | `false` | 是否跳过消费者映射，直接透传证书 DN/SAN |
 | `consumerBy` | Enum | ❌ | `sanOrCn` | 消费者身份提取方式：`sanOrCn`（首个 SAN，缺失时回退到 CN）/ `cn`（仅 CN）/ `fingerprint`（证书 SHA-256 指纹） |
@@ -82,11 +100,13 @@ requestPlugins:
   - type: HeaderCertAuth
     config:
       mode: Header
+      trustedIpRefs:
+        - name: trusted-proxies
       certificateHeaderName: X-Client-Cert
       certificateHeaderFormat: urlEncoded
       caSecretRefs:
         - name: client-ca-cert
-      hideCredentials: true
+      forwardPolicy: ForwardOnly
 ```
 
 ### 场景 2：Connection（mTLS）模式
@@ -98,6 +118,7 @@ requestPlugins:
   - type: HeaderCertAuth
     config:
       mode: Connection
+      forwardPolicy: SanitizeSet
       consumerBy: sanOrCn
 ```
 
@@ -108,6 +129,8 @@ requestPlugins:
   - type: HeaderCertAuth
     config:
       mode: Header
+      trustedIpRefs:
+        - name: trusted-proxies
       caSecretRefs:
         - name: client-ca-cert
       allowAnonymous: true
@@ -120,7 +143,17 @@ requestPlugins:
 - **Header 模式**：从指定 Header 读取 PEM 格式证书，使用 `caSecretRefs` 中的 CA 证书进行验证
 - **Connection 模式**：从 mTLS 握手上下文中直接获取已验证的客户端证书
 - **消费者身份**：根据 `consumerBy` 从证书的 SAN、CN 或指纹提取身份信息，写入 `upstreamHeaders.consumerHeader`（默认 `X-Consumer-Username`）
-- 设置 `hideCredentials: true` 后，证书 Header 不会传递给上游
+- 匿名请求始终删除证书头。升级时请移除旧字段 `hideCredentials`，并为 Header 模式添加 `trustedIpRefs`，否则配置无效。
+
+| 策略 | 模式 | 上游收到的证书头 |
+|---|---|---|
+| `Sanitize`（默认） | 两种模式 | 删除全部同名头 |
+| `ForwardOnly` | Header | 仅保留可信代理提供且验证成功的单张证书 |
+| `SanitizeSet` | Connection | 删除传入值，按配置格式写入握手已验证的客户端叶证书 |
+
+Header 模式先检查物理直连地址，忽略 XFF、RemoteIp 和 PROXY 协议声明的地址。所有列表都须可读且可用，至少一个匹配。修改列表后新请求使用更新后的规则。请勿信任共享 NAT 或透传负载均衡器。代理必须验证客户端，即使认证失败或没有证书也要删除所有外来证书头，只有认证成功后才能设置新值。
+
+Header 模式只接受一个头值和一张叶证书。证书头最大 64 KiB，DER 最大 16 KiB，实际还受 HTTP 头限制。Connection 模式的 `SanitizeSet` 也遵循这些上限。
 
 ### 证书身份请求头的归属
 
@@ -138,18 +171,19 @@ DN/SAN 和指纹值（例如包含控制字符）会被省略，不会保留客�
 认证失败仍采用原有的拒绝或匿名策略。禁用或条件跳过的插件不执行清理；未启用的输出名
 以及无关请求头不属于保留名称。
 
-后端需要分别读取各字段时，请配置不同的输出名称。同名输出仍按原顺序写入
-（DN、首个 SAN、指纹；或消费者身份、指纹）。Header 模式先读取证书，再清理输出，
-因此输入与输出可以同名；但 `hideCredentials: true` 仍会在最后移除该名称。
-后续插件仍可按执行顺序修改这些请求头。
+证书头不能与启用的身份输出头或匿名标记同名。主请求每次向后端发送前都会复查证书头，后续改写造成冲突时会在本地拒绝请求。请将认证放在镜像之前。认证后执行的镜像不会复制该证书头的值。镜像客户端仍可能添加 `Accept: */*` 等默认值。先前已发送的镜像无法撤回。
 
 使用 EdgionTls 的 Connection 模式需要在 EdgionTls 上设置
-`edgion.io/expose-client-cert: "true"`。Gateway 的 `frontendValidation` mTLS
-会自动暴露证书元数据。
+`edgion.io/expose-client-cert: "true"`。通过 Gateway 的 `spec.tls.frontend.default` 或
+`spec.tls.frontend.perPort` 配置 mTLS 时，Gateway 路径会自动暴露证书元数据。
+Gateway 客户端认证应使用严格验证。`AllowInsecureFallback` 可能暴露未经验证的身份元数据，无法为 `SanitizeSet` 提供已验证的叶证书。
 
 ---
 
 ## 故障排除
+
+- 网关保留 `X-Forwarded-For`、`X-Mirror`、`traceparent`、`tracestate`、`X-Trace-Id` 和 `grpc-timeout`。`certificateHeaderName` 和所有 `upstreamHeaders` 字段都必须使用其他名称。也请避开已配置的 `remoteIpHeader` 和 RequestId 自定义目标头。
+- 按当前 GatewayClass 策略，新旧任一版 EdgionPlugins 启用了 HeaderCertAuth 时，如果 DSL 或 WAF 错误导致更新无效，网关会拒绝相关请求，以免沿用已撤销的代理访问权限。修正程序后即可恢复服务。
 
 ### 问题 1：证书验证失败
 
@@ -176,14 +210,14 @@ openssl verify -CAfile ca.crt client.crt
 - 提供可信的 `caSecretRefs` CA 包并保持验证开启；若叶证书由中间 CA 签发，请同时包含中间 CA。
 - 在 Header 模式下，确保只有可信的 TLS 终结代理才能设置 `certificateHeaderName`；对不可信入站流量剥离该头，防止客户端伪造证书。
 - 对于已知客户端集合，结合 `consumerBy` 和上游授权进行访问限制。
-- 保持 `hideCredentials: true`（默认值），除非后端本身需要证书。
+- 保持 `forwardPolicy: Sanitize`（默认值），除非后端本身需要证书。
 - 当网关直接终结 TLS 时，优先使用 Connection（mTLS）模式——证书在握手阶段完成验证，无法通过伪造请求头绕过。
 
 ### ❌ 需要避免
 
 - 信任来自 TLS 终结代理以外的 `certificateHeaderName`（请求头伪造）。
 - 在必须要求客户端证书的路由上启用 `allowAnonymous: true`。
-- 在后端不需要证书时，将证书请求头转发至上游（`hideCredentials: false`）。
+- 在后端不需要证书时，将证书请求头转发至上游。
 
 ---
 

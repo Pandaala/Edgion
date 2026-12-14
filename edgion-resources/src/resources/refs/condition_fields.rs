@@ -10,7 +10,7 @@ use crate::resources::edgion_plugins::conditions::{AnyOfClause, Condition, Condi
 use crate::resources::edgion_plugins::dye::DyeSuite;
 use crate::resources::edgion_plugins::ip_reference_set::{IpReadDomain, IpReadResolution, IpReadScope, IpReferenceSet};
 use crate::resources::edgion_plugins::plugin_configs::RequestAccessRuleType;
-use crate::resources::edgion_plugins::{EdgionPlugin, EdgionPlugins};
+use crate::resources::edgion_plugins::{CertSourceMode, EdgionPlugin, EdgionPlugins};
 use crate::EdgionGatewayConfig;
 use serde::Serialize;
 use std::mem::{discriminant, Discriminant};
@@ -34,6 +34,9 @@ enum Action {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Location {
     RealIp,
+    HeaderCertAuth {
+        header: bool,
+    },
     Entry {
         present: bool,
     },
@@ -475,7 +478,7 @@ impl BoundIpAccessMut<'_> {
 impl PreparedRoot {
     fn ip_role(&self) -> IpExecutionRole {
         match self.position.location {
-            Location::RealIp => IpExecutionRole::Trust,
+            Location::RealIp | Location::HeaderCertAuth { .. } => IpExecutionRole::Trust,
             Location::RapIp { .. } | Location::RapUrl { .. } => IpExecutionRole::Partial,
             Location::Dye { .. } => IpExecutionRole::Observational,
             Location::Restriction { deny: false } => IpExecutionRole::Candidate,
@@ -485,7 +488,10 @@ impl PreparedRoot {
     fn visits_ip_fields(&self) -> bool {
         self.enabled
             && match self.position.location {
-                Location::RealIp => self.position.stage == PluginStage::Request && self.supported,
+                Location::RealIp | Location::HeaderCertAuth { header: true } => {
+                    self.position.stage == PluginStage::Request && self.supported
+                }
+                Location::HeaderCertAuth { header: false } => false,
                 Location::RapIp { .. } | Location::RapUrl { .. } | Location::Restriction { .. } => {
                     self.position.stage == PluginStage::Request
                 }
@@ -622,6 +628,12 @@ fn direct_ip<'a>(owner: &'a EdgionPlugins, position: &RootPosition) -> Option<&'
         };
         return Some(&config.trusted);
     }
+    if matches!(position.location, Location::HeaderCertAuth { .. }) {
+        let EdgionPlugin::HeaderCertAuth(config) = plugin else {
+            return None;
+        };
+        return Some(&config.trusted);
+    }
     let Location::RapIp {
         profile,
         group,
@@ -679,6 +691,12 @@ fn direct_ip_mut<'a>(owner: &'a mut EdgionPlugins, position: &RootPosition) -> O
     };
     if matches!(position.location, Location::RealIp) {
         let EdgionPlugin::RealIp(config) = plugin else {
+            return None;
+        };
+        return Some(&mut config.trusted);
+    }
+    if matches!(position.location, Location::HeaderCertAuth { .. }) {
+        let EdgionPlugin::HeaderCertAuth(config) = plugin else {
             return None;
         };
         return Some(&mut config.trusted);
@@ -1027,6 +1045,13 @@ fn roots(owner: &EdgionPlugins) -> Vec<Root<'_>> {
                 {
                     match &entry.plugin {
                         EdgionPlugin::RealIp(_) => push(Location::RealIp, Action::Direct, None),
+                        EdgionPlugin::HeaderCertAuth(config) => push(
+                            Location::HeaderCertAuth {
+                                header: config.mode == CertSourceMode::Header,
+                            },
+                            Action::Direct,
+                            None,
+                        ),
                         EdgionPlugin::RequestRestriction(config) => push(
                             Location::Restriction {
                                 deny: config.mode

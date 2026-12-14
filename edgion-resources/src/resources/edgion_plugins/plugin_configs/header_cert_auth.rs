@@ -10,6 +10,8 @@ crate::redact::impl_redacted_debug!(HeaderCertAuthConfig);
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::resources::edgion_plugins::auth_realm::is_reserved_auth_output_header;
+use crate::resources::edgion_plugins::ip_reference_set::IpReferenceSet;
 use crate::resources::gateway::SecretObjectReference;
 
 /// Certificate source mode.
@@ -22,7 +24,16 @@ pub enum CertSourceMode {
     Connection,
 }
 
-/// Certificate header encoding format (Header mode only).
+/// How to handle the configured certificate header on an authenticated request.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, Default, PartialEq, Eq)]
+pub enum CertForwardPolicy {
+    #[default]
+    Sanitize,
+    ForwardOnly,
+    SanitizeSet,
+}
+
+/// Certificate header encoding format.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum CertHeaderFormat {
@@ -73,16 +84,19 @@ pub struct HeaderCertAuthConfig {
     #[serde(default)]
     pub mode: CertSourceMode,
 
-    // === Header mode ===
-    /// Header name carrying client cert (Header mode only).
+    /// Trusted TLS terminators. Required in Header mode.
+    #[serde(flatten, with = "trusted_refs")]
+    #[schemars(with = "trusted_refs::Wire")]
+    pub trusted: IpReferenceSet,
+    /// Header name carrying the client certificate.
     #[serde(default = "default_cert_header_name")]
     pub certificate_header_name: String,
     /// Encoding format for certificate header value.
     #[serde(default)]
     pub certificate_header_format: CertHeaderFormat,
-    /// Remove source credential header before forwarding upstream.
-    #[serde(default = "default_true")]
-    pub hide_credentials: bool,
+    /// Anonymous requests always sanitize this header.
+    #[serde(default)]
+    pub forward_policy: CertForwardPolicy,
 
     // === Header mode CA verification ===
     /// CA Secret references for Header mode certificate verification.
@@ -127,8 +141,54 @@ pub struct HeaderCertAuthConfig {
     pub resolved_ca_secrets: Option<Vec<Secret>>,
 }
 
-fn default_true() -> bool {
-    true
+// Keep the RealIp wire spelling and preserve invalidity through conf_sync.
+// Unknown input (including the removed hideCredentials switch) never survives as payload.
+mod trusted_refs {
+    use super::*;
+    use crate::resources::edgion_config_data::EdgionConfigDataRef;
+    use crate::resources::edgion_plugins::ip_reference_set::IpReadResolution;
+    use serde::de::IgnoredAny;
+    use serde::ser::SerializeMap;
+    use std::collections::HashMap;
+
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(rename_all = "camelCase")]
+    pub(super) struct Wire {
+        #[serde(default)]
+        trusted_ip_refs: Vec<EdgionConfigDataRef>,
+        #[serde(default)]
+        #[schemars(skip)]
+        invalid_input: bool,
+        #[serde(default)]
+        #[schemars(skip)]
+        resolved_refs: Option<Box<IpReadResolution>>,
+        #[serde(flatten)]
+        #[schemars(skip)]
+        rejected: HashMap<String, IgnoredAny>,
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<IpReferenceSet, D::Error> {
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(IpReferenceSet {
+            ip_refs: wire.trusted_ip_refs,
+            invalid_input: wire.invalid_input || !wire.rejected.is_empty(),
+            resolved_refs: wire.resolved_refs,
+        })
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(trusted: &IpReferenceSet, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        if !trusted.ip_refs.is_empty() {
+            map.serialize_entry("trustedIpRefs", &trusted.ip_refs)?;
+        }
+        if trusted.invalid_input {
+            map.serialize_entry("invalidInput", &true)?;
+        }
+        if let Some(resolution) = &trusted.resolved_refs {
+            map.serialize_entry("resolvedRefs", resolution)?;
+        }
+        map.end()
+    }
 }
 fn default_cert_header_name() -> String {
     "X-Client-Cert".to_string()
@@ -169,7 +229,8 @@ impl Default for HeaderCertAuthConfig {
             mode: CertSourceMode::Header,
             certificate_header_name: default_cert_header_name(),
             certificate_header_format: CertHeaderFormat::Base64Encoded,
-            hide_credentials: default_true(),
+            trusted: IpReferenceSet::default(),
+            forward_policy: CertForwardPolicy::Sanitize,
             ca_secret_refs: Vec::new(),
             skip_consumer_lookup: false,
             consumer_by: ConsumerBy::SanOrCn,
@@ -185,6 +246,20 @@ impl Default for HeaderCertAuthConfig {
 
 impl HeaderCertAuthConfig {
     pub fn detect_validation_error(&self) -> Option<String> {
+        // Final proxy, trace and mirror writers own these names after request filters run.
+        fn gateway_owned(name: &str) -> bool {
+            [
+                "x-forwarded-for",
+                "x-mirror",
+                "traceparent",
+                "tracestate",
+                "x-trace-id",
+                "grpc-timeout",
+            ]
+            .iter()
+            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        }
+
         fn has_control_chars(s: &str) -> bool {
             s.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0')
         }
@@ -218,8 +293,18 @@ impl HeaderCertAuthConfig {
                 return Some("upstreamHeaders entries contain invalid control characters".to_string());
             }
         }
-        if !crate::gwapi_types::is_valid_header_token(&self.certificate_header_name) {
+        if self.certificate_header_name.len() > crate::gwapi_types::HEADER_NAME_MAX_LEN as usize
+            || !crate::gwapi_types::is_valid_header_token(&self.certificate_header_name)
+        {
             return Some("certificateHeaderName must be a valid HTTP header name".to_string());
+        }
+        if gateway_owned(&self.certificate_header_name) {
+            return Some("certificateHeaderName cannot use a gateway-managed header".into());
+        }
+        if is_reserved_auth_output_header(&self.certificate_header_name)
+            || crate::gwapi_types::is_http_hop_by_hop_header_name(&self.certificate_header_name)
+        {
+            return Some("certificateHeaderName cannot be Host or a framing/hop-by-hop header".into());
         }
         for (field, name) in [
             ("consumerHeader", &self.upstream_headers.consumer_header),
@@ -227,9 +312,31 @@ impl HeaderCertAuthConfig {
             ("sanHeader", &self.upstream_headers.san_header),
             ("fingerprintHeader", &self.upstream_headers.fingerprint_header),
         ] {
-            if !crate::gwapi_types::is_valid_header_token(name) {
+            if name.len() > crate::gwapi_types::HEADER_NAME_MAX_LEN as usize
+                || !crate::gwapi_types::is_valid_header_token(name)
+            {
                 return Some(format!("upstreamHeaders.{field} must be a valid HTTP header name"));
             }
+            if gateway_owned(name) {
+                return Some(format!("upstreamHeaders.{field} cannot use a gateway-managed header"));
+            }
+            if is_reserved_auth_output_header(name) || crate::gwapi_types::is_http_hop_by_hop_header_name(name) {
+                return Some(format!(
+                    "upstreamHeaders.{field} cannot be Host or a framing/hop-by-hop header"
+                ));
+            }
+        }
+        if self.trusted.invalid_input {
+            return Some("Unknown HeaderCertAuth fields are not supported; use trustedIpRefs and forwardPolicy".into());
+        }
+        let headers = &self.upstream_headers;
+        let aliases = |name: &str| self.certificate_header_name.eq_ignore_ascii_case(name);
+        if aliases(&headers.fingerprint_header)
+            || ((!self.skip_consumer_lookup || self.allow_anonymous) && aliases(&headers.consumer_header))
+            || (self.skip_consumer_lookup && (aliases(&headers.dn_header) || aliases(&headers.san_header)))
+            || aliases("X-Anonymous-Consumer")
+        {
+            return Some("certificateHeaderName must differ from active identity headers".into());
         }
         if self.mode == CertSourceMode::Header {
             let has_ca_refs = !self.ca_secret_refs.is_empty();
@@ -237,6 +344,16 @@ impl HeaderCertAuthConfig {
             if !has_ca_refs && !has_resolved {
                 return Some("Header mode requires caSecretRefs (or resolvedCaSecrets)".to_string());
             }
+            if self.trusted.validate().is_err() {
+                return Some("Header mode requires nonempty valid trustedIpRefs".into());
+            }
+            if self.forward_policy == CertForwardPolicy::SanitizeSet {
+                return Some("SanitizeSet requires Connection mode".into());
+            }
+        } else if self.forward_policy == CertForwardPolicy::ForwardOnly {
+            return Some("ForwardOnly requires Header mode".into());
+        } else if !self.trusted.ip_refs.is_empty() {
+            return Some("trustedIpRefs is only supported in Header mode".into());
         }
         None
     }

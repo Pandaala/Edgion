@@ -1,0 +1,14 @@
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: header-cert-proxies
+  namespace: edgion-default
+spec:
+  data:
+    type: IpList
+    config:
+      items:
+        - name: local-test-client
+          cidrs:
+            - "127.0.0.1/32"
+            - "::1/128"

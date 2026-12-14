@@ -2874,19 +2874,17 @@ async fn header_ca_owner_preflight_precedes_cache_and_new_generations_recover() 
     let encoded = base64::engine::general_purpose::STANDARD.encode(cert.cert.der());
     let base = serde_json::json!({"metadata":{"name":"auth","namespace":"apps","uid":"first"},"spec":{
         "requestPlugins":[{"type":"HeaderCertAuth","config":{"mode":"Header","allowAnonymous":true,
-            "hideCredentials":false,"certificateHeaderName":"x-client-cert","authFailureDelayMs":0,
+            "trustedIpRefs":[{"name":"proxy"}],"certificateHeaderName":"x-client-cert","authFailureDelayMs":0,
             "caSecretRefs":[{"name":"missing"},{"name":"ca"}],
             "resolvedCaSecrets":[{"metadata":{"name":"ca","namespace":"apps","resourceVersion":"7"},"stringData":{"ca.crt":cert.cert.pem()}}]}}]
     }});
     let owner: EdgionPlugins = serde_json::from_value(base.clone()).unwrap();
     let mut cache = EntryCache::default();
     let mut first = PluginRuntime::new();
-    assert!(first.add_from_request_filters_with_cache(&owner, &mut cache).is_empty());
+    assert!(first.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     let first_filter = first.request_plugins_iter().next().unwrap().clone();
     let mut repeated = PluginRuntime::new();
-    assert!(repeated
-        .add_from_request_filters_with_cache(&owner, &mut cache)
-        .is_empty());
+    assert!(repeated.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     assert!(Arc::ptr_eq(
         &first_filter,
         repeated.request_plugins_iter().next().unwrap()
@@ -2927,10 +2925,10 @@ async fn header_ca_owner_preflight_precedes_cache_and_new_generations_recover() 
         // Seed each independent negative with the same valid original source.
         let mut cache = EntryCache::default();
         let mut valid = PluginRuntime::new();
-        assert!(valid.add_from_request_filters_with_cache(&owner, &mut cache).is_empty());
+        assert!(valid.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
         let previous = valid.request_plugins_iter().next().unwrap().clone();
         let mut runtime = PluginRuntime::new();
-        let errors = runtime.add_from_request_filters_with_cache(&candidate, &mut cache);
+        let errors = runtime.add_resource_filters_with_cache(&candidate, &mut cache);
         if matches!(case, "owner" | "schema-owner") {
             assert!(!errors.is_empty());
             if case == "schema-owner" {
@@ -2950,7 +2948,14 @@ async fn header_ca_owner_preflight_precedes_cache_and_new_generations_recover() 
         headers.insert("x-client-cert", http::HeaderValue::from_str(&encoded).unwrap());
         session.expect_request_header_map().return_const(headers);
         // The plugin clears client-supplied identity headers before writing.
-        for name in ["X-Consumer-Username", "X-Client-Cert-Fingerprint"] {
+        session.expect_ensure_config_data_view().times(1).return_const(());
+        session
+            .expect_direct_peer_ip()
+            .times(1)
+            .return_const("192.0.2.10".to_owned());
+        session.expect_ip_list_matches().times(1).returning(|_, _| Ok(true));
+        session.expect_seal_certificate_header().times(1).returning(|_| Ok(()));
+        for name in ["X-Consumer-Username", "X-Client-Cert-Fingerprint", "x-client-cert"] {
             session
                 .expect_remove_request_header()
                 .withf(move |actual| actual == name)
@@ -2990,6 +2995,7 @@ async fn header_ca_owner_preflight_precedes_cache_and_new_generations_recover() 
             }
             "connection" => {
                 config["mode"] = serde_json::json!("Connection");
+                config.as_object_mut().unwrap().remove("trustedIpRefs");
                 config["caSecretRefs"][0]["name"] = serde_json::json!("bad/name");
                 config["resolvedCaSecrets"][0]["metadata"]["name"] = serde_json::json!("other");
             }
@@ -3003,7 +3009,7 @@ async fn header_ca_owner_preflight_precedes_cache_and_new_generations_recover() 
         let mut runtime = PluginRuntime::new();
         assert!(
             runtime
-                .add_from_request_filters_with_cache(&owner, &mut EntryCache::default())
+                .add_resource_filters_with_cache(&owner, &mut EntryCache::default())
                 .is_empty(),
             "{case}"
         );
@@ -3023,7 +3029,14 @@ async fn header_ca_owner_preflight_precedes_cache_and_new_generations_recover() 
                     headers.insert("x-client-cert", http::HeaderValue::from_str(certificate).unwrap());
                     session.expect_request_header_map().return_const(headers);
                     // The plugin clears client-supplied identity headers before writing.
-                    for name in ["X-Consumer-Username", "X-Client-Cert-Fingerprint"] {
+                    session.expect_ensure_config_data_view().times(1).return_const(());
+                    session
+                        .expect_direct_peer_ip()
+                        .times(1)
+                        .return_const("192.0.2.10".to_owned());
+                    session.expect_ip_list_matches().times(1).returning(|_, _| Ok(true));
+                    session.expect_seal_certificate_header().times(1).returning(|_| Ok(()));
+                    for name in ["X-Consumer-Username", "X-Client-Cert-Fingerprint", "x-client-cert"] {
                         session
                             .expect_remove_request_header()
                             .withf(move |actual| actual == name)

@@ -21,16 +21,16 @@ Header mode's prerequisite is a TLS-terminating proxy in front (Nginx / Envoy / 
 
 In this architecture, `verify_leaf_der()` is **secondary filtering** ("which CA organization that I configured does this cert belong to"), not first-time security verification. Single-layer matching satisfies this purpose.
 
-**2. Industry consistency**
+**2. Deployment and executable trust checks**
 
-Kong's `mtls-auth` plugin in header mode likewise only does single-layer CA matching, without redoing chain verification at the application layer. The industry model is: chain verification = TLS layer's responsibility; reading header at the application layer = trust that the proxy has verified.
-
-**3. The real attack surface is at the deployment layer**
-
-The actual security risk is whether the proxy strips the cert header from external requests (preventing the attacker from injecting a forged cert directly). This is a deployment-config issue, not an Edgion code issue:
-- Nginx: `proxy_set_header ssl-client-cert ""` clears incoming headers before setting
-- Envoy: automatically overrides the XFCC header; does not pass through external
-- Documentation should explain that the operator must confirm proxy-stripping behavior
+The historical deployment-only conclusion was too broad. gw-plugin-02
+demonstrated that the direct signature check could accept a publicly available
+leaf without proof that its presenter possessed the private key. The
+[proxy trust and forwarding guard](../regression-guards/certificate-identity-header-projection.md)
+requires a trusted physical peer even when the default mode is implicit.
+Operators still own ingress isolation, original mTLS verification and removal
+of all client-supplied assertions at the terminator. Revisit this evidence if
+the TLS terminator contract or issuer matching model changes.
 
 ## Fix Suggestions Not Accepted
 
@@ -38,9 +38,14 @@ The actual security risk is whether the proxy strips the cert header from extern
 - Implement chain traversal manually with `x509_parser` (already verified by the proxy; redundant here; many implementation details, risk of new bugs)
 - Require all configured CAs to be cross-validated (breaks the current flat CA bundle usage)
 
-## Note: Connection Mode is Unaffected
+## Connection mode
 
-The `mode=Connection` path performs full chain verification at the Pingora/BoringSSL TLS handshake layer, without going through `verify_leaf_der()`; naturally correct.
+Connection mode bypasses Header verification. Strict frontend mTLS verifies
+the client chain at handshake. Gateway AllowInsecureFallback also exposes
+presented metadata but accepts verification failures. Identity-only consumers
+retain that existing behavior and must use strict verification for trusted
+identity. SanitizeSet requires an exposed verified leaf. SslCtx excludes
+InsecureFallback even if a client presented a certificate.
 
 ## Actual CA reference boundary
 
@@ -56,7 +61,7 @@ has no HeaderCertAuth global Secret-store fallback.
 Runtime preflight precedes entry-cache access. Rejected or absent carried material
 rebuilds the existing partial/empty pool; invalid active source fails construction.
 The cache belongs to one immutable PluginGeneration, so valid source replacement
-uses a fresh cache. No per-request owner lookup or new trust-path validation is added.
+uses a fresh cache. Proxy trust is evaluated separately from the CA material binding.
 The existing direct signature, certificate validity, anonymous and error behavior
 remain independent. Identity/crypto/cache unit controls are scoped evidence, not
 live TLS deployment or Gateway API conformance evidence.

@@ -108,8 +108,8 @@ impl HeaderCertAuthTestSuite {
                                 TestResult::failed(
                                     start.elapsed(),
                                     format!(
-                                        "Missing injected headers. identity={}, fingerprint={}, body={}",
-                                        has_identity, has_fingerprint, body
+                                        "Missing injected headers. identity={}, fingerprint={}",
+                                        has_identity, has_fingerprint
                                     ),
                                 )
                             }
@@ -151,10 +151,40 @@ impl HeaderCertAuthTestSuite {
         )
     }
 
-    fn test_hide_credentials_removes_source_header() -> TestCase {
+    fn test_multi_leaf_header_returns_401() -> TestCase {
         TestCase::new(
-            "hide_credentials_removes_source_header",
-            "hideCredentials removes source X-Client-Cert header before upstream",
+            "multi_leaf_header_returns_401",
+            "Two valid PEM blocks in one URL-encoded certificate header are rejected",
+            |ctx: TestContext| {
+                Box::pin(async move {
+                    let start = Instant::now();
+                    let cert = match build_url_encoded_cert_header() {
+                        Ok(cert) => cert,
+                        Err(error) => return TestResult::failed(start.elapsed(), error),
+                    };
+                    let response = ctx
+                        .http_client
+                        .get(format!("{}/health", ctx.http_url()))
+                        .header("host", TEST_HOST)
+                        .header(CERT_HEADER_NAME, format!("{cert}%0A{cert}"))
+                        .send()
+                        .await;
+                    match response {
+                        Ok(response) if response.status().as_u16() == 401 => TestResult::passed(start.elapsed()),
+                        Ok(response) => {
+                            TestResult::failed(start.elapsed(), format!("Expected 401, got {}", response.status()))
+                        }
+                        Err(error) => TestResult::failed(start.elapsed(), format!("Request failed: {error}")),
+                    }
+                })
+            },
+        )
+    }
+
+    fn test_sanitize_removes_source_header() -> TestCase {
+        TestCase::new(
+            "sanitize_removes_source_header",
+            "Default Sanitize removes the source X-Client-Cert header before upstream",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
@@ -162,7 +192,7 @@ impl HeaderCertAuthTestSuite {
                         Ok(v) => v,
                         Err(e) => return TestResult::failed(start.elapsed(), e),
                     };
-                    let url = format!("{}/headers", ctx.http_url());
+                    let url = format!("{}/echo", ctx.http_url());
 
                     let request = ctx
                         .http_client
@@ -190,8 +220,8 @@ impl HeaderCertAuthTestSuite {
                                 TestResult::failed(
                                     start.elapsed(),
                                     format!(
-                                        "Header stripping mismatch. source_removed={}, fingerprint_kept={}, body={}",
-                                        source_removed, fingerprint_kept, body
+                                        "Header stripping mismatch. source_removed={}, fingerprint_kept={}",
+                                        source_removed, fingerprint_kept
                                     ),
                                 )
                             }
@@ -213,7 +243,8 @@ impl TestSuite for HeaderCertAuthTestSuite {
         vec![
             Self::test_valid_header_cert_returns_200(),
             Self::test_missing_cert_header_returns_401(),
-            Self::test_hide_credentials_removes_source_header(),
+            Self::test_multi_leaf_header_returns_401(),
+            Self::test_sanitize_removes_source_header(),
         ]
     }
 }

@@ -66,6 +66,11 @@ pub async fn upstream_request_filter(
     ctx.request_info.trace_id.reconcile_request(upstream_request);
     finalize_forwarded_headers(&ctx.egc.remote_ip_header, upstream_request, ctx);
 
+    if !ctx.certificate_headers_intact(&upstream_request.headers) {
+        ctx.record_error(edgion_resources::EdgionErrorCode::AuthHeaderMutationRejected);
+        return Err(local_pre_dispatch_failure());
+    }
+
     crate::plugins::http::grpc_json_transcoder::transport::validate_attempt(upstream_request, ctx)?;
     if ctx.grpc_transcoding.is_some() && upstream_request.headers.get("grpc-timeout") != rpc_timeout.as_ref() {
         return Err(crate::plugins::http::grpc_json_transcoder::failure());

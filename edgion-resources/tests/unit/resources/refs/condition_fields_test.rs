@@ -382,6 +382,42 @@ fn ip_owner() -> EdgionPlugins {
 }
 
 #[test]
+fn header_cert_auth_trust_tracks_mode_and_actual_request_entry() {
+    use serde_json::json;
+    let entry = json!({"type":"HeaderCertAuth","config":{
+        "caSecretRefs":[{"name":"ca"}],"trustedIpRefs":[{"name":"proxies"}]
+    }});
+    let mut owner: EdgionPlugins = serde_json::from_value(json!({
+        "metadata":{"name":"cert","namespace":"apps"},
+        "spec":{"requestPlugins":[entry],"upstreamResponsePlugins":[entry]}
+    }))
+    .unwrap();
+    let prepared = PreparedConditionReferences::from_plugins(&owner);
+    let mut visits = 0;
+    prepared
+        .visit_ip_mut(&mut owner, |mut leaf| {
+            visits += 1;
+            assert_eq!(leaf.execution_role(), IpExecutionRole::Trust);
+            leaf.set_read_scopes(&[IpReadScope::SameNamespace]).unwrap();
+        })
+        .unwrap();
+    assert_eq!(visits, 1);
+    let EdgionPlugin::HeaderCertAuth(config) = &owner.spec.upstream_response_plugins.as_ref().unwrap()[0].plugin else {
+        panic!();
+    };
+    assert!(config.trusted.resolved_refs.is_none());
+    let EdgionPlugin::HeaderCertAuth(config) = &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin else {
+        panic!();
+    };
+    assert!(config.trusted.resolved_refs.is_some());
+    config.mode = CertSourceMode::Connection;
+    assert!(matches!(
+        prepared.visit_ip(&owner, |_| panic!()),
+        Err(ReferenceError::StaleBinding)
+    ));
+}
+
+#[test]
 fn ip_catalogue_covers_actual_roots_and_retains_enabled_only_activity() {
     let mut owner = ip_owner();
     owner.metadata.namespace = None;

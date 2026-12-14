@@ -4,7 +4,7 @@ use super::*;
 #[cfg(target_pointer_width = "64")]
 fn plugin_state_layout_keeps_hot_and_sparse_costs_separate() {
     assert_eq!(std::mem::size_of::<PluginExecutionState>(), 184);
-    assert_eq!(std::mem::size_of::<PluginAuxState>(), 296);
+    assert_eq!(std::mem::size_of::<PluginAuxState>(), 320);
     assert_eq!(std::mem::size_of::<Option<Box<PluginAuxState>>>(), 8);
 }
 
@@ -18,6 +18,8 @@ fn ordinary_context_keeps_plugin_aux_unallocated_on_reads() {
     );
     let (_, allocations) = crate::test_allocation_counter::count_allocation_stats(|| {
         assert!(!ctx.has_plugin_aux());
+        assert!(!ctx.certificate_header_owned("x-client-cert"));
+        assert!(ctx.certificate_headers_intact(&http::HeaderMap::new()));
         assert!(ctx.stage_logs().is_empty());
         assert!(!ctx.plugin_terminated());
         assert!(ctx.get_ctx_var("missing").is_none());

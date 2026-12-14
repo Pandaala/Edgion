@@ -479,6 +479,16 @@ pub trait PluginSession: Send + Sync {
         None
     }
 
+    /// Serialize only on explicit Connection-mode certificate forwarding.
+    fn verified_client_cert_der(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Pin the certificate forwarding decision for subsequent upstream attempts.
+    fn seal_certificate_header(&mut self, _name: &str) -> PluginSessionResult<()> {
+        Err("certificate header sealing unavailable".into())
+    }
+
     /// Whether the downstream connection terminated TLS on this gateway.
     ///
     /// Read from the real connection state, not from a request header. `None`

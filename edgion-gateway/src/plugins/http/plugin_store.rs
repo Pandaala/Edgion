@@ -55,7 +55,7 @@ pub struct CompiledPlugins {
     /// Whether an invalid update should retain the prior activatable runtime.
     ///
     /// DSL/WAF programs allow last-known-good publication unless either
-    /// generation contains a cross-namespace mirror or an enabled JWE entry.
+    /// generation contains a non-retainable policy (see `can_retain_previous`).
     /// Other plugin configuration errors keep the established fail-closed
     /// replacement behavior. The scoped publisher reapplies the current
     /// execution policy to retained source entries.
@@ -97,8 +97,8 @@ impl CompiledPlugins {
             && previous.is_activatable
             && !self.has_cross_namespace_mirror()
             && !previous.has_cross_namespace_mirror()
-            && !self.has_enabled_jwe()
-            && !previous.has_enabled_jwe()
+            && !self.has_non_retainable_auth()
+            && !previous.has_non_retainable_auth()
             && !self.spec.has_active_grpc_transcoder()
             && !previous.spec.has_active_grpc_transcoder()
             && !self.spec.has_active_graphql_operation_router()
@@ -119,14 +119,14 @@ impl CompiledPlugins {
         })
     }
 
-    /// Whole-resource last-known-good retention must never carry a JWE
-    /// authentication policy, entry condition, or key across generations.
-    fn has_enabled_jwe(&self) -> bool {
+    /// A retained runtime would keep old JWE keys or certificate policies,
+    /// including a proxy list read grant revoked in the incoming generation.
+    fn has_non_retainable_auth(&self) -> bool {
         self.spec.spec.request_plugins.iter().flatten().any(|entry| {
             entry.is_enabled()
                 && matches!(
                     &entry.plugin,
-                    edgion_resources::resources::edgion_plugins::EdgionPlugin::JweDecrypt(_)
+                    EdgionPlugin::JweDecrypt(_) | EdgionPlugin::HeaderCertAuth(_)
                 )
         })
     }

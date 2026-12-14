@@ -1769,6 +1769,20 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         within_limit
     }
 
+    fn verified_client_cert_der(&self) -> Option<Vec<u8>> {
+        let digest = self.inner.as_downstream().digest()?.ssl_digest.as_ref()?;
+        let meta = digest.extension.get::<crate::TlsConnMeta>()?;
+        meta.exposed_client_leaf.as_ref()?.0.to_der().ok()
+    }
+
+    fn seal_certificate_header(&mut self, name: &str) -> PluginSessionResult<()> {
+        let name = http::HeaderName::from_bytes(name.as_bytes())?;
+        if !self.ctx.seal_certificate_header(name, &self.inner.req_header().headers) {
+            return Err("conflicting certificate header".into());
+        }
+        Ok(())
+    }
+
     fn client_cert_info(&self) -> Option<&crate::ctx::ClientCertInfo> {
         self.ctx.request_info.client_cert_info()
     }

@@ -2,7 +2,7 @@ use crate::observe::logs::ssl_log::log_ssl;
 use crate::observe::logs::LogBuffer;
 use crate::runtime::matching::tls::{CompiledServingCertificate, SessionContextId};
 use crate::runtime::matching::{FrontendMtlsOutcome, GatewayTlsEntry};
-use crate::tls::runtime::backend::cert_extractor::extract_client_cert_info;
+use crate::tls::runtime::backend::cert_extractor::exposed_client_identity;
 use crate::tls::runtime::backend::set_mtls_verify_callback;
 use crate::tls::store::cert_matcher::{get_tls_cert_matcher, TlsCertMatcherSnapshot};
 use crate::tls::store::compiled_tls::CompiledEdgionTls;
@@ -65,6 +65,17 @@ fn install_compiled_serving_identity(ssl: &mut SslRef, certificate: &CompiledSer
 }
 
 impl SslCtx {
+    // InsecureFallback also requests a certificate but accepts failed verification.
+    // Its metadata exposure alone is insufficient authority to forward a leaf.
+    fn permits_verified_leaf(&self) -> bool {
+        self.meta.is_mtls
+            && (self.matched_edgion_tls.is_some()
+                || self
+                    .matched_gateway_tls
+                    .as_ref()
+                    .is_some_and(|gateway| gateway.frontend_mtls == FrontendMtlsOutcome::StrictEffective))
+    }
+
     fn new(port: u16) -> Self {
         Self {
             failure_logged: false,
@@ -82,6 +93,7 @@ impl SslCtx {
                 matched: None,
                 err_log: None,
                 client_cert_info: None,
+                exposed_client_leaf: None,
                 is_mtls: false,
             },
             matched_edgion_tls: None,
@@ -374,14 +386,17 @@ impl TlsAccept for TlsCallback {
 
     async fn handshake_complete_callback(&self, ssl: &TlsRef) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         if let Some(mut ssl_ctx) = take_ssl_ctx(ssl) {
-            // Extract client cert info now that handshake is complete (mTLS verified)
-            if let Some(ref edgion_tls) = ssl_ctx.matched_edgion_tls {
-                if edgion_tls.tls.is_mtls_enabled() && edgion_tls.tls.should_expose_client_cert() {
-                    ssl_ctx.meta.client_cert_info = extract_client_cert_info(ssl);
-                }
-            } else if ssl_ctx.meta.is_mtls {
-                // Gateway frontendValidation mTLS: always extract client cert info
-                ssl_ctx.meta.client_cert_info = extract_client_cert_info(ssl);
+            let expose = ssl_ctx
+                .matched_edgion_tls
+                .as_ref()
+                .map_or(ssl_ctx.meta.is_mtls, |matched| {
+                    matched.tls.is_mtls_enabled() && matched.tls.should_expose_client_cert()
+                });
+            if let Some(cert) = expose.then(|| ssl.peer_certificate()).flatten() {
+                let verified = ssl_ctx.permits_verified_leaf() && ssl.verify_result().is_ok();
+                let (info, leaf) = exposed_client_identity(cert, verified);
+                ssl_ctx.meta.client_cert_info = Some(info);
+                ssl_ctx.meta.exposed_client_leaf = leaf;
             }
 
             ssl_ctx.meta.handshake_complete_time = Some(
@@ -431,6 +446,7 @@ impl TlsAccept for TlsCallback {
             matched: None,
             err_log: None,
             client_cert_info: None,
+            exposed_client_leaf: None,
             is_mtls: false,
         };
         Some(Arc::new(meta))

@@ -89,6 +89,7 @@ fn metadata_install_preserves_fields_and_leaves_source_unchanged() {
             sv: 123,
         }),
         err_log: Some("handshake diagnostic".into()),
+        exposed_client_leaf: None,
         client_cert_info: Some(ClientCertInfo {
             subject: "CN=client.example.com".into(),
             sans: vec!["client.example.com".into()],

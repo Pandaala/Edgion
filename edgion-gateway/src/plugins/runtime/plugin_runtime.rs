@@ -1337,14 +1337,20 @@ impl PluginRuntime {
                         .and_then(|entry| entry.header_cert_auth().ok())
                         .flatten()
                     {
-                        Some(field) => Some(field),
-                        None => {
+                        Some(field)
+                            if field.config().mode
+                                == edgion_resources::resources::edgion_plugins::CertSourceMode::Connection
+                                || ip.is_some_and(|compiler| compiler.bind(&field.config().trusted).is_some()) =>
+                        {
+                            Some(field)
+                        }
+                        _ => {
                             self.invalid_plugins.record_non_retainable("HeaderCertAuth");
                             errors.push(format!(
                                 "requestPlugins[{index}] (HeaderCertAuth): {}",
                                 config_validation_errors[index]
                                     .as_deref()
-                                    .unwrap_or("invalid owning CA reference")
+                                    .unwrap_or("invalid owning certificate or proxy reference")
                             ));
                             continue;
                         }
@@ -1769,7 +1775,8 @@ impl PluginRuntime {
                         EdgionPlugin::HeaderCertAuth(_) => CreateResult::Ok(
                             header_ca_field
                                 .as_ref()
-                                .map(|field| Box::new(HeaderCertAuth::new(field)) as Box<dyn RequestFilter>),
+                                .and_then(|field| HeaderCertAuth::new(field, ip))
+                                .map(|plugin| Box::new(plugin) as Box<dyn RequestFilter>),
                         ),
                         EdgionPlugin::ForwardAuth(_) => CreateResult::Ok(
                             managed_input

@@ -1864,6 +1864,7 @@ async fn test_parse_resolves_header_cert_auth_ca_secrets_and_registers_refs() {
     ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::HeaderCertAuth(
         HeaderCertAuthConfig {
             mode: CertSourceMode::Header,
+            trusted: serde_json::from_value(serde_json::json!({"ipRefs":[{"name":"proxies"}]})).unwrap(),
             ca_secret_refs: vec![SecretObjectReference {
                 group: None,
                 kind: None,
@@ -1896,6 +1897,82 @@ async fn test_parse_resolves_header_cert_auth_ca_secrets_and_registers_refs() {
         .expect("expected resolved ca secrets");
     assert_eq!(resolved.len(), 1);
     assert_eq!(ctx.secret_ref_manager().get_refs("default/header-cert-ca").len(), 1);
+}
+
+#[tokio::test]
+async fn header_cert_auth_rebinds_only_active_header_trust_after_grant_changes() {
+    use edgion_resources::refs::condition_fields::{IpExecutionRole, PreparedConditionReferences};
+    use edgion_resources::resources::edgion_plugins::ip_reference_set::IpReadScope;
+    use serde_json::json;
+
+    let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
+    let mut owner: EdgionPlugins = serde_json::from_value(json!({
+        "metadata":{"name":"cert","namespace":"apps"},
+        "spec":{"requestPlugins":[{"type":"HeaderCertAuth","config":{
+            "caSecretRefs":[{"name":"ca"}],
+            "trustedIpRefs":[{"name":"local"},{"name":"proxies","namespace":"shared"}]
+        }}]}
+    }))
+    .unwrap();
+    let grant = serde_json::from_value::<edgion_resources::resources::ReferenceGrant>(json!({
+        "metadata":{"name":"grant","namespace":"shared"},
+        "spec":{"from":[{"group":"edgion.io","kind":"EdgionPlugins","namespace":"apps"}],
+                "to":[{"group":"edgion.io","kind":"EdgionConfigData","name":"proxies"}]}
+    }))
+    .unwrap();
+    let grant = Arc::new(grant);
+    for granted in [true, false, true] {
+        runtime.ref_grant_store.remove("shared/grant");
+        if granted {
+            runtime.ref_grant_store.upsert("shared/grant".into(), grant.clone());
+        }
+        let ProcessResult::Continue(parsed) = EdgionPluginsHandler.parse(owner, &ctx).await else {
+            panic!("parse");
+        };
+        assert!(!runtime.cross_ns_ref_mgr.get_refs("shared").is_empty());
+        assert!(runtime.edgion_config_data_refs.get_refs("shared/proxies").is_empty());
+        // Re-import the previous proof to verify it cannot survive a revoked grant.
+        owner = serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
+        let mut visited = 0;
+        PreparedConditionReferences::from_plugins(&owner)
+            .visit_ip(&owner, |leaf| {
+                visited += 1;
+                assert_eq!(leaf.execution_role(), IpExecutionRole::Trust);
+                assert_eq!(
+                    leaf.read_scopes().unwrap().unwrap(),
+                    [
+                        IpReadScope::SameNamespace,
+                        if granted {
+                            IpReadScope::GrantAuthorized
+                        } else {
+                            IpReadScope::ClusterOnly
+                        },
+                    ]
+                );
+            })
+            .unwrap();
+        assert_eq!(visited, 1);
+    }
+    for disabled in [true, false] {
+        let mut inactive = owner.clone();
+        let entry = &mut inactive.spec.request_plugins.as_mut().unwrap()[0];
+        if disabled {
+            entry.enable = false;
+        } else if let EdgionPlugin::HeaderCertAuth(config) = &mut entry.plugin {
+            config.mode = CertSourceMode::Connection;
+        }
+        let ProcessResult::Continue(parsed) = EdgionPluginsHandler.parse(inactive, &ctx).await else {
+            panic!("parse");
+        };
+        PreparedConditionReferences::from_plugins(&parsed)
+            .visit_ip(&parsed, |_| panic!("inactive trust must not execute"))
+            .unwrap();
+        let EdgionPlugin::HeaderCertAuth(config) = &parsed.spec.request_plugins.as_ref().unwrap()[0].plugin else {
+            panic!("expected HeaderCertAuth");
+        };
+        assert!(config.trusted.resolved_refs.is_none());
+        assert!(runtime.cross_ns_ref_mgr.get_refs("shared").is_empty());
+    }
 }
 
 use crate::conf_mgr::sync_runtime::resource_processor::status_utils::ResolvedRefsError;
@@ -6538,7 +6615,10 @@ fn readonly_reference_families() -> Vec<EdgionPlugins> {
         ),
         ("Csrf", json!({"secretRef":reference})),
         ("JweDecrypt", json!({"secretRef":reference})),
-        ("HeaderCertAuth", json!({"caSecretRefs":[reference]})),
+        (
+            "HeaderCertAuth",
+            json!({"caSecretRefs":[reference],"trustedIpRefs":[{"name":"proxies"}]}),
+        ),
         ("CredentialInjector", json!({"credentialRef":reference})),
     ] {
         families.push(serde_json::from_value(json!({"metadata":{"name":"readonly","namespace":"default"},"spec":{"requestPlugins":[{"type":kind,"config":config}]}})).unwrap());

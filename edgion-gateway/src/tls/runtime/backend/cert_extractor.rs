@@ -3,12 +3,20 @@
 //! Extracts client certificate information from SSL connections after TLS handshake.
 //! Requires BoringSSL for X.509 certificate access.
 
-use crate::ctx::ClientCertInfo;
+use crate::ctx::{ClientCertInfo, ExposedClientLeaf};
 use edgion_common::allowed_san::PresentedSan;
 use pingora_core::tls::ssl::SslRef;
-use pingora_core::tls::x509::X509Ref;
+use pingora_core::tls::x509::{X509Ref, X509};
 use std::borrow::Cow;
 use std::net::{IpAddr, Ipv6Addr};
+
+pub(crate) const MAX_LEAF_DER: usize = 16 * 1024;
+
+pub(crate) fn exposed_client_identity(cert: X509, verified: bool) -> (ClientCertInfo, Option<ExposedClientLeaf>) {
+    let (info, len) = extract_identity_with_len(&cert);
+    let retain = verified && len.is_some_and(|n| (1..=MAX_LEAF_DER).contains(&n));
+    (info, retain.then_some(ExposedClientLeaf(cert)))
+}
 
 /// Extract client certificate information from SSL connection
 /// Returns None if no client certificate is present
@@ -20,6 +28,10 @@ pub fn extract_client_cert_info(ssl: &SslRef) -> Option<ClientCertInfo> {
 
 /// Extract client certificate information from an X.509 certificate.
 pub(crate) fn extract_client_cert_info_from_cert(cert: &X509Ref) -> ClientCertInfo {
+    extract_identity_with_len(cert).0
+}
+
+fn extract_identity_with_len(cert: &X509Ref) -> (ClientCertInfo, Option<usize>) {
     // Extract subject DN.
     let mut subject = String::with_capacity(128);
     let mut first = true;
@@ -48,19 +60,22 @@ pub(crate) fn extract_client_cert_info_from_cert(cert: &X509Ref) -> ClientCertIn
         }
     }
 
-    let sans = extract_sans(cert);
+    let (sans, len) = extract_san_projection(cert, |san| san.into_display());
 
     let fingerprint = cert
         .digest(pingora_core::tls::hash::MessageDigest::sha256())
         .map(|digest| encode_fingerprint(digest.as_ref()))
         .unwrap_or_else(|_| "unknown".to_string());
 
-    ClientCertInfo {
-        subject,
-        sans,
-        cn,
-        fingerprint,
-    }
+    (
+        ClientCertInfo {
+            subject,
+            sans,
+            cn,
+            fingerprint,
+        },
+        len,
+    )
 }
 
 fn encode_fingerprint(bytes: &[u8]) -> String {
@@ -78,11 +93,11 @@ fn encode_fingerprint(bytes: &[u8]) -> String {
 
 /// Extract Subject Alternative Names from certificate
 fn extract_sans(cert: &X509Ref) -> Vec<String> {
-    extract_san_projection(cert, |san| san.into_display())
+    extract_san_projection(cert, |san| san.into_display()).0
 }
 
 pub(crate) fn extract_presented_sans(cert: &X509Ref) -> Vec<PresentedSan> {
-    extract_san_projection(cert, |san| san.into_presented())
+    extract_san_projection(cert, |san| san.into_presented()).0
 }
 
 /// Borrow ordinary text until projection; move shared decoding temporaries.
@@ -119,7 +134,10 @@ impl ClassifiedSan<'_> {
     }
 }
 
-fn extract_san_projection<T>(cert: &X509Ref, mut project: impl FnMut(ClassifiedSan<'_>) -> T) -> Vec<T> {
+fn extract_san_projection<T>(
+    cert: &X509Ref,
+    mut project: impl FnMut(ClassifiedSan<'_>) -> T,
+) -> (Vec<T>, Option<usize>) {
     let mut output = Vec::new();
 
     if let Some(san_ext) = cert.subject_alt_names() {
@@ -150,17 +168,18 @@ fn extract_san_projection<T>(cert: &X509Ref, mut project: impl FnMut(ClassifiedS
         }
     }
 
-    extract_other_names(cert, &mut output, &mut project);
-    output
+    // Reuse the otherName encoding to bound later per-request exports without caching DER.
+    let len = cert.to_der().ok().map(|der| {
+        extract_other_names(&der, &mut output, &mut project);
+        der.len()
+    });
+    (output, len)
 }
 
-fn extract_other_names<T>(cert: &X509Ref, output: &mut Vec<T>, project: &mut impl FnMut(ClassifiedSan<'_>) -> T) {
+fn extract_other_names<T>(der: &[u8], output: &mut Vec<T>, project: &mut impl FnMut(ClassifiedSan<'_>) -> T) {
     use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
 
-    let Ok(der) = cert.to_der() else {
-        return;
-    };
-    let Ok((_, parsed)) = X509Certificate::from_der(&der) else {
+    let Ok((_, parsed)) = X509Certificate::from_der(der) else {
         return;
     };
     let Ok(Some(san_ext)) = parsed.subject_alternative_name() else {

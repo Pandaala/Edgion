@@ -6,6 +6,15 @@ use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
 
 fn actual_plugin(config: &HeaderCertAuthConfig) -> HeaderCertAuth {
     use edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences;
+    let mut config = serde_json::to_value(config).unwrap();
+    if config["mode"] == "Header" {
+        config["trustedIpRefs"] = serde_json::json!([{"name":"header-cert-proxy"}, {"name":"header-cert-backup"}]);
+        if config["caSecretRefs"].as_array().is_none_or(Vec::is_empty)
+            && config["resolvedCaSecrets"].as_array().is_none_or(Vec::is_empty)
+        {
+            config["caSecretRefs"] = serde_json::json!([{"name":"missing"}]);
+        }
+    }
     let owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
         "metadata":{"name":"header-auth","namespace":"default"},
         "spec":{"requestPlugins":[{"type":"HeaderCertAuth","config":config}]}
@@ -14,7 +23,30 @@ fn actual_plugin(config: &HeaderCertAuthConfig) -> HeaderCertAuth {
     let prepared = PreparedPluginReferences::from_plugins(&owner);
     let binding = prepared.bind(&owner).unwrap();
     let entry = binding.request_entries().next().unwrap();
-    HeaderCertAuth::new(&entry.header_cert_auth().unwrap().unwrap())
+    let compiler = IpConditionCompiler::new(&owner).unwrap();
+    HeaderCertAuth::new(&entry.header_cert_auth().unwrap().unwrap(), Some(&compiler)).unwrap()
+}
+
+fn trust_peer(session: &mut MockPluginSession, peer: &str, available: bool) {
+    session.expect_direct_peer_ip().times(1).return_const(peer.to_string());
+    if peer.is_empty() {
+        return;
+    }
+    session.expect_ensure_config_data_view().times(1).return_const(());
+    session.expect_ip_list_matches().times(2).returning(move |key, ip| {
+        if key.key == "default/header-cert-backup" && !available {
+            return Err(edgion_resources::diagnostic::IpListUnavailable::Invalid);
+        }
+        Ok(key.key == "default/header-cert-proxy" && ip == Some("192.0.2.10".parse().unwrap()))
+    });
+}
+
+fn expect_seal(session: &mut MockPluginSession) {
+    session
+        .expect_seal_certificate_header()
+        .withf(|name| name == "X-Client-Cert")
+        .times(1)
+        .returning(|_| Ok(()));
 }
 
 fn sample_cert_info() -> ClientCertInfo {
@@ -56,7 +88,7 @@ fn connection_plugin(consumer_by: ConsumerBy, allow_anonymous: bool) -> HeaderCe
 }
 
 fn expect_default_identity_cleanup(session: &mut MockPluginSession) {
-    for name in ["X-Consumer-Username", "X-Client-Cert-Fingerprint"] {
+    for name in ["X-Consumer-Username", "X-Client-Cert-Fingerprint", "X-Client-Cert"] {
         session
             .expect_remove_request_header()
             .withf(move |actual| actual == name)
@@ -238,44 +270,252 @@ async fn consumer_mapping_does_not_reserve_inactive_dn_or_san_names() {
 }
 
 #[tokio::test]
-async fn header_source_is_consumed_before_cleanup_and_output_aliases_keep_write_order() {
+async fn header_source_trust_and_forwarding_require_a_single_verified_leaf() {
+    let (ca, leaf) = make_ca_and_leaf(-1, 30, -1, 30);
+    for (format, encoded) in [
+        (CertHeaderFormat::Base64Encoded, base64_leaf(&leaf)),
+        (CertHeaderFormat::UrlEncoded, url_pem(&leaf)),
+    ] {
+        for (peer, available, duplicate, allowed) in [
+            ("192.0.2.10", true, false, true),
+            ("192.0.2.11", true, false, false),
+            ("", true, false, false),
+            ("192.0.2.10", false, false, false),
+            ("192.0.2.10", true, true, false),
+        ] {
+            for policy in [CertForwardPolicy::ForwardOnly, CertForwardPolicy::Sanitize] {
+                let mut plugin = header_mode_plugin_with_ca(vec![make_ca_secret(&ca)]);
+                plugin.config.certificate_header_format = format.clone();
+                plugin.config.forward_policy = policy;
+                plugin.config.allow_anonymous = true;
+                let mut session = MockPluginSession::new();
+                trust_peer(&mut session, peer, available);
+                if allowed || duplicate {
+                    let mut headers = http::HeaderMap::new();
+                    headers.append("x-client-cert", http::HeaderValue::from_str(&encoded).unwrap());
+                    if duplicate {
+                        headers.append("x-client-cert", http::HeaderValue::from_static("second"));
+                    }
+                    session.expect_request_header_map().times(1).return_const(headers);
+                }
+                expect_default_identity_cleanup(&mut session);
+                expect_seal(&mut session);
+                let forwarded = allowed && policy == CertForwardPolicy::ForwardOnly;
+                let expected = encoded.clone();
+                session
+                    .expect_set_request_header_value()
+                    .times(if forwarded { 3 } else { 2 })
+                    .returning(move |name, value| {
+                        assert!(value.is_sensitive());
+                        match name {
+                            "X-Client-Cert" if forwarded => assert_eq!(value.as_bytes(), expected.as_bytes()),
+                            "X-Consumer-Username" if allowed => assert_eq!(value, "leaf.example.com"),
+                            "X-Consumer-Username" => assert_eq!(value, "anonymous"),
+                            "X-Anonymous-Consumer" if !allowed => assert_eq!(value, "true"),
+                            "X-Client-Cert-Fingerprint" if allowed => assert!(!value.is_empty()),
+                            _ => panic!("unexpected identity header"),
+                        }
+                        Ok(())
+                    });
+                let mut log = PluginLog::new("HeaderCertAuth");
+                assert_eq!(
+                    plugin.run_request(&mut session, &mut log).await,
+                    PluginRunningResult::GoodNext
+                );
+                assert_eq!(
+                    log.render_for_test(),
+                    if allowed { "cert verify:ok" } else { "Allow anonymous" }
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn unverifiable_sources_deny_before_reading_the_certificate_header() {
+    let (ca, _) = make_ca_and_leaf(-1, 30, -1, 30);
+    let plugin = header_mode_plugin_with_ca(vec![make_ca_secret(&ca)]);
+    for (peer, available) in [("", true), ("192.0.2.11", true), ("192.0.2.10", false)] {
+        let mut session = MockPluginSession::new();
+        trust_peer(&mut session, peer, available);
+        session.expect_request_header_map().never();
+        expect_default_identity_cleanup(&mut session);
+        session
+            .expect_write_response_header()
+            .times(1)
+            .withf(|response, _| response.status.as_u16() == 401)
+            .returning(|_, _| Ok(()));
+        session.expect_write_response_body().times(1).returning(|_, _| Ok(()));
+        session.expect_shutdown().times(1).returning(|| {});
+        let mut log = PluginLog::new("HeaderCertAuth");
+        assert_eq!(
+            plugin.run_request(&mut session, &mut log).await,
+            PluginRunningResult::ErrTerminateRequest
+        );
+        assert_eq!(log.render_for_test(), "err: untrusted-cert-source");
+    }
+}
+
+#[tokio::test]
+async fn live_proxy_lists_and_physical_peer_control_identity_and_forwarding() {
+    use crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store;
     use crate::plugins::runtime::PingoraSessionAdapter;
-    use crate::EdgionHttpContext;
-    let (ca_pem, leaf_pem) = make_ca_and_leaf(-1, 30, -1, 30);
-    for hide in [false, true] {
-        let mut plugin = header_mode_plugin_with_ca(vec![make_ca_secret(&ca_pem)]);
-        plugin.config.skip_consumer_lookup = true;
-        plugin.config.hide_credentials = hide;
-        plugin.config.upstream_headers.san_header = plugin.config.certificate_header_name.clone();
-        // DN and fingerprint intentionally alias, with fingerprint retaining the final write.
-        plugin.config.upstream_headers.dn_header = "X-Shared-Identity".into();
-        plugin.config.upstream_headers.fingerprint_header = "x-shared-identity".into();
-        let expected = extract_client_cert_info_from_cert(&X509::from_pem(leaf_pem.as_bytes()).unwrap());
+    use serde_json::json;
+    let store = get_global_edgion_config_data_store();
+    let (ca, leaf) = make_ca_and_leaf(-1, 30, -1, 30);
+    let mut plugin = header_mode_plugin_with_ca(vec![make_ca_secret(&ca)]);
+    plugin.config.allow_anonymous = true;
+    plugin.config.forward_policy = CertForwardPolicy::ForwardOnly;
+    plugin.config.skip_consumer_lookup = true;
+    // DN and fingerprint may still share an output. The last trusted write wins.
+    plugin.config.upstream_headers.dn_header = "X-Shared-Identity".into();
+    plugin.config.upstream_headers.fingerprint_header = "x-shared-identity".into();
+    let expected = extract_client_cert_info_from_cert(&X509::from_pem(leaf.as_bytes()).unwrap());
+    let encoded = base64_leaf(&leaf);
+    let publish = |name: &str, enabled: bool, cidr: &str| {
+        let data = if cidr.is_empty() {
+            json!({"type":"Selector","config":{"active":"other"}})
+        } else {
+            json!({"type":"IpList","config":{"items":[{"name":"proxies","cidrs":[cidr]}]}})
+        };
+        let resource = serde_json::from_value(json!({"metadata":{"name":name,"namespace":"default"},
+            "spec":{"enable": enabled,"data":data}}))
+        .unwrap();
+        store.insert_raw_for_test(format!("default/{name}"), Arc::new(resource));
+    };
+    publish("header-cert-proxy", true, "192.0.2.10/32");
+    for (peer, enabled, backup, trusted) in [
+        ("192.0.2.10", true, "192.0.2.11/32", true),
+        ("192.0.2.12", true, "192.0.2.11/32", false),
+        ("192.0.2.10", false, "192.0.2.11/32", false),
+        ("192.0.2.10", true, "", false),
+        ("192.0.2.12", true, "192.0.2.12/32", true),
+    ] {
+        publish("header-cert-backup", enabled, backup);
         let mut session = crate::plugins::runtime::session_adapter::record_outcome_tests::test_session().await;
         session
             .req_header_mut()
-            .insert_header("X-Client-Cert", base64_leaf(&leaf_pem))
+            .insert_header("X-Client-Cert", encoded.clone())
             .unwrap();
         session
             .req_header_mut()
-            .append_header("X-Shared-Identity", "forged")
+            .insert_header("X-Forwarded-For", "192.0.2.10")
             .unwrap();
-        let mut ctx = EdgionHttpContext::default();
+        for name in ["X-Shared-Identity", "X-Client-Cert-San"] {
+            session.req_header_mut().append_header(name, "forged").unwrap();
+            session.req_header_mut().append_header(name, "duplicate").unwrap();
+        }
+        let mut ctx = crate::EdgionHttpContext::default();
+        ctx.request_info.direct_peer_ip = peer.into();
+        ctx.request_info.downstream_peer_ip = "192.0.2.10".into();
+        ctx.request_info.remote_ip = "192.0.2.10".into();
+        let mut log = PluginLog::new("HeaderCertAuth");
         assert_eq!(
             plugin
-                .run_request(
-                    &mut PingoraSessionAdapter::new(&mut session, &mut ctx),
-                    &mut PluginLog::new("HeaderCertAuth")
-                )
+                .run_request(&mut PingoraSessionAdapter::new(&mut session, &mut ctx), &mut log)
                 .await,
             PluginRunningResult::GoodNext
         );
-        assert_header_values(
-            &session,
+        assert!(ctx.certificate_headers_intact(&session.req_header().headers));
+        if trusted {
+            assert_header_values(&session, "x-client-cert", &[&encoded]);
+            assert_header_values(&session, "x-shared-identity", &[&expected.fingerprint]);
+            assert_header_values(&session, "x-client-cert-san", &["leaf.example.com"]);
+        } else {
+            for name in ["x-client-cert", "x-shared-identity", "x-client-cert-san"] {
+                assert_header_values(&session, name, &[]);
+            }
+            assert_header_values(&session, "x-consumer-username", &["anonymous"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn forwarding_and_seal_failures_deny_even_with_anonymous_enabled() {
+    let (ca, leaf) = make_ca_and_leaf(-1, 30, -1, 30);
+    let mut plugin = header_mode_plugin_with_ca(vec![make_ca_secret(&ca)]);
+    plugin.config.forward_policy = CertForwardPolicy::ForwardOnly;
+    plugin.config.allow_anonymous = true;
+    for fail_write in [true, false] {
+        let mut session = MockPluginSession::new();
+        trust_peer(&mut session, "192.0.2.10", true);
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
             "x-client-cert",
-            if hide { &[] } else { &["leaf.example.com"] },
+            http::HeaderValue::from_str(&base64_leaf(&leaf)).unwrap(),
         );
-        assert_header_values(&session, "x-shared-identity", &[&expected.fingerprint]);
+        session.expect_request_header_map().times(1).return_const(headers);
+        expect_default_identity_cleanup(&mut session);
+        session
+            .expect_set_request_header_value()
+            .times(3)
+            .returning(move |name, _| {
+                if fail_write && name == "X-Client-Cert" {
+                    return Err("injected failure".into());
+                }
+                Ok(())
+            });
+        if !fail_write {
+            session
+                .expect_seal_certificate_header()
+                .times(1)
+                .returning(|_| Err("injected failure".into()));
+        }
+        expect_mutation_deny(&mut session, 401);
+        let mut log = PluginLog::new("HeaderCertAuth");
+        assert_eq!(
+            plugin.run_request(&mut session, &mut log).await,
+            PluginRunningResult::ErrTerminateRequest
+        );
+        assert_eq!(log.render_for_test(), "err: certificate header mutation failed");
+    }
+}
+
+#[tokio::test]
+async fn connection_sanitize_set_only_emits_the_verified_leaf() {
+    let (_, leaf) = make_ca_and_leaf(-1, 30, -1, 30);
+    for format in [CertHeaderFormat::Base64Encoded, CertHeaderFormat::UrlEncoded] {
+        let mut plugin = connection_plugin(ConsumerBy::SanOrCn, false);
+        plugin.config.forward_policy = CertForwardPolicy::SanitizeSet;
+        plugin.config.certificate_header_format = format.clone();
+        let der = HeaderCertAuth::parse_single_cert_der(leaf.as_bytes()).unwrap();
+        let mut session = MockPluginSession::new();
+        let info = extract_client_cert_info_from_cert(&X509::from_der(&der).unwrap());
+        let info: &'static ClientCertInfo = Box::leak(Box::new(info));
+        session.expect_client_cert_info().times(1).return_const(Some(info));
+        session
+            .expect_verified_client_cert_der()
+            .times(1)
+            .return_const(Some(der.clone()));
+        expect_default_identity_cleanup(&mut session);
+        expect_seal(&mut session);
+        session
+            .expect_set_request_header_value()
+            .times(2)
+            .withf(|name, _| name != "X-Client-Cert")
+            .returning(|_, _| Ok(()));
+        session
+            .expect_set_request_header_value()
+            .times(1)
+            .withf(|name, _| name == "X-Client-Cert")
+            .returning(move |_, value| {
+                assert!(value.is_sensitive());
+                let actual = match format {
+                    CertHeaderFormat::Base64Encoded => STANDARD.decode(value.as_bytes()).unwrap(),
+                    CertHeaderFormat::UrlEncoded => HeaderCertAuth::parse_single_cert_der(
+                        &percent_decode_str(value.to_str().unwrap()).collect::<Vec<_>>(),
+                    )
+                    .unwrap(),
+                };
+                assert_eq!(actual, der);
+                Ok(())
+            });
+        assert_eq!(
+            plugin
+                .run_request(&mut session, &mut PluginLog::new("HeaderCertAuth"))
+                .await,
+            PluginRunningResult::GoodNext
+        );
     }
 }
 
@@ -317,6 +557,11 @@ async fn identity_header_mutation_failures_never_downgrade_to_anonymous() {
                         });
                 }
                 if failure_kind == "write" {
+                    session
+                        .expect_remove_request_header()
+                        .withf(|name| name == "X-Client-Cert")
+                        .times(1)
+                        .returning(|_| Ok(()));
                     for (index, name) in names.into_iter().enumerate().take(fail_at + 1) {
                         session
                             .expect_set_request_header_value()
@@ -401,6 +646,7 @@ async fn header_mode_cleanup_and_credential_hiding_failures_cannot_forward() {
                 );
             }
             session.expect_request_header_map().times(1).return_const(headers);
+            trust_peer(&mut session, "192.0.2.10", true);
             if fail_cleanup {
                 session
                     .expect_remove_request_header()
@@ -408,11 +654,11 @@ async fn header_mode_cleanup_and_credential_hiding_failures_cannot_forward() {
                     .times(1)
                     .returning(|_| Err("injected cleanup failure".into()));
             } else {
-                expect_default_identity_cleanup(&mut session);
                 session
-                    .expect_set_request_header_value()
+                    .expect_remove_request_header()
+                    .withf(|name| name != "X-Client-Cert")
                     .times(2)
-                    .returning(|_, _| Ok(()));
+                    .returning(|_| Ok(()));
                 session
                     .expect_remove_request_header()
                     .withf(|name| name == "X-Client-Cert")
@@ -641,6 +887,7 @@ async fn subject_only_identity_strategies_allow_exact_anonymous_result() {
         let plugin = connection_plugin(consumer_by, true);
         let mut session = MockPluginSession::new();
         expect_default_identity_cleanup(&mut session);
+        expect_seal(&mut session);
         session
             .expect_client_cert_info()
             .times(1)
@@ -680,6 +927,7 @@ async fn test_connection_mode_success() {
     let mut log = PluginLog::new("HeaderCertAuth");
 
     expect_default_identity_cleanup(&mut session);
+    expect_seal(&mut session);
 
     session
         .expect_client_cert_info()
@@ -711,6 +959,7 @@ async fn test_connection_mode_anonymous_on_missing_cert() {
     let mut log = PluginLog::new("HeaderCertAuth");
 
     expect_default_identity_cleanup(&mut session);
+    expect_seal(&mut session);
 
     session.expect_client_cert_info().times(1).return_const(None);
     session
@@ -995,7 +1244,7 @@ fn extract_header_value(plugin: &HeaderCertAuth, value: &str) -> Result<ClientCe
         http::HeaderValue::from_str(value).unwrap(),
     );
     session.expect_request_header_map().times(1).return_const(headers);
-    plugin.extract_from_header(&session)
+    plugin.extract_from_header(&session).map(|(info, _)| info)
 }
 
 fn assert_same_identity(actual: &ClientCertInfo, expected: &ClientCertInfo) {
@@ -1006,7 +1255,7 @@ fn assert_same_identity(actual: &ClientCertInfo, expected: &ClientCertInfo) {
 }
 
 fn base64_leaf(pem: &str) -> String {
-    STANDARD.encode(HeaderCertAuth::parse_first_cert_der(pem.as_bytes()).unwrap())
+    STANDARD.encode(HeaderCertAuth::parse_single_cert_der(pem.as_bytes()).unwrap())
 }
 
 fn url_pem(pem: &str) -> String {
@@ -1055,25 +1304,30 @@ fn base64_header_extraction_preserves_error_precedence() {
 }
 
 #[test]
-fn base64_header_extraction_preserves_trailing_der() {
+fn base64_header_extraction_rejects_trailing_der() {
     let (ca_pem, leaf_pem) = make_ca_and_leaf(-1, 30, -1, 30);
     let mut plugin = header_mode_plugin_with_ca(vec![make_ca_secret(&ca_pem)]);
     plugin.config.certificate_header_format = CertHeaderFormat::Base64Encoded;
-    let mut der = HeaderCertAuth::parse_first_cert_der(leaf_pem.as_bytes()).unwrap();
+    let mut der = HeaderCertAuth::parse_single_cert_der(leaf_pem.as_bytes()).unwrap();
     der.extend_from_slice(b"trailing bytes");
-    // The previous PEM constructor and the DER constructor both accept a leaf prefix.
     let body = STANDARD.encode(&der);
-    let previous_pem = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
-    let expected = extract_client_cert_info_from_cert(&X509::from_pem(previous_pem.as_bytes()).unwrap());
-    assert_same_identity(&extract_header_value(&plugin, &body).unwrap(), &expected);
+    assert_eq!(extract_header_value(&plugin, &body).unwrap_err(), "invalid-leaf-cert");
+    assert_eq!(
+        extract_header_value(&plugin, &"A".repeat(MAX_CERT_HEADER + 1)).unwrap_err(),
+        "oversized-client-cert"
+    );
+    assert_eq!(
+        plugin.verify_leaf_der(&vec![0; MAX_LEAF_DER + 1]).unwrap_err(),
+        "oversized-client-cert"
+    );
 }
 
 #[test]
 fn base64_header_extraction_preserves_expiry_and_distinct_issuer_filtering() {
     let (trusted_ca, expired_leaf) = make_named_ca_and_leaf("Trusted CA", "expired", -30, 30, -30, -1);
     let (_, foreign_leaf) = make_named_ca_and_leaf("Foreign CA", "foreign", -1, 30, -1, 30);
-    let trusted_der = HeaderCertAuth::parse_first_cert_der(trusted_ca.as_bytes()).unwrap();
-    let foreign_der = HeaderCertAuth::parse_first_cert_der(foreign_leaf.as_bytes()).unwrap();
+    let trusted_der = HeaderCertAuth::parse_single_cert_der(trusted_ca.as_bytes()).unwrap();
+    let foreign_der = HeaderCertAuth::parse_single_cert_der(foreign_leaf.as_bytes()).unwrap();
     let (_, trusted) = parse_x509_certificate(&trusted_der).unwrap();
     let (_, foreign) = parse_x509_certificate(&foreign_der).unwrap();
     assert_ne!(trusted.subject().as_raw(), foreign.issuer().as_raw());
@@ -1093,8 +1347,8 @@ fn base64_header_extraction_preserves_expiry_and_distinct_issuer_filtering() {
 fn base64_header_extraction_checks_same_subject_keys_and_later_valid_ca() {
     let (wrong_key_ca, _) = make_ca_and_leaf(-1, 30, -1, 30);
     let (trusted_ca, leaf_pem) = make_ca_and_leaf(-1, 30, -1, 30);
-    let wrong_der = HeaderCertAuth::parse_first_cert_der(wrong_key_ca.as_bytes()).unwrap();
-    let trusted_der = HeaderCertAuth::parse_first_cert_der(trusted_ca.as_bytes()).unwrap();
+    let wrong_der = HeaderCertAuth::parse_single_cert_der(wrong_key_ca.as_bytes()).unwrap();
+    let trusted_der = HeaderCertAuth::parse_single_cert_der(trusted_ca.as_bytes()).unwrap();
     let (_, wrong) = parse_x509_certificate(&wrong_der).unwrap();
     let (_, trusted) = parse_x509_certificate(&trusted_der).unwrap();
     assert_eq!(wrong.subject().as_raw(), trusted.subject().as_raw());
@@ -1113,7 +1367,7 @@ fn base64_header_extraction_checks_same_subject_keys_and_later_valid_ca() {
 }
 
 #[test]
-fn url_header_extraction_keeps_first_pem_identity_and_envelope_behavior() {
+fn url_header_extraction_rejects_multiple_leaves_and_mismatched_envelopes() {
     let (trusted_ca, verified_leaf) = make_named_ca_and_leaf("Trusted CA", "verified", -1, 30, -1, 30);
     let (_, older_leaf) = make_named_ca_and_leaf("Other CA", "older-identity", -1, 30, -1, 30);
     let mut plugin = header_mode_plugin_with_ca(vec![make_ca_secret(&trusted_ca)]);
@@ -1127,16 +1381,12 @@ fn url_header_extraction_keeps_first_pem_identity_and_envelope_behavior() {
         &verified_info,
     );
     let multiple = format!("{verified_leaf}{older_leaf}");
-    assert_same_identity(
-        &extract_header_value(&plugin, &url_pem(&multiple)).unwrap(),
-        &verified_info,
-    );
+    assert!(extract_header_value(&plugin, &url_pem(&multiple)).is_err());
     let older_label = older_leaf.replace("CERTIFICATE", "X509 CERTIFICATE");
     let mixed = format!("{older_label}{verified_leaf}");
-    // Verification skips the older label; BoringSSL identity extraction accepts it.
-    assert_same_identity(&extract_header_value(&plugin, &url_pem(&mixed)).unwrap(), &older_info);
+    assert!(extract_header_value(&plugin, &url_pem(&mixed)).is_err());
     let mismatched = verified_leaf.replace("END CERTIFICATE", "END OTHER");
-    assert!(plugin.verify_against_ca(mismatched.as_bytes()).is_ok());
+    assert!(plugin.verify_against_ca(mismatched.as_bytes()).is_err());
     assert_eq!(
         extract_header_value(&plugin, &url_pem(&mismatched)).unwrap_err(),
         "invalid-cert-pem"

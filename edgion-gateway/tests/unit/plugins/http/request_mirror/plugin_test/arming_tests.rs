@@ -209,6 +209,21 @@ fn different_plugin_generations_share_the_process_mirror_client() {
     assert!(std::ptr::eq(before, after_second));
 }
 
+#[test]
+fn mirror_omits_owned_certificate_names_even_after_later_writes() {
+    let mut ctx = EdgionHttpContext::new();
+    assert!(ctx.seal_certificate_header(HeaderName::from_static("x-client-cert"), &HeaderMap::new()));
+    let session = test_session_with_context(
+        Some(true),
+        ctx,
+        &[("X-Client-Cert", "unexpected"), ("X-Other", "keep")],
+        None,
+    );
+    let headers = test_plugin().build_headers(&session, "backend");
+    assert!(!headers.contains_key("x-client-cert"));
+    assert_eq!(headers["x-other"], "keep");
+}
+
 fn test_session(headers_end_stream: Option<bool>) -> MockPluginSession {
     test_session_with_context(headers_end_stream, EdgionHttpContext::new(), &[], None)
 }

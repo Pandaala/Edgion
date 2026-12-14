@@ -9,6 +9,8 @@ spec:
       type: HeaderCertAuth
       config:
         mode: Header
+        trustedIpRefs:
+          - name: header-cert-proxies
         certificateHeaderName: X-Client-Cert
         certificateHeaderFormat: urlEncoded
         caSecretRefs:
@@ -16,5 +18,4 @@ spec:
             namespace: edgion-default
         skipConsumerLookup: false
         consumerBy: sanOrCn
-        hideCredentials: true
         allowAnonymous: false

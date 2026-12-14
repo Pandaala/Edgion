@@ -20,6 +20,26 @@ fn canonical_client_cert() -> X509 {
     X509::from_pem(pem.as_bytes()).expect("generated certificate must parse")
 }
 
+#[test]
+fn only_verified_bounded_leaves_are_available_for_request_export() {
+    let cert = canonical_client_cert();
+    assert!(super::exposed_client_identity(cert.clone(), true).1.is_some());
+    assert!(super::exposed_client_identity(cert, false).1.is_none());
+
+    let mut params = CertificateParams::default();
+    params.custom_extensions.push(CustomExtension::from_oid_content(
+        &[1, 2, 3, 4],
+        vec![0; super::MAX_LEAF_DER],
+    ));
+    let large = params.self_signed(&KeyPair::generate().unwrap()).unwrap();
+    assert!(large.der().len() > super::MAX_LEAF_DER);
+    let cert = X509::from_der(large.der()).unwrap();
+    let expected = extract_client_cert_info_from_cert(&cert);
+    let (info, leaf) = super::exposed_client_identity(cert, true);
+    assert_eq!(info.fingerprint, expected.fingerprint);
+    assert!(leaf.is_none());
+}
+
 fn subject_only_cert() -> X509 {
     let key = KeyPair::generate().expect("test key generation must succeed");
     let mut params = CertificateParams::new(Vec::<String>::new()).expect("empty SAN list must be valid");

@@ -6,7 +6,38 @@ knowledge_type: regression-guards
 
 # Certificate identity destinations exclude untrusted input
 
-## Conclusion and scope
+## Proxy trust and certificate forwarding (gw-plugin-02)
+
+A valid public leaf could previously establish identity without authenticating
+its presenter. HeaderCertAuthConfig now requires trustedIpRefs for explicit or
+default Header mode. PreparedConditionReferences clears imported resolutions,
+binds the enabled request field as Trust and reuses Controller grants and
+IpConditionCompiler. HeaderCertAuth::authenticate uses direct_peer_ip before
+decoding. All lists must be readable in one dispatch snapshot and one must
+match. RemoteIp, XFF and PROXY assertions cannot substitute for the socket
+peer. A trusted proxy still has to authenticate clients and replace external
+assertions. Keep [direct issuer filtering](../review-evidence/chain-verification-header-mode.md)
+and the [single-leaf boundary](base64-leaf-der-ownership.md).
+
+Sanitize removes every configured input occurrence in either mode. ForwardOnly
+preserves a single verified Header value. SanitizeSet uses the exposed verified
+Connection leaf, with a redacted native reference in the handshake digest and
+on-demand encoding. The handshake reuses the otherName DER length to withhold
+leaves over 16 KiB before any per-request encoding, preserving metadata.
+Anonymous continuation always removes the credential.
+The plugin seals the resulting value or absence in sparse request state.
+pg_upstream_request_filter rejects changes before each main upstream attempt.
+Later RequestMirror instances skip copying certificate values. The HTTP client can still supply defaults such as `Accept: */*`. Earlier copies
+are outside the executing plugin's control. Order authentication first.
+Reserve X-Forwarded-For, X-Mirror, traceparent, tracestate, X-Trace-Id and grpc-timeout for
+their later writers, including for identity outputs. An enabled HeaderCertAuth
+in either generation under the current GatewayClass policy blocks
+[DSL/WAF runtime retention](../../plugin-runtime/intentional-design/edgionplugins-key-scoped-last-known-good.md)
+so a revoked read grant cannot survive an invalid program update.
+The [optional backend mTLS guard](../../../../tasks/todo/header-cert-auth-backend-mtls.md)
+is deferred and cannot establish inbound trust.
+
+## Identity projection and scope
 
 Executing HeaderCertAuth instances clear their active output names before publishing identity:
 `upstreamHeaders.dnHeader`, `sanHeader`, and `fingerprintHeader` with `skipConsumerLookup: true`;
@@ -38,11 +69,10 @@ Handshake metadata extraction and HTTP `capture_tls_metadata` therefore legitima
 an empty `ClientCertInfo.sans` into the plugin.
 
 The correction belongs to `edgion-gateway/src/plugins/http/header_cert_auth/plugin.rs`.
-It extracts the certificate before cleanup so Header-mode input/output aliasing does not
-erase the credential before verification. It clears all active names before any write to
+The plugin authenticates before clearing the credential. It clears all active names before any write to
 avoid erasing earlier trusted writes when destinations alias. `HeaderApplicationError`
 separates identity selection failure from mutation failure, preventing anonymous fail-open.
-No resource schema, public API, TLS verification rule, or cross-plugin order changes.
+The original ISSUE-003 change did not modify the schema.
 
 ## Alternatives and limits
 
@@ -55,8 +85,7 @@ remain unowned. Later plugins retain ordinary execution-order mutation semantics
 Output aliases retain existing last-write behavior: DN, SAN, fingerprint; or consumer,
 fingerprint. Anonymous marker/consumer writes can also alias configured destinations.
 Such aliases carry the final trusted write, not necessarily a value of the destination's
-nominal certificate field. Source hiding still removes the source name after projection.
-Use distinct names when separate fields or retained output are required.
+nominal certificate field. The configured certificate name must differ from active outputs and the anonymous marker.
 
 Envoy's analogous XFCC `SANITIZE_SET` reconstructs the complete header from the current
 certificate, so missing SAN fields never preserve the old input. Its explicit forwarding
@@ -65,7 +94,26 @@ See [Envoy XFCC implementation](https://github.com/envoyproxy/envoy/blob/main/so
 
 ## Verification and re-evaluation
 
-Fresh verification for ISSUE-003:
+Verification for gw-plugin-02 on 2026-12-14:
+
+- Focused tests passed in resources (11), Controller (2) and Gateway (70),
+  including imported proof replacement after grant revocation, peer and list
+  failures, both encodings, TLS policy evidence, sealing, mirrors and layout.
+  Full and delta publication tests cover grant revocation with invalid DSL
+  and WAF programs. Reserved-name checks and oversized leaf export also passed.
+- The CRD coverage script passed 31 fixed-field and eight condition tests.
+- The local HeaderCertAuth integration run passed all 19 report entries,
+  including HeaderCertHeadersDynamic. The same leaf was accepted, denied,
+  accepted and denied again across live list changes without rewriting the
+  plugin. The suite also observed anonymous cleanup and actual TLS leaf
+  replacement. Final local report: `tmp/integration_testing/testing_20261214_162338/report.log`.
+- All nine project quick checks passed. Clippy reported existing warnings
+  outside the modified lines.
+- No live Kubernetes run. The separate suite inventory reported missing
+  AuthClaimHeadersDynamic, DownstreamEcdhCurves, OidcSessionExpiry and
+  metrics_lifetime outside this feature. HeaderCertHeadersDynamic is registered.
+
+Historical verification for ISSUE-003:
 
 - `cargo test --locked -p edgion-gateway --lib plugins::http::header_cert_auth`:
   26 passed. Real Pingora request headers cover duplicate/missing/unsafe output values,
@@ -92,8 +140,7 @@ Fresh verification for ISSUE-003:
 Re-evaluate when output selection, certificate exposure, anonymous behavior, session mutation
 semantics, credential hiding, or plugin execution ordering changes. Header-mode verification
 and Connection-mode TLS trust remain separate prerequisites.
-Pre-existing user-guide example/schema discrepancies remain separately tracked in
-[`header-cert-auth-documentation-schema-alignment`](../../../../tasks/todo/header-cert-auth-documentation-schema-alignment.md).
+Re-evaluate gw-plugin-02 if peer provenance, reference binding, TLS exposure, mirror ordering or final attempt preparation changes.
 
 ## Resolution references
 

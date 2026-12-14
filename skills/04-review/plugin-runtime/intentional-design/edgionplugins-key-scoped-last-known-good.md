@@ -23,8 +23,15 @@ An explicitly observed removal still clears the prior candidate. An empty full
 snapshot clears all candidates. An invalid resource with no prior activatable
 generation publishes the sealed fail-closed runtime. Retention also remains
 subject to the current GatewayClass plugin policy and the existing security
-guards: an enabled JWE entry or an executable cross-namespace RequestMirror in
-either generation prevents whole-resource retention.
+guards. An enabled JWE or HeaderCertAuth entry or an executable cross-namespace
+RequestMirror in either generation prevents whole-resource retention. Evaluate
+both generations under the current GatewayClass policy.
+
+For gw-plugin-02, `CompiledPlugins::can_retain_previous` excludes both modes of
+HeaderCertAuth. Keeping an old runtime after a proxy list read grant is revoked
+would also keep its authorization proof. An invalid DSL/WAF update therefore
+fails closed until recovery, including when adding or removing authentication.
+See the [certificate forwarding guard](../../header-cert-auth/regression-guards/certificate-identity-header-projection.md).
 
 Native WAF `bundleRefs` use the same policy. A missing, denied, disabled,
 tampered, or digest-mismatched bundle makes the new candidate invalid, while an
@@ -88,7 +95,7 @@ version is newer.
 The accepted cost is that a deleted and recreated resource with the same key may
 temporarily execute the deleted generation until a valid generation is
 published or a removal is observed independently. Because retention is for the
-whole compiled resource, this can also preserve non-JWE plugin behavior from the
+whole compiled resource, this can also preserve eligible plugin behavior from the
 prior generation, including authentication, authorization, rate-limit, WAF, and
 request/response mutation behavior. This risk was explicitly accepted for
 D0030 on 2026-09-13; it is not described as fixed or disproved.
@@ -106,6 +113,10 @@ no new identity-specific integration scenario is required by this decision.
 
 ## Verification and re-evaluation
 
+For gw-plugin-02, `header_cert_auth_grant_revocation_survives_invalid_program_publication`
+passed for full and delta updates, both program types, both one-sided
+authentication transitions, grant revocation and recovery.
+
 During the D0030 review on 2026-09-13,
 `cargo test -p edgion-gateway --lib invalid_full_snapshot_retains_last_known_good_but_drops_absent_keys -- --nocapture`
 passed with one test. Source inspection covered `ResourceProcessor::save`,
@@ -118,7 +129,7 @@ Re-evaluate this choice if:
 
 - an incident shows materially harmful continued execution of a deleted
   authentication, authorization, WAF, or mutation policy;
-- a new plugin category carries security state that must join the JWE or
+- a new plugin category carries security state that must join the JWE, HeaderCertAuth or
   cross-namespace mirror non-retention boundary;
 - Edgion adopts a canonical stable resource identity across Kubernetes,
   FileSystem, and etcd for another required mechanism;

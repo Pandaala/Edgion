@@ -86,7 +86,7 @@ policy-restriction condition or serialized entry action is produced. See
 | EdgionPlugins → Secret | Secret | secret_refs (multiple plugins) | Authentication plugins reference credentials in Secrets |
 | EdgionPlugins → Service | Service | enabled RequestMirror `backendRef` | Missing targets set `ResolvedRefs=False/BackendNotFound`. Service changes trigger requeue. |
 | EdgionPlugins → EdgionConfigData | EdgionConfigData | `clusterRegionRef` (RegionRouteConfig → ClusterRegionSetting), `RequestAccessPolicy.activeProfileRef` (→ Selector), WAF `policyRef` (→ WafPolicy) and plugin `activeProfileRef` (→ Selector), whose policy profiles reference bundles | Cross-ns refs gated by ReferenceGrant + target `visibility`; denied cross-ns ref → `ref_denied` → `ResolvedRefs=False/RefNotPermitted` |
-| EdgionPlugins → IpList | EdgionConfigData | ACL, GeoIP, RealIp, conditions and RAP IP slots | Namespaced cross-namespace owners subscribe to Grant changes. Target-only changes publish no plugin generation. |
+| EdgionPlugins → IpList | EdgionConfigData | ACL, GeoIP, RealIp, HeaderCertAuth trustedIpRefs, conditions and RAP IP slots | Namespaced cross-namespace owners subscribe to Grant changes. Target-only changes publish no plugin generation. |
 | EdgionPlugins ← HTTPRoute | HTTPRoute | ExtensionRef filter | HTTPRoute references the plugin via ExtensionRef |
 | EdgionPlugins ← GRPCRoute | GRPCRoute | ExtensionRef filter | GRPCRoute references the plugin via ExtensionRef |
 | EdgionPlugins ← SecretRefManager | Secret | cascading requeue | Secret changes automatically re-process EdgionPlugins |

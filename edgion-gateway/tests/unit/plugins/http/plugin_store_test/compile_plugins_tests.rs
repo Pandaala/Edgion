@@ -1401,6 +1401,70 @@ async fn policy_restriction_survives_invalid_program_publication() {
     }
 }
 
+#[test]
+fn header_cert_auth_grant_revocation_survives_invalid_program_publication() {
+    use edgion_resources::refs::condition_fields::PreparedConditionReferences;
+    use edgion_resources::resources::edgion_plugins::ip_reference_set::IpReadScope;
+
+    for program in ["dsl", "waf"] {
+        let source = |valid, scope: Option<IpReadScope>| {
+            let mut owner = mirror_program_resource(program, valid, None);
+            if let Some(scope) = scope {
+                let config = serde_json::from_value(serde_json::json!({
+                    "trustedIpRefs":[{"name":"proxies","namespace":"shared"}],
+                    "caSecretRefs":[{"name":"ca"}]
+                }))
+                .unwrap();
+                owner
+                    .spec
+                    .request_plugins
+                    .as_mut()
+                    .unwrap()
+                    .push(RequestFilterEntry::new(EdgionPlugin::HeaderCertAuth(config)));
+                let mut visits = 0;
+                PreparedConditionReferences::from_plugins(&owner)
+                    .visit_ip_mut(&mut owner, |mut leaf| {
+                        leaf.set_read_scopes(&[scope]).unwrap();
+                        visits += 1;
+                    })
+                    .unwrap();
+                assert_eq!(visits, 1);
+            }
+            compile_source(&owner)
+        };
+        for full in [false, true] {
+            let granted = Some(IpReadScope::GrantAuthorized);
+            let revoked = Some(IpReadScope::ClusterOnly);
+            for (before, after) in [(granted, revoked), (granted, None), (None, revoked)] {
+                let store = PluginStore::new();
+                let previous = source(true, before);
+                let key = previous.spec.key_name();
+                store.replace_all(HashMap::from([(key.clone(), previous)]));
+                let pinned = store.get_plugin_runtime(&key).unwrap();
+                assert_eq!(
+                    pinned.request_plugins_iter().any(|p| p.name() == "HeaderCertAuth"),
+                    before.is_some()
+                );
+                let incoming = source(false, after);
+                assert!(incoming.retain_previous_on_invalid_update);
+                let update = HashMap::from([(key.clone(), incoming)]);
+                if full {
+                    store.replace_all(update);
+                } else {
+                    store.apply_delta(HashMap::new(), update, &HashSet::new());
+                }
+                let active = store.get_plugin_runtime(&key).unwrap();
+                assert_eq!(first_filter(&active).name(), "RejectInvalidConfig");
+                assert!(!Arc::ptr_eq(&active, &pinned));
+                store.replace_all(HashMap::from([(key.clone(), source(true, revoked))]));
+                let recovered = store.get_plugin_runtime(&key).unwrap();
+                assert!(recovered.request_plugins_iter().any(|p| p.name() == "HeaderCertAuth"));
+                assert!(!Arc::ptr_eq(&recovered, &pinned));
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn mirror_authorization_updates_never_retain_cross_namespace_lkg() {
     for program in ["dsl", "waf"] {

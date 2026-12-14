@@ -5,12 +5,17 @@
 //! - `mode=Header`: parse certificate from request header and verify with configured CA certs
 
 use crate::plugins::http::common::auth_common::{set_sensitive_request_header, CERTIFICATE_HEADER_MUTATION_FAILED};
+use crate::plugins::runtime::conditions::{
+    ip_refs::{BoundIpPredicate, IpConditionCompiler},
+    MatchState,
+};
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use percent_encoding::percent_decode_str;
 use pingora_core::tls::x509::X509;
 use std::borrow::Cow;
+use std::sync::Arc;
 use x509_parser::parse_x509_certificate;
 use x509_parser::pem::Pem;
 
@@ -18,12 +23,16 @@ use crate::ctx::ClientCertInfo;
 use crate::plugins::http::common::auth_common::{
     apply_auth_failure_delay, send_gateway_auth_error_response, PreparedAuthChallenge,
 };
-use crate::plugins::runtime::{PluginLog, PluginSession, PluginSessionHeaderExt, RequestFilter};
-use crate::tls::runtime::backend::cert_extractor::extract_client_cert_info_from_cert;
+use crate::plugins::runtime::{PluginLog, PluginSession, RequestFilter};
+use crate::tls::runtime::backend::cert_extractor::{extract_client_cert_info_from_cert, MAX_LEAF_DER};
 use edgion_resources::filters::PluginRunningResult;
-use edgion_resources::resources::edgion_plugins::{CertHeaderFormat, CertSourceMode, ConsumerBy, HeaderCertAuthConfig};
+use edgion_resources::resources::edgion_plugins::{
+    CertForwardPolicy, CertHeaderFormat, CertSourceMode, ConsumerBy, HeaderCertAuthConfig,
+};
 use edgion_resources::resources::refs::plugin_fields::BoundHeaderCertAuth;
 use edgion_resources::EdgionErrorCode;
+
+const MAX_CERT_HEADER: usize = 64 * 1024;
 
 /// Pre-parsed CA entry kept in the trust pool.
 ///
@@ -41,6 +50,7 @@ pub struct HeaderCertAuth {
     config: HeaderCertAuthConfig,
     auth_challenge: PreparedAuthChallenge,
     ca_pool: Vec<ParsedCa>,
+    trusted: Option<Arc<BoundIpPredicate>>,
 }
 
 enum HeaderApplicationError {
@@ -50,16 +60,25 @@ enum HeaderApplicationError {
 
 impl HeaderCertAuth {
     /// Create plugin instance.
-    pub fn new(field: &BoundHeaderCertAuth<'_>) -> Self {
-        let ca_pool = Self::load_ca_certs(field);
+    pub(crate) fn new(field: &BoundHeaderCertAuth<'_>, ip: Option<&IpConditionCompiler<'_>>) -> Option<Self> {
         let config = field.config();
+        if config.detect_validation_error().is_some() {
+            return None;
+        }
+        let trusted = match config.mode {
+            CertSourceMode::Header => Some(ip?.bind(&config.trusted)?),
+            CertSourceMode::Connection => None,
+        };
+        let ca_pool = Self::load_ca_certs(field);
         let mut config = config.clone();
         config.resolved_ca_secrets = None;
-        Self {
+        config.trusted = Default::default();
+        Some(Self {
             config,
             ca_pool,
+            trusted,
             auth_challenge: PreparedAuthChallenge::new("TLSCert", "edgion"),
-        }
+        })
     }
 
     fn load_ca_certs(field: &BoundHeaderCertAuth<'_>) -> Vec<ParsedCa> {
@@ -206,30 +225,30 @@ impl HeaderCertAuth {
         Ok(())
     }
 
-    fn extract_from_connection(&self, session: &dyn PluginSession) -> Result<ClientCertInfo, &'static str> {
-        session.client_cert_info().cloned().ok_or("no-client-cert")
+    fn parse_single_cert_der(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+        // Anchor both delimiters. The PEM iterator skips unrelated blocks
+        // and does not check that the end label matches the begin label.
+        let body = bytes
+            .trim_ascii()
+            .strip_prefix(b"-----BEGIN CERTIFICATE-----")
+            .and_then(|body| body.strip_suffix(b"-----END CERTIFICATE-----"))
+            .filter(|body| (body.starts_with(b"\n") || body.starts_with(b"\r\n")) && body.ends_with(b"\n"))
+            .ok_or("invalid-cert-pem")?;
+        let encoded: Vec<_> = body
+            .iter()
+            .copied()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect();
+        STANDARD.decode(encoded).map_err(|_| "invalid-cert-pem")
     }
 
-    fn parse_first_cert_der(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
-        for pem in Pem::iter_from_buffer(bytes) {
-            match pem {
-                Ok(block) if block.label == "CERTIFICATE" && !block.contents.is_empty() => {
-                    return Ok(block.contents);
-                }
-                Ok(_) => continue,
-                Err(_) => return Err("invalid-cert-pem"),
-            }
-        }
-        Err("invalid-cert-pem")
-    }
-
-    fn verify_against_ca(&self, cert_pem: &[u8]) -> Result<(), &'static str> {
+    fn verify_against_ca(&self, cert_pem: &[u8]) -> Result<Vec<u8>, &'static str> {
         if self.ca_pool.is_empty() {
             return Err("no-ca-configured");
         }
-
-        let leaf_der = Self::parse_first_cert_der(cert_pem)?;
-        self.verify_leaf_der(&leaf_der)
+        let leaf_der = Self::parse_single_cert_der(cert_pem)?;
+        self.verify_leaf_der(&leaf_der)?;
+        Ok(leaf_der)
     }
 
     fn verify_leaf_der(&self, leaf_der: &[u8]) -> Result<(), &'static str> {
@@ -239,8 +258,14 @@ impl HeaderCertAuth {
         if leaf_der.is_empty() {
             return Err("invalid-cert-pem");
         }
+        if leaf_der.len() > MAX_LEAF_DER {
+            return Err("oversized-client-cert");
+        }
 
-        let (_, leaf) = parse_x509_certificate(leaf_der).map_err(|_| "invalid-leaf-cert")?;
+        let (remaining, leaf) = parse_x509_certificate(leaf_der).map_err(|_| "invalid-leaf-cert")?;
+        if !remaining.is_empty() {
+            return Err("invalid-leaf-cert");
+        }
         if !leaf.validity().is_valid() {
             return Err("expired-leaf-cert");
         }
@@ -263,12 +288,23 @@ impl HeaderCertAuth {
         Err("ca-verification-failed")
     }
 
-    fn extract_from_header(&self, session: &dyn PluginSession) -> Result<ClientCertInfo, &'static str> {
-        let header_value = session
-            .header_str(&self.config.certificate_header_name)
-            .ok_or("missing-cert-header")?;
-        let raw_value = header_value.trim();
-        let cert = match self.config.certificate_header_format {
+    fn extract_from_header(
+        &self,
+        session: &dyn PluginSession,
+    ) -> Result<(ClientCertInfo, Option<http::HeaderValue>), &'static str> {
+        let fields = session
+            .request_header_map()
+            .get_all(&self.config.certificate_header_name);
+        let mut values = fields.iter();
+        let header = values.next().ok_or("missing-cert-header")?;
+        if values.next().is_some() {
+            return Err("duplicate-cert-header");
+        }
+        if header.as_bytes().len() > MAX_CERT_HEADER {
+            return Err("oversized-client-cert");
+        }
+        let raw_value = header.to_str().map_err(|_| "invalid-cert-header")?.trim();
+        let leaf_der = match self.config.certificate_header_format {
             CertHeaderFormat::Base64Encoded => {
                 let body: Cow<'_, str> = if raw_value.bytes().any(|byte| byte.is_ascii_whitespace()) {
                     Cow::Owned(raw_value.chars().filter(|ch| !ch.is_ascii_whitespace()).collect())
@@ -277,17 +313,66 @@ impl HeaderCertAuth {
                 };
                 let leaf_der = STANDARD.decode(body.as_bytes()).map_err(|_| "invalid-base64-cert")?;
                 self.verify_leaf_der(&leaf_der)?;
-                X509::from_der(&leaf_der).map_err(|_| "invalid-cert-pem")?
+                leaf_der
             }
             CertHeaderFormat::UrlEncoded => {
                 let cert_pem = percent_decode_str(raw_value)
                     .decode_utf8()
                     .map_err(|_| "invalid-url-encoded-cert")?;
-                self.verify_against_ca(cert_pem.as_bytes())?;
-                X509::from_pem(cert_pem.as_bytes()).map_err(|_| "invalid-cert-pem")?
+                self.verify_against_ca(cert_pem.as_bytes())?
             }
         };
-        Ok(extract_client_cert_info_from_cert(&cert))
+        let cert = X509::from_der(&leaf_der).map_err(|_| "invalid-cert-pem")?;
+        let forward = (self.config.forward_policy == CertForwardPolicy::ForwardOnly).then(|| header.clone());
+        Ok((extract_client_cert_info_from_cert(&cert), forward))
+    }
+
+    fn authenticate(
+        &self,
+        session: &mut dyn PluginSession,
+    ) -> Result<(ClientCertInfo, Option<http::HeaderValue>), &'static str> {
+        match self.config.mode {
+            CertSourceMode::Header => {
+                let trusted = self.trusted.as_ref().ok_or("untrusted-cert-source")?;
+                let peer = session
+                    .direct_peer_ip()
+                    .parse::<std::net::IpAddr>()
+                    .map_err(|_| "untrusted-cert-source")?;
+                session.ensure_config_data_view();
+                if !matches!(
+                    trusted.evaluate(session, Some(peer.to_canonical()), false),
+                    MatchState::True
+                ) {
+                    return Err("untrusted-cert-source");
+                }
+                self.extract_from_header(session)
+            }
+            CertSourceMode::Connection => {
+                let info = session.client_cert_info().ok_or("no-client-cert")?;
+                let forward = if self.config.forward_policy == CertForwardPolicy::SanitizeSet {
+                    let der = session.verified_client_cert_der().ok_or("no-client-cert")?;
+                    if der.is_empty() || der.len() > MAX_LEAF_DER {
+                        return Err("invalid-client-cert");
+                    }
+                    let encoded = match self.config.certificate_header_format {
+                        CertHeaderFormat::Base64Encoded => STANDARD.encode(der),
+                        CertHeaderFormat::UrlEncoded => {
+                            let pem = X509::from_der(&der)
+                                .and_then(|cert| cert.to_pem())
+                                .map_err(|_| "invalid-client-cert")?;
+                            percent_encoding::percent_encode(&pem, percent_encoding::NON_ALPHANUMERIC).to_string()
+                        }
+                    };
+                    if encoded.len() > MAX_CERT_HEADER {
+                        return Err("oversized-client-cert");
+                    }
+                    Some(http::HeaderValue::try_from(encoded).map_err(|_| "invalid-client-cert")?)
+                } else {
+                    None
+                };
+                Ok((info.clone(), forward))
+            }
+        }
     }
 
     async fn reject(
@@ -331,75 +416,42 @@ impl RequestFilter for HeaderCertAuth {
     }
 
     async fn run_request(&self, session: &mut dyn PluginSession, plugin_log: &mut PluginLog) -> PluginRunningResult {
-        let cert_info = match self.config.mode {
-            CertSourceMode::Connection => self.extract_from_connection(session),
-            CertSourceMode::Header => self.extract_from_header(session),
-        };
-
-        // Extract first: Header mode may use the same name for input and output.
-        // Cleanup also applies to anonymous continuations without a certificate.
-        if self.clear_identity_headers(session).is_err() {
+        let credential = self.authenticate(session);
+        let name = &self.config.certificate_header_name;
+        if self.clear_identity_headers(session).is_err() || session.remove_request_header(name).is_err() {
             return self.header_failure(session, plugin_log).await;
         }
 
-        let cert_info = match cert_info {
-            Ok(info) => info,
-            Err(detail) => {
-                if self.config.allow_anonymous {
-                    if self.set_anonymous_headers(session).is_err() {
-                        return self.header_failure(session, plugin_log).await;
-                    }
-                    if self.config.mode == CertSourceMode::Header
-                        && self.config.hide_credentials
-                        && session
-                            .remove_request_header(&self.config.certificate_header_name)
-                            .is_err()
-                    {
-                        return self.header_failure(session, plugin_log).await;
-                    }
-                    plugin_log.push("Allow anonymous");
-                    return PluginRunningResult::GoodNext;
+        let result = credential
+            .map_err(HeaderApplicationError::Identity)
+            .and_then(|(info, forward)| {
+                self.apply_headers(session, &info)?;
+                if let Some(mut value) = forward {
+                    value.set_sensitive(true);
+                    session
+                        .set_request_header_value(name, value)
+                        .map_err(|_| HeaderApplicationError::Mutation)?;
                 }
+                Ok(())
+            });
+        let outcome = match result {
+            Ok(()) => "cert verify:ok",
+            Err(HeaderApplicationError::Mutation) => return self.header_failure(session, plugin_log).await,
+            Err(HeaderApplicationError::Identity(_)) if self.config.allow_anonymous => {
+                if self.set_anonymous_headers(session).is_err() {
+                    return self.header_failure(session, plugin_log).await;
+                }
+                "Allow anonymous"
+            }
+            Err(HeaderApplicationError::Identity(detail)) => {
                 Self::push_cert_deny(plugin_log, detail);
                 return self.reject(session, plugin_log, detail).await;
             }
         };
-
-        if let Err(detail) = self.apply_headers(session, &cert_info) {
-            drop(cert_info);
-            let detail = match detail {
-                HeaderApplicationError::Mutation => return self.header_failure(session, plugin_log).await,
-                HeaderApplicationError::Identity(detail) => detail,
-            };
-            if self.config.allow_anonymous {
-                if self.set_anonymous_headers(session).is_err() {
-                    return self.header_failure(session, plugin_log).await;
-                }
-                if self.config.mode == CertSourceMode::Header
-                    && self.config.hide_credentials
-                    && session
-                        .remove_request_header(&self.config.certificate_header_name)
-                        .is_err()
-                {
-                    return self.header_failure(session, plugin_log).await;
-                }
-                plugin_log.push("Allow anonymous");
-                return PluginRunningResult::GoodNext;
-            }
-            Self::push_cert_deny(plugin_log, detail);
-            return self.reject(session, plugin_log, detail).await;
-        }
-
-        if self.config.mode == CertSourceMode::Header
-            && self.config.hide_credentials
-            && session
-                .remove_request_header(&self.config.certificate_header_name)
-                .is_err()
-        {
+        if session.seal_certificate_header(name).is_err() {
             return self.header_failure(session, plugin_log).await;
         }
-
-        plugin_log.push("cert verify:ok");
+        plugin_log.push(outcome);
         PluginRunningResult::GoodNext
     }
 }

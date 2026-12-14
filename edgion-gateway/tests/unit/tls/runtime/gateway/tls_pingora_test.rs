@@ -139,6 +139,23 @@ fn compiled_certificate_validity_bounds_are_inclusive() {
     assert_eq!(validity.validity_error(21), Some("cert_expired"));
 }
 
+#[test]
+fn header_cert_auth_requires_verified_frontend_policy_for_leaf_forwarding() {
+    let mut ctx = SslCtx::new(443);
+    let (_, mut gateway) = overlay_fixture("gateway", false);
+    ctx.meta.is_mtls = true;
+    assert!(!ctx.permits_verified_leaf());
+    gateway.frontend_mtls = FrontendMtlsOutcome::InsecureFallback;
+    ctx.matched_gateway_tls = Some(Arc::new(gateway));
+    assert!(!ctx.permits_verified_leaf());
+    Arc::get_mut(ctx.matched_gateway_tls.as_mut().unwrap())
+        .unwrap()
+        .frontend_mtls = FrontendMtlsOutcome::StrictEffective;
+    assert!(ctx.permits_verified_leaf());
+    ctx.meta.is_mtls = false;
+    assert!(!ctx.permits_verified_leaf());
+}
+
 fn overlay_fixture(attached_gateway: &str, client_auth: bool) -> (Arc<EdgionTls>, GatewayTlsEntry) {
     let listener_key = ListenerKey::new("0.0.0.0:443".parse::<SocketAddr>().unwrap(), "HTTPS");
     let tls = Arc::new(EdgionTls {

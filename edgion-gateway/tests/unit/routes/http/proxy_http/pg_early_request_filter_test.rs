@@ -86,6 +86,7 @@ fn response_cache_public_get_tls_requires_completed_non_mtls_handshake() {
         log: None,
         matched: None,
         err_log: None,
+        exposed_client_leaf: None,
         client_cert_info: None,
         is_mtls: false,
     };

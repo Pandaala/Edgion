@@ -2,6 +2,31 @@ use super::DeferredCredentialMutations;
 use http::{HeaderName, HeaderValue};
 use std::sync::Arc;
 
+#[test]
+fn certificate_header_seals_survive_retries_and_reject_late_changes() {
+    let mut ctx = super::EdgionHttpContext::new();
+    let mut headers = http::HeaderMap::new();
+    let name = HeaderName::from_static("x-client-cert");
+    let mut leaf = HeaderValue::from_static("verified");
+    leaf.set_sensitive(true);
+    headers.insert(name.clone(), leaf.clone());
+    assert!(ctx.seal_certificate_header(name.clone(), &headers));
+    assert!(ctx.certificate_header_owned("X-Client-Cert"));
+    for _ in 0..2 {
+        assert!(ctx.certificate_headers_intact(&headers));
+    }
+    headers.append(name.clone(), leaf);
+    assert!(!ctx.certificate_headers_intact(&headers));
+    headers.remove(&name);
+    assert!(!ctx.certificate_headers_intact(&headers));
+    assert!(!ctx.seal_certificate_header(name.clone(), &headers));
+    let mut anonymous = super::EdgionHttpContext::new();
+    assert!(anonymous.seal_certificate_header(name.clone(), &headers));
+    assert!(anonymous.certificate_headers_intact(&headers));
+    headers.insert(name, HeaderValue::from_static("unexpected"));
+    assert!(!anonymous.certificate_headers_intact(&headers));
+}
+
 fn value(raw: &'static str) -> Arc<HeaderValue> {
     Arc::new(HeaderValue::from_static(raw))
 }

@@ -180,6 +180,16 @@ These are native layout measurements, not a Rust ABI guarantee, cross-target
 proof, heap/RSS measurement, or fresh execution of the historical verification
 receipts above. Fresh regression results belong to the active repair record.
 
+## Certificate forwarding (gw-plugin-02)
+
+The certificate header decisions add one 24-byte vector to the lazy
+`PluginAuxState` on 64-bit targets, changing its layout assertion from 296
+to 320 bytes. The inline nullable box stays eight bytes. Reads for final
+attempt validation and mirrors leave absent state unallocated. A plugin
+that seals a certificate header allocates its first entry separately,
+sharing the sensitive header bytes across attempts. Recheck these costs
+if certificate ownership or retry handling changes.
+
 ## Route delegation chain (2026-11-03)
 
 Cascading HTTPRoute delegation adds one nullable owner,

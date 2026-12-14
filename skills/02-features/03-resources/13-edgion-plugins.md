@@ -52,7 +52,7 @@ spec:
 | `JweDecrypt` | JWE encrypted token decryption | ✅ encryption key |
 | `HmacAuth` | HMAC signature verification; `validateRequestBody` verifies the buffered request `Digest`. Its flat standalone config composes the canonical match-only `HmacMatchConfig`. | ✅ access_key + secret_key |
 | `KeyAuth` | API key authentication | ✅ API keys |
-| `HeaderCertAuth` | Request-header / connection certificate authentication | — |
+| `HeaderCertAuth` | Header mode requires `trustedIpRefs`. Connection uses exposed mTLS identity. [Forwarding](../../04-review/header-cert-auth/regression-guards/certificate-identity-header-projection.md) defaults to `Sanitize`. | CA Secrets (Header mode only) |
 | `LdapAuth` | LDAP authentication | — |
 | `ForwardAuth` | Forward to an external authentication service; `forwardBody` includes the buffered original request body | — |
 | `OpenidConnect` | OpenID Connect / OAuth2 | ✅ client_secret + session_secret |

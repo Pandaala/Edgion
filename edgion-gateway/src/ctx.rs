@@ -866,6 +866,17 @@ pub struct MatchedInfo {
     pub sv: u64,
 }
 
+/// A reference to the existing BoringSSL leaf, only for exposed mTLS identities.
+/// Keep native certificate Debug output out of the connection metadata.
+#[derive(Clone)]
+pub(crate) struct ExposedClientLeaf(pub(crate) pingora_core::tls::x509::X509);
+
+impl fmt::Debug for ExposedClientLeaf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 /// TLS handshake metadata stored in SslDigestExtension.
 ///
 /// Created once per TLS connection in handshake_complete_callback and shared by
@@ -897,6 +908,8 @@ pub struct TlsConnMeta {
     /// mTLS client cert info (only when annotation gate is enabled).
     #[serde(skip_serializing)]
     pub client_cert_info: Option<ClientCertInfo>,
+    #[serde(skip)]
+    pub(crate) exposed_client_leaf: Option<ExposedClientLeaf>,
     /// Whether mTLS is configured for this connection.
     #[serde(skip_serializing_if = "is_false")]
     pub is_mtls: bool,
@@ -1819,6 +1832,7 @@ struct PluginAuxState {
     ctx_map: HashMap<String, String>,
     pending_response_header_ops: Vec<PendingHeaderOp>,
     deferred_credential_mutations: DeferredCredentialMutations,
+    certificate_headers: Vec<(http::HeaderName, Option<http::HeaderValue>)>,
     current_dye_plan: Option<Arc<crate::plugins::runtime::CompiledDyePlan>>,
     dye_handled_request_names: Vec<String>,
     mirror_state: Option<MirrorState>,
@@ -2476,6 +2490,42 @@ impl EdgionHttpContext {
     }
 
     #[inline]
+    pub(crate) fn seal_certificate_header(&mut self, name: http::HeaderName, headers: &http::HeaderMap) -> bool {
+        let mut values = headers.get_all(&name).iter();
+        let value = values.next();
+        if values.next().is_some() || value.is_some_and(|v| !v.is_sensitive()) {
+            return false;
+        }
+        let seals = &mut self.ensure_plugin_aux().certificate_headers;
+        if let Some((_, previous)) = seals.iter().find(|(target, _)| target == name) {
+            return previous.as_ref() == value;
+        }
+        if seals.is_empty() {
+            // Most routes have just one certificate policy.
+            seals.reserve_exact(1);
+        }
+        seals.push((name, value.cloned()));
+        true
+    }
+
+    pub(crate) fn certificate_header_owned(&self, name: &str) -> bool {
+        self.plugin_aux()
+            .is_some_and(|aux| aux.certificate_headers.iter().any(|(target, _)| target == name))
+    }
+
+    /// Check every attempt after all other header writers, including deferred credentials.
+    pub(crate) fn certificate_headers_intact(&self, headers: &http::HeaderMap) -> bool {
+        self.plugin_aux().is_none_or(|aux| {
+            aux.certificate_headers.iter().all(|(name, expected)| {
+                let mut values = headers.get_all(name).iter();
+                let value = values.next();
+                value == expected.as_ref()
+                    && values.next().is_none()
+                    && value.is_none_or(http::HeaderValue::is_sensitive)
+            })
+        })
+    }
+
     pub(crate) fn deferred_credential_mutations(&self) -> Option<&DeferredCredentialMutations> {
         self.plugin_aux().map(|state| &state.deferred_credential_mutations)
     }

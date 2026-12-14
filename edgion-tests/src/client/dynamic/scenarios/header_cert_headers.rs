@@ -16,7 +16,7 @@ const NAME: &str = "header-cert-headers";
 const NAMESPACE: &str = "edgion-test";
 const HOST: &str = "header-cert-headers.example.com";
 const SAN: &str = "trusted-client.example.com";
-const OWNED_KINDS: &[&str] = &["HTTPRoute", "EdgionPlugins", "EdgionTls", "Secret"];
+const OWNED_KINDS: &[&str] = &["HTTPRoute", "EdgionPlugins", "EdgionConfigData", "EdgionTls", "Secret"];
 
 struct Certificates {
     secret: Value,
@@ -73,7 +73,14 @@ fn make_certificates() -> Result<Certificates> {
     })
 }
 
-struct HeaderSuite(Option<&'static str>);
+#[derive(Clone, Copy)]
+enum HeaderSuite {
+    Absent,
+    Connection(&'static str),
+    Trusted,
+    Revoked,
+    Anonymous,
+}
 
 impl TestSuite for HeaderSuite {
     fn name(&self) -> &str {
@@ -89,16 +96,17 @@ impl TestSuite for HeaderSuite {
     }
 
     fn test_cases(&self) -> Vec<TestCase> {
-        let destination = self.0;
+        let phase = *self;
         vec![TestCase::new(
             "certificate_identity_outputs",
-            "Fresh mTLS certificate metadata replaces client identity headers across reload",
+            "Only the authenticated leaf and identity reach upstream across policy and trust reloads",
             move |ctx: TestContext| {
                 Box::pin(async move {
                     let started = Instant::now();
-                    let result = match destination {
-                        Some(name) => probe_outputs(&ctx, name).await,
-                        None => assert_absent(&ctx).await,
+                    let result = match phase {
+                        Self::Connection(name) => probe_outputs(&ctx, name).await,
+                        Self::Absent => assert_absent(&ctx).await,
+                        _ => probe_trust(&ctx, phase).await,
                     };
                     match result {
                         Ok(()) => TestResult::passed(started.elapsed()),
@@ -120,12 +128,32 @@ fn header_values<'a>(body: &'a str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-async fn probe_outputs(ctx: &TestContext, destination: &str) -> Result<()> {
+fn encoded_leaf(pem: &[u8]) -> Result<String> {
+    // The fixture includes a private key after the certificate. Only encode the first block.
+    let (_, leaf) = x509_parser::pem::parse_x509_pem(pem).map_err(|_| anyhow::anyhow!("invalid client fixture"))?;
+    ensure!(leaf.label == "CERTIFICATE", "unexpected fixture block");
+    Ok(STANDARD.encode(leaf.contents))
+}
+
+async fn client(ctx: &TestContext, identity: Option<&[u8]>) -> Result<reqwest::Client> {
     let certs = certificates()?;
     let target = tokio::net::lookup_host((ctx.target_host.as_str(), ctx.https_port))
         .await?
         .next()
         .context("mTLS target resolved to no addresses")?;
+    let mut builder = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(certs.ca_pem.as_bytes())?)
+        .no_proxy()
+        .resolve(HOST, target)
+        .timeout(Duration::from_secs(3));
+    if let Some(pem) = identity {
+        builder = builder.identity(reqwest::Identity::from_pem(pem)?);
+    }
+    Ok(builder.build()?)
+}
+
+async fn probe_outputs(ctx: &TestContext, destination: &str) -> Result<()> {
+    let certs = certificates()?;
     for (identity, expected_san) in [
         (Some(certs.cn_only.as_slice()), None),
         (Some(certs.with_san.as_slice()), Some(SAN)),
@@ -133,17 +161,11 @@ async fn probe_outputs(ctx: &TestContext, destination: &str) -> Result<()> {
     ] {
         // New clients force a fresh handshake on every probe. OptionalMutual
         // verifies both issued client certificates while allowing an anonymous control.
-        let mut builder = reqwest::Client::builder()
-            .add_root_certificate(reqwest::Certificate::from_pem(certs.ca_pem.as_bytes())?)
-            .no_proxy()
-            .resolve(HOST, target)
-            .timeout(Duration::from_secs(3));
-        if let Some(pem) = identity {
-            builder = builder.identity(reqwest::Identity::from_pem(pem)?);
-        }
-        let response = builder
-            .build()?
+        let response = client(ctx, identity)
+            .await?
             .get(format!("https://{HOST}:{}/echo", ctx.https_port))
+            .header("x-client-cert", "forged")
+            .header("x-client-cert", "duplicate")
             .header("x-san-a", "forged-a")
             .header("x-san-a", "duplicate-a")
             .header("x-san-b", "forged-b")
@@ -159,6 +181,16 @@ async fn probe_outputs(ctx: &TestContext, destination: &str) -> Result<()> {
             response.status()
         );
         let body = response.text().await?;
+        let forwarded = header_values(&body, "x-client-cert");
+        match identity {
+            Some(pem) if destination == "x-san-b" => {
+                ensure!(
+                    forwarded == [encoded_leaf(pem)?],
+                    "SanitizeSet did not emit the sole authenticated leaf"
+                );
+            }
+            _ => ensure!(forwarded.is_empty(), "an untrusted certificate reached upstream"),
+        }
         let values = header_values(&body, destination);
         if let Some(expected) = expected_san {
             ensure!(
@@ -199,12 +231,65 @@ async fn probe_outputs(ctx: &TestContext, destination: &str) -> Result<()> {
     Ok(())
 }
 
+async fn probe_trust(ctx: &TestContext, phase: HeaderSuite) -> Result<()> {
+    let leaf = encoded_leaf(&certificates()?.with_san)?;
+    // No TLS client identity. The same assertion and misleading XFF are used in every phase.
+    let client = client(ctx, None).await?;
+    let request = || {
+        client
+            .get(format!("https://{HOST}:{}/echo", ctx.https_port))
+            .header("x-client-cert", &leaf)
+            .header("x-forwarded-for", "192.0.2.99")
+            .header("x-consumer-username", "forged")
+            .header("x-client-cert-fingerprint", "forged")
+    };
+    let response = request().send().await?;
+    if matches!(phase, HeaderSuite::Revoked) {
+        ensure!(response.status().as_u16() == 401, "revoked peer did not receive 401");
+        return Ok(());
+    }
+    ensure!(
+        response.status().as_u16() == 200,
+        "unexpected assertion status {}",
+        response.status()
+    );
+    let body = response.text().await?;
+    let consumer = header_values(&body, "x-consumer-username");
+    let fingerprint = header_values(&body, "x-client-cert-fingerprint");
+    let forwarded = header_values(&body, "x-client-cert");
+    if matches!(phase, HeaderSuite::Anonymous) {
+        ensure!(
+            consumer == ["anonymous"] && header_values(&body, "x-anonymous-consumer") == ["true"],
+            "missing anonymous identity"
+        );
+        ensure!(
+            forwarded.is_empty() && fingerprint.is_empty(),
+            "anonymous continuation leaked certificate data"
+        );
+    } else {
+        ensure!(
+            consumer == [SAN] && fingerprint.len() == 1 && fingerprint[0] != "forged",
+            "verified identity was not projected"
+        );
+        ensure!(
+            forwarded == [leaf.as_str()],
+            "ForwardOnly changed or duplicated the certificate"
+        );
+        let duplicate = request().header("x-client-cert", &leaf).send().await?;
+        ensure!(
+            duplicate.status().as_u16() == 401,
+            "duplicate certificate headers were accepted"
+        );
+    }
+    Ok(())
+}
+
 async fn assert_absent(ctx: &TestContext) -> Result<()> {
     let base = std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL")
         .ok()
         .filter(|url| !url.trim().is_empty())
         .unwrap_or_else(|| format!("http://{}:12001", ctx.target_host));
-    for kind in ["HTTPRoute", "EdgionPlugins", "EdgionTls"] {
+    for kind in ["HTTPRoute", "EdgionPlugins", "EdgionConfigData", "EdgionTls"] {
         let mut request = ctx
             .http_client
             .get(format!("{}/configclient/{kind}/list", base.trim_end_matches('/')))
@@ -238,14 +323,55 @@ async fn apply(ctx: &ScenarioCtx, resource: &Value) -> Result<()> {
 }
 
 async fn set_projection(ctx: &ScenarioCtx, destination: &str) -> Result<()> {
+    let policy = if destination == "x-san-b" {
+        "SanitizeSet"
+    } else {
+        "Sanitize"
+    };
     apply(ctx, &json!({
         "apiVersion":"edgion.io/v1", "kind":"EdgionPlugins",
         "metadata":{"name":NAME,"namespace":NAMESPACE},
         "spec":{"requestPlugins":[{"type":"HeaderCertAuth","config":{
             "mode":"Connection", "skipConsumerLookup":true, "allowAnonymous":true,
+            "forwardPolicy":policy,
             "upstreamHeaders":{"dnHeader":"x-cert-dn","sanHeader":destination,"fingerprintHeader":"x-cert-fingerprint"}
         }}]}
     })).await
+}
+
+async fn set_peer_trust(ctx: &ScenarioCtx, trusted: bool) -> Result<()> {
+    let cidrs = if !trusted {
+        json!(["192.0.2.99/32"])
+    } else if std::env::var("EDGION_TEST_K8S_MODE").is_ok_and(|v| matches!(v.as_str(), "true" | "1" | "yes")) {
+        let peer = crate::suites::k8s_peer_identity::current().map_err(anyhow::Error::msg)?;
+        json!([format!("{}/{}", peer.ip, if peer.ip.is_ipv4() { 32 } else { 128 })])
+    } else {
+        json!(["127.0.0.1/32", "::1/128"])
+    };
+    apply(
+        ctx,
+        &json!({
+            "apiVersion":"edgion.io/v1", "kind":"EdgionConfigData",
+            "metadata":{"name":NAME,"namespace":NAMESPACE},
+            "spec":{"data":{"type":"IpList","config":{"items":[{"name":"test-peer","cidrs":cidrs}]}}}
+        }),
+    )
+    .await
+}
+
+async fn set_header_auth(ctx: &ScenarioCtx, anonymous: bool) -> Result<()> {
+    apply(
+        ctx,
+        &json!({
+            "apiVersion":"edgion.io/v1", "kind":"EdgionPlugins",
+            "metadata":{"name":NAME,"namespace":NAMESPACE},
+            "spec":{"requestPlugins":[{"type":"HeaderCertAuth","config":{
+                "trustedIpRefs":[{"name":NAME}], "caSecretRefs":[{"name":NAME}],
+                "forwardPolicy":"ForwardOnly", "allowAnonymous":anonymous
+            }}]}
+        }),
+    )
+    .await
 }
 
 async fn setup(ctx: &ScenarioCtx) -> Result<()> {
@@ -295,13 +421,13 @@ async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
 }
 
 fn absent() -> Box<dyn TestSuite> {
-    Box::new(HeaderSuite(None))
+    Box::new(HeaderSuite::Absent)
 }
 fn initial() -> Box<dyn TestSuite> {
-    Box::new(HeaderSuite(Some("x-san-a")))
+    Box::new(HeaderSuite::Connection("x-san-a"))
 }
 fn updated() -> Box<dyn TestSuite> {
-    Box::new(HeaderSuite(Some("x-san-b")))
+    Box::new(HeaderSuite::Connection("x-san-b"))
 }
 static PHASES: &[PhaseSuite] = &[
     PhaseSuite {
@@ -316,6 +442,18 @@ static PHASES: &[PhaseSuite] = &[
         name: "updated",
         factory: updated,
     },
+    PhaseSuite {
+        name: "trusted",
+        factory: || Box::new(HeaderSuite::Trusted),
+    },
+    PhaseSuite {
+        name: "revoked",
+        factory: || Box::new(HeaderSuite::Revoked),
+    },
+    PhaseSuite {
+        name: "anonymous",
+        factory: || Box::new(HeaderSuite::Anonymous),
+    },
 ];
 
 fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
@@ -327,7 +465,17 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             set_projection(&ctx, "x-san-b").await?;
             ctx.wait_phase(SCENARIO, "updated", Duration::from_secs(20)).await?;
             set_projection(&ctx, "x-san-a").await?;
-            ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await
+            ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
+            set_peer_trust(&ctx, true).await?;
+            set_header_auth(&ctx, false).await?;
+            ctx.wait_phase(SCENARIO, "trusted", Duration::from_secs(20)).await?;
+            // Only the referenced list changes during the deny and recovery probes.
+            for (trusted, phase) in [(false, "revoked"), (true, "trusted"), (false, "revoked")] {
+                set_peer_trust(&ctx, trusted).await?;
+                ctx.wait_phase(SCENARIO, phase, Duration::from_secs(20)).await?;
+            }
+            set_header_auth(&ctx, true).await?;
+            ctx.wait_phase(SCENARIO, "anonymous", Duration::from_secs(20)).await
         }
         .await;
         let cleanup = cleanup(&ctx).await;

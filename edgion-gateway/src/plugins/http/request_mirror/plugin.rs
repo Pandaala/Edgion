@@ -256,6 +256,7 @@ impl RequestMirrorPlugin {
         let dynamic_listed = connection_listed_hop_by_hop(connection_value);
         for (name, value) in session.iter_headers() {
             if is_hop_by_hop_or_listed(name, &dynamic_listed)
+                || session.ctx().certificate_header_owned(name)
                 || name.eq_ignore_ascii_case("expect")
                 || name.eq_ignore_ascii_case("host")
             {

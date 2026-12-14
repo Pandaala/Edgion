@@ -40,6 +40,7 @@ fn assert_log_mode(mode: &str, listener: &impl Fn(&TlsContext) -> Value) {
         log: None,
         matched: None,
         err_log: Some("cert_expired: not_after=Jan 1 00:00:00 2026 GMT".into()),
+        exposed_client_leaf: None,
         client_cert_info: None,
         is_mtls: false,
     };
