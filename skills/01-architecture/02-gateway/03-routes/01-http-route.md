@@ -158,7 +158,9 @@ separate bounded outbound request path are unaffected by that setting.
 `EdgionHttpRedirectProxy` is a lightweight `ProxyHttp` implementation that handles HTTP→HTTPS redirects:
 
 - Enabled via the Gateway annotation `edgion.io/http-to-https-redirect: "true"`.
-- Returns status code 301 with a `Location` header pointing to the HTTPS URL.
+- After Host admission, the same listener index and HTTP-01 lookup used for
+  challenge authorization determine whether to serve a local 200. On a miss,
+  return 301 with a `Location` header pointing to the HTTPS URL.
 - Port handling: when the HTTPS port is 443, the port number is omitted.
 - Redirects and Host-validation 400 responses use Pingora's normal session
   keepalive policy and generated `Connection` header. They do not force closure;

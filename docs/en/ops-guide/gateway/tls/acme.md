@@ -33,6 +33,9 @@ EdgionAcme (Controller) --ACME order--> ACME server (Let's Encrypt)
 
 - The Controller is deployed with permission to read/write EdgionAcme, Secret, and EdgionTls.
 - For HTTP-01: a reachable HTTP listener (typically port 80) and DNS that resolves the domain to that Gateway.
+  You can keep [HTTP to HTTPS redirects](../http-to-https-redirect.md) enabled.
+  The HTTP listener selected by `challenge.gatewayRef` serves matching active
+  challenges directly before redirecting other requests.
 
 ### Minimal example (HTTP-01, staging)
 

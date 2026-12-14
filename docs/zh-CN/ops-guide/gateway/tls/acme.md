@@ -33,6 +33,7 @@ EdgionAcme (Controller) --ACME order--> ACME server (Let's Encrypt)
 
 - Controller 已部署且具有读写 EdgionAcme、Secret 和 EdgionTls 的权限。
 - HTTP-01 时：需要可访问的 HTTP 监听器（通常 80 端口），且域名解析到该 Gateway。
+  可以保持 [HTTP 到 HTTPS 重定向](../http-to-https-redirect.md) 开启。`challenge.gatewayRef` 选中的 HTTP 监听器会优先直接响应匹配的有效挑战，其他已准入请求仍会重定向。
 
 ### 最小示例（HTTP-01，staging）
 

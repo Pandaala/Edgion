@@ -14,6 +14,11 @@ URL. This is the common way to enforce TLS without dropping clients that still c
 port 80. The redirect preserves the full path and query string and runs at the earliest stage
 of request processing — no plugins or route matching execute.
 
+An active [built-in ACME HTTP-01 challenge](tls/acme.md) takes precedence over the
+redirect. After Host validation, Edgion returns `200` over HTTP only when the
+token, domain and authorized listener match. An unknown or expired token on an
+admitted host still receives the usual `301`.
+
 The annotation accepts `"true"` or `"false"`; the default is `"false"`, in which case HTTP
 requests route normally.
 

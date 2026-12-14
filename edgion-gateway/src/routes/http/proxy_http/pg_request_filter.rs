@@ -935,17 +935,10 @@ async fn try_serve_acme_challenge(
     ctx: &mut EdgionHttpContext,
     gateway_index: &crate::runtime::store::GatewayInfoIndex,
 ) -> pingora_core::Result<bool> {
-    let store = get_global_challenge_store();
-
-    let Some((token, host)) = acme_challenge_token_and_host(session.req_header()) else {
-        return Ok(false);
-    };
-
-    let Some(key_auth) = store.lookup_for_listener(
+    let Some(key_auth) = lookup_acme_challenge(
+        session.req_header(),
         &edgion_http.listener_key,
         gateway_index,
-        token,
-        host,
         ctx.request_info.hostname.as_str(),
     ) else {
         return Ok(false);
@@ -957,15 +950,32 @@ async fn try_serve_acme_challenge(
 
     let mut resp = ResponseHeader::build(200, None)?;
     edgion_http.server_header_opts.apply_to_response(&mut resp);
-    resp.insert_header("Content-Type", "text/plain")?;
-    resp.insert_header("Content-Length", key_auth.len().to_string())?;
-
     ctx.request_info.trace_id.reconcile_response(&mut resp);
-    session.write_response_header(Box::new(resp), false).await?;
-    session.write_response_body(Some(key_auth), true).await?;
+    write_acme_response(session, resp, key_auth).await?;
     ctx.record_info(EdgionInfoCode::AcmeChallengeServed);
 
     Ok(true)
+}
+
+pub(in crate::routes::http) fn lookup_acme_challenge(
+    req: &RequestHeader,
+    listener_key: &edgion_resources::ListenerKey,
+    index: &crate::runtime::store::GatewayInfoIndex,
+    hostname: &str,
+) -> Option<bytes::Bytes> {
+    let (token, host) = acme_challenge_token_and_host(req)?;
+    get_global_challenge_store().lookup_for_listener(listener_key, index, token, host, hostname)
+}
+
+pub(in crate::routes::http) async fn write_acme_response(
+    session: &mut Session,
+    mut resp: ResponseHeader,
+    key_auth: bytes::Bytes,
+) -> pingora_core::Result<()> {
+    resp.insert_header("Content-Type", "text/plain")?;
+    resp.insert_header("Content-Length", key_auth.len().to_string())?;
+    session.write_response_header(Box::new(resp), false).await?;
+    session.write_response_body(Some(key_auth), true).await
 }
 
 fn acme_challenge_token_and_host(req_header: &RequestHeader) -> Option<(&str, &str)> {

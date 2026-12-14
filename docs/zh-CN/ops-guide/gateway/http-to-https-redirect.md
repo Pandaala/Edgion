@@ -10,6 +10,8 @@
 
 在 Gateway 上设置 `edgion.io/http-to-https-redirect` 注解，Edgion 会对 HTTP 明文请求返回 `301 Moved Permanently` 重定向，目标为对应的 `https://` URL。这是在不丢失通过 80 端口访问的客户端的前提下强制 TLS 的常用方式。重定向会保留完整的路径和查询字符串，并在请求处理的最早阶段执行——不会执行任何插件或路由匹配。
 
+[内置 ACME HTTP-01 验证](tls/acme.md) 优先于重定向。通过 Host 校验后，只有令牌仍有效、域名匹配且当前监听器获得授权时，Edgion 才会通过 HTTP 直接返回 `200` 和验证内容。已准入域名上的未知或过期令牌仍会收到 `301`。
+
 注解接受 `"true"` 或 `"false"`；默认为 `"false"`，此时 HTTP 请求正常路由。
 
 ## 配置

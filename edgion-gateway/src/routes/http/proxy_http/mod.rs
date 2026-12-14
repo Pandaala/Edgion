@@ -53,6 +53,7 @@ pub(crate) use global_plugins_resolve::resolve_route_ext_refs;
 pub(crate) use global_plugins_resolve::{select_waf_owner, select_waf_owner_chain};
 pub use parse_timeout::{ParsedBackendTimeout, ParsedClientTimeout, ParsedTimeouts};
 pub(crate) use pg_early_request_filter::apply_client_policy;
+pub(super) use pg_request_filter::{lookup_acme_challenge, write_acme_response};
 pub(crate) use pg_upstream_peer::{backfill_upstream_addr, configure_peer_timeouts};
 pub use preflight_handler::PreflightHandler;
 

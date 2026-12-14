@@ -1,6 +1,6 @@
 //! HTTP to HTTPS Redirect Implementation
 //!
-//! A simple ProxyHttp implementation that redirects all HTTP requests to HTTPS.
+//! Serve authorized HTTP-01 challenges before redirecting HTTP requests to HTTPS.
 //! This is enabled via Gateway annotation `edgion.io/http-to-https-redirect: "true"`.
 
 use async_trait::async_trait;
@@ -12,8 +12,10 @@ use serde::Serialize;
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::proxy_http::{lookup_acme_challenge, write_acme_response};
 use crate::ctx::NormalizedHostname;
 use crate::observe::AccessLogger;
+use crate::runtime::store::{get_listener_gateway_info_store, GatewayInfoIndex};
 
 #[derive(Serialize)]
 struct RedirectRequestInfo<'a> {
@@ -55,8 +57,7 @@ pub struct RedirectContext {
 
 /// HTTP to HTTPS redirect proxy
 ///
-/// This is a minimal ProxyHttp implementation that returns a 301 redirect
-/// for all requests, pointing to the HTTPS version of the URL.
+/// Redirect admitted requests to HTTPS unless they match an active HTTP-01 challenge.
 ///
 /// # Example
 ///
@@ -88,16 +89,14 @@ impl EdgionHttpRedirectProxy {
         }
     }
 
-    fn hostname_is_admitted(&self, host: &NormalizedHostname) -> bool {
-        let index = crate::runtime::store::get_listener_gateway_info_store().get_index(&self.listener_key);
-        let admitted = index.iter_gateways().any(|(_, listeners)| {
+    fn hostname_is_admitted(index: &GatewayInfoIndex, host: &NormalizedHostname) -> bool {
+        index.iter_gateways().any(|(_, listeners)| {
             listeners.iter().any(|entry| {
                 entry.hostname.as_deref().is_none_or(|hostname| {
                     crate::runtime::matching::route::hostname_matches_listener(host.as_str(), hostname)
                 })
             })
-        });
-        admitted
+        })
     }
 
     /// Whether the normalized request authority is absent for redirect purposes.
@@ -177,7 +176,7 @@ impl ProxyHttp for EdgionHttpRedirectProxy {
             .more_context("Redirect handler should not reach upstream_peer"))
     }
 
-    /// Intercept all requests and return a 301 redirect
+    /// Serve HTTP-01 locally or redirect the admitted request.
     ///
     /// Redirects and Host rejections retain Pingora's normal connection policy.
     /// The session owns keepalive and generates the matching Connection header.
@@ -218,9 +217,10 @@ impl ProxyHttp for EdgionHttpRedirectProxy {
             return Ok(true);
         }
 
-        let admitted = self.hostname_is_admitted(&normalized_host);
-        drop(normalized_host);
-        if !admitted {
+        let index = get_listener_gateway_info_store().get_index(&self.listener_key);
+        if !Self::hostname_is_admitted(&index, &normalized_host) {
+            drop(index);
+            drop(normalized_host);
             ctx.status = 404;
             let mut response = ResponseHeader::build(StatusCode::NOT_FOUND, Some(1))?;
             response.insert_header("Content-Length", "0")?;
@@ -228,12 +228,21 @@ impl ProxyHttp for EdgionHttpRedirectProxy {
             return Ok(true);
         }
 
+        let challenge = lookup_acme_challenge(req_header, &self.listener_key, &index, normalized_host.as_str());
+        drop(index);
+        drop(normalized_host);
         ctx.host = raw_host.to_string();
         let path_and_query = req_header.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
         ctx.path = match req_header.uri.path() {
             "" => "/".to_string(),
             path => path.to_string(),
         };
+
+        if let Some(body) = challenge {
+            ctx.status = 200;
+            write_acme_response(session, ResponseHeader::build(200, None)?, body).await?;
+            return Ok(true);
+        }
 
         let redirect_url = self.build_redirect_url_from_parts(&ctx.host, path_and_query);
         ctx.status = 301;

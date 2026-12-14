@@ -43,6 +43,73 @@ fn test_access_logger() -> Arc<AccessLogger> {
     Arc::new(AccessLogger::new())
 }
 
+#[tokio::test]
+async fn redirect_serves_only_live_owned_acme_challenges() {
+    let _guard = GLOBAL_STORE_TEST_LOCK.lock();
+    admit_redirect_gateway(Some("example.com"));
+    let redirect = EdgionHttpRedirectProxy::new(
+        8443,
+        test_access_logger(),
+        crate::config::bind_gateway_config(None),
+        edgion_resources::ListenerKey("0.0.0.0:8080/HTTP".into()),
+    );
+    let store = crate::services::acme::challenge_store::get_global_challenge_store();
+    let key = "test/redirect-acme".to_string();
+    let mut acme: edgion_resources::resources::edgion_acme::EdgionAcme =
+        crate::test_current_status::from_value(serde_json::json!({
+            "apiVersion":"edgion.io/v1", "kind":"EdgionAcme",
+            "metadata": {"namespace":"test", "name":"redirect-acme"},
+            "spec": {
+                "email":"test@example.com", "domains":["example.com"],
+                "privateKeySecretRef":{"name":"account"}, "storage":{"secretName":"cert"},
+                "challenge":{"type":"http-01","gatewayRef":{"name":"redirect"}},
+                "resolvedListenerAttachments":[{
+                    "gatewayNamespace":"test","gatewayName":"redirect",
+                    "listenerName":"http","listenerKey":"0.0.0.0:8080/HTTP"
+                }]
+            },
+            "status":{"activeChallenges":[
+                {"domain":"example.com","token":"live","keyAuthorization":"live.proof","expireAt":u64::MAX},
+                {"domain":"example.com","token":"expired","keyAuthorization":"expired.proof","expireAt":1}
+            ]}
+        }))
+        .unwrap();
+    for (token, owner, status) in [
+        ("live", "redirect", 200),
+        ("expired", "redirect", 301),
+        ("unknown", "redirect", 301),
+        ("live", "other", 301),
+        ("live", "redirect", 200),
+    ] {
+        acme.spec.resolved_listener_attachments.as_mut().unwrap()[0].gateway_name = owner.into();
+        store.partial_update(&HashMap::from([(key.clone(), acme.clone())]), &Default::default());
+        let (mut client, server) = tokio::io::duplex(4096);
+        let path = format!("/.well-known/acme-challenge/{token}?check=1");
+        client
+            .write_all(format!("GET {path} HTTP/1.1\r\nHost: example.com:8080\r\nConnection: close\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut session = Session::new_h1(Box::new(server));
+        assert!(session.read_request().await.unwrap());
+        let mut ctx = redirect.new_ctx();
+        assert!(redirect.request_filter(&mut session, &mut ctx).await.unwrap());
+        drop(session);
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).await.unwrap();
+        assert_eq!(ctx.status, status);
+        assert!(wire.starts_with(&format!("HTTP/1.1 {status}")));
+        if status == 200 {
+            assert!(ctx.redirect_url.is_empty());
+            assert!(!wire.to_ascii_lowercase().contains("location:"));
+            assert!(wire.ends_with("\r\n\r\nlive.proof"));
+        } else {
+            assert!(wire.contains(&format!("https://example.com:8443{path}")));
+            assert!(wire.ends_with("\r\n\r\n"));
+        }
+    }
+    store.partial_update(&HashMap::new(), &[key].into());
+}
+
 async fn redirect_listener_wire_request_count(
     redirect: &EdgionHttpRedirectProxy,
     request_limit: u32,
@@ -491,7 +558,10 @@ async fn redirect_rejected_or_unowned_hostname_returns_wire_404() {
         crate::config::bind_gateway_config(None),
         edgion_resources::ListenerKey("0.0.0.0:8080/HTTP".into()),
     );
-    assert!(redirect.hostname_is_admitted(&NormalizedHostname::new("ALLOWED.EXAMPLE.COM:8080")));
+    assert!(EdgionHttpRedirectProxy::hostname_is_admitted(
+        &get_listener_gateway_info_store().get_index(&redirect.listener_key),
+        &NormalizedHostname::new("ALLOWED.EXAMPLE.COM:8080")
+    ));
     let (mut client, server) = tokio::io::duplex(4096);
     client
         .write_all(b"GET /path?query=1 HTTP/1.1\r\nHost: ALLOWED.EXAMPLE.COM.:8080\r\nConnection: close\r\n\r\n")

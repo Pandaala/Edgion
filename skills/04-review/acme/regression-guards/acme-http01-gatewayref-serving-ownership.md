@@ -87,6 +87,27 @@ when the other field still carries a leftover value.
 The request path performs one challenge snapshot load, scans at most 64
 candidates, and takes no blocking lock or tracing path.
 
+## HTTP redirect listeners
+
+For `gw-core3-03`, the Gateway redirect annotation selected a dedicated
+`EdgionHttpRedirectProxy` that skipped HTTP-01 lookup. A 301 sent the client
+to HTTPS, where the HTTP attachment cannot authorize a response. The new
+in-memory HTTP/1 test reproduced 301 instead of 200 before the fix.
+
+After Host admission, `redirect_http.rs` passes the same listener index to
+`lookup_acme_challenge` in `proxy_http/pg_request_filter.rs`. Both proxies
+use the same token extraction, store lookup and response writer. Only an
+authorized hit returns 200 with the key authorization. Misses on admitted
+hosts retain the redirect target, port and query. Host rejection still
+precedes lookup. Recheck this order when changing listener selection or
+adding another HTTP service implementation.
+
+`redirect_serves_only_live_owned_acme_challenges` passed after the fix,
+including expired and unknown tokens, reassignment to another Gateway and
+restoration on the same running proxy. The focused redirect, request filter
+and challenge store suites passed all 42 tests. This verifies in-memory
+HTTP/1 responses and store updates without a live CA or Controller.
+
 ## Serving revocation
 
 `gatewayRef` is required on HTTP-01, so it cannot be omitted from the spec.
