@@ -85,6 +85,11 @@ an authentication plugin also removes its authentication check. Policy does not
 remove code from the binary, govern native Gateway API filters, or govern the
 separate resource-level native WAF configuration.
 
+Each GatewayClass evaluates the remaining plugins independently. For example,
+if HeaderCertAuth lacks the required `trustedIpRefs` in Header mode, a class
+that enables it rejects requests with HTTP 500. A class that bypasses only
+HeaderCertAuth still runs BasicAuth when its IP condition matches.
+
 Updating an EdgionPlugins resource refreshes its class-specific restrictions.
 Changing a class policy refreshes those decisions from local plugin sources.
 Both changes take effect without editing or resubmitting attached HTTPRoutes.

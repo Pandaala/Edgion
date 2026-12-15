@@ -127,6 +127,94 @@ fn rate_limit_local_is_lazy_shared_and_released_after_the_last_scope() {
 }
 
 #[tokio::test]
+async fn failed_ip_compilation_is_isolated_across_classes_and_policy_changes() {
+    use crate::plugins::runtime::edgion_config_data::EdgionConfigDataStore;
+    use crate::plugins::runtime::traits::test_helpers::setup_header_mocks;
+    use edgion_common::conf_sync::traits::ConfHandler;
+
+    let conditions = json!({"run":{"allOf":[{"type":"remoteIpMatch","ipRefs":[{"name":"clients"}]}]}});
+    let source = resource(json!({
+        "requestPlugins":[
+            {"type":"HeaderCertAuth","config":{"mode":"Header","caSecretRefs":[{"name":"ca"}]}},
+            {"type":"BasicAuth","conditions":conditions,"config":{"anonymous":"guest","authFailureDelayMs":0}}
+        ],
+        "upstreamResponseFilterPlugins":[{"type":"ResponseHeaderModifier","conditions":conditions,"config":{"set":[]}}],
+        "upstreamResponseBodyFilterPlugins":[{"type":"BandwidthLimit","conditions":conditions,"config":{"rate":"1mb"}}],
+        "upstreamResponsePlugins":[{"type":"Dsl","conditions":conditions,"config":{"name":"response","source":"let x = 1"}}]
+    }));
+    let store = EdgionConfigDataStore::new();
+    let clients = serde_json::from_value(json!({"metadata":{"name":"clients","namespace":"apps"},
+        "spec":{"data":{"type":"IpList","config":{"items":[{"name":"clients","cidrs":["192.0.2.0/24"]}]}}}
+    }))
+    .unwrap();
+    store.full_set(&HashMap::from([("apps/clients".to_owned(), Arc::new(clients))]));
+    let bypass = restriction(&["HeaderCertAuth"], PolicyActionKind::Bypass);
+    for bypass_first in [false, true] {
+        let mut generation = PluginGeneration::new(source.clone());
+        let mut shared_auth = None;
+        let mut counts = Vec::new();
+        // Compile two classes in both orders, then toggle one without replacing the source.
+        for (class, masked) in [
+            ("a", bypass_first),
+            ("b", !bypass_first),
+            ("a", !bypass_first),
+            ("a", bypass_first),
+        ] {
+            let policy = masked.then_some(&bypass);
+            generation.set_class_policy(class, policy);
+            let actual = generation.compile_for_class(class, &[]);
+            let fresh = prepare_view(&mut PluginGeneration::new(source.clone()), policy);
+            assert_eq!(actual.preparse_errors, fresh.preparse_errors);
+            for view in [&fresh, &actual] {
+                assert_eq!(view.is_activatable, masked, "{:?}", view.preparse_errors);
+                if !masked {
+                    assert!(view.preparse_errors.iter().any(|error| error.contains("trustedIpRefs")));
+                    assert!(!view.retain_previous_on_invalid_update);
+                    let gate = view.plugin_runtime.request_plugins_iter().next().unwrap();
+                    assert!(matches!(
+                        gate.run_request(&mut MockPluginSession::new(), &mut PluginLog::new("Gate"))
+                            .await,
+                        PluginRunningResult::ErrResponse { status: 500, .. }
+                    ));
+                    continue;
+                }
+                let auth = request_filter(view, "BasicAuth");
+                for (address, matched) in [("192.0.2.7", true), ("198.51.100.7", false)] {
+                    let mut session = MockPluginSession::new();
+                    let snapshot = store.capture_snapshot();
+                    session.expect_ensure_config_data_view().return_const(());
+                    session
+                        .expect_ip_list_matches()
+                        .returning(move |key, ip| snapshot.ip_list_matches(key, ip));
+                    session.expect_remote_ip().return_const(address.to_owned());
+                    assert!(view.plugin_runtime.ip_dependencies_available(&mut session));
+                    if matched {
+                        setup_header_mocks(&mut session, &[("authorization", "Basic !!!")]);
+                        session.expect_write_response_header().times(1).returning(|header, _| {
+                            assert_eq!(header.status, 401);
+                            Ok(())
+                        });
+                        session.expect_write_response_body().times(1).returning(|_, _| Ok(()));
+                        session.expect_shutdown().times(1).returning(|| {});
+                    }
+                    let result = auth.run_request(&mut session, &mut PluginLog::new("BasicAuth")).await;
+                    assert!(matches!(
+                        (matched, result),
+                        (true, PluginRunningResult::ErrTerminateRequest) | (false, PluginRunningResult::Nothing)
+                    ));
+                }
+            }
+            if masked {
+                let auth = request_filter(&actual, "BasicAuth");
+                assert!(Arc::ptr_eq(shared_auth.get_or_insert_with(|| auth.clone()), &auth));
+            }
+            counts.push(generation.cached_entry_count());
+        }
+        assert_eq!(counts, [if bypass_first { 4 } else { 0 }, 4, 4, 4]);
+    }
+}
+
+#[tokio::test]
 async fn rate_limit_local_outcomes_are_stable_across_policy_construction_order() {
     use pingora_proxy::Session;
     use tokio::io::AsyncWriteExt;

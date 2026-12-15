@@ -70,6 +70,10 @@ Stream 和 TLSRoute 直接拒绝准入，不使用 HTTP 状态码。
 策略只控制命名插件的执行，不移除二进制中的代码，也不限制原生 Gateway API
 filter 或资源级原生 WAF 配置。
 
+各 GatewayClass 独立判断其余插件的执行条件。例如，HeaderCertAuth 在 Header 模式下
+缺少必填的 `trustedIpRefs` 时，启用该插件的类会返回 HTTP 500。仅绕过 HeaderCertAuth
+的类在请求命中 BasicAuth 的 IP 条件时仍会执行 BasicAuth。
+
 已启用的已知 HTTP 插件遇到配置解码错误时，针对该插件名的 Block 仍返回配置的状态码。
 允许或绕过该插件时，插件链仍会因配置错误返回 HTTP 500。
 

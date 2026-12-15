@@ -39,6 +39,32 @@ constructor result and companion filters; policy views share permitted instances
 An entry denied in every scope is not constructed. Unneeded slots and unreferenced
 source generations are released; in-flight Arcs may extend their lifetime.
 
+### Failed IP binding in one class view
+
+For `gw-plugin-02 follow-up 1` (`header-cert-auth-ip-condition-cache-isolation`),
+an enabled HeaderCertAuth in Header mode without `trustedIpRefs` failed the entire view's
+`IpConditionCompiler::new`. The rejected view still cached sibling filters.
+When another class bypassed only HeaderCertAuth, a cached IP-based `run`
+predicate remained unresolved and skipped BasicAuth even for a matching IP.
+
+`PluginRuntime::add_resource_filters_with_cache` keeps the non-retainable
+IpList rejection and collects diagnostics. All four HTTP stage builders
+can read valid slots but insert new outcomes only with a successful IP
+compiler. Uncached entries may be built again in another rejected view.
+This leaves live IP availability checks and cross-generation DSL/WAF
+selection unchanged.
+
+Recheck when changing stage builders, binding or cache ownership.
+`failed_ip_compilation_is_isolated_across_classes_and_policy_changes`
+compares both orders and policy restoration against fresh views, including
+the BasicAuth challenge, IP miss, invalid gate, cache population and reuse.
+`PluginPolicyDynamic` switches only class A's policy on a shared source.
+Before the fix, the regression test observed four cached slots after a
+failed first compilation and a missed authentication challenge. After the
+fix, 168 targeted Gateway tests passed. The local Controller/Gateway
+scenario observed HTTP 500 on both classes, then a 401 challenge on A
+and 500 on B, then 500 on both after restoring policy.
+
 ### HTTP source and class policy updates
 
 For `gw-plugrt-01` (`plugin-publisher-incremental-composition`), distinguish

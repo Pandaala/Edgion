@@ -1058,6 +1058,7 @@ impl PluginRuntime {
         let ip = match super::conditions::ip_refs::IpConditionCompiler::new(owner) {
             Ok(ip) => Some(ip),
             Err(_) => {
+                // Keep collecting diagnostics, but no stage may cache entries built without IP bindings.
                 self.invalid_plugins.record_non_retainable("IpList");
                 None
             }
@@ -1933,7 +1934,9 @@ impl PluginRuntime {
                     super::entry_bundle::CacheCapabilities::for_constructed(&entry.plugin, slot.stage);
                 let outcome = entry_runtime.into_entry_outcome(errors[errors_before..].to_vec());
                 self.append_entry_bundle(outcome.bundle());
-                cache.insert(slot, outcome);
+                if ip.is_some() {
+                    cache.insert(slot, outcome);
+                }
             }
         }
 
@@ -2096,7 +2099,9 @@ impl PluginRuntime {
                     super::entry_bundle::CacheCapabilities::for_constructed(&entry.plugin, slot.stage);
                 let outcome = entry_runtime.into_entry_outcome(errors[errors_before..].to_vec());
                 self.append_entry_bundle(outcome.bundle());
-                cache.insert(slot, outcome);
+                if ip.is_some() {
+                    cache.insert(slot, outcome);
+                }
             }
         }
 
@@ -2317,7 +2322,9 @@ impl PluginRuntime {
                     super::entry_bundle::CacheCapabilities::for_constructed(&entry.plugin, slot.stage);
                 let outcome = entry_runtime.into_entry_outcome(errors[errors_before..].to_vec());
                 self.append_entry_bundle(outcome.bundle());
-                cache.insert(slot, outcome);
+                if ip.is_some() {
+                    cache.insert(slot, outcome);
+                }
             }
         }
 
@@ -2481,7 +2488,9 @@ impl PluginRuntime {
                     super::entry_bundle::CacheCapabilities::for_constructed(&entry.plugin, slot.stage);
                 let outcome = entry_runtime.into_entry_outcome(errors[errors_before..].to_vec());
                 self.append_entry_bundle(outcome.bundle());
-                cache.insert(slot, outcome);
+                if ip.is_some() {
+                    cache.insert(slot, outcome);
+                }
             }
         }
 

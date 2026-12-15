@@ -687,7 +687,7 @@ fn graphql_body_validation_is_identical_on_controller_and_gateway() {
         .unwrap();
         let expected = resource.validate_plugins();
         let mut runtime = PluginRuntime::new();
-        let actual = runtime.add_from_request_filters_with_cache(&resource, &mut EntryCache::default());
+        let actual = runtime.add_resource_filters_with_cache(&resource, &mut EntryCache::default());
         assert!(!expected.is_empty());
         assert_eq!(actual, expected);
         assert_sealed_invalid(&mut runtime);
@@ -2015,7 +2015,7 @@ fn descriptor_actual_owner_gate_precedes_populated_entry_cache_and_detached_fact
     .unwrap();
     let mut cache = EntryCache::default();
     let mut first = PluginRuntime::new();
-    assert!(first.add_from_request_filters_with_cache(&owner, &mut cache).is_empty());
+    assert!(first.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     let first_filter = first.request_plugins_iter().next().unwrap().clone();
     for case in ["owner", "namespace", "name", "key"] {
         let mut invalid = owner.clone();
@@ -2036,9 +2036,7 @@ fn descriptor_actual_owner_gate_precedes_populated_entry_cache_and_detached_fact
         }
         let mut runtime = PluginRuntime::new();
         assert!(
-            !runtime
-                .add_from_request_filters_with_cache(&invalid, &mut cache)
-                .is_empty(),
+            !runtime.add_resource_filters_with_cache(&invalid, &mut cache).is_empty(),
             "{case}"
         );
         assert_eq!(runtime.request_plugins_iter().count(), 0, "{case}");
@@ -2056,9 +2054,7 @@ fn descriptor_actual_owner_gate_precedes_populated_entry_cache_and_detached_fact
         );
     }
     let mut resumed = PluginRuntime::new();
-    assert!(resumed
-        .add_from_request_filters_with_cache(&owner, &mut cache)
-        .is_empty());
+    assert!(resumed.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     assert!(Arc::ptr_eq(
         &first_filter,
         resumed.request_plugins_iter().next().unwrap()
@@ -2263,7 +2259,7 @@ fn config_data_owner_and_target_guards_precede_populated_cache() {
         let owner:EdgionPlugins=serde_json::from_value(serde_json::json!({"metadata":{"name":"cache-owner","namespace":"default"},"spec":{"requestPlugins":[{"type":kind,"config":config}]}})).unwrap();
         let mut cache = EntryCache::default();
         let mut first = PluginRuntime::new();
-        first.add_from_request_filters_with_cache(&owner, &mut cache);
+        first.add_resource_filters_with_cache(&owner, &mut cache);
         let pinned = first.request_plugins_iter().next().unwrap().clone();
         let mut invalid = owner.clone();
         let reference = match &mut invalid.spec.request_plugins.as_mut().unwrap()[0].plugin {
@@ -2274,7 +2270,7 @@ fn config_data_owner_and_target_guards_precede_populated_cache() {
         };
         reference.namespace = Some(String::new());
         let mut rebuilt = PluginRuntime::new();
-        rebuilt.add_from_request_filters_with_cache(&invalid, &mut cache);
+        rebuilt.add_resource_filters_with_cache(&invalid, &mut cache);
         let replacement = rebuilt.request_plugins_iter().next().unwrap();
         assert!(
             !Arc::ptr_eq(&pinned, replacement),
@@ -2283,7 +2279,7 @@ fn config_data_owner_and_target_guards_precede_populated_cache() {
         invalid.metadata.name = Some("bad/name".into());
         let mut rejected = PluginRuntime::new();
         assert!(!rejected
-            .add_from_request_filters_with_cache(&invalid, &mut cache)
+            .add_resource_filters_with_cache(&invalid, &mut cache)
             .is_empty());
         assert_eq!(rejected.request_plugins_iter().count(), 0);
         assert_eq!(
@@ -2365,26 +2361,6 @@ fn graphql_strict_backend_admission_checks_selected_direct_and_pinned_effective_
     selected.pinned_backend_ext_ref("apps/backend", || Some(Arc::clone(&bypassed.plugin_runtime)));
     selected.pinned_backend_ext_ref("apps/unselected", || Some(Arc::clone(&active.plugin_runtime)));
     assert!(backend.backend_compatible(&mut selected));
-}
-
-impl PluginRuntime {
-    pub(crate) fn add_from_request_filters_with_cache(
-        &mut self,
-        owner: &edgion_resources::EdgionPlugins,
-        cache: &mut EntryCache,
-    ) -> Vec<String> {
-        let prepared = PreparedPluginReferences::from_plugins(owner);
-        let bindings = prepared.bind(owner).ok();
-        self.add_request_entries(
-            owner.spec.request_plugins.as_deref().unwrap_or_default(),
-            owner.metadata.namespace.as_deref().unwrap_or("default"),
-            &owner.key_name(),
-            cache,
-            Some(owner),
-            bindings.as_ref(),
-            None,
-        )
-    }
 }
 
 #[test]
@@ -3120,12 +3096,10 @@ fn oidc_actual_tls_preflight_precedes_cache_and_fresh_generations_recover() {
     let owner: EdgionPlugins = serde_json::from_value(base.clone()).unwrap();
     let mut cache = EntryCache::default();
     let mut first = PluginRuntime::new();
-    assert!(first.add_from_request_filters_with_cache(&owner, &mut cache).is_empty());
+    assert!(first.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     let first_filter = first.request_plugins_iter().next().unwrap().clone();
     let mut repeat = PluginRuntime::new();
-    assert!(repeat
-        .add_from_request_filters_with_cache(&owner, &mut cache)
-        .is_empty());
+    assert!(repeat.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     assert!(Arc::ptr_eq(
         &first_filter,
         repeat.request_plugins_iter().next().unwrap()
@@ -3153,7 +3127,7 @@ fn oidc_actual_tls_preflight_precedes_cache_and_fresh_generations_recover() {
         }
         let candidate: EdgionPlugins = serde_json::from_value(candidate).unwrap();
         let mut invalid = PluginRuntime::new();
-        let errors = invalid.add_from_request_filters_with_cache(&candidate, &mut cache);
+        let errors = invalid.add_resource_filters_with_cache(&candidate, &mut cache);
         assert!(!errors.is_empty(), "{case}");
         assert_eq!(invalid.request_plugins_iter().count(), 0, "{case}");
         if case == "schema-owner" {
@@ -3189,7 +3163,7 @@ fn oidc_actual_tls_preflight_precedes_cache_and_fresh_generations_recover() {
         let mut fresh = PluginRuntime::new();
         assert!(
             fresh
-                .add_from_request_filters_with_cache(&candidate, &mut EntryCache::default())
+                .add_resource_filters_with_cache(&candidate, &mut EntryCache::default())
                 .is_empty(),
             "{case}"
         );
@@ -3242,12 +3216,10 @@ fn ldap_actual_tls_preflight_precedes_cache_and_fresh_generations_recover() {
     let owner: EdgionPlugins = serde_json::from_value(base.clone()).unwrap();
     let mut cache = EntryCache::default();
     let mut first = PluginRuntime::new();
-    assert!(first.add_from_request_filters_with_cache(&owner, &mut cache).is_empty());
+    assert!(first.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     let first_filter = first.request_plugins_iter().next().unwrap().clone();
     let mut repeat = PluginRuntime::new();
-    assert!(repeat
-        .add_from_request_filters_with_cache(&owner, &mut cache)
-        .is_empty());
+    assert!(repeat.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     assert!(Arc::ptr_eq(
         &first_filter,
         repeat.request_plugins_iter().next().unwrap()
@@ -3274,7 +3246,7 @@ fn ldap_actual_tls_preflight_precedes_cache_and_fresh_generations_recover() {
         }
         let candidate: EdgionPlugins = serde_json::from_value(candidate).unwrap();
         let mut invalid = PluginRuntime::new();
-        let errors = invalid.add_from_request_filters_with_cache(&candidate, &mut cache);
+        let errors = invalid.add_resource_filters_with_cache(&candidate, &mut cache);
         assert!(!errors.is_empty(), "{case}");
         assert_eq!(invalid.request_plugins_iter().count(), 0, "{case}");
         if case == "schema-owner" {
@@ -3307,7 +3279,7 @@ fn ldap_actual_tls_preflight_precedes_cache_and_fresh_generations_recover() {
         let mut fresh = PluginRuntime::new();
         assert!(
             fresh
-                .add_from_request_filters_with_cache(&candidate, &mut EntryCache::default())
+                .add_resource_filters_with_cache(&candidate, &mut EntryCache::default())
                 .is_empty(),
             "{case}"
         );
@@ -3359,13 +3331,11 @@ async fn ext_proc_actual_tls_preflight_precedes_cache_and_fresh_generations_reco
     let owner: EdgionPlugins = serde_json::from_value(base.clone()).unwrap();
     let mut cache = EntryCache::default();
     let mut first = PluginRuntime::new();
-    assert!(first.add_from_request_filters_with_cache(&owner, &mut cache).is_empty());
+    assert!(first.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     assert_eq!(first.upstream_response_async_plugins_count(), 1);
     let first_filter = first.request_plugins_iter().next().unwrap().clone();
     let mut repeat = PluginRuntime::new();
-    assert!(repeat
-        .add_from_request_filters_with_cache(&owner, &mut cache)
-        .is_empty());
+    assert!(repeat.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     assert!(Arc::ptr_eq(
         &first_filter,
         repeat.request_plugins_iter().next().unwrap()
@@ -3393,7 +3363,7 @@ async fn ext_proc_actual_tls_preflight_precedes_cache_and_fresh_generations_reco
         }
         let candidate: EdgionPlugins = serde_json::from_value(candidate).unwrap();
         let mut invalid = PluginRuntime::new();
-        let errors = invalid.add_from_request_filters_with_cache(&candidate, &mut cache);
+        let errors = invalid.add_resource_filters_with_cache(&candidate, &mut cache);
         assert!(!errors.is_empty(), "{case}");
         assert_eq!(invalid.request_plugins_iter().count(), 0, "{case}");
         if case == "schema-owner" {
@@ -3429,7 +3399,7 @@ async fn ext_proc_actual_tls_preflight_precedes_cache_and_fresh_generations_reco
         let mut fresh = PluginRuntime::new();
         assert!(
             fresh
-                .add_from_request_filters_with_cache(&candidate, &mut EntryCache::default())
+                .add_resource_filters_with_cache(&candidate, &mut EntryCache::default())
                 .is_empty(),
             "{case}"
         );
@@ -3595,17 +3565,9 @@ fn conditional_consumers_keep_capability_through_entry_cache() {
         let mut cache = EntryCache::default();
         for _ in 0..2 {
             let mut runtime = PluginRuntime::new();
-            let errors = if stage == "upstreamResponseBodyFilterPlugins" {
-                runtime.add_from_upstream_response_body_filters_with_cache(
-                    owner.spec.upstream_response_body_filter_plugins.as_deref().unwrap(),
-                    "apps",
-                    &mut cache,
-                    None,
-                )
-            } else {
-                runtime.add_resource_filters_with_cache(&owner, &mut cache)
-            };
+            let errors = runtime.add_resource_filters_with_cache(&owner, &mut cache);
             assert!(errors.is_empty(), "{stage}: {errors:?}");
+            assert_eq!(cache.len(), 1, "{stage}");
             assert!(runtime.requires_complete_request_body(), "{stage}");
         }
     }

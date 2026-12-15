@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
-use crate::framework::TestSuite;
+use crate::framework::{TestCase, TestResult, TestSuite};
 use crate::suites::plugin_policy::{udp_echo, udp_socket, AbsentSuite, Outcome, PolicySuite};
 
 macro_rules! suite {
@@ -35,6 +35,14 @@ fn absent() -> Box<dyn TestSuite> {
 }
 
 static PHASES: &[PhaseSuite] = &[
+    PhaseSuite {
+        name: "invalid-trust",
+        factory: || Box::new(TrustPolicyProbe(500)),
+    },
+    PhaseSuite {
+        name: "bypass-trust",
+        factory: || Box::new(TrustPolicyProbe(401)),
+    },
     PhaseSuite {
         name: "clean",
         factory: absent,
@@ -99,6 +107,78 @@ static PHASES: &[PhaseSuite] = &[
 
 async fn phase(ctx: &ScenarioCtx, name: &str) -> Result<()> {
     ctx.wait_phase(SCENARIO, name, Duration::from_secs(30)).await
+}
+
+struct TrustPolicyProbe(u16);
+
+impl TestSuite for TrustPolicyProbe {
+    fn name(&self) -> &str {
+        "PluginPolicyTrust"
+    }
+
+    fn test_cases(&self) -> Vec<TestCase> {
+        let expected_a = self.0;
+        vec![TestCase::new(
+            "conditional_auth",
+            "Only class A bypasses HeaderCertAuth",
+            move |ctx| {
+                Box::pin(async move {
+                    let started = std::time::Instant::now();
+                    for (label, port, expected) in [("a", 58330, expected_a), ("b", 58332, 500)] {
+                        let response = ctx
+                            .http_client
+                            .get(format!("http://{}:{port}/mock", ctx.target_host))
+                            .header("host", format!("pp-{label}.example.com"))
+                            .header("authorization", "Basic !!!")
+                            .timeout(Duration::from_secs(3))
+                            .send()
+                            .await;
+                        let response = match response {
+                            Ok(response) => response,
+                            Err(error) => return TestResult::failed(started.elapsed(), error.to_string()),
+                        };
+                        if response.status() != expected
+                            || (expected == 401 && !response.headers().contains_key("www-authenticate"))
+                        {
+                            return TestResult::failed(
+                                started.elapsed(),
+                                format!("pp-{label}: expected {expected}, got {}", response.status()),
+                            );
+                        }
+                    }
+                    TestResult::passed(started.elapsed())
+                })
+            },
+        )]
+    }
+}
+
+async fn check_trust_policy(ctx: &ScenarioCtx) -> Result<()> {
+    // Reuse the suite's unrelated TEST-NET range. A real client outside it must run BasicAuth.
+    apply_value(
+        ctx,
+        json!({
+            "apiVersion":"edgion.io/v1", "kind":"EdgionPlugins",
+            "metadata":{"namespace":"edgion-test","name":"pp-mock"},
+            "spec":{"requestPlugins":[
+                {"type":"HeaderCertAuth","config":{"mode":"Header","caSecretRefs":[{"name":"pp-ca"}]}},
+                {"type":"BasicAuth","config":{"anonymous":"guest","authFailureDelayMs":0},
+                 "conditions":{"run":{"allOf":[{"type":"remoteIpMatch","negate":true,
+                     "ipRefs":[{"name":"acl-pp-stream-deny-79a0da5df8"}]}]}}}
+            ]}
+        }),
+    )
+    .await?;
+    phase(ctx, "invalid-trust").await?;
+    let mut config: serde_json::Value =
+        yaml_serde::from_str(&tokio::fs::read_to_string(ctx.resolve("initial/EdgionGatewayConfig_pp-a.yaml")).await?)?;
+    config["spec"]["pluginPolicy"] = json!({"deny":[{"name":"http/HeaderCertAuth","action":"bypass"}]});
+    apply_value(ctx, config).await?;
+    phase(ctx, "bypass-trust").await?;
+    policy(ctx, None, 503).await?;
+    phase(ctx, "invalid-trust").await?;
+    ctx.apply_dir("initial/EdgionPlugins_pp-mock.yaml").await?;
+    phase(ctx, "relaxed").await
 }
 
 async fn apply_value(ctx: &ScenarioCtx, value: serde_json::Value) -> Result<()> {
@@ -269,6 +349,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             drop((established_udp, blocked_udp, changed_udp, bypassed_udp));
             policy(&ctx, None, 503).await?;
             phase(&ctx, "relaxed").await?;
+            check_trust_policy(&ctx).await?;
 
             // Both classes retain real valid generations before malformed input.
             // These Admin API updates are deltas. Full/relist behavior is covered
