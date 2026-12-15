@@ -541,18 +541,19 @@ fn metadata_and_cross_entry_validation_are_rebuilt_for_each_scope() {
     let full = generation.compile_for_class("unrestricted", &[]);
     assert!(!full.is_activatable, "AiGuard after AiProxy must be rejected");
     assert!(!full.retain_previous_on_invalid_update);
-    assert!(full.plugin_runtime.cors_config_arc().is_some());
+    assert!(full.plugin_runtime.has_cors());
     assert!(full.plugin_runtime.has_request_id());
     let bypass = restriction(&["Cors", "RequestId", "AiProxy"], PolicyActionKind::Bypass);
     let reduced = prepare_view(&mut generation, Some(&bypass));
     assert!(reduced.is_activatable, "{:?}", reduced.preparse_errors);
-    assert!(reduced.plugin_runtime.cors_config_arc().is_none());
+    assert!(!reduced.plugin_runtime.has_cors());
     assert!(!reduced.plugin_runtime.has_request_id());
     let full_again = generation.compile_for_class("unrestricted", &[]);
     assert!(!full_again.is_activatable);
+    assert!(full_again.plugin_runtime.has_cors());
     assert!(Arc::ptr_eq(
-        &full.plugin_runtime.cors_config_arc().unwrap(),
-        &full_again.plugin_runtime.cors_config_arc().unwrap()
+        &request_filter(&full, "Cors"),
+        &request_filter(&full_again, "Cors")
     ));
 }
 

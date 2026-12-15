@@ -125,8 +125,9 @@ Origin validation, timing-origin selection and private-network flag comparison
 read `header_str`, preserving the owned accessor's live first-header/text-filtering
 semantics. Validation borrows the static star for an accepted standard wildcard
 and copies only an accepted echoed ACAO value. Timing copies
-only an allowed echoed origin; disabled, denied and star results need no source
-copy. The exact lowercase private-network value true is still required.
+only an allowed echoed origin. Disabled timing skips its Origin lookup.
+Regex-only timing still tests the real Origin even when ACAO is a literal
+star. The exact lowercase private-network value true is still required.
 
 Echoed ACAO output and echoed Timing output remain owned before mutating or
 awaiting the session; the static ACAO star needs no session loan or owned buffer.

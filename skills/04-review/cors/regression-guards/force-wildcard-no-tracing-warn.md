@@ -8,7 +8,7 @@ knowledge_type: regression-guards
 
 ## Conclusion
 
-`Cors::from_arc` and `Cors::new` **must not** emit `tracing::warn!` for `allow_origins == "**"`, `allow_methods == "**"`, or `allow_headers == "**"`. The warning code was removed on 2026-05-16 because:
+`Cors::new` **must not** emit `tracing::warn!` for `allow_origins == "**"`, `allow_methods == "**"`, or `allow_headers == "**"`. The warning code was removed on 2026-05-16 because:
 
 1. At the time of the finding, `Cors::from_arc` was called per CORS preflight request; emitting `tracing::warn!` there violated the project-wide data-plane hot-path prohibition (`skills/03-coding/observability/`). Since `change-fix-01`, that ad-hoc preflight construction path no longer exists.
 2. `Cors::new` is called per `EdgionPlugins` preparse — moving the warn there would only downgrade per-request spam to per-reload spam without changing the underlying signal value.
@@ -20,13 +20,12 @@ The CORS plugin's own per-request observability is via `plugin_log.push("cors pr
 
 When a review reports patterns like:
 
-1. "`Cors::new` / `Cors::from_arc` warns on every hot reload — should be moved to `validate`/`preparse`"
+1. "`Cors::new` warns on every hot reload — should be moved to `validate`/`preparse`"
 2. "Should add a `validation_warning` field to surface the `**` warning at first load only"
 3. "The CORS request path should emit `tracing::warn!` when `allow_origins = '**'`"
 
 → close as **fixed + design intent**. Verify before closing:
 
-- `Cors::from_arc` in `edgion-gateway/src/plugins/http/cors/plugin.rs` contains no `tracing::` calls.
 - `Cors::new` contains no `tracing::` calls for the `**` cases.
 - The CRD schema doc on `CorsConfig.allow_origins` / `allow_methods` / `allow_headers` still describes the `**` semantics.
 - `CorsConfig::validation_error` still rejects `wildcard + allow_credentials = true`.

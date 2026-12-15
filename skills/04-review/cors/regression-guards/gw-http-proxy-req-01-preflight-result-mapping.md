@@ -16,17 +16,13 @@ pipeline. The follow-up `change-fix-01` removed the ad-hoc CORS execution from
 `PreflightHandler`: a route CORS configuration now delegates directly to the normal route
 plugin pipeline, which owns both continuation and terminal responses without double execution.
 
-Fix suggestions that keep returning `Ok(true)` whenever `cors_config` is present are **not
-accepted**.
-
 ## Core Rationale
 
 **1. Pingora's boolean is response ownership**
 
-`pg_request_filter::request_filter` returns the boolean from `PreflightHandler` directly to
-Pingora. Pingora exits the request when it receives `Ok(true)` and continues to plugin and
-upstream processing only for `Ok(false)`. A route CORS configuration therefore returns
-`Ok(false)` without being run ad hoc; the normal route runtime decides the final outcome.
+`pg_request_filter` returns early on `Ok(true)` from the fallback handler.
+For configured route CORS the handler returns `Ok(false)` and the request
+continues through the normal pipeline. The filters decide the final outcome.
 
 **2. CORS has legitimate pass-through results**
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::plugins::runtime::traits::session::MockPluginSession;
 use crate::plugins::runtime::traits::test_helpers::setup_header_mocks;
+use std::sync::Arc;
 
 fn create_cors_config() -> CorsConfig {
     CorsConfig {
@@ -372,16 +373,20 @@ fn origin_selection_copies_only_the_selected_accepted_value() {
 
 #[test]
 fn timing_and_private_network_decisions_borrow_header_inputs() {
-    for (policy, expected_timing, allocations) in [
-        (None, None, 0),
-        (Some("https://denied.example"), None, 0),
-        (Some("*"), Some("*"), 0),
-        (Some("**"), Some("https://example.com"), 1),
-        (Some("https://example.com"), Some("https://example.com"), 1),
+    for (policy, regex, expected_timing, allocations) in [
+        (None, false, None, 0),
+        (None, true, Some("https://example.com"), 1),
+        (Some("https://denied.example"), false, None, 0),
+        (Some("*"), false, Some("*"), 0),
+        (Some("**"), false, Some("https://example.com"), 1),
+        (Some("https://example.com"), false, Some("https://example.com"), 1),
     ] {
         for private_network in ["true", "false", "TRUE"] {
             let mut config = create_cors_config();
+            config.allow_origins = "*".into();
+            config.allow_credentials = false;
             config.timing_allow_origins = policy.map(str::to_owned);
+            config.timing_allow_origins_by_regex = regex.then(|| vec![r"^https://example\.com$".into()]);
             config.allow_private_network = true;
             let cors = Cors::new(&config);
             let mut map = http::HeaderMap::new();
@@ -391,11 +396,15 @@ fn timing_and_private_network_decisions_borrow_header_inputs() {
                 private_network.parse().unwrap(),
             );
             let mut session = MockPluginSession::new();
-            session.expect_request_header_map().return_const(map);
+            // Each build reads the private-network flag and only configured timing reads Origin.
+            session
+                .expect_request_header_map()
+                .times(if policy.is_some() || regex { 4 } else { 2 })
+                .return_const(map);
             session.expect_header_value().never();
-            drop(cors.build_cors_header_pairs(&mut session, "https://example.com", false));
+            drop(cors.build_cors_header_pairs(&mut session, "*", false));
             let (headers, calls) = crate::test_allocation_counter::count_allocations(|| {
-                cors.build_cors_header_pairs(&mut session, "https://example.com", false)
+                cors.build_cors_header_pairs(&mut session, "*", false)
             });
             assert_eq!(calls, allocations);
             assert!(!headers.spilled());

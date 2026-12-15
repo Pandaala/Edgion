@@ -44,8 +44,8 @@ contract was introduced — no historical drift between them has been recorded.
 **2. The CORS callback is direct evidence of a leaky abstraction**
 
 The reviewer's own proposal includes an `on_enabled` callback that fires only for
-the request-filter variant (to populate `self.cors_config` at
-`plugin_runtime.rs:402–406`). The other three call sites would have to pass a
+the request-filter variant (historically to cache the Cors config, now to
+set `entry_runtime.has_cors`). The other three call sites would have to pass a
 no-op. A "generic helper" whose signature carries a per-stage side-effect hook is
 not a deduplication win — it shifts the per-stage divergence from a readable inline
 block to an opaque closure-parameter contract. Readers of the upstream-stage

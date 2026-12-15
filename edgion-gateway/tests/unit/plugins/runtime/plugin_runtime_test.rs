@@ -1609,6 +1609,21 @@ fn invalid_edgion_request_transform_is_skipped_and_sealed_fail_closed() {
 }
 
 #[test]
+fn native_cors_shares_prepared_policy_across_callbacks() {
+    let route: HTTPRoute = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"route","namespace":"default"},
+        "spec":{"rules":[{"filters":[{"type":"CORS","cors":{"allowOrigins":["https://*.example.com"]}}]}]}
+    }))
+    .unwrap();
+    let runtime = PluginRuntime::from_httproute_filters_for_rule(&route, 0, &Default::default());
+    let request = runtime.request_plugins_iter().next().unwrap();
+    let response = runtime.upstream_response_plugins_iter().next().unwrap();
+    assert!(std::ptr::addr_eq(Arc::as_ptr(request), Arc::as_ptr(response)));
+    assert!(runtime.requires_complete_request_body());
+    assert!(!runtime.has_upstream_jump_plugin());
+}
+
+#[test]
 fn cors_token_validation_matches_resource_ingest_and_fail_closed_gate() {
     use edgion_resources::resources::EdgionPlugins;
 
@@ -1636,7 +1651,7 @@ fn cors_token_validation_matches_resource_ingest_and_fail_closed_gate() {
             );
             assert_eq!(ingest_errors, build_errors);
             assert_eq!(!build_errors.is_empty(), invalid);
-            assert_eq!(runtime.cors_config_arc().is_some(), enabled && !invalid);
+            assert_eq!(runtime.has_cors(), enabled && !invalid);
             runtime.seal_fail_closed();
             let expected = if invalid {
                 Some("RejectInvalidConfig")

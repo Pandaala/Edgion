@@ -1,9 +1,8 @@
+use super::{deny_preflight, insert_preflight_header, is_preflight_with_origin, write_preflight};
 use async_trait::async_trait;
-use bytes::Bytes;
 use pingora_http::ResponseHeader;
 use smallvec::SmallVec;
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use crate::plugins::runtime::{PluginLog, PluginSession, PluginSessionHeaderExt, RequestFilter};
 use edgion_resources::filters::PluginRunningResult;
@@ -19,24 +18,11 @@ type CorsHeaderPairs<'a> = SmallVec<[(&'static str, Cow<'a, str>); 8]>;
 
 /// CORS (Cross-Origin Resource Sharing) plugin
 pub struct Cors {
-    config: Arc<CorsConfig>,
+    config: CorsConfig,
 }
 
 impl Cors {
-    /// Create from a `CorsConfig` reference. Wraps the config in an `Arc` —
-    /// callers that already hold an initialized `Arc<CorsConfig>` should use
-    /// [`Cors::from_arc`] instead to avoid a deep clone.
-    ///
-    /// `origins_cache` / `compiled_origins_regex` / `compiled_timing_regex` carry
-    /// `#[serde(skip)]`, so they are `None` after gRPC/YAML deserialization. Compile
-    /// them here via `validate_and_init`; without this `is_origin_allowed` skips the
-    /// cache and regex branches, silently breaking comma-separated, `*.domain`
-    /// subdomain-wildcard, and `allow_origins_by_regex` origins. Construction runs at plugin build
-    /// (config-apply / hot-reload), off the request path, so `tracing` is permitted
-    /// here. On failure keep the uncompiled (deny-safe) config: regex/cache origins
-    /// are skipped rather than wrongly allowed. In practice this path is unreachable
-    /// for an operator config because `validation_error()` (run before construction)
-    /// already rejects the same security/syntax cases.
+    /// Compile the serde-skipped origin and timing matchers once per executable entry.
     pub fn new(config: &CorsConfig) -> Self {
         let mut config = config.clone();
         if let Err(e) = config.validate_and_init() {
@@ -46,23 +32,7 @@ impl Cors {
                 "Failed to initialize CorsConfig; regex/cache origins will be ignored (deny-safe)",
             );
         }
-        Self::from_arc(Arc::new(config))
-    }
-
-    /// Create from a shared, already-initialized `Arc<CorsConfig>` without
-    /// cloning the underlying config.
-    pub fn from_arc(config: Arc<CorsConfig>) -> Self {
-        Cors { config }
-    }
-
-    /// Classify preflight after request entry has found a textual Origin.
-    /// Callers must not mutate request headers before this check.
-    fn is_preflight_with_origin(&self, session: &mut dyn PluginSession) -> bool {
-        if session.get_method() != "OPTIONS" {
-            return false;
-        }
-
-        session.header_str("access-control-request-method").is_some()
+        Self { config }
     }
 
     /// Select the value to emit in the Access-Control-Allow-Origin header for an
@@ -139,16 +109,14 @@ impl Cors {
             }
         }
 
-        if let Some(origin) = session.header_str("origin") {
-            if self.config.is_timing_origin_allowed(origin) {
-                let timing_value = if let Some(ref timing_origins) = self.config.timing_allow_origins {
-                    if timing_origins == "**" {
-                        Cow::Owned(origin.to_owned())
-                    } else if timing_origins == "*" {
-                        Cow::Borrowed("*")
-                    } else {
-                        Cow::Owned(origin.to_owned())
-                    }
+        if self.config.timing_allow_origins.is_some() || self.config.compiled_timing_regex.is_some() {
+            // ACAO may be a literal star even when timing needs the real Origin.
+            if let Some(origin) = session
+                .header_str("origin")
+                .filter(|origin| self.config.is_timing_origin_allowed(origin))
+            {
+                let timing_value = if self.config.timing_allow_origins.as_deref() == Some("*") {
+                    Cow::Borrowed("*")
                 } else {
                     Cow::Owned(origin.to_owned())
                 };
@@ -196,11 +164,7 @@ impl Cors {
         let headers = self.build_cors_header_pairs(session, allowed_origin, true);
         let mut resp = ResponseHeader::build(204, Some(headers.len() + 1)).map_err(|e| Box::new(e) as CorsError)?;
         for (name, value) in headers {
-            match value {
-                Cow::Borrowed(value) => resp.insert_header(name, value),
-                Cow::Owned(value) => resp.insert_header(name, value),
-            }
-            .map_err(|e| Box::new(e) as CorsError)?;
+            insert_preflight_header(&mut resp, name, value).map_err(|e| Box::new(e) as CorsError)?;
         }
         if self.config.should_add_vary_header() {
             resp.append_header("Vary", "Origin")
@@ -220,10 +184,7 @@ impl Cors {
         // Build preflight response with CORS headers set directly on ResponseHeader.
         // Cannot use session queue because terminated requests skip the upstream response phase.
         let resp = self.build_preflight_response(session, allowed_origin)?;
-        session.write_response_header(resp, true).await?;
-        session.write_response_body(Some(Bytes::new()), true).await?;
-
-        Ok(())
+        write_preflight(session, resp).await
     }
 
     fn handle_normal_request(&self, session: &mut dyn PluginSession, allowed_origin: &str) -> CorsResult<()> {
@@ -247,19 +208,16 @@ impl RequestFilter for Cors {
             plugin_log.push("origin match:deny");
             // For preflight with non-matching origin, return 204 directly
             // to avoid forwarding a useless OPTIONS request to the backend.
-            if self.is_preflight_with_origin(session) {
+            if is_preflight_with_origin(session) {
                 plugin_log.push("cors preflight");
-                if let Ok(resp) = ResponseHeader::build(204, None) {
-                    let _ = session.write_response_header(Box::new(resp), true).await;
-                    let _ = session.write_response_body(Some(Bytes::new()), true).await;
-                }
+                deny_preflight(session).await;
                 return PluginRunningResult::ErrTerminateRequest;
             }
             // Simple request: allow through without CORS headers (browser will block)
             return PluginRunningResult::GoodNext;
         };
 
-        if self.is_preflight_with_origin(session) {
+        if is_preflight_with_origin(session) {
             plugin_log.push("cors preflight");
             if let Err(_e) = self.handle_preflight(session, &allowed_origin).await {
                 plugin_log.push("origin match:deny");

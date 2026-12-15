@@ -210,6 +210,29 @@ fn test_comma_separated_with_wildcard() {
 }
 
 #[test]
+fn reinitialization_replaces_all_origin_matchers() {
+    let mut cors = CorsConfig {
+        allow_origins: "https://old.example,*.old.example".into(),
+        timing_allow_origins_by_regex: Some(vec![r"^https://old\.example$".into()]),
+        ..Default::default()
+    };
+    cors.validate_and_init().unwrap();
+    assert!(cors.is_origin_allowed("https://old.example"));
+    assert!(cors.is_origin_allowed("https://app.old.example"));
+    assert!(cors.is_timing_origin_allowed("https://old.example"));
+
+    cors.allow_origins = "https://new.example".into();
+    cors.timing_allow_origins = Some(cors.allow_origins.clone());
+    cors.timing_allow_origins_by_regex = None;
+    cors.validate_and_init().unwrap();
+    assert!(!cors.is_origin_allowed("https://old.example"));
+    assert!(!cors.is_origin_allowed("https://app.old.example"));
+    assert!(!cors.is_timing_origin_allowed("https://old.example"));
+    assert!(cors.is_origin_allowed("https://new.example"));
+    assert!(cors.is_timing_origin_allowed("https://new.example"));
+}
+
+#[test]
 fn test_preflight_continue_config() {
     let cors1 = CorsConfig {
         allow_origins: "https://example.com".to_string(),

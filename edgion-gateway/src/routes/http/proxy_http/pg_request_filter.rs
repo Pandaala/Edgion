@@ -17,7 +17,7 @@ use edgion_resources::path_normalization::get_path_normalization_config;
 use edgion_resources::path_normalization::{
     contains_escaped_slash, has_invalid_percent_encoding, normalize_path, PathNormalizationConfig,
 };
-use edgion_resources::resources::{CorsConfig, HTTPRouteFilterType};
+use edgion_resources::resources::HTTPRouteFilterType;
 use edgion_resources::{EdgionErrorCode, EdgionInfoCode};
 use pingora_http::{RequestHeader, ResponseHeader};
 use pingora_proxy::Session;
@@ -274,6 +274,7 @@ pub async fn request_filter(
     let global = ctx.resolved_global_plugins();
     let gateway = ctx.resolved_gateway_plugins();
     let route = ctx.resolved_route_ext_refs();
+    let route_ext_refs = route.as_deref().unwrap_or_default();
     // Delegated chains only: every ancestor's resolved ExtensionRefs (root first).
     let ancestor_refs = ctx.delegated.as_ref().map(|d| d.ext_refs.clone());
     let invalid_http_route_scope = global
@@ -288,7 +289,7 @@ pub async fn request_filter(
         global.as_deref().unwrap_or_default(),
         gateway.as_deref().unwrap_or_default(),
         ancestor_refs.as_deref().unwrap_or_default(),
-        route.as_deref().unwrap_or_default(),
+        route_ext_refs,
     )
     .await
     {
@@ -300,7 +301,7 @@ pub async fn request_filter(
             global.as_deref().unwrap_or_default(),
             gateway.as_deref().unwrap_or_default(),
             ancestor_refs.as_deref(),
-            route.as_deref().unwrap_or_default(),
+            route_ext_refs,
             ctx.grpc_route_unit.is_some(),
         )
     {
@@ -367,63 +368,29 @@ pub async fn request_filter(
     // Step 1.5: Handle preflight requests (before plugin execution)
     let preflight_policy = ctx.preflight_policy;
     if edgion_http.preflight_handler.is_preflight(session, preflight_policy) {
-        // If route has a native CORS filter (type: CORS), skip this preflight handler.
-        // GapiCorsFilter in Step 3 already has full preflight support and will handle it.
-        let has_native_cors = ctx.route_unit.as_deref().is_some_and(unit_has_native_cors)
-            || ctx
-                .delegated
-                .as_ref()
-                .is_some_and(|d| d.ancestors.iter().any(|unit| unit_has_native_cors(unit)));
-
-        if !has_native_cors {
-            // Get CORS config dynamically from matched route's EdgionPlugins
-            // This ensures we always get the latest config even if EdgionPlugin is updated
-            let route_ext_refs = ctx.resolved_route_ext_refs();
-            let cors_config = if ctx.route_unit.is_some() {
-                // Leaf first, then the nearest delegating ancestor (if any).
-                extract_cors_config_from_route_filters(route_ext_refs.as_deref().unwrap_or_default()).or_else(|| {
-                    ctx.delegated.as_ref().and_then(|d| {
-                        d.ext_refs
-                            .iter()
-                            .rev()
-                            .flatten()
-                            .find_map(|refs| extract_cors_config_from_route_filters(refs))
-                    })
-                })
-            } else if let Some(_grpc_route_unit) = &ctx.grpc_route_unit {
-                // gRPC routes don't have CORS config yet, so None
-                None
-            } else {
-                None
-            };
-
-            // Handle preflight request
-            match edgion_http
-                .preflight_handler
-                .handle_preflight(session, ctx, preflight_policy, cors_config.as_ref())
-                .await
-            {
-                Ok(true) => {
-                    return Ok(true);
-                }
-                Ok(false) => {}
-                Err(_) => {
-                    end_response_500(session, ctx, &edgion_http.server_header_opts).await?;
-                    return Ok(true);
-                }
+        let has_cors = route_has_cors(ctx, route_ext_refs);
+        match edgion_http
+            .preflight_handler
+            .handle_preflight(session, ctx, preflight_policy, has_cors)
+            .await
+        {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(_) => {
+                end_response_500(session, ctx, &edgion_http.server_header_opts).await?;
+                return Ok(true);
             }
         }
     }
 
     let global_plugins = ctx.resolved_global_plugins();
     let gateway_plugins = ctx.resolved_gateway_plugins();
-    let route_ext_refs = ctx.resolved_route_ext_refs();
 
     let selected_waf = elect_request_waf(
         ctx,
         global_plugins.as_deref().unwrap_or_default(),
         gateway_plugins.as_deref().unwrap_or_default(),
-        route_ext_refs.as_deref().unwrap_or_default(),
+        route_ext_refs,
     );
     let plan_waf_body = selected_waf.is_some() && !ctx.request_info.is_grpc_request && !ctx.is_grpc_route_matched;
     if !ctx.select_waf(selected_waf) {
@@ -447,7 +414,7 @@ pub async fn request_filter(
             allows_partial_body_capture(
                 global_plugins.as_deref().unwrap_or_default(),
                 gateway_plugins.as_deref().unwrap_or_default(),
-                route_ext_refs.as_deref().unwrap_or_default(),
+                route_ext_refs,
                 &route.plugin_runtime,
                 route.backends.iter().map(|backend| backend.plugin_runtime.as_ref()),
             )
@@ -719,6 +686,21 @@ pub(super) async fn run_route_request_plugins(session: &mut Session, ctx: &mut E
         && !ctx.is_grpc_route_matched;
     leaf.run_request_plugins(session, ctx).await;
     ctx.response_cache_route_stage = false;
+}
+
+fn route_has_cors(ctx: &EdgionHttpContext, refs: &[Option<Arc<PluginRuntime>>]) -> bool {
+    let Some(leaf) = ctx.route_unit.as_deref() else {
+        return false;
+    };
+    let ancestors = ctx.delegated.as_ref();
+    unit_has_native_cors(leaf)
+        || ancestors.is_some_and(|d| d.ancestors.iter().any(|unit| unit_has_native_cors(unit)))
+        || refs_have_cors(refs)
+        || ancestors.is_some_and(|d| d.ext_refs.iter().flatten().any(|refs| refs_have_cors(refs)))
+}
+
+fn refs_have_cors(refs: &[Option<Arc<PluginRuntime>>]) -> bool {
+    refs.iter().flatten().any(|runtime| runtime.has_cors())
 }
 
 fn unit_has_native_cors(unit: &crate::routes::http::HttpRouteRuleUnit) -> bool {
@@ -1133,19 +1115,6 @@ mod body_declared_snapshot_tests;
 #[cfg(test)]
 #[path = "../../../../tests/unit/routes/http/proxy_http/pg_request_filter_test/protocol_detection_tests.rs"]
 mod protocol_detection_tests;
-
-/// Extract CORS configuration dynamically from route filters
-///
-/// Walks the route's `ExtensionRef` filters that point at `EdgionPlugins`
-/// resources and returns the first pre-resolved `Arc<CorsConfig>` cached on
-/// the matched `PluginRuntime`. The cache is rebuilt on every `EdgionPlugins`
-/// preparse, so hot-reload semantics are preserved while the preflight hot
-/// path avoids deep-cloning the full `CorsConfig` per request.
-fn extract_cors_config_from_route_filters(
-    resolved: &[Option<Arc<crate::plugins::runtime::PluginRuntime>>],
-) -> Option<Arc<CorsConfig>> {
-    resolved.iter().flatten().find_map(|runtime| runtime.cors_config_arc())
-}
 
 pub(super) fn capture_tls_metadata(session: &Session, ctx: &mut EdgionHttpContext) {
     // Extract TLS connection id (for correlating tls.log and access.log)

@@ -195,38 +195,19 @@ impl CorsConfig {
 
     /// Validate configuration and initialize cached values
     pub fn validate_and_init(&mut self) -> Result<(), String> {
-        // Keep configuration checks shared with Controller/Gateway ingest.
-        if let Some(error) = self.validation_error() {
-            return Err(error);
-        }
-
-        // Parse comma-separated origins into HashMap.
-
+        let (origins, timing) = self.validate_and_compile()?;
+        let mut cache = HashMap::new();
         if self.allow_origins.contains(',') {
-            let mut cache = HashMap::new();
-            for origin in self.allow_origins.split(',') {
-                let origin = origin.trim();
+            for origin in self.allow_origins.split(',').map(str::trim) {
                 if !origin.is_empty() && !origin.starts_with("*.") {
                     cache.insert(origin.to_string(), true);
                 }
             }
-            if !cache.is_empty() {
-                self.origins_cache = Some(cache);
-            }
         }
-
-        let (patterns, generated_count) = self.origin_regex_patterns();
-        self.compiled_origins_regex =
-            Self::compile_merged_patterns(&patterns, "allow_origins_by_regex", generated_count)?;
-
-        // Compile regex patterns for timing origins
-        if let Some(ref patterns) = self.timing_allow_origins_by_regex {
-            if !patterns.is_empty() {
-                let wrapped = patterns.iter().map(|p| format!("({})", p)).collect::<Vec<_>>();
-                self.compiled_timing_regex =
-                    Self::compile_merged_patterns(&wrapped, "timing_allow_origins_by_regex", 0)?;
-            }
-        }
+        // Replace every derived field, including matchers removed by an edit.
+        self.origins_cache = (!cache.is_empty()).then_some(cache);
+        self.compiled_origins_regex = origins;
+        self.compiled_timing_regex = timing;
 
         Ok(())
     }
@@ -343,23 +324,29 @@ use crate::resources::edgion_plugins::PluginValidation;
 
 impl PluginValidation for CorsConfig {
     fn validation_error(&self) -> Option<String> {
+        self.validate_and_compile().err()
+    }
+}
+
+impl CorsConfig {
+    fn validate_and_compile(&self) -> Result<(Option<Regex>, Option<Regex>), String> {
         // Security check: wildcard + credentials conflict
         if self.allow_credentials {
             if self.allow_origins.contains('*') {
-                return Some("Cannot use '*' or '**' in allow_origins when allow_credentials is true".to_string());
+                return Err("Cannot use '*' or '**' in allow_origins when allow_credentials is true".to_string());
             }
             if self.allow_methods.contains('*') {
-                return Some("Cannot use '*' or '**' in allow_methods when allow_credentials is true".to_string());
+                return Err("Cannot use '*' or '**' in allow_methods when allow_credentials is true".to_string());
             }
             if self.allow_headers.contains('*') {
-                return Some("Cannot use '*' or '**' in allow_headers when allow_credentials is true".to_string());
+                return Err("Cannot use '*' or '**' in allow_headers when allow_credentials is true".to_string());
             }
             if self.expose_headers.contains('*') {
-                return Some("Cannot use '*' or '**' in expose_headers when allow_credentials is true".to_string());
+                return Err("Cannot use '*' or '**' in expose_headers when allow_credentials is true".to_string());
             }
             if let Some(ref timing) = self.timing_allow_origins {
                 if timing.contains('*') {
-                    return Some(
+                    return Err(
                         "Cannot use '*' or '**' in timing_allow_origins when allow_credentials is true".to_string(),
                     );
                 }
@@ -368,18 +355,16 @@ impl PluginValidation for CorsConfig {
             // wildcard guard and reproduces the prohibited ACAO:<origin> + ACAC:true
             // response. Disallow regex allowlists with credentials in both validation paths.
             if self.allow_origins_by_regex.as_ref().is_some_and(|v| !v.is_empty()) {
-                return Some(
-                    "Cannot use allow_origins_by_regex when allow_credentials is true; \
+                return Err("Cannot use allow_origins_by_regex when allow_credentials is true; \
                      use an explicit comma-separated allow_origins list instead"
-                        .to_string(),
-                );
+                    .to_string());
             }
             if self
                 .timing_allow_origins_by_regex
                 .as_ref()
                 .is_some_and(|v| !v.is_empty())
             {
-                return Some(
+                return Err(
                     "Cannot use timing_allow_origins_by_regex when allow_credentials is true; \
                      use an explicit comma-separated timing_allow_origins list instead"
                         .to_string(),
@@ -399,7 +384,7 @@ impl PluginValidation for CorsConfig {
             for (index, item) in value.split(',').enumerate() {
                 let token = item.trim_matches([' ', '\t']);
                 if !token.is_empty() && !is_valid_header_token(token) {
-                    return Some(format!(
+                    return Err(format!(
                         "{} list item {} must be an HTTP token; separate names with commas",
                         field,
                         index + 1
@@ -409,17 +394,14 @@ impl PluginValidation for CorsConfig {
         }
 
         let (patterns, generated_count) = self.origin_regex_patterns();
-        if let Err(error) = Self::compile_merged_patterns(&patterns, "allow_origins_by_regex", generated_count) {
-            return Some(error);
-        }
-        if let Some(patterns) = &self.timing_allow_origins_by_regex {
+        let origins = Self::compile_merged_patterns(&patterns, "allow_origins_by_regex", generated_count)?;
+        let timing = if let Some(patterns) = &self.timing_allow_origins_by_regex {
             let wrapped = patterns.iter().map(|p| format!("({})", p)).collect::<Vec<_>>();
-            if let Err(error) = Self::compile_merged_patterns(&wrapped, "timing_allow_origins_by_regex", 0) {
-                return Some(error);
-            }
-        }
-
-        None
+            Self::compile_merged_patterns(&wrapped, "timing_allow_origins_by_regex", 0)?
+        } else {
+            None
+        };
+        Ok((origins, timing))
     }
 }
 

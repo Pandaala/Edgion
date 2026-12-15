@@ -1,6 +1,6 @@
 use super::body_declared_snapshot_tests::session_from_request;
 use super::*;
-use edgion_resources::resources::{HTTPRouteFilter, LocalObjectReference};
+use edgion_resources::resources::{CorsConfig, HTTPRouteFilter};
 use pingora_http::RequestHeader;
 
 #[test]
@@ -105,38 +105,21 @@ fn path_normalization_entry_refreshes_normalized_current_path() {
 }
 
 #[test]
-fn cors_extension_ref_scan_skips_missing_ref_and_finds_later_config() {
-    let filters = Some(vec![
-        HTTPRouteFilter {
-            filter_type: HTTPRouteFilterType::ExtensionRef,
-            request_header_modifier: None,
-            response_header_modifier: None,
-            request_redirect: None,
-            url_rewrite: None,
-            request_mirror: None,
-            cors: None,
-            external_auth: None,
-            resolved_external_auth: None,
-            extension_ref: None,
-        },
-        HTTPRouteFilter {
-            filter_type: HTTPRouteFilterType::ExtensionRef,
-            request_header_modifier: None,
-            response_header_modifier: None,
-            request_redirect: None,
-            url_rewrite: None,
-            request_mirror: None,
-            cors: None,
-            external_auth: None,
-            resolved_external_auth: None,
-            extension_ref: Some(LocalObjectReference {
-                group: "edgion.io".to_string(),
-                kind: "EdgionPlugins".to_string(),
-                name: "cors".to_string(),
-            }),
-        },
-    ]);
-    let mut runtime = crate::plugins::runtime::PluginRuntime::new();
+fn cors_dispatch_checks_http_leaf_and_ancestors_with_pinned_extension_slots() {
+    fn unit(filters: serde_json::Value) -> Arc<crate::routes::http::HttpRouteRuleUnit> {
+        let route = serde_json::from_value(serde_json::json!({
+            "metadata":{"name":"route","namespace":"default"},
+            "spec":{"parentRefs":[{"name":"gateway"}],"rules":[{"filters":filters}]}
+        }))
+        .unwrap();
+        crate::routes::http::conf_handler_impl::compile_child_units(&Arc::new(route), &Default::default(), &[])
+            .0
+            .pop()
+            .unwrap()
+    }
+    let plain = unit(serde_json::json!([]));
+    let native = unit(serde_json::json!([{"type":"CORS","cors":{"allowOrigins":["*"]}}]));
+    let mut runtime = PluginRuntime::new();
     runtime.add_from_request_filters(
         &[edgion_resources::resources::RequestFilterEntry::new(
             edgion_resources::resources::EdgionPlugin::Cors(CorsConfig::default()),
@@ -144,14 +127,22 @@ fn cors_extension_ref_scan_skips_missing_ref_and_finds_later_config() {
         "default",
         "default/cors",
     );
-    let runtime = Arc::new(runtime);
-    let expected = runtime.cors_config_arc().expect("Cors config must be cached");
-
-    // The malformed slot retains its ordinal; the separate runtime test proves rejection.
-    assert_eq!(filters.as_ref().unwrap().len(), 2);
-    let actual = extract_cors_config_from_route_filters(&[None, Some(runtime)]);
-
-    assert!(actual.is_some_and(|config| Arc::ptr_eq(&config, &expected)));
+    let refs = [None, Some(Arc::new(runtime))];
+    let mut ctx = EdgionHttpContext::default();
+    assert!(!route_has_cors(&ctx, &refs));
+    ctx.route_unit = Some(native.clone());
+    assert!(route_has_cors(&ctx, &[]));
+    ctx.route_unit = Some(plain.clone());
+    assert!(!route_has_cors(&ctx, &[None, Some(Arc::new(PluginRuntime::new()))]));
+    assert!(route_has_cors(&ctx, &refs));
+    let mut chain = crate::routes::delegation::DelegatedMatch::new(smallvec::smallvec![plain]);
+    chain.ext_refs.push(Some(Arc::from(refs)));
+    ctx.delegated = Some(Box::new(chain));
+    assert!(route_has_cors(&ctx, &[]));
+    ctx.delegated = Some(Box::new(crate::routes::delegation::DelegatedMatch::new(
+        smallvec::smallvec![native],
+    )));
+    assert!(route_has_cors(&ctx, &[]));
 }
 
 #[tokio::test]
@@ -236,7 +227,7 @@ fn invalid_same_name_cold_key_cannot_select_cors_or_waf_decoy() {
         let runtime = PluginRuntime::from_httproute_filters_for_rule(&route, 0, &Default::default());
         let resolved = resolve_route_ext_refs(&store.scope(), runtime.ext_ref_keys());
         assert_eq!(resolved.len(), 1);
-        assert_eq!(extract_cors_config_from_route_filters(&resolved).is_some(), present);
+        assert_eq!(refs_have_cors(&resolved), present);
         assert_eq!(select_waf_owner(&[], &[], &resolved).is_some(), present);
     }
 }

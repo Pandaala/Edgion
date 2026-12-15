@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use edgion_resources::resources::edgion_plugins::{CorsConfig, EdgionPlugin, RequestFilterEntry};
+use edgion_resources::resources::edgion_plugins::{EdgionPlugin, RequestFilterEntry};
 
 use super::plugin_runtime::{InvalidPlugins, WafCandidate};
 use super::traits::{RequestFilter, UpstreamResponse, UpstreamResponseBodyFilter, UpstreamResponseFilter};
@@ -130,7 +130,7 @@ pub(crate) struct EntryBundle {
     pub response_filter: Vec<Arc<dyn UpstreamResponseFilter>>,
     pub response_body: Vec<Arc<dyn UpstreamResponseBodyFilter>>,
     pub response: Vec<Arc<dyn UpstreamResponse>>,
-    pub cors: Option<Arc<CorsConfig>>,
+    pub has_cors: bool,
     pub waf: Option<WafCandidate>,
     pub invalid: InvalidPlugins,
     pub errors: Vec<String>,

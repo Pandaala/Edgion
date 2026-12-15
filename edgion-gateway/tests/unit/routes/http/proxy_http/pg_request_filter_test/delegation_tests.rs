@@ -725,6 +725,18 @@ async fn grpc_stage_order_root_then_leaf_for_request_and_response() {
         .map(|level| level["rsc"]["name"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(names, ["gso-root", "gso-leaf"]);
+
+    // A gRPC ancestor can reference the plugin, but only HTTPRoute owns CORS dispatch.
+    let cors = plugins(
+        "default",
+        "order-root",
+        json!({"requestPlugins":[{"type":"Cors","config":{}}]}),
+    );
+    install_delegated_ext_refs(&mut ctx, |_| Some(cors.clone()));
+    assert!(refs_have_cors(
+        ctx.delegated.as_ref().unwrap().ext_refs[0].as_deref().unwrap()
+    ));
+    assert!(!route_has_cors(&ctx, &[]));
 }
 
 /// An ExtensionRef target whose first request filter is a policy block (451).

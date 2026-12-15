@@ -21,7 +21,7 @@ use crate::runtime::server::http_to_grpc_status;
 use crate::EdgionHttpContext;
 use edgion_resources::filters::PluginRunningResult;
 use edgion_resources::filters::PluginRunningResult::ErrTerminateRequest;
-use edgion_resources::resources::edgion_plugins::{BodyRequirement, CorsConfig, PluginValidation, WafConfig};
+use edgion_resources::resources::edgion_plugins::{BodyRequirement, PluginValidation, WafConfig};
 use edgion_resources::resources::header_modifier::{validate_grpc_filter_list, validate_http_filter_list};
 use edgion_resources::resources::http_route::MirrorTuning;
 use edgion_resources::resources::refs::extension_ref::ExtensionRefValidationError;
@@ -180,14 +180,8 @@ pub struct PluginRuntime {
     /// pinned in the logical request context instead.
     ext_ref_keys: Vec<Option<String>>,
     invalid_extension_gate: Option<Arc<dyn RequestFilter>>,
-    /// Pre-resolved Arc to the first enabled `EdgionPlugin::Cors` config in
-    /// `request_plugins`. Built once at preparse so the global CORS preflight
-    /// handler (`pg_request_filter::extract_cors_config_from_route_filters`)
-    /// can detect that the normal route plugin pipeline owns the preflight
-    /// response. Hot-reload semantics are preserved: every
-    /// `EdgionPlugins` update rebuilds this runtime, producing a new Arc that
-    /// the plugin store swaps in atomically.
-    cors_config: Option<Arc<CorsConfig>>,
+    /// Route preflight dispatch needs only the enabled plugin's presence.
+    has_cors: bool,
     /// Names of plugins whose config failed `validation_error()` while building
     /// this runtime. Such plugins are NOT constructed (an invalid config must
     /// never run in the request path). `seal_fail_closed` consumes this list to
@@ -338,7 +332,7 @@ impl PluginRuntime {
             upstream_response_async_plugins: vec![],
             ext_ref_keys: Vec::new(),
             invalid_extension_gate: None,
-            cors_config: None,
+            has_cors: false,
             invalid_plugins: InvalidPlugins::default(),
             invalid_config_sealed: false,
             policy_blocks: Vec::new(),
@@ -378,7 +372,7 @@ impl PluginRuntime {
             response_filter: self.upstream_response_plugins,
             response_body: self.upstream_response_body_plugins,
             response: self.upstream_response_async_plugins,
-            cors: self.cors_config,
+            has_cors: self.has_cors,
             #[cfg(feature = "wasm")]
             deployments: self.deployments,
             waf: self.waf_candidate,
@@ -414,9 +408,7 @@ impl PluginRuntime {
             .extend(bundle.response_body.iter().cloned());
         self.upstream_response_async_plugins
             .extend(bundle.response.iter().cloned());
-        if self.cors_config.is_none() {
-            self.cors_config = bundle.cors.clone();
-        }
+        self.has_cors |= bundle.has_cors;
         if bundle.waf.is_some() {
             self.waf_candidate = bundle.waf.clone();
         }
@@ -703,14 +695,8 @@ impl PluginRuntime {
         &self.ext_ref_keys
     }
 
-    /// Pre-resolved CORS config for the global preflight handler hot path.
-    ///
-    /// Returns `Some(Arc::clone)` of the first enabled `EdgionPlugin::Cors`
-    /// entry in `request_plugins` if any, populated at preparse via
-    /// `add_from_request_filters`. Cloning the returned `Arc` is cheap; the
-    /// underlying `CorsConfig` is not deep-cloned per call.
-    pub fn cors_config_arc(&self) -> Option<Arc<CorsConfig>> {
-        self.cors_config.clone()
+    pub(crate) fn has_cors(&self) -> bool {
+        self.has_cors
     }
 
     /// Build a runtime for a route rule. Assigns ExtensionRef indices for
@@ -884,8 +870,11 @@ impl PluginRuntime {
                         // invalid CORS rules before runtime compilation. Keep try_new as
                         // a final defensive boundary for direct construction.
                         if let Ok(cors_filter) = GapiCorsFilter::try_new(config.clone()) {
-                            self.add_request_filter(Box::new(cors_filter.clone()));
-                            self.add_upstream_response_filter(Box::new(cors_filter));
+                            // Both callbacks read the same immutable prepared policy.
+                            let cors_filter = Arc::new(cors_filter);
+                            self.requires_complete_request_body = true;
+                            self.request_plugins.push(cors_filter.clone());
+                            self.upstream_response_plugins.push(cors_filter);
                         }
                     }
                 }
@@ -1527,27 +1516,7 @@ impl PluginRuntime {
                         }
                     }
 
-                    // Cache the first enabled CORS config so the global preflight
-                    // handler can delegate to the normal route plugin pipeline.
-                    // Initialize the `#[serde(skip)]` runtime fields (origins_cache /
-                    // compiled_origins_regex / compiled_timing_regex) here: the
-                    // cached representation stays ready for any config inspection,
-                    // even though the preflight handler currently uses only its
-                    // presence. On failure keep the uncompiled (deny-safe) config.
-                    if entry_runtime.cors_config.is_none() {
-                        if let EdgionPlugin::Cors(cfg) = &entry.plugin {
-                            let mut cfg = cfg.clone();
-                            if let Err(e) = cfg.validate_and_init() {
-                                tracing::warn!(
-                                    error = %e,
-                                    label = "HTTP plugin",
-                                    "Failed to initialize cached CorsConfig for preflight handler; \
-                                     regex/cache origins will be ignored (deny-safe)",
-                                );
-                            }
-                            entry_runtime.cors_config = Some(Arc::new(cfg));
-                        }
-                    }
+                    entry_runtime.has_cors = matches!(entry.plugin, EdgionPlugin::Cors(_));
 
                     // Validate optional entry-level alias. On failure, surface
                     // the error and drop the alias so an unvalidated value never

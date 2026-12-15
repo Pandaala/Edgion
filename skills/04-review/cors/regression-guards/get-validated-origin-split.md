@@ -72,8 +72,8 @@ The selector accepts a borrowed origin, borrows the static star for the standard
 wildcard, and owns an echoed origin.
 The request entry reads the canonical borrowed header accessor once for presence
 and passes that same `&str` into `get_validated_origin`, which checks allowance
-before copying. There is no intervening request mutation or await. Both private
-`is_preflight_with_origin` calls rely on that textual-Origin premise and check
+before copying. There is no intervening request mutation or await. Both calls to the shared
+`is_preflight_with_origin` helper rely on that textual-Origin premise and check
 only OPTIONS plus textual Access-Control-Request-Method presence. They no longer
 repeat the Origin lookup. Empty textual values remain present; absent/non-text
 Origin still returns before classification. Denied preflight still terminates

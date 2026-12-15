@@ -1,5 +1,6 @@
 use super::*;
 use crate::plugins::runtime::traits::session::MockPluginSession;
+use bytes::Bytes;
 
 #[test]
 fn credentialed_expose_headers_validation_and_wire_values() {
@@ -396,6 +397,42 @@ fn wildcard_origin_uses_live_credential_presence() {
                 );
                 assert!(headers.iter().all(|(_, value)| matches!(value, Cow::Borrowed(_))));
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn preflight_header_failure_stops_both_filters_before_body_write() {
+    use crate::plugins::http::Cors;
+    use crate::plugins::runtime::traits::test_helpers::setup_header_mocks;
+    let origin = "https://app.example";
+    let native = GapiCorsFilter::try_new(native_origin_config(vec![origin.into()])).unwrap();
+    let plugin = Cors::new(&edgion_resources::resources::CorsConfig {
+        allow_origins: origin.into(),
+        ..Default::default()
+    });
+    for filter in [&native as &dyn RequestFilter, &plugin] {
+        for incoming in [origin, "https://denied.example"] {
+            let mut session = MockPluginSession::new();
+            setup_header_mocks(
+                &mut session,
+                &[("origin", incoming), ("access-control-request-method", "GET")],
+            );
+            session.expect_get_method().return_const("OPTIONS".to_owned());
+            session.expect_write_response_header().once().returning(move |resp, _| {
+                assert_eq!(resp.status.as_u16(), 204);
+                assert_eq!(
+                    resp.headers.contains_key("access-control-allow-origin"),
+                    incoming == origin
+                );
+                Err(Box::new(std::io::Error::other("header rejected")))
+            });
+            session.expect_write_response_body().never();
+            let mut log = PluginLog::new("Cors");
+            assert_eq!(
+                filter.run_request(&mut session, &mut log).await,
+                PluginRunningResult::ErrTerminateRequest
+            );
         }
     }
 }

@@ -7,6 +7,8 @@ knowledge_type: regression-guards
 # Native CORS prepared response values
 
 GapiCorsFilter consumes HTTPCORSFilter only after its canonical validation passes.
+The two native callbacks share one immutable prepared filter per rule via
+`Arc`. Each callback still reads live request headers independently.
 It prepares origin pattern structure and method/header policies, exposed-header
 text and Max-Age once. It does not retain a duplicate raw configuration. Fixed
 lists preserve order and the comma-space delimiter; missing or empty lists omit
@@ -30,7 +32,7 @@ insertion, and makes no end-to-end throughput claim.
 
 The request callback borrows the first Origin value when textual directly from the
 live request map. Missing or non-text first values remain absent, even if a later
-duplicate is valid. Both private `is_preflight_with_origin` calls reuse that
+duplicate is valid. Both calls to the shared `is_preflight_with_origin` helper reuse that
 textual-Origin premise with no intervening request-header mutation or await.
 Classification still checks OPTIONS before textual Access-Control-Request-Method
 presence; empty text remains present and non-text remains absent. This removes

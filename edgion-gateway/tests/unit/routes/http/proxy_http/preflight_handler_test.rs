@@ -6,7 +6,7 @@ use crate::plugins::runtime::session_adapter::PingoraSessionAdapter;
 use crate::plugins::runtime::traits::request_filter::RequestFilter;
 use crate::EdgionHttpContext;
 use edgion_resources::filters::PluginRunningResult;
-use std::sync::Arc;
+use edgion_resources::resources::CorsConfig;
 use tokio::io::AsyncWriteExt;
 
 async fn session_from_request(raw_request: &[u8]) -> Session {
@@ -28,16 +28,6 @@ async fn session_pair_from_request(raw_request: &[u8]) -> (Session, tokio::io::D
         .then_some(())
         .expect("client must not have closed before sending the request");
     (session, client)
-}
-
-fn cors_config(preflight_continue: bool) -> Arc<CorsConfig> {
-    let mut config = CorsConfig {
-        allow_origins: "https://example.com".to_string(),
-        preflight_continue,
-        ..CorsConfig::default()
-    };
-    config.validate_and_init().expect("CORS test config is valid");
-    Arc::new(config)
 }
 
 fn policy(mode: ResolvedPreflightMode, status_code: u16) -> ResolvedPreflightPolicy {
@@ -65,17 +55,20 @@ async fn test_preflight_continue_runs_route_cors_once() {
         )
         .await;
     let mut ctx = EdgionHttpContext::default();
-    let cors_config = cors_config(true);
 
     assert!(handler.is_preflight(&session, policy));
     let response_sent = handler
-        .handle_preflight(&mut session, &mut ctx, policy, Some(&cors_config))
+        .handle_preflight(&mut session, &mut ctx, policy, true)
         .await
         .expect("preflight handling should succeed");
 
     assert!(!response_sent);
 
-    let cors = Cors::from_arc(Arc::clone(&cors_config));
+    let cors = Cors::new(&CorsConfig {
+        allow_origins: "https://example.com".to_string(),
+        preflight_continue: true,
+        ..CorsConfig::default()
+    });
     let result = {
         let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
         let mut plugin_log = PluginLog::new("Cors");
@@ -103,11 +96,10 @@ async fn test_preflight_mode_all_options_without_origin_passes_through() {
     let policy = policy(ResolvedPreflightMode::AllOptions, 204);
     let mut session = session_from_request(b"OPTIONS / HTTP/1.1\r\nHost: test\r\n\r\n").await;
     let mut ctx = EdgionHttpContext::default();
-    let cors_config = cors_config(false);
 
     assert!(handler.is_preflight(&session, policy));
     let response_sent = handler
-        .handle_preflight(&mut session, &mut ctx, policy, Some(&cors_config))
+        .handle_preflight(&mut session, &mut ctx, policy, true)
         .await
         .expect("preflight handling should succeed");
 
@@ -122,7 +114,7 @@ async fn invalid_preflight_status_does_not_claim_response_ownership() {
     let mut ctx = EdgionHttpContext::default();
 
     assert!(handler
-        .handle_preflight(&mut session, &mut ctx, policy, None)
+        .handle_preflight(&mut session, &mut ctx, policy, false)
         .await
         .is_err());
     assert!(!ctx.response_write_started());
@@ -138,7 +130,7 @@ async fn no_cors_fallback_uses_pinned_status() {
 
     assert!(handler.is_preflight(&session, policy));
     assert!(handler
-        .handle_preflight(&mut session, &mut ctx, policy, None)
+        .handle_preflight(&mut session, &mut ctx, policy, false)
         .await
         .expect("preflight fallback should succeed"));
     assert!(ctx.response_write_started());

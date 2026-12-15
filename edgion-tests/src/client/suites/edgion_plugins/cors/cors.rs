@@ -468,8 +468,6 @@ impl CorsPluginTestSuite {
     }
 
     // 11. Regex preflight (cors-regex) → 204 + echoed origin.
-    //     Exercises the cached Arc<CorsConfig> in the global preflight handler;
-    //     the compiled regex must match.
     fn test_regex_preflight_matching() -> TestCase {
         TestCase::new(
             "cors_regex_preflight_matching",

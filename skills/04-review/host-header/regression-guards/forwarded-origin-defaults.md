@@ -33,8 +33,8 @@ the port itself.
 ## Limits and verification
 
 These values are mutable after matching. They do not authenticate a hostname
-or recover an external TLS hop. See the [trusted origin and remaining fields
-task](../../../../tasks/todo/trusted-forwarded-origin.md) for deferred behavior.
+or recover an external TLS hop. Trusted origin handling and the remaining
+forwarded fields are outside the scope of this guard.
 
 The Gateway `forwarded_origin` tests cover duplicate input, H2 authority,
 port selection and route edits across attempts. `Gateway/RealIp` checks the

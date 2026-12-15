@@ -4,10 +4,8 @@
 use bytes::Bytes;
 use pingora_http::ResponseHeader;
 use pingora_proxy::Session;
-use std::sync::Arc;
 
 use edgion_resources::resources::edgion_gateway_config::{PreflightMode, PreflightPolicy};
-use edgion_resources::resources::CorsConfig;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ResolvedPreflightMode {
@@ -65,7 +63,7 @@ impl PreflightHandler {
         }
     }
 
-    /// Handle preflight request with CORS configuration
+    /// Delegate configured CORS to the route and handle only the fallback.
     ///
     /// Returns: Ok(true) if handled and request should be terminated
     pub(crate) async fn handle_preflight(
@@ -73,13 +71,13 @@ impl PreflightHandler {
         session: &mut Session,
         ctx: &mut crate::EdgionHttpContext,
         policy: ResolvedPreflightPolicy,
-        cors_config: Option<&Arc<CorsConfig>>,
+        route_has_cors: bool,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         // A route-level CORS plugin owns both local preflight responses and
         // pass-through response headers. Let the normal plugin pipeline run it
         // exactly once so queued operations such as `Vary: Origin` are not
         // duplicated.
-        if cors_config.is_some() {
+        if route_has_cors {
             return Ok(false);
         }
 

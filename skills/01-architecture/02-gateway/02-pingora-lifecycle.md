@@ -77,17 +77,32 @@ The most complex phase, responsible for request parsing and route matching:
    - HTTP requests are matched via `port_routes.match_route()` (radix tree + regex engine).
    - Match failure returns 404.
 
-3. **Preflight handling**: CORS preflight requests are handled along two paths:
-   - **Native `type: CORS` filter**: skips the preflight handler; Step 4's `GapiCorsFilter` handles it (builds the 204 response directly).
-   - **EdgionPlugins CORS**: the preflight handler detects the request from the
-     request-pinned policy, then delegates configured CORS to the normal route
-     plugin pipeline. Only the no-CORS fallback replies with the pinned status.
-     Detection and fallback use the same copied policy value, so a concurrent
-     EGC update cannot mix generations within one request.
+3. **CORS dispatch contract**
+   - Use the same request-pinned EGC policy for OPTIONS selection and the fallback
+     status. Only a selected request without route CORS gets the global reply.
+     Check native HTTPRoute rule filters and pinned ExtensionRef runtimes on
+     the leaf and delegating ancestors. Skip missing slots without hiding later
+     targets. Keep invalid-reference gates ahead of dispatch. GRPCRoute
+     references cannot claim HTTPRoute CORS ownership or suppress the fallback.
+   - Each enabled, validated Cors entry contributes a presence bit to its
+     scope's runtime. Combine bits across included entries. Only the executable
+     plugin needs initialized matchers. Presence delegates to the normal chain
+     even under AllOptions or when a condition will skip execution.
+   - Both filters classify OPTIONS with a textual Origin and textual
+     Access-Control-Request-Method as preflight and answer denied preflights
+     locally with an empty 204. Finish the stream only after a successful
+     header write. Both filters terminate on write failure.
+   - Native CORS follows Gateway API validation and reads the live Origin again
+     at upstream response time. EdgionPlugins Cors supports regex, timing,
+     private network and preflight continuation and queues headers at request
+     time. Preserve their distinct credential, wildcard, Vary and error handling
+     rules. Dispatch neither merges policies nor changes filter order.
 
 4. **Plugin execution** (RequestFilter phase):
-   - Run global plugins first (`EdgionGatewayConfig.spec.global_plugins_ref`).
-   - Then run route-level plugins (`route_unit.rule.plugin_runtime.run_request_plugins()`).
+   - Run GatewayClass-global plugins, then Gateway plugins, skipping request
+     IDs already executed by the early hook.
+   - Run delegated ancestors from root to parent, then the matched leaf via
+     `run_route_request_plugins`. Each level uses its own pinned ExtensionRefs.
    - If any plugin returns `ErrTerminateRequest`, the request is terminated.
 
 5. **Header handling**: set `X-Real-IP`, append `X-Forwarded-For`.
@@ -171,8 +186,12 @@ Called when upstream response headers are received; interim 1xx are skipped (101
 2. **Server header**: inject the custom Server header via `ServerHeaderOpts::apply_to_response()`.
 3. **Header time and EWMA sampling**: compute `ht` from attempt start to final response headers. Separately, `record_lb_latency_sample` records the EWMA backend's attempt-to-header latency before retry arbitration and normalization. A subsequently retried attempt retains its sample; connection establishment (`ct`), body streaming, and terminal cleanup do not sample latency. A connect failure with no headers produces no sample. Error/retryable responses use the canonical useful-work classification, preventing fast failures from improving the score; see [Peak-EWMA sampling](../../12-algorithms/lb-peak-ewma.md#sample-point--response-headers).
 4. **Sync plugin execution**:
-   - Rule level: `route_unit.rule.plugin_runtime.run_upstream_response_plugins_sync()`.
-   - Backend level: `selected_backend.plugin_runtime.run_upstream_response_plugins_sync()`.
+   - `run_response_header_sync_tail` applies pending request-stage response
+     headers, including EdgionPlugins Cors, without draining the queue.
+   - `run_route_upstream_response_sync` runs ancestors from root to parent,
+     then the leaf. Native CORS executes at its configured rule level.
+   - Continue with the selected backend, Gateway and GatewayClass-global
+     plugins. Stop when a filter settles the response.
 
 ### Phase 6: response_filter (async)
 

@@ -6,10 +6,10 @@
 use std::borrow::Cow;
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use pingora_http::ResponseHeader;
 use smallvec::SmallVec;
 
+use crate::plugins::http::cors::{deny_preflight, insert_preflight_header, is_preflight_with_origin, write_preflight};
 use crate::plugins::runtime::log::PluginLog;
 use crate::plugins::runtime::traits::{PluginSession, PluginSessionHeaderExt, RequestFilter, UpstreamResponseFilter};
 use edgion_resources::filters::PluginRunningResult;
@@ -146,14 +146,7 @@ impl GapiCorsFilter {
         false
     }
 
-    /// The caller has found a textual Origin, with no intervening request-header mutation.
-    fn is_preflight_with_origin(&self, session: &dyn PluginSession) -> bool {
-        session.get_method() == "OPTIONS" && session.header_str("access-control-request-method").is_some()
-    }
-
-    /// Compute CORS response headers as key-value pairs.
-    /// This allows callers to apply headers to either a ResponseHeader (preflight)
-    /// or via session queue (simple requests).
+    /// Prepare headers for a local preflight or the upstream-response callback.
     fn build_cors_headers<'a>(
         &'a self,
         session: &dyn PluginSession,
@@ -197,10 +190,7 @@ impl GapiCorsFilter {
         let headers = self.build_cors_headers(session, origin, true);
         let mut resp = ResponseHeader::build(204, Some(headers.len() + 1)).ok()?;
         for (name, value) in headers {
-            let _ = match value {
-                Cow::Borrowed(value) => resp.insert_header(name, value),
-                Cow::Owned(value) => resp.insert_header(name, value),
-            };
+            let _ = insert_preflight_header(&mut resp, name, value);
         }
         let _ = resp.append_header("Vary", "Origin");
         Some(Box::new(resp))
@@ -237,11 +227,8 @@ impl RequestFilter for GapiCorsFilter {
             plugin_log.push("origin match:deny");
             // For preflight with non-matching origin, return 204 directly
             // to avoid forwarding a useless OPTIONS request to the backend.
-            if self.is_preflight_with_origin(session) {
-                if let Ok(resp) = ResponseHeader::build(204, None) {
-                    let _ = session.write_response_header(Box::new(resp), true).await;
-                    let _ = session.write_response_body(Some(Bytes::new()), true).await;
-                }
+            if is_preflight_with_origin(session) {
+                deny_preflight(session).await;
                 plugin_log.push("cors preflight deny");
                 return PluginRunningResult::ErrTerminateRequest;
             }
@@ -249,13 +236,12 @@ impl RequestFilter for GapiCorsFilter {
             return PluginRunningResult::GoodNext;
         }
 
-        if self.is_preflight_with_origin(session) {
+        if is_preflight_with_origin(session) {
             // Build preflight response with CORS headers set directly on ResponseHeader.
             // Preflight terminates the request, so the upstream-response stage never
             // runs for this request — headers must be written here, not deferred.
             if let Some(resp) = self.build_preflight_response(session, origin) {
-                let _ = session.write_response_header(resp, true).await;
-                let _ = session.write_response_body(Some(Bytes::new()), true).await;
+                let _ = write_preflight(session, resp).await;
             }
 
             plugin_log.push("cors preflight");
