@@ -44,6 +44,13 @@ fn counter(raw: &str, bypass: bool) -> f64 {
     )
 }
 
+pub(crate) fn policy_http_url(host: &str, port: u16, path: &str) -> String {
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => format!("http://{}{path}", std::net::SocketAddr::new(ip, port)),
+        Err(_) => format!("http://{host}:{port}{path}"),
+    }
+}
+
 async fn http_probe(ctx: &TestContext, label: &str, port: u16, path: &str, outcome: Outcome) -> Result<()> {
     let trace = uuid::Uuid::new_v4().simple().to_string();
     let metric_before = match outcome {
@@ -55,7 +62,7 @@ async fn http_probe(ctx: &TestContext, label: &str, port: u16, path: &str, outco
     };
     let response = ctx
         .http_client
-        .get(format!("http://{}:{port}/{path}", ctx.target_host))
+        .get(policy_http_url(&ctx.target_host, port, &format!("/{path}")))
         .header("host", format!("pp-{label}.example.com"))
         .header("x-trace-id", &trace)
         .header("access_log", "test_store")
@@ -283,7 +290,7 @@ async fn source_status(ctx: &TestContext, invalid: bool) -> Result<()> {
 
 async fn gateway_objects(ctx: &TestContext, kind: &str) -> Result<Vec<serde_json::Value>> {
     let gateway =
-        std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL").unwrap_or_else(|_| format!("http://{}:12001", ctx.target_host));
+        std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL").unwrap_or_else(|_| policy_http_url(&ctx.target_host, 12001, ""));
     let mut request = ctx.http_client.get(format!("{gateway}/configclient/{kind}/list"));
     if let Ok(token) = std::env::var("EDGION_GATEWAY_ADMIN_TOKEN") {
         request = request.bearer_auth(token);

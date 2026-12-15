@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Constructor side effects in rejected IP views](intentional-design/rejected-ip-view-construction.md)
+
 - [AI session capability](intentional-design/ai-session-capability.md)
 
 - [Selected-WAF session capability](intentional-design/selected-waf-session-capability.md)

@@ -50,7 +50,8 @@ predicate remained unresolved and skipped BasicAuth even for a matching IP.
 `PluginRuntime::add_resource_filters_with_cache` keeps the non-retainable
 IpList rejection and collects diagnostics. All four HTTP stage builders
 can read valid slots but insert new outcomes only with a successful IP
-compiler. Uncached entries may be built again in another rejected view.
+compiler. Rebuilding uncached entries in rejected views can duplicate
+[background probes and prewarming](../intentional-design/rejected-ip-view-construction.md).
 This leaves live IP availability checks and cross-generation DSL/WAF
 selection unchanged.
 

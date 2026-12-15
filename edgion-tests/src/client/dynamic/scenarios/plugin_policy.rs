@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
 use crate::framework::{TestCase, TestResult, TestSuite};
-use crate::suites::plugin_policy::{udp_echo, udp_socket, AbsentSuite, Outcome, PolicySuite};
+use crate::suites::plugin_policy::{policy_http_url, udp_echo, udp_socket, AbsentSuite, Outcome, PolicySuite};
 
 macro_rules! suite {
     ($name:ident, $a:expr, $invalid:expr) => {
@@ -127,7 +127,7 @@ impl TestSuite for TrustPolicyProbe {
                     for (label, port, expected) in [("a", 58330, expected_a), ("b", 58332, 500)] {
                         let response = ctx
                             .http_client
-                            .get(format!("http://{}:{port}/mock", ctx.target_host))
+                            .get(policy_http_url(&ctx.target_host, port, "/mock"))
                             .header("host", format!("pp-{label}.example.com"))
                             .header("authorization", "Basic !!!")
                             .timeout(Duration::from_secs(3))
@@ -425,6 +425,26 @@ pub static SCENARIO: &Scenario = &Scenario {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn policy_http_urls_preserve_host_and_port() {
+        for (host, expected) in [
+            ("::1", "[::1]"),
+            ("[::1]", "[::1]"),
+            ("2001:db8::7", "[2001:db8::7]"),
+            ("127.0.0.1", "127.0.0.1"),
+            ("gateway.example", "gateway.example"),
+        ] {
+            let url = reqwest::Url::parse(&super::policy_http_url(host, 58330, "/mock")).unwrap();
+            assert_eq!(url.host_str(), Some(expected));
+            assert_eq!(url.port(), Some(58330));
+            assert_eq!(url.path(), "/mock");
+            assert_eq!(
+                super::policy_http_url(host, 12001, ""),
+                format!("http://{expected}:12001")
+            );
+        }
+    }
+
     #[test]
     fn invalid_source_targets_match_current_fixtures() {
         let root =
