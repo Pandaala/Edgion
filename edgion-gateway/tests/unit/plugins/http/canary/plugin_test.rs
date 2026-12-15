@@ -108,6 +108,7 @@ fn ctx_with_backend_refs(backend_refs: Vec<HTTPBackendRef>) -> EdgionHttpContext
 
 fn base_config() -> CanaryConfig {
     CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "stable".to_string(),
         profiles: HashMap::from([
@@ -364,6 +365,25 @@ fn allowed_active_profile_ref_resolves_to_store_key() {
 
 // ── record_outcome wiring ────────────────────────────────────────────────
 
+#[tokio::test]
+async fn equal_priority_skips_canary_before_backend_validation() {
+    let plugin = canary_with_key(base_config(), None);
+    let mut ctx = ctx_with_backend_refs(vec![test_backend_ref("selected")]);
+    let target = UpstreamJumpTarget::Internal(InternalJumpPreset {
+        backend_ref_name: "selected".into(),
+        backend_ref_namespace: None,
+    });
+    ctx.try_set_jump(target, 0, None);
+    let mut session = MockPluginSession::new();
+    session.expect_ctx().return_const(ctx);
+    let mut log = PluginLog::new("Canary");
+    assert_eq!(
+        plugin.run_request(&mut session, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
+    assert!(log.contains("Skip upstream priority"));
+}
+
 /// A successful selection (resolved profile's backend found in the route's
 /// backend_refs, `SetJumpOutcome::Set`) must record `Success` with the
 /// resolved profile name — the value the deleted `apply_dye_headers` call
@@ -378,8 +398,8 @@ async fn canary_records_success_outcome_with_profile_name() {
         .return_const(ctx_with_backend_refs(vec![test_backend_ref("app-v1")]));
     session.expect_set_upstream_jump().return_const(SetJumpOutcome::Set);
     session
-        .expect_record_outcome()
-        .withf(|o, v| *o == DyeOutcome::Success && v == "stable")
+        .expect_record_upstream_success()
+        .withf(|v| v == "stable")
         .times(1)
         .return_const(());
 
@@ -543,8 +563,8 @@ async fn owning_selector_invalid_slots_keep_canary_base_and_reject_invalid_owner
             .return_const(ctx_with_backend_refs(vec![test_backend_ref("app-v1")]));
         session.expect_set_upstream_jump().return_const(SetJumpOutcome::Set);
         session
-            .expect_record_outcome()
-            .withf(|outcome, value| *outcome == DyeOutcome::Success && value == "stable")
+            .expect_record_upstream_success()
+            .withf(|value| value == "stable")
             .times(1)
             .return_const(());
         let mut log = PluginLog::new("Canary");

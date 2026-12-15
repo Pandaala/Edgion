@@ -18,6 +18,10 @@ use super::upstream_fallback::{default_upstream_fallback, default_upstream_rejec
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DynamicInternalUpstreamConfig {
+    /// A strictly higher priority can replace an earlier upstream selection.
+    #[serde(default)]
+    pub upstream_priority: u16,
+
     /// Source to extract the routing key from.
     ///
     /// Typical sources:
@@ -48,7 +52,7 @@ pub struct DynamicInternalUpstreamConfig {
 
     /// Behavior when the routing key is missing from the request.
     ///
-    /// - `fallback` (default): proceed with normal weighted backend selection
+    /// - `fallback` (default): keep any earlier upstream selection
     /// - `reject`: return 400 Bad Request
     #[serde(default = "default_upstream_fallback")]
     pub on_missing: UpstreamFallback,
@@ -56,7 +60,7 @@ pub struct DynamicInternalUpstreamConfig {
     /// Behavior when no rule matches the routing key (rules mode only).
     /// In direct mode, this is not applicable (see on_invalid instead).
     ///
-    /// - `fallback` (default): proceed with normal weighted backend selection
+    /// - `fallback` (default): keep any earlier upstream selection
     /// - `reject`: return 400 Bad Request
     #[serde(default = "default_upstream_fallback")]
     pub on_no_match: UpstreamFallback,
@@ -65,7 +69,7 @@ pub struct DynamicInternalUpstreamConfig {
     /// route's backend_refs list, or present but denied by ReferenceGrant.
     ///
     /// - `reject` (default): return 403 Forbidden (potential misconfiguration)
-    /// - `fallback`: proceed with normal weighted backend selection
+    /// - `fallback`: keep any earlier upstream selection
     #[serde(default = "default_upstream_reject")]
     pub on_invalid: UpstreamFallback,
 
@@ -120,6 +124,7 @@ fn default_group() -> usize {
 impl Default for DynamicInternalUpstreamConfig {
     fn default() -> Self {
         Self {
+            upstream_priority: 0,
             from: KeyGet::Header {
                 name: "X-Backend-Target".to_string(),
             },

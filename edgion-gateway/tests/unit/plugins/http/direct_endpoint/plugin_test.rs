@@ -161,6 +161,7 @@ fn ctx_with_backend_refs(ns: &str, backend_refs: Vec<HTTPBackendRef>) -> EdgionH
 
 fn base_config() -> DirectEndpointConfig {
     DirectEndpointConfig {
+        upstream_priority: 0,
         from: KeyGet::Header {
             name: "X-Target-Endpoint".to_string(),
         },
@@ -207,7 +208,7 @@ async fn direct_endpoint_records_success_outcome_with_addr() {
         set_endpoint_header(&mut session, Some(http::HeaderValue::from_static(endpoint)));
         session
             .expect_set_upstream_jump()
-            .withf(move |target| {
+            .withf(move |target, _, _| {
                 matches!(
                     target,
                     UpstreamJumpTarget::Direct(info)
@@ -220,8 +221,8 @@ async fn direct_endpoint_records_success_outcome_with_addr() {
             .times(1)
             .return_const(SetJumpOutcome::Set);
         session
-            .expect_record_outcome()
-            .withf(move |o, v| *o == DyeOutcome::Success && v == endpoint)
+            .expect_record_upstream_success()
+            .withf(move |v| v == endpoint)
             .times(1)
             .return_const(());
 
@@ -287,7 +288,7 @@ async fn rejected_jump_records_only_locked_log_and_no_dye() {
     set_endpoint_header(&mut session, Some(http::HeaderValue::from_static("10.0.9.10:9192")));
     session
         .expect_set_upstream_jump()
-        .withf(|target| {
+        .withf(|target, _, _| {
             matches!(
                 target,
                 UpstreamJumpTarget::Direct(info) if info.addr == "10.0.9.10:9192".parse().unwrap()
@@ -304,6 +305,28 @@ async fn rejected_jump_records_only_locked_log_and_no_dye() {
         serde_json::to_value(&log).unwrap()["log"],
         serde_json::json!(["jump locked, rejected"])
     );
+}
+
+#[tokio::test]
+async fn equal_priority_skips_endpoint_extraction_before_missing_rejection() {
+    let plugin = DirectEndpoint::new(&DirectEndpointConfig {
+        on_missing: UpstreamFallback::Reject,
+        ..base_config()
+    });
+    let mut ctx = EdgionHttpContext::new();
+    let target = UpstreamJumpTarget::Internal(crate::InternalJumpPreset {
+        backend_ref_name: "selected".into(),
+        backend_ref_namespace: None,
+    });
+    ctx.try_set_jump(target, 0, None);
+    let mut session = MockPluginSession::new();
+    session.expect_ctx().return_const(ctx);
+    let mut log = PluginLog::new("DirectEndpoint");
+    assert_eq!(
+        plugin.run_request(&mut session, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
+    assert!(log.contains("Skip upstream priority"));
 }
 
 /// Missing endpoint value with `on_missing: Reject` must record `Reject`
@@ -605,7 +628,7 @@ async fn borrowed_regex_capture_selects_the_authorized_endpoint() {
     );
     session
         .expect_set_upstream_jump()
-        .withf(|target| {
+        .withf(|target, _, _| {
             matches!(target, UpstreamJumpTarget::Direct(info)
             if info.addr == "10.0.9.11:9194".parse().unwrap() && info.backend_ref_idx == 0
                 && info.tls_policy.is_absent() && info.app_protocol == Some(BackendAppProtocol::H2c))
@@ -613,8 +636,8 @@ async fn borrowed_regex_capture_selects_the_authorized_endpoint() {
         .times(1)
         .return_const(SetJumpOutcome::Set);
     session
-        .expect_record_outcome()
-        .withf(|outcome, value| *outcome == DyeOutcome::Success && value == "10.0.9.11:9194")
+        .expect_record_upstream_success()
+        .withf(|value| value == "10.0.9.11:9194")
         .times(1)
         .return_const(());
     assert_eq!(

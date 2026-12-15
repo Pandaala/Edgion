@@ -7,7 +7,9 @@
 use async_trait::async_trait;
 
 use crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store;
-use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, RequestFilter};
+use crate::plugins::runtime::{
+    publish_upstream_jump, skip_upstream_selection, DyeOutcome, PluginLog, PluginSession, RequestFilter,
+};
 use crate::routes::http::routes_mgr::RouteRules;
 use crate::{InternalJumpPreset, SetJumpOutcome, UpstreamJumpTarget};
 use bytes::Bytes;
@@ -121,6 +123,11 @@ impl RequestFilter for Canary {
             return PluginRunningResult::GoodNext;
         }
 
+        let priority = self.config.upstream_priority;
+        if skip_upstream_selection(session, log, priority) {
+            return PluginRunningResult::GoodNext;
+        }
+
         let Some((profile_name, target)) = self.resolve_active_profile(log) else {
             // Unreachable post-validation: active_profile is required to name
             // an entry in profiles. Fail open if this invariant ever breaks.
@@ -164,9 +171,9 @@ impl RequestFilter for Canary {
             backend_ref_name: target.name.clone(),
             backend_ref_namespace: target.namespace.clone(),
         };
-        match session.set_upstream_jump(UpstreamJumpTarget::Internal(info)) {
+        match publish_upstream_jump(session, log, UpstreamJumpTarget::Internal(info), priority, None) {
             SetJumpOutcome::Set => {
-                session.record_outcome(DyeOutcome::Success, profile_name);
+                session.record_upstream_success(profile_name);
                 log.push("upstream selected");
             }
             SetJumpOutcome::Rejected => {

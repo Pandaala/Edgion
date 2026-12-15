@@ -80,3 +80,4 @@ description: edgion-gateway data plane architecture — Pingora integration, rou
 - [Shared request-template runtime policies](request-template-runtime.md)
 
 - [Capability, producer ownership, and response-header timing](entry-level-dye.md)
+- [Ordered upstream selection and deferred effects](upstream-selection-arbitration.md)

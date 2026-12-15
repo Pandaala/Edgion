@@ -24,6 +24,7 @@ before applying a decision to current code.
 ## Regression guards
 
 - [BackendRef upstream-jump plugin scope](regression-guards/backendref-upstream-jump-plugin-scope.md)
+- [Upstream priority and final selection effects](regression-guards/upstream-selection-priority.md)
 
 - [Runtime parent ports constrain logical listeners](regression-guards/runtime-parent-port-eligibility.md)
 

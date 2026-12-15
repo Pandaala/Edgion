@@ -44,6 +44,7 @@ fn canary_config() -> crate::resources::plugin_configs::CanaryConfig {
     use crate::resources::plugin_configs::{CanaryConfig, DynUpstreamTarget, UpstreamFallback};
     use std::collections::HashMap;
     CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "stable".to_string(),
         profiles: HashMap::from([(

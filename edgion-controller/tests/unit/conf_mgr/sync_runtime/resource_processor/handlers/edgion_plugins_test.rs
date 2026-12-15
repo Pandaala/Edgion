@@ -3052,6 +3052,7 @@ async fn test_resolve_canary_active_profile_refs_ok() {
     let mut ep = EdgionPlugins::new("test-ep", EdgionPluginsSpec::default());
     ep.metadata.namespace = Some("default".to_string());
     ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::Canary(CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "stable".to_string(),
         profiles: HashMap::from([
@@ -3100,6 +3101,7 @@ async fn test_resolve_canary_active_profile_refs_missing() {
     let mut ep = EdgionPlugins::new("test-ep", EdgionPluginsSpec::default());
     ep.metadata.namespace = Some("default".to_string());
     ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::Canary(CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "stable".to_string(),
         profiles: HashMap::from([(
@@ -3167,6 +3169,7 @@ async fn test_resolve_canary_active_profile_refs_type_mismatch() {
     let mut ep = EdgionPlugins::new("test-ep", EdgionPluginsSpec::default());
     ep.metadata.namespace = Some("default".to_string());
     ep.spec.request_plugins = Some(vec![RequestFilterEntry::new(EdgionPlugin::Canary(CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "stable".to_string(),
         profiles: HashMap::from([(
@@ -3238,6 +3241,7 @@ async fn cross_ns_canary_ref_registered_for_grant_revalidation() {
     runtime.edgion_config_data_store.replace_all(ed_map);
 
     let cfg = CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "stable".to_string(),
         profiles: HashMap::from([

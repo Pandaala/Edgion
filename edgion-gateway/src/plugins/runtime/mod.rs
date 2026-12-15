@@ -39,6 +39,31 @@ pub use traits::{
     UpstreamTrailerResult,
 };
 
+/// Entry policy, conditions and dye anti-spoof stripping have already run.
+/// RegionRoute calls this only for an actual remote destination.
+pub(crate) fn skip_upstream_selection(session: &dyn PluginSession, log: &mut PluginLog, priority: u16) -> bool {
+    let Some(current) = session.ctx().blocking_jump_priority(priority) else {
+        return false;
+    };
+    log.push_fmt("Skip upstream priority={} current={}", crate::la![priority, current]);
+    true
+}
+
+pub(crate) fn publish_upstream_jump(
+    session: &mut dyn PluginSession,
+    log: &mut PluginLog,
+    target: crate::UpstreamJumpTarget,
+    priority: u16,
+    override_host: Option<String>,
+) -> crate::SetJumpOutcome {
+    let previous = session.ctx().jump.as_ref().map(|choice| choice.priority);
+    let outcome = session.set_upstream_jump(target, priority, override_host);
+    if let (crate::SetJumpOutcome::Set, Some(old)) = (outcome, previous) {
+        log.push_fmt("upstream override priority={} previous={}", crate::la![priority, old]);
+    }
+    outcome
+}
+
 #[cfg(test)]
 #[path = "../../../tests/unit/plugins/runtime/mod_test/rate_limit_local_overflow_tests.rs"]
 mod rate_limit_local_overflow_tests;

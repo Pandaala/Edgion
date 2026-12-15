@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum UpstreamFallback {
-    /// Proceed with normal weighted / backend selection.
+    /// Preserve any earlier choice. Normal backend selection applies if no plugin selects an upstream.
     Fallback,
     /// Reject the request (status is field-specific: 400 for onMissing /
     /// onNoMatch, 403 for onInvalid).

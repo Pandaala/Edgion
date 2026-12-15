@@ -5,6 +5,17 @@ metadata:
   namespace: edgion-default
 spec:
   requestPlugins:
+  - type: Canary
+    dye:
+      request:
+      - name: X-Regional-Canary
+    config:
+      upstreamPriority: 99
+      enable: true
+      activeProfile: stable
+      profiles:
+        stable: {name: test-http, namespace: edgion-test}
+      onInvalid: reject
   - type: RegionRoute
     dye:
       request:

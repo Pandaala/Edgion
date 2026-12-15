@@ -5,12 +5,30 @@ metadata:
   namespace: default
 spec:
   requestPlugins:
+    - type: DynamicExternalUpstream
+      dye:
+        request:
+          - name: X-Earlier-Upstream
+        response:
+          - name: X-Earlier-Upstream
+      config:
+        from: {type: header, name: X-External-Key}
+        domainMap:
+          first:
+            domain: localhost
+            port: 30002
+            tls: false
+            overrideHost: earlier.example.com
+        onMissing: fallback
     - enable: true
       type: Canary
       dye:
         request:
           - name: X-Canary-Active
+        response:
+          - name: X-Canary-Selected
       config:
+        upstreamPriority: 10
         enable: true
         activeProfile: stable
         profiles:
@@ -22,3 +40,11 @@ spec:
           name: canary-selector
           namespace: default
         onInvalid: reject
+    - type: DirectEndpoint
+      dye:
+        request:
+          - name: X-Skipped-Endpoint
+      config:
+        upstreamPriority: 10
+        from: {type: header, name: X-Endpoint}
+        onMissing: reject

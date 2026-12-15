@@ -50,8 +50,9 @@ the source configuration and schema validation are unchanged. A new outcome must
 extend the exhaustive mapping as well as the existing capability/producer guards.
 
 The canonical dye field-value sanitizer borrows already-valid text and retains
-the existing owned character-filter path for controls. Valid recorded Success
-values remain borrowed until the normal Header setter copies them; failure
+the existing owned character-filter path for controls. Immediate Success borrows valid text until the header setter copies it.
+Replaceable selection success creates a HeaderValue during rendering for
+later commit and stays out of earlier local replies. Failure
 formatting owns its prefixed result and template rendering owns its sanitized
 result. No Session or template borrow crosses a Header mutation. Invalid text
 incurs an extra precheck; allocation removal is not a universal CPU speedup claim.
@@ -72,8 +73,11 @@ that the normal cache retains expired tokens. No authentication or cache behavio
 was changed to accommodate dye.
 
 Collision regression inputs must each pass standalone plugin and dye validation
-before combining them. Default RegionRoute has no dye capability, so using it
-as a collision fixture can mask unrelated errors. The documented RegionRoute
+before combining them. RegionRoute needs nonempty rules for Success and a valid
+setting reference. Unavailability permits Fallback or Reject according to
+`failOpen`. Include `record_upstream_success` in the producer inventory for
+[replaceable selections](../../routing/regression-guards/upstream-selection-priority.md).
+The documented RegionRoute
 dye example includes a real route rule and is checked through `validate_plugins`
 in both languages. Entry disable is inert; condition-skipped active entries keep
 anti-spoof stripping.

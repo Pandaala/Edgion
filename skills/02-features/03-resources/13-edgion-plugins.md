@@ -136,6 +136,10 @@ Backend address selection and TLS SNI are unchanged. See the [ProxyRewrite guide
 
 ### Routing/Backend
 
+`config.upstreamPriority` is a u16 on Canary, DirectEndpoint, both dynamic
+upstreams (default 0) and RegionRoute (default 100, remote only).
+See [ordered selection](../../01-architecture/02-gateway/upstream-selection-arbitration.md).
+
 | Type | Description |
 |------|-------------|
 | `DirectEndpoint` | Directly specify a backend endpoint |

@@ -1,6 +1,4 @@
-# Canary selects successfully (activeProfile: stable -> canary-app-v1) and
-# queues a response dye header; FaultInjection then aborts the request with a
-# local 403 via ErrResponse. See 08_EdgionPlugins_default_canary-dye-local-reply.yaml.
+# FaultInjection aborts the request before the selected backend is used.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

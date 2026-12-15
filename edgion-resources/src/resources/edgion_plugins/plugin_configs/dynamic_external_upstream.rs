@@ -39,6 +39,10 @@ fn is_allowed_external_name_char(c: char) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DynamicExternalUpstreamConfig {
+    /// A strictly higher priority can replace an earlier upstream selection.
+    #[serde(default)]
+    pub upstream_priority: u16,
+
     /// Source to extract the routing key from.
     ///
     /// Typical sources:
@@ -62,14 +66,14 @@ pub struct DynamicExternalUpstreamConfig {
 
     /// Behavior when the routing key is missing from the request.
     ///
-    /// - `fallback` (default): proceed with normal backend selection (no jump)
+    /// - `fallback` (default): keep any earlier upstream selection
     /// - `reject`: return 400 Bad Request
     #[serde(default = "default_upstream_fallback")]
     pub on_missing: UpstreamFallback,
 
     /// Behavior when the routing key doesn't match any entry in domainMap.
     ///
-    /// - `fallback` (default): proceed with normal backend selection (no jump)
+    /// - `fallback` (default): keep any earlier upstream selection
     /// - `reject`: return 400 Bad Request
     #[serde(default = "default_upstream_fallback")]
     pub on_no_match: UpstreamFallback,
@@ -167,6 +171,7 @@ impl DomainTarget {
 impl Default for DynamicExternalUpstreamConfig {
     fn default() -> Self {
         Self {
+            upstream_priority: 0,
             from: KeyGet::Header {
                 name: "X-Target-Region".to_string(),
             },

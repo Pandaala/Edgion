@@ -522,7 +522,7 @@ pub async fn upstream_peer_http(
     finalize_request_uri(session, ctx)?;
 
     // AI forwarding owns a typed external peer path and never writes the
-    // generic first-write-wins upstream-jump slot.
+    // generic upstream selection.
     if ctx.has_ai_attempt_plan() {
         return attempt::select_peer(edgion_http, session, ctx).await;
     }
@@ -530,7 +530,7 @@ pub async fn upstream_peer_http(
     // 0/1. Upstream-jump slot (Direct/External bypass; Internal falls through to LB).
     // INVARIANT: this check MUST come before backend selection. Direct and
     // External jumps bypass ordinary LB; Internal remains an LB input modifier.
-    if let Some(jump) = ctx.jump.as_deref() {
+    if let Some(jump) = ctx.jump_target() {
         match jump {
             UpstreamJumpTarget::Direct(_) => return try_direct_endpoint_peer(edgion_http, ctx),
             UpstreamJumpTarget::External(_) => return try_external_jump_peer(edgion_http, ctx).await,
@@ -638,7 +638,7 @@ pub async fn select_http_backend(
     // per-request override — it wins over the sticky session, and the session
     // binding is left untouched (no resolution, state stays `Inactive`, no
     // cookie rewrite; the next non-jump request resolves normally).
-    let sp_idx = if sp_token.is_none() || matches!(ctx.jump.as_deref(), Some(UpstreamJumpTarget::Internal(_))) {
+    let sp_idx = if sp_token.is_none() || matches!(ctx.jump_target(), Some(UpstreamJumpTarget::Internal(_))) {
         None
     } else {
         let candidates = route_unit
@@ -670,7 +670,7 @@ pub async fn select_http_backend(
     // round-robin.
     let backend_ref = match sticky_backend {
         Some(b) => b,
-        None => match pick_backend_ref(&route_unit, ctx.jump.as_deref()) {
+        None => match pick_backend_ref(&route_unit, ctx.jump_target()) {
             Ok(b) => b,
             Err(e) => {
                 ctx.record_error(backend_select_status(&e));
@@ -1068,7 +1068,7 @@ pub fn configure_peer_timeouts(_edgion_http: &EdgionHttpProxy, peer: &mut Box<Ht
     let route_backend_timeout = ctx.route_backend_request_timeout();
     let normal_backend_timeout =
         effective_backend_bound(route_backend_timeout.as_ref(), backend_timeout.request_timeout);
-    let upstream_read_timeout_override = match ctx.jump.as_deref() {
+    let upstream_read_timeout_override = match ctx.jump_target() {
         Some(crate::UpstreamJumpTarget::External(external)) => external.upstream_read_timeout_override,
         _ => None,
     };
@@ -1207,7 +1207,7 @@ pub(super) fn retry_budget_for(ctx: &EdgionHttpContext) -> Option<&Arc<RetryBudg
 }
 
 fn selected_service_target(ctx: &EdgionHttpContext) -> Option<&CompiledServiceTarget> {
-    match ctx.jump.as_deref() {
+    match ctx.jump_target() {
         Some(UpstreamJumpTarget::External(_)) => return None,
         Some(UpstreamJumpTarget::Direct(preset)) => {
             return ctx
@@ -1236,7 +1236,7 @@ pub(crate) fn prepare_selected_policy_admission(ctx: &mut EdgionHttpContext) -> 
     if ctx.try_cnt == 0 {
         capture_service_effective_policy(ctx);
     }
-    let tls = match ctx.jump.as_deref() {
+    let tls = match ctx.jump_target() {
         Some(UpstreamJumpTarget::Direct(direct)) => &direct.tls_policy,
         Some(UpstreamJumpTarget::External(_)) => return true,
         _ => match (&ctx.selected_backend, &ctx.selected_grpc_backend) {
@@ -1360,7 +1360,7 @@ fn try_direct_endpoint_peer(
     edgion_http: &EdgionHttpProxy,
     ctx: &mut EdgionHttpContext,
 ) -> pingora_core::Result<Box<HttpPeer>> {
-    let Some(UpstreamJumpTarget::Direct(direct)) = ctx.jump.as_deref() else {
+    let Some(UpstreamJumpTarget::Direct(direct)) = ctx.jump_target() else {
         // invariant: caller (line 146) only reaches this helper after matching Direct{..};
         //   other variants are dispatched to sibling helpers
         unreachable!("caller must dispatch only on ctx.jump == Some(Direct)");
@@ -1407,7 +1407,7 @@ async fn try_external_jump_peer(
     edgion_http: &EdgionHttpProxy,
     ctx: &mut EdgionHttpContext,
 ) -> pingora_core::Result<Box<HttpPeer>> {
-    let Some(UpstreamJumpTarget::External(external)) = ctx.jump.as_deref() else {
+    let Some(UpstreamJumpTarget::External(external)) = ctx.jump.as_ref().map(|choice| &choice.target) else {
         // invariant: caller (line 147) only reaches this helper after matching External(..);
         //   other variants are dispatched to sibling helpers
         unreachable!("caller must dispatch only on ctx.jump == Some(External)");
@@ -1485,7 +1485,7 @@ fn init_backend_context_if_needed(ctx: &mut EdgionHttpContext) -> pingora_core::
         return Ok(());
     }
 
-    if let Some(UpstreamJumpTarget::Direct(preset)) = ctx.jump.as_deref() {
+    if let Some(UpstreamJumpTarget::Direct(preset)) = ctx.jump_target() {
         let (name, namespace, kind, slot) = ctx
             .route_unit
             .as_ref()
@@ -1520,7 +1520,7 @@ fn init_backend_context_if_needed(ctx: &mut EdgionHttpContext) -> pingora_core::
     let name = service.name().to_owned();
     let namespace = service.namespace().to_owned();
     let key = service.key().to_owned();
-    let slot = match ctx.jump.as_deref() {
+    let slot = match ctx.jump_target() {
         Some(UpstreamJumpTarget::Direct(preset)) => Some(preset.backend_ref_idx),
         _ => ctx
             .selected_grpc_backend
@@ -1595,7 +1595,7 @@ fn finalize_request_uri(session: &mut Session, ctx: &mut EdgionHttpContext) -> p
 
     let cfg = get_path_normalization_config();
     let annotation = ctx.route_unit.as_ref().and_then(|ru| ru.rule.parsed_forward_raw_path);
-    let external_jump_preserve_raw = match ctx.jump.as_deref() {
+    let external_jump_preserve_raw = match ctx.jump_target() {
         Some(UpstreamJumpTarget::External(p)) => p.preserve_raw_path,
         _ => false,
     };

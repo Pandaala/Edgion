@@ -1,9 +1,9 @@
 // CanaryHotSwap dynamic scenario.
 //
 // Initial: Canary plugin activeProfile=stable, Selector.active=stable → routes to port 30001.
-// Update:  Selector.active flipped to "canary" (only the EdgionConfigData changes, no
-//          EdgionPlugins/HTTPRoute edit) → routes to port 30002.
-// This is the core "dynamic switch" claim of the Canary plugin design.
+// Update: Selector.active flips to "canary" to route to port 30002. The plugin
+// update changes dye and raises the conditional endpoint probe priority to 1.
+// The HTTPRoute stays unchanged.
 
 use crate::dynamic::scenario::{PhaseSuite, Scenario};
 use crate::dynamic::ScenarioCtx;

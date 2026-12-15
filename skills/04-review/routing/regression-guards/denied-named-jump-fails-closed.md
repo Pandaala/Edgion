@@ -65,7 +65,7 @@ schema-only scan nor a mutable context key can restore a rejected target. A stan
 Service object's actual transport type is separate work; the existence of old
 transport arms does not prove native reachability.
 
-**4. What deliberately did not change**
+**4. Historical scope of the original denial fix**
 
 Weighted fallback on a genuine miss, optional namespace matching, explicit selection of a
 `weight: 0` backend (the documented "hidden backend" pattern — `find_backend_by_name` still does
@@ -78,8 +78,8 @@ the residual below rather than re-reporting it.
 
 ## Known residuals — deliberate, not defects
 
-- **`onInvalid: Fallback` on a denied target still reaches a legal sibling.** The plugin returns
-  `GoodNext` without a jump, so ordinary weighted selection runs and may pick a sibling with a
+- **`onInvalid: Fallback` preserves an earlier choice.** The plugin returns
+  `GoodNext` without publishing. If no plugin selects a target, ordinary weighted selection runs and may pick a sibling with a
   `Fallback` Dye outcome and no error code. That is what `Fallback` means: the operator opted out
   of the plugin owning the outcome. `Reject` (the default) is the fail-closed setting. Weighted
   selection landing on the denied slot itself still returns `RefDenied`, so a Fallback deployment
@@ -110,11 +110,11 @@ the residual below rather than re-reporting it.
   dispatch path separately — so this was left as-is rather than widening the matcher. If
   `find_backend_by_name` is ever widened to non-Service targets (see the trigger below), the
   denial check must move ahead of the kind filter in the same change.
-- **Validation runs before the jump-lock check.** If an earlier plugin already locked a jump, DIU
-  still evaluates `onInvalid` and can reject a request whose jump it would never have owned. This
-  ordering is pre-existing (it already applied to a not-found target) and is shared with Canary;
-  the fix widens which targets reach it. Reordering `onInvalid` behind `SetJumpOutcome` would make
-  a denied reference silently ignorable and is not accepted.
+- **Eligibility precedes validation under gw-plugin-06.** The earlier rule requiring
+  validation before the lock check is superseded by [upstream priority](upstream-selection-priority.md).
+  A skipped plugin does not resolve or publish any target. Eligible DIU and Canary
+  entries still validate authorization before publication. A higher priority
+  never bypasses the configured `onInvalid` policy.
 
 ## Fix Suggestions Not Accepted
 
@@ -129,7 +129,6 @@ the residual below rather than re-reporting it.
 - Let the plugin publish the jump and rely on the selector to reject it — the plugin's
   `onInvalid` policy (403 vs. fallback) and its Dye outcome are then bypassed, and the operator
   sees a 500 instead of the configured response.
-- Reorder the plugin's `onInvalid` evaluation behind the jump-lock check — makes a denied reference silently ignorable whenever another plugin published first.
 - Filter denied refs out of the compiled backend list at route-compile time — invalid and denied
   slots deliberately retain their declared traffic share; see
   [weighted-invalid-backendrefs-retain-traffic-share.md](weighted-invalid-backendrefs-retain-traffic-share.md).

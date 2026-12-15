@@ -1855,12 +1855,16 @@ fn direct_endpoint_finish_static_peer_captures_when_service_key_set() {
     let mut schema = jump_backend_ref("svc");
     schema.namespace = Some("de-cap".to_owned());
     ctx.route_unit = Some(jump_route_unit(vec![schema]));
-    ctx.jump = Some(Box::new(crate::UpstreamJumpTarget::Direct(DirectEndpointPreset {
-        addr: "10.0.0.1:8080".parse().unwrap(),
-        tls_policy: crate::backends::BackendTlsPolicyLookup::Absent,
-        backend_ref_idx: 0,
-        app_protocol: None,
-    })));
+    ctx.try_set_jump(
+        crate::UpstreamJumpTarget::Direct(DirectEndpointPreset {
+            addr: "10.0.0.1:8080".parse().unwrap(),
+            tls_policy: crate::backends::BackendTlsPolicyLookup::Absent,
+            backend_ref_idx: 0,
+            app_protocol: None,
+        }),
+        0,
+        None,
+    );
     super::begin_upstream_attempt(&mut ctx);
     let captured = captured_policy(&ctx);
     assert_eq!(
@@ -2186,12 +2190,16 @@ fn direct_endpoint_app_protocol_is_pinned_across_retry_peer_builds() {
         let mut ctx = EdgionHttpContext::new();
         ctx.route_unit = Some(jump_route_unit(vec![jump_backend_ref("direct-app-protocol-pinned")]));
         let published = app_protocol.and_then(crate::backends::peer_builder::parse_backend_app_protocol);
-        ctx.jump = Some(Box::new(crate::UpstreamJumpTarget::Direct(DirectEndpointPreset {
-            addr: "10.0.0.1:8080".parse().unwrap(),
-            tls_policy: crate::backends::BackendTlsPolicyLookup::Absent,
-            backend_ref_idx: 0,
-            app_protocol: published,
-        })));
+        ctx.try_set_jump(
+            crate::UpstreamJumpTarget::Direct(DirectEndpointPreset {
+                addr: "10.0.0.1:8080".parse().unwrap(),
+                tls_policy: crate::backends::BackendTlsPolicyLookup::Absent,
+                backend_ref_idx: 0,
+                app_protocol: published,
+            }),
+            0,
+            None,
+        );
 
         for expected_attempt in 1..=2 {
             let peer = super::try_direct_endpoint_peer(&proxy, &mut ctx).unwrap();
@@ -2215,7 +2223,7 @@ fn direct_endpoint_app_protocol_is_pinned_across_retry_peer_builds() {
             ctx.request_info.discover_protocol,
             expects_websocket.then_some("websocket")
         );
-        let retained = match ctx.jump.as_deref().unwrap() {
+        let retained = match ctx.jump_target().unwrap() {
             crate::UpstreamJumpTarget::Direct(preset) => preset.app_protocol,
             _ => unreachable!("test installs a direct endpoint preset"),
         };

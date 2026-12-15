@@ -13,6 +13,10 @@ use super::upstream_fallback::{default_upstream_fallback, default_upstream_rejec
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectEndpointConfig {
+    /// A strictly higher priority can replace an earlier upstream selection.
+    #[serde(default)]
+    pub upstream_priority: u16,
+
     /// Source to extract the target endpoint value from.
     ///
     /// Typical sources:
@@ -47,7 +51,7 @@ pub struct DirectEndpointConfig {
 
     /// Behavior when the endpoint value is missing from the request.
     ///
-    /// - `fallback` (default): proceed with normal LB selection (no direct routing)
+    /// - `fallback` (default): keep any earlier upstream selection
     /// - `reject`: return 400 Bad Request
     #[serde(default = "default_upstream_fallback")]
     pub on_missing: UpstreamFallback,
@@ -56,7 +60,7 @@ pub struct DirectEndpointConfig {
     /// (not found in any backend_ref's endpoints).
     ///
     /// - `reject` (default): return 403 Forbidden
-    /// - `fallback`: ignore and proceed with normal LB
+    /// - `fallback`: keep any earlier upstream selection
     #[serde(default = "default_upstream_reject")]
     pub on_invalid: UpstreamFallback,
 
@@ -96,6 +100,7 @@ fn default_group() -> usize {
 impl Default for DirectEndpointConfig {
     fn default() -> Self {
         Self {
+            upstream_priority: 0,
             from: KeyGet::Header {
                 name: "X-Target-Endpoint".to_string(),
             },

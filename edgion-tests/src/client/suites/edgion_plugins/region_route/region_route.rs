@@ -878,7 +878,7 @@ impl RegionRouteTestSuite {
     fn myregion_local_pass_sets_dye_header() -> TestCase {
         TestCase::new(
             "myregion_local_pass_sets_dye_header",
-            "Local-region pass-through: dye X-Region carries 'virginia'",
+            "Local-region pass-through retains the earlier Canary selection and its independent dye",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
@@ -897,12 +897,14 @@ impl RegionRouteTestSuite {
                                 return TestResult::failed(start.elapsed(), format!("Expected 200, got {}", status));
                             }
                             let body = resp.text().await.unwrap_or_default();
-                            if body.contains("x-region: virginia") {
+                            if body.lines().any(|line| line.trim() == "x-region: virginia")
+                                && body.lines().any(|line| line.trim() == "x-regional-canary: stable")
+                            {
                                 TestResult::passed(start.elapsed())
                             } else {
                                 TestResult::failed(
                                     start.elapsed(),
-                                    format!("x-region: virginia not found in echo body: {}", body),
+                                    "Expected regional pass-through and Canary request dye".to_owned(),
                                 )
                             }
                         }

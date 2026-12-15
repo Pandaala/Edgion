@@ -37,7 +37,7 @@ union of intentional producers in the listed paths after applying configuration.
 | DynamicInternalUpstream | Request; `dynamic_internal_upstream/plugin.rs::run_request` | Success, `onMissing`, `onInvalid`; `onNoMatch` only in rules mode. |
 | DynamicExternalUpstream | Request; `dynamic_external_upstream/plugin.rs::run_request` | Success with a nonempty domain map, `onMissing`, `onNoMatch`. |
 | DirectEndpoint | Request; `direct_endpoint/plugin.rs::run_request` | Success, `onMissing`, `onInvalid`. |
-| RegionRoute | Request; `region_route/plugin.rs::compute_effective_regions`, `route_to` | Success needs routing rules and a region source; Fallback needs an overlay reference and a non-inert base configuration. Never Reject. |
+| RegionRoute | Request; `region_route/plugin.rs::compute_effective_regions`, `route_to` | Nonempty rules allow Success. Unavailable region configuration records Fallback with `failOpen=true` or Reject with `failOpen=false`. |
 | RateLimitRedis | Request; `rate_limit_redis/plugin.rs::apply_redis_failure_policy` | `onRedisFailure: Allow` selects FailOpen; Deny selects FailClose. A normal quota rejection is not a dependency failure. |
 | ExtProc | Request entry owns request headers/body and attached response-header processing; `ext_proc/plugin.rs::fail_mode` | `failureModeAllow` selects FailOpen or FailClose. Request-stream failures use the entry plan before response-header commit. |
 | Wasm | Request entry and attached upstream response headers; `wasm/plugin.rs::fail_mode` | `failOpen` selects FailOpen or FailClose. Response-body observation produces no dye. |
@@ -53,8 +53,12 @@ stage accepts header dye, even though Wasm itself supports body observation.
 ## Rendering lifetime and immutable plans
 
 `CompiledDyePlan` compiles templates and conditions once; the runtime installs the
-entry plan before executing the plugin. `PingoraSessionAdapter::record_outcome`
-is the single renderer. Request Success writes the upstream request header.
+entry plan before executing the plugin. `PingoraSessionAdapter::render_dye`
+serves `record_outcome` and `record_upstream_success`. The latter stages both
+directions with the [current upstream selection](upstream-selection-arbitration.md).
+Only the final choice commits before cache binding. Earlier local replies omit
+its provisional effects. Local RegionRoute success and failure dye keep normal
+timing. Request Success writes the upstream request header.
 Response Success uses Set; other outcomes use Append. Before response headers
 exist these operations are queued through the canonical response-header operation
 queue. Response-header callbacks use a bound mutable header directly. Existing

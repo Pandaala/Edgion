@@ -265,15 +265,94 @@ impl CanaryTestSuite {
         )
     }
 
-    /// Pending-op semantic pin: a response dye queued by a successful Canary
-    /// selection must survive onto the local 403 reply produced by a LATER
-    /// request-stage plugin (FaultInjection abort), since that reply is
-    /// produced via the standard ErrResponse termination path which drains
-    /// the pending response-header-op queue.
-    fn response_dye_survives_local_error_reply() -> TestCase {
+    fn upstream_priority_replaces_target_and_skips_ties() -> TestCase {
         TestCase::new(
-            "response_dye_survives_local_error_reply",
-            "Queued response dye X-Served-By appears on a later plugin's local 403 reply (FaultInjection abort)",
+            "upstream_priority_replaces_target_and_skips_ties",
+            "Canary replaces external selection and an equal-priority DirectEndpoint skips its missing-key rejection",
+            |ctx: TestContext| {
+                Box::pin(async move {
+                    let start = Instant::now();
+                    let fail = |reason: &str| TestResult::failed(start.elapsed(), reason.to_owned());
+                    let trace_id = format!("canary-priority-{}", uuid::Uuid::new_v4());
+                    let Ok(response) = ctx
+                        .http_client
+                        .get(format!("{}/echo", ctx.http_url()))
+                        .header("host", CANARY_HOST)
+                        .header("X-External-Key", "first")
+                        .header("X-Earlier-Upstream", "spoofed")
+                        .header("X-Skipped-Endpoint", "spoofed")
+                        .header(
+                            "traceparent",
+                            crate::access_log_client::traceparent_for_marker(&trace_id),
+                        )
+                        .header("access_log", "test_store")
+                        .send()
+                        .await
+                    else {
+                        return fail("Priority probe failed");
+                    };
+                    if response.status() != 200
+                        || response
+                            .headers()
+                            .get("x-canary-selected")
+                            .and_then(|v| v.to_str().ok())
+                            != Some("stable")
+                        || response.headers().contains_key("x-earlier-upstream")
+                    {
+                        return fail("Expected HTTP 200 with only the final selection's response dye");
+                    }
+                    let Ok(body) = response.text().await else {
+                        return fail("Priority echo body read failed");
+                    };
+                    let host_line = format!("host: {CANARY_HOST}");
+                    if extract_server_port(&body) != Some(30001)
+                        || !body.lines().any(|line| line.trim() == "x-canary-active: stable")
+                        || !body.lines().any(|line| line.trim() == host_line)
+                        || body.contains("earlier.example.com")
+                        || body.contains("x-earlier-upstream:")
+                        || body.contains("x-skipped-endpoint:")
+                    {
+                        return fail(
+                            "Expected stable backend, original Host and only the final selection's request dye",
+                        );
+                    }
+                    let Ok(entry) = ctx
+                        .access_log_client()
+                        .get_access_log_with_retry(&trace_id, 10, 200)
+                        .await
+                    else {
+                        return fail("Priority probe access log unavailable");
+                    };
+                    let logged = |plugin: &str, message: &str| {
+                        entry.data["stage_logs"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|stage| stage["edgion_plugins"].as_array())
+                            .flatten()
+                            .filter(|group| group["name"] == "canary-switch")
+                            .filter_map(|group| group["logs"].as_array())
+                            .flatten()
+                            .filter(|item| item["name"] == plugin)
+                            .filter_map(|item| item["log"].as_array())
+                            .flatten()
+                            .any(|line| line == message)
+                    };
+                    if !logged("Canary", "upstream override priority=10 previous=0")
+                        || !logged("DirectEndpoint", "Skip upstream priority=10 current=10")
+                    {
+                        return fail("Missing upstream override or skip evidence in the access log");
+                    }
+                    TestResult::passed(start.elapsed())
+                })
+            },
+        )
+    }
+
+    fn selection_dye_discarded_on_local_error_reply() -> TestCase {
+        TestCase::new(
+            "selection_dye_discarded_on_local_error_reply",
+            "FaultInjection aborts before the pending upstream selection can publish X-Served-By",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
@@ -293,11 +372,17 @@ impl CanaryTestSuite {
                                     format!("Expected 403 (FaultInjection abort), got {}", status),
                                 );
                             }
-                            match response.headers().get("X-Served-By").and_then(|v| v.to_str().ok()) {
-                                Some("edge-1") => TestResult::passed(start.elapsed()),
-                                other => TestResult::failed(
+                            if response.headers().contains_key("X-Served-By") {
+                                return TestResult::failed(
                                     start.elapsed(),
-                                    format!("Expected X-Served-By: edge-1 on the 403 local reply, got {:?}", other),
+                                    "Selection dye leaked on local reply".to_owned(),
+                                );
+                            }
+                            match response.text().await {
+                                Ok(body) if body == "fault abort" => TestResult::passed(start.elapsed()),
+                                _ => TestResult::failed(
+                                    start.elapsed(),
+                                    "Expected the configured fault abort".to_owned(),
                                 ),
                             }
                         }
@@ -651,7 +736,8 @@ impl TestSuite for CanaryTestSuite {
             Self::invalid_profile_falls_back_to_route_backend(),
             Self::dye_header_carries_active_profile(),
             Self::spoofed_dye_header_stripped_on_fallback(),
-            Self::response_dye_survives_local_error_reply(),
+            Self::upstream_priority_replaces_target_and_skips_ties(),
+            Self::selection_dye_discarded_on_local_error_reply(),
             Self::rate_limit_redis_self_reject_dye_fail_close(),
             Self::rate_limit_redis_fail_open_dye_header(),
             Self::shared_dye_name_appends_in_execution_order(),

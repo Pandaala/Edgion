@@ -1479,6 +1479,7 @@ fn canary_config_for_dye_test() -> edgion_resources::resources::edgion_plugins::
     };
     use std::collections::HashMap;
     CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "stable".to_string(),
         profiles: HashMap::from([(
@@ -1851,6 +1852,7 @@ fn canary_plugin_construction() {
     );
 
     let config = CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "base".to_string(),
         profiles,

@@ -110,6 +110,7 @@ fn ctx_with_backend_refs(backend_refs: Vec<HTTPBackendRef>) -> EdgionHttpContext
 /// backend_ref name.
 fn direct_mode_config() -> DynamicInternalUpstreamConfig {
     DynamicInternalUpstreamConfig {
+        upstream_priority: 0,
         from: KeyGet::Header {
             name: "X-Backend-Target".to_string(),
         },
@@ -162,7 +163,7 @@ async fn regex_capture_selects_namespaced_rule_and_records_namespaced_success() 
     session.expect_key_get().return_const(Some("tier=premium".to_string()));
     session
         .expect_set_upstream_jump()
-        .withf(|target| {
+        .withf(|target, _, _| {
             matches!(
                 target,
                 UpstreamJumpTarget::Internal(jump)
@@ -173,8 +174,8 @@ async fn regex_capture_selects_namespaced_rule_and_records_namespaced_success() 
         .times(1)
         .return_const(SetJumpOutcome::Set);
     session
-        .expect_record_outcome()
-        .withf(|outcome, value| *outcome == DyeOutcome::Success && value == "shared-services/premium-api")
+        .expect_record_upstream_success()
+        .withf(|value| value == "shared-services/premium-api")
         .times(1)
         .return_const(());
 
@@ -201,7 +202,7 @@ async fn diu_records_success_outcome_with_resolved_name() {
     session.expect_key_get().return_const(Some("app-v1".to_string()));
     session
         .expect_set_upstream_jump()
-        .withf(|target| {
+        .withf(|target, _, _| {
             matches!(
                 target,
                 UpstreamJumpTarget::Internal(jump)
@@ -211,8 +212,8 @@ async fn diu_records_success_outcome_with_resolved_name() {
         .times(1)
         .return_const(SetJumpOutcome::Set);
     session
-        .expect_record_outcome()
-        .withf(|o, v| *o == DyeOutcome::Success && v == "app-v1")
+        .expect_record_upstream_success()
+        .withf(|v| v == "app-v1")
         .times(1)
         .return_const(());
 
@@ -246,7 +247,7 @@ async fn rejected_jump_records_only_locked_log_and_no_success_dye() {
     session.expect_key_get().return_const(Some("premium".to_string()));
     session
         .expect_set_upstream_jump()
-        .withf(|target| {
+        .withf(|target, _, _| {
             matches!(
                 target,
                 UpstreamJumpTarget::Internal(jump)
@@ -267,6 +268,41 @@ async fn rejected_jump_records_only_locked_log_and_no_success_dye() {
         serde_json::to_value(&log).unwrap()["log"],
         serde_json::json!(["jump locked, rejected"])
     );
+}
+
+#[tokio::test]
+async fn only_higher_priority_runs_missing_key_policy_after_selection() {
+    for priority in [9, 10, 11] {
+        let plugin = DynamicInternalUpstream::create(&DynamicInternalUpstreamConfig {
+            upstream_priority: priority,
+            on_missing: UpstreamFallback::Reject,
+            ..direct_mode_config()
+        });
+        let mut ctx = EdgionHttpContext::new();
+        let target = UpstreamJumpTarget::Internal(InternalJumpPreset {
+            backend_ref_name: "selected".into(),
+            backend_ref_namespace: None,
+        });
+        ctx.try_set_jump(target, 10, None);
+        let mut session = MockPluginSession::new();
+        session.expect_ctx().return_const(ctx);
+        if priority > 10 {
+            session.expect_key_get().times(1).return_const(None::<String>);
+            session
+                .expect_record_outcome()
+                .withf(|o, v| *o == DyeOutcome::Reject && v == "on-missing")
+                .times(1)
+                .return_const(());
+        }
+        let mut log = PluginLog::new("DynamicInternalUpstream");
+        let result = plugin.run_request(&mut session, &mut log).await;
+        if priority > 10 {
+            assert!(matches!(result, PluginRunningResult::ErrResponse { status: 400, .. }));
+        } else {
+            assert_eq!(result, PluginRunningResult::GoodNext);
+            assert!(log.contains("Skip upstream priority"));
+        }
+    }
 }
 
 /// Missing routing key with `on_missing: Reject` must record `Reject` with
@@ -421,7 +457,7 @@ async fn diu_selects_explicit_weight_zero_backend() {
     session.expect_key_get().return_const(Some("app-debug".to_string()));
     session
         .expect_set_upstream_jump()
-        .withf(|target| {
+        .withf(|target, _, _| {
             matches!(
                 target,
                 UpstreamJumpTarget::Internal(jump) if jump.backend_ref_name == "app-debug"
@@ -430,8 +466,8 @@ async fn diu_selects_explicit_weight_zero_backend() {
         .times(1)
         .return_const(SetJumpOutcome::Set);
     session
-        .expect_record_outcome()
-        .withf(|o, v| *o == DyeOutcome::Success && v == "app-debug")
+        .expect_record_upstream_success()
+        .withf(|v| v == "app-debug")
         .times(1)
         .return_const(());
 

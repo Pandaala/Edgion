@@ -13,7 +13,10 @@ use crate::observe::metrics::record_region_route_config_event;
 use crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store;
 use crate::plugins::runtime::log::{la, sensitive, sensitive_u64};
 use crate::plugins::runtime::session_adapter::key_value;
-use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, PluginSessionHeaderExt, RequestFilter};
+use crate::plugins::runtime::{
+    publish_upstream_jump, skip_upstream_selection, DyeOutcome, PluginLog, PluginSession, PluginSessionHeaderExt,
+    RequestFilter,
+};
 use crate::{ExternalJumpPreset, SetJumpOutcome, UpstreamJumpTarget};
 use edgion_resources::filters::PluginRunningResult;
 use edgion_resources::resources::edgion_config_data::{ConfigEntry, EdgionConfigData};
@@ -252,6 +255,11 @@ impl RegionRoute {
             return PluginRunningResult::GoodNext;
         }
 
+        let priority = self.base.upstream_priority;
+        if skip_upstream_selection(session, log, priority) {
+            return PluginRunningResult::GoodNext;
+        }
+
         let Ok((host, port)) = region.parse_endpoint() else {
             log.push_err("region_endpoint_invalid");
             return PluginRunningResult::GoodNext;
@@ -271,17 +279,23 @@ impl RegionRoute {
             ],
         );
 
-        match session.set_upstream_jump(UpstreamJumpTarget::External(ExternalJumpPreset {
-            domain: host.to_string(),
-            port,
-            use_tls: region.tls,
-            sni,
-            // Cross-region hop: the peer gateway handles its own path normalization.
-            preserve_raw_path: true,
-            upstream_read_timeout_override: None,
-        })) {
+        match publish_upstream_jump(
+            session,
+            log,
+            UpstreamJumpTarget::External(ExternalJumpPreset {
+                domain: host.to_string(),
+                port,
+                use_tls: region.tls,
+                sni,
+                // Cross-region hop: the peer gateway handles its own path normalization.
+                preserve_raw_path: true,
+                upstream_read_timeout_override: None,
+            }),
+            priority,
+            None,
+        ) {
             SetJumpOutcome::Set => {
-                session.record_outcome(DyeOutcome::Success, &region.name);
+                session.record_upstream_success(&region.name);
             }
             SetJumpOutcome::Rejected => {
                 log.push_err("jump_rejected");

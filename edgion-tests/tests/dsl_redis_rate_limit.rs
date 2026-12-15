@@ -260,7 +260,15 @@ impl PluginSession for ResultSession {
     fn key_set(&mut self, _key: &KeySet, _value: Option<String>) -> PluginSessionResult<()> {
         panic!("unexpected session operation")
     }
-    fn set_upstream_jump(&mut self, _target: UpstreamJumpTarget) -> SetJumpOutcome {
+    fn record_upstream_success(&mut self, _value: &str) {
+        panic!("unexpected session operation")
+    }
+    fn set_upstream_jump(
+        &mut self,
+        _target: UpstreamJumpTarget,
+        _priority: u16,
+        _override_host: Option<String>,
+    ) -> SetJumpOutcome {
         panic!("unexpected session operation")
     }
     fn set_mirror_state(&mut self, _state: MirrorState) -> bool {

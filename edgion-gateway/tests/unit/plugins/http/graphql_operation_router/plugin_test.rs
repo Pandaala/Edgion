@@ -70,11 +70,11 @@ fn strict_jump_cannot_be_silently_replaced_and_ordinary_jumps_keep_existing_beha
     };
     let mut ctx = EdgionHttpContext::default();
     assert_eq!(ctx.try_set_strict_jump(jump()), SetJumpOutcome::Set);
-    assert_eq!(ctx.try_set_jump(jump()), SetJumpOutcome::Rejected);
+    assert_eq!(ctx.try_set_jump(jump(), u16::MAX, None), SetJumpOutcome::Rejected);
     assert!(ctx.has_strict_jump_conflict());
     let mut ctx = EdgionHttpContext::default();
-    assert_eq!(ctx.try_set_jump(jump()), SetJumpOutcome::Set);
-    assert_eq!(ctx.try_set_jump(jump()), SetJumpOutcome::Rejected);
+    assert_eq!(ctx.try_set_jump(jump(), 0, None), SetJumpOutcome::Set);
+    assert_eq!(ctx.try_set_jump(jump(), 0, None), SetJumpOutcome::Rejected);
     assert!(!ctx.has_strict_jump_conflict());
     assert_eq!(ctx.try_set_strict_jump(jump()), SetJumpOutcome::Rejected);
 }

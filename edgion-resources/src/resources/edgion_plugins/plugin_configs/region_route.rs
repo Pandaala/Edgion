@@ -18,6 +18,10 @@ use crate::resources::edgion_config_data::RegionTableValidation;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RegionRouteConfig {
+    /// Priority for remote forwarding only. Local handling never claims the upstream.
+    #[serde(default = "default_upstream_priority")]
+    pub upstream_priority: u16,
+
     /// Shared key extraction for RouteByKeyConfMatch and RouteByHashRange.
     #[serde(default)]
     pub key_get: Vec<KeyGet>,
@@ -160,6 +164,10 @@ pub enum RouteRule {
 
 // ── Default helpers ──────────────────────────────────────────────────────────
 
+fn default_upstream_priority() -> u16 {
+    100
+}
+
 fn default_true() -> bool {
     true
 }
@@ -277,6 +285,7 @@ impl RegionRouteConfig {
 impl Default for RegionRouteConfig {
     fn default() -> Self {
         Self {
+            upstream_priority: default_upstream_priority(),
             key_get: Vec::new(),
             hash_key_get: None,
             hash_calc: None,

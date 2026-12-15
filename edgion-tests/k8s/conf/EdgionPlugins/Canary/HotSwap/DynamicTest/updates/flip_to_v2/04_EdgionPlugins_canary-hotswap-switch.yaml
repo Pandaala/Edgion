@@ -25,3 +25,18 @@ spec:
           name: canary-hotswap-selector
           namespace: edgion-default
         onInvalid: reject
+    - type: DirectEndpoint
+      conditions:
+        run:
+          allOf:
+            - type: keyExist
+              key: {type: header, name: X-Probe-Priority}
+      dye:
+        response:
+          - name: X-Endpoint-Missing
+            "on": [reject]
+            value: missing
+      config:
+        upstreamPriority: 1
+        from: {type: header, name: X-Endpoint}
+        onMissing: reject

@@ -9,7 +9,9 @@ use crate::backends::{
 };
 use crate::plugins::runtime::log::{la, sensitive};
 use crate::plugins::runtime::session_adapter::key_value;
-use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, RequestFilter};
+use crate::plugins::runtime::{
+    publish_upstream_jump, skip_upstream_selection, DyeOutcome, PluginLog, PluginSession, RequestFilter,
+};
 use crate::routes::http::match_unit::CompiledBackend;
 use crate::{DirectEndpointPreset, SetJumpOutcome, UpstreamJumpTarget};
 use edgion_resources::filters::PluginRunningResult;
@@ -115,6 +117,11 @@ impl RequestFilter for DirectEndpoint {
             return PluginRunningResult::GoodNext;
         }
 
+        let priority = self.config.upstream_priority;
+        if skip_upstream_selection(session, log, priority) {
+            return PluginRunningResult::GoodNext;
+        }
+
         // 1. Extract raw endpoint value via KeyGet
         let raw_value = match key_value(session, &self.config.from) {
             Some(v) if !v.is_empty() => v,
@@ -149,12 +156,12 @@ impl RequestFilter for DirectEndpoint {
         match self.resolve(&raw_value, backends, ctx.allow_loopback_upstream) {
             Ok(info) => {
                 let addr = info.addr;
-                match session.set_upstream_jump(UpstreamJumpTarget::Direct(info)) {
+                match publish_upstream_jump(session, log, UpstreamJumpTarget::Direct(info), priority, None) {
                     SetJumpOutcome::Set => {
                         let mut buffer = [0u8; 64];
                         let addr_str = format_endpoint(addr, &mut buffer);
                         log.push_fmt("endpoint {}", la![sensitive(addr_str)]);
-                        session.record_outcome(DyeOutcome::Success, addr_str);
+                        session.record_upstream_success(addr_str);
                     }
                     SetJumpOutcome::Rejected => {
                         log.push("jump locked, rejected");

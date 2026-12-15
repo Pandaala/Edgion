@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 
-use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, RequestFilter};
+use crate::plugins::runtime::{
+    publish_upstream_jump, skip_upstream_selection, DyeOutcome, PluginLog, PluginSession, RequestFilter,
+};
 use crate::routes::http::routes_mgr::RouteRules;
 use crate::{InternalJumpPreset, SetJumpOutcome, UpstreamJumpTarget};
 use bytes::Bytes;
@@ -30,6 +32,11 @@ impl RequestFilter for DynamicInternalUpstream {
         // 0. Only supported for HTTP routes, skip for gRPC routes
         if session.ctx().is_grpc_route_matched {
             log.push("skip grpc");
+            return PluginRunningResult::GoodNext;
+        }
+
+        let priority = self.config.upstream_priority;
+        if skip_upstream_selection(session, log, priority) {
             return PluginRunningResult::GoodNext;
         }
 
@@ -160,14 +167,14 @@ impl RequestFilter for DynamicInternalUpstream {
             backend_ref_name: target_name.to_owned(),
             backend_ref_namespace: target_namespace.map(str::to_owned),
         };
-        match session.set_upstream_jump(UpstreamJumpTarget::Internal(info)) {
+        match publish_upstream_jump(session, log, UpstreamJumpTarget::Internal(info), priority, None) {
             SetJumpOutcome::Set => {
                 match target_namespace {
                     Some(namespace) => {
                         let resolved = format!("{}/{}", namespace, target_name);
-                        session.record_outcome(DyeOutcome::Success, &resolved);
+                        session.record_upstream_success(&resolved);
                     }
-                    None => session.record_outcome(DyeOutcome::Success, target_name),
+                    None => session.record_upstream_success(target_name),
                 }
                 log.push("upstream selected");
             }

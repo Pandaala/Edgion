@@ -17,6 +17,7 @@ use super::traits::session::{empty_response_header_map, RequestBodyInspectionCap
 use super::traits::{DyeOutcome, PluginSession, PluginSessionError, PluginSessionResult, WafSessionCapability};
 #[cfg(test)]
 use crate::ai::AiAttemptPlan;
+use crate::ctx::UpstreamDye;
 use crate::link_sys::template::evaluate_template;
 use crate::request_body::budget::{CaptureLease, MemoryBuffer};
 use crate::request_body::{BodyOperationError, BodyScanResult};
@@ -510,7 +511,7 @@ impl<'a> PingoraSessionAdapter<'a> {
             .req_header_mut()
             .append_header(name.to_string(), value)
             .map_err(|e| Box::new(e) as PluginSessionError)?;
-        self.ctx.remove_deferred_credential_mutation(name);
+        self.note_request_header_edit(name);
         Ok(())
     }
 
@@ -867,6 +868,147 @@ impl<'a> PingoraSessionAdapter<'a> {
             None if outcome == DyeOutcome::Success => sanitize_field_value(raw),
             None => Cow::Owned(format!("{}:{}:{}", prefix, outcome.as_str(), sanitize_field_value(raw))),
         }
+    }
+
+    /// Evaluate under the producing entry's conditions and template scope. Only
+    /// success tied to a replaceable upstream waits for the end of selection.
+    fn render_dye(&mut self, outcome: DyeOutcome, value: &str, for_jump: bool) {
+        let Some(plan) = self.ctx.current_dye_plan() else {
+            return;
+        };
+        for (response, rules) in [(false, &plan.request), (true, &plan.response)] {
+            for rule in rules {
+                if !rule.matches_outcome(outcome)
+                    || rule
+                        .conditions
+                        .as_ref()
+                        .is_some_and(|c| c.evaluate_dye(self) == EvaluationResult::Skip)
+                {
+                    continue;
+                }
+                let v = self.dye_rule_value(rule, plan.type_prefix, outcome, value);
+                if for_jump {
+                    if let (Some(choice), Ok(header)) = (self.ctx.jump.as_mut(), http::HeaderValue::from_str(&v)) {
+                        choice.dye.push(if response {
+                            UpstreamDye::Response(rule.name.clone(), header)
+                        } else {
+                            UpstreamDye::Request(rule.name.clone(), header)
+                        });
+                    }
+                } else if !response {
+                    let _ = self.set_request_header(&rule.name, &v);
+                } else if outcome == DyeOutcome::Success {
+                    // Response callbacks write directly to a bound header.
+                    let _ = self.set_response_header(&rule.name, &v);
+                } else {
+                    let _ = self.append_response_header(&rule.name, &v);
+                }
+            }
+        }
+    }
+
+    /// Apply once before cache binding. A local reply before this point never
+    /// exposes a provisional selection. Retries retain the committed request.
+    pub(crate) fn commit_upstream_selection(&mut self) -> pingora_core::Result<()> {
+        // These dispatchers do not consume the HTTP jump.
+        if self.ctx.is_grpc_route_matched || self.ctx.has_ai_attempt_plan() {
+            return Ok(());
+        }
+        let Some(choice) = self.ctx.jump.as_mut() else {
+            return Ok(());
+        };
+        if let Some(plan) = &self.ctx.grpc_transcoding {
+            if choice.dye.iter().any(|write| {
+                matches!(write, UpstreamDye::Request(name, _)
+                if crate::plugins::http::grpc_json_transcoder::transport::protected(name))
+            }) {
+                plan.reject_mutation();
+                return Err(crate::plugins::http::grpc_json_transcoder::failure());
+            }
+        }
+        let host = choice.override_host.take();
+        let position = choice.response_position;
+        let dye = std::mem::take(&mut choice.dye);
+        if let Some(host) = host {
+            self.set_upstream_host(&host).map_err(|_| {
+                pingora_core::Error::explain(
+                    pingora_core::ErrorType::HTTPStatus(500),
+                    "upstream Host override failed",
+                )
+            })?;
+        }
+        if dye.is_empty() {
+            return Ok(());
+        }
+        let previous_len = self.ctx.pending_response_header_ops().len();
+        for op in dye {
+            match op {
+                UpstreamDye::Request(name, value) => {
+                    let _ = self.set_request_header_value(&name, value);
+                }
+                UpstreamDye::Response(name, value) => {
+                    self.ctx
+                        .queue_pending_response_header_op(PendingHeaderOp::Set { name, value });
+                }
+            }
+        }
+        self.ctx.order_selection_dye(position, previous_len);
+        Ok(())
+    }
+
+    fn set_host_value(&mut self, host_value: http::HeaderValue) -> PluginSessionResult<()> {
+        let was_dirty = self.ctx.request_query.projection_is_dirty();
+        self.ctx.request_query.check_next_revision()?;
+        let authority = host_value
+            .to_str()
+            .map_err(|e| Box::new(e) as PluginSessionError)?
+            .parse::<http::uri::Authority>()
+            .map_err(|e| Box::new(e) as PluginSessionError)?;
+        let updated_uri = if self.inner.req_header().uri.authority().is_some() {
+            let mut parts = self.inner.req_header().uri.clone().into_parts();
+            parts.authority = Some(authority);
+            Some(Uri::from_parts(parts).map_err(|e| Box::new(e) as PluginSessionError)?)
+        } else {
+            None
+        };
+        self.inner
+            .req_header_mut()
+            .insert_header("Host", host_value)
+            .map_err(|e| Box::new(e) as PluginSessionError)?;
+        self.note_request_header_edit("Host");
+        if let Some(uri) = updated_uri {
+            self.inner.req_header_mut().set_uri(uri);
+        }
+        self.ctx.request_query.invalidate_projection()?;
+        if !was_dirty {
+            self.ctx.request_query.mark_synced();
+        }
+        Ok(())
+    }
+
+    /// Keep absolute-form requests coherent across successive Host rewrites,
+    /// including edits after a previous write canceled the pending override.
+    fn sync_selected_authority(&self, name: &str) -> bool {
+        self.ctx.jump.is_some()
+            && name.eq_ignore_ascii_case("Host")
+            && self.inner.req_header().uri.authority().is_some()
+    }
+
+    /// Preserve explicit edits later in plugin order, even a same-value write.
+    fn cancel_upstream_header(&mut self, name: &str) {
+        if let Some(choice) = self.ctx.jump.as_mut() {
+            if name.eq_ignore_ascii_case("Host") {
+                choice.override_host = None;
+            }
+            choice
+                .dye
+                .retain(|write| !matches!(write, UpstreamDye::Request(field, _) if field.eq_ignore_ascii_case(name)));
+        }
+    }
+
+    fn note_request_header_edit(&mut self, name: &str) {
+        self.cancel_upstream_header(name);
+        self.ctx.remove_deferred_credential_mutation(name);
     }
 
     /// Send a gRPC error response with user-specified grpc-status and grpc-message using
@@ -1471,6 +1613,9 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
     }
 
     fn set_request_header(&mut self, name: &str, value: &str) -> PluginSessionResult<()> {
+        if self.sync_selected_authority(name) {
+            return self.set_upstream_host(value);
+        }
         if let Some(plan) = &self.ctx.grpc_transcoding {
             if crate::plugins::http::grpc_json_transcoder::transport::protected(name) {
                 plan.reject_mutation();
@@ -1481,11 +1626,14 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
             .req_header_mut()
             .insert_header(name.to_string(), value.to_string())
             .map_err(|e| Box::new(e) as PluginSessionError)?;
-        self.ctx.remove_deferred_credential_mutation(name);
+        self.note_request_header_edit(name);
         Ok(())
     }
 
     fn set_request_header_value(&mut self, name: &str, value: http::HeaderValue) -> PluginSessionResult<()> {
+        if self.sync_selected_authority(name) {
+            return self.set_host_value(value);
+        }
         if let Some(plan) = &self.ctx.grpc_transcoding {
             if crate::plugins::http::grpc_json_transcoder::transport::protected(name) {
                 plan.reject_mutation();
@@ -1496,7 +1644,7 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
             .req_header_mut()
             .insert_header(name.to_string(), value)
             .map_err(|e| Box::new(e) as PluginSessionError)?;
-        self.ctx.remove_deferred_credential_mutation(name);
+        self.note_request_header_edit(name);
         Ok(())
     }
 
@@ -1529,7 +1677,7 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
             }
         }
         self.inner.req_header_mut().remove_header(name);
-        self.ctx.remove_deferred_credential_mutation(name);
+        self.note_request_header_edit(name);
         Ok(())
     }
 
@@ -1544,7 +1692,7 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         match plan_removal(&self.inner.req_header().headers, names)? {
             CookieEditPlan::Absent => Ok(CookieEditOutcome::Absent),
             CookieEditPlan::NoChange => {
-                self.ctx.remove_deferred_credential_mutation("cookie");
+                self.note_request_header_edit("cookie");
                 Ok(CookieEditOutcome::NoChange)
             }
             CookieEditPlan::Remove => {
@@ -1576,6 +1724,7 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
                 return Err("sealed RPC header".into());
             }
         }
+        self.cancel_upstream_header(name.as_str());
         self.ctx.upsert_deferred_credential_mutation(name, value, valid_until);
         Ok(())
     }
@@ -1636,31 +1785,7 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
     }
 
     fn set_upstream_host(&mut self, host: &str) -> PluginSessionResult<()> {
-        let was_dirty = self.ctx.request_query.projection_is_dirty();
-        self.ctx.request_query.check_next_revision()?;
-        let host_value = http::HeaderValue::from_str(host).map_err(|e| Box::new(e) as PluginSessionError)?;
-        let authority = host
-            .parse::<http::uri::Authority>()
-            .map_err(|e| Box::new(e) as PluginSessionError)?;
-        let updated_uri = if self.inner.req_header().uri.authority().is_some() {
-            let mut parts = self.inner.req_header().uri.clone().into_parts();
-            parts.authority = Some(authority);
-            Some(Uri::from_parts(parts).map_err(|e| Box::new(e) as PluginSessionError)?)
-        } else {
-            None
-        };
-        self.inner
-            .req_header_mut()
-            .insert_header("Host", host_value)
-            .map_err(|e| Box::new(e) as PluginSessionError)?;
-        if let Some(uri) = updated_uri {
-            self.inner.req_header_mut().set_uri(uri);
-        }
-        self.ctx.request_query.invalidate_projection()?;
-        if !was_dirty {
-            self.ctx.request_query.mark_synced();
-        }
-        Ok(())
+        self.set_host_value(http::HeaderValue::from_str(host)?)
     }
 
     fn set_upstream_method(&mut self, method: &str) -> PluginSessionResult<()> {
@@ -2441,8 +2566,13 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         self.ctx.try_set_strict_jump(target)
     }
 
-    fn set_upstream_jump(&mut self, target: UpstreamJumpTarget) -> SetJumpOutcome {
-        self.ctx.try_set_jump(target)
+    fn set_upstream_jump(
+        &mut self,
+        target: UpstreamJumpTarget,
+        priority: u16,
+        override_host: Option<String>,
+    ) -> SetJumpOutcome {
+        self.ctx.try_set_jump(target, priority, override_host)
     }
 
     fn set_mirror_state(&mut self, state: MirrorState) -> bool {
@@ -2584,47 +2714,11 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
     }
 
     fn record_outcome(&mut self, outcome: DyeOutcome, value: &str) {
-        let Some(plan) = self.ctx.current_dye_plan() else {
-            return;
-        };
-        // Two explicit loops (request then response) rather than a chained
-        // iterator with a `ptr::eq` direction check: same behavior, no
-        // borrow-checker fight between the immutable rule reference and the
-        // `&mut self` header write below.
-        for rule in &plan.request {
-            if !rule.matches_outcome(outcome) {
-                continue;
-            }
-            if let Some(conds) = &rule.conditions {
-                if conds.evaluate_dye(self) == EvaluationResult::Skip {
-                    continue;
-                }
-            }
-            let v = self.dye_rule_value(rule, plan.type_prefix, outcome, value);
-            let _ = self.set_request_header(&rule.name, &v);
-        }
-        for rule in &plan.response {
-            if !rule.matches_outcome(outcome) {
-                continue;
-            }
-            if let Some(conds) = &rule.conditions {
-                if conds.evaluate_dye(self) == EvaluationResult::Skip {
-                    continue;
-                }
-            }
-            let v = self.dye_rule_value(rule, plan.type_prefix, outcome, value);
-            if outcome == DyeOutcome::Success {
-                // Set semantics — dual-mode via the existing adapter logic:
-                // bound response header (response stages) writes directly;
-                // otherwise queued. Going through `set_response_header`
-                // instead of pushing onto `pending_response_header_ops`
-                // directly is load-bearing (D-1 fix): a response-stage
-                // record must land in the bound header, not the queue.
-                let _ = self.set_response_header(&rule.name, &v);
-            } else {
-                let _ = self.append_response_header(&rule.name, &v);
-            }
-        }
+        self.render_dye(outcome, value, false);
+    }
+
+    fn record_upstream_success(&mut self, value: &str) {
+        self.render_dye(DyeOutcome::Success, value, true);
     }
 }
 

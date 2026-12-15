@@ -11,6 +11,25 @@ Dynamic Upstream allows dynamically selecting upstream targets based on request 
 - **DynamicInternalUpstream**: Dynamically selects a specific Service from the current route's existing `backendRefs`, bypassing weighted selection
 - **DynamicExternalUpstream**: Routes traffic to external domains via a domain map whitelist
 
+## Upstream priority
+
+Set `upstreamPriority` inside plugin `config`. Global, Gateway and Route
+plugins run in their configured order and share one choice per request.
+A Route author can override a global choice with a higher number. GraphQL
+operation routing keeps its strict conflict policy.
+
+Canary, DirectEndpoint and both dynamic upstream plugins default to 0.
+RegionRoute defaults to 100 and competes only for remote forwarding.
+An equal or lower priority skips ordinary selection, including key lookup
+and failure policies. The access log records `Skip upstream`. For example,
+after Canary selects a backend, an equal-priority DirectEndpoint cannot
+return 400 for a missing endpoint header.
+
+A higher priority permits another attempt. Success replaces the target
+and logs `upstream override`. Fallback retains the previous choice. Reject
+still terminates the request. Only the final choice publishes [success dye](./dye.md)
+and its external `overrideHost`. A later explicit Host rewrite takes precedence.
+
 ## DynamicInternalUpstream
 
 ### Quick Start
@@ -34,6 +53,7 @@ spec:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
+| `upstreamPriority` | Integer | `0` | Higher priorities win (0–65535). Ties keep the first successful choice. See [selection rules](./dynamic-upstream.md#upstream-priority). |
 | `from` | Object | **Required** | Routing key source (see sub-fields) |
 | `from.type` | String | `header` | Source type: `header` / `query` / `cookie` / `ctx` |
 | `from.name` | String | none | Source name (**Required** for `header` / `query` / `cookie` / `ctx`) |
@@ -181,6 +201,7 @@ spec:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
+| `upstreamPriority` | Integer | `0` | Higher priorities win (0–65535). Ties keep the first successful choice. See [selection rules](./dynamic-upstream.md#upstream-priority). |
 | `from` | Object | **Required** | Value source (see sub-fields) |
 | `extract` | Object | none | Extraction rules with `regex` and `group` (default group `1`) |
 | `domainMap` | Object | **Required** | Domain mapping whitelist (must be non-empty) |
@@ -309,7 +330,7 @@ requestPlugins:
 
 - **DynamicInternalUpstream**: The selected target must exist in the current route's `backendRefs` and must be usable — a cross-namespace reference the Controller denied for lack of a matching `ReferenceGrant` is treated as invalid just like an absent one, and takes `onInvalid`
 - **DynamicExternalUpstream**: Can only route to domains in the `domainMap` whitelist, preventing SSRF
-- In `Fallback` mode, unmatched requests use normal routing logic
+- In `Fallback` mode, unmatched requests keep an existing choice or use normal routing
 - See [Dye Headers](#dye-headers) above for the `dye` behavior shared by both sub-plugins
 
 ---
@@ -318,11 +339,11 @@ requestPlugins:
 
 ### Q1: What is the difference between `onNoMatch` and `onInvalid` for DynamicInternalUpstream?
 
-**A**: `onNoMatch` applies in rules mode when the routing key matches none of the `rules` entries (default `Fallback`, returning normal weighted selection). `onInvalid` applies after a target is resolved but the route cannot use it — its name is not present in the route's `backendRefs`, or it is present as a cross-namespace reference the Controller denied for lack of a matching `ReferenceGrant` (default `Reject` with 403, since either case usually indicates a misconfiguration). In direct mode there are no rules, so a non-existent target name falls through to `onInvalid`.
+**A**: `onNoMatch` applies in rules mode when the routing key matches none of the `rules` entries (default `Fallback`, preserving an earlier choice or using route weights). `onInvalid` applies after a target is resolved but the route cannot use it — its name is not present in the route's `backendRefs`, or it is present as a cross-namespace reference the Controller denied for lack of a matching `ReferenceGrant` (default `Reject` with 403, since either case usually indicates a misconfiguration). In direct mode there are no rules, so a non-existent target name falls through to `onInvalid`.
 
 ### Q2: Why does my DynamicExternalUpstream request go to the normal backend instead of the external domain?
 
-**A**: The default `onMissing` and `onNoMatch` are both `Fallback`, which proceeds with normal backend selection rather than rejecting. If the routing key is missing or matches no `domainMap` entry, the request silently uses the route's `backendRefs`. Set both to `Reject` to fail closed, or configure `dye` to confirm whether a jump occurred.
+**A**: The default `onMissing` and `onNoMatch` are both `Fallback`. A missing key or unmatched `domainMap` entry preserves any earlier selection and otherwise uses the route weights. Set both to `Reject` to fail closed, or configure `dye` to confirm whether a jump occurred.
 
 ### Q3: Can DynamicExternalUpstream reach any domain?
 

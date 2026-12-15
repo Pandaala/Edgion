@@ -1,7 +1,7 @@
 // Canary hot-swap dynamic phase suites.
 //
 // Initial: activeProfile=stable, no Selector override applied yet (Selector.active=stable) → routes to port 30001.
-// Final:   Selector.active flipped to "canary" (only the EdgionConfigData changes) → routes to port 30002.
+// Final: Selector.active flips to "canary" and the optional priority probe starts rejecting.
 //
 // Required conf files (edgion-tests/integration/conf/EdgionPlugins/Canary/HotSwap/DynamicTest/):
 //   initial/Service_default_canary-hotswap-{v1,v2}.yaml
@@ -61,6 +61,49 @@ async fn check_routes_to(ctx: TestContext, expected_port: u16) -> TestResult {
 
 pub struct CanaryHotSwapInitialTestSuite;
 
+/// Only this probe activates the DirectEndpoint entry. On restoration the
+/// original priority tie must once again prevent its missing-key rejection.
+fn check_endpoint_priority(expect_reject: bool) -> TestCase {
+    TestCase::new(
+        "hotswap_endpoint_priority",
+        "Changing upstreamPriority from 0 to 1 enables the later endpoint decision",
+        move |ctx: TestContext| {
+            Box::pin(async move {
+                let start = Instant::now();
+                let Ok(response) = ctx
+                    .http_client
+                    .get(format!("{}/echo", ctx.http_url()))
+                    .header("host", CANARY_HOST)
+                    .header("X-Probe-Priority", "enabled")
+                    .send()
+                    .await
+                else {
+                    return TestResult::failed(start.elapsed(), "Priority probe request failed".to_owned());
+                };
+                let missing = response.headers().get("X-Endpoint-Missing");
+                let observed = if expect_reject {
+                    response.status() == 400 && missing.is_some_and(|value| value == "missing")
+                } else {
+                    response.status() == 200
+                        && missing.is_none()
+                        && response
+                            .text()
+                            .await
+                            .is_ok_and(|body| extract_server_port(&body) == Some(30001) && original_dye(&body))
+                };
+                if observed {
+                    TestResult::passed(start.elapsed())
+                } else {
+                    TestResult::failed(
+                        start.elapsed(),
+                        format!("Unexpected endpoint priority decision (expect_reject={expect_reject})"),
+                    )
+                }
+            })
+        },
+    )
+}
+
 impl CanaryHotSwapInitialTestSuite {
     fn hotswap_initial_stable() -> TestCase {
         TestCase::new(
@@ -78,6 +121,7 @@ impl TestSuite for CanaryHotSwapInitialTestSuite {
     fn test_cases(&self) -> Vec<TestCase> {
         vec![
             Self::hotswap_initial_stable(),
+            check_endpoint_priority(false),
             TestCase::new(
                 "hotswap_initial_dye",
                 "Original dye is restored without the release-track header",
@@ -170,7 +214,11 @@ impl TestSuite for CanaryHotSwapFinalTestSuite {
         "Canary HotSwap (final)"
     }
     fn test_cases(&self) -> Vec<TestCase> {
-        vec![Self::hotswap_final_canary(), Self::hotswap_final_dye_header()]
+        vec![
+            Self::hotswap_final_canary(),
+            Self::hotswap_final_dye_header(),
+            check_endpoint_priority(true),
+        ]
     }
 }
 

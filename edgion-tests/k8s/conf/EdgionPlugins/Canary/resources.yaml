@@ -44,12 +44,30 @@ metadata:
   namespace: edgion-default
 spec:
   requestPlugins:
+    - type: DynamicExternalUpstream
+      dye:
+        request:
+          - name: X-Earlier-Upstream
+        response:
+          - name: X-Earlier-Upstream
+      config:
+        from: {type: header, name: X-External-Key}
+        domainMap:
+          first:
+            domain: localhost
+            port: 30002
+            tls: false
+            overrideHost: earlier.example.com
+        onMissing: fallback
     - enable: true
       type: Canary
       dye:
         request:
           - name: X-Canary-Active
+        response:
+          - name: X-Canary-Selected
       config:
+        upstreamPriority: 10
         enable: true
         activeProfile: stable
         profiles:
@@ -61,6 +79,14 @@ spec:
           name: canary-selector
           namespace: edgion-default
         onInvalid: reject
+    - type: DirectEndpoint
+      dye:
+        request:
+          - name: X-Skipped-Endpoint
+      config:
+        upstreamPriority: 10
+        from: {type: header, name: X-Endpoint}
+        onMissing: reject
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -194,18 +220,8 @@ spec:
             kind: EdgionPlugins
             name: canary-invalid-reject
 ---
-# Behavior pin for the pending-op queue semantic: Canary selects successfully
-# and queues a RESPONSE dye header; the FaultInjection plugin listed after it
-# then aborts the request with a local 403 reply via the standard ErrResponse
-# termination path -- the path that drains queued response-header ops. The
-# queued dye header must still appear on that local reply (spec: response-dye
-# lifetime). Since Task 10's write_response_header drain amendment, this is no
-# longer FaultInjection-specific: every local reply drains the queue, whether
-# it goes through ErrResponse (as FaultInjection does here) or a plugin's own
-# direct write_response_header self-write -- both paths converge on the same
-# drain point. FaultInjection is kept here simply as the abort mechanism, not
-# because it is the only local-reply path that preserves the queued dye
-# header.
+# FaultInjection returns before the plugin chain commits Canary's selection.
+# The local 403 must omit its staged success dye.
 apiVersion: edgion.io/v1
 kind: EdgionPlugins
 metadata:
@@ -233,9 +249,7 @@ spec:
           statusCode: 403
           body: "fault abort"
 ---
-# Canary selects successfully (activeProfile: stable -> canary-app-v1) and
-# queues a response dye header; FaultInjection then aborts the request with a
-# local 403 via ErrResponse. See 08_EdgionPlugins_default_canary-dye-local-reply.yaml.
+# FaultInjection aborts the request before the selected backend is used.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

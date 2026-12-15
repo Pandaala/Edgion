@@ -1173,6 +1173,220 @@ async fn record_outcome_success_sets_recorded_value_verbatim() {
     assert_single_set(&ctx, "X-O", "app-v1");
 }
 
+fn external_choice() -> UpstreamJumpTarget {
+    UpstreamJumpTarget::External(crate::ExternalJumpPreset {
+        domain: "remote.example".into(),
+        port: 443,
+        use_tls: true,
+        sni: "remote.example".into(),
+        preserve_raw_path: false,
+        upstream_read_timeout_override: None,
+    })
+}
+
+#[tokio::test]
+async fn upstream_success_is_provisional_until_commit_and_replacement_discards_all_effects() {
+    for with_dye in [true, false] {
+        let mut session = test_session().await;
+        let mut ctx = EdgionHttpContext::new();
+        ctx.request_query.capture(None).unwrap();
+        let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+        adapter.install_dye_plan(Some(compile_plan(
+            "request:\n  - name: X-Old\nresponse:\n  - name: X-Old-Response\n",
+            "dynamic_external_upstream",
+        )));
+        assert_eq!(
+            adapter.set_upstream_jump(external_choice(), 0, Some("old.example".into())),
+            SetJumpOutcome::Set
+        );
+        adapter.record_upstream_success("old");
+        assert!(adapter.header_str("x-old").is_none());
+        assert_eq!(adapter.header_str("host"), Some("test"));
+        assert!(pending_ops(adapter.ctx()).is_empty());
+
+        let mut log = PluginLog::new("Canary");
+        assert!(crate::plugins::runtime::skip_upstream_selection(&adapter, &mut log, 0));
+        assert!(!crate::plugins::runtime::skip_upstream_selection(&adapter, &mut log, 1));
+        let target = UpstreamJumpTarget::Internal(crate::InternalJumpPreset {
+            backend_ref_name: "green".into(),
+            backend_ref_namespace: None,
+        });
+        adapter.install_dye_plan(with_dye.then(|| {
+            compile_plan(
+                "request:\n  - name: X-New\nresponse:\n  - name: X-New-Response\n",
+                "canary",
+            )
+        }));
+        assert_eq!(
+            crate::plugins::runtime::publish_upstream_jump(&mut adapter, &mut log, target, 1, None),
+            SetJumpOutcome::Set
+        );
+        assert!(log.contains("upstream override"));
+        adapter.record_upstream_success("green");
+        adapter.install_dye_plan(None);
+        assert!(adapter.header_str("x-new").is_none());
+        assert!(pending_ops(adapter.ctx()).is_empty());
+        adapter.commit_upstream_selection().unwrap();
+        adapter.commit_upstream_selection().unwrap();
+        assert!(adapter.header_str("x-old").is_none());
+        assert_eq!(adapter.header_str("host"), Some("test"));
+        assert_eq!(adapter.header_str("x-new"), with_dye.then_some("green"));
+        if with_dye {
+            assert_single_set(adapter.ctx(), "X-New-Response", "green");
+        } else {
+            assert!(pending_ops(adapter.ctx()).is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn upstream_priority_ties_keep_pending_effects_and_later_host_rewrite_wins() {
+    for rewrite in 0..5 {
+        let mut session = test_session().await;
+        session
+            .req_header_mut()
+            .set_uri("http://test/dye-test".parse().unwrap());
+        let mut ctx = EdgionHttpContext::new();
+        ctx.request_query.capture(None).unwrap();
+        let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+        adapter.install_dye_plan(Some(compile_plan("response:\n  - name: X-Winner\n", "region_route")));
+        assert_eq!(
+            adapter.set_upstream_jump(external_choice(), 100, Some("remote.example".into())),
+            SetJumpOutcome::Set
+        );
+        adapter.record_upstream_success("remote");
+        for priority in [0, 100] {
+            assert_eq!(
+                adapter.set_upstream_jump(external_choice(), priority, None),
+                SetJumpOutcome::Rejected
+            );
+        }
+        match rewrite {
+            1 => adapter.set_upstream_host("explicit.example").unwrap(),
+            2 => adapter.set_request_header("hOSt", "explicit.example").unwrap(),
+            3 => adapter
+                .set_request_header_value("host", http::HeaderValue::from_static("explicit.example"))
+                .unwrap(),
+            4 => {
+                adapter.set_request_header("host", "first.example").unwrap();
+                let mut host = http::HeaderValue::from_static("explicit.example");
+                host.set_sensitive(true);
+                adapter.set_request_header_value("Host", host).unwrap();
+                assert!(adapter.inner.req_header().headers["host"].is_sensitive());
+            }
+            _ => {}
+        }
+        adapter.commit_upstream_selection().unwrap();
+        let expected = if rewrite != 0 {
+            "explicit.example"
+        } else {
+            "remote.example"
+        };
+        assert_eq!(adapter.header_str("host"), Some(expected));
+        assert_eq!(adapter.inner.req_header().uri.host(), Some(expected));
+        assert_single_set(adapter.ctx(), "X-Winner", "remote");
+    }
+}
+
+#[tokio::test]
+async fn upstream_dye_respects_later_header_edits_and_deferred_credentials() {
+    let mut session = test_session().await;
+    let mut ctx = EdgionHttpContext::new();
+    let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+    adapter.set_response_header("X-Trace", "initial").unwrap();
+    adapter.install_dye_plan(Some(compile_plan(
+        "request:\n  - name: X-Key\n  - name: X-Set\n  - name: X-Remove\n  - name: X-Keep\nresponse:\n  - name: X-Set\n  - name: X-Trace\n  - name: X-Remove\n",
+        "canary",
+    )));
+    adapter.set_upstream_jump(external_choice(), 0, None);
+    adapter.record_upstream_success("blue");
+    adapter.remove_request_header("x-key").unwrap();
+    adapter
+        .defer_credential_header(
+            http::HeaderName::from_static("x-key"),
+            Arc::new(http::HeaderValue::from_static("injected")),
+            None,
+        )
+        .unwrap();
+    adapter.set_request_header("x-set", "explicit").unwrap();
+    adapter.remove_request_header("x-remove").unwrap();
+    adapter.set_response_header("x-set", "response").unwrap();
+    adapter.append_response_header("x-trace", "later").unwrap();
+    adapter.remove_response_header("x-remove").unwrap();
+    adapter.commit_upstream_selection().unwrap();
+    assert_eq!(adapter.header_str("x-set"), Some("explicit"));
+    assert_eq!(adapter.header_str("x-keep"), Some("blue"));
+    assert!(adapter.header_str("x-remove").is_none());
+    assert!(adapter.header_str("x-key").is_none());
+    let mut upstream = adapter.inner.req_header().clone();
+    adapter.ctx.apply_deferred_credentials(&mut upstream).unwrap();
+    assert_eq!(upstream.headers["x-key"], "injected");
+    let mut response = ResponseHeader::build(200, None).unwrap();
+    adapter.ctx.apply_pending_response_header_ops(&mut response);
+    assert_eq!(response.headers["x-set"], "response");
+    assert!(!response.headers.contains_key("x-remove"));
+    let trace: Vec<_> = response
+        .headers
+        .get_all("x-trace")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(trace, ["blue", "later"]);
+}
+
+#[tokio::test]
+async fn upstream_dye_cannot_mutate_a_sealed_rpc_at_commit() {
+    let mut session = test_session().await;
+    let mut ctx = crate::plugins::http::grpc_json_transcoder::transport::test_transcoding_context();
+    let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+    adapter.install_dye_plan(Some(compile_plan(
+        "request:\n  - name: Content-Type\nresponse:\n  - name: X-Result\n",
+        "canary",
+    )));
+    adapter.set_upstream_jump(external_choice(), 0, None);
+    adapter.record_upstream_success("blue");
+    assert!(adapter.commit_upstream_selection().is_err());
+    assert!(pending_ops(adapter.ctx()).is_empty());
+    assert!(!adapter.ctx().grpc_transcoding.as_ref().unwrap().response_valid());
+}
+
+#[tokio::test]
+async fn upstream_choice_survives_higher_priority_fallback_across_adapters() {
+    use crate::plugins::http::dynamic_internal_upstream::DynamicInternalUpstream;
+    let mut session = test_session().await;
+    let mut ctx = EdgionHttpContext::new();
+    {
+        let mut global = PingoraSessionAdapter::new(&mut session, &mut ctx);
+        global.install_dye_plan(Some(compile_plan(
+            "request:\n  - name: X-Global\nresponse:\n  - name: X-Global\n",
+            "dynamic_external_upstream",
+        )));
+        global.set_upstream_jump(external_choice(), 0, None);
+        global.record_upstream_success("original");
+    }
+    let mut route = PingoraSessionAdapter::new(&mut session, &mut ctx);
+    route.install_dye_plan(None);
+    let plugin = DynamicInternalUpstream::create(
+        &serde_json::from_value(serde_json::json!({
+            "upstreamPriority": 1, "from": {"type": "header", "name": "x-missing"}, "onMissing": "fallback"
+        }))
+        .unwrap(),
+    );
+    let mut log = PluginLog::new("DynamicInternalUpstream");
+    assert_eq!(
+        plugin.run_request(&mut route, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
+    assert!(log.contains("upstream miss"));
+    assert!(matches!(
+        route.ctx().jump_target(),
+        Some(UpstreamJumpTarget::External(_))
+    ));
+    route.commit_upstream_selection().unwrap();
+    assert_eq!(route.header_str("x-global"), Some("original"));
+    assert_single_set(route.ctx(), "X-Global", "original");
+}
+
 struct NoopStreamHandler;
 
 #[async_trait::async_trait]

@@ -738,12 +738,17 @@ pub trait PluginSession: Send + Sync {
     /// * `value` - The value to set, or None to remove
     fn key_set(&mut self, key: &KeySet, value: Option<String>) -> PluginSessionResult<()>;
 
-    /// Set the unified upstream-jump slot. First-write-wins (see `SetJumpOutcome`).
-    /// Plugins should match on the returned outcome to log the rejection on
-    /// their own `PluginLog` line:
-    ///   `Set` -> existing per-plugin status string
-    ///   `Rejected` -> `log.push("jump locked, rejected")`
-    fn set_upstream_jump(&mut self, target: UpstreamJumpTarget) -> SetJumpOutcome;
+    /// Publish an ordinary selection with its optional external Host override.
+    fn set_upstream_jump(
+        &mut self,
+        target: UpstreamJumpTarget,
+        priority: u16,
+        override_host: Option<String>,
+    ) -> SetJumpOutcome;
+
+    /// Render success dye for the just-published choice. A replacement discards it.
+    fn record_upstream_success(&mut self, value: &str);
+
     /// Publish through the canonical slot with fatal conflict handling.
     /// Unsupported adapters fail closed rather than weaken the ownership contract.
     fn set_strict_upstream_jump(&mut self, _target: UpstreamJumpTarget) -> SetJumpOutcome {

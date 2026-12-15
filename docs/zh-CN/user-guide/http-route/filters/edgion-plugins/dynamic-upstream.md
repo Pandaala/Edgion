@@ -11,6 +11,14 @@ Dynamic Upstream 允许根据请求中的元数据（Header / Query / Cookie 等
 - **DynamicInternalUpstream**：在当前路由已有的 `backendRefs` 中动态选择特定 Service，绕过加权选择。
 - **DynamicExternalUpstream**：通过域名映射白名单将流量路由到外部域名。
 
+## 上游优先级 {#upstream-priority}
+
+在插件的 `config` 中设置 `upstreamPriority`。全局、Gateway 和 Route 插件按原顺序执行，共用一次请求的选择结果。允许配置 Route 的人员可以用更高优先级覆盖全局选择。GraphQL 操作路由仍按严格冲突规则处理。
+
+Canary、DirectEndpoint 和两个动态上游插件默认值为 0。RegionRoute 默认值为 100，只在跨区域转发时参与比较。没有选择时，插件正常执行。已有同级或更高优先级的选择时，普通选择插件跳过取键和失败策略，访问日志记录 `Skip upstream`。例如，Canary 先成功选择后端，同级 DirectEndpoint 即使缺少必填请求头也不会返回 400。
+
+优先级更高的插件可以尝试选择。成功时替换旧目标，日志记录 `upstream override`。回退保留原选择，拒绝仍终止请求。仅最终目标提交[成功染色](./dye.md)和外部目标的 `overrideHost`，后续显式 Host 改写仍然有效。
+
 ## DynamicInternalUpstream
 
 ### 快速开始
@@ -34,6 +42,7 @@ spec:
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
+| `upstreamPriority` | Integer | `0` | 上游选择优先级（0–65535）。数值大者优先，同级保留先成功的选择。参见[选择规则](./dynamic-upstream.md#upstream-priority)。 |
 | `from` | Object | **必填** | 路由 key 来源（见子字段） |
 | `from.type` | String | `header` | 来源类型：`header` / `query` / `cookie` / `ctx` |
 | `from.name` | String | 无 | 来源名称（`header` / `query` / `cookie` / `ctx` 时**必填**） |
@@ -181,6 +190,7 @@ spec:
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
+| `upstreamPriority` | Integer | `0` | 上游选择优先级（0–65535）。数值大者优先，同级保留先成功的选择。参见[选择规则](./dynamic-upstream.md#upstream-priority)。 |
 | `from` | Object | **必填** | 值来源（见子字段） |
 | `extract` | Object | 无 | 提取规则，包含 `regex` 和 `group`（默认 group `1`） |
 | `domainMap` | Object | **必填** | 域名映射白名单（不能为空） |
@@ -306,7 +316,7 @@ requestPlugins:
 
 - **DynamicInternalUpstream**：选择的目标必须存在于当前路由的 `backendRefs` 中且可用——Controller 因缺少匹配的 `ReferenceGrant` 而拒绝的跨命名空间引用，与不存在的目标一样视为无效，走 `onInvalid`。
 - **DynamicExternalUpstream**：只能路由到 `domainMap` 白名单中的域名，防止 SSRF。
-- 在 `Fallback` 模式下，未匹配的请求使用正常路由逻辑。
+- 在 `Fallback` 模式下，未匹配时保留已有选择，无选择时使用正常路由逻辑。
 - `dye` 的行为两个子插件共用，详见上方[染色请求头](#染色请求头)。
 
 ---
@@ -315,11 +325,11 @@ requestPlugins:
 
 ### Q1：DynamicInternalUpstream 中 `onNoMatch` 和 `onInvalid` 有何区别？
 
-**A**：`onNoMatch` 适用于 rules 模式下路由 key 未匹配任何 `rules` 条目的情况（默认 `Fallback`，回退到正常加权选择）。`onInvalid` 适用于目标已解析但路由无法使用它的情况——其名称不在路由 `backendRefs` 中，或虽然存在但属于 Controller 因缺少匹配的 `ReferenceGrant` 而拒绝的跨命名空间引用（默认 `Reject` 返回 403，因为这两种情况通常都意味着配置错误）。在 direct 模式下没有 rules，不存在的目标名称会进入 `onInvalid`。
+**A**：`onNoMatch` 适用于 rules 模式下路由 key 未匹配任何 `rules` 条目的情况（默认 `Fallback`，保留已有选择或使用正常加权选择）。`onInvalid` 适用于目标已解析但路由无法使用它的情况——其名称不在路由 `backendRefs` 中，或虽然存在但属于 Controller 因缺少匹配的 `ReferenceGrant` 而拒绝的跨命名空间引用（默认 `Reject` 返回 403，因为这两种情况通常都意味着配置错误）。在 direct 模式下没有 rules，不存在的目标名称会进入 `onInvalid`。
 
 ### Q2：为什么 DynamicExternalUpstream 的请求走到了正常后端而不是外部域名？
 
-**A**：默认的 `onMissing` 和 `onNoMatch` 均为 `Fallback`，即静默走正常后端选择而非拒绝。若路由 key 缺失或无法匹配 `domainMap` 条目，请求会静默使用路由的 `backendRefs`。若需 fail-close，请将两者均设为 `Reject`，或配置 `dye` 确认是否发生了跳转。
+**A**：默认的 `onMissing` 和 `onNoMatch` 均为 `Fallback`。若路由 key 缺失或无法匹配 `domainMap` 条目，请求保留先前选择，尚无选择时使用路由的 `backendRefs`。若需 fail-close，请将两者均设为 `Reject`，或配置 `dye` 确认是否发生了跳转。
 
 ### Q3：DynamicExternalUpstream 能访问任意域名吗？
 

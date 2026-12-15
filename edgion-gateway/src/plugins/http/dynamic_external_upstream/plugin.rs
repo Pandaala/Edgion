@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 
 use crate::plugins::runtime::session_adapter::key_value;
-use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, RequestFilter};
+use crate::plugins::runtime::{
+    publish_upstream_jump, skip_upstream_selection, DyeOutcome, PluginLog, PluginSession, RequestFilter,
+};
 use crate::{ExternalJumpPreset, SetJumpOutcome, UpstreamJumpTarget};
 use bytes::Bytes;
 use edgion_resources::filters::PluginRunningResult;
@@ -29,6 +31,11 @@ impl RequestFilter for DynamicExternalUpstream {
         // 0. Only supported for HTTP routes, skip for gRPC routes
         if session.ctx().is_grpc_route_matched {
             log.push("skip grpc");
+            return PluginRunningResult::GoodNext;
+        }
+
+        let priority = self.config.upstream_priority;
+        if skip_upstream_selection(session, log, priority) {
             return PluginRunningResult::GoodNext;
         }
 
@@ -114,15 +121,16 @@ impl RequestFilter for DynamicExternalUpstream {
             preserve_raw_path: false,
             upstream_read_timeout_override: None,
         };
-        match session.set_upstream_jump(UpstreamJumpTarget::External(info)) {
+        match publish_upstream_jump(
+            session,
+            log,
+            UpstreamJumpTarget::External(info),
+            priority,
+            target.override_host.clone(),
+        ) {
             SetJumpOutcome::Set => {
-                // Apply the Host override only after this plugin owns the jump.
-                // The request-stage mutation persists across retries.
-                if let Some(ref host) = target.override_host {
-                    let _ = session.set_upstream_host(host);
-                }
                 let resolved = format!("{}:{}", target.domain, target.effective_port());
-                session.record_outcome(DyeOutcome::Success, &resolved);
+                session.record_upstream_success(&resolved);
                 log.push("upstream selected");
             }
             SetJumpOutcome::Rejected => {

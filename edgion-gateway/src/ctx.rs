@@ -1612,13 +1612,26 @@ pub enum UpstreamJumpTarget {
 
 /// Outcome of `EdgionHttpContext::try_set_jump` / `PluginSession::set_upstream_jump`.
 ///
-/// First-write-wins: once the slot is set, subsequent calls return `Rejected` and
-/// the context is left untouched. Plugin call sites switch on this to log the
-/// rejection on their own `PluginLog` line.
+/// Ordinary jumps replace only lower priorities. Strict conflicts remain fatal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetJumpOutcome {
     Set,
     Rejected,
+}
+
+/// One allocation only on requests with an explicit selection. The target
+/// survives retries, while its pending effects are consumed once before cache lookup.
+pub(crate) struct UpstreamSelection {
+    pub(crate) target: UpstreamJumpTarget,
+    pub(crate) priority: u16,
+    pub(crate) override_host: Option<String>,
+    pub(crate) response_position: usize,
+    pub(crate) dye: Vec<UpstreamDye>,
+}
+
+pub(crate) enum UpstreamDye {
+    Request(String, http::HeaderValue),
+    Response(String, http::HeaderValue),
 }
 
 /// Snapshot of mirror config for request runtime.
@@ -2225,10 +2238,7 @@ pub struct EdgionHttpContext {
     parsed_request_caches: ParsedRequestCaches,
     pub(crate) request_query: crate::request_query::RequestQuery,
 
-    /// Unified upstream-jump slot. The 72-byte target is boxed because only
-    /// explicit jump plugins activate it; ordinary routing retains one nullable
-    /// pointer. First-write-wins and the target survives upstream retries.
-    pub jump: Option<Box<UpstreamJumpTarget>>,
+    pub(crate) jump: Option<Box<UpstreamSelection>>,
     strict_jump: bool,
     jump_conflict: bool,
 
@@ -2476,6 +2486,17 @@ impl EdgionHttpContext {
             return;
         }
         self.ensure_plugin_aux().pending_response_header_ops.push(op);
+    }
+
+    /// Move just the newly queued success writes before operations from
+    /// later entries. This preserves Set, Append and Remove in plugin order.
+    pub(crate) fn order_selection_dye(&mut self, position: usize, previous_len: usize) {
+        if let Some(state) = self.plugin_aux_mut() {
+            let ops = &mut state.pending_response_header_ops;
+            if position < previous_len && previous_len < ops.len() {
+                ops[position..].rotate_left(previous_len - position);
+            }
+        }
     }
 
     #[inline]
@@ -4249,12 +4270,9 @@ impl EdgionHttpContext {
         };
     }
 
-    /// First-write-wins setter for the unified upstream-jump slot. Returns
-    /// `Set` on the first successful write, `Rejected` on every subsequent
-    /// call. The target is stored without modifying backend selection state.
-    /// Opt into fatal second publications using the same canonical jump slot.
+    /// Strict publishers never displace an existing choice, regardless of priority.
     pub(crate) fn try_set_strict_jump(&mut self, target: UpstreamJumpTarget) -> SetJumpOutcome {
-        let outcome = self.try_set_jump(target);
+        let outcome = self.try_set_jump(target, 0, None);
         if outcome == SetJumpOutcome::Set {
             self.strict_jump = true;
         }
@@ -4267,12 +4285,41 @@ impl EdgionHttpContext {
         self.jump_conflict
     }
 
-    pub fn try_set_jump(&mut self, target: UpstreamJumpTarget) -> SetJumpOutcome {
-        if self.jump.is_some() {
-            self.jump_conflict |= self.strict_jump;
+    pub fn jump_target(&self) -> Option<&UpstreamJumpTarget> {
+        self.jump.as_ref().map(|choice| &choice.target)
+    }
+
+    /// A strict owner must see a real publication attempt to signal a conflict.
+    pub(crate) fn blocking_jump_priority(&self, priority: u16) -> Option<u16> {
+        let current = self.jump.as_ref()?.priority;
+        (!self.strict_jump && current >= priority).then_some(current)
+    }
+
+    pub(crate) fn try_set_jump(
+        &mut self,
+        target: UpstreamJumpTarget,
+        priority: u16,
+        override_host: Option<String>,
+    ) -> SetJumpOutcome {
+        if self.strict_jump {
+            self.jump_conflict = true;
             return SetJumpOutcome::Rejected;
         }
-        self.jump = Some(Box::new(target));
+        if self.blocking_jump_priority(priority).is_some() {
+            return SetJumpOutcome::Rejected;
+        }
+        let next = UpstreamSelection {
+            target,
+            priority,
+            override_host,
+            response_position: self.pending_response_header_ops().len(),
+            dye: Vec::new(),
+        };
+        if let Some(current) = self.jump.as_deref_mut() {
+            *current = next;
+        } else {
+            self.jump = Some(Box::new(next));
+        }
         SetJumpOutcome::Set
     }
 }

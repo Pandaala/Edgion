@@ -74,13 +74,14 @@ With no `activeProfileRef` configured, every request is pinned to the `stable` p
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `enable` | Boolean | **Required** | Kill switch. `false` => the plugin is a no-op; the route's own weighted `backendRefs` selection applies unmodified. |
+| `enable` | Boolean | **Required** | Kill switch. `false` => the plugin is a no-op; keep the earlier choice or use route weights when none exists. |
+| `upstreamPriority` | Integer | `0` | Higher priorities win (0–65535). Ties keep the first successful choice. See [selection rules](./dynamic-upstream.md#upstream-priority). |
 | `activeProfile` | String | **Required** | Base/default profile key; must exist in `profiles`. Used whenever no `activeProfileRef` is configured, and as the fail-to-base target on any selector resolution error. |
 | `profiles` | Map\<String, DynUpstreamTarget\> | **Required** | Named profiles: profile name -> target backendRef. Git-owned, always safe to fall back to. Must be non-empty. |
 | `profiles[].name` | String | **Required** | Name of the target `backendRef` (must match a `backendRef` in the route). |
 | `profiles[].namespace` | String | none | Optional namespace of the target `backendRef`. If unset, matches by name only; if set, both name and namespace must match. |
 | `activeProfileRef` | EdgionConfigDataRef | none | Optional reference to a `Selector` `EdgionConfigData` supplying the active profile name at runtime. |
-| `onInvalid` | Enum | `Reject` | Behavior when the resolved profile's `backendRef` is not usable — not present in the route's `backendRefs` (stale/misconfigured profile), or present but denied by ReferenceGrant. Allowed values: `Reject` (403) / `Fallback` (falls through to the route's own weighted `backendRefs` selection). |
+| `onInvalid` | Enum | `Reject` | Behavior when the resolved profile's `backendRef` is not usable — not present in the route's `backendRefs` (stale/misconfigured profile), or present but denied by ReferenceGrant. Allowed values: `Reject` (403) / `Fallback` (keeps any prior choice, otherwise uses route weights). |
 
 `dye` is an **entry-level** field — a sibling of `type`/`config`/`enable`, not a member of `config`:
 
@@ -183,7 +184,7 @@ requestPlugins:
 ```
 
 - `reject` (default): return `403 Forbidden` with body `"Target backend not allowed"`. Fails closed — appropriate when a stale profile pointing at the wrong backend is a security concern (e.g. it could otherwise send traffic to a decommissioned or unintended Service).
-- `fallback`: fall through to the route's own weighted `backendRefs` selection, as if Canary were disabled for this request. Fails open — appropriate when you would rather serve traffic via normal load balancing than reject the request outright.
+- `fallback`: keep any prior choice or use route weights, as if Canary were disabled for this request. Fails open — appropriate when you would rather serve traffic via normal load balancing than reject the request outright.
 
 ### Dye Headers
 
@@ -221,7 +222,7 @@ curl -H "Host: canary-test.example.com" http://<gateway>/  # upstream sees X-Can
 
 ## Behavior Details
 
-- **Kill switch (`enable: false`)**: the plugin is a complete no-op; the route's own weighted `backendRefs` selection applies unmodified. Access log records `disabled:pass`.
+- **Kill switch (`enable: false`)**: the plugin is a complete no-op; keep the earlier choice or use route weights when none exists. Access log records `disabled:pass`.
 - **Selector resolution, fail-to-base**: when `activeProfileRef` is set, the plugin resolves the active profile name from the referenced `Selector` `EdgionConfigData` on every request (for hot-reload). Each fail-to-base branch falls back to `activeProfile` and emits a **distinct** `selector miss: <reason>` log tag so operators debugging "did my flip take?" can grep the access log for the exact failure mode:
 
   | Reason                            | Access-log tag                       | Cause                                                                                          |

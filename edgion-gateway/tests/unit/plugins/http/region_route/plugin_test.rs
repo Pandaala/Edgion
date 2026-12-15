@@ -125,17 +125,22 @@ async fn route_to_records_success_outcome_with_region_name() {
     let region = make_region("us-east", 0, 999, "10.0.0.5:9090");
 
     let mut session = MockPluginSession::new();
+    session.expect_ctx().return_const(crate::EdgionHttpContext::new());
     setup_header_mocks(&mut session, &[]);
     session
         .expect_set_upstream_jump()
-        .withf(|target| match target {
-            UpstreamJumpTarget::External(jump) => jump.upstream_read_timeout_override.is_none(),
-            _ => false,
+        .withf(|target, priority, host| {
+            *priority == 100
+                && host.is_none()
+                && match target {
+                    UpstreamJumpTarget::External(jump) => jump.upstream_read_timeout_override.is_none(),
+                    _ => false,
+                }
         })
         .return_const(SetJumpOutcome::Set);
     session
-        .expect_record_outcome()
-        .withf(|o, v| *o == DyeOutcome::Success && v == "us-east")
+        .expect_record_upstream_success()
+        .withf(|v| v == "us-east")
         .times(1)
         .return_const(());
 
@@ -194,6 +199,7 @@ async fn route_to_rejected_jump_records_no_outcome() {
     let region = make_region("us-east", 0, 999, "10.0.0.5:9090");
 
     let mut session = MockPluginSession::new();
+    session.expect_ctx().return_const(crate::EdgionHttpContext::new());
     setup_header_mocks(&mut session, &[]);
     session
         .expect_set_upstream_jump()
@@ -349,6 +355,68 @@ async fn borrowed_direct_and_configured_map_routes_preserve_selection() {
                 .run_request(&mut session, &mut PluginLog::new("RegionRoute"))
                 .await,
             PluginRunningResult::GoodNext
+        );
+    }
+}
+
+#[tokio::test]
+async fn regional_priority_only_arbitrates_remote_forwarding() {
+    let config = RegionRouteConfig {
+        route_rules: vec![RouteRule::RouteByDirectRegion {
+            key_from: vec![KeyGet::Header {
+                name: "x-region".into(),
+            }],
+        }],
+        cluster_region_ref: install_setting(
+            "local",
+            vec![
+                make_region("local", 0, 499, "local:80"),
+                make_region("remote", 500, 999, "remote:80"),
+            ],
+        ),
+        ..Default::default()
+    };
+    let plugin = RegionRoute::create(&config, "default");
+    for (region, current) in [("local", 101), ("remote", 100), ("remote", 101), ("remote", 0)] {
+        let mut ctx = crate::EdgionHttpContext::new();
+        let target = UpstreamJumpTarget::Internal(crate::InternalJumpPreset {
+            backend_ref_name: "selected".into(),
+            backend_ref_namespace: None,
+        });
+        ctx.try_set_jump(target, current, None);
+        let mut session = MockPluginSession::new();
+        session.expect_ctx().return_const(ctx);
+        setup_header_mocks(&mut session, &[("x-region", region)]);
+        if region == "local" {
+            session
+                .expect_record_outcome()
+                .withf(|outcome, name| *outcome == DyeOutcome::Success && name == "local")
+                .times(1)
+                .return_const(());
+        } else if current < 100 {
+            session
+                .expect_set_upstream_jump()
+                .withf(|target, priority, host| {
+                    *priority == 100
+                        && host.is_none()
+                        && matches!(target, UpstreamJumpTarget::External(jump) if jump.domain == "remote")
+                })
+                .times(1)
+                .return_const(SetJumpOutcome::Set);
+            session
+                .expect_record_upstream_success()
+                .withf(|name| name == "remote")
+                .times(1)
+                .return_const(());
+        }
+        let mut log = PluginLog::new("RegionRoute");
+        assert_eq!(
+            plugin.run_request(&mut session, &mut log).await,
+            PluginRunningResult::GoodNext
+        );
+        assert_eq!(
+            log.contains("Skip upstream priority"),
+            region == "remote" && current >= 100
         );
     }
 }

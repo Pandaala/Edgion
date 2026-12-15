@@ -46,7 +46,7 @@ gating, and which outcomes it actually records).
 | Outcome | Meaning | Write semantics |
 |---|---|---|
 | `success` | The plugin resolved and used a target/selection. | Set (replace-all) |
-| `fallback` | A selection plugin degraded to normal routing instead of its own selection. | Append (no dedup) |
+| `fallback` | A selection plugin kept an earlier choice or continued normal routing. | Append (no dedup) |
 | `reject` | A selection plugin rejected the request instead of selecting. | Append (no dedup) |
 | `fail-open` | A dependency-failure plugin continued the request despite its dependency failing. | Append (no dedup) |
 | `fail-close` | A dependency-failure plugin rejected the request because its dependency failed. | Append (no dedup) |
@@ -55,10 +55,8 @@ A rule's `on` list may contain any combination of these, **except** it must
 not mix `success` with any failure outcome (`fallback`/`reject`/`fail-open`/
 `fail-close`) in the same rule — the two families have different value
 provenance and different write semantics (Set vs Append), so one rule cannot
-serve both. Use two rules with the same header `name` if you want both a
-success value and a failure value on the same header — the failure Append
-will not clobber a prior success Set as long as the two rules do not use the
-same name within one resource (see the Set-clobber validation below).
+serve both. Use distinct names for success and failure rules in a resource.
+Prefer distinct names across resources too, since a later Set replaces all prior values.
 
 **Directions**: `request`-direction rules are valid only with `on: [success]`
 in v1 — request-direction failure dye (surfacing degraded mode to the
@@ -96,6 +94,20 @@ response dye is queued; response-header callbacks write the current header.
 ExtProc response-body/trailer results and Wasm body observation occur too late
 and do not produce response-header dye. A stream terminated after headers commit
 cannot replace the already-sent status or add a dye header.
+
+### When upstream success becomes visible
+
+[Upstream selection](./dynamic-upstream.md#upstream-priority) evaluates dye
+conditions and templates at selection time. After route request plugins finish
+and before cache lookup, only the final selection writes request headers and
+queues response headers. Intermediate plugins cannot read provisional dye.
+Replacement discards earlier success dye even if the winner has no dye rules.
+An earlier local reply carries no provisional success dye. Failure dye and
+local RegionRoute success keep their usual timing. Anti-spoof stripping still
+runs before plugin execution. An explicit edit of the same request
+header by a later plugin cancels that pending field. Response operations
+retain plugin order. A later Append adds a value, Set replaces all values,
+and Remove clears the header.
 
 ## Value provenance
 

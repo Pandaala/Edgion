@@ -28,6 +28,7 @@ fn type_name_and_tag_roundtrip() {
 #[test]
 fn validation_error_surfaces_bad_active_profile() {
     let cfg = CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "ghost".to_string(),
         profiles: HashMap::from([("stable".to_string(), target("app-v1"))]),

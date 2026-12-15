@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 fn base_config() -> DynamicExternalUpstreamConfig {
     DynamicExternalUpstreamConfig {
+        upstream_priority: 0,
         from: KeyGet::Header {
             name: "X-Target-Region".to_string(),
         },
@@ -64,23 +65,25 @@ async fn regex_capture_selects_matching_domain_without_copying_the_key() {
     set_routing_header(&mut session, Some(http::HeaderValue::from_static("region=us")));
     session
         .expect_set_upstream_jump()
-        .withf(|target| {
-            matches!(
-                target,
-                UpstreamJumpTarget::External(jump)
-                    if jump.domain == "api-us.example.com"
-                        && jump.port == 8443
-                        && jump.use_tls
-                        && jump.sni == "api-us.example.com"
-                        && !jump.preserve_raw_path
-                        && jump.upstream_read_timeout_override.is_none()
-            )
+        .withf(|target, priority, host| {
+            *priority == 0
+                && host.is_none()
+                && matches!(
+                    target,
+                    UpstreamJumpTarget::External(jump)
+                        if jump.domain == "api-us.example.com"
+                            && jump.port == 8443
+                            && jump.use_tls
+                            && jump.sni == "api-us.example.com"
+                            && !jump.preserve_raw_path
+                            && jump.upstream_read_timeout_override.is_none()
+                )
         })
         .times(1)
         .return_const(SetJumpOutcome::Set);
     session
-        .expect_record_outcome()
-        .withf(|outcome, value| *outcome == DyeOutcome::Success && value == "api-us.example.com:8443")
+        .expect_record_upstream_success()
+        .withf(|value| value == "api-us.example.com:8443")
         .times(1)
         .return_const(());
 
@@ -97,6 +100,7 @@ async fn regex_capture_selects_matching_domain_without_copying_the_key() {
 #[tokio::test]
 async fn deu_records_success_outcome_with_domain_port() {
     let mut config = base_config();
+    config.upstream_priority = 49;
     config.domain_map.get_mut("us").unwrap().override_host = Some("origin.example.com".to_string());
     let plugin = DynamicExternalUpstream::create(&config);
 
@@ -106,30 +110,27 @@ async fn deu_records_success_outcome_with_domain_port() {
     let mut sequence = Sequence::new();
     session
         .expect_set_upstream_jump()
-        .withf(|target| {
-            matches!(
-                target,
-                UpstreamJumpTarget::External(jump)
-                    if jump.domain == "api-us.example.com"
-                        && jump.port == 8443
-                        && jump.use_tls
-                        && jump.sni == "api-us.example.com"
-                        && !jump.preserve_raw_path
-                        && jump.upstream_read_timeout_override.is_none()
-            )
+        .withf(|target, priority, host| {
+            *priority == 49
+                && host.as_deref() == Some("origin.example.com")
+                && matches!(
+                    target,
+                    UpstreamJumpTarget::External(jump)
+                        if jump.domain == "api-us.example.com"
+                            && jump.port == 8443
+                            && jump.use_tls
+                            && jump.sni == "api-us.example.com"
+                            && !jump.preserve_raw_path
+                            && jump.upstream_read_timeout_override.is_none()
+                )
         })
         .times(1)
         .in_sequence(&mut sequence)
         .return_const(SetJumpOutcome::Set);
+    // Host belongs to the pending choice. An immediate Host write fails the mock.
     session
-        .expect_set_upstream_host()
-        .withf(|host| host == "origin.example.com")
-        .times(1)
-        .in_sequence(&mut sequence)
-        .returning(|_| Ok(()));
-    session
-        .expect_record_outcome()
-        .withf(|o, v| *o == DyeOutcome::Success && v == "api-us.example.com:8443")
+        .expect_record_upstream_success()
+        .withf(|v| v == "api-us.example.com:8443")
         .times(1)
         .in_sequence(&mut sequence)
         .return_const(());
@@ -151,7 +152,9 @@ async fn rejected_jump_has_no_host_or_dye_side_effects() {
     set_routing_header(&mut session, Some(http::HeaderValue::from_static("us")));
     session
         .expect_set_upstream_jump()
-        .withf(|target| matches!(target, UpstreamJumpTarget::External(jump) if jump.domain == "api-us.example.com"))
+        .withf(
+            |target, _, _| matches!(target, UpstreamJumpTarget::External(jump) if jump.domain == "api-us.example.com"),
+        )
         .times(1)
         .return_const(SetJumpOutcome::Rejected);
     // No Host or Dye expectations: either side effect fails the mock.
@@ -165,6 +168,28 @@ async fn rejected_jump_has_no_host_or_dye_side_effects() {
         serde_json::to_value(&log).unwrap()["log"],
         serde_json::json!(["jump locked, rejected"])
     );
+}
+
+#[tokio::test]
+async fn lower_priority_external_selection_never_reads_the_routing_header() {
+    let plugin = DynamicExternalUpstream::create(&DynamicExternalUpstreamConfig {
+        on_missing: UpstreamFallback::Reject,
+        ..base_config()
+    });
+    let mut ctx = EdgionHttpContext::new();
+    let target = UpstreamJumpTarget::Internal(crate::InternalJumpPreset {
+        backend_ref_name: "selected".into(),
+        backend_ref_namespace: None,
+    });
+    ctx.try_set_jump(target, 1, None);
+    let mut session = MockPluginSession::new();
+    session.expect_ctx().return_const(ctx);
+    let mut log = PluginLog::new("DynamicExternalUpstream");
+    assert_eq!(
+        plugin.run_request(&mut session, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
+    assert!(log.contains("Skip upstream priority"));
 }
 
 /// Missing routing key with `on_missing: Reject` must record `Reject` with

@@ -493,6 +493,9 @@ pub async fn request_filter(
     crate::plugins::http::grpc_json_transcoder::validate_request(session.req_header(), ctx)?;
     ctx.request_info.in_request_body_stage = false;
 
+    if ctx.jump.is_some() {
+        crate::plugins::runtime::PingoraSessionAdapter::new(session, ctx).commit_upstream_selection()?;
+    }
     crate::response_cache::lifecycle::bind_request(session, ctx).await;
     respond_from_cache(edgion_http, session, ctx).await
 }

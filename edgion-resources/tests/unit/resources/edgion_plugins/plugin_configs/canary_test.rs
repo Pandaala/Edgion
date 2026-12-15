@@ -9,6 +9,7 @@ fn target(name: &str) -> DynUpstreamTarget {
 
 fn valid_config() -> CanaryConfig {
     CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "stable".to_string(),
         profiles: HashMap::from([

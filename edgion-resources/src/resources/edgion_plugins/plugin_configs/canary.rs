@@ -21,8 +21,11 @@ use crate::resources::edgion_plugins::PluginValidation;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CanaryConfig {
-    /// Kill switch. `false` => plugin is a no-op; the route's own weighted
-    /// `backendRefs` selection applies unmodified.
+    /// A strictly higher priority can replace an earlier upstream selection.
+    #[serde(default)]
+    pub upstream_priority: u16,
+
+    /// When disabled, leave upstream selection unchanged.
     pub enable: bool,
 
     /// Base/default profile key; must exist in `profiles`. Used whenever no
@@ -43,8 +46,7 @@ pub struct CanaryConfig {
     /// present in the route's `backendRefs` (stale/misconfigured profile), or
     /// present but denied by ReferenceGrant.
     /// - `Reject` (default): 403.
-    /// - `Fallback`: fall through to the route's own weighted `backendRefs`
-    ///   selection.
+    /// - `Fallback`: keep any earlier upstream selection.
     #[serde(default = "default_upstream_reject")]
     pub on_invalid: UpstreamFallback,
 }

@@ -122,6 +122,11 @@ fn dye_producer_inventory_matches_declared_capability_union() {
                 producer
                     .captures_iter(production)
                     .map(|c| c[1].to_string())
+                    .chain(
+                        production
+                            .contains(".record_upstream_success(")
+                            .then(|| "Success".to_owned()),
+                    )
                     .collect::<Vec<_>>()
             })
             .collect();

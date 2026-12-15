@@ -74,13 +74,14 @@ spec:
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `enable` | Boolean | **必填** | Kill-switch。为 `false` 时插件是纯粹的直通（no-op）；路由自身基于权重的 `backendRefs` 选择不受影响，原样生效。 |
+| `enable` | Boolean | **必填** | Kill-switch。为 `false` 时插件是纯粹的直通（no-op）；保留已有上游，尚未选择时按路由权重选择。 |
+| `upstreamPriority` | Integer | `0` | 上游选择优先级（0–65535）。数值大者优先，同级保留先成功的选择。参见[选择规则](./dynamic-upstream.md#upstream-priority)。 |
 | `activeProfile` | String | **必填** | 基础/默认 profile 名，必须存在于 `profiles` 中。未配置 `activeProfileRef` 时使用它；selector 解析出现任何错误时也回落到它（fail-to-base）。 |
 | `profiles` | Map\<String, DynUpstreamTarget\> | **必填** | 命名 profile 集合：profile 名 -> 目标 backendRef。由 git 管理，始终可安全回落。不能为空。 |
 | `profiles[].name` | String | **必填** | 目标 `backendRef` 名称（必须与路由中的某个 `backendRef` 匹配）。 |
 | `profiles[].namespace` | String | 无 | 目标 `backendRef` 的可选命名空间。不设置时仅按名称匹配；设置时名称和命名空间都需匹配。 |
 | `activeProfileRef` | EdgionConfigDataRef | 无 | 可选引用，指向一个 `Selector` 类型的 `EdgionConfigData`，在运行时提供当前生效的 profile 名。 |
-| `onInvalid` | Enum | `Reject` | 解析出的 profile 对应的 `backendRef` 不可用时的行为——不在路由的 `backendRefs` 中（profile 过期/配置错误），或虽在其中但被 ReferenceGrant 拒绝。允许值：`Reject`（403）/ `Fallback`（回落到路由自身基于权重的 `backendRefs` 选择）。 |
+| `onInvalid` | Enum | `Reject` | 解析出的 profile 对应的 `backendRef` 不可用时的行为——不在路由的 `backendRefs` 中（profile 过期/配置错误），或虽在其中但被 ReferenceGrant 拒绝。允许值：`Reject`（403）/ `Fallback`（保留已有选择，无选择时按路由权重选择）。 |
 
 `dye` 是**条目级（entry-level）**字段——与 `type`/`config`/`enable` 同级，不属于 `config` 的成员：
 
@@ -183,7 +184,7 @@ requestPlugins:
 ```
 
 - `reject`（默认）：返回 `403 Forbidden`，body 为 `"Target backend not allowed"`。失败关闭（fail closed）——适用于过期 profile 指向错误后端属于安全隐患的场景（例如可能因此把流量发到已下线或非预期的 Service）。
-- `fallback`：回落到路由自身基于权重的 `backendRefs` 选择，效果等同于该请求上 Canary 未启用。失败开放（fail open）——适用于宁可走正常负载均衡也不希望直接拒绝请求的场景。
+- `fallback`：保留已有选择，无选择时按路由权重选择，效果等同于该请求上 Canary 未启用。失败开放（fail open）——适用于宁可走正常负载均衡也不希望直接拒绝请求的场景。
 
 ### 染色请求头
 
@@ -221,7 +222,7 @@ curl -H "Host: canary-test.example.com" http://<gateway>/  # 上游会看到 X-C
 
 ## 行为细节
 
-- **Kill-switch（`enable: false`）**：插件完全直通（no-op）；路由自身基于权重的 `backendRefs` 选择原样生效。访问日志记录 `disabled:pass`。
+- **Kill-switch（`enable: false`）**：插件完全直通（no-op）；保留已有上游，尚未选择时按路由权重选择。访问日志记录 `disabled:pass`。
 - **Selector 解析与 fail-to-base**：配置了 `activeProfileRef` 时，插件在**每个请求**上都会从引用的 `Selector` 类型 `EdgionConfigData` 解析当前生效的 profile 名（以支持热重载）。每个 fail-to-base 分支都回落到 `activeProfile`,并且发出**互不相同**的 `selector miss: <reason>` 日志标签,方便运维在排查"我这一下金丝雀切了没"时,直接在 access log 里 grep 对应失败原因:
 
   | 原因                             | Access log 标签                       | 触发场景                                                                                              |

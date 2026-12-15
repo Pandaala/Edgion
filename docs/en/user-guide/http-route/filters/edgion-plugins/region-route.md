@@ -77,8 +77,15 @@ ClusterRegionSetting CRD exists.
 
 ## Plugin fields
 
+Region evaluation still runs when another plugin has selected a target.
+A local match preserves that choice and leaves later selection open. Only a
+remote hop competes by [upstream priority](./dynamic-upstream.md#upstream-priority).
+For example, remote forwarding replaces an earlier default Canary but leaves
+an earlier Canary at priority 100 in place.
+
 | Field | Default | Meaning |
 | --- | --- | --- |
+| `upstreamPriority` | `100` | Remote forwarding priority (0–65535). Set `0` to tie with other plugins at their defaults. |
 | `clusterRegionRef` | Required | Setting name and optional namespace |
 | `failOpen` | `true` | Continue when operational configuration is unavailable |
 | `statusOnError` | `503` | HTTP status, 400–599, when failOpen is false |
@@ -123,7 +130,8 @@ seconds. IP literals are used as written.
 The first address that passes the checks, starting from a rotating offset, is
 dialed.
 Remote routing preserves the original Host, SNI, path and body. A target equal
-to the setting's regionName continues through the normal local upstream.
+to the setting's regionName preserves any earlier choice. With no selection,
+normal routing continues.
 
 `failoverTo` must name another row. Cycles and self-references are invalid.
 Execution follows one hop: for `a -> b -> c`, selecting a routes to b.
@@ -158,7 +166,7 @@ Canonical plugin access logs report `setting_reference_unavailable`, `setting_mi
 Optional [dye](dye.md) can report success with the final selected region, including
 local pass-through. Unavailable configuration records fallback when failOpen=true
 or reject otherwise, with cause `configuration-unavailable`. Success requires
-nonempty rules. No matching rule or an already-owned upstream jump records no
+nonempty rules. No matching rule or a remote hop skipped by priority records no
 selection outcome. Dye is disabled by default and follows the shared anti-spoof
 and header-mutation policy when explicitly configured.
 

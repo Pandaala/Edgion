@@ -221,6 +221,7 @@ fn selection_plugins_declare_success() {
     // CanaryConfig has no `Default` impl; construct directly (mirrors the
     // existing `valid_config()` helper in canary.rs's own tests).
     let cfg = CanaryConfig {
+        upstream_priority: 0,
         enable: true,
         active_profile: "stable".to_string(),
         profiles: HashMap::from([(

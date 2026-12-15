@@ -66,8 +66,11 @@ spec:
 
 ## 字段与路由
 
+区域判断始终按规则执行。命中本地时保留已有上游，也不阻止后续插件选择上游。命中远端时才比较[上游优先级](./dynamic-upstream.md#upstream-priority)。例如，默认的远端跳转可以覆盖先执行的默认 Canary，而先执行的优先级为 100 的 Canary 会保留其选择。
+
 | 插件字段 | 默认值 | 含义 |
 | --- | --- | --- |
+| `upstreamPriority` | `100` | 仅远端跳转比较优先级，范围 0–65535。显式填写 `0` 可与其他插件按默认同级竞争。 |
 | `clusterRegionRef` | 必填 | 设置名称及可选命名空间 |
 | `failOpen` | `true` | 配置不可用时继续后续插件和正常代理 |
 | `statusOnError` | `503` | failOpen=false 时返回的 HTTP 状态码，范围 400–599 |
@@ -97,7 +100,7 @@ spec:
 IPv6 记录的主机名需要配置 `ipv6Only` 或 `all`。解析失败会缓存 1–10 秒。IP 字面量按原样使用。从轮转的起始位置开始，连接第一个通过检查的地址。
 
 远程路由保留原始 Host、SNI、路径和请求体。目标等于设置中的 regionName 时，
-使用正常本地上游。failoverTo 必须指向另一行，不允许自引用和循环；执行时只跳一层，
+保留已有上游，尚未选择时继续正常路由。failoverTo 必须指向另一行，不允许自引用和循环；执行时只跳一层，
 例如 `a -> b -> c` 中选中 a 的请求实际路由到 b。
 
 ## 配置异常与动态恢复
@@ -123,7 +126,7 @@ setting_type_mismatch、setting_invalid 或 hash_modulo_invalid。
 
 [染色](dye.md) 默认关闭。成功选择区域时可记录最终区域名，包括本地透传。
 配置不可用时，failOpen=true 对应 fallback，否则对应 reject，原因为
-configuration-unavailable。成功能力要求规则非空；没有匹配或上游跳转已被其他插件占用时，
+configuration-unavailable。成功能力要求规则非空；没有匹配或远端跳转因优先级被跳过时，
 不记录选择结果。显式启用染色后仍遵守共享防伪和请求头处理策略。
 
 ```yaml
