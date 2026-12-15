@@ -4,6 +4,131 @@ use edgion_resources::resources::{CorsConfig, HTTPRouteFilter};
 use pingora_http::RequestHeader;
 
 #[test]
+fn forwarded_origin_accepts_only_a_complete_unambiguous_trusted_tuple() {
+    let max_label = format!("{}.example", "a".repeat(63));
+    let overlong_label = format!("a{max_label}");
+    for h2 in [false, true] {
+        for (field, value, append, valid) in [
+            ("x-forwarded-host", max_label.as_str(), false, true),
+            ("x-forwarded-host", overlong_label.as_str(), false, false),
+            ("x-forwarded-host", "Public.example:443", false, true),
+            ("x-forwarded-host", "[2001:db8::1]:443", false, true),
+            ("x-forwarded-host", "192.0.2.1", false, true),
+            ("x-forwarded-host", "[invalid]", false, false),
+            ("x-forwarded-host", "user@public.example", false, false),
+            ("x-forwarded-host", "public.example:80", false, false),
+            ("x-forwarded-host", "one,two", false, false),
+            ("x-forwarded-host", "public.example", true, false),
+            ("x-forwarded-port", "443", true, false),
+            ("x-forwarded-port", "0", false, false),
+            ("x-forwarded-port", "65536", false, false),
+            ("x-forwarded-port", "+443", false, false),
+            ("x-forwarded-port", "443,80", false, false),
+            ("x-forwarded-proto", "https", true, false),
+            ("x-forwarded-proto", "https,http", false, false),
+            ("x-forwarded-proto", "ftp", false, false),
+            ("x-forwarded-proto", "", false, false),
+        ] {
+            let mut req = RequestHeader::build("GET", b"/", None).unwrap();
+            if h2 {
+                req.set_version(http::Version::HTTP_2);
+                req.set_uri("http://internal.example/".parse().unwrap());
+            } else {
+                req.insert_header("host", "internal.example").unwrap();
+            }
+            req.insert_header("x-forwarded-host", "public.example").unwrap();
+            req.insert_header("x-forwarded-port", "443").unwrap();
+            req.insert_header("x-forwarded-proto", "https").unwrap();
+            for name in ["forwarded", "x-forwarded-prefix"] {
+                req.append_header(name, "one").unwrap();
+                req.append_header(name, "two").unwrap();
+            }
+            if append {
+                req.append_header(field, value).unwrap();
+            } else if value.is_empty() {
+                req.remove_header(field);
+            } else {
+                req.insert_header(field, value).unwrap();
+            }
+            for trusted in [true, false] {
+                let mut current = req.clone();
+                initialize_forwarded_headers(&mut current, false, 8080, trusted).unwrap();
+                let expected = if valid && trusted {
+                    ["https", value, "443"]
+                } else {
+                    ["http", "internal.example", "8080"]
+                };
+                for (key, want) in ["x-forwarded-proto", "x-forwarded-host", "x-forwarded-port"]
+                    .into_iter()
+                    .zip(expected)
+                {
+                    assert_eq!(current.headers.get_all(key).iter().count(), 1);
+                    assert_eq!(current.headers[key], want, "{field}={value}");
+                }
+                assert!(!current.headers.contains_key("forwarded"));
+                assert!(!current.headers.contains_key("x-forwarded-prefix"));
+            }
+        }
+    }
+}
+
+#[test]
+fn forwarded_origin_uses_direct_peer_and_live_independent_lists() {
+    use crate::plugins::runtime::edgion_config_data::EdgionConfigDataStore;
+    use edgion_common::conf_sync::traits::ConfHandler;
+    use serde_json::json;
+    let resolve = |origin: &str, real: &str| {
+        let config = serde_json::from_value(json!({
+            "metadata": {"name": "origin"},
+            "spec": {
+                "realIp": {"trustedIpRefs": [{"name": real, "namespace": "default"}]},
+                "forwardedHeaders": {"trustedIpRefs": [
+                    {"name": origin, "namespace": "default"}, {"name": "second", "namespace": "default"}
+                ]}
+            }
+        }))
+        .unwrap();
+        Arc::new(crate::config::ResolvedGatewayConfig::resolve(&config))
+    };
+    let store = EdgionConfigDataStore::new();
+    let publish = |visibility: &str| {
+        let entries = [
+            ("origin", "192.0.2.1/32", "Cluster"),
+            ("second", "192.0.2.2/32", visibility),
+        ]
+        .into_iter()
+        .filter(|(_, _, scope)| !scope.is_empty())
+        .map(|(name, cidr, scope)| {
+            let data = serde_json::from_value(json!({
+                "metadata": {"name": name, "namespace": "default"},
+                "spec": {"visibility": scope, "data": {"type": "IpList", "config": {
+                    "items": [{"name": "main", "cidrs": [cidr]}]
+                }}}
+            }))
+            .unwrap();
+            (format!("default/{name}"), Arc::new(data))
+        })
+        .collect();
+        store.full_set(&entries);
+    };
+    let mut ctx = EdgionHttpContext::default();
+    ctx.egc = resolve("", "real");
+    assert!(ctx.egc.real_ip_policy.is_some());
+    assert!(ctx.egc.origin_trust.is_none());
+    ctx.egc = resolve("origin", "");
+    assert!(ctx.egc.real_ip_policy.is_none());
+    ctx.request_info.direct_peer_ip = "192.0.2.1".into();
+    ctx.request_info.downstream_peer_ip = "198.51.100.1".into();
+    for (scope, trusted) in [("Cluster", true), ("Namespace", false), ("", false), ("Cluster", true)] {
+        publish(scope);
+        assert_eq!(trusted_origin_peer(&mut ctx, || store.capture_snapshot()), trusted);
+    }
+    ctx.request_info.direct_peer_ip = "198.51.100.1".into();
+    ctx.request_info.downstream_peer_ip = "192.0.2.1".into();
+    assert!(!trusted_origin_peer(&mut ctx, || store.capture_snapshot()));
+}
+
+#[test]
 fn forwarded_origin_replaces_all_client_values_and_preserves_authority() {
     for (host, expected_port) in [
         ("Example.com", "8080"),
@@ -17,7 +142,7 @@ fn forwarded_origin_replaces_all_client_values_and_preserves_authority() {
             req.append_header(name, "first").unwrap();
             req.append_header(name, "second").unwrap();
         }
-        initialize_forwarded_headers(&mut req, false, 8080).unwrap();
+        initialize_forwarded_headers(&mut req, false, 8080, false).unwrap();
         for (name, expected) in [
             ("x-forwarded-host", host),
             ("x-forwarded-proto", "http"),
@@ -35,7 +160,7 @@ fn forwarded_origin_uses_h2_authority_and_connection_tls() {
         let mut req = RequestHeader::build("GET", b"/", None).unwrap();
         req.set_version(http::Version::HTTP_2);
         req.set_uri(format!("http://{authority}/").parse().unwrap());
-        initialize_forwarded_headers(&mut req, true, 443).unwrap();
+        initialize_forwarded_headers(&mut req, true, 443, false).unwrap();
         assert_eq!(req.headers["x-forwarded-proto"], "https");
         assert_eq!(req.headers["x-forwarded-host"], authority);
         assert_eq!(req.headers["x-forwarded-port"], port);

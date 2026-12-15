@@ -359,6 +359,7 @@ async fn class_reports_locally_unresolved_global_references_and_recovers() {
         "spec": {
             "globalPluginsRef": [{"name": "ids", "namespace": "team-a"}, {"name": "absent", "namespace": "team-a"}],
             "realIp": {"trustedIpRefs": [{"name": "proxies", "namespace": "ops"}]},
+            "forwardedHeaders": {"trustedIpRefs": [{"name": "proxies", "namespace": "ops"}]},
             "outboundTls": {
                 "validation": {"caCertificateRefs": [
                     {"kind": "Secret", "name": "ca", "namespace": "certs"},
@@ -391,6 +392,7 @@ async fn class_reports_locally_unresolved_global_references_and_recovers() {
         "outboundTls.clientCertificateRef: Secret 'certs/client' not found",
         "globalPluginsRef team-a/absent not found",
         "realIp.trustedIpRefs[0]: EdgionConfigData 'ops/proxies' not found",
+        "forwardedHeaders.trustedIpRefs[0]: EdgionConfigData 'ops/proxies' not found",
     ] {
         assert!(
             resolved.message.contains(expected),
@@ -499,6 +501,9 @@ async fn class_reports_locally_unresolved_global_references_and_recovers() {
     assert!(resolved
         .message
         .contains("realIp.trustedIpRefs[0]: EdgionConfigData 'ops/proxies' is not an enabled IpList"));
+    assert!(resolved
+        .message
+        .contains("forwardedHeaders.trustedIpRefs[0]: EdgionConfigData 'ops/proxies' is not an enabled IpList"));
     assert!(!resolved.message.contains("certs/ca'"));
 }
 

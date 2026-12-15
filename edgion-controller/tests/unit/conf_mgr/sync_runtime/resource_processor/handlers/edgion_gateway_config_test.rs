@@ -864,6 +864,33 @@ async fn global_attachment_invalid_targets_register_nothing_and_status_is_intrin
 }
 
 #[tokio::test]
+async fn forwarded_origin_trust_binds_without_real_ip_and_checks_the_actual_field() {
+    let ctx = make_ctx_with_secrets(HashMap::new());
+    let handler = EdgionGatewayConfigHandler::default();
+    let mut owner: EdgionGatewayConfig = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"origin"},
+        "spec":{"forwardedHeaders":{"trustedIpRefs":[{"name":"proxies","namespace":"ops"}]}}
+    }))
+    .unwrap();
+    assert!(handler.preparse(&mut owner, &ctx).is_empty());
+    let ProcessResult::Continue(mut parsed) = handler.parse(owner, &ctx).await else {
+        panic!("expected parsed origin trust")
+    };
+    let trusted = parsed.spec.forwarded_headers.trusted.as_mut().unwrap();
+    assert!(trusted.resolved_refs.is_some());
+    trusted.ip_refs[0].namespace = None;
+    assert!(handler
+        .preparse(&mut parsed, &ctx)
+        .iter()
+        .any(|error| error.contains("forwardedHeaders.trustedIpRefs[0]")));
+    parsed.spec.forwarded_headers.trusted.as_mut().unwrap().ip_refs.clear();
+    assert!(handler
+        .preparse(&mut parsed, &ctx)
+        .iter()
+        .any(|error| error.contains("forwardedHeaders.trustedIpRefs")));
+}
+
+#[tokio::test]
 async fn global_trust_binds_only_explicit_namespaces_without_runtime_target_watches() {
     let ctx = make_ctx_with_secrets(HashMap::new());
     let handler = EdgionGatewayConfigHandler::default();

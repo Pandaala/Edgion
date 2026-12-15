@@ -363,7 +363,11 @@ pub async fn request_filter(
         .as_downstream()
         .digest()
         .map_or(edgion_http.is_https_listener, |digest| digest.ssl_digest.is_some());
-    initialize_forwarded_headers(session.req_header_mut(), is_tls, edgion_http.listener_port)?;
+    let trusted = trusted_origin_peer(
+        ctx,
+        crate::plugins::runtime::edgion_config_data::capture_global_edgion_config_data_snapshot,
+    );
+    initialize_forwarded_headers(session.req_header_mut(), is_tls, edgion_http.listener_port, trusted)?;
 
     // Step 1.5: Handle preflight requests (before plugin execution)
     let preflight_policy = ctx.preflight_policy;
@@ -1024,9 +1028,65 @@ fn apply_path_normalization_entry(
     Ok(None)
 }
 
+fn trusted_origin_peer(
+    ctx: &mut EdgionHttpContext,
+    snapshot: impl FnOnce() -> crate::plugins::runtime::edgion_config_data::EdgionConfigDataSnapshot,
+) -> bool {
+    let Some(policy) = &ctx.egc.origin_trust else {
+        return false;
+    };
+    let Ok(peer) = ctx.request_info.direct_peer_ip.parse() else {
+        return false;
+    };
+    let view = snapshot();
+    if let Err(reason) = policy.check_in(&view) {
+        ctx.record_error(EdgionErrorCode::IpListUnavailable(reason));
+        return false;
+    }
+    policy.contains_in(&view, peer)
+}
+
+/// Accept one complete origin or replace all three fields. A list is ambiguous
+/// even if the peer itself is trusted. Never combine values from different hops.
+fn valid_forwarded_origin(headers: &http::HeaderMap) -> bool {
+    fn single<'a>(headers: &'a http::HeaderMap, name: &'static str) -> Option<&'a str> {
+        let mut values = headers.get_all(name).iter();
+        let first = values.next()?.to_str().ok()?;
+        values.next().is_none().then_some(first)
+    }
+    let (Some("http" | "https"), Some(host), Some(port)) = (
+        single(headers, "x-forwarded-proto"),
+        single(headers, "x-forwarded-host"),
+        single(headers, "x-forwarded-port"),
+    ) else {
+        return false;
+    };
+    if port.len() > 5
+        || port.starts_with('0')
+        || !port.bytes().all(|b| b.is_ascii_digit())
+        || port.parse::<u16>().is_err()
+    {
+        return false;
+    }
+    edgion_resources::common::strict_header_authority(host)
+        .is_some_and(|authority| authority.port().is_none_or(|explicit| explicit.as_str() == port))
+}
+
 /// Preserve the validated entry authority, including brackets and an explicit
 /// port, before any route or upstream Host rewrite. Routing's hostname is lossy.
-fn initialize_forwarded_headers(req: &mut RequestHeader, is_tls: bool, listener_port: u16) -> pingora_core::Result<()> {
+fn initialize_forwarded_headers(
+    req: &mut RequestHeader,
+    is_tls: bool,
+    listener_port: u16,
+    trusted: bool,
+) -> pingora_core::Result<()> {
+    // No ingress trust for these alternate representations. Later explicit
+    // route edits remain effective, including across upstream retries.
+    req.remove_header("forwarded");
+    req.remove_header("x-forwarded-prefix");
+    if trusted && valid_forwarded_origin(&req.headers) {
+        return Ok(());
+    }
     let (host, port) = if let Some(authority) = req.uri.authority() {
         (
             http::HeaderValue::from_bytes(authority.as_str().as_bytes())

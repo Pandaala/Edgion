@@ -1190,6 +1190,16 @@ fn global_real_ip_crd_preserves_only_policy_interior_and_declares_reference_shap
             .unwrap()
             .contains(&Value::String("trustedIpRefs".into())));
         let refs = &policy["properties"]["trustedIpRefs"];
+        let forwarded = &spec["properties"]["forwardedHeaders"];
+        assert_eq!(forwarded["x-kubernetes-preserve-unknown-fields"], true);
+        let origin = &forwarded["properties"]["trustedIpRefs"];
+        for field in ["type", "minItems", "items"] {
+            assert_eq!(origin[field], refs[field], "{version}: origin reference shape drift");
+        }
+        assert!(forwarded.get("required").is_none());
+        for forbidden in ["trustedIps", "invalidInput", "resolvedRefs"] {
+            assert!(forwarded["properties"].get(forbidden).is_none());
+        }
         assert_eq!(refs["type"], "array");
         assert_eq!(refs["minItems"], 1);
         let item = &refs["items"];

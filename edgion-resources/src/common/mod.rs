@@ -14,5 +14,5 @@ mod host_authority;
 mod key_accessor;
 
 pub use crate::resources::edgion_plugins::plugin_configs::WebhookExtract;
-pub use host_authority::is_valid_host_authority;
+pub use host_authority::{is_valid_host_authority, strict_header_authority};
 pub use key_accessor::{KeyGet, KeySet};

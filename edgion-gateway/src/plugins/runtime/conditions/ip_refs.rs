@@ -170,8 +170,22 @@ impl<'owner> IpConditionCompiler<'owner> {
         Ok(compiler)
     }
     pub(crate) fn from_gateway_config(owner: &'owner EdgionGatewayConfig) -> Result<Self, ReferenceError> {
+        let real_ip = owner.spec.real_ip.as_ref().ok_or(ReferenceError::UnsupportedTarget)?;
+        Self::from_gateway_trust(owner, &real_ip.trusted)
+    }
+    // A malformed sibling policy must never disable an independently authorized field.
+    pub(crate) fn from_gateway_trust(
+        owner: &'owner EdgionGatewayConfig,
+        refs: &'owner IpReferenceSet,
+    ) -> Result<Self, ReferenceError> {
         let prepared = PreparedConditionReferences::from_gateway_config(owner);
-        Self::from_visitor(|visitor| prepared.visit_gateway_ip(owner, visitor))
+        Self::from_visitor(|visitor| {
+            prepared.visit_gateway_ip(owner, |leaf| {
+                if std::ptr::eq(leaf.config(), refs) {
+                    visitor(leaf);
+                }
+            })
+        })
     }
     fn from_visitor(
         visit: impl FnOnce(&mut dyn for<'leaf> FnMut(BoundIpAccess<'leaf>)) -> Result<(), ReferenceError>,

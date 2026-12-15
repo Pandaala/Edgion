@@ -49,6 +49,7 @@ fn preflight_policy_accepts_only_ordinary_final_statuses() {
 fn forwarded_headers_default_to_x_real_ip() {
     let spec: EdgionGatewayConfigSpec = serde_json::from_str("{}").unwrap();
     assert_eq!(spec.forwarded_headers.remote_ip_header, "X-Real-IP");
+    assert!(spec.forwarded_headers.trusted.is_none());
     assert!(spec.validate_forwarded_headers().is_empty());
 }
 
@@ -71,12 +72,49 @@ fn forwarded_headers_reject_invalid_and_reserved_remote_ip_headers() {
         "Content-Length",
         "Connection",
         "X-Forwarded-For",
+        "Forwarded",
+        "X-Forwarded-Prefix",
     ] {
         let spec: EdgionGatewayConfigSpec = serde_json::from_value(serde_json::json!({
             "forwardedHeaders": {"remoteIpHeader": name}
         }))
         .unwrap();
         assert_eq!(spec.validate_forwarded_headers().len(), 1, "{name} must be rejected");
+    }
+}
+
+#[test]
+fn forwarded_headers_origin_trust_is_independent_and_survives_transport() {
+    for (fields, valid) in [
+        (serde_json::json!({}), true),
+        (
+            serde_json::json!({"trustedIpRefs":[{"name":"edge","namespace":"ops"}]}),
+            true,
+        ),
+        (serde_json::json!({"trustedIpRefs":[]}), false),
+        (
+            serde_json::json!({"trustedIpRefs":[{"name":" ","namespace":"ops"}]}),
+            false,
+        ),
+        (
+            serde_json::json!({"trustedIpRefs":[{"name":"edge","namespace":"ops"}],"trustedIps":[]}),
+            false,
+        ),
+    ] {
+        let spec: EdgionGatewayConfigSpec = serde_json::from_value(serde_json::json!({
+            "realIp":{"trustedIpRefs":[{"name":"other","namespace":"ops"}]},
+            "forwardedHeaders":fields
+        }))
+        .unwrap();
+        assert_eq!(spec.validate_origin_trust().is_empty(), valid);
+        assert!(spec.validate_forwarded_headers().is_empty());
+        assert!(spec.validate_real_ip().is_empty());
+        let encoded = serde_json::to_value(&spec).unwrap();
+        let wire = &encoded["forwardedHeaders"];
+        assert_eq!(wire.get("trustedIpRefs"), fields.get("trustedIpRefs"));
+        assert!(wire.get("trustedIps").is_none());
+        let decoded: EdgionGatewayConfigSpec = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.validate_origin_trust().is_empty(), valid);
     }
 }
 

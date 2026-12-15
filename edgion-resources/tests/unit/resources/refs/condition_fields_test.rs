@@ -591,6 +591,50 @@ fn unsupported_stage_rap_clears_seeded_primary_proof_without_becoming_a_consumer
 }
 
 #[test]
+fn global_trust_proofs_cannot_cross_fields_even_for_the_same_target() {
+    let mut owner: crate::EdgionGatewayConfig = serde_json::from_value(serde_json::json!({
+        "metadata": {"name": "global"},
+        "spec": {
+            "realIp": {"trustedIpRefs": [{"name": "edge", "namespace": "ops"}]},
+            "forwardedHeaders": {"trustedIpRefs": [{"name": "edge", "namespace": "ops"}]}
+        }
+    }))
+    .unwrap();
+    let prepared = PreparedConditionReferences::from_gateway_config(&owner);
+    prepared
+        .visit_gateway_ip_mut(&mut owner, |mut leaf| {
+            leaf.set_read_scopes(&[IpReadScope::ClusterOnly]).unwrap();
+        })
+        .unwrap();
+    let encoded = serde_json::to_value(&owner).unwrap();
+    assert_eq!(encoded["spec"]["forwardedHeaders"]["resolvedRefs"]["root"], 1);
+    let mut owner: crate::EdgionGatewayConfig = serde_json::from_value(encoded).unwrap();
+    prepared
+        .visit_gateway_ip(&owner, |leaf| {
+            assert_eq!(leaf.read_scopes().unwrap(), Some(vec![IpReadScope::ClusterOnly]));
+        })
+        .unwrap();
+    std::mem::swap(
+        &mut owner.spec.real_ip.as_mut().unwrap().trusted.resolved_refs,
+        &mut owner.spec.forwarded_headers.trusted.as_mut().unwrap().resolved_refs,
+    );
+    prepared
+        .visit_gateway_ip(&owner, |leaf| assert!(leaf.read_scopes().is_err()))
+        .unwrap();
+    prepared
+        .visit_gateway_ip_mut(&mut owner, |leaf| assert!(leaf.config().resolved_refs.is_none()))
+        .unwrap();
+    owner.spec.real_ip = None;
+    assert!(prepared.visit_gateway_ip(&owner, |_| panic!("stale callback")).is_err());
+    let current = PreparedConditionReferences::from_gateway_config(&owner);
+    let mut fields = Vec::new();
+    current
+        .visit_gateway_ip_fields(&owner, |field, _| fields.push(field))
+        .unwrap();
+    assert_eq!(fields, ["forwardedHeaders"]);
+}
+
+#[test]
 fn global_real_ip_loans_have_actual_cluster_authority_and_finite_scopes() {
     use crate::EdgionGatewayConfig;
     let make = || {

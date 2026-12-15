@@ -58,19 +58,20 @@ impl ProcessorHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
         errors.extend(egc.spec.validate_request_body());
         errors.extend(egc.spec.validate_retry());
         errors.extend(egc.spec.validate_forwarded_headers());
+        errors.extend(egc.spec.validate_origin_trust());
         errors.extend(egc.spec.validate_real_ip());
         let trust = PreparedConditionReferences::from_gateway_config(egc);
-        if let Err(error) = trust.visit_gateway_ip(egc, |leaf| match leaf.references() {
+        if let Err(error) = trust.visit_gateway_ip_fields(egc, |field, leaf| match leaf.references() {
             Ok(tokens) => {
                 for (index, token) in tokens.enumerate() {
                     if let Err(error) = token.validated() {
-                        errors.push(format!("realIp.trustedIpRefs[{index}]: {error}"));
+                        errors.push(format!("{field}.trustedIpRefs[{index}]: {error}"));
                     }
                 }
             }
-            Err(error) => errors.push(format!("realIp: {error}")),
+            Err(error) => errors.push(format!("{field}: {error}")),
         }) {
-            errors.push(format!("realIp: {error}"));
+            errors.push(format!("trustedIpRefs: {error}"));
         }
         errors.extend(egc.spec.validate_preflight_policy());
         errors.extend(egc.spec.validate_plugin_policy());

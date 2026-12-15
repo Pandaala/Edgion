@@ -54,13 +54,15 @@ pub const HTTP_HOP_BY_HOP_HEADER_NAMES: &[&str] = &[
 pub const DEFAULT_REMOTE_IP_HEADER: &str = "X-Real-IP";
 
 /// Additional names reserved only for the configured RemoteIp write target.
-const REMOTE_IP_ONLY_RESERVED_HEADER_NAMES: [&str; 6] = [
+const REMOTE_IP_ONLY_RESERVED_HEADER_NAMES: [&str; 8] = [
     "host",
     "content-length",
     "x-forwarded-for",
     "x-forwarded-proto",
     "x-forwarded-host",
     "x-forwarded-port",
+    "forwarded",
+    "x-forwarded-prefix",
 ];
 
 /// Kubernetes label-value charset used by Edgion named-group references

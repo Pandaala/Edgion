@@ -3,6 +3,14 @@ kind: EdgionGatewayConfig
 metadata:
   name: egc-runtime-hot-reload
 spec:
+  realIp:
+    trustedIpRefs:
+      - name: global-realip-proxies
+        namespace: edgion-test
+  forwardedHeaders:
+    trustedIpRefs:
+      - name: egc-runtime-origin
+        namespace: edgion-test
   server:
     enableCompression: false
   tcpTimeout:

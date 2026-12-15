@@ -4,6 +4,7 @@
 //! as parametersRef in GatewayClass to provide gateway-wide configuration.
 
 use super::common::{Condition, DnsLookupFamily};
+use super::edgion_plugins::ip_reference_set::IpReferenceSet;
 use super::edgion_plugins::plugin_configs::LinkSysRef;
 use super::edgion_plugins::{LogExtSource, RealIpConfig};
 use super::plugin_policy::PluginPolicyConfig;
@@ -347,6 +348,68 @@ pub struct ForwardedHeadersConfig {
         length(max = crate::gwapi_types::HEADER_NAME_MAX_LEN)
     )]
     pub remote_ip_header: String,
+    /// Direct peers authorized to assert the public origin, independent of RealIp.
+    #[serde(flatten, with = "origin_trust")]
+    #[schemars(with = "origin_trust::Wire")]
+    pub trusted: Option<IpReferenceSet>,
+}
+
+// Keep the public array distinct from its Controller-only binding. In particular,
+// an authored empty array stays invalid across conf_sync rather than becoming absent.
+mod origin_trust {
+    use super::*;
+    use crate::resources::edgion_config_data::EdgionConfigDataRef;
+    use crate::resources::edgion_plugins::ip_reference_set::IpReadResolution;
+    use serde::de::IgnoredAny;
+    use serde::ser::SerializeMap;
+    use std::collections::HashMap;
+
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(rename_all = "camelCase")]
+    pub(super) struct Wire {
+        #[schemars(length(min = 1))]
+        trusted_ip_refs: Option<Vec<EdgionConfigDataRef>>,
+        #[serde(default)]
+        #[schemars(skip)]
+        invalid_input: bool,
+        #[schemars(skip)]
+        resolved_refs: Option<Box<IpReadResolution>>,
+        #[serde(flatten)]
+        #[schemars(skip)]
+        rejected: HashMap<String, IgnoredAny>,
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<IpReferenceSet>, D::Error> {
+        let wire = Wire::deserialize(deserializer)?;
+        let invalid_input = wire.invalid_input || !wire.rejected.is_empty();
+        if wire.trusted_ip_refs.is_none() && !invalid_input {
+            return Ok(None);
+        }
+        Ok(Some(IpReferenceSet {
+            ip_refs: wire.trusted_ip_refs.unwrap_or_default(),
+            invalid_input,
+            resolved_refs: wire.resolved_refs,
+        }))
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        trusted: &Option<IpReferenceSet>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(trusted) = trusted {
+            map.serialize_entry("trustedIpRefs", &trusted.ip_refs)?;
+            if trusted.invalid_input {
+                map.serialize_entry("invalidInput", &true)?;
+            }
+            if let Some(resolution) = &trusted.resolved_refs {
+                map.serialize_entry("resolvedRefs", resolution)?;
+            }
+        }
+        map.end()
+    }
 }
 
 /// GatewayClass-wide retry policy.
@@ -375,6 +438,7 @@ impl Default for ForwardedHeadersConfig {
     fn default() -> Self {
         Self {
             remote_ip_header: default_remote_ip_header(),
+            trusted: None,
         }
     }
 }
@@ -1073,7 +1137,21 @@ impl EdgionGatewayConfigSpec {
             .unwrap_or_default()
     }
 
-    /// Validate `spec.forwardedHeaders` at ingest. Returns error strings
+    /// Validate origin trust separately so a malformed list cannot reset IP publication.
+    pub fn validate_origin_trust(&self) -> Vec<String> {
+        if self
+            .forwarded_headers
+            .trusted
+            .as_ref()
+            .is_some_and(|refs| refs.validate().is_err())
+        {
+            vec!["forwardedHeaders.trustedIpRefs must contain valid references without inline or unknown fields".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Validate `spec.forwardedHeaders.remoteIpHeader` at ingest. Returns error strings
     /// suitable for an `Accepted=False/reason=Invalid` condition.
     pub fn validate_forwarded_headers(&self) -> Vec<String> {
         self.forwarded_headers.validate().err().into_iter().collect()

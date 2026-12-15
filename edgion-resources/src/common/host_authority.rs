@@ -4,25 +4,49 @@ use http::uri::Authority;
 
 /// Validate a non-empty Host authority with no userinfo and an optional port in 1..=65535.
 pub fn is_valid_host_authority(value: &str) -> bool {
+    parse_host_authority(value).is_some()
+}
+
+fn parse_host_authority(value: &str) -> Option<Authority> {
     // HTTP Host is `uri-host [ ":" port ]`. URI Authority also allows userinfo.
     if value.is_empty() || value.contains('@') {
-        return false;
+        return None;
     }
-    let Ok(authority) = Authority::try_from(value) else {
-        return false;
-    };
+    let authority = Authority::try_from(value).ok()?;
     let host = authority.host();
     if host.is_empty() {
-        return false;
+        return None;
     }
     if value == host {
-        return true;
+        return Some(authority);
     }
-    let Some(port) = value.get(host.len()..).and_then(|rest| rest.strip_prefix(':')) else {
-        return false;
-    };
+    let port = value.get(host.len()..)?.strip_prefix(':')?;
     if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
+        return None;
     }
-    port.parse::<i64>().ok().is_some_and(crate::gwapi_types::is_valid_port)
+    crate::gwapi_types::is_valid_port(port.parse().ok()?).then_some(authority)
+}
+
+/// Header-derived hosts require DNS labels or a bracketed IPv6 literal.
+/// Allow a trailing DNS dot and an optional port, with a bounded input size.
+pub fn strict_header_authority(value: &str) -> Option<Authority> {
+    if value.len() > 260 {
+        return None;
+    }
+    let authority = parse_host_authority(value)?;
+    let host = authority.host();
+    let valid = if let Some(ip) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        let host = host.strip_suffix('.').unwrap_or(host);
+        host.len() <= 253
+            && host.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    valid.then_some(authority)
 }

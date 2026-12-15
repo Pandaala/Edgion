@@ -132,14 +132,14 @@ fn trusted_list_problem(data: Option<&EdgionConfigData>) -> Option<&'static str>
     }
 }
 
-fn visit_trusted_ip_targets(egc: &EdgionGatewayConfig, mut visit: impl FnMut(usize, &str, &str)) {
+fn visit_trusted_ip_targets(egc: &EdgionGatewayConfig, mut visit: impl FnMut(&str, usize, &str, &str)) {
     let trust = PreparedConditionReferences::from_gateway_config(egc);
-    let _ = trust.visit_gateway_ip(egc, |leaf| {
+    let _ = trust.visit_gateway_ip_fields(egc, |field, leaf| {
         if let Ok(tokens) = leaf.references() {
             for (index, token) in tokens.enumerate() {
                 if let Ok(bound) = super::ip_list_refs::validated_ip_reference(&token) {
                     if let Some(namespace) = bound.target().scope().namespace() {
-                        visit(index, namespace, bound.target().name());
+                        visit(field, index, namespace, bound.target().name());
                     }
                 }
             }
@@ -149,7 +149,7 @@ fn visit_trusted_ip_targets(egc: &EdgionGatewayConfig, mut visit: impl FnMut(usi
 
 fn unavailable_trusted_ip_lists(egc: &EdgionGatewayConfig, ctx: &HandlerContext) -> Vec<String> {
     let mut unavailable = Vec::new();
-    visit_trusted_ip_targets(egc, |index, namespace, name| {
+    visit_trusted_ip_targets(egc, |field, index, namespace, name| {
         let key = super::super::EdgionConfigDataStore::make_key(Some(namespace), name);
         if let Some(problem) = ctx
             .runtime()
@@ -157,7 +157,7 @@ fn unavailable_trusted_ip_lists(egc: &EdgionGatewayConfig, ctx: &HandlerContext)
             .inspect(&key, trusted_list_problem)
         {
             unavailable.push(format!(
-                "realIp.trustedIpRefs[{index}]: EdgionConfigData '{key}' {problem}"
+                "{field}.trustedIpRefs[{index}]: EdgionConfigData '{key}' {problem}"
             ));
         }
     });
@@ -188,7 +188,7 @@ pub(super) async fn notify_trusted_list_change(
             return false;
         };
         let mut references_target = false;
-        visit_trusted_ip_targets(&config, |_, ns, target| {
+        visit_trusted_ip_targets(&config, |_, _, ns, target| {
             references_target |= ns == namespace && target == name
         });
         references_target

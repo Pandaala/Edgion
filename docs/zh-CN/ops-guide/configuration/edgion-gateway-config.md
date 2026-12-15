@@ -259,6 +259,30 @@ IP/CIDR 集合存储在 IpList 的 `items`（IpGroup）中。启用 ReferenceGra
 
 实际进入类型化发布的配置若存在固有错误，会报告 `Accepted=False` 并关闭全局提取。Kubernetes 的必填项、最小数量、命名空间及请求头约束也可能直接在 API admission 拒绝更新；该更新不会到达 Controller/Gateway，上一份已获准的配置保持有效。混合旧内联 `trustedIps` 或未知字段会被窄范围保留，并使进入类型化发布的配置失效。CRD 仅在 realIp 对象内保留未知字段，让类型化无效状态替换旧运行时，而不是静默剪除旧字段。干净的新一代配置可恢复。共享 EGC 状态仅描述固有结构，不写入部署本地的列表可用性；列表可用性在消费该配置的 GatewayClass 上报告为 `ResolvedRefs=False`。非递归模式使用最右侧有效跳点（若其不可信），否则使用连接对端。
 
+### spec.forwardedHeaders
+
+负载均衡器终止 TLS 并用 HTTP 回源时，可以授权其物理直连地址提供公网访问信息。
+只授权会用经过验证的值覆盖客户端传入的全部三个头的代理。
+
+```yaml
+spec:
+  forwardedHeaders:
+    trustedIpRefs:
+      - namespace: infra
+        name: verified-lb
+```
+
+省略 `trustedIpRefs` 时使用[连接默认值](gateway-config.md#转发请求头)，显式空列表无效。
+每个引用必须指定命名空间，IpList 的可见性规则与全局 RealIp 相同。
+两项策略可以分别引用同一份名单。临时切流时可以只替换其中一项的引用。
+直接编辑共享名单则会让两项策略在后续请求中同时采用新内容。
+
+所有名单都必须可读，且至少一份命中 `direct_peer_ip`。启用 PROXY protocol 时仍按物理直连地址判断。
+`X-Forwarded-Proto` 只能为 `http` 或 `https`，`X-Forwarded-Host` 接受 DNS 名、IPv4 或带方括号的 IPv6，
+`X-Forwarded-Port` 必须是无前导零的十进制端口（1–65535）。主机名若带端口，两处端口必须一致。
+每个头必须恰好出现一次。任一字段缺失、重复、冲突、格式错误或名单不可用时，三项一起回退到默认值。
+该策略不改变路由选择、TLS 状态和客户端 IP 解析。
+
 ### spec.securityProtect
 
 | 参数 | 类型 | 默认值 | 说明 |

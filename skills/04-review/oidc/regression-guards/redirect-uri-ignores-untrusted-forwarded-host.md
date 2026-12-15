@@ -29,9 +29,9 @@ The scheme half of the same threat model is decided in
 
 ## Core Rationale
 
-**1. Forwarded host has no trust boundary**
+**1. OIDC cannot rely on a mutable forwarded host**
 
-The [forwarded origin defaults](../../host-header/regression-guards/forwarded-origin-defaults.md) replace incoming values after matching. Earlier request filters can still change the default before OIDC runs. Keep using the validated current authority for IdP-facing redirects.
+The [forwarded origin defaults](../../host-header/regression-guards/forwarded-origin-defaults.md) replace incoming values after matching unless direct-peer origin trust accepts the tuple. Earlier request filters can still change these values before OIDC runs. Keep using the validated current authority for IdP-facing redirects.
 
 **2. Both redirect consumers share one host decision**
 

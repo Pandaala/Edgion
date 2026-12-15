@@ -1,0 +1,14 @@
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: egc-runtime-origin
+  namespace: edgion-test
+spec:
+  visibility: Cluster
+  data:
+    type: IpList
+    config:
+      items:
+        - name: ingress
+          # Match only the XFF-derived RemoteIp, never the direct test peer.
+          cidrs: [203.0.113.77/32]

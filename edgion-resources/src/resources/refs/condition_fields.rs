@@ -34,6 +34,7 @@ enum Action {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Location {
     RealIp,
+    ForwardedOrigin,
     HeaderCertAuth {
         header: bool,
     },
@@ -187,26 +188,36 @@ impl PreparedConditionReferences {
             },
         }
     }
+    // Stable proof ordinals keep two grants distinct even for the same IpList.
+    fn gateway_trust(owner: &EdgionGatewayConfig) -> [Option<&IpReferenceSet>; 2] {
+        [
+            owner.spec.real_ip.as_ref().map(|c| &c.trusted),
+            owner.spec.forwarded_headers.trusted.as_ref(),
+        ]
+    }
+
     pub fn from_gateway_config(owner: &EdgionGatewayConfig) -> Self {
         let source = OwnerSnapshot::egc(&owner.metadata);
-        let roots = owner
-            .spec
-            .real_ip
-            .as_ref()
-            .map(|config| PreparedRoot {
+        let roots = Self::gateway_trust(owner)
+            .into_iter()
+            .zip([
+                (Location::RealIp, "realIp"),
+                (Location::ForwardedOrigin, "forwardedHeaders"),
+            ])
+            .enumerate()
+            .map(|(ordinal, (config, (location, variant)))| PreparedRoot {
                 position: RootPosition {
                     stage: PluginStage::Request,
-                    entry: 0,
-                    location: Location::RealIp,
+                    entry: ordinal,
+                    location,
                     action: Action::Direct,
                 },
-                enabled: true,
+                enabled: config.is_some(),
                 supported: true,
-                variant: "RealIp",
+                variant,
                 set: None,
-                ip: Some(PreparedIp::new(&source, 0, None, &config.trusted)),
+                ip: config.map(|refs| PreparedIp::new(&source, ordinal, None, refs)),
             })
-            .into_iter()
             .collect();
         Self {
             snapshot: ConditionSnapshot {
@@ -221,27 +232,42 @@ impl PreparedConditionReferences {
         if !self.snapshot.global || !self.snapshot.owner.matches(&owner.metadata) {
             return Err(ReferenceError::StaleBinding);
         }
-        match (owner.spec.real_ip.as_ref(), self.snapshot.roots.as_slice()) {
-            (None, []) => Ok(()),
-            (Some(config), [root]) if root.ip.as_ref().is_some_and(|ip| ip.matches(&config.trusted)) => Ok(()),
-            _ => Err(ReferenceError::StaleBinding),
+        for (config, root) in Self::gateway_trust(owner).into_iter().zip(&self.snapshot.roots) {
+            match (config, root.ip.as_ref()) {
+                (None, None) => (),
+                (Some(refs), Some(ip)) if ip.matches(refs) => (),
+                _ => return Err(ReferenceError::StaleBinding),
+            }
         }
+        Ok(())
     }
     pub fn visit_gateway_ip(
         &self,
         owner: &EdgionGatewayConfig,
         mut visit: impl for<'leaf> FnMut(BoundIpAccess<'leaf>),
     ) -> Result<(), ReferenceError> {
+        self.visit_gateway_ip_fields(owner, |_, leaf| visit(leaf))
+    }
+    /// Include the operator-facing policy name in validation and status diagnostics.
+    pub fn visit_gateway_ip_fields(
+        &self,
+        owner: &EdgionGatewayConfig,
+        mut visit: impl for<'leaf> FnMut(&'static str, BoundIpAccess<'leaf>),
+    ) -> Result<(), ReferenceError> {
         self.check_gateway(owner)?;
         self.snapshot.owner.source()?;
-        if let Some(config) = owner.spec.real_ip.as_ref() {
-            visit(BoundIpAccess {
-                config: &config.trusted,
-                prepared: self.snapshot.roots[0].ip.as_ref().ok_or(ReferenceError::StaleBinding)?,
-                snapshot: &self.snapshot,
-                role: IpExecutionRole::Trust,
-                supported: true,
-            });
+        for (config, root) in Self::gateway_trust(owner).into_iter().zip(&self.snapshot.roots) {
+            let Some(config) = config else { continue };
+            visit(
+                root.variant,
+                BoundIpAccess {
+                    config,
+                    prepared: root.ip.as_ref().ok_or(ReferenceError::StaleBinding)?,
+                    snapshot: &self.snapshot,
+                    role: IpExecutionRole::Trust,
+                    supported: true,
+                },
+            );
         }
         Ok(())
     }
@@ -251,12 +277,19 @@ impl PreparedConditionReferences {
         mut visit: impl for<'leaf> FnMut(BoundIpAccessMut<'leaf>),
     ) -> Result<(), ReferenceError> {
         self.check_gateway(owner)?;
-        if let Some(config) = owner.spec.real_ip.as_mut() {
-            config.trusted.clear_read_metadata();
-            self.snapshot.owner.source()?;
+        let mut fields = [
+            owner.spec.real_ip.as_mut().map(|c| &mut c.trusted),
+            owner.spec.forwarded_headers.trusted.as_mut(),
+        ];
+        for refs in fields.iter_mut().flatten() {
+            refs.clear_read_metadata();
+        }
+        self.snapshot.owner.source()?;
+        for (config, root) in fields.into_iter().zip(&self.snapshot.roots) {
+            let Some(config) = config else { continue };
             visit(BoundIpAccessMut {
-                config: &mut config.trusted,
-                prepared: self.snapshot.roots[0].ip.as_ref().ok_or(ReferenceError::StaleBinding)?,
+                config,
+                prepared: root.ip.as_ref().ok_or(ReferenceError::StaleBinding)?,
                 snapshot: &self.snapshot,
                 role: IpExecutionRole::Trust,
                 supported: true,
@@ -478,7 +511,7 @@ impl BoundIpAccessMut<'_> {
 impl PreparedRoot {
     fn ip_role(&self) -> IpExecutionRole {
         match self.position.location {
-            Location::RealIp | Location::HeaderCertAuth { .. } => IpExecutionRole::Trust,
+            Location::RealIp | Location::ForwardedOrigin | Location::HeaderCertAuth { .. } => IpExecutionRole::Trust,
             Location::RapIp { .. } | Location::RapUrl { .. } => IpExecutionRole::Partial,
             Location::Dye { .. } => IpExecutionRole::Observational,
             Location::Restriction { deny: false } => IpExecutionRole::Candidate,
@@ -488,7 +521,7 @@ impl PreparedRoot {
     fn visits_ip_fields(&self) -> bool {
         self.enabled
             && match self.position.location {
-                Location::RealIp | Location::HeaderCertAuth { header: true } => {
+                Location::RealIp | Location::ForwardedOrigin | Location::HeaderCertAuth { header: true } => {
                     self.position.stage == PluginStage::Request && self.supported
                 }
                 Location::HeaderCertAuth { header: false } => false,

@@ -307,6 +307,34 @@ All references must be available before trusting the PROXY-effective peer or any
 
 Intrinsic errors in a typed, published configuration report `Accepted=False` and disable global extraction. Kubernetes required/minItems/namespace/header constraints may reject the update at API admission instead; that rejected update never reaches the Controller/Gateway and the previous admitted generation remains active. Removed inline `trustedIps` or unknown mixed keys survive narrow preservation and invalidate typed publication. Narrow CRD preservation allows typed invalid input to replace a previously valid runtime instead of silently pruning the old field. Clean publication restores extraction. Shared EGC status describes intrinsic structure only; deployment-local list availability adds no shared condition and is reported on the consuming GatewayClass as `ResolvedRefs=False`. Nonrecursive resolution uses the rightmost parsed hop if untrusted, otherwise the peer.
 
+### spec.forwardedHeaders
+
+When a load balancer terminates TLS and sends HTTP to Edgion, authorize its
+physical peer address to supply the public origin. Only list proxies that
+overwrite client input with verified values for all three headers.
+
+```yaml
+spec:
+  forwardedHeaders:
+    trustedIpRefs:
+      - namespace: infra
+        name: verified-lb
+```
+
+Omit `trustedIpRefs` to keep the [connection defaults](gateway-config.md#forwarded-request-headers).
+An explicit empty list is invalid. Each reference needs a namespace and follows
+the same IpList visibility rules as global RealIp. The policies can reference
+the same list independently. Changing one reference leaves the other policy intact.
+Editing a shared list affects both policies on subsequent requests.
+
+All lists must be readable and at least one must match `direct_peer_ip`, even
+with PROXY protocol. Require exactly one `X-Forwarded-Proto` (`http` or `https`),
+one `X-Forwarded-Host` (DNS name, IPv4 or bracketed IPv6, optionally with port)
+and one `X-Forwarded-Port` (1–65535 in decimal without leading zeros).
+An explicit host port must match. Missing, repeated, conflicting or malformed
+fields and unavailable lists restore all three defaults together. This policy
+does not change route selection, TLS state or client IP resolution.
+
 ### spec.securityProtect
 
 | Parameter | Type | Default | Description |

@@ -179,6 +179,15 @@ HTTP RealIp and global EGC RealIp store only nonempty `trustedIpRefs`; IpGroups 
 
 The global policy captures a ConfigData snapshot directly before PluginSession exists; the HTTP policy reuses its dispatch-local adapter view. Both preflight every trust ref once and use that same view for the PROXY-effective downstream peer and all forwarded hops. Any unavailable list makes all trust false for that decision; content/visibility/delete/recovery changes remain live without rebuilding policy or copying CIDRs. Invalid input publishes a sealed plugin generation or disables global extraction, with clean-generation recovery. The narrow realIp CRD preservation and typed invalid marker prevent removed/unknown fields from becoming silently pruned successful configs; resolver-only proof is schema-hidden and recomputed on ingest. Referenced IpLists retain central partial-good entry compilation, replacing the former inline strict-trust admission.
 
+### Forwarded origin trust
+
+EGC owns two independent trust roots in `PreparedConditionReferences` (global
+RealIp at 0, forwarded origin at 1). Bind each actual field separately, including
+when both reference one IpList. Both participate in GatewayClass dependency
+status. A bad origin binding must leave RealIp and its output header intact.
+After matching, `trusted_origin_peer` checks every list in a single live view
+and matches the physical peer. See the [origin guard](../../04-review/host-header/regression-guards/forwarded-origin-defaults.md).
+
 ## Downstream ECDH policy
 
 `spec.downstreamTls.ecdhCurves` uses the shared Resources validator in Controller

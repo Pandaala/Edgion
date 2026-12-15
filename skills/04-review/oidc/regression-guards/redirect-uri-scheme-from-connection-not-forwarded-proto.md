@@ -26,7 +26,7 @@ are **not accepted**.
 **1. The header is mutable on this path**
 
 The [forwarded origin defaults](../../host-header/regression-guards/forwarded-origin-defaults.md)
-replace incoming values after matching. Request filters can still change the value
+replace incoming values after matching unless direct-peer origin trust accepts the tuple. Request filters can still change the value
 before OIDC runs. Before these defaults, trusting it let an anonymous request send
 `X-Forwarded-Proto: http` and make the gateway advertise `http://<host>/callback` as the OAuth
 `redirect_uri`. If the IdP has both schemes registered for the client — a common dev/prod parity

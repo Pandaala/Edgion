@@ -314,6 +314,14 @@ Every referenced list must be available before trusting the effective downstream
 
 Removed inline `trustedIps` and unknown fields are invalid even when null or empty. Invalid policies that reach typed publication replace the previous generation with a sealed plugin failure or disable global extraction. A clean generation restores the policy. Global EGC `Accepted` reports intrinsic structure only, never deployment-local list availability.
 
+### spec.forwardedHeaders
+
+`remoteIpHeader` defaults to `X-Real-IP`. Reserve XFF, the three origin fields,
+Forwarded and X-Forwarded-Prefix against late IP writes. Optional `trustedIpRefs`
+is a nonempty array of explicitly namespaced IpList references with the same
+visibility rules as global RealIp. It independently authorizes physical peers
+to supply complete [forwarded origins](../../04-review/host-header/regression-guards/forwarded-origin-defaults.md).
+
 ### spec.securityProtect
 
 | Field | Type | Default | Description |

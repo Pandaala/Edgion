@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::json_schema_validation::profile_json_value;
-use crate::common::is_valid_host_authority;
+use crate::common::strict_header_authority;
 use crate::resources::common::request_template::{
     CompiledTemplate, SecretPolicy, TemplateAdmission, TemplateSegment, TemplateVarType, VariablePolicy,
 };
@@ -158,29 +158,7 @@ impl HostFromHeader {
 impl CompiledHostFromHeader {
     /// Validate syntax independently of the allowlist, even for an expression like `.*`.
     pub fn allows(&self, value: &str) -> bool {
-        // Bound work before either parsing or matching. A DNS host can contain at
-        // most 253 bytes plus a trailing dot and a six-byte port suffix.
-        if value.len() > 260 || !is_valid_host_authority(value) {
-            return false;
-        }
-        let Ok(authority) = value.parse::<http::uri::Authority>() else {
-            return false;
-        };
-        let host = authority.host();
-        let valid_host = if let Some(ip) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-            ip.parse::<std::net::Ipv6Addr>().is_ok()
-        } else {
-            let host = host.strip_suffix('.').unwrap_or(host);
-            host.len() <= 253
-                && host.split('.').all(|label| {
-                    !label.is_empty()
-                        && label.len() <= 63
-                        && !label.starts_with('-')
-                        && !label.ends_with('-')
-                        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-        };
-        valid_host && self.allow_regex.is_match(value)
+        strict_header_authority(value).is_some() && self.allow_regex.is_match(value)
     }
 }
 

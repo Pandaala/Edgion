@@ -169,8 +169,23 @@ spec:
                 # ============================================
                 forwardedHeaders:
                   type: object
+                  x-kubernetes-preserve-unknown-fields: true
                   description: "Gateway-owned headers sent to upstream requests"
                   properties:
+                    trustedIpRefs:
+                      type: array
+                      minItems: 1
+                      description: "IpLists authorizing direct peers to assert X-Forwarded-Proto, Host and Port. Omit to use the connection origin."
+                      items:
+                        type: object
+                        required:
+                          - name
+                          - namespace
+                        properties:
+                          name:
+                            type: string
+                          namespace:
+                            type: string
                     remoteIpHeader:
                       type: string
                       description: "Header receiving the final resolved RemoteIp on upstream requests"

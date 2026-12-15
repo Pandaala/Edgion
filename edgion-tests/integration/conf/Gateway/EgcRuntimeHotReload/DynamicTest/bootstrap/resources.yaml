@@ -42,6 +42,25 @@ spec:
     - egc-runtime.sandbox.example.com
   rules:
     - matches:
+        - headers:
+            - name: x-edit-origin
+              value: "yes"
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Forwarded-Host
+                value: route.example.com
+              - name: X-Forwarded-Prefix
+                value: /route
+              - name: Forwarded
+                value: proto=https
+            remove:
+              - X-Forwarded-Port
+      backendRefs:
+        - name: test-http
+          port: 30001
+    - matches:
         - path:
             type: PathPrefix
             value: /
