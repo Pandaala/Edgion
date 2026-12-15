@@ -7,7 +7,7 @@ knowledge_type: regression-guards
 # Dynamic scenarios own restoration
 
 BasicAuthDynamic, BasicAuthDynamicGrouped, BodyDynamic, BtlspRefFlap,
-CanaryHotSwap and ConditionRefsDynamic establish their initial fixtures before
+CanaryHotSwap, RateLimitLocalDynamic and ConditionRefsDynamic establish their initial fixtures before
 polling business behavior. Each captures setup/transition errors before entering
 its own restoration block. This includes a directory apply that changed some
 resources before returning an error. The shared apply helper remains fail-fast;
@@ -45,7 +45,7 @@ Other owned reset paths match both trees. No mode inference from the directory
 name is valid: the Kubernetes runner stages its own tree at the normal integration
 root inside the pod.
 
-`edgion-tests/tests/unit/client/dynamic/restoration_test.rs` drives the actual six
+`edgion-tests/tests/unit/client/dynamic/restoration_test.rs` drives the actual
 scenario futures with per-context, test-only operation interception. It covers
 setup/transition errors, independent reset attempts, cleanup-only and combined
 errors, recovery-barrier errors, original phase ordering, and both fixture trees.
@@ -69,6 +69,9 @@ changing recovery phases, resources, fixture names, or masking relationships.
 
 ## Resolution references
 
-- ARCH-264: scenario-owned establishment and restoration for these six IDs.
+- ARCH-264: scenario-owned establishment and restoration for the original six IDs.
+- gw-plugin-04: RateLimitLocalDynamic restores missing-key Allow after testing
+  [zero interval rejection](../../rate-limit/regression-guards/local-interval-validation.md)
+  and missing-key Deny.
 - Authority: [integration testing](../../../05-testing/01-integration-testing.md)
   and [dynamic Secret fixture discipline](../mandatory-design/dynamic-secret-fixtures-must-be-tracked.md).

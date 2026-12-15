@@ -11,6 +11,9 @@ use std::time::Duration;
 fn initial() -> Box<dyn TestSuite> {
     Box::new(suites::RateLimitLocalDynamicInitialTestSuite)
 }
+fn invalid() -> Box<dyn TestSuite> {
+    Box::new(suites::RateLimitLocalDynamicInvalidTestSuite)
+}
 fn update() -> Box<dyn TestSuite> {
     Box::new(suites::RateLimitLocalDynamicUpdateTestSuite)
 }
@@ -21,6 +24,10 @@ static PHASES: &[PhaseSuite] = &[
         factory: initial,
     },
     PhaseSuite {
+        name: "invalid",
+        factory: invalid,
+    },
+    PhaseSuite {
         name: "update",
         factory: update,
     },
@@ -28,11 +35,26 @@ static PHASES: &[PhaseSuite] = &[
 
 fn run(ctx: ScenarioCtx) -> Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
     Box::pin(async move {
-        let scenario = SCENARIO;
-        ctx.assert_phase(scenario, "initial").await?;
-        ctx.apply_dir("updates/").await?;
-        ctx.wait_phase(scenario, "update", Duration::from_secs(15)).await?;
-        Ok(())
+        let timeout = Duration::from_secs(15);
+        let result: Result<()> = async {
+            ctx.apply_dir("initial/").await?;
+            ctx.wait_phase(SCENARIO, "initial", timeout).await?;
+            ctx.apply_dir("updates/invalid/").await?;
+            ctx.wait_phase(SCENARIO, "invalid", timeout).await?;
+            ctx.apply_dir("updates/").await?;
+            ctx.wait_phase(SCENARIO, "update", timeout).await
+        }
+        .await;
+        let restored = async {
+            ctx.apply_dir("initial/EdgionPlugins_rate-limit-dynamic.yaml").await?;
+            ctx.wait_phase(SCENARIO, "initial", timeout).await
+        }
+        .await;
+        match (result, restored) {
+            (Ok(()), restored) => restored,
+            (Err(error), Ok(())) => Err(error),
+            (Err(error), Err(restored)) => Err(anyhow::anyhow!("{error:#}; fixture restoration failed: {restored:#}")),
+        }
     })
 }
 

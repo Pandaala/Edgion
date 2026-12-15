@@ -14,7 +14,7 @@ This plugin is suitable for API rate limiting, brute-force attack prevention, an
 ## Features
 
 - **Count-Min Sketch algorithm** - Fixed memory usage regardless of key cardinality
-- **Sliding window** - Dual-slot (red/blue) design for smooth sliding window rate limiting
+- **Fixed windows** - Each plugin instance counts attempts in the current window.
 - **Multi-dimensional rate limiting keys** - Supports Client IP, Header, Path, and composite keys
 - **Cluster rate limiting** - Cluster mode automatically distributes global quota across Gateway instances
 - **Custom response headers** - Supports standard `X-RateLimit-*` and custom header names
@@ -45,7 +45,7 @@ spec:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `rate` | Integer | `100` | Rate limit threshold (max requests per interval) |
-| `interval` | String | `"1s"` | Time window, supports `ms`, `s`, `m`, `h`, `d` |
+| `interval` | String | `"1s"` | Positive window duration in `ms`, `s`, `m`, `h`, or a combination |
 | `key` | Array\<Object\> | `[{type: remoteIp}]` | Rate limiting key configuration (a single key is used verbatim; multiple keys are combined, see below) |
 | `scope` | Enum | `Instance` | Rate limiting scope. Values: `Instance` | `Cluster` |
 | `skewTolerance` | Float | `1.2` | Traffic skew tolerance (Cluster mode only, range 1.0~2.0) |
@@ -66,7 +66,9 @@ Maximum number of requests allowed per `interval` time window.
 
 #### interval
 
-Time window length, determines the CMS sliding window rotation period. Supported formats:
+The total duration must be positive. For example, `0s0ms` fails validation and `0s500ms` is valid.
+
+With the current Pingora dependency, concurrent requests during window rotation can trigger a panic and interrupt a request. Sub-second windows expose this race more often during the first second after initialization. Longer intervals do not eliminate the risk.
 
 | Format | Example | Meaning |
 |--------|---------|---------|
@@ -74,8 +76,7 @@ Time window length, determines the CMS sliding window rotation period. Supported
 | `s` | `1s`, `10s` | Seconds |
 | `m` | `1m`, `5m` | Minutes |
 | `h` | `1h` | Hours |
-| `d` | `1d` | Days |
-| Combined | `1h30m`, `2d12h` | Concatenated units (sum of components) |
+| Combined | `1h30m` | Sum of components |
 
 #### key
 
@@ -121,8 +122,10 @@ When configured, **only explicitly specified headers** are shown; unspecified on
 |---------------|-------------|----------------|
 | `limit` | Quota | `X-RateLimit-Limit` |
 | `remaining` | Remaining quota | `X-RateLimit-Remaining` |
-| `reset` | Window reset timestamp | `X-RateLimit-Reset` |
-| `retryIn` | Retry wait time (human-readable) | none |
+| `reset` | Estimated reset time in Unix seconds | `X-RateLimit-Reset` |
+| `retryIn` | Suggested wait duration | none |
+
+For counted requests, the plugin uses a full interval for timing hints. The reset estimate adds the whole seconds in the interval to the current Unix second, so a sub-second interval can yield the current second. On quota rejection, `Retry-After` rounds the full interval up to whole seconds. For example, a request rejected nine seconds into a ten-second window still gets `Retry-After: 10`. The quota may refresh sooner.
 
 Each configured name must be a valid HTTP header field name of at most 256 bytes.
 Names must be unique case-insensitively and cannot use HTTP framing or hop-by-hop
@@ -465,22 +468,11 @@ flowchart TD
 - **Bounded error**: Estimated value >= actual value (only overestimates, never underestimates), suitable for rate limiting
 - **High concurrency**: Uses lock-free atomic operations
 
-### Sliding Window
+### Fixed windows
 
-Pingora's Rate uses a dual-slot (red/blue) design for smooth sliding windows:
+The first counted request starts a window shared by all keys in that plugin instance. Each key has its own estimated count. The first counted request after expiry starts a fresh window. Only the current window contributes to admission, including attempts above the limit.
 
-```mermaid
-flowchart TD
-    subgraph Timeline
-        direction LR
-        WA["Window A"] --> WB["Window B"]
-        WB --> WC["Window C"]
-    end
-    WB -. "Old slot cleared on switch" .-> WA
-```
-
-On window switch, the old counter slot is cleared and reused, new requests write to the new slot.
-Queries use the current active slot's count as the estimate.
+For example, with an effective limit of 100 per 10 seconds, a key can use 100 requests just before a window boundary and another 100 just after it. Allow for this burst when sizing backend capacity.
 
 ## Notes
 

@@ -10,6 +10,10 @@
   - `edgion-gateway/src/plugins/http/rate_limit_local/plugin.rs:110-114` (`RateLimitLocal::get_rate`: lazily builds `Rate` with the configured interval, so `Rate::start` is the first request of each plugin generation)
   - `edgion-gateway/src/plugins/http/rate_limit_local/plugin.rs:248` (`run_request`: `rate.observe(&limit_key, 1)` on every request)
 
+> Historical report and reproduction below. Current Edgion validation rejects
+> zero intervals. Positive sub-second intervals still reach the race. See the
+> status section for the stale-clock case at the default one-second boundary.
+
 ## Summary
 `pingora_limits::rate::Rate::maybe_reset` measures `now` in milliseconds since the `Rate` was created.
 When two request threads both decide a window reset is due and race on `last_reset_time.compare_exchange`,
@@ -97,7 +101,8 @@ multi-threaded first-second race with a 100 ms interval). If the config guard is
   nanoseconds of that boundary in each plugin generation. Raising the floor above 1s is not viable
   because `1s` is the default.
 - Revisit trigger: #1105 (or an equivalent fix) merges upstream, or the user decides to
-  cherry-pick it into the fork earlier. After adopting it, add the fork regression test, consider
-  rejecting `interval: 0` separately (it disables limiting; tracked in
-  `tasks/improve-issues/gw-plugin-04-rate-limit-local-fixed-window-and-sub-second-interval-hazards.md`),
+  cherry-pick it into the fork earlier. After adopting it, add the fork regression test
   and record the resolution under `skills/04-review/rate-limit/`.
+- The separate [gw-plugin-04 interval guard](../../skills/04-review/rate-limit/regression-guards/local-interval-validation.md)
+  now rejects zero durations. Positive sub-second intervals remain reachable and the
+  concurrent reset defect remains open.

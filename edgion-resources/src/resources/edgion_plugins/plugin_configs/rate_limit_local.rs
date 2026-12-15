@@ -4,7 +4,7 @@
 //! Provides high-performance, memory-efficient rate limiting for high-concurrency scenarios.
 //!
 //! ## Features:
-//! - Count-Min Sketch algorithm with dual-slot sliding window
+//! - Count-Min Sketch counting in fixed windows
 //! - Fixed memory footprint regardless of key cardinality
 //! - Multiple key sources for rate limiting dimension
 //! - Rate limit response headers (customizable names)
@@ -12,7 +12,7 @@
 //! ## Algorithm:
 //! Uses Pingora's `Rate` estimator which combines:
 //! - Count-Min Sketch for space-efficient frequency estimation
-//! - Dual-slot (red/blue) design for sliding window behavior
+//! - Two rotating slots, with only the current slot used for admission
 //! - Lock-free atomic operations for high concurrency
 
 use crate::common::KeyGet;
@@ -107,7 +107,7 @@ pub struct LimitHeaderNames {
     /// Only shown if explicitly configured.
     ///
     /// Note: behavior differs by plugin. `RateLimitLocal` (in-process CMS) emits this
-    /// on both allowed and rejected responses. `RateLimitRedis` only emits it on
+    /// as an estimate on both allowed and rejected responses. `RateLimitRedis` only emits it on
     /// rejection (429) responses — the Redis Lua scripts do not return a
     /// window-reset timestamp for allowed requests.
     #[serde(
@@ -236,8 +236,8 @@ pub enum OnLimitExceeded {
 ///
 /// ## Algorithm Behavior:
 /// - `rate.observe()` records events and returns current window count
-/// - When count exceeds `rate`, request is rejected
-/// - The window slides based on `interval` duration
+/// - Counts above the effective limit trigger `onLimitExceeded`.
+/// - The first counted request after expiry starts the next fixed window.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitLocalConfig {
@@ -250,7 +250,7 @@ pub struct RateLimitLocalConfig {
     /// Time interval for rate calculation (default: "1s")
     ///
     /// Supports GEP-2257 durations: "1s", "10s", "1m", "5m", etc.
-    /// This determines how often the sliding window rotates.
+    /// The total fixed window duration must be positive.
     #[serde(default = "default_interval")]
     #[schemars(pattern(crate::duration::GEP2257_PATTERN))]
     pub interval: String,
@@ -542,12 +542,11 @@ impl RateLimitLocalConfig {
             }
         }
 
-        // Validate interval can be parsed (do not store the result)
-        if let Err(e) = parse_duration(&self.interval) {
-            return Some(e.to_string());
+        match parse_duration(&self.interval) {
+            Ok(duration) if duration.is_zero() => Some("interval must be greater than 0".to_string()),
+            Ok(_) => None,
+            Err(e) => Some(e.to_string()),
         }
-
-        None
     }
 
     fn validate_and_compile(&mut self, default_slots: usize, max_slots: usize) -> Result<(), String> {

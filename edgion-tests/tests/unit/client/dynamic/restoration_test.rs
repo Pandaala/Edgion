@@ -31,13 +31,14 @@ impl Recorder {
     }
 }
 
-fn scenarios() -> [&'static Scenario; 6] {
+fn scenarios() -> [&'static Scenario; 7] {
     [
         basic_auth_dynamic::SCENARIO,
         basic_auth_dynamic::GROUPED_SCENARIO,
         body_dynamic::SCENARIO,
         btlsp_ref_flap::SCENARIO,
         canary_hot_swap::SCENARIO,
+        crate::dynamic::scenarios::rate_limit_local_dynamic::SCENARIO,
         condition_refs_dynamic::SCENARIO,
     ]
 }
@@ -191,6 +192,7 @@ async fn owned_reset_paths_exist_in_both_tracked_topologies_and_preserve_phase_o
         vec!["initial", "capped", "restored", "rejected", "initial"],
         vec!["initial", "invalid", "valid", "initial"],
         vec!["initial", "final", "initial"],
+        vec!["initial", "invalid", "update", "initial"],
         vec![
             "initial",
             "ip-initial",

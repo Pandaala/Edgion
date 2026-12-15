@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Local fixed windows and retry hints](intentional-design/local-fixed-window.md)
+
 - [BandwidthLimit Per-Response-Stream Scope — DOCUMENTED, NOT-AN-ISSUE](intentional-design/bandwidth-limit-per-stream.md)
 - [RateLimitLocal Cluster-scope divisor is a per-controller connection count — ACCEPTED (ctrl-center-01)](intentional-design/cluster-scope-instance-count-divisor.md)
 - [Deny-Response `shutdown()` Scope — ACL Plugins Shut Down, Rate-Limit Plugins Deliberately Do Not](intentional-design/deny-response-shutdown-scope.md)
@@ -18,6 +20,8 @@ before applying a decision to current code.
 - [Redis Rate Limiting Fail-Open — Accepted Tradeoff](intentional-design/redis-fail-open.md)
 
 ## Regression guards
+
+- [Positive local rate limit intervals](regression-guards/local-interval-validation.md)
 
 - [Named Redis quotas and bounded single-response orchestration](regression-guards/redis-named-quotas.md)
 

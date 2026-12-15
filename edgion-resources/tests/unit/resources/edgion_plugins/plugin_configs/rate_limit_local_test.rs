@@ -84,6 +84,30 @@ fn test_parse_duration() {
 }
 
 #[test]
+fn interval_requires_a_positive_total_duration() {
+    for interval in ["0ms", "0s", "0m", "0h", "0s0ms"] {
+        let mut config = RateLimitLocalConfig {
+            interval: interval.to_string(),
+            ..Default::default()
+        };
+        let error = "interval must be greater than 0";
+        assert_eq!(config.validation_error().as_deref(), Some(error), "{interval}");
+        assert_eq!(config.validate().unwrap_err(), error, "{interval}");
+        assert!(config.interval_duration.is_none());
+    }
+
+    for (interval, millis) in [("1ms", 1), ("0s500ms", 500), ("1s", 1000)] {
+        let mut config = RateLimitLocalConfig {
+            interval: interval.to_string(),
+            ..Default::default()
+        };
+        assert_eq!(config.validation_error(), None, "{interval}");
+        config.validate().unwrap();
+        assert_eq!(config.interval_duration, Some(Duration::from_millis(millis)));
+    }
+}
+
+#[test]
 fn test_interval_parsing() {
     let mut config = RateLimitLocalConfig {
         rate: 10,

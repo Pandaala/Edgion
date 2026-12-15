@@ -142,7 +142,8 @@ pub use plugin_condition::{AllConditionsTestSuite, PluginConditionTestSuite};
 pub use plugin_validation_status::PluginValidationStatusTestSuite;
 pub use proxy_rewrite::ProxyRewriteTestSuite;
 pub use rate_limit_local::{
-    RateLimitLocalDynamicInitialTestSuite, RateLimitLocalDynamicUpdateTestSuite, RateLimitLocalTestSuite,
+    RateLimitLocalDynamicInitialTestSuite, RateLimitLocalDynamicInvalidTestSuite, RateLimitLocalDynamicUpdateTestSuite,
+    RateLimitLocalTestSuite,
 };
 pub use rate_limit_redis::RateLimitRedisTestSuite;
 pub use real_ip::RealIpPluginTestSuite;

@@ -4,7 +4,7 @@
 //! Provides high-performance, memory-efficient rate limiting for high-concurrency scenarios.
 //!
 //! ## Features:
-//! - Count-Min Sketch algorithm with dual-slot sliding window
+//! - Count-Min Sketch counting in fixed windows
 //! - Fixed memory footprint regardless of key cardinality
 //! - Multiple key sources for rate limiting dimension
 //! - Rate limit response headers
@@ -278,7 +278,7 @@ impl RequestFilter for RateLimitLocal {
 
         if curr_count > rate_limit {
             plugin_log.push_fmt("Deny rate limit kl={}", la![kl]);
-            // Use interval as retry_after since the window resets after interval.
+            // observe() exposes no deadline. Suggest a full interval for backoff.
             return self.reject_request(session, interval).await;
         }
 

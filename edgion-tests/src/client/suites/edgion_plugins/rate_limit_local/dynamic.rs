@@ -1,6 +1,7 @@
 // RateLimitLocal dynamic hot-reload test suites.
 //
 // Initial (onKeyMiss=Allow): request without X-Rate-Key → 200
+// Invalid (interval=0ms): configuration fails closed → 500
 // Update  (onKeyMiss=Deny):  request without X-Rate-Key → 429
 
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
@@ -50,6 +51,31 @@ impl TestSuite for RateLimitLocalDynamicInitialTestSuite {
     }
     fn test_cases(&self) -> Vec<TestCase> {
         vec![Self::missing_key_allow_200()]
+    }
+}
+
+pub struct RateLimitLocalDynamicInvalidTestSuite;
+
+impl TestSuite for RateLimitLocalDynamicInvalidTestSuite {
+    fn name(&self) -> &str {
+        "RateLimitLocal Dynamic - Invalid Interval"
+    }
+
+    fn test_cases(&self) -> Vec<TestCase> {
+        vec![TestCase::new(
+            "rate_limit_dyn_zero_interval_500",
+            "A zero interval must fail closed before missing-key bypass",
+            |ctx: TestContext| {
+                Box::pin(async move {
+                    let start = Instant::now();
+                    match do_request_without_key(&ctx).await {
+                        Ok(500) => TestResult::passed(start.elapsed()),
+                        Ok(s) => TestResult::failed(start.elapsed(), format!("expected 500 got {s}")),
+                        Err(e) => TestResult::failed(start.elapsed(), format!("req err: {e}")),
+                    }
+                })
+            },
+        )]
     }
 }
 

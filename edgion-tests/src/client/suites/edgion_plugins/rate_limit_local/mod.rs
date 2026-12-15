@@ -3,5 +3,7 @@
 mod dynamic;
 mod rate_limit_local;
 
-pub use dynamic::{RateLimitLocalDynamicInitialTestSuite, RateLimitLocalDynamicUpdateTestSuite};
+pub use dynamic::{
+    RateLimitLocalDynamicInitialTestSuite, RateLimitLocalDynamicInvalidTestSuite, RateLimitLocalDynamicUpdateTestSuite,
+};
 pub use rate_limit_local::RateLimitLocalTestSuite;

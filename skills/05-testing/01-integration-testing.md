@@ -476,7 +476,7 @@ phases are supported; when an endpoint inventory file exists, every emitted phas
 needs matching rows. Keep outer topology reset ownership. Ordinary returned errors
 are covered; cancellation, panic and process termination do not promise async
 cleanup. See [restoration regression boundaries](../04-review/testing/regression-guards/dynamic-scenario-state-restoration.md)
-for the six corrected scenario owners, local/Kubernetes filename differences and
+for the covered scenario owners, local/Kubernetes filename differences and
 network-free versus live verification requirements.
 
 ### Manual phase-by-phase debugging
