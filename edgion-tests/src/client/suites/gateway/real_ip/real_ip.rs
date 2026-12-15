@@ -148,14 +148,17 @@ impl RealIpTestSuite {
                     let client = reqwest::Client::builder().no_proxy().build().unwrap();
                     let url = format!("{}/headers", ctx.http_url());
 
-                    let mut request = client.get(&url).header(
-                        "traceparent",
-                        crate::access_log_client::traceparent_for_marker("test-real-ip-direct"),
-                    );
-
-                    if let Some(host) = &ctx.http_host {
-                        request = request.header("host", host);
-                    }
+                    let authority = "test.example.com:8081";
+                    let request = client
+                        .get(&url)
+                        .header(
+                            "traceparent",
+                            crate::access_log_client::traceparent_for_marker("test-real-ip-direct"),
+                        )
+                        .header("host", authority)
+                        .header("x-forwarded-proto", "https")
+                        .header("x-forwarded-host", "other.example.com")
+                        .header("x-forwarded-port", "443");
 
                     match request.send().await {
                         Ok(resp) => {
@@ -175,6 +178,18 @@ impl RealIpTestSuite {
                                         );
                                     };
 
+                                    for (name, expected) in [
+                                        ("x-forwarded-proto", "http"),
+                                        ("x-forwarded-host", authority),
+                                        ("x-forwarded-port", "8081"),
+                                    ] {
+                                        if headers.get(name).and_then(Value::as_str) != Some(expected) {
+                                            return TestResult::failed(
+                                                start.elapsed(),
+                                                format!("Incorrect upstream {name}"),
+                                            );
+                                        }
+                                    }
                                     // Without XFF, X-Real-IP should be the resolved RemoteIp,
                                     // which starts from the direct peer on an unproxied request.
                                     let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.as_str()) else {

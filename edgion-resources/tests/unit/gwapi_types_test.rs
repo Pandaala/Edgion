@@ -71,6 +71,9 @@ fn remote_ip_header_validation_rejects_reserved_names() {
     assert!(validate_remote_ip_header_name(DEFAULT_REMOTE_IP_HEADER).is_ok());
     assert!(validate_remote_ip_header_name("X-Edgion-Remote-IP").is_ok());
     assert!(validate_remote_ip_header_name("bad header").is_err());
+    for name in ["X-Forwarded-Proto", "X-Forwarded-Host", "X-Forwarded-Port"] {
+        assert!(validate_remote_ip_header_name(name).is_err());
+    }
     assert!(validate_remote_ip_header_name(&"x".repeat(HEADER_NAME_MAX_LEN as usize + 1)).is_err());
     for reserved in HTTP_HOP_BY_HOP_HEADER_NAMES
         .iter()

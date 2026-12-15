@@ -548,13 +548,32 @@ access_log_sensitive:
 
 输出示例：`"direct_peer_ip": "<sens>1.2.3.4</sens>"`，下游可通过正则识别 `<sens>...</sens>` 区间做二次处理。
 
+### 转发请求头
+
+路由匹配完成后、普通请求插件执行前，Gateway 会替换以下三个头的所有入站值，无需配置。
+
+| 请求头 | 默认值 |
+|---|---|
+| `X-Forwarded-Proto` | 下游使用 TLS 时为 `https`，否则为 `http` |
+| `X-Forwarded-Host` | Host 改写前的原始请求 authority，保留 IPv6 方括号和显式端口 |
+| `X-Forwarded-Port` | authority 中有效的显式端口，缺省时使用 Gateway 监听端口 |
+
+例如，即使负载均衡器已终止公网 TLS，Gateway 收到带有 `Host: shop.example:8081` 的
+明文 HTTP 请求时，三个默认值仍为 `http`、`shop.example:8081` 和 `8081`。
+RealIp 信任配置不会保留这三个头的入站值。已知公网地址时，可用 HTTPRoute 的
+`RequestHeaderModifier.set` 覆盖默认值，或用 `remove` 删除。上游重试会保留这些修改。
+原始主机名仍来自请求，生成公网链接时应限制允许的主机名。
+这组默认行为不清理 `Forwarded` 和 `X-Forwarded-Prefix`。
+若客户端在 `Connection` 中指定 `X-Forwarded-Port`，Gateway 会拒绝该请求，避免逐跳头清理在转发前移除端口。
+普通 HTTP 请求返回 400，在此检查点已识别为 gRPC 的请求返回 gRPC 状态码 3。
+
 ### 上游 RemoteIp Header
 
 `EdgionGatewayConfig.spec.forwardedHeaders.remoteIpHeader` 控制 Gateway 在
 HTTP 上游请求中传递最终 `RemoteIp` 的 Header 名称。默认值为 `X-Real-IP`，与
 现有行为及 Nginx 的常用约定一致，也可以配置为 `X-Edgion-Remote-IP` 等自定义
 名称。名称会经过校验，不能使用 hop-by-hop Header、`Host`、`Content-Length`、
-`X-Forwarded-For` 或其他保留传输 Header。所有 request 插件执行完毕后，Gateway
+`X-Forwarded-For`、上表中的三个转发请求头或其他保留传输 Header。所有 request 插件执行完毕后，Gateway
 会用规范化的最终值覆盖同名入站 Header。
 
 该输出配置与 `spec.realIp.realIpHeader` 相互独立：前者负责向上游传播已解析的

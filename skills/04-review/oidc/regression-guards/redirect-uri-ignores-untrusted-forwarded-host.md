@@ -31,7 +31,7 @@ The scheme half of the same threat model is decided in
 
 **1. Forwarded host has no trust boundary**
 
-Clients can submit `X-Forwarded-Host` directly, and the gateway does not authenticate its source or strip it before plugin execution. Using it for an IdP-facing redirect parameter lets an untrusted header replace the authority already used for gateway routing.
+The [forwarded origin defaults](../../host-header/regression-guards/forwarded-origin-defaults.md) replace incoming values after matching. Earlier request filters can still change the default before OIDC runs. Keep using the validated current authority for IdP-facing redirects.
 
 **2. Both redirect consumers share one host decision**
 

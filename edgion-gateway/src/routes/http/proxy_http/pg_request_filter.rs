@@ -1,5 +1,6 @@
 use super::{resolve_route_ext_refs, select_waf_owner, select_waf_owner_chain, EdgionHttpProxy};
 use crate::ctx::NormalizedHostname;
+use crate::plugins::http::common::http_client::connection_option_tokens;
 use crate::plugins::PluginRuntime;
 use crate::routes::grpc::{parse_grpc_timeout, try_match_grpc_route, GrpcDispatch};
 use crate::runtime::hostname_matches_listener;
@@ -337,6 +338,31 @@ pub async fn request_filter(
         let _ = terminate_with_fallback(session, ctx, &edgion_http.server_header_opts).await;
         return Ok(true);
     }
+
+    // Pingora protects Proto and Host but would strip a nominated Port from
+    // the attempt after route edits. Never restore a hop-by-hop field later.
+    if session
+        .req_header()
+        .headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .any(|value| {
+            value.to_str().is_ok_and(|line| {
+                connection_option_tokens(line).any(|name| name.eq_ignore_ascii_case("x-forwarded-port"))
+            })
+        })
+    {
+        end_response_400(session, ctx, &edgion_http.server_header_opts).await?;
+        return Ok(true);
+    }
+
+    // Match on the incoming headers, then install defaults once. Later filters
+    // may replace or remove them, including before an upstream retry.
+    let is_tls = session
+        .as_downstream()
+        .digest()
+        .map_or(edgion_http.is_https_listener, |digest| digest.ssl_digest.is_some());
+    initialize_forwarded_headers(session.req_header_mut(), is_tls, edgion_http.listener_port)?;
 
     // Step 1.5: Handle preflight requests (before plugin execution)
     let preflight_policy = ctx.preflight_policy;
@@ -1014,6 +1040,37 @@ fn apply_path_normalization_entry(
     ctx.request_info.normalized_current_path = normalize_path(raw_path, cfg).unwrap_or_else(|| raw_path.to_string());
 
     Ok(None)
+}
+
+/// Preserve the validated entry authority, including brackets and an explicit
+/// port, before any route or upstream Host rewrite. Routing's hostname is lossy.
+fn initialize_forwarded_headers(req: &mut RequestHeader, is_tls: bool, listener_port: u16) -> pingora_core::Result<()> {
+    let (host, port) = if let Some(authority) = req.uri.authority() {
+        (
+            http::HeaderValue::from_bytes(authority.as_str().as_bytes())
+                .map_err(|_| super::pg_upstream_request_filter::local_pre_dispatch_failure())?,
+            authority.port_u16(),
+        )
+    } else {
+        let host = req
+            .headers
+            .get(http::header::HOST)
+            .ok_or_else(super::pg_upstream_request_filter::local_pre_dispatch_failure)?;
+        let port = host.to_str().ok().and_then(|value| {
+            value[host_without_port(value).len()..]
+                .strip_prefix(':')?
+                .parse::<u16>()
+                .ok()
+        });
+        (host.clone(), port)
+    };
+    let proto = if is_tls { "https" } else { "http" };
+    req.insert_header("X-Forwarded-Proto", http::HeaderValue::from_static(proto))?;
+    req.insert_header("X-Forwarded-Host", host)?;
+    req.insert_header(
+        "X-Forwarded-Port",
+        http::HeaderValue::from(port.filter(|p| *p != 0).unwrap_or(listener_port)),
+    )
 }
 
 /// Apply request-entry validation in wire-visible precedence order.

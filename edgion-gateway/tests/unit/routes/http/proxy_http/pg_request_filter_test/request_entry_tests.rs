@@ -110,7 +110,9 @@ impl Fixture {
                     "hostnames":["*.example.com"], "rules":[{
                         "matches":[{"path":{"type":"PathPrefix", "value":"/"}}],
                         "filters":[{"type":"RequestHeaderModifier", "requestHeaderModifier":{
-                            "set":[{"name":"x-entry-http-route", "value":"selected"}]
+                            "set":[{"name":"x-entry-http-route", "value":"selected"},
+                                   {"name":"X-Forwarded-Host", "value":"public.example.com"}],
+                            "remove":["X-Forwarded-Port"]
                         }}],
                         "backendRefs":[{"name":"unused-backend", "port":8080}]
                     }]}
@@ -298,6 +300,55 @@ fn assert_http_fallback(session: &Session, ctx: &EdgionHttpContext) {
     assert!(session.response_written().is_none());
     assert!(!ctx.diagnostics.contains_error(EdgionErrorCode::Http2Required));
     assert!(!ctx.diagnostics.contains_error(EdgionErrorCode::RouteNotFound));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn forwarded_origin_rejects_connection_nominated_port() {
+    let fixture = Fixture::new(false, true, false, false, false);
+    for (option, rejected) in [("Upgrade", false), ("upgrade, X-FoRwArDeD-PoRt", true)] {
+        let (mut session, _client) = session("application/json").await;
+        let mut ctx = fixture.context();
+        session
+            .req_header_mut()
+            .append_header("Connection", "keep-alive")
+            .unwrap();
+        session.req_header_mut().append_header("Connection", option).unwrap();
+        assert_eq!(run_entry(&fixture, &mut session, &mut ctx).await, rejected);
+        if rejected {
+            assert_eq!(session.response_written().unwrap().status.as_u16(), 400);
+        } else {
+            assert_http_fallback(&session, &ctx);
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn forwarded_origin_defaults_precede_route_edits_and_survive_attempts() {
+    let fixture = Fixture::new(false, true, false, false, false);
+    let (mut session, _client) = session("application/json").await;
+    let mut ctx = fixture.context();
+    session
+        .req_header_mut()
+        .insert_header("X-Forwarded-Proto", "https")
+        .unwrap();
+    assert!(!run_entry(&fixture, &mut session, &mut ctx).await);
+    assert_http_fallback(&session, &ctx);
+    ctx.upstream_authority = Some("internal.example.com".to_string());
+    for _ in 0..2 {
+        let mut attempt = session.req_header().clone();
+        super::super::pg_upstream_request_filter::upstream_request_filter(
+            &fixture.proxy,
+            &mut session,
+            &mut attempt,
+            &mut ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(attempt.headers["host"], "internal.example.com");
+        assert_eq!(attempt.headers["x-forwarded-proto"], "http");
+        assert_eq!(attempt.headers["x-forwarded-host"], "public.example.com");
+        assert!(!attempt.headers.contains_key("x-forwarded-port"));
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

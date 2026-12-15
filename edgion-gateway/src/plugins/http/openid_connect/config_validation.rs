@@ -6,8 +6,7 @@ impl OpenidConnect {
     /// Scheme used to expand a path-form `redirectUri` / `postLogoutRedirectUri`.
     ///
     /// Derived from the listener's real TLS state, never from `X-Forwarded-Proto`:
-    /// nothing strips or validates that header on this path, so trusting it would
-    /// let an anonymous request downgrade the callback URL advertised to the IdP.
+    /// request filters can override the gateway's default before OIDC runs.
     /// This mirrors the `request_host` decision to ignore `X-Forwarded-Host`.
     /// Deployments terminating TLS in front of the gateway must configure an
     /// absolute URL instead. `https` stays the fallback when the connection state

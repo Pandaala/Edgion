@@ -23,10 +23,11 @@ are **not accepted**.
 
 ## Core Rationale
 
-**1. The header is client-controlled on this path**
+**1. The header is mutable on this path**
 
-Nothing strips or validates `X-Forwarded-Proto` before plugin execution, and Edgion has no
-trusted-proxy configuration for it. Trusting it let an anonymous request send
+The [forwarded origin defaults](../../host-header/regression-guards/forwarded-origin-defaults.md)
+replace incoming values after matching. Request filters can still change the value
+before OIDC runs. Before these defaults, trusting it let an anonymous request send
 `X-Forwarded-Proto: http` and make the gateway advertise `http://<host>/callback` as the OAuth
 `redirect_uri`. If the IdP has both schemes registered for the client — a common dev/prod parity
 convention — the authorization code is delivered over plaintext; if only `https` is registered,

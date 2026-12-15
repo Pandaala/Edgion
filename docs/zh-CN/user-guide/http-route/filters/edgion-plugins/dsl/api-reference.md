@@ -233,6 +233,8 @@ for name in names {
 
 返回请求使用的协议方案。优先读取 `X-Forwarded-Proto` Header，其次读取 `X-Scheme` Header，若均不存在则返回 `"http"`。
 
+路由匹配后，Gateway 根据下游连接设置 `X-Forwarded-Proto`。脚本执行前，排在前面的请求过滤器可以修改或删除这个头。
+
 **返回值**：协议方案字符串，通常为 `"http"` 或 `"https"`
 
 **示例**：

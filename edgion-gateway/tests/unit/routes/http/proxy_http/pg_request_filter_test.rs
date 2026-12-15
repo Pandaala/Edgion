@@ -4,6 +4,46 @@ use edgion_resources::resources::{HTTPRouteFilter, LocalObjectReference};
 use pingora_http::RequestHeader;
 
 #[test]
+fn forwarded_origin_replaces_all_client_values_and_preserves_authority() {
+    for (host, expected_port) in [
+        ("Example.com", "8080"),
+        ("Example.com:9443", "9443"),
+        ("[2001:db8::1]", "8080"),
+        ("[2001:db8::1]:9443", "9443"),
+    ] {
+        let mut req = RequestHeader::build("GET", b"/", None).unwrap();
+        req.insert_header("Host", host).unwrap();
+        for name in ["x-forwarded-host", "x-forwarded-proto", "x-forwarded-port"] {
+            req.append_header(name, "first").unwrap();
+            req.append_header(name, "second").unwrap();
+        }
+        initialize_forwarded_headers(&mut req, false, 8080).unwrap();
+        for (name, expected) in [
+            ("x-forwarded-host", host),
+            ("x-forwarded-proto", "http"),
+            ("x-forwarded-port", expected_port),
+        ] {
+            assert_eq!(req.headers.get_all(name).iter().count(), 1);
+            assert_eq!(req.headers[name], expected);
+        }
+    }
+}
+
+#[test]
+fn forwarded_origin_uses_h2_authority_and_connection_tls() {
+    for (authority, port) in [("[::1]:8443", "8443"), ("service.example", "443")] {
+        let mut req = RequestHeader::build("GET", b"/", None).unwrap();
+        req.set_version(http::Version::HTTP_2);
+        req.set_uri(format!("http://{authority}/").parse().unwrap());
+        initialize_forwarded_headers(&mut req, true, 443).unwrap();
+        assert_eq!(req.headers["x-forwarded-proto"], "https");
+        assert_eq!(req.headers["x-forwarded-host"], authority);
+        assert_eq!(req.headers["x-forwarded-port"], port);
+        assert!(!req.headers.contains_key("host"));
+    }
+}
+
+#[test]
 fn acme_challenge_token_and_host_extracts_token_and_strips_host_port() {
     let mut req = RequestHeader::build("GET", b"/.well-known/acme-challenge/token-1", None).unwrap();
     req.insert_header("host", "example.com:80").unwrap();

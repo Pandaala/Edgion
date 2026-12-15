@@ -233,6 +233,8 @@ for name in names {
 
 Returns the protocol scheme of the request. Reads from the `X-Forwarded-Proto` header first, then `X-Scheme`, and falls back to `"http"` if neither is present.
 
+After route matching, the Gateway sets `X-Forwarded-Proto` from the downstream connection. Earlier request filters can change or remove it before the script runs.
+
 **Return value**: Protocol scheme string, typically `"http"` or `"https"`
 
 **Example**:

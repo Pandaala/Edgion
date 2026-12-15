@@ -581,6 +581,28 @@ Controls redaction of fields marked sensitive in the access log, ssl.log, and pl
 | `wrap_prefix` | `String` | `"<E>"` | Prefix added when `mode=wrap` |
 | `wrap_suffix` | `String` | `"</E>"` | Suffix added when `mode=wrap` |
 
+### Forwarded request headers
+
+After route matching and before ordinary request plugins, the Gateway replaces
+all incoming values of three headers. No configuration is required.
+
+| Header | Default value |
+|---|---|
+| `X-Forwarded-Proto` | `https` for a downstream TLS connection, otherwise `http` |
+| `X-Forwarded-Host` | Original request authority, including IPv6 brackets and any explicit port, before Host rewrites |
+| `X-Forwarded-Port` | Valid explicit authority port, otherwise the Gateway listener port |
+
+For example, an HTTP request with `Host: shop.example:8081` yields `http`,
+`shop.example:8081` and `8081`, even if a load balancer terminated public TLS.
+RealIp trust does not preserve incoming values of these three headers.
+Use HTTPRoute `RequestHeaderModifier.set` for a known public origin or
+`remove` to omit a header. Retries preserve these edits. The authority still
+comes from the request, so restrict allowed hostnames when generating public URLs.
+These defaults do not sanitize `Forwarded` or `X-Forwarded-Prefix`.
+The Gateway rejects `Connection: X-Forwarded-Port` to prevent hop-by-hop
+processing from removing the port. Ordinary HTTP receives 400. Requests
+classified as gRPC at this check receive gRPC status 3.
+
 ### Upstream RemoteIp header
 
 `EdgionGatewayConfig.spec.forwardedHeaders.remoteIpHeader` controls the header
@@ -588,7 +610,8 @@ that the Gateway writes on upstream HTTP requests after the final request-stage
 `RemoteIp` has been resolved. It defaults to `X-Real-IP`, matching the existing
 behavior and the common Nginx convention. Operators may choose a custom header,
 for example `X-Edgion-Remote-IP`. The configured name is validated and cannot be
-a hop-by-hop header, `Host`, `Content-Length`, `X-Forwarded-For`, or another
+a hop-by-hop header, `Host`, `Content-Length`, `X-Forwarded-For`, any of the three
+forwarded request headers above, or another
 reserved transport header. The Gateway overwrites an incoming value with its
 canonical value after all request plugins have run.
 
