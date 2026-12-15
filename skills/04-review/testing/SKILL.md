@@ -27,6 +27,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Manual dynamic phase dispatch](regression-guards/manual-dynamic-phase-dispatch.md)
 - [Dynamic scenario state restoration](regression-guards/dynamic-scenario-state-restoration.md)
 
 - [Dynamic status assertions select their observation](regression-guards/dynamic-status-assertions-select-observation.md)

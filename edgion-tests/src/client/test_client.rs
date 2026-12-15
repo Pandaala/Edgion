@@ -1639,7 +1639,7 @@ struct Cli {
     #[arg(long)]
     full_test: bool,
 
-    /// Test phase for dynamic tests (initial or update)
+    /// Test phase supported by the selected dynamic suite (e.g. initial, invalid, update)
     #[arg(long)]
     phase: Option<String>,
 
@@ -2122,6 +2122,17 @@ fn dynamic_port_contract(id: &str) -> Result<Option<(&'static str, port_config::
         _ => anyhow::bail!("dynamic scenario `{id}` has no listener contract"),
     };
     Ok(contract)
+}
+
+fn rate_limit_local_manual_suites(phase: Option<&str>) -> Vec<Box<dyn framework::TestSuite>> {
+    let scenario = dynamic::scenarios::rate_limit_local_dynamic::SCENARIO;
+    if let Some(entry) = phase.and_then(|name| scenario.phase_suite(name)) {
+        return vec![(entry.factory)()];
+    }
+    vec![
+        Box::new(suites::RateLimitLocalDynamicInitialTestSuite),
+        Box::new(suites::RateLimitLocalDynamicUpdateTestSuite),
+    ]
 }
 
 /// Register test suites matching the given suite name into the runner.
@@ -3070,17 +3081,8 @@ fn add_suites_for_suite(runner: &mut TestRunner, suite: &str, gateway: bool, pha
                 eprintln!("Error: EdgionPlugins/RateLimitLocalDynamic tests require --gateway flag");
                 std::process::exit(1);
             }
-            match phase {
-                Some("initial") => {
-                    runner.add_suite(Box::new(suites::RateLimitLocalDynamicInitialTestSuite));
-                }
-                Some("update") => {
-                    runner.add_suite(Box::new(suites::RateLimitLocalDynamicUpdateTestSuite));
-                }
-                _ => {
-                    runner.add_suite(Box::new(suites::RateLimitLocalDynamicInitialTestSuite));
-                    runner.add_suite(Box::new(suites::RateLimitLocalDynamicUpdateTestSuite));
-                }
+            for suite in rate_limit_local_manual_suites(phase) {
+                runner.add_suite(suite);
             }
         }
         "EdgionPlugins/RateLimitRedis" => {
@@ -4433,6 +4435,27 @@ mod context_selection_tests {
         let mut ctx = cli_context(&Cli::parse_from(args), PathBuf::from("selection.log"));
         ctx.admin_token = Some("selection-test-token".to_string());
         ctx
+    }
+
+    #[test]
+    fn rate_limit_local_manual_phase_selects_expected_cases() {
+        let cases = |phase| {
+            rate_limit_local_manual_suites(phase)
+                .into_iter()
+                .map(|suite| {
+                    let cases = suite.test_cases();
+                    assert_eq!(cases.len(), 1);
+                    cases.into_iter().next().unwrap().name
+                })
+                .collect::<Vec<_>>()
+        };
+        let initial = "rate_limit_dyn_initial_missing_key_200";
+        let update = "rate_limit_dyn_update_missing_key_429";
+        assert_eq!(cases(Some("initial")), [initial]);
+        assert_eq!(cases(Some("invalid")), ["rate_limit_dyn_zero_interval_500"]);
+        assert_eq!(cases(Some("update")), [update]);
+        assert_eq!(cases(None), [initial, update]);
+        assert_eq!(cases(Some("unknown")), [initial, update]);
     }
 
     fn ports(ctx: &TestContext) -> [u16; 9] {
