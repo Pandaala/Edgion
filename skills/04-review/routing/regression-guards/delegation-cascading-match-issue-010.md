@@ -82,6 +82,26 @@ still publishes keys for every confirmed edge regardless of reachability, so a
 reachability or depth change reaches the Gateway as a child status republish
 driven by level requeue. Design §4.2 records this.
 
+### HTTP graph retirement on shared TLS rotation
+
+RES-03 follow-up 1: full and incremental listener rebuilds used to attach
+the entire slot table to every HTTP snapshot. An ordinary stream or a proxy
+holding a removed manager could keep delegated ExternalAuth clients probing
+after [shared TLS rotation](../../../01-architecture/02-gateway/egc-consumer-scope.md#tls-publication).
+
+In `routes/http/routes_mgr.rs`, both rebuilds check the final compiled radix
+and regex units across named and catch-all groups. Only a table with a
+delegating parent retains `delegation_generation`. Clear an empty manager
+before removing it. The last owner dropping `DelegationSlotTable` clears
+subtree edges, allowing `ManagedOutboundClient::drop` to abort active probes.
+Listeners with delegation still share the generation. Recheck this boundary
+when changing snapshot ownership or adding a match engine.
+
+The `shared_tls_rebuild_` tests in `routes/http/delegation_build_test.rs`
+cover captured parent isolation, weak graph and subtree release with ordinary
+snapshots and a detached manager still alive, and active task cancellation
+on a paused runtime. They do not exercise a network handshake.
+
 ## Cost bounds (acceptance targets)
 
 | Quantity | Bound |

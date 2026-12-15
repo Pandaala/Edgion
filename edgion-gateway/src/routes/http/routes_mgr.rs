@@ -241,6 +241,20 @@ impl Default for DomainRouteRules {
 }
 
 impl DomainRouteRules {
+    fn has_delegation(&self) -> bool {
+        self.hosts
+            .groups()
+            .map(|(_, rules)| rules)
+            .chain(&self.catch_all_routes)
+            .any(|rules| {
+                rules
+                    .route_rules_list
+                    .iter()
+                    .chain(&rules.regex_routes)
+                    .any(|unit| unit.delegate.is_some())
+            })
+    }
+
     pub fn new() -> Self {
         Self {
             delegation_generation: None,
@@ -528,14 +542,13 @@ impl GlobalHttpRouteManagers {
 
         for (key, routes) in &listener_buckets {
             let manager = self.get_or_create_listener_manager(key);
-            let mut table = crate::routes::http::conf_handler_impl::build_domain_route_rules_for_relist(
+            let table = crate::routes::http::conf_handler_impl::build_domain_route_rules_for_relist(
                 routes,
                 &manager.load_route_table(),
                 &self.delegation_slots.load(),
                 reusable,
             );
-            table.delegation_generation = Some(self.delegation_slots.load_full());
-            manager.store_route_table(table);
+            self.publish_listener_table(&manager, table);
             rebuilt_listeners += 1;
         }
 
@@ -599,6 +612,12 @@ impl GlobalHttpRouteManagers {
         );
     }
 
+    fn publish_listener_table(&self, manager: &HttpPortRouteManager, mut table: DomainRouteRules) {
+        // Only a compiled parent can descend into this generation after TLS rotation.
+        table.delegation_generation = table.has_delegation().then(|| self.delegation_slots.load_full());
+        manager.store_route_table(table);
+    }
+
     pub(crate) fn rebuild_affected_listener_managers_with_active(
         &self,
         affected_listeners: &HashSet<ListenerKey>,
@@ -635,13 +654,16 @@ impl GlobalHttpRouteManagers {
         let mut removed_stale = 0usize;
         for (key, routes) in &listener_buckets {
             let manager = self.get_or_create_listener_manager(key);
-            let previous = manager.load_route_table();
-            let mut table = patch_domain_route_rules(routes, &previous, changes, &self.delegation_slots.load());
-            table.delegation_generation = Some(self.delegation_slots.load_full());
-            manager.store_route_table(table);
-            if routes.is_empty() && !active_listeners.contains(key) && self.by_listener.remove(key).is_some() {
-                removed_stale += 1;
+            if routes.is_empty() {
+                manager.store_route_table(DomainRouteRules::new());
+                if !active_listeners.contains(key) && self.by_listener.remove(key).is_some() {
+                    removed_stale += 1;
+                }
+                continue;
             }
+            let previous = manager.load_route_table();
+            let table = patch_domain_route_rules(routes, &previous, changes, &self.delegation_slots.load());
+            self.publish_listener_table(&manager, table);
         }
 
         // Sweep orphan entries: a partial update only touches affected listeners,

@@ -121,23 +121,28 @@ fn subtree_paths(slot: &crate::routes::delegation::DelegationSlot<RouteRules>) -
     paths
 }
 
-#[tokio::test]
-async fn shared_tls_rebuild_keeps_captured_delegation_separate() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let mgr = GlobalHttpRouteManagers::new();
-    let p = parent("tls-parent", "tls-child", 18649);
+fn tls_child() -> Arc<HTTPRoute> {
     let mut child = child("tls-child", "tls-parent", "/tls-parent/item");
     let rule = &mut Arc::make_mut(&mut child).spec.rules.as_mut().unwrap()[0];
     rule.filters = Some(
         serde_json::from_value(serde_json::json!([{
             "type": "ExternalAuth", "externalAuth": {
                 "target": {"name":"auth", "port":443}, "decision":{},
-                "tls":{"enabled":true}, "request":{"path":{"template":"/auth"}}
+                "tls":{"enabled":true}, "request":{"path":{"template":"/auth"}},
+                "healthCheck":{"active":{"intervalSec":60}}
             }
         }]))
         .unwrap(),
     );
-    mgr.full_set(&data(&[&p, &child]));
+    child
+}
+
+#[tokio::test]
+async fn shared_tls_rebuild_keeps_captured_delegation_separate() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mgr = GlobalHttpRouteManagers::new();
+    let p = parent("tls-parent", "tls-child", 18649);
+    mgr.full_set(&data(&[&p, &tls_child()]));
     let old = table(&mgr, 18649);
     let old_slot = root_unit(&old, "/tls-parent").delegate.clone().unwrap();
     let subtree = old_slot.load().unwrap();
@@ -149,6 +154,54 @@ async fn shared_tls_rebuild_keeps_captured_delegation_separate() {
     assert!(Arc::ptr_eq(&old_slot.load().unwrap(), &subtree));
     assert!(!Arc::ptr_eq(&new_slot.load().unwrap(), &subtree));
     mgr.collect_delegation_slots(&gc);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shared_tls_rebuild_releases_graph_with_unrelated_snapshots_and_removed_manager() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mgr = GlobalHttpRouteManagers::new();
+    let a = ordinary("ordinary", 18650);
+    let proxy = mgr.get_or_create_listener_manager(&listener(18650));
+    let runtime = tokio::runtime::Handle::current().metrics();
+    let baseline = runtime.num_alive_tasks();
+    mgr.full_set(&data(&[&a, &parent("tls-parent", "tls-child", 18651), &tls_child()]));
+    let full = table(&mgr, 18650);
+    let added = ordinary("added", 18650);
+    mgr.partial_update(data(&[&added]), HashMap::new(), HashSet::new());
+    let patched = table(&mgr, 18650);
+    mgr.partial_update(
+        HashMap::new(),
+        HashMap::new(),
+        HashSet::from([a.key_name(), added.key_name()]),
+    );
+    assert!(!mgr.by_listener.contains_key(&listener(18650)));
+    assert!(proxy.load_route_table().catch_all_routes.is_none());
+
+    let old_graph = Arc::downgrade(&mgr.delegation_slots());
+    let old_subtree = {
+        let _guard = mgr.lock_rebuild();
+        let slot = root_unit(&table(&mgr, 18651), "/tls-parent").delegate.clone().unwrap();
+        let subtree = Arc::downgrade(&slot.load().unwrap());
+        assert_eq!(runtime.num_alive_tasks(), baseline + 1, "old active probe");
+        let gc = mgr.refresh_external_auth_tls_locked().unwrap();
+        crate::plugins::publication::global_publisher().update_http_routes(
+            HashMap::new(),
+            &HashSet::new(),
+            mgr.publication_tables(),
+        );
+        assert_eq!(
+            runtime.num_alive_tasks(),
+            baseline + 2,
+            "both generations before cancellation is polled"
+        );
+        mgr.collect_delegation_slots(&gc);
+        subtree
+    };
+    assert!(old_graph.upgrade().is_none());
+    assert!(old_subtree.upgrade().is_none());
+    tokio::task::yield_now().await;
+    assert_eq!(runtime.num_alive_tasks(), baseline + 1, "only the new probe remains");
+    drop((full, patched, proxy));
 }
 
 #[test]
