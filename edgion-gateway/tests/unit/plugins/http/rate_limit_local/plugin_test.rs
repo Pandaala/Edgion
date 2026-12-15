@@ -4,6 +4,109 @@ use edgion_resources::resources::edgion_plugins::OnKeyMiss;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+use crate::plugins::runtime::PingoraSessionAdapter;
+use crate::EdgionHttpContext;
+use edgion_resources::resources::edgion_plugins::plugin_configs::LimitHeaderNames;
+use pingora_proxy::Session;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn quota_names(prefix: &str) -> LimitHeaderNames {
+    LimitHeaderNames {
+        limit: Some(format!("{prefix}-Limit")),
+        remaining: Some(format!("{prefix}-Remaining")),
+        reset: Some(format!("{prefix}-Reset")),
+        retry_in: Some(format!("{prefix}-Wait")),
+    }
+}
+
+#[tokio::test]
+async fn rejecting_limiter_owns_matching_http_headers() {
+    for (first, second) in [
+        (None, None),
+        (Some("X-Budget"), Some("x-budget")),
+        (Some("X-Outer"), Some("X-Inner")),
+    ] {
+        let limiter = |rate, interval: &str, names: Option<&str>| {
+            let mut config = RateLimitLocalConfig {
+                rate,
+                interval: interval.into(),
+                default_key: Some("shared".into()),
+                header_names: names.map(quota_names),
+                ..Default::default()
+            };
+            config.validate().unwrap();
+            RateLimitLocal::create(&config)
+        };
+        let outer = limiter(100, "60s", first);
+        let inner = limiter(1, "10s", second);
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        for rejected in [false, true] {
+            let (mut client, server) = tokio::io::duplex(8192);
+            client
+                .write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                .await
+                .unwrap();
+            let mut session = Session::new_h1(Box::new(server));
+            session.read_request().await.unwrap();
+            let mut ctx = EdgionHttpContext::default();
+            let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+            adapter.set_response_header("X-Unrelated", "kept").unwrap();
+            let mut log = PluginLog::new("RateLimitLocal");
+            let before = now();
+            assert_eq!(
+                outer.run_request(&mut adapter, &mut log).await,
+                PluginRunningResult::GoodNext
+            );
+            let result = inner.run_request(&mut adapter, &mut log).await;
+            if rejected {
+                assert_eq!(result, PluginRunningResult::ErrTerminateRequest);
+            } else {
+                assert_eq!(result, PluginRunningResult::GoodNext);
+                let mut response = ResponseHeader::build(200, None).unwrap();
+                ctx.apply_pending_response_header_ops(&mut response);
+                session.write_response_header(Box::new(response), true).await.unwrap();
+            }
+            drop(session);
+            let mut wire = String::new();
+            client.read_to_string(&mut wire).await.unwrap();
+            let (head, _) = wire.split_once("\r\n\r\n").unwrap();
+            assert!(
+                head.starts_with(if rejected { "HTTP/1.1 429 " } else { "HTTP/1.1 200 " }),
+                "{head}"
+            );
+            let field = |name: &str| {
+                let mut values = head
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+                let value = values
+                    .next()
+                    .unwrap_or_else(|| panic!("missing {name} in {head}"))
+                    .1
+                    .trim();
+                assert!(values.next().is_none(), "duplicate {name}");
+                value
+            };
+            let prefix = second.unwrap_or("X-RateLimit");
+            assert_eq!(field("X-Unrelated"), "kept");
+            assert_eq!(field(&format!("{prefix}-Limit")), "1");
+            assert_eq!(field(&format!("{prefix}-Remaining")), "0");
+            let reset = field(&format!("{prefix}-Reset")).parse::<u64>().unwrap();
+            assert!((before + 10..=now() + 10).contains(&reset));
+            if rejected {
+                assert_eq!(field("Retry-After"), "10");
+            }
+            if second.is_some() {
+                assert_eq!(field(&format!("{prefix}-Wait")), "10.0s");
+            }
+            if first == Some("X-Outer") {
+                assert_eq!(field("X-Outer-Limit"), "100");
+                assert_eq!(field("X-Outer-Remaining"), if rejected { "98" } else { "99" });
+            }
+        }
+    }
+}
+
 fn create_basic_config() -> RateLimitLocalConfig {
     let mut config = RateLimitLocalConfig {
         rate: 5,
@@ -31,6 +134,10 @@ async fn reject_body_matches_previous_json_encoding_without_mutating_caller_conf
     let config = RateLimitLocalConfig {
         reject_message: Some(message.to_string()),
         on_key_miss: OnKeyMiss::Deny,
+        header_names: Some(LimitHeaderNames {
+            retry_in: Some("X-Wait".into()),
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let caller_snapshot = serde_json::to_value(&config).expect("config should serialize");
@@ -43,10 +150,20 @@ async fn reject_body_matches_previous_json_encoding_without_mutating_caller_conf
     let captured_body_for_mock = Arc::clone(&captured_body);
     let mut session = MockPluginSession::new();
     session.expect_key_get().return_const(None::<String>);
-    session.expect_write_response_header().times(1).returning(|_, end| {
-        assert!(!end);
+    session.expect_is_grpc_request().return_const(false);
+    session.expect_set_response_header().times(1).returning(|name, value| {
+        assert_eq!(name, "X-Wait");
+        assert_eq!(value, "0ms");
         Ok(())
     });
+    session
+        .expect_write_response_header()
+        .times(1)
+        .returning(|response, end| {
+            assert!(!response.headers.contains_key("retry-after"));
+            assert!(!end);
+            Ok(())
+        });
     session
         .expect_write_response_body()
         .times(1)
@@ -75,10 +192,16 @@ async fn repeated_missing_key_denials_clone_the_precomputed_body() {
     let captured_bodies_for_mock = Arc::clone(&captured_bodies);
     let mut session = MockPluginSession::new();
     session.expect_key_get().times(2).return_const(None::<String>);
-    session.expect_write_response_header().times(2).returning(|_, end| {
-        assert!(!end);
-        Ok(())
-    });
+    session.expect_is_grpc_request().return_const(true);
+    session
+        .expect_write_response_header()
+        .times(2)
+        .returning(|response, end| {
+            // gRPC replaces this HTTP response. Its queue must not gain these fields.
+            assert_eq!(response.headers["X-RateLimit-Remaining"], "0");
+            assert!(!end);
+            Ok(())
+        });
     session
         .expect_write_response_body()
         .times(2)

@@ -116,7 +116,9 @@ key:
 #### headerNames
 
 Custom rate limiting response header names. When not configured, the default `X-RateLimit-*` style is used.
-When configured, **only explicitly specified headers** are shown; unspecified ones will not appear in the response.
+When configured, each limiter emits only the headers you specify.
+
+If several local limiters run on the same HTTP request, the limiter that rejects it takes precedence for every quota header it emits. Header names match case-insensitively. Use distinct names to show both limits.
 
 | Sub-parameter | Description | Default Header |
 |---------------|-------------|----------------|

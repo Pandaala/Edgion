@@ -116,6 +116,12 @@ impl RateLimitLocal {
 
     /// Add rate limit headers to response
     fn add_headers(&self, session: &mut dyn PluginSession, remaining: isize, reset_after: Duration) {
+        self.emit_headers(remaining, reset_after, |name, value| {
+            let _ = session.set_response_header(name, value);
+        });
+    }
+
+    fn emit_headers(&self, remaining: isize, reset_after: Duration, mut set: impl FnMut(&str, &str)) {
         if !self.config.show_limit_headers {
             return;
         }
@@ -131,24 +137,23 @@ impl RateLimitLocal {
         if let Some(headers) = self.config.get_header_names() {
             // Custom headers: only show what's explicitly configured
             if let Some(limit_header) = headers.limit_header() {
-                let _ = session.set_response_header(limit_header, &limit.to_string());
+                set(limit_header, &limit.to_string());
             }
             if let Some(remaining_header) = headers.remaining_header() {
-                let _ = session.set_response_header(remaining_header, &remaining.to_string());
+                set(remaining_header, &remaining.to_string());
             }
             if let Some(reset_header) = headers.reset_header() {
-                let _ = session.set_response_header(reset_header, &reset_timestamp.to_string());
+                set(reset_header, &reset_timestamp.to_string());
             }
             if let Some(retry_in_header) = headers.retry_in_header() {
-                if reset_after > Duration::ZERO {
-                    let _ = session.set_response_header(retry_in_header, &format_duration(reset_after));
-                }
+                // Missing-key denial uses zero. Counted requests have a positive interval.
+                set(retry_in_header, &format_duration(reset_after));
             }
         } else {
             // Default: use X-RateLimit-* style
-            let _ = session.set_response_header("X-RateLimit-Limit", &limit.to_string());
-            let _ = session.set_response_header("X-RateLimit-Remaining", &remaining.to_string());
-            let _ = session.set_response_header("X-RateLimit-Reset", &reset_timestamp.to_string());
+            set("X-RateLimit-Limit", &limit.to_string());
+            set("X-RateLimit-Remaining", &remaining.to_string());
+            set("X-RateLimit-Reset", &reset_timestamp.to_string());
         }
     }
 
@@ -170,39 +175,14 @@ impl RateLimitLocal {
             resp.insert_header("Retry-After", secs.to_string()).ok();
         }
 
-        // Add rate limit headers (all controlled by show_limit_headers)
-        if self.config.show_limit_headers {
-            let reset_timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs() + retry_after.as_secs())
-                .unwrap_or(0);
-
-            let effective_limit = self.config.get_effective_rate();
-            if let Some(headers) = self.config.get_header_names() {
-                // Custom headers: only show what's explicitly configured
-                if let Some(limit_header) = headers.limit_header() {
-                    resp.insert_header(limit_header.to_string(), effective_limit.to_string())
-                        .ok();
-                }
-                if let Some(remaining_header) = headers.remaining_header() {
-                    resp.insert_header(remaining_header.to_string(), "0").ok();
-                }
-                if let Some(reset_header) = headers.reset_header() {
-                    resp.insert_header(reset_header.to_string(), reset_timestamp.to_string())
-                        .ok();
-                }
-                if let Some(retry_in_header) = headers.retry_in_header() {
-                    resp.insert_header(retry_in_header.to_string(), format_duration(retry_after))
-                        .ok();
-                }
-            } else {
-                // Default: use X-RateLimit-* style
-                resp.insert_header("X-RateLimit-Limit", effective_limit.to_string())
-                    .ok();
-                resp.insert_header("X-RateLimit-Remaining", "0").ok();
-                resp.insert_header("X-RateLimit-Reset", reset_timestamp.to_string())
-                    .ok();
-            }
+        if session.is_grpc_request() {
+            // Keep HTTP quota fields off the queue drained by gRPC trailers-only replies.
+            self.emit_headers(0, retry_after, |name, value| {
+                let _ = resp.insert_header(name.to_owned(), value);
+            });
+        } else {
+            // Queue after earlier allows so the rejecting limiter wins on matching names.
+            self.add_headers(session, 0, retry_after);
         }
 
         if let Err(_e) = session.write_response_header(resp, false).await {

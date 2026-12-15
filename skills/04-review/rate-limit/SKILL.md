@@ -21,6 +21,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Local rejection quota header precedence](regression-guards/local-rejection-header-precedence.md)
+
 - [Positive local rate limit intervals](regression-guards/local-interval-validation.md)
 
 - [Named Redis quotas and bounded single-response orchestration](regression-guards/redis-named-quotas.md)

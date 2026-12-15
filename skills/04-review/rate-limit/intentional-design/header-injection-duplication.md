@@ -39,10 +39,11 @@ Fix suggestions of the form "extract `write_rate_limit_headers(session, ..)` /
 
 **2. The write target differs between the two code paths.**
 
-The allow path writes via `session.set_response_header(name, value)`; the reject path
-writes via `resp.insert_header(name, value)` on a `ResponseHeader` being built. A single
-helper would need a write-target abstraction (a closure or two separate helpers) layered
-on top of the value divergence above — added indirection, not removed duplication.
+Historically, both plugins queued allow fields and wrote rejection fields
+directly. RateLimitLocal now queues both for ordinary HTTP to preserve
+[rejection precedence](../regression-guards/local-rejection-header-precedence.md).
+Its private emitter also supports direct writes for gRPC. This local reuse
+leaves the separate Redis policy and implementation independent.
 
 **3. Coupling two intentionally-independent emitters is the wrong tradeoff.**
 
