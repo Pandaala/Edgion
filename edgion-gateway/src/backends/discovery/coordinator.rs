@@ -285,6 +285,7 @@ pub struct ServiceDiscoveryStatsSnapshot {
     pub sticky_runtime_services: usize,
     pub health_policy_services: usize,
     pub outlier_policy_services: usize,
+    /// Services with a nonzero explicit override. Listener defaults are request-specific.
     pub degrade_policy_services: usize,
     pub degrade_metric_handles: usize,
     pub degrade_metric_service_keys: Vec<String>,
@@ -333,7 +334,7 @@ pub struct ServiceRuntimeSnapshot {
     pub entries: Arc<HashMap<EndpointRuntimeIdentity, Arc<EndpointRuntimeState>>>,
     pub health_policy_present: bool,
     pub outlier_policy_present: bool,
-    pub degrade_threshold: u8,
+    pub degrade_threshold_override: Option<u8>,
     pub(crate) degrade_selections: Option<Arc<crate::observe::metrics::registry::DegradeSelectionCounter>>,
 }
 
@@ -709,7 +710,11 @@ impl ServiceDiscoveryCoordinator {
             stats.sticky_runtime_services += usize::from(!service.runtime_cell.sp.load_full().is_empty());
             stats.health_policy_services += usize::from(runtime.health_policy_present);
             stats.outlier_policy_services += usize::from(runtime.outlier_policy_present);
-            stats.degrade_policy_services += usize::from(runtime.degrade_threshold > 0);
+            stats.degrade_policy_services += usize::from(
+                runtime
+                    .degrade_threshold_override
+                    .is_some_and(|threshold| threshold > 0),
+            );
         }
 
         let draining = crate::lb::runtime_state::draining_stats(STATS_KEY_LIMIT);
@@ -725,14 +730,14 @@ impl ServiceDiscoveryCoordinator {
         active: &Arc<ServiceRuntimeSnapshot>,
         health_policy_present: bool,
         outlier_policy_present: bool,
-        degrade_threshold: u8,
+        degrade_threshold_override: Option<u8>,
     ) {
         cell.active.store(Arc::new(
             ServiceRuntimeSnapshot {
                 entries: Arc::clone(&active.entries),
                 health_policy_present,
                 outlier_policy_present,
-                degrade_threshold,
+                degrade_threshold_override,
                 degrade_selections: None,
             }
             .with_degrade_counter(service_key, Some(active)),
@@ -766,7 +771,7 @@ impl ServiceDiscoveryCoordinator {
             &active,
             policy.is_some(),
             active.outlier_policy_present,
-            active.degrade_threshold,
+            active.degrade_threshold_override,
         );
     }
 
@@ -796,7 +801,7 @@ impl ServiceDiscoveryCoordinator {
             &active,
             active.health_policy_present,
             policy.is_some(),
-            active.degrade_threshold,
+            active.degrade_threshold_override,
         );
     }
 
@@ -804,7 +809,7 @@ impl ServiceDiscoveryCoordinator {
         &self,
         generation: &ServiceSelectorGeneration,
         service_key: &str,
-        resolve: impl FnOnce() -> u8,
+        resolve: impl FnOnce() -> Option<u8>,
     ) {
         let Some(service) = generation.available(service_key) else {
             return;
@@ -822,7 +827,7 @@ impl ServiceDiscoveryCoordinator {
         );
     }
 
-    fn refresh_degrade_threshold_with(&self, service_key: &str, resolve: impl FnOnce() -> u8) {
+    fn refresh_degrade_threshold_with(&self, service_key: &str, resolve: impl FnOnce() -> Option<u8>) {
         let _coordinator_guard = self.state.lock();
         let generation = self.load_generation();
         self.refresh_degrade_threshold_locked(&generation, service_key, resolve);
@@ -830,23 +835,13 @@ impl ServiceDiscoveryCoordinator {
 
     pub(crate) fn refresh_degrade_threshold(&self, service_key: &str) {
         self.refresh_degrade_threshold_with(service_key, || {
-            crate::backends::degrade_threshold::resolve_degrade_threshold(service_key)
+            crate::backends::degrade_threshold::service_degrade_override(service_key)
         });
     }
 
     #[cfg(test)]
     pub(crate) fn set_degrade_threshold(&self, service_key: &str, degrade_threshold: u8) {
-        self.refresh_degrade_threshold_with(service_key, || degrade_threshold);
-    }
-
-    pub(crate) fn refresh_all_degrade_thresholds(&self) {
-        let _coordinator_guard = self.state.lock();
-        let generation = self.load_generation();
-        for key in generation.services.keys() {
-            self.refresh_degrade_threshold_locked(&generation, key, || {
-                crate::backends::degrade_threshold::resolve_degrade_threshold(key)
-            });
-        }
+        self.refresh_degrade_threshold_with(service_key, || Some(degrade_threshold));
     }
 
     pub(crate) fn record_health_completion(
@@ -1314,7 +1309,7 @@ impl ServiceDiscoveryCoordinator {
                 entries: Arc::new(entries),
                 health_policy_present: health.is_some(),
                 outlier_policy_present: outlier.is_some(),
-                degrade_threshold: crate::backends::degrade_threshold::resolve_degrade_threshold(service_key),
+                degrade_threshold_override: crate::backends::degrade_threshold::service_degrade_override(service_key),
                 degrade_selections: None,
             }
             .with_degrade_counter(service_key, previous.as_deref()),

@@ -366,6 +366,8 @@ if PATH="${FAKE_BIN}:${PATH}" POD=fake-pod KUBECTL_LOG="${KUBECTL_LOG}" PORTS_CO
 fi
 assert_contains "${TEMP_DIR}/missing-external-processor.log" "no ready independent ExtProc processor Pod"
 assert_not_contains "${KUBECTL_LOG}" "RUN:ExtProcTlsPolicyRecovery"
+assert_contains "${KUBECTL_LOG}" "/base/EdgionGatewayConfig_integration-shared-defaults.yaml"
+assert_contains "${KUBECTL_LOG}" 'patch edgiongatewayconfigs.edgion.io integration-shared-defaults --type=merge -p {"spec":{"outboundTls":null}}'
 
 : > "${KUBECTL_LOG}"
 if PATH="${FAKE_BIN}:${PATH}" POD=fake-pod KUBECTL_LOG="${KUBECTL_LOG}" PORTS_CONFIG="${PORTS_CONFIG}" \

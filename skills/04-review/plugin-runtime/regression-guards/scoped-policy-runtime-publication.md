@@ -6,6 +6,16 @@ knowledge_type: regression-guards
 
 # Scoped plugin policy governs every published executable view
 
+## Shared outbound TLS dependency
+
+RES-03 adds a constructor dependency independent of execution policy. On a
+shared TLS change, check active inheritance before dropping a request entry
+from the cache, including retained sources. Verify deletion and recovery
+without plugin edits and preserve unrelated plaintext clients. Inline
+ExternalAuth uses the route rebuild path described in the
+[consumer contract](../../../01-architecture/02-gateway/egc-consumer-scope.md).
+Revisit when adding a TLS consumer or changing route reuse.
+
 ## Conclusion and scope
 
 `EdgionGatewayConfig.spec.pluginPolicy`, resolved through GatewayClass
@@ -224,8 +234,15 @@ Recheck this boundary when grant compilation or scope membership changes.
 
 HTTP and GRPC writers capture typed manager Weak identities with their exact
 compiled table Arcs and commit these pairs with source admission facts together. Their rebuild mutex remains held through the publisher commit;
-DashMap entry and route-unit cache guards are released first. The only nested
-order is family rebuild mutex -> publisher mutex. Publisher composition never
+DashMap entry and route-unit cache guards are released first. The nested
+order is family rebuild mutex -> publisher writer gate -> publisher inputs
+mutex. Hold the writer gate across the TLS switch and inline auth preparation
+so a concurrent source edit cannot capture new TLS under the old policy.
+Route preparation completes before locking inputs. Publish new HTTP tables,
+including independent delegation slots, and policy in one update. Check
+`shared_tls_preparation_serializes_other_publications_but_not_readers` and
+`shared_tls_rebuild_keeps_captured_delegation_separate`.
+Publisher composition never
 loads managers or other stores, and no writer holds both family rebuild mutexes.
 Gateway-driven rebuilds follow the same order. Complete Gateway entries use the
 canonical listener projection, including metrics, SNI and DNS;

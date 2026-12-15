@@ -89,9 +89,9 @@ pub struct EdgionGatewayConfigSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight_policy: Option<PreflightPolicy>,
 
-    /// Global LinkSys provider configuration
+    /// Request-scoped LinkSys policy
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub link_sys: Option<LinkSysGlobalConfig>,
+    pub link_sys: Option<LinkSysRequestConfig>,
 
     /// Timeout configuration for L4 TCP-transport relays
     /// (plain TCP, TLS-terminated, TLS-passthrough). UDP has its own
@@ -103,11 +103,11 @@ pub struct EdgionGatewayConfigSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_balancing: Option<LoadBalancingConfig>,
 
-    /// Cluster-wide default for plugin / LinkSys outbound TLS verification.
+    /// Shared outbound TLS defaults only when the process selects this EGC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound_tls: Option<crate::resources::common::OutboundTlsConfig>,
 
-    /// Data-plane DNS defaults: the `ExternalName` endpoint table (global mode
+    /// Listener DNS defaults for AI and external jumps. Only the process-selected EGC supplies the `ExternalName` endpoint table (global mode
     /// switch, refresh policy, bounds) and the default resolver. For
     /// `ExternalName` Services the resolver precedence is Service annotation ->
     /// this default -> OS resolver; AI endpoints and external jumps also honor a
@@ -943,48 +943,30 @@ pub struct PluginReference {
 }
 
 // ============================================
-// LinkSys Global Configuration
+// LinkSys Request Configuration
 // ============================================
 
-/// Default `linkSys.maxInstancesPerKind` when the field is omitted.
-pub const LINK_SYS_DEFAULT_MAX_INSTANCES_PER_KIND: usize = 200;
-
-/// Inclusive upper bound for `linkSys.maxInstancesPerKind`.
-pub const LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT: usize = 10_000;
-
-/// Global configuration for LinkSys providers
+/// Webhook limits applied through the calling listener.
 #[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct LinkSysGlobalConfig {
-    /// Global hard cap for webhook response body size (bytes).
+pub struct LinkSysRequestConfig {
+    /// Webhook response byte limit captured by each request.
     /// Per-resource `maxResponseBytes` is clamped to this value.
     /// Default: 16384 (16KB)
     #[serde(default = "default_webhook_max_response_bytes")]
     pub webhook_max_response_bytes: usize,
-
-    /// Max current registered persistent LinkSys instances per provider kind.
-    /// New keys wait for admission at the cap; removal or a cap increase retries
-    /// them. Updates and deletes proceed without waiting for old cleanup. Default: 200.
-    #[schemars(range(min = 1, max = 10_000))]
-    #[serde(default = "default_max_instances_per_kind")]
-    pub max_instances_per_kind: usize,
 }
 
-impl Default for LinkSysGlobalConfig {
+impl Default for LinkSysRequestConfig {
     fn default() -> Self {
         Self {
             webhook_max_response_bytes: default_webhook_max_response_bytes(),
-            max_instances_per_kind: default_max_instances_per_kind(),
         }
     }
 }
 
 fn default_webhook_max_response_bytes() -> usize {
     16384
-}
-
-fn default_max_instances_per_kind() -> usize {
-    LINK_SYS_DEFAULT_MAX_INSTANCES_PER_KIND
 }
 
 // ============================================
@@ -1082,6 +1064,11 @@ impl UnmaskedKeys {
 }
 
 impl EdgionGatewayConfigSpec {
+    /// The process selector names a single cluster-scoped EGC.
+    pub fn valid_owner_name(name: &str) -> bool {
+        super::common::kubernetes_name::is_dns_subdomain(name, 253)
+    }
+
     /// Validate the Gateway-wide retry budget against the route field's
     /// representable domain.
     pub fn validate_retry(&self) -> Vec<String> {
@@ -1155,22 +1142,6 @@ impl EdgionGatewayConfigSpec {
     /// suitable for an `Accepted=False/reason=Invalid` condition.
     pub fn validate_forwarded_headers(&self) -> Vec<String> {
         self.forwarded_headers.validate().err().into_iter().collect()
-    }
-
-    /// Validate `spec.linkSys` at ingest. Returns error strings suitable for an
-    /// `Accepted=False/reason=Invalid` condition (empty = OK).
-    pub fn validate_link_sys(&self) -> Vec<String> {
-        let Some(link_sys) = &self.link_sys else {
-            return Vec::new();
-        };
-        if (1..=LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT).contains(&link_sys.max_instances_per_kind) {
-            Vec::new()
-        } else {
-            vec![format!(
-                "linkSys.maxInstancesPerKind must be between 1 and {LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT}, got {}",
-                link_sys.max_instances_per_kind
-            )]
-        }
     }
 
     /// Validate `spec.dnsResolver` at ingest. Returns error strings suitable for

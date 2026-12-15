@@ -226,14 +226,14 @@ impl RequestMirrorPlugin {
         }
     }
 
-    fn resolve_target(&self, allow_loopback_upstream: bool) -> Result<(String, String), String> {
+    fn resolve_target(&self, allow_loopback_upstream: bool, egc_threshold: u8) -> Result<(String, String), String> {
         let target = self.target.as_ref().map_err(|reason| (*reason).to_string())?;
         let scheme = target.scheme;
         if let Ok(endpoint) = select_service_endpoint(
             &target.service_key,
             target.section.clone(),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(egc_threshold),
             None,
             "",
             None,
@@ -306,11 +306,12 @@ impl RequestFilter for RequestMirrorPlugin {
             return PluginRunningResult::GoodNext;
         };
 
-        if session.ctx().backend_mtls_blocks_mirror() {
+        let ctx = session.ctx();
+        if ctx.backend_mtls_blocks_mirror() {
             log.push("mirror skipped backend mTLS");
             return PluginRunningResult::GoodNext;
         }
-        let (target, base_url) = match self.resolve_target(session.ctx().allow_loopback_upstream) {
+        let (target, base_url) = match self.resolve_target(ctx.allow_loopback_upstream, ctx.egc.degrade_threshold) {
             Ok(v) => v,
             Err(_e) => {
                 log.push_err("mirror resolve error");

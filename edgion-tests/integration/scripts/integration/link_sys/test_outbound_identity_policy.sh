@@ -164,7 +164,8 @@ docker_host_port() {
 
 conf_sync_distribute_certs "$WORK_DIR" >/dev/null
 cp -R "${PROJECT_ROOT}/config/crd" "${WORK_DIR}/config/crd"
-cp "${PROJECT_ROOT}/config/edgion-gateway.yaml" "${WORK_DIR}/gateway.yaml"
+awk '{ print } /^gateway:$/ { print "  shared_defaults_egc: example-gateway" }' \
+    "${PROJECT_ROOT}/config/edgion-gateway.yaml" > "${WORK_DIR}/gateway.yaml"
 cat >> "${WORK_DIR}/gateway.yaml" <<EOF
 
 metrics:

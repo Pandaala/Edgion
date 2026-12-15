@@ -303,33 +303,9 @@ fn egc_dns_resolver_ref_and_servers_are_mutually_exclusive() {
 }
 
 #[test]
-fn link_sys_max_instances_defaults_and_validates() {
-    let omitted: EdgionGatewayConfigSpec = serde_json::from_value(serde_json::json!({
-        "linkSys": {"webhookMaxResponseBytes": 16384}
-    }))
-    .unwrap();
-    assert_eq!(
-        omitted.link_sys.as_ref().unwrap().max_instances_per_kind,
-        LINK_SYS_DEFAULT_MAX_INSTANCES_PER_KIND
-    );
-    assert!(omitted.validate_link_sys().is_empty());
-
-    let valid: EdgionGatewayConfigSpec = serde_json::from_value(serde_json::json!({
-        "linkSys": {"maxInstancesPerKind": 50}
-    }))
-    .unwrap();
-    assert_eq!(valid.link_sys.as_ref().unwrap().max_instances_per_kind, 50);
-    assert!(valid.validate_link_sys().is_empty());
-
-    for value in [0_usize, LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT + 1] {
-        let invalid: EdgionGatewayConfigSpec = serde_json::from_value(serde_json::json!({
-            "linkSys": {"maxInstancesPerKind": value}
-        }))
-        .unwrap();
-        let errs = invalid.validate_link_sys();
-        assert_eq!(errs.len(), 1, "{value} must be rejected, got: {errs:?}");
-        assert!(errs[0].contains("maxInstancesPerKind"), "{errs:?}");
-    }
+fn link_sys_webhook_default_is_request_scoped() {
+    let spec: EdgionGatewayConfigSpec = serde_json::from_value(serde_json::json!({"linkSys": {}})).unwrap();
+    assert_eq!(spec.link_sys.unwrap().webhook_max_response_bytes, 16384);
 }
 
 #[test]

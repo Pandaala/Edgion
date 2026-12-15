@@ -227,8 +227,16 @@ Gateway outbound client. The Gateway refuses to start when no such file exists, 
 is not a regular file, exceeds 8 MiB, contains malformed PEM, has no usable certificate, or
 cannot be loaded by BoringSSL. The shipped images and packages install `ca-certificates`;
 a custom image must do the same. To trust a private CA, use `caCertificateRefs`
-(BackendTLSPolicy, the resource, or EdgionGatewayConfig `outboundTls`), which replaces
+(BackendTLSPolicy, the resource, or the process-selected EGC `outboundTls`), which replaces
 `System`. See [Backend TLS](../../user-guide/http-route/backends/backend-tls.md).
+
+### Shared defaults and LinkSys admission
+
+Set `gateway.link_sys_max_instances_per_kind` to 1–10000 (default 200).
+The optional `gateway.shared_defaults_egc` selects a single EGC by name for
+shared outbound TLS and ExternalName DNS. Restart after changing either key.
+Omission uses built-in defaults. A missing selected object denies inherited
+TLS and resets shared DNS. See [example and migration](edgion-gateway-config.md#shared-process-settings).
 
 ### Outbound egress blocked CIDRs
 

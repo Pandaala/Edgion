@@ -1,5 +1,7 @@
 # ExtProc Plugin
 
+Only the EGC named by `gateway.shared_defaults_egc` supplies inherited outbound TLS settings.
+
 > **🔌 Edgion extension**
 >
 > ExtProc hands request/response phases to an external processing service over a gRPC bidirectional stream. It is provided by the `EdgionPlugins` CRD and is **wire-compatible with Envoy `envoy.service.ext_proc.v3`**, so existing ext_proc servers and SDKs work unchanged. It is an independent plugin, a peer of [ForwardAuth](./forward-auth.md) — the two can be combined.

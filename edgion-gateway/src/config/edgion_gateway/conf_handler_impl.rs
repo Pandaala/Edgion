@@ -1,5 +1,3 @@
-use crate::link_sys::providers::webhook::manager::configure_webhook_global_max;
-use crate::link_sys::runtime::store::configure_link_sys_max_instances_per_kind;
 use crate::plugins::http::real_ip::RealIpPolicy;
 use crate::plugins::runtime::conditions::ip_refs::{BoundIpPredicate, IpConditionCompiler};
 use crate::request_body::ResolvedRequestBodyConfig;
@@ -10,9 +8,10 @@ use arc_swap::ArcSwap;
 use edgion_common::conf_sync::traits::ConfHandler;
 use edgion_common::dns::resolver_select::{candidate_from_egc_default, ResolverCandidate};
 use edgion_common::dns::{DnsCachePolicy, DnsLookupFamily};
+use edgion_common::link_sys_core::outbound_tls::{set_outbound_global_default, GlobalOutboundTlsSnapshot};
 use edgion_resources::prelude_resources::EdgionGatewayConfig;
 use edgion_resources::resources::edgion_gateway_config::{
-    resolve_tcp_connect_timeout, resolve_tcp_idle_timeout, GatewayWafConfig,
+    resolve_tcp_connect_timeout, resolve_tcp_idle_timeout, GatewayWafConfig, LinkSysRequestConfig,
 };
 use kube::ResourceExt;
 use parking_lot::Mutex;
@@ -56,6 +55,10 @@ impl Default for ResolvedL4Timeouts {
 /// in-flight requests retain their captured values across hot reloads.
 #[derive(Clone)]
 pub struct ResolvedGatewayConfig {
+    /// Fallback when the selected Service has no explicit degrade policy.
+    pub degrade_threshold: u8,
+    pub webhook_max_response_bytes: usize,
+    pub dns_resolver: Option<Arc<ResolvedDnsResolverDefault>>,
     pub(crate) downstream_tls: DownstreamTlsPolicy,
     pub waf_expensive_checks: bool,
     pub request_body: ResolvedRequestBodyConfig,
@@ -164,6 +167,11 @@ impl ResolvedGatewayConfig {
             }
         }
         Self {
+            dns_resolver: config
+                .spec
+                .dns_resolver
+                .as_ref()
+                .map(|_| Arc::new(ResolvedDnsResolverDefault::resolve(config))),
             downstream_tls,
             request_body: ResolvedRequestBodyConfig::resolve(&config.spec.request_body),
             waf_expensive_checks: config.spec.waf.expensive_checks,
@@ -185,6 +193,17 @@ impl ResolvedGatewayConfig {
                 .as_ref()
                 .map(|s| s.downstream_keepalive_request_limit)
                 .unwrap_or(10_000),
+            webhook_max_response_bytes: config.spec.link_sys.as_ref().map_or_else(
+                || LinkSysRequestConfig::default().webhook_max_response_bytes,
+                |v| v.webhook_max_response_bytes,
+            ),
+            degrade_threshold: config
+                .spec
+                .load_balancing
+                .as_ref()
+                .map(|lb| lb.degrade_threshold)
+                .filter(|&threshold| threshold <= 100)
+                .unwrap_or(0),
             l4_timeouts: ResolvedL4Timeouts::resolve(config),
         }
     }
@@ -193,6 +212,7 @@ impl ResolvedGatewayConfig {
 impl Default for ResolvedGatewayConfig {
     fn default() -> Self {
         Self {
+            dns_resolver: None,
             downstream_tls: DownstreamTlsPolicy::default(),
             request_body: ResolvedRequestBodyConfig::default(),
             waf_expensive_checks: GatewayWafConfig::default().expensive_checks,
@@ -211,6 +231,8 @@ impl Default for ResolvedGatewayConfig {
             origin_trust: None,
             enable_compression: false,
             downstream_keepalive_request_limit: 10_000,
+            webhook_max_response_bytes: LinkSysRequestConfig::default().webhook_max_response_bytes,
+            degrade_threshold: 0,
             l4_timeouts: ResolvedL4Timeouts::default(),
         }
     }
@@ -301,27 +323,12 @@ impl EdgionGatewayConfigSnapshot {
     fn new(
         configs: HashMap<String, Arc<EdgionGatewayConfig>>,
         runtime_configs: HashMap<String, Arc<ResolvedGatewayConfig>>,
+        shared_owner: Option<&str>,
     ) -> Self {
-        let mut dns_owners: Vec<&String> = configs
-            .iter()
-            .filter(|(_, config)| config.spec.dns_resolver.is_some())
-            .map(|(key, _)| key)
-            .collect();
-        dns_owners.sort();
-        if let [owner, ignored @ ..] = dns_owners.as_slice() {
-            if !ignored.is_empty() {
-                tracing::warn!(
-                    owner = %owner,
-                    ignored = ?ignored,
-                    "Several EdgionGatewayConfigs define dnsResolver; only the smallest-named one applies process-wide"
-                );
-            }
-        }
-        let dns_resolver_default = dns_owners
-            .first()
-            .and_then(|key| configs.get(*key))
-            .map(|owner| ResolvedDnsResolverDefault::resolve(owner))
-            .map(Arc::new);
+        let dns_resolver_default = shared_owner
+            .filter(|name| shared_config(&configs, name).is_some())
+            .and_then(|name| runtime_configs.get(name))
+            .and_then(|config| config.dns_resolver.clone());
         Self {
             configs,
             runtime_configs,
@@ -415,8 +422,9 @@ fn publish_snapshot(
     configs: HashMap<String, Arc<EdgionGatewayConfig>>,
     runtime_configs: HashMap<String, Arc<ResolvedGatewayConfig>>,
     bindings: &mut HashMap<String, Weak<GatewayConfigHandle>>,
+    shared_owner: Option<&str>,
 ) {
-    let snapshot = Arc::new(EdgionGatewayConfigSnapshot::new(configs, runtime_configs));
+    let snapshot = Arc::new(EdgionGatewayConfigSnapshot::new(configs, runtime_configs, shared_owner));
     bindings.retain(|name, weak| {
         let Some(handle) = weak.upgrade() else {
             return false;
@@ -472,117 +480,90 @@ include!("../../../tests/support/config/edgion_gateway/conf_handler_impl_test/39
 #[cfg(test)]
 include!("../../../tests/support/config/edgion_gateway/conf_handler_impl_test/400_function_item.rs");
 
-/// The data-plane default DNS resolver (`spec.dnsResolver`) from the effectively
-/// singular EGC store, if any EGC declares one.
-///
-/// Cheap hot-path accessor: it clones only the pre-resolved `Arc`, not the whole
-/// store, and picks deterministically by name (lowest key wins) so the choice is
-/// stable across restarts when more than one EGC sets a default.
-pub fn get_egc_dns_resolver_default() -> Option<Arc<ResolvedDnsResolverDefault>> {
+/// ExternalName mode, family and background resolver share one process owner.
+pub fn shared_external_name_dns() -> Option<Arc<ResolvedDnsResolverDefault>> {
     EDGION_GATEWAY_CONFIG_STORE.load().dns_resolver_default.clone()
 }
 
-/// ConfHandler implementation for EdgionGatewayConfig
-pub struct EdgionGatewayConfigHandler;
+fn shared_config<'a>(
+    configs: &'a HashMap<String, Arc<EdgionGatewayConfig>>,
+    name: &str,
+) -> Option<&'a Arc<EdgionGatewayConfig>> {
+    configs
+        .get(name)
+        .filter(|owner| owner.metadata.name.as_deref() == Some(name) && owner.metadata.namespace.is_none())
+}
+
+static SHARED_OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Install before any client can capture inherited defaults, including
+/// clients published before the first EGC list during initial sync.
+pub(crate) fn init_shared_defaults(owner: String) -> anyhow::Result<()> {
+    SHARED_OWNER
+        .set(owner)
+        .map_err(|_| anyhow::anyhow!("shared EGC owner already installed"))?;
+    set_outbound_global_default(Arc::new(GlobalOutboundTlsSnapshot::missing_owner()));
+    Ok(())
+}
+
+pub struct EdgionGatewayConfigHandler {
+    shared_owner: Option<&'static str>,
+}
 
 impl EdgionGatewayConfigHandler {
     pub fn new() -> Self {
-        Self
+        Self {
+            shared_owner: SHARED_OWNER.get().map(String::as_str),
+        }
     }
-}
 
-impl Default for EdgionGatewayConfigHandler {
-    fn default() -> Self {
-        Self::new()
+    fn shared_tls(&self, configs: &HashMap<String, Arc<EdgionGatewayConfig>>) -> Arc<GlobalOutboundTlsSnapshot> {
+        let policy = match self.shared_owner {
+            None => GlobalOutboundTlsSnapshot::from_configs([]),
+            Some(name) => match shared_config(configs, name) {
+                Some(owner) => GlobalOutboundTlsSnapshot::from_owner(Arc::clone(owner)),
+                None => {
+                    crate::observe::metrics::record_config_conflict("shared_defaults_egc");
+                    tracing::warn!(
+                        owner = name,
+                        "Shared EGC unavailable, inherited outbound TLS denied and ExternalName DNS reset"
+                    );
+                    GlobalOutboundTlsSnapshot::missing_owner()
+                }
+            },
+        };
+        Arc::new(policy)
     }
-}
 
-/// Default webhook response-body cap when no `EdgionGatewayConfig` sets `link_sys`.
-/// Must mirror `WEBHOOK_GLOBAL_MAX`'s initial value (`manager.rs`) and the schema
-/// default (`default_webhook_max_response_bytes`).
-const DEFAULT_WEBHOOK_MAX_RESPONSE_BYTES: usize = 16384;
-
-/// Default LinkSys instance cap when no `EdgionGatewayConfig` sets `link_sys`.
-/// Must mirror `LINK_SYS_MAX_INSTANCES_PER_KIND`'s initial value (`store.rs`)
-/// and the schema default (`LINK_SYS_DEFAULT_MAX_INSTANCES_PER_KIND`).
-const DEFAULT_LINK_SYS_MAX_INSTANCES_PER_KIND: usize = 200;
-
-/// Inclusive upper bound mirrored from `LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT`.
-const LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT: usize = 10_000;
-
-/// Default LB degrade threshold when no `EdgionGatewayConfig` sets `load_balancing`.
-/// Must mirror `GLOBAL_DEFAULT`'s initial value (`degrade_threshold.rs`): 0 =
-/// degrade mode disabled (opt-in).
-const DEFAULT_LB_DEGRADE_THRESHOLD: u8 = 0;
-
-/// Deterministically recompute the process-global LinkSys / load-balancing values
-/// from the **entire** config store and apply them.
-///
-/// `EdgionGatewayConfig` is cluster-scoped, so several instances may coexist and
-/// the store iterates in non-deterministic hash order. Applying each config's
-/// global value in turn would make the surviving value depend on iteration order,
-/// and the delete path would never restore the default. Instead we aggregate
-/// across all configs with an order-independent rule and fall back to the schema
-/// default when no config sets the field:
-///   - webhook response cap: `min` — the strictest cap wins.
-///   - LinkSys instances per kind: `min` — the strictest cap wins.
-///   - LB degrade threshold:   `max` — degrade mode engages as early as any config asks.
-fn recompute_global_config(store: &HashMap<String, Arc<EdgionGatewayConfig>>) -> bool {
-    #[cfg(test)]
-    let _cap = crate::link_sys::runtime::store::LINK_SYS_CAP_TEST_LOCK.lock();
-    let webhook_max = store
-        .values()
-        .filter_map(|config| config.spec.link_sys.as_ref())
-        .map(|link_sys| link_sys.webhook_max_response_bytes)
-        .min()
-        .unwrap_or(DEFAULT_WEBHOOK_MAX_RESPONSE_BYTES);
-    configure_webhook_global_max(webhook_max);
-
-    let max_instances = store
-        .values()
-        .filter_map(|config| config.spec.link_sys.as_ref())
-        .map(|link_sys| link_sys.max_instances_per_kind)
-        .filter(|&n| (1..=LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT).contains(&n))
-        .min()
-        .unwrap_or(DEFAULT_LINK_SYS_MAX_INSTANCES_PER_KIND);
-    configure_link_sys_max_instances_per_kind(max_instances);
-
-    // Drop out-of-range thresholds before aggregating so one invalid config
-    // (`> 100`) cannot poison the `max` and silently disable degrade mode for every
-    // service — mirrors how the per-service annotation parser ignores invalid
-    // values and falls back. If all configs are invalid the aggregate is empty and
-    // we reset to the default.
-    let degrade_threshold = store
-        .values()
-        .filter_map(|config| config.spec.load_balancing.as_ref())
-        .map(|lb| lb.degrade_threshold)
-        .filter(|&threshold| threshold <= 100)
-        .max()
-        .unwrap_or(DEFAULT_LB_DEGRADE_THRESHOLD);
-    crate::backends::degrade_threshold::configure_lb_degrade_default(degrade_threshold);
-
-    // Aggregate the cluster-wide outbound TLS default. Safest-wins on verify;
-    // CA material and the client mTLS identity are independent policy axes and
-    // are each adopted only when exactly one config declares that axis.
-    // Configs that do not set outbound_tls at all default to verify=true (the safe
-    // default), so the verify aggregate is true whenever any config omits the block.
-    use edgion_common::link_sys_core::outbound_tls::{set_outbound_global_default, GlobalOutboundTlsSnapshot};
-    let snapshot = Arc::new(GlobalOutboundTlsSnapshot::from_configs(store.values().cloned()));
-    if snapshot.ca_conflict() {
-        crate::observe::metrics::record_config_conflict("outbound_ca");
-        tracing::warn!(
-            component = "outbound_tls",
-            "multiple EdgionGatewayConfig declare conflicting outbound CA defaults; falling back to System"
-        );
+    fn publish_dependents(
+        incoming: HashMap<String, Arc<EdgionGatewayConfig>>,
+        removed: Option<&HashSet<String>>,
+        tls: Option<Arc<GlobalOutboundTlsSnapshot>>,
+    ) {
+        // Serialize with HTTPRoute writers before changing the TLS default
+        // they capture. Publish the resulting tables and policy in one edit.
+        let routes = crate::routes::http::get_global_http_route_managers();
+        let guard = tls.as_ref().map(|_| routes.lock_rebuild());
+        let mut changed = false;
+        let mut gc = None;
+        crate::plugins::publication::global_publisher().publish_gateway_configs(incoming, removed, || {
+            changed = tls.is_some_and(set_outbound_global_default);
+            if changed {
+                gc = routes.refresh_external_auth_tls_locked();
+            }
+            (changed, gc.as_ref().map(|_| routes.publication_tables()))
+        });
+        if let Some(keys) = gc {
+            routes.collect_delegation_slots(&keys);
+        }
+        drop(guard);
+        if changed {
+            #[cfg(feature = "wasm")]
+            crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store().refresh_artifacts();
+            crate::link_sys::get_global_link_sys_store().rebuild_clients();
+        }
+        crate::ai::reconcile_all_adaptive_plugin_dependents();
     }
-    if snapshot.client_conflict() {
-        crate::observe::metrics::record_config_conflict("outbound_client_identity");
-        tracing::warn!(
-            component = "outbound_tls",
-            "multiple EdgionGatewayConfig declare conflicting outbound client identities; inherited outbound TLS is disabled"
-        );
-    }
-    set_outbound_global_default(snapshot)
 }
 
 impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
@@ -594,21 +575,15 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
             data.len()
         );
         let configs = data.clone();
-        let outbound_tls_changed = recompute_global_config(&configs);
+        let tls = self.shared_tls(&configs);
         let previous = EDGION_GATEWAY_CONFIG_STORE.load();
         let runtime_configs = configs
             .iter()
             .map(|(key, config)| (key.clone(), previous.resolve_update(key, config)))
             .collect();
-        publish_snapshot(configs, runtime_configs, &mut bindings);
+        publish_snapshot(configs, runtime_configs, &mut bindings, self.shared_owner);
         drop(bindings);
-        if outbound_tls_changed {
-            #[cfg(feature = "wasm")]
-            crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store().refresh_artifacts();
-            crate::link_sys::get_global_link_sys_store().rebuild_clients();
-        }
-        crate::plugins::publication::global_publisher().replace_gateway_configs(data.clone());
-        crate::ai::reconcile_all_adaptive_plugin_dependents();
+        Self::publish_dependents(data.clone(), None, Some(tls));
     }
 
     fn partial_update(
@@ -617,7 +592,7 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
         update: HashMap<String, Arc<EdgionGatewayConfig>>,
         remove: HashSet<String>,
     ) {
-        let policy_inputs = add
+        let policy_inputs: HashMap<_, _> = add
             .iter()
             .chain(update.iter())
             .map(|(key, value)| (key.clone(), Arc::clone(value)))
@@ -670,19 +645,13 @@ impl ConfHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
             }
         }
 
-        // Recompute the process-global values from the post-mutation store so the
-        // result is deterministic across instances and the delete path restores
-        // the default once no config carries the field.
-        let outbound_tls_changed = recompute_global_config(&configs);
-        publish_snapshot(configs, runtime_configs, &mut bindings);
+        let tls = self
+            .shared_owner
+            .filter(|name| policy_inputs.contains_key(*name) || remove.contains(*name))
+            .map(|_| self.shared_tls(&configs));
+        publish_snapshot(configs, runtime_configs, &mut bindings, self.shared_owner);
         drop(bindings);
-        if outbound_tls_changed {
-            #[cfg(feature = "wasm")]
-            crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store().refresh_artifacts();
-            crate::link_sys::get_global_link_sys_store().rebuild_clients();
-        }
-        crate::plugins::publication::global_publisher().update_gateway_configs(policy_inputs, &remove);
-        crate::ai::reconcile_all_adaptive_plugin_dependents();
+        Self::publish_dependents(policy_inputs, Some(&remove), tls);
     }
 }
 

@@ -1,5 +1,7 @@
 # ExtProc 插件
 
+只有 `gateway.shared_defaults_egc` 指定的 EGC 才能提供继承的出站 TLS 设置。
+
 > **🔌 Edgion 扩展**
 >
 > ExtProc 通过 gRPC 双向流把请求/响应的各阶段交给外部处理服务。它由 `EdgionPlugins` CRD 提供，并**与 Envoy `envoy.service.ext_proc.v3` 线协议兼容**，因此现有的 ext_proc 服务端实现/各语言 SDK 可直接复用。它是一个独立插件，和 [ForwardAuth](./forward-auth.md) 平级——两者可以共存。

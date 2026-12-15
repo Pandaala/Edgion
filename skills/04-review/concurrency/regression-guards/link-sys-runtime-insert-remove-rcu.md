@@ -25,7 +25,7 @@ This preserves the original no-lost-update invariant without the deleted
 [provider-owned runtime](../../link-sys/intentional-design/provider-owned-runtime-and-simple-removal.md).
 Relevant current tests include
 `synchronous_dispatch_publishes_before_source_and_preserves_unrelated_deltas`,
-`source_events_serialize_full_sets_deltas_rebuilds_and_admission`, and
+`source_events_serialize_full_sets_deltas_and_rebuilds`, `capacity_release_admits_waiter_without_reposting_other_runner`, and
 `otlp_shutdown_serializes_with_source_updates`. Scoped threads gate actual source
 operations; the shutdown test runs in a child process because stopping is terminal
 global state. These are ownership/ordering tests, not live SDK integration evidence.

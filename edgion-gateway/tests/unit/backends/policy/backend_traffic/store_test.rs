@@ -1,5 +1,5 @@
 use super::*;
-use crate::backends::degrade_threshold::{configure_lb_degrade_default, resolve_degrade_threshold};
+use crate::backends::degrade_threshold::service_degrade_override;
 use edgion_resources::resources::edgion_backend_traffic_policy::{
     EdgionBackendTrafficPolicySpec, LoadBalancerConfig, LoadBalancerType, PolicyTargetRef,
 };
@@ -140,7 +140,6 @@ fn service_target(ns: &str, name: &str) -> PolicyTargetKey {
 #[test]
 fn single_policy_populates_all_stores() {
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(0);
     let store = BackendTrafficPolicyStore::new();
     let key = "bt6a/svc";
     store.full_set_policies(HashMap::from([(
@@ -158,7 +157,7 @@ fn single_policy_populates_all_stores() {
     )]));
 
     assert_eq!(store.get_lb_policy(key), Some(ParsedLBPolicy::LeastConn));
-    assert_eq!(resolve_degrade_threshold(key), 40);
+    assert_eq!(service_degrade_override(key), Some(40));
     assert!(get_hc_config_store().resolve_policy(key).is_some(), "HC config present");
     assert!(
         get_outlier_detection_store().keys().contains(&key.to_string()),
@@ -223,7 +222,6 @@ fn oldest_wins_then_promotes_on_delete() {
 #[test]
 fn last_removal_clears_all_stores() {
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(0);
     let store = BackendTrafficPolicyStore::new();
     let key = "bt6c/svc";
     store.full_set_policies(HashMap::from([(
@@ -245,9 +243,9 @@ fn last_removal_clears_all_stores() {
 
     assert_eq!(store.get_lb_policy(key), None, "LB entry removed");
     assert_eq!(
-        resolve_degrade_threshold(key),
-        0,
-        "degrade override cleared to global default"
+        service_degrade_override(key),
+        None,
+        "degrade override cleared to listener default"
     );
     assert!(get_hc_config_store().resolve_policy(key).is_none(), "HC config cleared");
     assert!(
@@ -496,7 +494,6 @@ fn forged_mismatched_resolved_marker_contributes_nothing() {
 #[test]
 fn full_set_policies_clears_stale_and_populates_new() {
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(0);
     let store = BackendTrafficPolicyStore::new();
     let key_a = "bt6f/svca";
     let key_b = "bt6g/svcb";
@@ -518,7 +515,7 @@ fn full_set_policies_clears_stale_and_populates_new() {
     store.full_set_policies(initial);
 
     assert_eq!(store.get_lb_policy(key_a), Some(ParsedLBPolicy::LeastConn));
-    assert_eq!(resolve_degrade_threshold(key_a), 40);
+    assert_eq!(service_degrade_override(key_a), Some(40));
     assert!(get_hc_config_store().resolve_policy(key_a).is_some(), "A HC present");
     assert!(
         get_outlier_detection_store().keys().contains(&key_a.to_string()),
@@ -542,7 +539,7 @@ fn full_set_policies_clears_stale_and_populates_new() {
     store.full_set_policies(next);
 
     assert_eq!(store.get_lb_policy(key_a), None, "stale A LB cleared");
-    assert_eq!(resolve_degrade_threshold(key_a), 0, "falls back to global default");
+    assert_eq!(service_degrade_override(key_a), None, "falls back to listener default");
     assert!(get_hc_config_store().resolve_policy(key_a).is_none(), "A HC cleared");
     assert!(
         !get_outlier_detection_store().keys().contains(&key_a.to_string()),
@@ -550,7 +547,7 @@ fn full_set_policies_clears_stale_and_populates_new() {
     );
 
     assert_eq!(store.get_lb_policy(key_b), Some(ParsedLBPolicy::Ewma), "B LB set");
-    assert_eq!(resolve_degrade_threshold(key_b), 60);
+    assert_eq!(service_degrade_override(key_b), Some(60));
     assert!(get_hc_config_store().resolve_policy(key_b).is_some(), "B HC present");
     assert!(
         get_outlier_detection_store().keys().contains(&key_b.to_string()),
@@ -559,7 +556,11 @@ fn full_set_policies_clears_stale_and_populates_new() {
 
     store.full_set_policies(HashMap::new());
     assert_eq!(store.get_lb_policy(key_b), None, "B LB cleared on empty resync");
-    assert_eq!(resolve_degrade_threshold(key_b), 0, "B falls back to global default");
+    assert_eq!(
+        service_degrade_override(key_b),
+        None,
+        "B falls back to listener default"
+    );
     assert!(get_hc_config_store().resolve_policy(key_b).is_none(), "B HC cleared");
     assert!(
         !get_outlier_detection_store().keys().contains(&key_b.to_string()),
@@ -1295,7 +1296,6 @@ fn real_change_full_and_partial_match() {
 #[test]
 fn retarget_clears_reverse_index_and_side_effects() {
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(0);
     let store = BackendTrafficPolicyStore::new();
     store.full_set_policies(HashMap::from([(
         "rt/p".to_string(),
@@ -1361,7 +1361,6 @@ fn prepare_policy_dedups_repeated_service_target_refs() {
 #[test]
 fn overlapping_deltas_use_only_previous_and_final_policy_ownership() {
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(0);
     for removed in [false, true] {
         let store = BackendTrafficPolicyStore::new();
         let make = |target| {
@@ -1411,7 +1410,7 @@ fn overlapping_deltas_use_only_previous_and_final_policy_ownership() {
             let key = format!("overlap-ebtp/{name}");
             assert!(get_hc_config_store().resolve_policy(&key).is_none());
             assert!(!get_outlier_detection_store().keys().contains(&key));
-            assert_eq!(resolve_degrade_threshold(&key), 0);
+            assert_eq!(service_degrade_override(&key), None);
         }
         let final_target = service_target("overlap-ebtp", "c");
         assert_eq!(store.snapshot().candidates(&final_target).len(), usize::from(!removed));
@@ -1425,8 +1424,8 @@ fn overlapping_deltas_use_only_previous_and_final_policy_ownership() {
             !removed
         );
         assert_eq!(
-            resolve_degrade_threshold("overlap-ebtp/c"),
-            if removed { 0 } else { 40 }
+            service_degrade_override("overlap-ebtp/c"),
+            if removed { None } else { Some(40) }
         );
         assert!(pinned.get_effective(&service_target("overlap-ebtp", "a")).is_some());
         store.full_set_policies(HashMap::new());
@@ -1451,7 +1450,6 @@ fn overlapping_deltas_use_only_previous_and_final_policy_ownership() {
 #[test]
 fn invalid_replacement_add_withdraws_previous_winner_and_promotes_sibling() {
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(0);
     let store = BackendTrafficPolicyStore::new();
     let first = policy(
         "invalid-add",
@@ -1497,8 +1495,8 @@ fn invalid_replacement_add_withdraws_previous_winner_and_promotes_sibling() {
             remaining > 0
         );
         assert_eq!(
-            resolve_degrade_threshold("invalid-add/svc"),
-            if remaining > 0 { 60 } else { 0 }
+            service_degrade_override("invalid-add/svc"),
+            if remaining > 0 { Some(60) } else { None }
         );
         if remaining > 0 {
             assert_eq!(

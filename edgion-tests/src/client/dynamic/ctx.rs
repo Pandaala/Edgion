@@ -137,6 +137,19 @@ impl ScenarioCtx {
         crate::dynamic::apply::apply_path(&client, &path).await
     }
 
+    /// The local DNS and ExtProc scenarios share an explicit process-default
+    /// owner. Restore the base resource without disturbing any listener EGC.
+    pub(crate) async fn restore_shared_defaults_egc(&self) -> Result<()> {
+        const BASE: &str = "base/EdgionGatewayConfig_integration-shared-defaults.yaml";
+        #[cfg(test)]
+        if let Some(recorder) = &self.operations {
+            return recorder.record(format!("restore:{BASE}"));
+        }
+        let client = crate::dynamic::apply::build_client(&self.controller_url)?;
+        let path = self.conf_root.join(BASE);
+        crate::dynamic::apply::apply_path(&client, &path).await
+    }
+
     /// Delete resources according to the `delete/resources_to_delete.txt` list.
     pub async fn delete_resources(&self, list_rel_path: &str) -> Result<()> {
         #[cfg(test)]

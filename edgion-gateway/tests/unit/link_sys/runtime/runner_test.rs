@@ -397,6 +397,11 @@ async fn forced_rebuild_retires_live_client_before_failed_replacement_and_recove
         let runner =
             PersistentRunner::<FakeOwner>::spawn_with_published("runner/force-failure".to_string(), first.clone());
         runner.post_ready(Arc::new(redis_ls("force-failure", endpoint, "2")), true);
+        assert!(
+            runner.current().is_none(),
+            "forced publication must revoke before yielding"
+        );
+        assert!(first.retired.load(Ordering::Acquire));
         wait_until(|| first.shutdowns.load(Ordering::Relaxed) == 1).await;
         assert!(runner.current().is_none());
         assert!(first.retired.load(Ordering::Relaxed));
@@ -438,6 +443,9 @@ async fn forced_not_ready_survives_ordinary_replay_and_retires_live_client() {
     let runner =
         PersistentRunner::<FakeOwner>::spawn_with_published("runner/force-not-ready".to_string(), first.clone());
     runner.post_not_ready(true);
+    assert!(runner.current().is_none());
+    assert!(first.retired.load(Ordering::Acquire));
+    assert_eq!(first.shutdowns.load(Ordering::Relaxed), 0);
     runner.post_not_ready(false);
     wait_until(|| first.shutdowns.load(Ordering::Relaxed) == 1).await;
     assert!(runner.current().is_none());

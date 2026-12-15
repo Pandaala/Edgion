@@ -33,6 +33,18 @@ pub(super) fn record_connection_view() {
 }
 
 impl PluginPublisher {
+    pub(crate) fn replace_gateway_configs(&self, configs: HashMap<String, Arc<EdgionGatewayConfig>>) {
+        self.publish_gateway_configs(configs, None, || (false, None));
+    }
+
+    pub(crate) fn update_gateway_configs(
+        &self,
+        configs: HashMap<String, Arc<EdgionGatewayConfig>>,
+        removed: &HashSet<String>,
+    ) {
+        self.publish_gateway_configs(configs, Some(removed), || (false, None));
+    }
+
     pub(crate) fn replace_gateways(&self, incoming: HashMap<String, GatewayInput>) {
         self.replace_gateways_after_deletes(incoming, &|_| false);
     }
@@ -225,6 +237,120 @@ fn update_source(publisher: &PluginPublisher, source: Arc<EdgionPlugins>, full: 
     } else {
         publisher.update_http_plugins(HashMap::new(), incoming, &HashSet::new());
     }
+}
+
+#[test]
+fn shared_tls_preparation_serializes_other_publications_but_not_readers() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let publisher = publisher();
+    let old = publisher.snapshot();
+    std::thread::scope(|scope| {
+        let (entered, preparing) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (posting, started) = mpsc::channel();
+        let (posted, completed) = mpsc::channel();
+        let writer = &publisher;
+        scope.spawn(move || {
+            writer.publish_gateway_configs(HashMap::new(), None, || {
+                entered.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                (true, None)
+            });
+        });
+        preparing.recv_timeout(Duration::from_secs(5)).unwrap();
+        scope.spawn(move || {
+            posting.send(()).unwrap();
+            writer.replace_http_plugins(HashMap::new());
+            posted.send(()).unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            completed.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(Arc::ptr_eq(&old, &publisher.snapshot()));
+        release.send(()).unwrap();
+        completed.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    assert!(!Arc::ptr_eq(&old, &publisher.snapshot()));
+}
+
+#[test]
+fn shared_tls_routes_and_global_requirements_switch_in_one_publication() {
+    use crate::routes::http::routes_mgr::{DomainRouteRules, HttpPortRouteManager};
+    let publisher = publisher();
+    let key = ListenerKey("0.0.0.0:18080/HTTP".into());
+    let manager = Arc::new(HttpPortRouteManager::new());
+    let old = publisher.snapshot().http_listener(&key);
+    let table = Arc::new(DomainRouteRules::new());
+    let tables = HashMap::from([(key.clone(), (Arc::downgrade(&manager), table.clone()))]);
+    let next = serde_json::from_value(json!({
+        "metadata":{"name":"policy-a"},
+        "spec":{"globalPluginsRef":[{"namespace":"apps","name":"required"}]}
+    }))
+    .unwrap();
+    publisher.publish_gateway_configs(
+        HashMap::from([("policy-a".into(), Arc::new(next))]),
+        Some(&HashSet::new()),
+        || {
+            assert!(Arc::ptr_eq(&publisher.snapshot().http_listener(&key), &old));
+            (true, Some(tables))
+        },
+    );
+    let current = publisher.snapshot().http_listener(&key);
+    assert_eq!(old.gateway("apps/a").unwrap().scope.global_keys, ["apps/plugins"]);
+    assert!(!Arc::ptr_eq(&old.http_routes(&manager), &table));
+    assert_eq!(current.gateway("apps/a").unwrap().scope.global_keys, ["apps/required"]);
+    assert!(Arc::ptr_eq(&current.http_routes(&manager), &table));
+}
+
+#[test]
+fn shared_tls_changes_rebuild_inheriting_plugins_without_source_republication() {
+    use edgion_common::link_sys_core::outbound_tls::{set_outbound_global_default, GlobalOutboundTlsSnapshot};
+    let test = "shared_tls_changes_rebuild_inheriting_plugins_without_source_republication";
+    crate::test_subprocess::assert_in_subprocess(
+        "plugins::publication::tests",
+        test,
+        "EDGION_RES03_TLS_RELOAD",
+        test,
+        || {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let publisher = publisher();
+            let source = serde_json::from_value(json!({
+                "apiVersion":"edgion.io/v1", "kind":"EdgionPlugins",
+                "metadata":{"namespace":"apps", "name":"plugins"},
+                "spec":{"requestPlugins":[{"type":"LdapAuth", "config":{
+                    "ldapHost":"ldap.example.com","baseDn":"dc=example","attribute":"uid","ldaps":true
+                }},{"type":"ForwardAuth","config":{
+                    "target":{"name":"auth-service","port":8080},"decision":{},
+                    "request":{"path":{"template":"/auth"}}
+                }}]}
+            }))
+            .unwrap();
+            update_source(&publisher, Arc::new(source), true);
+            let ready = view(&publisher);
+            assert!(ready.is_activatable);
+            let plain = filter(&ready, "ForwardAuth");
+            for available in [false, true] {
+                let defaults = if available {
+                    GlobalOutboundTlsSnapshot::from_configs([])
+                } else {
+                    GlobalOutboundTlsSnapshot::missing_owner()
+                };
+                publisher.publish_gateway_configs(HashMap::new(), Some(&HashSet::new()), || {
+                    (set_outbound_global_default(Arc::new(defaults)), None)
+                });
+                let updated = view(&publisher);
+                assert_eq!(updated.is_activatable, available);
+                if available {
+                    assert!(Arc::ptr_eq(&plain, &filter(&updated, "ForwardAuth")));
+                }
+                assert!(ready.is_activatable);
+            }
+        },
+    );
 }
 
 fn update_policy(publisher: &PluginPublisher, policy: Value, full: bool) {

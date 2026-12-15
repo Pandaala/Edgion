@@ -123,7 +123,9 @@ pub(super) async fn resolve_tls_service_attempt<'a>(
         ctx.err_log = Some(crate::routes::common::L4_DNS_RESOLUTION_FAILED_LOG.to_owned());
         return TlsBackendAttempt::Terminal;
     }
-    resolve_selected_tls_backend(selected, ctx, gateway_key, |target| prep.resolve(target))
+    resolve_selected_tls_backend(selected, ctx, gateway_key, |target| {
+        prep.resolve(target, gateway_config.degrade_threshold)
+    })
 }
 
 fn select_tls_backend<'a>(unit: &'a TlsRouteUnit, ctx: &mut TlsContext) -> Option<SelectedL4Backend<'a>> {

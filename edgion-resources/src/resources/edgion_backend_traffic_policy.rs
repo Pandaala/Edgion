@@ -235,8 +235,8 @@ pub struct LoadBalancerConfig {
     /// Required iff type == ConsistentHash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consistent_hash: Option<ConsistentHashConfig>,
-    /// Percent 0-100. Overrides the global
-    /// EdgionGatewayConfig.spec.loadBalancing.degradeThreshold for the target.
+    /// Percent 0-100. A Service override takes precedence over the calling
+    /// listener's EGC degradeThreshold. Explicit zero disables degradation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub degrade_threshold: Option<u8>,
 }

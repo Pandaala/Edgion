@@ -93,15 +93,11 @@ Gateway has no independent Secret path. Secret, ConfigMap and plugin changes rea
 
 - The signal means "this class's EGC declares a reference this deployment cannot
   resolve", not "exactly this class's Gateways are affected". Global plugins and
-  RealIp are class-scoped (bound from the class's parametersRef EGC), but the
-  Gateway aggregates the outbound TLS default across all shipped EGCs
-  (`GlobalOutboundTlsSnapshot::from_configs`, one declaring EGC per axis). A CA
-  conflict falls back to system roots; a client-identity conflict fails every
-  inheriting consumer. So a missing CA on one EGC can affect other classes, a class
-  may report missing CA material that a conflict keeps out of use, and an EGC no
-  owned class references can break inherited egress with no class signal at all.
-- `dnsResolver.linkSysRef` is not checked; a dangling ref silently falls back to
-  system DNS and is also aggregated across EGCs rather than class-scoped.
+  RealIp are class-scoped (bound from the class's parametersRef EGC), while
+  inherited outbound TLS and shared ExternalName DNS follow the Gateway
+  process selector (RES-03). Shared resources can still affect classes that
+  do not reference them. Class status cannot establish the actual process
+  owner or its health. A dangling DNS reference falls back to system DNS.
 - A present Secret lacking the expected keys still counts as resolved (key and
   certificate parsing stays with outbound TLS consumers, as before).
 - Secret/ConfigMap/EdgionConfigData kinds that are unwatched report their refs as

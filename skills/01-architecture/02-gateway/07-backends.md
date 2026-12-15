@@ -367,10 +367,9 @@ context projection. A context key alone performs no policy lookup. They do **not
 attempts. A missing capture means “no policy”, not “read the live generation”.
 The store is also the **sole writer** of `HealthCheckConfigStore`, Service
 outlier configuration, and the `DegradeThresholdStore` per-service override.
-The shared section selector receives `ServiceDegradePolicy::CapturedOverride`
-from the HTTP/gRPC request's effective policy. An absent override uses the current
-global default; an explicit zero disables degrade. It never substitutes the live
-Service override. Health/outlier state and membership remain live per selection.
+The shared section selector receives ServiceDegradePolicy::Captured with
+the HTTP/gRPC Service override or the request's pinned EGC default. Explicit
+zero disables degrade. Health/outlier state and membership remain live per selection.
 The policy store replaced the former
 route-fed, ref-counted `lb/lb_policy/PolicyStore` (deleted) and the later
 request-visible DashMaps.
@@ -522,11 +521,10 @@ edgion-gateway/src/backends/
 ### Cold DNS candidate publication
 
 GatewayInfo derives its DNS candidate from the actual Gateway at listener
-publication; the global EGC DNS snapshot derives its candidate from the actual
-minimum-raw-key winning EGC. AI endpoints and external jumps borrow these
-candidates without parsing annotations. `ExternalName` Services do not use the
+publication. Each EGC prepares its own DNS candidate. AI endpoints and external
+jumps borrow the Gateway and listener EGC candidates without parsing annotations. `ExternalName` Services do not use the
 Gateway layer: the endpoint table derives each target from the Service and the
-EGC snapshot when Service, EGC or LinkSys events arrive, never per request.
+process-selected EGC when Service, EGC or LinkSys events arrive, never per request.
 
 Invalid annotation references retain same-owner inline/next-layer fallback. EGC
 uses its strict typed explicit namespace/name object contract and cluster owner;

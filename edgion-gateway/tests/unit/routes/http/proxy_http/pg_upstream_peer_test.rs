@@ -1353,7 +1353,6 @@ fn concurrent_capture_never_mixes_service_fields() {
 
 #[test]
 fn service_degrade_capture_controls_actual_selection_across_retries() {
-    use crate::backends::degrade_threshold::configure_lb_degrade_default;
     use crate::backends::discovery::{get_service_discovery_coordinator, HealthPolicyIdentity};
     use crate::backends::{
         captured_degrade_policy, select_service_endpoint, service_section_key_from_port, ServiceDegradePolicy,
@@ -1382,7 +1381,14 @@ fn service_degrade_capture_controls_actual_selection_across_retries() {
 
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
     let _cleanup = Cleanup;
-    configure_lb_degrade_default(20);
+    let request = |threshold| {
+        let mut ctx = capture_service_ctx(KEY);
+        ctx.egc = Arc::new(crate::config::ResolvedGatewayConfig {
+            degrade_threshold: threshold,
+            ..Default::default()
+        });
+        ctx
+    };
     let coordinator = get_service_discovery_coordinator();
     coordinator.update_services(
         HashMap::from([(
@@ -1489,27 +1495,24 @@ fn service_degrade_capture_controls_actual_selection_across_retries() {
             (None, Some(Some(100))),
             (Some(None), Some(Some(100))),
             (Some(Some(80)), None),
+            (None, None),
+            (None, Some(Some(0))),
         ] {
             publish(old);
             // This capture does not require selected_backend, as on gRPC.
-            let mut existing = capture_service_ctx(KEY);
+            let mut existing = request(20);
             let old_threshold = old.flatten().unwrap_or(20);
-            select(
-                captured_degrade_policy(existing.backend_context.as_ref()),
-                old_threshold,
-            );
+            select(captured_degrade_policy(&existing), old_threshold);
             publish(new);
             for _ in 0..3 {
                 super::begin_upstream_attempt(&mut existing);
-                select(
-                    captured_degrade_policy(existing.backend_context.as_ref()),
-                    old_threshold,
-                );
+                select(captured_degrade_policy(&existing), old_threshold);
             }
-            let fresh = capture_service_ctx(KEY);
-            let new_threshold = new.flatten().unwrap_or(20);
-            select(captured_degrade_policy(fresh.backend_context.as_ref()), new_threshold);
-            select(ServiceDegradePolicy::Live, new_threshold);
+            let fresh = request(80);
+            let new_threshold = new.flatten().unwrap_or(80);
+            select(captured_degrade_policy(&fresh), new_threshold);
+            select(ServiceDegradePolicy::Live(80), new_threshold);
+            select(ServiceDegradePolicy::Live(20), new.flatten().unwrap_or(20));
         }
     });
 }

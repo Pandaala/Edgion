@@ -278,6 +278,16 @@ impl ResponseCacheLimits {
 #[derive(Debug, Clone, Serialize, Deserialize, Args)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayConfig {
+    /// Optional EGC owner for shared outbound TLS and ExternalName DNS.
+    #[arg(skip)]
+    #[serde(default)]
+    pub shared_defaults_egc: Option<String>,
+
+    /// Process admission bound for persistent LinkSys instances of each kind.
+    #[arg(skip = default_link_sys_limit())]
+    #[serde(default = "default_link_sys_limit")]
+    pub link_sys_max_instances_per_kind: usize,
+
     /// Controller conf_sync gRPC addresses (repeatable). One address is exactly
     /// the previous single-address behavior; multiple addresses enable etcd-mode
     /// HA failover — the gateway rotates through the list to find the leader
@@ -441,11 +451,30 @@ fn default_outbound_egress_dns_cache_ttl_ms() -> u64 {
     5_000
 }
 
+fn default_link_sys_limit() -> usize {
+    crate::link_sys::runtime::store::DEFAULT_LINK_SYS_MAX_INSTANCES_PER_KIND
+}
+
 fn default_conf_sync_list_timeout() -> String {
     "30s".into()
 }
 
 impl GatewayConfig {
+    pub(crate) fn validate_process_defaults(&self) -> Result<()> {
+        if let Some(name) = &self.shared_defaults_egc {
+            anyhow::ensure!(
+                edgion_resources::resources::edgion_gateway_config::EdgionGatewayConfigSpec::valid_owner_name(name),
+                "gateway.shared_defaults_egc must be a cluster-scoped EdgionGatewayConfig name"
+            );
+        }
+        let max = crate::link_sys::runtime::store::LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT;
+        anyhow::ensure!(
+            (1..=max).contains(&self.link_sys_max_instances_per_kind),
+            "gateway.link_sys_max_instances_per_kind must be between 1 and {max}"
+        );
+        Ok(())
+    }
+
     pub(crate) fn list_timeout(&self) -> Result<std::time::Duration> {
         let timeout = edgion_resources::duration::parse_duration(&self.conf_sync_list_timeout)
             .context("Invalid gateway.conf_sync_list_timeout")?;
@@ -481,6 +510,8 @@ impl Default for GatewayConfig {
     fn default() -> Self {
         Self {
             server_addrs: Vec::new(),
+            shared_defaults_egc: None,
+            link_sys_max_instances_per_kind: default_link_sys_limit(),
             conf_sync_list_timeout: default_conf_sync_list_timeout(),
             bind_ip: None,
             admin_listen: None,

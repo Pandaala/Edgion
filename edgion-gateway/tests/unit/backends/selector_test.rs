@@ -165,11 +165,10 @@ fn assert_degrade_count(handle: &edgion_common::observe::metrics_api::TestRecord
 
 #[test]
 fn captured_degrade_threshold_uses_live_health_and_a_cold_counter_at_zero_live_threshold() {
-    use crate::backends::degrade_threshold::{configure_lb_degrade_default, GLOBAL_STORE_TEST_LOCK};
+    use crate::backends::degrade_threshold::GLOBAL_STORE_TEST_LOCK;
     use crate::backends::discovery::HealthPolicyIdentity;
 
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(0);
     let recorder = isolated_degrade_recorder();
     let handle = &recorder;
     recorder.with(|| {
@@ -179,12 +178,12 @@ fn captured_degrade_threshold_uses_live_health_and_a_cold_counter_at_zero_live_t
         let policy = Arc::new(HealthPolicyIdentity { generation: 1 });
         coordinator.set_health_policy(key, Some(Arc::clone(&policy)));
         let (available, active) = load_active_projection(key).unwrap();
-        assert_eq!(active.degrade_threshold, 0);
+        assert_eq!(active.degrade_threshold_override, None);
         assert_degrade_count(handle, key, 0);
         let section = available.resolve_section(&section_number(80)).unwrap();
         let identity = section.all_slots()[0].backend.runtime_identity().unwrap();
         let select = |degrade| select_service_endpoint(key, section_number(80), &None, degrade, None, "", None);
-        let captured = ServiceDegradePolicy::CapturedOverride(Some(100));
+        let captured = ServiceDegradePolicy::Captured(100);
         assert!(select(captured).is_ok());
         assert_degrade_count(handle, key, 0);
         assert!(coordinator.record_health_completion(&policy, available.membership_identity, identity, false, 1, 1));
@@ -192,23 +191,24 @@ fn captured_degrade_threshold_uses_live_health_and_a_cold_counter_at_zero_live_t
         // A different recorder catches any accidental hot-path registration.
         let other = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
         metrics::with_local_recorder(&other, || {
-            assert!(select(ServiceDegradePolicy::Live).is_err());
+            assert!(select(ServiceDegradePolicy::Live(0)).is_err());
             assert!(select(captured).is_ok());
         });
         assert_degrade_count(handle, key, 1);
         assert!(!other.handle().render().contains("edgion_lb_degrade_selections_total"));
 
-        // No captured override uses only the global default. It must not
-        // adopt a subsequently installed live Service override.
-        coordinator.set_degrade_threshold(key, 100);
-        assert!(select(ServiceDegradePolicy::CapturedOverride(None)).is_err());
-        assert!(select(ServiceDegradePolicy::CapturedOverride(Some(0))).is_err());
-        assert!(select(ServiceDegradePolicy::Live).is_ok());
+        // Identical membership and health, different listener defaults.
+        assert!(select(ServiceDegradePolicy::Live(100)).is_ok());
+        assert!(select(ServiceDegradePolicy::Live(0)).is_err());
         assert_degrade_count(handle, key, 2);
-        configure_lb_degrade_default(100);
-        assert!(select(ServiceDegradePolicy::CapturedOverride(None)).is_ok());
-        assert!(select(ServiceDegradePolicy::CapturedOverride(Some(0))).is_err());
+
+        // A request keeps its captured policy even when a Service changes.
+        coordinator.set_degrade_threshold(key, 100);
+        assert!(select(ServiceDegradePolicy::Captured(0)).is_err());
+        assert!(select(ServiceDegradePolicy::Live(0)).is_ok());
         assert_degrade_count(handle, key, 3);
+        coordinator.set_degrade_threshold(key, 0);
+        assert!(select(ServiceDegradePolicy::Live(100)).is_err());
 
         assert!(coordinator.record_health_completion(&policy, available.membership_identity, identity, true, 1, 1));
         assert!(select(captured).is_ok());
@@ -221,12 +221,11 @@ fn captured_degrade_threshold_uses_live_health_and_a_cold_counter_at_zero_live_t
 
 #[test]
 fn degrade_selections_survive_idle_scrapes_until_the_last_snapshot_is_released() {
-    use crate::backends::degrade_threshold::{configure_lb_degrade_default, GLOBAL_STORE_TEST_LOCK};
+    use crate::backends::degrade_threshold::GLOBAL_STORE_TEST_LOCK;
     use crate::backends::discovery::HealthPolicyIdentity;
     use std::time::Duration;
 
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(50);
     use edgion_common::observe::{
         cardinality_guard::CardinalityMode,
         metrics_api::{RecorderConfig, TestRecorder},
@@ -261,7 +260,7 @@ fn degrade_selections_survive_idle_scrapes_until_the_last_snapshot_is_released()
             &key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None,
@@ -277,7 +276,7 @@ fn degrade_selections_survive_idle_scrapes_until_the_last_snapshot_is_released()
             &key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None,
@@ -308,11 +307,10 @@ fn degrade_selections_survive_idle_scrapes_until_the_last_snapshot_is_released()
 
 #[test]
 fn degrade_selections_cache_handle_and_sum_sections_across_policy_updates() {
-    use crate::backends::degrade_threshold::{configure_lb_degrade_default, GLOBAL_STORE_TEST_LOCK};
+    use crate::backends::degrade_threshold::GLOBAL_STORE_TEST_LOCK;
     use crate::backends::discovery::HealthPolicyIdentity;
 
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(0);
     let recorder = isolated_degrade_recorder();
     let handle = &recorder;
     let coordinator = get_service_discovery_coordinator();
@@ -324,15 +322,13 @@ fn degrade_selections_cache_handle_and_sum_sections_across_policy_updates() {
                 &published.service_key,
                 section_number(80),
                 &None,
-                ServiceDegradePolicy::Live,
+                ServiceDegradePolicy::Live(0),
                 None,
                 "",
                 None,
             )
             .unwrap();
         }
-        assert!(!handle.render().contains("edgion_lb_degrade_selections_total"));
-        configure_lb_degrade_default(50);
         assert!(!handle.render().contains("edgion_lb_degrade_selections_total"));
         coordinator.set_health_policy(&published.service_key, Some(Arc::clone(&policy)));
         assert_degrade_count(handle, &published.service_key, 0);
@@ -360,7 +356,7 @@ fn degrade_selections_cache_handle_and_sum_sections_across_policy_updates() {
                 key,
                 section_number(80),
                 &None,
-                ServiceDegradePolicy::Live,
+                ServiceDegradePolicy::Live(50),
                 None,
                 "",
                 None,
@@ -370,7 +366,7 @@ fn degrade_selections_cache_handle_and_sum_sections_across_policy_updates() {
                 key,
                 section_number(81),
                 &None,
-                ServiceDegradePolicy::Live,
+                ServiceDegradePolicy::Live(50),
                 None,
                 "",
                 None,
@@ -378,19 +374,17 @@ fn degrade_selections_cache_handle_and_sum_sections_across_policy_updates() {
             .unwrap();
         }
         assert_degrade_count(handle, key, 3);
-        configure_lb_degrade_default(0);
         assert!(select_service_endpoint(
             key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(0),
             None,
             "",
             None
         )
         .is_err());
         assert_degrade_count(handle, key, 3);
-        configure_lb_degrade_default(50);
         let metrics_section = available.resolve_section(&section_number(81)).unwrap();
         assert!(coordinator.record_health_completion(
             &policy,
@@ -404,7 +398,7 @@ fn degrade_selections_cache_handle_and_sum_sections_across_policy_updates() {
             key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None,
@@ -414,7 +408,7 @@ fn degrade_selections_cache_handle_and_sum_sections_across_policy_updates() {
             key,
             section_number(81),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None,
@@ -427,7 +421,7 @@ fn degrade_selections_cache_handle_and_sum_sections_across_policy_updates() {
             key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None,
@@ -445,12 +439,11 @@ fn degrade_selections_cache_handle_and_sum_sections_across_policy_updates() {
 
 #[test]
 fn degrade_selections_outlier_removal_empty_membership_and_delete_preserve_history() {
-    use crate::backends::degrade_threshold::{configure_lb_degrade_default, GLOBAL_STORE_TEST_LOCK};
+    use crate::backends::degrade_threshold::GLOBAL_STORE_TEST_LOCK;
     use crate::backends::outlier_detection::{FailureClass, OutlierDetectionStore};
     use edgion_resources::resources::outlier_detection::OutlierDetectionResolved;
 
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(50);
     let recorder = isolated_degrade_recorder();
     let handle = &recorder;
     recorder.with(|| {
@@ -471,7 +464,7 @@ fn degrade_selections_outlier_removal_empty_membership_and_delete_preserve_histo
             key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None,
@@ -483,7 +476,7 @@ fn degrade_selections_outlier_removal_empty_membership_and_delete_preserve_histo
             key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None,
@@ -495,7 +488,7 @@ fn degrade_selections_outlier_removal_empty_membership_and_delete_preserve_histo
             key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None,
@@ -510,7 +503,7 @@ fn degrade_selections_outlier_removal_empty_membership_and_delete_preserve_histo
             key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None,
@@ -529,13 +522,13 @@ fn degrade_selections_outlier_removal_empty_membership_and_delete_preserve_histo
         assert!(!degrade_engaged(
             empty_section.selectors.get(PolicyKind::RoundRobin),
             &active,
-            active.degrade_threshold
+            ServiceDegradePolicy::Live(50).threshold(&active)
         ));
         assert!(select_service_endpoint(
             key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None
@@ -549,7 +542,7 @@ fn degrade_selections_outlier_removal_empty_membership_and_delete_preserve_histo
             key,
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(50),
             None,
             "",
             None
@@ -597,7 +590,7 @@ fn select_requested_port_cannot_return_another_section_serving_address() {
         &published.service_key,
         section_number(80),
         &None,
-        ServiceDegradePolicy::Live,
+        ServiceDegradePolicy::Live(0),
         None,
         "",
         None,
@@ -607,7 +600,7 @@ fn select_requested_port_cannot_return_another_section_serving_address() {
         &published.service_key,
         section_number(81),
         &None,
-        ServiceDegradePolicy::Live,
+        ServiceDegradePolicy::Live(0),
         None,
         "",
         None,
@@ -628,7 +621,7 @@ fn select_requested_port_cannot_return_another_section_serving_address() {
             &published.service_key,
             section_number(82),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(0),
             None,
             "",
             None
@@ -655,7 +648,7 @@ fn named_target_port_still_dials_slice_endpoint_port() {
         &published.service_key,
         section_number(80),
         &None,
-        ServiceDegradePolicy::Live,
+        ServiceDegradePolicy::Live(0),
         None,
         "",
         None,
@@ -673,7 +666,7 @@ fn missing_service_and_invalid_section_fail_closed() {
             "sel-absent/backend",
             section_number(80),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(0),
             None,
             "",
             None
@@ -696,7 +689,7 @@ fn missing_service_and_invalid_section_fail_closed() {
             &published.service_key,
             section_number(81),
             &None,
-            ServiceDegradePolicy::Live,
+            ServiceDegradePolicy::Live(0),
             None,
             "",
             None
@@ -723,7 +716,7 @@ fn app_protocol_is_read_from_published_section_identity() {
         &published.service_key,
         section_number(80),
         &None,
-        ServiceDegradePolicy::Live,
+        ServiceDegradePolicy::Live(0),
         None,
         "",
         None,
@@ -782,7 +775,7 @@ fn sticky_address_recognizes_unready_slot_but_marks_it_ineligible() {
         &unready.service_key,
         section_number(80),
         &None,
-        ServiceDegradePolicy::Live,
+        ServiceDegradePolicy::Live(0),
         None,
         "",
         None,
@@ -807,7 +800,7 @@ fn sticky_address_recognizes_unready_slot_but_marks_it_ineligible() {
         &ready.service_key,
         section_number(80),
         &None,
-        ServiceDegradePolicy::Live,
+        ServiceDegradePolicy::Live(0),
         None,
         "",
         None,
@@ -854,7 +847,7 @@ fn captured_selection_survives_withdrawal_while_new_selections_observe_empty_mem
     );
     let current = capture_fixture(key, 80).unwrap();
     let select =
-        |captured: &CapturedServiceSelection| captured.select(&None, ServiceDegradePolicy::Live, None, "", None);
+        |captured: &CapturedServiceSelection| captured.select(&None, ServiceDegradePolicy::Live(0), None, "", None);
     assert_eq!(select(&retained).unwrap().backend.addr.to_string(), "10.9.0.8:8080");
     assert!(matches!(
         select(&current),

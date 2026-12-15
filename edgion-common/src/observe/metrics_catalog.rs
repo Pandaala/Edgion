@@ -376,7 +376,7 @@ pub static DEFINITIONS: &[Definition] = &[
         class: MetricClass::Fixed,
         labels: &[LabelDefinition {
             key: "field",
-            domain: LabelDomain::Closed(&["outbound_ca", "outbound_client_identity"]),
+            domain: LabelDomain::Closed(&["shared_defaults_egc"]),
             required: true,
         }],
         contribution: false,

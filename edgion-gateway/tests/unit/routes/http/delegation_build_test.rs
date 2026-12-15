@@ -121,6 +121,36 @@ fn subtree_paths(slot: &crate::routes::delegation::DelegationSlot<RouteRules>) -
     paths
 }
 
+#[tokio::test]
+async fn shared_tls_rebuild_keeps_captured_delegation_separate() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mgr = GlobalHttpRouteManagers::new();
+    let p = parent("tls-parent", "tls-child", 18649);
+    let mut child = child("tls-child", "tls-parent", "/tls-parent/item");
+    let rule = &mut Arc::make_mut(&mut child).spec.rules.as_mut().unwrap()[0];
+    rule.filters = Some(
+        serde_json::from_value(serde_json::json!([{
+            "type": "ExternalAuth", "externalAuth": {
+                "target": {"name":"auth", "port":443}, "decision":{},
+                "tls":{"enabled":true}, "request":{"path":{"template":"/auth"}}
+            }
+        }]))
+        .unwrap(),
+    );
+    mgr.full_set(&data(&[&p, &child]));
+    let old = table(&mgr, 18649);
+    let old_slot = root_unit(&old, "/tls-parent").delegate.clone().unwrap();
+    let subtree = old_slot.load().unwrap();
+    let _guard = mgr.lock_rebuild();
+    let gc = mgr.refresh_external_auth_tls_locked().expect("inherited inline TLS");
+    let new = table(&mgr, 18649);
+    let new_slot = root_unit(&new, "/tls-parent").delegate.clone().unwrap();
+    assert!(!Arc::ptr_eq(&old_slot, &new_slot));
+    assert!(Arc::ptr_eq(&old_slot.load().unwrap(), &subtree));
+    assert!(!Arc::ptr_eq(&new_slot.load().unwrap(), &subtree));
+    mgr.collect_delegation_slots(&gc);
+}
+
 #[test]
 fn delegating_unit_holds_slot() {
     let mgr = GlobalHttpRouteManagers::new();

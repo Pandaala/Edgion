@@ -393,6 +393,27 @@ fn run_ldap_new_tls_case_table() {
         OutboundTlsConfig::default(),
     ));
 
+    let owner = serde_json::from_value(serde_json::json!({
+        "metadata": {"name": "shared"},
+        "spec": {"outboundTls": {"validation": {"hostname": "auth.example.com"}}}
+    }))
+    .unwrap();
+    set_outbound_global_default(Arc::new(GlobalOutboundTlsSnapshot::from_owner(Arc::new(owner))));
+    assert!(actual_ldap(&test_config()).is_ok());
+    for ldaps in [false, true] {
+        let mut config = LdapAuthConfig {
+            ldaps,
+            start_tls: !ldaps,
+            ..test_config()
+        };
+        assert!(actual_ldap(&config).err().unwrap().contains("validation.hostname"));
+        config.tls.validation = Some(OutboundTlsValidation::default());
+        assert!(actual_ldap(&config).is_ok());
+        config.tls.validation.as_mut().unwrap().hostname = Some("local.example.com".into());
+        assert!(actual_ldap(&config).err().unwrap().contains("validation.hostname"));
+    }
+    set_outbound_global_default(Arc::new(GlobalOutboundTlsSnapshot::from_configs([])));
+
     let ldaps = actual_ldap(&LdapAuthConfig {
         ldaps: true,
         ldap_port: 636,

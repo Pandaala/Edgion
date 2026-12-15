@@ -375,17 +375,37 @@ accessLogExtern:
 | `mode` | `String` | `cors-standard` | `cors-standard`：选入带 `Origin` + `ACRM` 的 OPTIONS 请求；`all-options`：将所有 OPTIONS 请求选入全局处理。路由 CORS filter 仍决定是否在本地响应。详见 [Preflight 策略](../gateway/preflight-policy.md)。 |
 | `statusCode` | `Integer` | `204` | 无 CORS 插件时 preflight 最终响应的状态码（200-599） |
 
+### spec.linkSys 与进程级配置
+
+每个请求使用监听器绑定的 EGC 中的 `spec.linkSys.webhookMaxResponseBytes`（默认 16384 字节）。
+它与 Webhook 客户端的上限取较小值，超限时调用失败。共用客户端的监听器可设置不同限制。
+
+在 Gateway 启动配置中设置以下字段，修改后重启进程。
+
+~~~yaml
+gateway:
+  link_sys_max_instances_per_kind: 200
+  shared_defaults_egc: infrastructure
+~~~
+
+将原 EGC 的实例上限迁移到第一项。每类持久连接器可注册 1 至 10000 个实例，默认 200。
+第二项可选，填写集群级 EGC 的名称。共享客户端继承该 EGC 的 `spec.outboundTls`，
+本地 TLS 覆盖值优先。请限制对该 EGC 的写权限，其变化可能影响进程中的所有共享客户端。
+
+未指定时，默认开启 TLS 验证、使用系统信任根且不提供客户端身份，ExternalName 使用内置 DNS 默认值。
+指定的 EGC 缺失时，依赖继承的 TLS 客户端无法构建，ExternalName 恢复内置默认值。
+恢复同名 EGC 后重新生效。EGC 内容及引用的 Secret 仍支持热更新，其他 EGC 不参与计算。
+
 ### spec.loadBalancing
 
 `degradeThreshold` 是 0 到 100 的百分比，默认为 0（禁用）。当健康端点比例低于阈值时，
 降级模式绕过健康检查和异常剔除过滤，在所有端点之间进行负载均衡，因此可能向不健康的后端
 发送流量。此功能仅在启用了健康检查或异常检测时生效。
 
-`EdgionBackendTrafficPolicy.spec.loadBalancer.degradeThreshold` 可为目标 Service 覆盖全局默认值，
-包括用显式的 0 禁用降级。HTTP/gRPC 请求在首次上游尝试时捕获 Service 覆盖值，后续重试在策略
-更新或删除后仍保留该值。未捕获覆盖值的请求继续使用当前全局默认值，即使随后新增了 Service
-覆盖值也不会采用它。全局默认值独立更新，仍可能影响这类请求。端点成员与健康状态保持实时。
-TCP/UDP/TLS 和请求镜像在每次选择端点时使用当前 Service 覆盖值或全局默认值。
+`EdgionBackendTrafficPolicy.spec.loadBalancer.degradeThreshold` 可为目标 Service 覆盖监听器默认值，显式设置 0 可禁用降级。
+HTTP/gRPC 创建请求时固定 EGC，首次选择后端时固定 Service 覆盖值，重试保留两者。
+TCP/UDP/TLS 和请求镜像每次选择时先读取当前 Service 覆盖值，缺省时使用连接、会话或请求持有的 EGC。
+后端成员与健康状态保持实时更新。
 
 ## 常见配置场景
 
@@ -486,12 +506,11 @@ spec:
 其他写法（包括在一个字符串里用逗号写多个地址）会使 EGC 变为 `Accepted=False`。
 
 `lookupFamily` 可选 `ipv4Only`（默认）、`ipv6Only`、`all`，无需同时配置服务器或
-`linkSysRef`。现有全局 EGC 选择规则决定发布者，地址族与解析器一起热更新。ExternalName
+`linkSysRef`。地址族与解析器一起热更新。ExternalName
 Service 注解优先覆盖；AI 外部域名使用 Gateway 覆盖再继承 EGC。`controller` 模式的 Service
 仍由 Controller/Service 策略控制。`all` 不提供连接竞速，IPv6 需要实际可用的上游网络。
 
-DNS 默认值沿用现有全局规则：在定义 DNS 配置的 EGC 中选择 store key 最小者，
-并非当前 GatewayClass 独占的配置。只有 `lookupFamily` 的 DNS 配置块也参与选择。
+AI 和外部跳转使用请求绑定的 EGC，Gateway 注解优先。
 
 ## 后端 DNS 端点表
 
@@ -499,10 +518,8 @@ DNS 默认值沿用现有全局规则：在定义 DNS 配置的 EGC 中选择 st
 的 ExternalName Service 由每个 Gateway 内的后台端点表解析。返回的每个地址都成为普通的
 负载均衡端点，适用于 HTTP、gRPC、TCP、UDP 和 TLS 路由。
 
-与上面的解析器和地址族默认值一样，这些设置在整个进程内生效：一个 Gateway 进程只使用
-所有定义了 `dnsResolver` 的 EGC 中名称最小的那个 EGC 的配置，与哪个 GatewayClass 引用它
-无关。请只在一个 EGC 中定义 `dnsResolver`；其他 EGC 中的配置块（即使只设置了地址族）
-可能在不报错的情况下取代它。
+ExternalName 后台表按 Service 共享。默认解析器、地址族、刷新策略和模式只取自进程配置中
+`gateway.shared_defaults_egc` 指定的 EGC。监听器的 EGC 不会改变共享表。
 
 ```yaml
 spec:
@@ -566,9 +583,9 @@ AI 供应商域名以及 RegionRoute、DynamicExternalUpstream 插件的外部�
 的应答最多等待 250 毫秒；已知某次查询较慢时，同一域名的后续新会话直接丢弃，不再逐个等待。
 `system` 模式的 HTTP、gRPC、TCP 和 TLS 流量不经过该缓存，每个请求或连接都直接询问操作系统。
 这次查询受连接超时限制（TCP、TLS；之后的连接另有自己的超时），或受剩余的请求超时和 gRPC
-截止时间限制（HTTP、gRPC；超时返回 504）。它们使用这里的解析器和 `lookupFamily` 默认值
-（或 Gateway 的覆盖值）；IP 字面量目标按原样使用。每个应答最多保留 256 个地址，按解析器、
-域名和地址族区分，每次使用前仍执行上游地址安全检查。
+截止时间限制（HTTP、gRPC；超时返回 504）。系统模式的 ExternalName 优先使用 Service 指定的地址族，其次使用进程指定的共享 EGC 默认值。
+Gateway 覆盖值适用于路由外部目标和 AI 供应商。IP 字面量目标按原样使用。
+每个缓存应答最多保留 256 个地址，按解析器、域名、地址族和回退 TTL 区分，每次使用前仍执行上游地址安全检查。
 
 - 应答在解析器报告的记录 TTL 内保持新鲜，TTL 限制在 5–300 秒。Standard DNS 服务器会报告
   记录 TTL；HTTP DNS 在 JSON 响应格式配置了 `ttlPath` 时报告（`aliyun` 预设已配置）。

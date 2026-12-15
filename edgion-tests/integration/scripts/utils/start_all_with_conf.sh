@@ -1419,6 +1419,7 @@ main() {
     fi
     awk '
         { print }
+        /^gateway:$/ { print "  shared_defaults_egc: integration-shared-defaults" }
         /^  outbound_egress_blocked_cidrs:$/ { print "    - \"203.0.113.200/32\"" }
     ' "${GATEWAY_CONFIG}" > "${GATEWAY_CONFIG}.tmp" && mv "${GATEWAY_CONFIG}.tmp" "${GATEWAY_CONFIG}"
     if [ "${EDGION_TEST_DOWNSTREAM_TLS_OFFLOAD:-0}" = "1" ]; then

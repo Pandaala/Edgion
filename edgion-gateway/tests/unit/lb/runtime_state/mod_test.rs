@@ -195,7 +195,7 @@ async fn check_same_socket_drain() {
     let select = |policy: ParsedLBPolicy| {
         let backend = CapturedServiceSelection::capture(&coordinator, compiled.permitted_service().unwrap())
             .unwrap()
-            .select(&Some(policy.clone()), ServiceDegradePolicy::Live, None, "", None)
+            .select(&Some(policy.clone()), ServiceDegradePolicy::Live(0), None, "", None)
             .unwrap()
             .backend;
         let mut ctx = crate::EdgionHttpContext::new();

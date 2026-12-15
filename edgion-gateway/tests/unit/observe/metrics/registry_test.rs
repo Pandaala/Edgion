@@ -98,10 +98,10 @@ fn config_conflict_counter_increments() {
     let recorder = PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
-        record_config_conflict("outbound_ca");
+        record_config_conflict("shared_defaults_egc");
         let rendered = handle.render();
         assert!(
-            rendered.contains("edgion_config_conflict_total") && rendered.contains("field=\"outbound_ca\""),
+            rendered.contains("edgion_config_conflict_total") && rendered.contains("field=\"shared_defaults_egc\""),
             "config_conflict counter must render with field label, got:\n{rendered}"
         );
     });

@@ -8,7 +8,9 @@ use std::time::Duration;
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
 use crate::framework::{TestCase, TestResult, TestSuite};
-use crate::suites::plugin_policy::{policy_http_url, udp_echo, udp_socket, AbsentSuite, Outcome, PolicySuite};
+use crate::suites::plugin_policy::{
+    gateway_objects, policy_http_url, udp_echo, udp_socket, AbsentSuite, Outcome, PolicySuite,
+};
 
 macro_rules! suite {
     ($name:ident, $a:expr, $invalid:expr) => {
@@ -177,6 +179,84 @@ async fn check_trust_policy(ctx: &ScenarioCtx) -> Result<()> {
     phase(ctx, "bypass-trust").await?;
     policy(ctx, None, 503).await?;
     phase(ctx, "invalid-trust").await?;
+    ctx.apply_dir("initial/EdgionPlugins_pp-mock.yaml").await?;
+    phase(ctx, "relaxed").await
+}
+
+// Both listeners call one Webhook. The plugin returns distinct responses for
+// the extracted method and fallback so the initial mock cannot satisfy a probe.
+async fn wait_webhook_limits(ctx: &ScenarioCtx, expected_a: u16, unbound: bool) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let observed = async {
+            if unbound {
+                ensure!(
+                    gateway_objects(&ctx.test_ctx, "edgiongatewayconfig")
+                        .await?
+                        .iter()
+                        .any(|value| value["metadata"]["name"] == "pp-unbound"
+                            && value["spec"]["linkSys"]["webhookMaxResponseBytes"] == 1),
+                    "unbound EGC not yet visible"
+                );
+            }
+            for (label, port, expected) in [("a", 58330, expected_a), ("b", 58332, 409)] {
+                let response = ctx
+                    .test_ctx
+                    .http_client
+                    .get(policy_http_url(&ctx.test_ctx.target_host, port, "/mock"))
+                    .header("host", format!("pp-{label}.example.com"))
+                    .timeout(Duration::from_secs(3))
+                    .send()
+                    .await?;
+                ensure!(
+                    response.status() == expected,
+                    "pp-{label} Webhook expected {expected}, got {}",
+                    response.status()
+                );
+                let body = response.text().await?;
+                let marker = match expected {
+                    409 => "resolved",
+                    413 => "fallback",
+                    _ => "",
+                };
+                ensure!(body == marker, "pp-{label} returned an unexpected Webhook probe body");
+            }
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        if observed.is_ok() || tokio::time::Instant::now() >= deadline {
+            return observed;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn check_webhook_limits(ctx: &ScenarioCtx) -> Result<()> {
+    ctx.apply_dir("updates/webhook/scoped.yaml").await?;
+    wait_webhook_limits(ctx, 409, false).await?;
+    apply_value(
+        ctx,
+        json!({
+            "apiVersion":"edgion.io/v1alpha1", "kind":"EdgionGatewayConfig",
+            "metadata":{"name":"pp-a"},
+            "spec":{"securityProtect":{"allowLoopbackUpstream":true},"linkSys":{"webhookMaxResponseBytes":1}}
+        }),
+    )
+    .await?;
+    wait_webhook_limits(ctx, 413, false).await?;
+    ctx.apply_dir("updates/webhook/EdgionGatewayConfig_pp-unbound.yaml")
+        .await?;
+    ctx.apply_dir("initial/EdgionGatewayConfig_pp-a.yaml").await?;
+    wait_webhook_limits(ctx, 409, true).await?;
+    let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
+    client
+        .delete("EdgionGatewayConfig", None, "pp-a")
+        .await?
+        .error_for_status()?;
+    // Missing policy admission must fail closed only on the affected listener.
+    wait_webhook_limits(ctx, 503, true).await?;
+    ctx.apply_dir("initial/EdgionGatewayConfig_pp-a.yaml").await?;
+    wait_webhook_limits(ctx, 409, true).await?;
     ctx.apply_dir("initial/EdgionPlugins_pp-mock.yaml").await?;
     phase(ctx, "relaxed").await
 }
@@ -350,6 +430,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             policy(&ctx, None, 503).await?;
             phase(&ctx, "relaxed").await?;
             check_trust_policy(&ctx).await?;
+            check_webhook_limits(&ctx).await?;
 
             // Both classes retain real valid generations before malformed input.
             // These Admin API updates are deltas. Full/relist behavior is covered
@@ -460,6 +541,24 @@ mod tests {
             );
         }
         assert!(super::invalidate_source("{}", "/missing/0", "invalid").is_err());
+    }
+
+    #[test]
+    fn webhook_policy_fixtures_validate() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for tree in ["integration", "k8s"] {
+            let path = root
+                .join(tree)
+                .join("conf/PluginPolicy/DynamicTest/updates/webhook/scoped.yaml");
+            let input = std::fs::read_to_string(path).unwrap();
+            let (link, plugin) = input.split_once("\n---\n").unwrap();
+            let link: edgion_resources::resources::link_sys::LinkSys = yaml_serde::from_str(link).unwrap();
+            let plugin: edgion_resources::EdgionPlugins = yaml_serde::from_str(plugin).unwrap();
+            let errors = link.validate_config();
+            assert!(errors.is_empty(), "{tree}: {errors:?}");
+            let errors = plugin.validate_plugins();
+            assert!(errors.is_empty(), "{tree}: {errors:?}");
+        }
     }
 
     #[test]

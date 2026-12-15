@@ -42,6 +42,10 @@ fn family_all() -> Box<dyn TestSuite> {
 /// a phase that checks the annotation has no effect would otherwise pass on
 /// the previous state before the change arrived.
 async fn wait_gateway_family_annotation(ctx: &ScenarioCtx, value: &str) -> Result<()> {
+    #[cfg(test)]
+    if let Some(recorder) = &ctx.operations {
+        return recorder.record(format!("gateway-family:{value}"));
+    }
     let token = std::env::var("EDGION_GATEWAY_ADMIN_TOKEN")
         .ok()
         .filter(|token| !token.trim().is_empty());
@@ -158,6 +162,11 @@ fn run(ctx: ScenarioCtx) -> Pin<Box<dyn std::future::Future<Output = Result<()>>
         }
         .await;
         let mut errors = Vec::new();
+        if std::env::var("EDGION_TEST_K8S_MODE").as_deref() != Ok("true") {
+            if let Err(error) = ctx.restore_shared_defaults_egc().await {
+                errors.push(format!("restore shared DNS owner: {error:#}"));
+            }
+        }
         for fixture in [
             "00_EdgionGatewayConfig_dns-flap-egc.yaml",
             "02_Gateway_edgion-test_dns-flap-gateway.yaml",

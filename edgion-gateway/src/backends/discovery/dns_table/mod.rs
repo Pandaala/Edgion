@@ -124,7 +124,7 @@ pub fn dns_endpoint_table() -> &'static DnsEndpointTable {
 }
 
 fn current_inputs() -> TableInputs {
-    match crate::config::get_egc_dns_resolver_default() {
+    match crate::config::shared_external_name_dns() {
         Some(default) => TableInputs {
             policy: default.refresh_policy().clone(),
             family: default.lookup_family(),

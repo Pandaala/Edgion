@@ -3,16 +3,11 @@ use crate::link_sys::providers::webhook::WebhookLinkClient;
 use crate::link_sys::runtime::store::install_test_webhook;
 
 #[test]
-fn configure_global_max_changes_value() {
-    const CHILD_ENV: &str = "EDGION_WEBHOOK_GLOBAL_MAX_TEST_CHILD";
-    const TEST_MODULE: &str = "link_sys::providers::webhook::manager::tests";
-    const TEST_NAME: &str = "configure_global_max_changes_value";
-
-    crate::test_subprocess::assert_in_subprocess(TEST_MODULE, TEST_NAME, CHILD_ENV, TEST_NAME, || {
-        configure_webhook_global_max(65536);
-        assert_eq!(get_webhook_global_max(), 65536);
-        configure_webhook_global_max(16384);
-    });
+fn unbound_webhook_uses_schema_limit() {
+    assert_eq!(
+        crate::config::default_gateway_config().webhook_max_response_bytes,
+        16384
+    );
 }
 
 #[test]
@@ -62,6 +57,7 @@ fn webhook_presence_diagnostics_follow_each_call_and_current_generation() {
                 install_test_webhook(key, Some(Arc::new(WebhookLinkClient::from_managed(client.clone()))));
                 let mut session = MockPluginSession::new();
                 setup_header_mocks(&mut session, &[]);
+                session.expect_ctx().return_const(crate::EdgionHttpContext::new());
                 session.expect_get_cookie().return_const(None::<String>);
                 session
                     .expect_set_ctx_var()

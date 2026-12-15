@@ -10,6 +10,8 @@ description: edgion-gateway data plane architecture — Pingora integration, rou
 
 ## File list
 
+- [EGC consumer scope](egc-consumer-scope.md)
+
 | File | Topic | Recommended reading scenario |
 |------|-------|------------------------------|
 | [00-overview.md](00-overview.md) | Gateway overall architecture | First-time understanding of Gateway design |

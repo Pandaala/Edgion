@@ -118,25 +118,23 @@ impl<O: ApplyOwner> PersistentRunner<O> {
     }
 
     pub fn post_ready(&self, link: Arc<LinkSys>, forced: bool) {
-        self.post(DesiredState::Ready { link }, forced);
+        self.post_revoking_if(DesiredState::Ready { link }, forced, |_| false);
     }
 
     pub fn post_not_ready(&self, forced: bool) {
-        self.post(DesiredState::NotReady, forced);
+        self.post_revoking_if(DesiredState::NotReady, forced, |_| false);
     }
 
     /// Compare and revoke under the same lock as publication. The new desired
     /// generation also fences an incompatible candidate still initializing.
     pub fn post_revoking_if(&self, state: DesiredState, forced: bool, revoke: impl FnOnce(&O::Client) -> bool) {
         let _publication = self.publication.lock();
-        let revoked = self.current().as_deref().is_some_and(revoke);
-        if revoked {
+        // A forced post withdraws the old TLS identity before returning. The
+        // worker still owns asynchronous shutdown and replacement.
+        let forced = forced || self.current().as_deref().is_some_and(revoke);
+        if forced {
             self.unpublish_into_orphan();
         }
-        self.post(state, forced || revoked);
-    }
-
-    fn post(&self, state: DesiredState, forced: bool) {
         self.desired.send_modify(|desired| {
             desired.gen = desired.gen.saturating_add(1);
             if forced {

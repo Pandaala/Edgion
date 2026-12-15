@@ -80,8 +80,8 @@ captured generation; a completed TLS handshake does not reselect its certificate
 TCP/TLS proxy capture occurs at application processing, not necessarily raw socket
 accept. Keepalive capture occurs on the first HTTP/1 request, not socket accept.
 
-Global LinkSys, load-balancing defaults, outbound TLS and DNS remain dynamic through
-their existing consumers. Plugin policy/global plugins/access-log masking retain
+RES-03 adds webhook limits, LB defaults and routed DNS to the captured EGC.
+Process settings own persistent LinkSys capacity and select shared TLS and ExternalName DNS. Plugin policy/global plugins/access-log masking retain
 their scoped publication. These mechanisms are not one transaction with the HTTP
 runtime Arc. Missing referenced plugin policy still denies admission independently
 of runtime-default fallback; see [scoped policy publication](../../plugin-runtime/regression-guards/scoped-policy-runtime-publication.md).

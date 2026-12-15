@@ -11,6 +11,22 @@ fn wire() -> serde_json::Value {
 }
 
 #[test]
+fn inline_auth_inherits_only_for_enabled_tls_with_an_omitted_axis() {
+    for (enabled, local_verify, inherits) in [(false, false, false), (true, false, true), (true, true, false)] {
+        let mut value = wire();
+        let tls = &mut value["spec"]["rules"][0]["filters"][0]["externalAuth"]["tls"];
+        tls["enabled"] = json!(enabled);
+        if local_verify {
+            tls["verify"] = json!(true);
+        }
+        let route: HTTPRoute = serde_json::from_value(value).unwrap();
+        let refs = HttpRouteAuthRefs::from_route(&route).unwrap();
+        let field = refs.effective_at(0, None, 0).unwrap();
+        assert_eq!(field.outbound_tls_selection().unwrap().inherits_defaults(), inherits);
+    }
+}
+
+#[test]
 fn authored_auth_positions_and_permission_belong_to_the_declaring_route() {
     let route: HTTPRoute = serde_json::from_value(wire()).unwrap();
     let refs = HttpRouteAuthRefs::from_route(&route).unwrap();

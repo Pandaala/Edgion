@@ -135,8 +135,8 @@ Gateway always supplies its pinned explicit policy. Unknown custom dependencies
 conservatively keep the required family. See the user configuration reference for the
 canonical TX namespace overlap boundary.
 
-LinkSys, load-balancing defaults, outbound TLS and DNS keep their existing global
-dynamic consumers. Plugin policy, global references and access-log masking keep
+[EGC consumer scope](../02-gateway/egc-consumer-scope.md) defines listener
+webhook, LB and routed DNS capture and explicit process ownership for shared clients. Plugin policy, global references and access-log masking keep
 their scoped publisher. These publications are not an atomic transaction with
 the request's runtime EGC Arc.
 
@@ -160,8 +160,8 @@ EGC lookup falls back to defaults. See
 
 ### Global DNS candidate ownership
 
-The DNS publisher selects the minimum raw store key with a DNS field before
-validating that winning actual EGC reference. Its explicit LinkSys object target
+Routed external requests use the listener EGC. ExternalName selects only
+the explicitly named process EGC. Each candidate validates its actual owner. Its explicit LinkSys object target
 requires valid namespace/name and a true cluster-scoped owner. Invalid references
 retain the winning snapshot with no candidate (System), rather than selecting a
 later EGC or same-field inline servers. Inline-only servers and independently

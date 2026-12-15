@@ -85,10 +85,10 @@ preserve scheme/enable/stage gates, and each transport/replay consumer migrated
 in its own reviewed batch, completed through R12b (`6b5adb0ae`). HTTPDNS
 absent/disabled policy keeps native system trust without global inheritance.
 These foundation checks alone do not prove that a client uses them.
-Global publication now retains original immutable EGC Arcs in Common's opaque
-GlobalOutboundTlsSnapshot. The inherited verify, selected validation/CA and client
-axes have independent owning proofs; malformed declarations still count toward
-conflicts. Borrowed material pairing uses the same private local/global checker.
+Shared TLS publication retains the explicitly selected immutable EGC Arc
+in Common's GlobalOutboundTlsSnapshot. RES-03 proves verification, the entire
+validation policy (including identity-only constraints) and client identity
+independently. Unselected declarations cannot displace the owner. Borrowed material pairing uses the same private local/global checker.
 HTTPDNS and Webhook preparation capture one snapshot for proof, fingerprint and construction;
 its encoder borrows global components without fabricating a local TlsConfig or
 copying Secrets. Effective proof failures participate only on actually inherited

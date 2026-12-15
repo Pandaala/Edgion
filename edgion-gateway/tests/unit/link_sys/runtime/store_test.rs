@@ -1,4 +1,5 @@
 use super::*;
+
 use crate::link_sys::runtime::runner::ApplyOwner;
 use crate::plugins::http::common::outbound::target::ResolvedTarget;
 use std::sync::atomic::AtomicU64;
@@ -1322,20 +1323,37 @@ async fn capacity_release_retries_latest_unadmitted_configuration() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn capacity_increase_retries_without_reposting_existing_runner() {
+async fn capacity_release_admits_waiter_without_reposting_other_runner() {
     let _cap_guard = LINK_SYS_CAP_TEST_LOCK.lock();
-    let previous = LINK_SYS_MAX_INSTANCES_PER_KIND.swap(1, Ordering::Relaxed);
+    let previous = LINK_SYS_MAX_INSTANCES_PER_KIND.swap(2, Ordering::Relaxed);
     let registry = RuntimeRegistry::new();
-    let resource = create_redis_linksys("test", "link", InjectedSecret::Valid);
-    let first = HashMap::from([("test/first".to_string(), resource.clone())]);
-    registry.apply(&first, &HashSet::new(), &first, true, false);
+    let mut snapshot = HashMap::from([
+        (
+            "test/first".to_string(),
+            create_redis_linksys("test", "first", InjectedSecret::Valid),
+        ),
+        (
+            "test/out".to_string(),
+            create_redis_linksys("test", "out", InjectedSecret::Valid),
+        ),
+    ]);
+    registry.apply(&snapshot, &HashSet::new(), &snapshot, true, false);
     let old = registry.get("test/first").unwrap();
-    let mut snapshot = first;
-    snapshot.insert("test/second".to_string(), resource);
-    registry.retry_admission(&snapshot);
+    let waiting = HashMap::from([(
+        "test/second".to_string(),
+        create_redis_linksys("test", "second", InjectedSecret::Valid),
+    )]);
+    snapshot.extend(waiting.clone());
+    registry.apply(&waiting, &HashSet::new(), &snapshot, false, false);
     assert!(registry.get("test/second").is_none());
-    LINK_SYS_MAX_INSTANCES_PER_KIND.store(2, Ordering::Relaxed);
-    registry.retry_admission(&snapshot);
+    snapshot.remove("test/out");
+    registry.apply(
+        &HashMap::new(),
+        &HashSet::from(["test/out".into()]),
+        &snapshot,
+        false,
+        false,
+    );
     assert!(registry.get("test/second").is_some());
     assert!(Arc::ptr_eq(&old, &registry.get("test/first").unwrap()));
     LINK_SYS_MAX_INSTANCES_PER_KIND.store(previous, Ordering::Relaxed);
@@ -1351,9 +1369,8 @@ async fn omitted_capacity_waiter_is_not_recreated_after_release() {
     registry.apply(&first, &HashSet::new(), &first, true, false);
     let mut snapshot = first;
     snapshot.insert("test/second".to_string(), resource);
-    registry.retry_admission(&snapshot);
+    registry.apply(&snapshot, &HashSet::new(), &snapshot, true, false);
     registry.apply(&HashMap::new(), &HashSet::new(), &HashMap::new(), true, false);
-    registry.retry_admission(&HashMap::new());
     assert!(registry.entries.load().is_empty());
     LINK_SYS_MAX_INSTANCES_PER_KIND.store(previous, Ordering::Relaxed);
 }
@@ -1396,14 +1413,14 @@ async fn webhook_prepare_failure_preserves_same_kind_but_not_foreign_kind() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn source_events_serialize_full_sets_deltas_rebuilds_and_admission() {
+async fn source_events_serialize_full_sets_deltas_and_rebuilds() {
     use std::sync::mpsc;
     use std::time::Duration;
 
     // The executor stays on this thread while scoped threads prepare owners,
     // so persistent provider tasks cannot perform network IO in this test.
     for first_full in [true, false] {
-        for operation in ["delta", "full", "rebuild", "admission"] {
+        for operation in ["delta", "full", "rebuild", "empty-delta"] {
             let source = LinkSysStore::new();
             let registry = RuntimeRegistry::new();
             let source_lock = Mutex::new(());
@@ -1438,7 +1455,7 @@ async fn source_events_serialize_full_sets_deltas_rebuilds_and_admission() {
                 let successor = scope.spawn(move || {
                     let _runtime = handle.enter();
                     attempt_tx.send(()).unwrap();
-                    if operation == "rebuild" || operation == "admission" {
+                    if operation == "rebuild" || operation == "empty-delta" {
                         source.rebuild_clients_with_dispatch(source_lock, |snapshot| {
                             assert!(source_lock.try_lock().is_none());
                             assert!(Arc::ptr_eq(&snapshot, &source.resources.load_full()));
@@ -1448,7 +1465,7 @@ async fn source_events_serialize_full_sets_deltas_rebuilds_and_admission() {
                                 registry.apply(&snapshot, &HashSet::new(), &snapshot, true, true);
                                 assert!(!Arc::ptr_eq(&old, &registry.get("test/first").unwrap()));
                             } else {
-                                registry.retry_admission(&snapshot);
+                                registry.apply(&HashMap::new(), &HashSet::new(), &snapshot, false, false);
                                 assert!(Arc::ptr_eq(&old, &registry.get("test/first").unwrap()));
                             }
                         });

@@ -1,9 +1,8 @@
 apiVersion: edgion.io/v1alpha1
 kind: EdgionGatewayConfig
 metadata:
-  name: dns-flap-egc
+  name: integration-shared-defaults
 spec:
   dnsResolver:
     fallbackRefreshSeconds: 300
-  securityProtect:
-    allowLoopbackUpstream: true
+    lookupFamily: ipv4Only

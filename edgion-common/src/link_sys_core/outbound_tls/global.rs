@@ -62,6 +62,39 @@ impl std::fmt::Debug for GlobalOutboundTlsSnapshot {
     }
 }
 impl GlobalOutboundTlsSnapshot {
+    /// The selected process owner supplies the entire validation block,
+    /// including standalone hostname or SAN requirements with system roots.
+    pub fn from_owner(owner: Arc<EdgionGatewayConfig>) -> Self {
+        let candidate = Candidate {
+            prepared: PreparedEgcTlsReferences::from_config(&owner),
+            owner,
+        };
+        let policy = candidate.policy();
+        Self {
+            verify: policy.is_none_or(|p| p.verify),
+            verify_proof: candidate.source_proof(),
+            ca: policy.and_then(|p| p.validation.as_ref()).map(|_| 0),
+            client: policy.and_then(|p| p.client_certificate_ref.as_ref()).map(|_| 0),
+            ca_conflict: false,
+            client_conflict: false,
+            ca_proof: candidate.proof(false),
+            client_proof: candidate.proof(true),
+            candidates: vec![candidate],
+        }
+    }
+
+    /// A configured owner has not arrived or was removed. Inherited axes
+    /// require proof even when a local transport overrides another axis.
+    pub fn missing_owner() -> Self {
+        let missing = Err(TlsMaterialProofError::MaterialIdentity);
+        Self {
+            verify_proof: missing,
+            ca_proof: missing,
+            client_proof: missing,
+            ..Self::from_configs([])
+        }
+    }
+
     pub fn from_configs(configs: impl IntoIterator<Item = Arc<EdgionGatewayConfig>>) -> Self {
         let mut candidates: Vec<_> = configs
             .into_iter()

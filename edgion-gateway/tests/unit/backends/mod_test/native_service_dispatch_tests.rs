@@ -413,9 +413,12 @@ async fn modes_never_fall_back_and_controller_readiness_keeps_runtime_health() {
     for state in active.entries.values() {
         state.set_health_eligible(false);
     }
-    assert_eq!(native_service_path(&captured).unwrap(), ExternalNameSource::Endpoints);
+    assert_eq!(
+        native_service_path(&captured).map(|(mode, _)| mode).unwrap(),
+        ExternalNameSource::Endpoints
+    );
     assert!(captured
-        .select(&None, ServiceDegradePolicy::CapturedOverride(Some(0)), None, "", None)
+        .select(&None, ServiceDegradePolicy::Captured(0), None, "", None)
         .is_err());
 }
 
@@ -441,10 +444,14 @@ fn dns_mode_only_updates_preserve_captured_paths() {
             Some(true),
         );
         let current = capture(&coordinator, &selected);
-        assert_eq!(native_service_path(&current), expected, "{mode:?}");
+        assert_eq!(
+            native_service_path(&current).map(|(mode, _)| mode),
+            expected,
+            "{mode:?}"
+        );
         retained.push((current, expected));
         for (previous, original_path) in &retained {
-            assert_eq!(native_service_path(previous), *original_path);
+            assert_eq!(native_service_path(previous).map(|(mode, _)| mode), *original_path);
         }
     }
 }
@@ -504,7 +511,10 @@ async fn actual_dns_stage_keeps_old_service_geometry_across_await_and_next_captu
     assert_eq!(external_name(&new).unwrap(), "new.example.test");
     assert_eq!(new.source().metadata.uid.as_deref(), Some("source-b"));
     assert_eq!(new.section().identity.protocol.as_ref(), "UDP");
-    assert_eq!(native_service_path(&new).unwrap(), ExternalNameSource::System);
+    assert_eq!(
+        native_service_path(&new).map(|(mode, _)| mode).unwrap(),
+        ExternalNameSource::System
+    );
     coordinator.replace_services(&HashMap::new());
     assert!(matches!(
         CapturedServiceSelection::capture(&coordinator, current.logical().service_target().unwrap()),
@@ -602,7 +612,7 @@ async fn peer_construction_transfers_captured_lb_policy_into_attempt() {
                 _ => None,
             };
             let endpoint = captured
-                .select(&None, ServiceDegradePolicy::Live, None, "", None)
+                .select(&None, ServiceDegradePolicy::Live(0), None, "", None)
                 .unwrap();
             let backend = Arc::clone(&endpoint.backend);
             let mut ctx = context("default/backend");
@@ -669,14 +679,18 @@ fn ordinary_capture_and_selection_add_no_hot_allocations() {
     let selected = selected(None, 80, BackendTlsPolicyLookup::Absent);
     let target = selected.logical().service_target().unwrap();
     let warm = capture(&coordinator, &selected);
-    warm.select(&None, ServiceDegradePolicy::Live, None, "", None).unwrap();
+    warm.select(&None, ServiceDegradePolicy::Live(0), None, "", None)
+        .unwrap();
     let (_, stats) = crate::test_allocation_counter::count_allocation_stats(|| {
         for _ in 0..16 {
             let captured = CapturedServiceSelection::capture(&coordinator, target).unwrap();
-            assert_eq!(native_service_path(&captured).unwrap(), ExternalNameSource::Endpoints);
+            assert_eq!(
+                native_service_path(&captured).map(|(mode, _)| mode).unwrap(),
+                ExternalNameSource::Endpoints
+            );
             std::hint::black_box(
                 captured
-                    .select(&None, ServiceDegradePolicy::Live, None, "", None)
+                    .select(&None, ServiceDegradePolicy::Live(0), None, "", None)
                     .unwrap(),
             );
         }
@@ -853,7 +867,7 @@ async fn ordinary_selection_borrows_request_inputs_after_sticky_check() {
                 );
                 captured.select(
                     &policy,
-                    ServiceDegradePolicy::CapturedOverride(None),
+                    ServiceDegradePolicy::Captured(0),
                     Some(&session),
                     borrowed,
                     Some(&ctx.request_query),
@@ -958,7 +972,13 @@ async fn a_system_lookup_outliving_the_deadline_is_a_timeout_not_a_dns_failure()
 
 #[tokio::test(start_paused = true)]
 async fn a_slow_datagram_lookup_is_waited_for_once() {
-    let key = || (Box::<str>::from("slow-datagram.test"), DnsLookupFamily::Ipv4Only);
+    let key = || {
+        (
+            Box::<str>::from("slow-datagram.test"),
+            DnsLookupFamily::Ipv4Only,
+            std::time::Duration::from_secs(30),
+        )
+    };
     let budget = std::time::Duration::from_millis(250);
     let started = tokio::time::Instant::now();
     // A cached answer is served at the first poll.
@@ -980,6 +1000,14 @@ async fn a_slow_datagram_lookup_is_waited_for_once() {
     let queued = std::future::pending::<Result<Vec<IpAddr>, DnsError>>();
     assert!(datagram_lookup(key(), queued, budget).await.is_none());
     assert_eq!(started.elapsed(), budget, "dropped at once, not queued");
+    // A TTL edit starts a different flight even while the old leader is slow.
+    let mut changed = key();
+    changed.2 = std::time::Duration::from_secs(60);
+    let independent = async {
+        tokio::task::yield_now().await;
+        Ok(vec!["192.0.2.2".parse().unwrap()])
+    };
+    assert_eq!(datagram_lookup(changed, independent, budget).await.unwrap().len(), 1);
     // Once it completes, a new lookup may use the budget again.
     finish.send(()).unwrap();
     for _ in 0..4 {

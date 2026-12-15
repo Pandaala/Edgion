@@ -288,7 +288,7 @@ async fn source_status(ctx: &TestContext, invalid: bool) -> Result<()> {
     Ok(())
 }
 
-async fn gateway_objects(ctx: &TestContext, kind: &str) -> Result<Vec<serde_json::Value>> {
+pub(crate) async fn gateway_objects(ctx: &TestContext, kind: &str) -> Result<Vec<serde_json::Value>> {
     let gateway =
         std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL").unwrap_or_else(|_| policy_http_url(&ctx.target_host, 12001, ""));
     let mut request = ctx.http_client.get(format!("{gateway}/configclient/{kind}/list"));
@@ -410,6 +410,7 @@ impl TestSuite for AbsentSuite {
                             "gateway",
                             "gatewayclass",
                             "edgiongatewayconfig",
+                            "linksys",
                             "edgionplugins",
                             "edgionstreamplugins",
                             "httproute",
@@ -433,6 +434,8 @@ impl TestSuite for AbsentSuite {
                                             | "pp-a"
                                             | "pp-b"
                                             | "pp-mock"
+                                            | "pp-webhook"
+                                            | "pp-unbound"
                                             | "pp-dsl"
                                             | "pp-waf"
                                             | "pp-response"

@@ -127,19 +127,6 @@ impl LinkSysStore {
         });
     }
 
-    /// Reconsider unadmitted keys after a cap increase without rebuilding live clients.
-    fn retry_admission(&self) {
-        if tokio::runtime::Handle::try_current().is_err() {
-            return;
-        }
-        self.rebuild_clients_with_dispatch(&LINK_SYS_SOURCE_EVENT_LOCK, |snapshot| {
-            RUNTIMES.retry_admission(&snapshot);
-            // A newly admitted httpdns LinkSys changes which resolver its
-            // referrers use; nothing else would re-key them.
-            crate::backends::dns_endpoint_table().on_resolver_sources_changed();
-        });
-    }
-
     fn publish_source_event(
         &self,
         source_lock: &Mutex<()>,
@@ -379,13 +366,6 @@ impl RuntimeRegistry {
         self.entries.store(Arc::new(entries));
     }
 
-    fn retry_admission(&self, snapshot: &LinkSysMap) {
-        let mut entries = (**self.entries.load()).clone();
-        let mut counts = count_providers(&entries);
-        admit_missing(&mut entries, &mut counts, snapshot);
-        self.entries.store(Arc::new(entries));
-    }
-
     #[cfg(test)]
     fn install(&self, key: &str, entry: Option<Arc<RuntimeEntry>>) {
         let _guard = LINK_SYS_SOURCE_EVENT_LOCK.lock();
@@ -443,8 +423,8 @@ fn apply_entry(entries: &mut RuntimeMap, counts: &mut ProviderCounts, key: &str,
         && !was_registered
         && counts[kind as usize] >= get_link_sys_max_instances_per_kind()
     {
-        // The source snapshot retains the desired configuration. Removal and
-        // cap increases retry admission; there is no dropped desired-state queue.
+        // The source snapshot retains the desired configuration. Removal
+        // retries admission; there is no dropped desired-state queue.
         tracing::warn!(
             key,
             cap = get_link_sys_max_instances_per_kind(),
@@ -597,8 +577,8 @@ fn apply_entry(entries: &mut RuntimeMap, counts: &mut ProviderCounts, key: &str,
     }
 }
 
-const DEFAULT_LINK_SYS_MAX_INSTANCES_PER_KIND: usize = 200;
-const LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT: usize = 10_000;
+pub(crate) const DEFAULT_LINK_SYS_MAX_INSTANCES_PER_KIND: usize = 200;
+pub(crate) const LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT: usize = 10_000;
 static LINK_SYS_MAX_INSTANCES_PER_KIND: AtomicUsize = AtomicUsize::new(DEFAULT_LINK_SYS_MAX_INSTANCES_PER_KIND);
 
 pub(crate) fn get_link_sys_max_instances_per_kind() -> usize {
@@ -607,12 +587,7 @@ pub(crate) fn get_link_sys_max_instances_per_kind() -> usize {
 
 /// The cap counts current registered owners, not retired handles held by callers.
 pub(crate) fn configure_link_sys_max_instances_per_kind(n: usize) {
-    let n = n.clamp(1, LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT);
-    let previous = LINK_SYS_MAX_INSTANCES_PER_KIND.swap(n, Ordering::Relaxed);
-    if n > previous {
-        get_global_link_sys_store().retry_admission();
-    }
-    tracing::info!(cap = n, "LinkSys max instances per kind updated");
+    LINK_SYS_MAX_INSTANCES_PER_KIND.store(n, Ordering::Relaxed);
 }
 
 /// Return only the currently published Redis generation for this key.

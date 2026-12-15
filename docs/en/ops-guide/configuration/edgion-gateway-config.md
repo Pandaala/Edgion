@@ -188,7 +188,6 @@ spec:
 
   linkSys:
     webhookMaxResponseBytes: 16384   # Hard cap for LinkSys webhook response body (16 KiB)
-    maxInstancesPerKind: 200         # Max current registered instances per persistent provider kind
 ```
 
 > Note: URI path normalization (`%2F` rejection, invalid percent-encoding rejection, etc.) is **not** part of EdgionGatewayConfig — it is configured in the Gateway YAML `path_normalization` section. See [Gateway Configuration](./gateway-config.md).
@@ -475,11 +474,32 @@ snapshot; shared-listener ownership does not replace that plugin scope.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `webhookMaxResponseBytes` | `Integer` | `16384` | Hard upper bound (bytes) for a LinkSys webhook response body. Each call's response is clamped to `min(per-resource maxResponseBytes, this value)`. Raise both values together when an external API legitimately returns a larger payload |
-| `maxInstancesPerKind` | `Integer` | `200` | Max current registered persistent LinkSys instances per provider kind (1–10000). Unadmitted keys are retried after removal or a cap increase. Updates and deletes do not wait for old cleanup; retiring objects are not counted. Lowering the cap does not evict current instances |
 
-Changes to `linkSys` take effect immediately through EdgionGatewayConfig partial-update — no Gateway restart required.
+Each new request captures the listener's limit. A response above either limit
+fails the call, even when another listener uses the same Webhook client.
 
-Because EdgionGatewayConfig is cluster-scoped, multiple instances may coexist. The Gateway derives a single process-global value deterministically across all instances rather than letting whichever was applied last win: `webhookMaxResponseBytes` and `maxInstancesPerKind` both use the **strictest** (`min`) value. When the last instance carrying `linkSys` is deleted, those globals reset to the defaults (`16384` / `200`). The same deterministic aggregation applies to `loadBalancing.degradeThreshold`, which uses the **highest** (`max`) value across instances and resets to `0` (degrade mode disabled) when none is configured.
+### Shared process settings
+
+Set these keys in the Gateway startup YAML. Restart the process after editing them.
+
+~~~yaml
+gateway:
+  link_sys_max_instances_per_kind: 200
+  shared_defaults_egc: infrastructure
+~~~
+
+Move the former EGC instance cap to the first key (1–10000 per persistent
+provider kind, default 200). Set the optional second key to the name of an
+existing cluster-scoped EGC to inherit its `spec.outboundTls` and ExternalName
+DNS settings. Local TLS overrides still take precedence. Restrict write access
+to this EGC because changes can affect every shared client in this process.
+
+Without a selector, shared clients use built-in TLS verification and system
+trust with no client identity, and ExternalName uses built-in DNS defaults.
+If an explicitly named EGC disappears, inherited TLS fails closed and ExternalName
+resets to built-in defaults. Restore the named EGC to recover. Updates to its
+contents and referenced Secrets remain dynamic. Publishing another EGC has no
+effect on these defaults.
 
 ### spec.loadBalancing
 
@@ -489,13 +509,11 @@ health/outlier filtering and balances across all endpoints. This can send traffi
 to unhealthy backends. It applies only when health or outlier detection is active.
 
 `EdgionBackendTrafficPolicy.spec.loadBalancer.degradeThreshold` overrides this
-global default for its target Service, including an explicit 0 to disable degrade.
-HTTP/gRPC requests capture the Service override on their first upstream attempt;
-retries retain it across policy updates or removal. A request that captured no
-override continues to use the current global default, even if a Service override
-is subsequently added. Global-default updates remain independent and can affect
-such requests. Endpoint membership and health remain live. TCP/UDP/TLS and request
-mirrors use the current Service override or global default at each selection.
+listener default for its target Service, including an explicit 0 to disable degrade.
+HTTP/gRPC capture the EGC at request creation and the Service override at the
+first upstream attempt. Retries retain both. TCP/UDP/TLS and mirrors use the
+current Service override or the calling connection, session or request's EGC.
+Endpoint membership and health remain live.
 
 ## Common Scenarios
 
@@ -597,14 +615,11 @@ Each `servers` entry must be an `ip`, `ip:port` or bracketed IPv6 address
 string, makes the EGC `Accepted=False`.
 
 `lookupFamily` accepts `ipv4Only` (default), `ipv6Only`, or `all`. It may be set
-without `servers` or `linkSysRef`. The existing selected global EGC owner publishes
-this setting live together with its resolver candidate. An ExternalName Service
-annotation overrides it; AI external hostnames use the Gateway override, then this
-default. `controller`-mode Services use the Controller/Service policy instead; no
+without `servers` or `linkSysRef`. AI and routed external hosts use a Gateway
+override followed by the request's EGC. ExternalName uses the Service override
+followed by the process-selected EGC. `controller`-mode Services use the Controller/Service policy instead; no
 connection racing is introduced. See the
 [backend family contract](../../user-guide/http-route/backends/service-ref.md#dns-address-families).
-
-The DNS default owner is the existing deterministic minimum store-key winner across EGC resources defining DNS settings, not the current GatewayClass alone. A family-only DNS block participates in that selection.
 
 ## Backend DNS endpoint table
 
@@ -613,11 +628,9 @@ ExternalName Services in `gateway` mode (the default; see
 are resolved by a background table in each Gateway. Every returned address becomes
 an ordinary load-balanced endpoint for HTTP, gRPC, TCP, UDP and TLS routes.
 
-These settings are process-wide, like the resolver and family default above: one
-Gateway process uses the `dnsResolver` block of the EGC with the smallest name among
-all EGCs that define one, whichever GatewayClass references it. Define `dnsResolver`
-in one EGC only; a block in another EGC (even a family-only block) can silently
-replace it.
+The background table is shared by Service. Its resolver, family, refresh
+policy and mode defaults come only from the EGC named by
+`gateway.shared_defaults_egc`. A listener's own EGC cannot switch this table.
 
 ```yaml
 spec:
@@ -701,10 +714,11 @@ further new sessions for that name are dropped at once instead of each waiting.
 HTTP, gRPC, TCP and TLS `system`-mode traffic asks the operating system on every
 request or connection without the cache. That lookup is bounded by the connect
 timeout (TCP, TLS; the connect then has its own timeout) or by the remaining
-request timeout and gRPC deadline (HTTP, gRPC; running out answers 504). They use this resolver and
-`lookupFamily` default (or the Gateway's override); IP-literal destinations are
-used as written. At most 256 addresses are kept per answer, keyed by resolver,
-hostname and address family, and every use still applies the upstream address
+request timeout and gRPC deadline (HTTP, gRPC; running out answers 504). For system-mode ExternalName,
+the Service overrides the process owner's address family. Gateway overrides
+apply to routed external names and AI providers. IP literals are used as written.
+Cached answers hold at most 256 addresses and are keyed by resolver, hostname,
+query family and fallback TTL. Every use still applies the upstream address
 safety checks.
 
 - An answer is fresh for the record TTL reported by the resolver, clamped to

@@ -13,10 +13,7 @@ pub mod selector;
 pub mod service_kind;
 pub mod validation;
 
-pub use degrade_threshold::{
-    configure_lb_degrade_default, degrade_floor, get_degrade_threshold_store, get_lb_degrade_default,
-    resolve_degrade_threshold,
-};
+pub use degrade_threshold::{degrade_floor, get_degrade_threshold_store};
 pub use discovery::{
     create_ep_slice_handler, create_service_handler, dns_endpoint_table, get_global_service_store,
     get_roundrobin_store, get_service_discovery_coordinator, upstream_dns_cache, DnsEndpointTableStats,
@@ -108,12 +105,13 @@ fn captured_lb_policy(backend_context: Option<&crate::BackendContext>) -> Option
         .and_then(|policy| policy.load_balancer.clone())
 }
 
-pub(crate) fn captured_degrade_policy(backend_context: Option<&crate::BackendContext>) -> ServiceDegradePolicy {
-    ServiceDegradePolicy::CapturedOverride(
-        backend_context
-            .and_then(|context| context.effective_policy.as_ref())
-            .and_then(|policy| policy.degrade_threshold_override),
-    )
+pub(crate) fn captured_degrade_policy(ctx: &EdgionHttpContext) -> ServiceDegradePolicy {
+    let service_override = ctx
+        .backend_context
+        .as_ref()
+        .and_then(|context| context.effective_policy.as_ref())
+        .and_then(|policy| policy.degrade_threshold_override);
+    ServiceDegradePolicy::Captured(service_override.unwrap_or(ctx.egc.degrade_threshold))
 }
 
 /// Internal: try to get peer, returns Result with EdgionErrorCode on error
@@ -195,8 +193,9 @@ where
     if ctx.response_cache.is_some() {
         crate::response_cache::record_discovery(ctx, captured.response_cache_stamp(input.service));
     }
-    let degrade_policy = captured_degrade_policy(ctx.backend_context.as_ref());
-    match native_service_path(&captured)? {
+    let degrade_policy = captured_degrade_policy(ctx);
+    let (source, default_family) = native_service_path(&captured)?;
+    match source {
         ExternalNameSource::Endpoints => {
             let lb_policy = captured_lb_policy(ctx.backend_context.as_ref());
             let endpoint = take_sp_target_or_select(ctx, &captured, |ctx| {
@@ -223,8 +222,7 @@ where
             // This attempt owns one Service geometry through the await; a later
             // attempt recaptures it. Self-resolution has no EndpointSlice
             // affinity contract, so a sticky target is never consumed here.
-            let egc_family = crate::config::get_egc_dns_resolver_default().map(|resolved| resolved.lookup_family());
-            let family = external_name_family(captured.dns_lookup_family(), egc_family)
+            let family = external_name_family(captured.dns_lookup_family(), default_family)
                 .map_err(|_| EdgionErrorCode::BackendDnsResolutionFailed)?;
             build_system_external_name_peer(ctx, &input, &captured, gateway_key_ref, family, resolve_answer).await
         }
@@ -267,17 +265,24 @@ pub(crate) fn external_name_source(
     })
 }
 
-fn native_service_path(captured: &CapturedServiceSelection) -> Result<ExternalNameSource, EdgionErrorCode> {
+fn native_service_path(
+    captured: &CapturedServiceSelection,
+) -> Result<(ExternalNameSource, Option<DnsLookupFamily>), EdgionErrorCode> {
     if captured.source().spec.as_ref().and_then(|spec| spec.type_.as_deref()) != Some("ExternalName") {
-        return Ok(ExternalNameSource::Endpoints);
+        return Ok((ExternalNameSource::Endpoints, None));
     }
     external_name(captured)?;
     if matches!(captured.dns_lookup_family(), Some(Err(_))) {
         return Err(EdgionErrorCode::BackendDnsResolutionFailed);
     }
-    let endpoint_table =
-        crate::config::get_egc_dns_resolver_default().is_none_or(|resolved| resolved.refresh_policy().endpoint_table);
-    external_name_source(captured.dns_resolution_mode(), endpoint_table)
+    let shared = crate::config::shared_external_name_dns();
+    let endpoint_table = shared
+        .as_ref()
+        .is_none_or(|resolved| resolved.refresh_policy().endpoint_table);
+    Ok((
+        external_name_source(captured.dns_resolution_mode(), endpoint_table)?,
+        shared.map(|resolved| resolved.lookup_family()),
+    ))
 }
 
 /// `ExternalName` family precedence: Service annotation, then the EGC
@@ -460,8 +465,9 @@ pub(crate) enum L4Transport {
 const DATAGRAM_DNS_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Datagram lookups that outlived the budget and still run, per hostname and
-/// family. An entry dies with its lookup task.
-type SlowLookups = parking_lot::Mutex<std::collections::HashMap<(Box<str>, DnsLookupFamily), std::sync::Weak<()>>>;
+/// family and fallback TTL, matching the system resolver's answer flight.
+type DatagramLookupKey = (Box<str>, DnsLookupFamily, std::time::Duration);
+type SlowLookups = parking_lot::Mutex<std::collections::HashMap<DatagramLookupKey, std::sync::Weak<()>>>;
 static SLOW_DATAGRAM_LOOKUPS: std::sync::LazyLock<SlowLookups> = std::sync::LazyLock::new(Default::default);
 
 /// One new UDP session's `system`-mode lookup, on the listener's receive
@@ -471,7 +477,7 @@ static SLOW_DATAGRAM_LOOKUPS: std::sync::LazyLock<SlowLookups> = std::sync::Lazy
 /// once (the client retransmits), so a stalled resolver costs the loop one
 /// budget per lookup instead of one per new source.
 async fn datagram_lookup<F>(
-    key: (Box<str>, DnsLookupFamily),
+    key: DatagramLookupKey,
     lookup: F,
     budget: std::time::Duration,
 ) -> Option<Vec<std::net::IpAddr>>
@@ -525,17 +531,24 @@ impl L4ServicePrep {
 
     /// The backend for this connection: the resolved one, or ordinary L4
     /// selection (no LB policy, live degrade) for `target`.
-    pub(crate) fn resolve(&self, target: &CompiledServiceTarget) -> Result<Arc<crate::lb::LbBackend>, EdgionErrorCode> {
+    pub(crate) fn resolve(
+        &self,
+        target: &CompiledServiceTarget,
+        egc_threshold: u8,
+    ) -> Result<Arc<crate::lb::LbBackend>, EdgionErrorCode> {
         match self {
-            Self::Select(Some((available, active))) => {
-                selector::select_l4_endpoint_from(Arc::clone(available), Arc::clone(active), target.section())
-                    .map(|endpoint| endpoint.backend)
-            }
+            Self::Select(Some((available, active))) => selector::select_l4_endpoint_from(
+                Arc::clone(available),
+                Arc::clone(active),
+                target.section(),
+                egc_threshold,
+            )
+            .map(|endpoint| endpoint.backend),
             Self::Select(None) => select_service_endpoint(
                 target.key(),
                 target.section().clone(),
                 &None,
-                ServiceDegradePolicy::Live,
+                ServiceDegradePolicy::Live(egc_threshold),
                 None,
                 "",
                 None,
@@ -550,14 +563,26 @@ impl L4ServicePrep {
 /// The hostname of an `ExternalName` projection whose effective mode is
 /// `system` (annotation, else the EGC `endpointTable` default).
 pub(crate) fn system_mode_hostname(available: &AvailableServiceProjection) -> Option<&str> {
+    system_mode_dns(available).map(|(hostname, _)| hostname)
+}
+
+fn system_mode_dns(
+    available: &AvailableServiceProjection,
+) -> Option<(&str, Option<Arc<crate::config::ResolvedDnsResolverDefault>>)> {
     let spec = available.raw.service.spec.as_ref()?;
     if spec.type_.as_deref() != Some("ExternalName") {
         return None;
     }
-    let endpoint_table =
-        crate::config::get_egc_dns_resolver_default().is_none_or(|resolved| resolved.refresh_policy().endpoint_table);
+    let shared = crate::config::shared_external_name_dns();
+    let endpoint_table = shared
+        .as_ref()
+        .is_none_or(|resolved| resolved.refresh_policy().endpoint_table);
     match external_name_source(available.dns_resolution_mode, endpoint_table) {
-        Ok(ExternalNameSource::System) => spec.external_name.as_deref().filter(|name| !name.is_empty()),
+        Ok(ExternalNameSource::System) => spec
+            .external_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map(|host| (host, shared)),
         _ => None,
     }
 }
@@ -599,7 +624,7 @@ pub(crate) async fn prepare_l4_service(
         .and_then(|spec| spec.type_.as_deref())
         == Some("ExternalName")
         && available.dns_resolution_mode.is_err();
-    let hostname = system_mode_hostname(&available).map(Box::<str>::from);
+    let hostname = system_mode_dns(&available).map(|(name, egc)| (Box::<str>::from(name), egc));
     if !invalid_mode && hostname.is_none() {
         return L4ServicePrep::Select(Some((available, active)));
     }
@@ -608,10 +633,9 @@ pub(crate) async fn prepare_l4_service(
         // work or DNS diagnosis for it.
         return L4ServicePrep::Select(Some((available, active)));
     }
-    let Some(hostname) = hostname.filter(|_| !invalid_mode) else {
+    let Some((hostname, egc)) = hostname.filter(|_| !invalid_mode) else {
         return L4ServicePrep::Failed;
     };
-    let egc = crate::config::get_egc_dns_resolver_default();
     let Ok(family) = external_name_family(
         available.dns_lookup_family,
         egc.as_ref().map(|resolved| resolved.lookup_family()),
@@ -648,7 +672,13 @@ pub(crate) async fn prepare_l4_service(
                     .lookup(&SYSTEM_RESOLVER, &name, query, &cache_policy)
                     .await
             };
-            match datagram_lookup((hostname.clone(), family), lookup, DATAGRAM_DNS_BUDGET).await {
+            match datagram_lookup(
+                (hostname.clone(), family, cache_policy.fallback_ttl()),
+                lookup,
+                DATAGRAM_DNS_BUDGET,
+            )
+            .await
+            {
                 Some(addrs) => addrs,
                 None => return L4ServicePrep::Failed,
             }
@@ -696,7 +726,7 @@ pub(crate) fn rotate_addresses<T>(addrs: &mut [T], rotation: usize) {
 
 /// Resolve the request's Gateway-scoped DNS policy for a routed external
 /// EdgionBackend. Unlike ExternalName there is no Service annotation layer.
-/// Resolver, family and answer-cache policy come from one EGC snapshot load.
+/// Resolver, family and answer-cache policy use the request's pinned generation.
 pub(crate) fn compute_routed_external_resolver(
     ctx: &EdgionHttpContext,
 ) -> Result<(ResolverSpec, DnsLookupFamily, DnsCachePolicy), DnsError> {
@@ -704,7 +734,7 @@ pub(crate) fn compute_routed_external_resolver(
         .gateway_info
         .as_deref()
         .and_then(|info| info.dns_resolver_candidate.as_ref());
-    let egc_default = crate::config::get_egc_dns_resolver_default();
+    let egc_default = &ctx.egc.dns_resolver;
     let egc_layer = egc_default.as_ref().and_then(|resolved| resolved.candidate());
     let family = compute_lookup_family(None, ctx, egc_default.as_ref().map(|resolved| resolved.lookup_family()))?;
     let policy = egc_default

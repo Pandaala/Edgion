@@ -159,6 +159,22 @@ fn declarations_count_before_proof_and_san_only_is_not_a_ca_candidate() {
 }
 
 #[test]
+fn named_owner_retains_identity_policy_with_system_roots() {
+    let owner = serde_json::from_value(serde_json::json!({"metadata":{"name":"san"},"spec":{"outboundTls":{
+        "validation":{"hostname":"server.example","subjectAltNames":[{"type":"Hostname","hostname":"server.example"}]}
+    }}}))
+    .unwrap();
+    let scoped = GlobalOutboundTlsSnapshot::from_owner(Arc::new(owner));
+    let validation = scoped.validation().unwrap();
+    assert_eq!(validation.hostname.as_deref(), Some("server.example"));
+    assert_eq!(validation.subject_alt_names.as_ref().unwrap().len(), 1);
+    assert!(scoped
+        .effective_proofs(&OutboundTlsLocal::default())
+        .iter()
+        .all(Result::is_ok));
+}
+
+#[test]
 fn local_overrides_mask_only_their_own_source_axes() {
     let mut wire = paired_wire();
     wire["metadata"]["namespace"] = "apps".into();

@@ -208,7 +208,14 @@ Gateway 的 conf_sync 客户端证书正常续期时，已有的健康连接和 
 它没有配置项。后端 TLS 与 Gateway 所有出向客户端共用这个文件。找不到这样的文件，或者它不是普通文件、
 超过 8 MiB、PEM 格式错误、没有可用证书、BoringSSL 无法加载时，Gateway 拒绝启动。官方镜像和安装包都会安装
 `ca-certificates`，自定义镜像也必须安装。要信任私有 CA，请使用 `caCertificateRefs`（BackendTLSPolicy、
-资源自身或 EdgionGatewayConfig `outboundTls`），它会替换 `System`。参见[后端 TLS](../../user-guide/http-route/backends/backend-tls.md)。
+资源自身或进程显式选择的 EdgionGatewayConfig `outboundTls`），它会替换 `System`。参见[后端 TLS](../../user-guide/http-route/backends/backend-tls.md)。
+
+### 共享默认值与 LinkSys 实例上限
+
+`gateway.link_sys_max_instances_per_kind` 的范围为 1 至 10000，默认 200。
+可选项 `gateway.shared_defaults_egc` 按名称指定一份 EGC，提供共享出站 TLS 和 ExternalName DNS 默认值。
+修改这两个启动项后需要重启。未指定时使用内置默认值。指定对象缺失时，依赖继承的 TLS 客户端无法构建，
+共享 DNS 恢复内置默认值。详见[配置示例与迁移说明](edgion-gateway-config.md)。
 
 ### 出站封禁 CIDR
 

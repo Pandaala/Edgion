@@ -13,6 +13,7 @@ data:
     work_dir: /usr/local/edgion
 
     gateway:
+      shared_defaults_egc: integration-shared-defaults
       # Controller gRPC server address (use K8s service DNS)
       server_addrs: [https://edgion-controller-leader.edgion-system.svc.cluster.local:12151]
       # Test-only admin API access for suites that run inside test-client pods.

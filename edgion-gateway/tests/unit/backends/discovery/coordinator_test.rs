@@ -1,5 +1,17 @@
 use super::*;
 
+impl ServiceDiscoveryCoordinator {
+    pub(crate) fn refresh_all_degrade_thresholds(&self) {
+        let _coordinator_guard = self.state.lock();
+        let generation = self.load_generation();
+        for key in generation.services.keys() {
+            self.refresh_degrade_threshold_locked(&generation, key, || {
+                crate::backends::degrade_threshold::service_degrade_override(key)
+            });
+        }
+    }
+}
+
 thread_local! {
     static SLICE_CANDIDATE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -445,11 +457,11 @@ fn degrade_threshold_resolver_runs_under_coordinator_lock() {
             lock_probe.state.try_lock().is_none(),
             "degrade threshold must resolve after acquiring coordinator state"
         );
-        73
+        Some(73)
     });
 
     let after = service.runtime_cell.active.load_full();
-    assert_eq!(after.degrade_threshold, 73);
+    assert_eq!(after.degrade_threshold_override, Some(73));
     assert!(Arc::ptr_eq(
         &service,
         coordinator.load_generation().available("default/backend").unwrap()
@@ -1222,7 +1234,7 @@ fn joint_membership_keeps_both_services_selectable_during_retirement() {
     };
     let select = |captured: &CapturedServiceSelection| {
         captured
-            .select(&None, ServiceDegradePolicy::Live, None, "", None)
+            .select(&None, ServiceDegradePolicy::Live(0), None, "", None)
             .map(|endpoint| *endpoint.backend.addr.as_inet().unwrap())
     };
     let retained = capture(0);

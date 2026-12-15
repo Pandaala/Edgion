@@ -1,5 +1,9 @@
 # LDAP Auth 插件
 
+只有 `gateway.shared_defaults_egc` 指定的 EGC 才能提供继承的出站 TLS 设置。
+LDAPS 和 StartTLS 在建立连接前会拒绝生效的 `validation.hostname` 覆盖值。
+服务器名称使用 `ldapHost`。本地 validation 块会整体替换继承的配置。
+
 > **🔌 Edgion 扩展**
 > 
 > LdapAuth 是 `EdgionPlugins` CRD 提供的 LDAP 目录认证插件，不属于标准 Gateway API。

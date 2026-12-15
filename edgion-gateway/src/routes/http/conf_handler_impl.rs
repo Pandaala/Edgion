@@ -65,6 +65,7 @@ fn hostname_table_or_fail_closed(
 ) -> DomainRouteRules {
     match result {
         Ok(hosts) => DomainRouteRules {
+            delegation_generation: None,
             hosts,
             catch_all_routes,
             hostname_build_failed: false,

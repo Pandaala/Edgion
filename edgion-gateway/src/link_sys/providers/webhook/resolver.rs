@@ -10,8 +10,6 @@ use crate::plugins::runtime::PluginSession;
 use edgion_resources::common::WebhookExtract;
 use std::mem::take;
 
-use super::manager::get_webhook_global_max;
-
 /// Resolve a key value by calling an external webhook service.
 ///
 /// This is the main entry point called by the WebhookKeyGet plugin.
@@ -39,7 +37,7 @@ pub async fn resolve_webhook_key(
         &client,
         session,
         path_override,
-        get_webhook_global_max(),
+        session.ctx().egc.webhook_max_response_bytes,
         &[],
         diagnostics,
     )

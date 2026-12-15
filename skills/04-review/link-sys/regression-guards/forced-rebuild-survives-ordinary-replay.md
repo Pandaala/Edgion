@@ -15,6 +15,12 @@ new client generation successfully publishes. An equal ordinary resource replay
 or temporary `NotReady` state cannot clear that pending request. This rule covers
 the per-key `PersistentRunner`; Webhook has a separate publication path.
 
+A forced Ready or NotReady post must also remove the live generation under
+the publication lock before returning. RES-03 reuses the runner orphan path
+so shutdown stays asynchronous. Check the live handle before the first yield
+and verify ordinary replay cannot restore it. Existing borrowers are subject
+to provider retirement semantics.
+
 ## Rationale and evidence
 
 The LinkSys lifecycle specification requires forced rebuilds because clients

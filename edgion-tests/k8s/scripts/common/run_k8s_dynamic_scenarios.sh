@@ -486,6 +486,14 @@ restore_scenario_initial() {
 
   load_scenario_metadata "${scenario_id}" || return 1
   echo "Restoring initial K8s fixtures for ${scenario_id}"
+  if [[ "${scenario_id}" == "ExtProcTlsPolicyRecovery" ]]; then
+    # The test can be interrupted between deletion and recreation of its
+    # dedicated owner. Empty-spec SSA alone preserves Admin API-owned fields.
+    kubectl apply --server-side --force-conflicts --field-manager=edgion-k8s-dynamic-reset \
+      -f "${CONF_ROOT}/base/EdgionGatewayConfig_integration-shared-defaults.yaml" || return 1
+    kubectl patch edgiongatewayconfigs.edgion.io integration-shared-defaults \
+      --type=merge -p '{"spec":{"outboundTls":null}}' || return 1
+  fi
   if ! delete_reset_absent_resources "${scenario_id}"; then
     echo "ERROR: failed to delete reset-absent resources for ${scenario_id}" >&2
     return 1

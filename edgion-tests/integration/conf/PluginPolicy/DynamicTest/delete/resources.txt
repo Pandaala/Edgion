@@ -1,6 +1,8 @@
 UDPRoute/edgion-test/pp-a
 UDPRoute/edgion-test/pp-b
 EdgionPlugins/edgion-test/pp-mock
+LinkSys/edgion-test/pp-webhook
+EdgionGatewayConfig//pp-unbound
 EdgionPlugins/edgion-test/pp-dsl
 EdgionPlugins/edgion-test/pp-waf
 EdgionConfigData/edgion-test/pp-waf-policy

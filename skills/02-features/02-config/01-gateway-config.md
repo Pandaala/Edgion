@@ -7,6 +7,14 @@ description: Full schema for the edgion-gateway YAML configuration.
 
 > Default file path: `config/edgion-gateway.yaml`, specified via `--config-file`.
 
+## Process-owned EGC settings
+
+Under gateway, link_sys_max_instances_per_kind bounds registered persistent
+instances per kind (1..10000, default 200). shared_defaults_egc optionally
+names the cluster EGC for shared TLS and ExternalName DNS. Omission selects
+built-in defaults. A missing named owner blocks inherited TLS and resets
+shared DNS until recovery. Restart to change either setting.
+
 ## Files to Reference
 
 - Sample configuration: `config/edgion-gateway.yaml`

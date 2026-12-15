@@ -121,7 +121,7 @@ groups:
         expr: increase(edgion_config_conflict_total[15m]) > 0
         for: 5m
         labels: {severity: warning}
-        annotations: {summary: "Config-aggregation conflict fell back to a default (field {{ $labels.field }})"}
+        annotations: {summary: "Shared configuration owner is missing or mismatched (field {{ $labels.field }})"}
       - alert: EdgionOutboundInjectedHeaderSkipped
         expr: increase(edgion_outbound_injected_header_skipped_total[15m]) > 0
         for: 5m

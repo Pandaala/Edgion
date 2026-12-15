@@ -64,6 +64,11 @@ ai:
         max_metadata_size: 64KiB
 
 gateway:
+  # Process-wide persistent LinkSys admission per provider kind (1..10000).
+  link_sys_max_instances_per_kind: 200
+  # Select one cluster-scoped EGC for shared outbound TLS and ExternalName DNS.
+  # A missing selected owner blocks inherited TLS. Omit for built-in defaults.
+  # shared_defaults_egc: infrastructure
   # Restart-only Wasm limits. Unknown gateway keys fail startup.
   # Full defaults and safety ranges: docs/en/user-guide/http-route/filters/edgion-plugins/wasm.md
   # wasm_limits:

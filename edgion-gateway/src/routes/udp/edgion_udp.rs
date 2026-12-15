@@ -425,7 +425,7 @@ impl EdgionUdpProxy {
         .await;
         let (pinned_endpoint, upstream_addr) =
             match crate::backends::policy::resolve_l4_policy_backend(selected, Some(owner.gateway_key()), |target| {
-                prep.resolve(target)
+                prep.resolve(target, gateway_config.degrade_threshold)
             }) {
                 Ok((target, backend)) => {
                     let PingoraSocketAddr::Inet(addr) = &backend.inner().addr else {

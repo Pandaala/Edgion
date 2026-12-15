@@ -4,6 +4,36 @@ use edgion_resources::rate_limit_local_config::{
     get_gateway_instance_count, set_gateway_instance_count, DEFAULT_ESTIMATOR_SLOTS_K, DEFAULT_MAX_ESTIMATOR_SLOTS_K,
 };
 
+#[test]
+fn process_link_sys_capacity_defaults_and_bounds() {
+    let (config, _) = deserialize_process_config("gateway: {}").unwrap();
+    assert_eq!(config.gateway.link_sys_max_instances_per_kind, 200);
+    for n in [0, 1, 200, 10000, 10001] {
+        let (config, _) =
+            deserialize_process_config(&format!("gateway:\n  link_sys_max_instances_per_kind: {n}")).unwrap();
+        assert_eq!(
+            config.gateway.validate_process_defaults().is_ok(),
+            (1..=10000).contains(&n)
+        );
+    }
+}
+
+#[test]
+fn shared_defaults_owner_must_be_a_cluster_name() {
+    for (name, valid) in [
+        ("shared.example", true),
+        ("", false),
+        ("ns/owner", false),
+        ("Upper", false),
+    ] {
+        let config = GatewayConfig {
+            shared_defaults_egc: Some(name.into()),
+            ..Default::default()
+        };
+        assert_eq!(config.validate_process_defaults().is_ok(), valid);
+    }
+}
+
 fn unknown_paths(yaml: &str) -> UnknownConfigFields {
     deserialize_process_config(yaml).unwrap().1
 }

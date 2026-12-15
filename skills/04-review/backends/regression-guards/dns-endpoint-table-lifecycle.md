@@ -138,9 +138,9 @@ cached answer and dialed one address, with no pool, health state or L4 support.
   Envoy Gateway rejects loopback Backend addresses at configuration time. `system` mode drops unspecified answers before selection on every
   protocol (`backends::drop_unspecified`), because the backend address check does not
   classify them.
-- Accepted: settings are process-wide (the smallest-named EGC defining `dnsResolver`);
-  a Service-keyed table cannot hold per-Gateway settings. Several defining EGCs log a
-  warning on every EGC publication.
+- The Service-keyed table shares process defaults. RES-03 replaces the
+  smallest-name winner with the explicit gateway.shared_defaults_egc owner.
+  Request-scoped external hosts use their own listener EGC.
 - Accepted: an OS lookup that outlives `RESOLVE_TIMEOUT` keeps its blocking thread
   until the resolver's own limit, although its permit is released.
 - `system`-mode lookups are bounded by the caller's budget (`backends::within_budget`):

@@ -91,6 +91,14 @@ impl<'a> BoundLocalTlsSelection<'a> {
             selection: Selection::InactiveRouteAuth(field),
         }
     }
+    /// Only active transports with an omitted policy axis depend on shared defaults.
+    pub fn inherits_defaults(&self) -> bool {
+        self.active_field().is_some_and(|field| {
+            let policy = field.policy();
+            policy.verify.is_none() || policy.validation.is_none() || policy.client_certificate_ref.is_none()
+        })
+    }
+
     pub fn active_field(&self) -> Option<&BoundOutboundTls<'a>> {
         match &self.selection {
             Selection::Active(field) => Some(field),

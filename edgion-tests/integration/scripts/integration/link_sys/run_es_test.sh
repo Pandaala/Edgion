@@ -49,7 +49,6 @@ EDGION_CLI="${PROJECT_ROOT}/target/debug/edgion-cli"
 CONTROLLER_BIN="${PROJECT_ROOT}/target/debug/edgion-controller"
 GATEWAY_BIN="${PROJECT_ROOT}/target/debug/edgion-gateway"
 CONTROLLER_CONFIG="${PROJECT_ROOT}/config/edgion-controller.yaml"
-GATEWAY_CONFIG="${PROJECT_ROOT}/config/edgion-gateway.yaml"
 
 # ── Ports ───────────────────────────────────────────────────────────────────
 CONTROLLER_ADMIN_PORT=12101
@@ -450,6 +449,9 @@ log_success "ES mTLS client cert Secret (default/es-client-cert) loaded"
 # The filesystem config center derives identity from the filename, so this must
 # follow Kind_name.yaml instead of using a descriptive suffix.
 EGC_OVERRIDE_YAML="${CONFIG_DIR}/EdgionGatewayConfig_example-gateway.yaml"
+GATEWAY_CONFIG="${WORK_DIR}/gateway.yaml"
+awk '{ print } /^gateway:$/ { print "  shared_defaults_egc: example-gateway" }' \
+    "${PROJECT_ROOT}/config/edgion-gateway.yaml" > "$GATEWAY_CONFIG"
 cp "${CONF_DIR}/base/EdgionGatewayConfig.yaml" "$EGC_OVERRIDE_YAML"
 cat >> "$EGC_OVERRIDE_YAML" <<'EOF'
 

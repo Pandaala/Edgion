@@ -3,7 +3,7 @@
 //! One cache instance fronts [`resolve_answer`] for a class of consumers. It
 //! stores raw resolver answers (consumers still apply their own egress
 //! classification on every use) keyed by the complete answer identity:
-//! resolver fingerprint, queried name and query policy.
+//! resolver fingerprint, queried name, fallback TTL and query policy.
 //!
 //! Lifecycle of one key:
 //!
@@ -160,6 +160,7 @@ pub struct DnsAnswerCacheStats {
 /// Shared fieldwise identity for owned entries and allocation-free lookups.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct CacheQuery<'a> {
+    fallback_ttl: Duration,
     fingerprint: Cow<'a, str>,
     name: Cow<'a, str>,
     policy: DnsQueryPolicy,
@@ -177,6 +178,7 @@ impl<'a> Borrow<CacheQuery<'a>> for CacheKey {
 impl CacheQuery<'_> {
     fn to_key(&self) -> CacheKey {
         CacheKey(CacheQuery {
+            fallback_ttl: self.fallback_ttl,
             fingerprint: Cow::Owned(self.fingerprint.to_string()),
             name: Cow::Owned(self.name.to_string()),
             policy: self.policy,
@@ -184,7 +186,10 @@ impl CacheQuery<'_> {
     }
 
     fn flight_key(&self) -> String {
-        format!("{:?}|{}|{}", self.policy, self.name, self.fingerprint)
+        format!(
+            "{:?}|{}|{:?}|{}",
+            self.policy, self.name, self.fallback_ttl, self.fingerprint
+        )
     }
 }
 
@@ -310,6 +315,7 @@ impl DnsAnswerCache {
         }
         let fingerprint = spec.fingerprint();
         let query = CacheQuery {
+            fallback_ttl: policy.fallback_ttl,
             fingerprint: Cow::Borrowed(fingerprint.as_ref()),
             name: Cow::Borrowed(name),
             policy: query_policy,

@@ -35,9 +35,9 @@ CRD 的 `spec.type` 接受开放字符串，新增受支持的连接器名称不
 新的查询只获取当前类型。删除会将连接器从查询中移除，并通知其后台任务停止，
 不等待所有在途调用或外部持有的句柄释放。替换和删除均不保证队列中的日志全部交付。
 
-`EdgionGatewayConfig.spec.linkSys.maxInstancesPerKind` 限制每种持久连接器当前注册的
-实例数，不包含仍在释放的旧对象。因容量不足而等待的连接器，会在已有实例移除或
-上限提高后重新尝试创建。
+`gateway.link_sys_max_instances_per_kind` 限制每种持久连接器当前注册的
+实例数，不包含仍在释放的旧对象。因容量不足而等待的连接器，会在已有实例移除后重新尝试创建。
+上限在 Gateway 启动配置中设置，修改后需重启。
 
 ```text
                  reference by namespace/name
@@ -103,7 +103,7 @@ TLS 配置审计警告在准备阶段记录，不会每次查询重复打印。�
 
 连接配置无效或证书材料未解析时，发布新配置指定的 fallback 状态，不再继续使用旧客户端。
 因此 `fallback: none` 仍返回解析错误。HTTPDNS 没有持久后台 provider runner，
-与 Webhook 一样不受 `linkSys.maxInstancesPerKind` 限制。上面的连接池参数限制每个
+与 Webhook 一样不受 `gateway.link_sys_max_instances_per_kind` 限制。上面的连接池参数限制每个
 准备好的客户端保留的空闲连接；HTTPDNS 不配置重试或主动健康检查后台任务。
 
 Controller DNS 解析（用于 `controller` 模式的 ExternalName Service）也在查询前准备客户端，

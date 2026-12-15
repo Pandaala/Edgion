@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 const NS: &str = "edgion-default";
-const GLOBAL: &str = "ext-proc-tls-recovery-default";
+const GLOBAL: &str = "integration-shared-defaults";
 const GLOBAL_CA_GRANT: &str = "ext-proc-tls-recovery-global-ca";
 const NAMES: [&str; 2] = ["ext-proc-tls-recovery-close", "ext-proc-tls-recovery-open"];
 const MARKER: &str = "edgion.io/test-tls-phase";
@@ -199,8 +199,11 @@ async fn check_publication(ctx: &TestContext, phase: Phase) -> Result<()> {
             }
         }
         if phase == Phase::Absent {
+            let owner = resource(ctx, "EdgionGatewayConfig", GLOBAL, gateway)
+                .await?
+                .context("missing shared defaults owner")?;
             ensure!(
-                resource(ctx, "EdgionGatewayConfig", GLOBAL, gateway).await?.is_none(),
+                owner["spec"]["outboundTls"].is_null(),
                 "global policy remains published"
             );
         }
@@ -571,13 +574,8 @@ async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
         ("EdgionPlugins", NAMES[0]),
         ("EdgionPlugins", NAMES[1]),
         ("ReferenceGrant", GLOBAL_CA_GRANT),
-        ("EdgionGatewayConfig", GLOBAL),
     ] {
-        let scope = if kind == "EdgionGatewayConfig" {
-            format!("cluster/{kind}")
-        } else {
-            format!("namespaced/{kind}/{NS}")
-        };
+        let scope = format!("namespaced/{kind}/{NS}");
         let result = admin(
             &ctx.test_ctx,
             ctx.test_ctx.http_client.delete(format!(
@@ -593,6 +591,9 @@ async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
             Ok(response) => errors.push(format!("delete {kind}/{name}: {}", response.status())),
             Err(error) => errors.push(format!("delete {kind}/{name}: {error}")),
         }
+    }
+    if let Err(error) = ctx.restore_shared_defaults_egc().await {
+        errors.push(format!("restore shared TLS owner: {error:#}"));
     }
     ensure!(errors.is_empty(), "cleanup failed: {errors:?}");
     ctx.wait_phase(SCENARIO, "absent", TIMEOUT).await?;
@@ -728,12 +729,12 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
                 }
                 let before = accepted_connections(&ctx.test_ctx).await?;
                 if phase.inherited() {
-                    // Delete/recreate our isolated global config so the existing
+                    // Delete/recreate the selected shared config so the existing
                     // runtime count proves recomputation, not merely raw receipt.
                     delete_global(&ctx).await?;
                     wait_runtime(&ctx, |stats| {
                         ensure!(
-                            global_count(stats)? == baseline_global_count,
+                            global_count(stats)? + 1 == baseline_global_count,
                             "previous global runtime remains"
                         );
                         Ok(())
@@ -760,7 +761,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
                     }
                     wait_runtime(&ctx, |stats| {
                         ensure!(
-                            global_count(stats)? == baseline_global_count + 1,
+                            global_count(stats)? == baseline_global_count,
                             "new global runtime is not published"
                         );
                         Ok(())

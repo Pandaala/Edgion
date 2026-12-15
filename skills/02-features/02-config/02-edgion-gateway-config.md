@@ -190,12 +190,11 @@ spec:
     mode: "cors-standard"                   # "cors-standard" | "all-options"
     statusCode: 204                         # final HTTP status (200-599) when no CORS plugin is present
 
-  # ─── LinkSys global configuration ───
+  # ─── LinkSys request configuration ───
   linkSys:
     webhookMaxResponseBytes: 16384          # usize, hard upper bound for webhook response body (default 16 KiB)
-    maxInstancesPerKind: 200                # usize, max current registered instances per persistent provider kind
 
-  # ─── Cluster-wide outbound TLS defaults for plugins and LinkSys ───
+  # ─── Process-selected outbound TLS defaults for plugins and LinkSys ───
   # `System` is the fixed OS CA bundle of the Gateway image, shared with backend
   # TLS. caCertificateRefs replaces it for outbound clients only.
   outboundTls:
@@ -252,8 +251,9 @@ consumers keep their generation. Missing/deleted EGC references use runtime
 defaults, while scoped plugin admission independently fails closed for a missing
 referenced EGC. No reference is distinct from an EGC literally named `default`.
 
-Plugin policy/global plugins/access-log masking and shared LinkSys, load-balancing,
-outbound TLS, and DNS mechanisms retain their existing dynamic publication scopes.
+Webhook limits, LB defaults and routed DNS use the listener EGC. Shared outbound
+TLS and ExternalName DNS use only gateway.shared_defaults_egc. Plugin policy,
+global plugins and access-log masking retain their scoped publisher.
 They are not part of an atomic transaction with the HTTP request Arc. This does
 not retarget GatewayClass references or change physical listener ownership.
 
@@ -291,7 +291,7 @@ or the owner of a shared physical listener still requires a process restart.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `degradeThreshold` | `u8` | `0` | Global degrade threshold percent (0–100). When the fraction of healthy backends for a service (after health-check + outlier-detection filtering) drops below this value, the gateway routes across all backends instead of returning 503. `0` disables degrade mode. A per-Service `EdgionBackendTrafficPolicy`'s `spec.loadBalancer.degradeThreshold` overrides this global default for its target Service(s). Prometheus counter `edgion_lb_degrade_selections_total{service}` counts selections entering the degrade branch across Service port sections. Retries count separately; this is not a current-state gauge. |
+| `degradeThreshold` | `u8` | `0` | Listener degrade threshold percent (0–100). When the fraction of healthy backends for a service (after health-check + outlier-detection filtering) drops below this value, the gateway routes across all backends instead of returning 503. `0` disables degrade mode. A per-Service `EdgionBackendTrafficPolicy`'s `spec.loadBalancer.degradeThreshold` overrides this listener default for its target Service(s). Prometheus counter `edgion_lb_degrade_selections_total{service}` counts selections entering the degrade branch across Service port sections. Retries count separately; this is not a current-state gauge. |
 
 > Default `0` matches Istio's Kubernetes default. Enable (e.g. `50`) only for services with larger backend pools (≈ ≥ 5 endpoints); see [03-resources/20-edgion-backend-traffic-policy.md](../03-resources/20-edgion-backend-traffic-policy.md) for the full rationale and the per-Service override.
 
@@ -372,13 +372,12 @@ expiry is a gateway-local storage failure, not a downstream read timeout.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `webhookMaxResponseBytes` | `usize` | `16384` | Hard upper bound for the LinkSys webhook response body (bytes). All webhook call response sizes are clamped to `min(per-resource maxResponseBytes, this value)`. When larger responses are needed (e.g., a plugin calling an external API that returns a sizable JSON), increase both values together. |
-| `maxInstancesPerKind` | `usize` | `200` | Max current registered persistent LinkSys instances per provider kind (range 1–10000). Unadmitted keys are retried after removal or a cap increase. Updates and deletes proceed without waiting for old cleanup; retiring objects are not counted. Lowering the cap does not evict current instances. |
 
 > Modifications take effect immediately via `EdgionGatewayConfig` partial-update; no Gateway restart is required.
 
 ### spec.outboundTls
 
-Cluster-wide default for plugin and LinkSys outbound TLS. `verify` defaults to `true`.
+Only the EGC selected by gateway.shared_defaults_egc supplies shared plugin and LinkSys TLS defaults. `verify` defaults to `true`.
 `validation` selects well-known roots or referenced Secret/ConfigMap CA bundles and may
 add hostname/SAN constraints. `clientCertificateRef` supplies an outbound mTLS identity.
 Controller-resolved certificate material stays out of the CRD schema and is redacted in
@@ -594,6 +593,6 @@ Do not use `EdgionGatewayConfig` to solve these problems:
   Kubernetes structural schema.
 - Whether the Controller uses file_system, etcd, or kubernetes: that is `conf_center` in the Controller YAML.
 
-`spec.dnsResolver.lookupFamily` is the typed live Gateway DNS default: `ipv4Only` (default), `ipv6Only`, or `all`. A family-only EGC is valid and participates in the existing global-owner selection. `ExternalName` family inheritance is Service > selected EGC, independent of resolver selection; AI external-hostname dispatch and external jumps use Gateway > EGC.
+`spec.dnsResolver.lookupFamily` is the typed live Gateway DNS default: `ipv4Only` (default), `ipv6Only`, or `all`. A family-only EGC is valid. `ExternalName` family inheritance is Service > selected EGC, independent of resolver selection; AI external-hostname dispatch and external jumps use Gateway > EGC.
 
-DNS defaults use the deterministic minimum store-key owner across configured EGCs, not only the active GatewayClass parametersRef. A family-only DNS block participates in this existing global selection.
+ExternalName defaults use only the explicit process owner. AI and external jumps inherit the request EGC.

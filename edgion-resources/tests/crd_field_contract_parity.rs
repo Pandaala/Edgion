@@ -5,9 +5,7 @@
 use edgion_resources::duration::GEP2257_PATTERN;
 use edgion_resources::gwapi_types::{PORT_MAX, PORT_MIN};
 use edgion_resources::resources::edgion_backend_traffic_policy::EdgionBackendTrafficPolicySpec;
-use edgion_resources::resources::edgion_gateway_config::{
-    EdgionGatewayConfigSpec, LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT, MAX_RETRY_ATTEMPTS,
-};
+use edgion_resources::resources::edgion_gateway_config::{EdgionGatewayConfigSpec, MAX_RETRY_ATTEMPTS};
 use edgion_resources::resources::health_check::{ActiveHealthCheckConfig, ServiceHealthCheck};
 use edgion_resources::resources::outlier_detection::OutlierDetectionConfig;
 use schemars::{schema_for, JsonSchema};
@@ -112,7 +110,6 @@ fn selected_field_types_match_every_served_crd_version() {
             &[
                 "retry.attempts",
                 "linkSys.webhookMaxResponseBytes",
-                "linkSys.maxInstancesPerKind",
                 "waf.expensiveChecks",
                 "requestBody.enabled",
                 "requestBody.storage.memoryLimit",
@@ -162,7 +159,6 @@ fn gateway_scalar_defaults_match_deserialization_and_preserve_overrides() {
             &[
                 "retry.attempts",
                 "linkSys.webhookMaxResponseBytes",
-                "linkSys.maxInstancesPerKind",
                 "waf.expensiveChecks",
                 "requestBody.enabled",
                 "requestBody.storage.memoryLimit",
@@ -196,14 +192,14 @@ fn gateway_scalar_defaults_match_deserialization_and_preserve_overrides() {
     }
     let override_values = json!({
         "retry": {"attempts": 0},
-        "linkSys": {"webhookMaxResponseBytes": 1024, "maxInstancesPerKind": 1},
+        "linkSys": {"webhookMaxResponseBytes": 1024},
         "requestBody": {"enabled": false, "maxBodySize": "2MiB", "storage": {
             "memoryLimit": "256KiB", "spillToDisk": false,
             "maxBufferedSize": "1MiB", "operationTimeout": "750ms"}}
     });
     let explicit: EdgionGatewayConfigSpec = serde_json::from_value(override_values.clone()).expect("valid overrides");
     assert!(explicit.validate_retry().is_empty());
-    assert!(explicit.validate_link_sys().is_empty());
+
     assert!(explicit.validate_request_body().is_empty());
     let serialized = serde_json::to_value(explicit).expect("spec serializes");
     for section in ["retry", "linkSys", "requestBody"] {
@@ -212,18 +208,14 @@ fn gateway_scalar_defaults_match_deserialization_and_preserve_overrides() {
 }
 
 #[test]
-fn retry_and_link_sys_capacity_bounds_match_semantic_validation() {
+fn retry_bounds_match_semantic_validation() {
     let generated = serde_json::to_value(schema_for!(EdgionGatewayConfigSpec)).expect("Gateway config schema");
     for (version, spec) in served_specs(GATEWAY_CRD) {
-        for (path, maximum) in [
-            ("retry.attempts", u64::from(MAX_RETRY_ATTEMPTS)),
-            (
-                "linkSys.maxInstancesPerKind",
-                LINK_SYS_MAX_INSTANCES_PER_KIND_LIMIT as u64,
-            ),
-        ] {
+        {
+            let path = "retry.attempts";
+            let maximum = u64::from(MAX_RETRY_ATTEMPTS);
             let schema = field(&spec, path);
-            let minimum = u64::from(path.starts_with("linkSys"));
+            let minimum = 0;
             for bounds in [schema, non_null_schema(field(&generated, path), &generated)] {
                 assert_eq!(bounds["minimum"].as_u64(), Some(minimum), "{version}: {path}");
                 assert_eq!(bounds["maximum"].as_u64(), Some(maximum), "{version}: {path}");
@@ -237,13 +229,9 @@ fn retry_and_link_sys_capacity_bounds_match_semantic_validation() {
                 json!("1"),
                 json!(1.5),
             ] {
-                let document = if path.starts_with("retry") {
-                    json!({"retry": {"attempts": value}})
-                } else {
-                    json!({"linkSys": {"maxInstancesPerKind": value}})
-                };
+                let document = json!({"retry": {"attempts": value}});
                 let runtime_valid = serde_json::from_value::<EdgionGatewayConfigSpec>(document)
-                    .is_ok_and(|config| config.validate_retry().is_empty() && config.validate_link_sys().is_empty());
+                    .is_ok_and(|config| config.validate_retry().is_empty());
                 assert_eq!(admits(schema, &value), runtime_valid, "{version}: {path} = {value}");
             }
         }
@@ -459,7 +447,7 @@ fn explicit_null_is_distinct_from_serde_omission() {
         ("retry", "attempts"),
         ("requestBody", "enabled"),
         ("requestBody", "maxBodySize"),
-        ("linkSys", "maxInstancesPerKind"),
+        ("linkSys", "webhookMaxResponseBytes"),
     ] {
         assert!(
             serde_json::from_value::<EdgionGatewayConfigSpec>(json!({section: {name: null}})).is_err(),
@@ -478,7 +466,7 @@ fn explicit_null_is_distinct_from_serde_omission() {
             "retry.attempts",
             "requestBody.enabled",
             "requestBody.maxBodySize",
-            "linkSys.maxInstancesPerKind",
+            "linkSys.webhookMaxResponseBytes",
         ] {
             assert!(!admits(field(&spec, path), &Value::Null), "raw schema at {path}");
         }

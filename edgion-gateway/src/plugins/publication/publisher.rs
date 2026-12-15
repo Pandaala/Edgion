@@ -44,7 +44,12 @@ pub(crate) fn global_publisher() -> &'static PluginPublisher {
     &PUBLISHER
 }
 
+type HttpTables = HashMap<ListenerKey, (Weak<HttpPortRouteManager>, Arc<DomainRouteRules>)>;
+
 pub(crate) struct PluginPublisher {
+    // Cold writers only. A shared TLS change also serializes the preparation
+    // before composition, without taking the inputs lock into another store.
+    writers: Mutex<()>,
     state: Mutex<Inputs>,
     publication: ArcSwap<PluginPublication>,
 }
@@ -77,7 +82,7 @@ struct Inputs {
     gateways: HashMap<String, GatewayInput>,
     gateway_versions: HashMap<String, u64>,
     routes: HashMap<(RouteKind, String), RouteInput>,
-    http_tables: HashMap<ListenerKey, (Weak<HttpPortRouteManager>, Arc<DomainRouteRules>)>,
+    http_tables: HttpTables,
     grpc_tables: HashMap<ListenerKey, (Weak<GrpcPortRouteManager>, Arc<DomainGrpcRouteRules>)>,
     http_sources: HashMap<String, Arc<EdgionPlugins>>,
     stream_sources: HashMap<String, Arc<EdgionStreamPlugins>>,
@@ -190,6 +195,7 @@ impl PluginPublisher {
         // Initialize empty tables on the cold path, including an initially empty publisher.
         drop(HttpListenerPublication::empty());
         Self {
+            writers: Mutex::new(()),
             state: Mutex::new(Inputs::default()),
             publication: ArcSwap::from_pointee(PluginPublication {
                 cache_epoch: crate::response_cache::current_epoch(),
@@ -218,6 +224,15 @@ impl PluginPublisher {
     }
 
     fn publish_edit(&self, edit: impl FnOnce(&mut Inputs) -> (PublicationChange, Option<RouteDelta>)) {
+        let writer = self.writers.lock();
+        self.commit(writer, edit);
+    }
+
+    fn commit(
+        &self,
+        writer: parking_lot::MutexGuard<'_, ()>,
+        edit: impl FnOnce(&mut Inputs) -> (PublicationChange, Option<RouteDelta>),
+    ) {
         let mut state = self.state.lock();
         let (change, delta) = edit(&mut state);
         let previous = self.publication.load_full();
@@ -251,15 +266,46 @@ impl PluginPublisher {
         #[cfg(not(feature = "wasm"))]
         self.publication.store(Arc::new(next));
         drop(state);
+        drop(writer);
         drop(retired_cache);
     }
 
-    source_callbacks!(
-        replace_gateway_configs,
-        update_gateway_configs,
-        gateway_configs,
-        EdgionGatewayConfig
-    );
+    pub(crate) fn publish_gateway_configs(
+        &self,
+        incoming: HashMap<String, Arc<EdgionGatewayConfig>>,
+        removed: Option<&HashSet<String>>,
+        prepare: impl FnOnce() -> (bool, Option<HttpTables>),
+    ) {
+        let writer = self.writers.lock();
+        let (tls_changed, tables) = prepare();
+        self.commit(writer, |state| {
+            if let Some(tables) = tables {
+                state.http_tables = tables;
+            }
+            match removed {
+                None => replace_sources(&mut state.gateway_configs, incoming),
+                Some(keys) => update_sources(&mut state.gateway_configs, incoming, keys),
+            }
+            if tls_changed {
+                let affected: HashSet<_> = state
+                    .http_generations
+                    .iter_mut()
+                    .filter_map(|(id, generation)| generation.invalidate_outbound_tls().then_some(*id))
+                    .collect();
+                // A class can retain an earlier executable behind a rejected
+                // update. Revalidate both without forgetting its admission mask.
+                state.signatures.retain(|class, _| {
+                    !state.selected.get(class).is_some_and(|selected| {
+                        selected
+                            .values()
+                            .any(|s| affected.contains(&s.latest) || affected.contains(&s.executable))
+                    })
+                });
+            }
+            state.refresh_class_policies();
+            (PublicationChange::InvalidateCache, None)
+        });
+    }
     source_callbacks!(
         replace_gateway_classes,
         update_gateway_classes,
@@ -297,11 +343,7 @@ impl PluginPublisher {
         });
     }
 
-    pub fn replace_http_routes(
-        &self,
-        incoming: HashMap<String, RouteInput>,
-        tables: HashMap<ListenerKey, (Weak<HttpPortRouteManager>, Arc<DomainRouteRules>)>,
-    ) {
+    pub fn replace_http_routes(&self, incoming: HashMap<String, RouteInput>, tables: HttpTables) {
         self.publish(|state| {
             state.routes.retain(|(kind, _), _| *kind != RouteKind::Http);
             state
@@ -316,7 +358,7 @@ impl PluginPublisher {
         &self,
         incoming: HashMap<String, RouteInput>,
         removed: &HashSet<String>,
-        tables: HashMap<ListenerKey, (Weak<HttpPortRouteManager>, Arc<DomainRouteRules>)>,
+        tables: HttpTables,
     ) {
         self.publish_edit(|state| {
             let mut delta = RouteDelta::default();

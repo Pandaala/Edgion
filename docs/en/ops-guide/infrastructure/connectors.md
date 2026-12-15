@@ -40,9 +40,9 @@ only the current type. Deletion removes the connector from lookup and signals
 its background work to stop without waiting for every in-flight call or retained
 handle. Neither replacement nor deletion guarantees delivery of queued logs.
 
-`EdgionGatewayConfig.spec.linkSys.maxInstancesPerKind` limits current registered
+`gateway.link_sys_max_instances_per_kind` limits current registered
 persistent connectors per type, not old objects still being released. A connector
-waiting for capacity is reconsidered when a slot is removed or the limit increases.
+waiting for capacity is reconsidered when a slot is released. Change the cap in the Gateway YAML and restart to resize it.
 
 ```text
                  reference by namespace/name
@@ -114,7 +114,7 @@ current handle; queries that already borrowed a handle may finish.
 An invalid or unresolved connection configuration publishes the latest
 configuration's fallback state instead of continuing to use an old client.
 `fallback: none` therefore remains a resolution error. HTTPDNS has no persistent
-background provider runner, so `linkSys.maxInstancesPerKind` does not limit its
+background provider runner, so `gateway.link_sys_max_instances_per_kind` does not limit its
 prepared handles, just as it does not limit Webhook. The connection-pool controls
 above bound idle retention per prepared handle. No retry or active health-check
 worker is configured for HTTPDNS.

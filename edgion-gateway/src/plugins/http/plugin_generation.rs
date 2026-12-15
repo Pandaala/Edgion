@@ -211,6 +211,32 @@ impl PluginGeneration {
         self.cache.release_unneeded_entries(needed);
     }
 
+    /// Invalidate successes and rejected constructors, including retained
+    /// generations. Leave unrelated stateful filters and alias bindings intact.
+    pub(crate) fn invalidate_outbound_tls(&mut self) -> bool {
+        use edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences;
+        let prepared = PreparedPluginReferences::from_plugins(&self.source);
+        let Ok(bindings) = prepared.bind(&self.source) else {
+            return false;
+        };
+        let mut affected = false;
+        for (index, entry) in bindings.request_entries().enumerate() {
+            if !entry.is_enabled()
+                || matches!(entry.config(), EdgionPlugin::LdapAuth(config) if !config.ldaps && !config.start_tls)
+            {
+                continue;
+            }
+            if entry
+                .outbound_tls_selection()
+                .is_ok_and(|selection| selection.inherits_defaults())
+            {
+                self.cache.remove_request(index);
+                affected = true;
+            }
+        }
+        affected
+    }
+
     pub fn cached_entry_count(&self) -> usize {
         self.cache.len()
     }

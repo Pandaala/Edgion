@@ -268,21 +268,60 @@ async fn owned_reset_paths_exist_in_both_tracked_topologies_and_preserve_phase_o
 }
 
 #[tokio::test]
+async fn shared_defaults_restore_uses_the_same_owner_in_both_topologies() {
+    let config_map: serde_json::Value =
+        yaml_serde::from_str(include_str!("../../../../k8s/kubernetes/gateway/configmap.yaml")).unwrap();
+    let gateway: serde_json::Value =
+        yaml_serde::from_str(config_map["data"]["edgion-gateway.yaml"].as_str().unwrap()).unwrap();
+    for root in [fixture_root(false), fixture_root(true)] {
+        let recorder = Recorder::default();
+        let ctx = context(
+            &root,
+            crate::dynamic::scenarios::ext_proc_tls_policy_recovery::SCENARIO,
+            recorder.clone(),
+        );
+        ctx.restore_shared_defaults_egc().await.unwrap();
+        let calls = recorder.calls();
+        let path = root.join(calls[0].strip_prefix("restore:").unwrap());
+        let owner: serde_json::Value = yaml_serde::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(owner["kind"], "EdgionGatewayConfig");
+        assert_eq!(owner["metadata"]["name"], "integration-shared-defaults");
+        assert_eq!(owner["metadata"]["name"], gateway["gateway"]["shared_defaults_egc"]);
+        assert_eq!(owner["spec"], serde_json::json!({}));
+    }
+}
+
+#[tokio::test]
 async fn dns_family_scenario_restores_all_owners_after_any_transition_or_reset_failure() {
     let scenario = crate::dynamic::scenarios::dns_resolution_flap::SCENARIO;
     let root = fixture_root(false);
     let (result, baseline) = execute(scenario, &root, &[]).await;
     result.unwrap();
-    let start = baseline.len() - 5;
-    let resets = &baseline[start..start + 4];
+    let mut resets = vec![
+        "apply:initial/00_EdgionGatewayConfig_dns-flap-egc.yaml",
+        "apply:initial/02_Gateway_edgion-test_dns-flap-gateway.yaml",
+        "apply:initial/01_Service_edgion-default_dns-flap.yaml",
+        "apply:initial/00_LinkSys_edgion-default_dns-flap-local.yaml",
+    ];
+    if std::env::var("EDGION_TEST_K8S_MODE").as_deref() != Ok("true") {
+        assert!(baseline.iter().any(|op| op == "gateway-family:ipv6Only"));
+        resets.insert(0, "restore:base/EdgionGatewayConfig_integration-shared-defaults.yaml");
+    }
+    let start = baseline.len() - resets.len() - 1;
+    assert_eq!(&baseline[start..start + resets.len()], resets.as_slice());
+    assert_eq!(baseline.last().unwrap(), "phase:failing");
     for failure in 0..baseline.len() {
         let (result, calls) = execute(scenario, &root, &[failure]).await;
         assert!(result.is_err());
         let cleanup = if failure < start { failure + 1 } else { start };
-        assert_eq!(&calls[cleanup..cleanup + 4], resets, "failure at {failure}");
+        assert_eq!(
+            &calls[cleanup..cleanup + resets.len()],
+            resets.as_slice(),
+            "failure at {failure}"
+        );
     }
     let (result, calls) = execute(scenario, &root, &[0, 1]).await;
     let error = format!("{:#}", result.unwrap_err());
     assert!(error.contains("injected operation 0") && error.contains("injected operation 1"));
-    assert_eq!(&calls[1..5], resets);
+    assert_eq!(&calls[1..1 + resets.len()], resets.as_slice());
 }

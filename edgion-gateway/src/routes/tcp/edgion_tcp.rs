@@ -219,7 +219,7 @@ impl EdgionTcpProxy {
         .await;
         let backend =
             match crate::backends::policy::resolve_l4_policy_backend(selected, Some(owner.gateway_key()), |target| {
-                prep.resolve(target)
+                prep.resolve(target, gateway_config.degrade_threshold)
             }) {
                 Ok((_, backend)) => backend,
                 Err(L4ResolveError::Rejected(L4BackendRejection::Denied)) => {

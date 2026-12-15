@@ -42,6 +42,16 @@ pub struct DelegationSlotTable<S> {
     slots: Mutex<HashMap<DelegationKey, Arc<DelegationSlot<S>>>>,
 }
 
+// A retired graph may contain a cycle of child units and slots. Its last
+// table owner releases all subtree edges after the last listener lets go.
+impl<S> Drop for DelegationSlotTable<S> {
+    fn drop(&mut self) {
+        for slot in self.slots.get_mut().values() {
+            slot.store(None);
+        }
+    }
+}
+
 impl<S> Default for DelegationSlotTable<S> {
     fn default() -> Self {
         Self::new()

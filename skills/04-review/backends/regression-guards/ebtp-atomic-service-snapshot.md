@@ -12,9 +12,9 @@ knowledge_type: regression-guards
 ## Conclusion
 
 The shared section selector takes an explicit `ServiceDegradePolicy`.
-HTTP/gRPC pass `CapturedOverride` from the request's
-`EffectiveBackendTrafficPolicy.degrade_threshold_override`; L4 and mirrors pass
-`Live`. This closes `service-degrade-threshold-capture-coherence`: the September 7
+HTTP/gRPC pass the captured Service override or request EGC fallback as
+Captured(u8). L4 and mirrors pass Live(egc_default) for live Service overrides.
+This closes `service-degrade-threshold-capture-coherence`: the September 7
 implementation had read `ServiceRuntimeSnapshot.degrade_threshold` even for
 requests retaining an older EBTP generation. That historical implementation
 violated this contract; it was not an accepted live-policy exception.
@@ -105,10 +105,9 @@ requests capture the added policy, and old retries do not fund its budget.
 `backends::try_get_peer` passes the captured degrade policy to the shared
 ordinary Service/DNS-slice-backed (`gateway` or `controller` mode) ExternalName selector. Native pseudo-kind
 ServiceEndpointSlice dispatch is no longer present.
-`CapturedOverride(Some(0))` disables degrade even if a newer Service or global
-threshold enables it. `CapturedOverride(None)` uses the current process-global
-default, never the live Service override. EGC remains independently updated;
-this accepted cross-store default boundary does not merge EGC into EBTP.
+RES-03 keeps explicit zero effective even if the listener fallback is positive.
+Absence uses the EGC captured at request creation. A retry sees neither a newer
+EGC default nor a newly added Service override. The generations remain independent.
 
 Each HTTP/gRPC peer attempt captures one actual Service projection, checked
 section and membership-matched runtime snapshot. Actual Service type selects
@@ -120,7 +119,7 @@ request policy Arc and does not freeze geometry across retries.
 Each selector invocation uses that runtime snapshot for membership
 and health/outlier eligibility. Neither retries nor this threshold argument freeze
 endpoints or their health. L4 and mirror selection retain RoundRobin and resolve
-the already published runtime threshold per selection; they do not acquire the
+the live Service override with the captured listener fallback per selection; they do not acquire the
 HTTP/gRPC request capture contract.
 
 ## Fix Suggestions Not Accepted

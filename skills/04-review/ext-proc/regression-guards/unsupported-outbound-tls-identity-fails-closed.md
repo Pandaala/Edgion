@@ -119,7 +119,7 @@ not a runtime publication acknowledgement: the scenario also waits for new
 per-resource IDs in `plugin_publication_inventory.http_generations`, route
 inventory/table counts, and actual EdgionGatewayConfig store counts. For the
 global policy, deleting/recreating the dedicated config provides an observable
-count transition after `recompute_global_config`; it does not restart processes.
+count transition for the process-selected EGC; it does not restart processes.
 The September 12 fixture included a narrowly scoped `ReferenceGrant` for the
 then-used EdgionGatewayConfig resolver identity. That is historical setup, not
 current source authority: cluster-scoped EdgionGatewayConfig now resolves through
@@ -132,19 +132,15 @@ The fixture's cumulative TCP accept counter increments before TLS handshakes;
 its RPC counter counts calls even over reused connections and without test
 headers. Invalid-generation assertions compare both counters across plugin
 publication (including global changes) and traffic, alongside absent per-case processor observations. A
-successful phase waits for a completed TLS stream. The scenario restores global
-defaults by deleting its own config and polls for raw/runtime removal of its own resources
-on success and failure. Existing static scenarios remain intact.
-
-Scope limits: the global aggregator currently adopts a validation block from a
-unique CA-declaring config, so the fixture explicitly supplies a CA reference.
-This is not evidence about identity-only global aggregation. Each inherited
+successful phase waits for a completed TLS stream. The scenario restores an empty shared owner and removes its temporary resources.
+RES-03 gives the explicit owner full validation semantics, including identity-only
+constraints. The historical fixture supplies a CA reference. Each inherited
 phase publishes a new plugin entry after its global resource arrives; it does
 not establish global-only invalidation of an already compiled plugin. Endpoint
 counters require serial shared-topology execution. The external fixture stays
 in the full tier; fast dynamic sweeps report an explicit skip.
 
-Fresh closure verification on 2026-09-12 ran the full targeted command from the
+Historical closure verification on 2026-09-12 ran the full targeted command from the
 scenario's
 [run contract](../../../../edgion-tests/integration/conf/EdgionPlugins/ExtProc/DynamicTest/README.md).
 The first run exposed the missing ReferenceGrant because the final supported

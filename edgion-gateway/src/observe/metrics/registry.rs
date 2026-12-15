@@ -70,7 +70,7 @@ pub mod names {
     pub const ACME_CHALLENGE_LOOKUP_TOTAL: &str = "edgion_acme_challenge_lookup_total";
     // Stream plugin: GlobalConnectionIpRestriction decision events
     pub const CONN_IP_RESTRICTION_EVENTS_TOTAL: &str = "edgion_conn_ip_restriction_events_total";
-    // Config aggregation: a conflict silently fell back to a default (e.g. conflicting outbound CA defaults -> System)
+    // Configured shared EGC conflicts with the received resource inventory.
     pub const CONFIG_CONFLICT_TOTAL: &str = "edgion_config_conflict_total";
     // Outbound: a caller-injected header was dropped for an invalid name/value (silent no-op)
     pub const OUTBOUND_INJECTED_HEADER_SKIPPED_TOTAL: &str = "edgion_outbound_injected_header_skipped_total";
@@ -894,11 +894,7 @@ pub fn record_conn_ip_restriction_event(result: &'static str) {
     fixed_counter!(names::CONN_IP_RESTRICTION_EVENTS_TOTAL, "result" => result).increment(1);
 }
 
-/// A config-aggregation conflict silently fell back to a default. `field` is a bounded
-/// constant `&'static str` naming which aggregate conflicted (for example,
-/// "outbound_ca" or "outbound_client_identity").
-/// Zero-event sentinel: it stays absent until an operator ships genuinely conflicting
-/// configs, at which point the resolved value is order-independent but non-obvious.
+/// A configured process owner is absent or has an invalid identity.
 pub fn record_config_conflict(field: &'static str) {
     fixed_counter!(names::CONFIG_CONFLICT_TOTAL, "field" => field).increment(1);
 }

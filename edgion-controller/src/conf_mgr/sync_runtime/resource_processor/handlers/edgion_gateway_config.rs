@@ -54,7 +54,6 @@ impl ProcessorHandler<EdgionGatewayConfig> for EdgionGatewayConfigHandler {
             }
         }
         errors.extend(egc.spec.validate_dns_resolver());
-        errors.extend(egc.spec.validate_link_sys());
         errors.extend(egc.spec.validate_request_body());
         errors.extend(egc.spec.validate_retry());
         errors.extend(egc.spec.validate_forwarded_headers());

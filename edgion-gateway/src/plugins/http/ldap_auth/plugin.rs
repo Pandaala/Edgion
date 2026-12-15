@@ -483,6 +483,12 @@ fn build_ldap_rustls_config(
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("LdapAuth TLS: rustls provider error: {e}"))?;
 
+    // The LDAP connector uses ldapHost for both SNI and peer verification.
+    // Reject unsupported overrides after whole-block inheritance is resolved.
+    if resolved.san.as_ref().is_some_and(|policy| policy.hostname.is_some()) {
+        return Err("LdapAuth TLS: validation.hostname is unsupported".into());
+    }
+
     // A non-empty SAN policy overrides verify=false and forces full certificate
     // verification (fail-secure). Skip verification only when verify=false AND
     // no SAN policy is configured.

@@ -219,6 +219,8 @@ impl RouteRules {
 }
 
 pub struct DomainRouteRules {
+    // Keep the delegation graph alive as long as any listener can match it.
+    pub(super) delegation_generation: Option<Arc<DelegationSlotTable<RouteRules>>>,
     /// Declared hostname groups, published with their path rules in this snapshot.
     pub(crate) hosts: RadixHostnameMatcher<RouteRules>,
 
@@ -241,6 +243,7 @@ impl Default for DomainRouteRules {
 impl DomainRouteRules {
     pub fn new() -> Self {
         Self {
+            delegation_generation: None,
             hosts: RadixHostnameMatcher::default(),
             catch_all_routes: None,
             hostname_build_failed: false,
@@ -376,7 +379,7 @@ pub struct GlobalHttpRouteManagers {
     /// HTTPRoute delegation slots. Delegating rule units hold their slot from
     /// compile time; child publications swap subtrees inside it. Touched only
     /// under `rebuild_lock`.
-    pub(crate) delegation_slots: DelegationSlotTable<RouteRules>,
+    pub(crate) delegation_slots: ArcSwap<DelegationSlotTable<RouteRules>>,
 
     /// Gateway-side child index (child -> accepted keys + compiled units, and
     /// key -> children). Touched only under `rebuild_lock`.
@@ -395,7 +398,7 @@ impl GlobalHttpRouteManagers {
             route_cache: DashMap::new(),
             by_listener: DashMap::new(),
             rebuild_lock: parking_lot::Mutex::new(()),
-            delegation_slots: DelegationSlotTable::new(),
+            delegation_slots: ArcSwap::from_pointee(DelegationSlotTable::new()),
             delegation_index: parking_lot::Mutex::new(HttpDelegationIndex::default()),
         }
     }
@@ -436,6 +439,43 @@ impl GlobalHttpRouteManagers {
             .or_insert_with(|| Arc::new(HttpPortRouteManager::new()))
             .value()
             .clone()
+    }
+
+    /// Inline ExternalAuth filters capture TLS while compiling route units.
+    /// Serialize with route publication and rebuild delegated children too.
+    /// Caller holds the rebuild lock through the combined policy/table commit.
+    pub(crate) fn refresh_external_auth_tls_locked(
+        &self,
+    ) -> Option<Vec<edgion_resources::resources::route_delegation::DelegationKey>> {
+        use edgion_resources::resources::refs::route_auth_fields::HttpRouteAuthRefs;
+        if !self.route_cache.iter().any(|entry| {
+            HttpRouteAuthRefs::from_route(entry.value()).is_ok_and(|fields| {
+                fields.authored_slots().into_iter().any(|slot| {
+                    fields
+                        .effective_at(slot.rule(), slot.backend(), slot.filter())
+                        .is_ok_and(|field| {
+                            field
+                                .outbound_tls_selection()
+                                .is_ok_and(|selection| selection.inherits_defaults())
+                        })
+                })
+            })
+        }) {
+            return None;
+        }
+        // Existing parents must not see new child auth before their policy changes.
+        self.delegation_slots.store(Arc::new(DelegationSlotTable::new()));
+        let current: HashMap<_, _> = self
+            .route_cache
+            .iter()
+            .map(|entry| (entry.key().clone(), Arc::clone(entry.value())))
+            .collect();
+        self.rebuild_all_listener_managers_locked(&HashMap::new());
+        Some(self.rebuild_all_delegation_locked(
+            current.values(),
+            &current,
+            crate::routes::http::delegation_build::process_gateway_identities,
+        ))
     }
 
     /// Rebuild all per-listener managers from the current route cache.
@@ -488,12 +528,13 @@ impl GlobalHttpRouteManagers {
 
         for (key, routes) in &listener_buckets {
             let manager = self.get_or_create_listener_manager(key);
-            let table = crate::routes::http::conf_handler_impl::build_domain_route_rules_for_relist(
+            let mut table = crate::routes::http::conf_handler_impl::build_domain_route_rules_for_relist(
                 routes,
                 &manager.load_route_table(),
-                &self.delegation_slots,
+                &self.delegation_slots.load(),
                 reusable,
             );
+            table.delegation_generation = Some(self.delegation_slots.load_full());
             manager.store_route_table(table);
             rebuilt_listeners += 1;
         }
@@ -595,7 +636,8 @@ impl GlobalHttpRouteManagers {
         for (key, routes) in &listener_buckets {
             let manager = self.get_or_create_listener_manager(key);
             let previous = manager.load_route_table();
-            let table = patch_domain_route_rules(routes, &previous, changes, &self.delegation_slots);
+            let mut table = patch_domain_route_rules(routes, &previous, changes, &self.delegation_slots.load());
+            table.delegation_generation = Some(self.delegation_slots.load_full());
             manager.store_route_table(table);
             if routes.is_empty() && !active_listeners.contains(key) && self.by_listener.remove(key).is_some() {
                 removed_stale += 1;

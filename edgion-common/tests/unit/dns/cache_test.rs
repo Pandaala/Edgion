@@ -78,6 +78,23 @@ fn policy() -> DnsCachePolicy {
 const NATIVE: DnsQueryPolicy = DnsQueryPolicy::Native;
 
 #[tokio::test]
+async fn identical_queries_with_distinct_fallback_ttls_keep_independent_deadlines() {
+    let h = Harness::new();
+    let long = DnsCachePolicy::new(Duration::from_secs(90));
+    let spec = ResolverSpec::System;
+    for (ttl, ip) in [(&long, A), (&policy(), B)] {
+        assert_eq!(
+            h.lookup(&spec, "same.test", NATIVE, ttl, answer(ip, None))
+                .await
+                .unwrap(),
+            ips(ip)
+        );
+    }
+    assert_eq!(h.calls(), 2);
+    assert_eq!(h.cache.stats().entries, 2);
+}
+
+#[tokio::test]
 async fn fresh_answer_is_served_without_resolving_again() {
     let h = Harness::new();
     let spec = ResolverSpec::System;

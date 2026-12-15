@@ -34,6 +34,11 @@ callouts, and ext_proc.
 
 **2. The original hostname remains the TLS identity**
 
+RES-03 requires LDAPS and StartTLS to reject an effective `validation.hostname`
+before dialing, including a hostname inherited from the shared EGC without CA
+references. A local validation block replaces inherited validation. The LDAP
+constructor test covers both transports, local overrides and plaintext LDAP.
+
 The `edgion-ldap` `BindSession` runs over a stream the plugin has already
 dialed through `EgressResolver`; it never resolves or connects by itself. The
 plugin performs the LDAPS and StartTLS handshakes with `tokio-rustls` using a

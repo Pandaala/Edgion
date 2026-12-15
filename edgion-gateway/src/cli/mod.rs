@@ -419,6 +419,13 @@ impl EdgionGatewayCli {
     /// still alive (see `run`).
     fn run_after_logging(&self, runtime: tokio::runtime::Runtime, config: EdgionGatewayConfig) -> Result<()> {
         let list_timeout = config.gateway.list_timeout()?;
+        config.gateway.validate_process_defaults()?;
+        if let Some(owner) = &config.gateway.shared_defaults_egc {
+            crate::config::edgion_gateway::init_shared_defaults(owner.clone())?;
+        }
+        crate::link_sys::runtime::store::configure_link_sys_max_instances_per_kind(
+            config.gateway.link_sys_max_instances_per_kind,
+        );
         // Production guard: the `--integration-testing-mode` flag activates
         // production-unsafe subsystems (test-only admin routes, in-memory
         // access-log storage, per-request metric labels, loopback upstreams).

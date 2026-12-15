@@ -284,7 +284,7 @@ fn compressed_events_publish_final_values_without_reclassifying_adds() {
 
 #[test]
 fn compressed_replacement_add_reconciles_backend_traffic_policy_ownership() {
-    use crate::backends::degrade_threshold::{configure_lb_degrade_default, resolve_degrade_threshold};
+    use crate::backends::degrade_threshold::service_degrade_override;
     use crate::backends::health::check::get_hc_config_store;
     use crate::backends::outlier_detection::get_outlier_detection_store;
     use crate::backends::policy::backend_traffic::store::{BackendTrafficPolicyStore, GLOBAL_STORE_TEST_LOCK};
@@ -293,7 +293,6 @@ fn compressed_replacement_add_reconciles_backend_traffic_policy_ownership() {
     use edgion_resources::EdgionBackendTrafficPolicy;
 
     let _guard = GLOBAL_STORE_TEST_LOCK.lock();
-    configure_lb_degrade_default(0);
     let make_policy = |target: &str, algorithm: &str, threshold: u8| {
         serde_json::from_value::<EdgionBackendTrafficPolicy>(serde_json::json!({
             "metadata": {"namespace": "compressed-ebtp", "name": "policy"},
@@ -337,9 +336,9 @@ fn compressed_replacement_add_reconciles_backend_traffic_policy_ownership() {
     assert!(!get_outlier_detection_store()
         .keys()
         .contains(&"compressed-ebtp/a".into()));
-    assert_eq!(resolve_degrade_threshold("compressed-ebtp/a"), 0);
+    assert_eq!(service_degrade_override("compressed-ebtp/a"), None);
     assert_eq!(store.get_lb_policy("compressed-ebtp/b"), Some(ParsedLBPolicy::Ewma));
-    assert_eq!(resolve_degrade_threshold("compressed-ebtp/b"), 60);
+    assert_eq!(service_degrade_override("compressed-ebtp/b"), Some(60));
     assert!(old.get_effective(&target("a")).is_some());
 
     // Add to an already published key must also replace the same-target value.
@@ -355,7 +354,7 @@ fn compressed_replacement_add_reconciles_backend_traffic_policy_ownership() {
         store.get_lb_policy("compressed-ebtp/b"),
         Some(ParsedLBPolicy::LeastConn)
     );
-    assert_eq!(resolve_degrade_threshold("compressed-ebtp/b"), 20);
+    assert_eq!(service_degrade_override("compressed-ebtp/b"), Some(20));
     let current = store.snapshot();
     let raw = current.candidates(&target("b"))[0].clone();
     let effective = current.get_effective(&target("b")).unwrap();
@@ -385,7 +384,7 @@ fn compressed_replacement_add_reconciles_backend_traffic_policy_ownership() {
     )]));
     assert!(full.snapshot().candidates(&target("a")).is_empty());
     assert_eq!(full.get_lb_policy("compressed-ebtp/b"), effective.load_balancer);
-    assert_eq!(resolve_degrade_threshold("compressed-ebtp/b"), 20);
+    assert_eq!(service_degrade_override("compressed-ebtp/b"), Some(20));
     assert!(get_hc_config_store().resolve_policy("compressed-ebtp/b").is_some());
     assert!(get_outlier_detection_store()
         .keys()
@@ -406,6 +405,6 @@ fn compressed_replacement_add_reconciles_backend_traffic_policy_ownership() {
     assert!(!get_outlier_detection_store()
         .keys()
         .contains(&"compressed-ebtp/b".into()));
-    assert_eq!(resolve_degrade_threshold("compressed-ebtp/b"), 0);
+    assert_eq!(service_degrade_override("compressed-ebtp/b"), None);
     cache.write().reset(Vec::new(), 4);
 }

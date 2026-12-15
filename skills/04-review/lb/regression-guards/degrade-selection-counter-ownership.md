@@ -74,7 +74,7 @@ a short degrade interval could also erase all evidence before the next scrape.
   It returns to zero after the final snapshot releases its handle, independently
   of scrape activity and the exporter's remaining historical series.
 - `GLOBAL_STORE_TEST_LOCK.lock()` returns a shared cross-module RAII guard that
-  restores the global degrade default and complete override map before unlocking,
+  restores the complete Service override map before unlocking,
   including on unwind. It does not promise restoration of unrelated global stores.
 
 Authority: `skills/00-design-rules.md` (observability restraint, hot-path cost,

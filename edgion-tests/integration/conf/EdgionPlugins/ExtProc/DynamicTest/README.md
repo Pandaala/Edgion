@@ -11,7 +11,7 @@ Both `failureModeAllow` values run through the same phases:
 2. Local hostname override and nonempty SAN constraints seal generic HTTP 500
    rejection, with no additional TCP accepts or RPCs.
 3. Removing the unsupported local policy restores successful processing.
-4. A dedicated global default with a CA source and unsupported hostname/SAN is
+4. The selected shared default with a CA source and unsupported hostname/SAN is
    published before a new plugin generation with no local validation block.
    These inherited policies also reject without dialing or making RPCs.
 5. A local CA block with an empty SAN list replaces the unsupported global
@@ -25,9 +25,11 @@ then waits for new per-resource runtime generation IDs in the existing debug
 store inventory. Raw ConfigClient arrivals alone precede debounced runtime
 publication and are insufficient readiness evidence. Initial route-table counts
 and scoped route inventory prove the routes are published before traffic.
-Each inherited phase deletes and recreates only its dedicated global config,
+Each inherited phase deletes and recreates the selected integration EGC
+(`integration-shared-defaults`),
 waiting for the runtime config count to drop and rise; the count changes after
-global TLS recomputation. Processor polling checks terminal TLS stream
+global TLS recomputation. Cleanup restores the base fixture. Run this scenario
+serially with other tests that modify this shared EGC. Processor polling checks terminal TLS stream
 observations. Negative counters span global/plugin publication and traffic
 probes, and are never reset or retried away.
 The fixture counts TCP accepts before the TLS handshake and RPCs independently
@@ -39,15 +41,12 @@ Gateway admin view exposes the resolved CA field as redacted before publishing
 each inheriting plugin generation, so a missing CA cannot masquerade as an
 unsupported-identity rejection.
 
-Global aggregation currently adopts validation only from a unique CA-declaring
-configuration. The scenario therefore declares a real CA reference. It does not
-claim coverage of identity-only global aggregation or global-only invalidation
-of already compiled plugins: each inherited phase publishes a new plugin entry.
-Shared-topology scenarios run serially; no other traffic may target the fixture
-during the counter assertions. The scenario deletes only its own two routes,
-two plugins, global config, and ReferenceGrant on success or failure, polling
-for the synced resources' raw and runtime absence and restoration of the
-baseline route/config counts.
+The selected EGC supplies the complete validation block. This scenario
+publishes a new plugin entry for each inherited phase. The publication unit
+test covers changes to shared defaults without a plugin edit.
+Only this scenario may send traffic to the fixture during counter assertions.
+Cleanup removes both routes, both plugins and the ReferenceGrant, restores the
+shared EGC and checks raw resources, runtime state and baseline counts.
 
 Run the existing full ExtProc suite followed by this scenario:
 

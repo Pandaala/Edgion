@@ -497,6 +497,6 @@ async fn invalid_mirror_targets_are_cold_and_never_use_session_or_writer() {
     assert_eq!(key, format!("{TEST_NS}/{TEST_SERVICE}"));
     // The runtime target is immutable even if diagnostic config is changed in this private test.
     plugin.config.backend_ref.name = "decoy".into();
-    assert!(plugin.resolve_target(true).is_ok());
+    assert!(plugin.resolve_target(true, 0).is_ok());
     assert_eq!(plugin.target.as_ref().ok().unwrap().service_key, key);
 }

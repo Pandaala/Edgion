@@ -1,6 +1,5 @@
 //! Stateless Webhook lookup and invocation through the unified LinkSys runtime table.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::link_sys::runtime::store::get_webhook_client;
@@ -8,20 +7,7 @@ use crate::plugins::http::common::outbound::call::{outbound_call, OutboundCallEr
 use crate::plugins::http::common::outbound::client::ManagedOutboundClient;
 use crate::plugins::http::common::outbound::request::OutboundRequestDiagnostics;
 
-/// Global cap for webhook response body size. Initialized to 16KB.
-static WEBHOOK_GLOBAL_MAX: AtomicUsize = AtomicUsize::new(16384);
-
-/// Read the current global max response bytes for webhook calls.
-pub fn get_webhook_global_max() -> usize {
-    WEBHOOK_GLOBAL_MAX.load(Ordering::Relaxed)
-}
-
-/// Set the global max response bytes when EdgionGatewayConfig changes.
-pub fn configure_webhook_global_max(bytes: usize) {
-    WEBHOOK_GLOBAL_MAX.store(bytes, Ordering::Relaxed);
-    tracing::info!(bytes, "Webhook global max response bytes updated");
-}
-
+/// The caller supplies the request snapshot even for a shared client.
 /// Handle for calls already admitted through the current Webhook runtime.
 /// Removing a LinkSys does not forcibly revoke handles held by existing callers.
 pub struct WebhookCallHandle(pub(crate) Arc<ManagedOutboundClient>);
@@ -39,7 +25,7 @@ impl WebhookCallHandle {
             &self.0,
             session,
             path_override.as_deref(),
-            get_webhook_global_max(),
+            session.ctx().egc.webhook_max_response_bytes,
             &[],
             diagnostics,
         )

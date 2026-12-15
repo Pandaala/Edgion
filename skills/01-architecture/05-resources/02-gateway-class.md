@@ -84,7 +84,7 @@ No special handling; passes through directly.
   otherwise `ResolvedRefs=True`. Unresolved references alone never change
   `Accepted`. Intrinsic reference errors are not repeated in ResolvedRefs.
   What the deployment cannot see it cannot ship. The outbound TLS default is
-  aggregated across all EGCs on the Gateway, so a TLS entry here is a reference
+  selected by gateway.shared_defaults_egc in each Gateway process, so a TLS entry here is a reference
   diagnosis, not an exact map of affected Gateways (see the shared status guard).
 - With no parametersRef or a valid reference to an unwatched EGC kind, remove stale ResolvedRefs and do
   not reject solely for the unknown reference. Other validation errors use

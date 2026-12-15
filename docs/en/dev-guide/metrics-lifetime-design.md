@@ -263,7 +263,7 @@ The old cold-slot extraction decision concerned boilerplate, not this lifetime/c
 | edgion_gateway_upstream_authority_rejected_total | Counter | gateway | Fixed | reason (render_empty/invalid_label) |
 | edgion_outbound_success_predicate_fail_total | Counter | gateway | Fixed | none |
 | edgion_outbound_template_fallback_total | Counter | gateway | Fixed | field (timeout_ms) |
-| edgion_config_conflict_total | Counter | gateway | Fixed | field (constant set: outbound_ca, outbound_client_identity) |
+| edgion_config_conflict_total | Counter | gateway | Fixed | field (constant set: shared_defaults_egc) |
 | edgion_outbound_injected_header_skipped_total | Counter | gateway | Fixed | none |
 | edgion_gateway_fips_module_enabled | Gauge | gateway | Fixed | none |
 | edgion_gateway_fips_host_enabled | Gauge | gateway | Fixed | none |

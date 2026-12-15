@@ -401,7 +401,7 @@ spec:
                       pattern: "^([0-9]{1,5}(h|m|s|ms)){1,4}$"
                 loadBalancing:
                   type: object
-                  description: "Gateway-wide load-balancing configuration"
+                  description: "Listener-scoped load-balancing defaults, overridden by explicit Service settings"
                   properties:
                     degradeThreshold:
                       type: integer
@@ -412,23 +412,16 @@ spec:
                       maximum: 100
                 linkSys:
                   type: object
-                  description: "Global LinkSys provider configuration"
+                  description: "Request-scoped LinkSys policy"
                   properties:
                     webhookMaxResponseBytes:
                       type: integer
-                      description: "Global hard cap for webhook response body size in bytes (default 16384)"
+                      description: "Webhook response byte limit for requests using this listener configuration (default 16384). The smaller client limit still applies."
                       format: int64
                       default: 16384
-                    maxInstancesPerKind:
-                      type: integer
-                      description: "Max current registered persistent LinkSys instances per provider kind (default 200). Pending keys are retried after removal or a cap increase; updates and deletes proceed without waiting for old cleanup."
-                      format: int64
-                      default: 200
-                      minimum: 1
-                      maximum: 10000
                 outboundTls:
                   type: object
-                  description: "Cluster-wide default for plugin / LinkSys outbound TLS"
+                  description: "Shared client TLS defaults only when gateway.shared_defaults_egc selects this resource"
                   properties:
                     verify:
                       type: boolean
@@ -513,7 +506,7 @@ spec:
                       required: [name, namespace]
                 dnsResolver:
                   type: object
-                  description: "Data-plane default DNS policy for ExternalName and AI hostname backends"
+                  description: "Listener defaults for AI and routed external hosts. ExternalName uses only gateway.shared_defaults_egc"
                   x-kubernetes-validations:
                     - rule: "!has(self.minRefreshSeconds) || !has(self.maxRefreshSeconds) || self.minRefreshSeconds <= self.maxRefreshSeconds"
                       message: "minRefreshSeconds must not exceed maxRefreshSeconds"
@@ -544,7 +537,7 @@ spec:
                     endpointTable:
                       type: boolean
                       default: true
-                      description: "Default for ExternalName Services without edgion.io/dns-resolution-mode: true resolves through the Gateway-local endpoint table (gateway mode); false uses the OS resolver per request/connection (system mode). Like every dnsResolver field it is process-wide: a Gateway uses the dnsResolver block of the smallest-named EGC that defines one"
+                      description: "Default for ExternalName Services without edgion.io/dns-resolution-mode: true resolves through the Gateway-local endpoint table (gateway mode); false uses the OS resolver per request/connection (system mode). Only gateway.shared_defaults_egc supplies this process-wide switch"
                     ttlFactor:
                       type: number
                       default: 0.5

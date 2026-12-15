@@ -21,22 +21,17 @@ a 1 GB response. It withdraws the flawed reasoning and describes current code at
 
 ## Current source evidence
 
-Both `resolve_webhook_key` and `WebhookCallHandle::call` use the shared
-`outbound_call` with `get_webhook_global_max()`. The global atomic starts at
-16,384 bytes but is configurable, not a fixed 16 KiB hard ceiling. Gateway config
-recomputation selects the minimum configured webhook response cap, falling back
-to the schema default when none is present.
-
-`outbound_call` computes the effective maximum as the minimum of that supplied
-global value and the prepared client's max_response_bytes. A response selected
+RES-03 routes both `resolve_webhook_key` and `WebhookCallHandle::call` through
+the shared `outbound_call` with the request's pinned
+`session.ctx().egc.webhook_max_response_bytes` (default 16384).
+It computes the minimum of that limit and the prepared client's max_response_bytes. A response selected
 for a status retry can be dropped without body collection. For a response whose
 body must be read, the implementation:
 
 1. Rejects an advertised Content-Length exceeding the effective maximum.
 2. Passes the byte stream to `stream_body_chunks_capped`.
 3. Treats the collector's overflow flag as `OutboundCallError::ResponseTooLarge`,
-   recording the existing passive-health failure rather than returning a
-   successful truncated response. A stream read error remains a call failure.
+   without recording a passive-health failure or accepting a response prefix. A stream read error remains a call failure.
 
 The streaming collector copies at most the remaining allowance from each chunk
 and stops polling on the first overflowing chunk. At an exact boundary it must
@@ -59,7 +54,7 @@ webhook-local buffering implementation.
 
 ## Verification and sources
 
-Fresh verification passed the four network-free collector tests for empty/zero/
+Historical verification passed the four network-free collector tests for empty/zero/
 exact EOF, first-overflow polling termination, read errors and cancellation drop.
 Those tests establish collector behavior; they do not measure heap/RSS, exercise
 live transport, or prove the historical claim. The outbound overflow-to-error
@@ -67,7 +62,7 @@ mapping above was inspected in current source.
 
 - `edgion-gateway/src/link_sys/providers/webhook/resolver.rs`
 - `edgion-gateway/src/link_sys/providers/webhook/manager.rs`
-- `edgion-gateway/src/config/edgion_gateway/conf_handler_impl.rs`: recompute_global_config
+- `edgion-gateway/src/config/edgion_gateway/conf_handler_impl.rs`: ResolvedGatewayConfig::resolve_with_previous
 - `edgion-gateway/src/plugins/http/common/outbound/call.rs`
 - `edgion-gateway/src/util/http_body.rs`
 - `edgion-gateway/tests/unit/util/http_body_test.rs`

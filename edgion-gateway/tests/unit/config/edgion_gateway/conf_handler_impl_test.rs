@@ -4,17 +4,19 @@ use super::*;
 fn family_only_dns_default_pins_family_with_its_owner_snapshot() {
     let _g = TEST_MUTEX.lock();
     clear_store();
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler {
+        shared_owner: Some("family-only"),
+    };
     let mut owner = make_config("family-only");
     owner.spec.dns_resolver = Some(serde_json::from_value(serde_json::json!({"lookupFamily":"ipv6Only"})).unwrap());
     handler.full_set(&HashMap::from([("family-only".to_owned(), Arc::new(owner.clone()))]));
-    let old = get_egc_dns_resolver_default().unwrap();
+    let old = shared_external_name_dns().unwrap();
     assert!(old.candidate().is_none());
     assert_eq!(old.lookup_family(), DnsLookupFamily::Ipv6Only);
     owner.spec.dns_resolver.as_mut().unwrap().lookup_family = DnsLookupFamily::All;
     handler.full_set(&HashMap::from([("family-only".to_owned(), Arc::new(owner))]));
     assert_eq!(
-        get_egc_dns_resolver_default().unwrap().lookup_family(),
+        shared_external_name_dns().unwrap().lookup_family(),
         DnsLookupFamily::All
     );
     assert_eq!(old.lookup_family(), DnsLookupFamily::Ipv6Only);
@@ -68,7 +70,7 @@ fn make_config_with_l4_timeouts(name: &str, connect: &str, idle: &str) -> Edgion
 
 fn clear_store() {
     let mut bindings = EDGION_GATEWAY_CONFIG_WRITE_LOCK.lock();
-    publish_snapshot(HashMap::new(), HashMap::new(), &mut bindings);
+    publish_snapshot(HashMap::new(), HashMap::new(), &mut bindings, None);
 }
 
 #[test]
@@ -418,7 +420,7 @@ fn http_request_config_updates_joint_pair_and_pins_in_flight_value() {
 #[test]
 fn runtime_egc_hot_reload_pins_security_and_compiled_http_policy() {
     let _guard = TEST_MUTEX.lock();
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler::new();
     let mut initial = make_config("runtime-policy");
     initial.spec = serde_json::from_value(serde_json::json!({
         "retry": {"attempts": 7},
@@ -497,7 +499,7 @@ fn runtime_egc_hot_reload_pins_security_and_compiled_http_policy() {
 fn waf_expensive_checks_follow_runtime_publication_and_request_pins() {
     let _guard = TEST_MUTEX.lock();
     clear_store();
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler::new();
     let bound = bind_gateway_config(Some("waf-policy"));
     assert!(bound.load().waf_expensive_checks);
     let mut disabled = make_config("waf-policy");
@@ -704,7 +706,9 @@ fn l4_timeout_accessor_does_not_retain_an_obsolete_parent_snapshot() {
 fn invalid_dns_refresh_settings_fall_back_to_defaults_but_keep_the_switch() {
     let _g = TEST_MUTEX.lock();
     clear_store();
-    let handler = EdgionGatewayConfigHandler::new();
+    let handler = EdgionGatewayConfigHandler {
+        shared_owner: Some("dns-invalid-refresh"),
+    };
     let mut config = make_config("dns-invalid-refresh");
     config.spec.dns_resolver = Some(DnsResolverConfig {
         endpoint_table: false,
@@ -712,8 +716,8 @@ fn invalid_dns_refresh_settings_fall_back_to_defaults_but_keep_the_switch() {
         max_refresh_seconds: 300,
         ..Default::default()
     });
-    handler.full_set(&HashMap::from([("a".to_string(), Arc::new(config))]));
-    let resolved = get_egc_dns_resolver_default().expect("the DNS owner is still selected");
+    handler.full_set(&HashMap::from([("dns-invalid-refresh".to_string(), Arc::new(config))]));
+    let resolved = shared_external_name_dns().expect("the DNS owner is still selected");
     let policy = resolved.refresh_policy();
     assert!(!policy.endpoint_table, "the endpoint-table switch is kept");
     assert_eq!(
@@ -725,7 +729,7 @@ fn invalid_dns_refresh_settings_fall_back_to_defaults_but_keep_the_switch() {
 }
 
 #[test]
-fn dns_resolver_default_is_precomputed_with_stable_key_winner() {
+fn request_dns_is_precomputed_per_binding_and_pinned_across_updates() {
     let _g = TEST_MUTEX.lock();
     clear_store();
     let handler = EdgionGatewayConfigHandler::new();
@@ -751,7 +755,13 @@ fn dns_resolver_default_is_precomputed_with_stable_key_winner() {
         ("a".to_string(), Arc::new(key_a)),
     ]));
 
-    let in_flight = get_egc_dns_resolver_default().expect("lowest store key must win");
+    let a = bind_gateway_config(Some("a"));
+    let b = bind_gateway_config(Some("b"));
+    let request = crate::EdgionHttpContext::with_gateway_config(b.load());
+    let (resolver, _, policy) = crate::backends::compute_routed_external_resolver(&request).unwrap();
+    assert!(matches!(resolver, edgion_common::dns::ResolverSpec::StandardDns(_)));
+    assert_eq!(policy.fallback_ttl(), Duration::from_secs(20));
+    let in_flight = a.load().dns_resolver.clone().unwrap();
     assert_eq!(
         in_flight.candidate().cloned(),
         Some(ResolverCandidate::Servers(edgion_common::dns::StandardDnsServers::new(
@@ -766,7 +776,8 @@ fn dns_resolver_default_is_precomputed_with_stable_key_winner() {
         HashMap::from([("a".to_string(), Arc::new(without_dns))]),
         HashSet::new(),
     );
-    let next = get_egc_dns_resolver_default().expect("remaining resolver must become the winner");
+    assert!(a.load().dns_resolver.is_none());
+    let next = b.load().dns_resolver.clone().unwrap();
     assert_eq!(
         next.candidate().cloned(),
         Some(ResolverCandidate::Servers(edgion_common::dns::StandardDnsServers::new(
@@ -795,7 +806,7 @@ fn dns_resolver_default_is_precomputed_with_stable_key_winner() {
         HashMap::from([("b".to_string(), Arc::new(default_system))]),
         HashSet::new(),
     );
-    let system = get_egc_dns_resolver_default().expect("configured system resolver remains represented");
+    let system = b.load().dns_resolver.clone().unwrap();
     assert_eq!(system.candidate(), None);
     assert_eq!(
         system.cache_policy().fallback_ttl(),
@@ -803,7 +814,14 @@ fn dns_resolver_default_is_precomputed_with_stable_key_winner() {
     );
 
     handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from(["b".to_string()]));
-    assert!(get_egc_dns_resolver_default().is_none());
+    assert!(b.load().dns_resolver.is_none());
+    assert_eq!(
+        crate::backends::compute_routed_external_resolver(&request)
+            .unwrap()
+            .2
+            .fallback_ttl(),
+        Duration::from_secs(20)
+    );
 }
 
 #[test]
@@ -843,12 +861,11 @@ fn concurrent_partial_updates_preserve_every_key() {
 
 #[test]
 fn test_link_sys_config_webhook_max() {
-    use edgion_resources::resources::edgion_gateway_config::{EdgionGatewayConfigSpec, LinkSysGlobalConfig};
+    use edgion_resources::resources::edgion_gateway_config::{EdgionGatewayConfigSpec, LinkSysRequestConfig};
     let spec = EdgionGatewayConfigSpec {
         current_status: None,
-        link_sys: Some(LinkSysGlobalConfig {
+        link_sys: Some(LinkSysRequestConfig {
             webhook_max_response_bytes: 65536,
-            ..Default::default()
         }),
         ..Default::default()
     };
@@ -872,44 +889,44 @@ fn test_list_and_count() {
 }
 
 fn make_config_with_link_sys(name: &str, max_bytes: usize) -> EdgionGatewayConfig {
-    use edgion_resources::resources::edgion_gateway_config::LinkSysGlobalConfig;
+    use edgion_resources::resources::edgion_gateway_config::LinkSysRequestConfig;
     let mut config = make_config(name);
-    config.spec.link_sys = Some(LinkSysGlobalConfig {
+    config.spec.link_sys = Some(LinkSysRequestConfig {
         webhook_max_response_bytes: max_bytes,
-        ..Default::default()
     });
     config
 }
 
 #[test]
 fn full_set_propagates_link_sys_config() {
-    use crate::link_sys::providers::webhook::manager::{configure_webhook_global_max, get_webhook_global_max};
     let _g = TEST_MUTEX.lock();
     clear_store();
 
-    // Reset the global to a known sentinel before the test
-    configure_webhook_global_max(16384);
-    assert_eq!(get_webhook_global_max(), 16384);
+    assert_eq!(
+        bind_gateway_config(Some("test-config"))
+            .load()
+            .webhook_max_response_bytes,
+        16384
+    );
 
-    // Construct a config with a non-default linkSys.webhookMaxResponseBytes
     let config = make_config_with_link_sys("test-config", 123_456);
 
     let mut data = HashMap::new();
-    data.insert("default/test-config".to_string(), Arc::new(config));
+    data.insert("test-config".to_string(), Arc::new(config));
 
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler::new();
     handler.full_set(&data);
 
-    // Global should now reflect the input
-    assert_eq!(get_webhook_global_max(), 123_456);
-
-    // Reset to default for other tests
-    configure_webhook_global_max(16384);
+    assert_eq!(
+        bind_gateway_config(Some("test-config"))
+            .load()
+            .webhook_max_response_bytes,
+        123_456
+    );
 }
 
 #[test]
 fn test_load_balancing_degrade_threshold_applied() {
-    use crate::backends::degrade_threshold::get_lb_degrade_default;
     use edgion_resources::resources::edgion_gateway_config::LoadBalancingConfig;
 
     let _g = TEST_MUTEX.lock();
@@ -923,186 +940,105 @@ fn test_load_balancing_degrade_threshold_applied() {
     data.insert("gw-pt".to_string(), Arc::new(cfg));
     handler.full_set(&data);
 
-    assert_eq!(get_lb_degrade_default(), 50);
-    crate::backends::degrade_threshold::configure_lb_degrade_default(0);
+    assert_eq!(bind_gateway_config(Some("gw-pt")).load().degrade_threshold, 50);
 }
 
 #[test]
-fn full_set_link_sys_aggregates_min_deterministically() {
-    use crate::link_sys::providers::webhook::manager::{configure_webhook_global_max, get_webhook_global_max};
+fn full_set_webhook_limits_are_isolated() {
     let _g = TEST_MUTEX.lock();
     clear_store();
-    configure_webhook_global_max(16384);
 
-    // Two cluster-scoped configs with different caps; the strictest (min) wins
-    // regardless of HashMap iteration order.
     let mut data = HashMap::new();
     data.insert("a".to_string(), Arc::new(make_config_with_link_sys("a", 65536)));
     data.insert("b".to_string(), Arc::new(make_config_with_link_sys("b", 16384)));
 
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler::new();
     handler.full_set(&data);
-    assert_eq!(get_webhook_global_max(), 16384, "min cap must win over hash order");
-
-    configure_webhook_global_max(16384);
+    assert_eq!(bind_gateway_config(Some("a")).load().webhook_max_response_bytes, 65536);
 }
 
 #[test]
 fn remove_last_link_sys_config_resets_to_default() {
-    use crate::link_sys::providers::webhook::manager::{configure_webhook_global_max, get_webhook_global_max};
     let _g = TEST_MUTEX.lock();
     clear_store();
-    configure_webhook_global_max(16384);
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler::new();
 
-    // Add a single config lifting the cap to 64 KB.
     let mut add = HashMap::new();
     add.insert("cfg".to_string(), Arc::new(make_config_with_link_sys("cfg", 65536)));
     handler.partial_update(add, HashMap::new(), std::collections::HashSet::new());
-    assert_eq!(get_webhook_global_max(), 65536);
-
-    // Removing the only config carrying link_sys must restore the default,
-    // not leave the relaxed cap lingering.
-    let mut remove = std::collections::HashSet::new();
-    remove.insert("cfg".to_string());
-    handler.partial_update(HashMap::new(), HashMap::new(), remove);
-    assert_eq!(get_webhook_global_max(), 16384, "delete must reset cap to default");
-}
-
-fn make_config_with_link_sys_instances(name: &str, max_instances: usize) -> EdgionGatewayConfig {
-    use edgion_resources::resources::edgion_gateway_config::LinkSysGlobalConfig;
-    let mut config = make_config(name);
-    config.spec.link_sys = Some(LinkSysGlobalConfig {
-        max_instances_per_kind: max_instances,
-        ..Default::default()
-    });
-    config
-}
-
-#[test]
-fn full_set_link_sys_instance_cap_aggregates_min_deterministically() {
-    use crate::link_sys::runtime::store::{
-        configure_link_sys_max_instances_per_kind, get_link_sys_max_instances_per_kind, LINK_SYS_CAP_TEST_LOCK,
-    };
-    let _g = TEST_MUTEX.lock();
-    let _cap = LINK_SYS_CAP_TEST_LOCK.lock();
-    clear_store();
-    configure_link_sys_max_instances_per_kind(200);
-
-    let mut data = HashMap::new();
-    data.insert("a".to_string(), Arc::new(make_config_with_link_sys_instances("a", 500)));
-    data.insert("b".to_string(), Arc::new(make_config_with_link_sys_instances("b", 50)));
-
-    let handler = EdgionGatewayConfigHandler;
-    handler.full_set(&data);
     assert_eq!(
-        get_link_sys_max_instances_per_kind(),
-        50,
-        "min instance cap must win over hash order"
+        bind_gateway_config(Some("cfg")).load().webhook_max_response_bytes,
+        65536
     );
-
-    configure_link_sys_max_instances_per_kind(200);
-}
-
-#[test]
-fn remove_last_link_sys_config_resets_instance_cap_to_default() {
-    use crate::link_sys::runtime::store::{
-        configure_link_sys_max_instances_per_kind, get_link_sys_max_instances_per_kind, LINK_SYS_CAP_TEST_LOCK,
-    };
-    let _g = TEST_MUTEX.lock();
-    let _cap = LINK_SYS_CAP_TEST_LOCK.lock();
-    clear_store();
-    configure_link_sys_max_instances_per_kind(200);
-    let handler = EdgionGatewayConfigHandler;
-
-    let mut add = HashMap::new();
-    add.insert(
-        "cfg".to_string(),
-        Arc::new(make_config_with_link_sys_instances("cfg", 50)),
-    );
-    handler.partial_update(add, HashMap::new(), std::collections::HashSet::new());
-    assert_eq!(get_link_sys_max_instances_per_kind(), 50);
 
     let mut remove = std::collections::HashSet::new();
     remove.insert("cfg".to_string());
     handler.partial_update(HashMap::new(), HashMap::new(), remove);
     assert_eq!(
-        get_link_sys_max_instances_per_kind(),
-        200,
-        "delete must reset instance cap to default"
+        bind_gateway_config(Some("cfg")).load().webhook_max_response_bytes,
+        16384,
+        "delete must reset cap to default"
     );
 }
 
 #[test]
-fn load_balancing_degrade_threshold_aggregates_max_and_resets() {
-    use crate::backends::degrade_threshold::{configure_lb_degrade_default, get_lb_degrade_default};
+fn egc_publication_does_not_change_process_admission() {
+    use crate::link_sys::runtime::store::{get_link_sys_max_instances_per_kind, LINK_SYS_CAP_TEST_LOCK};
+    let _g = TEST_MUTEX.lock();
+    let _cap = LINK_SYS_CAP_TEST_LOCK.lock();
+    let before = get_link_sys_max_instances_per_kind();
+    let handler = EdgionGatewayConfigHandler::new();
+    handler.full_set(&HashMap::from([(
+        "a".into(),
+        Arc::new(make_config_with_link_sys("a", 1)),
+    )]));
+    assert_eq!(get_link_sys_max_instances_per_kind(), before);
+    handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from(["a".into()]));
+    assert_eq!(get_link_sys_max_instances_per_kind(), before);
+}
+
+#[test]
+fn load_balancing_degrade_threshold_is_bound_and_pinned_across_updates() {
     use edgion_resources::resources::edgion_gateway_config::LoadBalancingConfig;
     let _g = TEST_MUTEX.lock();
     clear_store();
-    configure_lb_degrade_default(0);
-    let handler = EdgionGatewayConfigHandler;
-
-    let mut lo = make_config("lo");
-    lo.spec.load_balancing = Some(LoadBalancingConfig { degrade_threshold: 30 });
-    let mut hi = make_config("hi");
-    hi.spec.load_balancing = Some(LoadBalancingConfig { degrade_threshold: 70 });
-
-    let mut data = HashMap::new();
-    data.insert("lo".to_string(), Arc::new(lo));
-    data.insert("hi".to_string(), Arc::new(hi));
-    handler.full_set(&data);
-    assert_eq!(get_lb_degrade_default(), 70, "max threshold must win over hash order");
-
-    // Drop back to a single config; threshold follows the survivor.
-    let mut only_lo = make_config("lo");
-    only_lo.spec.load_balancing = Some(LoadBalancingConfig { degrade_threshold: 30 });
-    let mut data2 = HashMap::new();
-    data2.insert("lo".to_string(), Arc::new(only_lo));
-    handler.full_set(&data2);
-    assert_eq!(get_lb_degrade_default(), 30);
-
-    // Empty store resets to the disabled default.
+    let handler = EdgionGatewayConfigHandler::new();
+    let config = |name, degrade_threshold| {
+        let mut cfg = make_config(name);
+        cfg.spec.load_balancing = Some(LoadBalancingConfig { degrade_threshold });
+        (String::from(name), Arc::new(cfg))
+    };
+    handler.full_set(&HashMap::from([
+        config("lo", 30),
+        config("hi", 70),
+        config("orphan", 100),
+    ]));
+    let lo = bind_gateway_config(Some("lo"));
+    let hi = bind_gateway_config(Some("hi"));
+    let pinned = lo.load();
+    assert_eq!(pinned.degrade_threshold, 30);
+    assert_eq!(hi.load().degrade_threshold, 70);
+    handler.partial_update(HashMap::new(), HashMap::from([config("lo", 10)]), HashSet::new());
+    assert_eq!(lo.load().degrade_threshold, 10);
+    assert_eq!(pinned.degrade_threshold, 30);
+    assert_eq!(hi.load().degrade_threshold, 70);
+    handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from([String::from("lo")]));
+    assert_eq!(lo.load().degrade_threshold, 0);
+    assert_eq!(hi.load().degrade_threshold, 70);
     handler.full_set(&HashMap::new());
-    assert_eq!(
-        get_lb_degrade_default(),
-        0,
-        "no load_balancing config must reset to disabled"
-    );
-
-    configure_lb_degrade_default(0);
+    assert_eq!(hi.load().degrade_threshold, 0);
 }
 
 #[test]
-fn load_balancing_out_of_range_threshold_does_not_poison_max() {
-    use crate::backends::degrade_threshold::{configure_lb_degrade_default, get_lb_degrade_default};
+fn load_balancing_out_of_range_threshold_disables_degrade() {
     use edgion_resources::resources::edgion_gateway_config::LoadBalancingConfig;
-    let _g = TEST_MUTEX.lock();
-    clear_store();
-    configure_lb_degrade_default(0);
-    let handler = EdgionGatewayConfigHandler;
-
-    // One config is out of range (>100); it must be ignored rather than win the
-    // max and clamp the whole gateway to 0 (disabled).
-    let mut good = make_config("good");
-    good.spec.load_balancing = Some(LoadBalancingConfig { degrade_threshold: 70 });
     let mut bad = make_config("bad");
     bad.spec.load_balancing = Some(LoadBalancingConfig { degrade_threshold: 150 });
-
-    let mut data = HashMap::new();
-    data.insert("good".to_string(), Arc::new(good));
-    data.insert("bad".to_string(), Arc::new(bad));
-    handler.full_set(&data);
-    assert_eq!(
-        get_lb_degrade_default(),
-        70,
-        "out-of-range threshold must not poison the max"
-    );
-
-    configure_lb_degrade_default(0);
+    assert_eq!(ResolvedGatewayConfig::resolve(&bad).degrade_threshold, 0);
 }
 
 #[test]
-fn outbound_tls_safest_wins_and_resets() {
+fn outbound_tls_only_explicit_owner_can_override_verify() {
     use edgion_common::link_sys_core::outbound_tls::{outbound_global_default, set_outbound_global_default};
     use edgion_resources::resources::common::OutboundTlsConfig;
     let _g = TEST_MUTEX.lock();
@@ -1112,7 +1048,9 @@ fn outbound_tls_safest_wins_and_resets() {
         OutboundTlsConfig::default(),
     ));
 
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler {
+        shared_owner: Some("a"),
+    };
 
     // One config with verify=false, one with no outbound_tls (verify defaults true)
     let mut cfg_a = make_config("a");
@@ -1126,30 +1064,11 @@ fn outbound_tls_safest_wins_and_resets() {
     data.insert("a".to_string(), Arc::new(cfg_a));
     data.insert("b".to_string(), Arc::new(cfg_b));
     handler.full_set(&data);
-    // safest-wins: one block is absent (defaults true) → aggregate is true
+    assert!(!outbound_global_default().verify());
+    EdgionGatewayConfigHandler::new().full_set(&data);
     assert!(
         outbound_global_default().verify(),
-        "one absent block must keep verify=true (safest-wins)"
-    );
-
-    // Both verify=false → aggregate is false
-    let mut cfg_c = make_config("c");
-    cfg_c.spec.outbound_tls = Some(OutboundTlsConfig {
-        verify: false,
-        ..OutboundTlsConfig::default()
-    });
-    let mut cfg_d = make_config("d");
-    cfg_d.spec.outbound_tls = Some(OutboundTlsConfig {
-        verify: false,
-        ..OutboundTlsConfig::default()
-    });
-    let mut data2 = HashMap::new();
-    data2.insert("c".to_string(), Arc::new(cfg_c));
-    data2.insert("d".to_string(), Arc::new(cfg_d));
-    handler.full_set(&data2);
-    assert!(
-        !outbound_global_default().verify(),
-        "both verify=false must aggregate to false"
+        "no explicit owner means built-in defaults"
     );
 
     // Reset to default for subsequent tests
@@ -1165,7 +1084,9 @@ fn publication_retains_original_egc_arcs_across_full_partial_and_delete() {
     use edgion_resources::resources::common::OutboundTlsConfig;
     let _g = TEST_MUTEX.lock();
     clear_store();
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler {
+        shared_owner: Some("actual"),
+    };
     let mut first = make_config("actual");
     first.metadata.uid = Some("first-owner".into());
     first.spec.outbound_tls = Some(OutboundTlsConfig {
@@ -1201,6 +1122,7 @@ fn publication_retains_original_egc_arcs_across_full_partial_and_delete() {
     handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from(["actual".into()]));
     assert!(outbound_global_default().verify());
     assert!(EDGION_GATEWAY_CONFIG_STORE.load().configs.is_empty());
+    EdgionGatewayConfigHandler::new().full_set(&HashMap::new());
 }
 
 #[test]
@@ -1245,7 +1167,9 @@ fn outbound_tls_adopts_mtls_only_global_default() {
         ..Default::default()
     });
 
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler {
+        shared_owner: Some("mtls-only"),
+    };
     handler.full_set(&HashMap::from([("mtls-only".to_string(), Arc::new(config))]));
     let global = outbound_global_default();
     set_outbound_global_default(edgion_common::link_sys_core::outbound_tls::test_util::snapshot(
@@ -1257,7 +1181,7 @@ fn outbound_tls_adopts_mtls_only_global_default() {
 }
 
 #[test]
-fn outbound_tls_conflicting_global_mtls_defaults_fail_closed() {
+fn outbound_tls_uses_only_named_identity_and_rejects_missing_material() {
     use edgion_common::link_sys_core::outbound_tls::{outbound_global_default, set_outbound_global_default};
     use edgion_resources::resources::common::{OutboundTlsConfig, SecretObjectReference};
 
@@ -1288,7 +1212,9 @@ fn outbound_tls_conflicting_global_mtls_defaults_fail_closed() {
         ..Default::default()
     });
 
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler {
+        shared_owner: Some("second"),
+    };
     handler.full_set(&HashMap::from([
         ("first".to_string(), Arc::new(first)),
         ("second".to_string(), Arc::new(second)),
@@ -1299,34 +1225,37 @@ fn outbound_tls_conflicting_global_mtls_defaults_fail_closed() {
     ));
     clear_store();
     assert!(global.client_reference().is_some());
+    assert!(!global.client_conflict());
+    assert_eq!(global.client_reference().unwrap().name, "client-b");
     assert!(global.client_material().is_none());
 }
 
 #[test]
 fn partial_update_propagates_link_sys_config_on_add_and_update() {
-    use crate::link_sys::providers::webhook::manager::{configure_webhook_global_max, get_webhook_global_max};
     let _g = TEST_MUTEX.lock();
     clear_store();
 
-    configure_webhook_global_max(16384);
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler::new();
 
-    // ADD path
     let cfg_a = make_config_with_link_sys("cfg-a", 33_333);
     let mut add = HashMap::new();
-    add.insert("default/cfg-a".to_string(), Arc::new(cfg_a));
+    add.insert("cfg-a".to_string(), Arc::new(cfg_a));
     handler.partial_update(add, HashMap::new(), std::collections::HashSet::new());
-    assert_eq!(get_webhook_global_max(), 33_333);
+    assert_eq!(
+        bind_gateway_config(Some("cfg-a")).load().webhook_max_response_bytes,
+        33_333
+    );
 
-    // UPDATE path
     let cfg_b = make_config_with_link_sys("cfg-a", 44_444);
     let mut upd = HashMap::new();
-    upd.insert("default/cfg-a".to_string(), Arc::new(cfg_b));
+    upd.insert("cfg-a".to_string(), Arc::new(cfg_b));
+    let old = bind_gateway_config(Some("cfg-a")).load();
     handler.partial_update(HashMap::new(), upd, std::collections::HashSet::new());
-    assert_eq!(get_webhook_global_max(), 44_444);
-
-    // Reset
-    configure_webhook_global_max(16384);
+    assert_eq!(
+        bind_gateway_config(Some("cfg-a")).load().webhook_max_response_bytes,
+        44_444
+    );
+    assert_eq!(old.webhook_max_response_bytes, 33_333);
 }
 
 // ------------------------------------------------------------------
@@ -1347,7 +1276,9 @@ fn aggregate_adopts_single_validation_block() {
         OutboundTlsConfig::default(),
     ));
 
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler {
+        shared_owner: Some("egc-validation"),
+    };
 
     let mut data_map = std::collections::BTreeMap::new();
     data_map.insert(
@@ -1411,7 +1342,7 @@ fn aggregate_adopts_single_validation_block() {
 // ------------------------------------------------------------------
 
 #[test]
-fn outbound_tls_delete_path_restores_verify_default() {
+fn outbound_tls_owner_deletion_denies_inheritance_until_recovery() {
     use edgion_common::link_sys_core::outbound_tls::{outbound_global_default, set_outbound_global_default};
     use edgion_resources::resources::common::OutboundTlsConfig;
     let _g = TEST_MUTEX.lock();
@@ -1420,33 +1351,66 @@ fn outbound_tls_delete_path_restores_verify_default() {
         OutboundTlsConfig::default(),
     ));
 
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler {
+        shared_owner: Some("a"),
+    };
 
-    // full_set: one EGC verify=false, one absent (defaults true) → safest-wins → true
     let mut cfg_a = make_config("a");
     cfg_a.spec.outbound_tls = Some(OutboundTlsConfig {
         verify: false,
         ..OutboundTlsConfig::default()
     });
-    let cfg_b = make_config("b"); // outbound_tls: None → verify defaults true
+    cfg_a.spec.dns_resolver = Some(
+        serde_json::from_value(serde_json::json!({
+            "lookupFamily": "ipv6Only", "fallbackRefreshSeconds": 45
+        }))
+        .unwrap(),
+    );
+    let mut cfg_b = make_config("b");
+    cfg_b.spec.dns_resolver = Some(DnsResolverConfig::default());
     let mut data = HashMap::new();
     data.insert("a".to_string(), Arc::new(cfg_a));
     data.insert("b".to_string(), Arc::new(cfg_b));
     handler.full_set(&data);
-    assert!(
-        outbound_global_default().verify(),
-        "safest-wins: one absent block must keep verify=true"
-    );
-
-    // partial_update removing all entries → default restored
+    assert!(!outbound_global_default().verify());
+    let captured = shared_external_name_dns().unwrap();
+    assert_eq!(captured.lookup_family(), DnsLookupFamily::Ipv6Only);
     let mut remove = std::collections::HashSet::new();
     remove.insert("a".to_string());
-    remove.insert("b".to_string());
     handler.partial_update(HashMap::new(), HashMap::new(), remove);
     assert!(
-        outbound_global_default().verify(),
-        "after removing all configs, verify must reset to default (true)"
+        shared_external_name_dns().is_none(),
+        "unbound DNS defaults must not take over"
     );
+    let resolve = || {
+        edgion_common::link_sys_core::outbound_tls::resolve_outbound_tls_with_snapshot(
+            &edgion_resources::resources::common::OutboundTlsLocal::default(),
+            None,
+            None,
+            true,
+            &outbound_global_default(),
+        )
+    };
+    assert!(resolve().is_err());
+    handler.partial_update(
+        HashMap::new(),
+        HashMap::from([("b".into(), Arc::new(make_config("b")))]),
+        HashSet::new(),
+    );
+    assert!(resolve().is_err());
+    handler.partial_update(
+        HashMap::from([("a".into(), data["a"].clone())]),
+        HashMap::new(),
+        HashSet::new(),
+    );
+    let restored = shared_external_name_dns().unwrap();
+    assert_eq!(restored.lookup_family(), captured.lookup_family());
+    assert_eq!(
+        restored.cache_policy().fallback_ttl(),
+        captured.cache_policy().fallback_ttl()
+    );
+    assert!(resolve().is_ok());
+    clear_store();
 
     set_outbound_global_default(edgion_common::link_sys_core::outbound_tls::test_util::snapshot(
         OutboundTlsConfig::default(),
@@ -1454,7 +1418,7 @@ fn outbound_tls_delete_path_restores_verify_default() {
 }
 
 #[test]
-fn aggregate_conflicts_fallback_to_system() {
+fn unselected_ca_does_not_displace_explicit_owner() {
     use edgion_common::link_sys_core::outbound_tls::{outbound_global_default, set_outbound_global_default};
     use edgion_resources::resources::common::CustomCACertificateRef;
     use edgion_resources::resources::common::{outbound_tls::OutboundTlsValidation, OutboundTlsConfig};
@@ -1464,7 +1428,9 @@ fn aggregate_conflicts_fallback_to_system() {
         OutboundTlsConfig::default(),
     ));
 
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler {
+        shared_owner: Some("ca-b"),
+    };
 
     let mut cfg_a = make_config("ca-a");
     cfg_a.spec.outbound_tls = Some(OutboundTlsConfig {
@@ -1509,11 +1475,8 @@ fn aggregate_conflicts_fallback_to_system() {
     handler.full_set(&data);
 
     let global = outbound_global_default();
-    assert!(
-        global.validation().is_none(),
-        "conflicting validations must fall back to None (System), got: {:?}",
-        global.validation()
-    );
+    assert!(global.validation().is_some());
+    assert!(!global.ca_conflict());
 
     set_outbound_global_default(edgion_common::link_sys_core::outbound_tls::test_util::snapshot(
         OutboundTlsConfig::default(),
@@ -1563,11 +1526,18 @@ fn dns_invalid_winner_does_not_select_inline_or_another_egc() {
         other.spec.dns_resolver = Some(
             serde_json::from_value(serde_json::json!({"servers":["192.0.2.2"],"fallbackRefreshSeconds":30})).unwrap(),
         );
+        if !case.starts_with("owner-") {
+            first.metadata.name = Some("a".into());
+        }
         let snapshot = EdgionGatewayConfigSnapshot::new(
             HashMap::from([("a".into(), Arc::new(first.clone())), ("b".into(), Arc::new(other))]),
-            HashMap::new(),
+            HashMap::from([("a".into(), Arc::new(ResolvedGatewayConfig::resolve(&first)))]),
+            Some("a"),
         );
-        let selected = snapshot.dns_resolver_default.unwrap();
+        if case.starts_with("owner-") {
+            assert!(snapshot.dns_resolver_default.is_none());
+        }
+        let selected = snapshot.runtime_configs["a"].dns_resolver.as_ref().unwrap();
         assert!(selected.candidate().is_none(), "{case}");
         assert_eq!(selected.cache_policy().fallback_ttl(), Duration::from_secs(17));
         assert!(matches!(
@@ -1590,7 +1560,7 @@ fn dns_invalid_winner_does_not_select_inline_or_another_egc() {
 fn global_real_ip_valid_invalid_clean_publication_and_live_visibility_recovery() {
     use crate::plugins::runtime::edgion_config_data::EdgionConfigDataStore;
     let _guard = TEST_MUTEX.lock();
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler::new();
     let make = |legacy: bool| {
         let mut config = serde_json::json!({"trustedIpRefs": [{"name": "proxies", "namespace": "ops"}]});
         if legacy {
@@ -1752,7 +1722,7 @@ fn downstream_cipher_retention_follows_live_owner_across_relist_and_recreation()
     use edgion_resources::resources::downstream_tls::DownstreamTlsConfig;
     let _guard = TEST_MUTEX.lock();
     clear_store();
-    let handler = EdgionGatewayConfigHandler;
+    let handler = EdgionGatewayConfigHandler::new();
     let handle = bind_gateway_config(Some("cipher-owner"));
     let config = |uid: &str, ciphers: Option<&[&str]>| {
         let mut config = make_config("cipher-owner");

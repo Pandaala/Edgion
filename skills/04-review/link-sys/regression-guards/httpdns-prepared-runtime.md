@@ -171,7 +171,7 @@ completing already-admitted operations; it adds no async revocation fence.
 ## Gateway DNS candidate boundaries
 
 Service discovery publishes an actual-owner DNS candidate with each changed
-Service projection; GatewayInfo and the global EGC DNS snapshot publish their
+Service projection; GatewayInfo and each resolved EGC publish their
 respective actual-owner candidates at their existing cold boundaries. Precedence
 borrows candidates, without request-side annotation parsing or unselected-layer
 cloning. This is not an allocation-free DNS claim: selected inline servers and
@@ -181,10 +181,10 @@ wrong-provider targets yield System; an existing failed generation retains its
 authored fallback. New provider generations and deletion are visible through
 the same candidate, while already borrowed prepared Arcs may complete normally.
 
-EGC typed object references do not inherit the annotation string grammar. Its
-minimum raw-key winner remains authoritative even if its owner/reference is
-invalid; no later EGC or same-config inline fallback replaces that configured
-reference. Independent inline-only values and TTL remain outside reference checks.
+EGC typed object references do not inherit the annotation string grammar.
+Routed lookups use the listener binding. ExternalName uses the configured
+process owner. An invalid configured reference cannot select another EGC
+or the same object's inline resolver. Independent inline-only values and TTL remain outside reference checks.
 
 ## Backend address-family completeness
 

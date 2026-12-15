@@ -1,0 +1,48 @@
+apiVersion: edgion.io/v1
+kind: LinkSys
+metadata:
+  name: pp-webhook
+  namespace: edgion-test
+spec:
+  type: webhook
+  config:
+    target:
+      kind: Service
+      name: pp-backend
+      namespace: edgion-test
+      port: 30001
+    request:
+      path:
+        template: /webhook/resolve
+      method:
+        template: GET
+    timeoutMs: 2000
+    success:
+      statusCodes: [200]
+    maxResponseBytes: 4096
+---
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: pp-mock
+  namespace: edgion-test
+spec:
+  requestPlugins:
+    - type: WebhookKeyGet
+      config:
+        vars:
+          - name: pp_result
+            webhookRef: edgion-test/pp-webhook
+            extract:
+              source: body
+              path: data.method
+            default: fallback
+    - type: Dsl
+      config:
+        name: webhook-result
+        errorPolicy: deny
+        source: |
+          let result = ctx.get("pp_result")
+          if result == "GET" { return deny(409, "resolved") }
+          if result == "fallback" { return deny(413, "fallback") }
+          return deny(500, "missing result")

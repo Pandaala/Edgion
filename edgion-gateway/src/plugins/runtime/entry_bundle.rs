@@ -202,6 +202,13 @@ impl EntryCache {
         self.slots.insert(slot, outcome);
     }
 
+    pub(crate) fn remove_request(&mut self, index: usize) {
+        self.slots.remove(&EntrySlot {
+            stage: EntryStage::Request,
+            index,
+        });
+    }
+
     pub fn release_unneeded_entries(&mut self, needed: &EntryDemand) {
         self.slots.retain(|slot, _| needed.contains(slot));
     }

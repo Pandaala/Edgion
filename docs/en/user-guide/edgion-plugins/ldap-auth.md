@@ -1,5 +1,10 @@
 # LDAP Auth Plugin
 
+Only the EGC named by `gateway.shared_defaults_egc` supplies inherited outbound TLS settings.
+LDAPS and StartTLS reject an effective `validation.hostname` override before
+connecting. Use `ldapHost` for the server name. A local validation block
+replaces the inherited block in full.
+
 > **🔌 Edgion extension**
 > 
 > LdapAuth is an LDAP directory authentication plugin provided by the `EdgionPlugins` CRD, not part of the standard Gateway API.

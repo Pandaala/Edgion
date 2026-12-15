@@ -9,6 +9,11 @@ knowledge_type: regression-guards
 
 # DNS Answer Cache Identity and Lifecycle (common-02; origin D0001) — FIXED
 
+RES-03 requires the UDP system resolver's slow lookup key to include the
+effective fallback TTL alongside name and family. Otherwise a slow query can
+cause a different flight leader to be dropped after its first poll during
+an owner edit. Check `a_slow_datagram_lookup_is_waited_for_once`.
+
 ## Conclusion and scope
 
 All DNS answer caching goes through one canonical mechanism,
@@ -37,8 +42,8 @@ answers at 256 IPs. The uncached DSL resolver checks the first 256 distinct sock
 (`MAX_ANSWER_ADDRS`), in OS order. The Gateway resolver-selection test starts an isolated
 process with an empty CIDR list and checks the scope ID returned for a numeric scoped IPv6 name.
 
-**Key** = `(ResolverSpec::fingerprint(), queried name, DnsQueryPolicy)`. These inputs describe the
-answer completely: a changed hostname, resolver or family is a different key, so updates need no
+**Key** = `(ResolverSpec::fingerprint(), queried name, DnsQueryPolicy, fallback TTL)`. These inputs describe the
+answer and its freshness policy (RES-03). In particular, a writer's fallback TTL cannot govern another EGC with a different TTL. For example, a changed hostname, resolver or family is a different key, so updates need no
 invalidation and deleted Services own nothing (the key carries no Service identity). HTTPDNS
 fingerprints include the generation's readiness (`httpdns:ready:` / `httpdns:fallback:`), so a
 fallback-only generation never reads a ready generation's answers, and the owning LinkSys

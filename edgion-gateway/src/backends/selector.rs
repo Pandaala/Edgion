@@ -25,17 +25,17 @@ pub struct ResolvedServiceEndpoint {
 /// captured Service override, including absence; L4 and mirrors use live policy.
 #[derive(Clone, Copy)]
 pub enum ServiceDegradePolicy {
-    /// `None` uses the independently updated global default, never a live
-    /// Service override. `Some(0)` explicitly disables degrade mode.
-    CapturedOverride(Option<u8>),
-    Live,
+    /// The request captured both the Service override and the EGC fallback.
+    Captured(u8),
+    /// L4 and mirrors read the current Service override for this selection.
+    Live(u8),
 }
 
 impl ServiceDegradePolicy {
     fn threshold(self, active: &ServiceRuntimeSnapshot) -> u8 {
         match self {
-            Self::CapturedOverride(value) => value.unwrap_or_else(super::degrade_threshold::get_lb_degrade_default),
-            Self::Live => active.degrade_threshold,
+            Self::Captured(threshold) => threshold,
+            Self::Live(egc_threshold) => active.degrade_threshold_override.unwrap_or(egc_threshold),
         }
     }
 }
@@ -359,10 +359,11 @@ pub(crate) fn select_l4_endpoint_from(
     available: Arc<AvailableServiceProjection>,
     active: Arc<ServiceRuntimeSnapshot>,
     section: &ServiceSectionKey,
+    egc_threshold: u8,
 ) -> Result<ResolvedServiceEndpoint, EdgionErrorCode> {
     CapturedServiceSelection::from_projection(available, active, section)?.select(
         &None,
-        ServiceDegradePolicy::Live,
+        ServiceDegradePolicy::Live(egc_threshold),
         None,
         "",
         None,
