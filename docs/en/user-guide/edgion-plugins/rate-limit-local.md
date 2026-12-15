@@ -129,6 +129,10 @@ If several local limiters run on the same HTTP request, the limiter that rejects
 
 For counted requests, the plugin uses a full interval for timing hints. The reset estimate adds the whole seconds in the interval to the current Unix second, so a sub-second interval can yield the current second. On quota rejection, `Retry-After` rounds the full interval up to whole seconds. For example, a request rejected nine seconds into a ten-second window still gets `Retry-After: 10`. The quota may refresh sooner.
 
+The plugin reserves `Retry-After` for its built-in retry delay in whole seconds.
+None of the four fields may use that name in any letter case. To expose a
+human-readable duration such as `500ms`, set `retryIn: X-Retry-In`.
+
 Each configured name must be a valid HTTP header field name of at most 256 bytes.
 Names must be unique case-insensitively and cannot use HTTP framing or hop-by-hop
 fields such as `Content-Length`, `Transfer-Encoding`, `Connection`, `TE`, or

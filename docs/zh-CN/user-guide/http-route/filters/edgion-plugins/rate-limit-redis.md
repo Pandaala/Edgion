@@ -210,6 +210,9 @@ Redis 为每个配额和解析出的身份分配一个桶。键保留配置的�
 | `reset` | String | 无 | 窗口重置时间头名称（默认 `X-RateLimit-Reset`）。仅在拒绝（429）响应中返回——Redis Lua 脚本不会为放行的请求返回窗口重置时间戳 |
 | `retryIn` | String | 无 | 人类可读的重试时间（如 `"1.5s"`） |
 
+插件保留 `Retry-After` 用于返回以整秒表示的重试等待时间。四个字段均不能使用该名称，大小写不限。
+如需同时返回 `500ms` 这样的可读时长，可配置 `retryIn: X-Retry-In`。
+
 每个已配置名称都必须是最长 256 字节的合法 HTTP 响应头字段名。名称按大小写不敏感
 比较时必须唯一，并且不能使用 `Content-Length`、`Transfer-Encoding`、`Connection`、
 `TE`、`Upgrade` 等 HTTP 帧控制或逐跳字段。空字符串按未配置处理。无效的

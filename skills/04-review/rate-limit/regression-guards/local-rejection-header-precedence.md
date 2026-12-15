@@ -28,7 +28,8 @@ Keep the [full-interval retry policy](../intentional-design/local-fixed-window.m
 Missing-key denial omits Retry-After and retains a configured zero retryIn.
 The gRPC trailers-only writer builds fresh headers and drains the queue,
 so the rejecting plugin keeps its HTTP fields on the original response there.
-Custom names colliding with Retry-After are outside this rule.
+The [shared quota name validator](response-header-name-validation.md)
+rejects custom names colliding with Retry-After before execution.
 
 ## Verification and re-evaluation
 

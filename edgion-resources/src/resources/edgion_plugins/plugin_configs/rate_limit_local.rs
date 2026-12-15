@@ -152,6 +152,11 @@ impl LimitHeaderNames {
                     "headerNames.{field} must not use an HTTP framing or hop-by-hop header name"
                 ));
             }
+            if name.eq_ignore_ascii_case("retry-after") {
+                return Some(format!(
+                    "headerNames.{field} must not use Retry-After, which is reserved for the built-in retry delay"
+                ));
+            }
             if !normalized_names.insert(name.to_ascii_lowercase()) {
                 return Some("headerNames must not contain case-insensitive duplicate names".to_string());
             }

@@ -2443,6 +2443,45 @@ fn validate_plugins_matches_compile_plugins_error_set() {
 }
 
 #[test]
+fn rate_limit_retry_after_validation_matches_controller_and_gateway() {
+    use serde_json::json;
+
+    for (kind, mut config) in [
+        ("RateLimitLocal", json!({"rate": 1, "interval": "500ms"})),
+        (
+            "RateLimitRedis",
+            json!({
+                "quotas": [{"name": "default", "policies": [{"rate": 1, "interval": "1s"}]}],
+                "redisRef": "default/redis"
+            }),
+        ),
+    ] {
+        for field in ["limit", "remaining", "reset", "retryIn"] {
+            for name in ["rEtRy-AfTeR", "X-Retry-After", ""] {
+                config["headerNames"] = json!({(field): name});
+                let resource: EdgionPlugins = serde_json::from_value(json!({
+                    "apiVersion": "edgion.io/v1", "kind": "EdgionPlugins",
+                    "metadata": {"name": "quota", "namespace": "default"},
+                    "spec": {"requestPlugins": [{"type": kind, "config": config}]}
+                }))
+                .unwrap();
+                let errors = resource.validate_plugins();
+                let compiled = compile_plugins(&resource);
+                assert_eq!(compiled.preparse_errors, errors);
+                if name == "rEtRy-AfTeR" {
+                    assert!(!compiled.is_activatable);
+                    assert_eq!(errors.len(), 1, "{kind} {field}: {errors:?}");
+                    assert!(errors[0].contains(&format!("headerNames.{field}")));
+                    assert!(errors[0].contains("Retry-After"));
+                } else {
+                    assert!(errors.is_empty(), "{kind} {field}: {errors:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn request_local_reply_status_validation_matches_controller_and_gateway() {
     for status in [100, 101, 199, 200, 599] {
         let cases = vec![

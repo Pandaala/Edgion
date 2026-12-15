@@ -107,6 +107,59 @@ async fn rejecting_limiter_owns_matching_http_headers() {
     }
 }
 
+#[tokio::test]
+async fn retry_after_and_custom_retry_in_are_distinct_on_http_rejection() {
+    let mut config = RateLimitLocalConfig {
+        rate: 1,
+        interval: "500ms".into(),
+        key: vec![edgion_resources::common::KeyGet::Header { name: "X-Key".into() }],
+        on_key_miss: OnKeyMiss::Deny,
+        header_names: Some(LimitHeaderNames {
+            retry_in: Some("X-Retry-In".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    config.validate().unwrap();
+    let limiter = RateLimitLocal::create(&config);
+    for (key, allowed) in [("X-Key: shared\r\n", true), ("X-Key: shared\r\n", false), ("", false)] {
+        let (mut client, server) = tokio::io::duplex(8192);
+        let request = format!("GET / HTTP/1.1\r\nHost: example.com\r\n{key}\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut session = Session::new_h1(Box::new(server));
+        session.read_request().await.unwrap();
+        let mut ctx = EdgionHttpContext::default();
+        let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+        let result = limiter
+            .run_request(&mut adapter, &mut PluginLog::new("RateLimitLocal"))
+            .await;
+        if allowed {
+            assert_eq!(result, PluginRunningResult::GoodNext);
+            continue;
+        }
+        assert_eq!(result, PluginRunningResult::ErrTerminateRequest);
+        drop(session);
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).await.unwrap();
+        let (head, _) = wire.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 429 "), "{head}");
+        let values = |name: &str| {
+            head.lines()
+                .filter_map(|line| line.split_once(':'))
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim())
+                .collect::<Vec<_>>()
+        };
+        if key.is_empty() {
+            assert!(values("Retry-After").is_empty());
+            assert_eq!(values("X-Retry-In"), ["0ms"]);
+        } else {
+            assert_eq!(values("Retry-After"), ["1"]);
+            assert_eq!(values("X-Retry-In"), ["500ms"]);
+        }
+    }
+}
+
 fn create_basic_config() -> RateLimitLocalConfig {
     let mut config = RateLimitLocalConfig {
         rate: 5,
