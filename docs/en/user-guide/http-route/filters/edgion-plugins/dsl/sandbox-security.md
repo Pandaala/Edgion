@@ -145,6 +145,12 @@ Using the default values is recommended for production. Only raise a specific li
 
 ## Compile-Time Validation
 
+For `source`, the parser limits both syntax nesting and expression tree depth to 64.
+Each field access, method call, index or binary operator adds one level above its deepest
+operand. For example, `x.a[0]` has depth 2. Parentheses preserve the enclosed expression's
+depth. If a chain exceeds the limit, split it into shorter expressions with `let` bindings.
+Changing the VM's `maxStackDepth` does not change this limit.
+
 When a script is loaded — compiled from `source` or validated from `bytecode` during configuration loading — compile-time validation is performed. The following limits are checked statically at compile time; a script that fails any of them is rejected and will not be loaded.
 
 | Limit | Default | Description |

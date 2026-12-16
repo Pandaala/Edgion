@@ -422,7 +422,7 @@ The final step of the full `run_integration.sh` flow enumerates the output of `-
 |-------------|----------|---------|
 | `GatewayDynamic` | `Gateway/DynamicTest` | Gateway/HTTPRoute config changes (migrated case) |
 | `AiBackendPolicyIntegration` | `EdgionBackend/PolicyIntegration/DynamicTest` | Kubernetes-backed AI backend custom CA, SNI/SAN, mTLS, Secret rotation, processor status, multi-target traffic policy publication, hot reload, stable in-flight capture, and stream termination boundaries |
-| `DslDynamic` | `EdgionPlugins/DslDynamic/DynamicTest` | DSL plugin source switch v1→v2 |
+| `DslDynamic` | `EdgionPlugins/DslDynamic/DynamicTest` | Reject a 65-level expression between valid v1 and v2 DSL updates |
 | `BasicAuthDynamic` | `EdgionPlugins/BasicAuth/DynamicTest` | `secretRefs` list shrinks; bob credentials removed → 401 |
 | `BasicAuthDynamicGrouped` | `EdgionPlugins/BasicAuth/DynamicTest` | Grouped BasicAuth variant (`updates_grouped/`) |
 | `RateLimitLocalDynamic` | `EdgionPlugins/RateLimitLocal/DynamicTest` | `onKeyMiss` switched from Allow to Deny |

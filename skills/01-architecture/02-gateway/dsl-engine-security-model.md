@@ -148,7 +148,7 @@ See [XML ownership and failures](dsl-engine.md#bounded-xml-values).
 | `MAX_BUILTIN_ARGS` | 255 total arguments | `edgion-dsl/src/bytecode.rs`, `compiler/builtins.rs::checked_builtin_argc`; `log_fmt` includes its literal template in this count |
 | Parse-step budget | 50_000 | `edgion-dsl/src/parser/mod.rs:26,41` (`parse_budget`) |
 | `max_ast_nodes` | 2_000 | `edgion-dsl/src/parser/mod.rs:34,45` |
-| `max_nesting_depth` (parser) | 64 | `edgion-dsl/src/parser/mod.rs:30,43` — parser stack-overflow guard, separate from the compiler's `max_loop_depth` |
+| `max_nesting_depth` (parser) | 64 | `ParseCtx::enter_nesting` bounds recursive syntax. Independently, `ParsedExpr::parent` bounds expression tree height during construction, including iterative postfix and binary folds, before recursive compilation and drop. Both use the same limit, separate from `max_loop_depth`. |
 | `max_instructions` | 1_000 | `edgion-dsl/src/validator.rs:17,35` |
 | `max_locals` | 64 | `edgion-dsl/src/validator.rs:19,36` |
 | `max_constants` | 256 | `edgion-dsl/src/validator.rs:21,37` |

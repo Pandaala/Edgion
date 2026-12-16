@@ -25,6 +25,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Source expression depth bounds recursive compilation](regression-guards/source-expression-depth.md)
+
 - [Ordinary quoted strings preserve newlines](regression-guards/quoted-string-newline-contract.md)
 
 - [External host results enforce cumulative byte budgets](regression-guards/host-result-byte-budgets.md)

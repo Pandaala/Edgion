@@ -155,6 +155,50 @@ fn test_expression_nesting_boundary() {
 }
 
 #[test]
+fn folded_expressions_use_the_longest_path() {
+    for suffix in [".len", ".len()", "[0]", " + x", " && x"] {
+        let source = format!("let y = x{}", suffix.repeat(64));
+        parse_program(&source).unwrap();
+        let error = parse_program(&(source + suffix)).unwrap_err();
+        assert!(error.message.contains("expression nesting too deep: 65"), "{error}");
+    }
+
+    let deep = format!("x{}", ".len".repeat(63));
+    for expr in [
+        format!("({deep}).len"),
+        format!("({deep} + {deep})"),
+        format!("(x + {deep})"),
+        format!("x[{deep}]"),
+        format!("x.f({deep}, x)"),
+        format!("f(x, {deep})"),
+        format!("{{\"a\": {deep}, \"b\": 0}}"),
+        format!("(!({deep}))"),
+    ] {
+        parse_program(&format!("let y = {expr}")).unwrap();
+        let error = parse_program(&format!("let y = {expr}.len")).unwrap_err();
+        assert!(error.message.contains("expression nesting too deep: 65"), "{error}");
+    }
+}
+
+#[test]
+fn long_chains_fail_before_compilation_on_a_small_stack() {
+    use crate::validator::{compile_dsl_source, ValidationLimits};
+
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            for suffix in [".len", ".len()", "[0]", " + x"] {
+                let source = format!("let x = \"a\"\nlet y = x{}", suffix.repeat(1_996));
+                let errors = compile_dsl_source(&source, &ValidationLimits::default()).unwrap_err();
+                assert!(errors[0].contains("expression nesting too deep: 65"), "{errors:?}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn test_mixed_expression_nesting_counts_statement_depth() {
     let source = |index_depth| {
         format!(
