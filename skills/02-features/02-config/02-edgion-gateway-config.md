@@ -242,7 +242,7 @@ Listeners bind once to a stable per-name `GatewayConfigHandle`; publication
 updates its ArcSwap under the same lock used for binding. HTTP request creation
 loads directly from that handle without a name lookup and keeps the Arc through retries and response
 processing. This covers timeouts, retries, RealIp, security checks, body policy,
-forwarded headers, preflight, and compression. Parsing and matcher construction
+`forwardedHeaders.remoteIpHeader`, preflight, and compression. Parsing and matcher construction
 occur at publication, never on the request path.
 
 TCP and both TLS proxy modes capture at `process_new`; UDP captures only when a
@@ -253,7 +253,8 @@ referenced EGC. No reference is distinct from an EGC literally named `default`.
 
 Webhook limits, LB defaults and routed DNS use the listener EGC. Shared outbound
 TLS and ExternalName DNS use only gateway.shared_defaults_egc. Plugin policy,
-global plugins and access-log masking retain their scoped publisher.
+global plugins, access-log masking and `forwardedHeaders.trustedIpRefs` use the
+matched Gateway's captured class scope.
 They are not part of an atomic transaction with the HTTP request Arc. This does
 not retarget GatewayClass references or change physical listener ownership.
 

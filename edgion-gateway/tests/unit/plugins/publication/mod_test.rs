@@ -1149,6 +1149,59 @@ fn stream_source() -> Arc<EdgionStreamPlugins> {
 }
 
 #[test]
+fn forwarded_origin_follows_the_captured_gateway_in_both_owner_orders() {
+    let trusted = Arc::new(
+        serde_json::from_value::<EdgionGatewayConfig>(json!({
+            "metadata": {"name": "policy-a"},
+            "spec": {"forwardedHeaders": {"trustedIpRefs": [{"namespace": "apps", "name": "edge"}]}}
+        }))
+        .unwrap(),
+    );
+    let key = ListenerKey::new("0.0.0.0:18080".parse().unwrap(), "HTTP");
+    for order in [["a", "b"], ["b", "a"]] {
+        let publisher = PluginPublisher::new();
+        publisher.replace_gateway_configs(HashMap::from([
+            ("policy-a".into(), trusted.clone()),
+            ("policy-b".into(), config("policy-b", json!({}))),
+        ]));
+        publisher.replace_gateway_classes(HashMap::from([
+            ("a".into(), class("a", Some("policy-a"))),
+            ("b".into(), class("b", Some("policy-b"))),
+        ]));
+        for name in order {
+            publisher.update_gateways(
+                HashMap::from([(format!("apps/{name}"), gateway(name, name, 18080, None))]),
+                &HashSet::new(),
+            );
+        }
+        let original = publisher.snapshot().http_listener(&key);
+        let authorized = |view: &Arc<super::HttpListenerPublication>, gateway: &str| {
+            let selected = view.select_gateway(gateway).unwrap();
+            let owner = selected.unique_gateway().unwrap();
+            assert!(owner.scope.available);
+            owner.scope.origin_trust.is_some()
+        };
+        assert!(authorized(&original, "apps/a"));
+        assert!(!authorized(&original, "apps/b"));
+        for binding in [None, Some("policy-a")] {
+            publisher.update_gateway_classes(HashMap::from([("b".into(), class("b", binding))]), &HashSet::new());
+            let shared = publisher.snapshot().http_listener(&key);
+            assert!(authorized(&shared, "apps/a"));
+            assert_eq!(authorized(&shared, "apps/b"), binding.is_some());
+        }
+        assert!(!authorized(&original, "apps/b"));
+        publisher.update_gateways(
+            HashMap::from([("apps/b".into(), gateway("b", "b", 18081, None))]),
+            &HashSet::new(),
+        );
+        let separate = ListenerKey::new("0.0.0.0:18081".parse().unwrap(), "HTTP");
+        let snapshot = publisher.snapshot();
+        assert!(snapshot.http_listener(&key).select_gateway("apps/b").is_none());
+        assert!(authorized(&snapshot.http_listener(&separate), "apps/b"));
+    }
+}
+
+#[test]
 fn shared_listener_requires_equivalent_connection_views_but_not_equal_http_policy() {
     let publisher = publisher();
     publisher.update_gateway_configs(

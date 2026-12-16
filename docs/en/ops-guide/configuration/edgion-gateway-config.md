@@ -204,7 +204,8 @@ looking up the EGC name. Deletion and same-name recreation update the same handl
 
 | Configuration | When the updated value applies |
 |---|---|
-| HTTP timeouts, retries, RealIp, XFF and SNI/Host checks, request body, forwarded headers, preflight, compression, HTTP loopback permission | Each new HTTP request captures one configuration generation and keeps it through retries and response processing |
+| HTTP timeouts, retries, RealIp, XFF and SNI/Host checks, request body, `forwardedHeaders.remoteIpHeader`, preflight, compression, HTTP loopback permission | Each new HTTP request captures one listener configuration generation and keeps it through retries and response processing |
+| `forwardedHeaders.trustedIpRefs` | Each request uses its matched Gateway's policy from the captured routing snapshot, published separately from listener defaults |
 | `server.downstreamKeepaliveRequestLimit` | The first HTTP/1 request captures a budget for its connection; later requests on that connection retain it |
 | `tcpTimeout`, TCP/TLS loopback permission, `tlsProxyLogRecord` | Each new L4 proxy connection captures its policy and retains it through retries, relay, and logging |
 | UDP loopback permission | Each newly created UDP session; existing sessions retain their policy |
@@ -311,6 +312,12 @@ Intrinsic errors in a typed, published configuration report `Accepted=False` and
 When a load balancer terminates TLS and sends HTTP to Edgion, authorize its
 physical peer address to supply the public origin. Only list proxies that
 overwrite client input with verified values for all three headers.
+
+On shared HTTP or HTTPS listeners, the matched Gateway's class selects the
+origin trust policy for each request. If only Gateway A trusts the proxy,
+Gateway B keeps the connection defaults, including when its class omits
+`parametersRef`. Binding order does not affect this choice. Use separate
+listener addresses or ports for different listener defaults such as global RealIp.
 
 ```yaml
 spec:

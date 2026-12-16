@@ -32,6 +32,18 @@ Share `strict_header_authority` with ProxyRewrite for the 63-byte DNS label boun
 
 ## Rationale and evidence
 
+For trusted-forwarded-origin follow-up 01 (`forwarded-origin-shared-listener-isolation`),
+compatible HTTP service declarations can share one socket across classes.
+Startup retains one physical EGC handle. Reading origin trust from that handle
+let the first binding authorize another Gateway's origin or discard a trusted
+origin. Compile the predicate in the class publication and borrow it from the
+matched `owner.scope` after HTTP or gRPC selection. A class without
+`parametersRef` has no origin trust. An unavailable scope still denies admission.
+Retain the captured policy across retries and use one live IpList snapshot at
+initialization. Global RealIp and XFF limits remain listener-scoped. See
+[EGC consumer scope](../../../01-architecture/02-gateway/egc-consumer-scope.md).
+Recheck if listener ownership, scope reuse or early route selection changes.
+
 Previously the upstream request clone could contain arbitrary client values
 or none. `pg_upstream_request_filter::finalize_forwarded_headers` publishes
 only XFF and RemoteIp. Keep that boundary so ordinary request filters can
@@ -47,6 +59,41 @@ Do not restore a header after hop-by-hop removal. Revisit if the fork protects
 the port itself.
 
 ## Limits and verification
+
+### Shared listener isolation
+
+For follow-up 01, 155 targeted Gateway tests passed, including
+`forwarded_origin_follows_the_captured_gateway_in_both_owner_orders` for
+publication order, absent parametersRef, shared EGC, retained snapshots and
+separate sockets. Local `PluginPolicyDynamic` passed with both physical
+binding orders confirmed in startup logs on port 58340. Each run checked
+both hosts' backend Proto, Host and Port over HTTP/1.1 and h2c while changing
+one class at a time. `EgcRuntimeHotReload` passed with live list updates,
+RealIp, XFF and route edits. TLSRoute termination phases were capability-deferred.
+These checks did not exercise a live Kubernetes cluster.
+
+### Accepted risk during EGC updates
+
+The fallback above applies to the active configuration. For trusted-forwarded-origin
+follow-up 02 (`forwarded-origin-invalid-binding-metadata`), the maintainer accepted
+the residual risk without a code change on 2026-12-15. Triggering it requires an
+EGC writer to remove `trustedIpRefs` while supplying malformed internal binding
+metadata. An HTTP client alone cannot trigger this configuration error.
+
+The EGC CRD preserves unknown fields under `spec.forwardedHeaders`. If Kubernetes
+admits the update, a type error in `invalidInput` or `resolvedRefs` can fail
+`origin_trust::Wire` decoding before the handler recomputes authority.
+The typed watch error path in Kubernetes `resource_controller.rs` retains the
+committed snapshot. The previous peer may therefore still supply Proto, Host
+and Port. Static review confirmed the decode and error paths. Admission,
+recovery timing and backend headers were not verified in a live cluster.
+
+The decision avoids special decoding for schema-hidden fields that operators
+rarely supply. Reconsider invalidating only origin trust if tooling starts
+copying binding metadata into manifests, stale trust is observed, or the
+schema or watch recovery behavior changes.
+
+### Request handling and historical verification
 
 These mutable upstream headers do not authenticate a hostname or change
 transport TLS, routing authority or OIDC redirect semantics. Review separately

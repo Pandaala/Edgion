@@ -9,6 +9,10 @@ spec:
   - name: http
     protocol: HTTP
     port: 58332
+  - name: origin
+    protocol: HTTP
+    port: 58340
+    hostname: pp-b.example.com
   - name: tcp
     protocol: TCP
     port: 58333

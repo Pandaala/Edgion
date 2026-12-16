@@ -365,6 +365,7 @@ pub async fn request_filter(
         .map_or(edgion_http.is_https_listener, |digest| digest.ssl_digest.is_some());
     let trusted = trusted_origin_peer(
         ctx,
+        owner.scope.origin_trust.as_deref(),
         crate::plugins::runtime::edgion_config_data::capture_global_edgion_config_data_snapshot,
     );
     initialize_forwarded_headers(session.req_header_mut(), is_tls, edgion_http.listener_port, trusted)?;
@@ -1033,9 +1034,10 @@ fn apply_path_normalization_entry(
 
 fn trusted_origin_peer(
     ctx: &mut EdgionHttpContext,
+    policy: Option<&crate::plugins::runtime::conditions::ip_refs::BoundIpPredicate>,
     snapshot: impl FnOnce() -> crate::plugins::runtime::edgion_config_data::EdgionConfigDataSnapshot,
 ) -> bool {
-    let Some(policy) = &ctx.egc.origin_trust else {
+    let Some(policy) = policy else {
         return false;
     };
     let Ok(peer) = ctx.request_info.direct_peer_ip.parse() else {

@@ -410,6 +410,7 @@ impl TestSuite for AbsentSuite {
                             "gateway",
                             "gatewayclass",
                             "edgiongatewayconfig",
+                            "edgionconfigdata",
                             "linksys",
                             "edgionplugins",
                             "edgionstreamplugins",
@@ -438,6 +439,7 @@ impl TestSuite for AbsentSuite {
                                             | "pp-unbound"
                                             | "pp-dsl"
                                             | "pp-waf"
+                                            | "pp-origin"
                                             | "pp-response"
                                             | "pp-body"
                                             | "pp-async"

@@ -9,6 +9,7 @@ use edgion_resources::resources::edgion_plugins::AccessLogExternField;
 use edgion_resources::{EdgionGatewayConfig, EdgionPlugins, EdgionStreamPlugins, HTTPRoute, ListenerKey};
 
 use crate::plugins::http::CompiledPlugins;
+use crate::plugins::runtime::conditions::ip_refs::{BoundIpPredicate, IpConditionCompiler};
 use crate::plugins::runtime::PluginRuntime;
 use crate::plugins::stream::CompiledStreamPlugins;
 use crate::runtime::store::listener_gateway_info::GatewayInfoIndex;
@@ -203,6 +204,8 @@ pub(crate) struct RuleAdmission {
 pub(crate) struct PluginScope {
     pub available: bool,
     pub config: Option<Arc<EdgionGatewayConfig>>,
+    /// Authorized by the matched GatewayClass, even on a shared socket.
+    pub origin_trust: Option<Arc<BoundIpPredicate>>,
     pub global_keys: Vec<String>,
     /// `global_keys` resolved against `http` once at publication; `None` when
     /// there are no keys or the scope is unavailable; a missing target
@@ -215,6 +218,14 @@ pub(crate) struct PluginScope {
 }
 
 impl PluginScope {
+    pub(crate) fn compile_origin_trust(config: &EdgionGatewayConfig) -> Option<Arc<BoundIpPredicate>> {
+        let refs = config.spec.forwarded_headers.trusted.as_ref()?;
+        if !config.spec.validate_origin_trust().is_empty() {
+            return None;
+        }
+        IpConditionCompiler::from_gateway_trust(config, refs).ok()?.bind(refs)
+    }
+
     /// Retain the runtime directly without a temporary compiled-resource owner.
     pub fn http_runtime(&self, key: &str) -> Option<Arc<PluginRuntime>> {
         self.http.get(key).map(|compiled| Arc::clone(&compiled.plugin_runtime))

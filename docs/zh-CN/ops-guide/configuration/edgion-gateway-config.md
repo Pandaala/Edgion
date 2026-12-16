@@ -164,7 +164,8 @@ Gateway API 并未要求 GatewayClass 参数变更必须传播到已创建的 Ga
 
 | 配置 | 新值生效时机 |
 |---|---|
-| HTTP 超时、重试、RealIp、XFF 与 SNI/Host 检查、重复 Host 检查、请求体、转发头、预检、压缩、HTTP 回环许可 | 每个新 HTTP 请求捕获一代配置，重试和响应处理继续使用该代配置 |
+| HTTP 超时、重试、RealIp、XFF 与 SNI/Host 检查、重复 Host 检查、请求体、`forwardedHeaders.remoteIpHeader`、预检、压缩、HTTP 回环许可 | 每个新 HTTP 请求捕获一代监听器配置，重试和响应处理继续使用该代配置 |
+| `forwardedHeaders.trustedIpRefs` | 每个请求从已捕获的路由快照中使用匹配 Gateway 的策略，该快照与监听器默认配置分别发布 |
 | `server.downstreamKeepaliveRequestLimit` | HTTP/1 首个请求捕获连接预算，同一连接后续请求继续使用该预算 |
 | `tcpTimeout`、TCP/TLS 回环许可、`tlsProxyLogRecord` | 每条新 L4 代理连接捕获一次，重试、中继和日志继续使用该策略 |
 | UDP 回环许可 | 每个新建 UDP 会话；已有会话保留原策略 |
@@ -263,6 +264,11 @@ IP/CIDR 集合存储在 IpList 的 `items`（IpGroup）中。启用 ReferenceGra
 
 负载均衡器终止 TLS 并用 HTTP 回源时，可以授权其物理直连地址提供公网访问信息。
 只授权会用经过验证的值覆盖客户端传入的全部三个头的代理。
+
+多个 Gateway 共用 HTTP 或 HTTPS 监听器时，每个请求按匹配到的 Gateway 所属的
+GatewayClass 选择来源信任策略。如果只有 A 信任代理，B 就使用连接默认值，即使 B 的
+GatewayClass 省略了 `parametersRef` 也一样。绑定顺序不影响这一选择。
+如果全局 RealIp 等监听器默认配置不同，请使用独立的监听地址或端口。
 
 ```yaml
 spec:

@@ -7,6 +7,9 @@
       "tcp": 58331,
       "tls": 58334
     },
+    "PluginPolicy/SharedOrigin": {
+      "http": 58340
+    },
     "HTTPRoute/Basic": {
       "http": 31000
     },

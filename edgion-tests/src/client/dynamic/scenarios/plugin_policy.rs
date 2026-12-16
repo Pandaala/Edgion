@@ -183,6 +183,85 @@ async fn check_trust_policy(ctx: &ScenarioCtx) -> Result<()> {
     phase(ctx, "relaxed").await
 }
 
+// Both hostnames share the same socket. The separate webhook listeners below
+// must keep their distinct startup defaults.
+async fn check_shared_origin(ctx: &ScenarioCtx) -> Result<()> {
+    let port = crate::port_config::PortConfig::load()
+        .map_err(anyhow::Error::msg)?
+        .require_port("PluginPolicy/SharedOrigin", crate::port_config::PortKind::Http)
+        .map_err(anyhow::Error::msg)?;
+    let address = ctx.target_socket_addr(port).await?;
+    let listener_port = port.to_string();
+    let client = || {
+        reqwest::Client::builder()
+            .no_proxy()
+            .resolve("pp-a.example.com", address)
+            .resolve("pp-b.example.com", address)
+            .timeout(Duration::from_secs(3))
+    };
+    let clients = [
+        (reqwest::Version::HTTP_11, client().http1_only().build()?),
+        (reqwest::Version::HTTP_2, client().http2_prior_knowledge().build()?),
+    ];
+    // Change one class at a time, including revocation while its sibling
+    // remains trusted. Reuse the clients across configuration generations.
+    let mut owners = [("a", false), ("b", false)];
+    for (index, enabled) in [(0, true), (1, true), (0, false), (0, true), (1, false), (0, false)] {
+        owners[index].1 = enabled;
+        let label = owners[index].0;
+        let path = ctx.resolve(&format!("initial/EdgionGatewayConfig_pp-{label}.yaml"));
+        let mut config: serde_json::Value = yaml_serde::from_str(&tokio::fs::read_to_string(path).await?)?;
+        if enabled {
+            config["spec"]["forwardedHeaders"] =
+                json!({"trustedIpRefs": [{"namespace": "edgion-test", "name": "pp-origin"}]});
+        }
+        apply_value(ctx, config).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let observed = async {
+                for (version, client) in &clients {
+                    for (label, authorized) in owners {
+                        let authority = format!("pp-{label}.example.com:{port}");
+                        let response = client
+                            .get(format!("http://{authority}/headers"))
+                            .header("x-forwarded-proto", "https")
+                            .header("x-forwarded-host", "public.example.com:443")
+                            .header("x-forwarded-port", "443")
+                            .send()
+                            .await?
+                            .error_for_status()?;
+                        ensure!(response.version() == *version, "pp-{label} expected {version:?}");
+                        let body: serde_json::Value = response.json().await?;
+                        let headers = &body["headers"];
+                        let (proto, host, port) = if authorized {
+                            ("https", "public.example.com:443", "443")
+                        } else {
+                            ("http", authority.as_str(), listener_port.as_str())
+                        };
+                        ensure!(
+                            headers["x-forwarded-proto"] == proto
+                                && headers["x-forwarded-host"] == host
+                                && headers["x-forwarded-port"] == port,
+                            "pp-{label} {version:?} expected forwarded origin {proto}/{host}/{port}, got {}/{}/{}",
+                            headers["x-forwarded-proto"],
+                            headers["x-forwarded-host"],
+                            headers["x-forwarded-port"]
+                        );
+                    }
+                }
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
+            if observed.is_ok() || tokio::time::Instant::now() >= deadline {
+                observed?;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    Ok(())
+}
+
 // Both listeners call one Webhook. The plugin returns distinct responses for
 // the extracted method and fallback so the initial mock cannot satisfy a probe.
 async fn wait_webhook_limits(ctx: &ScenarioCtx, expected_a: u16, unbound: bool) -> Result<()> {
@@ -430,6 +509,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             policy(&ctx, None, 503).await?;
             phase(&ctx, "relaxed").await?;
             check_trust_policy(&ctx).await?;
+            check_shared_origin(&ctx).await?;
             check_webhook_limits(&ctx).await?;
 
             // Both classes retain real valid generations before malformed input.

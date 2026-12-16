@@ -7,6 +7,7 @@ EdgionPlugins/edgion-test/pp-dsl
 EdgionPlugins/edgion-test/pp-waf
 EdgionConfigData/edgion-test/pp-waf-policy
 EdgionConfigData/edgion-test/pp-waf-rules
+EdgionConfigData/edgion-test/pp-origin
 EdgionPlugins/edgion-test/pp-response
 EdgionPlugins/edgion-test/pp-body
 EdgionPlugins/edgion-test/pp-async

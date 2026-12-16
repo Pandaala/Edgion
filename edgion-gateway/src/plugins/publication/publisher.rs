@@ -742,6 +742,7 @@ impl Inputs {
             let mut selection = HashMap::new();
             let mut scope = PluginScope {
                 available: plan.signature.available,
+                origin_trust: plan.config.as_deref().and_then(PluginScope::compile_origin_trust),
                 config: plan.config,
                 global_keys: plan.signature.globals.clone(),
                 resolved_globals: None,

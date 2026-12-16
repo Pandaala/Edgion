@@ -8,6 +8,12 @@ Physical listeners keep the startup GatewayClass parametersRef handle. Different
 classes needing different defaults use distinct sockets. A port number alone
 is not a binding. Retargeting an existing listener remains outside this change.
 
+HTTP and gRPC forwarded origin trust is request-scoped. Compile
+`forwardedHeaders.trustedIpRefs` into the class's immutable `PluginScope`.
+After matching, use the selected Gateway's captured scope for all three
+origin headers. Never borrow the physical listener's EGC for this decision.
+Global RealIp and XFF limits remain listener defaults.
+
 ## Implementation order
 
 1. Webhook calls and key resolution use the request's existing immutable EGC.

@@ -88,7 +88,10 @@ fn forwarded_origin_uses_direct_peer_and_live_independent_lists() {
             }
         }))
         .unwrap();
-        Arc::new(crate::config::ResolvedGatewayConfig::resolve(&config))
+        (
+            Arc::new(crate::config::ResolvedGatewayConfig::resolve(&config)),
+            crate::plugins::publication::PluginScope::compile_origin_trust(&config),
+        )
     };
     let store = EdgionConfigDataStore::new();
     let publish = |visibility: &str| {
@@ -112,20 +115,25 @@ fn forwarded_origin_uses_direct_peer_and_live_independent_lists() {
         store.full_set(&entries);
     };
     let mut ctx = EdgionHttpContext::default();
-    ctx.egc = resolve("", "real");
+    let (listener, invalid) = resolve("", "real");
+    ctx.egc = listener;
     assert!(ctx.egc.real_ip_policy.is_some());
-    assert!(ctx.egc.origin_trust.is_none());
-    ctx.egc = resolve("origin", "");
-    assert!(ctx.egc.real_ip_policy.is_none());
+    assert!(invalid.is_none());
+    let (other, policy) = resolve("origin", "");
+    assert!(other.real_ip_policy.is_none());
     ctx.request_info.direct_peer_ip = "192.0.2.1".into();
     ctx.request_info.downstream_peer_ip = "198.51.100.1".into();
     for (scope, trusted) in [("Cluster", true), ("Namespace", false), ("", false), ("Cluster", true)] {
         publish(scope);
-        assert_eq!(trusted_origin_peer(&mut ctx, || store.capture_snapshot()), trusted);
+        assert_eq!(
+            trusted_origin_peer(&mut ctx, policy.as_deref(), || store.capture_snapshot()),
+            trusted
+        );
+        assert!(!trusted_origin_peer(&mut ctx, None, || unreachable!()));
     }
     ctx.request_info.direct_peer_ip = "198.51.100.1".into();
     ctx.request_info.downstream_peer_ip = "192.0.2.1".into();
-    assert!(!trusted_origin_peer(&mut ctx, || store.capture_snapshot()));
+    assert!(!trusted_origin_peer(&mut ctx, policy.as_deref(), || store.capture_snapshot()));
 }
 
 #[test]

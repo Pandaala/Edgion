@@ -1,5 +1,5 @@
 use crate::plugins::http::real_ip::RealIpPolicy;
-use crate::plugins::runtime::conditions::ip_refs::{BoundIpPredicate, IpConditionCompiler};
+use crate::plugins::runtime::conditions::ip_refs::IpConditionCompiler;
 use crate::request_body::ResolvedRequestBodyConfig;
 use crate::routes::http::proxy_http::preflight_handler::ResolvedPreflightPolicy;
 use crate::routes::http::proxy_http::ParsedTimeouts;
@@ -72,7 +72,6 @@ pub struct ResolvedGatewayConfig {
     pub parsed_timeouts: ParsedTimeouts,
     pub retry_attempts: u32,
     pub real_ip_policy: Option<Arc<RealIpPolicy>>,
-    pub(crate) origin_trust: Option<Arc<BoundIpPredicate>>,
     pub enable_compression: bool,
     pub downstream_keepalive_request_limit: u32,
     pub l4_timeouts: ResolvedL4Timeouts,
@@ -136,12 +135,6 @@ impl ResolvedGatewayConfig {
                 }
             })
         };
-        let origin_trust = config.spec.forwarded_headers.trusted.as_ref().and_then(|refs| {
-            if !config.spec.validate_origin_trust().is_empty() {
-                return None;
-            }
-            IpConditionCompiler::from_gateway_trust(config, refs).ok()?.bind(refs)
-        });
         let security = config.spec.security_protect.as_ref();
         let retry_attempts = if config.spec.validate_retry().is_empty() {
             config.spec.retry.attempts
@@ -185,7 +178,6 @@ impl ResolvedGatewayConfig {
             parsed_timeouts: ParsedTimeouts::from_config(config),
             retry_attempts,
             real_ip_policy,
-            origin_trust,
             enable_compression: config.spec.server.as_ref().is_some_and(|s| s.enable_compression),
             downstream_keepalive_request_limit: config
                 .spec
@@ -228,7 +220,6 @@ impl Default for ResolvedGatewayConfig {
                 .retry
                 .attempts,
             real_ip_policy: None,
-            origin_trust: None,
             enable_compression: false,
             downstream_keepalive_request_limit: 10_000,
             webhook_max_response_bytes: LinkSysRequestConfig::default().webhook_max_response_bytes,
