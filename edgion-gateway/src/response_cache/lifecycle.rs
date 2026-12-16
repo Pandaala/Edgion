@@ -39,7 +39,6 @@ fn compatible(ctx: &EdgionHttpContext) -> bool {
         && ctx.grpc_transcoding.is_none()
         && ctx.ai_state().is_none()
         && !ctx.has_request_body_stream_handlers()
-        && !ctx.has_request_body_observers()
         && !ctx.has_response_stream_processors()
         && !ctx.has_response_framing_reservation()
         && ctx.session_persistence().is_none()

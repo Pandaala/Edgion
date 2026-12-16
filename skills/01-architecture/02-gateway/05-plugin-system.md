@@ -172,9 +172,8 @@ logical version and its backing references across awaits and later mutations;
 replay cursors and detached-consumer isolation budgets remain separate.
 
 `PluginSession` consumes these contracts while retaining stage/policy/transport
-operations. `RequestBodyInspectionCapture` remains session-owned, and the
-request-body observer retains its access-log integration. This boundary does not
-make the body subsystem completely independent of plugins. Extend a storage/read
+operations. `RequestBodyInspectionCapture` remains session-owned. The body
+subsystem still interacts with plugins. Extend a storage/read
 capability in the body-owned contract and its concrete implementations, then
 migrate actual consumers; do not introduce a session compatibility export or a
 second body cache. See the [ownership decision](../../04-review/http-body/intentional-design/request-body-read-contract-ownership.md).
@@ -239,7 +238,7 @@ See the [AI boundary decision](../../04-review/plugin-runtime/intentional-design
 Installed request-body handlers own a monotonic source bit in the optional
 request-body plugin state. The common body hook checks independent cumulative
 input and final-output accounts against the request-pinned physical body cap,
-before handlers and before WAF/observer/mirror/upstream publication respectively.
+before handlers and before WAF, mirror and upstream publication respectively.
 Checked overflow and cap rejection are fixed 413 outcomes, independent of
 processor failure policy. Actual request trailers are fixed 400 outcomes for
 handler-selected requests; ordinary requests retain the transport discard policy.
@@ -370,7 +369,7 @@ filter is also captured for preflight dispatch through the ordinary request
 runner using a borrowed one-element slice. Leading policy/configuration gates
 keep precedence; earlier ordinary/CORS filters cannot bypass this rejection.
 The runner uses the supplied slice for iteration and log reservation and retains
-entry identity restoration, canonical logs and terminal response handling.
+canonical logs and terminal response handling.
 Backend filters remain selected-only. Their captured-context cache pins both hits
 and misses through all response stages and retries; body resolution remains silent.
 

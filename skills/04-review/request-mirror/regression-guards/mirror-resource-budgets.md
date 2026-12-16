@@ -53,9 +53,8 @@ to bound aggregate retained bytes.
   outcomes signal their reason before closing the channel; a closed writer is
   disarmed before its handles are dropped; normal completion closes the sender
   before disarming and detaching the writer. The mirror source bit is cleared,
-  and the optional body-plugin state is released only when no handler, WAF, or
-  observer source remains. Handler/WAF replay-denial latches and co-resident
-  observer state are preserved.
+  and the optional body-plugin state is released only when no source remains.
+  Handler and WAF replay-denial latches survive mirror retirement.
 - `request_mirror/plugin.rs`: a snapshot reader is admitted and isolated
   synchronously before spawning. Its memory permit outlives the reader, and
   each emitted send chunk has an independent charge.
@@ -139,7 +138,7 @@ These targeted tests pin terminal mirror absence for complete,
 downstream-abandoned, channel-full, byte-limit, closed-writer, and defensive
 pre-abandoned inputs. They verify that later chunks preserve the main request
 bytes and recorded abandon reason, mirror-only retirement restores the outer
-null-state fast path, and co-resident handler/WAF/observer sources remain active.
+null-state fast path, and co-resident handler and WAF sources remain active.
 This is unit evidence only; no end-to-end suite was rerun for the terminal-state
 retirement change.
 

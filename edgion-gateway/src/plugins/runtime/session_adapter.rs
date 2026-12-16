@@ -2640,57 +2640,6 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         self.ctx.current_dye_plan()
     }
 
-    #[allow(private_interfaces)]
-    fn replace_plugin_entry_identity(
-        &mut self,
-        identity: Option<crate::ctx::CurrentPluginEntryIdentity>,
-    ) -> Option<crate::ctx::CurrentPluginEntryIdentity> {
-        self.ctx.replace_plugin_entry_identity(identity)
-    }
-
-    #[allow(private_interfaces)]
-    fn restore_plugin_entry_identity(&mut self, previous: Option<crate::ctx::CurrentPluginEntryIdentity>) {
-        let _ = self.ctx.replace_plugin_entry_identity(previous);
-    }
-
-    #[allow(private_interfaces)]
-    fn install_request_body_observer(
-        &mut self,
-        factory: crate::request_body::observer::RequestBodyObserverFactory,
-        limits: crate::request_body::observer::ObserverLimits,
-    ) -> bool {
-        let refuse = |factory| {
-            let _ = edgion_common::startup::catch_redacted_panic(|| drop(factory));
-            false
-        };
-        if !self.ctx.request_info.in_request_body_stage || self.request_headers_end_stream().is_none() {
-            return refuse(factory);
-        }
-        let req = self.inner.req_header();
-        if req.method == http::Method::CONNECT
-            || pingora_core::protocols::http::v1::common::is_upgrade_req(req)
-            || req.version < http::Version::HTTP_11
-        {
-            return refuse(factory);
-        }
-        let Some(identity) = self.ctx.current_plugin_entry_identity() else {
-            return refuse(factory);
-        };
-        if self.ctx.request_body_observers_are_full() {
-            return refuse(factory);
-        }
-        if let Some(observers) = self.ctx.request_body_observers_mut() {
-            return observers.try_install(identity, factory, limits);
-        }
-
-        let mut observers = Box::new(crate::request_body::observer::RequestBodyObservers::default());
-        if !observers.try_install(identity, factory, limits) {
-            return false;
-        }
-        self.ctx.install_request_body_observers(observers);
-        true
-    }
-
     fn install_request_body_stream_handler(
         &mut self,
         handler: Box<dyn crate::plugins::runtime::traits::request_body_stream::RequestBodyStreamHandler>,

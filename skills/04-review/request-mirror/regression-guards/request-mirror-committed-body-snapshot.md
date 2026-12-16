@@ -75,7 +75,7 @@ this additional permission, and cancellation drops it with the adapter.
 The `RequestBodyPluginState` replay predicate only includes handler and WAF
 sources. Mirror observation does not alter framing, the frozen relay source,
 or replayability. Do not move the freeze or preselect a backend merely to
-install a mirror. Capture, mutation, observer/handler installation and WAF
+install a mirror. Capture, mutation, stream handler installation and WAF
 streaming still require the original request stage. Backend ExtensionRef
 request entries use the same adapter and inherit only this mirror permission.
 

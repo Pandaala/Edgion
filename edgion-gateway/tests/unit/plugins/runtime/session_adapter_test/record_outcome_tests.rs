@@ -1439,52 +1439,6 @@ impl crate::plugins::runtime::traits::RequestBodyStreamHandler for NoopStreamHan
     }
 }
 
-struct NoopObserver;
-
-struct OversizedObserver;
-
-struct PanickingFactoryCapture;
-
-impl Drop for PanickingFactoryCapture {
-    fn drop(&mut self) {
-        panic!("captured factory detail must stay redacted");
-    }
-}
-
-impl crate::request_body::observer::sealed::Sealed for NoopObserver {}
-
-impl crate::request_body::observer::RequestBodyObserver for NoopObserver {
-    fn retained_bytes(&self) -> usize {
-        1
-    }
-
-    fn observe(
-        &mut self,
-        _bytes: &[u8],
-        _event: RequestBodyEvent,
-        _budget: &mut crate::request_body::observer::ObserverBudget,
-    ) -> Result<crate::request_body::observer::ObserverControl, crate::request_body::observer::ObserverError> {
-        Ok(crate::request_body::observer::ObserverControl::Continue)
-    }
-}
-
-impl crate::request_body::observer::sealed::Sealed for OversizedObserver {}
-
-impl crate::request_body::observer::RequestBodyObserver for OversizedObserver {
-    fn retained_bytes(&self) -> usize {
-        crate::request_body::observer::MAX_OBSERVER_RETAINED_BYTES + 1
-    }
-
-    fn observe(
-        &mut self,
-        _bytes: &[u8],
-        _event: RequestBodyEvent,
-        _budget: &mut crate::request_body::observer::ObserverBudget,
-    ) -> Result<crate::request_body::observer::ObserverControl, crate::request_body::observer::ObserverError> {
-        Ok(crate::request_body::observer::ObserverControl::Continue)
-    }
-}
-
 /// A real H1 downstream can answer the transport facts, so the streamed
 /// handler seam installs into the ctx vector and sets the monotonic latch.
 #[tokio::test]
@@ -1606,11 +1560,6 @@ async fn backend_mirror_permission_keeps_other_body_capabilities_frozen() {
     ));
     assert!(!adapter.install_request_body_stream_handler(Box::new(NoopStreamHandler)));
     assert!(!adapter.waf().enable_request_body_streaming(&Arc::new(()), 1024));
-    adapter.replace_plugin_entry_identity(crate::ctx::CurrentPluginEntryIdentity::new("AiGuard", Some("entry")));
-    assert!(!adapter.install_request_body_observer(
-        Box::new(|| panic!("a frozen observer factory must not run")),
-        crate::request_body::observer::ObserverLimits::default(),
-    ));
     assert!(!adapter.ctx.request_body.has_cached_body());
     assert!(!adapter.ctx.has_request_body_plugins());
 
@@ -1630,142 +1579,6 @@ async fn backend_mirror_permission_keeps_other_body_capabilities_frozen() {
     );
     adapter.ctx.retire_request_mirror();
     assert!(cancel_rx.await.is_ok());
-}
-
-#[tokio::test]
-async fn observer_install_requires_request_stage_and_runtime_identity() {
-    let mut session = test_session().await;
-    let mut ctx = EdgionHttpContext::default();
-    ctx.request_info.in_request_body_stage = true;
-    if !ctx.request_query.is_captured() {
-        ctx.request_query
-            .capture(session.req_header().uri.query().map(str::to_owned))
-            .unwrap();
-    }
-    let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
-    let make_factory = || {
-        Box::new(|| Ok(Box::new(NoopObserver) as Box<dyn crate::request_body::observer::RequestBodyObserver>))
-            as crate::request_body::observer::RequestBodyObserverFactory
-    };
-
-    assert!(!adapter
-        .install_request_body_observer(make_factory(), crate::request_body::observer::ObserverLimits::default(),));
-    assert!(!adapter.ctx.has_request_body_observers());
-
-    let previous =
-        adapter.replace_plugin_entry_identity(crate::ctx::CurrentPluginEntryIdentity::new("AiGuard", Some("entry")));
-    assert!(!adapter.install_request_body_observer(
-        Box::new(|| Err(crate::request_body::observer::ObserverInitError)),
-        crate::request_body::observer::ObserverLimits::default(),
-    ));
-    assert!(!adapter.ctx.has_request_body_observers());
-    assert!(!adapter.install_request_body_observer(
-        Box::new(|| panic!("static factory panic")),
-        crate::request_body::observer::ObserverLimits::default(),
-    ));
-    assert!(!adapter.ctx.has_request_body_observers());
-    assert!(!adapter.install_request_body_observer(
-        Box::new(|| Ok(Box::new(OversizedObserver))),
-        crate::request_body::observer::ObserverLimits::default(),
-    ));
-    assert!(!adapter.ctx.has_request_body_observers());
-    assert!(adapter
-        .install_request_body_observer(make_factory(), crate::request_body::observer::ObserverLimits::default(),));
-    adapter.restore_plugin_entry_identity(previous);
-    assert!(adapter.ctx.has_request_body_observers());
-    assert!(!adapter.ctx.request_body_stream_active());
-}
-
-#[tokio::test]
-async fn observer_registration_refuses_unsupported_stage_and_h1_transports() {
-    #[derive(Clone, Copy)]
-    enum Refusal {
-        Stage,
-        Connect,
-        Upgrade,
-        Http10,
-    }
-
-    async fn refused(case: Refusal) {
-        let mut session = test_session().await;
-        match case {
-            Refusal::Stage => {}
-            Refusal::Connect => session.req_header_mut().set_method(http::Method::CONNECT),
-            Refusal::Upgrade => {
-                session.req_header_mut().insert_header("connection", "upgrade").unwrap();
-                session.req_header_mut().insert_header("upgrade", "websocket").unwrap();
-            }
-            Refusal::Http10 => session.req_header_mut().set_version(http::Version::HTTP_10),
-        }
-        let mut ctx = EdgionHttpContext::default();
-        ctx.request_info.in_request_body_stage = !matches!(case, Refusal::Stage);
-        if !ctx.request_query.is_captured() {
-            ctx.request_query
-                .capture(session.req_header().uri.query().map(str::to_owned))
-                .unwrap();
-        }
-        let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
-        let previous = adapter
-            .replace_plugin_entry_identity(crate::ctx::CurrentPluginEntryIdentity::new("AiGuard", Some("entry")));
-        let captured = PanickingFactoryCapture;
-        let factory = Box::new(move || {
-            let _captured = &captured;
-            Ok(Box::new(NoopObserver) as Box<dyn crate::request_body::observer::RequestBodyObserver>)
-        });
-        assert!(
-            !adapter.install_request_body_observer(factory, crate::request_body::observer::ObserverLimits::default(),)
-        );
-        adapter.restore_plugin_entry_identity(previous);
-        assert!(!adapter.ctx.has_request_body_observers());
-        assert!(!adapter.ctx.request_body_stream_active());
-    }
-
-    for case in [Refusal::Stage, Refusal::Connect, Refusal::Upgrade, Refusal::Http10] {
-        refused(case).await;
-    }
-}
-
-#[tokio::test]
-async fn plugin_entry_identity_nested_restore_is_exact() {
-    let mut session = test_session().await;
-    let mut ctx = EdgionHttpContext::default();
-    if !ctx.request_query.is_captured() {
-        ctx.request_query
-            .capture(session.req_header().uri.query().map(str::to_owned))
-            .unwrap();
-    }
-    let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
-
-    let before_outer = adapter.replace_plugin_entry_identity(crate::ctx::CurrentPluginEntryIdentity::new(
-        "ExtensionRef",
-        Some("outer"),
-    ));
-    assert!(before_outer.is_none());
-    let before_inner =
-        adapter.replace_plugin_entry_identity(crate::ctx::CurrentPluginEntryIdentity::new("AiGuard", Some("inner")));
-    assert_eq!(
-        before_inner.as_ref().map(|identity| identity.name()),
-        Some("ExtensionRef")
-    );
-    adapter.restore_plugin_entry_identity(before_inner);
-    assert_eq!(
-        adapter
-            .ctx
-            .current_plugin_entry_identity()
-            .as_ref()
-            .map(|identity| identity.name()),
-        Some("ExtensionRef")
-    );
-    assert_eq!(
-        adapter
-            .ctx
-            .current_plugin_entry_identity()
-            .as_ref()
-            .and_then(|identity| identity.alias()),
-        Some("outer")
-    );
-    adapter.restore_plugin_entry_identity(before_outer);
-    assert!(adapter.ctx.current_plugin_entry_identity().is_none());
 }
 
 #[tokio::test]

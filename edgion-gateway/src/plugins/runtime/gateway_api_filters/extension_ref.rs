@@ -286,9 +286,6 @@ impl ExtensionRefFilter {
                     None
                 };
                 for plugin in plugin_runtime.request_plugins_iter() {
-                    let previous_identity = session.replace_plugin_entry_identity(
-                        crate::ctx::CurrentPluginEntryIdentity::new(plugin.name(), plugin.alias()),
-                    );
                     // Install this inner filter's dye plan + run the
                     // request-direction anti-spoof strip before invocation,
                     // mirroring `PluginRuntime::run_request_plugins` — an
@@ -305,7 +302,6 @@ impl ExtensionRefFilter {
                         PluginLog::with_alias(plugin.name(), plugin.alias())
                     };
                     let result = plugin.run_request(session, &mut inner_log).await;
-                    session.restore_plugin_entry_identity(previous_identity);
                     if !suppress_log {
                         session.push_to_edgion_plugins_log(&log_token, inner_log);
                     }

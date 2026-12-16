@@ -8,7 +8,6 @@ mod body_scanners;
 pub mod budget;
 pub mod config;
 mod contracts;
-pub(crate) mod observer;
 mod operation;
 mod state;
 mod storage;

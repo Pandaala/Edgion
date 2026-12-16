@@ -55,7 +55,7 @@ GATEWAY_ASSOCIATED_TEST_HELPERS = {
     Path('conf_sync/cache_client/cache.rs'): ('reset',),
     Path('conf_sync/cache_client/cache_data.rs'): ('compressed_event_count_for_test', 'flush_compressed_events_for_test', 'set_conf_processor_for_test', 'set_sync_version'),
     Path('conf_sync/conf_client/config_client.rs'): ('client_cache_keys', 'edgion_backends', 'edgion_tls', 'publication_test_cache'),
-    Path('ctx.rs'): ('dye_handled_request_names', 'has_grpc_info', 'has_plugin_aux', 'has_request_body_observers', 'has_response_processing', 'has_response_stream_processors', 'has_tls_info', 'owner', 'request_body_stream_handler_count', 'response_stream_processor_count', 'with_labels'),
+    Path('ctx.rs'): ('dye_handled_request_names', 'has_grpc_info', 'has_plugin_aux', 'has_response_processing', 'has_response_stream_processors', 'has_tls_info', 'owner', 'request_body_stream_handler_count', 'response_stream_processor_count', 'with_labels'),
     Path('geoip/provider.rs'): ('clear',),
     Path('lb/ewma/score.rs'): ('stored', 'stored_state'),
     Path('link_sys/providers/otlp/client.rs'): ('publish_lazy_test_pipeline',),

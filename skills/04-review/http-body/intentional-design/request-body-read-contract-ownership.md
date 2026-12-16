@@ -37,8 +37,8 @@ direction. No legacy exports or compatibility layer are retained under the
 project's pre-release change discipline.
 
 PluginSession retains policy, stage and transport methods, including
-`RequestBodyInspectionCapture`; the observer retains PluginLog integration.
-Complete independence from plugin runtime is not claimed. This decision adds no
+`RequestBodyInspectionCapture`. Complete independence from plugin runtime
+is not claimed. This decision adds no
 new API, cache, dispatch, allocation, lock, WAF feature or runtime behavior.
 Immutable generations, replay cursors, reader backing lifetime, isolation budgets,
 actual EOF/parity, physical/logical admission, prefix/stage gates, retries,

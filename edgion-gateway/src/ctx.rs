@@ -30,8 +30,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-const PLUGIN_ENTRY_NAME_CAPACITY: usize = crate::plugins::runtime::log::NAME_CAPACITY;
-const PLUGIN_ENTRY_ALIAS_CAPACITY: usize = 32;
 const MAX_WAF_ACCESS_LOG_FINDINGS: usize = 16;
 
 pub(crate) type AttachedExtProcMap = HashMap<String, Arc<crate::plugins::http::ext_proc::AttachedExtProc>>;
@@ -115,18 +113,6 @@ impl UpstreamTrailerLifecycle {
         *self = Self::Dispatched;
         true
     }
-}
-
-/// Allocation-free identity of the request-stage plugin entry currently being
-/// invoked. The runtime owns this slot; body observers may only snapshot it at
-/// registration time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CurrentPluginEntryIdentity {
-    name: [u8; PLUGIN_ENTRY_NAME_CAPACITY],
-    name_len: u8,
-    alias: [u8; PLUGIN_ENTRY_ALIAS_CAPACITY],
-    alias_len: u8,
-    has_alias: bool,
 }
 
 /// Request-owned native WAF state.
@@ -605,45 +591,6 @@ impl WafAccessLog {
 #[path = "../tests/unit/ctx_test/waf_context_tests.rs"]
 mod waf_context_tests;
 
-impl CurrentPluginEntryIdentity {
-    pub(crate) fn new(name: &str, alias: Option<&str>) -> Option<Self> {
-        if name.is_empty() || name.len() > PLUGIN_ENTRY_NAME_CAPACITY {
-            return None;
-        }
-        let alias = alias.unwrap_or_default();
-        if alias.len() > PLUGIN_ENTRY_ALIAS_CAPACITY {
-            return None;
-        }
-        let mut identity = Self {
-            name: [0; PLUGIN_ENTRY_NAME_CAPACITY],
-            name_len: name.len() as u8,
-            alias: [0; PLUGIN_ENTRY_ALIAS_CAPACITY],
-            alias_len: alias.len() as u8,
-            has_alias: !alias.is_empty(),
-        };
-        identity.name[..name.len()].copy_from_slice(name.as_bytes());
-        identity.alias[..alias.len()].copy_from_slice(alias.as_bytes());
-        Some(identity)
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        // Both arrays are populated exclusively from validated UTF-8 `str`
-        // slices and read back at their original lengths.
-        std::str::from_utf8(&self.name[..usize::from(self.name_len)]).expect("plugin identity must remain UTF-8")
-    }
-
-    pub(crate) fn alias(&self) -> Option<&str> {
-        self.has_alias.then(|| {
-            std::str::from_utf8(&self.alias[..usize::from(self.alias_len)])
-                .expect("plugin alias identity must remain UTF-8")
-        })
-    }
-}
-
-#[cfg(test)]
-#[path = "../tests/unit/ctx_test/plugin_entry_identity_tests.rs"]
-mod plugin_entry_identity_tests;
-
 /// Operator-defined log labels, resolved once per resource and shared by
 /// reference across `Rsc` clones (so the per-request path never re-allocates).
 ///
@@ -1097,7 +1044,7 @@ pub struct RequestInfo {
     /// Gateway, and route request-stage plugins, then flips to `false` before
     /// backend selection and Pingora's retry loop. This is the request-scoped
     /// body-policy freeze: backendRef plugins may read an already-cached
-    /// snapshot, but cannot start capture, mutate it, install observers or
+    /// snapshot, but cannot start capture, mutate it, install
     /// streamed handlers, or enable WAF streaming. The first backend request
     /// dispatcher separately permits a read-only mirror tee before body delivery;
     /// its adapter-local permission does not reopen this stage.
@@ -1827,7 +1774,6 @@ struct PluginExecutionState {
     pending_edgion_plugins_logs: Vec<EdgionPluginsLog>,
     terminated: bool,
     ip_body_denied: bool,
-    current_entry: Option<CurrentPluginEntryIdentity>,
     resolved_global_plugins: Option<Arc<[Arc<PluginRuntime>]>>,
     resolved_gateway_plugins: Option<Arc<[Arc<PluginRuntime>]>>,
     resolved_route_ext_refs: Option<Arc<[Option<Arc<PluginRuntime>>]>>,
@@ -1877,8 +1823,7 @@ impl PluginAuxState {
 
 const REQUEST_BODY_SOURCE_HANDLER: u8 = 1 << 0;
 const REQUEST_BODY_SOURCE_WAF: u8 = 1 << 1;
-const REQUEST_BODY_SOURCE_OBSERVER: u8 = 1 << 2;
-const REQUEST_BODY_SOURCE_MIRROR: u8 = 1 << 3;
+const REQUEST_BODY_SOURCE_MIRROR: u8 = 1 << 2;
 
 pub(crate) type RequestBodyStreamHandlers =
     Vec<sync_wrapper::SyncWrapper<Box<dyn crate::plugins::runtime::traits::RequestBodyStreamHandler>>>;
@@ -1888,12 +1833,10 @@ pub(crate) type RequestBodyStreamHandlers =
 /// Handler and WAF source bits are monotonic for the request lifetime and remain
 /// set while handlers are temporarily moved across an await point, so
 /// cancellation can never make a partially streamed request replayable again.
-/// The mirror bit is retired after any terminal mirror outcome; observer state
-/// remains installed for the rest of the body lifecycle.
+/// The mirror bit is retired after any terminal mirror outcome.
 #[derive(Default)]
 struct RequestBodyPluginState {
     handlers: RequestBodyStreamHandlers,
-    observers: Option<Box<crate::request_body::observer::RequestBodyObservers>>,
     active_sources: u8,
     streamed_input_bytes: u64,
     streamed_output_bytes: u64,
@@ -2278,9 +2221,7 @@ pub struct EdgionHttpContext {
     /// The admitted WAF prefix pins the body representation against mutation.
     pub(crate) waf_prefix_inspected: bool,
 
-    /// Lazily allocated request-body callback drivers. The outer state is
-    /// small; the fixed-capacity observer registry remains independently boxed
-    /// inside it because that registry is more than two KiB on ARM64.
+    /// Lazily allocated request-body callback drivers.
     request_body_plugins: Option<Box<RequestBodyPluginState>>,
 
     // --- Lazily allocated AI exchange state ---
@@ -2464,19 +2405,6 @@ impl EdgionHttpContext {
     #[inline]
     pub(crate) fn terminate_plugin_execution(&mut self) {
         self.plugin_execution.terminated = true;
-    }
-
-    #[inline]
-    pub(crate) fn replace_plugin_entry_identity(
-        &mut self,
-        identity: Option<CurrentPluginEntryIdentity>,
-    ) -> Option<CurrentPluginEntryIdentity> {
-        std::mem::replace(&mut self.plugin_execution.current_entry, identity)
-    }
-
-    #[inline]
-    pub(crate) fn current_plugin_entry_identity(&self) -> Option<CurrentPluginEntryIdentity> {
-        self.plugin_execution.current_entry
     }
 
     #[inline]
@@ -2722,9 +2650,7 @@ impl EdgionHttpContext {
 
         let remove_request_body_state = self.request_body_plugins_mut().is_some_and(|state| {
             state.active_sources &= !REQUEST_BODY_SOURCE_MIRROR;
-            state.active_sources
-                & (REQUEST_BODY_SOURCE_HANDLER | REQUEST_BODY_SOURCE_WAF | REQUEST_BODY_SOURCE_OBSERVER)
-                == 0
+            state.active_sources == 0
         });
         if remove_request_body_state {
             self.request_body_plugins = None;
@@ -2934,38 +2860,6 @@ impl EdgionHttpContext {
         if let Some(state) = self.request_body_plugins_mut() {
             state.handlers = handlers;
         }
-    }
-
-    #[inline]
-    pub(crate) fn request_body_observers_are_full(&self) -> bool {
-        self.request_body_plugins
-            .as_deref()
-            .and_then(|state| state.observers.as_deref())
-            .is_some_and(crate::request_body::observer::RequestBodyObservers::is_full)
-    }
-
-    #[inline]
-    pub(crate) fn request_body_observers_mut(
-        &mut self,
-    ) -> Option<&mut crate::request_body::observer::RequestBodyObservers> {
-        self.request_body_plugins_mut()?.observers.as_deref_mut()
-    }
-
-    #[inline]
-    pub(crate) fn install_request_body_observers(
-        &mut self,
-        observers: Box<crate::request_body::observer::RequestBodyObservers>,
-    ) {
-        let state = self.ensure_request_body_plugins();
-        state.observers = Some(observers);
-        state.active_sources |= REQUEST_BODY_SOURCE_OBSERVER;
-    }
-
-    #[inline]
-    pub(crate) fn has_request_body_observers(&self) -> bool {
-        self.request_body_plugins
-            .as_deref()
-            .is_some_and(|state| state.observers.is_some())
     }
 
     #[inline]

@@ -71,12 +71,9 @@ fn make_terminating_plugin(key_ns: &str, name: &str) -> Arc<crate::plugins::runt
 }
 
 #[tokio::test]
-async fn request_inner_identity_restores_outer_on_early_result() {
+async fn request_inner_early_result_is_logged_and_propagated() {
     let runtime = make_terminating_plugin("ns", "terminating");
     let runtime_for_resolve = Arc::clone(&runtime);
-    let outer = crate::ctx::CurrentPluginEntryIdentity::new("ExtensionRef", Some("outer"));
-    let outer_for_replace = outer;
-
     let mut session = MockPluginSession::new();
     session
         .expect_resolved_route_ext_ref()
@@ -88,16 +85,6 @@ async fn request_inner_identity_restores_outer_on_early_result() {
         .returning(|_| EdgionPluginsLogToken::new(0));
     session.expect_install_dye_plan().return_const(());
     session.expect_strip_request_dye_once().return_const(());
-    session
-        .expect_replace_plugin_entry_identity()
-        .times(1)
-        .withf(|identity| identity.as_ref().is_some_and(|value| value.name() == "Mock"))
-        .returning(move |_| outer_for_replace);
-    session
-        .expect_restore_plugin_entry_identity()
-        .times(1)
-        .withf(|identity| identity.as_ref().is_some_and(|value| value.name() == "ExtensionRef"))
-        .return_const(());
     session.expect_set_response_header().times(1).returning(|_, _| Ok(()));
     session.expect_push_to_edgion_plugins_log().times(1).return_const(());
 
@@ -140,11 +127,6 @@ async fn request_extension_suppresses_inner_waf_plugin_log() {
         .returning(|_| EdgionPluginsLogToken::new(0));
     session.expect_install_dye_plan().return_const(());
     session.expect_strip_request_dye_once().return_const(());
-    session
-        .expect_replace_plugin_entry_identity()
-        .times(1)
-        .returning(|_| None);
-    session.expect_restore_plugin_entry_identity().times(1).return_const(());
     waf.expect_claim_phase()
         .returning(|_, _| crate::ctx::WafPhaseClaim::Execute);
     session.expect_request_header_map().return_const(http::HeaderMap::new());

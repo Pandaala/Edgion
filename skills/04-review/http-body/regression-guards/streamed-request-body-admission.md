@@ -11,7 +11,7 @@ knowledge_type: regression-guards
 The common request-body hook owns independent cumulative original-input and
 final-output physical-cap accounts for monotonic handler-selected requests.
 Input admission precedes all processors; output admission follows their ordered
-verdicts and precedes WAF, observers, RequestMirror and upstream publication.
+verdicts and precedes WAF, RequestMirror and upstream publication.
 Equality is admitted; overflow/excess terminates with generic 413 regardless of
 processor fail-open policy. Actual request trailers terminate this path with
 400 before synthetic clean EOS. Ordinary and WAF-only trailer behavior is outside
@@ -38,6 +38,23 @@ Protection is runtime across scopes; no static whole-chain validation is claimed
 
 ## Alternatives and limits
 
+The generic read-only request-body observer was removed in res-04
+(`assess-request-body-observer-lifecycle`). The original A2A plan assigned
+JSON-RPC method observation to that interface. The implementation in
+`b4447a1bc` used BodyStorage and a raw scanner instead, and `41267dbcf`
+removed A2A. Only tests registered observers at the time of removal.
+Keeping the interface required saving plugin names and aliases around every
+request plugin and nested ExtensionRef invocation solely for registration.
+No throughput gain was measured or assumed.
+
+The request stage still passes names and aliases to PluginLog. The body hook
+no longer dispatches an observer per attempt, ResponseCache has no observer
+veto, and logging still drains unfinished stream handlers. Mirror retirement
+clears only its own source bit. Handler and WAF selection still deny replay.
+Reconsider read-only streaming when a concrete consumer needs incremental
+bytes without changing replay eligibility. A mutable stream handler disables
+replay and cannot provide that contract unchanged.
+
 Do not add per-plugin cap enforcement, a second body cache, a speculative event
 queue, or synthetic processor EOS after gateway rejection. Intermediate processor
 output remains bounded by the gRPC message limit; the physical final-output cap
@@ -46,6 +63,14 @@ before a later cap/trailer rejection; rejection cancels without certifying a
 complete upload and does not roll back upstream application effects.
 
 ## Verification and re-evaluation
+
+For res-04, 1,593 Gateway library tests passed with filters `request_body`,
+`pg_logging`, `response_cache::`, `gateway_api_filters::extension_ref`,
+`session_adapter::`, `plugin_runtime::`, `plugins::http::dsl::`, `request_mirror`,
+`routes::http::proxy_http::`, `ctx::plugin_request_state_tests`,
+`ordinary_context` and `context_size_under_budget`. They cover final mirrored
+bytes, replay restrictions after EOS, cache eligibility, nested plugin logs
+and terminal cleanup. No end-to-end or throughput measurement was made.
 
 The hook unit tests exercise independent cumulative caps, fail-open retention,
 ordered backpressure, final mirror bytes, terminal chain cleanup and EOS outcomes.

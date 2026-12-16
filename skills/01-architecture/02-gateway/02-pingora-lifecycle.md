@@ -110,7 +110,7 @@ The most complex phase, responsible for request parsing and route matching:
 6. **Freeze request-body policy**: after the global, Gateway, and route
    request-plugin chain completes, the context closes request-body capability
    installation. BackendRef-stage plugins may read an already captured
-   snapshot, but cannot first install full-body capture, mutation, an observer,
+   snapshot, but cannot first install full-body capture, mutation,
    or a streamed handler. The first HTTP backend request dispatch has a separate
    adapter-local permission to install a read-only mirror tee before the body
    pump starts; it changes neither framing nor replay policy. Pingora freezes the request-scoped

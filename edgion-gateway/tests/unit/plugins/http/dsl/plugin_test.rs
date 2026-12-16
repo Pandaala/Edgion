@@ -129,9 +129,7 @@ fn dynamic_log_template_bytecode_is_rejected_by_both_factories() {
 }
 
 #[test]
-fn standalone_factories_enforce_plugin_log_name_capacity() {
-    assert_eq!(DslConfig::MAX_NAME_BYTES, crate::plugins::runtime::log::NAME_CAPACITY);
-
+fn standalone_factories_enforce_dsl_name_limit() {
     let valid = config_with_name("a".repeat(DslConfig::MAX_NAME_BYTES));
     let request_filter = DslPlugin::from_config(&valid).expect("36-byte request plugin name must be accepted");
     assert_eq!(request_filter.name(), valid.name);

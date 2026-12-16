@@ -25,7 +25,7 @@ impl crate::plugins::runtime::traits::RequestBodyStreamHandler for NoopStreamHan
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn request_body_plugin_state_has_one_small_outer_box() {
-    assert_eq!(std::mem::size_of::<RequestBodyPluginState>(), 56);
+    assert_eq!(std::mem::size_of::<RequestBodyPluginState>(), 48);
     assert_eq!(std::mem::size_of::<Option<Box<RequestBodyPluginState>>>(), 8);
 }
 
@@ -48,33 +48,17 @@ fn first_waf_stream_activation_allocates_one_state_and_is_monotonic() {
 }
 
 #[test]
-fn observer_source_does_not_disable_request_replay() {
-    let mut ctx = EdgionHttpContext::new();
-    let observers = Box::new(crate::request_body::observer::RequestBodyObservers::default());
-    let (_, allocation) = crate::test_allocation_counter::count_allocation_stats(|| {
-        ctx.install_request_body_observers(observers);
-    });
-
-    assert!(ctx.has_request_body_plugins());
-    assert!(ctx.has_request_body_observers());
-    assert!(!ctx.request_body_stream_active());
-    assert_eq!(allocation.calls, 1);
-    assert_eq!(
-        allocation.requested_bytes,
-        std::mem::size_of::<RequestBodyPluginState>()
-    );
-}
-
-#[test]
 fn retiring_mirror_only_state_restores_outer_fast_path() {
     let mut ctx = EdgionHttpContext::new();
     ctx.activate_request_body_source(REQUEST_BODY_SOURCE_MIRROR);
     ctx.ensure_plugin_aux().mirror_state = Some(MirrorState::Abandoned);
+    assert!(!ctx.request_body_stream_active());
 
     ctx.retire_request_mirror();
 
     assert!(!ctx.has_mirror_state());
     assert!(!ctx.has_request_body_plugins());
+    assert!(!ctx.request_body_stream_active());
 }
 
 #[test]
@@ -101,21 +85,6 @@ fn retiring_mirror_preserves_handler_and_waf_replay_latches() {
     assert!(!waf_ctx.has_mirror_state());
     assert!(waf_ctx.has_request_body_plugins());
     assert!(waf_ctx.request_body_stream_active());
-}
-
-#[test]
-fn retiring_mirror_preserves_observer_state_without_disabling_replay() {
-    let mut ctx = EdgionHttpContext::new();
-    ctx.install_request_body_observers(Box::new(crate::request_body::observer::RequestBodyObservers::default()));
-    ctx.activate_request_body_source(REQUEST_BODY_SOURCE_MIRROR);
-    ctx.ensure_plugin_aux().mirror_state = Some(MirrorState::Abandoned);
-
-    ctx.retire_request_mirror();
-
-    assert!(!ctx.has_mirror_state());
-    assert!(ctx.has_request_body_plugins());
-    assert!(ctx.has_request_body_observers());
-    assert!(!ctx.request_body_stream_active());
 }
 
 #[test]

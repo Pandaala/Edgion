@@ -2,7 +2,7 @@
 //! request-mirror tee.
 //!
 //! Native byte admission precedes the nullable-state test shared by streamed
-//! handlers, native WAF, observers, and the mirror tee.
+//! handlers, native WAF, and the mirror tee.
 //!
 //! Handler chunks are post-mutation for the mirror: the tee runs after the
 //! handlers so the mirror backend receives exactly what the primary upstream
@@ -44,7 +44,7 @@ pub async fn request_body_filter_action(
         return reject_request_body_limit(session, ctx).await;
     }
     // Every per-chunk consumer activates the same optional state at install
-    // time. Requests without a handler, WAF stream, observer, or mirror pay one
+    // time. Requests without a handler, WAF stream, or mirror pay one
     // nullable-pointer branch and no allocation.
     if !ctx.has_request_body_plugins() {
         return Ok(RequestBodyAction::Continue);
@@ -127,17 +127,6 @@ pub async fn request_body_filter_action(
             write_terminate_reply(session, ctx, status, grpc_status, reply, header_ops).await;
         }
         return Ok(RequestBodyAction::Terminate);
-    }
-
-    // Observation sees the exact post-mutation bytes about to reach the
-    // mirror tee and primary upstream. It is synchronous, read-only and
-    // failure-open, so it cannot change the body action or backpressure path.
-    // Retry-visible body processors use Pingora's canonical request-attempt
-    // identity. `try_cnt` remains Edgion's backend-selection metric and can
-    // diverge when product-specific sub-attempts are introduced.
-    let attempt = session.request_attempt_id().map_or(0, |attempt| attempt.get());
-    if let Some(observers) = ctx.request_body_observers_mut() {
-        observers.observe(body.as_deref().unwrap_or_default(), event, attempt);
     }
 
     pg_request_body_filter::request_body_filter(edgion_http, session, body, event, ctx).await?;
@@ -387,22 +376,6 @@ pub fn drain_leftover_stream_logs(ctx: &mut EdgionHttpContext) {
     let mut handlers = ctx.take_request_body_stream_handlers();
     drain_handler_logs(&mut handlers, ctx);
     ctx.restore_request_body_stream_handlers(handlers);
-}
-
-/// Idempotent observer cleanup/log sweep for EOS, cancellation, early local
-/// replies, and upstream aborts. Observer failures never affect the request.
-pub fn drain_request_body_observer_logs(ctx: &mut EdgionHttpContext) {
-    let Some(observers) = ctx.request_body_observers_mut() else {
-        return;
-    };
-    let filters = observers.finalize_incomplete_and_take_logs();
-    if !filters.is_empty() {
-        ctx.push_stage_log(StageLogs {
-            stage: "request_body_observers",
-            filters,
-            edgion_plugins: Vec::new(),
-        });
-    }
 }
 
 #[cfg(test)]

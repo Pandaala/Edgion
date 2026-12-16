@@ -72,7 +72,6 @@ pub async fn logging(
     // early upstream response) still carry log entries — sweep them into the
     // stage logs before the access-log entry is assembled.
     super::pg_request_body_filter_action::drain_leftover_stream_logs(ctx);
-    super::pg_request_body_filter_action::drain_request_body_observer_logs(ctx);
     crate::ai::http::finalize_semantic_for_logging(ctx, _e.map(PingoraError::esource)).await;
     finalize_attached_ext_proc_logs(ctx).await;
     crate::ai::http::finalize_guardrail_log(ctx);

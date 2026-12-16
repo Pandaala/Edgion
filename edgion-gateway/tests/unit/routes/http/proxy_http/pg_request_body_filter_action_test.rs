@@ -452,6 +452,8 @@ async fn streamed_chain_waits_for_verdicts_and_mirrors_only_final_bytes() {
     assert!(cancelled.await.is_err());
     assert_eq!(first.lock().eos, 1);
     assert_eq!(second.lock().eos, 1);
+    assert!(!ctx.has_mirror_state());
+    assert!(ctx.request_body_stream_active());
     assert!(!ctx.request_body.has_cached_body());
 }
 

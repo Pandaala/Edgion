@@ -46,8 +46,16 @@ execution of the historical crate.
 
 The plugin publication Arc replacement has equal width. WAF/AI state and streamed
 body counters are behind nullable boxes and do not enlarge the ordinary inline
-owner. The request-body plugin state is 56 bytes and its nullable box remains
-8 bytes; its existing size, one-allocation and monotonic-source tests pass.
+owner. The historical request-body plugin state occupied 56 bytes.
+
+## Request plugin layout after observer removal
+
+Removing the [unused request-body observer](../../http-body/regression-guards/streamed-request-body-admission.md)
+in res-04 removes the inline current-entry snapshot and the optional registry
+pointer. On 64-bit targets the layout tests in `ctx_test/plugin_request_state_tests.rs`
+and `ctx_test/request_body_plugin_state_tests.rs` now guard 112 bytes for
+`PluginExecutionState` and 48 bytes for `RequestBodyPluginState`. The nullable
+box still occupies eight inline bytes. Earlier measurements below are historical.
 
 ## Alternatives and limits
 

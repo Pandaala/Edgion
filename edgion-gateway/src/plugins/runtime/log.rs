@@ -4,10 +4,6 @@ use serde::Serialize;
 use smallvec::SmallVec;
 use std::io::{Cursor, Write};
 
-/// Byte capacity of the request context's inline plugin entry name.
-/// Kept aligned with the DSL plugin name limit; log strings own their actual length.
-pub const NAME_CAPACITY: usize = 36;
-
 /// A single argument to [`PluginLog::push_fmt`].
 ///
 /// - `Plain` — written as-is regardless of sensitive mode.
