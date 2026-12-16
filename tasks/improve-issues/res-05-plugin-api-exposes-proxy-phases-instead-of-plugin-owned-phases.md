@@ -56,8 +56,8 @@ Pre-release, so a schema change is allowed:
   phases it implements; the gateway builds per-phase chains from that single list (response phases run in
   reverse order, onion model, which matches the existing cross-source precedence). Request/response halves of
   Dsl and Wasm become fields of one entry, matching what ExtProc/Guardrail already do.
-- Minimal: delete the empty fourth stage (see res-04) and make every bidirectional plugin use the
-  request-entry-owned companion model, removing Wasm's response-stage placement.
+- Minimal: evaluate request-entry-owned companions for bidirectional plugins while preserving
+  async response DSL execution. The fourth stage now has a consumer.
 
 ## Notes
 
@@ -73,7 +73,8 @@ Pre-release, so a schema change is allowed:
 - `validate.rs:99-112`: only six types are not request-only. Dsl and Wasm are the only multi-stage types.
 - `validate.rs:35-44` rejects a Wasm entry with response hooks outside `requestPlugins` ("Wasm response companions require requestPlugins placement"), while still allowing Wasm in both response stages. Two composition models for bidirectional plugins therefore coexist, as claimed.
 - `validate.rs:117-118`: "ExtProc response processing is owned by its request-stage entry".
-- The minimal option overlaps res-04 (empty fourth stage). Keep both: res-04 is cleanup, this finding is the composition model.
+- The earlier empty-stage assumption was superseded by dsl-08. See the separate
+  [async response documentation task](../todo/document-async-response-dsl.md) for the remaining wording issue.
 
 ## Re-verification (feature-10-28)
 
