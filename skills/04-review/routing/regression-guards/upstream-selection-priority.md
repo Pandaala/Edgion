@@ -21,7 +21,10 @@ later DirectEndpoint could return 400 before reaching the occupied jump slot.
 `skip_upstream_selection` checks eligibility before ordinary key resolution.
 RegionRoute checks only in `route_to` after local pass-through. Applying the
 same early gate to regional evaluation would suppress hash writes and the
-configured failure policy. `EdgionHttpContext::try_set_jump` enforces the
+configured failure policy. A matched GRPCRoute still evaluates region rules
+and local success but skips remote publication. An External jump would hide
+its Service from `selected_service_target` during policy admission even if
+the adapter skipped dye. A gRPC request on an HTTPRoute retains HTTP routing. `EdgionHttpContext::try_set_jump` enforces the
 comparison again. GraphQL strict conflicts still fail and
 [backendRef restrictions](backendref-upstream-jump-plugin-scope.md) still apply.
 

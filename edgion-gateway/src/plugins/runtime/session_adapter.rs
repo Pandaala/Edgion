@@ -416,13 +416,13 @@ mod request_identity_key_tests;
 pub(crate) fn strip_request_dye_once_core(
     req_header: &mut RequestHeader,
     plan: &CompiledDyePlan,
-    handled: &mut Vec<String>,
+    handled: &mut Vec<Arc<str>>,
 ) {
     for rule in &plan.request {
         let already_handled = handled.iter().any(|n| n.eq_ignore_ascii_case(&rule.name));
         if !already_handled {
-            req_header.remove_header(&rule.name);
-            handled.push(rule.name.clone());
+            req_header.remove_header(rule.name.as_ref());
+            handled.push(Arc::clone(&rule.name));
         }
     }
 }
@@ -890,9 +890,9 @@ impl<'a> PingoraSessionAdapter<'a> {
                 if for_jump {
                     if let (Some(choice), Ok(header)) = (self.ctx.jump.as_mut(), http::HeaderValue::from_str(&v)) {
                         choice.dye.push(if response {
-                            UpstreamDye::Response(rule.name.clone(), header)
+                            UpstreamDye::Response(rule.name.to_string(), header)
                         } else {
-                            UpstreamDye::Request(rule.name.clone(), header)
+                            UpstreamDye::Request(Arc::clone(&rule.name), header)
                         });
                     }
                 } else if !response {
@@ -1669,6 +1669,13 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         self.append_validated_request_header_value(name, value)
     }
 
+    fn cancel_pending_upstream_request_headers(&mut self) {
+        if let Some(choice) = self.ctx.jump.as_mut() {
+            choice.override_host = None;
+            choice.dye.retain(|write| matches!(write, UpstreamDye::Response(..)));
+        }
+    }
+
     fn remove_request_header(&mut self, name: &str) -> PluginSessionResult<()> {
         if let Some(plan) = &self.ctx.grpc_transcoding {
             if crate::plugins::http::grpc_json_transcoder::transport::protected(name) {
@@ -1690,7 +1697,12 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
             return Ok(CookieEditOutcome::NoChange);
         }
         match plan_removal(&self.inner.req_header().headers, names)? {
-            CookieEditPlan::Absent => Ok(CookieEditOutcome::Absent),
+            CookieEditPlan::Absent => {
+                // A later cleanup owns Cookie even before selection dye is
+                // visible. Preserve deferred credentials on an absent field.
+                self.cancel_upstream_header("cookie");
+                Ok(CookieEditOutcome::Absent)
+            }
             CookieEditPlan::NoChange => {
                 self.note_request_header_edit("cookie");
                 Ok(CookieEditOutcome::NoChange)

@@ -1630,7 +1630,7 @@ pub(crate) struct UpstreamSelection {
 }
 
 pub(crate) enum UpstreamDye {
-    Request(String, http::HeaderValue),
+    Request(Arc<str>, http::HeaderValue),
     Response(String, http::HeaderValue),
 }
 
@@ -1848,7 +1848,7 @@ struct PluginAuxState {
     certificate_headers: Vec<(http::HeaderName, Option<http::HeaderValue>)>,
     require_backend_mtls: bool,
     current_dye_plan: Option<Arc<crate::plugins::runtime::CompiledDyePlan>>,
-    dye_handled_request_names: Vec<String>,
+    dye_handled_request_names: Vec<Arc<str>>,
     mirror_state: Option<MirrorState>,
     json_schema_validation_claimed: bool,
     resolved_backend_ext_refs: HashMap<String, Option<Arc<PluginRuntime>>>,
@@ -2673,13 +2673,13 @@ impl EdgionHttpContext {
     }
 
     #[inline]
-    pub(crate) fn take_dye_handled_request_names(&mut self) -> Vec<String> {
+    pub(crate) fn take_dye_handled_request_names(&mut self) -> Vec<Arc<str>> {
         self.plugin_aux_mut()
             .map_or_else(Vec::new, |state| std::mem::take(&mut state.dye_handled_request_names))
     }
 
     #[inline]
-    pub(crate) fn restore_dye_handled_request_names(&mut self, names: Vec<String>) {
+    pub(crate) fn restore_dye_handled_request_names(&mut self, names: Vec<Arc<str>>) {
         if names.is_empty() && self.plugin_aux.is_none() {
             return;
         }
@@ -2688,7 +2688,7 @@ impl EdgionHttpContext {
 
     #[cfg(test)]
     #[inline]
-    pub(crate) fn dye_handled_request_names(&self) -> &[String] {
+    pub(crate) fn dye_handled_request_names(&self) -> &[Arc<str>] {
         self.plugin_aux()
             .map_or(&[], |state| state.dye_handled_request_names.as_slice())
     }

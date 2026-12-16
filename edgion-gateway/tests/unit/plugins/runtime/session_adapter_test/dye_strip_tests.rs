@@ -32,10 +32,12 @@ fn strip_request_dye_once_is_once_per_name() {
 
     // Entry A declares X-T: strip removes the client-supplied value and
     // marks the name handled.
-    ctx.install_current_dye_plan(Some(plan_declaring("X-T")));
+    let plan = plan_declaring("X-T");
+    ctx.install_current_dye_plan(Some(Arc::clone(&plan)));
     strip_once(&mut ctx, &mut req);
     assert!(req.headers.get("X-T").is_none());
-    assert_eq!(ctx.dye_handled_request_names(), ["X-T"]);
+    assert!(Arc::ptr_eq(&ctx.dye_handled_request_names()[0], &plan.request[0].name));
+    assert_eq!(ctx.dye_handled_request_names(), [Arc::<str>::from("X-T")]);
 
     // Simulate entry A's own plugin rendering its dye value onto the
     // request between the two installs.
@@ -46,7 +48,7 @@ fn strip_request_dye_once_is_once_per_name() {
     ctx.install_current_dye_plan(Some(plan_declaring("X-T")));
     strip_once(&mut ctx, &mut req);
     assert_eq!(req.headers.get("X-T").unwrap().to_str().unwrap(), "gateway-rendered");
-    assert_eq!(ctx.dye_handled_request_names(), ["X-T"]);
+    assert_eq!(ctx.dye_handled_request_names(), [Arc::<str>::from("X-T")]);
 }
 
 #[test]

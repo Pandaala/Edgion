@@ -376,6 +376,8 @@ async fn expired_session_logout_keeps_id_hint_and_expires_all_session_cookies() 
     session
         .expect_get_path()
         .return_const(plugin.config.logout_path.clone());
+    // The cookie-only request has neither Host nor a URI authority.
+    session.expect_request_uri_authority().returning(|| None);
     install_request_cookies(&mut session, &format!("edgion_oidc_session={encoded}"));
     session
         .expect_write_response_header()

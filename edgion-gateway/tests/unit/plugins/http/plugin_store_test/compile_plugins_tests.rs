@@ -499,7 +499,7 @@ fn dye_canary_internal_kill_switch_keeps_anti_spoof_plan() {
         .unwrap()
         .dye_plan()
         .unwrap();
-    assert_eq!(plan.request[0].name, "X-Canary-Active");
+    assert_eq!(plan.request[0].name.as_ref(), "X-Canary-Active");
     // The outer switch is different: no entry, no plan and no stripping.
     resource.spec.request_plugins.as_mut().unwrap()[0].enable = false;
     let compiled = compile_plugins(&resource);

@@ -196,6 +196,9 @@ impl PluginSession for ResultSession {
     fn append_request_header_value(&mut self, _name: &str, _value: http::HeaderValue) -> PluginSessionResult<()> {
         panic!("unexpected session operation")
     }
+    fn cancel_pending_upstream_request_headers(&mut self) {
+        panic!("unexpected session operation")
+    }
     fn remove_request_header(&mut self, _name: &str) -> PluginSessionResult<()> {
         panic!("unexpected session operation")
     }

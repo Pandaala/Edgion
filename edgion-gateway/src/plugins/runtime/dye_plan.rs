@@ -23,7 +23,8 @@ use super::conditions::CompiledPluginConditions;
 /// operator value template (`None` => render the plugin-recorded outcome
 /// value), and an optional render gate (never gates the anti-spoof strip).
 pub struct CompiledDyeRule {
-    pub name: String,
+    /// Shared with the anti-spoof ledger and provisional request writes.
+    pub name: Arc<str>,
     on_mask: u8,
     /// Compiled operator value template; None => recorded value.
     pub value: Option<CompiledTemplate>,
@@ -57,7 +58,7 @@ impl CompiledDyeRule {
             None => None,
         };
         Ok(Self {
-            name: rule.name.clone(),
+            name: Arc::from(rule.name.as_str()),
             on_mask: rule
                 .on
                 .iter()

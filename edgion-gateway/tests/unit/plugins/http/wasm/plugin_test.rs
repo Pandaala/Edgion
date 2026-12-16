@@ -1947,6 +1947,10 @@ fn apply_ops_replace_all_removes_omitted_request_headers() {
     let mut session = MockPluginSession::new();
     install_mock_wasm_owner(&mut session);
     session
+        .expect_cancel_pending_upstream_request_headers()
+        .times(1)
+        .return_const(());
+    session
         .expect_remove_request_header()
         .withf(|n| n == "authorization")
         .times(1)
@@ -1962,6 +1966,41 @@ fn apply_ops_replace_all_removes_omitted_request_headers() {
         .times(1)
         .returning(|_, _| Ok(()));
     apply_ops(&mut session, ops);
+}
+
+#[tokio::test]
+async fn replace_all_supersedes_pending_request_effects_only() {
+    use crate::plugins::runtime::session_adapter::record_outcome_tests::{
+        assert_single_set, compile_plan, external_choice, test_session,
+    };
+    use crate::plugins::runtime::PingoraSessionAdapter;
+    let mut session = test_session().await;
+    let mut ctx = crate::EdgionHttpContext::new();
+    let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+    adapter.install_dye_plan(Some(compile_plan(
+        "request:\n  - name: X-Omit\n  - name: X-Keep\nresponse:\n  - name: X-Result\n",
+        "dynamic_external_upstream",
+    )));
+    // Start with an empty snapshot so a visible Host removal cannot mask
+    // whether ReplaceAll also cancels an invisible override.
+    adapter.remove_request_header("host").unwrap();
+    adapter.set_upstream_jump(external_choice(), 0, Some("override.example".into()));
+    adapter.record_upstream_success("selected");
+    apply_ops(
+        &mut adapter,
+        vec![HeaderOp::ReplaceAll {
+            map: MAP_HTTP_REQUEST_HEADERS,
+            remove: vec![],
+            pairs: vec![("x-keep".into(), "explicit".into())],
+        }],
+    );
+    adapter.commit_upstream_selection().unwrap();
+    assert!(ctx.jump_target().is_some());
+    assert_single_set(&ctx, "X-Result", "selected");
+    let headers = &session.req_header().headers;
+    assert!(!headers.contains_key("x-omit"));
+    assert_eq!(headers["x-keep"], "explicit");
+    assert!(!headers.contains_key("host"));
 }
 
 #[test]

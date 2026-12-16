@@ -1078,7 +1078,7 @@ async fn waf_prefix_rejects_a_declared_body_above_the_physical_cap_before_readin
     assert_eq!(adapter.inner.body_bytes_read(), 0);
 }
 
-fn compile_plan(yaml: &str, type_prefix: &'static str) -> Arc<CompiledDyePlan> {
+pub(crate) fn compile_plan(yaml: &str, type_prefix: &'static str) -> Arc<CompiledDyePlan> {
     let suite: DyeSuite = yaml_serde::from_str(yaml).unwrap();
     CompiledDyePlan::compile(&suite, type_prefix).unwrap()
 }
@@ -1100,7 +1100,7 @@ fn assert_single_append(ctx: &EdgionHttpContext, expect_name: &str, expect_value
     }
 }
 
-fn assert_single_set(ctx: &EdgionHttpContext, expect_name: &str, expect_value: &str) {
+pub(crate) fn assert_single_set(ctx: &EdgionHttpContext, expect_name: &str, expect_value: &str) {
     match pending_ops(ctx) {
         [PendingHeaderOp::Set { name, value }] => {
             assert_eq!(name, expect_name);
@@ -1173,7 +1173,7 @@ async fn record_outcome_success_sets_recorded_value_verbatim() {
     assert_single_set(&ctx, "X-O", "app-v1");
 }
 
-fn external_choice() -> UpstreamJumpTarget {
+pub(crate) fn external_choice() -> UpstreamJumpTarget {
     UpstreamJumpTarget::External(crate::ExternalJumpPreset {
         domain: "remote.example".into(),
         port: 443,
@@ -1285,6 +1285,39 @@ async fn upstream_priority_ties_keep_pending_effects_and_later_host_rewrite_wins
         assert_eq!(adapter.header_str("host"), Some(expected));
         assert_eq!(adapter.inner.req_header().uri.host(), Some(expected));
         assert_single_set(adapter.ctx(), "X-Winner", "remote");
+    }
+}
+
+#[tokio::test]
+async fn upstream_cookie_dye_respects_cleanup_even_when_cookie_is_absent() {
+    use crate::request_cookie::CookieEditOutcome;
+    for cleanup in [false, true] {
+        let mut session = test_session().await;
+        let mut ctx = EdgionHttpContext::new();
+        let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+        adapter.install_dye_plan(Some(compile_plan(
+            "request:\n  - name: Cookie\n  - name: X-Keep\n",
+            "canary",
+        )));
+        adapter.set_upstream_jump(external_choice(), 0, None);
+        adapter.record_upstream_success("edgion_oidc_state=probe");
+        if cleanup {
+            assert_eq!(
+                adapter.remove_request_cookies(&["edgion_oidc_state"]).unwrap(),
+                CookieEditOutcome::Absent
+            );
+        } else {
+            assert_eq!(
+                adapter.remove_request_cookies(&[]).unwrap(),
+                CookieEditOutcome::NoChange
+            );
+        }
+        adapter.commit_upstream_selection().unwrap();
+        assert_eq!(
+            adapter.header_str("cookie"),
+            (!cleanup).then_some("edgion_oidc_state=probe")
+        );
+        assert_eq!(adapter.header_str("x-keep"), Some("edgion_oidc_state=probe"));
     }
 }
 

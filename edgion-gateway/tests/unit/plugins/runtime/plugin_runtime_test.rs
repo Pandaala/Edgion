@@ -1517,7 +1517,7 @@ fn add_from_request_filters_compiles_and_threads_dye_plan() {
     let plan = filter.dye_plan().expect("dye plan threaded through the wrapper");
     assert_eq!(plan.type_prefix, "canary");
     assert_eq!(plan.request.len(), 1);
-    assert_eq!(plan.request[0].name, "X-Canary-Profile");
+    assert_eq!(plan.request[0].name.as_ref(), "X-Canary-Profile");
     assert!(plan.response.is_empty());
 }
 
@@ -4140,6 +4140,56 @@ async fn cookie_cleanup_errors_stop_runtime_and_use_canonical_http_grpc_replies(
             assert!(!text.contains("accepted-cookie-key"));
             assert!(!text.contains("opaque"));
         }
+    }
+}
+
+#[tokio::test]
+async fn upstream_priority_is_shared_across_global_gateway_and_route_runtimes() {
+    use crate::plugins::http::compile_plugins;
+    use crate::UpstreamJumpTarget;
+
+    fn runtime(scope: &str, key: &str, priority: u16) -> Arc<PluginRuntime> {
+        let owner: EdgionPlugins = serde_json::from_value(serde_json::json!({
+            "metadata": {"namespace": "default", "name": scope},
+            "spec": {"requestPlugins": [{
+                "type": "DynamicExternalUpstream",
+                "dye": {"request": [{"name": "X-Selection"}]},
+                "config": {
+                    "upstreamPriority": priority,
+                    "from": {"type": "header", "name": key},
+                    "onMissing": "reject",
+                    "domainMap": {"test": {"domain": format!("{scope}.example"), "port": 80, "tls": false}}
+                }
+            }]}
+        }))
+        .unwrap();
+        let compiled = compile_plugins(&owner);
+        assert!(compiled.is_activatable, "{:?}", compiled.preparse_errors);
+        Arc::clone(&compiled.plugin_runtime)
+    }
+
+    let global = runtime("global", "host", 0);
+    // Running this resolver instead of skipping the tie would reject the request.
+    let gateway = runtime("gateway", "x-missing", 0);
+    for (priority, expected) in [(0, "global.example"), (1, "route.example")] {
+        let route = runtime("route", "host", priority);
+        let (mut session, _client) = plugin_test_session().await;
+        let mut ctx = EdgionHttpContext::new();
+        for layer in [&global, &gateway] {
+            layer.run_request_plugins_after_early_ids(&mut session, &mut ctx).await;
+            assert!(!ctx.plugin_terminated());
+            assert!(
+                matches!(ctx.jump_target(), Some(UpstreamJumpTarget::External(target)) if target.domain == "global.example")
+            );
+        }
+        route.run_request_plugins(&mut session, &mut ctx).await;
+        assert!(!ctx.plugin_terminated());
+        assert!(matches!(ctx.jump_target(), Some(UpstreamJumpTarget::External(target)) if target.domain == expected));
+        assert!(!session.req_header().headers.contains_key("x-selection"));
+        PingoraSessionAdapter::new(&mut session, &mut ctx)
+            .commit_upstream_selection()
+            .unwrap();
+        assert_eq!(session.req_header().headers["x-selection"], format!("{expected}:80"));
     }
 }
 

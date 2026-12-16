@@ -376,14 +376,33 @@ async fn regional_priority_only_arbitrates_remote_forwarding() {
         ),
         ..Default::default()
     };
-    let plugin = RegionRoute::create(&config, "default");
-    for (region, current) in [("local", 101), ("remote", 100), ("remote", 101), ("remote", 0)] {
+    let default_priority = config.upstream_priority;
+    assert_eq!(default_priority, 100);
+    let mut config = config;
+    // Regional priority, incumbent priority, gRPC request, matched GRPCRoute.
+    for (region, priority, current, grpc_request, grpc_route) in [
+        ("local", default_priority, 101, false, false),
+        ("remote", default_priority, 100, false, false),
+        ("remote", default_priority, 101, false, false),
+        ("remote", default_priority, 0, false, false),
+        ("remote", 0, 0, false, false),
+        ("remote", 101, 100, false, false),
+        ("remote", 101, 100, true, false),
+        ("local", default_priority, 0, true, true),
+        ("remote", default_priority, 0, true, true),
+    ] {
+        config.upstream_priority = priority;
+        let plugin = RegionRoute::create(&config, "default");
         let mut ctx = crate::EdgionHttpContext::new();
         let target = UpstreamJumpTarget::Internal(crate::InternalJumpPreset {
             backend_ref_name: "selected".into(),
             backend_ref_namespace: None,
         });
-        ctx.try_set_jump(target, current, None);
+        ctx.request_info.is_grpc_request = grpc_request;
+        ctx.is_grpc_route_matched = grpc_route;
+        if !grpc_route {
+            ctx.try_set_jump(target, current, None);
+        }
         let mut session = MockPluginSession::new();
         session.expect_ctx().return_const(ctx);
         setup_header_mocks(&mut session, &[("x-region", region)]);
@@ -393,11 +412,11 @@ async fn regional_priority_only_arbitrates_remote_forwarding() {
                 .withf(|outcome, name| *outcome == DyeOutcome::Success && name == "local")
                 .times(1)
                 .return_const(());
-        } else if current < 100 {
+        } else if !grpc_route && current < priority {
             session
                 .expect_set_upstream_jump()
-                .withf(|target, priority, host| {
-                    *priority == 100
+                .withf(move |target, published, host| {
+                    *published == priority
                         && host.is_none()
                         && matches!(target, UpstreamJumpTarget::External(jump) if jump.domain == "remote")
                 })
@@ -414,9 +433,10 @@ async fn regional_priority_only_arbitrates_remote_forwarding() {
             plugin.run_request(&mut session, &mut log).await,
             PluginRunningResult::GoodNext
         );
+        assert_eq!(log.contains("skip grpc"), grpc_route && region == "remote");
         assert_eq!(
             log.contains("Skip upstream priority"),
-            region == "remote" && current >= 100
+            region == "remote" && !grpc_route && current >= priority
         );
     }
 }

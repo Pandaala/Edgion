@@ -391,6 +391,9 @@ pub trait PluginSession: Send + Sync {
     /// Append a request field line, preserving raw bytes and sensitivity.
     fn append_request_header_value(&mut self, name: &str, value: http::HeaderValue) -> PluginSessionResult<()>;
 
+    /// A whole-map replacement supersedes even invisible selection headers.
+    fn cancel_pending_upstream_request_headers(&mut self);
+
     /// Remove a request header (e.g., hide credentials)
     fn remove_request_header(&mut self, name: &str) -> PluginSessionResult<()>;
 

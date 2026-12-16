@@ -255,6 +255,13 @@ impl RegionRoute {
             return PluginRunningResult::GoodNext;
         }
 
+        // GRPCRoute admits its own Service. An HTTP External jump would
+        // shadow that Service during policy admission even without dye.
+        if session.ctx().is_grpc_route_matched {
+            log.push("skip grpc");
+            return PluginRunningResult::GoodNext;
+        }
+
         let priority = self.base.upstream_priority;
         if skip_upstream_selection(session, log, priority) {
             return PluginRunningResult::GoodNext;

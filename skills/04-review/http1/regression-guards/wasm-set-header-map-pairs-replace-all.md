@@ -11,8 +11,9 @@ knowledge_type: regression-guards
 
 ## Conclusion
 
-`proxy_set_header_map_pairs` replaces editable fields. Request-map operations
-retain their existing semantics. Response maps retain protocol-owned protected
+`proxy_set_header_map_pairs` replaces editable fields. A request replacement also cancels
+pending selection request dye and overrideHost. The guest snapshot cannot
+enumerate these deferred writes. Preserve the target and response dye. Response maps retain protocol-owned protected
 fields even when the guest omits or attempts to overwrite them; ordinary omitted
 fields are removed and valid replacement duplicates are preserved. See the
 [response mutation policy](../../plugin-runtime/regression-guards/response-header-mutation-policy.md).

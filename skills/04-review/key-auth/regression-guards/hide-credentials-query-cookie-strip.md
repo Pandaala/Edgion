@@ -135,7 +135,9 @@ when a name matches. It transfers the owned String into a sensitive HeaderValue;
 conversion tests verify validation parity and allocation/pointer behavior on real
 planner output. No-match removal cancels an existing deferred Cookie override when
 current fields exist, preventing a prior pending header write from resurrecting
-credentials. Absent fields retain deferred intent. An empty removal-name list is now an
+credentials. Absent fields retain deferred credential intent. A nonempty cleanup still
+cancels pending upstream selection dye for Cookie, so OIDC cleanup cannot be
+undone when that invisible header is committed. An empty removal-name list is now an
 explicit no-op, including its deferred intent; a list containing an empty name
 is distinct and still parses and removes that name.
 

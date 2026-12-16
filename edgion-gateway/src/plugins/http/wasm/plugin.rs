@@ -485,6 +485,9 @@ fn apply_ops(session: &mut dyn PluginSession, ops: Vec<HeaderOp>) {
                 name,
             } => session.remove_response_header(&name),
             HeaderOp::ReplaceAll { map, remove, pairs } => {
+                if map == MAP_HTTP_REQUEST_HEADERS {
+                    session.cancel_pending_upstream_request_headers();
+                }
                 // Replace editable fields. Transport-owned response fields survive;
                 // omitted ordinary fields (credentials, cookies, identity) do not.
                 for name in remove {
