@@ -6,6 +6,30 @@ knowledge_type: regression-guards
 
 # Etcd configuration and upstream SDK boundary
 
+## Gateway runtime admission
+
+`gw-infra-06` (fixed): the Gateway used to admit every ready Etcd LinkSys
+within the instance limit. Only integration testing routes use the client
+for Etcd operations. Unconditional admission also started a monitor with
+per-endpoint connections at initialization and on health ticks.
+
+`ProviderKind::of` in Gateway `link_sys/runtime/store.rs` now returns no
+runtime kind for Etcd outside integration testing mode. This both retires a
+different provider at the same key and skips creation on full sync, deltas,
+capacity retries and forced rebuilds. Unit-test builds retain all providers.
+The SDK, fingerprint and handover details below apply to admitted clients.
+Controller validation, synchronized credentials and the Gateway source
+snapshot remain unchanged. Controller configuration-center connections
+use [independent bootstrap](../../conf-sync/intentional-design/conf-center-etcd-abstraction.md).
+
+`edgion-gateway/tests/link_sys_etcd_admission.rs` exercises the normal library
+build in both modes, including a same-key HttpDns replacement. Its assertions
+cover registration and removal, not live RPCs. The admission test and all
+100 Gateway runtime and Etcd provider unit tests passed. The wider LinkSys
+run exposed a separate [Elasticsearch test setup issue](../../../../tasks/improve-issues/link-sys-elasticsearch-test-crypto-provider.md).
+Revisit admission if a production
+data-plane feature starts consuming Etcd or the testing API changes.
+
 ## Conclusion and scope
 
 On 2026-10-06 the user withdrew the custom SDK feature set to avoid maintaining

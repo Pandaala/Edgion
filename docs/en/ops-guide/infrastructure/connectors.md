@@ -10,7 +10,7 @@
 
 ## Overview
 
-A **connector** is a reusable, named handle to an external system — Redis, Etcd, Elasticsearch, an HTTP webhook, Kafka, or an OTLP/gRPC collector. You declare it once as a `LinkSys` resource, attach its credentials through Kubernetes Secrets, and then reference it from any feature that needs that backend. This keeps connection details and credentials in one place instead of duplicating them across every plugin and policy.
+A **connector** is a reusable, named handle to an external system — Redis, Etcd (integration testing only), Elasticsearch, an HTTP webhook, Kafka, or an OTLP/gRPC collector. You declare it once as a `LinkSys` resource, attach its credentials through Kubernetes Secrets, and then reference it from any feature that needs that backend. This keeps connection details and credentials in one place instead of duplicating them across every plugin and policy.
 
 A single `LinkSys` object describes exactly one connector. The top-level `spec.type` selects the backend, and `spec.config` carries the configuration for that backend. Several Edgion features consume connectors by `namespace/name`:
 
@@ -442,6 +442,8 @@ spec:
 ```
 
 ## Etcd connector
+
+Gateway opens Etcd connections and runs health probes only in integration testing mode. Never enable this mode in production. In normal operation, the Controller still validates and synchronizes the resource and its resolved credentials. An accepted resource does not indicate connectivity. The Controller's own Etcd configuration center uses separate startup settings.
 
 Etcd uses the upstream client SDK. Configure static endpoints; custom message
 limits, automatic member discovery, User-Agent overrides, cluster version checks
@@ -1583,7 +1585,7 @@ spec:
       enabled: true
 ```
 
-### 3. TLS-secured Etcd with mTLS client certificate
+### 3. TLS-secured Etcd with mTLS client certificate (integration testing only)
 
 The CA bundle is provided via a Secret ref (`validation.caCertificateRefs`). The client certificate and private key come from a separate Secret (`clientCertificateRef`). Note: inline CA (`caCert`) is no longer supported in this release; use a Secret with a `ca.crt` key instead.
 
@@ -1637,7 +1639,7 @@ spec:
 
 ### Q5: What happens to active connections when I rotate a Secret?
 
-**A**: The Controller reprocesses the LinkSys resource and sends the resolved configuration to the Gateway. If the credentials and other runtime material used by the connector are unchanged, the current client is reused. If they change, the Gateway starts a replacement. For Redis, Etcd, Elasticsearch, Kafka, and OTLP, a client with live connections remains available until a new client initializes and publishes successfully; the old client is then retired. A client without live connections is retired before the Gateway attempts to build its replacement. Webhook uses a separate replacement path. Retirement does not guarantee that queued Kafka or Elasticsearch records are delivered.
+**A**: The Controller reprocesses the LinkSys resource and sends the resolved configuration to the Gateway. If the credentials and other runtime material used by the connector are unchanged, the current client is reused. If they change, the Gateway starts a replacement. For Redis, Etcd (integration testing only), Elasticsearch, Kafka, and OTLP, a client with live connections remains available until a new client initializes and publishes successfully; the old client is then retired. A client without live connections is retired before the Gateway attempts to build its replacement. Webhook uses a separate replacement path. Retirement does not guarantee that queued Kafka or Elasticsearch records are delivered.
 
 ### Q6: Does Edgion fall back to an anonymous connection if credentials fail to resolve?
 

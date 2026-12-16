@@ -210,7 +210,10 @@ impl ProviderKind {
     fn of(config: &SystemConfig) -> Option<Self> {
         match config {
             SystemConfig::Redis(_) => Some(Self::Redis),
-            SystemConfig::Etcd(_) => Some(Self::Etcd),
+            // Only the integration testing API consumes Etcd. Unit tests exercise all providers.
+            SystemConfig::Etcd(_) => {
+                (cfg!(test) || edgion_common::test_mode::is_integration_testing_mode()).then_some(Self::Etcd)
+            }
             SystemConfig::Elasticsearch(_) => Some(Self::Elasticsearch),
             SystemConfig::Kafka(_) => Some(Self::Kafka),
             SystemConfig::Otlp(_) => Some(Self::Otlp),

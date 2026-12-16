@@ -10,7 +10,7 @@
 
 ## 概述
 
-**连接器**是指向外部系统（Redis、Etcd、Elasticsearch、HTTP webhook、Kafka 或 OTLP/gRPC Collector）的可复用命名句柄。您只需声明一次 `LinkSys` 资源，通过 Kubernetes Secret 挂载凭据，即可在任何需要该后端的功能中引用它。这样可以将连接详情和凭据集中管理，避免在每个插件和策略中重复配置。
+**连接器**是指向外部系统（Redis、Etcd（仅限集成测试）、Elasticsearch、HTTP webhook、Kafka 或 OTLP/gRPC Collector）的可复用命名句柄。您只需声明一次 `LinkSys` 资源，通过 Kubernetes Secret 挂载凭据，即可在任何需要该后端的功能中引用它。这样可以将连接详情和凭据集中管理，避免在每个插件和策略中重复配置。
 
 一个 `LinkSys` 对象对应一个连接器。顶层字段 `spec.type` 选择后端类型，`spec.config` 承载该后端的配置。多个 Edgion 功能通过 `namespace/name` 引用连接器：
 
@@ -389,6 +389,8 @@ spec:
 ```
 
 ## Etcd 连接器
+
+Gateway 仅在集成测试模式下连接 Etcd 并执行健康探测。请勿在生产环境启用该模式。正常运行时，Controller 仍会校验并同步资源和解析后的凭据。资源被接受不代表已经建立连接。Controller 自身的 Etcd 配置中心使用独立的启动配置。
 
 Etcd 使用上游客户端 SDK，配置静态端点。不支持自定义消息大小限制、成员自动发现、
 User-Agent 覆盖、集群版本检查或提供者专属观测配置；健康状态和普通连接恢复仍然保留。
@@ -1432,7 +1434,7 @@ spec:
       enabled: true
 ```
 
-### 3. 带 mTLS 客户端证书的 TLS 加密 Etcd
+### 3. 带 mTLS 客户端证书的 TLS 加密 Etcd（仅限集成测试）
 
 CA 包通过 Secret 引用提供（`validation.caCertificateRefs`），客户端证书和私钥来自另一个 Secret（`clientCertificateRef`）。注意：本版本已移除内联 CA（`caCert` 字段），请改用包含 `ca.crt` 键的 Secret。
 
@@ -1486,7 +1488,7 @@ spec:
 
 ### Q5：轮换 Secret 后，现有连接会怎样？
 
-**A**：Controller 会重新处理 LinkSys 资源，并将解析后的配置发送给 Gateway。如果连接器实际使用的凭据及其他运行时材料没有变化，现有客户端会继续复用；如果发生变化，Gateway 会启动替换流程。对于 Redis、Etcd、Elasticsearch、Kafka 和 OTLP，旧客户端仍有存活连接时，会保留旧客户端，直到新客户端成功初始化并发布，然后再将旧客户端退出；没有存活连接时，会先退出旧客户端，再尝试构建新客户端。Webhook 使用单独的替换流程。旧客户端退出时，不保证队列中的 Kafka 或 Elasticsearch 记录全部送达。
+**A**：Controller 会重新处理 LinkSys 资源，并将解析后的配置发送给 Gateway。如果连接器实际使用的凭据及其他运行时材料没有变化，现有客户端会继续复用；如果发生变化，Gateway 会启动替换流程。对于 Redis、Etcd（仅限集成测试）、Elasticsearch、Kafka 和 OTLP，旧客户端仍有存活连接时，会保留旧客户端，直到新客户端成功初始化并发布，然后再将旧客户端退出；没有存活连接时，会先退出旧客户端，再尝试构建新客户端。Webhook 使用单独的替换流程。旧客户端退出时，不保证队列中的 Kafka 或 Elasticsearch 记录全部送达。
 
 ### Q6：凭据解析失败后，Edgion 会降级为匿名连接吗？
 

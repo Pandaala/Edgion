@@ -10,7 +10,7 @@ finding_id: ISSUE-009
 ## Conclusion and scope
 
 A referenced Secret update causes the Controller to reprocess LinkSys and send
-resolved configuration to the Gateway. For Redis, Etcd, Elasticsearch, Kafka,
+resolved configuration to the Gateway. For Redis, [Etcd in integration testing mode](etcd-configuration-and-message-boundaries.md), Elasticsearch, Kafka,
 and OTLP, an ordinary update whose consumed runtime material is unchanged
 reuses the published client generation. A material change starts a replacement:
 the runner retires a generation with no live connections before attempting a

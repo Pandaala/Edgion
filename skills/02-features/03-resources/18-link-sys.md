@@ -157,6 +157,10 @@ spec:
 
 ### `type: etcd`
 
+Only Gateway integration testing mode activates this connector. Normal mode
+retains the synchronized resource and resolved credentials without dialing or
+probing. Controller configuration-center bootstrap is independent.
+
 
 Uses the upstream Etcd SDK with static endpoints. Custom message limits,
 member discovery, User-Agent, version admission and observability options
@@ -571,7 +575,7 @@ does not carry the token.
 ## Runtime Behavior
 
 - **Controller side for Gateway-client providers**: parse `secretRef` → register an owner→secret dependency in `SecretRefManager` (Secret update/delete cascades requeue this resource) → embed the entire `Secret` into `spec.config.<auth>.secret` / `spec.config.tls.certs.secret` → sync to the Gateway via conf_sync gRPC. The `Secret` itself is a `no_sync_kind` and is not synced separately.
-- **Gateway side**: after `LinkSysStore` receives the spec, it uses the resolvers in `edgion-resources/src/credentials` to recompute `Material` from the embedded `Secret.data`. Redis, Etcd, Elasticsearch, Kafka, and OTLP use a per-key persistent runner (`get_*_client` stays unset until the first successful publish); Webhook skips preparation on an equal runtime fingerprint and publishes prepared clients in the same unified runtime table. Of the four credential states (`NotRequired` / `Pending` / `Invalid` / `Resolved`), only the former or `Resolved` allows building a client; the rest fail-fast and **do not** degrade to anonymous connections.
+- **Gateway side**: after `LinkSysStore` receives the spec, it uses the resolvers in `edgion-resources/src/credentials` to recompute `Material` from the embedded `Secret.data`. Redis, Etcd (integration testing only), Elasticsearch, Kafka, and OTLP use a per-key persistent runner (`get_*_client` stays unset until the first successful publish); Webhook skips preparation on an equal runtime fingerprint and publishes prepared clients in the same unified runtime table. Of the four credential states (`NotRequired` / `Pending` / `Invalid` / `Resolved`), only the former or `Resolved` allows building a client; the rest fail-fast and **do not** degrade to anonymous connections.
 - **Hot reload**: when a referenced Secret changes, the Controller reprocesses LinkSys and pushes the resolved spec via conf_sync. An ordinary update with unchanged consumed runtime material reuses the current client. A material change starts a replacement: persistent providers with live connections keep the old generation until a new one initializes and publishes successfully, then retire it; providers without live connections retire the old generation before attempting the new one. Webhook prepares before same-type replacement. Type changes remove the previous provider before creating the new one and may temporarily leave no client. Deletion removes current lookup and signals asynchronous cleanup without waiting for every retained handle. Retirement does not guarantee draining or delivery of queued Kafka/Elasticsearch records.
 - **`credentialSource`**: the Controller credential manager acquires and rotates the token. Persist-on writes a generated Secret; persist-off stores the map on `ControllerRuntime.credential_memory`. LinkSys conf_sync never carries that map. The Gateway `LinkSysStore` is a no-op for this variant; injection uses EdgionPlugins `resolvedCredential`.
 - **Publication mode changes**: persist-on to persist-off establishes a live memory credential before owned generated Secrets are deleted, and failed deletes are retried. Persist-off to persist-on keeps memory until every current consumer Secret is consistent.

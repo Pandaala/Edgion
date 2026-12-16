@@ -17,7 +17,7 @@ partial configuration updates to one typed runtime table keyed by namespace/name
 | `SystemConfig` variant | Runtime owner | Runtime access or consumer path |
 |---|---|---|
 | `Redis` | Gateway `providers/redis` plus the typed runtime store | `get_redis_client("namespace/name")` |
-| `Etcd` | Shared `edgion-common/src/link_sys_core/providers/etcd` client, published by the Gateway runtime store | `get_etcd_client("namespace/name")` |
+| `Etcd` | Shared `edgion-common/src/link_sys_core/providers/etcd` client, published only in Gateway integration testing mode | `get_etcd_client("namespace/name")` |
 | `Elasticsearch` | Gateway `providers/elasticsearch` plus the typed runtime store | `get_es_client("namespace/name")` |
 | `Kafka` | Gateway `providers/kafka` plus the typed runtime store | `get_kafka_client("namespace/name")` |
 | `Otlp` | Gateway `providers/otlp` shared exporter, batch processor and probe | `get_otlp_client("namespace/name")` |

@@ -12,6 +12,8 @@ description: LinkSys resource — external system connector definition, multiple
 LinkSys defines Redis, Etcd, Elasticsearch, Webhook, Kafka, OTLP, HttpDns, and
 credentialSource configuration. It is used by access logging, rate limiting,
 Webhook key resolution, DNS resolution, CredentialInjector, and related features.
+Gateway retains Etcd configuration but admits its runtime only in integration
+testing mode. Controller Etcd bootstrap is independent of LinkSys.
 
 ## Open Extension Types
 
