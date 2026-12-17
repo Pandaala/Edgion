@@ -87,7 +87,6 @@ mode with `attribute: uid`. The header then carries the entry's value, `alice`.
 | `anonymous` | String | none | Anonymous username; applies only when both credential headers are missing |
 | `realm` | String | `API Gateway` | `WWW-Authenticate` realm; [Character rules](../http-route/filters/edgion-plugins/README.md#authentication-realm) |
 | `timeout` | Integer | `10000` | LDAP timeout (milliseconds), applied separately to connecting (DNS resolution, TCP, StartTLS, TLS handshake) and to the bind plus unbind (in search mode: service bind, search, user bind, with group requirements the service re-bind and group search, and unbind together); one LDAP exchange can take up to twice this value, plus `authFailureDelayMs` on a 401 or 403 |
-| `keepalive` | Integer | `60000` | Reserved field |
 | `credentialIdentifierHeader` | String | `X-Credential-Identifier` | Header for passing the authenticated username (in search mode: the entry's `attribute` value) |
 | `anonymousHeader` | String | `X-Anonymous-Consumer` | Anonymous indicator header |
 

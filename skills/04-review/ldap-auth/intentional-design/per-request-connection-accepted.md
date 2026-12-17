@@ -28,6 +28,21 @@ design, not a performance fix for this page.
 
 Source: `edgion-gateway/src/plugins/http/ldap_auth/plugin.rs`.
 
+## Configuration boundary
+
+`res-04` (`remove-ldap-auth-keepalive`) removed the unused
+`LdapAuthConfig.keepalive` field and its 60,000 ms default. The Gateway
+uses `timeout` for the connection and exchange deadlines. Neither deadline
+controls reuse. Keep the option absent unless the pooling decision changes.
+
+The resource test `ldap_keepalive_is_diagnosed_and_never_serialized` passed
+with both inputs. Omitting the key retains the 10,000 ms timeout. Supplying
+it produces the same typed output and the shared schema walk reports
+`requestPlugins[0].config.keepalive`. This checks the shared mechanism only.
+Kubernetes and FS/etcd loaders capture the path for diagnostics, Admin writes
+warn and strip the key, and the [validation endpoint](../../../01-architecture/01-controller/02-admin-api.md)
+returns `ok=false`.
+
 ## Resolution references
 
 - `plugins-http-FB04` — 2026-05-27 (⚠️ accepted tradeoff).

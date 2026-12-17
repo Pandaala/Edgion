@@ -81,7 +81,6 @@ bind 模式认证成功后，网关将凭证中的用户名写入 `credentialIde
 | `anonymous` | String | 无 | 匿名用户名；仅当两个凭证头都缺失时生效 |
 | `realm` | String | `API Gateway` | `WWW-Authenticate` realm; [字符规则](../http-route/filters/edgion-plugins/README.md#authentication-realm) |
 | `timeout` | Integer | `10000` | LDAP 超时（毫秒），分别作用于建连阶段（DNS 解析、TCP、StartTLS、TLS 握手）和 bind 加 unbind 阶段（搜索模式下该阶段包含服务账号 bind、搜索、用户 bind，配置组要求时还包含服务账号重新 bind 和组搜索，以及 unbind）；一次 LDAP 交互最长为该值的两倍，返回 401 或 403 时另加 `authFailureDelayMs` |
-| `keepalive` | Integer | `60000` | 保留字段 |
 | `credentialIdentifierHeader` | String | `X-Credential-Identifier` | 认证用户名透传头（搜索模式下为条目中 `attribute` 的值） |
 | `anonymousHeader` | String | `X-Anonymous-Consumer` | 匿名标记头 |
 

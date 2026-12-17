@@ -156,10 +156,6 @@ pub struct LdapAuthConfig {
     #[serde(default = "default_timeout")]
     pub timeout: u64,
 
-    /// Reserved keepalive setting in milliseconds
-    #[serde(default = "default_keepalive")]
-    pub keepalive: u64,
-
     // === Upstream Headers ===
     /// Header for authenticated identity
     #[serde(default = "default_credential_identifier_header")]
@@ -203,10 +199,6 @@ fn default_timeout() -> u64 {
     10_000
 }
 
-fn default_keepalive() -> u64 {
-    60_000
-}
-
 fn default_credential_identifier_header() -> String {
     "X-Credential-Identifier".to_string()
 }
@@ -243,7 +235,6 @@ impl Default for LdapAuthConfig {
             anonymous: None,
             realm: default_realm(),
             timeout: default_timeout(),
-            keepalive: default_keepalive(),
             credential_identifier_header: default_credential_identifier_header(),
             anonymous_header: default_anonymous_header(),
         }

@@ -57,6 +57,30 @@ fn test_validation_bind_dn_template() {
 }
 
 #[test]
+fn ldap_keepalive_is_diagnosed_and_never_serialized() {
+    use crate::resources::edgion_plugins::{edgion_plugins_spec_schema, EdgionPluginsSpec};
+
+    let mut doc = json!({"requestPlugins": [{"type": "LdapAuth", "config": {
+        "ldapHost": "ldap.example.com", "baseDn": "dc=example,dc=com", "attribute": "uid"
+    }}]});
+    let schema = edgion_plugins_spec_schema();
+    assert!(crate::schema_check::unknown_key_paths(&doc, schema).is_empty());
+    let spec: EdgionPluginsSpec = serde_json::from_value(doc.clone()).unwrap();
+    let expected = serde_json::to_value(spec).unwrap();
+    let config = &expected["requestPlugins"][0]["config"];
+    assert_eq!(config["timeout"], 10_000);
+    assert!(config.get("keepalive").is_none());
+
+    doc["requestPlugins"][0]["config"]["keepalive"] = json!(30_000);
+    assert_eq!(
+        crate::schema_check::unknown_key_paths(&doc, schema),
+        vec!["requestPlugins[0].config.keepalive"]
+    );
+    let spec: EdgionPluginsSpec = serde_json::from_value(doc).unwrap();
+    assert_eq!(serde_json::to_value(spec).unwrap(), expected);
+}
+
+#[test]
 fn ldap_cache_fields_are_not_part_of_the_schema() {
     let schema = schemars::schema_for!(LdapAuthConfig);
     let value = json!({
