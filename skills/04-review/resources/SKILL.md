@@ -28,6 +28,7 @@ before applying a decision to current code.
 ## Regression guards
 
 - [Plugin alias coverage on concrete stage entries](regression-guards/plugin-stage-entry-coverage.md)
+- [Async response plugin body admission](regression-guards/async-response-body-admission.md)
 - [Kubernetes resource-name subdomain semantics and native reference boundaries](regression-guards/kubernetes-resource-name-subdomain-semantics.md)
 - [GrpcJsonTranscoder ConfigMap descriptor ownership and status](regression-guards/grpc-descriptor-configmap-ownership.md)
 - [Fixed spec/status property coverage and explicit open CRD boundaries](regression-guards/fixed-crd-field-coverage.md)

@@ -668,9 +668,12 @@ spec:
                 # ============================================
                 upstreamResponsePlugins:
                   type: array
-                  description: "Upstream response stage plugins (async)"
+                  description: "Async response-header plugins. Omit body on enabled entries."
                   items:
                     type: object
+                    x-kubernetes-validations:
+                      - rule: "!has(self.body) || (has(self.enable) && !self.enable)"
+                        message: "body is not supported on enabled upstreamResponsePlugins entries"
                     properties:
                       enable:
                         type: boolean
@@ -678,6 +681,7 @@ spec:
                       alias: *aliasSchema
                       conditions: *conditionsSchema
                       dye: *dyeSchema
+                      # Keep body visible to CEL. Removing this property would allow pruning.
                       body: *bodySchema
                       type:
                         type: string

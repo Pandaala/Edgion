@@ -169,6 +169,11 @@ Ordinary HTTP plugins execute across Pingora's 4 stages:
 | `spec.upstreamResponseBodyFilterPlugins` (`UpstreamResponseBodyFilter`) | For each upstream response body chunk | ResponseRewrite |
 | `spec.upstreamResponsePlugins` (`UpstreamResponse`) | After upstream response headers arrive, asynchronous; runs after every synchronous response-header entry | DSL (the only directly configurable plugin); ExtProc and Guardrail install internal companions from their request entries, and the `spec.waf` response phase also runs here |
 
+Only request entries support a `body` gate. The async response entry declares
+`body` to prevent pruning. Kubernetes CEL rejects its presence unless
+`enable: false`. Raw enabled DSL entries with a body block receive a validation
+diagnostic without installing a response body gate.
+
 Each entry uses the flattened wire shape `enable + type + config`. A plugin may
 only be placed in stages admitted by the exhaustive Rust
 `validate::applicable_stages` table; the same resource may contain entries in

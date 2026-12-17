@@ -25,6 +25,9 @@ Edgion 将插件执行划分为四个阶段，与代理生命周期对应：
 | **上游响应（异步）阶段** | 所有同步上游响应头条目之后、响应头下发前执行（`upstreamResponsePlugins`；DSL 在此阶段运行） | 异步 |
 | **上游响应体阶段** | 从上游流式传回的每个响应体 chunk | 同步 |
 
+启用的 `upstreamResponsePlugins` 条目不能配置 `body`。省略 `enable` 时默认为 `true`，Kubernetes 也会拒绝该配置。禁用时可以保留格式合法的 `body`，启用前请移除。文件配置中启用的条目带有 `body` 时会报校验错误，脚本仍可能运行，大小限制不会生效。
+如果响应阶段的 DSL 需要读取 `req.body`，请先在 `requestPlugins` 中使用 `RequestBodyBuffer` 缓存请求体。响应体仍按流式传输。
+
 每种插件类型只在特定阶段有效。若将插件放置在其不支持的阶段，路由将以 fail-closed 方式失败（见[失败关闭行为](#失败关闭行为)）。
 
 ## 跨来源优先级

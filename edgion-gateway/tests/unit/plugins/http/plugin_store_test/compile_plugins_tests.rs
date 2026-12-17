@@ -15,6 +15,41 @@ use edgion_resources::resources::edgion_plugins::{
 use edgion_resources::resources::http_route::{HTTPHeader, HTTPHeaderFilter};
 use edgion_resources::resources::plugin_policy::PluginPolicyAction;
 
+#[test]
+fn async_response_body_raw_dsl_diagnostics() {
+    for (enabled, with_body) in [(true, false), (true, true), (false, true)] {
+        let mut entry = serde_json::json!({
+            "type": "Dsl", "config": {"name": "status", "source": "resp.set_status(201)"}
+        });
+        if !enabled {
+            entry["enable"] = false.into();
+        }
+        if with_body {
+            entry["body"] = serde_json::json!({"maxBodySize": "1m"});
+        }
+        let owner: EdgionPlugins = serde_json::from_value(serde_json::json!({
+            "apiVersion": "edgion.io/v1", "kind": "EdgionPlugins",
+            "metadata": {"name": "async-body", "namespace": "default"},
+            "spec": {"upstreamResponsePlugins": [entry]}
+        }))
+        .unwrap();
+        let compiled = compile_plugins(&owner);
+        assert_eq!(compiled.preparse_errors, owner.validate_plugins());
+        if enabled && with_body {
+            assert_eq!(
+                compiled.preparse_errors,
+                ["upstreamResponsePlugins[0] (Dsl): body: plugin does not consume a body"]
+            );
+        } else {
+            assert!(compiled.preparse_errors.is_empty());
+        }
+        assert_eq!(
+            compiled.plugin_runtime.upstream_response_async_plugins_count(),
+            usize::from(enabled)
+        );
+    }
+}
+
 fn policy_config(
     kind: &str,
     action: PluginPolicyAction,

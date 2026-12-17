@@ -25,6 +25,13 @@ Edgion splits plugin execution into four stages that line up with the proxy life
 | **Upstream response (async)** | After every synchronous upstream-response header entry, before the response header is sent downstream (`upstreamResponsePlugins`; DSL runs here) | async |
 | **Upstream response body** | For each body chunk streamed back from the upstream | sync |
 
+Omit `body` on enabled `upstreamResponsePlugins` entries. Kubernetes rejects it
+even when you omit `enable` (defaults to `true`). A disabled entry may keep a
+well-formed block until you enable it. File configurations report a validation
+error for enabled entries, and the script can still run without the limit.
+To read `req.body` in response DSL, buffer the request first with
+`RequestBodyBuffer` in `requestPlugins`. The response still streams.
+
 Each plugin kind is valid only in specific stages. If you place a plugin in a stage it does not support, the route fails closed (see [Fail-closed behavior](#fail-closed-behavior)).
 
 ## Cross-source precedence

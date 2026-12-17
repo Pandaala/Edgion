@@ -791,6 +791,31 @@ fn gateway_plugin_policy_preserves_defaults_overrides_and_status_bounds() {
 }
 
 #[test]
+fn async_response_body_admission() {
+    let spec = crd_section("edgion_plugins_crd.yaml", "spec");
+    let item = &spec["properties"]["upstreamResponsePlugins"]["items"];
+    assert_eq!(item["properties"]["body"]["type"], "object");
+    assert_eq!(item["properties"]["enable"]["default"], true);
+    let rule = &item["x-kubernetes-validations"][0];
+    assert!(rule["message"].as_str().unwrap().contains("body"));
+    let program = cel::Program::compile(rule["rule"].as_str().unwrap()).unwrap();
+    for (entry, allowed) in [
+        (serde_json::json!({}), true),
+        (serde_json::json!({"enable": true}), true),
+        (serde_json::json!({"body": {}}), false),
+        (
+            serde_json::json!({"enable": true, "body": {"maxBodySize": "1m"}}),
+            false,
+        ),
+        (serde_json::json!({"enable": false, "body": {}}), true),
+    ] {
+        let mut context = cel::Context::default();
+        context.add_variable_from_value("self", cel::to_value(&entry).unwrap());
+        assert_eq!(program.execute(&context).unwrap(), cel::Value::Bool(allowed), "{entry}");
+    }
+}
+
+#[test]
 fn plugin_key_get_enum_uses_remote_ip_names() {
     let spec = crd_section("edgion_plugins_crd.yaml", "spec");
     let values = spec["properties"]["requestPlugins"]["items"]["properties"]["conditions"]["properties"]["skip"]
