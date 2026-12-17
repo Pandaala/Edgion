@@ -6,16 +6,16 @@ use serde::{Deserialize, Serialize};
 use crate::gwapi_types::{is_valid_header_token, HEADER_NAME_MAX_LEN};
 use crate::resources::gateway::SecretObjectReference;
 
-/// Additional checks for unsafe requests. An empty policy requires same-origin evidence.
+/// Check unsafe requests against the public target and any additional origins.
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CsrfOriginPolicy {
     /// Exact HTTP(S) origins allowed in addition to the public target.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowed_origins: Vec<String>,
-    /// Permit missing evidence only. Token verification remains mandatory.
+    pub additional_origins: Vec<String>,
+    /// Require Origin or an absolute Referer even with same-origin Fetch Metadata.
     #[serde(default)]
-    pub allow_missing_origin: bool,
+    pub require_origin: bool,
 }
 
 /// Comparable origin shared by configuration validation and request enforcement.
@@ -69,8 +69,8 @@ impl CsrfOrigin {
 /// and setting CSRF tokens in response cookies.
 ///
 /// ## How it works:
-/// 1. On ResponseHeader stage: generates and sets a CSRF token cookie
-/// 2. On Request stage: validates that the token in header matches the cookie token
+/// 1. Safe requests issue a cookie if the existing token is missing or invalid.
+/// 2. Other requests check the optional origin policy and require a matching signed token.
 ///
 /// ## Usage Example:
 /// ```yaml
@@ -168,10 +168,10 @@ impl PluginValidation for CsrfConfig {
             {
                 return Some("CSRF config: use a token header distinct from Origin, Referer and Sec-Fetch-Site".into());
             }
-            for (index, value) in policy.allowed_origins.iter().enumerate() {
+            for (index, value) in policy.additional_origins.iter().enumerate() {
                 if CsrfOrigin::parse(value).is_none() {
                     return Some(format!(
-                        "CSRF config: originPolicy.allowedOrigins[{index}] must be an exact HTTP(S) origin"
+                        "CSRF config: originPolicy.additionalOrigins[{index}] must be an exact HTTP(S) origin"
                     ));
                 }
             }

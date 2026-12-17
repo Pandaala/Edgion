@@ -1149,6 +1149,51 @@ fn stream_source() -> Arc<EdgionStreamPlugins> {
 }
 
 #[test]
+fn csrf_origin_capture_tracks_shared_listener_policy_updates_and_pinned_snapshots() {
+    // Only class a references apps/plugins. Capture precedes Gateway selection.
+    let publisher = publisher();
+    publisher.update_gateway_classes(HashMap::from([("b".into(), class("b", None))]), &HashSet::new());
+    publisher.update_gateways(
+        HashMap::from([
+            ("apps/b".into(), gateway("b", "b", 18080, None)),
+            ("apps/c".into(), gateway("c", "b", 18081, None)),
+        ]),
+        &HashSet::new(),
+    );
+    let source = |enabled: bool, origin_policy: bool| {
+        let mut config = json!({"resolvedKey": "fixture-key"});
+        if origin_policy {
+            config["originPolicy"] = json!({});
+        }
+        let mut source = plugin("none", true);
+        Arc::make_mut(&mut source).spec.request_plugins =
+            Some(serde_json::from_value(json!([{"type": "Csrf", "enable": enabled, "config": config}])).unwrap());
+        source
+    };
+    let shared = ListenerKey("0.0.0.0:18080/HTTP".into());
+    let separate = ListenerKey("0.0.0.0:18081/HTTP".into());
+    update_source(&publisher, source(true, false), true);
+    let token_only = publisher.snapshot().http_listener(&shared);
+    assert!(!token_only.capture_csrf_origin);
+
+    update_source(&publisher, source(true, true), false);
+    let active = publisher.snapshot().http_listener(&shared);
+    assert!(active.capture_csrf_origin);
+    assert!(active.select_gateway("apps/a").unwrap().capture_csrf_origin);
+    assert!(active.select_gateway("apps/b").unwrap().capture_csrf_origin);
+    let isolated = publisher.snapshot().http_listener(&separate);
+    assert!(isolated.select_gateway("apps/c").is_some());
+    assert!(!isolated.capture_csrf_origin);
+    assert!(!token_only.capture_csrf_origin);
+
+    update_source(&publisher, source(true, false), false);
+    assert!(!publisher.snapshot().http_listener(&shared).capture_csrf_origin);
+    update_source(&publisher, source(false, true), false);
+    assert!(!publisher.snapshot().http_listener(&shared).capture_csrf_origin);
+    assert!(active.capture_csrf_origin);
+}
+
+#[test]
 fn forwarded_origin_follows_the_captured_gateway_in_both_owner_orders() {
     let trusted = Arc::new(
         serde_json::from_value::<EdgionGatewayConfig>(json!({

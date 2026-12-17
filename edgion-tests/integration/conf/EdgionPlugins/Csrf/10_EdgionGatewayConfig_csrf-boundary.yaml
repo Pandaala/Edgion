@@ -5,6 +5,11 @@
     "name": "csrf-boundary"
   },
   "spec": {
+    "forwardedHeaders": {
+      "trustedIpRefs": [
+        { "name": "csrf-boundary-ingress", "namespace": "edgion-test" }
+      ]
+    },
     "globalPluginsRef": [
       {
         "name": "csrf-boundary-global",

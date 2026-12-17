@@ -1,0 +1,13 @@
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: csrf-boundary-ingress
+  namespace: edgion-test
+spec:
+  visibility: Cluster
+  data:
+    type: IpList
+    config:
+      items:
+        - name: ingress
+          cidrs: [127.0.0.0/8, "::1/128"]

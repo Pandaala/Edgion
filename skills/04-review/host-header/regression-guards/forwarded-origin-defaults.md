@@ -95,6 +95,8 @@ schema or watch recovery behavior changes.
 
 ### Request handling and historical verification
 
+The [CSRF origin policy](../../csrf/regression-guards/request-origin-policy.md)
+captures the target immediately after initialization, before ordinary forwarding edits.
 These mutable upstream headers do not authenticate a hostname or change
 transport TLS, routing authority or OIDC redirect semantics. Review separately
 if an earlier filter can rewrite these fields or a new consumer treats them as identity.

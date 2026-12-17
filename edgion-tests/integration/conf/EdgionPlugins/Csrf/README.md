@@ -14,6 +14,15 @@ ordered-chain probes with the same signing-key Secret and existing test-http
 backend. Global and Gateway checks are host-conditioned; Route and BackendRef
 filters use real resource attachments.
 
+Additional POST probes run serially against the same counters. They cover
+same origin, explicitly allowed cross-site requests, sibling denial, missing
+or invalid metadata, Referer fallback and mandatory token checks. A loopback
+peer simulates TLS termination with a complete forwarded origin. The same route
+also runs on the shared plugins Gateway, where the peer has no forwarding
+trust. A request header modifier sets Origin to the allowed frontend and
+changes X-Forwarded-Host before CSRF. Only the original source and trusted
+entry target may influence the decision.
+
 The origin fixture exposes only call/read/write counters and the resulting
 method/path/effect. Its fixed synthetic session cookie permits authenticated
 POST writes. GraphQL query transport reads; mutation transport writes. Token

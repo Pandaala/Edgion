@@ -21,7 +21,7 @@ CSRF (Cross-Site Request Forgery，跨站请求伪造) 是一种攻击方式，�
 
 复用不会延长有效期，因此后台 GET 不会覆盖其他标签页已读入请求头的有效令牌。首次访问时，先等待一次 GET 完成再并发请求。令牌过期或密钥轮换后，先访问只读 GET 端点，再从 Cookie 读取新值。
 
-插件不检查 `Origin` 或 `Sec-Fetch-Site`。请限制可携带凭据的跨域来源，避免不受信任的子域写入同名 Cookie。
+来源校验默认关闭。请限制可携带凭据的跨域来源，避免不受信任的子域写入同名 Cookie。
 
 ## 快速开始
 
@@ -79,34 +79,43 @@ filters:
 | `secretRef` | Object | 无 | **必填**。引用一个 Kubernetes Secret，其 `key` 数据条目存储 CSRF 签名密钥。 |
 | `expires` | Integer | `7200` (2小时) | Token 过期时间（秒），必须大于零。建议与会话过期时间一致。 |
 | `name` | String | `"apisix-csrf-token"` | 同时用于 cookie 和请求 header 的 Token 名称。必须是 1–256 字节的有效 HTTP token，且任何大小写形式都不能为 `cookie`。 |
-| `cookieSecure` | Boolean | `true` | 仅在签发时生效。变更此设置不会更新已有 Cookie 的属性。如需立即让旧令牌失效，请同时轮换签名密钥。是否为 token cookie 设置 `Secure` 属性。客户端通过 HTTPS 访问 Edgion 时保持 `true`。对于 HTTP-only 部署模型（上游 LB/sidecar 终结 TLS、mesh 内部纯 HTTP、本地开发）设为 `false`——否则浏览器会丢弃 HTTP 上收到的 `Secure` cookie，导致每个修改型请求都因 `no csrf cookie` 失败 |
+| `cookieSecure` | Boolean | `true` | 浏览器使用 HTTPS 时保持 `true`，包括前置代理终止 TLS 的部署。仅在客户端自身使用明文 HTTP 时考虑 `false`。变更仅在签发时生效。如需立即使旧令牌失效，请轮换签名密钥。 |
+| `originPolicy` | Object | 未配置 | 设置为 `{}` 后，非安全方法先校验请求来源，再校验令牌。 |
+| `originPolicy.additionalOrigins` | String 数组 | `[]` | 除公网目标源外，额外允许的精确 HTTP(S) 来源。禁止通配符、路径、末尾斜杠、凭据、查询和片段。 |
+| `originPolicy.requireOrigin` | Boolean | `false` | 要求提供 Origin 或绝对 HTTP(S) Referer，也适用于非浏览器客户端。 |
 
----
+## 限制请求来源
 
-## 可选的请求来源校验
-
-省略 `originPolicy` 时只校验令牌。配置 `originPolicy: {}` 即启用严格同源校验。前后端分离时，可在请求插件中显式允许前端的完整来源。
+假设 API 地址为 `https://api.example.com`，以下配置允许 API 自身来源及 `https://app.example.com`。其他兄弟子域（如 `https://other.example.com`）即使携带有效令牌也会收到 HTTP 403。使用快速开始中的 Secret，并将插件挂载到路由。
 
 ```yaml
-requestPlugins:
-  - type: Csrf
-    config:
-      secretRef:
-        name: csrf-signing-key
-      originPolicy:
-        allowedOrigins:
-          - https://app.example.com
-        allowMissingOrigin: false
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: csrf-protected
+  namespace: default
+spec:
+  requestPlugins:
+    - type: Csrf
+      config:
+        secretRef:
+          name: csrf-signing-key
+        originPolicy:
+          additionalOrigins:
+            - https://app.example.com
+          requireOrigin: true
 ```
 
-- `allowedOrigins` 默认为空列表。仅接受 HTTP(S) 来源，可指定端口。不能包含路径、结尾斜杠、用户信息、通配符或正则表达式。校验时比较协议、主机名和有效端口，主机名忽略大小写。HTTPS 默认端口为 443，HTTP 为 80。
-- 对 GET、HEAD 和 OPTIONS 以外的方法，网关先检查入口请求的 `Origin`，仅当它缺失时才从绝对地址 `Referer` 提取来源。若 Origin 为 `null`、所用字段格式非法或重复、`Sec-Fetch-Site` 与来源矛盾或来源未获授权，网关会在令牌校验前返回 **403**。
-- 两个来源头都缺失时，`Sec-Fetch-Site: same-origin` 可作为同源证据。`same-site` 和 `cross-site` 必须提供明确获准的跨源来源。兄弟子域名也属于跨源。若该字段缺失或值为 `none`，只有设置 `allowMissingOrigin: true` 才能继续，默认值为 `false`。
-- 来源通过校验后，仍需提供匹配且签名有效的令牌头和 Cookie。令牌校验失败返回 **401**。启用策略时不能把 Origin、Referer 或 Sec-Fetch-Site 用作令牌名。
+- 网关比较协议、主机和有效端口。域名不区分大小写，显式默认端口与省略默认端口等价。HTTP 和 HTTPS 属于不同来源。
+- 网关在请求插件改写前采集 `Origin` 和 `Sec-Fetch-Site`，仅当 `Origin` 缺失时才从绝对 HTTP(S) 地址 `Referer` 提取来源。用于判断的来源为空、为 `null`、重复或格式错误时，网关在令牌校验前返回 **403**。
+- `same-site` 和 `cross-site` 要求提供明确获准的跨源来源。`same-origin` 与实际跨源冲突时拒绝。`Sec-Fetch-Site` 重复、包含多个值或格式错误时拒绝，单个格式合法的未知值会被忽略。
+- 两个来源头都缺失时，默认仍校验签名令牌，并拒绝带有 `same-site` 或 `cross-site` 信号的请求。敏感路由建议设置 `requireOrigin: true`，此时仅有 `Sec-Fetch-Site: same-origin` 也会被拒绝。
+- 方法和令牌仍按插件执行时的值校验。GET、HEAD、OPTIONS 行为不变。来源获准后，非安全方法缺少令牌或令牌无效仍返回 **401**。启用策略后，令牌名不能为 Origin、Referer 或 Sec-Fetch-Site。
+- 前置代理部署需配置 `EdgionGatewayConfig.spec.forwardedHeaders.trustedIpRefs`。代理必须覆盖 X-Forwarded-Proto、X-Forwarded-Host 和 X-Forwarded-Port，提供完整的公网目标信息。切勿信任直接透传客户端转发头的代理。对端未获信任或这三个字段不完整、无效时，网关采用下游 TLS 状态、入口主机和显式端口或监听端口。后续改写 Host 或转发头不会改变该目标。请将路由主机限制在自己控制的域名内。
 
-启用前请核对跨源前端和非浏览器客户端。仅在确实缺少来源信息的客户端路由上允许缺失。删除配置块并热更新后恢复仅校验令牌的行为。来源白名单不会改变 CORS、令牌获取方式或浏览器的 Cookie 规则，CSRF Cookie 仍使用 `SameSite=Lax`。
+**上线步骤** — 现有配置继续只校验令牌。先配置 `originPolicy: {}`，列出需要支持的前端，验证缺少来源头的客户端后再开启严格模式。移除整个对象即可恢复原行为，无需轮换密钥。携带凭据的 CORS 需单独配置。插件签发的 Cookie 仅限当前主机且使用 SameSite=Lax。获准的兄弟子域无法直接读取 API 的 Cookie，跨站 POST 也可能不携带该 Cookie。开放跨源访问前，请确认客户端能获取并提交令牌。
 
-在前置代理终止 TLS 时，使用 `EdgionGatewayConfig.spec.forwardedHeaders.trustedIpRefs` 授权直连代理，并让代理覆盖 X-Forwarded-Proto、X-Forwarded-Host 和 X-Forwarded-Port 三个字段。否则网关使用入口协议、主机和显式端口或监听端口。后续插件改写请求头不会改变已保存的来源和目标。方法和令牌仍按 CSRF 插件执行时的值校验。
+**更新预览版配置** — 将 `allowedOrigins` 改为 `additionalOrigins`，并移除 `allowMissingOrigin`。旧字段会被拒绝。如果原先使用空策略或禁止缺失来源，请设置 `requireOrigin: true`，并检查仅发送 Fetch Metadata 的客户端。严格模式下这些客户端现在需要提供 Origin 或 Referer。
 
 ## 常见配置场景
 

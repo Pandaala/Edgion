@@ -61,8 +61,7 @@ impl Csrf {
             Ok(encoded_token) => {
                 // Note: http_only is often FALSE for CSRF tokens in double-submit patterns
                 // because the JS client needs to read it to populate the header.
-                // Secure defaults to true; operators terminating TLS upstream (plain HTTP
-                // to the gateway) set cookie_secure=false so browsers keep returning it.
+                // Browser-facing HTTPS still needs Secure when a proxy terminates TLS.
                 let cookie = CookieBuilder::new(&self.token_name, &encoded_token)
                     .path("/")
                     .secure(self.cookie_secure)

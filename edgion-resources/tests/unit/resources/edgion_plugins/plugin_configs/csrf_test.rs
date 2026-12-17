@@ -9,24 +9,38 @@ fn csrf_deserializes_secret_ref() {
     assert_eq!(c.expires, 7200);
     assert_eq!(c.name, "apisix-csrf-token");
     assert!(c.origin_policy.is_none());
+    assert!(serde_json::to_value(&c).unwrap().get("originPolicy").is_none());
 }
 
 #[test]
-fn origin_policy_is_strict_and_round_trips_through_sync() {
+fn origin_policy_defaults_and_round_trip_through_sync() {
     let mut config: CsrfConfig = serde_json::from_str(r#"{"secretRef":{"name":"key"},"originPolicy":{}}"#).unwrap();
     let policy = config.origin_policy.as_ref().unwrap();
-    assert!(!policy.allow_missing_origin);
-    assert!(policy.allowed_origins.is_empty());
+    assert!(!policy.require_origin);
+    assert!(policy.additional_origins.is_empty());
     assert!(config.validation_error().is_none());
-    assert!(serde_json::from_str::<CsrfConfig>(r#"{"originPolicy":{"allowMissingOrigins":true}}"#).is_err());
+    for invalid in [
+        r#"{"allowedOrigins":[]}"#,
+        r#"{"allowMissingOrigin":true}"#,
+        r#"{"requireOrigins":true}"#,
+    ] {
+        assert!(serde_json::from_str::<CsrfOriginPolicy>(invalid).is_err());
+    }
     config.origin_policy = Some(CsrfOriginPolicy {
-        allowed_origins: vec!["https://app.example.com".into()],
-        allow_missing_origin: true,
+        additional_origins: vec!["https://app.example.com".into()],
+        require_origin: true,
     });
-    let synced: CsrfConfig = serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+    let wire = serde_json::to_value(&config).unwrap();
+    assert_eq!(
+        wire["originPolicy"],
+        serde_json::json!({
+            "additionalOrigins": ["https://app.example.com"], "requireOrigin": true
+        })
+    );
+    let synced: CsrfConfig = serde_json::from_value(wire).unwrap();
     let policy = synced.origin_policy.unwrap();
-    assert_eq!(policy.allowed_origins, ["https://app.example.com"]);
-    assert!(policy.allow_missing_origin);
+    assert_eq!(policy.additional_origins, ["https://app.example.com"]);
+    assert!(policy.require_origin);
     for name in ["ORIGIN", "Referer", "Sec-Fetch-Site"] {
         config.name = name.into();
         assert!(config.validation_error().is_some());
@@ -76,14 +90,14 @@ fn invalid_origin_configuration_fails_without_echoing_the_input() {
         let config = CsrfConfig {
             resolved_key: Some("k".into()),
             origin_policy: Some(CsrfOriginPolicy {
-                allowed_origins: vec![value.to_string()],
+                additional_origins: vec![value.to_string()],
                 ..Default::default()
             }),
             ..Default::default()
         };
         assert_eq!(
             config.validation_error().as_deref(),
-            Some("CSRF config: originPolicy.allowedOrigins[0] must be an exact HTTP(S) origin"),
+            Some("CSRF config: originPolicy.additionalOrigins[0] must be an exact HTTP(S) origin"),
             "{value}"
         );
     }

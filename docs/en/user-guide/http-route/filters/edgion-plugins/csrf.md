@@ -21,7 +21,7 @@ CSRF (Cross-Site Request Forgery) is an attack method where an attacker tricks a
 
 Reuse does not extend the lifetime. A background GET leaves a valid token already read by another tab intact. On first visit, wait for one GET to complete before starting concurrent requests. After expiry or signing key rotation, call a read-only GET endpoint and read the new cookie before submitting.
 
-The plugin does not check `Origin` or `Sec-Fetch-Site`. Restrict credentialed cross-origin access and prevent untrusted subdomains from setting cookies with the same name.
+Origin checks are opt-in. Restrict credentialed cross-origin access and prevent untrusted subdomains from setting cookies with the same name.
 
 ## Quick Start
 
@@ -79,34 +79,43 @@ filters:
 | `secretRef` | Object | none | **Required**. Reference to a Kubernetes Secret whose `key` data entry holds the CSRF signing key. |
 | `expires` | Integer | `7200` (2 hours) | Token expiration time in seconds. Must be greater than zero; matching the session expiration time is recommended. |
 | `name` | String | `"apisix-csrf-token"` | Token name used for both the cookie and request header. Must be a valid HTTP token of 1–256 bytes and must not be `cookie` in any letter case. |
-| `cookieSecure` | Boolean | `true` | Applied at issuance. Changing this setting leaves existing cookie attributes unchanged. Rotate the signing key to invalidate old tokens immediately. Whether to set the `Secure` attribute on the token cookie. Keep `true` when clients reach Edgion over HTTPS. Set `false` for HTTP-only deployment models (TLS terminated upstream at an LB/sidecar, mesh-internal plain HTTP, local development) — otherwise browsers drop the `Secure` cookie over HTTP and every state-mutating request fails with `no csrf cookie` |
+| `cookieSecure` | Boolean | `true` | Keep `true` for browser-facing HTTPS, including TLS termination at a proxy. Consider `false` only when the client itself uses plain HTTP. Changes apply at issuance. Rotate the signing key to invalidate existing tokens immediately. |
+| `originPolicy` | Object | omitted | Set to `{}` to check the source of unsafe requests before checking the token. |
+| `originPolicy.additionalOrigins` | String array | `[]` | Exact HTTP(S) origins in addition to the public target. No wildcards, paths, trailing slash, credentials, query or fragment. |
+| `originPolicy.requireOrigin` | Boolean | `false` | Require an Origin or an absolute HTTP(S) Referer even for non-browser clients. |
 
----
+## Restrict request origins
 
-## Optional request origin checks
-
-Omit `originPolicy` to keep token-only verification. Set `originPolicy: {}` for strict same-origin checks. To allow a separate frontend, add its exact origin to the request plugin configuration.
+For an API at `https://api.example.com`, this policy accepts the API's own origin and `https://app.example.com`. A sibling such as `https://other.example.com` gets HTTP 403 even with a valid token. Use the Secret from Quick Start and attach the plugin to your route.
 
 ```yaml
-requestPlugins:
-  - type: Csrf
-    config:
-      secretRef:
-        name: csrf-signing-key
-      originPolicy:
-        allowedOrigins:
-          - https://app.example.com
-        allowMissingOrigin: false
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: csrf-protected
+  namespace: default
+spec:
+  requestPlugins:
+    - type: Csrf
+      config:
+        secretRef:
+          name: csrf-signing-key
+        originPolicy:
+          additionalOrigins:
+            - https://app.example.com
+          requireOrigin: true
 ```
 
-- `allowedOrigins` defaults to an empty list. Use HTTP(S) origins with an optional port. Paths, trailing slashes, user information, wildcards and regular expressions are invalid. Scheme, case-insensitive hostname and effective port must match. HTTPS defaults to 443 and HTTP to 80.
-- For methods other than GET, HEAD and OPTIONS, the gateway checks the incoming `Origin`. Only when absent does it use the origin of an absolute `Referer`. A null Origin, malformed or repeated evidence, a contradictory `Sec-Fetch-Site`, or an unauthorized source returns **403** before token verification.
-- Without either source header, `Sec-Fetch-Site: same-origin` is sufficient evidence. `same-site` and `cross-site` require an explicitly allowed cross-origin source. A sibling subdomain has a different origin. An absent Fetch Metadata header or `none` alone is insufficient unless `allowMissingOrigin: true` (default `false`).
-- Every accepted unsafe request still needs the matching signed token pair. Token failures return **401**. Avoid using Origin, Referer or Sec-Fetch-Site as the token name.
+- The gateway compares scheme, host and effective port. DNS case and explicit default ports are equivalent. HTTP and HTTPS differ.
+- The gateway captures `Origin` and `Sec-Fetch-Site` before request plugins can edit them. Only an absent `Origin` permits fallback to an absolute HTTP(S) `Referer`. An empty, null, repeated or malformed selected source returns **403** before token checks.
+- `same-site` and `cross-site` require an explicitly allowed cross-origin source. A `same-origin` claim with a different source fails. Duplicate, combined or malformed `Sec-Fetch-Site` values fail. A single unfamiliar token is ignored.
+- Without either source header, the default still requires the signed token and rejects `same-site` and `cross-site` signals. Set `requireOrigin: true` on sensitive routes to require a concrete source even with `Sec-Fetch-Site: same-origin`.
+- Method and token checks use the values at plugin execution. GET, HEAD and OPTIONS are unchanged. Missing or invalid tokens on permitted unsafe requests still return **401**. With this policy enabled, the token name cannot be Origin, Referer or Sec-Fetch-Site.
+- Behind a proxy, configure `EdgionGatewayConfig.spec.forwardedHeaders.trustedIpRefs`. The proxy must overwrite X-Forwarded-Proto, X-Forwarded-Host and X-Forwarded-Port with the complete public target. Never trust a peer that passes through client-supplied values. For an untrusted peer or an incomplete or invalid tuple, the gateway uses downstream TLS, entry authority and explicit or listener port. Later Host or forwarding header edits cannot change that target. Restrict route hosts to domains you control.
 
-Before enabling the policy, inventory cross-origin and non-browser clients. For clients without source information, scope the missing-origin exception to their routes. Removing the block restores token-only behavior on reload. CORS, token distribution and browser cookie rules still apply, including `SameSite=Lax` on the CSRF cookie.
+**Rollout** — Existing configurations keep token-only checks. Start with `originPolicy: {}`, list intended frontends, then enable strict mode after testing clients that omit source headers. Removing the object restores token-only checks without rotating the key. Configure credentialed CORS separately. The issued cookie is host-only and SameSite=Lax. An allowed sibling cannot read the API cookie directly, and a cross-site POST may omit it. Verify how the client obtains and submits the token before enabling cross-origin access.
 
-Behind TLS termination, configure `EdgionGatewayConfig.spec.forwardedHeaders.trustedIpRefs` for the direct proxy and have it replace all three X-Forwarded-Proto, Host and Port fields. Otherwise the gateway uses the entry scheme, authority and explicit or listener port. Later header rewrites cannot change the captured origins. Method and token checks still use the values at plugin execution.
+**Updating a preview configuration** — Replace `allowedOrigins` with `additionalOrigins` and remove `allowMissingOrigin`. The old keys are rejected. If you previously used an empty policy or disallowed missing evidence, set `requireOrigin: true` and check clients that send only Fetch Metadata. They now need Origin or Referer in strict mode.
 
 ## Common Configuration Scenarios
 

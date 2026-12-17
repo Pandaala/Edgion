@@ -6,10 +6,19 @@ metadata:
 spec:
   parentRefs:
     - name: csrf-boundary
+    - name: edgion-plugins-gateway
+      namespace: edgion-test
   hostnames:
     - csrf-boundary-origin.example.com
   rules:
     - filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: Origin
+                value: https://app.example.com
+              - name: X-Forwarded-Host
+                value: rewritten.example.org
         - type: ExtensionRef
           extensionRef:
             group: edgion.io

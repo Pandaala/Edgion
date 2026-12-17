@@ -19,7 +19,7 @@ and sending the request, causing a mismatch 401. In
 `edgion-gateway/src/plugins/http/csrf/plugin.rs`, `Csrf::run_request` reads
 `token_name` through `get_cookie_ref`. Both branches use `valid_token` to decode
 and verify against the current key and configured lifetime. Unsafe methods
-still require exact header and cookie equality first.
+still require exact header and cookie equality after any configured origin checks.
 
 ## Limits and verification
 

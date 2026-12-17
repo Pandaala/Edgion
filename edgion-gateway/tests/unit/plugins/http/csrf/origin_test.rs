@@ -8,10 +8,10 @@ fn headers() -> HeaderMap {
     headers
 }
 
-fn policy(allow_missing_origin: bool) -> OriginPolicy {
+fn policy(require_origin: bool) -> OriginPolicy {
     OriginPolicy::compile(&CsrfOriginPolicy {
-        allowed_origins: vec!["https://app.example.com".into()],
-        allow_missing_origin,
+        additional_origins: vec!["https://app.example.com".into()],
+        require_origin,
     })
     .unwrap()
 }
@@ -23,7 +23,7 @@ fn missing_is_distinct_from_invalid_or_conflicting_evidence() {
     for (origin, referer, site, strict, compatible) in [
         (None, None, None, false, true),
         (None, None, Some("none"), false, true),
-        (None, None, Some("same-origin"), true, true),
+        (None, None, Some("same-origin"), false, true),
         (None, None, Some("same-site"), false, false),
         (None, None, Some("cross-site"), false, false),
         (Some(same), None, None, true, true),
@@ -54,7 +54,21 @@ fn missing_is_distinct_from_invalid_or_conflicting_evidence() {
         ),
         (None, Some("https://api.example.com/path#fragment"), None, false, false),
         (None, Some("/relative"), None, false, false),
-        (Some(same), None, Some("invalid"), false, false),
+        (Some(same), None, Some("future-site"), true, true),
+        (Some(same), None, Some("future:v2/site"), true, true),
+        (None, None, Some("future-site"), false, true),
+        (
+            Some("https://other.example.com"),
+            None,
+            Some("future-site"),
+            false,
+            false,
+        ),
+        (Some(same), None, Some(""), false, false),
+        (Some(same), None, Some("same-origin, cross-site"), false, false),
+        (None, None, Some("same-site,cross-site"), false, false),
+        (None, None, Some("bad value"), false, false),
+        (None, None, Some("1bad"), false, false),
     ] {
         let mut h = headers();
         for (key, value) in [("origin", origin), ("referer", referer), ("sec-fetch-site", site)] {
@@ -63,15 +77,15 @@ fn missing_is_distinct_from_invalid_or_conflicting_evidence() {
             }
         }
         let mut evidence = OriginEvidence::capture(&h);
-        assert!(!policy(true).allows(&evidence));
+        assert!(!policy(false).allows(&evidence));
         evidence.capture_target(&h);
         assert_eq!(
-            policy(false).allows(&evidence),
+            policy(true).allows(&evidence),
             strict,
             "{origin:?} {referer:?} {site:?}"
         );
         assert_eq!(
-            policy(true).allows(&evidence),
+            policy(false).allows(&evidence),
             compatible,
             "{origin:?} {referer:?} {site:?}"
         );
@@ -95,7 +109,7 @@ fn ambiguous_and_non_text_fields_fail_closed() {
             }
             let mut evidence = OriginEvidence::capture(&h);
             evidence.capture_target(&h);
-            assert!(!policy(true).allows(&evidence));
+            assert!(!policy(false).allows(&evidence));
         }
     }
 }

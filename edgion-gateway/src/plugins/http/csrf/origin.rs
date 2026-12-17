@@ -1,22 +1,23 @@
 use std::collections::HashSet;
 
+use edgion_resources::gwapi_types::is_valid_header_token;
 use edgion_resources::resources::edgion_plugins::{CsrfOrigin, CsrfOriginPolicy};
 use http::{HeaderMap, HeaderValue};
 
 pub(super) struct OriginPolicy {
     allowed: HashSet<CsrfOrigin>,
-    allow_missing: bool,
+    require_origin: bool,
 }
 
 impl OriginPolicy {
     pub(super) fn compile(config: &CsrfOriginPolicy) -> Option<Self> {
         Some(Self {
             allowed: config
-                .allowed_origins
+                .additional_origins
                 .iter()
                 .map(|v| CsrfOrigin::parse(v))
                 .collect::<Option<_>>()?,
-            allow_missing: config.allow_missing_origin,
+            require_origin: config.require_origin,
         })
     }
 
@@ -30,11 +31,7 @@ impl OriginPolicy {
         match source {
             Some(origin) if origin == target => !matches!(site, Site::Sibling | Site::Cross),
             Some(origin) => !matches!(site, Site::Same) && self.allowed.contains(origin),
-            None => match site {
-                Site::Same => true,
-                Site::Unknown => self.allow_missing,
-                Site::Sibling | Site::Cross => false,
-            },
+            None => !self.require_origin && matches!(site, Site::Same | Site::Unknown),
         }
     }
 }
@@ -85,12 +82,22 @@ fn target(headers: &HeaderMap) -> Option<CsrfOrigin> {
     )
 }
 
+// A future Fetch Metadata value can be ignored only if it is one structured
+// field token (RFC 9651). A list or malformed field is ambiguous.
+fn valid_site_token(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_alphabetic() || c == '*')
+        && value
+            .split([':', '/'])
+            .all(|part| part.is_empty() || is_valid_header_token(part))
+}
+
 fn source(headers: &HeaderMap) -> Result<(Option<CsrfOrigin>, Site), ()> {
     let site = match single(headers, "sec-fetch-site")? {
         Some("same-origin") => Site::Same,
         Some("same-site") => Site::Sibling,
         Some("cross-site") => Site::Cross,
         None | Some("none") => Site::Unknown,
+        Some(value) if valid_site_token(value) => Site::Unknown,
         _ => return Err(()),
     };
     let origin = if let Some(value) = single(headers, "origin")? {

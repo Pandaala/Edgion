@@ -122,13 +122,17 @@ async fn issue_and_validate(ctx: &TestContext, previous: Option<&str>) -> TestRe
     }
 }
 
-async fn post_status(ctx: &TestContext, token: &str) -> Result<u16, String> {
-    let response = ctx
+async fn post_status(ctx: &TestContext, token: &str, source: Option<(&str, &str)>) -> Result<u16, String> {
+    let mut request = ctx
         .http_client
         .post(format!("{}/echo", ctx.http_url()))
         .header("host", HOST)
         .header("cookie", format!("{TOKEN_HEADER}={token}"))
-        .header(TOKEN_HEADER, token)
+        .header(TOKEN_HEADER, token);
+    if let Some((name, value)) = source {
+        request = request.header(name, value);
+    }
+    let response = request
         .send()
         .await
         .map_err(|error| format!("CSRF pre-rotation token probe failed: {error}"))?;
@@ -144,7 +148,7 @@ async fn assert_rotated_generation(ctx: &TestContext) -> TestResult {
         );
     };
 
-    match post_status(ctx, &stale_token).await {
+    match post_status(ctx, &stale_token, None).await {
         Ok(401) => {}
         Ok(status) => {
             return TestResult::failed(
@@ -182,14 +186,54 @@ async fn assert_fail_closed(ctx: &TestContext) -> TestResult {
     }
 }
 
-pub struct CsrfSecretRotationInitialTestSuite;
+async fn assert_origin_policy(ctx: &TestContext, enabled: bool) -> TestResult {
+    let start = Instant::now();
+    let Some(token) = pre_rotation_token() else {
+        return TestResult::failed(start.elapsed(), "Missing CSRF policy probe token".into());
+    };
+    let restricted = if enabled { 403 } else { 200 };
+    for (label, source, expected) in [
+        ("allowed", Some(("origin", "https://app.example.com")), 200),
+        ("unlisted", Some(("origin", "https://other.example.com")), restricted),
+        ("missing", None, restricted),
+        ("fetch only", Some(("sec-fetch-site", "same-origin")), restricted),
+    ] {
+        match post_status(ctx, &token, source).await {
+            Ok(status) if status == expected => {}
+            Ok(status) => {
+                return TestResult::failed(
+                    start.elapsed(),
+                    format!("CSRF {label} origin expected {expected}, got {status}"),
+                )
+            }
+            Err(error) => return TestResult::failed(start.elapsed(), error),
+        }
+    }
+    TestResult::passed(start.elapsed())
+}
+
+pub enum CsrfSecretRotationInitialTestSuite {
+    Initial,
+    OriginPolicy(bool),
+}
 
 impl TestSuite for CsrfSecretRotationInitialTestSuite {
     fn name(&self) -> &str {
-        "Csrf Secret Rotation - Initial"
+        match self {
+            Self::Initial => "Csrf Secret Rotation - Initial",
+            Self::OriginPolicy(true) => "Csrf Secret Rotation - Origin Policy Enabled",
+            Self::OriginPolicy(false) => "Csrf Secret Rotation - Origin Policy Disabled",
+        }
     }
 
     fn test_cases(&self) -> Vec<TestCase> {
+        if let Self::OriginPolicy(enabled) = *self {
+            return vec![TestCase::new(
+                "csrf_origin_policy",
+                "An unchanged signed token follows the current CSRF origin policy",
+                move |ctx| Box::pin(async move { assert_origin_policy(&ctx, enabled).await }),
+            )];
+        }
         vec![TestCase::new(
             "csrf_secret_rotation_initial",
             "Current CSRF signing generation issues a token and accepts it",

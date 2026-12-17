@@ -31,6 +31,117 @@ async fn counts(ctx: &TestContext) -> Result<Value, String> {
     Ok(totals)
 }
 
+async fn origin_policy(ctx: &TestContext, base: &str, port: u16, token: &str) -> Result<(), String> {
+    let host = "csrf-boundary-origin.example.com";
+    let same = format!("http://{host}:{port}");
+    let sibling = format!("http://other.example.com:{port}");
+    let referer = format!("{same}/page");
+    let allowed = "https://app.example.com";
+    let public = "https://public.example.org";
+    let proxy = [
+        ("x-forwarded-host", "public.example.org"),
+        ("x-forwarded-proto", "https"),
+        ("x-forwarded-port", "443"),
+    ];
+    type Probe<'a> = (&'static str, &'a [(&'static str, &'a str)], bool, u16);
+    let cases: &[Probe<'_>] = &[
+        (
+            "same origin",
+            &[("origin", &same), ("sec-fetch-site", "same-origin")],
+            true,
+            200,
+        ),
+        ("referer fallback", &[("referer", &referer)], true, 200),
+        ("no metadata", &[], true, 200),
+        (
+            "allowed",
+            &[("origin", allowed), ("sec-fetch-site", "cross-site")],
+            true,
+            200,
+        ),
+        ("token required", &[("origin", allowed)], false, 401),
+        (
+            "sibling",
+            &[("origin", &sibling), ("sec-fetch-site", "same-site")],
+            true,
+            403,
+        ),
+        ("no origin", &[("sec-fetch-site", "cross-site")], true, 403),
+        ("opaque", &[("origin", "null"), ("referer", &referer)], true, 403),
+        ("duplicate", &[("origin", &same), ("origin", allowed)], true, 403),
+        ("rewritten source", &[("origin", &sibling)], true, 403),
+        ("no proxy", &[("origin", public)], true, 403),
+        ("incomplete proxy", &[("origin", public), proxy[0], proxy[1]], true, 403),
+        (
+            "trusted proxy",
+            &[("origin", public), proxy[0], proxy[1], proxy[2]],
+            true,
+            200,
+        ),
+        (
+            "route rewrite",
+            &[
+                ("origin", "https://rewritten.example.org"),
+                proxy[0],
+                proxy[1],
+                proxy[2],
+            ],
+            true,
+            403,
+        ),
+    ];
+    // A second parent has no forwarding trust. Exercise the identical forwarded tuple.
+    let shared = ctx.http_url();
+    let untrusted: &[Probe<'_>] = &[
+        ("shared gateway", &[("origin", allowed)], true, 200),
+        (
+            "untrusted proxy",
+            &[("origin", public), proxy[0], proxy[1], proxy[2]],
+            true,
+            403,
+        ),
+    ];
+    for (endpoint, probes) in [(base, cases), (shared.as_str(), untrusted)] {
+        for &(label, headers, valid_token, expected) in probes {
+            let before = counts(ctx).await?;
+            let mut request = ctx.http_client.post(format!("{endpoint}/entry")).header("host", host);
+            for &(name, value) in headers {
+                request = request.header(name, value);
+            }
+            request = if valid_token {
+                request
+                    .header("cookie", format!("fixture-session=authenticated; X-CSRF-Token={token}"))
+                    .header("X-CSRF-Token", token)
+            } else {
+                request.header("cookie", "fixture-session=authenticated")
+            };
+            let response = request.send().await.map_err(|e| e.to_string())?;
+            let status = response.status().as_u16();
+            response.bytes().await.map_err(|e| e.to_string())?;
+            let after = counts(ctx).await?;
+            if status != expected {
+                return Err(format!("CSRF {label}: expected {expected}, got {status}"));
+            }
+            check_effect(label, &before, &after, if expected == 200 { "write" } else { "none" })?;
+        }
+    }
+    Ok(())
+}
+
+fn check_effect(label: &str, before: &Value, after: &Value, effect: &str) -> Result<(), String> {
+    for (field, delta) in [
+        ("calls", u64::from(effect != "none")),
+        ("reads", u64::from(effect == "read")),
+        ("writes", u64::from(effect == "write")),
+    ] {
+        let old = before[field].as_u64().ok_or("Invalid origin counter")?;
+        if after[field].as_u64() != Some(old + delta) {
+            return Err(format!("{label}: wrong origin {field} delta (expected {delta})"));
+        }
+    }
+    Ok(())
+}
+
 async fn run(ctx: &TestContext) -> Result<(), String> {
     let port = PortConfig::load()?.require_port("EdgionPlugins/Csrf/MethodBoundary", PortKind::Http)?;
     let base = format!("http://{}:{port}", ctx.target_host);
@@ -107,86 +218,18 @@ async fn run(ctx: &TestContext) -> Result<(), String> {
                 "{variant} {method} token={valid_token}: expected {expected}, got {status}"
             ));
         }
-        for (field, delta) in [
-            ("calls", u64::from(allowed)),
-            ("reads", u64::from(effect == "read")),
-            ("writes", u64::from(effect == "write")),
-        ] {
-            let old = before[field].as_u64().ok_or("Invalid origin counter")?;
-            if after[field].as_u64() != Some(old + delta) {
-                return Err(format!("{variant}: wrong origin {field} delta (expected {delta})"));
-            }
-        }
+        check_effect(variant, &before, &after, effect)?;
         if allowed && (value["method"] != final_method || value["path"] != path || value["effect"] != effect) {
             return Err(format!("{variant}: wrong final method, path or origin effect"));
         }
     }
-
-    // Run serially with the rewrite probes because they share the same backend counters.
-    let host = "csrf-boundary-origin.example.com";
-    let same = format!("http://{host}:{port}");
-    let sibling = format!("http://sibling.example.com:{port}");
-    for (label, origin, site, valid_token, expected) in [
-        ("same origin", Some(same.as_str()), Some("same-origin"), true, 200),
-        (
-            "allowed",
-            Some("https://app.example.com"),
-            Some("cross-site"),
-            true,
-            200,
-        ),
-        (
-            "allowed without token",
-            Some("https://app.example.com"),
-            None,
-            false,
-            401,
-        ),
-        ("sibling", Some(sibling.as_str()), Some("same-site"), true, 403),
-        ("untrusted proxy", Some("https://other.example.org"), None, true, 403),
-        ("missing", None, None, true, 403),
-        ("opaque", Some("null"), None, true, 403),
-    ] {
-        let before = counts(ctx).await?;
-        let mut request = ctx
-            .http_client
-            .post(format!("{base}/entry"))
-            .header("host", host)
-            .header("x-forwarded-host", "other.example.org")
-            .header("x-forwarded-proto", "https")
-            .header("x-forwarded-port", "443")
-            .header("cookie", format!("fixture-session=authenticated; X-CSRF-Token={token}"));
-        if let Some(origin) = origin {
-            request = request.header("origin", origin);
-        }
-        if let Some(site) = site {
-            request = request.header("sec-fetch-site", site);
-        }
-        if valid_token {
-            request = request.header("X-CSRF-Token", &token);
-        }
-        let response = request.send().await.map_err(|e| e.to_string())?;
-        let status = response.status().as_u16();
-        response.bytes().await.map_err(|e| e.to_string())?;
-        if status != expected {
-            return Err(format!("Origin policy {label}: expected {expected}, got {status}"));
-        }
-        let after = counts(ctx).await?;
-        for field in ["calls", "reads", "writes"] {
-            let old = before[field].as_u64().ok_or("Invalid origin counter")?;
-            let delta = u64::from(expected == 200 && field != "reads");
-            if after[field].as_u64() != Some(old + delta) {
-                return Err(format!("Origin policy {label}: wrong backend {field} delta"));
-            }
-        }
-    }
-    Ok(())
+    origin_policy(ctx, &base, port, &token).await
 }
 
 pub(super) fn test_case() -> TestCase {
     TestCase::new(
         "method_rewrite_protection_boundary",
-        "Real scoped chains preserve execution-time CSRF checks and GraphQL entry-method admission",
+        "Real scoped chains preserve CSRF origin, token and method checks and GraphQL entry-method admission",
         |ctx: TestContext| {
             Box::pin(async move {
                 let start = std::time::Instant::now();
