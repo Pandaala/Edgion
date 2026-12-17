@@ -7,6 +7,7 @@
 //! the current chunk in place (never accumulated — the only body cache in the
 //! gateway remains `BodyStorage`).
 
+use edgion_resources::plugin_configs::ExtProcMutationRules;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -57,6 +58,7 @@ pub struct ExtProcStreamedBodyHandler {
     exchange: Option<Box<dyn BodyExchange>>,
     failure_mode_allow: bool,
     disable_immediate_response: bool,
+    rules: Arc<ExtProcMutationRules>,
     /// Set when the handler stops exchanging (fail-open deactivation or a
     /// terminal verdict); later chunks pass through untouched.
     done: bool,
@@ -74,6 +76,7 @@ impl ExtProcStreamedBodyHandler {
         exchange: Box<dyn BodyExchange>,
         failure_mode_allow: bool,
         disable_immediate_response: bool,
+        rules: Arc<ExtProcMutationRules>,
         dye_plan: Option<Arc<CompiledDyePlan>>,
         terminal_at_request_eos: bool,
     ) -> Self {
@@ -81,6 +84,7 @@ impl ExtProcStreamedBodyHandler {
             exchange: Some(exchange),
             failure_mode_allow,
             disable_immediate_response,
+            rules,
             done: false,
             dye_plan,
             pending_outcome: None,
@@ -216,7 +220,7 @@ impl RequestBodyStreamHandler for ExtProcStreamedBodyHandler {
                 ChunkVerdict::Continue
             }
             Some(processing_response::Response::ImmediateResponse(imm)) => {
-                let action = match immediate_action(imm, self.disable_immediate_response) {
+                let action = match immediate_action(imm, self.disable_immediate_response, &self.rules) {
                     Ok(action) => action,
                     Err(detail) => return self.fail("bad verdict", Some(detail)),
                 };

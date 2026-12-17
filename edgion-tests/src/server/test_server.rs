@@ -4194,12 +4194,19 @@ mod ext_proc_server {
     }
 
     fn headers_verdict(is_request: bool, set_key: &str) -> ProcessingResponse {
-        let common = CommonResponse {
-            status: ResponseStatus::Continue as i32,
-            header_mutation: Some(HeaderMutation {
+        mutation_verdict(
+            is_request,
+            HeaderMutation {
                 set_headers: vec![set_opt(set_key, "seen")],
                 remove_headers: Vec::new(),
-            }),
+            },
+        )
+    }
+
+    fn mutation_verdict(is_request: bool, mutation: HeaderMutation) -> ProcessingResponse {
+        let common = CommonResponse {
+            status: ResponseStatus::Continue as i32,
+            header_mutation: Some(mutation),
             body_mutation: None,
             trailers: None,
             clear_route_cache: false,
@@ -4390,6 +4397,28 @@ mod ext_proc_server {
                     );
                 }
                 match mode.as_deref() {
+                    Some("unknown-action") => {
+                        let mut invalid = set_opt("x-invalid-action", "unexpected");
+                        invalid.append_action = 99;
+                        let mutation = HeaderMutation {
+                            set_headers: vec![set_opt("x-ext-proc-req", "seen"), invalid],
+                            remove_headers: Vec::new(),
+                        };
+                        (Some(mutation_verdict(true, mutation)), false)
+                    }
+                    Some("mutation-policy") => {
+                        let mutation = HeaderMutation {
+                            set_headers: vec![
+                                set_opt("x-ext-proc-req", "seen"),
+                                set_opt("x-ext-proc-allowed", "seen"),
+                                set_opt("X-User-Id", "unexpected"),
+                                set_opt("Host", "unexpected.example.com"),
+                                set_opt("x-unlisted", "unexpected"),
+                            ],
+                            remove_headers: vec!["x-user-ID".into()],
+                        };
+                        (Some(mutation_verdict(true, mutation)), false)
+                    }
                     Some("terminal-grpc-request") => (Some(terminal_grpc_reply()), false),
                     Some("wrong-order") => (Some(request_body_verdict_with(b"wrong-phase-body")), false),
                     Some("missing-body") => (Some(headers_verdict(true, "x-ext-proc-req")), true),

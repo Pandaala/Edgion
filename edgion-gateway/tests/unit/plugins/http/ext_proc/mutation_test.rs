@@ -297,11 +297,13 @@ fn proxy_managed_headers_are_rejected_on_request() {
     // upstream request (smuggling guard).
     let mutation = HeaderMutation {
         set_headers: vec![
+            set_header_opt("HoSt", "example.com", HeaderAppendAction::OverwriteIfExistsOrAdd),
+            set_header_opt("HOST", "example.com", HeaderAppendAction::AppendIfExistsOrAdd),
             set_header_opt("Content-Length", "0", HeaderAppendAction::OverwriteIfExistsOrAdd),
             set_header_opt("Transfer-Encoding", "chunked", HeaderAppendAction::AppendIfExistsOrAdd),
             set_header_opt("Connection", "close", HeaderAppendAction::OverwriteIfExistsOrAdd),
         ],
-        remove_headers: vec!["Content-Length".to_string()],
+        remove_headers: vec!["Content-Length".to_string(), "host".to_string()],
     };
     let mut session = MockPluginSession::new();
     session.expect_set_request_header_value().never();
@@ -562,5 +564,28 @@ fn validate_mutation_size_caps_set_entries_but_not_removals() {
             Err("too many set headers"),
             "{set}/{remove}"
         );
+    }
+}
+
+#[test]
+fn ignore_filters_sets_and_removals_without_reordering_valid_siblings() {
+    let rules = serde_json::from_str(r#"{"allow":["x-ai-*"],"deny":["x-ai-id"]}"#).unwrap();
+    for phase in [Phase::Request, Phase::Response] {
+        let mut mutation = HeaderMutation {
+            set_headers: ["X-AI-A", "x-ai-ID", "x-other", "x-ai-b"]
+                .map(|name| set_header_opt(name, "value", HeaderAppendAction::AppendIfExistsOrAdd))
+                .into(),
+            remove_headers: vec!["X-Ai-Id".into(), "x-ai-c".into(), "x-other".into()],
+        };
+        prepare(&mut mutation, phase, &rules).unwrap();
+        assert_eq!(
+            mutation
+                .set_headers
+                .iter()
+                .map(|option| option.header.as_ref().unwrap().key.as_str())
+                .collect::<Vec<_>>(),
+            ["X-AI-A", "x-ai-b"]
+        );
+        assert_eq!(mutation.remove_headers, ["x-ai-c"]);
     }
 }

@@ -89,6 +89,7 @@ fn processor(
             owner: owner.clone(),
             failure_mode_allow: fail_open,
             disable_immediate_response: false,
+            rules: Arc::default(),
             done: false,
         },
         owner,
@@ -756,7 +757,7 @@ fn set_actions_preserve_name_admission_before_removals() {
             set_headers: vec![option("X-Old", b"new", action)],
             remove_headers: vec!["x-old".into()],
         };
-        apply_mutation(&mut existing, &mutation, &no_admission).unwrap();
+        apply_mutation(&mut existing, &mutation, &no_admission, &Default::default()).unwrap();
         assert!(existing.is_empty());
 
         let mut absent = HeaderMap::new();
@@ -766,7 +767,7 @@ fn set_actions_preserve_name_admission_before_removals() {
             .withf(|name| name == "x-old")
             .times(1)
             .return_const(false);
-        assert!(apply_mutation(&mut absent, &mutation, &denied).is_err());
+        assert!(apply_mutation(&mut absent, &mutation, &denied, &Default::default()).is_err());
         assert!(absent.is_empty());
     }
 }
@@ -787,7 +788,7 @@ fn repeated_sets_admit_a_new_name_only_once() {
         ],
         remove_headers: Vec::new(),
     };
-    apply_mutation(&mut candidate, &mutation, &admitted).unwrap();
+    apply_mutation(&mut candidate, &mutation, &admitted, &Default::default()).unwrap();
     let values: Vec<_> = candidate.get_all("x-new").iter().map(HeaderValue::as_bytes).collect();
     assert_eq!(values, vec![b"first".as_slice(), b"second".as_slice()]);
 }
@@ -871,7 +872,13 @@ fn distinct_name_flood_beyond_header_map_max_size_is_rejected_without_panic() {
         admitted
             .expect_downstream_response_trailer_name_allowed()
             .return_const(true);
-        assert!(apply_mutation(&mut candidate, &distinct_name_flood(action), &admitted).is_err());
+        assert!(apply_mutation(
+            &mut candidate,
+            &distinct_name_flood(action),
+            &admitted,
+            &Default::default()
+        )
+        .is_err());
     }
 }
 
@@ -907,5 +914,47 @@ async fn distinct_name_flood_follows_bad_verdict_failure_policy() {
             Some((if fail_open { "fail-open" } else { "fail-close" }, "bad-verdict"))
         );
         assert!(processor.done);
+    }
+}
+
+#[tokio::test]
+async fn trailer_rules_filter_or_reject_the_candidate_and_never_mask_protocol_errors() {
+    for (policy, invalid, applied) in [
+        ("Ignore", None, true),
+        ("Error", None, false),
+        ("Ignore", Some("host"), false),
+        ("Ignore", Some("unknown"), false),
+    ] {
+        let mut blocked = option(
+            invalid.unwrap_or("x-blocked"),
+            b"new",
+            HeaderAppendAction::AppendIfExistsOrAdd,
+        );
+        if invalid == Some("unknown") {
+            blocked.append_action = 99;
+            blocked.keep_empty_value = false;
+            blocked.header.as_mut().unwrap().raw_value.clear();
+        }
+        let mutation = HeaderMutation {
+            set_headers: vec![
+                option("x-ok", b"new", HeaderAppendAction::OverwriteIfExistsOrAdd),
+                blocked,
+            ],
+            remove_headers: vec!["X-Preserve".into()],
+        };
+        let (mut processor, _) = processor(Ok(response(Some(mutation))), true, false);
+        processor.rules =
+            Arc::new(serde_json::from_value(serde_json::json!({"allow":["x-ok"],"onViolation":policy})).unwrap());
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-ok", HeaderValue::from_static("old"));
+        trailers.insert("x-preserve", HeaderValue::from_static("old"));
+        let mut session = session(false, true, true);
+        let result = processor
+            .run_upstream_response_trailer(Some(&mut trailers), &mut session, &mut PluginLog::new("ExtProc"))
+            .await;
+        assert_eq!(result, UpstreamTrailerResult::Continue);
+        assert_eq!(trailers["x-ok"], if applied { "new" } else { "old" });
+        assert_eq!(trailers["x-preserve"], "old");
+        assert_eq!(trailers.len(), 2);
     }
 }

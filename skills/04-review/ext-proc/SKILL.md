@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Processor mutation permissions and invalid actions](regression-guards/header-mutation-permissions.md)
+
 - [Concurrent streams on a shared processor channel](regression-guards/shared-channel-stream-concurrency.md)
 
 - [Opaque header projection, typed mutations, and local replies](regression-guards/opaque-header-fidelity.md)

@@ -46,7 +46,7 @@ spec:
     - type: ExtProc
       config:
         grpcService:
-          target: "ext-proc.svc.cluster.local:9000"
+          target: "ext-proc.edgion-default.svc.cluster.local:9000"
           timeoutMs: 200
         processingMode:
           requestHeaderMode: SEND
@@ -102,11 +102,45 @@ spec:
 | `processingMode.responseBodyMode` | Enum | `NONE` | `NONE`、`SKIP` 或 `STREAMED`。`STREAMED` 对每个有界 transport window 严格 lockstep 交换；响应仍逐块释放，绝不聚合完整 upstream response。 |
 | `processingMode.responseTrailerMode` | Enum | `SKIP` | `SEND` 只为真实上游 trailer 发送相位，绝不伪造空消息；`SKIP` 不处理 trailer。 |
 | `disableImmediateResponse` | Boolean | `false` | 为 `true` 时忽略任意相位的 `ImmediateResponse`，不应用其中的 mutation，停用本次请求的 ExtProc，并让当前 HTTP 交换原样继续。 |
+| `mutationRules.allow` | String[] | 未设置 | 省略时允许修改其他规则未禁止的字段。空列表禁止修改所有字段。不能填 `null`。 |
+| `mutationRules.deny` | String[] | `[]` | 禁止修改匹配的字段，优先于 `allow`。 |
+| `mutationRules.onViolation` | String | `Ignore` | 字段被上述列表限制时，`Ignore` 跳过该操作，`Error` 拒绝整次裁决。 |
 | `allowModeOverride` | Boolean | `false` | 允许处理服务在请求/响应 header verdict 中，从 `allowedOverrideModes` 精确选择一种模式。override 只能关闭后续能力，不能增加能力。 |
 | `allowedOverrideModes` | Processing mode 列表 | `[]` | `mode_override` 的精确、归一化 allow-list；启用时必须有 1–8 项。每项必须是基础 `processingMode` 的缩减，归一化后重复的条目会被拒绝；`allowModeOverride` 为 false 时列表必须为空。 |
 | `failureModeAllow` | Boolean | `false` | 处理服务不可达、超时、或返回不可用 verdict 时：`false`（fail-close）以 `500` 短路请求；`true`（fail-open）跳过处理继续放行。 |
 
 ## 行为
+
+### 限制处理服务可修改的字段
+
+`mutationRules` 必须是对象。使用 `mutationRules: {allow: []}` 可以禁止处理服务通过 `HeaderMutation` 修改所有头字段和尾部字段。若已启用相应功能，处理服务仍可修改正文或返回即时响应。直接写 `mutationRules: []` 是无效配置。
+
+使用 `mutationRules` 限制处理服务在请求头、响应头、即时响应头和响应 trailer 中设置、追加或删除字段。这些规则不会过滤网关发送给处理服务的字段。
+
+以下示例允许修改 `x-ai-*`，但排除 `x-ai-internal-*`。如果处理服务在同一次裁决中设置 `x-ai-score` 并删除 `X-AI-Internal-ID`，网关会在写入前拒绝整次裁决，两个字段均保持原样。
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: ext-proc-restricted
+  namespace: edgion-default
+spec:
+  requestPlugins:
+    - type: ExtProc
+      config:
+        grpcService:
+          target: "ext-proc.edgion-default.svc.cluster.local:9000"
+        mutationRules:
+          allow: ["x-ai-*"]
+          deny: ["x-ai-internal-*"]
+          onViolation: Error
+        failureModeAllow: false
+```
+
+每个列表最多包含 64 个匹配项，每项最多 256 字节，匹配时不区分大小写。可填写完整的 HTTP 字段名，或在非空字段名前缀后加一个 `*`。不支持单独的 `*`、中间通配符或正则表达式。若只需禁止修改特定字段，省略 `allow` 并设置 `deny` 即可。
+
+即使设置了 `onViolation: Ignore`，未知的 `append_action` 也会使整次裁决无效。无效裁决和触发 `onViolation: Error` 的裁决均按 `failureModeAllow` 处理。启用 fail-open 时，网关丢弃本次裁决并继续处理，此前阶段已生效的修改保持不变。
 
 ### Header mutation
 
@@ -121,7 +155,7 @@ spec:
 
 网关把该阶段的 header 发给处理服务，包含只读的 HTTP/2 伪 header（请求侧 `:method`/`:path`/`:authority`，响应侧 `:status`），方便处理服务据此路由。多值 header（如 `Set-Cookie`）会被保真传递，不会被折叠成单值。
 
-发送的 header 值使用 protobuf `raw_value`，保留 HTTP 允许的非 UTF-8 字节。处理服务返回 mutation 时，非空 `raw_value` 优先于 `value`；两者均为空时，仅在 `keep_empty_value: true` 时应用空值。请使用 `raw_value` 返回原始字节。请求、响应及 `ImmediateResponse` 的 header 值都经过 HTTP header 校验；含 CR、LF、NUL 等非法字节的写操作会被跳过，并记录不包含原始值的访问日志诊断。
+发送的 header 值使用 protobuf `raw_value`，保留 HTTP 允许的非 UTF-8 字节。处理服务返回 mutation 时，非空 `raw_value` 优先于 `value`；两者均为空时，仅在 `keep_empty_value: true` 时应用空值。请使用 `raw_value` 返回原始字节。请求、响应及 `ImmediateResponse` 的 header 值都经过 HTTP header 校验；含 CR、LF、NUL 等非法字节的写操作会被跳过。诊断信息不会包含非法值。
 
 条件动作按 header 名称是否存在判断，即使现有值不是 UTF-8，也视为存在。同名值保留追加顺序；不同名称之间不保证原始报文顺序。Edgion 按列表顺序执行 `set_headers`，随后执行 `remove_headers`。这些动作和空值规则是 Edgion 的行为约定；采用 Envoy 的 `raw_value` 字节表示不意味着两者的所有 mutation 细节完全一致。
 
@@ -134,9 +168,9 @@ HTTP/2 客户端可以发送远多于 256 个 header。如果处理服务的 `se
 处理服务**不能**改动：
 
 - **伪 header**（`:method`、`:path`、`:status` 等）——防止篡改路由/方法。
-- **逐跳 / framing header**——`Content-Length`、`Transfer-Encoding`、`Connection`、`Keep-Alive`、`Upgrade`、`TE`、`Trailer`、`Proxy-Connection`。这些请求侧限制保持不变。响应侧共享策略还拒绝 `Proxy-Authenticate` 和 `Proxy-Authorization`，trailer 保留额外校验。分帧及连接字段由代理管理。
+- **逐跳 / framing header**——`Content-Length`、`Transfer-Encoding`、`Connection`、`Keep-Alive`、`Upgrade`、`TE`、`Trailer`、`Proxy-Connection`。响应侧共享策略还拒绝 `Proxy-Authenticate` 和 `Proxy-Authorization`，trailer 保留额外校验。分帧及连接字段由代理管理。
 
-任何对受保护 header 的改动都会被丢弃并记入访问日志。
+ExtProc 还会跳过对请求头 `Host` 的设置、追加和删除操作。如需改写主机名，请在路由上配置。允许列表不能绕过协议保护。普通请求头、响应头和即时响应头中的受保护操作会被跳过。响应头阶段的访问日志只汇总本次处理结果，不逐条列出跳过的操作。修改禁止的响应 trailer 字段会使整次裁决无效。
 
 ### ImmediateResponse（短路）
 
@@ -260,6 +294,6 @@ proto 是 `envoy.service.ext_proc.v3` 的裁剪但线协议兼容子集（字段
 
 ## 响应头策略
 
-响应、trailer 和本地回复修改使用共享策略，包括禁止 `Proxy-Authenticate` 和 `Proxy-Authorization`。请求头限制不变；trailer 专属校验及 gRPC 状态要求仍然适用。
+响应、trailer 和本地回复修改使用共享策略，包括禁止 `Proxy-Authenticate` 和 `Proxy-Authorization`。请求头使用独立的保护规则，包括禁止修改 `Host`。trailer 专属校验及 gRPC 状态要求仍然适用。
 
 [响应头策略](../gateway-api/response-header-modifier.md#response-header-policy).

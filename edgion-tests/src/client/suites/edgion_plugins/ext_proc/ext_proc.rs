@@ -3041,11 +3041,11 @@ impl ExtProcTestSuite {
 
     /// A malformed/empty verdict from the processor must honor fail-close
     /// (the basic route is failureModeAllow=false) and 500, not silently pass.
-    fn test_bad_verdict_fail_closes() -> TestCase {
+    fn test_bad_verdict_fail_closes(name: &'static str, key: &'static str, value: &'static str) -> TestCase {
         TestCase::new(
-            "bad_verdict_fail_closes",
+            name,
             "a malformed processor verdict triggers fail-close (500), not silent pass-through",
-            |ctx: TestContext| {
+            move |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
                     let url = format!("{}/headers", ctx.http_url());
@@ -3053,7 +3053,7 @@ impl ExtProcTestSuite {
                         .http_client
                         .get(&url)
                         .header("host", BASIC_HOST)
-                        .header("x-ext-proc-badverdict", "1")
+                        .header(key, value)
                         .send()
                         .await
                     else {
@@ -3471,6 +3471,7 @@ impl ExtProcTestSuite {
                         .http_client
                         .get(&url)
                         .header("host", COEXIST_HOST)
+                        .header("x-ext-proc-test-mode", "mutation-policy")
                         .header("Authorization", "Bearer valid-token")
                         .send()
                         .await
@@ -3483,25 +3484,24 @@ impl ExtProcTestSuite {
                     if status != 200 {
                         return TestResult::failed(start.elapsed(), format!("Expected 200, got {}", status));
                     }
-                    let body = response.text().await.unwrap_or_default();
-                    let body_lower = body.to_lowercase();
-                    // ForwardAuth copied X-User-ID; ExtProc added x-ext-proc-req.
-                    let auth_ok = body_lower.contains("x-user-id") && body_lower.contains("user-123");
-                    let ext_proc_ok = body_lower.contains("x-ext-proc-req") && body_lower.contains("seen");
-                    if auth_ok && ext_proc_ok {
+                    let Ok(echo) = response.json::<serde_json::Value>().await else {
+                        return TestResult::failed(start.elapsed(), "Invalid header echo".to_string());
+                    };
+                    let headers = &echo["headers"];
+                    if headers["x-user-id"] == "user-123"
+                        && headers["x-ext-proc-req"] == "seen"
+                        && headers["x-ext-proc-allowed"] == "seen"
+                        && headers["host"] == COEXIST_HOST
+                        && headers.get("x-unlisted").is_none()
+                    {
                         TestResult::passed_with_message(
                             start.elapsed(),
-                            "ForwardAuth + ExtProc both applied".to_string(),
+                            "ExtProc preserved ForwardAuth identity and Host while adding an allowed field".to_string(),
                         )
                     } else {
                         TestResult::failed(
                             start.elapsed(),
-                            format!(
-                                "auth_ok={} ext_proc_ok={}; body: {}",
-                                auth_ok,
-                                ext_proc_ok,
-                                &body[..body.len().min(400)]
-                            ),
+                            "ExtProc did not enforce the configured mutation policy".to_string(),
                         )
                     }
                 })
@@ -3526,7 +3526,8 @@ impl TestSuite for ExtProcTestSuite {
             Self::test_immediate_response_403(),
             Self::test_fail_close_returns_500(),
             Self::test_fail_open_passes(),
-            Self::test_bad_verdict_fail_closes(),
+            Self::test_bad_verdict_fail_closes("bad_verdict_fail_closes", "x-ext-proc-badverdict", "1"),
+            Self::test_bad_verdict_fail_closes("unknown_action_fail_closes", "x-ext-proc-test-mode", "unknown-action"),
             Self::test_streamed_body_mutation(),
             Self::test_streamed_chain_and_mirror(),
             Self::test_streamed_after_capture_follows_failure_policy(),

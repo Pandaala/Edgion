@@ -47,7 +47,7 @@ spec:
     - type: ExtProc
       config:
         grpcService:
-          target: "ext-proc.svc.cluster.local:9000"
+          target: "ext-proc.edgion-default.svc.cluster.local:9000"
           timeoutMs: 200
         processingMode:
           requestHeaderMode: SEND
@@ -106,11 +106,45 @@ Choose one processor destination:
 | `processingMode.responseBodyMode` | Enum | `NONE` | `NONE`, `SKIP`, or `STREAMED`. Each bounded transport window is exchanged in lockstep; `BUFFERED` and `BUFFERED_PARTIAL` are rejected. |
 | `processingMode.responseTrailerMode` | Enum | `SKIP` | `SEND` sends a phase only for real upstream trailers and never fabricates an empty message; `SKIP` leaves trailers unprocessed. |
 | `disableImmediateResponse` | Boolean | `false` | When `true`, ignore an `ImmediateResponse` in any phase, apply none of its mutations, deactivate ExtProc for this request, and continue the HTTP exchange unchanged. |
+| `mutationRules.allow` | String[] | Omitted | Omit to allow all otherwise permitted names. An empty list blocks every name. Do not use `null`. |
+| `mutationRules.deny` | String[] | `[]` | Block matching names even if they also match `allow`. |
+| `mutationRules.onViolation` | String | `Ignore` | For a name blocked by these lists, `Ignore` skips that operation and `Error` rejects the whole verdict. |
 | `allowModeOverride` | Boolean | `false` | Permit a processor's request- or response-header verdict to select an exact entry from `allowedOverrideModes`. Overrides can only disable later work; they cannot add capability. |
 | `allowedOverrideModes` | List of processing modes | `[]` | Exact normalized allow-list for `mode_override`, with 1–8 entries when enabled. Every entry must be a reduction of `processingMode`; normalized duplicates are rejected. The list must be empty when `allowModeOverride` is false. |
 | `failureModeAllow` | Boolean | `false` | When the processor is unreachable, times out, or returns an unusable verdict: `false` (fail-close) short-circuits the request with a `500`; `true` (fail-open) skips processing and continues. |
 
 ## Behavior
+
+### Limit which headers a processor can change
+
+`mutationRules` must be an object. Use `mutationRules: {allow: []}` to block all header and trailer edits through `HeaderMutation`. The processor can still change bodies or return immediate responses when enabled. A bare `mutationRules: []` is invalid.
+
+Use `mutationRules` to restrict sets, appends, and removals in request headers, response headers, immediate replies, and response trailers. The rules do not filter the headers sent to the processor.
+
+This example permits changes to `x-ai-*` except for `x-ai-internal-*`. If the processor sets `x-ai-score` and removes `X-AI-Internal-ID` in the same verdict, Edgion rejects the entire verdict before either change takes effect.
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: ext-proc-restricted
+  namespace: edgion-default
+spec:
+  requestPlugins:
+    - type: ExtProc
+      config:
+        grpcService:
+          target: "ext-proc.edgion-default.svc.cluster.local:9000"
+        mutationRules:
+          allow: ["x-ai-*"]
+          deny: ["x-ai-internal-*"]
+          onViolation: Error
+        failureModeAllow: false
+```
+
+Each list accepts up to 64 case-insensitive patterns of up to 256 bytes each. Use an exact HTTP field name or a nonempty name prefix followed by a single `*`. Bare `*`, embedded wildcards and regular expressions are unsupported. To block only specific names, omit `allow` and set `deny`.
+
+An unknown `append_action` makes the entire verdict invalid even with `onViolation: Ignore`. Both invalid verdicts and `onViolation: Error` follow `failureModeAllow`. Fail-open discards the current verdict and continues without its changes. Earlier phases remain in effect.
 
 ### Header mutation
 
@@ -125,7 +159,7 @@ The processor returns a `HeaderMutation` (`set_headers` + `remove_headers`). Eac
 
 The gateway sends the phase's headers to the processor, including the read-only HTTP/2 pseudo-headers (`:method`, `:path`, `:authority` on the request; `:status` on the response) so the processor can route on them. Multi-valued headers (e.g. `Set-Cookie`) are preserved, not collapsed.
 
-Outgoing header values use protobuf `raw_value`, preserving non-UTF-8 bytes allowed in HTTP headers. For returned mutations, a non-empty `raw_value` takes precedence over `value`; when both are empty, the empty value is applied only with `keep_empty_value: true`. Use `raw_value` to return original bytes. Request, response, and `ImmediateResponse` header values undergo HTTP header validation; writes containing invalid bytes such as CR, LF, or NUL are skipped with an access-log diagnostic that does not include the value.
+Outgoing header values use protobuf `raw_value`, preserving non-UTF-8 bytes allowed in HTTP headers. For returned mutations, a non-empty `raw_value` takes precedence over `value`; when both are empty, the empty value is applied only with `keep_empty_value: true`. Use `raw_value` to return original bytes. Request, response, and `ImmediateResponse` header values undergo HTTP header validation; writes containing invalid bytes such as CR, LF, or NUL are skipped. Diagnostics never include the invalid value.
 
 Conditional actions check whether the header name exists, including when its existing value is not UTF-8. Values of the same name retain append order; original wire order across different names is not guaranteed. Edgion applies `set_headers` in list order, followed by `remove_headers`. These action and empty-value rules describe Edgion's behavior; using Envoy's `raw_value` representation does not imply identical mutation behavior in every detail.
 
@@ -138,9 +172,9 @@ An HTTP/2 client can send far more than 256 headers. A processor whose `set_head
 The processor **cannot** mutate:
 
 - **Pseudo-headers** (`:method`, `:path`, `:status`, …) — preventing routing/method tampering.
-- **Hop-by-hop / framing headers** — `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer`, `Proxy-Connection`. These request restrictions remain unchanged. Responses additionally reject `Proxy-Authenticate` and `Proxy-Authorization` under the shared response policy; trailers retain their additional validation. The proxy owns framing and connection fields.
+- **Hop-by-hop / framing headers** — `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer`, `Proxy-Connection`. Responses additionally reject `Proxy-Authenticate` and `Proxy-Authorization` under the shared response policy; trailers retain their additional validation. The proxy owns framing and connection fields.
 
-Any attempt to mutate a protected header is dropped and noted in the access log.
+ExtProc also skips attempts to set, append, or remove the request `Host` header. Configure host rewrites on the route. The allow list cannot override protocol protections. ExtProc skips protected operations on ordinary headers and immediate replies. During the response header phase, the access log summarizes the exchange without listing individual skipped operations. A forbidden response trailer invalidates the whole verdict.
 
 ### Buffered request body
 
@@ -380,6 +414,6 @@ Governed by `failureModeAllow`: fail-close (`false`) returns `500`; fail-open (`
 
 ## Response header policy
 
-Response, trailer, and local reply mutations use the shared policy, including `Proxy-Authenticate` and `Proxy-Authorization`. Request-header restrictions remain unchanged. Trailer-specific validation, including gRPC status requirements, still applies.
+Response, trailer, and local reply mutations use the shared policy, including `Proxy-Authenticate` and `Proxy-Authorization`. Request headers have separate protections, including `Host`. Trailer-specific validation, including gRPC status requirements, still applies.
 
 [Response header policy](../gateway-api/response-header-modifier.md#response-header-policy).

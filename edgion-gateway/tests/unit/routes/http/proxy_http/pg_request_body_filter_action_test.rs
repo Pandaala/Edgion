@@ -356,6 +356,7 @@ fn install_exchange(
             }),
             fail_open,
             false,
+            Default::default(),
             None,
             true,
         )))
@@ -667,6 +668,7 @@ async fn eos_output_rejection_closes_future_response_transaction_before_reply() 
             }),
             false,
             false,
+            Default::default(),
             None,
             false,
         )))

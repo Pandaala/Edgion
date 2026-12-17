@@ -60,6 +60,9 @@ spec:
     - enable: true
       type: ExtProc
       config:
+        mutationRules:
+          allow: ["X-Ext-Proc-*", "x-user-id", "host"]
+          deny: ["X-User-*"]
         grpcService:
           target: "127.0.0.1:30041"
           timeoutMs: 2000

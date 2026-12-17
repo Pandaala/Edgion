@@ -7,12 +7,14 @@ use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue};
 
 use super::attached::AttachedExtProc;
+use super::mutation::Phase;
 use super::plugin::exchange_failure_reason;
 use crate::plugins::runtime::{PluginLog, ResponseTrailerSession, UpstreamResponseTrailer, UpstreamTrailerResult};
 use edgion_common::ext_proc::proto::{
     processing_request, processing_response, HeaderAppendAction, HeaderMutation, HttpTrailers, ProcessingRequest,
     ProcessingResponse,
 };
+use edgion_resources::plugin_configs::ExtProcMutationRules;
 
 pub(super) const TRAILER_FIELD_CAP: usize = 256;
 pub(super) const TRAILER_BYTES_CAP: usize = 64 * 1024;
@@ -53,15 +55,22 @@ pub(super) struct ExtProcResponseTrailer {
     owner: Arc<dyn TrailerExchange>,
     failure_mode_allow: bool,
     disable_immediate_response: bool,
+    rules: Arc<ExtProcMutationRules>,
     done: bool,
 }
 
 impl ExtProcResponseTrailer {
-    pub(super) fn new(owner: Arc<AttachedExtProc>, failure_mode_allow: bool, disable_immediate_response: bool) -> Self {
+    pub(super) fn new(
+        owner: Arc<AttachedExtProc>,
+        failure_mode_allow: bool,
+        disable_immediate_response: bool,
+        rules: Arc<ExtProcMutationRules>,
+    ) -> Self {
         Self {
             owner,
             failure_mode_allow,
             disable_immediate_response,
+            rules,
             done: false,
         }
     }
@@ -176,7 +185,7 @@ impl UpstreamResponseTrailer for ExtProcResponseTrailer {
                 return self.finish_failure(session, log, "bad-verdict");
             }
             let mut candidate = trailers.clone();
-            if apply_mutation(&mut candidate, mutation, session).is_err() {
+            if apply_mutation(&mut candidate, mutation, session, &self.rules).is_err() {
                 return self.finish_failure(session, log, "bad-verdict");
             }
             if validate_trailer_map(&candidate, session.is_grpc_request()).is_err() {
@@ -278,20 +287,20 @@ fn validate_trailer_map(map: &HeaderMap, grpc: bool) -> Result<(), ()> {
 /// platform trailer validator. The latter additionally forbids the routing
 /// field even on native H2/custom transports.
 fn is_forbidden_trailer_name(name: &str) -> bool {
-    super::mutation::is_protected_header(name) || name.eq_ignore_ascii_case("host")
+    Phase::Trailer.protected(name)
 }
 
 fn apply_mutation(
     candidate: &mut HeaderMap,
     mutation: &HeaderMutation,
     session: &dyn ResponseTrailerSession,
+    rules: &ExtProcMutationRules,
 ) -> Result<(), ()> {
     for option in &mutation.set_headers {
         let header = option.header.as_ref().ok_or(())?;
         let name = HeaderName::from_bytes(header.key.as_bytes()).map_err(|_| ())?;
-        if is_forbidden_trailer_name(name.as_str()) {
-            return Err(());
-        }
+        let action = HeaderAppendAction::try_from(option.append_action).map_err(|_| ())?;
+        let permitted = Phase::Trailer.retain_operation(rules, name.as_str()).map_err(|_| ())?;
         let raw = if !header.raw_value.is_empty() {
             header.raw_value.as_slice()
         } else {
@@ -301,7 +310,9 @@ fn apply_mutation(
             continue;
         }
         let value = HeaderValue::from_bytes(raw).map_err(|_| ())?;
-        let action = HeaderAppendAction::try_from(option.append_action).map_err(|_| ())?;
+        if !permitted {
+            continue;
+        }
         let exists = candidate.contains_key(&name);
         // The candidate starts as the original map; all removals follow all sets,
         // so an absent candidate name is also absent from the original map.
@@ -326,10 +337,9 @@ fn apply_mutation(
     }
     for raw_name in &mutation.remove_headers {
         let name = HeaderName::from_bytes(raw_name.as_bytes()).map_err(|_| ())?;
-        if is_forbidden_trailer_name(name.as_str()) {
-            return Err(());
+        if Phase::Trailer.retain_operation(rules, name.as_str()).map_err(|_| ())? {
+            candidate.remove(name);
         }
-        candidate.remove(name);
     }
     Ok(())
 }

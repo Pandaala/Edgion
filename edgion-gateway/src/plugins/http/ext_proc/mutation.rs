@@ -12,6 +12,76 @@ use edgion_common::ext_proc::proto::{HeaderAppendAction, HeaderMap, HeaderMutati
 
 use crate::plugins::runtime::{PluginLog, PluginSession};
 use crate::PendingHeaderOp;
+use edgion_resources::plugin_configs::ExtProcMutationRules;
+
+/// Fixed protections take precedence over operator rules. Ordinary protected
+/// names are diagnosed by the writers, trailers reject them before policy.
+#[derive(Clone, Copy)]
+pub(super) enum Phase {
+    Request,
+    Response,
+    Trailer,
+}
+
+impl Phase {
+    pub(super) fn protected(self, name: &str) -> bool {
+        match self {
+            Self::Request => is_pseudo_header(name) || is_request_proxy_managed_header(name),
+            Self::Response => is_protected_header(name),
+            Self::Trailer => is_protected_header(name) || name.eq_ignore_ascii_case("host"),
+        }
+    }
+
+    pub(super) fn retain_operation(self, rules: &ExtProcMutationRules, name: &str) -> Result<bool, &'static str> {
+        if self.protected(name) {
+            return match self {
+                Self::Trailer => Err("protected trailer"),
+                _ => Ok(true), // Leave the fixed rejection to the ordinary writer.
+            };
+        }
+        if rules.allows(name) {
+            Ok(true)
+        } else if rules.is_error() {
+            Err("header mutation denied")
+        } else {
+            Ok(false)
+        }
+    }
+}
+
+/// Filter the owned wire lists in place before mode changes, body replacement
+/// or header writes. On error the caller discards the entire phase verdict.
+pub(super) fn prepare(
+    headers: &mut HeaderMutation,
+    phase: Phase,
+    rules: &ExtProcMutationRules,
+) -> Result<(), &'static str> {
+    validate_mutation_size(headers)?;
+    for option in &headers.set_headers {
+        HeaderAppendAction::try_from(option.append_action).map_err(|_| "invalid header append action")?;
+    }
+    if rules.is_unrestricted() {
+        return Ok(());
+    }
+    if rules.is_error() {
+        for name in headers
+            .set_headers
+            .iter()
+            .filter_map(|option| option.header.as_ref().map(|h| &h.key))
+            .chain(&headers.remove_headers)
+        {
+            phase.retain_operation(rules, name)?;
+        }
+    } else {
+        // Keep protected names for the writers' fixed rejection diagnostics.
+        let retain = |name: &str| phase.protected(name) || rules.allows(name);
+        headers
+            .set_headers
+            .retain(|option| option.header.as_ref().is_some_and(|header| retain(&header.key)));
+        headers.remove_headers.retain(|name| retain(name));
+    }
+    Ok(())
+}
 
 /// Whether `name` is an HTTP/2 pseudo-header (leading `:`). These are sent to
 /// the processor read-only and are never mutated based on its response.
@@ -25,7 +95,8 @@ pub fn is_pseudo_header(name: &str) -> bool {
 /// connection-pool corruption (`Connection` / `Keep-Alive` / `Upgrade`).
 /// Mirrors Envoy ext_proc's default `disallow_system_headers` posture.
 fn is_request_proxy_managed_header(name: &str) -> bool {
-    const MANAGED: [&str; 8] = [
+    const MANAGED: [&str; 9] = [
+        "host",
         "connection",
         "keep-alive",
         "proxy-connection",
@@ -145,13 +216,15 @@ pub fn apply_to_request(session: &mut dyn PluginSession, mutation: &HeaderMutati
     let mut applied = 0;
     for opt in &mutation.set_headers {
         let Some(hv) = opt.header.as_ref() else { continue };
-        if reject_protected_request(&hv.key, log) {
+        if Phase::Request.reject_protected(&hv.key, log) {
             continue;
         }
         let Ok(Some(value)) = decoded_value(opt, hv, log) else {
             continue;
         };
-        let action = HeaderAppendAction::try_from(opt.append_action).unwrap_or(HeaderAppendAction::AppendIfExistsOrAdd);
+        let Ok(action) = HeaderAppendAction::try_from(opt.append_action) else {
+            continue;
+        };
         // `Some(result)` means a mutation was attempted; `None` is a conditional no-op.
         let outcome = match action {
             HeaderAppendAction::AppendIfExistsOrAdd => Some(session.append_request_header_value(&hv.key, value)),
@@ -170,7 +243,7 @@ pub fn apply_to_request(session: &mut dyn PluginSession, mutation: &HeaderMutati
         }
     }
     for name in &mutation.remove_headers {
-        if reject_protected_request(name, log) {
+        if Phase::Request.reject_protected(name, log) {
             continue;
         }
         if session.remove_request_header(name).is_ok() {
@@ -187,13 +260,15 @@ pub fn apply_to_response(session: &mut dyn PluginSession, mutation: &HeaderMutat
     let mut applied = 0;
     for opt in &mutation.set_headers {
         let Some(hv) = opt.header.as_ref() else { continue };
-        if reject_protected(&hv.key, log) {
+        if Phase::Response.reject_protected(&hv.key, log) {
             continue;
         }
         let Ok(Some(value)) = decoded_value(opt, hv, log) else {
             continue;
         };
-        let action = HeaderAppendAction::try_from(opt.append_action).unwrap_or(HeaderAppendAction::AppendIfExistsOrAdd);
+        let Ok(action) = HeaderAppendAction::try_from(opt.append_action) else {
+            continue;
+        };
         let outcome = match action {
             HeaderAppendAction::AppendIfExistsOrAdd => Some(session.append_response_header_value(&hv.key, value)),
             HeaderAppendAction::OverwriteIfExistsOrAdd => Some(session.set_response_header_value(&hv.key, value)),
@@ -213,7 +288,7 @@ pub fn apply_to_response(session: &mut dyn PluginSession, mutation: &HeaderMutat
         }
     }
     for name in &mutation.remove_headers {
-        if reject_protected(name, log) {
+        if Phase::Response.reject_protected(name, log) {
             continue;
         }
         if session.remove_response_header(name).is_ok() {
@@ -251,7 +326,7 @@ pub fn local_reply_ops(mutation: HeaderMutation, log: &mut PluginLog) -> (Vec<Pe
     let mut diagnosed = false;
     for mut opt in mutation.set_headers {
         let Some(hv) = opt.header.take() else { continue };
-        if reject_protected(&hv.key, log) {
+        if Phase::Response.reject_protected(&hv.key, log) {
             diagnosed = true;
             continue;
         }
@@ -263,7 +338,9 @@ pub fn local_reply_ops(mutation: HeaderMutation, log: &mut PluginLog) -> (Vec<Pe
                 continue;
             }
         };
-        let action = HeaderAppendAction::try_from(opt.append_action).unwrap_or(HeaderAppendAction::AppendIfExistsOrAdd);
+        let Ok(action) = HeaderAppendAction::try_from(opt.append_action) else {
+            continue;
+        };
         let op = match action {
             HeaderAppendAction::AppendIfExistsOrAdd => PendingHeaderOp::Append { name: hv.key, value },
             HeaderAppendAction::OverwriteIfExistsOrAdd => PendingHeaderOp::Set { name: hv.key, value },
@@ -273,7 +350,7 @@ pub fn local_reply_ops(mutation: HeaderMutation, log: &mut PluginLog) -> (Vec<Pe
         ops.push(op);
     }
     for name in mutation.remove_headers {
-        if reject_protected(&name, log) {
+        if Phase::Response.reject_protected(&name, log) {
             diagnosed = true;
             continue;
         }
@@ -284,28 +361,17 @@ pub fn local_reply_ops(mutation: HeaderMutation, log: &mut PluginLog) -> (Vec<Pe
 
 /// Log-and-skip helper: returns true if the processor must not mutate `name` —
 /// either an HTTP/2 pseudo-header or a proxy-managed hop-by-hop/framing header.
-pub(super) fn reject_protected(name: &str, log: &mut PluginLog) -> bool {
-    if is_pseudo_header(name) {
-        log.push_err("pseudo header mutation rejected");
+impl Phase {
+    fn reject_protected(self, name: &str, log: &mut PluginLog) -> bool {
+        if !self.protected(name) {
+            return false;
+        }
+        if is_pseudo_header(name) {
+            log.push_err("pseudo header mutation rejected");
+        } else {
+            log.push_err("protected header mutation rejected");
+        }
         true
-    } else if is_protected_header(name) {
-        log.push_err("protected header mutation rejected");
-        true
-    } else {
-        false
-    }
-}
-
-/// Request mutation keeps its existing policy; response policy must not tighten it.
-fn reject_protected_request(name: &str, log: &mut PluginLog) -> bool {
-    if is_pseudo_header(name) {
-        log.push_err("pseudo header mutation rejected");
-        true
-    } else if is_request_proxy_managed_header(name) {
-        log.push_err("protected header mutation rejected");
-        true
-    } else {
-        false
     }
 }
 

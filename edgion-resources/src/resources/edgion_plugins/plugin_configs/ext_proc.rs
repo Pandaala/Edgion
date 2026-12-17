@@ -38,6 +38,10 @@ pub struct ExtProcConfig {
     #[serde(default)]
     pub processing_mode: ProcessingMode,
 
+    /// Additional restrictions on processor-authored header and trailer edits.
+    #[serde(default)]
+    pub mutation_rules: ExtProcMutationRules,
+
     /// When the external processor is unreachable or errors:
     /// - `false` (default): fail-close — short-circuit the request with an error.
     /// - `true`: fail-open — skip processing and continue as if unconfigured.
@@ -58,6 +62,146 @@ pub struct ExtProcConfig {
     /// `allowModeOverride` is true and bounded to eight entries.
     #[serde(default)]
     pub allowed_override_modes: Vec<ProcessingMode>,
+}
+
+/// A missing allow list permits any name not denied. An empty one allows none.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtProcMutationRules {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_allow_list"
+    )]
+    #[schemars(with = "Vec<String>")]
+    allow: Option<Vec<HeaderPattern>>,
+    #[serde(default)]
+    #[schemars(with = "Vec<String>")]
+    deny: Vec<HeaderPattern>,
+    #[serde(default, deserialize_with = "violation_action_from_string")]
+    on_violation: MutationViolationAction,
+}
+
+// A unit enum also accepts single-key objects by default. Keep the wire
+// representation consistent with the string enum in the schema.
+fn violation_action_from_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<MutationViolationAction, D::Error> {
+    use serde::de::IntoDeserializer;
+    MutationViolationAction::deserialize(String::deserialize(d)?.into_deserializer())
+}
+
+// Derived struct decoding also accepts positional sequences. In particular,
+// [] would silently grant unrestricted writes. Keep the derived field checks
+// (including duplicate keys), but expose only the object representation.
+impl<'de> Deserialize<'de> for ExtProcMutationRules {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RulesVisitor;
+        impl<'de> serde::de::Visitor<'de> for RulesVisitor {
+            type Value = ExtProcMutationRules;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a mutationRules object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                ExtProcMutationRules::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        deserializer.deserialize_map(RulesVisitor)
+    }
+}
+
+impl Serialize for ExtProcMutationRules {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        ExtProcMutationRules::serialize(self, serializer)
+    }
+}
+
+// Never treat an explicit null as an omitted (unrestricted) allow list.
+fn present_allow_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<HeaderPattern>>, D::Error> {
+    Vec::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+enum MutationViolationAction {
+    #[default]
+    Ignore,
+    Error,
+}
+
+/// Keep the original spelling on the wire and determine the match kind once on load.
+#[derive(Debug, Clone, Serialize)]
+#[serde(transparent)]
+struct HeaderPattern {
+    wire: String,
+    #[serde(skip)]
+    prefix: bool,
+}
+
+impl<'de> Deserialize<'de> for HeaderPattern {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let wire = String::deserialize(d)?;
+        Ok(Self {
+            prefix: wire.ends_with('*'),
+            wire,
+        })
+    }
+}
+
+impl HeaderPattern {
+    fn stem(&self) -> &[u8] {
+        &self.wire.as_bytes()[..self.wire.len() - usize::from(self.prefix)]
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        let stem = self.stem();
+        let bytes = name.as_bytes();
+        if self.prefix {
+            bytes
+                .get(..stem.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(stem))
+        } else {
+            bytes.eq_ignore_ascii_case(stem)
+        }
+    }
+}
+
+impl ExtProcMutationRules {
+    pub fn is_unrestricted(&self) -> bool {
+        self.allow.is_none() && self.deny.is_empty()
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.on_violation == MutationViolationAction::Error
+    }
+
+    /// Only narrows the gateway's fixed protocol protections.
+    pub fn allows(&self, name: &str) -> bool {
+        !self.deny.iter().any(|pattern| pattern.matches(name))
+            && self
+                .allow
+                .as_ref()
+                .is_none_or(|list| list.iter().any(|pattern| pattern.matches(name)))
+    }
+
+    fn validation_error(&self) -> Option<String> {
+        for (field, list) in [
+            ("allow", self.allow.as_deref().unwrap_or_default()),
+            ("deny", &self.deny),
+        ] {
+            if list.len() > 64 {
+                return Some(format!("mutationRules.{field} must not exceed 64 entries"));
+            }
+            for (index, pattern) in list.iter().enumerate() {
+                let stem = pattern.stem();
+                if pattern.wire.len() > 256 || stem.contains(&b'*') || http::HeaderName::from_bytes(stem).is_err() {
+                    return Some(format!(
+                        "mutationRules.{field}[{index}] must be an HTTP header name with an optional trailing '*' (max 256 bytes)"
+                    ));
+                }
+            }
+        }
+        None
+    }
 }
 
 /// gRPC connection settings for the external processing service.
@@ -296,6 +440,7 @@ impl Default for ExtProcConfig {
                 tls: TlsConfig::default(),
             },
             processing_mode: ProcessingMode::default(),
+            mutation_rules: ExtProcMutationRules::default(),
             failure_mode_allow: false,
             disable_immediate_response: false,
             allow_mode_override: false,
@@ -377,6 +522,9 @@ impl PluginValidation for ExtProcConfig {
             return Some(format!("grpcService.timeoutMs must not exceed {MAX_TIMEOUT_MS}"));
         }
         if let Some(error) = self.processing_mode.validation_error("processingMode") {
+            return Some(error);
+        }
+        if let Some(error) = self.mutation_rules.validation_error() {
             return Some(error);
         }
         if !self.allow_mode_override && !self.allowed_override_modes.is_empty() {

@@ -44,6 +44,7 @@ fn handler_with(
         Box::new(ScriptedExchange::new(script)),
         failure_mode_allow,
         false,
+        Default::default(),
         None,
         true,
     )
@@ -135,6 +136,7 @@ async fn disabled_immediate_response_deactivates_and_preserves_chunk() {
         Box::new(ScriptedExchange::new(vec![Ok(immediate)])),
         false,
         true,
+        Default::default(),
         None,
         true,
     );
@@ -228,7 +230,11 @@ async fn immediate_response_headers_are_carried_and_filtered() {
         response: Some(processing_response::Response::ImmediateResponse(ImmediateResponse {
             status: Some(HttpStatus { code: 403 }),
             headers: Some(HeaderMutation {
-                set_headers: vec![set("x-denied-by", "policy"), set("content-length", "999")],
+                set_headers: vec![
+                    set("x-denied-by", "policy"),
+                    set("content-length", "999"),
+                    set("x-denied", "ignored"),
+                ],
                 remove_headers: Vec::new(),
             }),
             body: b"no".to_vec(),
@@ -237,6 +243,7 @@ async fn immediate_response_headers_are_carried_and_filtered() {
         mode_override: None,
     };
     let mut handler = handler_with(vec![Ok(immediate)], false);
+    handler.rules = Arc::new(serde_json::from_str(r#"{"deny":["X-DENIED"]}"#).unwrap());
     let mut chunk = Some(Bytes::from_static(b"payload"));
     match handler.on_chunk(&mut chunk, RequestBodyEvent::Data).await {
         ChunkVerdict::Terminate { status, header_ops, .. } => {
@@ -517,7 +524,14 @@ async fn eos_event_sends_empty_terminal_body() {
         }
     }
 
-    let mut handler = ExtProcStreamedBodyHandler::new(Box::new(AssertingExchange), false, false, None, true);
+    let mut handler = ExtProcStreamedBodyHandler::new(
+        Box::new(AssertingExchange),
+        false,
+        false,
+        Default::default(),
+        None,
+        true,
+    );
     let mut chunk = None;
     assert!(matches!(
         handler.on_chunk(&mut chunk, RequestBodyEvent::Complete).await,
@@ -565,7 +579,8 @@ async fn completed_request_abandonment_closes_pending_response_owner_without_ove
         if let Some(outcome) = prior {
             owner.mark_terminal(outcome, "test-terminal");
         }
-        let mut handler = ExtProcStreamedBodyHandler::new(Box::new(owner.clone()), false, false, None, false);
+        let mut handler =
+            ExtProcStreamedBodyHandler::new(Box::new(owner.clone()), false, false, Default::default(), None, false);
         // The request direction is done, but the shared response transaction
         // can still be pending. No network exchange is needed to test close.
         handler.done = true;

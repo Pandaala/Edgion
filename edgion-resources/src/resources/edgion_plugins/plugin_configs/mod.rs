@@ -107,7 +107,8 @@ pub use dynamic_internal_upstream::{
     DynUpstreamExtract, DynUpstreamRule, DynUpstreamTarget, DynamicInternalUpstreamConfig,
 };
 pub use ext_proc::{
-    BodySendMode, ExtProcConfig, ExtProcServiceRef, ExtProcTarget, GrpcServiceConfig, HeaderSendMode, ProcessingMode,
+    BodySendMode, ExtProcConfig, ExtProcMutationRules, ExtProcServiceRef, ExtProcTarget, GrpcServiceConfig,
+    HeaderSendMode, ProcessingMode,
 };
 pub use fault_injection::{
     AbortConfig, DelayConfig, FaultHeaderEntry, FaultInjectionConfig, MAX_DELAY_MS as FAULT_MAX_DELAY_MS,

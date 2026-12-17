@@ -13,6 +13,97 @@ fn valid_base() -> ExtProcConfig {
 }
 
 #[test]
+fn mutation_rules_preserve_permissions_across_transport() {
+    use serde_json::json;
+    for (rules, expected) in [
+        (json!({}), [true, true, true, true]),
+        (json!({"allow": []}), [false; 4]),
+        (json!({"deny": ["X-AI-*"]}), [true, true, false, false]),
+        (
+            json!({"allow": ["X-Id", "x-AI-*"], "deny": ["x-ai-secret*"], "onViolation": "Error"}),
+            [true, false, true, false],
+        ),
+    ] {
+        let mut config = valid_base();
+        config.mutation_rules = serde_json::from_value(rules.clone()).unwrap();
+        assert_eq!(config.validation_error(), None);
+        let wire = serde_json::to_value(&config).unwrap();
+        assert_eq!(wire["mutationRules"].get("allow"), rules.get("allow"));
+        let restored: ExtProcConfig = serde_json::from_value(wire).unwrap();
+        let policy = restored.mutation_rules;
+        assert_eq!(policy.is_error(), rules["onViolation"] == "Error");
+        assert_eq!(policy.is_unrestricted(), rules == json!({}));
+        assert_eq!(
+            ["x-ID", "x-id-other", "X-AI-result", "x-AI-SECRET-token"].map(|name| policy.allows(name)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn mutation_rules_require_an_object_even_when_every_field_has_a_default() {
+    for rules in ["[]", r#"[["x-*"]]"#, "null"] {
+        let raw = format!(r#"{{"grpcService":{{"target":"ext-proc:9000"}},"mutationRules":{rules}}}"#);
+        assert!(serde_json::from_str::<ExtProcConfig>(&raw).is_err(), "{rules}");
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(serde_json::from_value::<ExtProcConfig>(value).is_err(), "{rules}");
+    }
+    let duplicate = r#"{"grpcService":{"target":"ext-proc:9000"},"mutationRules":{"allow":[],"allow":["x-*"]}}"#;
+    assert!(serde_json::from_str::<ExtProcConfig>(duplicate).is_err());
+}
+
+#[test]
+fn nested_mutation_rule_actions_accept_only_string_variants() {
+    use crate::resources::edgion_plugins::RequestFilterEntry;
+    use crate::EdgionPlugin;
+    use serde_json::json;
+
+    for action in [
+        json!({"Ignore": null}),
+        json!({"Error": null}),
+        json!("Ignore"),
+        json!("Error"),
+    ] {
+        let entry: RequestFilterEntry = serde_json::from_value(json!({
+            "type": "ExtProc",
+            "config": {"grpcService": {"target": "ext-proc:9000"}, "mutationRules": {"onViolation": action}}
+        }))
+        .unwrap();
+        if action.is_string() {
+            assert!(matches!(entry.plugin, EdgionPlugin::ExtProc(_)));
+        } else {
+            assert!(matches!(entry.plugin, EdgionPlugin::InvalidConfig(_)));
+        }
+    }
+}
+
+#[test]
+fn mutation_rules_reject_ambiguous_or_invalid_patterns_and_bound_each_list() {
+    use serde_json::json;
+    for invalid in [
+        json!({"allow": null}),
+        json!({"onViolation": "ignore"}),
+        json!({"alow": []}),
+    ] {
+        assert!(serde_json::from_value::<ExtProcMutationRules>(invalid).is_err());
+    }
+    let mut config = valid_base();
+    for field in ["allow", "deny"] {
+        for pattern in ["", "*", "**", "x-*y", "x-**", ":path", "x y", &"z".repeat(257)] {
+            config.mutation_rules = serde_json::from_value(json!({(field): [pattern]})).unwrap();
+            assert!(config
+                .validation_error()
+                .unwrap()
+                .contains(&format!("mutationRules.{field}[0]")));
+        }
+        for count in [64, 65] {
+            config.mutation_rules = serde_json::from_value(json!({(field): vec!["z".repeat(256); count]})).unwrap();
+            assert_eq!(config.validation_error().is_none(), count == 64);
+        }
+    }
+}
+
+#[test]
 fn validation_error_returns_field_error_without_validate_call() {
     // Default config has no destination and must be rejected statelessly.
     let config = ExtProcConfig::default();

@@ -8,6 +8,9 @@ TLS target. Static suite loading never applies these templates.
 Both `failureModeAllow` values run through the same phases:
 
 1. A supported private-CA policy completes TLS and both header phases.
+   Two additional generations with the same TLS policy first deny the
+   response marker via `mutationRules`, then remove the restriction. Both
+   must preserve the request marker and complete both processor phases.
 2. Local hostname override and nonempty SAN constraints seal generic HTTP 500
    rejection, with no additional TCP accepts or RPCs.
 3. Removing the unsupported local policy restores successful processing.

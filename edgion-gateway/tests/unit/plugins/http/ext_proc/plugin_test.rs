@@ -4,6 +4,19 @@ use super::*;
 use edgion_resources::plugin_configs::ExtProcConfig;
 
 impl ExtProc {
+    fn apply_response_headers_response(
+        &self,
+        session: &mut dyn PluginSession,
+        log: &mut PluginLog,
+        mut common: CommonResponse,
+    ) -> PluginRunningResult {
+        if let Err(detail) = validate_response_headers_common(&mut common, &self.rules) {
+            return self.fail_mode(session, log, "bad verdict", Some(detail));
+        }
+        self.apply_validated_response(session, log, common);
+        PluginRunningResult::GoodNext
+    }
+
     fn build(config: &ExtProcConfig) -> Option<Self> {
         let owner = super::super::client::tests::actual_owner(config);
         let prepared = edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences::from_plugins(&owner);
@@ -580,21 +593,31 @@ fn test_config(failure_mode_allow: bool) -> ExtProcConfig {
     }
 }
 
+#[tokio::test]
+async fn direct_construction_rejects_invalid_mutation_patterns_even_when_fail_open() {
+    let mut config = test_config(true);
+    config.mutation_rules = serde_json::from_str(r#"{"allow":["*"]}"#).unwrap();
+    assert!(ExtProc::build(&config).is_none());
+    config.mutation_rules = serde_json::from_str(r#"{"allow":["x-*"]}"#).unwrap();
+    assert!(ExtProc::build(&config).is_some());
+}
+
 #[test]
 fn immediate_validation_is_suppression_first_and_preserves_exact_zero() {
     use edgion_common::ext_proc::proto::{GrpcStatus, HttpStatus};
 
     assert!(matches!(
-        immediate_action(ImmediateResponse::default(), true),
+        immediate_action(ImmediateResponse::default(), true, &Default::default()),
         Ok(ImmediateAction::Suppress)
     ));
-    assert!(immediate_action(ImmediateResponse::default(), false).is_err());
+    assert!(immediate_action(ImmediateResponse::default(), false, &Default::default()).is_err());
     assert!(immediate_action(
         ImmediateResponse {
             status: Some(HttpStatus { code: 199 }),
             ..Default::default()
         },
         false,
+        &Default::default(),
     )
     .is_err());
     assert!(immediate_action(
@@ -604,6 +627,7 @@ fn immediate_validation_is_suppression_first_and_preserves_exact_zero() {
             ..Default::default()
         },
         false,
+        &Default::default(),
     )
     .is_err());
 
@@ -615,6 +639,7 @@ fn immediate_validation_is_suppression_first_and_preserves_exact_zero() {
             ..Default::default()
         },
         false,
+        &Default::default(),
     ) else {
         panic!("valid exact status must produce a reply");
     };
@@ -699,6 +724,7 @@ fn immediate_body_preserves_binary_bytes_and_allocation() {
             ..Default::default()
         },
         false,
+        &Default::default(),
     ) else {
         panic!("binary HTTP body must be accepted");
     };
@@ -931,7 +957,7 @@ async fn malformed_header_override_is_rejected_before_header_mutation() {
         Arc::clone(&ext_proc.allowed_override_modes),
     );
     let before = owner.effective_mode().unwrap();
-    let common = CommonResponse {
+    let mut common = CommonResponse {
         header_mutation: Some(HeaderMutation::default()),
         ..Default::default()
     };
@@ -940,7 +966,7 @@ async fn malformed_header_override_is_rejected_before_header_mutation() {
         ..Default::default()
     };
 
-    assert!(validate_request_header_verdict(&owner, &common, false, Some(&malformed)).is_err());
+    assert!(validate_request_header_verdict(&owner, &mut common, &ext_proc.rules, false, Some(&malformed)).is_err());
     assert_eq!(owner.effective_mode().unwrap(), before);
 }
 
@@ -1714,6 +1740,7 @@ mod buffered_request {
                 let cause = if verdict.is_err() { "unreachable" } else { "bad-verdict" };
                 let mut config = config(allow);
                 config.allow_mode_override = true;
+                config.allowed_override_modes = vec![terminal_reduction(&config.processing_mode)];
                 let mut h = harness(&config, Ok(Bytes::from_static(b"must-not-send")));
                 expect_failure(&mut h.session, allow, cause);
                 h.session.expect_remove_request_header().never();
@@ -2198,6 +2225,7 @@ async fn response_header_mutation_at_operation_cap_applies() {
 #[tokio::test]
 async fn header_verdict_over_operation_cap_is_rejected_before_mode_override() {
     let mut config = test_config(false);
+    config.mutation_rules = serde_json::from_str(r#"{"deny":["X-RM-*"],"onViolation":"Error"}"#).unwrap();
     config.processing_mode.response_header_mode = HeaderSendMode::Send;
     // A pending response-trailer phase gives both header phases a reduction to apply.
     config.processing_mode.response_trailer_mode = HeaderSendMode::Send;
@@ -2206,7 +2234,14 @@ async fn header_verdict_over_operation_cap_is_rejected_before_mode_override() {
     let ext_proc = ExtProc::build(&config).expect("build must not dial");
     let reduction = wire_terminal_reduction(config.processing_mode.response_header_mode);
     for request_phase in [true, false] {
-        for (set, accepted) in [(OP_CAP + 1, false), (OP_CAP, true)] {
+        let mut unknown = op_count_mutation(2, 0);
+        unknown.set_headers[1].append_action = 99;
+        for (headers, rejection) in [
+            (op_count_mutation(OP_CAP + 1, 0), Some(OP_LIMIT_DETAIL)),
+            (op_count_mutation(OP_CAP, 0), None),
+            (op_count_mutation(1, 1), Some("header mutation denied")),
+            (unknown, Some("invalid header append action")),
+        ] {
             let owner = AttachedExtProc::new(
                 ext_proc.client.clone(),
                 config.processing_mode.clone(),
@@ -2214,21 +2249,21 @@ async fn header_verdict_over_operation_cap_is_rejected_before_mode_override() {
                 Arc::clone(&ext_proc.allowed_override_modes),
             );
             let before = owner.effective_mode().unwrap();
-            let common = CommonResponse {
-                header_mutation: Some(op_count_mutation(set, 0)),
+            let mut common = CommonResponse {
+                header_mutation: Some(headers),
                 ..Default::default()
             };
             let result = if request_phase {
-                validate_request_header_verdict(&owner, &common, false, Some(&reduction))
+                validate_request_header_verdict(&owner, &mut common, &ext_proc.rules, false, Some(&reduction))
             } else {
-                validate_response_header_verdict(&owner, &common, Some(&reduction))
+                validate_response_header_verdict(&owner, &mut common, &ext_proc.rules, Some(&reduction))
             };
-            if accepted {
+            if let Some(reason) = rejection {
+                assert_eq!(result.err(), Some(reason));
+                assert_eq!(owner.effective_mode().unwrap(), before);
+            } else {
                 // Control: the same override applies once the mutation is within the cap.
                 assert_ne!(result.expect("a mutation at the cap must be accepted"), before);
-            } else {
-                assert_eq!(result.err(), Some(OP_LIMIT_DETAIL));
-                assert_eq!(owner.effective_mode().unwrap(), before);
             }
         }
     }
@@ -2237,16 +2272,18 @@ async fn header_verdict_over_operation_cap_is_rejected_before_mode_override() {
 #[test]
 fn immediate_action_rejects_header_mutation_over_operation_cap_after_suppression() {
     assert!(matches!(
-        immediate_action(op_count_immediate(OP_CAP + 1, 0), true),
+        immediate_action(op_count_immediate(OP_CAP + 1, 0), true, &Default::default()),
         Ok(ImmediateAction::Suppress)
     ));
     for (set, remove) in [(OP_CAP + 1, 0), (OP_CAP + 1, LONG_REMOVE)] {
         assert!(matches!(
-            immediate_action(op_count_immediate(set, remove), false),
+            immediate_action(op_count_immediate(set, remove), false, &Default::default()),
             Err(OP_LIMIT_DETAIL)
         ));
     }
-    let Ok(ImmediateAction::Reply(valid)) = immediate_action(op_count_immediate(OP_CAP, LONG_REMOVE), false) else {
+    let Ok(ImmediateAction::Reply(valid)) =
+        immediate_action(op_count_immediate(OP_CAP, LONG_REMOVE), false, &Default::default())
+    else {
         panic!("a mutation at the set cap must be accepted, whatever its removal count");
     };
     let headers = valid.headers.expect("accepted headers are carried");
@@ -2325,4 +2362,48 @@ async fn immediate_header_mutation_at_operation_cap_is_queued_for_local_reply() 
         }
     );
     assert_eq!(owner.test_state(), ("immediate-response", "request-immediate", true));
+}
+
+#[tokio::test]
+async fn invalid_actions_and_denied_removals_reject_before_any_phase_side_effect() {
+    for fail_open in [true, false] {
+        for unknown in [true, false] {
+            let mut config = test_config(fail_open);
+            config.mutation_rules = serde_json::from_str(if unknown {
+                r#"{"allow":[]}"#
+            } else {
+                r#"{"deny":["X-RM-*"],"onViolation":"Error"}"#
+            })
+            .unwrap();
+            let plugin = ExtProc::build(&config).unwrap();
+            let mut headers = op_count_mutation(2, 1);
+            if unknown {
+                headers.set_headers[1].append_action = 99;
+            }
+            let mut session = MockPluginSession::new();
+            expect_bad_verdict_outcome(&mut session, fail_open, 2);
+            let mut log = PluginLog::new("ExtProc");
+            let mut common = CommonResponse {
+                header_mutation: Some(headers.clone()),
+                ..Default::default()
+            };
+            let result = plugin.apply_response_headers_response(&mut session, &mut log, common.clone());
+            assert_failure_policy(&result, fail_open);
+            common.body_mutation = Some(edgion_common::ext_proc::proto::BodyMutation {
+                mutation: Some(body_mutation::Mutation::ClearBody(true)),
+            });
+            let failure = plugin
+                .apply_request_common_response(&mut session, &mut log, None, common, true)
+                .await
+                .unwrap_err();
+            assert_failure_policy(&failure, fail_open);
+            let mut reply = op_count_immediate(0, 0);
+            reply.headers = Some(headers);
+            assert!(immediate_action(reply.clone(), false, &plugin.rules).is_err());
+            assert!(matches!(
+                immediate_action(reply, true, &plugin.rules),
+                Ok(ImmediateAction::Suppress)
+            ));
+        }
+    }
 }

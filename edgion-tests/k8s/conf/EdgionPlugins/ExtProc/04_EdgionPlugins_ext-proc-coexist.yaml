@@ -42,6 +42,9 @@ spec:
     - enable: true
       type: ExtProc
       config:
+        mutationRules:
+          allow: ["X-Ext-Proc-*", "x-user-id", "host"]
+          deny: ["X-User-*"]
         grpcService:
           target: "edgion-test-server.edgion-test.svc.cluster.local:30041"
           timeoutMs: 2000

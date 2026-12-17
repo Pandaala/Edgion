@@ -20,6 +20,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 enum Phase {
     Absent,
     Initial,
+    Restricted,
+    Unrestricted,
     LocalHostname,
     LocalSan,
     Recovered,
@@ -34,6 +36,8 @@ impl Phase {
         match self {
             Self::Absent => "absent",
             Self::Initial => "initial",
+            Self::Restricted => "restricted",
+            Self::Unrestricted => "unrestricted",
             Self::LocalHostname => "local-hostname",
             Self::LocalSan => "local-san",
             Self::Recovered => "recovered",
@@ -348,7 +352,12 @@ enum SupportedAttempt {
     Sealed,
 }
 
-fn classify_supported_response(status: u16, marker: Option<&str>, body: &str) -> Result<SupportedAttempt> {
+fn classify_supported_response(
+    phase: Phase,
+    status: u16,
+    marker: Option<&str>,
+    body: &str,
+) -> Result<SupportedAttempt> {
     if status == 500 {
         ensure!(
             marker.is_none() && body == r#"{"message":"plugin configuration error"}"#,
@@ -357,8 +366,8 @@ fn classify_supported_response(status: u16, marker: Option<&str>, body: &str) ->
         return Ok(SupportedAttempt::Sealed);
     }
     ensure!(
-        status == 200 && marker == Some("external-go"),
-        "supported policy did not recover"
+        status == 200 && marker == (phase != Phase::Restricted).then_some("external-go"),
+        "unexpected status or response mutation for the published policy"
     );
     let echoed: Value = serde_json::from_str(body)?;
     ensure!(
@@ -421,7 +430,7 @@ async fn probe_supported(ctx: &TestContext, phase: Phase) -> Result<()> {
                     .transpose()?;
                 let marker = marker.map(str::to_owned);
                 let body = response.text().await?;
-                let outcome = classify_supported_response(status, marker.as_deref(), &body)
+                let outcome = classify_supported_response(phase, status, marker.as_deref(), &body)
                     .with_context(|| format!("supported phase {} owner {name}", phase.name()))?;
                 if outcome == SupportedAttempt::Sealed {
                     let base = std::env::var("EDGION_EXT_PROC_EXTERNAL_ADMIN_URL")?;
@@ -518,9 +527,17 @@ async fn publish_plugins(ctx: &ScenarioCtx, phase: Phase, target: &str) -> Resul
         value["metadata"]["annotations"] = json!({MARKER: phase.name()});
         let config = &mut value["spec"]["requestPlugins"][0]["config"];
         config["failureModeAllow"] = json!(name == NAMES[1]);
+        if phase == Phase::Restricted {
+            config["mutationRules"] = json!({"allow": ["x-ext-proc-*"], "deny": ["X-Ext-Proc-Resp"]});
+        }
         config["grpcService"]["target"] = json!(target);
-        // Force a new source entry even when only inherited policy changes.
-        config["grpcService"]["timeoutMs"] = json!(2000 + phase as u64);
+        // Keep connection settings unchanged across mutation-only updates.
+        // Inherited TLS changes still need a distinct source entry.
+        let timeout_phase = match phase {
+            Phase::Restricted | Phase::Unrestricted => Phase::Initial,
+            _ => phase,
+        };
+        config["grpcService"]["timeoutMs"] = json!(2000 + timeout_phase as u64);
         if !phase.inherited() {
             config["grpcService"]["tls"]["validation"] = phase.validation();
         }
@@ -609,6 +626,8 @@ async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
 
 const RUN_PHASES: &[Phase] = &[
     Phase::Initial,
+    Phase::Restricted,
+    Phase::Unrestricted,
     Phase::LocalHostname,
     Phase::LocalSan,
     Phase::Recovered,
@@ -835,6 +854,14 @@ pub static SCENARIO: &Scenario = &Scenario {
             factory: || Box::new(PolicySuite(Phase::Initial)),
         },
         PhaseSuite {
+            name: "restricted",
+            factory: || Box::new(PolicySuite(Phase::Restricted)),
+        },
+        PhaseSuite {
+            name: "unrestricted",
+            factory: || Box::new(PolicySuite(Phase::Unrestricted)),
+        },
+        PhaseSuite {
             name: "local-hostname",
             factory: || Box::new(PolicySuite(Phase::LocalHostname)),
         },
@@ -877,7 +904,7 @@ mod supported_convergence_tests {
     #[test]
     fn only_canonical_sealed_rejection_can_wait() {
         assert_eq!(
-            classify_supported_response(500, None, SEALED).unwrap(),
+            classify_supported_response(Phase::Initial, 500, None, SEALED).unwrap(),
             SupportedAttempt::Sealed
         );
         for (status, marker, body) in [
@@ -891,10 +918,10 @@ mod supported_convergence_tests {
             (200, Some("external-go"), r#"{"headers":{}}"#),
             (200, Some("external-go"), "invalid JSON"),
         ] {
-            assert!(classify_supported_response(status, marker, body).is_err());
+            assert!(classify_supported_response(Phase::Initial, status, marker, body).is_err());
         }
         assert_eq!(
-            classify_supported_response(200, Some("external-go"), SUCCESS).unwrap(),
+            classify_supported_response(Phase::Initial, 200, Some("external-go"), SUCCESS).unwrap(),
             SupportedAttempt::Ready
         );
     }

@@ -25,7 +25,8 @@ use edgion_common::ext_proc::proto::{
 };
 use edgion_common::link_sys_core::outbound_tls::{GlobalOutboundTlsSnapshot, ValidatedLocalTlsSelection};
 use edgion_resources::filters::PluginRunningResult;
-use edgion_resources::plugin_configs::ProcessingMode;
+use edgion_resources::plugin_configs::{ExtProcMutationRules, ProcessingMode};
+use edgion_resources::resources::edgion_plugins::PluginValidation;
 use edgion_resources::resources::refs::plugin_fields::BoundPluginEntry;
 use edgion_resources::EdgionErrorCode;
 use edgion_resources::EdgionPlugin;
@@ -75,6 +76,7 @@ pub struct ExtProc {
     identity: String,
     client: ExtProcClient,
     mode: ProcessingMode,
+    rules: Arc<ExtProcMutationRules>,
     failure_mode_allow: bool,
     disable_immediate_response: bool,
     allow_mode_override: bool,
@@ -97,12 +99,17 @@ impl ExtProc {
         let EdgionPlugin::ExtProc(config) = entry.config() else {
             return None;
         };
+        // A bound entry proves reference ownership, not mutation rule validity.
+        if config.validation_error().is_some() {
+            return None;
+        }
         match ExtProcClient::new(entry, defaults) {
             Ok(client) => Some(ExtProc {
                 name: PLUGIN_NAME.to_string(),
                 identity,
                 client,
                 mode: config.processing_mode.clone(),
+                rules: Arc::new(config.mutation_rules.clone()),
                 failure_mode_allow: config.failure_mode_allow,
                 disable_immediate_response: config.disable_immediate_response,
                 allow_mode_override: config.allow_mode_override,
@@ -215,7 +222,7 @@ impl ExtProc {
         log: &mut PluginLog,
         imm: ImmediateResponse,
     ) -> PluginRunningResult {
-        match immediate_action(imm, self.disable_immediate_response) {
+        match immediate_action(imm, self.disable_immediate_response, &self.rules) {
             Ok(ImmediateAction::Suppress) => {
                 if let Err(status) = owner.finish_success("immediate-disabled").await {
                     return self.fail_request_owner(
@@ -244,7 +251,7 @@ impl ExtProc {
         log: &mut PluginLog,
         imm: ImmediateResponse,
     ) -> PluginRunningResult {
-        match immediate_action(imm, self.disable_immediate_response) {
+        match immediate_action(imm, self.disable_immediate_response, &self.rules) {
             Ok(ImmediateAction::Suppress) => {
                 if let Err(status) = owner.finish_success("immediate-disabled").await {
                     owner.mark_terminal(
@@ -326,12 +333,24 @@ impl ExtProc {
         mut common: CommonResponse,
         apply_body_mutation: bool,
     ) -> Result<(), PluginRunningResult> {
-        if let Err(detail) = validate_request_common_response(&common, apply_body_mutation) {
+        if let Err(detail) = validate_request_common_response(&mut common, &self.rules, apply_body_mutation) {
             return Err(match owner {
                 Some(owner) => self.fail_request_owner(owner, session, log, "bad verdict", Some(detail)),
                 None => self.fail_mode(session, log, "bad verdict", Some(detail)),
             });
         }
+        self.apply_validated_request(session, log, owner, common, apply_body_mutation)
+            .await
+    }
+
+    async fn apply_validated_request(
+        &self,
+        session: &mut dyn PluginSession,
+        log: &mut PluginLog,
+        owner: Option<&AttachedExtProc>,
+        mut common: CommonResponse,
+        apply_body_mutation: bool,
+    ) -> Result<(), PluginRunningResult> {
         if apply_body_mutation {
             if let Some(mutation) = common.body_mutation.take() {
                 let body = match mutation.mutation {
@@ -416,7 +435,7 @@ impl ExtProc {
             let mode_override = response.mode_override;
             return match response.response {
                 Some(processing_response::Response::RequestHeaders(hr)) => {
-                    let common = hr.response.unwrap_or_default();
+                    let mut common = hr.response.unwrap_or_default();
                     // Same rejection as the non-degenerate streamed branch:
                     // CONTINUE_AND_REPLACE has no buffered body to replace in
                     // streamed mode — never silently ignore it.
@@ -429,15 +448,20 @@ impl ExtProc {
                             Some("replace unsupported in streamed"),
                         );
                     }
-                    let effective =
-                        match validate_request_header_verdict(&owner, &common, false, mode_override.as_ref()) {
-                            Ok(mode) => mode,
-                            Err(detail) => {
-                                return self.fail_request_owner(&owner, session, log, "bad verdict", Some(detail));
-                            }
-                        };
+                    let effective = match validate_request_header_verdict(
+                        &owner,
+                        &mut common,
+                        &self.rules,
+                        false,
+                        mode_override.as_ref(),
+                    ) {
+                        Ok(mode) => mode,
+                        Err(detail) => {
+                            return self.fail_request_owner(&owner, session, log, "bad verdict", Some(detail));
+                        }
+                    };
                     match self
-                        .apply_request_common_response(session, log, Some(owner.as_ref()), common, false)
+                        .apply_validated_request(session, log, Some(owner.as_ref()), common, false)
                         .await
                     {
                         Ok(()) => {
@@ -481,7 +505,7 @@ impl ExtProc {
             let mode_override = response.mode_override;
             match response.response {
                 Some(processing_response::Response::RequestHeaders(hr)) => {
-                    let common = hr.response.unwrap_or_default();
+                    let mut common = hr.response.unwrap_or_default();
                     // CONTINUE_AND_REPLACE cannot apply in streamed mode: there
                     // is no cached body to replace and the chunk stream has not
                     // started yet.
@@ -494,12 +518,13 @@ impl ExtProc {
                             Some("replace unsupported in streamed"),
                         );
                     }
-                    if let Err(detail) = validate_request_header_verdict(&owner, &common, false, mode_override.as_ref())
+                    if let Err(detail) =
+                        validate_request_header_verdict(&owner, &mut common, &self.rules, false, mode_override.as_ref())
                     {
                         return self.fail_request_owner(&owner, session, log, "bad verdict", Some(detail));
                     }
                     if let Err(result) = self
-                        .apply_request_common_response(session, log, Some(owner.as_ref()), common, false)
+                        .apply_validated_request(session, log, Some(owner.as_ref()), common, false)
                         .await
                     {
                         return result;
@@ -532,6 +557,7 @@ impl ExtProc {
             Box::new(Arc::clone(&owner)),
             self.failure_mode_allow,
             self.disable_immediate_response,
+            Arc::clone(&self.rules),
             session.current_dye_plan(),
             !has_future_response_phase(&effective),
         );
@@ -542,24 +568,19 @@ impl ExtProc {
         PluginRunningResult::GoodNext
     }
 
-    fn apply_response_headers_response(
-        &self,
-        session: &mut dyn PluginSession,
-        log: &mut PluginLog,
-        common: CommonResponse,
-    ) -> PluginRunningResult {
-        if let Err(detail) = validate_response_headers_common(&common) {
-            return self.fail_mode(session, log, "bad verdict", Some(detail));
-        }
+    fn apply_validated_response(&self, session: &mut dyn PluginSession, log: &mut PluginLog, common: CommonResponse) {
         if let Some(mutation) = common.header_mutation.as_ref() {
             let count = mutation::apply_to_response(session, mutation, log);
             log.push_fmt("resp hdr mut {}", la![count]);
         }
-        PluginRunningResult::GoodNext
     }
 }
 
-fn validate_request_common_response(common: &CommonResponse, apply_body_mutation: bool) -> Result<(), &'static str> {
+fn validate_request_common_response(
+    common: &mut CommonResponse,
+    rules: &ExtProcMutationRules,
+    apply_body_mutation: bool,
+) -> Result<(), &'static str> {
     let status = ResponseStatus::try_from(common.status).ok();
     if has_unsupported_common_fields(common) {
         return Err("unsupported common response fields");
@@ -576,32 +597,37 @@ fn validate_request_common_response(common: &CommonResponse, apply_body_mutation
     {
         return Err("malformed body mutation");
     }
-    if let Some(headers) = common.header_mutation.as_ref() {
-        mutation::validate_mutation_size(headers)?;
+    if let Some(headers) = common.header_mutation.as_mut() {
+        mutation::prepare(headers, mutation::Phase::Request, rules)?;
     }
     Ok(())
 }
 
 fn validate_request_header_verdict(
     owner: &AttachedExtProc,
-    common: &CommonResponse,
+    common: &mut CommonResponse,
+    rules: &ExtProcMutationRules,
     apply_body_mutation: bool,
     mode_override: Option<&edgion_common::ext_proc::proto::ProcessingMode>,
 ) -> Result<ProcessingMode, &'static str> {
-    validate_request_common_response(common, apply_body_mutation)?;
+    validate_request_common_response(common, rules, apply_body_mutation)?;
     owner.apply_mode_override(OverridePhase::RequestHeaders, mode_override)
 }
 
 fn validate_response_header_verdict(
     owner: &AttachedExtProc,
-    common: &CommonResponse,
+    common: &mut CommonResponse,
+    rules: &ExtProcMutationRules,
     mode_override: Option<&edgion_common::ext_proc::proto::ProcessingMode>,
 ) -> Result<ProcessingMode, &'static str> {
-    validate_response_headers_common(common)?;
+    validate_response_headers_common(common, rules)?;
     owner.apply_mode_override(OverridePhase::ResponseHeaders, mode_override)
 }
 
-fn validate_response_headers_common(common: &CommonResponse) -> Result<(), &'static str> {
+fn validate_response_headers_common(
+    common: &mut CommonResponse,
+    rules: &ExtProcMutationRules,
+) -> Result<(), &'static str> {
     if has_unsupported_common_fields(common) {
         return Err("unsupported common response fields");
     }
@@ -609,8 +635,8 @@ fn validate_response_headers_common(common: &CommonResponse) -> Result<(), &'sta
     {
         return Err("invalid response headers verdict");
     }
-    if let Some(headers) = common.header_mutation.as_ref() {
-        mutation::validate_mutation_size(headers)?;
+    if let Some(headers) = common.header_mutation.as_mut() {
+        mutation::prepare(headers, mutation::Phase::Response, rules)?;
     }
     Ok(())
 }
@@ -638,8 +664,9 @@ pub(super) enum ImmediateAction {
 /// Validate before any mutation. Suppression deliberately wins over malformed
 /// payloads because the disabled message has no semantic effect.
 pub(super) fn immediate_action(
-    imm: ImmediateResponse,
+    mut imm: ImmediateResponse,
     disable_immediate_response: bool,
+    rules: &ExtProcMutationRules,
 ) -> Result<ImmediateAction, &'static str> {
     if disable_immediate_response {
         return Ok(ImmediateAction::Suppress);
@@ -654,8 +681,8 @@ pub(super) fn immediate_action(
     if grpc_status.is_some_and(|status| status > 16) {
         return Err("invalid immediate gRPC status");
     }
-    if let Some(headers) = imm.headers.as_ref() {
-        mutation::validate_mutation_size(headers)?;
+    if let Some(headers) = imm.headers.as_mut() {
+        mutation::prepare(headers, mutation::Phase::Response, rules)?;
     }
     Ok(ImmediateAction::Reply(ValidatedImmediateResponse {
         status: status as u16,
@@ -789,12 +816,13 @@ impl RequestFilter for ExtProc {
             let mode_override = response.mode_override;
             match response.response {
                 Some(processing_response::Response::RequestHeaders(hr)) => {
-                    let common = hr.response.unwrap_or_default();
+                    let mut common = hr.response.unwrap_or_default();
                     let stop_request_body =
                         ResponseStatus::try_from(common.status).ok() == Some(ResponseStatus::ContinueAndReplace);
                     let effective = match validate_request_header_verdict(
                         &owner,
-                        &common,
+                        &mut common,
+                        &self.rules,
                         stop_request_body,
                         mode_override.as_ref(),
                     ) {
@@ -804,7 +832,7 @@ impl RequestFilter for ExtProc {
                         }
                     };
                     if let Err(result) = self
-                        .apply_request_common_response(session, log, Some(owner.as_ref()), common, stop_request_body)
+                        .apply_validated_request(session, log, Some(owner.as_ref()), common, stop_request_body)
                         .await
                     {
                         return result;
@@ -912,6 +940,7 @@ impl UpstreamResponse for ExtProc {
                         Arc::clone(&owner),
                         self.failure_mode_allow,
                         self.disable_immediate_response,
+                        Arc::clone(&self.rules),
                     ),
                 ))
             {
@@ -965,46 +994,37 @@ impl UpstreamResponse for ExtProc {
         let mode_override = resp.mode_override;
         match resp.response {
             Some(processing_response::Response::ResponseHeaders(hr)) => {
-                let common = hr.response.unwrap_or_default();
-                let effective = match validate_response_header_verdict(&owner, &common, mode_override.as_ref()) {
-                    Ok(mode) => mode,
-                    Err(detail) => {
-                        owner.mark_terminal(
-                            if self.failure_mode_allow {
-                                "fail-open"
-                            } else {
-                                "fail-close"
-                            },
-                            "response-header-invalid-verdict",
-                        );
-                        return self.fail_mode(session, log, "bad verdict", Some(detail));
-                    }
-                };
+                let mut common = hr.response.unwrap_or_default();
+                let effective =
+                    match validate_response_header_verdict(&owner, &mut common, &self.rules, mode_override.as_ref()) {
+                        Ok(mode) => mode,
+                        Err(detail) => {
+                            owner.mark_terminal(
+                                if self.failure_mode_allow {
+                                    "fail-open"
+                                } else {
+                                    "fail-close"
+                                },
+                                "response-header-invalid-verdict",
+                            );
+                            return self.fail_mode(session, log, "bad verdict", Some(detail));
+                        }
+                    };
                 let plan = response_terminal_plan(&effective, header_end_of_stream);
-                let result = self.apply_response_headers_response(session, log, common);
-                if !matches!(result, PluginRunningResult::GoodNext) {
-                    owner.mark_terminal(
-                        if self.failure_mode_allow {
-                            "fail-open"
-                        } else {
-                            "fail-close"
-                        },
-                        "response-header-invalid-verdict",
-                    );
-                }
-                if matches!(result, PluginRunningResult::GoodNext)
-                    && plan.install_trailer
+                self.apply_validated_response(session, log, common);
+                if plan.install_trailer
                     && !session.install_upstream_response_trailer(Box::new(
                         super::response_trailer::ExtProcResponseTrailer::new(
                             Arc::clone(&owner),
                             self.failure_mode_allow,
                             self.disable_immediate_response,
+                            Arc::clone(&self.rules),
                         ),
                     ))
                 {
                     return self.fail_response_processor_install(&owner, session, log);
                 }
-                if matches!(result, PluginRunningResult::GoodNext) && plan.install_body {
+                if plan.install_body {
                     if !session.install_attached_response_processor(Box::new(
                         super::response_streamed::ExtProcResponseProcessor::new(
                             Arc::clone(&owner),
@@ -1016,7 +1036,6 @@ impl UpstreamResponse for ExtProc {
                         return self.fail_response_processor_install(&owner, session, log);
                     }
                 } else if response_future_before
-                    && matches!(result, PluginRunningResult::GoodNext)
                     && (header_end_of_stream || !has_future_after_response_headers(&effective))
                 {
                     if let Err(failure) = self
@@ -1026,7 +1045,7 @@ impl UpstreamResponse for ExtProc {
                         return failure;
                     }
                 }
-                result
+                PluginRunningResult::GoodNext
             }
             Some(processing_response::Response::ImmediateResponse(imm)) => {
                 self.handle_response_header_immediate(&owner, session, log, imm).await
