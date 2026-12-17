@@ -96,6 +96,13 @@ Accepted consequences (pre-release, no compatibility shim):
 
 ## Verification and re-evaluation
 
+The res-04 documentation check (`document-async-response-dsl`) corrected the
+stale "reserved" description on `UpstreamResponseEntry`. The stage table and
+Gateway constructors agree with both language versions of `plugin-composition.md`
+and the `EdgionPlugins/Dsl/20_EdgionPlugins_dsl-resp-set-status.yaml` fixture.
+This was a static comparison of response-header placement only. The entry's
+`body` field is a separate concern.
+
 Verified on 2026-11-05 by:
 
 - `edgion-gateway/tests/unit/plugins/http/dsl/mod_test/response_builtins.rs::test_upstream_response_phase_runs_on_current_thread_runtime`

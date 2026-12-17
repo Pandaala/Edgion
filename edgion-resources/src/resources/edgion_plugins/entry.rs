@@ -502,7 +502,8 @@ impl UpstreamResponseBodyFilterEntry {
     }
 }
 
-/// Plugin entry for the upstream response stage (async). Reserved for future use.
+/// Async response-header entry in `upstreamResponsePlugins`. DSL scripts run
+/// here after all synchronous response-header filters and before headers are sent downstream.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamResponseEntry {
