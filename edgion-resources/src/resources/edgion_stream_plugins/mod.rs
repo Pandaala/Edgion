@@ -19,8 +19,6 @@ pub mod global_connection_ip_restriction;
 pub mod stream_plugins;
 pub mod tls_route_plugins;
 
-// Re-exports from edgion_plugins
-pub use crate::resources::edgion_plugins::PluginEntry;
 pub use connection_ip_restriction_rules::ConnectionIpRestrictionRules;
 pub use connection_limit_config::{ConnectionLimitConfig, MAX_CONNECTION_LIMIT};
 pub use connection_rate_limit_config::{

@@ -1,6 +1,6 @@
 //! Compiled entry-level dye plan.
 //!
-//! `PluginEntry::dye` (schema-level `DyeSuite`) is compiled once, at
+//! Each HTTP stage entry's `dye` field (schema-level `DyeSuite`) is compiled once, at
 //! `PluginRuntime` build time, into a `CompiledDyePlan` carried by the entry's
 //! conditional wrapper. Validation (`DyeSuite::validation_error`) already ran
 //! on ingest and guarantees every template parses, every name is a valid

@@ -50,7 +50,7 @@ alias: auth-internal
 type: Cors
 config: {}
 "#;
-    let entry: PluginEntry = yaml_serde::from_str(yaml).expect("yaml parse");
+    let entry: RequestFilterEntry = yaml_serde::from_str(yaml).expect("yaml parse");
     assert_eq!(entry.alias.as_deref(), Some("auth-internal"));
     assert!(matches!(entry.plugin, EdgionPlugin::Cors(_)));
 
@@ -59,7 +59,7 @@ config: {}
     assert_eq!(json["alias"], serde_json::json!("auth-internal"));
 
     // No alias -> field absent in serialized form
-    let entry_no_alias = PluginEntry::new(EdgionPlugin::Cors(CorsConfig::default()));
+    let entry_no_alias = RequestFilterEntry::new(EdgionPlugin::Cors(CorsConfig::default()));
     let json = serde_json::to_value(&entry_no_alias).unwrap();
     assert!(json.get("alias").is_none(), "alias must be omitted when None: {json}");
 }
@@ -69,7 +69,7 @@ fn entry_validate_alias_returns_error_for_invalid() {
     use crate::resources::edgion_plugins::EdgionPlugin;
     use crate::resources::plugin_configs::CorsConfig;
 
-    let mut entry = PluginEntry::new(EdgionPlugin::Cors(CorsConfig::default()));
+    let mut entry = RequestFilterEntry::new(EdgionPlugin::Cors(CorsConfig::default()));
     assert_eq!(entry.validate_alias(), None);
 
     entry.alias = Some("bad/alias".to_string());

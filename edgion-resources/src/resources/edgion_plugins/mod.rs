@@ -34,7 +34,7 @@ pub use body_requirement::{BodyReadFailureMode, BodyRequirement};
 pub use dye::{sanitize_field_value, DyeOutcome, DyeRule, DyeStage, DyeSuite, DENIED_DYE_HEADER_NAMES};
 pub use edgion_plugin::{BodyStage, EdgionPlugin};
 pub use entry::{
-    duplicate_alias_error, dye_set_clobber_error, PluginEntry, RequestFilterEntry, UpstreamResponseBodyFilterEntry,
+    duplicate_alias_error, dye_set_clobber_error, RequestFilterEntry, UpstreamResponseBodyFilterEntry,
     UpstreamResponseEntry, UpstreamResponseFilterEntry,
 };
 pub use plugin_configs::{

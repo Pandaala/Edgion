@@ -26,8 +26,8 @@ and regression tests are the canonical executable specification.
 visits (or explicitly skips) each key as it streams past. Two constructs in this schema
 defeat that assumption:
 
-- **`#[serde(flatten)]`** — `PluginEntry` embeds the plugin via
-  `#[serde(flatten)] pub plugin: EdgionPlugin`. serde's flatten implementation buffers the
+- **`#[serde(flatten)]`** — `RequestFilterEntry` flattens its `plugin: EdgionPlugin`
+  field with the custom decoder `deserialize_entry_plugin`. Serde's flatten implementation buffers the
   remaining map into an internal `Content`/`Value` representation before handing it to the
   inner type's `Deserialize`, and `serde_ignored`'s tracking wrapper cannot see through that
   buffer.
