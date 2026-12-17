@@ -2605,7 +2605,9 @@ impl PluginRuntime {
             EdgionPlugin::AiProxy(config) => CreateResult::Ok(AiProxy::create(config, namespace, entry_scope)),
             EdgionPlugin::AiGuard(config) => CreateResult::Ok(AiGuard::create(config, entry_scope)),
             EdgionPlugin::Cors(config) => CreateResult::Ok(Some(Box::new(Cors::new(config)))),
-            EdgionPlugin::Csrf(config) => CreateResult::Ok(Some(Box::new(Csrf::new(config)))),
+            EdgionPlugin::Csrf(config) => {
+                CreateResult::Ok(Csrf::try_new(config).map(|filter| Box::new(filter) as Box<dyn RequestFilter>))
+            }
             EdgionPlugin::CredentialInjector(config) => CreateResult::Ok(CredentialInjector::create(config)),
             EdgionPlugin::IpRestriction(_) => CreateResult::WrongStage,
             EdgionPlugin::RequestAccessPolicy(config) => {

@@ -26,6 +26,7 @@ pub(crate) struct HttpListenerPublication {
     owners: ListenerOwners,
     /// Cold hint for raw ingress inspection before logical Gateway selection.
     pub(crate) has_public_get_route: bool,
+    pub(crate) capture_csrf_origin: bool,
     pub(crate) cache_epoch: crate::response_cache::PublicationEpoch,
 }
 
@@ -47,6 +48,7 @@ impl HttpListenerPublication {
                 index: Arc::new(GatewayInfoIndex::from_entries(None, Vec::new())),
                 owners: ListenerOwners::Empty,
                 has_public_get_route: false,
+                capture_csrf_origin: false,
                 cache_epoch: crate::response_cache::PublicationEpoch::default(),
             })
         });
@@ -62,6 +64,7 @@ impl HttpListenerPublication {
         public_get_owners: Option<&HashMap<String, usize>>,
     ) -> Arc<Self> {
         let has_public_get_route = public_get_owners.is_some();
+        let capture_csrf_origin = gateways.values().any(|owner| owner.scope.capture_csrf_origin);
         let owners = match gateways.len() {
             0 => ListenerOwners::Empty,
             1 => ListenerOwners::Unique(gateways.into_values().next().expect("one gateway")),
@@ -78,6 +81,7 @@ impl HttpListenerPublication {
                             has_public_get_route: public_get_owners
                                 .is_some_and(|owners| owners.contains_key(key.as_str())),
                             owners: ListenerOwners::Unique(scope),
+                            capture_csrf_origin,
                             cache_epoch: crate::response_cache::PublicationEpoch::default(),
                         });
                         (key, child)
@@ -93,6 +97,7 @@ impl HttpListenerPublication {
             index,
             owners,
             has_public_get_route,
+            capture_csrf_origin,
             cache_epoch: crate::response_cache::PublicationEpoch::default(),
         })
     }
@@ -118,6 +123,7 @@ impl HttpListenerPublication {
             index: Arc::clone(&self.index),
             owners,
             has_public_get_route: self.has_public_get_route,
+            capture_csrf_origin: self.capture_csrf_origin,
             cache_epoch: epoch.clone(),
         })
     }
@@ -212,6 +218,7 @@ pub(crate) struct PluginScope {
     /// is kept as a fail-closed placeholder.
     pub resolved_globals: Option<Arc<[Arc<PluginRuntime>]>>,
     pub has_access_log_extern: bool,
+    pub(super) capture_csrf_origin: bool,
     pub(super) http: Arc<HashMap<String, Arc<CompiledPlugins>>>,
     pub(super) stream: Arc<HashMap<String, Arc<CompiledStreamPlugins>>>,
     pub(super) rules: rpds::HashTrieMapSync<usize, RuleAdmission>,

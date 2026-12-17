@@ -326,23 +326,20 @@ fn partition_into_sub_batches(
 /// closed channel is treated like shutdown. Non-shutdown watch updates are
 /// ignored without restarting the delay.
 async fn wait_for_retry(backoff: std::time::Duration, shutdown: &watch::Receiver<bool>) -> bool {
-    if *shutdown.borrow() {
-        return false;
-    }
-
-    let sleep = tokio::time::sleep(backoff);
-    tokio::pin!(sleep);
     let mut shutdown_wait = shutdown.clone();
-    loop {
-        tokio::select! {
-            _ = &mut sleep => return true,
-            changed = shutdown_wait.changed() => {
-                if changed.is_err() || *shutdown_wait.borrow() {
-                    return false;
-                }
-            }
-        }
+    tokio::select! {
+        biased;
+        _ = shutdown_wait.wait_for(|stop| *stop) => false,
+        // Shutdown can arrive between polling the receiver and the timer.
+        _ = tokio::time::sleep(backoff) => !shutdown.is_closed() && !*shutdown.borrow(),
     }
+}
+
+fn bulk_request(client: &Client, bulk_url: &str, body: String) -> reqwest::RequestBuilder {
+    client
+        .post(bulk_url)
+        .header("Content-Type", "application/x-ndjson")
+        .body(body)
 }
 
 /// Send one NDJSON body to ES via the Bulk API.
@@ -365,13 +362,7 @@ async fn send_bulk_request(
     retired: &AtomicBool,
 ) {
     send_bulk_request_using(
-        |body| {
-            client
-                .post(bulk_url)
-                .header("Content-Type", "application/x-ndjson")
-                .body(body)
-                .send()
-        },
+        |body| bulk_request(client, bulk_url, body).send(),
         docs,
         index_name,
         config,
@@ -468,7 +459,7 @@ async fn send_bulk_request_using<F, Fut>(
                 }
             }
             Err(e) => {
-                tracing::warn!("ES [{}] bulk: network error: {:?}", name, e);
+                tracing::warn!("ES [{}] bulk: network error: {}", name, super::http_error_kind(&e));
                 apply_published_health(healthy, last_flip_log, name, false, retired);
                 // Fall through to retry
             }

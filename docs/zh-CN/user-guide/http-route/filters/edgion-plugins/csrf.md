@@ -83,6 +83,31 @@ filters:
 
 ---
 
+## 可选的请求来源校验
+
+省略 `originPolicy` 时只校验令牌。配置 `originPolicy: {}` 即启用严格同源校验。前后端分离时，可在请求插件中显式允许前端的完整来源。
+
+```yaml
+requestPlugins:
+  - type: Csrf
+    config:
+      secretRef:
+        name: csrf-signing-key
+      originPolicy:
+        allowedOrigins:
+          - https://app.example.com
+        allowMissingOrigin: false
+```
+
+- `allowedOrigins` 默认为空列表。仅接受 HTTP(S) 来源，可指定端口。不能包含路径、结尾斜杠、用户信息、通配符或正则表达式。校验时比较协议、主机名和有效端口，主机名忽略大小写。HTTPS 默认端口为 443，HTTP 为 80。
+- 对 GET、HEAD 和 OPTIONS 以外的方法，网关先检查入口请求的 `Origin`，仅当它缺失时才从绝对地址 `Referer` 提取来源。若 Origin 为 `null`、所用字段格式非法或重复、`Sec-Fetch-Site` 与来源矛盾或来源未获授权，网关会在令牌校验前返回 **403**。
+- 两个来源头都缺失时，`Sec-Fetch-Site: same-origin` 可作为同源证据。`same-site` 和 `cross-site` 必须提供明确获准的跨源来源。兄弟子域名也属于跨源。若该字段缺失或值为 `none`，只有设置 `allowMissingOrigin: true` 才能继续，默认值为 `false`。
+- 来源通过校验后，仍需提供匹配且签名有效的令牌头和 Cookie。令牌校验失败返回 **401**。启用策略时不能把 Origin、Referer 或 Sec-Fetch-Site 用作令牌名。
+
+启用前请核对跨源前端和非浏览器客户端。仅在确实缺少来源信息的客户端路由上允许缺失。删除配置块并热更新后恢复仅校验令牌的行为。来源白名单不会改变 CORS、令牌获取方式或浏览器的 Cookie 规则，CSRF Cookie 仍使用 `SameSite=Lax`。
+
+在前置代理终止 TLS 时，使用 `EdgionGatewayConfig.spec.forwardedHeaders.trustedIpRefs` 授权直连代理，并让代理覆盖 X-Forwarded-Proto、X-Forwarded-Host 和 X-Forwarded-Port 三个字段。否则网关使用入口协议、主机和显式端口或监听端口。后续插件改写请求头不会改变已保存的来源和目标。方法和令牌仍按 CSRF 插件执行时的值校验。
+
 ## 常见配置场景
 
 ### 1. 基础配置（推荐）

@@ -90,12 +90,21 @@ limit. Re-evaluate this source-derived feasibility if the dependency changes.
 
 ## Verification and re-evaluation
 
+Current Gateway bulk tests exercise `send_bulk_request_using` with scripted
+receipts. The 429 cases use the production `bulk_request` builder offline
+to check POST, path, NDJSON content type, exact documents and attempt counts.
+The pre-signaled shutdown case checks a single initial 503 and zero virtual
+time spent backing off. See [shutdown cancellation](es-bulk-shutdown-cancellation.md).
+All 30 bulk tests passed in 20 consecutive eight-thread runs. Each of the
+three converted tests also passed in a separate process. These tests do
+not verify live HTTP transport.
+
 Historical verification for the earlier item-level retry correction (not fresh
 ARCH-027 verification):
 
 - `cargo test -p edgion-gateway link_sys::providers::elasticsearch::bulk::tests --lib`
   — 16 passed, 0 failed.
-- `test_send_bulk_request_retries_only_429_items` verifies that the second wire
+- `test_send_bulk_request_retries_only_429_items` verified that the second wire
   request contains the rejected document and excludes the acknowledged document.
 - `test_send_bulk_request_degrades_after_429_retry_budget_is_exhausted` verifies the
   shared attempt bound and unhealthy transition.
@@ -105,7 +114,7 @@ ARCH-027 verification):
   mismatch, and unexpected action results. The pre-existing shutdown regression
   remains in the same targeted test set.
 
-Current ARCH-027 verification completed so far:
+Historical ARCH-027 verification at the time of that change:
 
 - `cargo test -p edgion-resources --lib resources::link_sys::elasticsearch::tests`
   passed 15 tests, including maxResponseBytes serialization and opaque CRD
@@ -117,9 +126,8 @@ Current ARCH-027 verification completed so far:
 - Scoped formatting of the changed Rust files and `git diff --check` passed.
 - `cargo fmt --all` and the Gateway Elasticsearch test listing were attempted
   and blocked by conflict markers committed in unrelated baseline Gateway
-  modules. Gateway receipt, collector, fingerprint, retry and cancellation tests
-  have not run. The current change therefore has not completed verification or
-  independent acceptance; historical results above cannot substitute for them.
+  modules. That run did not verify Gateway receipt, collector, fingerprint,
+  retry or cancellation tests, or establish independent acceptance.
 
 Re-evaluate this rule if the sink emits Bulk actions other than `index`, gains stable
 document IDs or a durable failed-document cache, changes the meaning of

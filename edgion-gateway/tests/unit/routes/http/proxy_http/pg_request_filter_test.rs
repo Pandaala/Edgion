@@ -3,6 +3,47 @@ use super::*;
 use edgion_resources::resources::{CorsConfig, HTTPRouteFilter};
 use pingora_http::RequestHeader;
 
+#[tokio::test]
+async fn csrf_uses_entry_source_and_matched_proxy_trust_before_header_edits() {
+    use crate::plugins::http::csrf::{Csrf, OriginEvidence};
+    use crate::plugins::runtime::{traits::session::MockPluginSession, PluginLog, RequestFilter};
+    use edgion_resources::resources::edgion_plugins::CsrfConfig;
+    let plugin = Csrf::try_new(&CsrfConfig {
+        resolved_key: Some("fixture-key".into()),
+        origin_policy: Some(Default::default()),
+        ..Default::default()
+    })
+    .unwrap();
+    for trusted in [true, false] {
+        let mut request = RequestHeader::build("POST", b"/", None).unwrap();
+        for (name, value) in [
+            ("host", "private.example:8080"),
+            ("origin", "https://public.example"),
+            ("x-forwarded-host", "public.example"),
+            ("x-forwarded-port", "443"),
+            ("x-forwarded-proto", "https"),
+        ] {
+            request.insert_header(name, value).unwrap();
+        }
+        let mut evidence = OriginEvidence::capture(&request.headers);
+        initialize_forwarded_headers(&mut request, false, 8080, trusted).unwrap();
+        evidence.capture_target(&request.headers);
+        request.insert_header("origin", "http://private.example:8080").unwrap();
+        request.insert_header("x-forwarded-host", "changed.example").unwrap();
+        let mut ctx = EdgionHttpContext::new();
+        ctx.csrf_origin = Some(Box::new(evidence));
+        let mut mock = MockPluginSession::new();
+        mock.expect_get_method().return_const("POST".to_string());
+        mock.expect_ctx().return_const(ctx);
+        mock.expect_request_header_map().return_const(request.headers.clone());
+        let result = plugin.run_request(&mut mock, &mut PluginLog::new("Csrf")).await;
+        assert!(
+            matches!(result, edgion_resources::filters::PluginRunningResult::ErrResponse {status, ..}
+            if status == if trusted {401} else {403})
+        );
+    }
+}
+
 #[test]
 fn forwarded_origin_accepts_only_a_complete_unambiguous_trusted_tuple() {
     let max_label = format!("{}.example", "a".repeat(63));

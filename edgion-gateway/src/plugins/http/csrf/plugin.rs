@@ -17,8 +17,9 @@ use cookie::{CookieBuilder, SameSite};
 
 use crate::plugins::runtime::{PluginLog, PluginSession, PluginSessionHeaderExt, RequestFilter};
 use edgion_resources::filters::PluginRunningResult;
-use edgion_resources::resources::edgion_plugins::CsrfConfig;
+use edgion_resources::resources::edgion_plugins::{CsrfConfig, PluginValidation};
 
+use super::origin::OriginPolicy;
 use super::token::CsrfToken;
 
 const SAFE_METHODS: &[&str] = &["GET", "HEAD", "OPTIONS"];
@@ -28,19 +29,25 @@ pub struct Csrf {
     expires: i64,
     cookie_secure: bool,
     key: String,
+    origin_policy: Option<OriginPolicy>,
 }
 
 impl Csrf {
     /// Create a new CSRF plugin from configuration
-    pub fn new(config: &CsrfConfig) -> Self {
-        Csrf {
+    pub fn try_new(config: &CsrfConfig) -> Option<Self> {
+        if config.validation_error().is_some() {
+            return None;
+        }
+        Some(Csrf {
             token_name: config.name.clone(),
             expires: config.expires,
             cookie_secure: config.cookie_secure,
-            // Guaranteed non-empty by the plugin_validation_error gate before the
-            // plugin goes live; unwrap_or_default is a defensive fallback.
-            key: config.resolved_key.clone().unwrap_or_default(),
-        }
+            key: config.resolved_key.as_ref().filter(|k| !k.is_empty())?.clone(),
+            origin_policy: match &config.origin_policy {
+                Some(policy) => Some(OriginPolicy::compile(policy)?),
+                None => None,
+            },
+        })
     }
 
     fn valid_token(&self, encoded: &str) -> bool {
@@ -99,6 +106,21 @@ impl RequestFilter for Csrf {
                 self.set_csrf_cookie(session, plugin_log);
             }
             return PluginRunningResult::GoodNext;
+        }
+
+        if let Some(policy) = &self.origin_policy {
+            if !session
+                .ctx()
+                .csrf_origin
+                .as_deref()
+                .is_some_and(|evidence| policy.allows(evidence))
+            {
+                plugin_log.push_err("Origin denied");
+                return PluginRunningResult::ErrResponse {
+                    status: 403,
+                    body: Some(Bytes::from_static(br#"{"error_msg":"invalid request origin"}"#)),
+                };
+            }
         }
 
         // 1. Get token from HEADER

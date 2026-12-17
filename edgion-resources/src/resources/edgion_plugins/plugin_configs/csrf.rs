@@ -6,6 +6,63 @@ use serde::{Deserialize, Serialize};
 use crate::gwapi_types::{is_valid_header_token, HEADER_NAME_MAX_LEN};
 use crate::resources::gateway::SecretObjectReference;
 
+/// Additional checks for unsafe requests. An empty policy requires same-origin evidence.
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CsrfOriginPolicy {
+    /// Exact HTTP(S) origins allowed in addition to the public target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_origins: Vec<String>,
+    /// Permit missing evidence only. Token verification remains mandatory.
+    #[serde(default)]
+    pub allow_missing_origin: bool,
+}
+
+/// Comparable origin shared by configuration validation and request enforcement.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CsrfOrigin {
+    https: bool,
+    host: Box<str>,
+    port: u16,
+}
+
+impl CsrfOrigin {
+    /// Parse a serialized origin, never a full URL with a path, query or fragment.
+    pub fn parse(value: &str) -> Option<Self> {
+        let (scheme, authority) = value.split_once("://")?;
+        Self::from_parts(scheme, authority, None)
+    }
+
+    /// A separately supplied public port must agree with any explicit authority port.
+    pub fn target(scheme: &str, host: &str, port: u16) -> Option<Self> {
+        Self::from_parts(scheme, host, Some(port))
+    }
+
+    fn from_parts(scheme: &str, value: &str, public_port: Option<u16>) -> Option<Self> {
+        let https = scheme.eq_ignore_ascii_case("https");
+        if !https && !scheme.eq_ignore_ascii_case("http") {
+            return None;
+        }
+        let authority = crate::common::strict_header_authority(value)?;
+        let explicit = authority.port_u16();
+        let port = public_port.or(explicit).unwrap_or(if https { 443 } else { 80 });
+        if port == 0 || explicit.is_some_and(|p| p != port) {
+            return None;
+        }
+        let host = authority.host();
+        let host = if let Some(ip) = host.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            format!("[{}]", ip.parse::<std::net::Ipv6Addr>().ok()?)
+        } else {
+            host.to_ascii_lowercase()
+        };
+        Some(Self {
+            https,
+            host: host.into_boxed_str(),
+            port,
+        })
+    }
+}
+
 /// CSRF (Cross-Site Request Forgery) protection plugin configuration
 ///
 /// This plugin protects against CSRF attacks by validating tokens in requests
@@ -42,6 +99,10 @@ pub struct CsrfConfig {
     #[serde(default = "default_cookie_secure")]
     pub cookie_secure: bool,
 
+    /// Omit to keep token-only verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_policy: Option<CsrfOriginPolicy>,
+
     /// Resolved signing key (filled by controller from `secret_ref`; never from
     /// user YAML). Serialized to the gateway via conf_sync; hidden from CRD schema
     /// and redacted in admin output.
@@ -73,6 +134,7 @@ impl Default for CsrfConfig {
             expires: default_expires(),
             name: default_name(),
             cookie_secure: default_cookie_secure(),
+            origin_policy: None,
             resolved_key: None,
         }
     }
@@ -98,6 +160,21 @@ impl PluginValidation for CsrfConfig {
         }
         if self.name.eq_ignore_ascii_case("cookie") {
             return Some("CSRF config: 'name' must not be 'cookie'".to_string());
+        }
+        if let Some(policy) = &self.origin_policy {
+            if ["origin", "referer", "sec-fetch-site"]
+                .iter()
+                .any(|header| self.name.eq_ignore_ascii_case(header))
+            {
+                return Some("CSRF config: use a token header distinct from Origin, Referer and Sec-Fetch-Site".into());
+            }
+            for (index, value) in policy.allowed_origins.iter().enumerate() {
+                if CsrfOrigin::parse(value).is_none() {
+                    return Some(format!(
+                        "CSRF config: originPolicy.allowedOrigins[{index}] must be an exact HTTP(S) origin"
+                    ));
+                }
+            }
         }
         None
     }

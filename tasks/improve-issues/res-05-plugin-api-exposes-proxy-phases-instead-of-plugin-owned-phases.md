@@ -73,8 +73,8 @@ Pre-release, so a schema change is allowed:
 - `validate.rs:99-112`: only six types are not request-only. Dsl and Wasm are the only multi-stage types.
 - `validate.rs:35-44` rejects a Wasm entry with response hooks outside `requestPlugins` ("Wasm response companions require requestPlugins placement"), while still allowing Wasm in both response stages. Two composition models for bidirectional plugins therefore coexist, as claimed.
 - `validate.rs:117-118`: "ExtProc response processing is owned by its request-stage entry".
-- The earlier empty-stage assumption was superseded by dsl-08. See the separate
-  [async response documentation task](../todo/document-async-response-dsl.md) for the remaining wording issue.
+- The [dsl-08 regression guard](../../skills/04-review/concurrency/regression-guards/dsl-response-stage-async-no-block-in-place.md)
+  supersedes the earlier empty-stage assumption. DSL uses `upstreamResponsePlugins`.
 
 ## Re-verification (feature-10-28)
 

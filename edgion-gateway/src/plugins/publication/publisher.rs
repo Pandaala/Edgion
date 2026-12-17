@@ -747,6 +747,7 @@ impl Inputs {
                 global_keys: plan.signature.globals.clone(),
                 resolved_globals: None,
                 has_access_log_extern: false,
+                capture_csrf_origin: false,
                 http: Arc::default(),
                 stream: Arc::default(),
                 rules: rpds::HashTrieMapSync::new_sync(),
@@ -795,6 +796,12 @@ impl Inputs {
                     }
                 }
                 routes.publish_rules(&mut scope, old_scope, edits, &self.http_sources);
+                scope.capture_csrf_origin = scope.http.values().any(|view| {
+                    view.spec.spec.request_plugins.iter().flatten().any(|entry| {
+                        entry.enable
+                            && matches!(&entry.plugin, EdgionPlugin::Csrf(config) if config.origin_policy.is_some())
+                    })
+                });
                 scope.has_access_log_extern = scope.http.values().any(|view| {
                     view.spec
                         .spec

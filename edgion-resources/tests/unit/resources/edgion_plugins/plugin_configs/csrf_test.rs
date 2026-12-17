@@ -8,6 +8,85 @@ fn csrf_deserializes_secret_ref() {
     assert!(c.resolved_key.is_none());
     assert_eq!(c.expires, 7200);
     assert_eq!(c.name, "apisix-csrf-token");
+    assert!(c.origin_policy.is_none());
+}
+
+#[test]
+fn origin_policy_is_strict_and_round_trips_through_sync() {
+    let mut config: CsrfConfig = serde_json::from_str(r#"{"secretRef":{"name":"key"},"originPolicy":{}}"#).unwrap();
+    let policy = config.origin_policy.as_ref().unwrap();
+    assert!(!policy.allow_missing_origin);
+    assert!(policy.allowed_origins.is_empty());
+    assert!(config.validation_error().is_none());
+    assert!(serde_json::from_str::<CsrfConfig>(r#"{"originPolicy":{"allowMissingOrigins":true}}"#).is_err());
+    config.origin_policy = Some(CsrfOriginPolicy {
+        allowed_origins: vec!["https://app.example.com".into()],
+        allow_missing_origin: true,
+    });
+    let synced: CsrfConfig = serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+    let policy = synced.origin_policy.unwrap();
+    assert_eq!(policy.allowed_origins, ["https://app.example.com"]);
+    assert!(policy.allow_missing_origin);
+    for name in ["ORIGIN", "Referer", "Sec-Fetch-Site"] {
+        config.name = name.into();
+        assert!(config.validation_error().is_some());
+    }
+}
+
+#[test]
+fn origin_compares_scheme_host_and_effective_port() {
+    let origin = CsrfOrigin::parse("HTTPS://APP.Example.com").unwrap();
+    assert_eq!(
+        Some(&origin),
+        CsrfOrigin::target("https", "app.example.com:443", 443).as_ref()
+    );
+    assert_ne!(origin, CsrfOrigin::parse("http://app.example.com:443").unwrap());
+    assert_ne!(origin, CsrfOrigin::parse("https://app.example.com:8443").unwrap());
+    assert!(CsrfOrigin::target("https", "app.example.com:443", 8443).is_none());
+    assert!(CsrfOrigin::target("http", "app.example.com", 0).is_none());
+    assert_eq!(
+        CsrfOrigin::parse("http://[2001:db8::1]").unwrap(),
+        CsrfOrigin::target("http", "[2001:db8:0::1]:80", 80).unwrap()
+    );
+    assert_eq!(
+        CsrfOrigin::parse("http://127.0.0.1").unwrap(),
+        CsrfOrigin::parse("http://127.0.0.1:80").unwrap()
+    );
+}
+
+#[test]
+fn invalid_origin_configuration_fails_without_echoing_the_input() {
+    for value in [
+        "*",
+        "null",
+        "example.com",
+        "https://*.example.com",
+        "https://",
+        "ftp://example.com",
+        "https://user@example.com",
+        "https://example.com/",
+        "https://example.com/path",
+        "https://example.com?query",
+        "https://example.com#fragment",
+        "https://example.com:0",
+        "https://example.com:65536",
+        "https://example.com:",
+        "https://example.com,https://other.com",
+    ] {
+        let config = CsrfConfig {
+            resolved_key: Some("k".into()),
+            origin_policy: Some(CsrfOriginPolicy {
+                allowed_origins: vec![value.to_string()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            config.validation_error().as_deref(),
+            Some("CSRF config: originPolicy.allowedOrigins[0] must be an exact HTTP(S) origin"),
+            "{value}"
+        );
+    }
 }
 
 #[test]

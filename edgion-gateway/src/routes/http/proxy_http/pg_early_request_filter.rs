@@ -177,6 +177,11 @@ pub async fn early_request_filter(
     // The later request_filter hook can also initialize IDs, but only this raw
     // callback can establish anonymous admission before Pingora module edits.
     pin_listener_publication(edgion_http, ctx, crate::plugins::publication::global_publisher());
+    if ctx.csrf_origin.is_none() && ctx.listener_publication().is_some_and(|view| view.capture_csrf_origin) {
+        ctx.csrf_origin = Some(Box::new(crate::plugins::http::csrf::OriginEvidence::capture(
+            &session.req_header().headers,
+        )));
+    }
     if ctx.public_cache_ingress.is_none() && ctx.listener_publication().is_some_and(|view| view.has_public_get_route) {
         ctx.public_cache_ingress = Some(raw_public_get(session, edgion_http.is_https_listener));
     }

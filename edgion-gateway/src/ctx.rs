@@ -2067,6 +2067,7 @@ pub struct EdgionHttpContext {
     pub(crate) response_cache_route_stage: bool,
     /// First observation of the raw request, before modules and request plugins.
     pub(crate) public_cache_ingress: Option<bool>,
+    pub(crate) csrf_origin: Option<Box<crate::plugins::http::csrf::OriginEvidence>>,
     pub(crate) response_cache_graphql_proof: std::sync::OnceLock<crate::response_cache::GraphqlProof>,
     /// One immutable EGC generation captured at the start of this request.
     pub(crate) egc: Arc<crate::config::ResolvedGatewayConfig>,
@@ -3347,6 +3348,7 @@ impl EdgionHttpContext {
             response_cache_bypassed: false,
             response_cache_route_stage: false,
             public_cache_ingress: None,
+            csrf_origin: None,
             response_cache_graphql_proof: std::sync::OnceLock::new(),
             downstream_keepalive_initialized: false,
             start_time: Instant::now(),

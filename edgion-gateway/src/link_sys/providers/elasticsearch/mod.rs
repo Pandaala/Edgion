@@ -39,3 +39,20 @@ pub use client::EsLinkClient;
 pub use config_mapping::EsBulkConfig;
 pub use log_sender::EsLogSender;
 pub use ops::{EsSearchHit, EsSearchResult};
+
+// Raw reqwest errors may include the endpoint URL and nested transport details.
+fn http_error_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connection failure"
+    } else if error.is_builder() {
+        "invalid request"
+    } else if error.is_decode() {
+        "invalid response"
+    } else if error.is_body() {
+        "body transfer failure"
+    } else {
+        "request failure"
+    }
+}

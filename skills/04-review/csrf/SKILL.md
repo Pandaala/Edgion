@@ -15,6 +15,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Request origin policy](regression-guards/request-origin-policy.md)
+
 - [Safe-method cookie reuse](regression-guards/safe-method-cookie-reuse.md)
 
 - [Execution-time CSRF protection and method rewrites](regression-guards/execution-time-method-rewrite-boundary.md)

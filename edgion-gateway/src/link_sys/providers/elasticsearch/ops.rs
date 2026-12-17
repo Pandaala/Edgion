@@ -17,6 +17,10 @@ use crate::util::http_body::stream_body_chunks_capped;
 // of bulk receipts and enforce it before parsing, including during initialization.
 const MAX_HEALTH_RESPONSE_BYTES: usize = 1024 * 1024;
 
+fn operation_error(operation: &'static str) -> impl FnOnce(reqwest::Error) -> anyhow::Error {
+    move |error| anyhow::anyhow!("ES {operation}: {}", super::http_error_kind(&error))
+}
+
 async fn read_cluster_health_stream<S, E>(declared_length: Option<u64>, stream: S) -> Result<String>
 where
     S: Stream<Item = std::result::Result<Bytes, E>>,
@@ -50,7 +54,7 @@ impl EsLinkClient {
             .get(&url)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("ES cluster health request failed: {:?}", e))?;
+            .map_err(operation_error("cluster health request failed"))?;
         if !resp.status().is_success() {
             anyhow::bail!("ES cluster health returned status {}", resp.status());
         }
@@ -79,10 +83,7 @@ impl EsLinkClient {
             req = req.json(body);
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("ES create index {}: {:?}", index, e))?;
+        let resp = req.send().await.map_err(operation_error("create index"))?;
 
         if resp.status() == StatusCode::BAD_REQUEST {
             let body: Value = resp.json().await.unwrap_or_default();
@@ -91,7 +92,7 @@ impl EsLinkClient {
                 tracing::debug!("ES index {} already exists", index);
                 return Ok(());
             }
-            anyhow::bail!("ES create index {}: {}", index, body);
+            anyhow::bail!("ES create index: status {}", StatusCode::BAD_REQUEST);
         }
 
         if !resp.status().is_success() {
@@ -115,7 +116,7 @@ impl EsLinkClient {
             .get(&url)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("ES index exists {}: {:?}", index, e))?;
+            .map_err(operation_error("index exists"))?;
 
         Ok(resp.status().is_success())
     }
@@ -130,7 +131,7 @@ impl EsLinkClient {
             .delete(&url)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("ES delete index {}: {:?}", index, e))?;
+            .map_err(operation_error("delete index"))?;
 
         if resp.status() == StatusCode::NOT_FOUND {
             tracing::debug!("ES index {} not found (already deleted)", index);
@@ -161,17 +162,13 @@ impl EsLinkClient {
             .json(doc)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("ES index doc {}: {:?}", index, e))?;
+            .map_err(operation_error("index doc"))?;
 
         if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("ES index doc {}: {}", index, body);
+            anyhow::bail!("ES index doc: status {}", resp.status());
         }
 
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| anyhow::anyhow!("ES index doc response parse: {:?}", e))?;
+        let body: Value = resp.json().await.map_err(operation_error("index doc response parse"))?;
 
         body["_id"]
             .as_str()
@@ -189,7 +186,7 @@ impl EsLinkClient {
             .get(&url)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("ES get doc {}/{}: {:?}", index, id, e))?;
+            .map_err(operation_error("get doc"))?;
 
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(None);
@@ -199,10 +196,7 @@ impl EsLinkClient {
             anyhow::bail!("ES get doc {}/{}: status {}", index, id, resp.status());
         }
 
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| anyhow::anyhow!("ES get doc parse: {:?}", e))?;
+        let body: Value = resp.json().await.map_err(operation_error("get doc parse"))?;
 
         Ok(Some(body["_source"].clone()))
     }
@@ -218,7 +212,7 @@ impl EsLinkClient {
             .delete(&url)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("ES delete doc {}/{}: {:?}", index, id, e))?;
+            .map_err(operation_error("delete doc"))?;
 
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(false);
@@ -250,16 +244,15 @@ impl EsLinkClient {
             .json(&search_body)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("ES search {}: {:?}", index, e))?;
+            .map_err(operation_error("search"))?;
 
         if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("ES search {}: {}", index, body);
+            anyhow::bail!("ES search: status {}", resp.status());
         }
 
         resp.json::<EsSearchResult>()
             .await
-            .map_err(|e| anyhow::anyhow!("ES search response parse: {:?}", e))
+            .map_err(operation_error("search response parse"))
     }
 
     /// POST /{index}/_refresh — force refresh (make recent writes visible to search).
@@ -272,7 +265,7 @@ impl EsLinkClient {
             .post(&url)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("ES refresh {}: {:?}", index, e))?;
+            .map_err(operation_error("refresh"))?;
 
         if !resp.status().is_success() {
             anyhow::bail!("ES refresh {}: status {}", index, resp.status());
@@ -293,16 +286,13 @@ impl EsLinkClient {
             req = req.json(&serde_json::json!({"query": {"match_all": {}}}));
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("ES count {}: {:?}", index, e))?;
+        let resp = req.send().await.map_err(operation_error("count"))?;
 
         if !resp.status().is_success() {
             anyhow::bail!("ES count {}: status {}", index, resp.status());
         }
 
-        let body: Value = resp.json().await?;
+        let body: Value = resp.json().await.map_err(operation_error("count response parse"))?;
         Ok(body["count"].as_u64().unwrap_or(0))
     }
 }

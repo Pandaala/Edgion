@@ -1991,6 +1991,9 @@ run_all_tests() {
                     if [ "$G_ITEM" = "Wasm" ]; then
                         run_test "Dyn_WasmRuntimeOwnership" "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario WasmRuntimeOwnership" || test_failed=true
                     fi
+                    if [ "$G_ITEM" = "Csrf" ]; then
+                        run_test "Dyn_CsrfSecretRotation" "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario CsrfSecretRotation" || test_failed=true
+                    fi
                     if [ "$G_ITEM" = "RateLimitRedis" ]; then
                         run_token_bucket_partial_refill_redis_test || test_failed=true
                     fi
@@ -3021,7 +3024,7 @@ main() {
         || { [ "$G_RESOURCE" = "HTTPRoute" ] && { [ "$G_ITEM" = "Backend/InformationalRetry" ] || [ "$G_ITEM" = "Transport" ] || [ "$G_ITEM" = "MetricsLifetime" ]; }; } \
         || { [ "$G_RESOURCE" = "HTTPRoute" ] && [ "$G_ITEM" = "Backend/DnsResolution" ] && { [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution" ] || [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution,HTTPRoute/Backend/DnsResolutionFlap/DynamicTest" ]; }; } \
         || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "WafDynamic" ]; } \
-        || { [ "$G_RESOURCE" = "EdgionPlugins" ] && { [ "$G_ITEM" = "Wasm" ] || [ "$G_ITEM" = "BodyPlugins" ]; } && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/${G_ITEM}" ]; } \
+        || { [ "$G_RESOURCE" = "EdgionPlugins" ] && { [ "$G_ITEM" = "Wasm" ] || [ "$G_ITEM" = "BodyPlugins" ] || [ "$G_ITEM" = "Csrf" ]; } && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/${G_ITEM}" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && [ "$G_ITEM" = "DynamicExternalUpstream" ] && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/DynamicExternalUpstream" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && [ "$G_ITEM" = "LdapAuthTls" ] && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/LdapAuthTls" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && { [ "$G_ITEM" = "Waf" ] || [ "$G_ITEM" = "ForwardAuth" ] || [ "$G_ITEM" = "ExtProc" ] || [ "$G_ITEM" = "BandwidthLimit" ] || [ "$G_ITEM" = "GrpcJsonTranscoder" ] || [ "$G_ITEM" = "GraphqlRateLimit" ] || [ "$G_ITEM" = "RateLimitRedis" ] || [ "$G_ITEM" = "Dsl" ] || [ "$G_ITEM" = "DslQueryLookupDynamic" ] || [ "$G_ITEM" = "DslBody" ] || [ "$G_ITEM" = "DslXmlDynamic" ] || [ "$G_ITEM" = "GraphqlOperationRouter" ] || [ "$G_ITEM" = "GraphqlGuard" ] || [ "$G_ITEM" = "ResponseCache" ] || [ "$G_ITEM" = "GraphqlSafelist" ] || [ "$G_ITEM" = "RestToGraphql" ] || [ "$G_ITEM" = "ProxyRewrite" ]; }; }; then

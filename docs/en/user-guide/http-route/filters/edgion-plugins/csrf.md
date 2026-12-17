@@ -83,6 +83,31 @@ filters:
 
 ---
 
+## Optional request origin checks
+
+Omit `originPolicy` to keep token-only verification. Set `originPolicy: {}` for strict same-origin checks. To allow a separate frontend, add its exact origin to the request plugin configuration.
+
+```yaml
+requestPlugins:
+  - type: Csrf
+    config:
+      secretRef:
+        name: csrf-signing-key
+      originPolicy:
+        allowedOrigins:
+          - https://app.example.com
+        allowMissingOrigin: false
+```
+
+- `allowedOrigins` defaults to an empty list. Use HTTP(S) origins with an optional port. Paths, trailing slashes, user information, wildcards and regular expressions are invalid. Scheme, case-insensitive hostname and effective port must match. HTTPS defaults to 443 and HTTP to 80.
+- For methods other than GET, HEAD and OPTIONS, the gateway checks the incoming `Origin`. Only when absent does it use the origin of an absolute `Referer`. A null Origin, malformed or repeated evidence, a contradictory `Sec-Fetch-Site`, or an unauthorized source returns **403** before token verification.
+- Without either source header, `Sec-Fetch-Site: same-origin` is sufficient evidence. `same-site` and `cross-site` require an explicitly allowed cross-origin source. A sibling subdomain has a different origin. An absent Fetch Metadata header or `none` alone is insufficient unless `allowMissingOrigin: true` (default `false`).
+- Every accepted unsafe request still needs the matching signed token pair. Token failures return **401**. Avoid using Origin, Referer or Sec-Fetch-Site as the token name.
+
+Before enabling the policy, inventory cross-origin and non-browser clients. For clients without source information, scope the missing-origin exception to their routes. Removing the block restores token-only behavior on reload. CORS, token distribution and browser cookie rules still apply, including `SameSite=Lax` on the CSRF cookie.
+
+Behind TLS termination, configure `EdgionGatewayConfig.spec.forwardedHeaders.trustedIpRefs` for the direct proxy and have it replace all three X-Forwarded-Proto, Host and Port fields. Otherwise the gateway uses the entry scheme, authority and explicit or listener port. Later header rewrites cannot change the captured origins. Method and token checks still use the values at plugin execution.
+
 ## Common Configuration Scenarios
 
 ### 1. Basic Configuration (Recommended)

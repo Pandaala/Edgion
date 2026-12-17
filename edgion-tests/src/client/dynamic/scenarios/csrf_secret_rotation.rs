@@ -1,11 +1,11 @@
-//! CSRF signing-key rotation, deletion, and recovery without process reloads.
+//! CSRF origin policy updates and signing-key rotation, deletion, and recovery.
 
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
-use crate::framework::{TestContext, TestSuite};
+use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use crate::suites;
 use anyhow::{Context, Result};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HOST: &str = "csrf-secret-rotation.example.com";
 const TOKEN_HEADER: &str = "X-CSRF-Token";
@@ -22,7 +22,56 @@ fn deleted() -> Box<dyn TestSuite> {
     Box::new(suites::CsrfSecretRotationDeletedTestSuite)
 }
 
+struct StrictOrigin;
+
+impl TestSuite for StrictOrigin {
+    fn name(&self) -> &str {
+        "Csrf Strict Origin"
+    }
+
+    fn test_cases(&self) -> Vec<TestCase> {
+        vec![TestCase::new(
+            "csrf_strict_origin",
+            "The same valid token requires source evidence after enabling originPolicy",
+            |ctx| {
+                Box::pin(async move {
+                    let start = Instant::now();
+                    let Ok(token) = issue_token(&ctx).await else {
+                        return TestResult::failed(start.elapsed(), "CSRF token issuance failed".into());
+                    };
+                    for (same_origin, expected) in [(false, 403), (true, 200)] {
+                        let mut request = ctx
+                            .http_client
+                            .post(format!("{}/echo", ctx.http_url()))
+                            .header("host", HOST)
+                            .header("cookie", format!("{TOKEN_HEADER}={token}"))
+                            .header(TOKEN_HEADER, &token);
+                        if same_origin {
+                            request = request.header("sec-fetch-site", "same-origin");
+                        }
+                        let Ok(response) = request.send().await else {
+                            return TestResult::failed(start.elapsed(), "CSRF origin probe failed".into());
+                        };
+                        let status = response.status().as_u16();
+                        if status != expected {
+                            return TestResult::failed(
+                                start.elapsed(),
+                                format!("CSRF origin policy expected {expected}, got {status}"),
+                            );
+                        }
+                    }
+                    TestResult::passed(start.elapsed())
+                })
+            },
+        )]
+    }
+}
+
 static PHASES: &[PhaseSuite] = &[
+    PhaseSuite {
+        name: "strict-origin",
+        factory: || Box::new(StrictOrigin),
+    },
     PhaseSuite {
         name: "initial",
         factory: initial,
@@ -74,6 +123,24 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
         let scenario = SCENARIO;
         ctx.apply_dir("initial/").await?;
         ctx.wait_phase(scenario, "initial", Duration::from_secs(15)).await?;
+        let policy = async {
+            ctx.apply_dir("updates/01_EdgionPlugins_csrf-secret-rotation.yaml")
+                .await?;
+            ctx.wait_phase(scenario, "strict-origin", Duration::from_secs(15)).await
+        }
+        .await;
+        // Restore even after a partially successful apply, then prove token-only POST works again.
+        let restored = async {
+            ctx.apply_dir("initial/01_EdgionPlugins_csrf-secret-rotation.yaml")
+                .await?;
+            ctx.wait_phase(scenario, "initial", Duration::from_secs(15)).await
+        }
+        .await;
+        match (policy, restored) {
+            (Err(error), Err(restore)) => anyhow::bail!("{error:#}; CSRF policy restoration failed: {restore:#}"),
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+            _ => {}
+        }
         let _pre_rotation = suites::capture_csrf_pre_rotation_token(issue_token(&ctx.test_ctx).await?);
 
         let rotation_result = async {

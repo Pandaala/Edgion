@@ -1,0 +1,20 @@
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: csrf-boundary-origin
+  namespace: edgion-default
+spec:
+  requestPlugins:
+    - type: Csrf
+      config:
+        secretRef:
+          name: csrf-key
+          namespace: edgion-default
+        name: X-CSRF-Token
+        cookieSecure: false
+        originPolicy:
+          allowedOrigins:
+            - https://app.example.com
+    - type: ProxyRewrite
+      config:
+        uri: /csrf-method-boundary/action

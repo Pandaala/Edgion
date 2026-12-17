@@ -46,6 +46,19 @@ fn test_empty_endpoints_returns_error() {
     assert!(result.unwrap_err().to_string().contains("empty"));
 }
 
+#[tokio::test]
+async fn endpoint_secrets_are_absent_from_operation_errors() {
+    // reqwest rejects the scheme before DNS and attaches the URL to its error.
+    let config = config_with_endpoints(vec!["ftp://example.invalid/private-path?token=sentinel".into()]);
+    let client = from_config("test/client", &config, &no_auth()).unwrap();
+    let error = client.cluster_health().await.unwrap_err();
+    let expected = "ES cluster health request failed: invalid request";
+    assert_eq!(format!("{error:?}"), expected);
+    assert_eq!(client.health_status().await.error.as_deref(), Some(expected));
+    let error = client.get_doc("private-index", "private-id").await.unwrap_err();
+    assert_eq!(format!("{error:?}"), "ES get doc: invalid request");
+}
+
 #[test]
 fn test_try_send_bulk_not_initialized_returns_err() {
     let config = config_with_endpoints(vec!["http://localhost:9200".to_string()]);

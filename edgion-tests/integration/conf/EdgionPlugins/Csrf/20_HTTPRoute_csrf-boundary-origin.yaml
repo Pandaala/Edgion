@@ -1,0 +1,21 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: csrf-boundary-origin
+  namespace: edgion-default
+spec:
+  parentRefs:
+    - name: csrf-boundary
+  hostnames:
+    - csrf-boundary-origin.example.com
+  rules:
+    - filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: edgion.io
+            kind: EdgionPlugins
+            name: csrf-boundary-origin
+      backendRefs:
+        - name: test-http
+          namespace: edgion-test
+          port: 30001

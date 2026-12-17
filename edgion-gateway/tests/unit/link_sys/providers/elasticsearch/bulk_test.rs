@@ -1,4 +1,14 @@
 use super::*;
+use crate::link_sys::http_client::{build_outbound_client, OutboundClientConfig};
+
+fn bulk_test_client() -> Client {
+    // The shared factory supplies a per-client provider even without Gateway startup.
+    build_outbound_client(OutboundClientConfig {
+        disable_proxy: true,
+        ..Default::default()
+    })
+    .expect("build Elasticsearch bulk test client")
+}
 
 // Observe only this worker's provider diagnostics while its future is polled
 // under a scoped subscriber. No socket or server is needed for failure tests.
@@ -51,6 +61,40 @@ fn assert_date_format_drop(event: &BulkEvent, count: u64) {
 }
 
 #[tokio::test]
+async fn endpoint_secrets_are_absent_from_bulk_network_diagnostics() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let client = bulk_test_client();
+    let url = "ftp://example.invalid/private-path?token=sentinel";
+    let error = client.post(url).send().await.unwrap_err();
+    assert_eq!(error.url().unwrap().as_str(), url);
+    let mut failure = Some(error);
+    let events = BulkEvents::default();
+    let subscriber = tracing_subscriber::registry().with(events.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let health = Arc::new(PublishedHealth::new(true));
+    let (_tx, rx) = watch::channel(false);
+    send_bulk_request_using(
+        |_| std::future::ready(Err(failure.take().unwrap())),
+        &["doc"],
+        "test",
+        &test_bulk_config(0, std::time::Duration::ZERO),
+        &health,
+        &AtomicU64::new(0),
+        "test/es",
+        &rx,
+        &AtomicBool::new(false),
+    )
+    .await;
+    assert!(!health.load());
+    let observed = events.0.lock();
+    assert!(observed
+        .iter()
+        .any(|event| event.message == "ES [test/es] bulk: network error: invalid request"));
+    assert!(!format!("{observed:?}").contains("sentinel"));
+}
+
+#[tokio::test]
 async fn invalid_date_format_drops_batch_without_request_retry_or_health_change() {
     use tracing_subscriber::layer::SubscriberExt;
     for initial_health in [false, true] {
@@ -68,7 +112,7 @@ async fn invalid_date_format_drops_batch_without_request_retry_or_health_change(
             tokio::time::timeout(
                 std::time::Duration::from_secs(1),
                 flush_batch(
-                    &Client::new(),
+                    &bulk_test_client(),
                     "not a URL",
                     &config,
                     &health,
@@ -106,7 +150,7 @@ async fn invalid_date_format_worker_processes_later_batches_and_channel_close() 
         let (tx, rx) = mpsc::channel(1);
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         let worker = bulk_ingest_loop(
-            Client::new(),
+            bulk_test_client(),
             vec!["not a URL".into()],
             config,
             Arc::clone(&health),
@@ -153,7 +197,7 @@ async fn invalid_date_format_shutdown_drops_buffered_batch_and_exits() {
     let (tx, rx) = mpsc::channel(1);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let worker = bulk_ingest_loop(
-        Client::new(),
+        bulk_test_client(),
         vec!["not a URL".into()],
         config,
         Arc::clone(&health),
@@ -341,106 +385,135 @@ fn test_partition_doc_exactly_at_limit_is_kept() {
     assert_eq!(batches[0].len(), 1);
 }
 
-#[tokio::test]
+fn assert_bulk_request(client: &Client, body: String, expected_docs: &[&str]) {
+    let request = bulk_request(client, "http://example.invalid/_bulk", body)
+        .build()
+        .unwrap();
+    assert_eq!(request.method(), http::Method::POST);
+    assert_eq!(request.url().path(), "/_bulk");
+    assert_eq!(request.headers()[http::header::CONTENT_TYPE], "application/x-ndjson");
+    assert_eq!(
+        request.body().unwrap().as_bytes().unwrap(),
+        build_ndjson_body(expected_docs, "test").as_bytes()
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_send_bulk_request_retries_only_429_items() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    let server = MockServer::start().await;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let responder_calls = Arc::clone(&calls);
-    Mock::given(method("POST"))
-        .and(path("/_bulk"))
-        .respond_with(move |_request: &wiremock::Request| {
-            if responder_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "took": 1,
-                    "errors": true,
-                    "items": [
-                        {"index": {"_index": "test", "status": 201}},
-                        {"index": {"_index": "test", "status": 429,
-                            "error": {"type": "es_rejected_execution_exception"}}}
-                    ]
-                }))
-            } else {
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "took": 1,
-                    "errors": false,
-                    "items": [{"index": {"_index": "test", "status": 201}}]
-                }))
-            }
-        })
-        .expect(2)
-        .mount(&server)
-        .await;
-
     let docs = [r#"{"message":"accepted"}"#, r#"{"message":"retry-me"}"#];
+    let client = bulk_test_client();
     let healthy = Arc::new(PublishedHealth::new(true));
-    let last_flip = AtomicU64::new(0);
-    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    send_bulk_request(
-        &Client::new(),
-        &format!("{}/_bulk", server.uri()),
+    let (_tx, rx) = watch::channel(false);
+    let mut attempts = 0;
+    send_bulk_request_using(
+        |body| {
+            attempts += 1;
+            let receipt = match attempts {
+                1 => {
+                    assert_bulk_request(&client, body, &docs);
+                    r#"{"errors":true,"items":[{"index":{"status":201}},{"index":{"status":429}}]}"#
+                }
+                2 => {
+                    assert_bulk_request(&client, body, &docs[1..]);
+                    r#"{"errors":false,"items":[{"index":{"status":201}}]}"#
+                }
+                _ => panic!("unexpected extra retry"),
+            };
+            std::future::ready(Ok(scripted_response(200, receipt)))
+        },
         &docs,
         "test",
         &test_bulk_config(3, std::time::Duration::ZERO),
         &healthy,
-        &last_flip,
+        &AtomicU64::new(0),
         "test",
-        &shutdown_rx,
+        &rx,
         &AtomicBool::new(false),
     )
     .await;
-
-    let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 2);
-    let first_body = std::str::from_utf8(&requests[0].body).unwrap();
-    let retry_body = std::str::from_utf8(&requests[1].body).unwrap();
-    assert!(first_body.contains("accepted"));
-    assert!(first_body.contains("retry-me"));
-    assert!(!retry_body.contains("accepted"));
-    assert!(retry_body.contains("retry-me"));
+    assert_eq!(attempts, 2);
     assert!(healthy.load());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_send_bulk_request_degrades_after_429_retry_budget_is_exhausted() {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/_bulk"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "took": 1,
-            "errors": true,
-            "items": [{"index": {"_index": "test", "status": 429,
-                "error": {"type": "es_rejected_execution_exception"}}}]
-        })))
-        .expect(3)
-        .mount(&server)
-        .await;
-
     let docs = [r#"{"message":"retry-me"}"#];
+    let client = bulk_test_client();
     let healthy = Arc::new(PublishedHealth::new(true));
-    let last_flip = AtomicU64::new(0);
-    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    send_bulk_request(
-        &Client::new(),
-        &format!("{}/_bulk", server.uri()),
+    let (_tx, rx) = watch::channel(false);
+    let mut attempts = 0;
+    send_bulk_request_using(
+        |body| {
+            attempts += 1;
+            assert_bulk_request(&client, body, &docs);
+            let receipt = r#"{"errors":true,"items":[{"index":{"status":429}}]}"#;
+            std::future::ready(Ok(scripted_response(200, receipt)))
+        },
         &docs,
         "test",
         &test_bulk_config(2, std::time::Duration::ZERO),
         &healthy,
-        &last_flip,
+        &AtomicU64::new(0),
         "test",
-        &shutdown_rx,
+        &rx,
         &AtomicBool::new(false),
     )
     .await;
-
+    assert_eq!(attempts, 3);
     assert!(!healthy.load());
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_wins_when_retry_timer_is_also_ready() {
+    let backoff = std::time::Duration::from_secs(5);
+    for close_sender in [false, true] {
+        let (tx, rx) = watch::channel(false);
+        let health = Arc::new(PublishedHealth::new(true));
+        let attempts = std::cell::Cell::new(0);
+        let config = test_bulk_config(1, backoff);
+        let last_flip = AtomicU64::new(0);
+        let retired = AtomicBool::new(false);
+        let request = send_bulk_request_using(
+            |_| {
+                attempts.set(attempts.get() + 1);
+                std::future::ready(Ok(scripted_response(503, "")))
+            },
+            &["doc"],
+            "test",
+            &config,
+            &health,
+            &last_flip,
+            "test/es",
+            &rx,
+            &retired,
+        );
+        tokio::pin!(request);
+        assert!(futures::poll!(&mut request).is_pending());
+        assert_eq!(attempts.get(), 1);
+        if close_sender {
+            drop(tx);
+        } else {
+            tx.send(true).unwrap();
+        }
+        // Leave the request unpolled until both branches are ready.
+        tokio::time::sleep(backoff + std::time::Duration::from_millis(1)).await;
+        assert!(futures::poll!(&mut request).is_ready());
+        assert_eq!(attempts.get(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn false_watch_update_preserves_retry_deadline() {
+    let (tx, rx) = watch::channel(false);
+    let backoff = std::time::Duration::from_secs(10);
+    let wait = wait_for_retry(backoff, &rx);
+    tokio::pin!(wait);
+    assert!(futures::poll!(&mut wait).is_pending());
+    tokio::time::advance(backoff / 2).await;
+    tx.send(false).unwrap();
+    assert!(futures::poll!(&mut wait).is_pending());
+    tokio::time::sleep(backoff / 2 + std::time::Duration::from_millis(1)).await;
+    assert_eq!(futures::poll!(&mut wait), std::task::Poll::Ready(true));
 }
 
 #[tokio::test]
@@ -464,41 +537,30 @@ async fn test_retry_backoff_is_cancelled_after_wait_starts() {
     assert!(!elapsed);
 }
 
-/// Once shutdown is signaled the retry loop must exit before the next backoff
-/// sleep. With a 5s backoff and an unreachable endpoint, the 2s timeout below
-/// trips if any retry sleep runs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_send_bulk_request_aborts_retry_on_shutdown() {
-    let client = Client::builder()
-        .connect_timeout(std::time::Duration::from_millis(200))
-        .timeout(std::time::Duration::from_millis(200))
-        .build()
-        .unwrap();
-    let config = test_bulk_config(10, std::time::Duration::from_secs(5));
     let healthy = Arc::new(PublishedHealth::new(true));
-    // Shutdown is already signaled before the call.
-    let (_tx, shutdown_rx) = watch::channel(true);
-    let docs = [r#"{"message":"x"}"#];
-
-    // Port 1 is unreachable: the first request fails fast, after which the
-    // shutdown check must return before the 5s backoff sleep.
-    let last_flip = std::sync::atomic::AtomicU64::new(0);
-    let retired = AtomicBool::new(false);
-    let fut = send_bulk_request(
-        &client,
-        "http://127.0.0.1:1/_bulk",
-        &docs,
-        "test-logs-2026.01.01",
-        &config,
-        &healthy,
-        &last_flip,
+    let (_tx, rx) = watch::channel(true);
+    let mut attempts = 0;
+    let start = tokio::time::Instant::now();
+    send_bulk_request_using(
+        |_| {
+            attempts += 1;
+            std::future::ready(Ok(scripted_response(503, "")))
+        },
+        &["doc"],
         "test",
-        &shutdown_rx,
-        &retired,
-    );
-    tokio::time::timeout(std::time::Duration::from_secs(2), fut)
-        .await
-        .expect("send_bulk_request must return promptly when shutdown is signaled");
+        &test_bulk_config(10, std::time::Duration::from_secs(5)),
+        &healthy,
+        &AtomicU64::new(0),
+        "test",
+        &rx,
+        &AtomicBool::new(false),
+    )
+    .await;
+    assert_eq!(attempts, 1, "drain must attempt the initial send exactly once");
+    assert!(!healthy.load());
+    assert_eq!(start.elapsed(), std::time::Duration::ZERO);
 }
 
 #[tokio::test]

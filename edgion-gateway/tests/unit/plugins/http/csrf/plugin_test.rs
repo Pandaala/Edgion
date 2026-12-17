@@ -9,15 +9,16 @@ fn create_csrf_config() -> CsrfConfig {
         resolved_key: Some("test-secret-key-32-bytes-long!".to_string()),
         expires: 7200,
         cookie_secure: true,
+        origin_policy: None,
     }
 }
 
 #[test]
 fn plugin_name_is_static_across_configurations() {
-    let first = Csrf::new(&create_csrf_config());
+    let first = Csrf::try_new(&create_csrf_config()).unwrap();
     let mut second_config = create_csrf_config();
     second_config.name = "X-Other-CSRF-Token".to_string();
-    let second = Csrf::new(&second_config);
+    let second = Csrf::try_new(&second_config).unwrap();
 
     assert_eq!(first.name(), "Csrf");
     assert_eq!(second.name(), "Csrf");
@@ -26,7 +27,7 @@ fn plugin_name_is_static_across_configurations() {
 #[test]
 fn construction_pins_only_the_runtime_generation_fields() {
     let mut config = create_csrf_config();
-    let csrf = Csrf::new(&config);
+    let csrf = Csrf::try_new(&config).unwrap();
 
     config.name = "X-Replaced-CSRF-Token".to_string();
     config.expires = 1;
@@ -41,7 +42,7 @@ fn construction_pins_only_the_runtime_generation_fields() {
 
 #[tokio::test]
 async fn safe_methods_keep_valid_cookies_and_replace_invalid_ones() {
-    let csrf = Csrf::new(&create_csrf_config());
+    let csrf = Csrf::try_new(&create_csrf_config()).unwrap();
     let valid = CsrfToken::generate(&csrf.key).encode().unwrap();
     let stale = CsrfToken::generate("previous-key").encode().unwrap();
 
@@ -68,7 +69,7 @@ async fn safe_methods_keep_valid_cookies_and_replace_invalid_ones() {
 #[tokio::test]
 async fn test_safe_method_sets_cookie() {
     let config = create_csrf_config();
-    let csrf = Csrf::new(&config);
+    let csrf = Csrf::try_new(&config).unwrap();
     let mut mock_session = MockPluginSession::new();
     let mut plugin_log = PluginLog::new("Csrf");
 
@@ -95,7 +96,7 @@ async fn test_safe_method_sets_cookie() {
 #[tokio::test]
 async fn test_cookie_secure_true_emits_secure_attribute() {
     let config = create_csrf_config(); // cookie_secure = true
-    let csrf = Csrf::new(&config);
+    let csrf = Csrf::try_new(&config).unwrap();
     let mut mock_session = MockPluginSession::new();
     let mut plugin_log = PluginLog::new("Csrf");
 
@@ -116,7 +117,7 @@ async fn test_cookie_secure_true_emits_secure_attribute() {
 async fn test_cookie_secure_false_omits_secure_attribute() {
     let mut config = create_csrf_config();
     config.cookie_secure = false;
-    let csrf = Csrf::new(&config);
+    let csrf = Csrf::try_new(&config).unwrap();
     let mut mock_session = MockPluginSession::new();
     let mut plugin_log = PluginLog::new("Csrf");
 
@@ -136,7 +137,7 @@ async fn test_cookie_secure_false_omits_secure_attribute() {
 #[tokio::test]
 async fn test_missing_header_token() {
     let config = create_csrf_config();
-    let csrf = Csrf::new(&config);
+    let csrf = Csrf::try_new(&config).unwrap();
     let mut mock_session = MockPluginSession::new();
     let mut plugin_log = PluginLog::new("Csrf");
 
@@ -158,7 +159,7 @@ async fn test_missing_header_token() {
 #[tokio::test]
 async fn test_missing_cookie_token() {
     let config = create_csrf_config();
-    let csrf = Csrf::new(&config);
+    let csrf = Csrf::try_new(&config).unwrap();
     let mut mock_session = MockPluginSession::new();
     let mut plugin_log = PluginLog::new("Csrf");
 
@@ -181,7 +182,7 @@ async fn test_missing_cookie_token() {
 #[tokio::test]
 async fn test_token_mismatch() {
     let config = create_csrf_config();
-    let csrf = Csrf::new(&config);
+    let csrf = Csrf::try_new(&config).unwrap();
     let mut mock_session = MockPluginSession::new();
     let mut plugin_log = PluginLog::new("Csrf");
 
@@ -206,7 +207,7 @@ async fn test_token_mismatch() {
 
 #[tokio::test]
 async fn malformed_matching_token_preserves_the_signature_failure_response() {
-    let csrf = Csrf::new(&create_csrf_config());
+    let csrf = Csrf::try_new(&create_csrf_config()).unwrap();
     let mut mock_session = MockPluginSession::new();
     mock_session.expect_get_method().return_const("POST".to_string());
     setup_header_mocks(
@@ -234,7 +235,7 @@ async fn malformed_matching_token_preserves_the_signature_failure_response() {
 #[tokio::test]
 async fn padded_real_token_uses_the_canonical_cookie_accessor() {
     let config = create_csrf_config();
-    let csrf = Csrf::new(&config);
+    let csrf = Csrf::try_new(&config).unwrap();
     let token = CsrfToken::generate(&csrf.key).encode().unwrap();
     assert!(token.ends_with("=="));
 
@@ -257,7 +258,7 @@ async fn padded_real_token_uses_the_canonical_cookie_accessor() {
 
 #[tokio::test]
 async fn borrowed_cookie_preserves_field_order_and_credential_boundaries() {
-    let csrf = Csrf::new(&create_csrf_config());
+    let csrf = Csrf::try_new(&create_csrf_config()).unwrap();
     let token = CsrfToken::generate(&csrf.key).encode().unwrap();
     let valid = format!("X-CSRF-Token={token}").into_bytes();
     let missing = PluginRunningResult::ErrResponse {

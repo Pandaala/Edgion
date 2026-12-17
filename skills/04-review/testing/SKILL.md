@@ -27,6 +27,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Outbound test clients are independent of global rustls setup](regression-guards/outbound-test-client-provider-isolation.md)
+
 - [Manual dynamic phase dispatch](regression-guards/manual-dynamic-phase-dispatch.md)
 - [Dynamic scenario state restoration](regression-guards/dynamic-scenario-state-restoration.md)
 

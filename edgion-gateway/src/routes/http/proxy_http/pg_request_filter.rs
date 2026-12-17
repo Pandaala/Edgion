@@ -369,6 +369,9 @@ pub async fn request_filter(
         crate::plugins::runtime::edgion_config_data::capture_global_edgion_config_data_snapshot,
     );
     initialize_forwarded_headers(session.req_header_mut(), is_tls, edgion_http.listener_port, trusted)?;
+    if let Some(evidence) = ctx.csrf_origin.as_mut() {
+        evidence.capture_target(&session.req_header().headers);
+    }
 
     // Step 1.5: Handle preflight requests (before plugin execution)
     let preflight_policy = ctx.preflight_policy;

@@ -121,6 +121,65 @@ async fn run(ctx: &TestContext) -> Result<(), String> {
             return Err(format!("{variant}: wrong final method, path or origin effect"));
         }
     }
+
+    // Run serially with the rewrite probes because they share the same backend counters.
+    let host = "csrf-boundary-origin.example.com";
+    let same = format!("http://{host}:{port}");
+    let sibling = format!("http://sibling.example.com:{port}");
+    for (label, origin, site, valid_token, expected) in [
+        ("same origin", Some(same.as_str()), Some("same-origin"), true, 200),
+        (
+            "allowed",
+            Some("https://app.example.com"),
+            Some("cross-site"),
+            true,
+            200,
+        ),
+        (
+            "allowed without token",
+            Some("https://app.example.com"),
+            None,
+            false,
+            401,
+        ),
+        ("sibling", Some(sibling.as_str()), Some("same-site"), true, 403),
+        ("untrusted proxy", Some("https://other.example.org"), None, true, 403),
+        ("missing", None, None, true, 403),
+        ("opaque", Some("null"), None, true, 403),
+    ] {
+        let before = counts(ctx).await?;
+        let mut request = ctx
+            .http_client
+            .post(format!("{base}/entry"))
+            .header("host", host)
+            .header("x-forwarded-host", "other.example.org")
+            .header("x-forwarded-proto", "https")
+            .header("x-forwarded-port", "443")
+            .header("cookie", format!("fixture-session=authenticated; X-CSRF-Token={token}"));
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        if let Some(site) = site {
+            request = request.header("sec-fetch-site", site);
+        }
+        if valid_token {
+            request = request.header("X-CSRF-Token", &token);
+        }
+        let response = request.send().await.map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        response.bytes().await.map_err(|e| e.to_string())?;
+        if status != expected {
+            return Err(format!("Origin policy {label}: expected {expected}, got {status}"));
+        }
+        let after = counts(ctx).await?;
+        for field in ["calls", "reads", "writes"] {
+            let old = before[field].as_u64().ok_or("Invalid origin counter")?;
+            let delta = u64::from(expected == 200 && field != "reads");
+            if after[field].as_u64() != Some(old + delta) {
+                return Err(format!("Origin policy {label}: wrong backend {field} delta"));
+            }
+        }
+    }
     Ok(())
 }
 
