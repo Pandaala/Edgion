@@ -1,7 +1,7 @@
 // CSRF Plugin Integration Test Suite
 //
 // Tests the CSRF protection plugin (double-submit cookie pattern).
-// The plugin generates a signed token cookie on safe methods (GET/HEAD/OPTIONS),
+// Safe methods (GET/HEAD/OPTIONS) issue a signed cookie only when needed,
 // and on unsafe methods (POST/PUT/DELETE) validates that:
 //   1. A CSRF token header is present (name: "X-CSRF-Token")
 //   2. A CSRF cookie with the same name is present
@@ -176,8 +176,34 @@ impl CsrfTestSuite {
                         );
                     };
 
-                    // Step 2: POST with token in both header and cookie
+                    // A background GET must leave the prepared POST header in sync with the cookie.
                     let cookie_val = format!("{}={}", TOKEN_HEADER, token);
+                    let background = match ctx
+                        .http_client
+                        .get(&get_url)
+                        .header("host", HOST)
+                        .header("cookie", &cookie_val)
+                        .send()
+                        .await
+                    {
+                        Ok(response) => response,
+                        Err(e) => return TestResult::failed(start.elapsed(), format!("Background GET failed: {e}")),
+                    };
+                    if background.status().as_u16() != 200
+                        || background
+                            .headers()
+                            .get_all("set-cookie")
+                            .iter()
+                            .filter_map(|value| value.to_str().ok())
+                            .any(|cookie| extract_csrf_token(cookie, TOKEN_HEADER).is_some())
+                    {
+                        return TestResult::failed(
+                            start.elapsed(),
+                            "Expected 200 without a replacement CSRF cookie".into(),
+                        );
+                    }
+
+                    // Submit the original token.
                     let post_resp = match ctx
                         .http_client
                         .post(&post_url)

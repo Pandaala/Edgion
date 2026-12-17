@@ -15,9 +15,13 @@ CSRF (Cross-Site Request Forgery) is an attack method where an attacker tricks a
 4. Since the user is already logged in, the bank executes the transfer
 
 **CSRF plugin protection mechanism**:
-- Generates a unique random token for each user
-- Safe methods (GET/HEAD/OPTIONS): automatically sets the token cookie
-- Unsafe methods (POST/PUT/DELETE): verifies that the token in the request matches
+- The plugin signs a random token without binding it to a login session.
+- GET, HEAD and OPTIONS reuse a valid token cookie. They issue a new token only if the cookie is missing, expired, malformed or fails signature verification.
+- POST, PUT, DELETE and other unsafe methods require the same valid token in the header and cookie.
+
+Reuse does not extend the lifetime. A background GET leaves a valid token already read by another tab intact. On first visit, wait for one GET to complete before starting concurrent requests. After expiry or signing key rotation, call a read-only GET endpoint and read the new cookie before submitting.
+
+The plugin does not check `Origin` or `Sec-Fetch-Site`. Restrict credentialed cross-origin access and prevent untrusted subdomains from setting cookies with the same name.
 
 ## Quick Start
 
@@ -75,7 +79,7 @@ filters:
 | `secretRef` | Object | none | **Required**. Reference to a Kubernetes Secret whose `key` data entry holds the CSRF signing key. |
 | `expires` | Integer | `7200` (2 hours) | Token expiration time in seconds. Must be greater than zero; matching the session expiration time is recommended. |
 | `name` | String | `"apisix-csrf-token"` | Token name used for both the cookie and request header. Must be a valid HTTP token of 1–256 bytes and must not be `cookie` in any letter case. |
-| `cookieSecure` | Boolean | `true` | Whether to set the `Secure` attribute on the token cookie. Keep `true` when clients reach Edgion over HTTPS. Set `false` for HTTP-only deployment models (TLS terminated upstream at an LB/sidecar, mesh-internal plain HTTP, local development) — otherwise browsers drop the `Secure` cookie over HTTP and every state-mutating request fails with `no csrf cookie` |
+| `cookieSecure` | Boolean | `true` | Applied at issuance. Changing this setting leaves existing cookie attributes unchanged. Rotate the signing key to invalidate old tokens immediately. Whether to set the `Secure` attribute on the token cookie. Keep `true` when clients reach Edgion over HTTPS. Set `false` for HTTP-only deployment models (TLS terminated upstream at an LB/sidecar, mesh-internal plain HTTP, local development) — otherwise browsers drop the `Secure` cookie over HTTP and every state-mutating request fails with `no csrf cookie` |
 
 ---
 
@@ -356,9 +360,9 @@ export default {
 
 | Method | CSRF Check | Behavior |
 |--------|-----------|----------|
-| `GET` | ❌ Skipped | Automatically sets token cookie |
-| `HEAD` | ❌ Skipped | Automatically sets token cookie |
-| `OPTIONS` | ❌ Skipped | Automatically sets token cookie |
+| `GET` | ❌ Skipped | Issue a cookie if no valid token is present |
+| `HEAD` | ❌ Skipped | Issue a cookie if no valid token is present |
+| `OPTIONS` | ❌ Skipped | Issue a cookie if no valid token is present |
 | `POST` | ✅ Validated | Must provide a valid token |
 | `PUT` | ✅ Validated | Must provide a valid token |
 | `DELETE` | ✅ Validated | Must provide a valid token |

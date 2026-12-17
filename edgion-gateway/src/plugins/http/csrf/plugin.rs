@@ -1,7 +1,7 @@
 //! CSRF (Cross-Site Request Forgery) protection plugin implementation
 //!
 //! This plugin protects against CSRF attacks by:
-//! 1. Generating and setting CSRF tokens in response cookies (ResponseHeader stage)
+//! 1. Issuing a response cookie on safe requests without a valid token
 //! 2. Validating tokens in requests (Request stage)
 //!
 //! ## Protection Mechanism:
@@ -41,6 +41,10 @@ impl Csrf {
             // plugin goes live; unwrap_or_default is a defensive fallback.
             key: config.resolved_key.clone().unwrap_or_default(),
         }
+    }
+
+    fn valid_token(&self, encoded: &str) -> bool {
+        CsrfToken::decode(encoded).is_ok_and(|token| token.verify(&self.key, self.expires))
     }
 
     /// Generate and set CSRF token cookie in response.
@@ -85,10 +89,15 @@ impl RequestFilter for Csrf {
     async fn run_request(&self, session: &mut dyn PluginSession, plugin_log: &mut PluginLog) -> PluginRunningResult {
         let method = session.get_method();
 
-        // For safe methods, skip validation but set cookie for future use
+        // Rotating a valid cookie can invalidate a header already prepared by another tab.
         if SAFE_METHODS.contains(&method) {
             plugin_log.push("Skip safe method");
-            self.set_csrf_cookie(session, plugin_log);
+            if !session
+                .get_cookie_ref(&self.token_name)
+                .is_some_and(|value| self.valid_token(value))
+            {
+                self.set_csrf_cookie(session, plugin_log);
+            }
             return PluginRunningResult::GoodNext;
         }
 
@@ -120,29 +129,16 @@ impl RequestFilter for Csrf {
         }
 
         // 4. Verify token SIGNATURE and EXPIRATION (Stateless checking)
-        match CsrfToken::decode(cookie_token) {
-            Ok(token) => {
-                if token.verify(&self.key, self.expires) {
-                    plugin_log.push("OK");
-                    PluginRunningResult::GoodNext
-                } else {
-                    plugin_log.push("Deny bad token");
-                    PluginRunningResult::ErrResponse {
-                        status: 401,
-                        body: Some(Bytes::from_static(
-                            br#"{"error_msg":"Failed to verify the csrf token signature"}"#,
-                        )),
-                    }
-                }
-            }
-            Err(_e) => {
-                plugin_log.push("Deny bad token");
-                PluginRunningResult::ErrResponse {
-                    status: 401,
-                    body: Some(Bytes::from_static(
-                        br#"{"error_msg":"Failed to verify the csrf token signature"}"#,
-                    )),
-                }
+        if self.valid_token(cookie_token) {
+            plugin_log.push("OK");
+            PluginRunningResult::GoodNext
+        } else {
+            plugin_log.push("Deny bad token");
+            PluginRunningResult::ErrResponse {
+                status: 401,
+                body: Some(Bytes::from_static(
+                    br#"{"error_msg":"Failed to verify the csrf token signature"}"#,
+                )),
             }
         }
     }

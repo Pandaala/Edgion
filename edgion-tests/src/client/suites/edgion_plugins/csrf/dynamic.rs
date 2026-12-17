@@ -69,12 +69,16 @@ fn issued_token(response: &reqwest::Response, name: &str) -> Option<String> {
         .find_map(|cookie| extract_csrf_token(cookie, name))
 }
 
-async fn issue_and_validate(ctx: &TestContext) -> TestResult {
+async fn issue_and_validate(ctx: &TestContext, previous: Option<&str>) -> TestResult {
     let start = Instant::now();
     let get_url = format!("{}/health", ctx.http_url());
     let post_url = format!("{}/echo", ctx.http_url());
 
-    let get_resp = match ctx.http_client.get(&get_url).header("host", HOST).send().await {
+    let mut request = ctx.http_client.get(&get_url).header("host", HOST);
+    if let Some(token) = previous {
+        request = request.header("cookie", format!("{TOKEN_HEADER}={token}"));
+    }
+    let get_resp = match request.send().await {
         Ok(response) => response,
         Err(error) => return TestResult::failed(start.elapsed(), format!("CSRF issuance request failed: {error}")),
     };
@@ -151,7 +155,7 @@ async fn assert_rotated_generation(ctx: &TestContext) -> TestResult {
         Err(error) => return TestResult::failed(start.elapsed(), error),
     }
 
-    issue_and_validate(ctx).await
+    issue_and_validate(ctx, Some(&stale_token)).await
 }
 
 async fn assert_fail_closed(ctx: &TestContext) -> TestResult {
@@ -189,7 +193,7 @@ impl TestSuite for CsrfSecretRotationInitialTestSuite {
         vec![TestCase::new(
             "csrf_secret_rotation_initial",
             "Current CSRF signing generation issues a token and accepts it",
-            |ctx| Box::pin(async move { issue_and_validate(&ctx).await }),
+            |ctx| Box::pin(async move { issue_and_validate(&ctx, None).await }),
         )]
     }
 }

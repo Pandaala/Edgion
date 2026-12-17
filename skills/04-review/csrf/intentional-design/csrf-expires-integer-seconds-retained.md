@@ -60,7 +60,8 @@ integer seconds. Traefik Hub binds CSRF to the OIDC session and exposes
 `--cookie-csrf-expire` is OAuth-state CSRF, a different problem.
 
 Expiry here is a secondary stolen-token window on a **stateless, session-unbound**
-token. GET/HEAD/OPTIONS reissue a cookie, so active browsers rarely hit the bound.
+token. [Safe requests reuse valid cookies](../regression-guards/safe-method-cookie-reuse.md)
+without extending the original lifetime, so active clients can reach the bound.
 That does not justify deleting the field in this finding, nor converting it to
 `"2h"`. Removing the operator knob or binding CSRF to a login session is a
 separate design task.

@@ -15,9 +15,13 @@ CSRF (Cross-Site Request Forgery，跨站请求伪造) 是一种攻击方式，�
 4. 由于用户已登录，银行执行了转账操作
 
 **CSRF 插件的保护机制**：
-- 为每个用户生成唯一的随机 token
-- 安全方法（GET/HEAD/OPTIONS）：自动设置 token cookie
-- 不安全方法（POST/PUT/DELETE）：验证请求中的 token 是否匹配
+- 插件签发带签名的随机令牌，令牌不绑定登录会话。
+- GET、HEAD 和 OPTIONS 会复用有效的令牌 Cookie。仅在 Cookie 缺失、过期、损坏或签名不再有效时签发新令牌。
+- POST、PUT、DELETE 等请求必须在请求头和 Cookie 中提供相同的有效令牌。
+
+复用不会延长有效期，因此后台 GET 不会覆盖其他标签页已读入请求头的有效令牌。首次访问时，先等待一次 GET 完成再并发请求。令牌过期或密钥轮换后，先访问只读 GET 端点，再从 Cookie 读取新值。
+
+插件不检查 `Origin` 或 `Sec-Fetch-Site`。请限制可携带凭据的跨域来源，避免不受信任的子域写入同名 Cookie。
 
 ## 快速开始
 
@@ -75,7 +79,7 @@ filters:
 | `secretRef` | Object | 无 | **必填**。引用一个 Kubernetes Secret，其 `key` 数据条目存储 CSRF 签名密钥。 |
 | `expires` | Integer | `7200` (2小时) | Token 过期时间（秒），必须大于零。建议与会话过期时间一致。 |
 | `name` | String | `"apisix-csrf-token"` | 同时用于 cookie 和请求 header 的 Token 名称。必须是 1–256 字节的有效 HTTP token，且任何大小写形式都不能为 `cookie`。 |
-| `cookieSecure` | Boolean | `true` | 是否为 token cookie 设置 `Secure` 属性。客户端通过 HTTPS 访问 Edgion 时保持 `true`。对于 HTTP-only 部署模型（上游 LB/sidecar 终结 TLS、mesh 内部纯 HTTP、本地开发）设为 `false`——否则浏览器会丢弃 HTTP 上收到的 `Secure` cookie，导致每个修改型请求都因 `no csrf cookie` 失败 |
+| `cookieSecure` | Boolean | `true` | 仅在签发时生效。变更此设置不会更新已有 Cookie 的属性。如需立即让旧令牌失效，请同时轮换签名密钥。是否为 token cookie 设置 `Secure` 属性。客户端通过 HTTPS 访问 Edgion 时保持 `true`。对于 HTTP-only 部署模型（上游 LB/sidecar 终结 TLS、mesh 内部纯 HTTP、本地开发）设为 `false`——否则浏览器会丢弃 HTTP 上收到的 `Secure` cookie，导致每个修改型请求都因 `no csrf cookie` 失败 |
 
 ---
 
@@ -356,9 +360,9 @@ export default {
 
 | 方法 | CSRF 检查 | 行为 |
 |------|-----------|------|
-| `GET` | ❌ 跳过 | 自动设置 token cookie |
-| `HEAD` | ❌ 跳过 | 自动设置 token cookie |
-| `OPTIONS` | ❌ 跳过 | 自动设置 token cookie |
+| `GET` | ❌ 跳过 | 缺少有效令牌时签发 Cookie |
+| `HEAD` | ❌ 跳过 | 缺少有效令牌时签发 Cookie |
+| `OPTIONS` | ❌ 跳过 | 缺少有效令牌时签发 Cookie |
 | `POST` | ✅ 验证 | 必须提供有效 token |
 | `PUT` | ✅ 验证 | 必须提供有效 token |
 | `DELETE` | ✅ 验证 | 必须提供有效 token |

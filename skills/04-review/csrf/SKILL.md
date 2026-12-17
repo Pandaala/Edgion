@@ -15,6 +15,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Safe-method cookie reuse](regression-guards/safe-method-cookie-reuse.md)
+
 - [Execution-time CSRF protection and method rewrites](regression-guards/execution-time-method-rewrite-boundary.md)
 
 - [CSRF cookie `Secure` is operator-configurable — FIXED](regression-guards/cookie-secure-configurable.md)

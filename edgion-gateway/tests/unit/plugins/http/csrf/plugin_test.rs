@@ -40,6 +40,32 @@ fn construction_pins_only_the_runtime_generation_fields() {
 }
 
 #[tokio::test]
+async fn safe_methods_keep_valid_cookies_and_replace_invalid_ones() {
+    let csrf = Csrf::new(&create_csrf_config());
+    let valid = CsrfToken::generate(&csrf.key).encode().unwrap();
+    let stale = CsrfToken::generate("previous-key").encode().unwrap();
+
+    for &method in SAFE_METHODS {
+        for (value, writes) in [(valid.as_str(), 0), (stale.as_str(), 1), ("malformed", 1)] {
+            let mut session = MockPluginSession::new();
+            session.expect_get_method().return_const(method.to_string());
+            let cookie = format!("{}={value}", csrf.token_name);
+            setup_header_mocks(&mut session, &[("Cookie", &cookie)]);
+            session
+                .expect_append_response_header()
+                .times(writes)
+                .returning(|_, _| Ok(()));
+
+            let mut log = PluginLog::new("Csrf");
+            assert_eq!(
+                csrf.run_request(&mut session, &mut log).await,
+                PluginRunningResult::GoodNext
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_safe_method_sets_cookie() {
     let config = create_csrf_config();
     let csrf = Csrf::new(&config);
@@ -47,6 +73,7 @@ async fn test_safe_method_sets_cookie() {
     let mut plugin_log = PluginLog::new("Csrf");
 
     mock_session.expect_get_method().return_const("GET".to_string());
+    setup_header_mocks(&mut mock_session, &[]);
     mock_session
         .expect_append_response_header()
         .withf(|name, value| {
@@ -73,6 +100,7 @@ async fn test_cookie_secure_true_emits_secure_attribute() {
     let mut plugin_log = PluginLog::new("Csrf");
 
     mock_session.expect_get_method().return_const("GET".to_string());
+    setup_header_mocks(&mut mock_session, &[]);
     mock_session
         .expect_append_response_header()
         .withf(|name, value| name == "Set-Cookie" && value.contains("; Secure"))
@@ -93,6 +121,7 @@ async fn test_cookie_secure_false_omits_secure_attribute() {
     let mut plugin_log = PluginLog::new("Csrf");
 
     mock_session.expect_get_method().return_const("GET".to_string());
+    setup_header_mocks(&mut mock_session, &[]);
     mock_session
         .expect_append_response_header()
         .withf(|name, value| name == "Set-Cookie" && !value.contains("; Secure"))
