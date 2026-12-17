@@ -59,6 +59,22 @@ impl RuntimeString for Value {
     }
 }
 
+fn json_scan_value(result: JsonScanValue, limit: usize, is_body: bool) -> Result<Value, RuntimeError> {
+    match result {
+        JsonScanValue::Value(value) => Ok(value),
+        JsonScanValue::Missing => Ok(Value::Nil),
+        JsonScanValue::TooLong => Err(RuntimeError::StringTooLong {
+            len: limit.saturating_add(1),
+            limit,
+        }),
+        JsonScanValue::KeyLimit if is_body => Err(body_access_error("JSON key budget exceeded")),
+        JsonScanValue::KeyLimit => Err(RuntimeError::JsonLimitExceeded {
+            kind: "live key budget",
+            limit: super::body_scanners::JSON_KEY_BUDGET,
+        }),
+    }
+}
+
 fn expect_string(value: Value, operation: &'static str) -> Result<String, RuntimeError> {
     match value {
         Value::Str(value) => Ok(value.to_string()),
@@ -868,6 +884,7 @@ impl Vm {
                 }
                 OpCode::JsonGet(path_idx) => {
                     let input = state.pop()?;
+                    let is_body = matches!(input, Value::Body(_));
                     let Some(Some(path)) = self.json_path_cache.get(path_idx as usize) else {
                         return Err(RuntimeError::Internal {
                             message: format!("json_path_cache[{}] missing or invalid", path_idx),
@@ -886,16 +903,7 @@ impl Vm {
                         }
                         _ => JsonScanValue::Missing,
                     };
-                    let value = match result {
-                        JsonScanValue::Value(value) => value,
-                        JsonScanValue::Missing => Value::Nil,
-                        JsonScanValue::TooLong => {
-                            return Err(RuntimeError::StringTooLong {
-                                len: self.limits.max_string_len.saturating_add(1),
-                                limit: self.limits.max_string_len,
-                            })
-                        }
-                    };
+                    let value = json_scan_value(result, self.limits.max_string_len, is_body)?;
                     state.push(value, self.limits.max_stack_depth)?;
                 }
                 OpCode::JsonSelect(plan_idx) => {
@@ -911,16 +919,11 @@ impl Vm {
 
                     let mut output = indexmap::IndexMap::with_capacity(plan.outputs().len());
                     for (name, capture) in plan.outputs() {
-                        let value = match values.get(*capture) {
-                            Some(JsonScanValue::Value(value)) => value.clone(),
-                            Some(JsonScanValue::Missing) | None => Value::Nil,
-                            Some(JsonScanValue::TooLong) => {
-                                return Err(RuntimeError::StringTooLong {
-                                    len: self.limits.max_string_len.saturating_add(1),
-                                    limit: self.limits.max_string_len,
-                                });
-                            }
-                        };
+                        let value = json_scan_value(
+                            values.get(*capture).cloned().unwrap_or(JsonScanValue::Missing),
+                            self.limits.max_string_len,
+                            true,
+                        )?;
                         output.insert(name.to_string(), value);
                     }
                     state.push(Value::Map(Box::new(output)), self.limits.max_stack_depth)?;

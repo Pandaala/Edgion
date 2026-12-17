@@ -1,7 +1,7 @@
 //! DSL-specific streaming regex and JSON scanners.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -10,7 +10,7 @@ use edgion_dsl::json_path::{DefiniteJsonPath, JsonPathSegment};
 use regex_automata::dfa::{dense, Automaton};
 use regex_automata::util::primitives::StateID;
 use regex_automata::Input;
-use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::request_body::BodyReadError;
@@ -62,6 +62,7 @@ pub(crate) enum JsonScanValue {
     Value(Value),
     Missing,
     TooLong,
+    KeyLimit,
 }
 
 /// Bounds owned-string JSON scans. Body scans run on the request-body scan
@@ -160,18 +161,10 @@ impl MutableJsonSelectNode {
             .into_iter()
             .map(|(index, node)| (index, node.freeze()))
             .collect::<BTreeMap<_, _>>();
-        let mut captures = Vec::new();
-        if let Some(capture) = self.capture {
-            captures.push(capture);
-        }
-        for node in members.values().chain(indices.values()) {
-            captures.extend_from_slice(&node.descendant_captures);
-        }
         Arc::new(JsonSelectNode {
             capture: self.capture,
             members,
             indices,
-            descendant_captures: captures.into(),
         })
     }
 }
@@ -181,7 +174,6 @@ struct JsonSelectNode {
     capture: Option<usize>,
     members: BTreeMap<Arc<str>, Arc<JsonSelectNode>>,
     indices: BTreeMap<u64, Arc<JsonSelectNode>>,
-    descendant_captures: Arc<[usize]>,
 }
 
 #[derive(Debug)]
@@ -242,7 +234,9 @@ fn parse_json<'de, R>(
 where
     R: serde_json::de::Read<'de>,
 {
+    let budget = KeyBudget::default();
     let result = SelectSeed {
+        budget: &budget,
         segments,
         index: 0,
         limit,
@@ -250,12 +244,14 @@ where
     .deserialize(&mut deserializer);
     match result {
         Ok(value) if deserializer.end().is_ok() => value,
+        _ if budget.exceeded.get() => JsonScanValue::KeyLimit,
         _ => JsonScanValue::Missing,
     }
 }
 
 #[derive(Clone, Copy)]
 struct SelectSeed<'a> {
+    budget: &'a KeyBudget,
     segments: &'a [JsonPathSegment],
     index: usize,
     limit: usize,
@@ -269,7 +265,11 @@ impl<'de> DeserializeSeed<'de> for SelectSeed<'_> {
         D: serde::Deserializer<'de>,
     {
         if self.index == self.segments.len() {
-            return CaptureSeed { limit: self.limit }.deserialize(deserializer);
+            return CaptureSeed {
+                limit: self.limit,
+                budget: self.budget,
+            }
+            .deserialize(deserializer);
         }
         deserializer.deserialize_any(SelectVisitor { seed: self })
     }
@@ -290,19 +290,20 @@ impl<'de> Visitor<'de> for SelectVisitor<'_> {
     where
         A: MapAccess<'de>,
     {
-        let JsonPathSegment::Member(expected) = &self.seed.segments[self.seed.index] else {
-            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-            return Ok(JsonScanValue::Missing);
+        let expected = match &self.seed.segments[self.seed.index] {
+            JsonPathSegment::Member(name) => Some(name.as_str()),
+            _ => None,
         };
+        let mut keys = ObjectKeys::new(self.seed.budget, None);
         let mut selected = JsonScanValue::Missing;
-        while let Some(matches) = map.next_key_seed(ExpectedKeySeed { expected })? {
-            if matches {
+        while let Some(key) = map.next_key_seed(&mut keys)? {
+            if Some(key.as_ref()) == expected {
                 selected = map.next_value_seed(SelectSeed {
                     index: self.seed.index + 1,
                     ..self.seed
                 })?;
             } else {
-                map.next_value::<IgnoredAny>()?;
+                map.next_value_seed(ValidateOnly(self.seed.budget))?;
             }
         }
         Ok(selected)
@@ -313,12 +314,12 @@ impl<'de> Visitor<'de> for SelectVisitor<'_> {
         A: SeqAccess<'de>,
     {
         let JsonPathSegment::Index(expected) = self.seed.segments[self.seed.index] else {
-            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            while seq.next_element_seed(ValidateOnly(self.seed.budget))?.is_some() {}
             return Ok(JsonScanValue::Missing);
         };
         let mut index = 0u64;
         while index < expected {
-            if seq.next_element::<IgnoredAny>()?.is_none() {
+            if seq.next_element_seed(ValidateOnly(self.seed.budget))?.is_none() {
                 return Ok(JsonScanValue::Missing);
             }
             index += 1;
@@ -330,7 +331,7 @@ impl<'de> Visitor<'de> for SelectVisitor<'_> {
         else {
             return Ok(JsonScanValue::Missing);
         };
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        while seq.next_element_seed(ValidateOnly(self.seed.budget))?.is_some() {}
         Ok(selected)
     }
 
@@ -357,112 +358,144 @@ impl<'de> Visitor<'de> for SelectVisitor<'_> {
     }
 }
 
-struct ExpectedKeySeed<'a> {
-    expected: &'a str,
+// Bound live decoded names across all open objects. The per-entry charge
+// also limits tiny keys independently of allocator and hash table rounding.
+pub(crate) const JSON_KEY_BUDGET: usize = 1024 * 1024;
+const KEY_ENTRY_CHARGE: usize = 64;
+
+#[derive(Default)]
+struct KeyBudget {
+    used: Cell<usize>,
+    exceeded: Cell<bool>,
 }
 
-impl<'de> DeserializeSeed<'de> for ExpectedKeySeed<'_> {
-    type Value = bool;
+struct ObjectKeys<'a> {
+    budget: &'a KeyBudget,
+    baseline: usize,
+    // Keep single-member objects off the hash table allocation path.
+    first: Option<Arc<str>>,
+    rest: HashSet<Arc<str>>,
+    plan: Option<&'a JsonSelectNode>,
+}
 
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        deserializer.deserialize_str(ExpectedKeyVisitor {
-            expected: self.expected,
-        })
+impl<'a> ObjectKeys<'a> {
+    fn new(budget: &'a KeyBudget, plan: Option<&'a JsonSelectNode>) -> Self {
+        Self {
+            budget,
+            baseline: budget.used.get(),
+            first: None,
+            rest: HashSet::new(),
+            plan,
+        }
     }
 }
 
-struct ExpectedKeyVisitor<'a> {
-    expected: &'a str,
-}
-
-struct SelectedMapKey<'a> {
-    selected: Option<&'a JsonSelectNode>,
-    retained: Option<Arc<str>>,
-    overlong_for_parent: bool,
-}
-
-struct SelectedMapKeySeed<'a> {
-    node: &'a JsonSelectNode,
-    retain_for_parent: bool,
-    limit: usize,
-}
-
-impl<'de, 'a> DeserializeSeed<'de> for SelectedMapKeySeed<'a> {
-    type Value = SelectedMapKey<'a>;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        deserializer.deserialize_str(SelectedMapKeyVisitor {
-            node: self.node,
-            retain_for_parent: self.retain_for_parent,
-            limit: self.limit,
-        })
+impl Drop for ObjectKeys<'_> {
+    fn drop(&mut self) {
+        self.budget.used.set(self.baseline);
     }
 }
 
-struct SelectedMapKeyVisitor<'a> {
-    node: &'a JsonSelectNode,
-    retain_for_parent: bool,
-    limit: usize,
+impl<'de> DeserializeSeed<'de> for &mut ObjectKeys<'_> {
+    type Value = Arc<str>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
 }
 
-impl<'a> Visitor<'_> for SelectedMapKeyVisitor<'a> {
-    type Value = SelectedMapKey<'a>;
+impl Visitor<'_> for &mut ObjectKeys<'_> {
+    type Value = Arc<str>;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("a JSON object key")
     }
 
     fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        let selected_entry = self.node.members.get_key_value(value);
-        let selected = selected_entry.map(|(_, node)| node.as_ref());
-        let (retained, overlong_for_parent) = if self.retain_for_parent {
-            if !encoded_string_fits(value, self.limit).map_err(E::custom)? {
-                (None, true)
-            } else {
-                let key = selected_entry.map_or_else(|| Arc::from(value), |(key, _)| Arc::clone(key));
-                (Some(key), false)
+        if self.first.as_deref() == Some(value) {
+            return Err(E::custom("duplicate JSON key"));
+        }
+        let used = self
+            .budget
+            .used
+            .get()
+            .saturating_add(KEY_ENTRY_CHARGE)
+            .saturating_add(value.len());
+        if used > JSON_KEY_BUDGET {
+            if self.rest.contains(value) {
+                return Err(E::custom("duplicate JSON key"));
             }
-        } else {
-            (None, false)
-        };
-        Ok(SelectedMapKey {
-            selected,
-            retained,
-            overlong_for_parent,
-        })
-    }
-
-    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
-        self.visit_str(&value)
+            self.budget.exceeded.set(true);
+            return Err(E::custom("JSON key budget exceeded"));
+        }
+        let key = self
+            .plan
+            .and_then(|node| node.members.get_key_value(value))
+            .map_or_else(|| Arc::<str>::from(value), |(key, _)| Arc::clone(key));
+        if self.first.is_none() {
+            self.first = Some(Arc::clone(&key));
+        } else if !self.rest.insert(Arc::clone(&key)) {
+            return Err(E::custom("duplicate JSON key"));
+        }
+        self.budget.used.set(used);
+        Ok(key)
     }
 }
 
-impl Visitor<'_> for ExpectedKeyVisitor<'_> {
-    type Value = bool;
+// IgnoredAny skips entire subtrees without visiting their object keys.
+#[derive(Clone, Copy)]
+struct ValidateOnly<'a>(&'a KeyBudget);
+
+impl<'de> DeserializeSeed<'de> for ValidateOnly<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ValidateOnly<'_> {
+    type Value = ();
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a JSON object key")
+        formatter.write_str("a JSON value")
     }
 
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(value == self.expected)
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut keys = ObjectKeys::new(self.0, None);
+        while map.next_key_seed(&mut keys)?.is_some() {
+            map.next_value_seed(self)?;
+        }
+        Ok(())
     }
 
-    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
-        self.visit_str(&value)
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element_seed(self)?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
     }
 }
 
 struct JsonSelectState {
     values: Vec<JsonScanValue>,
     retained_bytes: usize,
-    retained_by_capture: Vec<usize>,
     limit: usize,
 }
 
@@ -471,18 +504,7 @@ impl JsonSelectState {
         Self {
             values: vec![JsonScanValue::Missing; capture_count],
             retained_bytes: 0,
-            retained_by_capture: vec![0; capture_count],
             limit,
-        }
-    }
-
-    fn reset(&mut self, captures: &[usize]) {
-        for &capture in captures {
-            if let Some(value) = self.values.get_mut(capture) {
-                self.retained_bytes = self.retained_bytes.saturating_sub(self.retained_by_capture[capture]);
-                self.retained_by_capture[capture] = 0;
-                *value = JsonScanValue::Missing;
-            }
         }
     }
 
@@ -490,8 +512,6 @@ impl JsonSelectState {
         let Some(slot) = self.values.get_mut(capture) else {
             return;
         };
-        self.retained_bytes = self.retained_bytes.saturating_sub(self.retained_by_capture[capture]);
-        self.retained_by_capture[capture] = 0;
 
         let bytes = match &value {
             JsonScanValue::Value(Value::Str(value)) => value.len(),
@@ -506,7 +526,6 @@ impl JsonSelectState {
             *slot = JsonScanValue::TooLong;
         } else {
             self.retained_bytes += bytes;
-            self.retained_by_capture[capture] = bytes;
             *slot = value;
         }
     }
@@ -515,7 +534,9 @@ impl JsonSelectState {
 fn parse_json_select<R: Read>(reader: R, plan: &JsonSelectPlan, limit: usize) -> Vec<JsonScanValue> {
     let mut deserializer = serde_json::Deserializer::from_reader(reader);
     let state = RefCell::new(JsonSelectState::new(plan.capture_count, limit));
+    let budget = KeyBudget::default();
     let result = JsonSelectSeed {
+        budget: &budget,
         node: &plan.root,
         state: &state,
         emit_to_parent: false,
@@ -523,13 +544,19 @@ fn parse_json_select<R: Read>(reader: R, plan: &JsonSelectPlan, limit: usize) ->
     }
     .deserialize(&mut deserializer);
     if result.is_err() || deserializer.end().is_err() {
-        return vec![JsonScanValue::Missing; plan.capture_count];
+        let failure = if budget.exceeded.get() {
+            JsonScanValue::KeyLimit
+        } else {
+            JsonScanValue::Missing
+        };
+        return vec![failure; plan.capture_count];
     }
     state.into_inner().values
 }
 
 #[derive(Clone)]
 struct JsonSelectSeed<'a> {
+    budget: &'a KeyBudget,
     node: &'a JsonSelectNode,
     state: &'a RefCell<JsonSelectState>,
     emit_to_parent: bool,
@@ -545,6 +572,7 @@ impl<'de> DeserializeSeed<'de> for JsonSelectSeed<'_> {
     {
         let capture = self.node.capture;
         let value = deserializer.deserialize_any(JsonSelectVisitor {
+            budget: self.budget,
             node: self.node,
             state: self.state,
             capture_current: capture.is_some(),
@@ -568,6 +596,7 @@ struct JsonSelectValue {
 }
 
 struct JsonSelectVisitor<'a> {
+    budget: &'a KeyBudget,
     node: &'a JsonSelectNode,
     state: &'a RefCell<JsonSelectState>,
     capture_current: bool,
@@ -686,18 +715,19 @@ impl<'de> Visitor<'de> for JsonSelectVisitor<'_> {
             let selected = self.node.indices.get(&index).map(AsRef::as_ref);
             let retain_for_parent = encode_current && !output.oversized;
             let value = match selected {
-                Some(node) => {
-                    self.state.borrow_mut().reset(&node.descendant_captures);
-                    seq.next_element_seed(JsonSelectSeed {
-                        node,
-                        state: self.state,
-                        emit_to_parent: retain_for_parent,
-                        limit: self.limit,
-                    })?
-                }
-                None if retain_for_parent => seq.next_element_seed(BoundedSeed { limit: self.limit })?,
+                Some(node) => seq.next_element_seed(JsonSelectSeed {
+                    budget: self.budget,
+                    node,
+                    state: self.state,
+                    emit_to_parent: retain_for_parent,
+                    limit: self.limit,
+                })?,
+                None if retain_for_parent => seq.next_element_seed(BoundedSeed {
+                    limit: self.limit,
+                    budget: self.budget,
+                })?,
                 None => {
-                    if seq.next_element::<IgnoredAny>()?.is_some() {
+                    if seq.next_element_seed(ValidateOnly(self.budget))?.is_some() {
                         Some(BoundedJson::new(self.limit))
                     } else {
                         None
@@ -728,32 +758,33 @@ impl<'de> Visitor<'de> for JsonSelectVisitor<'_> {
     {
         let encode_current = self.emit_to_parent || self.capture_current;
         let mut output = BoundedMapAccumulator::new(self.limit);
-        while let Some(key) = map.next_key_seed(SelectedMapKeySeed {
-            node: self.node,
-            retain_for_parent: encode_current && output.accepts_candidates(),
-            limit: self.limit,
-        })? {
-            if key.overlong_for_parent {
+        let mut keys = ObjectKeys::new(self.budget, Some(self.node));
+        while let Some(key) = map.next_key_seed(&mut keys)? {
+            if encode_current
+                && output.accepts_candidates()
+                && !encoded_string_fits(&key, self.limit).map_err(A::Error::custom)?
+            {
                 output.mark_irreversible();
             }
-            let retain_for_parent = key.retained.is_some();
-            let value = match key.selected {
-                Some(node) => {
-                    self.state.borrow_mut().reset(&node.descendant_captures);
-                    map.next_value_seed(JsonSelectSeed {
-                        node,
-                        state: self.state,
-                        emit_to_parent: retain_for_parent,
-                        limit: self.limit,
-                    })?
-                }
-                None if retain_for_parent => map.next_value_seed(BoundedSeed { limit: self.limit })?,
+            let retain_for_parent = encode_current && output.accepts_candidates();
+            let value = match self.node.members.get(&key) {
+                Some(node) => map.next_value_seed(JsonSelectSeed {
+                    budget: self.budget,
+                    node,
+                    state: self.state,
+                    emit_to_parent: retain_for_parent,
+                    limit: self.limit,
+                })?,
+                None if retain_for_parent => map.next_value_seed(BoundedSeed {
+                    limit: self.limit,
+                    budget: self.budget,
+                })?,
                 None => {
-                    map.next_value::<IgnoredAny>()?;
+                    map.next_value_seed(ValidateOnly(self.budget))?;
                     BoundedJson::new(self.limit)
                 }
             };
-            if let Some(key) = key.retained {
+            if retain_for_parent {
                 output.insert(key, value).map_err(A::Error::custom)?;
             }
         }
@@ -767,22 +798,27 @@ impl<'de> Visitor<'de> for JsonSelectVisitor<'_> {
     }
 }
 
-struct CaptureSeed {
+struct CaptureSeed<'a> {
+    budget: &'a KeyBudget,
     limit: usize,
 }
 
-impl<'de> DeserializeSeed<'de> for CaptureSeed {
+impl<'de> DeserializeSeed<'de> for CaptureSeed<'_> {
     type Value = JsonScanValue;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        deserializer.deserialize_any(CaptureVisitor { limit: self.limit })
+        deserializer.deserialize_any(CaptureVisitor {
+            limit: self.limit,
+            budget: self.budget,
+        })
     }
 }
 
-struct CaptureVisitor {
+struct CaptureVisitor<'a> {
+    budget: &'a KeyBudget,
     limit: usize,
 }
 
@@ -790,7 +826,7 @@ fn json_float_string(value: f64) -> String {
     serde_json::Number::from_f64(value).map_or_else(|| value.to_string(), |number| number.to_string())
 }
 
-impl<'de> Visitor<'de> for CaptureVisitor {
+impl<'de> Visitor<'de> for CaptureVisitor<'_> {
     type Value = JsonScanValue;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -857,10 +893,14 @@ impl<'de> Visitor<'de> for CaptureVisitor {
         let mut first = true;
         loop {
             if output.oversized {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                while seq.next_element_seed(ValidateOnly(self.budget))?.is_some() {}
                 break;
             }
-            let Some(value) = seq.next_element_seed(BoundedSeed { limit: self.limit })? else {
+            let Some(value) = seq.next_element_seed(BoundedSeed {
+                limit: self.limit,
+                budget: self.budget,
+            })?
+            else {
                 break;
             };
             if !first {
@@ -877,30 +917,35 @@ impl<'de> Visitor<'de> for CaptureVisitor {
     where
         A: MapAccess<'de>,
     {
-        read_bounded_map(&mut map, self.limit).map(BoundedJson::into_scan_value)
+        read_bounded_map(&mut map, self.limit, self.budget).map(BoundedJson::into_scan_value)
     }
 }
 
-struct BoundedSeed {
+struct BoundedSeed<'a> {
+    budget: &'a KeyBudget,
     limit: usize,
 }
 
-impl<'de> DeserializeSeed<'de> for BoundedSeed {
+impl<'de> DeserializeSeed<'de> for BoundedSeed<'_> {
     type Value = BoundedJson;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        deserializer.deserialize_any(BoundedVisitor { limit: self.limit })
+        deserializer.deserialize_any(BoundedVisitor {
+            limit: self.limit,
+            budget: self.budget,
+        })
     }
 }
 
-struct BoundedVisitor {
+struct BoundedVisitor<'a> {
+    budget: &'a KeyBudget,
     limit: usize,
 }
 
-impl<'de> Visitor<'de> for BoundedVisitor {
+impl<'de> Visitor<'de> for BoundedVisitor<'_> {
     type Value = BoundedJson;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -949,10 +994,14 @@ impl<'de> Visitor<'de> for BoundedVisitor {
         let mut first = true;
         loop {
             if output.oversized {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                while seq.next_element_seed(ValidateOnly(self.budget))?.is_some() {}
                 break;
             }
-            let Some(value) = seq.next_element_seed(BoundedSeed { limit: self.limit })? else {
+            let Some(value) = seq.next_element_seed(BoundedSeed {
+                limit: self.limit,
+                budget: self.budget,
+            })?
+            else {
                 break;
             };
             if !first {
@@ -968,81 +1017,32 @@ impl<'de> Visitor<'de> for BoundedVisitor {
     where
         A: MapAccess<'de>,
     {
-        read_bounded_map(&mut map, self.limit)
+        read_bounded_map(&mut map, self.limit, self.budget)
     }
 }
 
-fn read_bounded_map<'de, A>(map: &mut A, limit: usize) -> Result<BoundedJson, A::Error>
+fn read_bounded_map<'de, A>(map: &mut A, limit: usize, budget: &KeyBudget) -> Result<BoundedJson, A::Error>
 where
     A: MapAccess<'de>,
 {
     let mut output = BoundedMapAccumulator::new(limit);
-    loop {
-        if !output.accepts_candidates() {
-            if map.next_key::<IgnoredAny>()?.is_none() {
-                break;
-            }
-            map.next_value::<IgnoredAny>()?;
+    let mut keys = ObjectKeys::new(budget, None);
+    while let Some(key) = map.next_key_seed(&mut keys)? {
+        if !output.accepts_candidates() || !encoded_string_fits(&key, limit).map_err(A::Error::custom)? {
+            output.mark_irreversible();
+            map.next_value_seed(ValidateOnly(budget))?;
             continue;
         }
-        let Some(key) = map.next_key_seed(BoundedMapKeySeed { limit })? else {
-            break;
-        };
-        let Some(key) = key else {
-            output.mark_irreversible();
-            map.next_value::<IgnoredAny>()?;
-            continue;
-        };
-        let value = map.next_value_seed(BoundedSeed { limit })?;
+        let value = map.next_value_seed(BoundedSeed { limit, budget })?;
         output.insert(key, value).map_err(A::Error::custom)?;
     }
     output.finish().map_err(A::Error::custom)
-}
-
-struct BoundedMapKeySeed {
-    limit: usize,
-}
-
-impl<'de> DeserializeSeed<'de> for BoundedMapKeySeed {
-    type Value = Option<Arc<str>>;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        deserializer.deserialize_str(BoundedMapKeyVisitor { limit: self.limit })
-    }
-}
-
-struct BoundedMapKeyVisitor {
-    limit: usize,
-}
-
-impl Visitor<'_> for BoundedMapKeyVisitor {
-    type Value = Option<Arc<str>>;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a JSON object key")
-    }
-
-    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        if !encoded_string_fits(value, self.limit).map_err(E::custom)? {
-            Ok(None)
-        } else {
-            Ok(Some(Arc::from(value)))
-        }
-    }
-
-    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
-        self.visit_str(&value)
-    }
 }
 
 struct BoundedMapAccumulator {
     entries: BTreeMap<Arc<str>, BoundedJson>,
     rendered_len: usize,
     limit: usize,
-    overflow_key: Option<Arc<str>>,
     irreversible_oversize: bool,
 }
 
@@ -1052,13 +1052,12 @@ impl BoundedMapAccumulator {
             entries: BTreeMap::new(),
             rendered_len: 2,
             limit,
-            overflow_key: None,
             irreversible_oversize: limit < 2,
         }
     }
 
     fn is_oversized(&self) -> bool {
-        self.irreversible_oversize || self.overflow_key.is_some()
+        self.irreversible_oversize
     }
 
     fn accepts_candidates(&self) -> bool {
@@ -1074,18 +1073,8 @@ impl BoundedMapAccumulator {
         let mut encoded_key_len = CountingWriter::default();
         serde_json::to_writer(&mut encoded_key_len, &key.as_ref())?;
         let encoded_key_len = encoded_key_len.len;
-        if self.overflow_key.as_deref() == Some(key.as_ref()) {
-            self.overflow_key = None;
-        }
-        if let Some(old) = self.entries.remove(&key) {
-            let old_entry_len = encoded_key_len.saturating_add(1).saturating_add(old.bytes.len());
-            self.rendered_len = self.rendered_len.saturating_sub(old_entry_len);
-            if !self.entries.is_empty() {
-                self.rendered_len = self.rendered_len.saturating_sub(1);
-            }
-        }
         if value.oversized {
-            self.record_overflow(key, encoded_key_len);
+            self.mark_irreversible();
             return Ok(());
         }
 
@@ -1095,7 +1084,7 @@ impl BoundedMapAccumulator {
             .saturating_add(usize::from(!self.entries.is_empty()))
             .saturating_add(new_entry_len);
         if candidate_len > self.limit {
-            self.record_overflow(key, encoded_key_len);
+            self.mark_irreversible();
             return Ok(());
         }
 
@@ -1104,23 +1093,9 @@ impl BoundedMapAccumulator {
         Ok(())
     }
 
-    fn record_overflow(&mut self, key: Arc<str>, encoded_key_len: usize) {
-        if encoded_key_len > self.limit
-            || self
-                .overflow_key
-                .as_deref()
-                .is_some_and(|overflow_key| overflow_key != key.as_ref())
-        {
-            self.mark_irreversible();
-        } else {
-            self.overflow_key = Some(key);
-        }
-    }
-
     fn mark_irreversible(&mut self) {
         self.entries.clear();
         self.rendered_len = 0;
-        self.overflow_key = None;
         self.irreversible_oversize = true;
     }
 

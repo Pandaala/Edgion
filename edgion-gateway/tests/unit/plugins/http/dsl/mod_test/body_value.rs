@@ -446,6 +446,51 @@ fn body_text_read_length_error_precedes_exhausted_scan_budget() {
 }
 
 #[test]
+fn duplicate_json_members_discard_all_body_results_in_one_pass() {
+    let body = br#"{"role":"user","id":7,"tail":[{"k":1,"\u006b":2}]}"#;
+    for memory_limit in [1, body.len()] {
+        for source in [
+            r#"if req.body.json_get("$.role") != nil { return deny(400, "unexpected role") }"#,
+            r#"
+                let values = req.body.json_select({"role": "$.role", "id": "$.id"})
+                if values["role"] != nil || values["id"] != nil {
+                    return deny(400, "unexpected values")
+                }
+            "#,
+        ] {
+            assert_eq!(
+                run_body_json_script(source, body, memory_limit, 1).unwrap(),
+                PluginRunningResult::GoodNext
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn body_json_key_budget_exhaustion_bypasses_ignore() {
+    use super::super::lang::body_scanners::JSON_KEY_BUDGET;
+    let body = format!(r#"{{"role":7,"{}":1}}"#, "x".repeat(JSON_KEY_BUDGET));
+    for source in [
+        r#"let role = req.body.json_get("$.role")"#,
+        r#"let values = req.body.json_select({"role": "$.role"})"#,
+    ] {
+        let mut session = facade_body_session(body.as_bytes(), body.len()).await;
+        session.expect_record_outcome().times(1).return_const(());
+        let mut log = PluginLog::new("test");
+        let result = execute_safe(
+            &make_vm(source),
+            &mut session,
+            &mut log,
+            &DslErrorPolicy::Ignore,
+            &DslRuntime::default(),
+        )
+        .await;
+        assert_eq!(result, err_response_body(500, "Request body processing failed"));
+        assert_eq!(log.render_for_test(), "err: request body access error");
+    }
+}
+
+#[test]
 fn body_json_select_reads_multiple_paths_with_one_spilled_scan() {
     let body = br#"{"user":{"id":7,"name":"alice"},"enabled":true}"#;
     let source = r#"

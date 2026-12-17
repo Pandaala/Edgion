@@ -108,12 +108,12 @@ async fn chunked_json_path_scan_owns_quoted_members_indices_and_root() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn owned_json_path_scan_preserves_last_wins_limits_and_invalid_input() {
+async fn owned_json_path_scan_rejects_duplicates_and_preserves_limits() {
     let path = Arc::new(DefiniteJsonPath::parse("$.value").unwrap());
     let result = JsonPathScanner::scan_owned(Arc::from(r#"{"value":"old","value":"new"}"#), path.clone(), 8)
         .await
         .unwrap();
-    assert!(matches!(result, JsonScanValue::Value(Value::Str(value)) if &*value == "new"));
+    assert!(matches!(result, JsonScanValue::Missing));
 
     let result = JsonPathScanner::scan_owned(Arc::from(r#"{"value":"too long for limit"}"#), path.clone(), 8)
         .await
@@ -151,20 +151,20 @@ fn selected<'a>(plan: &JsonSelectPlan, values: &'a [JsonScanValue], name: &str) 
 }
 
 #[tokio::test]
-async fn json_selects_across_chunks_and_last_duplicate_wins() {
+async fn json_rejects_duplicate_parents_across_chunks() {
     let result = scan_json(
         &[br#"{"a":{"b":"old"},"a":{"b":"ne"# as &[u8], br#"w"},"tail":true}"#],
         "$.a.b",
         32,
     )
     .await;
-    assert!(matches!(result, JsonScanValue::Value(Value::Str(value)) if &*value == "new"));
+    assert!(matches!(result, JsonScanValue::Missing));
 }
 
 #[tokio::test]
-async fn oversized_earlier_duplicate_does_not_mask_later_value() {
+async fn duplicate_after_oversized_value_invalidates_document() {
     let result = scan_json(&[br#"{"a":"far too large","a":"ok"}"#], "$.a", 2).await;
-    assert!(matches!(result, JsonScanValue::Value(Value::Str(value)) if &*value == "ok"));
+    assert!(matches!(result, JsonScanValue::Missing));
 }
 
 #[tokio::test]
@@ -182,31 +182,31 @@ async fn selected_json_preserves_float_number_format() {
 }
 
 #[tokio::test]
-async fn nested_duplicate_path_uses_last_value() {
+async fn nested_duplicate_path_invalidates_document() {
     let result = scan_json(&[br#"{"a":{"b":"far too large","b":"ok"}}"#], "$.a.b", 2).await;
-    assert!(matches!(result, JsonScanValue::Value(Value::Str(value)) if &*value == "ok"));
+    assert!(matches!(result, JsonScanValue::Missing));
 }
 
 #[tokio::test]
-async fn selected_object_collapses_duplicates_last_wins() {
+async fn selected_object_rejects_duplicates() {
     let result = scan_json(
         &[br#"{"selected":{"k":"far too large","k":"ok","a":1}}"#],
         "$.selected",
         20,
     )
     .await;
-    assert!(matches!(result, JsonScanValue::Value(Value::Str(value)) if &*value == r#"{"a":1,"k":"ok"}"#));
+    assert!(matches!(result, JsonScanValue::Missing));
 }
 
 #[tokio::test]
-async fn selected_object_does_not_replay_two_distinct_overflowed_keys() {
+async fn selected_object_rejects_duplicates_after_two_overflowed_keys() {
     let result = scan_json(
         &[br#"{"selected":{"a":"far too large for limit","b":"also far too large","a":"x","b":"y"}}"#],
         "$.selected",
         20,
     )
     .await;
-    assert!(matches!(result, JsonScanValue::TooLong));
+    assert!(matches!(result, JsonScanValue::Missing));
 }
 
 #[tokio::test]
@@ -377,50 +377,11 @@ fn bounded_map_caps_retained_entries_when_the_aggregate_overflows() {
 }
 
 #[test]
-fn bounded_map_replacement_updates_rendered_length_and_commas() {
-    let mut output = BoundedMapAccumulator::new(64);
-    output
-        .insert("a".to_string(), BoundedJson::from_bytes(64, b"1"))
-        .unwrap();
-    output
-        .insert("b".to_string(), BoundedJson::from_bytes(64, b"2"))
-        .unwrap();
-    output
-        .insert("a".to_string(), BoundedJson::from_bytes(64, b"333"))
-        .unwrap();
-
-    let output = output.finish().unwrap();
-    assert_eq!(String::from_utf8(output.bytes).unwrap(), r#"{"a":333,"b":2}"#);
-}
-
-#[test]
-fn bounded_map_overflow_marker_recovers_only_for_the_same_key() {
-    let mut recovered = BoundedMapAccumulator::new(20);
-    recovered
-        .insert("key".to_string(), BoundedJson::from_bytes(20, &[b'x'; 21]))
-        .unwrap();
-    assert!(recovered.is_oversized());
-    recovered
-        .insert("key".to_string(), BoundedJson::from_bytes(20, br#""ok""#))
-        .unwrap();
-    assert!(!recovered.is_oversized());
-    assert_eq!(
-        String::from_utf8(recovered.finish().unwrap().bytes).unwrap(),
-        r#"{"key":"ok"}"#
-    );
-
-    let mut irreversible = BoundedMapAccumulator::new(20);
-    irreversible
-        .insert("first".to_string(), BoundedJson::from_bytes(20, &[b'x'; 21]))
-        .unwrap();
-    irreversible
-        .insert("second".to_string(), BoundedJson::from_bytes(20, &[b'y'; 21]))
-        .unwrap();
-    assert!(irreversible.irreversible_oversize);
-    irreversible
-        .insert("first".to_string(), BoundedJson::from_bytes(20, b"1"))
-        .unwrap();
-    assert!(irreversible.entries.is_empty());
+fn bounded_map_tracks_rendered_length_and_commas() {
+    let mut output = BoundedMapAccumulator::new(15);
+    output.insert("b", BoundedJson::from_bytes(15, b"2")).unwrap();
+    output.insert("a", BoundedJson::from_bytes(15, b"333")).unwrap();
+    assert_eq!(output.finish().unwrap().bytes, br#"{"a":333,"b":2}"#);
 }
 
 #[test]
@@ -453,14 +414,24 @@ fn bounded_integer_encoding_matches_decimal_text_at_limits() {
     for value in [i64::MIN, -1, 0, 1, i64::MAX] {
         let text = value.to_string();
         for limit in [0, text.len() - 1, text.len(), text.len() + 1] {
-            let actual = BoundedVisitor { limit }.visit_i64::<serde_json::Error>(value).unwrap();
+            let actual = BoundedVisitor {
+                limit,
+                budget: &KeyBudget::default(),
+            }
+            .visit_i64::<serde_json::Error>(value)
+            .unwrap();
             check(actual, &text, limit);
         }
     }
     for value in [0, 1, i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
         let text = value.to_string();
         for limit in [0, text.len() - 1, text.len(), text.len() + 1] {
-            let actual = BoundedVisitor { limit }.visit_u64::<serde_json::Error>(value).unwrap();
+            let actual = BoundedVisitor {
+                limit,
+                budget: &KeyBudget::default(),
+            }
+            .visit_u64::<serde_json::Error>(value)
+            .unwrap();
             check(actual, &text, limit);
         }
     }
@@ -529,30 +500,68 @@ async fn json_select_retains_parent_encoding_after_capturing_nested_container() 
 fn selected_map_keys_reuse_the_bounded_plan_key() {
     let plan = JsonSelectPlan::new([("value".to_string(), DefiniteJsonPath::parse("$.selected").unwrap())]);
     let (canonical, _) = plan.root.members.get_key_value("selected").unwrap();
+    let budget = KeyBudget::default();
+    let mut keys = ObjectKeys::new(&budget, Some(&plan.root));
     let mut deserializer = serde_json::Deserializer::from_str(r#""selected""#);
-    let key = SelectedMapKeySeed {
-        node: &plan.root,
-        retain_for_parent: true,
-        limit: 32,
-    }
-    .deserialize(&mut deserializer)
-    .unwrap();
+    let key = (&mut keys).deserialize(&mut deserializer).unwrap();
+    assert!(Arc::ptr_eq(canonical, &key));
+}
 
-    assert!(key.selected.is_some());
-    let retained = key.retained.unwrap();
-    assert!(Arc::ptr_eq(canonical, &retained));
-
-    let mut deserializer = serde_json::Deserializer::from_str(r#""body-sized-irrelevant-key""#);
-    let key = SelectedMapKeySeed {
-        node: &plan.root,
-        retain_for_parent: true,
-        limit: 8,
+#[tokio::test]
+async fn decoded_duplicates_in_unselected_and_captured_subtrees_invalidate_the_document() {
+    for json in [
+        r#"{"a":1,"\u0061":2}"#,
+        r#"{"a":1,"b":2,"c":3,"\u0062":4}"#,
+        r#"{"a":1,"tail":[{"b":1,"\u0062":2}]}"#,
+        r#"{"a":[{"b":1,"b":2}]}"#,
+        r#"{"a":["longer than limit",{"b":1,"b":2}]}"#,
+        r#"{"a":{"longer than limit":{"b":1,"b":2}}}"#,
+    ] {
+        let chunks = &[json.as_bytes()];
+        assert!(matches!(scan_json(chunks, "$.a", 8).await, JsonScanValue::Missing));
+        let (_, values) = scan_json_select(chunks, &[("a", "$.a"), ("b", "$.a[0].b")], 8).await;
+        assert!(values.iter().all(|v| matches!(v, JsonScanValue::Missing)));
     }
-    .deserialize(&mut deserializer)
-    .unwrap();
-    assert!(key.selected.is_none());
-    assert!(key.retained.is_none());
-    assert!(key.overlong_for_parent);
+}
+
+#[tokio::test]
+async fn unselected_values_still_obey_number_and_nesting_limits() {
+    for tail in ["1e400".to_owned(), format!("{}0{}", "[".repeat(127), "]".repeat(127))] {
+        let json = format!(r#"{{"a":1,"tail":{tail}}}"#);
+        let chunks = &[json.as_bytes()];
+        assert!(matches!(scan_json(chunks, "$.a", 8).await, JsonScanValue::Missing));
+        let (_, values) = scan_json_select(chunks, &[("a", "$.a")], 8).await;
+        assert!(matches!(values[0], JsonScanValue::Missing));
+    }
+}
+
+#[tokio::test]
+async fn key_budget_is_shared_by_open_objects_and_released_between_siblings() {
+    let name = "x".repeat(JSON_KEY_BUDGET - 2 * KEY_ENTRY_CHARGE - 1);
+    let valid = format!(r#"{{"a":[{{"{name}":1}},{{"{name}":2}}]}}"#);
+    assert!(matches!(
+        scan_json(&[valid.as_bytes()], "$.a[1]", 8).await,
+        JsonScanValue::TooLong
+    ));
+    let over = format!(r#"{{"a":{{"{name}x":1}}}}"#);
+    assert!(matches!(
+        scan_json(&[over.as_bytes()], "$.a", 8).await,
+        JsonScanValue::KeyLimit
+    ));
+    let (_, values) = scan_json_select(&[over.as_bytes()], &[("a", "$.a")], 8).await;
+    assert!(matches!(values[0], JsonScanValue::KeyLimit));
+
+    // Both the first key and later keys take precedence over a full budget.
+    for repeated in ["a", "b"] {
+        let json = format!(
+            r#"{{"a":1,"b":2,"{}":3,"{repeated}":4}}"#,
+            &name[..name.len() - KEY_ENTRY_CHARGE - 1]
+        );
+        assert!(matches!(
+            scan_json(&[json.as_bytes()], "$.a", 8).await,
+            JsonScanValue::Missing
+        ));
+    }
 }
 
 #[tokio::test]
@@ -572,42 +581,30 @@ async fn oversized_selected_array_still_scans_later_selected_indices() {
 }
 
 #[tokio::test]
-async fn json_select_duplicate_parent_replaces_the_complete_subtree() {
+async fn json_select_duplicate_parent_discards_the_complete_subtree() {
     let (plan, values) = scan_json_select(
         &[br#"{"a":{"b":"old"},"a":{}}"#],
         &[("parent", "$.a"), ("child", "$.a.b")],
         64,
     )
     .await;
-
-    assert!(matches!(
-        selected(&plan, &values, "parent"),
-        JsonScanValue::Value(Value::Str(value)) if &**value == "{}"
-    ));
+    assert!(matches!(selected(&plan, &values, "parent"), JsonScanValue::Missing));
     assert!(matches!(selected(&plan, &values, "child"), JsonScanValue::Missing));
 }
 
 #[tokio::test]
-async fn json_select_later_duplicate_can_replace_oversized_same_capture() {
+async fn json_select_duplicate_discards_oversized_capture() {
     let (plan, values) = scan_json_select(&[br#"{"a":"far too large","a":"ok"}"#], &[("value", "$.a")], 2).await;
-    assert!(matches!(
-        selected(&plan, &values, "value"),
-        JsonScanValue::Value(Value::Str(value)) if &**value == "ok"
-    ));
+    assert!(matches!(selected(&plan, &values, "value"), JsonScanValue::Missing));
 }
 
 #[tokio::test]
-async fn json_select_online_aggregate_overflow_is_not_replayed() {
-    let (plan, values) = scan_json_select(
-        &[br#"{"a":"1234","b":"1234","a":""}"#],
-        &[("a", "$.a"), ("b", "$.b")],
-        5,
-    )
-    .await;
+async fn json_select_enforces_aggregate_limit() {
+    let (plan, values) = scan_json_select(&[br#"{"a":"1234","b":"1234"}"#], &[("a", "$.a"), ("b", "$.b")], 5).await;
 
     assert!(matches!(
         selected(&plan, &values, "a"),
-        JsonScanValue::Value(Value::Str(value)) if value.is_empty()
+        JsonScanValue::Value(Value::Str(value)) if &**value == "1234"
     ));
     assert!(matches!(selected(&plan, &values, "b"), JsonScanValue::TooLong));
 }

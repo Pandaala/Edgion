@@ -1528,6 +1528,14 @@ req.set_header("X-Request-Time", date_str)
 
 ### json_get
 
+> **Breaking change** — `json_get` and `req.body.json_select` previously used
+> the last occurrence of a repeated key. A duplicate decoded key in any one
+> object now invalidates the document, even in an unselected branch.
+> For example, `{"role":"user","role":"admin"}` yields `nil` for `$.role`.
+> If access requires a role, explicitly deny missing or invalid roles in your script.
+> Use `errorPolicy: deny` for access checks. If a request Body exceeds the key
+> budget, both readers return HTTP 500 even under `ignore`.
+
 **Signatures**:
 
 - `json_get(json_str, "$.path")` → `Str | Int | Bool | Nil`
@@ -1547,23 +1555,24 @@ negative indices, and dynamic paths are rejected at compile time.
 
 **Constraints**:
 - Paths are at most 1024 UTF-8 bytes and 32 segments
-- The complete JSON document is validated, but Body input retains only the selected value rather than building a complete DOM
+- Both readers validate the entire document in one pass without building a full DOM.
+  Unselected branches also undergo nesting and number range checks. For example,
+  an unselected `1e400` now invalidates the document.
+  Keys are compared after JSON escape decoding. Objects still being parsed share
+  a 1 MiB key budget, charged at 64 bytes plus the decoded UTF-8 length per key.
+  Closing an object releases its charge. For string input, exceeding the
+  budget raises a JSON limit error handled by `errorPolicy`.
+  The budget excludes temporary memory for decoding individual strings,
+  including those outside the selected path.
 - JSON numbers that can be represented as `i64` are returned as `Int`; otherwise they are returned as `Str`; array and object nodes are returned as their JSON string representation
 - The selected string or serialized array/object must fit `maxStringLen`
 - A missing path, structural mismatch, or invalid JSON returns `nil`; request-body storage failure is fixed fail-close
 
 **Example**:
 ```
-let payload = req.header("X-Jwt-Claims")
-if payload != nil {
-  let user_id = json_get(payload, "$.sub")
-  let role = json_get(payload, "$.role")
-  if user_id != nil {
-    req.set_header("X-User-Id", to_str(user_id))
-  }
-  if role == "admin" {
-    req.set_header("X-Is-Admin", "true")
-  }
+let format = req.body.json_get("$.report.format")
+if format != "csv" && format != "pdf" {
+  return deny(400, "Expected a CSV or PDF report")
 }
 ```
 
@@ -1580,8 +1589,9 @@ literal: output names and paths cannot be computed at runtime.
 
 The result contains every declared output name in declaration order. Missing
 paths, traversal mismatches, and JSON `null` become `Nil`. Duplicate paths are
-allowed under different output names and are captured once. Duplicate JSON
-object keys use the last occurrence, matching `json_get`.
+allowed under different output names and are captured once. The same key budget
+and duplicate checks as `json_get` apply. A duplicate in any object makes
+**every** output `Nil`, including values already found.
 
 **Constraints**:
 

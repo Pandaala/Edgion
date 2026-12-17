@@ -1498,6 +1498,13 @@ req.set_header("X-Request-Time", date_str)
 
 ### json_get
 
+> **不兼容变更** — `json_get` 和 `req.body.json_select` 过去取重复键的最后一个值。
+> 现在，任一对象中出现解码后相同的键，整份文档都会被判为无效，即使该对象未被选中。
+> 例如，从 `{"role":"user","role":"admin"}` 读取 `$.role` 会得到 `nil`。
+> 如果访问需要指定角色，请在脚本中明确拒绝角色缺失或无效的请求。
+> 访问控制脚本建议配置 `errorPolicy: deny`。读取请求 Body 时，两个函数只要超出键预算，
+> 即使配置了 `ignore`，网关也会返回 HTTP 500。
+
 **签名**：
 
 - `json_get(json_str, "$.path")` → `Str | Int | Bool | Nil`
@@ -1516,23 +1523,20 @@ req.set_header("X-Request-Time", date_str)
 
 **限制**：
 - 路径最多 1024 个 UTF-8 字节、32 段
-- 完整 JSON 文档会被校验，但 Body 输入只保留选中值，不构建完整 DOM
+- 两个读取函数都会单次扫描整份文档，不构建完整 DOM。键名在 JSON 转义解码后比较。
+  未选中的分支也会检查嵌套深度和数值范围。例如，未选中的值为 `1e400` 也会使整份文档无效。
+  所有尚未解析完的对象共享 1 MiB 键预算，每个键按 64 字节加上解码后的 UTF-8 字节数计费。
+  对象解析结束后释放对应额度。输入为字符串时，超出预算会触发 JSON 限制错误，由 `errorPolicy` 处理。
+  键预算不包含解码单个字符串所需的临时内存，未选中路径中的字符串也可能占用这部分内存。
 - JSON 数字若可表示为 `i64` 则返回 `Int`，否则返回 `Str`；数组/对象节点返回其 JSON 字符串表示
 - 选中的字符串或序列化数组/对象必须符合 `maxStringLen`
 - 路径缺失、结构不匹配或 JSON 非法时返回 `nil`；请求 body 存储失败固定 fail-close
 
 **示例**：
 ```
-let payload = req.header("X-Jwt-Claims")
-if payload != nil {
-  let user_id = json_get(payload, "$.sub")
-  let role = json_get(payload, "$.role")
-  if user_id != nil {
-    req.set_header("X-User-Id", to_str(user_id))
-  }
-  if role == "admin" {
-    req.set_header("X-Is-Admin", "true")
-  }
+let format = req.body.json_get("$.report.format")
+if format != "csv" && format != "pdf" {
+  return deny(400, "Expected a CSV or PDF report")
 }
 ```
 
@@ -1547,8 +1551,8 @@ if payload != nil {
 JSONPath。参数必须是非空 Map 字面量，输出名和路径都不能在运行时动态计算。
 
 结果按声明顺序包含全部输出名。路径缺失、遍历结构不匹配和 JSON `null` 都转换为
-`Nil`。允许不同输出名使用相同路径，运行时只捕获一次。JSON 对象出现重复 key
-时使用最后一次，与 `json_get` 一致。
+`Nil`。允许不同输出名使用相同路径，运行时只捕获一次。键预算及判重规则与
+`json_get` 相同。任一对象出现重复键，所有输出均为 `Nil`，包括此前已读到的值。
 
 **限制**：
 

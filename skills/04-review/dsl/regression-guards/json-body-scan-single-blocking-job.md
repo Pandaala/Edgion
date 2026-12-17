@@ -21,12 +21,36 @@ reusable budgeted scratch buffer, and both are fetched in 64 KiB chunks.
 Do not reintroduce a per-scan OS thread, a channel between storage and the
 parser, a per-chunk owned copy, a second permit for Body JSON scans, or an
 async-reader `block_on` bridge. JSON policy (path selection, capture limits,
-duplicate-key replacement, `Missing`/`TooLong`) stays in
+decoded-key uniqueness, `Missing`/`TooLong`/`KeyLimit`) stays in
 `plugins/http/dsl/lang/body_scanners.rs`; snapshot traversal stays in
 `request_body/storage.rs`.
 
-The owned-string `json_get(Str)` path (`JsonPathScanner::scan_owned`) is out of
-scope and still uses its own JSON permit plus the generic scan lane.
+The owned-string `json_get(Str)` path (`JsonPathScanner::scan_owned`) uses
+its own JSON permit plus the generic scan lane and shares the key policy.
+
+## Decoded key uniqueness
+
+For `gw-ext3-02`, repeated assignments, subtree resets and accumulator
+replacement previously let the last decoded member win. This differed from
+[strict JSON reconstruction](bounded-json-reconstruction.md) and could expose
+ambiguous values to routing or authorization scripts. Every map now uses
+`ObjectKeys` before reading a value. `ValidateOnly` visits unselected branches
+and overflow tails where `IgnoredAny` would bypass nested objects. Duplicate
+names, including escape aliases, invalidate all captures. The VM returns
+`nil` or a map of all `nil` values. Scripts still decide how to handle absence.
+Repeated selector paths under distinct names remain valid.
+
+Follow the [JSONPath memory contract](../../../01-architecture/02-gateway/dsl-engine-security-model.md)
+for the shared live key charge. `ObjectKeys` stores the first key separately
+and allocates a hash table only for additional keys. At the budget boundary,
+an already seen name still invalidates the document. A new key exceeding the
+budget raises `JsonLimitExceeded` for strings. For Body scans the VM maps
+`KeyLimit` to `BodyAccess` so `Ignore` cannot skip a script's rejection check
+and continue processing. Both Body readers return the fixed HTTP 500.
+Full traversal also applies serde JSON token and nesting checks to skipped
+values and may require scratch for an unselected string. Track the
+[streaming memory decision](../../../../tasks/todo/dsl-jsonpath-unselected-string-memory.md).
+Do not substitute the raw parser's whole-input cap or retain a full Body DOM.
 
 ## Rationale and evidence
 
@@ -71,6 +95,15 @@ JSON cap without reducing that capacity.
 
 ## Verification and re-evaluation
 
+For `gw-ext3-02`, `cargo test -p edgion-gateway --lib -- plugins::http::dsl`
+passed 543 tests in the initial run, including escaped aliases, skipped
+subtrees, overflow tails, live key accounting and one-pass memory/spill
+VM results. After tightening Body key-limit handling, the expanded run with
+filters `plugins::http::dsl request_body::` passed 666 tests. These include
+the final HTTP 500 under `Ignore` for both Body readers, full-budget duplicate
+precedence, and unselected number and nesting limits. These tests do not
+measure allocation or throughput.
+
 Verified on 2026-11-05 with `cargo test -p edgion-gateway --lib -- request_body::
 plugins::http::dsl` (all passed), including:
 `scan_read_streams_memory_disk_and_mixed_snapshots_off_the_caller`,
@@ -87,10 +120,13 @@ thread elimination is structural. No test injects a disk read failure into a
 pull scan; storage-failure precedence relies on the same retained-error path
 covered by the budget and cancellation tests.
 
-Re-evaluate if the scan-lane permit count changes, if another Body parser needs
+Re-evaluate on changes to serde, key accounting, subtree skipping or capture
+failure precedence. Re-evaluate if the scan-lane permit count changes, if another Body parser needs
 `io::Read`, or if Body JSON parsing moves off the blocking pool.
 
 ## Resolution references
+
+- `gw-ext3-02` (P3), corrected the last-wins behavior of both JSONPath readers.
 
 - `dsl-07-json-scan-transport-ownership` (P2 task; the untracked task file was
   removed on completion), fixed 2026-11-05.

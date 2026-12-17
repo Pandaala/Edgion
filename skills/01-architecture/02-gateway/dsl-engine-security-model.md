@@ -326,6 +326,17 @@ copies; serde may temporarily own one decoded or escaped token bounded by the
 physical Body cap. It never retains a complete Body DOM. Invalid JSON discards
 every observed value and returns all `Nil`.
 
+Both JSONPath readers reject duplicate decoded names within any object,
+including unselected subtrees and tails after capture overflow. Each open
+object owns its key set. A scan shares a 1 MiB live budget charged before
+retention at 64 bytes per key plus its decoded UTF-8 length. Object exit
+releases its charge. This bounds key count and payload independently of
+`max_string_len`, without promising exact heap usage or covering serde token
+scratch. Exhaustion on a Body is a scan resource failure (`BodyAccess`,
+fixed HTTP 500 even under `Ignore`). String input raises `JsonLimitExceeded`
+under the configured policy. Duplicate names follow the invalid-document
+path. Identical names in separate objects remain valid.
+
 Body mutations are request-stage only and are transactional: an invalid range,
 physical-cap breach, storage error, or 4,096-segment breach leaves the prior
 logical body intact. Those failures, scan-budget exhaustion, and body-storage

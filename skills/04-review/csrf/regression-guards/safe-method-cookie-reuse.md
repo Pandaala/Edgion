@@ -25,8 +25,8 @@ still require exact header and cookie equality first.
 
 Concurrent first visits without a token can still issue different cookies.
 Revisit reuse if session binding, refresh or key overlap is introduced.
-An externally planted valid token can persist until expiry. See the deferred
-[origin policy](../../../../tasks/todo/csrf-request-origin-policy.md).
+An externally planted valid token can persist until expiry. See the open
+[origin policy question in gw-plugin-07](../../../../tasks/improve-issues/gw-plugin-07-csrf-token-rotation-and-no-origin-check.md).
 
 `cargo test -p edgion-gateway --lib plugins::http::csrf` passed 21 tests,
 including valid, malformed and prior-key cookies on all three safe methods
