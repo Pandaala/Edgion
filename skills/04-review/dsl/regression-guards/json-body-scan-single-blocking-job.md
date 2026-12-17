@@ -48,8 +48,8 @@ budget raises `JsonLimitExceeded` for strings. For Body scans the VM maps
 `KeyLimit` to `BodyAccess` so `Ignore` cannot skip a script's rejection check
 and continue processing. Both Body readers return the fixed HTTP 500.
 Full traversal also applies serde JSON token and nesting checks to skipped
-values and may require scratch for an unselected string. Track the
-[streaming memory decision](../../../../tasks/todo/dsl-jsonpath-unselected-string-memory.md).
+values and may require scratch for an unselected string. The live key
+budget does not cover this scratch space.
 Do not substitute the raw parser's whole-input cap or retain a full Body DOM.
 
 ## Rationale and evidence
