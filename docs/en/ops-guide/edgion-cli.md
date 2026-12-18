@@ -334,8 +334,10 @@ produce a different result from this source comparison.
 
 Each line identifies the document by ordinal. Changed objects list only the
 affected categories (`labels`, `annotations`, other `metadata`, or `content`).
-This also detects changes in Secrets and opaque plugin configuration while
-keeping field names and values out of the report.
+The report omits field names and values. An existing Secret returned as a
+redacted view cannot be compared. The command exits with code 2 and suppresses
+the entire batch. Exclude those Secrets from diff inputs. A confirmed missing
+Secret still counts as an addition.
 
 ### apply - Apply Configuration
 
@@ -539,15 +541,19 @@ Displays resource lists in table format:
 
 ### json
 
-Outputs complete resource information in JSON format.
+Prints the API response in JSON. Controller Secret views mask values and omit
+labels and annotations. Use original manifests for writes. Both dry-run and
+apply reject a marked view or literal mask values.
 
 ### yaml
 
-Outputs complete resource information in YAML format.
+Prints the same view in YAML, including Secret redaction.
 
 ### wide
 
-Extended table display with additional fields.
+Lists include the resource version and labels. Hidden Secret labels appear as
+`[redacted]`, including in metadata-only lists. Compare versions for the same
+UID to check for updates. A metadata change can also change the version.
 
 ## Troubleshooting
 

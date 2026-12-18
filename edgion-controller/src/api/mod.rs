@@ -17,6 +17,7 @@ mod namespaced_handlers;
 mod public_paths;
 mod region_route_handlers;
 mod resource_locks;
+mod secret_view;
 mod types;
 mod validate_handlers;
 mod wipe_handlers;

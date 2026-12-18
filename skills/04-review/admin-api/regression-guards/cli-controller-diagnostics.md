@@ -30,7 +30,9 @@ mapping and its [command-line tests](../../../../edgion-cli/tests/diagnostics.rs
 the routes, response envelope or truncation contract change.
 
 For the common-05 source comparison (`cli-config-diff`), the center resource GET
-returns the persisted document directly. Validate its identity and compare the
+normally returns the persisted document. For a [redacted Secret](controller-secret-views.md),
+validate identity and fail the whole batch with exit 2 before comparing. A
+confirmed missing Secret still counts as added. For full documents validate identity and compare the
 structured content before rendering only document ordinals and fixed categories.
 Rendering arbitrary paths can expose credentials in keys and annotations. A
 failed read or parse must suppress the batch and exit 2, distinct from a completed

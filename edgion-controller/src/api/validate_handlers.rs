@@ -127,7 +127,10 @@ pub async fn validate_kind(
         ResourceKind::EdgionPlugins => parse_and_serialize::<EdgionPlugins>(&content)?,
         ResourceKind::EdgionConfigData => parse_and_serialize::<EdgionConfigData>(&content)?,
         ResourceKind::LinkSys => parse_and_serialize::<LinkSys>(&content)?,
-        ResourceKind::Secret => parse_and_serialize::<Secret>(&content)?,
+        ResourceKind::Secret => {
+            super::secret_view::validate_write(&super::common::parse_resource(&content)?)?;
+            parse_and_serialize::<Secret>(&content)?
+        }
         ResourceKind::ConfigMap => parse_and_serialize::<ConfigMap>(&content)?,
         ResourceKind::Gateway => parse_and_serialize::<Gateway>(&content)?,
         ResourceKind::ReferenceGrant => parse_and_serialize::<ReferenceGrant>(&content)?,

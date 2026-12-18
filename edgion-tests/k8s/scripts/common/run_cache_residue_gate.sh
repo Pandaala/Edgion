@@ -195,8 +195,9 @@ echo "Verified Kubernetes-owned root CA ConfigMaps: ${root_ca_configmap_count}" 
 
 # The live Controller intentionally owns and recreates these two conf-sync CA
 # Secrets after wipe-all. Admit only the two reserved identities with their
-# exact ownership, type, and key shapes. The Rust validator repeats this
-# profile check on every post-wipe poll before subtracting them from residue.
+# exact ownership, type, and key shapes. On each read the test-mode Controller
+# checks ownership and nonempty values before masking. The Rust validator
+# requires that evidence and rechecks identity, type and keys on every poll.
 if ! CONF_SYNC_SECRET_KEYS="$(
   kubectl get secrets --namespace "$CONTROLLER_NAMESPACE" --output json \
     | jq -r '

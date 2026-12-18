@@ -22,8 +22,9 @@ lint silently" are **not accepted** — verify the `matches!` arm still includes
 `watch` is a valid `Verb` (`authz/mod.rs`) and the fed-client watch path
 (`fed_client/mod.rs`) goes through the same `authorize()` gate the HTTP admin API
 uses. A `watch`-allowed policy is therefore enforced for real — it streams the
-same credential data a `get`/`list` would expose — so the lint must flag it with
-equal weight. The pre-fix set (`get | list | list-keys`) was a false negative.
+credential data when Secret sync is enabled. [Controller HTTP views](../../admin-api/regression-guards/controller-secret-views.md)
+now mask Secret values while retaining sensitive metadata. Keep warnings for both
+surfaces. The pre-fix set (`get | list | list-keys`) missed watch.
 
 **2. The advisory is warn-only; enforcement was always fail-closed**
 

@@ -283,7 +283,9 @@ EdgionStreamPlugins、具有类型化配置的 EdgionConfigData 和 LinkSys。�
 注解和其他用户字段均参与比较。Kubernetes 准入或实际应用清单后的结果可能与源对象比较结果不同。
 
 每行用序号标识文档。有差异时只列出涉及的类别（`labels`、`annotations`、其他
-`metadata` 或 `content`）。Secret 和插件配置中的变化也可检测，输出不会包含其键名或值。
+`metadata` 或 `content`）。输出不包含字段名或值。若 Controller 返回已有 Secret 的脱敏视图，
+命令无法比较完整内容，会以退出码 2 结束并取消整批输出。请将这类 Secret 从比较清单中分离。
+已确认不存在的 Secret 仍会报告为新增。
 
 ### apply - 应用配置
 
@@ -475,15 +477,17 @@ edgion-cli -t client --server http://gateway.example.com:12001 get service
 
 ### json
 
-以 JSON 格式输出完整资源信息。
+以 JSON 格式输出 API 结果。Controller 返回的 Secret 会隐藏数据值并省略标签和注解。
+写入时请使用原始清单。预检和实际写入都会拒绝带脱敏标记或含占位值的 Secret。
 
 ### yaml
 
-以 YAML 格式输出完整资源信息。
+以 YAML 格式输出相同的视图，Secret 同样经过脱敏。
 
 ### wide
 
-扩展表格显示，包含更多字段。
+列表显示资源版本和标签。隐藏的 Secret 标签显示为 `[redacted]`，仅查询元数据时也一样。
+可对比同一 UID 的版本号确认对象是否更新，单独修改元数据也会导致版本变化。
 
 ## 故障排查
 

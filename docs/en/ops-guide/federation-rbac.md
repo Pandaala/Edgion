@@ -153,8 +153,7 @@ Use when: **trusted internal deployments only, where the Center operator and the
 Controller operator are the same team and you accept the risks listed below.**
 
 > **WARNING — read the [Security notes](#security-notes) before enabling this.**
-> `kinds: ["*"]` with read verbs exposes `Secret` and `EdgionTls` private-key
-> material. `verbs: ["*"]` lets Center mutate any resource.
+> Wildcard reads can expose sensitive resources. Wildcard verbs include writes.
 > `"*":"*"` is equivalent to granting Center full control of the Controller.
 
 ```yaml
@@ -209,10 +208,21 @@ center:
 
 ### Wildcard read exposes credential material
 
-There is **no server-side Secret backstop** on the federation path. When
-`kinds: ["*"]` is combined with `get`, `list`, or `watch`, Center can read the
-contents of `Secret` and `EdgionTls` resources — including private keys and
-certificates — via the blind proxy.
+Controller HTTP Secret reads use the same diagnostic view for local tokens and
+federated requests across Kubernetes, filesystem and etcd. Compare the same
+object's UID and `metadata.resourceVersion` on successive reads. A version
+change can reflect metadata alone. It does not establish that credentials
+changed or that the Gateway loaded them.
+
+GET and list retain the Secret type and key names, replace each `data` and
+`stringData` value with `[redacted]`, and set `redacted: true`. Secret responses
+omit labels and annotations, including in metadata-only key lists. Create and
+update reject marked views or literal mask values with HTTP 400. Use the
+original manifest for writes. Existing write permissions still apply.
+
+Limit read grants as well. Other resource kinds may contain sensitive data.
+Federation watch uses a separate stream and can carry credentials if Secret
+sync is enabled and watch access is granted.
 
 The built-in default avoids this by excluding the `Secret` kind. Any explicit
 `rbac` block is the operator's full responsibility.
@@ -338,9 +348,7 @@ effectively equivalent to the allow-all admin token. Grant the minimum set of
 verbs the consumer actually needs.
 
 **2. Wildcard read exposes credential material.**
-There is no server-side `Secret` backstop on the cli-token path. Using
-`kinds: ["*"]` with `get`, `list`, `list-keys`, or `watch` lets the token read
-`Secret` and `EdgionTls` private-key material via the blind proxy. Always enumerate
+Secret HTTP reads still reveal names and versions. Always enumerate
 concrete kinds for any read grant. See the [wildcard-read security note](#wildcard-read-exposes-credential-material) above.
 
 **3. Verb and kind strings are canonical-cased.**

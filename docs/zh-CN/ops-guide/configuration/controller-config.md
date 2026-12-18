@@ -403,7 +403,7 @@ cli_tokens:
     rbac:
       allow:
         # 枚举具体 kind；切勿对读取动词使用 kinds: ["*"]
-        # （通配符读取会暴露 Secret 和 EdgionTls 的私钥材料）
+        # （通配符读取可能暴露敏感元数据和 watch 数据流）
         - verbs: [get, list, watch]
           kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service, EdgionGatewayConfig]
   - name: "deploy-bot"

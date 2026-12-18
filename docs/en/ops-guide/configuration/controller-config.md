@@ -571,7 +571,7 @@ cli_tokens:
     rbac:
       allow:
         # Enumerate concrete kinds; never use kinds: ["*"] with read verbs
-        # (a wildcard read exposes Secret and EdgionTls private-key material).
+        # (wildcard reads may expose sensitive metadata and watch streams).
         - verbs: [get, list, watch]
           kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service, EdgionGatewayConfig]
   - name: "deploy-bot"

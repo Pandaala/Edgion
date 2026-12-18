@@ -152,6 +152,10 @@ async fn compare(client: &EdgionClient, mut local: Value) -> Result<String> {
             },
         "invalid source identity"
     );
+    ensure!(
+        kind != ResourceKind::Secret || remote.get("redacted") != Some(&Value::Bool(true)),
+        "Controller returned a redacted Secret. Exclude it from source comparison."
+    );
     summary(local, remote)
 }
 

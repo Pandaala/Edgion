@@ -1,6 +1,66 @@
 use super::*;
 
 #[tokio::test]
+async fn secret_dry_run_and_writes_reject_the_same_diagnostic_views() {
+    use crate::api::namespaced_handlers::{create_namespaced, update_namespaced};
+    use axum::http::HeaderMap;
+    use serde_json::json;
+
+    let (state, _tmp) = make_state().await;
+    for yaml in [false, true] {
+        for extra in [
+            json!({"redacted":true}),
+            json!({"stringData":{"key":"[redacted]"}}),
+            json!({"data":{"key":"[redacted]"}}),
+        ] {
+            let mut doc = json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":"sample","namespace":"default"}});
+            doc.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let body = Bytes::from(if yaml {
+                yaml_serde::to_string(&doc).unwrap()
+            } else {
+                doc.to_string()
+            });
+            let rejected = Some(StatusCode::BAD_REQUEST);
+            assert_eq!(
+                validate_kind(State(state.clone()), Path("Secret".into()), body.clone())
+                    .await
+                    .err(),
+                rejected
+            );
+            assert_eq!(
+                create_namespaced(
+                    State(state.clone()),
+                    Path(("Secret".into(), "default".into())),
+                    body.clone()
+                )
+                .await
+                .err(),
+                rejected
+            );
+            assert_eq!(
+                update_namespaced(
+                    State(state.clone()),
+                    Path(("Secret".into(), "default".into(), "sample".into())),
+                    HeaderMap::new(),
+                    body
+                )
+                .await
+                .err(),
+                rejected
+            );
+        }
+    }
+    let plain = Bytes::from_static(br#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"sample","namespace":"default"},"stringData":{"key":"example"}}"#);
+    let result = validate_kind(State(state.clone()), Path("Secret".into()), plain.clone())
+        .await
+        .unwrap();
+    assert!(result.0.data.unwrap().ok);
+    create_namespaced(State(state), Path(("Secret".into(), "default".into())), plain)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn etcd_policy_validation_is_read_only_and_uses_shared_rules() {
     let (state, tmp) = make_state().await;
     for (policy, expected) in [

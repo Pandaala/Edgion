@@ -60,7 +60,8 @@ fn namespace_admission_changes_only_omitted_or_null_namespace() {
                 if let Some(value) = supplied {
                     input["metadata"]["namespace"] = value;
                 }
-                let admitted = admit_namespace(encode(&input, yaml), ns).unwrap();
+                let admitted =
+                    admit_namespace(edgion_resources::ResourceKind::HTTPRoute, encode(&input, yaml), ns).unwrap();
                 input["metadata"]["namespace"] = json!(ns);
                 let actual: Value = parse_resource(&admitted).unwrap();
                 assert_eq!(actual, input);
@@ -90,7 +91,11 @@ fn namespace_admission_rejects_invalid_metadata_and_explicit_namespaces() {
                 }
             }
             assert_eq!(
-                admit_namespace(encode(&input, yaml), "tenant-a"),
+                admit_namespace(
+                    edgion_resources::ResourceKind::ConfigMap,
+                    encode(&input, yaml),
+                    "tenant-a"
+                ),
                 Err(StatusCode::BAD_REQUEST)
             );
         }

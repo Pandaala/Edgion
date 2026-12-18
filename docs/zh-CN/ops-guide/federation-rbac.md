@@ -121,7 +121,7 @@ center:
 适用场景：**仅限受信任的内部部署，Center 运维和 Controller 运维是同一团队，且您已接受以下风险。**
 
 > **警告——启用前请阅读[安全说明](#安全说明)。**
-> `kinds: ["*"]` 与读取 verb 结合时会暴露 `Secret` 和 `EdgionTls` 的私钥材料。`verbs: ["*"]` 允许 Center 修改任何资源。`"*":"*"` 等价于授予 Center 对 Controller 的完全控制权。
+> 通配符读取可能暴露敏感资源。`verbs: ["*"]` 包含写权限。`"*":"*"` 等价于授予 Center 对 Controller 的完全控制权。
 
 ```yaml
 center:
@@ -174,7 +174,11 @@ center:
 
 ### 通配符读取会暴露凭据材料
 
-联邦路径上**没有服务端 Secret 兜底**。当 `kinds: ["*"]` 与 `get`、`list` 或 `watch` 结合时，Center 可以通过盲代理读取 `Secret` 和 `EdgionTls` 资源的内容——包括私钥和证书。
+在 Kubernetes、文件系统和 etcd 模式下，本地令牌和联邦请求通过 Controller HTTP 接口读取 Secret 时都会得到脱敏视图。排查更新时，对比两次查询的 UID 和 `metadata.resourceVersion`。同一对象的版本变化也可能仅由元数据更新引起，不能据此断定凭据内容已变化或 Gateway 已加载新值。
+
+单条和列表查询保留 Secret 类型和键名，将 `data` 和 `stringData` 中的每个值替换为 `[redacted]`，并标记 `redacted: true`。Secret 响应省略标签和注解，元数据列表也遵循此规则。创建和更新时，带此标记或包含上述占位值的 Secret 会返回 HTTP 400。请使用原始清单写入。现有写权限保持不变。
+
+仍应限制读取授权。其他资源可能包含敏感信息。联邦 watch 使用独立的数据流，启用 Secret 同步并授权 watch 后可能传输凭据。
 
 内置默认值通过排除 `Secret` kind 来避免这一问题。任何显式 `rbac` 块均由运维人员全权负责。
 
@@ -273,7 +277,7 @@ edgion-cli get httproute -n production
 `rbac` 授予 `verbs: ["*"]` 覆盖完整 admin router（包括 `failover`、`acme-trigger`、`conf-sync-rotate`、`server-info` 和 `diagnostics`）的 Token 实际上等同于 allow-all 管理员 Token。授予消费方实际需要的最小 verb 集。
 
 **2. 通配符读取会暴露凭据材料。**
-CLI Token 路径上没有服务端 `Secret` 兜底。对读取 verb 使用 `kinds: ["*"]` 允许 Token 通过盲代理读取 `Secret` 和 `EdgionTls` 的私钥材料。对所有读取授权始终枚举具体 kind。见上方[通配符读取会暴露凭据材料](#通配符读取会暴露凭据材料)。
+Secret 的 HTTP 读取仍会显示名称和版本。对所有读取授权始终枚举具体 kind。见上方[通配符读取会暴露凭据材料](#通配符读取会暴露凭据材料)。
 
 **3. Verb 和 Kind 字符串使用规范大小写。**
 Verb 字符串不区分大小写匹配（`get`、`GET`、`Get` 均有效）。Kind 字符串与规范 PascalCase Kind 名称**区分大小写**匹配。大小写错误的 kind（如 `edgionconfigdata`）永远静默不匹配任何请求。始终使用规范 PascalCase：`EdgionConfigData`、`HTTPRoute`、`Service` 等。

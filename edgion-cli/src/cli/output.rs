@@ -151,7 +151,7 @@ pub fn print_resource_list(data: &Value, format: OutputFormat) -> Result<()> {
                     namespace: extract_namespace(item).unwrap_or_default(),
                     kind: extract_kind(item).unwrap_or_else(|| "unknown".to_string()),
                     age: format_age(extract_creation_timestamp(item), now),
-                    labels: format_labels(&extract_labels(item)),
+                    labels: display_labels(item),
                     resource_version: extract_resource_version(item),
                 })
                 .collect();
@@ -250,7 +250,7 @@ pub fn print_resource_list_page_streaming(data: &Value, format: OutputFormat, su
                     namespace: extract_namespace(item).unwrap_or_default(),
                     kind: extract_kind(item).unwrap_or_else(|| "unknown".to_string()),
                     age: format_age(extract_creation_timestamp(item), now),
-                    labels: format_labels(&extract_labels(item)),
+                    labels: display_labels(item),
                     resource_version: extract_resource_version(item),
                 })
                 .collect();
@@ -335,6 +335,18 @@ fn extract_creation_timestamp(resource: &Value) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(ts_str)
         .ok()
         .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn display_labels(resource: &Value) -> String {
+    // Secret key lists omit labels without carrying the full view marker.
+    let kind = resource.get("kind").and_then(Value::as_str);
+    let marked = resource.get("redacted") == Some(&Value::Bool(true));
+    if (marked && kind.is_none_or(|k| k == "Secret"))
+        || (kind == Some("Secret") && resource.pointer("/metadata/labels").is_none())
+    {
+        return "[redacted]".into();
+    }
+    format_labels(&extract_labels(resource))
 }
 
 /// Extract `metadata.labels` as a BTreeMap (empty if absent or non-object).

@@ -70,9 +70,7 @@ pub fn lint_rbac_policy(rbac: &FedRbacConfig, context: &str, identity: &str) {
             }
         }
         // Dangerous-grant WARNs — emitted during configuration loading.
-        // `watch` is included alongside the point-read verbs: it streams the same
-        // credential data and goes through the identical `authorize()` gate, so a
-        // `watch Secret` / `watch *` grant is just as dangerous as a `get`/`list`.
+        // HTTP reads disclose resource identity. Federation watch is a separate stream.
         let has_read_verb = rule
             .verbs
             .iter()
@@ -82,7 +80,7 @@ pub fn lint_rbac_policy(rbac: &FedRbacConfig, context: &str, identity: &str) {
                 component = "rbac_lint",
                 context = context,
                 identity = identity,
-                "rbac rule grants read/watch access to Secret; this exposes credential data \
+                "rbac rule grants read/watch access to Secret; reads expose metadata and watch may expose credentials \
                  — review the policy"
             );
         }

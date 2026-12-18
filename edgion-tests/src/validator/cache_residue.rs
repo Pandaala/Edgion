@@ -682,10 +682,8 @@ fn parse_namespaced_keys(values: &[String], option: &str) -> Result<BTreeSet<Str
 
 fn is_verified_conf_sync_secret(item: &Value, key: &str) -> bool {
     if resource_key(item).as_deref() != Some(key)
-        || item
-            .pointer("/metadata/labels/edgion.io~1managed-by")
-            .and_then(Value::as_str)
-            != Some("conf-sync-ca")
+        || item.get("redacted").and_then(Value::as_bool) != Some(true)
+        || item.get("confSyncManagedNonempty").and_then(Value::as_bool) != Some(true)
         || item.get("type").and_then(Value::as_str) != Some("Opaque")
     {
         return false;
@@ -703,10 +701,7 @@ fn is_verified_conf_sync_secret(item: &Value, key: &str) -> bool {
         return false;
     };
     let actual = data.keys().map(String::as_str).collect::<BTreeSet<_>>();
-    actual == expected
-        && data
-            .values()
-            .all(|value| value.as_str().is_some_and(|value| !value.is_empty()))
+    actual == expected && data.values().all(|value| value == "[redacted]")
 }
 
 fn is_verified_root_ca_configmap(item: &Value, key: &str) -> bool {
@@ -1398,20 +1393,18 @@ mod e2e_tests {
                     {
                         "metadata": {
                             "namespace": "edgion-system",
-                            "name": "edgion-conf-sync-ca",
-                            "labels": { "edgion.io/managed-by": "conf-sync-ca" }
+                            "name": "edgion-conf-sync-ca"
                         },
-                        "type": "Opaque",
-                        "data": { "ca.crt": "Y2E=", "ca.key": "a2V5" }
+                        "redacted": true, "confSyncManagedNonempty": true, "type": "Opaque",
+                        "data": { "ca.crt": "[redacted]", "ca.key": "[redacted]" }
                     },
                     {
                         "metadata": {
                             "namespace": "edgion-system",
-                            "name": "edgion-conf-sync-certs",
-                            "labels": { "edgion.io/managed-by": "conf-sync-ca" }
+                            "name": "edgion-conf-sync-certs"
                         },
-                        "type": "Opaque",
-                        "data": { "ca.crt": "Y2E=", "client.crt": "Y3J0", "client.key": "a2V5" }
+                        "redacted": true, "confSyncManagedNonempty": true, "type": "Opaque",
+                        "data": { "ca.crt": "[redacted]", "client.crt": "[redacted]", "client.key": "[redacted]" }
                     },
                     { "metadata": { "namespace": "test", "name": "leaked" }, "type": "Opaque", "data": {} }
                 ]
@@ -1484,20 +1477,18 @@ mod e2e_tests {
                     {
                         "metadata": {
                             "namespace": "edgion-system",
-                            "name": "edgion-conf-sync-ca",
-                            "labels": { "edgion.io/managed-by": "conf-sync-ca" }
+                            "name": "edgion-conf-sync-ca"
                         },
-                        "type": "Opaque",
-                        "data": { "ca.crt": "Y2E=", "ca.key": "a2V5" }
+                        "redacted": true, "confSyncManagedNonempty": true, "type": "Opaque",
+                        "data": { "ca.crt": "[redacted]", "ca.key": "[redacted]" }
                     },
                     {
                         "metadata": {
                             "namespace": "edgion-system",
-                            "name": "edgion-conf-sync-certs",
-                            "labels": { "edgion.io/managed-by": "conf-sync-ca" }
+                            "name": "edgion-conf-sync-certs"
                         },
-                        "type": "Opaque",
-                        "data": { "ca.crt": "Y2E=", "client.crt": "Y3J0", "client.key": "a2V5" }
+                        "redacted": true, "confSyncManagedNonempty": true, "type": "Opaque",
+                        "data": { "ca.crt": "[redacted]", "client.crt": "[redacted]", "client.key": "[redacted]" }
                     }
                 ]
             })))
@@ -1797,61 +1788,31 @@ mod walk_tests {
     fn conf_sync_secret_profile_requires_exact_ownership_type_and_keys() {
         let key = "edgion-system/edgion-conf-sync-ca";
         let valid = json!({
-            "metadata": {
-                "namespace": "edgion-system",
-                "name": "edgion-conf-sync-ca",
-                "labels": { "edgion.io/managed-by": "conf-sync-ca" }
-            },
-            "type": "Opaque",
-            "data": { "ca.crt": "Y2E=", "ca.key": "a2V5" }
+            "metadata":{"namespace":"edgion-system","name":"edgion-conf-sync-ca"},
+            "redacted":true, "confSyncManagedNonempty":true, "type":"Opaque",
+            "data":{"ca.crt":"[redacted]","ca.key":"[redacted]"}
         });
         assert!(is_verified_conf_sync_secret(&valid, key));
-
-        for invalid in [
-            json!({
-                "metadata": { "namespace": "edgion-system", "name": "edgion-conf-sync-ca" },
-                "type": "Opaque",
-                "data": { "ca.crt": "Y2E=", "ca.key": "a2V5" }
-            }),
-            json!({
-                "metadata": {
-                    "namespace": "edgion-system",
-                    "name": "edgion-conf-sync-ca",
-                    "labels": { "edgion.io/managed-by": "conf-sync-ca" }
-                },
-                "type": "kubernetes.io/tls",
-                "data": { "ca.crt": "Y2E=", "ca.key": "a2V5" }
-            }),
-            json!({
-                "metadata": {
-                    "namespace": "edgion-system",
-                    "name": "edgion-conf-sync-ca",
-                    "labels": { "edgion.io/managed-by": "conf-sync-ca" }
-                },
-                "type": "Opaque",
-                "data": { "ca.crt": "Y2E=", "ca.key": "a2V5", "extra": "bGVhaw==" }
-            }),
-            json!({
-                "metadata": {
-                    "namespace": "edgion-system",
-                    "name": "edgion-conf-sync-ca",
-                    "labels": { "edgion.io/managed-by": "conf-sync-ca" }
-                },
-                "type": "Opaque",
-                "data": { "ca.crt": "Y2E=" }
-            }),
-            json!({
-                "metadata": {
-                    "namespace": "edgion-system",
-                    "name": "edgion-conf-sync-ca",
-                    "labels": { "edgion.io/managed-by": "conf-sync-ca" }
-                },
-                "type": "Opaque",
-                "data": { "ca.crt": "" , "ca.key": "a2V5" }
-            }),
+        assert!(!is_verified_conf_sync_secret(&valid, "other/edgion-conf-sync-ca"));
+        for (field, replacement) in [
+            ("confSyncManagedNonempty", json!(false)),
+            ("confSyncManagedNonempty", json!("true")),
+            ("redacted", json!(false)),
+            ("type", json!("kubernetes.io/tls")),
+            ("data", json!({"ca.crt":"[redacted]"})),
+            (
+                "data",
+                json!({"ca.crt":"[redacted]","ca.key":"[redacted]","extra":"[redacted]"}),
+            ),
+            ("data", json!({"ca.crt":"","ca.key":"[redacted]"})),
         ] {
+            let mut invalid = valid.clone();
+            invalid[field] = replacement;
             assert!(!is_verified_conf_sync_secret(&invalid, key));
         }
+        let mut missing = valid;
+        missing.as_object_mut().unwrap().remove("confSyncManagedNonempty");
+        assert!(!is_verified_conf_sync_secret(&missing, key));
     }
 
     #[test]
@@ -2980,12 +2941,13 @@ mod staged_cleanup_tests {
                         json!([{"kind":"Service","name":service,"uid":owner_uid,"controller":true}]);
                 }
                 ("Secret", "edgion-conf-sync-ca" | "edgion-conf-sync-certs") => {
-                    object["metadata"]["labels"] = json!({"edgion.io/managed-by":"conf-sync-ca"});
+                    object["redacted"] = json!(true);
+                    object["confSyncManagedNonempty"] = json!(true);
                     object["type"] = json!("Opaque");
                     object["data"] = if name == "edgion-conf-sync-ca" {
-                        json!({"ca.crt":"test","ca.key":"test"})
+                        json!({"ca.crt":"[redacted]","ca.key":"[redacted]"})
                     } else {
-                        json!({"ca.crt":"test","client.crt":"test","client.key":"test"})
+                        json!({"ca.crt":"[redacted]","client.crt":"[redacted]","client.key":"[redacted]"})
                     };
                 }
                 ("ConfigMap", _) => {

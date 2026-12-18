@@ -316,6 +316,54 @@ async fn tokenless_controller_states_report_the_required_action_without_reading_
 }
 
 #[tokio::test]
+async fn redacted_secret_is_incomparable_and_suppresses_the_entire_batch() {
+    for data in [None, Some(json!({"private-key":"[redacted]"}))] {
+        let server = MockServer::start().await;
+        source(
+            &server,
+            "/api/v1/namespaced/Secret/default/absent",
+            ResponseTemplate::new(404).insert_header("x-edgion-source-not-found", "true"),
+        )
+        .await;
+        let mut view = json!({"apiVersion":"v1","kind":"Secret","redacted":true,
+            "metadata":{"name":"sample","namespace":"default","resourceVersion":"42"}});
+        if let Some(data) = data {
+            view["data"] = data;
+        }
+        source(&server, SECRET_PATH, ResponseTemplate::new(200).set_body_json(view)).await;
+        let output = run(
+            &server.uri(),
+            &[&SECRET.replace("sample", "absent"), SECRET],
+            &["--token", "diff-token"],
+        )
+        .await;
+        let diagnostic = assert_failure(output);
+        assert!(
+            diagnostic.contains("document 2") && diagnostic.contains("redacted Secret"),
+            "{diagnostic}"
+        );
+        assert_reads(&server, 2).await;
+    }
+}
+
+#[tokio::test]
+async fn confirmed_missing_secret_is_still_an_addition() {
+    let server = MockServer::start().await;
+    source(
+        &server,
+        SECRET_PATH,
+        ResponseTemplate::new(404).insert_header("x-edgion-source-not-found", "true"),
+    )
+    .await;
+    assert_report(
+        run(&server.uri(), &[SECRET], &["--token", "diff-token"]).await,
+        1,
+        "document 1: added\n",
+    );
+    assert_reads(&server, 1).await;
+}
+
+#[tokio::test]
 async fn comparison_failures_suppress_partial_results_and_keep_diagnostics_distinct() {
     let mut messages = Vec::new();
     for response in [

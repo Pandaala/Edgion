@@ -24,6 +24,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Controller Secret diagnostic views](regression-guards/controller-secret-views.md)
+
 - [Controller diagnostics in the CLI](regression-guards/cli-controller-diagnostics.md)
 
 - [Gateway Admin Bearer Authentication Boundary](regression-guards/gateway-admin-bearer-boundary.md)

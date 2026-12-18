@@ -227,6 +227,22 @@ Successful `POST` creates respond with **`201 Created`** and a `Location` header
 
 Cluster-scoped resources (such as GatewayClass) have no namespace dimension. The handler validates internally via `is_kind_cluster_scoped()` whether the kind is actually cluster-scoped, and returns `400` if it does not match.
 
+### Secret diagnostic views
+
+HTTP source and cache Secret responses preserve identity, resourceVersion,
+type and key names. `api/secret_view.rs` masks data and stringData and sets
+`redacted: true`. Labels and annotations are omitted even from key lists.
+Create, update and validate use `secret_view::validate_write` before typed
+Secret parsing and return HTTP 400 for marked views or literal mask values.
+Use original manifests for writes. Metadata-only keys are indexes and carry
+no view marker.
+
+Only in Controller test mode, the two reserved conf_sync Secret names can
+receive `confSyncManagedNonempty: true`. The Controller discards any input
+marker and recomputes this from the managed-by label and nonempty source data
+before masking. The cleanup validator requires this evidence plus an exact
+identity, Opaque type and masked key set at baseline and on subsequent polls.
+
 ### Metadata-only Keys (list-keys-api card 01)
 
 Parallel read-only endpoints returning `ResourceKey` (`apiVersion` / `kind` /

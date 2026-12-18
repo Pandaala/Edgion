@@ -62,6 +62,25 @@ fn age_negative_duration_is_unknown() {
 }
 
 #[test]
+fn wide_secret_rows_distinguish_hidden_labels_from_empty_maps() {
+    use serde_json::json;
+    for row in [
+        json!({"kind":"Secret","redacted":true,"metadata":{"resourceVersion":"42"}}),
+        json!({"kind":"Secret","metadata":{"resourceVersion":"42"}}),
+        json!({"redacted":true,"metadata":{"resourceVersion":"42"}}),
+    ] {
+        assert_eq!(display_labels(&row), "[redacted]");
+        assert_eq!(extract_resource_version(&row), "42");
+    }
+    assert_eq!(
+        display_labels(&json!({"kind":"Secret","metadata":{"labels":{"team":"example"}}})),
+        "team=example"
+    );
+    assert_eq!(display_labels(&json!({"kind":"ConfigMap","metadata":{}})), "<none>");
+    assert_eq!(display_labels(&json!({"kind":"ConfigMap","redacted":true})), "<none>");
+}
+
+#[test]
 fn labels_empty_returns_none_marker() {
     let labels: BTreeMap<String, String> = BTreeMap::new();
     assert_eq!(format_labels(&labels), "<none>");

@@ -103,8 +103,15 @@ pub async fn get_namespaced(
 
 /// Establish the URL namespace before any backend persists the admitted body.
 /// Stored FS/etcd content must already match its key; ingest never backfills it.
-fn admit_namespace(content: String, namespace: &str) -> Result<String, StatusCode> {
+fn admit_namespace(
+    kind: edgion_resources::ResourceKind,
+    content: String,
+    namespace: &str,
+) -> Result<String, StatusCode> {
     let mut document: serde_json::Value = parse_resource(&content)?;
+    if kind == edgion_resources::ResourceKind::Secret {
+        super::secret_view::validate_write(&document)?;
+    }
     let metadata = document
         .get_mut("metadata")
         .and_then(serde_json::Value::as_object_mut)
@@ -159,7 +166,7 @@ pub async fn create_namespaced(
         StatusCode::BAD_REQUEST
     })?;
 
-    let content = admit_namespace(content, &ns)?;
+    let content = admit_namespace(kind, content, &ns)?;
 
     let name = metadata.name.ok_or_else(|| {
         tracing::warn!("Resource name is missing in metadata");
@@ -471,7 +478,7 @@ pub async fn update_namespaced(
             return Err(StatusCode::BAD_REQUEST);
         }
     }
-    let content = admit_namespace(content, &ns)?;
+    let content = admit_namespace(kind, content, &ns)?;
 
     // Parse, validate, and persist using update_one (fails if not exists)
     // In K8s mode: skip validation (K8s API Server validates) and don't update version

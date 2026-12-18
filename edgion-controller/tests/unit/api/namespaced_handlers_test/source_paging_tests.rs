@@ -1,6 +1,136 @@
 use super::*;
 
 #[tokio::test]
+async fn secret_views_keep_versions_across_http_list_pages() {
+    let (state, _dir) = super::update_identity_tests::make_fs_state().await;
+    for (name, version) in [("first", "41"), ("second", "42")] {
+        let source = serde_json::json!({"apiVersion":"v1","kind":"Secret",
+            "metadata":{"namespace":"apps","name":name,"resourceVersion":version},
+            "data":{"key":"YWJj"}});
+        state
+            .conf_center()
+            .set_one("Secret", Some("apps"), name, source.to_string())
+            .await
+            .unwrap();
+    }
+    let mut cursor = None;
+    let mut seen = std::collections::BTreeSet::new();
+    for page in 0..2 {
+        let result = list_namespaced(
+            State(state.clone()),
+            Path(("Secret".into(), "apps".into())),
+            Query(PaginationQuery {
+                limit: Some(1),
+                continue_token: cursor,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        let items = result.data.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["data"]["key"], "[redacted]");
+        assert_eq!(items[0]["redacted"], true);
+        seen.insert(items[0]["metadata"]["resourceVersion"].as_str().unwrap().to_owned());
+        cursor = result.continue_token;
+        assert_eq!(cursor.is_some(), page == 0);
+    }
+    assert_eq!(
+        seen,
+        std::collections::BTreeSet::from(["41".to_owned(), "42".to_owned()])
+    );
+}
+
+#[tokio::test]
+async fn secret_views_preserve_versions_without_exposing_or_overwriting_values() {
+    use edgion_resources::ResourceKind;
+    use serde_json::{json, Value};
+    let (state, _dir) = super::update_identity_tests::make_fs_state().await;
+    let center = state.conf_center();
+    let path = || Path(("Secret".into(), "apps".into(), "sample".into()));
+    let kind = ResourceKind::Secret;
+    for version in ["41", "42"] {
+        let source = json!({
+            "apiVersion":"v1", "kind":"Secret", "type":"Opaque",
+            "metadata":{"namespace":"apps","name":"sample","resourceVersion":version,"uid":"fixed",
+                "annotations":{"kubectl.kubernetes.io/last-applied-configuration":"private","custom":"private"},
+                "labels":{"custom":"private"}},
+            "data":{"token":"YWJj"}, "stringData":{"other":"private"}, "extra":"private"
+        });
+        center
+            .set_one("Secret", Some("apps"), "sample", source.to_string())
+            .await
+            .unwrap();
+        let read = || center.get_source_one("Secret", Some("apps"), "sample");
+        let before = read().await.unwrap();
+        let view = get_namespaced(State(state.clone()), path()).await.unwrap().0;
+        assert_eq!(
+            view,
+            json!({
+                "apiVersion":"v1","kind":"Secret","type":"Opaque","redacted":true,
+                "metadata":{"namespace":"apps","name":"sample","resourceVersion":version,"uid":"fixed"},
+                "data":{"token":"[redacted]"},"stringData":{"other":"[redacted]"}
+            })
+        );
+        for items in [
+            state.center_list_resources(kind, None).await.unwrap().0,
+            state
+                .center_list_resources_namespaced(kind, "apps", None)
+                .await
+                .unwrap()
+                .0,
+        ] {
+            assert_eq!(items.as_slice(), std::slice::from_ref(&view));
+        }
+        for keys in [
+            state.center_list_keys(kind, None).await.unwrap().0,
+            state.center_list_keys_namespaced(kind, "apps", None).await.unwrap().0,
+        ] {
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].metadata.resource_version.as_deref(), Some(version));
+            assert!(keys[0].metadata.annotations.is_empty());
+            assert!(keys[0].metadata.labels.is_empty());
+        }
+        for body in [
+            view,
+            json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":"sample"},"stringData":{"other":"[redacted]"}}),
+            json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":"sample"},"redacted":true}),
+        ] {
+            let bytes = Bytes::from(body.to_string());
+            assert_eq!(
+                update_namespaced(State(state.clone()), path(), HeaderMap::new(), bytes.clone())
+                    .await
+                    .err(),
+                Some(StatusCode::BAD_REQUEST)
+            );
+            assert_eq!(
+                create_namespaced(State(state.clone()), Path(("Secret".into(), "apps".into())), bytes)
+                    .await
+                    .err(),
+                Some(StatusCode::BAD_REQUEST)
+            );
+        }
+        assert_eq!(read().await.unwrap(), before);
+        let raw: Value = yaml_serde::from_str(&before).unwrap();
+        assert_eq!(raw["data"]["token"], "YWJj");
+    }
+}
+
+#[test]
+fn secret_views_drop_malformed_payloads_and_leave_other_kinds_alone() {
+    use crate::api::secret_view;
+    use edgion_resources::ResourceKind;
+    use serde_json::json;
+    let value =
+        json!({"metadata":{"name":"sample"},"data":"private","stringData":["private"],"type":{"extra":"private"}});
+    assert_eq!(secret_view::project(ResourceKind::ConfigMap, value.clone()), value);
+    assert_eq!(
+        secret_view::project(ResourceKind::Secret, value),
+        json!({"metadata":{"name":"sample"},"redacted":true})
+    );
+}
+
+#[tokio::test]
 async fn wasm_artifact_source_readers_and_edit_preserve_only_the_reference() {
     use crate::authz::{Authorizer, CenterPolicy};
     use crate::config::{FedAllowRule, FedRbacConfig};

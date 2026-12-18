@@ -1,3 +1,4 @@
+use super::secret_view;
 use crate::api::common::map_writer_error;
 use crate::conf_mgr::{CenterLifeCycle, ConfCenter, ConfMgr, ConfWriterError, ControllerRuntime, SchemaValidator};
 use crate::conf_sync::conf_server::ConfigSyncServer;
@@ -84,7 +85,11 @@ impl AdminState {
         let values: Vec<serde_json::Value> = result
             .items
             .into_iter()
-            .map(|entry| crate::conf_mgr::conf_center::source_query::document(&entry).map_err(map_writer_error))
+            .map(|entry| {
+                crate::conf_mgr::conf_center::source_query::document(&entry)
+                    .map(|value| secret_view::project(kind, value))
+                    .map_err(map_writer_error)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok((values, continue_token))
@@ -108,7 +113,11 @@ impl AdminState {
         let values: Vec<serde_json::Value> = result
             .items
             .into_iter()
-            .map(|entry| crate::conf_mgr::conf_center::source_query::document(&entry).map_err(map_writer_error))
+            .map(|entry| {
+                crate::conf_mgr::conf_center::source_query::document(&entry)
+                    .map(|value| secret_view::project(kind, value))
+                    .map_err(map_writer_error)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok((values, continue_token))
@@ -129,7 +138,7 @@ impl AdminState {
 
         let result = source_read(api.list_keys_by_kind(kind_str, opts)).await?;
 
-        Ok((result.items, result.continue_token))
+        Ok((secret_view::project_keys(kind, result.items), result.continue_token))
     }
 
     /// List metadata-only keys by kind+namespace from storage (via ConfCenter).
@@ -144,7 +153,7 @@ impl AdminState {
 
         let result = source_read(api.list_keys_by_kind_ns(kind_str, namespace, opts)).await?;
 
-        Ok((result.items, result.continue_token))
+        Ok((secret_view::project_keys(kind, result.items), result.continue_token))
     }
 
     /// Get a specific resource by namespace and name from storage (via ConfCenter)
@@ -185,7 +194,7 @@ impl AdminState {
                 name: name.into(),
                 content,
             })
-            .map(Some)
+            .map(|value| Some(secret_view::project(kind, value)))
         })
         .await
     }
@@ -228,6 +237,12 @@ impl AdminState {
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
+        if kind == ResourceKind::Secret {
+            return Ok(values
+                .into_iter()
+                .map(|value| secret_view::project(kind, value))
+                .collect());
+        }
         Ok(values)
     }
 
