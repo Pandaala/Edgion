@@ -8,11 +8,16 @@ READINESS_FUNCTION_FILE="${TEMP_DIR}/readiness-functions.sh"
 DECISION_FUNCTION_FILE="${TEMP_DIR}/decision-function.sh"
 FAKE_BIN="${TEMP_DIR}/bin"
 KUBECTL_LOG="${TEMP_DIR}/kubectl.log"
+CONF_ROOT="${TEMP_DIR}/conf"
+completed=false
 
 cleanup() {
   rm -rf -- "${TEMP_DIR}"
+  # Some Bash versions report success after a nounset error inside a function.
+  [[ "${completed}" == true ]] || exit 1
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 fail() {
   echo "ERROR: $*" >&2
@@ -35,6 +40,20 @@ grep -Fq 'should_run_prepare()' "${DECISION_FUNCTION_FILE}" \
   || fail "could not extract prepare decision function"
 
 mkdir -p "${FAKE_BIN}" "${TEMP_DIR}/deploy/gateway" "${TEMP_DIR}/deploy/test/test-server"
+mkdir -p "${CONF_ROOT}/EdgionPlugins/LdapAuthTls"
+cat > "${CONF_ROOT}/EdgionPlugins/LdapAuthTls/14_Service_edgion-test_openldap-mtls.yaml" <<'EOF'
+apiVersion: v1
+kind: Service
+metadata:
+  name: edgion-test-openldap-mtls
+  namespace: edgion-test
+spec:
+  ports:
+    - name: ldaps-mtls
+      port: 33637
+      targetPort: 636
+      protocol: TCP
+EOF
 cat > "${TEMP_DIR}/deploy/gateway/service.yaml" <<'EOF'
 apiVersion: v1
 kind: Service
@@ -67,6 +86,13 @@ if [[ -n "${FAKE_KUBECTL_FAILURE_MATCH:-}" && "$*" == *"${FAKE_KUBECTL_FAILURE_M
   exit 1
 fi
 case "$*" in
+  "-n edgion-test get service edgion-test-openldap-mtls -o json")
+    if [[ "${FAKE_MISSING_LDAP_PORT:-false}" == "true" ]]; then
+      printf '{"spec":{"ports":[]}}\n'
+    else
+      printf '{"spec":{"ports":[{"name":"ldaps-mtls","port":33637,"targetPort":636,"protocol":"TCP"}]}}\n'
+    fi
+    ;;
   *"get service edgion-gateway -o json"*)
     if [[ "${FAKE_MISSING_PORTS:-false}" == "true" ]]; then
       printf '{"spec":{"ports":[]}}\n'
@@ -88,7 +114,7 @@ EOF
 cat > "${TEMP_DIR}/test-client-peer-identity.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "${1:-}" == "assert" ]]
+[[ "${1:-}" == "assert-prepared" ]]
 EOF
 chmod +x \
   "${FAKE_BIN}/kubectl" \
@@ -108,7 +134,7 @@ source "${READINESS_FUNCTION_FILE}"
 : > "${KUBECTL_LOG}"
 PATH="${FAKE_BIN}:${PATH}" verify_prepared_runtime_readiness \
   || fail "complete prepared runtime was rejected"
-[[ "$(grep -c '^rollout status ' "${KUBECTL_LOG}")" -eq 9 ]] \
+[[ "$(grep -c '^rollout status ' "${KUBECTL_LOG}")" -eq 10 ]] \
   || fail "prepared runtime did not check every deployment rollout"
 [[ "$(grep -c '^endpoint:' "${KUBECTL_LOG}")" -eq 3 ]] \
   || fail "prepared runtime did not check every required EndpointSlice inventory"
@@ -125,6 +151,12 @@ if PATH="${FAKE_BIN}:${PATH}" FAKE_MISSING_PORTS=true \
   verify_prepared_runtime_readiness >/dev/null 2>&1; then
   fail "missing Gateway Service port was accepted"
 fi
+if PATH="${FAKE_BIN}:${PATH}" FAKE_MISSING_LDAP_PORT=true \
+  verify_prepared_runtime_readiness >/dev/null 2>"${TEMP_DIR}/missing-port.log"; then
+  fail "missing OpenLDAP mTLS Service port was accepted"
+fi
+grep -Fxq $'ldaps-mtls\t33637\t636\tTCP' "${TEMP_DIR}/missing-port.log" \
+  || fail "readiness did not report the missing OpenLDAP mTLS port"
 
 # shellcheck source=/dev/null
 source "${DECISION_FUNCTION_FILE}"
@@ -171,3 +203,4 @@ namespace_apply_line="$(grep -nF 'kubectl apply --server-side --force-conflicts 
   || fail "in-place prepare does not invalidate the old success marker before cluster mutation"
 
 echo "OK: prepare state readiness and automatic recovery are strict"
+completed=true

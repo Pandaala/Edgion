@@ -26,7 +26,7 @@ before the deadline can succeed when the waiter resumes late.
 The `edgion_request_body_storage_io_inflight` gauge follows the pending or
 running operation. Completed output can outlive the gauge entry. Explicit
 scans, including their disk chunk reads, remain outside this per-operation
-deadline. See the [scan deadline decision still needed](../../../../tasks/todo/request-body-scan-deadline.md).
+deadline. The scan deadline decision remains open (`request-body-scan-deadline`).
 
 ## Cancellation and ownership
 
