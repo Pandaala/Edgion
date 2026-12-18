@@ -608,15 +608,36 @@ fn stream_geo_bind_rechecks_layer_and_clears_disabled_and_invalid_siblings() {
     let binding = prepared.bind_stream_plugins(&owner).unwrap();
     check_geo_entry(binding.geo_entry(0).unwrap(), true);
     check_geo_entry(binding.geo_entry(1).unwrap(), true);
+
+    // RemoteIp changes the snapshot but remains valid for TCPRoute admission.
+    let entries = owner.spec.plugins.as_mut().unwrap();
+    let EdgionStreamPlugin::GeoIpLocation(config) = &mut entries[1].plugin else {
+        panic!("expected GeoIpLocation")
+    };
+    config.allow_rule_groups[0].rules[1].source = GeoRuleSource::RemoteIp;
+    assert!(matches!(
+        prepared.visit_geo_stream_plugins(&owner, |_| panic!("stale callback")),
+        Err(ReferenceError::StaleBinding)
+    ));
+    let remote = PreparedIpListReferences::from_stream_plugins(&owner);
+    remote
+        .visit_stream_plugins_mut(&mut owner, bind_supported_geo_rule)
+        .unwrap();
+    let binding = remote.bind_stream_plugins(&owner).unwrap();
+    check_geo_entry(binding.geo_entry(0).unwrap(), true);
+    check_geo_entry(binding.geo_entry(1).unwrap(), true);
+
+    // An empty country list invalidates both sibling CIDR bindings.
     let entries = owner.spec.plugins.as_mut().unwrap();
     entries[0].enable = false;
     let EdgionStreamPlugin::GeoIpLocation(config) = &mut entries[1].plugin else {
         panic!("expected GeoIpLocation")
     };
-    config.allow_rule_groups[0].rules[1].source = GeoRuleSource::RemoteIp;
-    assert!(prepared
-        .visit_geo_stream_plugins(&owner, |_| panic!("stale callback"))
-        .is_err());
+    config.allow_rule_groups[0].rules[1].values.clear();
+    assert!(matches!(
+        remote.visit_geo_stream_plugins(&owner, |_| panic!("stale callback")),
+        Err(ReferenceError::StaleBinding)
+    ));
     let current = PreparedIpListReferences::from_stream_plugins(&owner);
     current
         .visit_stream_plugins_mut(&mut owner, bind_supported_geo_rule)

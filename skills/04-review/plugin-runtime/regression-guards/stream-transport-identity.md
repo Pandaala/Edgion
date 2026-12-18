@@ -24,6 +24,24 @@ profiles, per-source Redis limits and Geo rules. Physical identity stays intact.
 Disabled and bypassed entries do not request it. Earlier invalid or policy
 denial gates retain precedence.
 
+## Shared GeoIP reference binding
+
+`stream-geo-ip-binding-test` corrected a test that treated RemoteIp as invalid
+for every stream attachment. In `ip_list_fields.rs`, changing a country rule's
+source changes `GeoShape` and invalidates the old snapshot. On rebuild,
+`check_fields(true)` still accepts the rule. Both sibling CIDR rules retain
+access to their IpLists. Disabling the entry or clearing the country's required
+values instead clears all its CIDR read scopes. Revisit this distinction if
+shared validation gains attachment context or the snapshot identity changes.
+
+The focused test
+`stream_geo_bind_rechecks_layer_and_clears_disabled_and_invalid_siblings`
+failed before the test correction and passed afterward, as did all 2,341
+resources library tests. Gateway unit tests for remote CIDR selection,
+missing identity with failOpen and denial before quota consumption passed.
+Listener and UDP call sites were inspected. No live traffic was exercised
+for this correction.
+
 ## Alternatives and limits
 
 Never re-read a live trust policy to interpret a completed handshake. An

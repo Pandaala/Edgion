@@ -34,8 +34,9 @@ Wasm response hooks remain attached through `requestPlugins`.
   lookup and the trusted RealIp assertion for ConditionRefsDynamic.
 - [ ] Restore the local runner's macOS loopback aliases 127.0.0.2 through
   127.0.0.7 before rerunning the unfiltered integration suite.
-- [ ] Resolve the [Stream GeoIP baseline failure](../todo/stream-geo-ip-binding-test.md)
-  and the remaining [Elasticsearch client initialization failures](link-sys-elasticsearch-test-crypto-provider.md).
+- [ ] Resolve the remaining [Elasticsearch client initialization failures](link-sys-elasticsearch-test-crypto-provider.md).
+  The [Stream GeoIP binding test](../../skills/04-review/plugin-runtime/regression-guards/stream-transport-identity.md#shared-geoip-reference-binding)
+  now passes with the resources library suite.
   The nine previously failing [GeoIP updater tests](../../skills/04-review/testing/regression-guards/outbound-test-client-provider-isolation.md)
   passed after isolating test client construction.
   Rerun the affected tests and repository checks on the merged branch before
