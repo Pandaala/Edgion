@@ -152,7 +152,8 @@ The conversion reservation and canonical BodyStorage retain their own owners.
 Initial memory and cached initial-disk materializations may remain shared with
 storage; an independently materialized mutation snapshot can be released earlier.
 This shortens local ownership, not the lifetime of every source allocation or a
-measured RSS bound. The conservative exchange reservation is unchanged.
+measured RSS bound. The request peak remains 32 MiB. Successful encoding now
+releases the temporary portion before publication as described in the ledger below.
 
 ### Current query binding ownership
 
@@ -199,16 +200,17 @@ introduce an independent form parser or relax UTF-8 validity merely to avoid a c
 The first completed streaming message acquires its 1 MiB capacity after successful
 ProtoJSON conversion and RawWindow Replace; subsequent messages in that callback
 share it. Empty feeds, fragmented unary input and incomplete streaming messages
-return an empty Vec without constructing the callback writer. Unary retention and
-status-before-publication remain independent. Error paths drop callback scratch;
+return empty Bytes without constructing the callback writer. Completed batches
+transfer Vec capacity to the output owner before releasing the workspace.
+Unary retention and status-before-publication remain independent. Error paths drop callback scratch;
 no writer is retained between callbacks and no response cache is added.
 
 The former eager constructor requested unused 1 MiB scratch on every zero-output
 feed. This change removes that request at the framing owner, without changing the
 Resources writer or claiming measured allocator latency, RSS or throughput gains.
 Per-message JSON, aggregate callback output, 256-record callback work and actual
-outstanding Vec-capacity credits remain independent bounds; the reviewed exchange
-and process reservations below are unchanged.
+outstanding Vec-capacity credits remain independent bounds. ARCH-033 preserved
+the reservation policy at the time. The ledger below reflects the later staged policy.
 
 The mirrored `response_test.rs` constructor observer uses a thread-local counter
 only in test builds. `callback_writer_follows_completed_stream_output` distinguishes
@@ -218,8 +220,8 @@ callbacks. `callback_writer_preserves_completed_record_work_bound` checks 256/25
 records. `callback_writer_preserves_aggregate_and_message_json_caps` checks valid
 individual messages whose coalesced JSON exceeds the callback cap, using escaped
 string output while keeping raw coalesced wire below 512 KiB, and independent
-per-message overflow. Returned empty Vec capacity alone is insufficient evidence
-because the canonical writer compacts on return. On 2026-10-12 the distinguishing
+per-message overflow. The historical empty Vec capacity alone did not establish
+lazy allocation because the writer compacted on return. On 2026-10-12 the distinguishing
 regression failed with eager acquisition through the same constructor seam (10
 constructions versus zero), then passed with lazy acquisition. All 25 focused
 Gateway transcoder tests passed, including the 11 retained response identities
@@ -230,14 +232,25 @@ seam, streaming output owner, cap or callback work bound.
 
 ## Memory and time ledger
 
-Use one process-wide 64 MiB conversion budget, shared across plugin instances and
-hot-reload generations. Initially reserve 32 MiB per admitted exchange before any
-body materialization/reflection allocations. This admits two concurrent conversions;
-configuration does not silently increase this limit. Release on every failure,
-success and cancellation; reservation ownership follows output Bytes through
-Bytes::from_owner until the last writer/reference drops. Compiled generations are
-cold-path bounded by descriptor/compiler counts and are separate from exchange
-admission. Freeze method descriptors by shared Arc rather than copying per request.
+For `gw-plugin2-01`, two idle RPCs previously held both 32 MiB peak reservations
+of a fixed 64 MiB pool and forced unrelated requests to return 503. Use the
+[plugin memory budget](../../plugin-runtime/regression-guards/plugin-working-memory.md)
+across instances and generations. After canonical capture, reserve 32 MiB before
+materialization/reflection. Drop temporary owners after encoding and shrink
+before publication to 6 MiB for retained state. This covers 2 MiB of window
+storage (or a unary wire message), 1 MiB replay, 1 MiB outstanding output and
+2 MiB for metadata, driver state and slack. BodyStorage separately meters stored
+payloads. Output credits charge Vec capacity. The retained reservation follows
+output Bytes through Bytes::from_owner until the last writer/reference drops.
+Release on failure, success and cancellation. Compiled descriptors retain their
+separate cold bounds and shared Arc ownership.
+
+Add 26 MiB of temporary workspace for unary decoding or opt-in status rendering
+and for a streaming callback starting at its first complete message. The batch
+processes messages serially, keeping one callback writer. Return workspace before
+I/O. With the retained charge, the 32 MiB peak below remains unchanged. The
+protected workspace allows progress under pressure without a fresh post-dispatch
+503. Expiry still fails closed and an already committed stream cannot change status.
 
 The 32 MiB reservation uses the following conservative peak ledger (the request
 and response peaks are alternatives, not concurrent full trees):

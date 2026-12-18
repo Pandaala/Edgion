@@ -60,10 +60,15 @@ against both leaf rejection and retained composite/fixed-weight charging tests.
 
 The pinned Apollo0.8.7/Rowan0.16.1 parser allocation ledger uses lexical preflight,
 4096 native tokens,256-byte nontrivia tokens,64 native recursion, bounded JSON and
-model cardinalities,32768 evaluation work steps and4 process-wide nonwaiting
-permits shared by the router and limiter. Frontend selection and cost evaluation
+model cardinalities and 32768 evaluation work steps. For `gw-plugin2-01`,
+the [shared plugin budget](../../plugin-runtime/regression-guards/plugin-working-memory.md)
+replaces four fixed permits that also covered asynchronous materialization.
+Read the bounded body first, preserving storage errors. Charge 96 MiB without
+waiting before parsing GET or POST and release before Redis or upstream I/O.
+RestToGraphql uses the same charge during construction and envelope validation.
+Frontend selection and cost evaluation
 carry one work counter without resetting it; parsed variables and CST metadata
-are borrowed from one owner. The conservative96MiB per evaluation excludes shared BodyStorage,
+are borrowed from one owner. The conservative 96 MiB per evaluation excludes shared BodyStorage,
 compiled schema generations and allocator-wide RSS. Parser upgrades, cloning
 variables/CST subtrees, retaining error diagnostics, collecting expanded fragments
 or moving permit release across Redis require renewed resource review.
@@ -120,8 +125,8 @@ This is historical evidence. The subsequent user-requested SDL and Astra
 reviews both returned IssuesFound for the subsequently corrected leaf configuration;
 both freshly passed 11 Resources GraphQL tests, but neither independently
 proved the complete parser allocation ledger or measured peak heap.
-The four-request concurrent case isolates Redis atomic charging within the
-independent four-permit parsing admission; parser exhaustion is covered by the
+The historical four-request concurrent case isolated Redis atomic charging within the
+then-current four-permit parsing admission. Parser exhaustion is covered by the
 separate unit test. Final review evidence, exact commands and integration report
 locations were recorded in the original task artifacts noted above.
 Full cargo test --all was not run.

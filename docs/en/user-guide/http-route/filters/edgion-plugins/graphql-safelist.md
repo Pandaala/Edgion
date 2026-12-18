@@ -42,7 +42,7 @@ operations require an anonymous registered document.
 Configure 1..128 entries, at most 64KiB per source and 512KiB of source overall;
 selectors are at most 256 bytes. Duplicate canonical document/selected-operation
 pairs and invalid documents reject configuration. The existing 64KiB wire
-envelope, parser/token/recursion/work limits and four shared evaluation permits
+envelope, parser/token/recursion/work limits and shared evaluation memory budget
 also apply. Fingerprinting carries the parsing Work ledger. Unknown documents or
 unregistered selections return 403; invalid requests retain their existing
 400/405/413/415 statuses. See [JSON errors](graphql-errors.md).

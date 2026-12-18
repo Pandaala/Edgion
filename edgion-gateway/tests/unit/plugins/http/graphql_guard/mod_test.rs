@@ -47,10 +47,7 @@ async fn shared_transport_enforces_guard_without_redis_or_request_mutation() {
         } else {
             assert!(matches!(result, PluginRunningResult::ErrResponse { status: 400, .. }));
         }
-        assert_eq!(
-            graphql_request::EVALUATIONS.available_permits(),
-            graphql_request::MAX_EVALUATIONS
-        );
+        assert_eq!(graphql_request::evaluation_bytes(), 0);
     }
 }
 #[tokio::test]
@@ -135,10 +132,7 @@ async fn measurement_logs_complete_scalars_and_optional_cost_without_reflecting_
             assert!(!serialized.contains(forbidden));
         }
         assert!(log.ulog.is_none());
-        assert_eq!(
-            graphql_request::EVALUATIONS.available_permits(),
-            graphql_request::MAX_EVALUATIONS
-        );
+        assert_eq!(graphql_request::evaluation_bytes(), 0);
     }
 }
 

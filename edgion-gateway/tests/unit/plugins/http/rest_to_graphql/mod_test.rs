@@ -58,7 +58,7 @@ async fn unused_body_media_encoding_caps_and_physical_get_are_enforced() {
             PluginRunningResult::ErrResponse { status, .. } if status == expected)
         );
     }
-    assert_eq!(graphql_request::EVALUATIONS.available_permits(), 4);
+    assert_eq!(graphql_request::evaluation_bytes(), 0);
 }
 fn session(method: Method, query: Option<&str>) -> MockPluginSession {
     let mut session = MockPluginSession::new();
@@ -84,15 +84,12 @@ fn session(method: Method, query: Option<&str>) -> MockPluginSession {
 async fn admission_and_missing_entry_identity_fail_closed_without_publication() {
     let _lock = graphql_request::EVALUATION_TEST_LOCK.lock().await;
     let filter = adapter(json!({"query":"{ping}"}));
-    let permits = graphql_request::EVALUATIONS.try_acquire_many(4).unwrap();
     let mut busy = session(Method::GET, None);
+    let mut log = PluginLog::new("RestToGraphql");
     assert!(matches!(
-        filter
-            .run_request(&mut busy, &mut PluginLog::new("RestToGraphql"))
-            .await,
+        graphql_request::with_busy_budget(filter.run_request(&mut busy, &mut log)).await,
         PluginRunningResult::ErrResponse { status: 503, .. }
     ));
-    drop(permits);
     let mut missing = MockPluginSession::new();
     let mut ctx = EdgionHttpContext::default();
     ctx.request_info.in_request_body_stage = true;
@@ -105,7 +102,7 @@ async fn admission_and_missing_entry_identity_fail_closed_without_publication() 
             .await,
         PluginRunningResult::ErrResponse { status: 500, .. }
     ));
-    assert_eq!(graphql_request::EVALUATIONS.available_permits(), 4);
+    assert_eq!(graphql_request::evaluation_bytes(), 0);
 }
 
 #[tokio::test]
@@ -126,7 +123,10 @@ async fn native_json_body_publishes_approved_value_only_and_releases_admission()
     let input = Bytes::from_static(br#"{"payload":{"id":42},"query":"untrusted"}"#);
     let len = input.len() as u64;
     session.expect_request_body_available_len().returning(move |_| Ok(len));
-    session.expect_read_request_body().return_once(move |_| Ok(input));
+    session.expect_read_request_body().return_once(move |_| {
+        assert_eq!(graphql_request::evaluation_bytes(), 0);
+        Ok(input)
+    });
     let mut headers = HeaderMap::new();
     headers.insert("content-type", HeaderValue::from_static("application/json"));
     session.expect_request_header_map().return_const(headers);
@@ -137,7 +137,7 @@ async fn native_json_body_publishes_approved_value_only_and_releases_admission()
             envelope["query"],
             "mutation($input:CreateInput!){create(input:$input){id}}"
         );
-        assert_eq!(graphql_request::EVALUATIONS.available_permits(), 4);
+        assert_eq!(graphql_request::evaluation_bytes(), 0);
         Ok(())
     });
     session.expect_set_upstream_method().returning(|_| Ok(()));
@@ -204,7 +204,7 @@ async fn bodyless_get_maps_canonical_keys_and_publishes_exact_post_before_guard(
         .unwrap()
         .inspect(ParsedGraphqlRequest::parse_post(&output, 65536).unwrap())
         .unwrap();
-    assert_eq!(graphql_request::EVALUATIONS.available_permits(), 4);
+    assert_eq!(graphql_request::evaluation_bytes(), 0);
 }
 
 #[tokio::test]
@@ -279,7 +279,7 @@ async fn duplicate_query_missing_variables_and_publication_failure_never_continu
             .await,
         PluginRunningResult::ErrResponse { status: 500, .. }
     ));
-    assert_eq!(graphql_request::EVALUATIONS.available_permits(), 4);
+    assert_eq!(graphql_request::evaluation_bytes(), 0);
 }
 
 #[test]

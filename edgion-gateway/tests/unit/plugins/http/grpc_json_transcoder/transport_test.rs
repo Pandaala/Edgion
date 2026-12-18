@@ -1,10 +1,10 @@
 use super::super::budget::Reservation;
 use super::*;
+use crate::plugins::resource_budget::{self, Kind, GRPC_PEAK};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use edgion_resources::grpc_transcoding::GrpcJsonTranscoderConfig;
 use pingora_core::upstreams::peer::{HttpPeer, Peer};
 use std::time::Duration;
-use tokio::sync::Semaphore;
 
 pub(crate) fn context() -> EdgionHttpContext {
     context_with_timeout("30s")
@@ -20,7 +20,7 @@ fn context_with_timeout(timeout: &str) -> EdgionHttpContext {
     let mut plan = GrpcTranscodingPlan::new(
         compiled,
         binding,
-        Reservation::acquire_from(&Arc::new(Semaphore::new(1))).unwrap(),
+        Reservation::retain(resource_budget::process().try_reserve(Kind::Grpc, GRPC_PEAK).unwrap()),
         11,
     );
     plan.generation = ctx.request_body.generation();

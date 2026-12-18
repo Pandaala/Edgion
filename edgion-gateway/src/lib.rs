@@ -92,6 +92,7 @@ pub mod ai;
 pub mod api;
 pub mod backends;
 pub mod cache;
+mod capacity;
 pub mod cli;
 pub mod conf_sync;
 pub mod config;

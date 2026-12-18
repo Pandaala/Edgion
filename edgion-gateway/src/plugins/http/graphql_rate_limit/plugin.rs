@@ -10,7 +10,7 @@ use edgion_resources::resources::edgion_plugins::{BodyRequirement, GraphqlRateLi
 
 use crate::plugins::http::common::graphql_request;
 #[cfg(test)]
-use crate::plugins::http::common::graphql_request::{EVALUATIONS, EVALUATION_TEST_LOCK, MAX_EVALUATIONS};
+use crate::plugins::http::common::graphql_request::EVALUATION_TEST_LOCK;
 use crate::plugins::http::rate_limit_redis::RateLimitRedis;
 use crate::plugins::runtime::{PluginLog, PluginSession, RequestFilter};
 

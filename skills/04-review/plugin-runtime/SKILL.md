@@ -31,6 +31,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Shared plugin working memory and protected response capacity](regression-guards/plugin-working-memory.md)
+
 - [Stream transport identity and TCPRoute source selection](regression-guards/stream-transport-identity.md)
 
 - [Response callback downstream cancellation](regression-guards/response-callback-downstream-cancellation.md)

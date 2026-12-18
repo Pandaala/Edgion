@@ -1,4 +1,5 @@
 use super::{budget::Reservation, GrpcTranscodingPlan};
+use crate::plugins::resource_budget::{self, Kind, GRPC_PEAK};
 use crate::plugins::runtime::body_gate::{body_read_failure_result, record_body_read_error_status};
 use crate::plugins::runtime::{PluginLog, PluginSession, RequestFilter};
 use crate::request_body::BodyReadError;
@@ -134,7 +135,7 @@ impl RequestFilter for GrpcJsonTranscoder {
             log.push("deny media type");
             return reject(session, 415).await;
         }
-        let Some(reservation) = Reservation::acquire() else {
+        let Some(peak) = resource_budget::process().try_reserve(Kind::Grpc, GRPC_PEAK) else {
             log.push_err("conversion budget exhausted");
             return reject(session, 503).await;
         };
@@ -168,6 +169,7 @@ impl RequestFilter for GrpcJsonTranscoder {
                 return reject(session, 400).await;
             }
         };
+        let reservation = Reservation::retain(peak);
         let len = frame.len();
         if let Err(error) = session.overwrite_request_body(Bytes::from(frame)).await {
             record_body_read_error_status(session, &error);
@@ -208,3 +210,7 @@ impl RequestFilter for GrpcJsonTranscoder {
         PluginRunningResult::Nothing
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/plugins/http/grpc_json_transcoder/plugin_test.rs"]
+mod tests;

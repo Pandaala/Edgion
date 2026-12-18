@@ -635,6 +635,7 @@ impl EdgionGatewayCli {
         config::init_lru_cache_global_config(&config.lru_cache)
             .map_err(|error| anyhow::anyhow!("Invalid lru_cache configuration: {error}"))?;
         crate::request_body::budget::initialize(&config.gateway.request_body_budget).map_err(anyhow::Error::msg)?;
+        crate::plugins::resource_budget::initialize(&config.gateway.resource_budget).map_err(anyhow::Error::msg)?;
 
         crate::response_cache::initialize(&config.response_cache).map_err(anyhow::Error::msg)?;
         config::init_tiny_ufo_ttl_cache_global_config(&config.tiny_ufo_ttl_cache)

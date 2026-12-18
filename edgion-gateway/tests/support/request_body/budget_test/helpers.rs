@@ -8,6 +8,6 @@ pub(crate) fn process_budget() -> Arc<StorageBudget> {
 
 impl StorageBudget {
     pub(crate) fn usage(&self) -> [u64; 4] {
-        [&self.memory, &self.disk, &self.captures, &self.files].map(|counter| counter.used.load(Ordering::Acquire))
+        [&self.memory, &self.disk, &self.captures, &self.files].map(|counter| counter.used())
     }
 }

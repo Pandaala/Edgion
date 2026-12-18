@@ -890,6 +890,14 @@ Admin store-stats exposes `wasm_admission.limits` and current `guest_bytes`,
 before startup does not publish defaults. Independent counter samples follow real
 owners, including retired live requests; they are not a transactional heap sample.
 
+## Plugin working memory
+
+`gateway.resource_budget` is a strict, restart-only subtree. The total
+`plugin_memory_limit` and optional `limits.grpc_json_transcoder` and
+`limits.graphql` apply across plugin instances and hot reloads. See
+[fields and sizing](../../../docs/en/ops-guide/configuration/gateway-config.md#plugin-working-memory)
+and [ownership](../../01-architecture/02-gateway/00-overview.md#plugin-working-memory).
+
 ## Process-wide request-body storage admission
 
 `gateway.request_body_budget` is a strict startup-only process configuration,

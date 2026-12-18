@@ -83,10 +83,8 @@ fn constructor_independently_rejects_leaf_multiplier_rules() {
     assert!(GraphqlRateLimit::create(&invalid, "unit", None).is_some());
 }
 
-// Keep permit exhaustion and its successful successor in one test so this
-// deliberately held process-wide budget cannot race another evaluation test.
 #[tokio::test]
-async fn bounded_admission_and_early_replies_do_not_materialize_rejected_input() {
+async fn transport_rejections_precede_reads_and_memory_admission_follows_reads() {
     let _evaluation_test_guard = EVALUATION_TEST_LOCK.lock().await;
     let filter = filter(None);
     let mut log = PluginLog::new("GraphqlRateLimit");
@@ -109,29 +107,35 @@ async fn bounded_admission_and_early_replies_do_not_materialize_rejected_input()
     get_body.expect_read_request_body().times(0);
     assert_eq!(status(filter.run_request(&mut get_body, &mut log).await), 400);
 
-    let all = EVALUATIONS.try_acquire_many(MAX_EVALUATIONS as u32).unwrap();
-    let mut busy = session("POST", 2, true, None);
-    busy.expect_read_request_body().times(0);
-    assert_eq!(status(filter.run_request(&mut busy, &mut log).await), 503);
-    drop(all);
-
-    let mut unavailable = session("POST", 2, true, None);
-    unavailable
-        .expect_read_request_body()
-        .return_once(|_| Err(BodyReadError::Unimplemented));
-    assert_eq!(status(filter.run_request(&mut unavailable, &mut log).await), 500);
-    assert_eq!(EVALUATIONS.available_permits(), MAX_EVALUATIONS);
+    graphql_request::with_busy_budget(async {
+        let mut busy = session("POST", 2, true, None);
+        busy.expect_read_request_body()
+            .times(1)
+            .return_once(|_| Ok(Bytes::from_static(b"{}")));
+        assert_eq!(status(filter.run_request(&mut busy, &mut log).await), 503);
+        assert!(busy.ctx().response_cache_graphql_proof.get().is_none());
+        let mut get = session("GET", 0, false, Some("query=%7Busers%7Bname%7D%7D"));
+        get.expect_read_request_body().times(0);
+        assert_eq!(status(filter.run_request(&mut get, &mut log).await), 503);
+        let mut unavailable = session("POST", 2, true, None);
+        unavailable
+            .expect_read_request_body()
+            .return_once(|_| Err(BodyReadError::Unimplemented));
+        assert_eq!(status(filter.run_request(&mut unavailable, &mut log).await), 500);
+    })
+    .await;
 
     let body = br#"{"query":"{ users { name } }"}"#;
     let mut valid = session("POST", body.len() as u64, true, None);
-    valid
-        .expect_read_request_body()
-        .return_once(move |_| Ok(Bytes::from_static(body)));
+    valid.expect_read_request_body().return_once(move |_| {
+        assert_eq!(graphql_request::evaluation_bytes(), 0);
+        Ok(Bytes::from_static(body))
+    });
     assert_eq!(
         filter.run_request(&mut valid, &mut log).await,
         PluginRunningResult::GoodNext
     );
-    assert_eq!(EVALUATIONS.available_permits(), MAX_EVALUATIONS);
+    assert_eq!(graphql_request::evaluation_bytes(), 0);
 
     // The borrowed query returned by the mock represents the current URI. This
     // test forbids the entry-frozen and copying APIs, as production borrows it.

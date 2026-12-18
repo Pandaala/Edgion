@@ -1,5 +1,6 @@
 use super::transport::Outcome;
 use super::{failure, GrpcTranscodingPlan};
+use crate::plugins::resource_budget::{self, Workspace};
 use crate::{
     ctx::ResponseStreamKind,
     plugins::runtime::traits::{ResponseStreamSession, StreamingResponseEvent, StreamingResponseProcessor},
@@ -133,6 +134,21 @@ fn terminal(format: GrpcJsonStreamFormat, code: Option<u8>) -> Vec<u8> {
     }
 }
 
+#[derive(Debug)]
+enum FeedError {
+    Invalid,
+    OutputLimit,
+}
+
+async fn response_workspace(plan: &GrpcTranscodingPlan) -> Option<Workspace<'static>> {
+    let Some(workspace) = resource_budget::process().response_workspace(plan.deadline).await else {
+        plan.record(Outcome::Expired);
+        return None;
+    };
+    // Waiting may have consumed the deadline or overlapped a late conflict.
+    plan.response_valid().then_some(workspace)
+}
+
 pub(crate) struct GrpcResponseProcessor {
     plan: Arc<GrpcTranscodingPlan>,
     prefix: [u8; 5],
@@ -162,13 +178,14 @@ impl GrpcResponseProcessor {
             finished: false,
         }
     }
-    fn feed(&mut self, chunk: Bytes) -> Result<Vec<u8>, ()> {
+    async fn feed(&mut self, chunk: Bytes) -> Result<Bytes, FeedError> {
+        let mut workspace = None;
         let mut output = None;
         let mut pos = 0;
         let mut records = 0usize;
         while pos < chunk.len() {
             if !self.plan.response_valid() {
-                return Err(());
+                return Err(FeedError::Invalid);
             }
             if self.prefix_len < 5 {
                 let n = (5 - self.prefix_len).min(chunk.len() - pos);
@@ -178,12 +195,13 @@ impl GrpcResponseProcessor {
                 if self.prefix_len != 5 {
                     break;
                 }
-                self.expected = u32::from_be_bytes(self.prefix[1..5].try_into().map_err(|_| ())?) as usize;
+                self.expected =
+                    u32::from_be_bytes(self.prefix[1..5].try_into().map_err(|_| FeedError::Invalid)?) as usize;
                 if self.prefix[0] != 0
                     || self.expected > self.plan.compiled.limits.response
                     || (!self.plan.streaming() && self.messages != 0)
                 {
-                    return Err(());
+                    return Err(FeedError::Invalid);
                 }
                 self.received = 0;
                 if !self.plan.streaming() {
@@ -195,7 +213,7 @@ impl GrpcResponseProcessor {
                 if n != 0 {
                     self.window
                         .retain(WindowRecord::binary(chunk.slice(pos..pos + n)))
-                        .map_err(|_| ())?;
+                        .map_err(|_| FeedError::Invalid)?;
                 }
             } else {
                 self.unary.extend_from_slice(&chunk[pos..pos + n]);
@@ -205,38 +223,50 @@ impl GrpcResponseProcessor {
             if self.received == self.expected {
                 records += 1;
                 if records > 256 {
-                    return Err(());
+                    return Err(FeedError::Invalid);
                 }
-                self.messages = self.messages.checked_add(1).ok_or(())?;
+                self.messages = self.messages.checked_add(1).ok_or(FeedError::Invalid)?;
                 if self.plan.streaming() {
+                    // Charge once at the first complete frame. The rest of this
+                    // callback runs synchronously through output-credit transfer.
+                    if workspace.is_none() {
+                        workspace = Some(response_workspace(&self.plan).await.ok_or(FeedError::Invalid)?);
+                    }
                     let json = {
-                        let payload = self.window.binary_bytes().map_err(|_| ())?;
+                        let payload = self.window.binary_bytes().map_err(|_| FeedError::Invalid)?;
                         self.plan
                             .binding
                             .decode(&payload, self.plan.compiled.limits, Some(self.plan.compiled.format))
-                            .map_err(|_| ())?
+                            .map_err(|_| FeedError::Invalid)?
                     };
                     let WindowOutput::Replace(json) = self
                         .window
                         .resolve(WindowDecision::Replace(Bytes::from(json)))
-                        .map_err(|_| ())?
+                        .map_err(|_| FeedError::Invalid)?
                     else {
-                        return Err(());
+                        return Err(FeedError::Invalid);
                     };
                     output
                         .get_or_insert_with(callback_writer)
                         .write_all(&json)
-                        .map_err(|_| ())?;
-                    self.window.start_next().map_err(|_| ())?;
+                        .map_err(|_| FeedError::Invalid)?;
+                    self.window.start_next().map_err(|_| FeedError::Invalid)?;
                 }
                 self.prefix_len = 0;
                 self.expected = 0;
                 self.received = 0;
             }
         }
-        Ok(output.map_or_else(Vec::new, CappedWriter::into_bytes))
+        match output {
+            Some(_) if !self.plan.response_valid() => Err(FeedError::Invalid),
+            Some(writer) => self
+                .plan
+                .output(writer.into_bytes())
+                .map_err(|_| FeedError::OutputLimit),
+            None => Ok(Bytes::new()),
+        }
     }
-    fn settle(&mut self, code: Option<u8>, metadata: Option<&HeaderMap>) -> pingora_core::Result<()> {
+    async fn settle(&mut self, code: Option<u8>, metadata: Option<&HeaderMap>) -> pingora_core::Result<()> {
         if self.finished {
             return Err(failure());
         }
@@ -248,6 +278,14 @@ impl GrpcResponseProcessor {
         if self.prefix_len != 0 {
             self.plan.record(Outcome::InvalidFraming);
         }
+        // Fixed error bodies and stream terminal records fit in retained memory.
+        let decode_message = code == Some(0) && self.messages == 1 && !self.plan.streaming();
+        let convert_status = matches!(code, Some(1..)) && self.messages == 0 && self.plan.converts_status();
+        let _workspace = if valid && (decode_message || convert_status) {
+            Some(response_workspace(&self.plan).await.ok_or_else(failure)?)
+        } else {
+            None
+        };
         if valid {
             self.plan.record(match code {
                 Some(0) => Outcome::Success,
@@ -274,7 +312,7 @@ impl GrpcResponseProcessor {
             return Err(failure());
         }
         let code = code.ok_or_else(failure)?;
-        let output = if code == 0 {
+        let output = if decode_message {
             self.plan
                 .binding
                 .decode(&self.unary, self.plan.compiled.limits, None)
@@ -282,7 +320,7 @@ impl GrpcResponseProcessor {
                     self.plan.record(Outcome::InvalidFraming);
                     failure()
                 })?
-        } else if self.messages == 0 && self.plan.converts_status() {
+        } else if convert_status {
             let message = metadata
                 .and_then(|h| h.get("grpc-message"))
                 .and_then(|v| v.to_str().ok())
@@ -401,7 +439,7 @@ impl StreamingResponseProcessor for GrpcResponseProcessor {
             None => None,
         };
         let header_metadata = self.header_metadata.take();
-        self.settle(code, trailers.or(header_metadata.as_deref()))
+        self.settle(code, trailers.or(header_metadata.as_deref())).await
     }
     async fn on_event(
         &mut self,
@@ -417,26 +455,23 @@ impl StreamingResponseProcessor for GrpcResponseProcessor {
         }
         let input = chunk.take();
         let output = if !self.plan.response_valid() {
-            Err(())
+            Err(FeedError::Invalid)
         } else {
             match input {
-                Some(input) => self.feed(input),
-                None => Ok(Vec::new()),
+                Some(input) => self.feed(input).await,
+                None => Ok(Bytes::new()),
             }
         };
         match output {
-            Ok(output) if !output.is_empty() => match self.plan.output(output) {
-                Ok(output) => *chunk = Some(output),
-                Err(_) => {
-                    self.abort(sink);
-                }
-            },
+            Ok(output) if !output.is_empty() => *chunk = Some(output),
             Ok(_) => {}
-            Err(_) => {
+            Err(FeedError::OutputLimit) => self.abort(sink),
+            Err(FeedError::Invalid) => {
                 self.plan.record(Outcome::InvalidFraming);
                 if self.plan.streaming() {
                     match self
                         .settle(None, None)
+                        .await
                         .and_then(|_| self.plan.terminal.lock().take().ok_or_else(failure))
                     {
                         Ok(error) => {

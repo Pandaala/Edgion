@@ -622,6 +622,39 @@ conf_sync_security:
 - [Access Log 格式](../observability/access-log.md)
 - [工作目录行为](../../dev-guide/work-directory.md)
 
+## 插件工作内存
+
+`gateway.resource_budget` 用于 gRPC JSON 转码和 GraphQL 求值，同一 Gateway 进程的所有路由、
+监听器和热更新前后的配置共享预算。修改后需重启。下面的示例在默认总预算上增加了可选的分类上限。
+
+```yaml
+gateway:
+  resource_budget:
+    plugin_memory_limit: 512MiB
+    limits:
+      grpc_json_transcoder: 256MiB
+      graphql: 384MiB
+```
+
+| 字段 | 默认值 | 最小值 |
+|---|---|---|
+| `plugin_memory_limit` | `512MiB` | `122MiB` |
+| `limits.grpc_json_transcoder` | 总预算 | `58MiB` |
+| `limits.graphql` | 总预算 | `96MiB` |
+
+分类上限不能超过总预算。两类插件竞争共享额度，设置上限不会为该类别独占相应容量。
+本节字段拼写错误或容量无效会阻止启动。部署时还需单独为 BodyStorage、AI、Wasm、
+传输层、分配器开销等留出内存。
+
+- 总预算和转码上限都包含**同一份** 26 MiB 的响应转换预留额度。即使共享额度耗尽，
+  已发往上游的 RPC 仍可在剩余期限内等待使用这份额度。其他转换可同时使用空闲的共享额度。
+- 转码请求开始转换时需要 32 MiB，等待上游时保留 6 MiB。
+  已交给下游的输出仍持有预算，直至最后一个引用释放。
+- GraphQL 在读取请求体后为每次同步求值申请 96 MiB。默认配置下，若没有其他占用，
+  剩余 486 MiB 可同时支持五次求值。采用示例中的 384 MiB 分类上限后可同时支持四次。
+
+新请求申请不到额度时立即返回 HTTP 503。计费依据是保守的工作内存峰值估算，进程实际 RSS 仍需单独监控。
+
 ## 进程级请求体存储预算
 
 启动配置 `gateway.request_body_budget` 由同一进程的全部监听器和 GatewayClass

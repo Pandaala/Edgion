@@ -51,9 +51,6 @@ async fn safelist_shares_get_post_transport_and_never_mutates_admitted_input() {
         } else {
             assert!(matches!(result, PluginRunningResult::ErrResponse { status: 403, .. }));
         }
-        assert_eq!(
-            graphql_request::EVALUATIONS.available_permits(),
-            graphql_request::MAX_EVALUATIONS
-        );
+        assert_eq!(graphql_request::evaluation_bytes(), 0);
     }
 }

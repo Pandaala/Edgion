@@ -1,7 +1,8 @@
 //! Process-wide admission for storage-owned request payloads, not total heap/RSS.
+use crate::capacity::Counter;
+pub(crate) use crate::capacity::{Reservation, SharedReservation};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::BodyReadError;
@@ -66,79 +67,15 @@ pub(crate) fn shared_process_budget() -> Arc<StorageBudget> {
 #[cfg(test)]
 include!("../../tests/support/request_body/budget_test/helpers.rs");
 
-pub(crate) struct Counter {
-    used: AtomicU64,
-    limit: u64,
-}
-
 impl Counter {
-    fn new(limit: u64) -> Arc<Self> {
-        Arc::new(Self {
-            used: AtomicU64::new(0),
-            limit,
-        })
+    pub(super) fn reserve(self: &Arc<Self>, amount: u64) -> Result<Reservation, BodyReadError> {
+        self.try_reserve(amount).ok_or(BodyReadError::CapacityExceeded)
     }
-
-    pub(crate) fn reserve(self: &Arc<Self>, amount: u64) -> Result<Reservation, BodyReadError> {
-        self.used
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(amount).filter(|next| *next <= self.limit)
-            })
-            .map_err(|_| BodyReadError::CapacityExceeded)?;
-        Ok(Reservation {
-            counter: Arc::clone(self),
-            amount,
-        })
-    }
-}
-
-pub(crate) struct Reservation {
-    counter: Arc<Counter>,
-    amount: u64,
-}
-
-impl Reservation {
-    fn shrink_to(&mut self, amount: u64) {
-        let released = self.amount - amount;
-        self.amount = amount;
-        self.counter.used.fetch_sub(released, Ordering::AcqRel);
-    }
-
-    pub(crate) fn shared(mut self) -> SharedReservation {
-        let shared = SharedReservation {
-            counter: Arc::clone(&self.counter),
-            amount: AtomicU64::new(self.amount),
-        };
-        self.amount = 0;
-        shared
-    }
-}
-
-pub(crate) struct SharedReservation {
-    counter: Arc<Counter>,
-    amount: AtomicU64,
 }
 
 impl SharedReservation {
-    pub(crate) fn grow(&self, amount: u64) -> Result<(), BodyReadError> {
-        let mut extra = self.counter.reserve(amount)?;
-        self.amount.fetch_add(extra.amount, Ordering::AcqRel);
-        extra.amount = 0;
-        Ok(())
-    }
-}
-
-impl Drop for SharedReservation {
-    fn drop(&mut self) {
-        self.counter
-            .used
-            .fetch_sub(self.amount.load(Ordering::Acquire), Ordering::AcqRel);
-    }
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        self.counter.used.fetch_sub(self.amount, Ordering::AcqRel);
+    pub(super) fn grow(&self, amount: u64) -> Result<(), BodyReadError> {
+        self.try_grow(amount).ok_or(BodyReadError::CapacityExceeded)
     }
 }
 

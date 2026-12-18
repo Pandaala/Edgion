@@ -56,10 +56,10 @@ the existing once-per-binding failure diagnostic.
 
 ## Intentionally retained (NOT part of this finding)
 
-These are cold / control-plane / background sites and legitimately keep tracing:
+The original review excluded these construction and background sites:
 
-- `plugin.rs` `WasmPlugin::build` `calloutAllowlist` drop WARN — construction path
-  (the no-tracing gate's `COLD_FN` also exempts `build`).
+- The former `WasmPlugin::build` construction warning has since been removed.
+  This function has no current [cold registration](../../../03-coding/01-log-safety.md).
 - `callout.rs:69` egress-guarded client build error — one-time `OnceLock` init.
 - `vm_manager.rs` preload / load / eviction / tick / OCI logs — background tick
   task and cold module load/cache management, outside request processing.

@@ -79,8 +79,9 @@ returns 400. A failed selected target never falls back to another backend.
 The complete original POST body or GET URL is forwarded unchanged by this plugin.
 
 The envelope limit is 64 KiB; a smaller entry body limit is supported. Parsing has
-independent JSON, token, recursion and work bounds and shares four nonwaiting
-process-wide evaluation permits with GraphqlRateLimit. Busy admission returns 503.
+independent JSON, token, recursion and work bounds and shares the
+[plugin working memory budget](../../../../ops-guide/configuration/gateway-config.md#plugin-working-memory)
+with the other GraphQL plugins. Busy admission returns 503.
 Batching, subscriptions, persisted queries, nonempty extensions, multipart,
 compressed requests, delegated HTTPRoutes, global/Gateway/backendRef attachments,
 and AI or gRPC transcoding owners are unsupported. Another active backend-selection

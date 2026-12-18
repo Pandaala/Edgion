@@ -310,7 +310,7 @@ impl TestSuite for GraphqlRateLimitTestSuite {
                         let outcome = async {
                             let key = uuid::Uuid::new_v4().to_string();
                             let mut calls = Vec::new();
-                            // Stay within the parser's four evaluation permits
+                            // Keep parser demand below the default working-memory budget
                             // so this case isolates Redis atomic budget admission.
                             for _ in 0..4 {
                                 let ctx = ctx.clone();

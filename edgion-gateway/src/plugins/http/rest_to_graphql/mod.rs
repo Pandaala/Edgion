@@ -155,10 +155,6 @@ impl RequestFilter for RestToGraphql {
             return graphql_request::reject(session, 415);
         }
         let output = {
-            let Ok(_permit) = graphql_request::EVALUATIONS.try_acquire() else {
-                log.push_err("query budget exhausted");
-                return graphql_request::reject(session, 503);
-            };
             let input = if length == 0 {
                 Bytes::new()
             } else {
@@ -177,6 +173,10 @@ impl RequestFilter for RestToGraphql {
                         );
                     }
                 }
+            };
+            let _lease = match graphql_request::reserve_evaluation(session, log) {
+                Ok(lease) => lease,
+                Err(reply) => return reply,
             };
             catch_redacted_panic(|| {
                 if input.len() > self.envelope_limit {

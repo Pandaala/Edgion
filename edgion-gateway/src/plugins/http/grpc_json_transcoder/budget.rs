@@ -1,27 +1,23 @@
-//! Process-owned admission and actual outstanding-output byte credits.
+//! Retained exchange memory and actual outstanding-output byte credits.
+use crate::plugins::resource_budget::{MemoryLease, GRPC_RETAINED};
 use bytes::Bytes;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc, LazyLock,
+    Arc,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 const OUTPUT_CAP: usize = 1024 * 1024;
-// 64 MiB process budget / reviewed 32 MiB maximum live exchange heap.
-static ADMISSION: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 pub struct Reservation {
-    _permit: OwnedSemaphorePermit,
+    _retained: MemoryLease,
     outstanding: AtomicUsize,
 }
 impl Reservation {
-    pub(super) fn acquire() -> Option<Arc<Self>> {
-        Self::acquire_from(&ADMISSION)
-    }
-    pub(super) fn acquire_from(admission: &Arc<Semaphore>) -> Option<Arc<Self>> {
-        admission.clone().try_acquire_owned().ok().map(|permit| {
-            Arc::new(Self {
-                _permit: permit,
-                outstanding: AtomicUsize::new(0),
-            })
+    /// Return reflection scratch before publishing the encoded request. The
+    /// smaller charge follows the plan and any outstanding output references.
+    pub(super) fn retain(mut peak: MemoryLease) -> Arc<Self> {
+        peak.shrink_to(GRPC_RETAINED);
+        Arc::new(Self {
+            _retained: peak,
+            outstanding: AtomicUsize::new(0),
         })
     }
     pub(super) fn output(self: &Arc<Self>, bytes: Vec<u8>) -> Result<Bytes, ()> {

@@ -1,6 +1,7 @@
 //! Shared bounded GraphQL transport preparation and process-wide evaluation admission.
 
 use super::{json_request_headers_are_supported, supported_identity_encoding};
+use crate::plugins::resource_budget::{self, Kind, MemoryLease, GRAPHQL_EVALUATION};
 use crate::plugins::runtime::body_gate::record_body_read_error_status;
 use crate::plugins::runtime::{PluginLog, PluginSession};
 use crate::request_body::BodyReadError;
@@ -11,15 +12,23 @@ use edgion_resources::graphql_request::{GraphqlError, ParsedGraphqlRequest, MAX_
 use edgion_resources::resources::edgion_plugins::BodyRequirement;
 use edgion_resources::EdgionErrorCode;
 use std::io::Write as _;
-use std::sync::LazyLock;
-use tokio::sync::Semaphore;
 
-// Conservative source estimate: 96MiB per evaluation, not a measured heap cap.
-// BodyStorage and immutable compiled generations have separate ownership.
-pub(crate) const MAX_EVALUATIONS: usize = 4;
-pub(crate) static EVALUATIONS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(MAX_EVALUATIONS));
 #[cfg(test)]
-pub(crate) use tests::EVALUATION_TEST_LOCK;
+pub(crate) use tests::{evaluation_bytes, with_busy_budget, EVALUATION_TEST_LOCK};
+
+/// Charge only synchronous parsing and policy work. BodyStorage owns the input
+/// during materialization and the REST adapter publishes after this lease drops.
+pub(crate) fn reserve_evaluation(
+    session: &mut dyn PluginSession,
+    log: &mut PluginLog,
+) -> Result<MemoryLease, PluginRunningResult> {
+    resource_budget::process()
+        .try_reserve(Kind::Graphql, GRAPHQL_EVALUATION)
+        .ok_or_else(|| {
+            log.push_err("query budget exhausted");
+            reject(session, 503)
+        })
+}
 
 pub(crate) fn envelope_limit(body: Option<BodyRequirement>) -> Option<usize> {
     let limit = match body {
@@ -153,10 +162,26 @@ where
         return Err(reject(session, 415));
     }
 
-    let Ok(_permit) = EVALUATIONS.try_acquire() else {
-        log.push_err("query budget exhausted");
-        return Err(reject(session, 503));
+    let body = if is_post {
+        match session.read_request_body(None).await {
+            Ok(body) => Some(body),
+            Err(error) => {
+                record_body_read_error_status(session, &error);
+                log.push_err("body materialization failed");
+                return Err(reject(
+                    session,
+                    if error == BodyReadError::CapacityExceeded {
+                        503
+                    } else {
+                        500
+                    },
+                ));
+            }
+        }
+    } else {
+        None
     };
+    let lease = reserve_evaluation(session, log)?;
     let needs_proof = is_post && session.ctx().response_cache_graphql_proof.get().is_none();
     let evaluate = |parsed: ParsedGraphqlRequest| {
         let proof = needs_proof.then(|| {
@@ -173,22 +198,7 @@ where
         });
         compute(parsed).map(|value| (value, proof))
     };
-    let result = if is_post {
-        let body = match session.read_request_body(None).await {
-            Ok(body) => body,
-            Err(error) => {
-                record_body_read_error_status(session, &error);
-                log.push_err("body materialization failed");
-                return Err(reject(
-                    session,
-                    if error == BodyReadError::CapacityExceeded {
-                        503
-                    } else {
-                        500
-                    },
-                ));
-            }
-        };
+    let result = if let Some(body) = body {
         catch_redacted_panic(|| ParsedGraphqlRequest::parse_post(&body, envelope_limit).and_then(evaluate))
     } else {
         catch_redacted_panic(|| {
@@ -196,6 +206,7 @@ where
                 .and_then(evaluate)
         })
     };
+    drop(lease);
     match result {
         Ok(Ok((value, proof))) => {
             if let Some((operation, name_digest)) = proof {

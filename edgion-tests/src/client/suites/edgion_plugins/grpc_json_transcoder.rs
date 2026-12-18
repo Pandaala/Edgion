@@ -25,6 +25,33 @@ async fn call_traced(
     fixture: Option<&str>,
     marker: Option<&str>,
 ) -> Result<(u16, String, String), String> {
+    let response = start_call(ctx, h2, host, path, body, fixture, marker).await?;
+    let status = response.status().as_u16();
+    let media = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > 1024 * 1024 {
+        return Err("fixture response exceeded bound".into());
+    }
+    Ok((
+        status,
+        String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?,
+        media,
+    ))
+}
+async fn start_call(
+    ctx: &TestContext,
+    h2: bool,
+    host: &str,
+    path: &str,
+    body: Option<&str>,
+    fixture: Option<&str>,
+    marker: Option<&str>,
+) -> Result<reqwest::Response, String> {
     let targets = tokio::time::timeout(
         Duration::from_secs(3),
         tokio::net::lookup_host((ctx.target_host.as_str(), 31180)),
@@ -73,28 +100,45 @@ async fn call_traced(
     if response.version() != expected {
         return Err(format!("unexpected downstream version {:?}", response.version()));
     }
-    let status = response.status().as_u16();
     if ["grpc-status", "grpc-message", "grpc-status-details-bin"]
         .iter()
         .any(|name| response.headers().contains_key(*name))
     {
         return Err("raw gRPC status metadata leaked into REST headers".into());
     }
-    let media = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-    if bytes.len() > 1024 * 1024 {
-        return Err("fixture response exceeded bound".into());
+    Ok(response)
+}
+
+async fn unary_while_streams_are_open(ctx: &TestContext) -> Result<(), String> {
+    let mut streams = Vec::new();
+    for (h2, host) in [
+        (false, "grpc-transcoder-inline.example.com"),
+        (true, "grpc-transcoder-sse.example.com"),
+    ] {
+        let mut stream = start_call(ctx, h2, host, "/v1/numbers?count=30", None, None, None).await?;
+        if stream.status() != 200 || stream.chunk().await.map_err(|e| e.to_string())?.is_none() {
+            return Err(format!("stream failed to start on {host}"));
+        }
+        streams.push(stream);
     }
-    Ok((
-        status,
-        String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?,
-        media,
-    ))
+    let (status, body, _) = call(
+        ctx,
+        true,
+        "grpc-transcoder-configmap.example.com",
+        "/v1/hello/name",
+        None,
+        None,
+    )
+    .await?;
+    if status != 200 || !body.contains("Hello, name!") {
+        return Err(format!("unary request failed with two open streams: {status}"));
+    }
+    for mut stream in streams {
+        if stream.chunk().await.map_err(|e| e.to_string())?.is_none() {
+            return Err("stream terminated during the unary request".into());
+        }
+    }
+    Ok(())
 }
 async fn check_status_response(
     ctx: &TestContext,
@@ -162,6 +206,19 @@ impl TestSuite for GrpcJsonTranscoderTestSuite {
     }
     fn test_cases(&self) -> Vec<TestCase> {
         let mut cases = vec![
+            TestCase::new(
+                "transcoder_unary_during_two_streams",
+                "Two active streams leave working memory for another route",
+                |ctx| {
+                    Box::pin(async move {
+                        let start = Instant::now();
+                        match unary_while_streams_are_open(&ctx).await {
+                            Ok(()) => TestResult::passed(start.elapsed()),
+                            Err(error) => TestResult::failed(start.elapsed(), error),
+                        }
+                    })
+                },
+            ),
             unary_case(
                 "transcoder_unary_http11_inline",
                 false,

@@ -1,9 +1,31 @@
 use super::*;
+use crate::plugins::resource_budget::{PluginBudget, ResourceBudgetConfig, TEST_BUDGET};
 use crate::plugins::runtime::traits::session::MockPluginSession;
 use crate::EdgionHttpContext;
 use http::{HeaderMap, HeaderValue};
+use std::sync::LazyLock;
 
 pub(crate) static EVALUATION_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static ISOLATED_BUDGET: LazyLock<PluginBudget> = LazyLock::new(|| ResourceBudgetConfig::default().resolve().unwrap());
+
+pub(crate) fn evaluation_bytes() -> u64 {
+    resource_budget::process().used(Kind::Graphql)
+}
+
+// Keep saturation local to this task so unrelated RPC tests cannot lose their budget.
+pub(crate) async fn with_busy_budget<T>(test: impl std::future::Future<Output = T>) -> T {
+    TEST_BUDGET
+        .scope(&ISOLATED_BUDGET, async {
+            let held = resource_budget::process()
+                .try_reserve(Kind::Graphql, 5 * GRAPHQL_EVALUATION)
+                .unwrap();
+            let result = test.await;
+            drop(held);
+            assert_eq!(evaluation_bytes(), 0);
+            result
+        })
+        .await
+}
 
 fn session(body: &'static [u8]) -> MockPluginSession {
     session_with_context(body, EdgionHttpContext::default())
@@ -33,6 +55,23 @@ fn session_with_context_reads(body: &'static [u8], mut ctx: EdgionHttpContext, r
         .times(reads)
         .returning(move |_| Ok(Bytes::from_static(body)));
     session
+}
+
+#[tokio::test]
+async fn fifth_evaluation_uses_shared_memory_and_returns_it_after_policy() {
+    let _lock = EVALUATION_TEST_LOCK.lock().await;
+    TEST_BUDGET
+        .scope(&ISOLATED_BUDGET, async {
+            let mut log = PluginLog::new("GraphqlGuard");
+            let mut session = session(br#"{"query":"{ ping }"}"#);
+            let held = [(); 4].map(|_| reserve_evaluation(&mut session, &mut log).unwrap());
+            let result = evaluate(&mut session, &mut log, MAX_ENVELOPE_BYTES, |_| Ok(evaluation_bytes())).await;
+            assert_eq!(result, Ok(5 * GRAPHQL_EVALUATION));
+            assert_eq!(evaluation_bytes(), 4 * GRAPHQL_EVALUATION);
+            drop(held);
+            assert_eq!(evaluation_bytes(), 0);
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -73,7 +112,7 @@ async fn repeated_post_evaluations_keep_first_proof_and_run_each_policy() {
             _ => assert!(result.is_ok()),
         }
         assert_eq!(calls, attempt + 1);
-        assert_eq!(EVALUATIONS.available_permits(), MAX_EVALUATIONS);
+        assert_eq!(evaluation_bytes(), 0);
         if attempt == 0 {
             assert!(session.ctx().response_cache_graphql_proof.get().is_none());
             view.overwrite_body(Bytes::from_static(body)).unwrap();
@@ -151,7 +190,7 @@ async fn graphql_measurement_freezes_the_same_admitted_body_as_enforcement() {
     }
 }
 #[tokio::test]
-async fn shared_evaluation_releases_all_permits_after_parse_failure_panic_and_success() {
+async fn shared_evaluation_releases_memory_after_parse_failure_panic_and_success() {
     let _guard = EVALUATION_TEST_LOCK.lock().await;
     let mut log = PluginLog::new("GraphqlOperationRouter");
     let mut invalid = session(br#"{"query":"invalid @@"}"#);
@@ -159,7 +198,7 @@ async fn shared_evaluation_releases_all_permits_after_parse_failure_panic_and_su
         evaluate(&mut invalid, &mut log, MAX_ENVELOPE_BYTES, |_| Ok(())).await,
         Err(PluginRunningResult::ErrResponse { status: 400, .. })
     ));
-    assert_eq!(EVALUATIONS.available_permits(), MAX_EVALUATIONS);
+    assert_eq!(evaluation_bytes(), 0);
     let mut panic_session = session(br#"{"query":"query GetUser { id }"}"#);
     assert!(matches!(
         evaluate::<(), _>(&mut panic_session, &mut log, MAX_ENVELOPE_BYTES, |_| panic!(
@@ -168,7 +207,7 @@ async fn shared_evaluation_releases_all_permits_after_parse_failure_panic_and_su
         .await,
         Err(PluginRunningResult::ErrResponse { status: 500, .. })
     ));
-    assert_eq!(EVALUATIONS.available_permits(), MAX_EVALUATIONS);
+    assert_eq!(evaluation_bytes(), 0);
     let mut valid = session(br#"{"query":"query GetUser { id }"}"#);
     assert_eq!(
         evaluate(&mut valid, &mut log, MAX_ENVELOPE_BYTES, |parsed| Ok(parsed
@@ -178,7 +217,7 @@ async fn shared_evaluation_releases_all_permits_after_parse_failure_panic_and_su
         .await,
         Ok(7)
     );
-    assert_eq!(EVALUATIONS.available_permits(), MAX_EVALUATIONS);
+    assert_eq!(evaluation_bytes(), 0);
 }
 
 #[test]
@@ -334,6 +373,6 @@ async fn get_evaluation_preserves_selection_freeze_and_absence_of_post_proof() {
         assert_eq!(called, allowed);
         assert!(session.ctx().response_cache_graphql_proof.get().is_none());
         assert_eq!(view.overwrite_body(Bytes::from_static(b"changed")).is_err(), allowed);
-        assert_eq!(EVALUATIONS.available_permits(), MAX_EVALUATIONS);
+        assert_eq!(evaluation_bytes(), 0);
     }
 }

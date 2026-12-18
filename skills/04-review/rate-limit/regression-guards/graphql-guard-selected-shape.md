@@ -7,7 +7,7 @@ knowledge_type: regression-guards
 # GraphQL guard selected-operation shape
 
 GraphqlGuard uses canonical strict GraphQL GET/POST parsing and the process-wide
-four-permit evaluation admission. BodyStorage remains the only request-body owner.
+[evaluation memory budget](graphql-query-cost-budgets.md). BodyStorage remains the only request-body owner.
 The pure Resources shape visitor counts the selected operation's field occurrences,
 aliases and root fields, including reachable repeated fragments and all directive
 branches. Semantic field depth differs from the independent traversal recursion

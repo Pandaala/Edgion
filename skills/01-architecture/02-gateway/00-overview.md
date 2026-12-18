@@ -328,6 +328,23 @@ Client TCP connection
                     → logging: metric recording + AccessLog
 ```
 
+## Plugin working memory
+
+`plugins/resource_budget.rs` owns one startup-only process budget for synchronous
+GraphQL evaluation and gRPC JSON conversion. All generations use the same
+instance. The two categories share a total and have independent optional ceilings.
+`capacity.rs` provides checked atomic reservations and RAII release to this budget
+and the separate request-body storage budget. Keep body ownership in BodyStorage.
+
+Reserve before allocation, shrink when temporary owners drop and transfer charges
+with retained data. Reject new work without waiting if either counter refuses.
+Only an already admitted RPC can wait for protected response scratch, bounded by
+the existing plan deadline. Never hold scratch across I/O. Before adding another
+consumer, account for peak overlap, cancellation, last-owner release, failure
+after dispatch and the effect on progress for existing consumers. See
+[startup sizing](../../02-features/02-config/01-gateway-config.md#plugin-working-memory)
+and [admission tests](../../04-review/plugin-runtime/regression-guards/plugin-working-memory.md).
+
 ## HTTPRoute gRPC JSON transcoding
 
 `GrpcJsonTranscoder` is an HTTPRoute rule request plugin. It keeps the selected
@@ -374,9 +391,10 @@ publisher, route table or response owner is added. See the
 GraphqlOperationRouter selects a declared Service backend inside an already
 matched, undelegated HTTPRoute rule. Shared graphql_request frontends own bounded
 GET/POST envelopes, syntax and verified operation selection; cost evaluation stays
-in graphql_cost. Gateway common/graphql_request owns transport checks and four
-nonwaiting evaluation permits shared with GraphqlRateLimit, GraphqlGuard and GraphqlSafelist, released before any
-upstream or Redis await. No second body cache or response aggregation is added.
+in graphql_cost. Gateway common/graphql_request owns transport checks and shares
+the [evaluation budget](#plugin-working-memory) with GraphqlRateLimit, GraphqlGuard,
+GraphqlSafelist and RestToGraphql. The charge starts after body reads and ends
+before upstream or Redis I/O. No second body cache or response aggregation is added.
 
 Resources separates raw source-enabled structural binding from effective chain
 composition. Controller only invalidates structurally illegal attachments through
