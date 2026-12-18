@@ -467,8 +467,8 @@ policy/
   prepared identity and complete Secret-data digest with a fresh raw Secret Arc.
   Identical data reuses preparation without weakening raw probe freshness.
   Gateway fallback selection stays live, while captured policy objects remain valid.
-- BackendTLS hostname controls certificate verification and SNI; it does not
-  rewrite the HTTP Host authority.
+- BackendTLS hostname supplies SNI and authenticates the server only without
+  explicit SAN identities. It does not rewrite the HTTP Host authority.
 - Secret key constants: `CA_CERT`, `CERT`, `KEY`.
 
 ## Publication and sticky state

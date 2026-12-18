@@ -68,8 +68,9 @@ endpoint's actual serving port, including different target ports during a rollou
 Missing or invalid Service-port mappings return HTTP 503 before any probe is sent.
 
 Without a policy, probes use HTTP. With a valid policy, probes use HTTPS with its
-CA trust, hostname (SNI and certificate verification), additional SAN constraints,
-and optional client certificate. A policy client certificate takes precedence over
+CA trust, SNI and optional client certificate. A nonempty `subjectAltNames` list
+replaces hostname authentication. The certificate must match at least one entry.
+A policy client certificate takes precedence over
 the matched Gateway's backend client certificate. Plugin/LinkSys global TLS
 defaults do not supply credentials or trust for these backend probes.
 

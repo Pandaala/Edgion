@@ -93,7 +93,15 @@ fn encode_fingerprint(bytes: &[u8]) -> String {
 
 /// Extract Subject Alternative Names from certificate
 fn extract_sans(cert: &X509Ref) -> Vec<String> {
-    extract_san_projection(cert, |san| san.into_display()).0
+    // A DNS entry must never impersonate a typed identity in the backend projection.
+    extract_san_projection(cert, |san| match san {
+        ClassifiedSan::Dns(name) if edgion_common::allowed_san::has_typed_san_display_prefix(name) => None,
+        _ => Some(san.into_display()),
+    })
+    .0
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 pub(crate) fn extract_presented_sans(cert: &X509Ref) -> Vec<PresentedSan> {

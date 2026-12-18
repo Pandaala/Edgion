@@ -10,7 +10,8 @@ spec:
       name: aes-tls-dynamic
       sectionName: https
   validation:
-    hostname: backend.example.com
+    # Removing the SAN list in wrong_hostname.yaml must reject this same SNI.
+    hostname: wrong.example.com
     caCertificateRefs:
       - group: ""
         kind: Secret

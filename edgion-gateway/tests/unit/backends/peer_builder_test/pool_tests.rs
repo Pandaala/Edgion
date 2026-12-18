@@ -48,12 +48,17 @@ fn peer(policy: BackendTLSPolicy, gateway: Option<&str>) -> Box<HttpPeer> {
 fn assert_isolated(first: &HttpPeer, second: &HttpPeer) {
     assert_ne!(first.group_key, second.group_key);
     assert_ne!(first.reuse_hash(), second.reuse_hash());
-    // Removing Edgion's discriminator reproduces the original collision:
-    // addr, SNI and (for mTLS) leaf serial are identical in these fixtures.
+    // Pingora also hashes verify_hostname, independently separating the two
+    // authentication modes. Within each mode only the profile separates SANs.
     let mut first = first.clone();
     let mut second = second.clone();
     first.group_key = 0;
     second.group_key = 0;
+    assert_eq!(
+        first.reuse_hash() == second.reuse_hash(),
+        first.options.verify_hostname == second.options.verify_hostname
+    );
+    second.options.verify_hostname = first.options.verify_hostname;
     assert_eq!(first.reuse_hash(), second.reuse_hash());
 }
 
@@ -84,6 +89,8 @@ fn pool_isolation_covers_ca_mode_ca_content_and_san_composition() {
         assert_isolated(&peer(custom.clone(), None), &peer(rotated, None));
     }
     let with_sans = peer(custom.clone(), None);
+    custom.spec.validation.subject_alt_names.as_mut().unwrap()[0].hostname = Some("another.example.com".into());
+    assert_isolated(&with_sans, &peer(custom.clone(), None));
     custom.spec.validation.subject_alt_names = None;
     assert_isolated(&with_sans, &peer(custom.clone(), None));
     assert_eq!(peer(custom.clone(), None).reuse_hash(), peer(custom, None).reuse_hash());
@@ -231,6 +238,35 @@ fn pool_isolation_composes_gateway_rotation_and_policy_precedence() {
 }
 
 #[test]
+fn policy_sans_replace_only_hostname_and_isolate_connections() {
+    let mut input = policy();
+    let default = peer(input.clone(), None);
+    assert!(default.options.verify_cert && default.options.verify_hostname);
+    // Direct construction bypasses admission, which rejects an explicit empty list.
+    // Even this synthetic input must retain hostname verification.
+    input.spec.validation.subject_alt_names = Some(vec![]);
+    assert!(peer(input.clone(), None).options.verify_hostname);
+    input.spec.validation.subject_alt_names = Some(
+        serde_json::from_value(serde_json::json!([
+            {"type":"URI","uri":"spiffe://example/service"}
+        ]))
+        .unwrap(),
+    );
+    let pinned = peer(input.clone(), None);
+    assert_eq!(pinned.sni, "backend.example.com");
+    assert!(pinned.options.verify_cert && !pinned.options.verify_hostname);
+    assert!(pinned.options.upstream_tls_handshake_complete_hook.is_some());
+    assert_isolated(&default, &pinned);
+    input.spec.validation.hostname.clear();
+    assert!(create_tls_peer(
+        SocketAddr::Inet("127.0.0.1:443".parse().unwrap()),
+        &EffectiveBackendTlsPolicy::from_policy(Arc::new(input)),
+        None,
+    )
+    .is_err());
+}
+
+#[test]
 fn prepared_peers_share_components_and_keep_per_handshake_results() {
     let key = rcgen::KeyPair::generate().unwrap();
     let cert = certificate(&key, "backend.example.com");
@@ -248,6 +284,7 @@ fn prepared_peers_share_components_and_keep_per_handshake_results() {
     let make = || create_tls_peer(SocketAddr::Inet("127.0.0.1:443".parse().unwrap()), &effective, None).unwrap();
     let first = make();
     let second = make();
+    assert!(first.options.verify_cert && !first.options.verify_hostname);
     assert!(Arc::ptr_eq(
         first.client_cert_key.as_ref().unwrap(),
         second.client_cert_key.as_ref().unwrap()

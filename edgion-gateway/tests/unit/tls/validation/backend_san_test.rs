@@ -41,6 +41,17 @@ fn test_hostname_wildcard_match() {
 }
 
 #[test]
+fn certificate_wildcard_matches_one_label_only_for_backend_identity() {
+    let cert = vec!["*.svc.example.com".to_string()];
+    let exact = [hostname_san("Api.svc.example.com")];
+    assert!(validate_backend_sans(&cert, &exact).passed);
+    assert!(!validate_additional_sans(&cert, &exact).passed);
+    for name in ["svc.example.com", "a.b.svc.example.com", "api.other.example.com"] {
+        assert!(!validate_backend_sans(&cert, &[hostname_san(name)]).passed);
+    }
+}
+
+#[test]
 fn test_hostname_no_match() {
     let cert_sans = vec!["other.example.com".to_string()];
     let policy = vec![hostname_san("backend.example.com")];

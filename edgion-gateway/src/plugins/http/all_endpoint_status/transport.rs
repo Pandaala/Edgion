@@ -14,7 +14,7 @@ use crate::backends::policy::{get_global_backend_tls_policy_store, BackendTlsPol
 use crate::backends::{get_global_gateway_backend_tls_store, validate_endpoint_backend_addr};
 use crate::link_sys::http_client::{build_outbound_client, OutboundClientConfig, OutboundRedirect};
 use crate::plugins::http::common::outbound::pinned_resolver::EndpointPinnedResolver;
-use crate::tls::validation::build_verified_outbound_tls;
+use crate::tls::validation::outbound_client::{build_verified_tls, ServerIdentity};
 
 pub(super) struct ProbeTransport {
     lookup: BackendTlsPolicyLookup,
@@ -107,12 +107,14 @@ impl ProbeTransport {
             &OutboundTlsConfig::default(),
         )
         .map_err(|_| "probe configuration unavailable")?;
-        build_verified_outbound_tls(
+        build_verified_tls(
             &resolved,
-            local
-                .validation
-                .and_then(|validation| validation.subject_alt_names)
-                .unwrap_or_default(),
+            ServerIdentity::BackendTlsPolicy(
+                local
+                    .validation
+                    .and_then(|validation| validation.subject_alt_names)
+                    .unwrap_or_default(),
+            ),
             "AllEndpointStatus",
         )
         .map(Some)

@@ -126,6 +126,10 @@ pub(crate) fn create_tls_peer(
 ) -> Result<Box<HttpPeer>, EdgionErrorCode> {
     let policy = &effective.policy;
     let sni = policy.spec.validation.hostname.as_str();
+    // Pingora disables chain verification for empty SNI, even with verify_cert set.
+    if sni.is_empty() {
+        return Err(EdgionErrorCode::BackendTlsPolicyInvalid);
+    }
 
     #[cfg(feature = "boringssl")]
     let policy_identity_present = policy.spec.resolved_client_certificate.is_some();
@@ -182,6 +186,8 @@ pub(crate) fn create_tls_peer(
             &effective.profile,
             gateway_identity.as_ref().map(|entry| &entry.prepared.fingerprint),
         );
+        // BackendTLSPolicy replaces only the reference identity, never chain verification.
+        peer.options.verify_hostname = effective.prepared.san_hook.is_none();
         peer.options.upstream_tls_handshake_complete_hook = effective.prepared.san_hook.clone();
     }
 

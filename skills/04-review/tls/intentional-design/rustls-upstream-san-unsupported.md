@@ -15,10 +15,12 @@ knowledge_type: intentional-design
 
 ## Conclusion
 
-Additional `BackendTLSPolicy.spec.validation.subjectAltNames` Hostname and URI
+`BackendTLSPolicy.spec.validation.subjectAltNames` Hostname and URI
 constraints are not currently supported by Edgion's rustls build. BoringSSL
 remains the supported Gateway TLS backend for this capability; rustls still
 performs the standard `validation.hostname` check through WebPKI.
+Historical "additional SAN" wording below does not describe the supported
+[backend identity contract](../regression-guards/backend-server-identity.md).
 
 Fix suggestions of the form "add rustls additional-SAN parity as a narrow
 security bugfix" are **not accepted** while complete rustls upstream policy

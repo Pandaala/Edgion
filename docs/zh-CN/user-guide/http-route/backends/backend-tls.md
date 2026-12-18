@@ -54,10 +54,10 @@ spec:
 | `targetRefs[].kind` | String | `Service` | 目标类型，通常为 `Service` |
 | `targetRefs[].name` | String | **必填** | Service 名称 |
 | `targetRefs[].sectionName` | String | 无 | 可选的 Service 端口名称，用于将策略限定到单个端口 |
-| `validation.hostname` | String | **必填** | 用于 TLS SNI 和证书验证的主机名 |
+| `validation.hostname` | String | **必填** | 用作 TLS SNI，未配置 SAN 列表时也用作后端认证身份 |
 | `validation.caCertificateRefs` | Array\<Object\> | 无 | CA 引用（Secret 或 ConfigMap），仅 BoringSSL 支持；与 `wellKnownCACertificates` 互斥 |
 | `validation.wellKnownCACertificates` | Enum | 无 | 设为 `System` 以信任系统 CA 包，与 `caCertificateRefs` 互斥 |
-| `validation.subjectAltNames` | Array\<Object\> | 无 | 附加 SAN 允许列表；仅 BoringSSL 构建会执行。使用 BoringSSL 时，若设置，后端证书必须至少匹配其中一项 |
+| `validation.subjectAltNames` | Array\<Object\> | 无 | 指定后替代主机名认证，后端证书必须至少匹配列表中的一项 |
 | `validation.subjectAltNames[].type` | Enum | **必填** | 允许值：`Hostname` \| `URI` |
 | `validation.subjectAltNames[].hostname` | String | 无 | DNS 名称（`type: Hostname` 时），支持通配符（`*.example.com`） |
 | `validation.subjectAltNames[].uri` | String | 无 | 完整 URI（`type: URI` 时），例如 SPIFFE ID |
@@ -88,11 +88,9 @@ data:
 
 ## Subject Alternative Name 验证
 
-> **TLS 后端能力限制**
->
-> 附加 `subjectAltNames` 校验要求使用受支持的 BoringSSL Gateway 后端。
+Gateway 默认发送 `hostname` 作为 SNI 供后端选择证书。对于 Service 后端，生效的 `EdgionBackendTrafficPolicy.upstreamAuthority` 可以覆盖 SNI。
 
-使用 BoringSSL 时，配置 `subjectAltNames` 后，Gateway 会在 TLS 握手期间验证后端证书的 SAN。不匹配则拒绝连接。
+配置 `subjectAltNames` 时须提供 1 到 5 项。即使 SNI 发生变化，Gateway 也只使用列表中的身份认证后端。证书链仍须可信且有效。如果也允许使用 SNI 主机名认证，请将它加入列表。如需恢复主机名验证，请省略该字段，显式空列表无效。
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -110,7 +108,7 @@ spec:
       - group: ""
         kind: Secret
         name: backend-ca
-    hostname: backend.internal
+    hostname: selection.internal
     subjectAltNames:
       - type: Hostname
         hostname: backend.internal
@@ -119,10 +117,10 @@ spec:
 ```
 
 匹配规则：
-- **Hostname**：精确匹配或通配符（`*.example.com` 匹配单级子域名）
+- **Hostname** 支持精确匹配，证书和策略均可使用单层通配符。例如证书中的 `*.example.com` 匹配 `api.example.com`，不匹配 `a.b.example.com`。
 - **URI**：精确匹配（例如 SPIFFE ID）
 - 任一条目匹配即通过
-- 不配置 `subjectAltNames` 时保持默认行为（仅使用 hostname 对 CA 进行验证）
+- 不配置 `subjectAltNames` 时，Gateway 校验证书链并使用 `hostname` 认证后端身份。
 
 ## 对后端的双向 TLS（mTLS，仅 BoringSSL）
 

@@ -84,7 +84,7 @@ When initiating a connection to a Service or AI backend:
 - Use the client certificate in `resolved_client_certificate` to provide identity to the backend (mTLS)
 - Use the same canonical peer builder for both target classes
 
-Service freezes the TLS winner when the logical Service is selected. AI captures the winner in its request-stable candidate plan. AI keeps the provider endpoint Host authority; the policy hostname owns SNI and certificate authentication only.
+Service freezes the TLS winner when the logical Service is selected. AI captures the winner in its request-stable candidate plan. AI keeps the provider endpoint Host authority. The policy hostname supplies the default SNI and authenticates the certificate only when the SAN list is omitted. Admission rejects explicit empty lists.
 
 ## Cross-resource relationships
 

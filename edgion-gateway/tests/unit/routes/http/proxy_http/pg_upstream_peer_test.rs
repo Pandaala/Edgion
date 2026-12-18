@@ -53,6 +53,11 @@ fn backend_mtls_checks_each_final_peer_before_reuse() {
     peer.options.verify_cert = true;
     peer.options.verify_hostname = false;
     assert!(super::enforce_backend_mtls(&mut ctx, &peer).is_err());
+    peer.options.upstream_tls_handshake_complete_hook = Some(Arc::new(|_| None));
+    super::enforce_backend_mtls(&mut ctx, &peer).unwrap();
+    peer.options.verify_cert = false;
+    assert!(super::enforce_backend_mtls(&mut ctx, &peer).is_err());
+    peer.options.verify_cert = true;
     peer.options.verify_hostname = true;
     peer.sni.clear();
     assert!(super::enforce_backend_mtls(&mut ctx, &peer).is_err());

@@ -13,7 +13,8 @@ spec:
     - name: backend-ca
       kind: ConfigMap
       group: ''
-    hostname: backend.example.com
+    # The server certificate covers the explicit DNS SAN but not the SNI.
+    hostname: selection.example.com
     subjectAltNames:
     - type: Hostname
       hostname: backend.example.com

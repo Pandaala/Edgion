@@ -25,7 +25,7 @@ edgion-gateway/src/tls/runtime/backend/
 Key configuration items:
 
 - **Target backend**: the Service to enable TLS against, specified via `targetRef`.
-- **Verification**: CA certificate, hostname verification. `caCertificateRefs`
+- **Verification**: CA certificate and hostname or explicit SAN identity. `caCertificateRefs`
   are set per peer (`peer.options.ca`), which replaces the connector store.
   `wellKnownCACertificates: System` leaves `peer.options.ca` unset, so the
   connector store applies: Pingora `ServerConf.ca_file`, which startup sets to the
@@ -46,7 +46,8 @@ When BackendTLSPolicy requires mTLS, the Gateway must:
 
 HeaderCertAuth can require this configuration per request with
 `requireBackendMtls`. The final HTTP/gRPC peer must enable TLS, certificate
-and hostname verification, have nonempty SNI and carry a loaded client identity.
+verification and either hostname verification or the mandatory backend SAN hook.
+It must have nonempty SNI and carry a loaded client identity.
 This check runs before dialing or pool reuse on every attempt. The backend
 must require and validate client certificates. See the
 [request and mirror guard](../../../04-review/header-cert-auth/regression-guards/certificate-identity-header-projection.md#backend-client-identity).
@@ -110,18 +111,18 @@ The function is mainly used in downstream mTLS scenarios (the `handshake_complet
 
 ### TLS backend boundary
 
-Additional `subjectAltNames` enforcement is implemented by the supported
+`subjectAltNames` identity verification is implemented by the supported
 BoringSSL Gateway backend. The dormant rustls feature has no BackendTLSPolicy
 behavior contract; do not use it for Gateway deployments or interpret its
 current mechanics as supported enforcement.
 
 ### BoringSSL verification flow
 
-1. Policy publication prepares one immutable hook for non-empty `subjectAltNames`; `create_tls_peer()` clones it into Pingora's `upstream_tls_handshake_complete_hook`.
+1. Policy publication prepares one immutable hook for non-empty `subjectAltNames`. Only with this hook does `create_tls_peer()` disable Pingora hostname verification. SNI and chain verification remain enabled.
 2. After the TLS handshake, the hook extracts backend certificate SANs via `extract_sans_from_ssl()`.
 3. `validate_backend_sans()` compares the certificate SANs with the policy (any match passes). Extraction and validation run inside `catch_redacted_panic`; a panic produces a typed failed result with a fixed reason. Each invocation creates its own result.
 4. The verification result is stored in `SslDigest.extension`.
-5. `connected_to_upstream()` reads the result and disconnects if it does not match.
+5. `connected_to_upstream()` rejects a missing or failed result before forwarding on new or reused connections with the hook.
 
 ### Connection-pool isolation
 
@@ -139,7 +140,7 @@ enforcement through the umbrella design task.
 
 ### Match rules
 
-- **Hostname**: exact match or wildcard (`*.example.com` matches a single subdomain level).
+- **Hostname**: exact match or a single-label wildcard on the certificate or policy.
 - **URI**: exact match (e.g., `spiffe://cluster.local/ns/default/sa/myapp`).
 - When `subjectAltNames` is not configured, existing behavior is preserved.
 

@@ -121,8 +121,8 @@ pub struct BackendTLSPolicyValidation {
 
     /// Hostname is used for two purposes in the connection between the gateway and the backend:
     /// 1. Hostname MUST be used as the SNI to connect to the backend
-    /// 2. Hostname MUST be used for authentication and MUST match the certificate
-    ///    served by the matching backend.
+    /// 2. Hostname authenticates the backend only when SubjectAltNames is omitted.
+    ///    An explicit list must contain one to five identities and replaces hostname authentication.
     #[schemars(
         length(max = crate::gwapi_types::HOSTNAME_MAX_LEN),
         pattern(crate::gwapi_types::PRECISE_HOSTNAME_PATTERN)

@@ -70,6 +70,65 @@ fn verified_tls_enforces_roots_hostname_and_optional_sans() {
 }
 
 #[test]
+fn backend_policy_replaces_hostname_only_with_authenticated_sans() {
+    const URI: &str = "spiffe://example.com/ns/default/sa/backend";
+    const SNI: &str = "routing.example.com";
+    let issue = |san, expired| {
+        let mut params = rcgen::CertificateParams::default();
+        params.subject_alt_names = vec![san];
+        if expired {
+            params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        }
+        let signing_key = rcgen::KeyPair::generate().unwrap();
+        rcgen::CertifiedKey {
+            cert: params.self_signed(&signing_key).unwrap(),
+            signing_key,
+        }
+    };
+    let trusted = |certificate: &rcgen::CertifiedKey<rcgen::KeyPair>| ResolvedOutboundTls {
+        verify: true,
+        ca: EffectiveCa::Custom(vec![certificate.cert.pem().into_bytes()]),
+        client_identity: None,
+        san: None,
+    };
+    let uri = |value: &str| SubjectAltName {
+        san_type: SubjectAltNameType::URI,
+        hostname: None,
+        uri: Some(value.to_owned()),
+    };
+    let backend = |roots: &ResolvedOutboundTls, sans| {
+        build_verified_tls(roots, ServerIdentity::BackendTlsPolicy(sans), "Test").unwrap()
+    };
+    let uri_san = rcgen::SanType::URI(URI.try_into().unwrap());
+    let cert = issue(uri_san.clone(), false);
+    let roots = trusted(&cert);
+    assert!(handshake(backend(&roots, vec![uri(URI)]), &cert, SNI).is_ok());
+    assert!(handshake(backend(&roots, vec![]), &cert, SNI).is_err());
+    assert!(handshake(backend(&roots, vec![uri("spiffe://other")]), &cert, SNI).is_err());
+    let plugin = build_verified_outbound_tls(&roots, vec![uri(URI)], "Test").unwrap();
+    assert!(handshake(plugin, &cert, SNI).is_err());
+
+    let other = issue(uri_san.clone(), false);
+    assert!(handshake(backend(&roots, vec![uri(URI)]), &other, SNI).is_err());
+    let expired = issue(uri_san, true);
+    assert!(handshake(backend(&trusted(&expired), vec![uri(URI)]), &expired, SNI).is_err());
+    let wrong_type = issue(rcgen::SanType::DnsName(format!("uri:{URI}").try_into().unwrap()), false);
+    assert!(handshake(backend(&trusted(&wrong_type), vec![uri(URI)]), &wrong_type, SNI).is_err());
+
+    let wildcard = issue(rcgen::SanType::DnsName("*.example.com".try_into().unwrap()), false);
+    let dns = SubjectAltName {
+        san_type: SubjectAltNameType::Hostname,
+        hostname: Some("api.example.com".into()),
+        uri: None,
+    };
+    let roots = trusted(&wildcard);
+    assert!(handshake(backend(&roots, vec![dns.clone()]), &wildcard, "routing.invalid").is_ok());
+    assert!(handshake(backend(&roots, vec![uri(URI)]), &wildcard, SNI).is_err());
+    let plugin = build_verified_outbound_tls(&roots, vec![dns], "Test").unwrap();
+    assert!(handshake(plugin, &wildcard, SNI).is_err());
+}
+
+#[test]
 fn verified_tls_rejects_mismatched_client_identity() {
     let certificate = rcgen::generate_simple_self_signed(vec!["client.example.com".to_string()]).unwrap();
     let other = rcgen::generate_simple_self_signed(vec!["client.example.com".to_string()]).unwrap();

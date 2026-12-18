@@ -55,10 +55,10 @@ spec:
 | `targetRefs[].kind` | String | `Service` | Target kind; typically `Service` |
 | `targetRefs[].name` | String | **Required** | Service name |
 | `targetRefs[].sectionName` | String | none | Optional Service port name to scope the policy to a single port |
-| `validation.hostname` | String | **Required** | Hostname used for TLS SNI and certificate validation |
+| `validation.hostname` | String | **Required** | TLS SNI and the default backend identity when no SAN list is set |
 | `validation.caCertificateRefs` | Array\<Object\> | none | CA references (Secret or ConfigMap); supported by BoringSSL only. Mutually exclusive with `wellKnownCACertificates` |
 | `validation.wellKnownCACertificates` | Enum | none | Set to `System` to trust the system CA bundle. Mutually exclusive with `caCertificateRefs` |
-| `validation.subjectAltNames` | Array\<Object\> | none | Additional SAN allowlist; enforced by the BoringSSL build only. If set under BoringSSL, the backend certificate must match at least one entry |
+| `validation.subjectAltNames` | Array\<Object\> | none | Allowed identities that replace hostname authentication. The certificate must match at least one entry. |
 | `validation.subjectAltNames[].type` | Enum | **Required** | Allowed values: `Hostname` \| `URI` |
 | `validation.subjectAltNames[].hostname` | String | none | DNS name (when `type: Hostname`); supports wildcards (`*.example.com`) |
 | `validation.subjectAltNames[].uri` | String | none | Full URI (when `type: URI`), e.g. a SPIFFE ID |
@@ -89,12 +89,9 @@ data:
 
 ## Subject Alternative Name Validation
 
-> **TLS backend capability**
->
-> Additional `subjectAltNames` enforcement requires the supported BoringSSL
-> Gateway backend.
+By default the Gateway sends `hostname` as SNI for certificate selection. For Service backends, an effective `EdgionBackendTrafficPolicy.upstreamAuthority` can override the SNI.
 
-Under BoringSSL, when `subjectAltNames` is configured, the Gateway validates the backend certificate's SAN during the TLS handshake. The connection is rejected if no SAN matches.
+When you set `subjectAltNames`, supply one to five entries. Only these identities authenticate the backend, even if the SNI changes. The certificate chain must still be trusted and valid. To accept the SNI name as an identity, include it in the list. Omit the field to use hostname verification. An empty list is invalid.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -112,7 +109,7 @@ spec:
       - group: ""
         kind: Secret
         name: backend-ca
-    hostname: backend.internal
+    hostname: selection.internal
     subjectAltNames:
       - type: Hostname
         hostname: backend.internal
@@ -121,7 +118,7 @@ spec:
 ```
 
 Matching rules:
-- **Hostname**: exact match or wildcard (`*.example.com` matches single-level subdomains)
+- **Hostname** matches exactly or with a single-label wildcard on the certificate or in the policy. A certificate for `*.example.com` matches `api.example.com` but excludes `a.b.example.com`.
 - **URI**: exact match (e.g. SPIFFE IDs)
 - Any single match across all entries is sufficient
 - Omitting `subjectAltNames` preserves default behavior (hostname-only validation against the CA)

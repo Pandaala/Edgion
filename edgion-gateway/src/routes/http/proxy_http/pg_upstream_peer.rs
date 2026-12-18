@@ -281,7 +281,7 @@ fn enforce_backend_mtls(ctx: &mut EdgionHttpContext, peer: &HttpPeer) -> pingora
         || (peer.is_tls()
             && !peer.sni.is_empty()
             && peer.options.verify_cert
-            && peer.options.verify_hostname
+            && (peer.options.verify_hostname || peer.options.upstream_tls_handshake_complete_hook.is_some())
             && peer.client_cert_key.is_some())
     {
         return Ok(());

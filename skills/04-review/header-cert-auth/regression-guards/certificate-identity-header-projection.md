@@ -46,8 +46,10 @@ cannot predict which peer will serve a request. Preserve the existing
 
 `pg_upstream_peer::enforce_backend_mtls` checks the final peer after authority
 composition on every attempt, before dialing or pooling. Reject plaintext,
-missing client credentials, disabled certificate or hostname verification and
-empty SNI locally with 502. Pingora's BoringSSL connector disables verification
+missing client credentials, disabled chain verification, missing identity verification
+and empty SNI locally with 502. Identity requires hostname verification or the
+[mandatory backend SAN check](../../tls/regression-guards/backend-server-identity.md).
+Pingora's BoringSSL connector disables verification
 for empty SNI. The server must request and verify the certificate. Neither a
 configured key nor a successful handshake proves remote acceptance, including
 on resumed sessions (RFC 8446 Appendix E.1.2). Ingress trust remains independent.

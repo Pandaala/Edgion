@@ -10,8 +10,10 @@ knowledge_type: regression-guards
 
 The supported BoringSSL Gateway path composes the effective BackendTLSPolicy
 profile and selected Gateway fallback identity into `HttpPeer.group_key`, even
-when no additional SAN is configured. Pingora includes that value in the reuse
-hash used by its HTTP/1 idle pool and HTTP/2 in-use and idle pools.
+when no SAN is configured. Pingora includes that value and `verify_hostname`
+in the reuse hash used by its HTTP/1 idle pool and HTTP/2 in-use and idle pools.
+The latter separates authentication modes but cannot distinguish two different
+nonempty SAN lists. Keep testing both transitions.
 
 The original `backend-tls-policy-connection-pool-isolation` task described a
 SAN-only discriminator. That production defect was already corrected before

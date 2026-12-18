@@ -8,31 +8,38 @@ use pingora_proxy::Session;
 use std::time::Instant;
 
 #[inline]
+fn require_backend_san(
+    result: Option<&BackendSanValidationResult>,
+    ctx: &mut EdgionHttpContext,
+) -> pingora_core::Result<()> {
+    if result.is_some_and(|san| san.passed) {
+        return Ok(());
+    }
+    ctx.record_error(edgion_resources::EdgionErrorCode::BackendTlsSanValidationFailed);
+    Err(pingora_core::Error::explain(
+        pingora_core::ErrorType::InvalidCert,
+        result.map_or("missing backend SAN validation result", |san| san.reason),
+    ))
+}
+
+#[inline]
 pub async fn connected_to_upstream(
     edgion_http: &EdgionHttpProxy,
     _session: &mut Session,
     _reused: bool,
-    _peer: &HttpPeer,
+    peer: &HttpPeer,
     #[cfg(unix)] _fd: std::os::unix::io::RawFd,
     #[cfg(windows)] _sock: std::os::windows::io::RawSocket,
     digest: Option<&Digest>,
     ctx: &mut EdgionHttpContext,
 ) -> pingora_core::Result<()> {
-    // Check backend SAN validation result from TLS handshake hook.
-    // Connection reuse safety: group_key isolation in create_tls_peer() ensures
-    // reused connections always share the same SAN policy validation result.
-    if let Some(digest) = digest {
-        if let Some(ssl_digest) = &digest.ssl_digest {
-            if let Some(san_result) = ssl_digest.extension.get::<BackendSanValidationResult>() {
-                if !san_result.passed {
-                    ctx.record_error(edgion_resources::EdgionErrorCode::BackendTlsSanValidationFailed);
-                    return Err(pingora_core::Error::explain(
-                        pingora_core::ErrorType::InvalidCert,
-                        format!("Backend cert SAN mismatch: {}", san_result.reason),
-                    ));
-                }
-            }
-        }
+    // The peer group key isolates policy generations. Require a positive result
+    // even on reused connections before sending any request to the backend.
+    if peer.options.upstream_tls_handshake_complete_hook.is_some() {
+        let result = digest
+            .and_then(|digest| digest.ssl_digest.as_ref())
+            .and_then(|ssl| ssl.extension.get::<BackendSanValidationResult>());
+        require_backend_san(result, ctx)?;
     }
 
     // Record connection time and commit LB per-attempt state.
@@ -57,3 +64,7 @@ pub async fn connected_to_upstream(
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/routes/http/proxy_http/pg_connected_to_upstream_test.rs"]
+mod tests;

@@ -21,7 +21,7 @@ impl BackendTlsSanTestSuite {
     fn test_san_hostname_match() -> TestCase {
         TestCase::new(
             "san_hostname_match",
-            "Backend SAN validation passes when cert DNS SAN matches policy Hostname",
+            "Backend TLS accepts the configured DNS SAN even when the certificate does not cover the SNI",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();

@@ -19,6 +19,19 @@ pub fn build_verified_outbound_tls(
     san_policy: Vec<SubjectAltName>,
     context: &str,
 ) -> Result<ClientConfig, String> {
+    build_verified_tls(resolved, ServerIdentity::HostnameAndPins(san_policy), context)
+}
+
+pub(crate) enum ServerIdentity {
+    HostnameAndPins(Vec<SubjectAltName>),
+    BackendTlsPolicy(Vec<SubjectAltName>),
+}
+
+pub(crate) fn build_verified_tls(
+    resolved: &ResolvedOutboundTls,
+    identity: ServerIdentity,
+    context: &str,
+) -> Result<ClientConfig, String> {
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
@@ -50,10 +63,13 @@ pub fn build_verified_outbound_tls(
     };
 
     // Wrap webpki verifier with OutboundSanVerifier
-    let webpki = WebPkiServerVerifier::builder_with_provider(roots, provider)
+    let webpki = WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
         .build()
         .map_err(|e| format!("{context} TLS: webpki verifier build error: {e}"))?;
-    let san_verifier = std::sync::Arc::new(OutboundSanVerifier::new(webpki, san_policy));
+    let san_verifier = std::sync::Arc::new(match identity {
+        ServerIdentity::BackendTlsPolicy(sans) => OutboundSanVerifier::for_backend(webpki, sans, roots, provider),
+        ServerIdentity::HostnameAndPins(sans) => OutboundSanVerifier::new(webpki, sans),
+    });
     let builder = builder.dangerous().with_custom_certificate_verifier(san_verifier);
 
     // Apply the resolved client identity without falling back on invalid material.

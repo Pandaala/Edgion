@@ -30,6 +30,25 @@ impl fmt::Display for BackendSanValidationResult {
 /// - For URI type: match cert SANs prefixed with `uri:` against policy URI (exact match).
 /// - ANY match across all policy SANs → pass.
 pub fn validate_backend_sans(cert_sans: &[String], policy_sans: &[SubjectAltName]) -> BackendSanValidationResult {
+    validate_sans(cert_sans, policy_sans, |policy, cert| {
+        // A concrete reference name can also match a wildcard presented by the server.
+        matches(policy, cert) || (cert.starts_with("*.") && matches(cert, policy))
+    })
+}
+
+/// Independent outbound clients pin the configured pattern in addition to hostname verification.
+pub(super) fn validate_additional_sans(
+    cert_sans: &[String],
+    policy_sans: &[SubjectAltName],
+) -> BackendSanValidationResult {
+    validate_sans(cert_sans, policy_sans, matches)
+}
+
+fn validate_sans(
+    cert_sans: &[String],
+    policy_sans: &[SubjectAltName],
+    dns_matches: impl Fn(&str, &str) -> bool,
+) -> BackendSanValidationResult {
     if policy_sans.is_empty() {
         return BackendSanValidationResult {
             passed: true,
@@ -45,7 +64,7 @@ pub fn validate_backend_sans(cert_sans: &[String], policy_sans: &[SubjectAltName
                         if edgion_common::allowed_san::has_typed_san_display_prefix(cert_san) {
                             continue;
                         }
-                        if matches(hostname_pattern, cert_san) {
+                        if dns_matches(hostname_pattern, cert_san) {
                             return BackendSanValidationResult {
                                 passed: true,
                                 reason: "certificate hostname SAN matched policy",

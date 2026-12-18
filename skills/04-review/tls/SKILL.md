@@ -33,6 +33,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Backend server identity and SNI](regression-guards/backend-server-identity.md)
+
 - [Downstream ECDH EGC policy ownership](regression-guards/downstream-ecdh-policy-ownership.md)
 
 - [HTTPS frontend HTTP/2 policy reaches its ALPN owner](regression-guards/https-http2-alpn-policy-handoff.md)

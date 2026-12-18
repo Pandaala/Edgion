@@ -12,7 +12,8 @@ AllEndpointStatus consumes the canonical published Service section and
 `BackendTlsPolicyLookup`. `HTTPBackendRef.backend_tls_policy` is a skipped
 runtime-only schema field and is not the routed request's policy source.
 An absent policy permits HTTP; an invalid policy produces failed probe results
-without dialing; an effective policy requires CA, hostname/SNI, additional SAN,
+without dialing. An effective policy requires CA, SNI,
+[backend identity verification](../../tls/regression-guards/backend-server-identity.md)
 and client-identity enforcement. This is an on-demand probe contract, not the
 periodic active-health-check lifecycle.
 

@@ -1,9 +1,8 @@
 //! Outbound SAN-pinning `ServerCertVerifier`.
 //!
-//! Wraps a base rustls verifier (webpki / CA chain) and, on success, extracts
-//! end-entity SANs from the DER certificate and matches them against the
-//! operator-configured `policy_sans` (BackendTLSPolicy `validation.subjectAltNames`
-//! or the equivalent outbound-TLS field).
+//! Independent outbound pins supplement normal webpki hostname verification.
+//! For BackendTLSPolicy, explicit SANs replace hostname authentication after
+//! webpki verifies the server certificate chain, validity and usage.
 //!
 //! On no-match the verifier returns a `rustls::Error` so the handshake aborts.
 //! The caller (Task 3 / Task 4) maps the rustls error to
@@ -21,7 +20,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, DigitallySignedStruct, Error as RustlsError, OtherError, SignatureScheme};
 
-use super::backend_san::validate_backend_sans;
+use super::backend_san::{validate_additional_sans, validate_backend_sans};
 
 // ---------------------------------------------------------------------------
 // Private helpers
@@ -47,7 +46,7 @@ fn extract_sans_from_rustls_cert(der: &CertificateDer<'_>) -> Result<Vec<String>
     if let Ok(Some(san_ext)) = cert.subject_alternative_name() {
         for gn in &san_ext.value.general_names {
             match gn {
-                GeneralName::DNSName(dns) => {
+                GeneralName::DNSName(dns) if !edgion_common::allowed_san::has_typed_san_display_prefix(dns) => {
                     sans.push(dns.to_string());
                 }
                 GeneralName::URI(uri) => {
@@ -231,7 +230,7 @@ fn probe_fallback(node: &(dyn std::error::Error + 'static)) -> Option<String> {
 // OutboundSanVerifier
 // ---------------------------------------------------------------------------
 
-/// A rustls `ServerCertVerifier` that adds SAN-pinning on top of a base verifier.
+/// A rustls verifier for outbound SAN pins or BackendTLSPolicy identities.
 ///
 /// Construct via [`OutboundSanVerifier::new`], wrapping a real webpki / CA-chain
 /// verifier together with the operator-supplied `policy_sans`.  When
@@ -241,6 +240,7 @@ fn probe_fallback(node: &(dyn std::error::Error + 'static)) -> Option<String> {
 pub struct OutboundSanVerifier {
     inner: Arc<dyn ServerCertVerifier>,
     policy_sans: Vec<SubjectAltName>,
+    backend_trust: Option<(Arc<rustls::RootCertStore>, Arc<rustls::crypto::CryptoProvider>)>,
 }
 
 impl OutboundSanVerifier {
@@ -251,7 +251,25 @@ impl OutboundSanVerifier {
     /// - `policy_sans`: operator-configured `subjectAltNames`; if empty, the
     ///   extra SAN-pinning step is skipped.
     pub fn new(inner: Arc<dyn ServerCertVerifier>, policy_sans: Vec<SubjectAltName>) -> Self {
-        Self { inner, policy_sans }
+        Self {
+            inner,
+            policy_sans,
+            backend_trust: None,
+        }
+    }
+
+    /// Only a nonempty BackendTLSPolicy SAN list replaces hostname authentication.
+    pub(super) fn for_backend(
+        inner: Arc<dyn ServerCertVerifier>,
+        policy_sans: Vec<SubjectAltName>,
+        roots: Arc<rustls::RootCertStore>,
+        provider: Arc<rustls::crypto::CryptoProvider>,
+    ) -> Self {
+        Self {
+            inner,
+            backend_trust: (!policy_sans.is_empty()).then_some((roots, provider)),
+            policy_sans,
+        }
     }
 }
 
@@ -264,22 +282,33 @@ impl ServerCertVerifier for OutboundSanVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, RustlsError> {
-        // Step 1: delegate to inner (CA chain, expiry, hostname SAN).
-        let verified = self
-            .inner
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
-
-        // Step 2: skip extra check if no policy SANs configured.
-        if self.policy_sans.is_empty() {
-            return Ok(verified);
+        if let Some((roots, provider)) = &self.backend_trust {
+            // Use webpki's server chain, usage and time checks with the same
+            // roots and algorithms. The SNI name is not an authentication input.
+            rustls::client::verify_server_cert_signed_by_trust_anchor(
+                &rustls::server::ParsedCertificate::try_from(end_entity)?,
+                roots,
+                intermediates,
+                now,
+                provider.signature_verification_algorithms.all,
+            )?;
+        } else {
+            let verified = self
+                .inner
+                .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+            if self.policy_sans.is_empty() {
+                return Ok(verified);
+            }
         }
 
-        // Step 3: extract SANs from the end-entity DER cert.
         let cert_sans = extract_sans_from_rustls_cert(end_entity)
             .map_err(|e| RustlsError::InvalidCertificate(CertificateError::Other(OtherError(Arc::new(e)))))?;
 
-        // Step 4: validate cert SANs against the operator policy.
-        let result = validate_backend_sans(&cert_sans, &self.policy_sans);
+        let result = if self.backend_trust.is_some() {
+            validate_backend_sans(&cert_sans, &self.policy_sans)
+        } else {
+            validate_additional_sans(&cert_sans, &self.policy_sans)
+        };
         if !result.passed {
             return Err(RustlsError::InvalidCertificate(CertificateError::Other(OtherError(
                 Arc::new(SanMismatchError {
@@ -288,7 +317,7 @@ impl ServerCertVerifier for OutboundSanVerifier {
             ))));
         }
 
-        Ok(verified)
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(

@@ -12,7 +12,7 @@ BackendTLSPolicy defines the TLS connection configuration from the gateway to th
 
 > **TLS backend capability:** BoringSSL is the only supported Gateway TLS
 > backend and supports custom CA trust through `caCertificateRefs`, client
-> certificate identity, and additional `subjectAltNames` Hostname/URI
+> certificate identity, and explicit `subjectAltNames` Hostname/URI
 > constraints. The dormant rustls feature has no build or BackendTLSPolicy
 > behavior contract.
 
@@ -34,7 +34,7 @@ spec:
       sectionName: https                           # Optional: specify a Service port name
 
   validation:
-    hostname: "backend.internal.svc"               # Required: TLS SNI and certificate validation hostname
+    hostname: "backend.internal.svc"               # Required: TLS SNI and default identity
     caCertificateRefs:                             # CA certificate references (Secret or ConfigMap)
       - group: ""
         kind: ConfigMap                            # ConfigMap: read the ca.crt key
@@ -69,9 +69,9 @@ spec:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `hostname` | `String` | Yes | TLS SNI and certificate validation hostname |
+| `hostname` | `String` | Yes | SNI and authentication name when no SAN identities are configured |
 | `caCertificateRefs` | `Vec<CACertRef>?` | No | BoringSSL only: CA certificate reference list (supports Secret and ConfigMap; ConfigMap reads the `ca.crt` key) |
-| `subjectAltNames` | `Vec<SubjectAltName>?` | No | Additional SAN allowlist; enforced by the BoringSSL build only |
+| `subjectAltNames` | `Vec<SubjectAltName>?` | No | A nonempty list replaces hostname authentication. One DNS or URI match is required alongside chain verification. |
 | `wellKnownCACertificates` | `String?` | No | `System`: use the Gateway System CA bundle (the OS CA bundle at the first existing fixed path, `/etc/ssl/certs/ca-certificates.crt` in the shipped images), the same file outbound clients use for `System` |
 
 **SubjectAltName**:

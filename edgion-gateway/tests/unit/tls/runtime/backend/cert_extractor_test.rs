@@ -191,6 +191,15 @@ fn cert_with_raw_sans(names: &[Vec<u8>]) -> X509 {
 }
 
 #[test]
+fn backend_uri_identity_requires_a_uri_san() {
+    let cert = cert_with_raw_sans(&[
+        san_der(0x82, b"uri:spiffe://example/fake"),
+        san_der(0x86, b"spiffe://example/real"),
+    ]);
+    assert_eq!(extract_sans(&cert), ["uri:spiffe://example/real"]);
+}
+
+#[test]
 fn mixed_certificate_preserves_both_san_projections_and_two_pass_order() {
     // OtherNames precede ordinary names in DER, but extraction appends them.
     let cert = cert_with_raw_sans(&[
