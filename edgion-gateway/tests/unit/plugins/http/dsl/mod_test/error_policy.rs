@@ -8,6 +8,35 @@ use crate::EdgionHttpContext;
 use pingora_core::protocols::http::RequestBodyBuffer;
 
 #[tokio::test]
+async fn expired_deadline_skips_script_and_applies_error_policy() {
+    let vm = make_vm("return terminate()");
+    for (policy, expected) in [
+        (DslErrorPolicy::Ignore, good_next()),
+        (DslErrorPolicy::Deny, err_response_body(500, "DSL execution error")),
+        (
+            DslErrorPolicy::DenyWith {
+                status: 504,
+                body: None,
+            },
+            PluginRunningResult::ErrResponse {
+                status: 504,
+                body: None,
+            },
+        ),
+    ] {
+        let mut ctx = EdgionHttpContext::new();
+        ctx.request_info.set_grpc_client_deadline(std::time::Instant::now());
+        let mut session = MockPluginSession::new();
+        session.expect_ctx().times(1).return_const(ctx);
+        session.expect_record_outcome().times(1).return_const(());
+        let mut log = PluginLog::new("test");
+        let result = execute_safe(&vm, &mut session, &mut log, &policy, &DslRuntime::default()).await;
+        assert_eq!(result, expected);
+        assert_eq!(log.render_for_test(), "err: request deadline exceeded");
+    }
+}
+
+#[tokio::test]
 async fn body_text_overflow_obeys_string_error_policy_while_invalid_range_fails_closed() {
     for policy in [
         DslErrorPolicy::Ignore,
@@ -131,6 +160,7 @@ fn run_vm_policy_with_session(
 ) -> (PluginRunningResult, PluginLog) {
     let mut log = PluginLog::new("test");
     let rt_ctx = DslRuntime::default();
+    session.expect_ctx().return_const(EdgionHttpContext::new());
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

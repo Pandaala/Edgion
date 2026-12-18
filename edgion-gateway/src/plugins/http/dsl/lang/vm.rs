@@ -1278,6 +1278,24 @@ impl Vm {
 
 // ==================== Safe Execution Wrapper ====================
 
+async fn execute_before_deadline(
+    deadline: Option<tokio::time::Instant>,
+    execution: impl std::future::Future<Output = Result<PluginRunningResult, RuntimeError>>,
+) -> Result<PluginRunningResult, RuntimeError> {
+    let Some(deadline) = deadline else {
+        return execution.await;
+    };
+    if tokio::time::Instant::now() >= deadline {
+        return Err(RuntimeError::DeadlineExceeded);
+    }
+    // If both are ready, expire before the VM resumes and issues another call.
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => Err(RuntimeError::DeadlineExceeded),
+        result = execution => result,
+    }
+}
+
 /// Execute DSL script with full safety guarantees.
 ///
 /// Any error (runtime error, panic, etc.) is handled according to
@@ -1290,9 +1308,11 @@ pub async fn execute_safe(
     runtime: &DslRuntime,
 ) -> PluginRunningResult {
     use futures::FutureExt;
-    let result = std::panic::AssertUnwindSafe(vm.execute(session, log, runtime))
-        .catch_unwind()
-        .await;
+    let result = std::panic::AssertUnwindSafe(async {
+        execute_before_deadline(session.ctx().request_deadline(), vm.execute(session, log, runtime)).await
+    })
+    .catch_unwind()
+    .await;
 
     match result {
         Ok(Ok(running_result)) => {
@@ -1333,6 +1353,7 @@ pub async fn execute_safe(
                 RuntimeError::StepLimitExceeded { .. } => "step limit exceeded",
                 RuntimeError::LoopLimitExceeded { .. } => "loop limit exceeded",
                 RuntimeError::CallLimitExceeded { .. } => "call limit exceeded",
+                RuntimeError::DeadlineExceeded => "request deadline exceeded",
                 RuntimeError::StackOverflow { .. } => "stack overflow",
                 RuntimeError::StringTooLong { .. } => "string too long",
                 RuntimeError::ListTooLong { .. } => "list too long",

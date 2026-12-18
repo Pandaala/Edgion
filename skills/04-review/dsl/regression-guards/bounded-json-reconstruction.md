@@ -61,7 +61,8 @@ oversize/invalid-response/timeout classes preserve the non-throwing map. Typed
 redis-rs RedisError::is_timeout() is classified before formatting. Raw server errors frames are dependency failures; classify them using a fixed private
 error rather than copying an unbounded or sensitive server message. Successful
 non-string replies remain invalid_response. Existing pool command
-timeouts and caller cancellation apply; the VM has no general wall-clock timeout.
+timeouts and caller cancellation apply alongside the
+[shared request deadline](response-stage-http-timeout.md).
 redis-rs's full reply aggregation is outside this conversion bound. Old get truncation
 is unchanged and is not safe for complete stored query records.
 

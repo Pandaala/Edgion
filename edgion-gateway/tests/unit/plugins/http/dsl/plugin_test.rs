@@ -218,6 +218,7 @@ async fn body_capacity_exhaustion_overrides_dsl_error_policy() {
         cfg.error_policy = Some(policy);
         let plugin = DslPlugin::from_config(&cfg).unwrap();
         let mut session = MockPluginSession::new();
+        session.expect_ctx().return_const(crate::EdgionHttpContext::new());
         session.expect_declares_body().return_const(Some(true));
         session.expect_request_body_available_len().return_const(Ok(0));
         session

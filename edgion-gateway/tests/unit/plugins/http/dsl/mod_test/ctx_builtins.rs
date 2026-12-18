@@ -19,7 +19,7 @@ fn test_ctx_set_then_get() {
         .returning(|_, _| Ok(()));
     let mut ctx = EdgionHttpContext::new();
     ctx.set_ctx_var("k".into(), "v".into());
-    session.expect_ctx().times(1).return_const(ctx);
+    session.expect_ctx().times(2).return_const(ctx);
     session.expect_get_ctx_var().never();
     session
         .expect_set_request_header()
@@ -48,7 +48,7 @@ fn test_ctx_set_then_remove_then_get() {
         .withf(|k| k == "k")
         .times(1)
         .returning(|_| Ok(()));
-    session.expect_ctx().times(1).return_const(EdgionHttpContext::new());
+    session.expect_ctx().times(2).return_const(EdgionHttpContext::new());
     session
         .expect_set_request_header()
         .withf(|h, v| h == "X-Removed" && v == "true")
@@ -67,7 +67,7 @@ if value == nil { req.set_header("X-Removed", "true") }"#,
 #[test]
 fn test_ctx_get_missing_returns_nil() {
     let mut session = MockPluginSession::new();
-    session.expect_ctx().times(1).return_const(EdgionHttpContext::new());
+    session.expect_ctx().times(2).return_const(EdgionHttpContext::new());
     session
         .expect_set_request_header()
         .withf(|h, v| h == "X-NoVal" && v == "true")
@@ -106,7 +106,7 @@ async fn test_ctx_get_reads_pre_existing_value_in_upstream_response() {
     let mut session = MockPluginSession::new();
     let mut ctx = EdgionHttpContext::new();
     ctx.set_ctx_var("k".into(), "pre_existing".into());
-    session.expect_ctx().times(1).return_const(ctx);
+    session.expect_ctx().times(2).return_const(ctx);
     session
         .expect_set_response_header()
         .withf(|h, v| h == "X-Ctx-Out" && v == "pre_existing")

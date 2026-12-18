@@ -1,16 +1,35 @@
 ---
 name: response-stage-http-timeout
-description: Use when reviewing response-stage DSL async HTTP suspension and configured timeout enforcement in integration tests.
+description: Review shared request deadlines across DSL stages and per-call HTTP timeouts.
 knowledge_type: regression-guards
 ---
 
-# Response-stage HTTP suspension and timeout enforcement
+# Shared DSL request deadlines and response-stage HTTP timeouts
 
 ## Conclusion and scope
 
+`gw-ext3-07` confirmed that sequential HTTP and Redis waits could outlast
+the request even when each individual call respected its own timeout. The
+reported response worker blocking had already been removed. Both stages now
+enter `execute_safe` under the absolute `EdgionHttpContext::request_deadline`
+shared with Wasm. The earlier route or gRPC client deadline applies across
+waits. An expired budget skips execution or interrupts a pending VM wait
+with `DeadlineExceeded` under the existing error policy. No deadline means
+no additional timer. This does not preempt synchronous CPU work, roll back
+writes or enforce a deadline on upstream relay.
+
+The regression tests `deadline_is_shared_across_successive_waits`,
+`deadline_wins_when_dependency_is_ready_on_the_same_tick`,
+`expired_deadline_skips_script_and_applies_error_policy` and
+`plugin_deadline_uses_original_route_start_and_earlier_client_limit` cover
+the timer, expiry priority, policy and deadline source separately. Re-evaluate when VM
+suspension, cancellation, route inheritance or client deadlines change.
+
+## Per-call timeout coverage (D0139)
+
 The DSL response-header hook must drive an asynchronous `http.call` through
 suspension and completion. The effective call timeout is the smaller of the
-script's requested timeout and the plugin's `httpMaxTimeoutMs`. Transport timeout
+script's requested timeout and the plugin's `httpMaxTimeoutMs`. An earlier transport timeout
 returns the existing empty failure map with status zero, allowing the script to
 continue and modify the response headers.
 
@@ -66,6 +85,12 @@ unchanged. No user documentation change is needed because the public contract
 is unchanged.
 
 ## Verification and re-evaluation
+
+For `gw-ext3-07`, `cargo test -p edgion-gateway --lib -- plugins::http::dsl:: callout_deadline_preserves plugin_deadline_uses`
+passed all 550 selected tests. The timer tests use paused Tokio time.
+They do not exercise a live HTTP or Redis server.
+
+### Historical D0139 verification
 
 Historical verification (2026-09-11) below predates dsl-08 and ran with the
 response scripts in the synchronous `upstreamResponseFilterPlugins` stage. The

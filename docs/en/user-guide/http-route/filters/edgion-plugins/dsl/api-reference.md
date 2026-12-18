@@ -2565,7 +2565,7 @@ command timeouts return `timeout`; other command failures return
 when `maxStringLen` cannot hold the class.
 
 The live LinkSys client is resolved on each call. This operation reuses its pool
-and configured command timeout; there is no general VM wall-clock timeout.
+and configured command timeout within the [remaining request budget](sandbox-security.md#runtime-resource-limits).
 Caller cancellation drops the await. Raw replies are checked before allocating
 DSL text, but redis-rs has already aggregated the complete Redis reply: this is a
 conversion bound, not a Redis transport memory cap. Existing `redis.get` retains

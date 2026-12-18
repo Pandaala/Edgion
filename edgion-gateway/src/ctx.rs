@@ -3842,6 +3842,18 @@ impl EdgionHttpContext {
             .get(usize::from(d.inherited.session_persistence_level?))
     }
 
+    /// Earliest absolute route or gRPC client deadline, shared across plugin stages.
+    pub(crate) fn request_deadline(&self) -> Option<tokio::time::Instant> {
+        let route = self
+            .request_timeout()
+            .and_then(|timeout| self.start_time.checked_add(timeout));
+        [route, self.request_info.grpc_client_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(tokio::time::Instant::from_std)
+    }
+
     /// True when a route-level `request_timeout` is set and `start_time`
     /// has already exceeded it. Returns `false` when no timeout is configured.
     #[inline]

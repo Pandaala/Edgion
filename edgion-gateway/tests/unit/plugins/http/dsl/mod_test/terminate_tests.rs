@@ -75,6 +75,7 @@ fn test_return_terminate_with_log() {
     let vm = make_vm(source);
     let mut log = PluginLog::new("test");
     let mut s = MockPluginSession::new();
+    s.expect_ctx().return_const(crate::EdgionHttpContext::new());
     let rt_ctx = DslRuntime::default();
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()

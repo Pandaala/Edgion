@@ -318,6 +318,7 @@ async fn test_upstream_response_phase_runs_on_current_thread_runtime() {
     let plugin = DslPlugin::from_config_response(&config).expect("from_config_response failed");
     let mut log = PluginLog::new("test");
     let mut s = session;
+    s.expect_ctx().return_const(crate::EdgionHttpContext::new());
     let result = plugin
         .run_upstream_response(&mut s as &mut dyn PluginSession, &mut log)
         .await;

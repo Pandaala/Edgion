@@ -156,7 +156,7 @@ fn opaque_body_session(reader: StaticSnapshotReader, physical_cap: u64) -> MockP
         .return_once(move |_| Ok(Box::new(reader)));
     let mut ctx = crate::EdgionHttpContext::new();
     ctx.request_body_config.max_body_size_bytes = physical_cap;
-    session.expect_ctx().times(0..=1).return_const(ctx);
+    session.expect_ctx().times(0..=2).return_const(ctx);
     session
 }
 

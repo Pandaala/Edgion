@@ -16,6 +16,12 @@ EdgionDSL 的沙盒设计遵循以下核心原则：
 
 ## 运行时资源限制
 
+请求和上游响应阶段的脚本共用路由 `timeouts.request` 与客户端 `grpc-timeout` 中较早的截止时间。
+每次执行只能使用剩余时间。两者均不适用时，脚本不单独计时。
+期限已过时，网关跳过脚本或停止异步等待，并按 `errorPolicy` 处理。
+如果单次 HTTP 调用先超时，脚本仍会收到状态码为零的结果。
+超时无法抢占同步计算，也无法撤销已完成的修改或外部写入。
+
 以下限制在每次请求执行时独立计算，互不干扰。所有配置字段均位于插件的 `config` 块中。
 
 | 限制 | 配置字段 | 默认值 | 最小值 | 最大值 | 说明 |
@@ -203,6 +209,7 @@ errorPolicy:
 | `StepLimitExceeded` | 执行步数超限 | 可能存在无限循环或过度计算 |
 | `LoopLimitExceeded` | 循环迭代超限 | 单个循环迭代次数过多 |
 | `CallLimitExceeded` | 函数调用超限 | 内置函数调用次数过多 |
+| `DeadlineExceeded` | 请求超时 | 路由或 gRPC 客户端的剩余时间已耗尽 |
 | `StackOverflow` | 栈深度超限 | 表达式嵌套过深 |
 | `MapTooDeep` | Map 嵌套超过 64 层 | 递归 Map 嵌套过深 |
 | `ValueTooManyItems` | Map 条目与 List 元素合计超过 32,768 个 | 容器总体增长过大 |

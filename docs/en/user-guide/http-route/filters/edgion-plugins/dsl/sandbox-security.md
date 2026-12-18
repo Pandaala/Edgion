@@ -16,6 +16,14 @@ The EdgionDSL sandbox is built on the following core principles:
 
 ## Runtime Resource Limits
 
+Request and upstream response scripts share the earlier of the route's
+`timeouts.request` deadline and the client's `grpc-timeout` deadline. Each
+script uses only the time left. If neither applies, there is no script timer.
+An expired deadline skips the script or stops an asynchronous wait and applies
+`errorPolicy`. A shorter individual HTTP timeout still returns status zero.
+Expiry cannot preempt synchronous work or undo changes and external writes
+already made.
+
 The following limits are tracked independently on each request and do not interfere with one another. All configuration fields are located inside the plugin's `config` block.
 
 | Limit | Config Field | Default | Min | Max | Description |
@@ -219,6 +227,7 @@ boundary described below.
 | `StepLimitExceeded` | Execution step budget exhausted | Possible infinite loop or excessive computation |
 | `LoopLimitExceeded` | Loop iteration limit exceeded | A single loop has too many iterations |
 | `CallLimitExceeded` | Function call limit exceeded | Too many built-in function calls |
+| `DeadlineExceeded` | Request deadline exceeded | The route or gRPC client budget ran out |
 | `StackOverflow` | Stack depth limit exceeded | Expression nesting is too deep |
 | `MapTooDeep` | A Value exceeds 64 nested Map levels | Recursive Map nesting is too deep |
 | `ValueTooManyItems` | A Value exceeds 32,768 total Map entries and List elements | Aggregate container growth is too large |
@@ -359,6 +368,6 @@ published. Canonical transport code remains the framing owner.
 
 `redis.get_bounded` checks raw reply type, bytes and UTF-8 before making a DSL
 string. redis-rs's preceding complete-frame aggregation is outside this bound. It
-uses the LinkSys pool command timeout and caller cancellation; the VM has no
-general execution wall-clock timeout. Oversized/corrupt records return fixed
+uses the LinkSys command timeout within the remaining request budget.
+Oversized/corrupt records return fixed
 error classes without exposing keys, values, aliases or dependency detail.

@@ -2173,10 +2173,10 @@ async fn unready_artifact_preserves_both_failure_modes() {
 #[test]
 fn callout_deadline_preserves_absolute_grpc_bound_and_unlimited_streams() {
     let mut ctx = crate::EdgionHttpContext::new();
-    assert!(request_deadline(&ctx).is_none());
+    assert!(ctx.request_deadline().is_none());
     let deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
     ctx.request_info.set_grpc_client_deadline(deadline);
-    assert_eq!(request_deadline(&ctx), Some(tokio::time::Instant::from_std(deadline)));
+    assert_eq!(ctx.request_deadline(), Some(tokio::time::Instant::from_std(deadline)));
 }
 
 #[tokio::test]

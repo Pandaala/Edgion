@@ -43,7 +43,7 @@ before applying a decision to current code.
 
 - [JSONPath duplicate rejection and single-pass Body scans](regression-guards/json-body-scan-single-blocking-job.md)
 
-- [Response-stage HTTP suspension and timeout enforcement](regression-guards/response-stage-http-timeout.md)
+- [Shared script deadlines and response-stage HTTP timeouts](regression-guards/response-stage-http-timeout.md)
 
 - [Context read ownership, request-to-response continuity, and request isolation](regression-guards/request-response-context-continuity.md)
 

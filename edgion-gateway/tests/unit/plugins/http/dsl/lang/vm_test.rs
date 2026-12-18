@@ -1,5 +1,39 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn deadline_wins_when_dependency_is_ready_on_the_same_tick() {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    let mut resumed = false;
+    let result = execute_before_deadline(Some(deadline), async {
+        tokio::time::sleep_until(deadline).await;
+        resumed = true;
+        Ok(PluginRunningResult::GoodNext)
+    })
+    .await;
+    assert!(matches!(result, Err(RuntimeError::DeadlineExceeded)));
+    assert!(!resumed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn deadline_is_shared_across_successive_waits() {
+    use tokio::time::{sleep, Duration, Instant};
+
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(5);
+    let mut completed = 0;
+    let result = execute_before_deadline(Some(deadline), async {
+        for _ in 0..2 {
+            sleep(Duration::from_secs(3)).await;
+            completed += 1;
+        }
+        Ok(PluginRunningResult::GoodNext)
+    })
+    .await;
+    assert!(matches!(result, Err(RuntimeError::DeadlineExceeded)));
+    assert_eq!(completed, 1);
+    assert_eq!(Instant::now(), deadline);
+}
+
 #[tokio::test]
 async fn xml_body_admission_exhaustion_fails_closed_before_session_access() {
     use crate::plugins::runtime::traits::session::MockPluginSession;

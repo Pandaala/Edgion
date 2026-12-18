@@ -217,7 +217,7 @@ impl WasmPlugin {
                     lease,
                     ctx_id,
                     log,
-                    request_deadline(session.ctx()),
+                    session.ctx().request_deadline(),
                     &entry.metrics_label,
                 )
                 .await
@@ -591,16 +591,3 @@ impl RequestFilter for WasmPlugin {
 #[cfg(test)]
 #[path = "../../../../tests/unit/plugins/http/wasm/plugin_test.rs"]
 pub(super) mod tests;
-
-/// Use the existing absolute transport/request deadlines, never a new Wasm
-/// binding lifetime. Long streams without such a deadline remain unbounded.
-fn request_deadline(ctx: &crate::EdgionHttpContext) -> Option<tokio::time::Instant> {
-    let route = ctx
-        .request_timeout()
-        .and_then(|timeout| ctx.start_time.checked_add(timeout));
-    [route, ctx.request_info.grpc_client_deadline()]
-        .into_iter()
-        .flatten()
-        .min()
-        .map(tokio::time::Instant::from_std)
-}

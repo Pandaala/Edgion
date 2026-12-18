@@ -401,5 +401,10 @@ String-only JSON reads need no body capture and response bodies remain streaming
 RedisGetBounded resolves each live LinkSys client, checks raw GET type/length/UTF-8
 before DSL text allocation and classifies typed redis-rs timeout before error wrapping.
 It bounds conversion only: redis-rs aggregates the complete RESP reply first. Existing
-pool command deadlines and caller cancellation apply; there is no general VM
-execution timeout. See [the maintained JSON/Redis guard](../../04-review/dsl/regression-guards/bounded-json-reconstruction.md).
+pool command deadlines and caller cancellation apply. See [the maintained JSON/Redis guard](../../04-review/dsl/regression-guards/bounded-json-reconstruction.md).
+
+Both DSL stages use `EdgionHttpContext::request_deadline` with Wasm. The earlier
+of request start plus the effective route timeout and the absolute gRPC client
+deadline bounds asynchronous VM waits. Without either deadline there is no VM
+timer. Expiry follows `errorPolicy`. It cannot preempt synchronous work, cancel
+an already running blocking job or roll back published changes.

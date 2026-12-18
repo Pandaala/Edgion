@@ -130,6 +130,8 @@ pub enum RuntimeError {
     LoopLimitExceeded { limit: u32 },
     /// call_budget exhausted — builtin API calls exceeded limit
     CallLimitExceeded { limit: u32 },
+    /// The route or gRPC client deadline expired during script execution.
+    DeadlineExceeded,
     /// Stack depth exceeded limit
     StackOverflow { limit: usize },
     /// String concatenation result too long.
@@ -185,6 +187,7 @@ impl fmt::Display for RuntimeError {
             Self::StepLimitExceeded { limit } => write!(f, "step budget exceeded ({})", limit),
             Self::LoopLimitExceeded { limit } => write!(f, "loop budget exceeded ({})", limit),
             Self::CallLimitExceeded { limit } => write!(f, "call budget exceeded ({})", limit),
+            Self::DeadlineExceeded => f.write_str("request deadline exceeded"),
             Self::StackOverflow { limit } => write!(f, "stack overflow (depth {})", limit),
             Self::StringTooLong { len, limit } => {
                 write!(f, "string too long ({} bytes > {} bytes)", len, limit)

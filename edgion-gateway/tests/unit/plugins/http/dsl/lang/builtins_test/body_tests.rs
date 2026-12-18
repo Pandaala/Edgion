@@ -104,6 +104,7 @@ fn req_body_availability_failure_is_fixed_fail_close() {
     let vm = Vm::new(script, VmLimits::default()).expect("vm creation failed");
 
     let mut session = MockPluginSession::new();
+    session.expect_ctx().return_const(crate::EdgionHttpContext::new());
     session.expect_declares_body().return_const(Some(true));
     session
         .expect_request_body_available_len()

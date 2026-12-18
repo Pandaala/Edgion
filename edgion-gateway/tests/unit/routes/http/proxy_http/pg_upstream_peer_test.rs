@@ -677,6 +677,26 @@ fn connect_bounds_preserve_disabled_expired_and_tie_semantics() {
 }
 
 #[test]
+fn plugin_deadline_uses_original_route_start_and_earlier_client_limit() {
+    use edgion_resources::resources::http_route::{ParsedRouteTimeouts, RouteTimeout};
+    let mut ctx = EdgionHttpContext::new();
+    let mut route = jump_route_unit(vec![]);
+    Arc::make_mut(&mut Arc::make_mut(&mut route).rule).parsed_timeouts = Some(ParsedRouteTimeouts {
+        request_timeout: RouteTimeout::Duration(Duration::from_secs(3)),
+        backend_request_timeout: RouteTimeout::Duration(Duration::from_millis(1)),
+    });
+    ctx.route_unit = Some(route);
+    let route_deadline = ctx.start_time + Duration::from_secs(3);
+    assert_eq!(ctx.request_deadline(), Some(route_deadline.into()));
+    ctx.request_info
+        .set_grpc_client_deadline(route_deadline + Duration::from_secs(1));
+    assert_eq!(ctx.request_deadline(), Some(route_deadline.into()));
+    let earlier = route_deadline - Duration::from_secs(1);
+    ctx.request_info.set_grpc_client_deadline(earlier);
+    assert_eq!(ctx.request_deadline(), Some(earlier.into()));
+}
+
+#[test]
 fn configure_connect_bounds_are_independent_and_reset_for_each_peer() {
     use crate::ctx::ConnectTimeoutSource;
     use edgion_resources::resources::http_route::{ParsedRouteTimeouts, RouteTimeout};

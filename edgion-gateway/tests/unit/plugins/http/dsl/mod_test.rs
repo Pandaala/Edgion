@@ -94,6 +94,9 @@ pub(super) fn run(source: &str, session: MockPluginSession) -> PluginRunningResu
     // that specifically pin `record_outcome` call `execute_safe` directly
     // (see `dsl/tests/error_policy.rs`) instead of going through this helper.
     s.expect_record_outcome().return_const(());
+    s.expect_ctx()
+        .times(0..=1)
+        .return_const(crate::EdgionHttpContext::new());
     let rt = DslRuntime::default();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -114,6 +117,9 @@ pub(super) fn run_with_limits(source: &str, session: MockPluginSession, limits: 
     let mut s = session;
     // Task 9: see `run`'s comment above.
     s.expect_record_outcome().return_const(());
+    s.expect_ctx()
+        .times(0..=1)
+        .return_const(crate::EdgionHttpContext::new());
     let rt = DslRuntime::default();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -134,6 +140,9 @@ pub(super) fn run_with_runtime(source: &str, session: MockPluginSession, runtime
     let mut s = session;
     // Task 9: see `run`'s comment above.
     s.expect_record_outcome().return_const(());
+    s.expect_ctx()
+        .times(0..=1)
+        .return_const(crate::EdgionHttpContext::new());
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -152,6 +161,10 @@ pub(super) fn run_vm_policy(vm: &Vm, mut session: MockPluginSession, policy: &Ds
     let mut log = PluginLog::new("test");
     // Task 9: see `run`'s comment above.
     session.expect_record_outcome().return_const(());
+    session
+        .expect_ctx()
+        .times(0..=1)
+        .return_const(crate::EdgionHttpContext::new());
     let rt_ctx = DslRuntime::default();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -175,6 +188,10 @@ pub(super) fn run_vm_policy_log(
     let mut log = PluginLog::new("test");
     // Task 9: see `run`'s comment above.
     session.expect_record_outcome().return_const(());
+    session
+        .expect_ctx()
+        .times(0..=1)
+        .return_const(crate::EdgionHttpContext::new());
     let rt_ctx = DslRuntime::default();
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
