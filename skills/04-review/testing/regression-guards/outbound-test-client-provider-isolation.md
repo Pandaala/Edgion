@@ -4,7 +4,7 @@ description: Use when reviewing reqwest client construction in Gateway unit test
 knowledge_type: regression-guards
 ---
 
-# Outbound test clients are independent of global rustls setup
+# Outbound test clients must run without prior Gateway or test setup
 
 ## Conclusion and scope
 
@@ -13,6 +13,16 @@ Elasticsearch bulk tests use `bulk_test_client` in
 It calls `build_outbound_client` with proxies disabled. The retry tests use
 scripted responses and paused time. They build requests without sending
 them and no longer need loopback timeouts.
+
+Elasticsearch `probe_cluster_health_false_on_unreachable` uses the same factory
+with proxies disabled and a failing DNS resolver. It asserts that the resolver
+ran and the probe returned false without a real lookup or socket.
+
+Two Elasticsearch apply tests exercise active `verify=false` configuration.
+In `edgion-common/src/link_sys_core/tls.rs` this branch uses
+`tls_backend_rustls()`, so reqwest needs a process provider. Each test tries
+to install Ring before construction and tolerates an existing provider.
+Keep the actual TLS selection and the construction-only audit assertion.
 
 GeoIP updater tests that only build requests use `updater_test_client` in
 `edgion-gateway/tests/unit/geoip/updater_test.rs`. It uses the same factory
@@ -30,13 +40,19 @@ in [shared outbound TLS loading](../../link-sys/regression-guards/shared-outboun
 
 ## Alternatives and limits
 
-Installing a global provider in these tests could mask missing setup elsewhere.
-Production TLS remains unchanged. Neither the former wiremock servers nor
-the assumption that loopback port 1 is unreachable is needed in bulk tests.
-The [broader Elasticsearch task](../../../../tasks/improve-issues/link-sys-elasticsearch-test-crypto-provider.md)
-still tracks cases outside bulk.
+Installing a provider for apply can mask missing setup elsewhere. Run ops
+and bulk in fresh processes and avoid global initialization for fixtures
+that can use the factory's default TLS path. Production TLS remains unchanged.
 
 ## Verification and re-evaluation
+
+Before the ops and apply fix, the serial Elasticsearch filter passed 68 tests
+and failed three at client construction. After the fix, the unreachable probe,
+`actual_source_and_whole_active_pairing_precede_same_rv_and_zero_live_planning`
+and `prepare_and_fingerprint_are_pure_while_construction_retains_skip_verify_audit`
+each passed with `--exact` in a fresh Gateway library test process. The serial
+Elasticsearch filter passed all 71 tests, bulk alone passed 30, and
+`link_sys::` passed all 417 both serially and in parallel.
 
 Historically, six of 27 bulk tests panicked in reqwest 0.13.5. After the factory fix,
 each of the three `invalid_date_format_*` and three `test_send_bulk_request_*`
@@ -55,3 +71,4 @@ Gateway library test process.
 
 - `isolate-elasticsearch-bulk-test-crypto-provider` (fixed, test setup only).
 - `geoip-updater-test-client-provider` (fixed, test setup only).
+- `link-sys-elasticsearch-test-crypto-provider` (Elasticsearch ops and apply test setup).

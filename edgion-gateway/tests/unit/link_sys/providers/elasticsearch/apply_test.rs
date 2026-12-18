@@ -71,6 +71,8 @@ fn candidate(
 #[test]
 fn actual_source_and_whole_active_pairing_precede_same_rv_and_zero_live_planning() {
     use edgion_common::link_sys_core::outbound_tls::GlobalOutboundTlsSnapshot;
+    // The verify=false case uses reqwest's process provider without Gateway startup.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let defaults = Arc::new(GlobalOutboundTlsSnapshot::from_configs([]));
     let valid = es_ls(vec!["https://es.example:9200"], Some("42"));
     for tls in [
@@ -229,6 +231,8 @@ fn prepare_and_fingerprint_are_pure_while_construction_retains_skip_verify_audit
             }
         }
     }
+    // Install before capturing the verify=false construction audit.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let count = Arc::new(AtomicUsize::new(0));
     let subscriber = tracing_subscriber::registry().with(Audits(Arc::clone(&count)));
     let _guard = tracing::subscriber::set_default(subscriber);

@@ -26,7 +26,7 @@ use [independent bootstrap](../../conf-sync/intentional-design/conf-center-etcd-
 build in both modes, including a same-key HttpDns replacement. Its assertions
 cover registration and removal, not live RPCs. The admission test and all
 100 Gateway runtime and Etcd provider unit tests passed. The wider LinkSys
-run exposed a separate [Elasticsearch test setup issue](../../../../tasks/improve-issues/link-sys-elasticsearch-test-crypto-provider.md).
+run exposed a separate [Elasticsearch test setup issue](../../testing/regression-guards/outbound-test-client-provider-isolation.md).
 Revisit admission if a production
 data-plane feature starts consuming Etcd or the testing API changes.
 

@@ -111,10 +111,27 @@ async fn cancelling_health_response_releases_stream_and_next_read_can_succeed() 
 
 #[tokio::test]
 async fn probe_cluster_health_false_on_unreachable() {
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_millis(200))
-        .build()
-        .unwrap();
-    // Port 1 is unreachable -> the probe must report false, never panic.
-    assert!(!probe_cluster_health(&client, "http://127.0.0.1:1").await);
+    use crate::link_sys::http_client::{build_outbound_client, OutboundClientConfig};
+    use reqwest::dns::{Name, Resolve, Resolving};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct Unreachable(AtomicBool);
+    impl Resolve for Unreachable {
+        fn resolve(&self, name: Name) -> Resolving {
+            assert_eq!(name.as_str(), "es.invalid");
+            self.0.store(true, Ordering::Relaxed);
+            Box::pin(async { Err("simulated DNS failure".into()) })
+        }
+    }
+
+    let resolver = Arc::new(Unreachable(AtomicBool::new(false)));
+    let client = build_outbound_client(OutboundClientConfig {
+        disable_proxy: true,
+        dns_resolver: Some(resolver.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(!probe_cluster_health(&client, "http://es.invalid").await);
+    assert!(resolver.0.load(Ordering::Relaxed));
 }
