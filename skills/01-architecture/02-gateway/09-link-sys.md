@@ -338,11 +338,13 @@ evidence only.
 One resource serves every async log type through the existing scope/record format.
 
 Native Tonic 0.14 uses the exact original URI and shared outbound TLS results;
-its custom connector resolves/classifies every actual dial. An SDK decorator
-bounds the complete export future and polls it with captured runtime context
-because the batch processor runs on a std thread. Retained cleanup tasks drain
-for 5s, cancel remaining export futures, and await worker join and exporter/channel
-release. The runner waits 10 seconds before retiring a handed-over generation and
+its custom connector resolves/classifies every actual dial. Each generation
+owns one bounded Tokio queue and one serial task that bounds the complete
+SDK export future. Admission uses a nonblocking reservation. AccessLogger
+counts refusals, while accepted records carry their source LogType until
+successful export or typed loss accounting. Retained cleanup tasks drain for
+up to 5s, abort stalled work and join the worker to release the exporter.
+The runner waits 10 seconds before retiring a handed-over generation and
 joins retirement during deletion. Read the [OTLP regression boundary](../../04-review/link-sys/regression-guards/otlp-provider-ownership-and-egress.md)
 before changing this lifecycle.
 

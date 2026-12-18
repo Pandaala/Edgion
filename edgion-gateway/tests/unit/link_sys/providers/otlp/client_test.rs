@@ -48,7 +48,7 @@ async fn retired_generation_stops_serving_and_health_writes() {
     client.mark_retired();
     assert!(!client.healthy());
     assert!(client
-        .send_with_meta("record".to_string(), &LogMeta::default())
+        .send_with_meta("record".to_string(), &LogMeta::default(), LogType::Access)
         .is_err());
     client.shutdown().await.unwrap();
 }

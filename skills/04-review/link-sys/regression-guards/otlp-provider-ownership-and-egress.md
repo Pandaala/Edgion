@@ -37,25 +37,48 @@ URI secrets observable. A key-only sender cannot recreate a transport or probe.
   only after its bounded empty Export succeeds and desired fingerprint is still
   current. Invalid, unresolved, or unreachable same-type replacements keep old service.
   Candidate initialization and active health probing remain generation-local.
-- Endpoint timeout covers headers only. The narrow SDK exporter decorator must
-  bound the whole future and poll with captured runtime context on the SDK std
-  thread. Retirement cancellation terminates stalled-body futures and queued exports.
-- SDK shutdown timeout is not worker termination. Retain cleanup before any await,
-  keep its cancellation timer owned by that task, join the SDK thread, and signal
-  exporter/channel release only after dropping the inner exporter. Limit retirement
+- Endpoint timeout covers headers only. The generation's Tokio worker bounds
+  the entire SDK export future, including stalled responses and trailers.
+- Retain cleanup before any await, close admission, drain for up to five seconds,
+  then abort stalled work and join the task to release the exporter. Limit retirement
   to one generation; cancelled/concurrent shutdown waiters cannot orphan cleanup.
 - Full/partial desired updates execute in the same ordered generic dispatch
   as Redis. A later unrelated delta cannot suppress an earlier OTLP key. Type
   changes, removals, and process shutdown use the persistent-runner lifecycle.
   OTLP store stats/counts report runner keys and participate in residue detection.
 
+## Typed batch loss accounting
+
+gw-infra2-03 exposed two gaps in the former SDK BatchLogProcessor path.
+Void emit hid queue rejection and the SDK cleared failed batches without
+updating Gateway counters. The logger factory now passes the source LogType
+to OtlpLogSender for both primary and fallback outputs. OtlpLinkClient reserves
+space before building a record. Refusal returns an error to AccessLogger,
+which counts it once without retrying. No SDK queue follows admission.
+
+PendingRecord owns exactly one typed drop until the entire export succeeds.
+An error, timeout or task cancellation leaves the counter armed, including
+unread records discarded on retirement. A timeout cannot establish remote
+loss. Successful SDK responses are not per-item delivery receipts. There is
+no durable replay, change to TCP health, or new log attribute or metric.
+The queue holds maxQueueRecords plus a separate batch of up to
+maxExportBatchSize records. scheduledDelay starts at first dequeue.
+
+The transport test `typed_queue_and_export_losses_are_counted_once` exercises
+mixed sources, a full queue, failed exports, timeout, successful drain and
+cancellation of queued and in-flight records. All 13 tests in
+`cargo test -p edgion-gateway --features test-util --test otlp_transport`
+passed during gw-infra2-03 verification. The SDK 0.33.1 Tonic logs client
+maps partial success to Ok even when the collector rejects records.
+The live OTLP driver changes only the batch limit and checks collector batches.
+Revisit on changes to admission, SDK result semantics, retirement or routing.
+
 ## SDK 0.33.1 upgrade boundary
 
 OpenTelemetry API, SDK and OTLP exporter use 0.33.1 with defaults disabled and
 logs-only features (plus grpc-tonic for OTLP). SDK internal diagnostics, metrics
-and tracing export remain disabled. The SDK fixes pending-item accounting before
-flush/shutdown; existing retained retirement and whole-export deadlines still
-own cleanup and cancellation.
+and tracing export remain disabled. The historical SDK processor's pending-item
+accounting no longer participates in Gateway batching.
 
 OTLP 0.33 enables retries by default. PreparedTransport explicitly selects
 RetryPolicy::disabled() for both the empty preflight and active SDK exporter,
@@ -66,8 +89,8 @@ preflight and active batch export, counting requests only after channel release.
 
 The SDK's default Resource now uses unknown_service:<process.executable.name>
 when service.name is not configured. Preserve SDK environment overrides and this
-normal fallback instead of introducing a legacy resource override. Queue limits,
-batch size, scheduled delay and Secret-only transport metadata remain unchanged.
+normal fallback. The former fixed queue, batch and delay values remain defaults.
+Secret-only transport metadata remains unchanged.
 
 ## Source-order and reference-identity regressions
 

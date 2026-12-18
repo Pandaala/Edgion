@@ -23,9 +23,26 @@ fn config() -> OtlpClientConfig {
     OtlpClientConfig {
         endpoint: "https://collector.example.test:4317".into(),
         timeout_ms: 1000,
+        max_queue_records: 2048,
+        max_export_batch_size: 512,
+        scheduled_delay: "1s".into(),
         auth: None,
         tls: None,
     }
+}
+
+#[test]
+fn preparation_carries_validated_batch_settings() {
+    let mut config = config();
+    config.max_queue_records = 16;
+    config.max_export_batch_size = 4;
+    config.scheduled_delay = "250ms".into();
+    let transport = prepare(&config, ResolverSpec::System).unwrap();
+    assert_eq!(transport.max_queue_records, 16);
+    assert_eq!(transport.max_export_batch_size, 4);
+    assert_eq!(transport.scheduled_delay, Duration::from_millis(250));
+    config.max_queue_records = 3;
+    assert!(matches!(prepare(&config, ResolverSpec::System), Err("invalid_config")));
 }
 
 #[test]

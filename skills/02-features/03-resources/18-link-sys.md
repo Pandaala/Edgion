@@ -604,6 +604,11 @@ optional root slash; omitted ports mean 80/443, and collectors normally use :431
 IPv6 must be bracketed; userinfo, query, fragment, non-root path, escapes and
 whitespace are rejected without echoing input.
 
+Batch settings are shared across all async log types. `maxQueueRecords` defaults
+to 2048 (1..=65536), `maxExportBatchSize` to 512 (1..=8192 and no larger than
+the queue), and `scheduledDelay` to `1s` (GEP-2257, 1ms through 300s). A change
+in either limit or the effective duration rebuilds the generation.
+
 HTTPS always uses the canonical outbound TLS resolver: System (OS bundle) roots or replacement custom
 CA, optional mTLS identity, original-host verification. Enabled verify=false,
 hostname and SAN overrides are rejected. Disabled local TLS is inert and does not

@@ -743,7 +743,8 @@ Spec: `docs/superpowers/specs/2026-06-16-plugin-log-tokens-design.md`.
 
 ## OTLP connection and identity boundary
 
-OTLP senders retain only a validated LinkSys key. The shared persistent runner
+OTLP senders retain a validated LinkSys key and the source `LogType` for
+per-type drop accounting. The shared persistent runner
 publishes a small OtlpLinkClient generation that owns its connection,
 credentials, TLS, exporter/batch state, and health. Keep record
 projection (LogMeta, severity, trace ID, body and sensitive url.path) unchanged

@@ -1,6 +1,5 @@
 //! One OTLP exporter generation owned by the shared persistent runner.
 
-use std::future::{poll_fn, Future};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,136 +8,119 @@ use arc_swap::ArcSwapOption;
 use edgion_common::dns::ResolverSpec;
 use edgion_common::link_sys_core::PublishedHealth;
 use edgion_resources::resources::link_sys::LinkSys;
-use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
-use opentelemetry_sdk::logs::{BatchConfigBuilder, BatchLogProcessor, LogBatch, LogExporter, SdkLoggerProvider};
+use opentelemetry::{logs::LoggerProvider, InstrumentationScope};
+use opentelemetry_sdk::logs::{LogBatch, LogExporter, SdkLogRecord, SdkLogger, SdkLoggerProvider};
 use parking_lot::Mutex;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
 
 use super::apply::OtlpCandidate;
-use super::log_sender::emit_record;
+use super::log_sender::build_record;
 use super::transport::PreparedTransport;
 use crate::link_sys::runtime::apply::{ConnectionCoverage, RuntimeFingerprint};
 use crate::link_sys::runtime::health_probe::{
     apply_health_result, new_published_health, spawn_health_probe, ProbeConfig,
 };
 use crate::link_sys::runtime::runner::ApplyOwner;
-use crate::link_sys::LogMeta;
+use crate::link_sys::{LogMeta, LogType};
 
 type CleanupResult = Result<(), &'static str>;
 
-/// The SDK's standard batch thread does not enter a Tokio runtime. Enter the
-/// captured runtime for each poll, and bound the entire RPC including trailers.
-struct BoundedExporter {
-    inner: Option<opentelemetry_otlp::LogExporter>,
-    runtime: tokio::runtime::Handle,
-    timeout: Duration,
-    cancellation: CancellationToken,
-    dropped: Option<oneshot::Sender<()>>,
+/// Created only after admission. Cancellation drops both the in-flight batch
+/// and any unread records, so each still owns its original failure counter.
+struct PendingRecord {
+    source: Option<LogType>,
+    record: SdkLogRecord,
 }
 
-impl std::fmt::Debug for BoundedExporter {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("OtlpBoundedExporter")
-    }
-}
-
-impl LogExporter for BoundedExporter {
-    async fn export(&self, batch: LogBatch<'_>) -> OTelSdkResult {
-        let Some(inner) = &self.inner else {
-            return Err(OTelSdkError::AlreadyShutdown);
-        };
-        let mut operation = std::pin::pin!(async {
-            tokio::select! {
-                biased;
-                _ = self.cancellation.cancelled() => Err(OTelSdkError::AlreadyShutdown),
-                _ = tokio::time::sleep(self.timeout) => {
-                    Err(OTelSdkError::InternalFailure("export_timeout".into()))
-                }
-                result = inner.export(batch) => {
-                    result.map_err(|_| OTelSdkError::InternalFailure("export_failed".into()))
-                }
-            }
-        });
-        poll_fn(|context| {
-            let _entered = self.runtime.enter();
-            operation.as_mut().poll(context)
-        })
-        .await
-    }
-
-    fn set_resource(&mut self, resource: &opentelemetry_sdk::Resource) {
-        if let Some(inner) = &mut self.inner {
-            inner.set_resource(resource);
-        }
-    }
-}
-
-impl Drop for BoundedExporter {
+impl Drop for PendingRecord {
     fn drop(&mut self) {
-        drop(self.inner.take());
-        if let Some(dropped) = self.dropped.take() {
-            let _ = dropped.send(());
+        if let Some(source) = self.source {
+            source.record_drops(1);
         }
     }
 }
 
 struct Pipeline {
-    provider: SdkLoggerProvider,
-    cancellation: CancellationToken,
-    dropped: Mutex<Option<oneshot::Receiver<()>>>,
+    logger: SdkLogger,
+    sender: mpsc::Sender<PendingRecord>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Pipeline {
-    fn build(transport: Arc<PreparedTransport>, exporter: opentelemetry_otlp::LogExporter) -> Arc<Self> {
-        let cancellation = CancellationToken::new();
-        let (dropped_tx, dropped) = oneshot::channel();
-        let exporter = BoundedExporter {
-            inner: Some(exporter),
-            runtime: tokio::runtime::Handle::current(),
-            timeout: transport.timeout,
-            cancellation: cancellation.clone(),
-            dropped: Some(dropped_tx),
-        };
-        let batch = BatchConfigBuilder::default()
-            .with_max_queue_size(2048)
-            .with_max_export_batch_size(512)
-            .with_scheduled_delay(Duration::from_secs(1))
-            .build();
-        let processor = BatchLogProcessor::builder(exporter).with_batch_config(batch).build();
-        let provider = SdkLoggerProvider::builder().with_log_processor(processor).build();
+    fn build(transport: Arc<PreparedTransport>, mut exporter: opentelemetry_otlp::LogExporter) -> Arc<Self> {
+        let (sender, receiver) = mpsc::channel(transport.max_queue_records);
+        let scope = InstrumentationScope::builder("edgion-gateway").build();
+        let resource = opentelemetry_sdk::Resource::builder().build();
+        exporter.set_resource(&resource);
+        // Use the SDK record factory without a second, unobservable SDK queue.
+        let logger = SdkLoggerProvider::builder()
+            .with_resource(resource)
+            .build()
+            .logger_with_scope(scope.clone());
+        let worker = tokio::spawn(export_loop(
+            receiver,
+            exporter,
+            scope,
+            transport.max_export_batch_size,
+            transport.scheduled_delay,
+            transport.timeout,
+        ));
         Arc::new(Self {
-            provider,
-            cancellation,
-            dropped: Mutex::new(Some(dropped)),
+            logger,
+            sender,
+            worker: Mutex::new(Some(worker)),
         })
     }
 }
 
-/// Start cleanup synchronously and retain the task before any caller awaits.
-fn retire(pipeline: Arc<Pipeline>) -> JoinHandle<CleanupResult> {
-    let cancellation = pipeline.cancellation.clone();
-    let dropped = pipeline.dropped.lock().take();
-    tokio::spawn(async move {
-        let mut worker = tokio::task::spawn_blocking(move || {
-            let result = pipeline.provider.shutdown_with_timeout(Duration::from_secs(30));
-            drop(pipeline);
-            result.map_err(|_| "shutdown_failed")
-        });
-        let result = tokio::select! {
-            result = &mut worker => result,
-            _ = tokio::time::sleep(Duration::from_secs(5)) => {
-                cancellation.cancel();
-                worker.await
+async fn export_loop(
+    mut receiver: mpsc::Receiver<PendingRecord>,
+    exporter: impl LogExporter,
+    scope: InstrumentationScope,
+    limit: usize,
+    delay: Duration,
+    timeout: Duration,
+) {
+    let mut batch = Vec::with_capacity(limit);
+    while receiver.recv_many(&mut batch, limit).await != 0 {
+        let deadline = tokio::time::Instant::now() + delay;
+        while batch.len() < limit && tokio::time::Instant::now() < deadline {
+            let remaining = limit - batch.len();
+            match tokio::time::timeout_at(deadline, receiver.recv_many(&mut batch, remaining)).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
             }
-        };
-        cancellation.cancel();
-        let released = match dropped {
-            Some(dropped) => dropped.await.map_err(|_| "shutdown_failed"),
-            None => Err("shutdown_failed"),
-        };
-        result.map_err(|_| "shutdown_failed")?.and(released)
+        }
+        let records: Vec<_> = batch.iter().map(|entry| (&entry.record, &scope)).collect();
+        // Bound headers, body and trailers together. Never retry ambiguous outcomes.
+        if matches!(
+            tokio::time::timeout(timeout, exporter.export(LogBatch::new(&records))).await,
+            Ok(Ok(()))
+        ) {
+            for entry in &mut batch {
+                entry.source = None;
+            }
+        }
+        batch.clear();
+    }
+}
+
+/// Retain cleanup even when the shutdown caller is cancelled. Dropping the
+/// last sender wakes a partial batch immediately and lets the worker drain.
+fn retire(pipeline: Arc<Pipeline>) -> JoinHandle<CleanupResult> {
+    let worker = pipeline.worker.lock().take();
+    drop(pipeline);
+    tokio::spawn(async move {
+        let mut worker = worker.ok_or("shutdown_failed")?;
+        match tokio::time::timeout(Duration::from_secs(5), &mut worker).await {
+            Ok(result) => result.map_err(|_| "shutdown_failed"),
+            Err(_) => {
+                worker.abort();
+                let _ = worker.await;
+                Err("shutdown_failed")
+            }
+        }
     })
 }
 
@@ -284,13 +266,20 @@ impl OtlpLinkClient {
         &self.key
     }
 
-    pub fn send_with_meta(&self, data: String, meta: &LogMeta<'_>) -> anyhow::Result<()> {
+    pub fn send_with_meta(&self, data: String, meta: &LogMeta<'_>, source: LogType) -> anyhow::Result<()> {
         if !self.healthy() {
             anyhow::bail!("otlp_unavailable");
         }
         let pipeline = self.pipeline.load();
         let pipeline = pipeline.as_ref().ok_or_else(|| anyhow::anyhow!("otlp_unavailable"))?;
-        emit_record(&pipeline.provider, data, meta);
+        let permit = pipeline
+            .sender
+            .try_reserve()
+            .map_err(|_| anyhow::anyhow!("otlp_queue_unavailable"))?;
+        permit.send(PendingRecord {
+            source: Some(source),
+            record: build_record(&pipeline.logger, data, meta),
+        });
         Ok(())
     }
 

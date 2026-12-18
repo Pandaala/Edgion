@@ -825,16 +825,20 @@ match &config.output {
 
 ## Shared OTLP ownership
 
-`OtlpLogSender` retains a validated LinkSys key and resolves `OtlpLinkClient` on each
-send. The shared per-key persistent runner publishes an immutable generation after
-a bounded empty Export succeeds, and keeps serving the previous generation through
-failed replacements. Each published generation owns its probe and health flag.
-Native tonic 0.14 uses the shared DNS/egress/TLS mechanisms; workspace tonic 0.12
-consumers remain separate.
+`OtlpLogSender` stores the validated LinkSys key and source `LogType`. It looks up
+the current `OtlpLinkClient` on each send. The per-key runner publishes a new
+generation only after an empty Export succeeds within its deadline. During a
+normal hot update, a healthy generation keeps serving if the replacement fails.
+Each generation owns its TCP health probe. The tonic 0.14 transport uses the
+shared DNS, egress and TLS mechanisms.
 
-The SDK exporter decorator bounds the entire unary export, including response body,
-and supports retirement cancellation. A retained cleanup task shuts down and joins
-the SDK worker away from Tokio workers; a timeout alone is never teardown evidence.
+Each generation owns one bounded queue and one Tokio task running `export_loop`.
+The sender reserves queue space without blocking before `build_record` creates
+the SDK record. The task batches records and applies `timeoutMs` to each SDK
+export, including the response body and gRPC trailers. On retirement, a cleanup
+task allows up to five seconds for the worker to drain. If the deadline expires,
+it aborts the worker and waits for it to exit.
+
 Shared logging bootstrap suppresses `tonic::transport`, `rustls` and `h2` diagnostics
 because they can contain endpoint identity or peer-controlled error text, regardless
 of `RUST_LOG`. Use binary-owned safe LinkSys health/status diagnostics instead.

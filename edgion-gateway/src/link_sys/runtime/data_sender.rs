@@ -71,9 +71,8 @@ where
     ///   write/flush failure, a dropped connection, or a dead background worker.
     /// - Two cases intentionally do NOT flip health: transient queue saturation
     ///   is backpressure (a bounded buffer is full), so a sink may stay `true`
-    ///   and drop with a metric; and a fire-and-forget transport that cannot
-    ///   observe delivery locally (e.g. OTLP export) is driven by a background
-    ///   probe rather than the send path.
+    ///   and drop with a metric. OTLP reports queue and export losses separately
+    ///   while its background probe tracks TCP reachability.
     /// - Must return to `true` automatically once recovery is observed, driven
     ///   by a later successful delivery or a background probe.
     /// - "Best-effort recent state": bounded staleness (probe interval / TTL) is

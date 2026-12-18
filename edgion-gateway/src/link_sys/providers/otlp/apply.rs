@@ -100,6 +100,14 @@ fn fingerprint_otlp_fields(
     rebuild.tag(6); // OTLP kind tag
     rebuild.bytes(config.endpoint.as_bytes());
     rebuild.u64(config.timeout_ms);
+    rebuild.u64(config.max_queue_records as u64);
+    rebuild.u64(config.max_export_batch_size as u64);
+    rebuild.u64(
+        config
+            .scheduled_delay_duration()
+            .map_err(anyhow::Error::msg)?
+            .as_millis() as u64,
+    );
     hash_tls_policy(&mut rebuild, config.tls.as_ref());
 
     let mut secret = FingerprintHasher::new();

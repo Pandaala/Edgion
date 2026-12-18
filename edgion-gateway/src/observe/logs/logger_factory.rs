@@ -66,7 +66,7 @@ async fn build_sender(output: &StringOutput, log_type: LogType) -> Result<Option
             Ok(Some(Box::new(sender)))
         }
         StringOutput::Otlp { link_sys_ref } => {
-            let sender = OtlpLogSender::new(link_sys_ref.clone())?;
+            let sender = OtlpLogSender::new(link_sys_ref.clone(), log_type)?;
             tracing::info!(?log_type, link = sender.name(), "Sender: OTLP output");
             Ok(Some(Box::new(sender)))
         }
@@ -143,7 +143,7 @@ pub async fn create_sync_logger(config: &LogConfig) -> Result<Option<SslLogger>>
             Ok(None)
         }
         StringOutput::Otlp { link_sys_ref } => {
-            let sender = OtlpLogSender::new(link_sys_ref.clone())?;
+            let sender = OtlpLogSender::new(link_sys_ref.clone(), LogType::Ssl)?;
             tracing::warn!(
                 link = sender.name(),
                 "OTLP output is not supported for SSL logs (sync path); SSL logging disabled"

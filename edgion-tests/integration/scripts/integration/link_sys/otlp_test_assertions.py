@@ -123,9 +123,11 @@ def endpoint(which):
     return f"http://{HOST}:{PORTS['COLLECTOR_' + which.upper()]}"
 
 
-def link(phase, target=None, auth="otlp-auth-a", provider="otlp", auth_identity=None):
+def link(phase, target=None, auth="otlp-auth-a", provider="otlp", auth_identity=None, batch_size=None):
     config = {"endpoint": target or endpoint("a"), "timeoutMs": 2000,
               "auth": {"secretRef": {"name": auth}}}
+    if batch_size is not None:
+        config.update(maxQueueRecords=64, maxExportBatchSize=batch_size, scheduledDelay="2s")
     if auth_identity:
         config["auth"]["secretRef"].update(auth_identity)
     if provider == "redis":
@@ -141,7 +143,7 @@ def link(phase, target=None, auth="otlp-auth-a", provider="otlp", auth_identity=
                lambda: current().get("metadata", {}).get("annotations", {}).get("edgion-test-phase") == phase)
 
 
-def records(which):
+def batches(which):
     path = WORK / f"collector-{which}" / "otlp-logs.ndjson"
     if not path.exists():
         return []
@@ -155,10 +157,14 @@ def records(which):
             if index == len(lines) - 1:
                 continue
             raise
-        for resource in batch.get("resourceLogs", []):
-            for scope in resource.get("scopeLogs", []):
-                result.extend(scope.get("logRecords", []))
+        result.append([record for resource in batch.get("resourceLogs", [])
+                       for scope in resource.get("scopeLogs", [])
+                       for record in scope.get("logRecords", [])])
     return result
+
+
+def records(which):
+    return [record for batch in batches(which) for record in batch]
 
 
 def body(record):
@@ -427,10 +433,29 @@ def run():
     wait_phase("foreign Redis runtime client is registered", lambda: admin(
         "/api/v1/debug/store-stats")["data"]["link_sys_runtime"]["redis_clients"] == 1)
     fallback("wrong provider type")
-    link("restore OTLP provider", endpoint("b"), "otlp-auth-b")
+    link("restore OTLP provider", endpoint("b"), "otlp-auth-b", batch_size=1)
     wait_phase("OTLP type change removes the former Redis client", lambda: admin(
         "/api/v1/debug/store-stats")["data"]["link_sys_runtime"]["redis_clients"] == 0)
     delivered("b", "restore after type change")
+
+    # The collector writes each Export as a separate line without a batch processor.
+    singles = {uuid.uuid4().hex for _ in range(3)}
+    for trace in singles:
+        request(trace)
+    wait_phase("single-record exports before reload", lambda: singles.issubset(
+        record_id(batch[0]) for batch in batches("b") if len(batch) == 1))
+
+    # Only the batch limit changes. The old generation can never produce a pair.
+    link("batch size reload", endpoint("b"), "otlp-auth-b", batch_size=2)
+    probes = set()
+    def paired_export():
+        for _ in range(3):
+            trace = uuid.uuid4().hex
+            probes.add(trace)
+            request(trace)
+        return any(len(batch) == 2 and all(record_id(record) in probes for record in batch)
+                   for batch in batches("b"))
+    wait_phase("batch-only reload publishes two-record exports", paired_export)
 
     for phase in ["resource deletion", "resource re-add"]:
         if phase == "resource deletion":

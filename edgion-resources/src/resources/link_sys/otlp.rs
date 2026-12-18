@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::time::Duration;
 
 use k8s_openapi::ByteString;
 use schemars::JsonSchema;
@@ -22,6 +23,15 @@ pub struct OtlpClientConfig {
     #[serde(default = "default_timeout_ms")]
     #[schemars(range(min = 1, max = 300000))]
     pub timeout_ms: u64,
+    #[serde(default = "default_max_queue_records")]
+    #[schemars(range(min = 1, max = 65536))]
+    pub max_queue_records: usize,
+    #[serde(default = "default_max_export_batch_size")]
+    #[schemars(range(min = 1, max = 8192))]
+    pub max_export_batch_size: usize,
+    #[serde(default = "default_scheduled_delay")]
+    #[schemars(pattern(crate::duration::GEP2257_PATTERN))]
+    pub scheduled_delay: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<OtlpAuth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,6 +42,18 @@ crate::redact::impl_redacted_debug!(OtlpClientConfig);
 
 fn default_timeout_ms() -> u64 {
     10_000
+}
+
+fn default_max_queue_records() -> usize {
+    2048
+}
+
+fn default_max_export_batch_size() -> usize {
+    512
+}
+
+fn default_scheduled_delay() -> String {
+    "1s".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -179,11 +201,25 @@ pub fn validate_otlp_secret_ref(reference: &SecretObjectReference) -> Result<(),
 }
 
 impl OtlpClientConfig {
+    pub fn scheduled_delay_duration(&self) -> Result<Duration, &'static str> {
+        crate::duration::parse_duration(&self.scheduled_delay)
+            .ok()
+            .filter(|delay| !delay.is_zero() && *delay <= Duration::from_secs(300))
+            .ok_or("invalid OTLP scheduledDelay")
+    }
+
     pub fn validate(&self) -> Result<OtlpEndpoint, &'static str> {
         let endpoint = parse_otlp_endpoint(&self.endpoint)?;
         if !(1..=300_000).contains(&self.timeout_ms) {
             return Err("invalid OTLP timeout");
         }
+        if !(1..=65_536).contains(&self.max_queue_records) {
+            return Err("invalid OTLP maxQueueRecords");
+        }
+        if !(1..=8192).contains(&self.max_export_batch_size) || self.max_export_batch_size > self.max_queue_records {
+            return Err("invalid OTLP maxExportBatchSize");
+        }
+        self.scheduled_delay_duration()?;
         if let Some(auth) = &self.auth {
             validate_otlp_secret_ref(&auth.slot.secret_ref)?;
         }

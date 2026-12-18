@@ -30,6 +30,9 @@ pub(super) struct PreparedTransport {
     resolver: ResolverSpec,
     metadata: MetadataMap,
     pub timeout: Duration,
+    pub max_queue_records: usize,
+    pub max_export_batch_size: usize,
+    pub scheduled_delay: Duration,
 }
 
 impl PreparedTransport {
@@ -77,6 +80,9 @@ impl PreparedTransport {
         let host = parsed.host.clone().into();
         let port = parsed.port;
         Ok(Arc::new(Self {
+            max_queue_records: config.max_queue_records,
+            max_export_batch_size: config.max_export_batch_size,
+            scheduled_delay: config.scheduled_delay_duration()?,
             _input: input,
             endpoint,
             host,

@@ -9,27 +9,28 @@ use edgion_resources::output::LinkSysRef;
 #[cfg(feature = "otlp")]
 use edgion_resources::sensitive::apply_sensitive;
 #[cfg(feature = "otlp")]
-use opentelemetry::logs::{AnyValue, LogRecord, Logger, LoggerProvider, Severity};
+use opentelemetry::logs::{AnyValue, LogRecord, Logger, Severity};
 #[cfg(feature = "otlp")]
-use opentelemetry_sdk::logs::SdkLoggerProvider;
+use opentelemetry_sdk::logs::{SdkLogRecord, SdkLogger};
 
 use crate::link_sys::runtime::store::get_otlp_client;
-use crate::link_sys::{DataSender, LogMeta};
+use crate::link_sys::{DataSender, LogMeta, LogType};
 
 pub struct OtlpLogSender {
     key: String,
+    source: LogType,
 }
 
 impl OtlpLogSender {
-    pub fn new(reference: LinkSysRef) -> Result<Self> {
+    pub fn new(reference: LinkSysRef, source: LogType) -> Result<Self> {
         let key = reference.key().map_err(anyhow::Error::msg)?;
         #[cfg(not(feature = "otlp"))]
         {
-            let _ = key;
+            let _ = (key, source);
             anyhow::bail!(super::client::OTLP_NOT_COMPILED)
         }
         #[cfg(feature = "otlp")]
-        Ok(Self { key })
+        Ok(Self { key, source })
     }
 }
 
@@ -54,7 +55,7 @@ impl DataSender<String> for OtlpLogSender {
     async fn send_with_meta(&self, data: String, meta: &LogMeta<'_>) -> Result<()> {
         get_otlp_client(&self.key)
             .ok_or_else(|| anyhow::anyhow!("otlp_unavailable"))?
-            .send_with_meta(data, meta)
+            .send_with_meta(data, meta, self.source)
     }
     fn name(&self) -> &str {
         &self.key
@@ -62,8 +63,7 @@ impl DataSender<String> for OtlpLogSender {
 }
 
 #[cfg(feature = "otlp")]
-pub(super) fn emit_record(provider: &SdkLoggerProvider, data: String, meta: &LogMeta<'_>) {
-    let logger = provider.logger("edgion-gateway");
+pub(super) fn build_record(logger: &SdkLogger, data: String, meta: &LogMeta<'_>) -> SdkLogRecord {
     let mut record = logger.create_log_record();
     record.set_body(AnyValue::String(data.into()));
     attach_request_trace_id(&mut record, meta.trace_id);
@@ -81,7 +81,7 @@ pub(super) fn emit_record(provider: &SdkLoggerProvider, data: String, meta: &Log
     if let Some(path) = meta.path {
         record.add_attribute("url.path", render_sensitive_path(path));
     }
-    logger.emit(record);
+    record
 }
 
 #[cfg(feature = "otlp")]

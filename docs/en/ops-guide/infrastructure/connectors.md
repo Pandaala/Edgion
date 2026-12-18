@@ -1678,6 +1678,9 @@ spec:
   config:
     endpoint: https://collector.observability.svc:4317
     timeoutMs: 10000
+    maxQueueRecords: 2048
+    maxExportBatchSize: 512
+    scheduledDelay: 1s
     auth:
       secretRef:
         name: collector-auth
@@ -1690,6 +1693,21 @@ spec:
       clientCertificateRef:
         name: collector-client
 ```
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `maxQueueRecords` | Integer | `2048` | Queue capacity per connector, 1 to 65536 records, plus one batch being assembled or exported. |
+| `maxExportBatchSize` | Integer | `512` | Records per batch, 1 to 8192, at most the queue capacity. |
+| `scheduledDelay` | Duration | `1s` | Wait 1ms to 300s from the first dequeued record. A full batch ships immediately. |
+
+Changing these settings replaces the shared pipeline on reload. Larger limits
+can increase memory usage. Record counts do not bound total bytes.
+A full queue rejects new entries immediately. Queue rejection, failed exports,
+timeouts and shutdown cancellation increment the source log type's
+`edgion_*_log_dropped_total` once per abandoned record. A timed-out export
+may have reached the collector. These outcomes leave TCP health unchanged
+and do not resubmit the same record to a fallback. Monitor the collector for
+partial rejections because the SDK reports partial success as a successful export.
 
 Create the referenced Secrets in the same namespace: `collector-auth` contains
 `bearerToken`, `collector-ca` contains `ca.crt`, and `collector-client` is a

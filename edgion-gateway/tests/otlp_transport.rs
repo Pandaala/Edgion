@@ -11,7 +11,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use edgion_common::dns::ResolverSpec;
 use edgion_gateway::link_sys::providers::otlp::OtlpLinkClient;
-use edgion_gateway::link_sys::LogMeta;
+use edgion_gateway::link_sys::{LogMeta, LogType};
 use edgion_resources::resources::common::outbound_tls::OutboundTlsValidation;
 use edgion_resources::resources::common::CustomCACertificateRef;
 use edgion_resources::resources::common::{SecretObjectReference, SecretSlot, TlsConfig};
@@ -218,6 +218,9 @@ fn config(endpoint: String, timeout_ms: u64) -> OtlpClientConfig {
     OtlpClientConfig {
         endpoint,
         timeout_ms,
+        max_queue_records: 2048,
+        max_export_batch_size: 512,
+        scheduled_delay: "1s".into(),
         auth: None,
         tls: None,
     }
@@ -247,7 +250,7 @@ fn build_client_with_resolver(key: &str, config: OtlpClientConfig, resolver: Res
 fn emit(client: &OtlpLinkClient, count: usize) {
     for _ in 0..count {
         client
-            .send_with_meta("otlp-test-record".into(), &LogMeta::default())
+            .send_with_meta("otlp-test-record".into(), &LogMeta::default(), LogType::Access)
             .unwrap();
     }
 }
@@ -787,7 +790,7 @@ async fn stalled_preflight_is_unpublished_and_shutdown_cancels_it() {
     wait_until(|| collector.observations.requests.load(Ordering::SeqCst) > 0).await;
     assert!(!client.healthy());
     assert!(client
-        .send_with_meta("otlp-test-record".into(), &LogMeta::default())
+        .send_with_meta("otlp-test-record".into(), &LogMeta::default(), LogType::Access)
         .is_err());
     tokio::time::timeout(Duration::from_secs(1), client.shutdown())
         .await
@@ -796,6 +799,111 @@ async fn stalled_preflight_is_unpublished_and_shutdown_cancels_it() {
     wait_until(|| collector.observations.closes.load(Ordering::SeqCst) > 0).await;
     assert_eq!(collector.observations.records.load(Ordering::SeqCst), 0);
     collector.shutdown().await;
+}
+
+async fn typed_loss_case() {
+    use edgion_gateway::link_sys::runtime::store::{get_global_link_sys_store, get_otlp_client, shutdown_otlp_clients};
+    use edgion_gateway::observe::logs::create_async_logger;
+    use edgion_resources::{LinkSysRef, LogConfig, StringOutput};
+
+    edgion_common::test_mode::init_integration_testing_mode(true);
+    let handle = metrics_exporter_prometheus::PrometheusBuilder::new()
+        .install_recorder()
+        .unwrap();
+    let dropped = |name: &str| -> u64 {
+        handle
+            .render()
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+            .unwrap_or(0)
+    };
+    let collector = Collector::start(Ipv4Addr::LOCALHOST, Mode::Success, None).await;
+    let key = "transport/loss";
+    let mut cfg = config(format!("http://{}", collector.address), 500);
+    cfg.max_queue_records = 2;
+    cfg.max_export_batch_size = 2;
+    cfg.scheduled_delay = "30s".into();
+    get_global_link_sys_store().replace_all(std::collections::HashMap::from([(
+        key.to_owned(),
+        otlp_resource(key, cfg),
+    )]));
+    wait_until(|| get_otlp_client(key).is_some_and(|client| client.healthy())).await;
+    let logs = LogConfig {
+        enabled: true,
+        output: StringOutput::Otlp {
+            link_sys_ref: LinkSysRef {
+                namespace: "transport".into(),
+                name: "loss".into(),
+            },
+        },
+        fallback: None,
+    };
+    let access = create_async_logger(&logs, LogType::Access).await.unwrap().unwrap();
+    let tcp = create_async_logger(&logs, LogType::Tcp).await.unwrap().unwrap();
+    let udp = create_async_logger(&logs, LogType::Udp).await.unwrap().unwrap();
+    const ACCESS: &str = "edgion_access_log_dropped_total";
+    const TCP: &str = "edgion_tcp_log_dropped_total";
+    const UDP: &str = "edgion_udp_log_dropped_total";
+    collector.set_mode(Mode::Unavailable);
+    // On this single-threaded runtime all three immediate sends precede the worker.
+    access.send_with_meta("a".into(), &LogMeta::default()).await;
+    tcp.send("b".into()).await;
+    udp.send("rejected".into()).await;
+    assert_eq!((dropped(ACCESS), dropped(TCP), dropped(UDP)), (0, 0, 1));
+    wait_until(|| dropped(ACCESS) == 1 && dropped(TCP) == 1).await;
+    collector.set_mode(Mode::StallBody);
+    tcp.send("c".into()).await;
+    tcp.send("d".into()).await;
+    wait_until(|| dropped(TCP) == 3).await;
+    assert!(get_otlp_client(key).unwrap().healthy());
+    collector.set_mode(Mode::Success);
+    access.send("otlp-test-record".into()).await;
+    shutdown_otlp_clients().await;
+    assert_eq!(collector.observations.records.load(Ordering::SeqCst), 1);
+    assert_eq!((dropped(ACCESS), dropped(TCP), dropped(UDP)), (1, 3, 1));
+
+    // The drain deadline cancels one in-flight record and one unread record.
+    let mut cfg = config(format!("http://{}", collector.address), 300_000);
+    cfg.max_queue_records = 1;
+    cfg.max_export_batch_size = 1;
+    let client = build_client("transport/cancel-loss", cfg);
+    client.init().await.unwrap();
+    collector.set_mode(Mode::StallBody);
+    let before = collector.observations.requests.load(Ordering::SeqCst);
+    client
+        .send_with_meta("in-flight".into(), &LogMeta::default(), LogType::Tls)
+        .unwrap();
+    wait_until(|| collector.observations.requests.load(Ordering::SeqCst) > before).await;
+    client
+        .send_with_meta("unread".into(), &LogMeta::default(), LogType::Udp)
+        .unwrap();
+    assert_eq!(client.shutdown().await, Err("shutdown_failed"));
+    assert_eq!(dropped("edgion_tls_log_dropped_total"), 1);
+    assert_eq!(dropped(UDP), 2);
+    collector.shutdown().await;
+}
+
+#[test]
+fn typed_queue_and_export_losses_are_counted_once() {
+    const CHILD: &str = "EDGION_OTLP_TYPED_LOSS_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(typed_loss_case());
+        return;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "typed_queue_and_export_losses_are_counted_once",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 async fn same_key_lifecycle_case() {

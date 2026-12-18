@@ -66,6 +66,39 @@ fn config() -> OtlpClientConfig {
 }
 
 #[test]
+fn batch_settings_default_validate_and_round_trip() {
+    let cfg = config();
+    assert_eq!(cfg.max_queue_records, 2048);
+    assert_eq!(cfg.max_export_batch_size, 512);
+    assert_eq!(cfg.scheduled_delay_duration().unwrap(), Duration::from_secs(1));
+    for (queue, batch, delay, valid) in [
+        (1, 1, "1ms", true),
+        (65_536, 8192, "5m", true),
+        (0, 1, "1s", false),
+        (65_537, 512, "1s", false),
+        (512, 0, "1s", false),
+        (65_536, 8193, "1s", false),
+        (511, 512, "1s", false),
+        (512, 512, "0ms", false),
+        (512, 512, "5m1ms", false),
+        (512, 512, "10", false),
+    ] {
+        let cfg: OtlpClientConfig = serde_json::from_value(serde_json::json!({
+            "endpoint": "https://collector",
+            "maxQueueRecords": queue,
+            "maxExportBatchSize": batch,
+            "scheduledDelay": delay,
+        }))
+        .unwrap();
+        assert_eq!(cfg.validate().is_ok(), valid, "{queue} {batch} {delay}");
+        let wire = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(wire["maxQueueRecords"], queue);
+        assert_eq!(wire["maxExportBatchSize"], batch);
+        assert_eq!(wire["scheduledDelay"], delay);
+    }
+}
+
+#[test]
 fn validates_timeout_and_inert_tls() {
     let mut config = config();
     assert_eq!(config.timeout_ms, 10_000);

@@ -1526,6 +1526,9 @@ spec:
   config:
     endpoint: https://collector.observability.svc:4317
     timeoutMs: 10000
+    maxQueueRecords: 2048
+    maxExportBatchSize: 512
+    scheduledDelay: 1s
     auth:
       secretRef:
         name: collector-auth
@@ -1538,6 +1541,18 @@ spec:
       clientCertificateRef:
         name: collector-client
 ```
+
+| 参数 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `maxQueueRecords` | 整数 | `2048` | 每个连接器最多排队 1 到 65536 条记录，另有一个正在组装或导出的批次。 |
+| `maxExportBatchSize` | 整数 | `512` | 每批 1 到 8192 条，不能超过队列容量。 |
+| `scheduledDelay` | 时长 | `1s` | 从取出批次首条记录起最多等待 1ms 到 300s，满批立即发送。 |
+
+调整这些参数会热更新共享导出管道。增大容量会增加内存占用，条数限制不能限制总字节数。
+队列满时立即丢弃新记录。导出失败、超时或关闭时取消的记录也按来源计入
+`edgion_*_log_dropped_total`，每条一次。超时后收集器仍可能已收到日志。
+这些事件不会改变 TCP 健康状态，也不会把同一条日志再次发往备用输出。
+SDK 将部分成功视为导出成功，部分拒收的记录需在收集器侧监控。
 
 在相同命名空间创建引用的 Secret：`collector-auth` 使用 `bearerToken` 键，
 `collector-ca` 使用 `ca.crt` 键，`collector-client` 是包含 `tls.crt` 和 `tls.key`

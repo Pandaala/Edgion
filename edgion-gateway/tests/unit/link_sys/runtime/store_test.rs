@@ -381,6 +381,9 @@ fn create_otlp_linksys(namespace: &str, name: &str, auth: InjectedSecret) -> Lin
             config: SystemConfig::Otlp(OtlpClientConfig {
                 endpoint: "http://192.0.2.1:4317".to_string(),
                 timeout_ms: 10_000,
+                max_queue_records: 2048,
+                max_export_batch_size: 512,
+                scheduled_delay: "1s".into(),
                 auth: Some(OtlpAuth {
                     slot: SecretSlot {
                         secret_ref: SecretObjectReference {

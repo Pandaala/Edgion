@@ -27,6 +27,9 @@ fn otlp_ls(endpoint: &str, timeout_ms: u64, rv: Option<&str>) -> LinkSys {
             config: SystemConfig::Otlp(OtlpClientConfig {
                 endpoint: endpoint.to_string(),
                 timeout_ms,
+                max_queue_records: 2048,
+                max_export_batch_size: 512,
+                scheduled_delay: "1s".into(),
                 auth: None,
                 tls: None,
             }),
@@ -60,6 +63,27 @@ fn with_auth(mut ls: LinkSys, token: &[u8]) -> LinkSys {
         },
     });
     ls
+}
+
+#[test]
+fn effective_batch_settings_trigger_rebuild() {
+    let base = otlp_ls("https://a.example:4317", 10_000, None);
+    let original = fingerprint_otlp(&base).unwrap();
+    for (queue, batch, delay, same) in [
+        (2048, 512, "1000ms", true),
+        (4096, 512, "1s", false),
+        (2048, 128, "1s", false),
+        (2048, 512, "500ms", false),
+    ] {
+        let mut changed = base.clone();
+        let SystemConfig::Otlp(config) = &mut changed.spec.config else {
+            panic!("OTLP fixture");
+        };
+        config.max_queue_records = queue;
+        config.max_export_batch_size = batch;
+        config.scheduled_delay = delay.into();
+        assert_eq!(original.equal_runtime(&fingerprint_otlp(&changed).unwrap()), same);
+    }
 }
 
 #[test]

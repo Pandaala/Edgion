@@ -23,8 +23,9 @@ Fix suggestions of the form "queue-full must mark the sink unhealthy", "OTLP hea
 
 **2. OTLP endpoint health is probe-driven; export success remains unacknowledged.**
 
-`OtlpLogSender` delegates to its shared `OtlpLinkClient`; SDK emit remains
-fire-and-forget. Each published persistent-runner generation owns an admitted
+`OtlpLogSender` delegates to its shared `OtlpLinkClient`. Admission is observable
+and the [worker counts failed exports](../regression-guards/otlp-provider-ownership-and-egress.md#typed-batch-loss-accounting).
+Neither changes the TCP health policy. Each published persistent-runner generation owns an admitted
 transport probe and health driver that update the shared publication-aware
 `PublishedHealth` cell using TCP reachability. A
 pending replacement may establish its own baseline but cannot emit a flip or
@@ -46,7 +47,7 @@ Historical scope: task 04 only exposed the health handle and temporarily left he
 ## Fix Suggestions Not Accepted
 
 - "`send` should mark unhealthy when the queue is full" — flapping under load, violates I5; saturation handling is task 06.
-- "OTLP `healthy` is frozen `true`, drive it from `emit`" — `emit` is fire-and-forget; no local signal exists. Driven by the published generation's canonical probe; a thin sender does not own a health handle.
+- "Drive OTLP health from queue admission" — admission cannot establish delivery. The published generation owns the probe.
 - "Lower/raise the 90% default" or "never shed the last sink" — operator-tunable (`0` disables); shedding-before-failure is the point.
 - "Add disk hysteresis now" — premature; transitions are already gated to true edges, default 30s cadence.
 - "Make `current_size` exact across failed-then-recovered flushes" — unbounded bookkeeping for a ≤8 KB drift vs a 100 MB rotation size.

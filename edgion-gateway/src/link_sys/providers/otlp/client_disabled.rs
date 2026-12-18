@@ -72,7 +72,12 @@ impl OtlpLinkClient {
         match self.never {}
     }
 
-    pub fn send_with_meta(&self, _data: String, _meta: &LogMeta<'_>) -> anyhow::Result<()> {
+    pub fn send_with_meta(
+        &self,
+        _data: String,
+        _meta: &LogMeta<'_>,
+        _source: crate::link_sys::LogType,
+    ) -> anyhow::Result<()> {
         match self.never {}
     }
 

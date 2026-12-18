@@ -15,9 +15,10 @@ the published `LinkSys/Otlp` generation across a collector outage and recovery
 without restarting the Gateway, observing both transitions through the canonical
 `edgion_link_sys_health` metric.
 
-This is an integration regression boundary. Production masking remains owned by
-`RequestInfo` serialization and `OtlpLogSender::emit_record`; production health
-remains owned by `OtlpLinkClient` and its background endpoint probe.
+This is an integration regression boundary. `RequestInfo` serialization masks
+`request_info.path` in the JSON body. In `providers/otlp/log_sender.rs`,
+`build_record` calls `render_sensitive_path` for the typed `url.path` attribute.
+`OtlpLinkClient` and its background endpoint probe own production health.
 
 ## Rationale and evidence
 
