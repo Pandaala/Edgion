@@ -11,6 +11,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [AllEndpointStatus query admission](intentional-design/all-endpoint-status-admission.md)
 - [EndpointSlice port scans during Service normalization](intentional-design/endpoint-slice-port-scans.md)
 - [Backend traffic policy candidate updates during configuration publication](intentional-design/backend-traffic-policy-candidate-updates.md)
 - [Health history after a Service discovery rebuild](intentional-design/health-history-on-service-rebuild.md)

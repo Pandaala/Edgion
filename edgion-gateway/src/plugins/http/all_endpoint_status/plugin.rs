@@ -99,10 +99,10 @@ pub fn init_all_endpoint_status_global_config(config: &AllEndpointStatusGlobalCo
 // Process-level concurrency and rate limiting
 // ============================================================
 
-/// Process-level concurrency gate: at most MAX_GLOBAL_CONCURRENCY (3) AllEndpointStatus
-/// requests can execute simultaneously. This is a compile-time constant and cannot
-/// be overridden by configuration, ensuring a deterministic upper bound on resource
-/// consumption (3 × 50 endpoints × 16KB = 2.4MB max).
+/// Each of the three process-wide permits covers one query through downstream writes.
+/// At the hard limits, admitted queries retain at most 3 × 50 × 16 KiB of raw
+/// endpoint body data. Optional headers, UTF-8 conversion and JSON serialization
+/// can use additional memory.
 static GLOBAL_CONCURRENCY: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(MAX_GLOBAL_CONCURRENCY));
 
 /// Process-level rate limiter: tracks the timestamp (ms since process start)
