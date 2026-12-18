@@ -201,28 +201,12 @@ tls:
 
 ### 可观测性
 
-Etcd 和 Elasticsearch 支持共享的 `observability` 块。Redis 使用 Gateway
-二进制统一管理的日志以及指标清单约束的指标，不提供连接器级观测配置块。
+Redis、Etcd 和 Elasticsearch 均不支持 `spec.config.observability`。
+请在 Gateway 进程中配置日志。LinkSys 资源无法单独设置日志级别或慢日志阈值，也无法开启指标或添加自定义指标标签。
 
-```yaml
-observability:
-  logging:
-    enabled: true
-    level: info
-    slowLogThreshold: 200
-  metrics:
-    enabled: true
-    labels:
-      env: production
-```
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `logging.enabled` | Boolean | `false` | 启用每个连接器的日志记录。 |
-| `logging.level` | String | none | 日志级别。示例：`info`、`debug`、`warn`、`error`。 |
-| `logging.slowLogThreshold` | Integer | none | 慢操作日志阈值（毫秒）。 |
-| `metrics.enabled` | Boolean | `false` | 启用每个连接器的指标。 |
-| `metrics.labels` | Object | none | 附加到指标的额外键值标签。 |
+要查看下文 Elasticsearch 连接器的健康状态，请在 Prometheus 中查询
+`edgion_link_sys_health{link="production/logs-es"}`。每次抓取指标时，Gateway 都会读取已发布客户端的健康状态（`1` 表示健康，`0` 表示不健康）。
+Gateway 仅在集成测试模式下运行 Etcd 客户端。抓取配置详见[指标](../observability/metrics.md)。
 
 ## Redis 连接器
 
@@ -481,8 +465,6 @@ spec:
 | `auth.type` | Enum | **必填**（设置 `auth` 时） | 认证方式。可选值：`basic` \| `apiKey` \| `bearer`。 |
 | `auth.secretRef` | Object | **必填**（设置 `auth` 时） | 提供所选 `auth.type` 凭据的 Secret。 |
 | `tls` | Object | none | TLS 配置；详见 [TLS](#tls)。 |
-| `compatibility.vendor` | Enum | `elasticsearch` | 目标厂商。可选值：`elasticsearch` \| `opensearch`。 |
-| `observability` | Object | none | 日志和指标；详见[可观测性](#可观测性)。 |
 
 ### 连接池与超时
 

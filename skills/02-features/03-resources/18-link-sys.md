@@ -225,12 +225,11 @@ spec:
     index:
       prefix: "edgion-logs"
       datePattern: "%Y.%m.%d"
-    compatibility:
-      vendor: elasticsearch       # elasticsearch | opensearch
 ```
 
 - Auth tagged-enum: `type: basic` → `BasicAuthResolver`, `type: apiKey` → `EsApiKeyResolver`, `type: bearer` → `BearerResolver`.
 - At runtime, requests are issued via reqwest directly over HTTP, without depending on the official `elasticsearch` crate; OpenSearch-compatible.
+- Elasticsearch has no `compatibility.vendor` selector or per-connector `observability` block. The Gateway owns logging and metric labels.
 - `index.datePattern` is a UTC strftime output pattern (default `%Y.%m.%d`).
   Controller reports `Accepted=False/Invalid` and Gateway rejects candidate
   construction when the pattern cannot format, including `%`, trailing `%`,

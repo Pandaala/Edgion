@@ -222,29 +222,15 @@ block. The same rule applies to the TLS block of a `credentialSource` provider.
 
 ### Observability
 
-Etcd and Elasticsearch accept a shared `observability` block. Redis observability
-uses the Gateway's binary-owned logs and inventory-managed metrics instead of a
-per-connector configuration block.
+Redis, Etcd and Elasticsearch do not support `spec.config.observability`.
+Configure logging on the Gateway process. A LinkSys resource cannot set a log
+level or slow log threshold, enable metrics or add custom metric labels.
 
-```yaml
-observability:
-  logging:
-    enabled: true
-    level: info
-    slowLogThreshold: 200
-  metrics:
-    enabled: true
-    labels:
-      env: production
-```
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `logging.enabled` | Boolean | `false` | Enable per-connector logging. |
-| `logging.level` | String | none | Log level. Example: `info`, `debug`, `warn`, `error`. |
-| `logging.slowLogThreshold` | Integer | none | Slow-operation log threshold in milliseconds. |
-| `metrics.enabled` | Boolean | `false` | Enable per-connector metrics. |
-| `metrics.labels` | Object | none | Extra key/value labels attached to metrics. |
+To check the Elasticsearch connector shown below, query
+`edgion_link_sys_health{link="production/logs-es"}` in Prometheus. The Gateway
+samples the published client on each scrape (`1` for healthy, `0` for unhealthy).
+For Etcd, the Gateway only runs a client in integration testing mode.
+See [Metrics](../observability/metrics.md) for scrape configuration.
 
 ## Redis connector
 
@@ -538,8 +524,6 @@ Multiple endpoints are used for round-robin load balancing. This connector is al
 | `auth.type` | Enum | **Required** (when `auth` is set) | Auth method. Allowed values: `basic` \| `apiKey` \| `bearer`. |
 | `auth.secretRef` | Object | **Required** (when `auth` is set) | Secret supplying the credentials for the chosen `auth.type`. |
 | `tls` | Object | none | TLS configuration; see [TLS](#tls). |
-| `compatibility.vendor` | Enum | `elasticsearch` | Target vendor. Allowed values: `elasticsearch` \| `opensearch`. |
-| `observability` | Object | none | Logging and metrics; see [Observability](#observability). |
 
 ### Connection pool and timeouts
 

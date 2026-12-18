@@ -58,6 +58,23 @@ The former `autoSyncInterval`, `maxCallSendSize`, `maxCallRecvSize`, `userAgent`
 fields are removed, not accepted as supported no-ops. The canonical schema walk
 reports them as unknown, and typed serialization does not retain them.
 
+### Connector guide validation
+
+`link-sys-docs-connector-observability` (docs fixed). The shared guide advertised
+`config.observability` for both Etcd and Elasticsearch. Neither client config
+has that field. Elasticsearch also has no `config.compatibility` vendor selector.
+Check `LinkSysSpec.unknown_fields` alongside `LinkSys::validate_config` when
+reviewing examples. The latter can succeed after unknown keys are discarded.
+Gateway `record_registry_health` samples published clients with the built-in
+`link` label. Recheck the guide if provider fields or metric ownership change.
+
+The Etcd removed-options unit test passed. A one-off strict-ingest check of
+eight Etcd and Elasticsearch examples across both guides and the LinkSys
+feature reference found no unknown keys or validation errors. Reinserting the
+unsupported blocks produced unknown paths and omitted keys on serialization
+while validation still succeeded. This checked typed configuration only,
+without resolving Secrets or contacting backends.
+
 ## Rationale and limits
 
 B0084 found operator fields with no consumers. Its first implementation added a
