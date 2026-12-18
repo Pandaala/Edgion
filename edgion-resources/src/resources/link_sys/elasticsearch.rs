@@ -156,7 +156,7 @@ pub struct EsBulk {
 
     /// Capacity of the in-memory mpsc channel between log producers and the
     /// bulk ingest task (default: 10000, ceiling: 100000). A full channel drops
-    /// non-blocking access-log submissions; awaiting producers such as backfill
+    /// non-blocking access-log submissions; awaiting producers such as admin bulk writes
     /// apply backpressure instead. Raise this to absorb temporary ES slowdowns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_size: Option<usize>,

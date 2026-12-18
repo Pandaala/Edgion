@@ -64,7 +64,7 @@ access_log:
 
 > `output` 块也接受 `es` sink。当 Elasticsearch 生产者→批量循环通道已满时，非阻塞的 access-log 提交会被丢弃，并递增 `edgion_access_log_dropped_total`。见[监控指标](./metrics.md)。
 
-## 降级：fallback sink 与手动回填
+## 降级与恢复
 
 ### Fallback sink
 
@@ -91,61 +91,18 @@ access_log:
 
 **限制 fallback 磁盘用量（推荐）。** 长时间故障期间无限制的 fallback 文件可能撑满磁盘。结合 `rotation.strategy: { size: <字节数> }` 和 `rotation.maxFiles`（硬上限 ≈ size × maxFiles）限制增长。`diskUsageThresholdPercent`（默认 90）会在宿主卷用量超过该百分比时，让 sink 将自身标记为不健康并丢弃条目——当 fallback 本身是链路中最后一个 sink 时，此为最后防线。如需禁用磁盘检查，设置 `diskUsageThresholdPercent: 0`。
 
-### Fallback 不会自动回填
+### 恢复降级日志文件
 
-故障期间落入 fallback LocalFile 的条目会保留在文件中。主 sink 恢复后，网关自动将新条目路由回它，但 fallback 文件**不会**自动重放。如需恢复遗漏的记录，需手动触发回填。
+> ⚠️ **破坏性变更** — 网关已移除 `POST /api/v1/access-log/backfill` 和两个 `edgion_access_log_backfill_*` 计数器。请将原来的恢复脚本替换为外部日志采集器，并监控采集器的投递延迟和被拒绝的记录。
 
-### 回填接口
+Elasticsearch 恢复后，网关会自动恢复发送新日志。已有降级日志仍保留在本地，受轮转策略限制。要在恢复历史记录时避开网关的实时队列，可配置 Vector 或 Fluent Bit 等采集器。
 
-```
-POST /api/v1/access-log/backfill
-Authorization: Bearer <admin-token>
-```
+1. 按每行一条 JSON 读取活动文件及其轮转文件。轮转时跟踪文件标识和读取偏移量，将检查点持久化，以便重启后继续读取。保留容量要覆盖预计最长的故障和恢复时间。
+2. 将 `ts` 按 Unix 毫秒时间戳解析并映射到 `@timestamp`。使用按日索引时，按索引所用时区的事件日期选择目标索引。
+3. 直接写入 Elasticsearch，限制发送速率，为实时流量留出容量。逐条检查批量写入结果，重试临时失败，保留被拒绝的记录供排查。确认投递成功或已移交给持久化队列后，再推进检查点。
+4. 删除归档文件前，核对索引中的记录和未处理的失败项。保留正在写入的活动文件。
 
-此接口与其他 `/api/v1/` 管理接口一样，需要 admin bearer token。
-
-**前置条件** — 任意条件不满足时接口立即返回错误：
-
-| HTTP 状态码 | 条件 |
-|-------------|------|
-| `400` | 主 sink 不是 Elasticsearch |
-| `400` | 未配置 LocalFile fallback |
-| `409` | Elasticsearch 当前不健康——等待恢复后重试 |
-| `503` | Access logger 未初始化 |
-
-**成功响应（`200`）**
-
-```json
-{
-  "success": true,
-  "data": {
-    "summary": {
-      "files_processed": 2,
-      "lines_backfilled": 41,
-      "lines_failed": 0,
-      "files_remaining": 0,
-      "stopped_reason": null
-    }
-  }
-}
-```
-
-**行为详情**
-
-- 逐行读取每个 fallback 文件（每行为一条 ES 文档），通过常规 bulk 通道重新写入 Elasticsearch。
-- 处理完一个文件后，将其重命名为 `<name>.backfilled-<epoch_secs>`。后续触发会跳过已重命名的文件，使操作在**文件粒度上幂等**。
-- **至少一次投递（重要警告）**：故障边界处正在处理的批次可能在 Elasticsearch 中出现重复——不使用稳定的文档 ID，不执行去重。Access log 可以容忍此级别的重复，但在查询聚合计数时需注意。
-- **索引归属**：回填的文档会写入**当前日期**的索引（`<prefix>-<今天>`），而不是请求实际发生的日期——回填走与实时流量相同的 bulk 路径，索引名由当前时间推导。每个文档仍带有自己的 `@timestamp`，因此用 `<prefix>-*` 索引模式做时间范围查询仍能查到；只有按具体日期索引查询、或按日索引做保留/ILM 的场景会受影响。
-- 接口通过现有 ES bulk 通道写入，具有自然背压。建议在**业务低峰期**触发，避免在实时流量之上叠加额外的批量写入压力。
-
-### 回填指标
-
-两个计数器用于跟踪回填进度，补充现有的 `edgion_link_sys_es_bulk_channel_full_total` 背压指标：
-
-| 指标 | 说明 |
-|------|------|
-| `edgion_access_log_backfill_ingested_total` | 回填时重新写入 Elasticsearch bulk 通道的行数（最终落库由后台 bulk loop 异步完成） |
-| `edgion_access_log_backfill_failed_total` | 无法写入 bulk 通道的行数（通道已关闭）；该 fallback 文件会保留以便后续重试 |
+如果存在旧版 `.backfilled-*` 文件，请单独保留，并在重放前与 Elasticsearch 中的记录核对。旧标记仅表示日志已入队，部分记录可能缺失，整文件重放可能导致已写入的记录重复。
 
 ## 日志格式
 

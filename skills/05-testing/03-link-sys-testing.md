@@ -468,6 +468,6 @@ maintenance; ordinary LinkSys Redis commands retain their single-attempt contrac
 |----------|-------------|------------------|
 | Etcd | `link_sys/run_etcd_test.sh` | Runtime operations, TLS validation, lifecycle replacement |
 | Elasticsearch | `link_sys/run_es_test.sh` | Bulk delivery, TLS/mTLS, health, lifecycle replacement |
-| Elasticsearch backfill | `link_sys/run_es_backfill_test.sh` | ES outage → LocalFile fallback → authenticated manual backfill |
+| Elasticsearch fallback | `link_sys/run_es_backfill_test.sh` | Two ES outages, retained LocalFile records, retired replay route (404), resumed live indexing and external rotation |
 | Kafka | `link_sys/run_kafka_test.sh` | Live producer, Access Log delivery, health recovery, lifecycle replacement |
 | OTLP | `link_sys/run_otlp_test.sh` + `link_sys/otlp_test_assertions.py` | OTLP/gRPC export, masking, health, replacement and teardown |

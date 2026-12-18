@@ -1,5 +1,5 @@
 # HTTPRoute that proxies to the test_server backend.
-# Used to generate real HTTP access log entries for the ES backfill test.
+# Used to generate real HTTP access log entries for the ES fallback test.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

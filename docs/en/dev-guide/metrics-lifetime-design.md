@@ -239,8 +239,6 @@ The old cold-slot extraction decision concerned boilerplate, not this lifetime/c
 | edgion_tcp_log_dropped_total | Counter | gateway | Fixed | none |
 | edgion_tls_log_dropped_total | Counter | gateway | Fixed | none |
 | edgion_udp_log_dropped_total | Counter | gateway | Fixed | none |
-| edgion_access_log_backfill_ingested_total | Counter | gateway | Fixed | none |
-| edgion_access_log_backfill_failed_total | Counter | gateway | Fixed | none |
 | edgion_config_reload_signals_total | Counter | gateway | Fixed | none |
 | edgion_config_relist_total | Counter | gateway | Fixed | none |
 | edgion_config_event_parse_errors_total | Counter | gateway | Fixed | kind |

@@ -256,8 +256,8 @@ spec:
   can accept new entries.
 - There is no Elasticsearch `failedCache` field. Access-log outage retention is
   configured on the Gateway's `LogConfig`, using an Elasticsearch `output` and
-  a bounded LocalFile `fallback`. After recovery, an operator may trigger the
-  Elasticsearch-only, at-least-once `POST /api/v1/access-log/backfill` flow.
+  a bounded LocalFile `fallback`. An external shipper can recover these files
+  directly to Elasticsearch independently of the Gateway's live bulk queue.
 
 ### `type: webhook`
 

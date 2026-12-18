@@ -37,8 +37,6 @@ EdgionBackend 保留独立的撤销策略。
 | edgion_tcp_log_dropped_total | Counter | gateway | none | self | Dropped TCP stream access-log entries | - |
 | edgion_tls_log_dropped_total | Counter | gateway | none | self | Dropped TLS-route access-log entries | - |
 | edgion_udp_log_dropped_total | Counter | gateway | none | self | Dropped UDP stream access-log entries | - |
-| edgion_access_log_backfill_ingested_total | Counter | gateway | none | self | Access-log documents successfully re-ingested into Elasticsearch from the local fallback file during a backfill run | - |
-| edgion_access_log_backfill_failed_total | Counter | gateway | none | self | Access-log lines that failed to backfill into Elasticsearch and are kept on disk for a later retry | - |
 | edgion_config_reload_signals_total | Counter | gateway | none | self | Reload signals received by the Gateway from the Controller over conf_sync | - |
 | edgion_config_relist_total | Counter | gateway | none | self | Config relist operations performed by the Gateway's conf_sync client | - |
 | edgion_config_event_parse_errors_total | Counter | gateway | kind | self | 按资源 kind 统计 Watch 解码失败；通用 Watch 首次失败计一次并重新 List，不再解码剩余事件 | - |

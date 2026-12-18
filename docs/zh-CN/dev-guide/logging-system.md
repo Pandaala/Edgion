@@ -16,7 +16,7 @@ Edgion 提供了统一的日志基础设施，支持四种日志类型：
 - **批处理写入**：减少系统调用，提升性能
 - **日志轮转**：按时间或大小自动轮转
 - **多种输出**：本地文件、Elasticsearch、Kafka 和 OTLP/gRPC
-- **基于健康状态的 fallback**：可配置一个备用 sink；Elasticsearch 恢复后可将 Access Log 的 LocalFile fallback 手动回填
+- **基于健康状态的 fallback**：可配置一个备用 sink。使用外部采集器[恢复本地访问日志](../ops-guide/observability/access-log.md#恢复降级日志文件)。
 - **Metrics 集成**：记录丢弃日志数量
 - **灵活控制**：每种日志可独立启用/禁用
 

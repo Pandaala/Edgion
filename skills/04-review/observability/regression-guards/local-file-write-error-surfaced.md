@@ -67,7 +67,7 @@ own queue saturation and live idle recovery. This correction does not reopen the
 accepted approximate size-accounting policy. For descriptor identity,
 flush-before-replacement, candidate validation and before-batch/idle attachment
 checks, use the current ARCH-026 evidence in
-[fallback and backfill](../../link-sys/intentional-design/access-log-fallback-backfill-tradeoffs.md).
+[fallback and external recovery](../../link-sys/intentional-design/access-log-fallback-backfill-tradeoffs.md).
 The proposed probe-cadence performance investigation grants no recovery-policy
 change. First-healthy selection remains health-based, without send-error fallback.
 

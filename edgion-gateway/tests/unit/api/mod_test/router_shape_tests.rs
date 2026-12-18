@@ -122,6 +122,18 @@ async fn admin_router_drops_server_info_keeps_configclient() {
 }
 
 #[tokio::test]
+async fn admin_router_excludes_access_log_backfill() {
+    for testing in [false, true] {
+        let router = create_admin_router_with_testing_mode(test_client(), Some(TEST_ADMIN_TOKEN.into()), testing);
+        let request = Request::post("/api/v1/access-log/backfill")
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(router.oneshot(request).await.unwrap().status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
 async fn service_membership_requires_authenticated_testing_admin() {
     let path = "/api/v1/testing/services/router-shape-test/absent/ports/80/ready-endpoints";
     let client = test_client();

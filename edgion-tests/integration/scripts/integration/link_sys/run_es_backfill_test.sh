@@ -1,20 +1,12 @@
 #!/bin/bash
 # =============================================================================
-# Elasticsearch Access-Log Backfill Integration Test
+# Elasticsearch Access-Log Fallback Integration Test
 #
-# End-to-end proof of the access-log "ES outage -> LocalFile fallback ->
-# recovery -> manual backfill" flow against a REAL Dockerized Elasticsearch.
-#
-# Flow under test:
-#   1. Boot ES (Docker) + Controller + Gateway, with the access log configured
-#      as primary = ES, fallback = bounded LocalFile.
-#   2. Generate access-log traffic while ES is DOWN -> entries land in the
-#      fallback LocalFile, requests are unaffected, the dropped counter does
-#      not spike.
-#   3. Bring ES back, wait for the gateway to mark it healthy again.
-#   4. POST /api/v1/access-log/backfill -> the fallback file(s) are renamed
-#      *.backfilled-<ts>, and the previously-missed docs now appear in ES.
-#   5. Re-trigger backfill -> idempotent (no files re-processed).
+# Standalone topology: both outages stop the dedicated Docker ES service and
+# require a Gateway configured with ES primary and bounded LocalFile fallback.
+# Check that recovery resumes live ES ingestion without consuming local files,
+# that the retired backfill endpoint is absent, and that an external rename
+# still allows the writer to reopen the fallback path on a second outage.
 #
 # Usage:
 #   ./run_es_backfill_test.sh                  # Full run (build if needed + test + cleanup)
@@ -70,7 +62,7 @@ export EDGION_GATEWAY_ADMIN_TOKEN
 ROUTE_HOST="esbackfill-gateway.edgion-test.example.com"
 # ES client name in admin URLs (namespace_name).
 ES_CLIENT="default_es-test"
-# Backfill index family (CRD prefix "edgion-test" + datePattern "%Y.%m.%d").
+# Access-log index family (CRD prefix "edgion-test" + datePattern "%Y.%m.%d").
 ES_INDEX_GLOB="edgion-test-*"
 
 # -- Working directory -------------------------------------------------------
@@ -198,18 +190,17 @@ gw_api() {
     if [ -z "$result" ]; then echo '{"success":false,"error":"empty response"}'; else echo "$result"; fi
 }
 
-# Helper: cached ES sender health flag as the gateway sees it (drives fallback
-# routing + the backfill health gate). /info reports client.healthy().
+# Cached ES health controls fallback routing.
 es_cached_healthy() {
     gw_api GET "/api/v1/testing/link-sys/es/${ES_CLIENT}/info" | jq -r '.data.healthy // false' 2>/dev/null
 }
 
 # Helper: scrape the dropped-access-log counter from the metrics endpoint.
-# Echoes an integer (0 when the metric/endpoint is absent).
+# A lazy counter may be absent before the first drop.
 dropped_total() {
     local raw
-    raw=$(curl -s "http://127.0.0.1:${GATEWAY_METRICS_PORT}/metrics" 2>/dev/null \
-        | grep -E '^edgion_access_log_dropped_total' | awk '{print $2}' | head -1)
+    raw=$(curl -sf "http://127.0.0.1:${GATEWAY_METRICS_PORT}/metrics" \
+        | awk '$1 == "edgion_access_log_dropped_total" {print $2}') || return 1
     if [ -z "$raw" ]; then echo "0"; else printf '%.0f\n' "$raw" 2>/dev/null || echo "0"; fi
 }
 
@@ -218,10 +209,32 @@ send_request() {
     curl -s -o /dev/null -H "Host: ${ROUTE_HOST}" "${GATEWAY_PROXY}/health" 2>/dev/null || true
 }
 
-# Helper: count docs in the backfill index family (after a refresh).
-es_index_count() {
-    curl -s -X POST "${ES_URL}/${ES_INDEX_GLOB}/_refresh" >/dev/null 2>&1 || true
-    curl -s "${ES_URL}/${ES_INDEX_GLOB}/_count" 2>/dev/null | jq -r '.count // 0' 2>/dev/null || echo "0"
+# Filter by event time so delayed outage batches cannot satisfy this check.
+# The default access log masks request paths.
+es_live_count() {
+    curl -sf -X POST "${ES_URL}/${ES_INDEX_GLOB}/_refresh" >/dev/null
+    curl -sf "${ES_URL}/${ES_INDEX_GLOB}/_count" -H 'Content-Type: application/json' \
+        -d "$(jq -nc --argjson start "$1" '{query:{range:{ts:{gte:$start}}}}')" | jq -er '.count'
+}
+
+check_recovery() {
+    local start after status checksum
+    checksum=$(cksum < "$FALLBACK_FILE")
+    status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "${GATEWAY_URL}/api/v1/access-log/backfill" \
+        -H "Authorization: Bearer ${EDGION_GATEWAY_ADMIN_TOKEN}")
+    assert_eq "Gateway exposes no manual replay route" "404" "$status"
+
+    start=$(jq -n 'now * 1000 | floor')
+    for _ in $(seq 1 "$N"); do
+        curl -fsS -o /dev/null -H "Host: ${ROUTE_HOST}" "${GATEWAY_PROXY}/echo"
+    done
+    for _ in $(seq 1 20); do
+        after=$(es_live_count "$start")
+        if [ "$after" -ge "$N" ]; then break; fi
+        sleep 1
+    done
+    assert_ge "Live logs reach ES after recovery" "$after" "$N"
+    assert_eq "Fallback contents preserved for external collection" "$checksum" "$(cksum < "$FALLBACK_FILE")"
 }
 
 # =============================================================================
@@ -270,8 +283,8 @@ done
 if [ "$DO_BUILD" = true ] && [ "$NEED_BUILD" = true ]; then
     log_section "Building Edgion binaries (a binary was missing)"
     cd "$PROJECT_ROOT"
-    cargo build --bin edgion-controller --bin edgion-gateway --bin edgion-cli \
-        -p edgion-tests --bin test_server 2>&1 | tail -5
+    cargo build -p edgion-controller -p edgion-gateway -p edgion-cli -p edgion-tests \
+        --bin edgion-controller --bin edgion-gateway --bin edgion-cli --bin test_server 2>&1 | tail -5
     log_success "Build complete"
 else
     log_info "Using existing binaries (no build)"
@@ -428,7 +441,7 @@ sleep 6
 # =============================================================================
 # ──────────────────────────── TEST SUITE ────────────────────────────────────
 # =============================================================================
-log_section "Test Suite: ES Access-Log Backfill"
+log_section "Test Suite: ES Access-Log Fallback"
 
 # ── 0. Sanity: ES primary + LocalFile fallback registered ───────────────────
 log_info "─── 0. Logger wiring + ES client ───"
@@ -505,8 +518,7 @@ fi
 # ── 2. Outage traffic -> fallback LocalFile; requests unaffected ────────────
 log_info "─── 2. Fallback-on-outage ───"
 
-# Truncate any pre-outage boundary lines so we count a clean known burst.
-# (The fallback file only exists once the first entry routed to it.)
+# Exclude any boundary lines from the burst count.
 PRE_BURST_LINES=0
 [ -f "$FALLBACK_FILE" ] && PRE_BURST_LINES=$(wc -l < "$FALLBACK_FILE" | tr -d ' ')
 log_info "Fallback lines before known burst: ${PRE_BURST_LINES}"
@@ -536,18 +548,8 @@ log_info "Fallback lines after burst: ${FALLBACK_LINES} (delta=${BURST_LINES})"
 # Allow a small delta for the outage-boundary batch; expect most of the burst.
 assert_ge "Fallback captured the outage burst (>= $((N - 3)) new lines)" "$BURST_LINES" "$((N - 3))"
 
-# Hard guard: if the fallback capture silently failed (BURST_LINES == 0), every
-# later assertion phrased as `assert_ge ... $((BURST_LINES - N))` would compare
-# against a NEGATIVE threshold and pass vacuously. Refuse to continue with an
-# empty burst so the run cannot go green on zero captured lines.
-if [ "$BURST_LINES" -lt 1 ] 2>/dev/null; then
-    log_error "Fallback captured ZERO burst lines — downstream thresholds would pass vacuously; failing the run"
-    TESTS_FAILED=$((TESTS_FAILED + 1))
-    TESTS_TOTAL=$((TESTS_TOTAL + 1))
-    log_info "  Gateway log:    ${LOG_DIR}/gateway.log"
-    log_info "  Fallback file:  ${FALLBACK_FILE}"
-    exit 1
-fi
+# Preserve the outage contents for comparison after ES health recovers.
+OUTAGE_CHECKSUM=$(cksum < "$FALLBACK_FILE")
 
 # No drop spike: the dropped counter must not jump by the burst size.
 DROPPED_AFTER=$(dropped_total)
@@ -584,86 +586,14 @@ else
     TESTS_FAILED=$((TESTS_FAILED + 1)); log_error "ES never recovered to healthy within 40s"
 fi
 
-# Baseline ES doc count just before backfill (includes any pre-outage docs).
-COUNT_BEFORE=$(es_index_count)
-log_info "ES doc count before backfill: ${COUNT_BEFORE}"
+# Check preservation across recovery as well as the retired admin request.
+assert_eq "Recovery leaves the outage file intact" "$OUTAGE_CHECKSUM" "$(cksum < "$FALLBACK_FILE")"
+check_recovery
 
-# ── 4. Backfill ─────────────────────────────────────────────────────────────
-log_info "─── 4. Manual backfill ───"
-
-BF=$(curl -s -X POST "${GATEWAY_URL}/api/v1/access-log/backfill" \
-    -H "Authorization: Bearer ${EDGION_GATEWAY_ADMIN_TOKEN}" \
-    -H "Content-Type: application/json" 2>/dev/null)
-log_info "Backfill response: ${BF}"
-
-assert_json_success "Backfill returned success" "$BF"
-FILES_PROCESSED=$(echo "$BF" | jq -r '.data.summary.files_processed // 0')
-LINES_BACKFILLED=$(echo "$BF" | jq -r '.data.summary.lines_backfilled // 0')
-LINES_FAILED=$(echo "$BF" | jq -r '.data.summary.lines_failed // 0')
-assert_ge "Backfill processed >= 1 file" "$FILES_PROCESSED" 1
-assert_ge "Backfill ingested >= $((BURST_LINES - 1)) lines" "$LINES_BACKFILLED" "$((BURST_LINES - 1))"
-assert_eq "Backfill reported 0 failed lines" "0" "$LINES_FAILED"
-
-# Fallback file renamed to *.backfilled-<ts>, active file gone.
-BACKFILLED_FILES=$(ls "${LOG_DIR}"/es_access_fallback.log*.backfilled-* 2>/dev/null | wc -l | tr -d ' ')
-assert_ge "A *.backfilled-<ts> file now exists" "$BACKFILLED_FILES" 1
-
-TESTS_TOTAL=$((TESTS_TOTAL + 1))
-if [ ! -f "$FALLBACK_FILE" ]; then
-    TESTS_PASSED=$((TESTS_PASSED + 1)); log_success "Active fallback file removed after rename"
-else
-    TESTS_FAILED=$((TESTS_FAILED + 1)); log_error "Active fallback file still present after backfill: ${FALLBACK_FILE}"
-fi
-
-# Wait for the ES bulk flush of the backfilled docs, then verify count grew.
-log_info "Waiting for ES bulk flush of backfilled docs..."
-sleep 6
-COUNT_AFTER=$(es_index_count)
-log_info "ES doc count after backfill: ${COUNT_AFTER}"
-COUNT_DELTA=$((COUNT_AFTER - COUNT_BEFORE))
-assert_ge "ES doc count increased after backfill (delta >= $((BURST_LINES - 2)))" "$COUNT_DELTA" "$((BURST_LINES - 2))"
-
-# ── 5. Idempotent re-trigger ────────────────────────────────────────────────
-log_info "─── 5. Idempotent re-trigger ───"
-
-BF2=$(curl -s -X POST "${GATEWAY_URL}/api/v1/access-log/backfill" \
-    -H "Authorization: Bearer ${EDGION_GATEWAY_ADMIN_TOKEN}" \
-    -H "Content-Type: application/json" 2>/dev/null)
-log_info "Re-trigger response: ${BF2}"
-assert_json_success "Re-trigger returned success" "$BF2"
-FILES_PROCESSED_2=$(echo "$BF2" | jq -r '.data.summary.files_processed // -1')
-LINES_BACKFILLED_2=$(echo "$BF2" | jq -r '.data.summary.lines_backfilled // -1')
-assert_eq "Re-trigger processed 0 files (idempotent)" "0" "$FILES_PROCESSED_2"
-assert_eq "Re-trigger ingested 0 lines (idempotent)" "0" "$LINES_BACKFILLED_2"
-
-# ES count must not grow on the idempotent re-trigger.
-sleep 3
-COUNT_FINAL=$(es_index_count)
-assert_le "ES doc count unchanged after idempotent re-trigger" "$((COUNT_FINAL - COUNT_AFTER))" 0
-
-# =============================================================================
-# ── 6. SECOND outage -> backfill cycle (F1 regression) ──────────────────────
-#
-# The first backfill renamed the active fallback file to `*.backfilled-<ts>`.
-# The LocalFileWriter held an open fd to that inode. The F1 bug: on the NEXT
-# outage the writer kept appending into the already-backfilled file (excluded
-# from every future backfill), silently losing the entries. The fix reopens a
-# fresh `base_path` when it detects the active file was renamed away. This cycle
-# proves it end-to-end: the second burst must land in a FRESH es_access_fallback
-# .log and its docs must reach ES after a second backfill.
-# =============================================================================
-log_section "Cycle 2: post-backfill fallback must NOT be lost (F1 regression)"
-
-# Sanity precondition: after cycle-1 backfill the active fallback file is gone
-# (renamed to *.backfilled-*). The second burst therefore has to recreate it.
-TESTS_TOTAL=$((TESTS_TOTAL + 1))
-if [ ! -f "$FALLBACK_FILE" ]; then
-    TESTS_PASSED=$((TESTS_PASSED + 1)); log_success "Cycle 2 precondition: active fallback file absent before second outage"
-else
-    TESTS_FAILED=$((TESTS_FAILED + 1)); log_error "Cycle 2 precondition broken: active fallback file present before second outage"
-fi
-BACKFILLED_BEFORE_C2=$(ls "${LOG_DIR}"/es_access_fallback.log*.backfilled-* 2>/dev/null | wc -l | tr -d ' ')
-log_info "Backfilled files before cycle 2: ${BACKFILLED_BEFORE_C2}"
+# F1 regression: simulate external rotation between outages. The next writes
+# must target a fresh file while the archived outage records stay unchanged.
+log_section "Cycle 2: fallback after external rotation"
+mv "$FALLBACK_FILE" "${FALLBACK_FILE}.archive"
 
 # ── 6.1 Induce the SECOND ES outage; wait for cached health to flip ─────────
 log_info "─── 6.1 Second ES outage -> unhealthy ───"
@@ -690,8 +620,7 @@ fi
 
 # ── 6.2 Drive a second burst; it MUST recreate a fresh active fallback file ──
 log_info "─── 6.2 Second burst -> fresh fallback file ───"
-# The active fallback file was renamed away by cycle-1 backfill, so a healthy
-# writer reopens base_path and starts at 0 lines.
+# External rotation moved the original file away.
 PRE_BURST_LINES_2=0
 [ -f "$FALLBACK_FILE" ] && PRE_BURST_LINES_2=$(wc -l < "$FALLBACK_FILE" | tr -d ' ')
 log_info "Fallback lines before second burst: ${PRE_BURST_LINES_2}"
@@ -706,12 +635,10 @@ sleep 4
 
 assert_ge "Second-outage requests still succeed (2xx >= ${N})" "$OK_2XX_2" "$N"
 
-# THE F1 PROOF: the second burst must land in a FRESH active es_access_fallback
-# .log. If the writer had not reopened base_path, this file would be missing
-# (the burst would have gone into the *.backfilled-* file instead).
+# F1 regression: the second burst must land in a fresh active file.
 TESTS_TOTAL=$((TESTS_TOTAL + 1))
 if [ -f "$FALLBACK_FILE" ]; then
-    TESTS_PASSED=$((TESTS_PASSED + 1)); log_success "F1: fresh active fallback file recreated after backfill rename"
+    TESTS_PASSED=$((TESTS_PASSED + 1)); log_success "F1: fresh active fallback file recreated after external rotation"
 else
     TESTS_FAILED=$((TESTS_FAILED + 1)); log_error "F1 REGRESSION: active fallback file missing — second burst was NOT captured in a fresh file"
     log_error "  Fallback dir listing:"; ls -la "${LOG_DIR}"/es_access_fallback.log* 2>&1 | sed 's/^/    /'
@@ -724,15 +651,7 @@ BURST_LINES_2=$((FALLBACK_LINES_2 - PRE_BURST_LINES_2))
 log_info "Fallback lines after second burst: ${FALLBACK_LINES_2} (delta=${BURST_LINES_2})"
 assert_ge "Fresh fallback captured the second burst (>= $((N - 3)) new lines)" "$BURST_LINES_2" "$((N - 3))"
 
-# Hard guard mirroring T3: a vacuous (zero) second burst would let later
-# `$((BURST_LINES_2 - N))` thresholds pass negatively.
-if [ "$BURST_LINES_2" -lt 1 ] 2>/dev/null; then
-    log_error "Second burst captured ZERO fallback lines — F1 fix appears broken; failing the run"
-    log_error "  Fallback dir listing:"; ls -la "${LOG_DIR}"/es_access_fallback.log* 2>&1 | sed 's/^/    /'
-    log_error "  Gateway reopen log lines:"; grep -i "reopen" "${LOG_DIR}/gateway.log" 2>&1 | tail -5 | sed 's/^/    /'
-    TESTS_FAILED=$((TESTS_FAILED + 1)); TESTS_TOTAL=$((TESTS_TOTAL + 1))
-    exit 1
-fi
+assert_eq "Rotated file receives no second-outage writes" "$OUTAGE_CHECKSUM" "$(cksum < "${FALLBACK_FILE}.archive")"
 
 # ── 6.3 Recover ES again ────────────────────────────────────────────────────
 log_info "─── 6.3 Second ES recovery -> healthy ───"
@@ -760,46 +679,7 @@ else
     TESTS_FAILED=$((TESTS_FAILED + 1)); log_error "ES never recovered to healthy within 40s (cycle 2)"
 fi
 
-# ── 6.4 Second backfill: the second-burst docs must reach ES ────────────────
-log_info "─── 6.4 Second backfill ───"
-COUNT_BEFORE_C2=$(es_index_count)
-log_info "ES doc count before second backfill: ${COUNT_BEFORE_C2}"
-
-BF3=$(curl -s -X POST "${GATEWAY_URL}/api/v1/access-log/backfill" \
-    -H "Authorization: Bearer ${EDGION_GATEWAY_ADMIN_TOKEN}" \
-    -H "Content-Type: application/json" 2>/dev/null)
-log_info "Second backfill response: ${BF3}"
-
-assert_json_success "Second backfill returned success" "$BF3"
-FILES_PROCESSED_C2=$(echo "$BF3" | jq -r '.data.summary.files_processed // 0')
-LINES_BACKFILLED_C2=$(echo "$BF3" | jq -r '.data.summary.lines_backfilled // 0')
-LINES_FAILED_C2=$(echo "$BF3" | jq -r '.data.summary.lines_failed // 0')
-assert_ge "Second backfill processed >= 1 file" "$FILES_PROCESSED_C2" 1
-assert_ge "Second backfill ingested >= $((BURST_LINES_2 - 1)) lines" "$LINES_BACKFILLED_C2" "$((BURST_LINES_2 - 1))"
-assert_eq "Second backfill reported 0 failed lines" "0" "$LINES_FAILED_C2"
-
-# A NEW *.backfilled-<ts> file must exist now (>= 2 total, strictly more than
-# before cycle 2). The freshly-recreated active file was renamed in turn.
-BACKFILLED_AFTER_C2=$(ls "${LOG_DIR}"/es_access_fallback.log*.backfilled-* 2>/dev/null | wc -l | tr -d ' ')
-log_info "Backfilled files after cycle 2: ${BACKFILLED_AFTER_C2}"
-assert_ge "A NEW *.backfilled-<ts> file exists after cycle 2 (>= 2 total)" "$BACKFILLED_AFTER_C2" 2
-assert_ge "Backfilled-file count grew vs before cycle 2" "$BACKFILLED_AFTER_C2" "$((BACKFILLED_BEFORE_C2 + 1))"
-
-# The active file must be gone again after the second rename.
-TESTS_TOTAL=$((TESTS_TOTAL + 1))
-if [ ! -f "$FALLBACK_FILE" ]; then
-    TESTS_PASSED=$((TESTS_PASSED + 1)); log_success "Active fallback file removed after second rename"
-else
-    TESTS_FAILED=$((TESTS_FAILED + 1)); log_error "Active fallback file still present after second backfill: ${FALLBACK_FILE}"
-fi
-
-# The decisive end-to-end check: the second-burst docs actually reach ES.
-log_info "Waiting for ES bulk flush of the second backfill..."
-sleep 6
-COUNT_AFTER_C2=$(es_index_count)
-log_info "ES doc count after second backfill: ${COUNT_AFTER_C2}"
-COUNT_DELTA_C2=$((COUNT_AFTER_C2 - COUNT_BEFORE_C2))
-assert_ge "F1: ES doc count increased after second backfill (delta >= $((BURST_LINES_2 - 2)))" "$COUNT_DELTA_C2" "$((BURST_LINES_2 - 2))"
+check_recovery
 
 # =============================================================================
 # ──────────────────────────── REPORT ────────────────────────────────────────
@@ -811,7 +691,7 @@ echo -e "  Failed:  ${RED}${TESTS_FAILED}${NC}"
 echo ""
 
 cat > "${WORK_DIR}/report.log" <<EOF
-ES Access-Log Backfill Integration Test Report
+ES Access-Log Fallback Integration Test Report
 $(date)
 Total:  ${TESTS_TOTAL}
 Passed: ${TESTS_PASSED}

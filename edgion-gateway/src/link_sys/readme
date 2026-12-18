@@ -70,10 +70,8 @@ whose live `healthy()` signal is true.
 - A zero-sender logger represents logging disabled by the operator and does not
   increment the dropped metric.
 
-For access logs, an Elasticsearch primary with a bounded LocalFile fallback
-additionally supports operator-triggered, at-least-once backfill from LocalFile
-to Elasticsearch through `POST /api/v1/access-log/backfill`. This manual replay
-is access-log-only and is not automatic durable replay.
+Send historical LocalFile entries directly to Elasticsearch with an external
+log shipper. The gateway resumes live delivery after recovery.
 
 There is currently no `failedCache` LinkSys field, Redis spill target, generic
 spill-on-send-error mechanism, or automatic replay after a provider recovers.

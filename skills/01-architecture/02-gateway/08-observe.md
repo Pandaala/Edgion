@@ -115,7 +115,7 @@ Gateway metric families include:
 | `edgion_mirror_requests_total` | Counter | Mirror requests (the `status` label distinguishes `ok` / `body_abandoned` / `channel_full` / `buffer_limit` / `connect_err` / `connect_timeout` / `write_err` / `timeout`; mirror is fire-and-forget; for per-request latency look up the `et` field in the mirror access log — no longer exposed as a histogram) |
 
 The registry also covers FIPS host/module/policy state, Wasm runtime behavior, outbound/egress
-blocking and TLS, LinkSys health, circuit breakers, retries, and access-log backfill. Consult the
+blocking and TLS, LinkSys health, circuit breakers, and retries. Consult the
 registry and the specific emission site when adding alerts; this page intentionally does not freeze
 an exhaustive copy that will drift.
 

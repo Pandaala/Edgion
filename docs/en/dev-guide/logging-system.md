@@ -16,7 +16,7 @@ Edgion provides a unified logging infrastructure supporting four log types:
 - **Batch writing**: Reduces system calls, improves performance
 - **Log rotation**: Auto-rotate by time or size
 - **Multiple outputs**: Local file, Elasticsearch, Kafka, and OTLP/gRPC
-- **Health-based fallback**: One optional standby sink; Elasticsearch-to-LocalFile access logs can be manually backfilled after recovery
+- **Health-based fallback**: One optional standby sink. Use an external shipper to [recover local access logs](../ops-guide/observability/access-log.md#recover-fallback-files).
 - **Metrics integration**: Track dropped log counts
 - **Flexible control**: Each log type can be independently enabled/disabled
 

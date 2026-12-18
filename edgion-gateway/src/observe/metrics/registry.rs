@@ -112,10 +112,6 @@ pub mod names {
     // usable value and silently fell back to its static default. The data plane must
     // not log, so this counter is the only signal an operator gets.
     pub const OUTBOUND_TEMPLATE_FALLBACK_TOTAL: &str = "edgion_outbound_template_fallback_total";
-    // Access-log backfill: docs re-ingested into ES from the fallback file,
-    // and lines that failed to backfill (kept for retry). Cold/failure-path.
-    pub const ACCESS_LOG_BACKFILL_INGESTED_TOTAL: &str = "edgion_access_log_backfill_ingested_total";
-    pub const ACCESS_LOG_BACKFILL_FAILED_TOTAL: &str = "edgion_access_log_backfill_failed_total";
     // FIPS: 1 = BoringSSL reports FIPS mode in this binary, 0 = not present
     // (non-FIPS build). Set once at startup. This mode signal does not establish
     // CMVP certificate scope or build provenance.
@@ -293,8 +289,6 @@ pub struct GatewayMetrics {
     tcp_log_dropped: OnceLock<Counter>,
     tls_log_dropped: OnceLock<Counter>,
     udp_log_dropped: OnceLock<Counter>,
-    access_log_backfill_ingested: OnceLock<Counter>,
-    access_log_backfill_failed: OnceLock<Counter>,
     config_reload_signals: OnceLock<Counter>,
     config_relist_total: OnceLock<Counter>,
     downstream_connections_rejected_global: OnceLock<Counter>,
@@ -427,8 +421,6 @@ impl GatewayMetrics {
             tcp_log_dropped: OnceLock::new(),
             tls_log_dropped: OnceLock::new(),
             udp_log_dropped: OnceLock::new(),
-            access_log_backfill_ingested: OnceLock::new(),
-            access_log_backfill_failed: OnceLock::new(),
             config_reload_signals: OnceLock::new(),
             config_relist_total: OnceLock::new(),
             downstream_connections_rejected_global: OnceLock::new(),
@@ -490,24 +482,6 @@ impl GatewayMetrics {
             return;
         }
         get_or_register_counter(&self.access_log_dropped, names::ACCESS_LOG_DROPPED).increment(count);
-    }
-
-    /// Count documents successfully re-ingested into ES during a backfill run.
-    pub fn access_log_backfill_ingested(&self, n: u64) {
-        get_or_register_counter(
-            &self.access_log_backfill_ingested,
-            names::ACCESS_LOG_BACKFILL_INGESTED_TOTAL,
-        )
-        .increment(n);
-    }
-
-    /// Count lines that failed to backfill (the file is kept for a later retry).
-    pub fn access_log_backfill_failed(&self, n: u64) {
-        get_or_register_counter(
-            &self.access_log_backfill_failed,
-            names::ACCESS_LOG_BACKFILL_FAILED_TOTAL,
-        )
-        .increment(n);
     }
 
     /// Record a dropped SSL log entry

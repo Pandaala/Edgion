@@ -1,4 +1,4 @@
-# LinkSys Elasticsearch resource for the access-log backfill integration test.
+# LinkSys Elasticsearch resource for the access-log fallback integration test.
 # Connects to the Docker Elasticsearch instance started by run_es_backfill_test.sh.
 #
 # IMPORTANT: unlike the LinkSys/Elasticsearch/01_LinkSys_default_es-test.yaml

@@ -252,10 +252,8 @@ pub trait DataSender<T>: Send + Sync where T: Send + 'static {
   `send_with_meta` delegates to `send`; structured exporters such as OTLP can use `LogMeta`.
 - `LogConfig.fallback` provides one first-healthy standby sink. The supported
   outage-recovery pattern is an Elasticsearch primary plus a bounded LocalFile
-  fallback; an operator can replay those files through
-  `POST /api/v1/access-log/backfill` after Elasticsearch recovers. There is no
-  LinkSys `failedCache` field and no Redis-backed spill cache. Backfill is
-  Elasticsearch-only and at-least-once.
+  fallback. An external shipper owns checkpointed recovery directly to
+  Elasticsearch. There is no LinkSys `failedCache` field or Redis-backed spill cache.
 
 Process-output `LinkSysRef` values require explicit DNS-valid namespace/name and
 use the canonical reference identity check before producing a runtime key.
@@ -263,8 +261,6 @@ ES, Kafka, and OTLP sender constructors reject invalid programmatic references;
 async factories log only the checked identity. This process configuration has no
 Kubernetes source owner, namespace default, or ReferenceGrant. Sender health and
 send operations retain live typed provider lookup, including replacement/deletion.
-Access-log backfill captures no ES key for an invalid programmatic reference;
-valid disabled configurations and fallback path capture retain their lifecycle.
 
 ## ConfHandler
 

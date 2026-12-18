@@ -529,7 +529,7 @@ item 级重试共用同一个 `bulk.maxRetries` 预算。串行重试期间，�
 重发结果不明确的操作可能产生重复文档。429 重试预算耗尽后，连接器会转为不健康，已配置的
 access-log fallback 可以接收后续日志。
 
-### Access Log fallback 与手动回填
+### Access Log 降级与恢复
 
 Elasticsearch LinkSys schema 中没有 `failedCache` 字段。对于 Access Log，
 应在 Gateway 进程配置中为 Elasticsearch 主 sink 配置有界 LocalFile
@@ -554,10 +554,7 @@ access_log:
 
 first-healthy 路由只在主 sink 报告不健康后才将新日志发往 fallback；
 Elasticsearch 仍健康时的 channel-full 提交会被丢弃，不会切换到 fallback。
-Elasticsearch 恢复后，经过身份验证的运维人员可调用
-`POST /api/v1/access-log/backfill` 重放专用 fallback 文件。回填仅支持
-Elasticsearch，语义为至少一次。运维限制和响应说明详见
-[Access Log 降级与回填](../observability/access-log.md#降级fallback-sink-与手动回填)。
+Elasticsearch 恢复后，网关恢复实时发送。使用[外部采集器恢复降级日志文件](../observability/access-log.md#恢复降级日志文件)。
 
 ## Webhook 连接器
 

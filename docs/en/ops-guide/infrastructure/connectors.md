@@ -591,7 +591,7 @@ response correlation (for example, a mismatched item count) is not retried becau
 ambiguous operation could duplicate a document. If the 429 budget is exhausted, the connector
 becomes unhealthy and a configured access-log fallback can receive new entries.
 
-### Access-log fallback and manual backfill
+### Access-log fallback and recovery
 
 There is no `failedCache` field in the Elasticsearch LinkSys schema. For access
 logs, configure a bounded LocalFile `fallback` next to the Elasticsearch primary
@@ -616,11 +616,8 @@ access_log:
 
 First-healthy routing sends new entries to the fallback only after the primary
 reports unhealthy; a channel-full submission while Elasticsearch is still
-healthy is dropped instead. After Elasticsearch recovers, an authenticated
-operator can call `POST /api/v1/access-log/backfill` to replay the dedicated
-fallback files. The replay is Elasticsearch-only and at-least-once. See the
-[Access Log degradation and backfill guide](../observability/access-log.md#degradation-fallback-sink-and-backfill)
-for operational limits and response details.
+healthy is dropped instead. When Elasticsearch recovers, the Gateway resumes
+live delivery. Use an [external shipper to recover fallback files](../observability/access-log.md#recover-fallback-files).
 
 ## Webhook connector
 

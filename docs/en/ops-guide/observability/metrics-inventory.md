@@ -58,8 +58,6 @@ EdgionBackend retains its separate withdrawal policy.
 | edgion_tcp_log_dropped_total | Counter | gateway | none | self | fixed | Dropped TCP stream access-log entries | - |
 | edgion_tls_log_dropped_total | Counter | gateway | none | self | fixed | Dropped TLS-route access-log entries | - |
 | edgion_udp_log_dropped_total | Counter | gateway | none | self | fixed | Dropped UDP stream access-log entries | - |
-| edgion_access_log_backfill_ingested_total | Counter | gateway | none | self | fixed | Access-log documents successfully re-ingested into Elasticsearch from the local fallback file during a backfill run | - |
-| edgion_access_log_backfill_failed_total | Counter | gateway | none | self | fixed | Access-log lines that failed to backfill into Elasticsearch and are kept on disk for a later retry | - |
 | edgion_config_reload_signals_total | Counter | gateway | none | self | fixed | Reload signals received by the Gateway from the Controller over conf_sync | - |
 | edgion_config_relist_total | Counter | gateway | none | self | fixed | Config relist operations performed by the Gateway's conf_sync client | - |
 | edgion_config_event_parse_errors_total | Counter | gateway | kind | self | fixed | Watch decode failures per kind; generic Watch counts its first failure and relists without decoding the remaining events | - |

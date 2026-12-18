@@ -599,8 +599,7 @@ impl DataSender<String> for LocalFileWriter {
                     Ok(line) => line,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         // No traffic this interval: drive recovery without it, and
-                        // reclaim the active file if it was renamed away (e.g. by a
-                        // backfill) so a future degrade writes to a fresh file.
+                        // reclaim the active file if it was renamed externally.
                         if reopen_sink_if_renamed(&mut sink, &base_path, |file| file) {
                             tracing::info!(path = %base_path.display(), "Active log file reopened after external rename");
                         }

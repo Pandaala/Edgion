@@ -68,13 +68,12 @@ explicit values clamp to 1 byte through 8 MiB, and zero does not disable the
 limit. Larger batches or verbose errors may require a higher value. An oversized,
 unreadable or malformed HTTP-success acknowledgement is not replayed because
 some documents may already have been indexed. Its 429 items may therefore remain
-unretried. This preserves the existing health policy and does not make fallback
-or backfill an acknowledgement-based delivery guarantee. The cap bounds received
-input, not total exchange or process memory.
+unretried. Fallback follows sink health and cannot recover previously queued
+documents. The cap bounds received input only.
 
 > The `output` block also accepts an `es` sink. When its Elasticsearch producer→bulk-loop channel is full, the non-blocking access-log submission is dropped and `edgion_access_log_dropped_total` increments. See [Metrics](./metrics.md).
 
-## Degradation: fallback sink and backfill
+## Fallback and recovery
 
 ### Fallback sink
 
@@ -101,61 +100,18 @@ access_log:
 
 **Bounding the fallback disk usage (recommended).** An unrotated fallback file can fill the disk during a long outage. Limit growth with `rotation.strategy: { size: <bytes> }` combined with `rotation.maxFiles` (total cap ≈ size × maxFiles). `diskUsageThresholdPercent` (default 90) causes the sink to mark itself unhealthy — and shed entries — when the host volume crosses that percentage. This acts as a last-resort disk guard when the fallback is the final sink in the chain. To disable the disk check entirely, set `diskUsageThresholdPercent: 0`.
 
-### Fallback does not auto-backfill
+### Recover fallback files
 
-Entries that land in the fallback LocalFile during an outage stay there. When the primary recovers, the gateway resumes writing new entries to it automatically, but the fallback file is **not** replayed. To recover the missed records after an outage, trigger a manual backfill.
+> ⚠️ **Breaking change** — The Gateway no longer provides `POST /api/v1/access-log/backfill` or the two `edgion_access_log_backfill_*` counters. Replace recovery scripts with an external log shipper and monitor its delivery lag and rejected records.
 
-### Backfill endpoint
+When Elasticsearch recovers, the Gateway resumes sending new entries to it. The Gateway leaves existing fallback records on disk subject to rotation. To recover them without using the live Gateway queue, configure a shipper such as Vector or Fluent Bit.
 
-```
-POST /api/v1/access-log/backfill
-Authorization: Bearer <admin-token>
-```
+1. Read the active file and its rotated siblings as newline-delimited JSON. Track file identity and offsets across rotation and persist checkpoints across restarts. Size retention for the longest expected outage and recovery time.
+2. Parse `ts` as Unix milliseconds and map it to `@timestamp`. For daily indices, select the index using the event date in your indexing time zone.
+3. Send directly to Elasticsearch. Limit throughput to leave capacity for live traffic. Check each bulk item, retry transient failures and retain rejected records for investigation. Advance checkpoints only after confirmed delivery or durable handoff.
+4. Verify indexed records and outstanding failures before removing any archived files. Leave the active file in place.
 
-This endpoint requires the same admin bearer token as all other `/api/v1/` admin routes.
-
-**Preconditions** — the endpoint returns an error immediately if any condition is not met:
-
-| HTTP status | Condition |
-|-------------|-----------|
-| `400` | The primary sink is not Elasticsearch |
-| `400` | No LocalFile fallback is configured |
-| `409` | Elasticsearch is not currently healthy — retry after recovery |
-| `503` | The access logger is not initialized |
-
-**Success response (`200`)**
-
-```json
-{
-  "success": true,
-  "data": {
-    "summary": {
-      "files_processed": 2,
-      "lines_backfilled": 41,
-      "lines_failed": 0,
-      "files_remaining": 0,
-      "stopped_reason": null
-    }
-  }
-}
-```
-
-**Behavior details**
-
-- Reads each fallback file line by line (one ES document per line) and re-ingests into Elasticsearch via the normal bulk channel.
-- After processing a file, renames it to `<name>.backfilled-<epoch_secs>`. Subsequent triggers skip already-renamed files, making the operation **idempotent at file granularity**.
-- **At-least-once delivery warning**: the batch that was in progress when the outage started may appear duplicated in Elasticsearch — no stable document ID is used and no deduplication is performed. Access logs tolerate this level of duplication, but be aware when querying aggregate counts.
-- **Index placement**: backfilled documents are indexed under the **current date's** index (`<prefix>-<today>`), not the date the request occurred — re-ingest uses the same bulk path as live traffic, which derives the index from the current time. Each document still carries its own `@timestamp`, so a time-range query over the `<prefix>-*` index pattern finds them; only date-specific index queries or per-daily-index retention/ILM are affected.
-- The endpoint feeds the existing ES bulk channel and applies natural back-pressure. Trigger it **off-peak** to avoid adding bulk-ingest load on top of live traffic.
-
-### Backfill metrics
-
-Two counters track backfill progress alongside the existing `edgion_link_sys_es_bulk_channel_full_total` back-pressure signal:
-
-| Metric | Description |
-|--------|-------------|
-| `edgion_access_log_backfill_ingested_total` | Lines re-queued into the Elasticsearch bulk channel during a backfill (final ES indexing happens asynchronously in the bulk loop) |
-| `edgion_access_log_backfill_failed_total` | Lines that could not be enqueued to the bulk channel (channel closed); the fallback file is kept for a later retry |
+If you have old `.backfilled-*` files, preserve them separately and reconcile their contents with Elasticsearch before replay. The old marker recorded queue admission. Some records may be missing, and replaying an entire file can duplicate records already indexed.
 
 ## Log format
 
