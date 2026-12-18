@@ -9,7 +9,39 @@
   - `edgion-resources/src/resources/edgion_plugins/validate.rs:35-133` (stage eligibility table; Wasm response-companion special case)
   - `edgion-resources/src/resources/edgion_plugins/plugin_configs/{ext_proc.rs:39-119,wasm.rs:276-294}` (response behavior configured from a request-stage entry)
 
-## Summary
+## Implementation complete, verification open (2026-12-18)
+
+Keep the four explicit stages and independent ordering. The [design decision](../../skills/04-review/plugin-runtime/intentional-design/http-plugin-stage-selection.md)
+and [migration guide](../../docs/en/migrations/response-plugin-keys.md) supersede the
+original proposal and placement assumptions below. The response keys are now
+`responseHeaderPlugins`, `responseBodyPlugins` and `asyncResponsePlugins`.
+Wasm response hooks remain attached through `requestPlugins`.
+
+### Remaining verification
+
+- [ ] Rerun Kubernetes `ResponseCacheDynamic` through all seven response-key
+  transitions. Check both peers' arrays and publication identity, plus uncached
+  header and script effects. The local scenario passed. Kubernetes failed the
+  initial origin count before the transitions. Separate CRD migration, rollback
+  and async body CEL checks passed.
+- [ ] Compare Kubernetes failures with a clean baseline under matching conditions.
+  Run `20261218T041506Z-57230` had 256 passes, 14 failures and five skips.
+  Static failures were HTTPRoute Basic and Transport, TCPRoute GeoRestriction,
+  and EdgionPlugins ResponseCache, ForwardAuth, RegionRoute, Dsl and Guardrail.
+  Dynamic failures were DslQueryLookupDynamic, ResponseCacheDynamic,
+  SharedHttpPolicyAdmission, ExtProcTlsPolicyRecovery, ConditionRefsDynamic and
+  DelegationParentRefGatewayCollisionGrpc. Check Redis registration for DSL
+  lookup and the trusted RealIp assertion for ConditionRefsDynamic.
+- [ ] Restore the local runner's macOS loopback aliases 127.0.0.2 through
+  127.0.0.7 before rerunning the unfiltered integration suite.
+- [ ] Resolve the [Stream GeoIP baseline failure](../todo/stream-geo-ip-binding-test.md)
+  and the 12 Gateway client initialization failures tracked under
+  [GeoIP](../todo/geoip-updater-test-client-provider.md) and
+  [Elasticsearch](link-sys-elasticsearch-test-crypto-provider.md).
+  Rerun the affected tests and repository checks on the merged branch before
+  closing RES-05. The earlier Rust results predate the fast-forward to `69e913687`.
+
+## Original finding (historical)
 
 Operators must place each plugin in the array matching a Pingora callback (`requestPlugins`,
 `upstreamResponseFilterPlugins`, `upstreamResponseBodyFilterPlugins`, `upstreamResponsePlugins`). Of ~55

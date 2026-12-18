@@ -37,14 +37,16 @@ stream-local state may need a request-owned companion.
 Check `EdgionPluginsSpec` output and schema against `EdgionPluginsSpecShadow`
 input, the structural CRD, strict ingest and Gateway compilation. A mismatch can
 silently lose an array. Test indexed errors and the unchanged stage values from
-`first_nested_ext_ref_stage`. See the [verification plan](../../../../tasks/todo/edgion-plugins-response-keys/02-implementation.md).
+`first_nested_ext_ref_stage`. Follow the [migration guide](../../../../docs/en/migrations/response-plugin-keys.md)
+to verify the persisted arrays and effective Gateway configuration in both directions.
+
 On 2026-12-18 the schema and strict-ingest tests, Controller diagnostic tests,
 Gateway indexed-path and exact delay tests, and local ResponseCacheDynamic
 passed. The dynamic case checks seven publications with header and script
 markers and both peers' array contents. A disposable Kubernetes cluster retained
 all three arrays through migration and rollback and enforced the async body CEL
-rule. These results cover the rename only. See the [handoff](../../../../tasks/todo/edgion-plugins-response-keys/03-subtasks.md)
-for broader suite failures and outstanding checks.
+rule. The Kubernetes dynamic scenario stopped before the seven transitions,
+so their execution was verified locally only.
 
 Revisit when a new phase, cross-stage state lifetime or ordering requirement
 cannot be expressed by the current model.
