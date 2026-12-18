@@ -39,6 +39,39 @@ fn run(ctx: ScenarioCtx) -> Pin<Box<dyn std::future::Future<Output = Result<()>>
             ctx.apply_dir(&dir).await?;
         }
         ctx.wait_phase(scenario, "final", Duration::from_secs(30)).await?;
+        // An annotation-only update does not advance the Gateway generation.
+        // Observe the warning before restoring the original final manifest.
+        for (dir, expect_warning) in [("updates/annotation-typo", true), ("updates/iter10", false)] {
+            ctx.apply_dir(dir).await?;
+            suites::status::helpers::wait_resource_status(
+                &ctx.test_ctx,
+                "Gateway",
+                "edgion-test",
+                "observed-gen-highfreq-gateway",
+                Duration::from_secs(30),
+                |gateway| {
+                    let Some(conditions) = gateway["status"]["conditions"].as_array() else {
+                        return false;
+                    };
+                    let warning = conditions.iter().find(|c| c["type"] == "InvalidAnnotation");
+                    conditions
+                        .iter()
+                        .any(|c| c["type"] == "Accepted" && c["status"] == "True")
+                        && match warning {
+                            Some(c) => {
+                                expect_warning
+                                    && c["status"] == "True"
+                                    && c["message"]
+                                        .as_str()
+                                        .is_some_and(|s| s.contains("edgion.io/enable-htp2"))
+                            }
+                            None => !expect_warning,
+                        }
+                },
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+        }
         Ok(())
     })
 }

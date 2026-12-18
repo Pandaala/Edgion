@@ -3,7 +3,7 @@ use super::common::ParentReference;
 crate::redact::impl_redacted_debug!(ClientAuthConfig, EdgionTlsSpec);
 use super::gateway::{RouteListenerGrant, SecretObjectReference};
 use super::http_route::RouteParentStatus;
-use crate::constants::annotations;
+use crate::constants::annotations::edgion::{key, ReadAnnotation};
 use crate::constants::secret_keys::tls::{CERT, KEY};
 use crate::ListenerKey;
 use k8s_openapi::api::core::v1::Secret;
@@ -356,10 +356,7 @@ impl EdgionTls {
     ///
     /// Controlled by annotation `edgion.io/expose-client-cert: "true"`.
     pub fn should_expose_client_cert(&self) -> bool {
-        self.metadata
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get(annotations::edgion::EXPOSE_CLIENT_CERT))
+        self.annotation(key::EXPOSE_CLIENT_CERT)
             .is_some_and(|v| v.eq_ignore_ascii_case("true"))
     }
 }

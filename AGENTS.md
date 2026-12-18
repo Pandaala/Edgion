@@ -210,7 +210,17 @@ The task templates, lifecycle stages, stage→Skills mapping, and trimming rules
 - **Modify `edgion.io/*` annotations**:
   1. `skills/02-features/05-annotations/00-annotations-overview.md`
   2. Load the corresponding `metadata.annotations`, `options`, or reserved / test-only key references
-  3. Update stale examples; do not forward-port legacy keys
+  3. **Mandatory registration**. Every new `edgion.io/*` metadata annotation,
+     including internal markers, test keys and dynamic prefixes, MUST be declared
+     exactly once in `define_annotations!` in `edgion-resources/src/constants/annotations.rs`.
+     Update the declared kinds whenever a consumer gains or loses a resource type.
+     Read fixed operator keys from typed owners with `ReadAnnotation` and `key::NAME`.
+     Use generated constants for writes, diagnostics, bulk projections and map-only
+     parsers. Never introduce a parallel key list, inline key literal or dynamically
+     assembled fixed key. Only registered prefixes may have dynamic suffixes.
+     Keep labels and options separate. Never exempt an annotation from the guard.
+     Test scope, value grammar, fallback and recovery for the affected consumers.
+  4. Update stale examples; do not forward-port legacy keys
 
 - **CI / release automation**:
   1. `skills/09-misc/cicd/02-github-workflow.md`
@@ -260,6 +270,8 @@ When the user says "run check", "check the code", "format the code", "run CI", "
    rule inventory must match both vendored Gateway API CRD channels.
 9. **Unit-test layout**: `python3 cicd/checks/check_unit_test_layout.py` —
    enforces production crates and excludes the `edgion-tests` integration harness.
+10. **Annotation registry**: `python3 cicd/checks/test_check_annotation_registry.py`
+    and `python3 cicd/checks/check_annotation_registry.py` — both must pass.
 
 > `--workspace` is intentional: `edgion-tests` is a workspace member excluded from `default-members`, so a bare `--all-targets` would skip it. `--workspace` brings it back into the fast check/clippy signal (matching what `cargo test --all` already compiles).
 

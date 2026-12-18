@@ -131,6 +131,11 @@ jobs:
       - name: Validate agent docs
         run: python3 cicd/checks/validate_agent_docs.py
 
+      - name: Verify Edgion annotation registration
+        run: |
+          python3 cicd/checks/test_check_annotation_registry.py
+          python3 cicd/checks/check_annotation_registry.py
+
       - name: Check migrated unit-test layout
         run: |
           python3 cicd/checks/test_check_unit_test_layout.py

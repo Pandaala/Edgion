@@ -527,6 +527,8 @@ source "${ENDPOINT_INVENTORY}"
 # shellcheck source=common/cluster_lease.sh
 source "${CLUSTER_LEASE_SCRIPT}"
 
+python3 "${PROJECT_ROOT}/cicd/checks/check_annotation_registry.py"
+
 if ! command -v kubectl >/dev/null 2>&1; then
   echo "kubectl not found"
   exit 1

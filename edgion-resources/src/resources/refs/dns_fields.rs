@@ -1,6 +1,6 @@
 //! Finite DNS annotation grammar and actual Service/Gateway field ownership.
 use super::{GrantQuery, ObjectIdentity, ReferenceError, ReferenceSource, ResourceScope};
-use crate::constants::annotations::edgion::{DNS_RESOLVER, DNS_RESOLVER_REF};
+use crate::constants::annotations::edgion::{key, ReadAnnotation};
 use crate::{EdgionGatewayConfig, Gateway};
 use k8s_openapi::api::core::v1::Service;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -59,28 +59,24 @@ impl<'a> DnsResolverOwner<'a> {
 
     /// Inline server configuration is independent of external-reference identity.
     pub fn inline_servers(self) -> Option<&'a str> {
-        self.metadata()
-            .annotations
-            .as_ref()?
-            .get(DNS_RESOLVER)
-            .map(String::as_str)
+        match self {
+            Self::Service(owner) => owner.annotation(key::DNS_RESOLVER),
+            Self::Gateway(owner) => owner.annotation(key::DNS_RESOLVER),
+        }
     }
 
     /// Identity precedes exemptions, permission, dependencies and target lookup.
     /// Malformed annotations retain their established unavailable/fallback behavior.
     pub fn query(self) -> Result<Option<GrantQuery<'a>>, ReferenceError> {
-        let Some(value) = self
-            .metadata()
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get(DNS_RESOLVER_REF))
-        else {
-            return Ok(None);
+        let (group, kind, value) = match self {
+            Self::Service(owner) => ("", "Service", owner.annotation(key::DNS_RESOLVER_REF)),
+            Self::Gateway(owner) => (
+                "gateway.networking.k8s.io",
+                "Gateway",
+                owner.annotation(key::DNS_RESOLVER_REF),
+            ),
         };
-        let (group, kind) = match self {
-            Self::Service(_) => ("", "Service"),
-            Self::Gateway(_) => ("gateway.networking.k8s.io", "Gateway"),
-        };
+        let Some(value) = value else { return Ok(None) };
         let scope = ResourceScope::Namespaced(self.raw_namespace().unwrap_or("default"));
         ObjectIdentity::checked(group, kind, scope, self.name().unwrap_or_default())?;
         let source = ReferenceSource::checked(group, kind, scope)?;

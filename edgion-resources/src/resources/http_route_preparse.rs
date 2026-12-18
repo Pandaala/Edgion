@@ -4,7 +4,49 @@
 
 use super::http_route::MirrorTuning;
 use super::HTTPRoute;
+use crate::constants::annotations::edgion;
+use crate::constants::annotations::edgion::{key, ReadAnnotation};
 use crate::path_normalization::{normalize::canonicalize_path_prefix, normalize_config_path};
+
+impl MirrorTuning {
+    pub(crate) const ANNOTATION_KEYS: [&'static str; 7] = [
+        edgion::MIRROR_CONNECT_TIMEOUT_MS,
+        edgion::MIRROR_WRITE_TIMEOUT_MS,
+        edgion::MIRROR_CHANNEL_FULL_TIMEOUT_MS,
+        edgion::MIRROR_MAX_BUFFERED_CHUNKS,
+        edgion::MIRROR_MAX_BUFFERED_BYTES,
+        edgion::MIRROR_LOG,
+        edgion::MIRROR_MAX_CONCURRENT,
+    ];
+
+    /// Shared by route preparse and advisory diagnostics. Each key occurs
+    /// once, so invalid capacities can only reset the field just assigned.
+    pub(crate) fn apply_annotation(&mut self, key: &str, value: &str) -> bool {
+        macro_rules! assign {
+            ($field:ident) => {
+                match value.parse() {
+                    Ok(parsed) => self.$field = parsed,
+                    Err(_) => return false,
+                }
+            };
+        }
+        match key {
+            edgion::MIRROR_CONNECT_TIMEOUT_MS => assign!(connect_timeout_ms),
+            edgion::MIRROR_WRITE_TIMEOUT_MS => assign!(write_timeout_ms),
+            edgion::MIRROR_CHANNEL_FULL_TIMEOUT_MS => assign!(channel_full_timeout_ms),
+            edgion::MIRROR_MAX_BUFFERED_CHUNKS => assign!(max_buffered_chunks),
+            edgion::MIRROR_MAX_BUFFERED_BYTES => self.max_buffered_bytes = value.to_owned(),
+            edgion::MIRROR_LOG => assign!(mirror_log),
+            edgion::MIRROR_MAX_CONCURRENT => assign!(max_concurrent),
+            _ => return false,
+        }
+        if self.resolve_limits().is_err() {
+            self.normalize_limits();
+            return false;
+        }
+        true
+    }
+}
 
 /// Pre-parse methods for HTTPRoute.
 impl HTTPRoute {
@@ -36,49 +78,39 @@ impl HTTPRoute {
 
         // Parse `edgion.io/forward-raw-path` annotation. Three-state:
         // "true" / "false" / absent. Invalid values logged INFO and treated as None.
-        let parsed_forward_raw_path: Option<bool> = self
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get(crate::constants::annotations::edgion::FORWARD_RAW_PATH))
-            .and_then(|v| match v.as_str() {
-                "true" => Some(true),
-                "false" => Some(false),
-                other => {
-                    tracing::info!(
-                        route_namespace = %self.metadata.namespace.as_deref().unwrap_or("default"),
-                        route_name = %self.metadata.name.as_deref().unwrap_or(""),
-                        annotation = %crate::constants::annotations::edgion::FORWARD_RAW_PATH,
-                        value = %other,
-                        "ignored: expected \"true\" or \"false\""
-                    );
-                    None
-                }
-            });
+        let parsed_forward_raw_path: Option<bool> =
+            self.annotation(key::FORWARD_RAW_PATH)
+                .and_then(|v| match v.parse::<bool>() {
+                    Ok(value) => Some(value),
+                    Err(_) => {
+                        tracing::info!(
+                            route_namespace = %self.metadata.namespace.as_deref().unwrap_or("default"),
+                            route_name = %self.metadata.name.as_deref().unwrap_or(""),
+                            annotation = %crate::constants::annotations::edgion::FORWARD_RAW_PATH,
+                            "ignored: expected \"true\" or \"false\""
+                        );
+                        None
+                    }
+                });
 
         // Parse `edgion.io/retry-non-idempotent` annotation. Opt-in: "true"
         // re-enables replaying non-idempotent request bodies on the
         // reused-connection retry path; any other value (or absence) keeps the
         // safe default where non-idempotent methods are not retried there.
-        let parsed_allow_non_idempotent_retry: Option<bool> = self
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get(crate::constants::annotations::edgion::RETRY_NON_IDEMPOTENT))
-            .and_then(|v| match v.as_str() {
-                "true" => Some(true),
-                "false" => Some(false),
-                other => {
-                    tracing::info!(
-                        route_namespace = %self.metadata.namespace.as_deref().unwrap_or("default"),
-                        route_name = %self.metadata.name.as_deref().unwrap_or(""),
-                        annotation = %crate::constants::annotations::edgion::RETRY_NON_IDEMPOTENT,
-                        value = %other,
-                        "ignored: expected \"true\" or \"false\""
-                    );
-                    None
-                }
-            });
+        let parsed_allow_non_idempotent_retry: Option<bool> =
+            self.annotation(key::RETRY_NON_IDEMPOTENT)
+                .and_then(|v| match v.parse::<bool>() {
+                    Ok(value) => Some(value),
+                    Err(_) => {
+                        tracing::info!(
+                            route_namespace = %self.metadata.namespace.as_deref().unwrap_or("default"),
+                            route_name = %self.metadata.name.as_deref().unwrap_or(""),
+                            annotation = %crate::constants::annotations::edgion::RETRY_NON_IDEMPOTENT,
+                            "ignored: expected \"true\" or \"false\""
+                        );
+                        None
+                    }
+                });
 
         // Parse `edgion.io/mirror-*` tuning annotations into a MirrorTuning,
         // applied to every RequestMirror filter under this route. These knobs
@@ -100,79 +132,23 @@ impl HTTPRoute {
     /// logged at INFO and falls back to that field's default, matching the
     /// lenient handling of the sibling route annotations.
     fn parse_mirror_tuning_annotations(&self) -> Option<MirrorTuning> {
-        use crate::constants::annotations::edgion;
-
         let annotations = self.metadata.annotations.as_ref()?;
-
-        let keys = [
-            edgion::MIRROR_CONNECT_TIMEOUT_MS,
-            edgion::MIRROR_WRITE_TIMEOUT_MS,
-            edgion::MIRROR_CHANNEL_FULL_TIMEOUT_MS,
-            edgion::MIRROR_MAX_BUFFERED_CHUNKS,
-            edgion::MIRROR_MAX_BUFFERED_BYTES,
-            edgion::MIRROR_LOG,
-            edgion::MIRROR_MAX_CONCURRENT,
-        ];
-        if !keys.iter().any(|k| annotations.contains_key(*k)) {
-            return None;
+        let mut tuning = None;
+        for key in MirrorTuning::ANNOTATION_KEYS {
+            let Some(value) = annotations.get(key) else { continue };
+            if !tuning
+                .get_or_insert_with(MirrorTuning::default)
+                .apply_annotation(key, value)
+            {
+                tracing::info!(
+                    route_namespace = %self.metadata.namespace.as_deref().unwrap_or("default"),
+                    route_name = %self.metadata.name.as_deref().unwrap_or(""),
+                    annotation = %key,
+                    "ignored: invalid value, using default"
+                );
+            }
         }
-
-        let route_namespace = self.metadata.namespace.as_deref().unwrap_or("default");
-        let route_name = self.metadata.name.as_deref().unwrap_or("");
-
-        // Parse one annotation value; absent or invalid falls back to `default`.
-        macro_rules! parse_or_default {
-            ($key:expr, $default:expr, $ty:ty) => {
-                match annotations.get($key) {
-                    None => $default,
-                    Some(v) => match v.parse::<$ty>() {
-                        Ok(parsed) => parsed,
-                        Err(_) => {
-                            tracing::info!(
-                                route_namespace = %route_namespace,
-                                route_name = %route_name,
-                                annotation = %$key,
-                                value = %v,
-                                "ignored: invalid value, using default"
-                            );
-                            $default
-                        }
-                    },
-                }
-            };
-        }
-
-        let defaults = MirrorTuning::default();
-        let mut tuning = MirrorTuning {
-            connect_timeout_ms: parse_or_default!(edgion::MIRROR_CONNECT_TIMEOUT_MS, defaults.connect_timeout_ms, u64),
-            write_timeout_ms: parse_or_default!(edgion::MIRROR_WRITE_TIMEOUT_MS, defaults.write_timeout_ms, u64),
-            channel_full_timeout_ms: parse_or_default!(
-                edgion::MIRROR_CHANNEL_FULL_TIMEOUT_MS,
-                defaults.channel_full_timeout_ms,
-                u64
-            ),
-            max_buffered_chunks: parse_or_default!(
-                edgion::MIRROR_MAX_BUFFERED_CHUNKS,
-                defaults.max_buffered_chunks,
-                usize
-            ),
-            max_buffered_bytes: annotations
-                .get(edgion::MIRROR_MAX_BUFFERED_BYTES)
-                .cloned()
-                .unwrap_or(defaults.max_buffered_bytes),
-            mirror_log: parse_or_default!(edgion::MIRROR_LOG, defaults.mirror_log, bool),
-            max_concurrent: parse_or_default!(edgion::MIRROR_MAX_CONCURRENT, defaults.max_concurrent, usize),
-        };
-        if let Err(error) = tuning.resolve_limits() {
-            tracing::info!(
-                route_namespace = %route_namespace,
-                route_name = %route_name,
-                error = %error,
-                "ignored: invalid mirror capacities, using defaults for invalid fields"
-            );
-            tuning.normalize_limits();
-        }
-        Some(tuning)
+        tuning
     }
 
     /// Parse and pre-process timeout configurations for all rules

@@ -2,6 +2,7 @@
 //!
 //! GRPCRoute defines gRPC rules for mapping requests to backends
 
+use crate::constants::annotations::edgion::{key, ReadAnnotation};
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -517,25 +518,20 @@ impl GRPCRoute {
         // re-enables replaying the request body on the reused-connection retry
         // path. gRPC is always POST at the HTTP layer, so the safe default
         // treats it as non-idempotent and suppresses that retry unless opted in.
-        let parsed_allow_non_idempotent_retry: Option<bool> = self
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get(crate::constants::annotations::edgion::RETRY_NON_IDEMPOTENT))
-            .and_then(|v| match v.as_str() {
-                "true" => Some(true),
-                "false" => Some(false),
-                other => {
-                    tracing::info!(
-                        route_namespace = %self.metadata.namespace.as_deref().unwrap_or("default"),
-                        route_name = %self.metadata.name.as_deref().unwrap_or(""),
-                        annotation = %crate::constants::annotations::edgion::RETRY_NON_IDEMPOTENT,
-                        value = %other,
-                        "ignored: expected \"true\" or \"false\""
-                    );
-                    None
-                }
-            });
+        let parsed_allow_non_idempotent_retry: Option<bool> =
+            self.annotation(key::RETRY_NON_IDEMPOTENT)
+                .and_then(|v| match v.parse::<bool>() {
+                    Ok(value) => Some(value),
+                    Err(_) => {
+                        tracing::info!(
+                            route_namespace = %self.metadata.namespace.as_deref().unwrap_or("default"),
+                            route_name = %self.metadata.name.as_deref().unwrap_or(""),
+                            annotation = %crate::constants::annotations::edgion::RETRY_NON_IDEMPOTENT,
+                            "ignored: expected \"true\" or \"false\""
+                        );
+                        None
+                    }
+                });
 
         if let Some(rules) = self.spec.rules.as_mut() {
             preparse_rules(rules, parsed_allow_non_idempotent_retry);

@@ -15,7 +15,7 @@ use edgion_common::dns::resolver_select::{
     candidate_from_dns_owner, resolve_effective_spec, LinkSysKey, ResolverCandidate,
 };
 use edgion_common::dns::{DnsAnswer, DnsError, DnsLookupFamily, PreparedHttpDns, ResolverSpec};
-use edgion_resources::constants::annotations::edgion::{DNS_LOOKUP_FAMILY, DNS_RESOLUTION_MODE};
+use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 use edgion_resources::resources::common::DnsResolutionMode;
 use edgion_resources::resources::refs::dns_fields::DnsResolverOwner;
 use k8s_openapi::api::core::v1::Service;
@@ -170,15 +170,6 @@ fn is_external_name(service: &Service) -> bool {
     service.spec.as_ref().and_then(|spec| spec.type_.as_deref()) == Some("ExternalName")
 }
 
-fn annotation<'a>(service: &'a Service, key: &str) -> Option<&'a str> {
-    service
-        .metadata
-        .annotations
-        .as_ref()
-        .and_then(|annotations| annotations.get(key))
-        .map(String::as_str)
-}
-
 fn normalized_hostname(service: &Service) -> Option<String> {
     let name = service.spec.as_ref()?.external_name.as_deref()?.trim();
     let name = name.strip_suffix('.').unwrap_or(name);
@@ -195,14 +186,14 @@ pub(crate) fn desired_target(
     if !is_external_name(service) {
         return None;
     }
-    let mode = DnsResolutionMode::from_annotation(annotation(service, DNS_RESOLUTION_MODE))
+    let mode = DnsResolutionMode::from_annotation(service.annotation(key::DNS_RESOLUTION_MODE))
         .ok()?
         .unwrap_or(DnsResolutionMode::global_default(inputs.policy.endpoint_table));
     if mode != DnsResolutionMode::Gateway {
         return None;
     }
     let hostname = normalized_hostname(service)?;
-    let family = DnsLookupFamily::from_annotation(annotation(service, DNS_LOOKUP_FAMILY))
+    let family = DnsLookupFamily::from_annotation(service.annotation(key::DNS_LOOKUP_FAMILY))
         .ok()?
         .unwrap_or(inputs.family);
     let service_candidate = candidate_from_dns_owner(DnsResolverOwner::Service(service));

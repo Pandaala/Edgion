@@ -1,4 +1,5 @@
 use super::*;
+use edgion_resources::constants::annotations::edgion::{DNS_LOOKUP_FAMILY, DNS_RESOLUTION_MODE};
 use edgion_resources::resources::edgion_gateway_config::DnsResolverConfig;
 use k8s_openapi::api::core::v1::{ServicePort, ServiceSpec};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;

@@ -30,19 +30,39 @@ case-sensitive `EdgionTls`, and malformed reference-bearing DNS options may prod
 
 ## 2. Locate Ownership Before Adding a Constant
 
-For product metadata annotations, prefer a named constant in
-`edgion-resources/src/constants/annotations.rs::edgion`. That file has no `test_only`
-submodule. Options and labels may currently have constants beside their owning schema or
-consumer; follow the nearest established pattern and avoid creating duplicate literals.
+Register each Edgion metadata annotation in the single `define_annotations!`
+invocation in `edgion-resources/src/constants/annotations.rs::edgion`. For example,
+`RETRY_NON_IDEMPOTENT => "edgion.io/retry-non-idempotent", Operator, [HTTPRoute, GRPCRoute];`
+generates the constant, its scope and typed readers. For a fixed operator key,
+borrow directly from the resource. Adding a resource kind to a consumer also
+requires adding that kind to the declaration.
+
+```rust
+use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
+
+let value = route.annotation(key::RETRY_NON_IDEMPOTENT);
+```
+
+The reader returns `Option<&str>` and leaves value parsing to the owner.
+Use generated string constants for writes, diagnostics and existing bulk or
+map-only parsers. Keep typed reads inside the owning reference adapter when
+the key needs namespace, permission or identity checks.
+Use `Prefix` for a dynamic suffix, `Internal` for a system marker and `Test` for
+tooling. Check the actual reader of each kind. For value diagnostics share the
+consumer parser with `annotation_issues` and test invalid input and recovery.
+
+Run `python3 cicd/checks/check_annotation_registry.py` and
+`python3 cicd/checks/test_check_annotation_registry.py`. CI and integration
+preflights reject inline key literals and direct map lookups by operator constant.
+Review aliases and indirect reads explicitly. Never assemble fixed keys at runtime.
+Keep options and
+labels in their own carriers and scope any guard exception to the actual use.
 
 Search both definitions and consumers:
 
 ```bash
 rg -n 'edgion\.io/|YOUR_KEY' edgion-resources edgion-controller edgion-gateway edgion-tests config skills
 ```
-
-If an existing key is still an inline literal, centralizing it can be part of the same
-minimal change when all consumers are updated and tests cover the exact string.
 
 ## 3. Choose the Parse Path
 

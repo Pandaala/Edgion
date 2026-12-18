@@ -55,6 +55,14 @@ control plane:
 | **PartiallyInvalid** | Part of a partially-resolvable collection is invalid while the rest stays usable. Not route-exclusive: route rules with invalid backend refs, central IpList entries, optional RAP/WAF references, or an EdgionBackend credential pool with unresolved credentials — see [§4.2](#partiallyinvalid-on-non-route-resources) |
 | **Conflicted** | Listener or policy conflicts detected by the Controller |
 | **Programmed** | Gateway/Gateway Listener processing state derived by the Gateway handler |
+| **InvalidAnnotation** | Advisory for an unknown or misplaced Edgion annotation or a supported value check failure |
+
+The Gateway top-level conditions and owned HTTPRoute, GRPCRoute, TCPRoute,
+TLSRoute, UDPRoute and EdgionTls parents use the shared annotation registry.
+Report at most ten keys plus the omitted count. Never include values. Remove the
+condition on correction, including metadata-only changes. Preserve admission and
+reference conditions, foreign parents and the eight-condition capacity. See
+[annotation diagnostics](../../04-review/status/regression-guards/annotation-diagnostics.md).
 
 ### Ready Is Not Set; Programmed Is Gateway-Specific
 

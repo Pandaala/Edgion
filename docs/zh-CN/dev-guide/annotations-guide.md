@@ -25,6 +25,18 @@
 
 如果一开始就把位置看错，后面代码和文档基本都会跟着错。
 
+## 查看注解告警
+
+在 Gateway 的 `status.conditions` 中，或在 HTTPRoute、GRPCRoute、TCPRoute、TLSRoute、
+UDPRoute 和 EdgionTls 由 Edgion 管理的 `status.parents[].conditions` 中查看
+`InvalidAnnotation=True`。例如，Gateway 上的 `edgion.io/enable-htp2` 会触发未知键告警，
+改成 `edgion.io/enable-http2` 后告警会自动清除。
+
+Edgion 检查 `edgion.io/` 注解的键名和适用资源，还检查 HTTPRoute 的原始路径转发、
+镜像配置以及 HTTPRoute 和 GRPCRoute 的 `retry-non-idempotent` 取值（布尔值使用小写
+`"true"` 或 `"false"`）。其他配置沿用各自的校验规则。告警最多列出十个键名，不显示值，
+不改变资源接受状态或默认行为。只有已有对应状态且条件列表有空位时才显示告警。第三方前缀会被忽略。
+
 ## 当前高频 `metadata.annotations`
 
 ### Gateway

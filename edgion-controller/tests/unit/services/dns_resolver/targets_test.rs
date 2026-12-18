@@ -1,4 +1,5 @@
 use super::*;
+use edgion_resources::constants::annotations::edgion::DNS_RESOLUTION_MODE;
 use std::time::Duration;
 
 fn service(kind: &str, mode: Option<&str>) -> Service {

@@ -19,6 +19,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::{
 use crate::conf_mgr::ControllerRuntime;
 use crate::config::is_reference_grant_validation_enabled;
 use edgion_resources::constants::annotations;
+use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 use edgion_resources::constants::app::GATEWAY_NAME;
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
 use edgion_resources::prelude_resources::{EdgionConfigData, Gateway};
@@ -1333,6 +1334,9 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         }
 
         apply_shared_http_admission(gateway, _ctx);
+        if let Some(conditions) = gateway.status.as_mut().and_then(|s| s.conditions.as_mut()) {
+            super::super::annotation_status::apply_to_gateway(&gateway.metadata, conditions);
+        }
 
         // Strip a denied cross-namespace `dns-resolver-ref` after conditions are
         // reported, so the data plane never honors an unpermitted reference. Only
@@ -2012,11 +2016,7 @@ fn requested_addresses_match_assigned(gateway: &Gateway, assigned: &[GatewayStat
 }
 
 fn has_dedicated_gateway_instance(gateway: &Gateway) -> bool {
-    gateway.metadata.annotations.as_ref().is_some_and(|annotations| {
-        annotations
-            .get(edgion_resources::constants::annotations::edgion::DEDICATED_GATEWAY_INSTANCE)
-            .is_some_and(|value| value == "true")
-    })
+    gateway.annotation(key::DEDICATED_GATEWAY_INSTANCE) == Some("true")
 }
 
 /// `None` means no dedicated Service exists; an empty list means its claimed
@@ -2025,17 +2025,15 @@ fn lookup_dedicated_gateway_service_addresses(
     gateway: &Gateway,
     runtime: &ControllerRuntime,
 ) -> Option<Vec<GatewayStatusAddress>> {
-    use edgion_resources::constants::annotations::edgion::{GATEWAY_SERVICE_REF, GATEWAY_SERVICE_UID};
-
     let uid = gateway.metadata.uid.as_deref()?;
     let gateway_key = gateway.key_name();
     let service_name = dedicated_gateway_service_name(&gateway_key, uid);
     let processor = runtime.processor_registry.get("Service")?;
     let key = format!("{GATEWAY_SYSTEM_NAMESPACE}/{service_name}");
     let svc: Arc<Service> = processor.get_raw_any(&key)?.downcast::<Service>().ok()?;
-    let annotations = svc.metadata.annotations.as_ref();
-    if annotations.and_then(|a| a.get(GATEWAY_SERVICE_REF)).map(String::as_str) != Some(gateway_key.as_str())
-        || annotations.and_then(|a| a.get(GATEWAY_SERVICE_UID)).map(String::as_str) != Some(uid)
+
+    if svc.annotation(key::GATEWAY_SERVICE_REF) != Some(gateway_key.as_str())
+        || svc.annotation(key::GATEWAY_SERVICE_UID) != Some(uid)
     {
         return Some(Vec::new());
     }

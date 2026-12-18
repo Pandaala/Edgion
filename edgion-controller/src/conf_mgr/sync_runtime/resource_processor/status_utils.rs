@@ -36,6 +36,8 @@ pub mod condition_types {
     /// still syncs to the data plane unchanged — see
     /// `skills/00-design-rules.md` (unknown-key detection).
     pub const UNKNOWN_CONFIG_FIELDS: &str = "UnknownConfigFields";
+    /// Advisory diagnostics for Edgion metadata annotations.
+    pub const INVALID_ANNOTATION: &str = "InvalidAnnotation";
 }
 
 /// Standard Gateway API condition reasons

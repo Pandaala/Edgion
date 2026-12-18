@@ -10,6 +10,10 @@ description: Edgion annotations overview: a quick lookup for all edgion.io/* ann
 - All Edgion annotations use the `edgion.io/` prefix (**not** `edgion.com/`).
 - The Stream plugin annotation key is `edgion-stream-plugins` (**not** `stream-plugins`).
 
+Register every new metadata key using the [annotation workflow](add-new-annotation.md).
+See [status management](../../01-architecture/01-controller/10-status-management.md#3-conditions-we-set)
+for the scope of advisory checks.
+
 ## Lookup by Resource Type
 
 ### Gateway

@@ -2,6 +2,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use dashmap::DashMap;
 use edgion_common::dns::endpoint_slices::DnsSliceOrigin;
 use edgion_common::dns::DnsLookupFamily;
+use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 use edgion_resources::constants::annotations::edgion::{
     DNS_LOOKUP_FAMILY, DNS_RESOLUTION_MODE, DNS_RESOLVER, DNS_RESOLVER_REF,
 };
@@ -1259,14 +1260,7 @@ impl ServiceDiscoveryCoordinator {
         }
         Some(ServicePublishedState::Available(Arc::new(AvailableServiceProjection {
             dns_lookup_family,
-            dns_resolution_mode: DnsResolutionMode::from_annotation(
-                raw.service
-                    .metadata
-                    .annotations
-                    .as_ref()
-                    .and_then(|annotations| annotations.get(DNS_RESOLUTION_MODE))
-                    .map(String::as_str),
-            ),
+            dns_resolution_mode: DnsResolutionMode::from_annotation(raw.service.annotation(key::DNS_RESOLUTION_MODE)),
             content_fingerprint,
             membership_identity,
             runtime_cell: Arc::new(cell),
@@ -1579,12 +1573,7 @@ pub(super) fn is_external_name(service: &Service) -> bool {
 }
 
 fn controller_mode_annotation(service: &Service) -> Result<Option<DnsResolutionMode>, &'static str> {
-    let annotation = service
-        .metadata
-        .annotations
-        .as_ref()
-        .and_then(|annotations| annotations.get(DNS_RESOLUTION_MODE))
-        .map(String::as_str);
+    let annotation = service.annotation(key::DNS_RESOLUTION_MODE);
     DnsResolutionMode::from_annotation(annotation)
 }
 
@@ -1802,15 +1791,7 @@ fn service_lookup_family(service: &Service) -> Option<Result<DnsLookupFamily, &'
     if service.spec.as_ref().and_then(|spec| spec.type_.as_deref()) != Some("ExternalName") {
         return None;
     }
-    DnsLookupFamily::from_annotation(
-        service
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|values| values.get(DNS_LOOKUP_FAMILY))
-            .map(String::as_str),
-    )
-    .transpose()
+    DnsLookupFamily::from_annotation(service.annotation(key::DNS_LOOKUP_FAMILY)).transpose()
 }
 
 fn matching_endpoint_port<'a>(

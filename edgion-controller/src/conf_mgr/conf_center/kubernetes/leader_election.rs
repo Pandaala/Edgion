@@ -4,6 +4,8 @@
 //! Only the leader instance will run reconciliation loops.
 
 use anyhow::{Context, Result};
+use edgion_resources::constants::annotations::edgion::LEADER_LABEL_WRITE_ID_ANNOTATION;
+pub(crate) use edgion_resources::constants::annotations::edgion::LEADER_TERM_ANNOTATION;
 use k8s_openapi::api::coordination::v1::Lease;
 use k8s_openapi::api::core::v1::Pod;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::MicroTime;
@@ -35,8 +37,6 @@ const DEFAULT_RETRY_PERIOD_SECS: u64 = 2;
 /// client's much longer default request timeout. Any failure mode degrades to
 /// natural lease expiry, i.e. the pre-release behavior.
 const RELEASE_LEASE_TIMEOUT_SECS: u64 = 3;
-const LEADER_LABEL_WRITE_ID_ANNOTATION: &str = "edgion.io/leader-label-write-id";
-pub(crate) const LEADER_TERM_ANNOTATION: &str = "edgion.io/leader-term";
 
 /// Stable identity for one successful local leadership acquisition.
 ///

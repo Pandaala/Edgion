@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::dns_resolver::targets::DnsResolverTargets;
+use edgion_resources::constants::annotations::edgion::DNS_LOOKUP_FAMILY;
 use edgion_resources::constants::annotations::edgion::DNS_RESOLUTION_MODE;
 use k8s_openapi::api::discovery::v1::EndpointSlice;
 

@@ -3,6 +3,7 @@
 //! Format: `"{addr}/{PROTOCOL}"`, e.g. `"0.0.0.0:80/HTTP"`.
 //! Used as primary key for all per-listener data structures.
 
+use crate::constants::annotations::edgion::{key, ReadAnnotation};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -51,10 +52,7 @@ impl AsRef<str> for ListenerKey {
 /// reject an invalid value before publishing listener or route state.
 pub fn gateway_local_bind_ip(gateway: &Gateway) -> Result<Option<IpAddr>, std::net::AddrParseError> {
     gateway
-        .metadata
-        .annotations
-        .as_ref()
-        .and_then(|annotations| annotations.get(crate::constants::annotations::edgion::LOCAL_BIND_IP))
+        .annotation(key::LOCAL_BIND_IP)
         .map(|value| {
             value.parse::<IpAddr>().map(|ip| match ip {
                 IpAddr::V6(ipv6) => ipv6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(ipv6)),
