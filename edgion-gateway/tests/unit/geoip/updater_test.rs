@@ -2,6 +2,15 @@ use super::*;
 
 const TEST_SOURCE: &str = "test-source";
 
+fn updater_test_client() -> reqwest::Client {
+    // Request-only tests run without Gateway startup or a global rustls provider.
+    build_outbound_client(OutboundClientConfig {
+        disable_proxy: true,
+        ..Default::default()
+    })
+    .expect("build GeoIP updater test client")
+}
+
 fn fixture_city_db() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../edgion-tests/geoip/edgion-test-city.mmdb")
 }
@@ -148,7 +157,7 @@ fn authorization_header_is_sensitive_before_storage_and_clone() {
         "structured HeaderValue Debug must not expose the credential"
     );
 
-    let client = reqwest::Client::new();
+    let client = updater_test_client();
     let (request, sent_validator) = build_request(
         &client,
         "http://example.invalid/geo.mmdb",
@@ -300,7 +309,7 @@ fn invalid_not_modified_clears_validators_and_next_request_is_unconditional() {
     assert!(reloaded.etag.is_none());
     assert!(reloaded.last_modified.is_none());
 
-    let client = reqwest::Client::new();
+    let client = updater_test_client();
     let (request, sent_validator) = build_request(&client, "http://example.invalid/geo.mmdb", None, &reloaded, true);
     assert!(!sent_validator);
     let request = request.build().unwrap();
@@ -537,7 +546,7 @@ fn request_time_ineligibility_clears_memory_and_persists_empty_sidecar() {
 
     std::fs::write(&db, b"regular database placeholder").unwrap();
     let restored = UpdateState::load(&meta, &db, true, TEST_SOURCE);
-    let client = reqwest::Client::new();
+    let client = updater_test_client();
     let (request, sent_validator) = build_request(&client, "http://example.invalid/geo.mmdb", None, &restored, true);
     assert!(!sent_validator);
     let request = request.build().unwrap();
@@ -586,7 +595,7 @@ async fn hostname_update_url_resolves_and_completes_a_cycle_through_egress_resol
 
 fn assert_unconditional(state: &UpdateState) {
     let (request, sent_validator) = build_request(
-        &reqwest::Client::new(),
+        &updater_test_client(),
         "https://example.invalid/geo.mmdb",
         None,
         state,
@@ -608,7 +617,7 @@ fn matching_source_restart_reuses_etag_before_last_modified() {
     state.record_swap(&meta, TEST_SOURCE, Some("\"same-tag\"".into()), Some("date".into()));
     let restored = UpdateState::load(&meta, &db, true, TEST_SOURCE);
     let (request, sent) = build_request(
-        &reqwest::Client::new(),
+        &updater_test_client(),
         "https://example.invalid/geo.mmdb",
         None,
         &restored,

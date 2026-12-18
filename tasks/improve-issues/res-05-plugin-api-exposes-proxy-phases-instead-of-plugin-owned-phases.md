@@ -35,9 +35,9 @@ Wasm response hooks remain attached through `requestPlugins`.
 - [ ] Restore the local runner's macOS loopback aliases 127.0.0.2 through
   127.0.0.7 before rerunning the unfiltered integration suite.
 - [ ] Resolve the [Stream GeoIP baseline failure](../todo/stream-geo-ip-binding-test.md)
-  and the 12 Gateway client initialization failures tracked under
-  [GeoIP](../todo/geoip-updater-test-client-provider.md) and
-  [Elasticsearch](link-sys-elasticsearch-test-crypto-provider.md).
+  and the remaining [Elasticsearch client initialization failures](link-sys-elasticsearch-test-crypto-provider.md).
+  The nine previously failing [GeoIP updater tests](../../skills/04-review/testing/regression-guards/outbound-test-client-provider-isolation.md)
+  passed after isolating test client construction.
   Rerun the affected tests and repository checks on the merged branch before
   closing RES-05. The earlier Rust results predate the fast-forward to `69e913687`.
 
