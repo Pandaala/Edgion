@@ -81,9 +81,24 @@ registry, plugin reservations and per-request memory estimates.
 - Verify transitions with deterministic pressure samples, including recovery
   and unavailable samples. Verify affected clients' admission outcomes and
   the treatment of existing exchanges, with no per-request memory sampling.
-- Test bursts and sustained load with long-lived HTTP/2 streams. Measure peak
-  memory, time spent rejecting requests and recovery after load subsides.
-  Confirm probes and metrics remain reachable throughout.
 
 The project [declined a fixed HTTP request ceiling](../../skills/04-review/listeners/intentional-design/http-request-concurrency.md).
 Preserve the existing feature budgets and live socket accounting.
+
+### Mixed-load validation
+
+Use the existing integration topology to compare measured memory and throughput
+with the [plugin limits](../../skills/01-architecture/02-gateway/00-overview.md#plugin-working-memory)
+and [gRPC peak estimates](../../skills/04-review/h2-grpc/regression-guards/grpc-json-transcoder-admission-and-outcomes.md#memory-and-time-ledger).
+
+- [ ] Run bounded bursts and sustained traffic with small and near-limit requests,
+  GraphQL parsing, delayed unary RPCs, two long-lived HTTP/2 streams and slow
+  readers. Include cancellations and configuration reloads.
+- [ ] Keep inputs fixed while varying concurrency and container memory limits.
+  Record hardware, allocator, worker count, offered load, throughput, tail latency,
+  deadline misses, peak RSS, cgroup usage and time spent rejecting requests.
+  Distinguish memory refusals from CPU contention, upstream delays and quota
+  failures. Keep request data out of diagnostics.
+- [ ] Verify progress of admitted streams, effects on ordinary HTTP, recovery after
+  the load subsides and continuous access to probes and metrics. Document commands
+  to reproduce the runs and explain the uncertainty in any proposed thresholds.
