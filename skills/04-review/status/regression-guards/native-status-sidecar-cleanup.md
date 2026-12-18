@@ -39,10 +39,11 @@ and `cleanup_orphans()` could not remove them either — the configuration file
 still exists, so they are not orphans.
 
 The correct predicate is `persisted_status.is_none()` plus the sidecar marker.
-`persisted_status.is_none()` alone is not safe: `seed_existing_status` skips only
-error sidecars, but `status_pipeline::has_non_native_status` clears an imported
-Kubernetes envelope from the object in native mode, which also yields
-`None` while the persisted document is legitimate.
+A missing payload alone cannot authorize deletion. Seeding can reject null,
+malformed or incompatible status as well as error sidecars. Native processing
+also clears imported Kubernetes envelopes detected by
+`ResourceStatus::has_non_native_status`. That can leave no local payload
+even when the persisted document is legitimate.
 
 The marker's consequence is widened by this rule. Before it, a false positive
 only skipped seeding; now it also authorizes a delete. No handler writes a

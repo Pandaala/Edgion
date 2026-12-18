@@ -26,6 +26,7 @@ use super::watch_source::{SourceState, WatchScope};
 use super::InitSyncTimer;
 use super::ShutdownSignal;
 use crate::conf_mgr::conf_center::task_panic;
+use crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     make_resource_key,
     raw_store::RawStore,
@@ -33,7 +34,6 @@ use crate::conf_mgr::sync_runtime::resource_processor::{
     KubeRawStore, ResourceProcessor, WorkItemResult,
 };
 use anyhow::Result;
-use edgion_resources::ResourceMeta;
 use futures::{Stream, StreamExt};
 use kube::api::{Patch, PatchParams};
 use kube::runtime::watcher;
@@ -104,7 +104,7 @@ fn canonical_reference_grant_event(
 /// is replayed once; later commits and watch changes enqueue keys for one worker.
 pub struct ResourceController<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
     K::DynamicType: Default + Eq + Hash + Clone + Debug + Unpin,
 {
     kind: &'static str,
@@ -308,7 +308,7 @@ impl ResourceController<edgion_resources::ReferenceGrant> {
 
 impl<K> ResourceController<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
     K::DynamicType: Default + Eq + Hash + Clone + Debug + Unpin,
 {
     /// Create a new ResourceController
@@ -654,7 +654,7 @@ fn spawn_worker<K>(
     tracker: &TaskTracker,
 ) -> JoinHandle<()>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
     K::DynamicType: Default + Eq + Hash + Clone + Debug + Unpin,
 {
     let workqueue = processor.workqueue();
@@ -897,7 +897,7 @@ async fn run_init_apply_once<K>(
     phase: &'static str,
 ) -> bool
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
     K::DynamicType: Default + Eq + Hash + Clone + Debug + Unpin,
 {
     if !passes_namespace_filter(&obj, namespace_filter) {

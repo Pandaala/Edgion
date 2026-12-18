@@ -12,7 +12,6 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 
 use crate::conf_mgr::sync_runtime::resource_processor::backend_tls_policy_ref::make_target_conflict_key;
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::backend_capability::classify_raw_backend;
-use crate::conf_mgr::sync_runtime::resource_processor::status_pipeline::filter_current_native_attachment_status;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     condition_false, condition_reasons, condition_true, condition_types, update_condition, HandlerContext,
     ProcessResult, ProcessorHandler, ResourceRef,
@@ -682,7 +681,11 @@ impl BackendTlsPolicyHandler {
 #[async_trait::async_trait]
 impl ProcessorHandler<BackendTLSPolicy> for BackendTlsPolicyHandler {
     fn finalize_transport(&self, policy: &mut BackendTLSPolicy, _ctx: &HandlerContext) {
-        filter_current_native_attachment_status(policy, &self.controller_name);
+        if let Some(status) = policy.spec.current_status.as_mut() {
+            status
+                .ancestors
+                .retain(|entry| !self.controller_name.is_empty() && entry.controller_name == self.controller_name);
+        }
     }
 
     fn validate(&self, btp: &BackendTLSPolicy, ctx: &HandlerContext) -> Vec<String> {

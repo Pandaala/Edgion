@@ -109,6 +109,13 @@ Important rules:
 
 - Subscribe in `gateway_route_index` before the first Gateway snapshot read. For Routes, use `RouteAttachment` to finalize parents after count updates and remove them on deletion.
 - If it tracks Service refs, Secret refs, or cross-namespace refs, follow the matching helper pattern used by similar handlers
+- Declare the resource once in Controller `resource_processor/status_pipeline.rs`.
+  Every `ResourceProcessor<K>` requires `ResourceStatus`. Choose the appropriate
+  native, route, policy or partitioned implementation. Use `no_status!` only
+  for objects without a status field. Service illustrates status without a
+  transport projection. For parents or ancestors, also check the protocol
+  mappings in `status_ownership::native_status_projection` and `status_diff`.
+  Test seeding and the complete versus local views.
 - If the resource needs no special logic, still add a minimal `ProcessorHandler<T>` so it participates in the normal processor lifecycle
 - For status-computing resources, use the generic `ResourceController` persistence path:
   it captures the raw input resourceVersion before processing and conditionally patches
@@ -118,8 +125,8 @@ Important rules:
   remain serialized when clearing owned lists. Version checks do not replace ownership rules.
 - For deployment-dependent status on shared resources, reuse `ControllerStatus<T>`:
   Kubernetes persists `controllers[]` observations while handlers and conf_sync use
-  projected native status. Register the payload with `status_observation`, the typed
-  `status_pipeline` replacement, the semantic comparator and CRD envelope tests.
+  projected native status. Register the local payload validation and retired fields with
+  `status_observation`, and check the semantic comparator and CRD envelope tests.
   Never derive Kubernetes persistence from the processed object's local status.
   Cover opposite namespace views, foreign preservation, identity replacement,
   timestamp-only echoes, capacity and FS/etcd native roundtrips.

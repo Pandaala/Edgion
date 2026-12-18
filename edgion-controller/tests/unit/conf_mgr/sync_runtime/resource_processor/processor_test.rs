@@ -1,6 +1,8 @@
 use super::*;
+use edgion_resources::ResourceMeta;
 use kube::api::ObjectMeta;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 struct TestHandler;
 
@@ -72,6 +74,11 @@ struct TestResource {
     spec: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     status: Option<serde_json::Value>,
+}
+
+impl ResourceStatus for TestResource {
+    status_pipeline::status_access!();
+    status_pipeline::unprojected_status!();
 }
 
 impl ResourceMeta for TestResource {
@@ -582,6 +589,65 @@ fn seed_existing_status_skips_error_status_sidecar() {
     let sidecar = r#"{"conditions":[{"type":"Ready","status":"False","reason":"ParseError","message":"bad yaml","lastTransitionTime":"2026-01-01T00:00:00Z"}]}"#;
     seed_existing_status(&mut gc, sidecar);
     assert!(gc.status.is_none(), "ErrorStatus sidecar must not be seeded");
+}
+
+#[test]
+fn seed_existing_status_changes_only_typed_route_status() {
+    let mut route: edgion_resources::HTTPRoute = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"route","creationTimestamp":"2026-01-01T00:00:00.123456789Z"},
+        "spec":{"resolvedStatusController":"example/local"}
+    }))
+    .unwrap();
+    let instant = route.metadata.creation_timestamp.clone();
+    assert_eq!(instant.as_ref().unwrap().0.subsec_nanosecond(), 123456789);
+    let prior = r#"{"parents":[{"parentRef":{"name":"gw"},"controllerName":"example/local","conditions":[]}]}"#;
+    seed_existing_status(&mut route, prior);
+    assert_eq!(route.metadata.creation_timestamp, instant);
+    assert_eq!(route.spec.resolved_status_controller.as_deref(), Some("example/local"));
+    assert_eq!(route.status.as_ref().unwrap().parents.len(), 1);
+    let seeded = route.status_value().unwrap();
+    seed_existing_status(&mut route, r#"{"parents":false}"#);
+    assert_eq!(route.status_value().unwrap(), seeded);
+    route.replace_status(Value::Null).unwrap();
+    assert!(route.status.is_none());
+}
+
+#[tokio::test]
+async fn service_seeds_load_balancer_without_restoring_rejected_sidecars() {
+    use k8s_openapi::api::core::v1::Service;
+    let processor = ResourceProcessor::<Service>::new(
+        "Service",
+        8,
+        Arc::new(TestHandler),
+        Arc::new(ControllerRuntime::default()),
+    );
+    for (index, sidecar) in [
+        r#"{"loadBalancer":{"ingress":[{"ip":"192.0.2.1"}]}}"#,
+        r#"{"loadBalancer":false}"#,
+        r#"{"conditions":[{"type":"Ready","status":"False","reason":"ParseError","message":"invalid"}]}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut service = Service::default();
+        service.metadata.name = Some(format!("service-{index}"));
+        service.metadata.namespace = Some("apps".into());
+        let WorkItemResult::Processed {
+            obj, persisted_status, ..
+        } = processor.on_init_apply(service, Some(sidecar.into())).await
+        else {
+            panic!("invalid sidecars must not suppress Service publication");
+        };
+        assert_eq!(obj.status_value().unwrap(), persisted_status);
+        if index == 0 {
+            assert_eq!(
+                persisted_status.unwrap()["loadBalancer"]["ingress"][0]["ip"],
+                "192.0.2.1"
+            );
+        } else {
+            assert!(obj.status.is_none());
+        }
+    }
 }
 
 #[test]

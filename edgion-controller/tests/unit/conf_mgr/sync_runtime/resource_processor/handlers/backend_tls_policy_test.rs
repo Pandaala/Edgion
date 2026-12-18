@@ -432,12 +432,25 @@ mod traffic_policy_recovery {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    struct Worker<K: ResourceMeta + kube::Resource + Clone + std::fmt::Debug + serde::Serialize> {
+    struct Worker<
+        K: crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus
+            + kube::Resource
+            + Clone
+            + std::fmt::Debug
+            + serde::Serialize,
+    > {
         processor: Arc<ResourceProcessor<K>>,
         source: Arc<LocalRawStore<K>>,
     }
 
-    impl<K: ResourceMeta + kube::Resource + Clone + std::fmt::Debug + serde::Serialize> Worker<K> {
+    impl<
+            K: crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus
+                + kube::Resource
+                + Clone
+                + std::fmt::Debug
+                + serde::Serialize,
+        > Worker<K>
+    {
         fn new(runtime: &Arc<ControllerRuntime>, handler: impl ProcessorHandler<K> + 'static) -> Self {
             let processor = Arc::new(ResourceProcessor::new(
                 K::kind_name(),

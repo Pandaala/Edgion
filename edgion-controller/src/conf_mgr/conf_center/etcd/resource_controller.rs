@@ -26,16 +26,16 @@ use crate::conf_mgr::conf_center::non_kube_common::{supervise_worker, LocalTaskS
 use crate::conf_mgr::conf_center::task_panic;
 use crate::conf_mgr::sync_runtime::metrics::{controller_metrics, InitSyncTimer};
 use crate::conf_mgr::sync_runtime::resource_processor::raw_store::RawStore;
+use crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     extract_status_value, make_resource_key, LocalRawStore, ResourceProcessor, WorkItemResult,
 };
 use crate::conf_mgr::sync_runtime::ShutdownSignal;
-use edgion_resources::ResourceMeta;
 
 /// EtcdResourceController — handles events for a single resource type.
 pub struct EtcdResourceController<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     kind: &'static str,
     processor: Arc<ResourceProcessor<K>>,
@@ -50,7 +50,7 @@ where
 
 impl<K> EtcdResourceController<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     pub fn new(
         kind: &'static str,
@@ -361,7 +361,7 @@ where
 /// Interpret the watcher outcome at the existing malformed-resource owner.
 fn parse_etcd_document<K>(content: &EtcdDocument) -> Result<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     match content {
         EtcdDocument::Text(text) => Ok(parse_resource_content_offline(text)?),
@@ -385,7 +385,7 @@ fn spawn_worker<K>(
     scope: &LocalTaskScope,
 ) -> JoinHandle<()>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     let workqueue = processor.workqueue();
 

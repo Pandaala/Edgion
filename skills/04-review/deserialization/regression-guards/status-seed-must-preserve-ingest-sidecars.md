@@ -1,56 +1,60 @@
 ---
+name: status-seed-must-preserve-ingest-sidecars
+description: Review Controller resource status registration, seeding and projection without reconstructing resources.
 knowledge_type: regression-guards
 ---
 
 # Status seeding must preserve ingest-only sidecars
 
-## Conclusion
+## Conclusion and scope
 
-The FileSystem/etcd status seed performs a generic serde round trip to merge a
-persisted `.status` document into a freshly parsed resource. Any ingest-only
-state marked `#[serde(skip)]` must be captured before that round trip and
-restored afterward.
+Every Controller resource processed by ResourceProcessor must implement
+ResourceStatus. Register the type once in the appropriate status_pipeline.rs
+group. A missing implementation fails to compile. The compiler cannot tell
+whether the selected group is correct. Native parent and ancestor ownership
+and semantic comparison remain separate protocol decisions in status_ownership
+and status_diff.
 
-The current required set is the `spec.unknown_fields` sidecar on
-`EdgionPlugins`, `EdgionStreamPlugins`, `EdgionConfigData`, and `LinkSys`.
+FileSystem and etcd pass persisted JSON to seed_existing_status before parsing.
+Decode only the status field. Preserve metadata precision and spec state,
+including unknown_fields on EdgionPlugins, EdgionStreamPlugins, EdgionConfigData
+and LinkSys. Skip malformed, null and ErrorStatus seeds. A rejected seed leaves
+the object untouched. Service has status without a local projection and must
+never restore a rejected sidecar as complete history.
 
-## Core rationale
+## Rationale and evidence
 
-FileSystem/etcd parsing populates unknown-field findings before the resource
-processor seeds existing status. Serde intentionally omits those findings from
-both serialization and deserialization, so an unguarded whole-resource round
-trip resets them. The RawStore may still retain its pre-processor copy, which
-creates contradictory diagnostics: fleet metrics report findings while the
-handler warning and `UnknownConfigFields` status condition disappear.
+UFD-03 (2026-08-22) protected diagnostics by copying and restoring those four
+vectors around a whole-object serde round trip. Losing them left RawStore
+metrics intact while handler warnings and UnknownConfigFields disappeared.
+The old workaround is retired. ctrl-proc-06 removed independent downcast lists
+whose replacement fallback returned success for unregistered types. Typed
+assignment now preserves skipped fields and subsecond policy arbitration inputs
+without per-type copies. No existing missing registration was established.
 
-Status seeding must remain before handler preparse/parse so it does not erase
-the many runtime caches built there. At this boundary, the four unknown-field
-vectors are the only populated `#[serde(skip)]` fields, so preserving them in
-the shared seed helper is the minimal fix.
+The [status lifecycle](../../../01-architecture/01-controller/10-status-management.md)
+still captures local status before restoring complete history. Route filtering
+follows the handler-authored identity. TLS and policy handlers filter their
+own projections. Policy admission uses local ancestors before restoration.
+Policy notifications compare the previous and newly published generation
+after cache mutation. GatewayClass requeues the raw and published key union on
+leadership changes, including classes that only report status.
 
-## Fix suggestions not accepted
+## Alternatives and limits
 
-- Re-run unknown-field detection after status seeding: the processor no longer
-  has the original raw YAML, and reserialization has already dropped the typo.
-- Move status seeding after preparse/parse: the same round trip would then erase
-  compiled matchers and other runtime-only state.
-- Persist `unknown_fields`: the sidecar is diagnostic process state and must
-  remain absent from CRDs and conf_sync payloads.
-- Ignore the status discrepancy because RawStore metrics remain correct:
-  resource status and controller logs are part of the same operator contract.
+Do not serialize diagnostic state for seeding, infer local ownership from
+incoming currentStatus, or default every unknown resource to no status.
+Keep the Kubernetes raw snapshot for ownership and persistence checks.
+See [foreign status preservation](../../status/mandatory-design/foreign-status-entry-preservation.md)
+and [error sidecar cleanup](../../status/regression-guards/native-status-sidecar-cleanup.md).
 
-## Re-evaluation triggers
+## Verification and re-evaluation
 
-When a new ingest-only `#[serde(skip)]` field is populated before processor
-status seeding, add it to the shared preservation boundary and its regression.
-If status is later merged through a typed status accessor without a
-whole-resource round trip, this preservation shim can be removed.
-
-## Reference case
-
-- UFD-03 in [`review knowledge`](../../SKILL.md)
-- Regression: `seed_existing_status_preserves_all_unknown_field_sidecars`
-
-## Resolution references
-
-- `UFD-03` — 2026-08-22.
+Recheck when adding a resource, changing status serialization or projection,
+or moving publication hooks. Cover seed_existing_status_preserves_all_unknown_field_sidecars,
+seed_existing_status_changes_only_typed_route_status,
+service_seeds_load_balancer_without_restoring_rejected_sidecars and the
+status_pipeline tests. Also verify the actual raw-version Kubernetes patch
+and preservation of foreign parents. For ctrl-proc-06, the Controller library
+suite passed 2,190 tests with 8 ignored, including these regressions. Local
+tests do not establish live cluster conformance.

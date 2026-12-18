@@ -3,9 +3,7 @@ use edgion_resources::resources::common::policy_ancestor_admission::{
     PreparedPolicyAncestorAdmission, MAX_POLICY_ANCESTORS,
 };
 use edgion_resources::resources::common::{ParentReference, PolicyAncestorStatus};
-use edgion_resources::{BackendTLSPolicy, EdgionBackendTrafficPolicy};
 use serde_json::{json, Value};
-use std::any::Any;
 use std::collections::{BTreeMap, HashSet};
 
 type Key = (String, String, String, String, Option<String>, Option<i32>);
@@ -85,30 +83,31 @@ pub(super) fn compose(
 }
 
 /// Stamp from the exact local projection, never from a second ownership lookup.
-pub(super) fn stamp(resource: &mut dyn Any, namespace: &str, local: &Value, kubernetes: bool) {
-    let admission = if kubernetes {
-        let keys = local
-            .get("ancestors")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(reference)
-            .filter_map(|parent| {
-                let identity = parent.canonical_identity(Some(namespace));
-                identity
-                    .is_gateway()
-                    .then(|| format!("{}/{}", identity.namespace, identity.name))
-            })
-            .collect();
-        PreparedPolicyAncestorAdmission::Scoped(keys).validated()
-    } else {
-        PreparedPolicyAncestorAdmission::Unrestricted
-    };
-    if let Some(policy) = resource.downcast_mut::<BackendTLSPolicy>() {
-        policy.spec.prepared_ancestor_admission = Some(admission);
-    } else if let Some(policy) = resource.downcast_mut::<EdgionBackendTrafficPolicy>() {
-        policy.spec.prepared_ancestor_admission = Some(admission);
+pub(super) fn admission(
+    namespace: &str,
+    local: &[PolicyAncestorStatus],
+    kubernetes: bool,
+) -> PreparedPolicyAncestorAdmission {
+    if !kubernetes {
+        return PreparedPolicyAncestorAdmission::Unrestricted;
     }
+    let keys = local
+        .iter()
+        .filter_map(|entry| {
+            let identity = entry.ancestor_ref.canonical_identity(Some(namespace));
+            identity
+                .is_gateway()
+                .then(|| format!("{}/{}", identity.namespace, identity.name))
+        })
+        .collect();
+    PreparedPolicyAncestorAdmission::Scoped(keys).validated()
+}
+
+pub(super) fn within_capacity(persisted: Option<&Value>) -> bool {
+    persisted
+        .and_then(|status| status.get("ancestors"))
+        .and_then(Value::as_array)
+        .is_none_or(|entries| entries.len() <= MAX_POLICY_ANCESTORS)
 }
 
 /// Native handlers retain their configured owner and have no Kubernetes proof dependency.

@@ -20,6 +20,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::conf_mgr::conf_center::etcd::leadership_gate::LeaderHandle;
 use crate::conf_mgr::conf_center::recovery::{ran_stably, FailureAction, FailureBudget};
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::GatewayClassOwnership;
+use crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     run_post_cache_ready_revalidations, BackendTlsPolicyHandler, ConfigMapHandler, EdgionAcmeHandler,
     EdgionBackendHandler, EdgionBackendTrafficPolicyHandler, EdgionConfigDataHandler, EdgionGatewayConfigHandler,
@@ -31,7 +32,6 @@ use crate::conf_mgr::sync_runtime::{ShutdownHandle, ShutdownSignal};
 use crate::conf_mgr::ControllerRuntime;
 use crate::conf_sync::conf_server::ConfigSyncServer;
 use edgion_resources::prelude_resources::*;
-use edgion_resources::ResourceMeta;
 
 /// Cancellation and descendant ownership for one local-backend iteration.
 /// Register tasks synchronously before they run, including tasks spawned by
@@ -530,7 +530,7 @@ pub trait LocalControllerBackend: Send + Sync {
         shutdown_signal: ShutdownSignal,
     ) -> JoinHandle<Result<()>>
     where
-        K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static;
+        K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static;
 }
 
 /// Create a `ResourceProcessor`, register it, subscribe to the backend, and
@@ -543,7 +543,7 @@ pub async fn spawn<K, H, B>(
     runtime: Arc<ControllerRuntime>,
 ) -> JoinHandle<Result<()>>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
     H: ProcessorHandler<K> + 'static,
     B: LocalControllerBackend,
 {

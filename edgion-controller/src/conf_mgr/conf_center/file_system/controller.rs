@@ -30,9 +30,9 @@ use super::status::FileSystemStatusHandler;
 use crate::conf_mgr::conf_center::non_kube_common::{run_local_controllers, LocalControllerBackend, LocalTaskScope};
 use crate::conf_mgr::conf_center::task_panic;
 use crate::conf_mgr::sync_runtime::resource_processor::ResourceProcessor;
+use crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus;
 use crate::conf_mgr::sync_runtime::ShutdownSignal;
 use crate::conf_mgr::ControllerRuntime;
-use edgion_resources::ResourceMeta;
 
 /// Backend implementation that wires `FileSystemWatcher` and
 /// `FileSystemResourceController` into the shared [`LocalControllerBackend`]
@@ -67,7 +67,7 @@ impl LocalControllerBackend for FileSystemControllerBackend {
         shutdown_signal: ShutdownSignal,
     ) -> JoinHandle<Result<()>>
     where
-        K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+        K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
     {
         let conf_dir = self.watcher.conf_dir().to_path_buf();
         let ctrl = FileSystemResourceController::new(kind, processor, conf_dir, self.registry.clone(), event_rx)

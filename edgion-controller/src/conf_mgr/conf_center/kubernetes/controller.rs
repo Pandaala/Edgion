@@ -59,10 +59,10 @@ use super::resource_controller::{ApiScope, ResourceController};
 use super::ShutdownSignal;
 use crate::conf_mgr::conf_center::MetadataFilterConfig;
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::GatewayClassOwnership;
+use crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus;
 use crate::conf_mgr::sync_runtime::resource_processor::{ProcessorHandler, ResourceProcessor};
 use crate::conf_mgr::ControllerRuntime;
 use edgion_resources::prelude_resources::*;
-use edgion_resources::ResourceMeta;
 
 // Import handlers from conf_mgr
 use crate::conf_mgr::sync_runtime::resource_processor::{
@@ -103,7 +103,7 @@ fn spawn<K, H>(
     ctx: &SpawnContext,
 ) -> impl std::future::Future<Output = Result<()>> + Send + 'static
 where
-    K: ResourceMeta
+    K: ResourceStatus
         + Resource<Scope = kube::core::NamespaceResourceScope>
         + Clone
         + Send
@@ -158,7 +158,7 @@ fn spawn_legacy_selected<K, S, H>(
     ctx: &SpawnContext,
 ) -> impl std::future::Future<Output = Result<()>> + Send + 'static
 where
-    K: ResourceMeta
+    K: ResourceStatus
         + Resource<Scope = kube::core::NamespaceResourceScope>
         + Clone
         + Send
@@ -362,7 +362,7 @@ fn spawn_cluster<K, H>(
     ctx: &SpawnContext,
 ) -> impl std::future::Future<Output = Result<()>> + Send + 'static
 where
-    K: ResourceMeta
+    K: ResourceStatus
         + Resource<Scope = kube::core::ClusterResourceScope>
         + Clone
         + Send

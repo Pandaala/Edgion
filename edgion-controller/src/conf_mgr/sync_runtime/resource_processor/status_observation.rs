@@ -15,12 +15,7 @@ pub struct ObserverIdentity {
     pub controller_name: String,
 }
 
-pub fn is_partitioned_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "EdgionPlugins" | "EdgionStreamPlugins" | "EdgionBackend" | "LinkSys"
-    )
-}
+pub use super::status_pipeline::is_partitioned_kind;
 
 /// Return the exact local observation, never a legacy flat status fallback.
 pub fn project_status(kind: &str, status: &Value, identity: &ObserverIdentity) -> Result<Option<Value>> {

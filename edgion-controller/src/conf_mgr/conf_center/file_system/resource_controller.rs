@@ -24,12 +24,12 @@ use crate::conf_mgr::conf_center::common::{
 use crate::conf_mgr::conf_center::non_kube_common::{supervise_worker, LocalTaskScope, WorkerStarted};
 use crate::conf_mgr::conf_center::task_panic;
 use crate::conf_mgr::sync_runtime::metrics::{controller_metrics, InitSyncTimer};
+use crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     extract_status_value, make_resource_key, LocalRawStore, ResourceProcessor, WorkItemResult,
 };
 use crate::conf_mgr::sync_runtime::ShutdownSignal;
 use anyhow::Result;
-use edgion_resources::ResourceMeta;
 use kube::Resource;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -41,7 +41,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 fn parse_file_resource<K>(content: &str) -> Result<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     let obj = parse_resource_content_offline::<K>(content)?;
     // The file key is authoritative. Treating a bare HTTPRoute key as default/name
@@ -58,7 +58,7 @@ where
 /// FileSystemResourceController - handles events for a single resource type
 pub struct FileSystemResourceController<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     kind: &'static str,
     processor: Arc<ResourceProcessor<K>>,
@@ -78,7 +78,7 @@ where
 
 impl<K> FileSystemResourceController<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     /// Create a new FileSystemResourceController
     pub fn new(
@@ -546,7 +546,7 @@ fn spawn_worker<K>(
     scope: &LocalTaskScope,
 ) -> JoinHandle<()>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     let workqueue = processor.workqueue();
     let status_handler =

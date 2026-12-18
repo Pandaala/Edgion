@@ -15,52 +15,64 @@ use std::any::Any;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-fn signature(value: Option<&(dyn Any + Send + Sync)>) -> Option<(Value, BTreeSet<PolicyTargetKey>)> {
-    let value = value?;
-    if let Some(p) = value.downcast_ref::<BackendTLSPolicy>() {
-        let targets = BackendTlsPolicyTargets::from_policy(p)
-            .fields()
-            .filter_map(|f| f.canonical_key().ok())
-            .collect();
-        return Some((
-            json!([
-                p.spec.target_refs,
-                p.spec.prepared_precedence,
-                p.spec.prepared_ancestor_admission,
-                prepared_backend_tls_target(p).is_some(),
-                p.metadata.uid,
-                p.metadata.generation
-            ]),
-            targets,
-        ));
-    }
-    if let Some(p) = value.downcast_ref::<EdgionBackendTrafficPolicy>() {
-        let targets = BackendTrafficPolicyTargets::from_policy(p)
-            .fields()
-            .filter_map(|f| f.canonical_key().ok())
-            .collect();
-        return Some((
-            json!([
-                p.spec.target_refs,
-                p.spec.prepared_precedence,
-                p.spec.prepared_ancestor_admission,
-                prepared_backend_traffic_targets(p).is_some(),
-                p.metadata.uid,
-                p.metadata.generation
-            ]),
-            targets,
-        ));
-    }
-    None
+/// Typed views of published policies. Other kinds never enter the fanout path.
+#[derive(Clone, Copy)]
+pub enum PolicyRef<'a> {
+    Tls(&'a BackendTLSPolicy),
+    Traffic(&'a EdgionBackendTrafficPolicy),
 }
 
-pub(crate) async fn notify_policy_change(
-    old: Option<&(dyn Any + Send + Sync)>,
-    new: Option<&(dyn Any + Send + Sync)>,
-    ctx: &HandlerContext,
-) {
-    let old_tls = old.and_then(|p| p.downcast_ref::<BackendTLSPolicy>());
-    let new_tls = new.and_then(|p| p.downcast_ref::<BackendTLSPolicy>());
+impl<'a> PolicyRef<'a> {
+    fn tls(self) -> Option<&'a BackendTLSPolicy> {
+        match self {
+            Self::Tls(policy) => Some(policy),
+            Self::Traffic(_) => None,
+        }
+    }
+}
+
+fn signature(value: Option<PolicyRef<'_>>) -> Option<(Value, BTreeSet<PolicyTargetKey>)> {
+    match value? {
+        PolicyRef::Tls(p) => {
+            let targets = BackendTlsPolicyTargets::from_policy(p)
+                .fields()
+                .filter_map(|f| f.canonical_key().ok())
+                .collect();
+            Some((
+                json!([
+                    p.spec.target_refs,
+                    p.spec.prepared_precedence,
+                    p.spec.prepared_ancestor_admission,
+                    prepared_backend_tls_target(p).is_some(),
+                    p.metadata.uid,
+                    p.metadata.generation
+                ]),
+                targets,
+            ))
+        }
+        PolicyRef::Traffic(p) => {
+            let targets = BackendTrafficPolicyTargets::from_policy(p)
+                .fields()
+                .filter_map(|f| f.canonical_key().ok())
+                .collect();
+            Some((
+                json!([
+                    p.spec.target_refs,
+                    p.spec.prepared_precedence,
+                    p.spec.prepared_ancestor_admission,
+                    prepared_backend_traffic_targets(p).is_some(),
+                    p.metadata.uid,
+                    p.metadata.generation
+                ]),
+                targets,
+            ))
+        }
+    }
+}
+
+pub(crate) async fn notify_policy_change(old: Option<PolicyRef<'_>>, new: Option<PolicyRef<'_>>, ctx: &HandlerContext) {
+    let old_tls = old.and_then(PolicyRef::tls);
+    let new_tls = new.and_then(PolicyRef::tls);
     if old_tls.is_some() || new_tls.is_some() {
         super::edgion_backend_traffic_policy::requeue_authority_consumers(old_tls, new_tls, ctx).await;
     }

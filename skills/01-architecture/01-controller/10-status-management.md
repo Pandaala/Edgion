@@ -354,8 +354,11 @@ logical `status` plus typed native `spec.currentStatus` for cache/conf_sync.
 Both complete status and persistence preserve other deployments; only the
 currentStatus view supplies deployment-local runtime decisions. Suppressed
 persistence retains the observed complete status alongside computed local state.
-Replacing only typed status after handler parsing preserves compiled fields
-and unknown-field sidecars; a full-object serde roundtrip here is incorrect.
+Controller `ResourceStatus` implementations replace only typed status, both at
+FileSystem/etcd seeding and after handler parsing. This preserves subsecond
+creation times, compiled fields and unknown-field diagnostics. Service supports
+status without a separate currentStatus projection. The Kubernetes raw snapshot
+is still needed for ownership proof and persistence checks.
 
 Recognized native-only Kubernetes status is unowned input, never inherited by a
 deployment. The first envelope write removes all retired native fields using a

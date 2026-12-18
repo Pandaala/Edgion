@@ -179,7 +179,11 @@ async fn check_attached_count<R>(
         Vec<edgion_resources::resources::http_route::RouteParentStatus>,
     ),
 ) where
-    R: edgion_resources::ResourceMeta + kube::Resource + Clone + std::fmt::Debug + serde::Serialize,
+    R: crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus
+        + kube::Resource
+        + Clone
+        + std::fmt::Debug
+        + serde::Serialize,
 {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::{
         EdgionPluginsHandler, GatewayClassHandler, GatewayClassOwnership,
@@ -830,7 +834,11 @@ async fn check_gateway_publication<R>(
         Vec<edgion_resources::resources::http_route::RouteParentStatus>,
     ),
 ) where
-    R: edgion_resources::ResourceMeta + kube::Resource + Clone + std::fmt::Debug + serde::Serialize,
+    R: crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus
+        + kube::Resource
+        + Clone
+        + std::fmt::Debug
+        + serde::Serialize,
 {
     use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, ProcessResult, RawStore};
     use edgion_resources::ResourceKind;

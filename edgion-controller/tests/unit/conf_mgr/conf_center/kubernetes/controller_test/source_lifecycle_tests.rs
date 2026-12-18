@@ -361,7 +361,11 @@ async fn check_namespace_refresh<R>(
         Vec<edgion_resources::resources::http_route::RouteParentStatus>,
     ),
 ) where
-    R: ResourceMeta + kube::Resource + Clone + Debug + serde::Serialize,
+    R: crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus
+        + kube::Resource
+        + Clone
+        + Debug
+        + serde::Serialize,
 {
     use serde_json::json;
     let runtime = Arc::new(ControllerRuntime::new());

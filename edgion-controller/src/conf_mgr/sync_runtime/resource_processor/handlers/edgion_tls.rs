@@ -9,7 +9,6 @@
 //! - Gateway API standard status management (per parent)
 
 use super::{remove_from_gateway_route_index, update_gateway_route_index};
-use crate::conf_mgr::sync_runtime::resource_processor::status_pipeline::filter_current_native_attachment_status;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     format_secret_key, set_parent_conditions_full, AcceptedError, HandlerContext, ProcessResult, ProcessorHandler,
     ResolvedRefsError, ResourceRef,
@@ -106,7 +105,11 @@ impl Default for EdgionTlsHandler {
 #[async_trait::async_trait]
 impl ProcessorHandler<EdgionTls> for EdgionTlsHandler {
     fn finalize_transport(&self, tls: &mut EdgionTls, _ctx: &HandlerContext) {
-        filter_current_native_attachment_status(tls, &self.controller_name);
+        if let Some(status) = tls.spec.current_status.as_mut() {
+            status
+                .parents
+                .retain(|entry| !self.controller_name.is_empty() && entry.controller_name == self.controller_name);
+        }
     }
 
     fn validate(&self, tls: &EdgionTls, ctx: &HandlerContext) -> Vec<String> {

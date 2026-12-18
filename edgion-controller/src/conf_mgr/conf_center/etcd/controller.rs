@@ -21,10 +21,10 @@ use super::watcher::{EtcdWatcher, KindEventReceiver};
 use crate::conf_mgr::conf_center::non_kube_common::{run_local_controllers, LocalControllerBackend, LocalTaskScope};
 use crate::conf_mgr::conf_center::task_panic;
 use crate::conf_mgr::sync_runtime::resource_processor::ResourceProcessor;
+use crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus;
 use crate::conf_mgr::sync_runtime::ShutdownSignal;
 use crate::conf_mgr::ControllerRuntime;
 use edgion_common::link_sys_core::providers::etcd::EtcdLinkClient;
-use edgion_resources::ResourceMeta;
 
 /// Backend implementation that wires `EtcdWatcher` and `EtcdResourceController`
 /// into the shared [`LocalControllerBackend`] interface.
@@ -59,7 +59,7 @@ impl LocalControllerBackend for EtcdControllerBackend {
         shutdown_signal: ShutdownSignal,
     ) -> JoinHandle<Result<()>>
     where
-        K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+        K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
     {
         let ctrl = EtcdResourceController::new(
             kind,

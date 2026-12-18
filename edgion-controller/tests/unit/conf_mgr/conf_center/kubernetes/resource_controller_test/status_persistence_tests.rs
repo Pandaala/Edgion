@@ -131,7 +131,7 @@ async fn register_route_dependency<K>(
     handler: impl ProcessorHandler<K> + 'static,
     source: Value,
 ) where
-    K: ResourceMeta + Resource + Clone + Debug + Serialize,
+    K: crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus + Resource + Clone + Debug + Serialize,
 {
     let obj: K = serde_json::from_value(source).unwrap();
     let raw = Arc::new(LocalRawStore::new());
@@ -148,7 +148,11 @@ async fn check_route_status_patch<K>(
     handler: impl ProcessorHandler<K> + 'static,
     validator: &crate::conf_mgr::SchemaValidator,
 ) where
-    K: ResourceMeta + Resource<DynamicType = ()> + Clone + Debug + Serialize,
+    K: crate::conf_mgr::sync_runtime::resource_processor::ResourceStatus
+        + Resource<DynamicType = ()>
+        + Clone
+        + Debug
+        + Serialize,
 {
     let kind = K::kind_name();
     let processor = Arc::new(ResourceProcessor::new(kind, 8, Arc::new(handler), runtime.clone()));

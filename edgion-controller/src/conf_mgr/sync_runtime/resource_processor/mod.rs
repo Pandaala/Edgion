@@ -38,6 +38,7 @@ pub mod status_diff;
 pub mod status_observation;
 pub mod status_ownership;
 mod status_pipeline;
+pub use status_pipeline::ResourceStatus;
 pub mod status_utils;
 pub(crate) mod unknown_fields_stamp;
 

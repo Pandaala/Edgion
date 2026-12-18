@@ -45,13 +45,12 @@ use crate::conf_mgr::ControllerRuntime;
 use crate::conf_sync::conf_server::WatchObj;
 use crate::conf_sync::ServerCache;
 use edgion_common::conf_sync::traits::{CacheEventDispatch, ResourceChange};
-use edgion_resources::ResourceMeta;
 
 use super::context::HandlerContext;
 use super::handler::{ProcessResult, ProcessorHandler};
 use super::handlers::RoutePolicyInputs;
-use super::make_resource_key;
 use super::raw_store::RawStore;
+use super::{make_resource_key, ResourceStatus};
 use super::{status_observation, status_ownership, status_pipeline};
 use crate::conf_mgr::sync_runtime::workqueue::{TriggerChain, Workqueue};
 
@@ -84,15 +83,10 @@ impl StatusExtractResult {
 /// - Status field present with value
 /// - Status field is null/empty
 /// - Serialization error (should be logged)
-fn extract_status_json<T: Serialize>(obj: &T) -> StatusExtractResult {
-    match serde_json::to_value(obj) {
-        Ok(value) => match value.get("status") {
-            Some(status) if !status.is_null() => match serde_json::to_string(status) {
-                Ok(s) => StatusExtractResult::Present(s),
-                Err(_) => StatusExtractResult::SerializationError,
-            },
-            _ => StatusExtractResult::Empty,
-        },
+fn extract_status_json<T: ResourceStatus>(obj: &T) -> StatusExtractResult {
+    match obj.status_value() {
+        Ok(Some(value)) if !value.is_null() => StatusExtractResult::Present(value.to_string()),
+        Ok(_) => StatusExtractResult::Empty,
         Err(_) => StatusExtractResult::SerializationError,
     }
 }
@@ -117,42 +111,6 @@ fn status_has_changed(
     }
 }
 
-/// Capture the ingest-only unknown-field sidecar carried by the four resource
-/// kinds that support advisory unknown-field detection.
-///
-/// FileSystem/etcd parsing populates this state before status seeding. Because
-/// the fields are intentionally `#[serde(skip)]`, the generic status merge
-/// below must preserve them explicitly across its serde round trip.
-fn capture_unknown_fields_sidecar<T: 'static>(obj: &T) -> Option<Vec<String>> {
-    let obj = obj as &dyn Any;
-    if let Some(resource) = obj.downcast_ref::<edgion_resources::EdgionPlugins>() {
-        Some(resource.spec.unknown_fields.clone())
-    } else if let Some(resource) = obj.downcast_ref::<edgion_resources::EdgionStreamPlugins>() {
-        Some(resource.spec.unknown_fields.clone())
-    } else if let Some(resource) = obj.downcast_ref::<edgion_resources::EdgionConfigData>() {
-        Some(resource.spec.unknown_fields.clone())
-    } else {
-        obj.downcast_ref::<edgion_resources::LinkSys>()
-            .map(|resource| resource.spec.unknown_fields.clone())
-    }
-}
-
-fn restore_unknown_fields_sidecar<T: 'static>(obj: &mut T, unknown_fields: Option<Vec<String>>) {
-    let Some(unknown_fields) = unknown_fields else {
-        return;
-    };
-    let obj = obj as &mut dyn Any;
-    if let Some(resource) = obj.downcast_mut::<edgion_resources::EdgionPlugins>() {
-        resource.spec.unknown_fields = unknown_fields;
-    } else if let Some(resource) = obj.downcast_mut::<edgion_resources::EdgionStreamPlugins>() {
-        resource.spec.unknown_fields = unknown_fields;
-    } else if let Some(resource) = obj.downcast_mut::<edgion_resources::EdgionConfigData>() {
-        resource.spec.unknown_fields = unknown_fields;
-    } else if let Some(resource) = obj.downcast_mut::<edgion_resources::LinkSys>() {
-        resource.spec.unknown_fields = unknown_fields;
-    }
-}
-
 /// Seed previously persisted status (FileSystem/Etcd `.status` sidecar) back
 /// into the object before `update_status` runs.
 ///
@@ -160,9 +118,9 @@ fn restore_unknown_fields_sidecar<T: 'static>(obj: &mut T, unknown_fields: Optio
 /// `update_status` with empty conditions and `update_condition` can never
 /// preserve `lastTransitionTime` — the transition-only LTT contract requires
 /// the prior conditions to be present in the object (K8s mode gets this for
-/// free from the watch object). Best-effort: on any roundtrip failure the
+/// free from the watch object). Best-effort: on a status decoding failure the
 /// object is left unchanged (same as the pre-seed behavior).
-fn seed_existing_status<T: Serialize + DeserializeOwned + 'static>(obj: &mut T, status_json: &str) {
+fn seed_existing_status<T: ResourceStatus>(obj: &mut T, status_json: &str) {
     let status = match serde_json::from_str::<serde_json::Value>(status_json) {
         Ok(v) if !v.is_null() => v,
         _ => return,
@@ -174,32 +132,9 @@ fn seed_existing_status<T: Serialize + DeserializeOwned + 'static>(obj: &mut T, 
     if crate::conf_mgr::conf_center::common::is_error_status_sidecar(&status) {
         return;
     }
-    // Policy arbitration needs the source's complete creation instant. Replacing
-    // only typed status avoids Kubernetes Time's whole-second serialization.
-    if (obj as &dyn Any).is::<edgion_resources::BackendTLSPolicy>()
-        || (obj as &dyn Any).is::<edgion_resources::EdgionBackendTrafficPolicy>()
-    {
-        if let Err(e) = status_pipeline::replace_status(obj, status) {
-            tracing::debug!(error = %e, "Existing status not seedable into object; conditions start fresh");
-        }
-        return;
-    }
-    let unknown_fields = capture_unknown_fields_sidecar(obj);
-    let Ok(mut obj_value) = serde_json::to_value(&*obj) else {
-        return;
-    };
-    let Some(map) = obj_value.as_object_mut() else {
-        return;
-    };
-    map.insert("status".to_string(), status);
-    match serde_json::from_value::<T>(obj_value) {
-        Ok(mut seeded) => {
-            restore_unknown_fields_sidecar(&mut seeded, unknown_fields);
-            *obj = seeded;
-        }
-        Err(e) => {
-            tracing::debug!(error = %e, "Existing status not seedable into object; conditions start fresh");
-        }
+    // Leave metadata precision, ingest diagnostics and runtime fields intact.
+    if let Err(e) = obj.replace_status(status) {
+        tracing::debug!(error = %e, "Existing status not seedable into object; conditions start fresh");
     }
 }
 
@@ -207,14 +142,14 @@ fn seed_existing_status<T: Serialize + DeserializeOwned + 'static>(obj: &mut T, 
 ///
 /// Returns the status as a JSON Value, or None if not present.
 /// This is used for persisting status to FileSystem (.status files).
-pub fn extract_status_value<T: Serialize>(obj: &T) -> Option<serde_json::Value> {
-    match serde_json::to_value(obj) {
-        Ok(value) => value.get("status").cloned().filter(|s| !s.is_null()),
+pub fn extract_status_value<T: ResourceStatus>(obj: &T) -> Option<serde_json::Value> {
+    match obj.status_value() {
+        Ok(value) => value.filter(|s| !s.is_null()),
         Err(e) => {
             tracing::warn!(
                 component = "resource_processor",
                 error = %e,
-                "Failed to serialize object for status extraction"
+                "Failed to serialize resource status"
             );
             None
         }
@@ -344,7 +279,7 @@ pub trait ProcessorObj: Send + Sync {
 /// - Provides WatchObj for gRPC streaming
 pub struct ResourceProcessor<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     /// Resource kind name
     kind: &'static str,
@@ -383,7 +318,7 @@ where
 
 impl<K> ResourceProcessor<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     /// Create a new ResourceProcessor
     pub fn new(
@@ -667,7 +602,7 @@ where
         is_init: bool,
         existing_status_json: Option<String>,
     ) -> WorkItemResult<K> {
-        status_pipeline::clear_current_status(&mut obj);
+        obj.clear_current_status();
         let namespace = obj.meta().namespace.clone().unwrap_or_default();
 
         // Eligibility can change without a delivered Delete (LIST replacement or key coalescing).
@@ -701,12 +636,6 @@ where
         // 3.5. Seed previously persisted status (FileSystem/Etcd `.status`
         // sidecar) into the object, so update_condition later sees the prior
         // conditions and preserves lastTransitionTime across reconciles.
-        // Policies replace only typed status to preserve creation-time precision.
-        // This MUST run before preparse/parse: other kinds use a serde roundtrip
-        // that resets `#[serde(skip)]` runtime fields. The four ingest-only
-        // unknown-field sidecars are preserved explicitly by
-        // `seed_existing_status`; all other runtime fields are populated only
-        // after this point by preparse/parse.
         if let Some(json) = existing_status_json.as_deref() {
             seed_existing_status(&mut obj, json);
         }
@@ -732,12 +661,12 @@ where
             .then(|| status_pipeline::observer_identity(&self.runtime))
             .flatten();
         let mut persistence_allowed = !kubernetes || raw_resource.is_some();
-        if !kubernetes && status_pipeline::has_non_native_status(&obj) {
+        if !kubernetes && obj.has_non_native_status() {
             // Native backends cannot attribute imported Kubernetes observations.
             // Recompute local diagnostics rather than passing an envelope to handlers.
-            let _ = status_pipeline::replace_status(&mut obj, serde_json::Value::Null);
+            let _ = obj.replace_status(serde_json::Value::Null);
         }
-        if kubernetes && status_pipeline::is_partitioned(self.kind) {
+        if kubernetes && K::PARTITIONED {
             let local = match (&observer, observed_status) {
                 (Some(identity), Some(status)) => status_observation::project_status(self.kind, status, identity),
                 (Some(_), None) => Ok(None),
@@ -755,10 +684,10 @@ where
                     serde_json::Value::Null
                 }
             };
-            if status_pipeline::replace_status(&mut obj, local).is_err() {
+            if obj.replace_status(local).is_err() {
                 persistence_allowed = false;
                 // Empty native state must replace an unprojected envelope before handlers.
-                let _ = status_pipeline::replace_status(&mut obj, serde_json::Value::Null);
+                let _ = obj.replace_status(serde_json::Value::Null);
             }
         }
 
@@ -788,7 +717,7 @@ where
                 // 8. Update status (handler sets Gateway API conditions)
                 self.handler.update_status(&mut parsed_obj, ctx, &all_errors);
                 let mut persisted_status = extract_status_value(&parsed_obj);
-                if kubernetes && status_pipeline::is_partitioned(self.kind) {
+                if kubernetes && K::PARTITIONED {
                     persisted_status = match (&observer, persisted_status.as_ref()) {
                         (Some(identity), Some(local)) if persistence_allowed => {
                             match status_observation::merge_status(self.kind, observed_status, local, identity) {
@@ -811,41 +740,27 @@ where
                         computed,
                         &self.runtime,
                     ) {
-                        if status_pipeline::replace_status(&mut parsed_obj, local).is_ok() {
+                        if parsed_obj.replace_status(local).is_ok() {
                             persisted_status = Some(persisted);
                         } else {
                             persistence_allowed = false;
                         }
                     }
                 }
-                if matches!(self.kind, "BackendTLSPolicy" | "EdgionBackendTrafficPolicy") {
-                    let local = extract_status_value(&parsed_obj).unwrap_or_default();
-                    super::policy_ancestor_capacity::stamp(&mut parsed_obj, &namespace, &local, kubernetes);
-                    if persisted_status
-                        .as_ref()
-                        .and_then(|status| status.get("ancestors"))
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|entries| {
-                            entries.len()
-                                > edgion_resources::resources::common::policy_ancestor_admission::MAX_POLICY_ANCESTORS
-                        })
-                    {
-                        persistence_allowed = false;
-                    }
-                }
+                persistence_allowed &= parsed_obj.prepare_admission(&namespace, kubernetes, persisted_status.as_ref());
                 if !persistence_allowed {
                     persisted_status = None;
                 }
                 // The local decision is transported separately from the complete
                 // API history before finalizing transport fields.
-                status_pipeline::capture_current_status(&mut parsed_obj);
+                parsed_obj.capture_current_status();
                 self.handler.finalize_transport(&mut parsed_obj, ctx);
-                status_pipeline::filter_current_route_status(&mut parsed_obj);
+                parsed_obj.filter_current_route_status();
                 let complete_status = persisted_status.clone().unwrap_or_else(|| match &old_status {
                     StatusExtractResult::Present(status) => serde_json::from_str(status).unwrap_or_default(),
                     _ => serde_json::Value::Null,
                 });
-                if let Err(error) = status_pipeline::replace_status(&mut parsed_obj, complete_status) {
+                if let Err(error) = parsed_obj.restore_status(complete_status) {
                     tracing::warn!(component = "status_projection", kind = self.kind, error = %error,
                         "Complete status could not be restored; skipping publication");
                     // Status derivation already updated the live listener counts.
@@ -922,7 +837,9 @@ where
                 // 11. Save to cache
                 // Use InitAdd during init phase (synchronous), EventUpdate at runtime (async).
                 // `None` means "assign sync_version at the store, under its write lock".
-                let previous_policy = matches!(self.kind, "BackendTLSPolicy" | "EdgionBackendTrafficPolicy")
+                let previous_policy = parsed_obj
+                    .policy()
+                    .is_some()
                     .then(|| self.cache.get_by_key(&make_resource_key(&parsed_obj)))
                     .flatten();
                 let obj_for_result = parsed_obj.clone();
@@ -943,20 +860,20 @@ where
                 // object just published above, never the previous cache value.
                 if publish {
                     self.handler.after_publish(&obj_for_result, ctx).await;
-                    super::handlers::policy_ancestor_admission::notify_policy_change(
-                        previous_policy
-                            .as_ref()
-                            .map(|value| value as &(dyn std::any::Any + Send + Sync)),
-                        Some(&obj_for_result as &(dyn std::any::Any + Send + Sync)),
-                        ctx,
-                    )
-                    .await;
+                    if let Some(policy) = obj_for_result.policy() {
+                        super::handlers::policy_ancestor_admission::notify_policy_change(
+                            previous_policy.as_ref().and_then(ResourceStatus::policy),
+                            Some(policy),
+                            ctx,
+                        )
+                        .await;
+                    }
                 }
 
                 // Merge Patch must remove the retired native siblings when first
                 // installing an envelope. Tombstones are wire-only, not local or
                 // semantic-comparison state, and come only from validated fields.
-                if kubernetes && status_pipeline::is_partitioned(self.kind) {
+                if kubernetes && K::PARTITIONED {
                     if let (Some(observed), Some(persisted)) = (
                         observed_status.filter(|status| status.get("controllers").is_none()),
                         persisted_status.as_mut(),
@@ -1012,12 +929,9 @@ where
             // 3. Requeue consumers only after they can observe the absence of
             // this exact generation in ServerCache.
             self.handler.after_unpublish(cached_obj, ctx).await;
-            super::handlers::policy_ancestor_admission::notify_policy_change(
-                Some(cached_obj as &(dyn std::any::Any + Send + Sync)),
-                None,
-                ctx,
-            )
-            .await;
+            if let Some(policy) = cached_obj.policy() {
+                super::handlers::policy_ancestor_admission::notify_policy_change(Some(policy), None, ctx).await;
+            }
 
             tracing::debug!("Resource deleted from cache");
         }
@@ -1029,7 +943,7 @@ where
 #[async_trait::async_trait]
 impl<K> ProcessorObj for ResourceProcessor<K>
 where
-    K: ResourceMeta + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
+    K: ResourceStatus + Resource + Clone + Send + Sync + Debug + Serialize + DeserializeOwned + 'static,
 {
     fn kind(&self) -> &'static str {
         self.kind
@@ -1107,7 +1021,7 @@ where
     async fn requeue_all_keys(&self) -> usize {
         // Status-only classes are intentionally absent from ServerCache. A new
         // leader must still reconcile every observed class after acquisition.
-        let keys = if self.kind == "GatewayClass" {
+        let keys = if K::REQUEUE_RAW_KEYS {
             let mut keys = self.raw_keys();
             keys.extend(self.cache.list_keys());
             keys.sort_unstable();

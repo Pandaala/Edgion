@@ -4,6 +4,36 @@ use super::*;
 use serde_json::json;
 use std::sync::Arc;
 
+#[test]
+fn both_policies_stamp_only_local_gateways_even_when_persistence_is_suppressed() {
+    use edgion_resources::resources::common::policy_ancestor_admission::{
+        PreparedPolicyAncestorAdmission, MAX_POLICY_ANCESTORS,
+    };
+    macro_rules! check {
+        ($ty:ty, $spec:expr) => {{
+            let mut policy: $ty = serde_json::from_value(json!({
+                "metadata":{"namespace":"apps","name":"example"}, "spec":$spec,
+                "status":{"ancestors":[
+                    {"ancestorRef":{"name":"local"},"controllerName":"example/local","conditions":[]},
+                    {"ancestorRef":{"name":"svc","group":"","kind":"Service"},"controllerName":"example/local","conditions":[]}
+                ]}
+            })).unwrap();
+            let mut history = json!({"ancestors":vec![json!({"ancestorRef":{"name":"foreign"}}); MAX_POLICY_ANCESTORS]});
+            assert!(policy.prepare_admission("apps", true, Some(&history)));
+            history["ancestors"].as_array_mut().unwrap().push(json!({"ancestorRef":{"name":"overflow"}}));
+            assert!(!policy.prepare_admission("apps", true, Some(&history)));
+            assert_eq!(policy.spec.prepared_ancestor_admission, Some(PreparedPolicyAncestorAdmission::Scoped(vec!["apps/local".into()])));
+            assert!(policy.prepare_admission("apps", false, None));
+            assert_eq!(policy.spec.prepared_ancestor_admission, Some(PreparedPolicyAncestorAdmission::Unrestricted));
+        }};
+    }
+    check!(
+        BackendTLSPolicy,
+        json!({"targetRefs":[],"validation":{"hostname":"backend.example.com"}})
+    );
+    check!(EdgionBackendTrafficPolicy, json!({"targetRefs":[]}));
+}
+
 struct LocalObservation(bool);
 
 #[async_trait::async_trait]
@@ -60,7 +90,7 @@ fn native_tls_and_policy_current_status_excludes_foreign_history() {
                     {$reference:{"name":"foreign"},"controllerName":"example/foreign","conditions":[]}
                 ]});
                 let mut resource: $ty = serde_json::from_value(source.clone()).unwrap();
-                capture_current_status(&mut resource);
+                resource.capture_current_status();
                 $handler.finalize_transport(&mut resource, &ctx);
                 let output = serde_json::to_value(resource).unwrap();
                 assert_eq!(output["status"], source["status"]);
