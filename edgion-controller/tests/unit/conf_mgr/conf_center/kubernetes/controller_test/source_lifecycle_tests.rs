@@ -1,7 +1,7 @@
 use super::super::ShutdownController;
 use super::*;
 use crate::conf_mgr::sync_runtime::resource_processor::raw_store::LocalRawStore;
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt};
 use kube::runtime::watcher::Event;
 
 #[test]
@@ -113,6 +113,51 @@ async fn actual_startup_respects_endpoint_slice_selection_and_keeps_namespace_ga
     }
 }
 
+fn selector_gateway() -> Gateway {
+    serde_json::from_value(serde_json::json!({
+        "metadata": {"name":"gateway", "namespace":"a"},
+        "spec": {"gatewayClassName":"edgion", "listeners":[{"name":"http", "port":80,"protocol":"HTTP",
+            "allowedRoutes":{"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":"a"}}}}}]}
+    }))
+    .unwrap()
+}
+
+tokio::task_local! {
+    static READY_BEFORE_SELECT: watch::Sender<bool>;
+}
+
+pub(super) fn publish_ready_before_select(pending_refresh: bool) {
+    if pending_refresh {
+        let _ = READY_BEFORE_SELECT.try_with(|tx| tx.send_replace(true));
+    }
+}
+
+#[tokio::test]
+async fn namespace_refresh_observes_gateway_ready_after_snapshot() {
+    let runtime = Arc::new(ControllerRuntime::new());
+    let processor = Arc::new(ResourceProcessor::new(
+        "Gateway",
+        10,
+        Arc::new(GatewayFixtureHandler),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(processor.clone());
+    processor.save(selector_gateway(), None);
+    processor.on_init_done();
+    let (_shutdown, signal) = ShutdownController::new();
+    let (initial, _) = watch::channel(false);
+    let (tx, rx) = watch::channel(false);
+    let events = [Ok(Event::Init), Ok(Event::InitDone), Ok(Event::Apply(ns("b")))];
+    let stream = futures::stream::iter(events).chain(futures::stream::pending());
+    let run = run_namespace_stream(stream, signal, runtime, CancellationToken::new(), initial, rx, true);
+    // Flip readiness between the refresh decision and select, then leave the stream quiet.
+    assert!(READY_BEFORE_SELECT.scope(tx, run).now_or_never().is_none());
+    let item = processor.workqueue().dequeue().now_or_never().unwrap().unwrap();
+    assert_eq!(item.key, "a/gateway");
+    processor.workqueue().done(&item.key);
+    assert_eq!(processor.workqueue().depths(), (0, 0, 0));
+}
+
 #[tokio::test]
 async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bootstrap() {
     let runtime = Arc::new(ControllerRuntime::new());
@@ -164,12 +209,7 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
     }
     http_routes.on_init_done();
     routes.on_init_done();
-    let gateway: Gateway = serde_json::from_value(serde_json::json!({
-        "metadata": {"name":"gateway", "namespace":"a"},
-        "spec": {"gatewayClassName":"edgion", "listeners":[{"name":"http", "port":80,"protocol":"HTTP",
-            "allowedRoutes":{"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":"a"}}}}}]}
-    }))
-    .unwrap();
+    let gateway = selector_gateway();
     let raw = Arc::new(LocalRawStore::new());
     raw.upsert("a/gateway".into(), Arc::new(gateway.clone()));
     processor.set_raw_store(raw.clone());
@@ -383,6 +423,9 @@ async fn check_namespace_refresh<R>(
         );
     };
     check(false);
+    let gq = gateways.workqueue();
+    let rq = routes.workqueue();
+    assert_eq!(rq.depths(), (0, 0, 0));
     for allowed in [true, false, true] {
         let mut namespace = ns("b");
         if allowed {
@@ -390,15 +433,7 @@ async fn check_namespace_refresh<R>(
         }
         assert!(runtime.namespace_store.upsert(namespace));
         requeue_selector_gateways(runtime.clone()).await;
-        let gq = gateways.workqueue();
-        let rq = routes.workqueue();
-        // Consume the direct Gateway wake first. The listener has not changed.
-        assert_eq!(gq.depths(), (1, 1, 0));
-        let gw = gq.dequeue().await.unwrap();
-        gateways
-            .process_work_item(&gw.key, Some(gateway.clone()), None, gw.trigger_chain)
-            .await;
-        gq.done(&gw.key);
+        // Prove the Namespace refresh queued this Route before Gateway publication can wake it.
         assert_eq!(
             rq.depths(),
             (1, 1, 0),
@@ -406,6 +441,12 @@ async fn check_namespace_refresh<R>(
         );
         let item = rq.dequeue().await.unwrap();
         assert_eq!(item.key, "b/route");
+        assert_eq!(gq.depths(), (1, 1, 0));
+        let gw = gq.dequeue().await.unwrap();
+        gateways
+            .process_work_item(&gw.key, Some(gateway.clone()), None, gw.trigger_chain)
+            .await;
+        gq.done(&gw.key);
         routes
             .process_work_item(&item.key, Some(route.clone()), None, item.trigger_chain)
             .await;
@@ -420,6 +461,13 @@ async fn check_namespace_refresh<R>(
             .process_work_item(&gw.key, Some(gateway.clone()), None, gw.trigger_chain)
             .await;
         gq.done(&gw.key);
+        let listeners = gateways.get("a/gateway").unwrap().status.unwrap().listeners.unwrap();
+        let listener = listeners.iter().find(|l| l.name == "listener").unwrap();
+        assert_eq!(
+            listener.attached_routes,
+            i32::from(allowed),
+            "{protocol} published count"
+        );
         assert_eq!(gq.depths(), (0, 0, 0));
         assert_eq!(rq.depths(), (0, 0, 0));
     }

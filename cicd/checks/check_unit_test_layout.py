@@ -229,6 +229,8 @@ GATEWAY_SOURCE_LOCAL = {
 # These branches and fields must stay in their owning production items so the
 # test configuration can exercise the same function or preserve struct shape.
 SCOPED_EXCEPTIONS = {
+    ("edgion-controller", Path("conf_mgr/conf_center/kubernetes/controller.rs"), re.compile(r"source_lifecycle_tests::publish_ready_before_select\(pending_refresh\);")):
+        "publish Gateway readiness between the Namespace refresh decision and the select guard",
     ("edgion-controller", Path("conf_mgr/conf_center/etcd/status.rs"), re.compile(r"read_barrier: Option<\(Arc<tokio::sync::Notify>, Arc<tokio::sync::Semaphore>\)>,")):
         "per-handler scheduling barrier for the retired Secret worker regression; no production field",
     ("edgion-controller", Path("conf_mgr/conf_center/etcd/status.rs"), re.compile(r"read_barrier: None,")):

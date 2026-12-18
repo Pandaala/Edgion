@@ -83,6 +83,20 @@ runtime reuse must remain blocked while config-sync is unpublished.
 
 ## Verification and re-evaluation
 
+For `controller-requeue-namespace-readiness` (ctrl-proc-05), keep one copied
+Gateway readiness value per `run_namespace_stream` iteration for both pending
+refresh and the watch wait guard. Drop the borrow before awaiting. Two reads
+could skip a refresh on false and disable the wait on true, leaving a quiet
+Namespace stream stalled until another event. With a false snapshot,
+`changed()` observes the intervening publication. Routes start after Gateway
+readiness, so this race alone does not establish stale L4 authorization.
+
+`namespace_refresh_observes_gateway_ready_after_snapshot` publishes readiness
+between the decisions without another Namespace event. The Gateway queue
+was empty before the fix. Afterward the expected key was dequeued and all
+eight Controller source lifecycle tests passed. This is a unit regression,
+separate from the historical cluster checks below.
+
 The authoritative source/bootstrap lifecycle is documented in
 [the Kubernetes lifecycle guide](../../../01-architecture/01-controller/03-config-center/02-kubernetes/00-lifecycle.md).
 The committed real-API regression procedure is

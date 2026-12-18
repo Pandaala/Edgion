@@ -100,8 +100,17 @@ Keep the watcher filter aligned with new consumers of `namespace_allowed_by_poli
 The regression `namespace_labels_refresh_l4_routes_without_listener_changes`
 failed on the missing direct TCPRoute notification before the correction.
 It then passed through grant, withdrawal and recovery for all three protocols,
-checking published status, listener projections, attachment counts and queue
-drain after Gateway feedback. The source lifecycle test also checks that
+checking Route status, listener projections and tracker counts. The original
+test inspected the Route queue only after processing the Gateway, so a future
+Gateway wake could mask a missing direct notification.
+
+For `controller-requeue-l4-attachment-status`, the test now checks the queued
+`b/route` key before consuming the Gateway item on every label change.
+After count feedback it reads `a/gateway` from the processed cache and checks
+`status.listeners[].attachedRoutes` for the listener named `listener` against
+the same 1, 0, 1 sequence as the tracker. Both queues must drain, including
+delayed work. The extended Controller test passed for TCP, UDP and TLS on
+2026-12-18. The source lifecycle test also checks that
 Namespace relist and deletion do not wake EdgionAcme. These tests run in
 process and do not exercise live traffic.
 

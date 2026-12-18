@@ -505,12 +505,15 @@ where
     let mut pending_refresh = false;
     let processing = async {
         loop {
-            if pending_refresh && *gateway_ready.borrow() {
+            let ready = *gateway_ready.borrow();
+            if pending_refresh && ready {
                 requeue_selector_gateways(runtime.clone()).await;
                 pending_refresh = false;
             }
+            #[cfg(test)]
+            source_lifecycle_tests::publish_ready_before_select(pending_refresh);
             tokio::select! {
-                changed = gateway_ready.changed(), if gateway_enabled && !*gateway_ready.borrow() => {
+                changed = gateway_ready.changed(), if gateway_enabled && !ready => {
                     changed.map_err(|_| anyhow::anyhow!("Gateway readiness sender disappeared"))?;
                 }
                 event = stream.try_next() => {
