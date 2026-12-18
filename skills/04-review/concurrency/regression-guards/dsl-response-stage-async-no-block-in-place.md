@@ -10,9 +10,9 @@ finding_id: dsl-08
 ## Conclusion and scope
 
 The DSL response-header script runs only in the asynchronous
-`upstreamResponsePlugins` stage (`UpstreamResponse`, Pingora `response_filter`
+`asyncResponsePlugins` stage (`UpstreamResponse`, Pingora `response_filter`
 hook). `DslPlugin::run_upstream_response` awaits `execute_safe` directly. DSL is
-not valid in the synchronous `upstreamResponseFilterPlugins` stage: the shared
+not valid in the synchronous `responseHeaderPlugins` stage: the shared
 stage table rejects it during Controller validation, and the Gateway constructor
 answers `WrongStage` (fail closed) if such an entry reaches it.
 
@@ -73,13 +73,13 @@ Rejected alternatives:
 
 Accepted consequences (pre-release, no compatibility shim):
 
-- Configurations must use `upstreamResponsePlugins` for DSL.
+- Configurations must use `asyncResponsePlugins` for DSL.
 - Async response plugins run after every synchronous response-header entry at
   all levels (route, backend, Gateway, global), so DSL now observes headers set
   by those filters instead of interleaving by list position.
 - DSL now shares the async chain with request-owned response companions
   (ExtProc, Guardrail) and the `spec.waf` response phase. Within one runtime
-  those are added before the `upstreamResponsePlugins` entries, so they run
+  those are added before the `asyncResponsePlugins` entries, so they run
   before that runtime's DSL entries, and an inner level's companions run before
   outer-level DSL. Previously DSL
   (sync) always ran before every async companion. A companion therefore sees

@@ -19,7 +19,7 @@ spec:
         vars:
           - name: src_ctx
             template: "ctx-value"
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - enable: true
       type: ResponseHeaderModifier
       config:

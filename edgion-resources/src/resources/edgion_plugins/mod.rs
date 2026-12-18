@@ -117,16 +117,16 @@ pub struct EdgionPluginsSpec {
     pub request_plugins: Option<Vec<RequestFilterEntry>>,
 
     /// Upstream response filter stage plugins (sync)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "responseHeaderPlugins", default, skip_serializing_if = "Option::is_none")]
     pub upstream_response_filter_plugins: Option<Vec<UpstreamResponseFilterEntry>>,
 
     /// Upstream response body filter stage plugins (sync)
     /// These plugins run for each body chunk and can control bandwidth throttling
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "responseBodyPlugins", default, skip_serializing_if = "Option::is_none")]
     pub upstream_response_body_filter_plugins: Option<Vec<UpstreamResponseBodyFilterEntry>>,
 
     /// Upstream response stage plugins (async)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "asyncResponsePlugins", default, skip_serializing_if = "Option::is_none")]
     pub upstream_response_plugins: Option<Vec<UpstreamResponseEntry>>,
 
     /// Access log extension declarations.
@@ -163,11 +163,11 @@ struct EdgionPluginsSpecShadow {
     waf: Option<WafConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_plugins: Option<Vec<RequestFilterEntry>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "responseHeaderPlugins", default, skip_serializing_if = "Option::is_none")]
     upstream_response_filter_plugins: Option<Vec<UpstreamResponseFilterEntry>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "responseBodyPlugins", default, skip_serializing_if = "Option::is_none")]
     upstream_response_body_filter_plugins: Option<Vec<UpstreamResponseBodyFilterEntry>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "asyncResponsePlugins", default, skip_serializing_if = "Option::is_none")]
     upstream_response_plugins: Option<Vec<UpstreamResponseEntry>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     access_log_extern: Option<Vec<AccessLogExternField>>,

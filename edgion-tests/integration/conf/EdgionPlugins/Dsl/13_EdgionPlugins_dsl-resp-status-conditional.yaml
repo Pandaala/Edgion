@@ -16,7 +16,7 @@ spec:
               req.set_uri(substr(p, len(prefix), len(p)))
           }
         errorPolicy: deny
-  upstreamResponsePlugins:
+  asyncResponsePlugins:
     - enable: true
       type: Dsl
       config:

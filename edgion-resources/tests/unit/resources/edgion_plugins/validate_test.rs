@@ -545,10 +545,7 @@ fn dsl_in_sync_response_filter_stage_is_wrong_stage() {
     };
     assert_eq!(
         plugins.validate_plugins(),
-        vec![
-            "upstreamResponseFilterPlugins[0] (Dsl): plugin is not valid for upstream response filter stage"
-                .to_string()
-        ]
+        vec!["responseHeaderPlugins[0] (Dsl): plugin is not valid for upstream response filter stage".to_string()]
     );
 }
 
@@ -629,9 +626,9 @@ fn invalid_alias_is_reported_and_does_not_skip_stage_check() {
 fn unsupported_types_decode_without_poisoning_a_resource_list_and_remain_invalid() {
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         for enabled in [true, false] {
             let invalid = json!({"apiVersion":"edgion.io/v1", "kind":"EdgionPlugins",
@@ -718,9 +715,9 @@ fn malformed_http_plugin_configs_remain_indexed_invalid_across_sync() {
     ]);
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         let list: kube::core::ObjectList<EdgionPlugins> = serde_json::from_value(json!({
             "apiVersion":"edgion.io/v1", "kind":"EdgionPluginsList", "metadata":{},

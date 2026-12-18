@@ -68,7 +68,7 @@ TinyGo 与 upstream Go 是不同工具链。upstream Go SDK 使用 Go 1.24+ WASI
 | `proxy_on_tick` | —（后台） | guest 设定 tick 周期后周期性触发（见[定时器](#shared-data-与定时器)） |
 | `proxy_on_done` / `proxy_on_delete` | —（上下文清理） | 每个请求级上下文结束之后 |
 
-Wasm 不能作为独立条目配置在 `upstreamResponsePlugins`。请求条目的 `response.headers: true` 会安装内部异步响应伴随回调。
+Wasm 不能作为独立条目配置在 `asyncResponsePlugins`。请求条目的 `response.headers: true` 会安装内部异步响应伴随回调。
 如果模块需要完整请求 body，应将其放在 `requestPlugins`。`RequestBodyBuffer`
 可为 DSL 等受支持的后续消费者保留请求 body，但响应阶段的 Wasm 宿主阶段不会暴露该缓存。
 
@@ -625,7 +625,7 @@ impl Context for AuthPlugin {
 
 ### Q：guest 模块在响应阶段不生效？
 
-从 `upstreamResponseFilterPlugins` 或 `upstreamResponseBodyFilterPlugins` 迁移仅响应条目时，将条目移至 `requestPlugins`，设置 `requestHooks: false` 并分别开启 `response.headers` 或 `response.body`。依赖独立状态的实例应分别配置。迁移后，条件在请求到达该条目时只判断一次，请复核依赖后续头部或上下文变更的条件。响应头回调移至最终上游异步阶段，多个插件改写同名头时应核对顺序。仅响应条目配置请求 `body:` 策略时，系统会报告该策略不适用，并跳过 `body.conditions` 中的 Secret 引用。条目级 `conditions` 仍要求其引用的凭据解析成功。
+`responseHeaderPlugins` 和 `responseBodyPlugins` 均不接受 Wasm。迁移旧版仅响应条目时，请将条目移至 `requestPlugins` 并设置 `requestHooks: false`。处理响应头时开启 `response.headers`，处理响应体分块时开启 `response.body`。依赖独立状态的实例应分别配置。迁移后，条件在请求到达该条目时只判断一次，请复核依赖后续头部或上下文变更的条件。响应头回调移至最终上游异步阶段，多个插件改写同名头时应核对顺序。仅响应条目配置请求 `body:` 策略时，系统会报告该策略不适用，并跳过 `body.conditions` 中的 Secret 引用。条目级 `conditions` 仍要求其引用的凭据解析成功。
 
 ### Q：controller 拒绝了我的 EdgionPlugins 资源？
 

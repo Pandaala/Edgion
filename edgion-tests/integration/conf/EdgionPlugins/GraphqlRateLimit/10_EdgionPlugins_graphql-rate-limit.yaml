@@ -218,7 +218,7 @@ metadata:
   name: graphql-rate-limit-wrong-stage
   namespace: edgion-default
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - enable: true
       alias: cost-budget
       type: GraphqlRateLimit

@@ -354,7 +354,7 @@ fn publish(port: u16, origin: u16) {
     let plugin:EdgionPlugins=serde_json::from_value(json!({"metadata":{"name":"wire-ai","namespace":"default"},"spec":{"requestPlugins":[{"type":"AiProxy","config":{"api":"openaiChat","usageObservation":"provider","conversion":"chatToAnthropic","backendSelection":{"type":"Weighted"}}}]}})).unwrap();
     let native_plugin: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"wire-native","namespace":"default"},"spec":{"requestPlugins":[{"type":"AiProxy","config":{"api":"openaiChat"}}]}})).unwrap();
     let off_conversion: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"wire-conversion-off","namespace":"default"},"spec":{"requestPlugins":[{"type":"AiProxy","config":{"api":"openaiChat","conversion":"chatToAnthropic"}}]}})).unwrap();
-    let bandwidth: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"wire-bandwidth","namespace":"default"},"spec":{"upstreamResponseBodyFilterPlugins":[{"type":"BandwidthLimit","config":{"rate":"1024"}}]}})).unwrap();
+    let bandwidth: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"wire-bandwidth","namespace":"default"},"spec":{"responseBodyPlugins":[{"type":"BandwidthLimit","config":{"rate":"1024"}}]}})).unwrap();
     edgion_gateway::plugins::http::create_plugin_handler().full_set(&HashMap::from([
         ("default/wire-ai".into(), Arc::new(plugin)),
         ("default/wire-native".into(), Arc::new(native_plugin)),

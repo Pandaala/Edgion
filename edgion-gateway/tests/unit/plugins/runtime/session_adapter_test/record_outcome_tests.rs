@@ -2509,7 +2509,7 @@ async fn read_response_body_bodyless_status_passes_through_empty() {
 /// the bound response header is response-stage mutable
 /// (`set_response_status`, reachable from DSL's `resp.set_status` and from
 /// `response_rewrite`), so a `resp.set_status(204)` ordered ahead of a body
-/// consumer in the SAME `upstreamResponseFilterPlugins` array must not
+/// consumer in the SAME `responseHeaderPlugins` array must not
 /// fabricate the bodyless short-circuit — the upstream sent 200 and its body
 /// is real and downstream-bound. Must stay on the `Buffer` arm.
 #[tokio::test]

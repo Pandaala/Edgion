@@ -89,6 +89,7 @@ const enSidebar = [
             items: [
               { text: 'Overview', link: '/en/user-guide/http-route/filters/overview' },
               { text: 'Plugin Composition', link: '/en/user-guide/http-route/filters/plugin-composition' },
+              { text: 'Migrate Response Plugin Keys', link: '/en/migrations/response-plugin-keys' },
               {
                 text: 'Edgion Plugins',
                 collapsed: true,
@@ -350,6 +351,7 @@ const zhSidebar = [
             items: [
               { text: '概览', link: '/zh-CN/user-guide/http-route/filters/overview' },
               { text: '插件组合', link: '/zh-CN/user-guide/http-route/filters/plugin-composition' },
+              { text: 'EdgionPlugins API', link: '/zh-CN/migrations/response-plugin-keys' },
               {
                 text: 'Edgion 插件',
                 collapsed: true,

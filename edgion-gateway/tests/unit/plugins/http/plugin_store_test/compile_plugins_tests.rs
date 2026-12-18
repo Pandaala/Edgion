@@ -16,6 +16,35 @@ use edgion_resources::resources::http_route::{HTTPHeader, HTTPHeaderFilter};
 use edgion_resources::resources::plugin_policy::PluginPolicyAction;
 
 #[test]
+fn response_header_key_has_indexed_validation_and_compilation_parity() {
+    for entry in [
+        serde_json::json!({"type":"Dsl","config":{"name":"status","source":"resp.set_status(201)"}}),
+        serde_json::json!({"type":"BandwidthLimit","config":{"rate":"100mb"}}),
+        serde_json::json!({
+            "type":"ResponseHeaderModifier","config":{"remove":["X-Test"]},
+            "conditions":{"run":{"allOf":[{
+                "type":"keyMatch","key":{"type":"header","name":"X-Test"},"regex":["("]
+            }]}}
+        }),
+    ] {
+        let owner: EdgionPlugins = serde_json::from_value(serde_json::json!({
+            "metadata":{"name":"headers","namespace":"default"},
+            "spec":{"responseHeaderPlugins":[
+                {"type":"ResponseHeaderModifier","config":{"remove":["X-First"]}},entry
+            ]}
+        }))
+        .unwrap();
+        let compiled = compile_plugins(&owner);
+        assert_eq!(compiled.preparse_errors, owner.validate_plugins());
+        assert!(compiled
+            .preparse_errors
+            .iter()
+            .any(|error| error.contains("responseHeaderPlugins[1]")));
+        assert!(!compiled.is_activatable);
+    }
+}
+
+#[test]
 fn async_response_body_raw_dsl_diagnostics() {
     for (enabled, with_body) in [(true, false), (true, true), (false, true)] {
         let mut entry = serde_json::json!({
@@ -30,7 +59,7 @@ fn async_response_body_raw_dsl_diagnostics() {
         let owner: EdgionPlugins = serde_json::from_value(serde_json::json!({
             "apiVersion": "edgion.io/v1", "kind": "EdgionPlugins",
             "metadata": {"name": "async-body", "namespace": "default"},
-            "spec": {"upstreamResponsePlugins": [entry]}
+            "spec": {"asyncResponsePlugins": [entry]}
         }))
         .unwrap();
         let compiled = compile_plugins(&owner);
@@ -38,7 +67,7 @@ fn async_response_body_raw_dsl_diagnostics() {
         if enabled && with_body {
             assert_eq!(
                 compiled.preparse_errors,
-                ["upstreamResponsePlugins[0] (Dsl): body: plugin does not consume a body"]
+                ["asyncResponsePlugins[0] (Dsl): body: plugin does not consume a body"]
             );
         } else {
             assert!(compiled.preparse_errors.is_empty());
@@ -118,9 +147,9 @@ fn undecodable_entries_do_not_claim_aliases_or_dye_headers() {
         "dye":{"response":[{"name":"x-dye","on":["fallback"]}]}});
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         let mut spec = valid.clone();
         let entries = spec
@@ -1143,7 +1172,7 @@ fn auth_realm_invalid_reload_replaces_valid_generation_and_recovers() {
 fn header_modifier_invalid_reload_replaces_valid_generation_and_recovers() {
     for (stage, kind) in [
         ("requestPlugins", "RequestHeaderModifier"),
-        ("upstreamResponseFilterPlugins", "ResponseHeaderModifier"),
+        ("responseHeaderPlugins", "ResponseHeaderModifier"),
     ] {
         let resource = |value: &str| -> EdgionPlugins {
             serde_json::from_value(serde_json::json!({
@@ -1840,8 +1869,10 @@ fn compile_plugins_flags_stage_mismatch() {
         errors
     );
     assert!(
-        errors.iter().any(|e| e.contains("upstreamResponseFilterPlugins[0]")
-            && e.contains("not valid for upstream response filter stage")),
+        errors
+            .iter()
+            .any(|e| e.contains("responseHeaderPlugins[0]")
+                && e.contains("not valid for upstream response filter stage")),
         "expected upstream-response-filter-stage mismatch error, got: {:?}",
         errors
     );
@@ -2690,11 +2721,7 @@ async fn descriptor_publication_rejects_valid_material_decoys_and_missing_materi
 
 #[test]
 fn unsupported_descriptor_stages_preserve_intrinsic_alias_body_and_stage_error_parity() {
-    for stage in [
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
-    ] {
+    for stage in ["responseHeaderPlugins", "responseBodyPlugins", "asyncResponsePlugins"] {
         for bytes in [
             None,
             Some(vec![0xff]),
@@ -2725,13 +2752,10 @@ fn unsupported_descriptor_stages_preserve_intrinsic_alias_body_and_stage_error_p
         assert!(owner.validate_plugins()[0].contains("message complexity"));
     }
     // Exercise the secondary response body-validation pass without consuming invalid bytes.
-    let mut wire = serde_json::to_value(descriptor_publication_owner(
-        "upstreamResponsePlugins",
-        Some(vec![0xff]),
-    ))
-    .unwrap();
-    wire["spec"]["upstreamResponsePlugins"][0]["body"] = serde_json::json!({"maxBodySize":"1MiB"});
-    wire["spec"]["upstreamResponsePlugins"][0]["alias"] = serde_json::json!("bad/name");
+    let mut wire =
+        serde_json::to_value(descriptor_publication_owner("asyncResponsePlugins", Some(vec![0xff]))).unwrap();
+    wire["spec"]["asyncResponsePlugins"][0]["body"] = serde_json::json!({"maxBodySize":"1MiB"});
+    wire["spec"]["asyncResponsePlugins"][0]["alias"] = serde_json::json!("bad/name");
     let owner: EdgionPlugins = serde_json::from_value(wire).unwrap();
     let compiled = compile_plugins(&owner);
     let mut expected = owner.validate_plugins();
@@ -2745,11 +2769,7 @@ fn unsupported_descriptor_stages_preserve_intrinsic_alias_body_and_stage_error_p
 
 #[test]
 fn unsupported_configmap_descriptor_intrinsic_errors_precede_alias_dye_and_stage() {
-    for stage in [
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
-    ] {
+    for stage in ["responseHeaderPlugins", "responseBodyPlugins", "asyncResponsePlugins"] {
         for invalid in ["limits", "name", "key", "none"] {
             let mut wire = serde_json::to_value(descriptor_publication_owner(stage, Some(vec![0xff]))).unwrap();
             let entry = &mut wire["spec"][stage][0];
@@ -2814,14 +2834,14 @@ fn descriptor_cold_copy_observes_only_authorized_payload_and_preserves_all_entry
         .unwrap()
         .extend([invalid, inactive, sibling]);
     let response = serde_json::to_value(descriptor_publication_owner(
-        "upstreamResponsePlugins",
+        "asyncResponsePlugins",
         Some(bytes.clone()),
     ))
     .unwrap();
     let mut wire = serde_json::to_value(&owner).unwrap();
-    wire["spec"]["upstreamResponsePlugins"] = response["spec"]["upstreamResponsePlugins"].clone();
-    wire["spec"]["upstreamResponseFilterPlugins"] = response["spec"]["upstreamResponsePlugins"].clone();
-    wire["spec"]["upstreamResponseBodyFilterPlugins"] = response["spec"]["upstreamResponsePlugins"].clone();
+    wire["spec"]["asyncResponsePlugins"] = response["spec"]["asyncResponsePlugins"].clone();
+    wire["spec"]["responseHeaderPlugins"] = response["spec"]["asyncResponsePlugins"].clone();
+    wire["spec"]["responseBodyPlugins"] = response["spec"]["asyncResponsePlugins"].clone();
     owner = serde_json::from_value(wire).unwrap();
     owner.spec.unknown_fields = vec!["retained-unknown-field".into()];
     for demanded in [false, true] {
@@ -2838,9 +2858,9 @@ fn descriptor_cold_copy_observes_only_authorized_payload_and_preserves_all_entry
         let mut expected = serde_json::to_value(&owner).unwrap();
         for stage in [
             "requestPlugins",
-            "upstreamResponseFilterPlugins",
-            "upstreamResponseBodyFilterPlugins",
-            "upstreamResponsePlugins",
+            "responseHeaderPlugins",
+            "responseBodyPlugins",
+            "asyncResponsePlugins",
         ] {
             for (index, entry) in expected["spec"][stage].as_array_mut().unwrap().iter_mut().enumerate() {
                 if entry["type"] == "GrpcJsonTranscoder" && !(stage == "requestPlugins" && index == 0 && demanded) {
@@ -2996,7 +3016,7 @@ fn fixed_link_sys_resource(kind: &str, response: bool) -> EdgionPlugins {
         _ => unreachable!(),
     };
     let stage = if response {
-        "upstreamResponsePlugins"
+        "asyncResponsePlugins"
     } else {
         "requestPlugins"
     };
@@ -3343,9 +3363,9 @@ async fn prepared_auth_challenge_follows_pinned_compiled_generation() {
 fn region_route_wrong_stage_and_operational_errors_have_validation_parity() {
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         for modulo in [1, 1000] {
             let resource: EdgionPlugins = serde_json::from_value(serde_json::json!({

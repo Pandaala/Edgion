@@ -358,7 +358,7 @@ In addition to HTTP plugins, Edgion also supports Stream plugins at the TCP/UDP 
 Each routing rule (HTTPRoute/GRPCRoute) can be associated with an `EdgionPlugins` resource, which defines the list of plugins to be executed for that route. Plugins are executed sequentially in declaration order, forming a plugin chain.
 
 Key mechanisms:
-- **Sequential execution.** Plugins are executed strictly in the declaration order of the `requestPlugins`, `upstreamResponseFilterPlugins`, `upstreamResponsePlugins`, and `upstreamResponseBodyFilterPlugins` lists in EdgionPlugins.
+- **Sequential execution.** Plugins are executed strictly in the declaration order of the `requestPlugins`, `responseHeaderPlugins`, `asyncResponsePlugins`, and `responseBodyPlugins` lists in EdgionPlugins.
 - **Short-circuit interruption.** If any plugin returns `ErrResponse` or `ErrTerminateRequest`, the plugin chain is immediately interrupted and no subsequent plugins are executed. This allows authentication plugins to be placed at the head of the chain so that unauthenticated requests never reach downstream business plugins.
 - **Conditional execution.** Each plugin entry supports a `conditions` configuration; at runtime, conditions are evaluated before executing the plugin (based on request method, path, header, cookie, etc.), and the plugin is skipped if conditions are not met. This is equivalent to adding a preceding `if` check to each plugin.
 - **Enable/disable.** Each plugin entry supports an `enabled` field; plugins set to false are completely skipped when building the PluginRuntime.

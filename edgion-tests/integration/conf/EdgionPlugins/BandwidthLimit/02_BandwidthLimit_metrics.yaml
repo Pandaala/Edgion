@@ -11,7 +11,7 @@ spec:
       type: ProxyRewrite
       config:
         uri: /echo
-  upstreamResponseBodyFilterPlugins:
+  responseBodyPlugins:
     - enable: true
       type: BandwidthLimit
       config:

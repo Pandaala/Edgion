@@ -98,6 +98,34 @@ fn edgion_plugins_typo_populates_unknown_fields_with_exact_path() {
 }
 
 #[test]
+fn response_stage_loader_reports_removed_keys_without_discarding_canonical_arrays() {
+    for (old, current) in [
+        ("upstreamResponseFilterPlugins", "responseHeaderPlugins"),
+        ("upstreamResponseBodyFilterPlugins", "responseBodyPlugins"),
+        ("upstreamResponsePlugins", "asyncResponsePlugins"),
+    ] {
+        for (removed, canonical) in [(true, false), (true, true), (false, true)] {
+            let mut raw = CLEAN_PLUGINS.to_string();
+            if removed {
+                raw.push_str(&format!("  {old}: []\n"));
+            }
+            if canonical {
+                raw.push_str(&format!("  {current}: []\n"));
+            }
+            let parsed: EdgionPlugins = parse_resource_content(&raw).unwrap();
+            if removed {
+                assert_eq!(parsed.spec.unknown_fields, [old]);
+            } else {
+                assert!(parsed.spec.unknown_fields.is_empty());
+            }
+            let spec = serde_json::to_value(&parsed.spec).unwrap();
+            assert!(spec.get(old).is_none());
+            assert_eq!(spec.get(current).is_some(), canonical);
+        }
+    }
+}
+
+#[test]
 fn edgion_plugins_clean_document_yields_no_findings() {
     let parsed: EdgionPlugins = parse_resource_content(CLEAN_PLUGINS).expect("clean document must parse");
     assert!(parsed.spec.unknown_fields.is_empty());

@@ -66,9 +66,9 @@ fn plugin_crd_types_are_open_strings_in_every_stage() {
     let props = &doc["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"];
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         let item = &props[stage]["items"];
         let mut discriminator = item["properties"]["type"].clone();

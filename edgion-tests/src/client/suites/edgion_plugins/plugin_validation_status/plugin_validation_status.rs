@@ -12,7 +12,7 @@
 //   06_EdgionPlugins_ep-validation-dsl-invalid.yaml             — Dsl: uncompilable inline source
 //   07_EdgionPlugins_ep-validation-cors-regex-invalid.yaml      — Cors: allowCredentials=true + catch-all allowOriginsByRegex
 //   08_EdgionPlugins_ep-validation-fault-injection-invalid.yaml — FaultInjection: ratio out of range + mutual exclusion
-//   10_EdgionPlugins_ep-validation-dsl-sync-response-stage.yaml — Dsl: placed in the sync upstreamResponseFilterPlugins stage
+//   10_EdgionPlugins_ep-validation-dsl-sync-response-stage.yaml — Dsl: placed in the sync responseHeaderPlugins stage
 //
 // Scenarios:
 //   1. jwt_auth_invalid          → Accepted=False/Invalid, message contains "issuerGroups"
@@ -245,10 +245,10 @@ impl PluginValidationStatusTestSuite {
     }
 
     // =========================================================================
-    // Dsl in the synchronous upstreamResponseFilterPlugins stage
+    // Dsl in the synchronous responseHeaderPlugins stage
     //             → Accepted=False/Invalid
     //
-    // DSL response scripts run only in the async upstreamResponsePlugins stage;
+    // DSL response scripts run only in the async asyncResponsePlugins stage;
     // the shared stage table rejects the synchronous placement at preparse.
     // =========================================================================
 

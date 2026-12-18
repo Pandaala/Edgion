@@ -155,9 +155,9 @@ fn descriptor_inactive_stages_and_inline_branch_expose_no_reference() {
         json!({"descriptor":{"type":"configMapRef","name":"schema","key":"test.pb"},"services":["test.TestService"]});
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         for enabled in [true, false] {
             let owner: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"owner"},"spec":{

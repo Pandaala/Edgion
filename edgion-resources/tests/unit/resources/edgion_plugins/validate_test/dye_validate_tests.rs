@@ -75,7 +75,7 @@ fn set_clobber_collision_within_one_array_detected_by_validate_plugins() {
 #[test]
 fn set_clobber_collision_across_stage_arrays_detected_by_validate_plugins() {
     // Success rule lives in requestPlugins, the colliding failure rule in
-    // upstreamResponsePlugins — the clobber check runs once per
+    // asyncResponsePlugins — the clobber check runs once per
     // resource over all four stage arrays chained, not per-array.
     let success_entry = valid_selection_dye_entry("X-Dye", DyeOutcome::Success);
 

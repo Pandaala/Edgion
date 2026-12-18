@@ -277,9 +277,9 @@ fn unsupported_plugin_schema_admits_future_types_in_all_stages() {
     let validator = SchemaValidator::from_crd_dir(&crd_dir).unwrap();
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         let mut value = serde_json::json!({"apiVersion":"edgion.io/v1", "kind":"EdgionPlugins",
             "metadata":{"name":"future"}, "spec":{stage:[{"type":"FuturePlugin", "config":{"futureField":true}}]}});

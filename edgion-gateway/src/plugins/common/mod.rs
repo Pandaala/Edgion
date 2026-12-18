@@ -26,7 +26,7 @@ pub mod redis_rate_limiter;
 /// colliding with an entry aliased `1`.
 ///
 /// The scope carries no stage component: `requestPlugins[0]` and
-/// `upstreamResponsePlugins[0]` both render to `<resource key>/#0`. That is
+/// `asyncResponsePlugins[0]` both render to `<resource key>/#0`. That is
 /// sound only because the request stage is the sole consumer today (aliases are
 /// deduplicated per stage array, not per resource). A response-stage plugin that
 /// starts keeping external state must add a stage segment first.

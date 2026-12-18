@@ -16,7 +16,7 @@ The injected header is `X-Debug-Access-Log`.
 
 ### Simplest configuration
 
-This plugin runs in the upstream-response-filter phase (it needs the response to exist before it can attach the header), so place it in `upstreamResponseFilterPlugins` — not `requestPlugins`.
+This plugin runs in the upstream-response-filter phase (it needs the response to exist before it can attach the header), so place it in `responseHeaderPlugins` — not `requestPlugins`.
 
 ```yaml
 apiVersion: edgion.io/v1
@@ -25,7 +25,7 @@ metadata:
   name: debug-plugin
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: DebugAccessLogToHeader
       config: {}
 ```
@@ -83,7 +83,7 @@ metadata:
   name: debug-single
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: DebugAccessLogToHeader
       config: {}
 ```
@@ -99,7 +99,7 @@ metadata:
   name: debug-toggle
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: DebugAccessLogToHeader
       enable: false
       config: {}
@@ -114,7 +114,7 @@ metadata:
   name: debug-combo
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: ResponseHeaderModifier
       config:
         add:
@@ -130,7 +130,7 @@ spec:
 
 ### Q1: I added the plugin but no `X-Debug-Access-Log` header appears?
 
-**A**: Make sure the entry is under `upstreamResponseFilterPlugins`. The plugin only runs in the upstream-response-filter phase. If it is configured correctly but the gateway uses `access_log_sensitive.mode: wrap`, the missing header is expected; check the terminal access log for `wrap mode:header suppressed`.
+**A**: Make sure the entry is under `responseHeaderPlugins`. The plugin only runs in the upstream-response-filter phase. If it is configured correctly but the gateway uses `access_log_sensitive.mode: wrap`, the missing header is expected; check the terminal access log for `wrap mode:header suppressed`.
 
 ### Q2: Is it safe to leave this on in production?
 
@@ -172,7 +172,7 @@ metadata:
   name: debug-access-log
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: DebugAccessLogToHeader
       config: {}
 ```

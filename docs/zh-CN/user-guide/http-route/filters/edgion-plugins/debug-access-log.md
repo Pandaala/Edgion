@@ -16,7 +16,7 @@ DebugAccessLogToHeader 插件将请求当前的、非终态 access log 快照序
 
 ### 最简配置
 
-本插件在上游响应 Filter 阶段运行（需要响应存在后才能附加响应头），因此请将其放在 `upstreamResponseFilterPlugins` 中——而不是 `requestPlugins`。
+本插件在上游响应 Filter 阶段运行（需要响应存在后才能附加响应头），因此请将其放在 `responseHeaderPlugins` 中——而不是 `requestPlugins`。
 
 ```yaml
 apiVersion: edgion.io/v1
@@ -25,7 +25,7 @@ metadata:
   name: debug-plugin
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: DebugAccessLogToHeader
       config: {}
 ```
@@ -83,7 +83,7 @@ metadata:
   name: debug-single
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: DebugAccessLogToHeader
       config: {}
 ```
@@ -99,7 +99,7 @@ metadata:
   name: debug-toggle
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: DebugAccessLogToHeader
       enable: false
       config: {}
@@ -114,7 +114,7 @@ metadata:
   name: debug-combo
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: ResponseHeaderModifier
       config:
         add:
@@ -130,7 +130,7 @@ spec:
 
 ### Q1：添加了插件但没有出现 `X-Debug-Access-Log` 响应头？
 
-**A**：请确认条目在 `upstreamResponseFilterPlugins` 下。本插件只在上游响应 Filter 阶段运行。若配置正确但网关使用 `access_log_sensitive.mode: wrap`，缺少该响应头属于预期行为；请在终态 access log 中查看 `wrap mode:header suppressed`。
+**A**：请确认条目在 `responseHeaderPlugins` 下。本插件只在上游响应 Filter 阶段运行。若配置正确但网关使用 `access_log_sensitive.mode: wrap`，缺少该响应头属于预期行为；请在终态 access log 中查看 `wrap mode:header suppressed`。
 
 ### Q2：在生产环境保持开启是否安全？
 
@@ -172,7 +172,7 @@ metadata:
   name: debug-access-log
   namespace: staging
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: DebugAccessLogToHeader
       config: {}
 ```

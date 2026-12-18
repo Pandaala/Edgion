@@ -59,6 +59,48 @@ impl Drop for GateGuard<'_> {
     }
 }
 
+#[test]
+fn response_keys_use_the_same_schema_and_shadow_in_both_ingest_modes() {
+    for strict in [false, true] {
+        let _guard = GateGuard::set(&GATE_LOCK, strict);
+        for (key, old, entry) in [
+            (
+                "responseHeaderPlugins",
+                "upstreamResponseFilterPlugins",
+                json!({"type":"ResponseRewrite","config":{"headers":{"remove":["X-Test"]}}}),
+            ),
+            (
+                "responseBodyPlugins",
+                "upstreamResponseBodyFilterPlugins",
+                json!({"type":"BandwidthLimit","config":{"rate":"1mb"}}),
+            ),
+            (
+                "asyncResponsePlugins",
+                "upstreamResponsePlugins",
+                json!({"type":"Dsl","config":{"name":"marker","source":"let x = 1"}}),
+            ),
+        ] {
+            let mut typo = entry.clone();
+            typo["config"]["typo"] = json!(true);
+            for (raw, expected, count) in [
+                (json!({}), vec![], None),
+                (json!({key: []}), vec![], Some(0)),
+                (json!({key: [entry]}), vec![], Some(1)),
+                (json!({old: [entry]}), vec![old.to_owned()], None),
+                (json!({key: [entry], old: []}), vec![old.to_owned()], Some(1)),
+                (json!({key: [typo]}), vec![format!("{key}[0].config.typo")], Some(1)),
+            ] {
+                assert_eq!(super::unknown_key_paths(&raw, edgion_plugins_spec_schema()), expected);
+                let spec: EdgionPluginsSpec = serde_json::from_value(raw).unwrap();
+                assert_eq!(spec.unknown_fields, if strict { expected } else { vec![] });
+                let wire = serde_json::to_value(spec).unwrap();
+                assert!(wire.get(old).is_none() && wire.get("unknownFields").is_none());
+                assert_eq!(wire.get(key).map(|items| items.as_array().unwrap().len()), count);
+            }
+        }
+    }
+}
+
 // ============================================================
 // Test 1 — gate OFF: a typo'd document deserializes cleanly with
 // `unknown_fields` empty (fast path, no walk performed).

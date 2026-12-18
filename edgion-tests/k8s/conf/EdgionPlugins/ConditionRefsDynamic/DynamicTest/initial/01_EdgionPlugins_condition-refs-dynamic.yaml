@@ -43,7 +43,7 @@ spec:
           stable:
             name: condition-refs-dynamic-backend
         onInvalid: reject
-  upstreamResponsePlugins:
+  asyncResponsePlugins:
     - enable: true
       type: Dsl
       config:

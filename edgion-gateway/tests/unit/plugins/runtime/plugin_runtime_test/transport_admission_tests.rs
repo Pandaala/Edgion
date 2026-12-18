@@ -113,11 +113,7 @@ fn unary_membership_is_stage_specific_and_requires_executable_body_filter() {
         let disabled = crate::plugins::http::compile_plugins(&source);
         assert!(!disabled.plugin_runtime.has_unary_body_consumer());
     }
-    for stage in [
-        "upstreamResponsePlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-    ] {
+    for stage in ["asyncResponsePlugins", "responseHeaderPlugins", "responseBodyPlugins"] {
         let source = owner(json!({stage:[wasm.clone()]}));
         let rejected = crate::plugins::http::compile_plugins(&source);
         assert!(!rejected.is_activatable);
@@ -135,8 +131,8 @@ fn unary_membership_is_stage_specific_and_requires_executable_body_filter() {
     assert!(lazy.is_activatable);
     assert!(lazy.plugin_runtime.has_unary_body_consumer());
     for spec in [
-        json!({"upstreamResponseBodyFilterPlugins":[{"type":"Wasm","config":{"source":{}}}]}),
-        json!({"upstreamResponseBodyFilterPlugins":[{"type":"AiProxy","config":{"api":"openaiChat"}}]}),
+        json!({"responseBodyPlugins":[{"type":"Wasm","config":{"source":{}}}]}),
+        json!({"responseBodyPlugins":[{"type":"AiProxy","config":{"api":"openaiChat"}}]}),
         json!({"requestPlugins":[{"type":"BandwidthLimit","config":{"rate":"100kb"}}]}),
     ] {
         let rejected = crate::plugins::http::compile_plugins(&owner(spec));

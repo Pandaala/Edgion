@@ -190,9 +190,9 @@ fn root_fixture() -> EdgionPlugins {
     let mut wire = serde_json::json!({"metadata":{"name":"plugins","namespace":"apps","uid":"uid"},"spec":{}});
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         wire["spec"][stage] = entries.clone();
     }
@@ -389,7 +389,7 @@ fn header_cert_auth_trust_tracks_mode_and_actual_request_entry() {
     }});
     let mut owner: EdgionPlugins = serde_json::from_value(json!({
         "metadata":{"name":"cert","namespace":"apps"},
-        "spec":{"requestPlugins":[entry],"upstreamResponsePlugins":[entry]}
+        "spec":{"requestPlugins":[entry],"asyncResponsePlugins":[entry]}
     }))
     .unwrap();
     let prepared = PreparedConditionReferences::from_plugins(&owner);

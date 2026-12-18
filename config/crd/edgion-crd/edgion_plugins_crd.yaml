@@ -623,9 +623,9 @@ spec:
                 # ============================================
                 # Upstream Response Filter Stage Plugins (sync)
                 # ============================================
-                upstreamResponseFilterPlugins:
+                responseHeaderPlugins:
                   type: array
-                  description: "Upstream response filter stage plugins (sync)"
+                  description: "Synchronous upstream response header plugins."
                   items:
                     type: object
                     properties:
@@ -644,9 +644,9 @@ spec:
                 # ============================================
                 # Upstream Response Body Filter Stage Plugins (sync)
                 # ============================================
-                upstreamResponseBodyFilterPlugins:
+                responseBodyPlugins:
                   type: array
-                  description: "Upstream response body filter stage plugins (sync, bandwidth throttling)"
+                  description: "Synchronous per-chunk response body plugins, including bandwidth throttling."
                   items:
                     type: object
                     properties:
@@ -666,14 +666,14 @@ spec:
                 # ============================================
                 # Upstream Response Stage Plugins (async)
                 # ============================================
-                upstreamResponsePlugins:
+                asyncResponsePlugins:
                   type: array
                   description: "Async response-header plugins. Omit body on enabled entries."
                   items:
                     type: object
                     x-kubernetes-validations:
                       - rule: "!has(self.body) || (has(self.enable) && !self.enable)"
-                        message: "body is not supported on enabled upstreamResponsePlugins entries"
+                        message: "body is not supported on enabled asyncResponsePlugins entries"
                     properties:
                       enable:
                         type: boolean

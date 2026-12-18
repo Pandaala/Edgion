@@ -611,7 +611,7 @@ fn dynamic_profile_matches(controller: &serde_json::Value, gateway: &serde_json:
                 && entry["config"]["graphqlQueries"].as_bool().unwrap_or(false) != public_get
                 && entry["config"]["sharePublicGet"].as_bool().unwrap_or(false) == public_get
         });
-        let body = resource["spec"]["upstreamResponseBodyFilterPlugins"].as_array();
+        let body = resource["spec"]["responseBodyPlugins"].as_array();
         let body_ok = if phase == "body-filter" {
             body.is_some_and(|entries| {
                 entries.len() == 1 && entries[0]["type"] == "BandwidthLimit" && entries[0]["config"]["rate"] == "100mb"
@@ -621,17 +621,22 @@ fn dynamic_profile_matches(controller: &serde_json::Value, gateway: &serde_json:
         };
         cache_ok && body_ok
     };
-    matches(controller)
-        && matches(gateway)
-        && controller["metadata"]["resourceVersion"]
-            .as_str()
-            .is_some_and(|version| !version.is_empty())
+    matches(controller) && matches(gateway) && same_publication(controller, gateway)
+}
+
+fn same_publication(controller: &serde_json::Value, gateway: &serde_json::Value) -> bool {
+    controller["metadata"]["resourceVersion"]
+        .as_str()
+        .is_some_and(|version| !version.is_empty())
         && controller["metadata"]["resourceVersion"] == gateway["metadata"]["resourceVersion"]
         && controller["metadata"].get("generation") == gateway["metadata"].get("generation")
         && controller["metadata"].get("uid") == gateway["metadata"].get("uid")
 }
 
-async fn dynamic_resource_ready(ctx: &TestContext, phase: &str) -> Result<bool> {
+async fn dynamic_resource_ready(
+    ctx: &TestContext,
+    matches: impl FnOnce(&serde_json::Value, &serde_json::Value) -> bool,
+) -> Result<bool> {
     let controller = crate::suites::status::helpers::fetch_resource_status(
         ctx,
         "EdgionPlugins",
@@ -673,7 +678,90 @@ async fn dynamic_resource_ready(ctx: &TestContext, phase: &str) -> Result<bool> 
         bytes.extend_from_slice(&chunk);
     }
     let gateway: serde_json::Value = serde_json::from_slice(&bytes)?;
-    Ok(gateway["success"] == true && dynamic_profile_matches(&controller, &gateway["data"], phase))
+    Ok(gateway["success"] == true && matches(&controller, &gateway["data"]))
+}
+
+pub(crate) async fn verify_response_keys(ctx: &crate::dynamic::ScenarioCtx) -> Result<()> {
+    use crate::dynamic::apply::{apply_yaml_documents, build_client};
+    use serde_json::{json, Value};
+
+    let path = ctx.resolve("updates/disable/10_EdgionPlugins.yaml");
+    let base: Value = yaml_serde::from_str(&tokio::fs::read_to_string(&path).await?)?;
+    let client = build_client(&ctx.controller_url)?;
+    for (index, (header, rate, script)) in [
+        (Some("one"), Some("100mb"), Some("first")),
+        (Some("two"), Some("100mb"), Some("first")),
+        (Some("two"), Some("50mb"), Some("first")),
+        (Some("two"), Some("50mb"), Some("second")),
+        (None, Some("50mb"), Some("second")),
+        (None, None, Some("second")),
+        (None, None, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut resource = base.clone();
+        let spec = &mut resource["spec"];
+        if let Some(value) = header {
+            spec["responseHeaderPlugins"] = json!([{"type":"ResponseHeaderModifier",
+                "config":{"set":[{"name":"x-sync-stage","value":value}]}}]);
+        }
+        if let Some(rate) = rate {
+            spec["responseBodyPlugins"] = json!([{"type":"BandwidthLimit","config":{"rate":rate}}]);
+        }
+        if let Some(value) = script {
+            spec["asyncResponsePlugins"] = json!([{"type":"Dsl","config":{
+                "name":value, "source":format!("resp.set_header(\"x-async-stage\", \"{value}\")")
+            }}]);
+        }
+        apply_yaml_documents(&client, &path, &yaml_serde::to_string(&resource)?).await?;
+        let published = |observed: &Value| {
+            ["responseHeaderPlugins", "responseBodyPlugins", "asyncResponsePlugins"]
+                .iter()
+                .all(|&key| {
+                    let expected = &resource["spec"][key];
+                    let actual = &observed["spec"][key];
+                    if expected.is_null() {
+                        return actual.is_null();
+                    }
+                    actual.as_array().is_some_and(|entries| entries.len() == 1)
+                        && actual[0]["type"] == expected[0]["type"]
+                        && expected[0]["config"].as_object().is_some_and(|fields| {
+                            fields.iter().all(|(field, value)| actual[0]["config"][field] == *value)
+                        })
+                })
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if dynamic_resource_ready(&ctx.test_ctx, |a, b| {
+                    same_publication(a, b) && published(a) && published(b)
+                })
+                .await?
+                {
+                    let reply = probe(
+                        &ctx.test_ctx,
+                        "response-cache-dynamic.example.com",
+                        "response-cache-dynamic",
+                        "/cache?dynamic=response-keys",
+                        None,
+                        true,
+                        None,
+                    )
+                    .await?;
+                    if reply.status == 200
+                        && reply.headers.get("x-sync-stage").map(|v| v.as_bytes()) == header.map(str::as_bytes)
+                        && reply.headers.get("x-async-stage").map(|v| v.as_bytes()) == script.map(str::as_bytes)
+                    {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("response key transition {index} did not converge"))??;
+    }
+    Ok(())
 }
 
 async fn dynamic_contract(ctx: &TestContext, phase: &str) -> Result<()> {
@@ -694,7 +782,7 @@ async fn dynamic_contract(ctx: &TestContext, phase: &str) -> Result<()> {
     // Every invocation is one transition: the two reenabled transitions never share this owner.
     let mut receipt = DynamicMissReceipt::default();
     loop {
-        if !dynamic_resource_ready(ctx, phase).await? {
+        if !dynamic_resource_ready(ctx, |a, b| dynamic_profile_matches(a, b, phase)).await? {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         }
@@ -961,8 +1049,7 @@ mod tests {
         old["metadata"]["resourceVersion"] = serde_json::json!("1");
         assert!(!dynamic_profile_matches(&safe, &old, "reenabled"));
         let mut body = safe.clone();
-        body["spec"]["upstreamResponseBodyFilterPlugins"] =
-            serde_json::json!([{"type":"BandwidthLimit","config":{"rate":"100mb"}}]);
+        body["spec"]["responseBodyPlugins"] = serde_json::json!([{"type":"BandwidthLimit","config":{"rate":"100mb"}}]);
         assert!(dynamic_profile_matches(&body, &body, "body-filter"));
         assert!(!dynamic_profile_matches(&body, &safe, "body-filter"));
         assert!(!dynamic_profile_matches(&body, &body, "reenabled"));

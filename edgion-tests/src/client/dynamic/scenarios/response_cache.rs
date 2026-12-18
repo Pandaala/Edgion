@@ -2,7 +2,7 @@
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
 use crate::framework::TestSuite;
-use crate::suites::edgion_plugins::response_cache::ResponseCacheDynamicSuite;
+use crate::suites::edgion_plugins::response_cache::{verify_response_keys, ResponseCacheDynamicSuite};
 use std::time::Duration;
 
 fn initial() -> Box<dyn TestSuite> {
@@ -73,6 +73,12 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
         ] {
             ctx.apply_dir(&format!("updates/{directory}")).await?;
             ctx.assert_phase(SCENARIO, phase).await?;
+            if phase == "disabled" {
+                // Exercise origin responses without cache hits masking a changed stage.
+                let result = verify_response_keys(&ctx).await;
+                ctx.apply_dir("updates/disable").await?;
+                result?;
+            }
         }
         // Restore the safe certificate and warm it before replacing its origin.
         ctx.apply_dir("updates/reenable").await?;

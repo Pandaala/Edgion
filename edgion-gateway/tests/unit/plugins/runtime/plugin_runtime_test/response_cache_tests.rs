@@ -29,7 +29,7 @@ fn response_cache_actual_construction_cache_reuse_preserves_certificates_and_run
         "spec": {"requestPlugins": [
             {"type": "ResponseCache", "config": {}},
             {"type": "RequestHeaderModifier", "config": {"set": [{"name":"x-public", "value":"yes"}]}}
-        ], "upstreamResponseFilterPlugins": [
+        ], "responseHeaderPlugins": [
             {"type": "ResponseHeaderModifier", "config": {"set": [{"name":"x-response", "value":"yes"}]}}
         ]}
     }))

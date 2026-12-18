@@ -4,11 +4,12 @@ When a request matches an HTTPRoute rule, Edgion runs filters and plugins from s
 
 ## Where plugins come from
 
-A single request can pick up plugins from three sources:
+A single request can pick up plugins from four sources:
 
 | Source | How it is declared | Scope |
 |--------|--------------------|-------|
 | **Global plugins** | `EdgionGatewayConfig.spec.globalPluginsRef` (a list of `EdgionPlugins` references) | Every request handled by the gateway |
+| **Gateway plugins** | The `edgion.io/edgion-plugins` annotation on a Gateway | Requests handled by that Gateway |
 | **Route rule plugins** | `rules[].filters` on the HTTPRoute — both standard Gateway API filters and `ExtensionRef` entries | The matched rule |
 | **BackendRef plugins** | `rules[].backendRefs[].filters` | The selected backend |
 
@@ -16,16 +17,18 @@ Each source contributes plugins to one or more execution stages. A standard Gate
 
 ## Execution stages
 
-Edgion splits plugin execution into four stages that line up with the proxy lifecycle:
+| `EdgionPlugins.spec` field | When to use it | Example |
+|---|---|---|
+| `requestPlugins` | Run asynchronous request logic before contacting the upstream | `JwtAuth` |
+| `responseHeaderPlugins` | Modify upstream response headers synchronously on arrival | `ResponseRewrite` |
+| `asyncResponsePlugins` | Await work after all synchronous response header plugins and before sending headers downstream | `Dsl` |
+| `responseBodyPlugins` | Process each upstream body chunk synchronously as it streams | `BandwidthLimit` |
 
-| Stage | When it runs | Sync / async |
-|-------|--------------|--------------|
-| **Request** | After the route matches, before the upstream is contacted | async |
-| **Upstream response (header)** | When the upstream response headers arrive | sync |
-| **Upstream response (async)** | After every synchronous upstream-response header entry, before the response header is sent downstream (`upstreamResponsePlugins`; DSL runs here) | async |
-| **Upstream response body** | For each body chunk streamed back from the upstream | sync |
+Both header stages can change headers. Use `asyncResponsePlugins` for response scripts. They cannot read a complete response body. For response-only Wasm, use `requestPlugins` with `requestHooks: false` and select response hooks. Local replies can bypass upstream processing, and ordinary cache hits skip upstream body plugins.
 
-Omit `body` on enabled `upstreamResponsePlugins` entries. Kubernetes rejects it
+For existing configurations, see [Migrate response plugin keys](../../../migrations/response-plugin-keys.md).
+
+Omit `body` on enabled `asyncResponsePlugins` entries. Kubernetes rejects it
 even when you omit `enable` (defaults to `true`). A disabled entry may keep a
 well-formed block until you enable it. File configurations report a validation
 error for enabled entries, and the script can still run without the limit.
@@ -38,32 +41,32 @@ Each plugin kind is valid only in specific stages. If you place a plugin in a st
 
 ### Request stage
 
-Request-stage plugins run in a fixed precedence across the three sources:
+Request-stage plugins run in this order:
 
 ```text
-global request plugins  →  route rule plugins  →  backendRef plugins
+global plugins  →  Gateway plugins  →  route rule plugins  →  selected BackendRef plugins
 ```
 
 Each tier can short-circuit the request before the next tier runs. For example, a global IP-restriction plugin that rejects the client terminates the request before any route or backend plugin executes.
 
 ### Response stages
 
-The response-header stage runs in this precedence:
+The synchronous and asynchronous response-header stages each use the same order as the response-body stage:
 
 ```text
-route rule response plugins  →  backendRef response plugins  →  global response plugins
+route rule plugins  →  selected BackendRef plugins  →  Gateway plugins  →  global plugins
 ```
 
 This follows an onion model: the route and backend plugins that sit closest to the upstream run before the global plugins that wrap the whole gateway. Response-header operations that a request-stage plugin queued (for example a `set` from a `ResponseHeaderModifier` that was evaluated early) are drained first, so the response plugins observe them.
 
-The response-body stage (used by streaming plugins such as `BandwidthLimit`) runs route rule plugins, then global plugins.
+With route delegation, ancestor rules run from the root to the parent before the matched rule. If several `BandwidthLimit` plugins apply to the same response body chunk, Edgion uses the longest delay for that chunk.
 
 ## Ordering within a single source
 
 Within one source and one stage, plugins run in declaration order:
 
 - Standard Gateway API filters run in the order they appear in `rules[].filters`.
-- Plugins inside an `EdgionPlugins` resource run in the order they appear in `spec.requestPlugins`, `spec.upstreamResponseFilterPlugins`, `spec.upstreamResponseBodyFilterPlugins`, and `spec.upstreamResponsePlugins`.
+- Each array runs in declaration order. Changing the order of YAML keys does not change the stage order.
 
 ## How Gateway API filters map to stages
 

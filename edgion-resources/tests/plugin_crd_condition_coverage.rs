@@ -468,8 +468,8 @@ fn direct_and_nested_atomic_condition_coverage_match() {
 fn conditions_schema_anchor_is_reused_at_all_five_sites() {
     // Source-text check: anchors expand on parse, so copy-paste and alias look
     // identical in the parsed document. The five `*conditionsSchema` aliases
-    // are dyeRule.conditions, body.conditions, upstreamResponseFilterPlugins,
-    // upstreamResponseBodyFilterPlugins, and upstreamResponsePlugins.
+    // are dyeRule.conditions, body.conditions, responseHeaderPlugins,
+    // responseBodyPlugins, and asyncResponsePlugins.
     let text = plugins_crd_text();
     let defs = text.matches("&conditionsSchema").count();
     let aliases = text.matches("*conditionsSchema").count();

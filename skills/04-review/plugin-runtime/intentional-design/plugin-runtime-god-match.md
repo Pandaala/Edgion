@@ -32,7 +32,7 @@ knowledge_type: intentional-design
 - The central match provides three concrete values:
   1. **Plugin panorama in one place**: opening one file shows "which HTTP plugins the gateway supports and which stage each belongs to".
   2. **Stage constraint is explicitly centralized**: `CreateResult::WrongStage` explicitly expresses the deployment semantic of "which plugin is allowed in which stage". Trait-ification (default impl returning WrongStage) would make this constraint **invisible**.
-  3. **Stage-specific error messages centralized**: messages like `"upstreamResponseFilterPlugins[{}] ({}): plugin is not valid for upstream response filter stage"` are clearer to maintain centrally than writing them in 33 trait impls separately.
+  3. **Stage-specific error messages centralized**: messages like `"responseHeaderPlugins[{}] ({}): plugin is not valid for upstream response filter stage"` are clearer to maintain centrally than writing them in 33 trait impls separately.
 
 ### 2. "Should switch to `enum_dispatch` + per-plugin trait so adding a plugin requires no central change"
 

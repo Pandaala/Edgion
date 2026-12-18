@@ -4,7 +4,7 @@ metadata:
   name: pp-body
   namespace: edgion-test
 spec:
-  upstreamResponseBodyFilterPlugins:
+  responseBodyPlugins:
   - type: BandwidthLimit
     config:
       rate: 100mb

@@ -105,9 +105,9 @@ async fn descriptor_owning_resolution_rejects_invalid_identity_and_selector_with
 async fn descriptor_owning_resolution_clears_every_inactive_stage_and_inline_material() {
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         for enabled in [true, false] {
             if stage == "requestPlugins" && enabled {
@@ -251,9 +251,9 @@ async fn managed_http_owning_resolution_clears_inactive_stages_and_keeps_templat
             ("requestPlugins", true, true, true),
             ("requestPlugins", true, false, true),
             ("requestPlugins", false, true, false),
-            ("upstreamResponsePlugins", true, true, false),
-            ("upstreamResponseFilterPlugins", true, true, false),
-            ("upstreamResponseBodyFilterPlugins", true, true, false),
+            ("asyncResponsePlugins", true, true, false),
+            ("responseHeaderPlugins", true, true, false),
+            ("responseBodyPlugins", true, true, false),
         ] {
             let secrets = HashMap::from([
                 (
@@ -504,7 +504,7 @@ async fn bound_condition_and_standalone_hmac_validate_before_dependencies_and_pr
 
 #[tokio::test]
 async fn disabled_acl_only_reports_reference_errors_in_its_request_stage() {
-    for (stage, expected) in [("requestPlugins", "False"), ("upstreamResponseFilterPlugins", "True")] {
+    for (stage, expected) in [("requestPlugins", "False"), ("responseHeaderPlugins", "True")] {
         let (ctx, _) = make_ctx_with_secrets(HashMap::new());
         let ep = serde_json::from_value(serde_json::json!({
             "metadata":{"name":"inactive","namespace":"apps"},
@@ -527,9 +527,9 @@ async fn bound_conditions_clear_disabled_and_wrong_stage_restriction_and_effecti
     use edgion_resources::resources::refs::condition_fields::PreparedConditionReferences;
     for (stage, enabled) in [
         ("requestPlugins", false),
-        ("upstreamResponseFilterPlugins", true),
-        ("upstreamResponseBodyFilterPlugins", true),
-        ("upstreamResponsePlugins", true),
+        ("responseHeaderPlugins", true),
+        ("responseBodyPlugins", true),
+        ("asyncResponsePlugins", true),
     ] {
         let (ctx, _) = make_ctx_with_secrets(HashMap::from([(
             "apps/credentials".into(),
@@ -651,9 +651,9 @@ async fn owning_tls_handler_clears_forged_material_on_inactive_and_wrong_stages(
     for variant in ["OpenidConnect", "LdapAuth", "ExtProc"] {
         for (stage, enabled) in [
             ("requestPlugins", false),
-            ("upstreamResponseFilterPlugins", true),
-            ("upstreamResponseBodyFilterPlugins", true),
-            ("upstreamResponsePlugins", true),
+            ("responseHeaderPlugins", true),
+            ("responseBodyPlugins", true),
+            ("asyncResponsePlugins", true),
         ] {
             let (ctx, runtime) = make_ctx_with_secrets(HashMap::from([(
                 "default/shared".into(),
@@ -6818,7 +6818,7 @@ fn readonly_descriptor_uses_exact_kind_and_skips_invalid_or_unsupported_selectio
     assert_eq!(calls, vec!["authorization", "configmap"]);
     for (stage, enabled, name, key) in [
         ("requestPlugins", false, "shared", "test.pb"),
-        ("upstreamResponsePlugins", true, "shared", "test.pb"),
+        ("asyncResponsePlugins", true, "shared", "test.pb"),
         ("requestPlugins", true, "bad/name", "test.pb"),
         ("requestPlugins", true, "shared", ""),
     ] {
@@ -7971,6 +7971,27 @@ async fn geo_pass_preserves_mixed_ip_dependencies_and_clears_inactive_proof() {
                 .all(|reference| reference.ref_denied.is_none()));
         })
         .unwrap();
+}
+
+#[test]
+fn wrong_response_stage_status_names_the_canonical_array_and_index() {
+    let (ctx, _) = make_ctx_with_secrets(HashMap::new());
+    let mut resource: EdgionPlugins = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"wrong-stage","namespace":"default","generation":1},
+        "spec":{"responseHeaderPlugins":[
+            {"type":"ResponseRewrite","config":{"statusCode":201}},
+            {"type":"BandwidthLimit","config":{"rate":"1mb"}}
+        ]}
+    }))
+    .unwrap();
+    let errors = EdgionPluginsHandler.preparse(&mut resource, &ctx);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].starts_with("responseHeaderPlugins[1] (BandwidthLimit):"));
+    EdgionPluginsHandler.update_status(&mut resource, &ctx, &errors);
+    let status = resource.status.as_ref().unwrap().as_local().unwrap();
+    let accepted = status.conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
+    assert_eq!(accepted.status, "False");
+    assert_eq!(accepted.message, errors[0]);
 }
 
 #[test]

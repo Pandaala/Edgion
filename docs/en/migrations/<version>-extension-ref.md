@@ -4,7 +4,7 @@
 
 ## Background
 
-The `EdgionPlugin::ExtensionRef` variant has been removed. `EdgionPlugins.spec.requestPlugins / upstreamResponseFilterPlugins / upstreamResponseBodyFilterPlugins / upstreamResponsePlugins` no longer accept `type: ExtensionRef`. The Gateway API standard `ExtensionRef` on `HTTPRoute` / `GRPCRoute` filter lists is preserved, and so is `ExtensionRef` on `HTTPBackendRef.filters`.
+The `EdgionPlugin::ExtensionRef` variant has been removed. `EdgionPlugins.spec.requestPlugins / responseHeaderPlugins / responseBodyPlugins / asyncResponsePlugins` no longer accept `type: ExtensionRef`. The Gateway API standard `ExtensionRef` on `HTTPRoute` / `GRPCRoute` filter lists is preserved, and so is `ExtensionRef` on `HTTPBackendRef.filters`.
 
 ## Example 1: nested usage → aggregate EdgionPlugins
 

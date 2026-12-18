@@ -5,7 +5,7 @@ metadata:
   name: response-rewrite-combined
   namespace: edgion-default
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: ResponseRewrite
       config:
         statusCode: 200

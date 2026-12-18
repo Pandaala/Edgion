@@ -216,9 +216,9 @@ fn changed_reference_key_order_variant_owner_and_activity_reject_snapshot() {
     }
     for (stage, enabled) in [
         ("requestPlugins", false),
-        ("upstreamResponsePlugins", true),
-        ("upstreamResponseFilterPlugins", true),
-        ("upstreamResponseBodyFilterPlugins", true),
+        ("asyncResponsePlugins", true),
+        ("responseHeaderPlugins", true),
+        ("responseBodyPlugins", true),
     ] {
         let owner = plugins("ForwardAuth", stage, enabled, request("${secretRef:ops/token:key}"));
         let prepared = PreparedPluginReferences::from_plugins(&owner);

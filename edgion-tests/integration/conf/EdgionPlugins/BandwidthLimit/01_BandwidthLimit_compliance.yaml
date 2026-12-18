@@ -15,7 +15,7 @@ spec:
         set:
           - name: X-Debug-Test
             value: worked
-  upstreamResponseBodyFilterPlugins:
+  responseBodyPlugins:
     - enable: true
       type: BandwidthLimit
       config:

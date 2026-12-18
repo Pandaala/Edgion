@@ -4,7 +4,7 @@ metadata:
   name: pp-response
   namespace: edgion-test
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
   - type: ResponseHeaderModifier
     config:
       set:

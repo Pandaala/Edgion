@@ -1783,7 +1783,7 @@ fn invalid_response_stage_plugin_seals_request_stage_fail_closed() {
     assert!(
         errors
             .iter()
-            .any(|e| e.contains("upstreamResponseBodyFilterPlugins[0]") && e.contains("BandwidthLimit")),
+            .any(|e| e.contains("responseBodyPlugins[0]") && e.contains("BandwidthLimit")),
         "expected BandwidthLimit validation error, got: {:?}",
         errors
     );
@@ -1939,7 +1939,7 @@ fn dsl_in_sync_response_filter_stage_fails_closed() {
     );
     assert_eq!(
         errors,
-        vec!["upstreamResponseFilterPlugins[0] (Dsl): plugin is not valid for upstream response filter stage"]
+        vec!["responseHeaderPlugins[0] (Dsl): plugin is not valid for upstream response filter stage"]
     );
     assert_eq!(runtime.upstream_response_plugins_count(), 0);
     assert_eq!(runtime.upstream_response_async_plugins_count(), 0);
@@ -2110,11 +2110,7 @@ fn inline_descriptor_factory_and_unsupported_stage_compiler_errors_remain_unchan
     invalid.descriptor = GrpcDescriptorSource::Inline {
         base64: "not base64".into(),
     };
-    for stage in [
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
-    ] {
+    for stage in ["responseHeaderPlugins", "responseBodyPlugins", "asyncResponsePlugins"] {
         let mut wire = serde_json::json!({"metadata":{"name":"inline-owner","namespace":"apps"},"spec":{}});
         wire["spec"][stage] = serde_json::json!([{"type":"GrpcJsonTranscoder","config":invalid}]);
         let owner: edgion_resources::EdgionPlugins = serde_json::from_value(wire).unwrap();
@@ -2382,7 +2378,7 @@ fn graphql_strict_backend_admission_checks_selected_direct_and_pinned_effective_
 
 #[test]
 fn actual_dsl_link_sys_source_gate_precedes_shared_entry_cache_in_both_stages() {
-    for stage in ["requestPlugins", "upstreamResponsePlugins"] {
+    for stage in ["requestPlugins", "asyncResponsePlugins"] {
         let mut owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
             "metadata":{"name":"cache-owner","namespace":"apps"},"spec":{stage:[{"type":"Dsl","config":{
                 "name":"program","source":"return next()","linkSysRefs":[{"namespace":"apps","name":"cache"}]
@@ -2409,7 +2405,7 @@ fn actual_dsl_link_sys_source_gate_precedes_shared_entry_cache_in_both_stages() 
         assert_eq!(first.request_plugins_count(), usize::from(stage == "requestPlugins"));
         assert_eq!(
             first.upstream_response_async_plugins_count(),
-            usize::from(stage == "upstreamResponsePlugins")
+            usize::from(stage == "asyncResponsePlugins")
         );
         owner.metadata.name = None;
         let mut next = PluginRuntime::new();
@@ -3442,11 +3438,7 @@ async fn ext_proc_actual_tls_preflight_precedes_cache_and_fresh_generations_reco
             assert_eq!(bundles, vec![expected]);
         }
     }
-    for stage in [
-        "upstreamResponsePlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-    ] {
+    for stage in ["asyncResponsePlugins", "responseHeaderPlugins", "responseBodyPlugins"] {
         let mut misplaced = base.clone();
         let entries = misplaced["spec"]["requestPlugins"].take();
         misplaced["spec"][stage] = entries;
@@ -3561,12 +3553,8 @@ fn waf_hooks_are_not_an_independent_complete_consumer() {
 
 #[test]
 fn conditional_consumers_keep_capability_through_entry_cache() {
-    for stage in [
-        "requestPlugins",
-        "upstreamResponsePlugins",
-        "upstreamResponseBodyFilterPlugins",
-    ] {
-        let plugin = if stage == "upstreamResponseBodyFilterPlugins" {
+    for stage in ["requestPlugins", "asyncResponsePlugins", "responseBodyPlugins"] {
+        let plugin = if stage == "responseBodyPlugins" {
             serde_json::json!({"type":"BandwidthLimit","config":{"rate":"1mb"}})
         } else {
             serde_json::json!({"type":"Dsl","config":{"name":"reader","source":"return next()"}})
@@ -3606,8 +3594,8 @@ fn required_ip_preflight_covers_short_circuit_outer_skip_and_every_stage_on_reta
                 {"type":"RequestRestriction","config":{"mode":"Allow","conditions":{"allOf":[ip("optional")]}}},
                 {"type":"RequestBodyBuffer","config":{},"body":{"conditions":{"run":{"allOf":[ip("body")]}}}}
             ],
-            "upstreamResponseFilterPlugins":[{"type":"ResponseHeaderModifier","config":{"set":[]},"conditions":{"run":{"allOf":[ip("sync")]}}}],
-            "upstreamResponseBodyFilterPlugins":[{"type":"BandwidthLimit","config":{"rate":"1mb"},"conditions":{"run":{"allOf":[ip("chunk")]}}}]
+            "responseHeaderPlugins":[{"type":"ResponseHeaderModifier","config":{"set":[]},"conditions":{"run":{"allOf":[ip("sync")]}}}],
+            "responseBodyPlugins":[{"type":"BandwidthLimit","config":{"rate":"1mb"},"conditions":{"run":{"allOf":[ip("chunk")]}}}]
         }
     })).unwrap();
     let compiled = crate::plugins::http::compile_plugins(&owner);
@@ -3707,7 +3695,7 @@ async fn cold_reject_and_policy_block_precede_live_ip_dependency_attribution() {
 #[tokio::test]
 async fn preflight_gate_checks_response_only_ip_dependency_before_cors_shortcut_and_recovers() {
     let owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
-        "metadata":{"name":"only-response","namespace":"preflight-ip-gate"},"spec":{"upstreamResponseFilterPlugins":[{
+        "metadata":{"name":"only-response","namespace":"preflight-ip-gate"},"spec":{"responseHeaderPlugins":[{
             "type":"ResponseHeaderModifier","config":{"set":[]},"conditions":{"run":{"allOf":[{"type":"remoteIpMatch","ipRefs":[{"name":"net"}]}]}}
         }]}
     })).unwrap();
@@ -3968,7 +3956,7 @@ async fn wasm_hook_modes_and_dsl_append_response_headers_in_stage_order() {
             let resource: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
                 "metadata":{"name":"wasm-order","namespace":"apps"},"spec":{
                     "requestPlugins":[wasm(true),wasm(false)],
-                    "upstreamResponsePlugins":[{"type":"Dsl","config":{"name":"last",
+                    "asyncResponsePlugins":[{"type":"Dsl","config":{"name":"last",
                         "source":"resp.append_header(\"x-order\", \"D\")"}}]
                 }
             }))

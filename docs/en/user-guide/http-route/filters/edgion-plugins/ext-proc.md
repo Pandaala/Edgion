@@ -85,7 +85,7 @@ spec:
 
 > One `requestPlugins` entry owns the complete request-scoped transaction. Its
 > internal response companion uses the same logical Process stream; do not add a
-> second ExtProc entry under `upstreamResponsePlugins`.
+> second ExtProc entry under `asyncResponsePlugins`.
 
 ## Configuration parameters
 

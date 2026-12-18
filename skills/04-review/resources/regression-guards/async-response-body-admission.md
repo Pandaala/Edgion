@@ -9,7 +9,7 @@ knowledge_type: regression-guards
 ## Conclusion and scope
 
 The EdgionPlugins CRD rejects a present body object on an enabled
-`spec.upstreamResponsePlugins[]` entry, including when `enable` defaults to true.
+`spec.asyncResponsePlugins[]` entry, including when `enable` defaults to true.
 A disabled entry can retain a structurally valid block. Remove it before enabling.
 Keep the property declared under the
 [schema contract](../../../01-architecture/05-resources/00-schema-transport-contract.md)

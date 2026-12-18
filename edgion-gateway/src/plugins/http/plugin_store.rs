@@ -475,15 +475,9 @@ fn compile_plugin_conditions(ep: &mut EdgionPlugins, errors: &mut Vec<String>, r
         };
     }
     compile_entries!(ep.spec.request_plugins, "requestPlugins");
-    compile_entries!(
-        ep.spec.upstream_response_filter_plugins,
-        "upstreamResponseFilterPlugins"
-    );
-    compile_entries!(
-        ep.spec.upstream_response_body_filter_plugins,
-        "upstreamResponseBodyFilterPlugins"
-    );
-    compile_entries!(ep.spec.upstream_response_plugins, "upstreamResponsePlugins");
+    compile_entries!(ep.spec.upstream_response_filter_plugins, "responseHeaderPlugins");
+    compile_entries!(ep.spec.upstream_response_body_filter_plugins, "responseBodyPlugins");
+    compile_entries!(ep.spec.upstream_response_plugins, "asyncResponsePlugins");
 
     // The secondary body gate (`entry.body.conditions`) is a full PluginConditions
     // too — compile its regexes here (only the two async stages carry `body`), or
@@ -528,7 +522,7 @@ fn compile_plugin_conditions(ep: &mut EdgionPlugins, errors: &mut Vec<String>, r
         };
     }
     compile_body_entries!(ep.spec.request_plugins, "requestPlugins");
-    compile_body_entries!(ep.spec.upstream_response_plugins, "upstreamResponsePlugins");
+    compile_body_entries!(ep.spec.upstream_response_plugins, "asyncResponsePlugins");
 
     // Dye-rule conditions are entry-level (D-27). Compile/validate them here so
     // `compile_plugins` and `validate_plugins` share the same error set.
@@ -569,15 +563,9 @@ fn compile_plugin_conditions(ep: &mut EdgionPlugins, errors: &mut Vec<String>, r
         };
     }
     compile_dye_entries!(ep.spec.request_plugins, "requestPlugins");
-    compile_dye_entries!(
-        ep.spec.upstream_response_filter_plugins,
-        "upstreamResponseFilterPlugins"
-    );
-    compile_dye_entries!(
-        ep.spec.upstream_response_body_filter_plugins,
-        "upstreamResponseBodyFilterPlugins"
-    );
-    compile_dye_entries!(ep.spec.upstream_response_plugins, "upstreamResponsePlugins");
+    compile_dye_entries!(ep.spec.upstream_response_filter_plugins, "responseHeaderPlugins");
+    compile_dye_entries!(ep.spec.upstream_response_body_filter_plugins, "responseBodyPlugins");
+    compile_dye_entries!(ep.spec.upstream_response_plugins, "asyncResponsePlugins");
 }
 
 /// Source inventory and conf-sync adapter. Executable views belong exclusively
@@ -605,8 +593,8 @@ impl PluginStore {
     ///
     /// Discriminator: `EdgionPlugin::type_name()` (enum variant name, e.g. "JwtAuth", "BasicAuth").
     /// Each EdgionPlugins resource may declare plugins across four stages:
-    /// requestPlugins, upstreamResponseFilterPlugins, upstreamResponseBodyFilterPlugins,
-    /// upstreamResponsePlugins. All stages are counted.
+    /// requestPlugins, responseHeaderPlugins, responseBodyPlugins,
+    /// asyncResponsePlugins. All stages are counted.
     pub fn count_by_kind(&self) -> BTreeMap<String, usize> {
         let mut out = BTreeMap::new();
         let snapshot = self.publisher().snapshot();

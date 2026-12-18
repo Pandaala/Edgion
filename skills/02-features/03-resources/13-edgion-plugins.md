@@ -116,7 +116,7 @@ runtime before its body reads, not at cross-resource publication. See
 | `RequestMirror` | Request mirroring (Gateway API standard) |
 | `ProxyRewrite` | Proxy rewrite (advanced path/header rewriting and JSON request-body transforms) |
 
-| `ResponseRewrite` | Response rewrite (status code/headers/body) |
+| `ResponseRewrite` | Response status code and header rewrite |
 | `RealIp` | Real IP extraction |
 | `RestToGraphql` | Static GraphQL request adaptation with shared KeyGet variables |
 | `CtxSet` | Set context variables |
@@ -160,14 +160,14 @@ See [ordered selection](../../01-architecture/02-gateway/upstream-selection-arbi
 
 ## Plugin Execution Stages
 
-Ordinary HTTP plugins execute across Pingora's 4 stages:
+Edgion exposes four ordered HTTP plugin arrays.
 
 | Stage | Trigger Time | Typical Plugins |
 |-------|--------------|-----------------|
 | `spec.requestPlugins` (`RequestFilter`) | After the request is received and before backend selection | Auth, RateLimitLocal, CORS, routing plugins, `RequestBodyBuffer`, `ExtProc`, `Guardrail`, `Wasm` |
-| `spec.upstreamResponseFilterPlugins` (`UpstreamResponseFilter`) | After upstream response headers are received, synchronous | ResponseHeaderModifier |
-| `spec.upstreamResponseBodyFilterPlugins` (`UpstreamResponseBodyFilter`) | For each upstream response body chunk | ResponseRewrite |
-| `spec.upstreamResponsePlugins` (`UpstreamResponse`) | After upstream response headers arrive, asynchronous; runs after every synchronous response-header entry | DSL (the only directly configurable plugin); ExtProc and Guardrail install internal companions from their request entries, and the `spec.waf` response phase also runs here |
+| `spec.responseHeaderPlugins` (`UpstreamResponseFilter`) | After upstream response headers are received, synchronous | ResponseHeaderModifier, ResponseRewrite, DebugAccessLogToHeader |
+| `spec.responseBodyPlugins` (`UpstreamResponseBodyFilter`) | For each upstream response body chunk | BandwidthLimit |
+| `spec.asyncResponsePlugins` (`UpstreamResponse`) | After upstream response headers arrive, asynchronous; runs after every synchronous response-header entry | DSL (the only directly configurable plugin); ExtProc and Guardrail install internal companions from their request entries, and the `spec.waf` response phase also runs here |
 
 Only request entries support a `body` gate. The async response entry declares
 `body` to prevent pruning. Kubernetes CEL rejects its presence unless
@@ -176,7 +176,7 @@ diagnostic without installing a response body gate.
 
 Each entry uses the flattened wire shape `enable + type + config`. A plugin may
 only be placed in stages admitted by the exhaustive Rust
-`validate::applicable_stages` table; the same resource may contain entries in
+`validate::applicable_stages_by_name` table; the same resource may contain entries in
 multiple stage arrays. There is no generic `spec.plugins` field.
 
 `spec.waf` is the sole exception to stage-array placement: it is one logical

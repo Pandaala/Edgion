@@ -170,7 +170,7 @@ class Topology:
             {"name": "X-Wire-Generation", "value": generation}]}}]
         if present:
             entries.append({"type": "DebugAccessLogToHeader", "enable": enabled, "config": {}})
-        return resource("EdgionPlugins", "debug", {"upstreamResponseFilterPlugins": entries})
+        return resource("EdgionPlugins", "debug", {"responseHeaderPlugins": entries})
 
     def prepare(self):
         self.work.mkdir()
@@ -223,12 +223,24 @@ class Topology:
                      "addressType": "IPv4", "ports": [{"name": "http", "protocol": "TCP",
                                                          "port": self.ports["backend"]}],
                      "endpoints": [{"addresses": ["127.0.0.1"], "conditions": {"ready": True}}]}
+        rule = 'SecRule REQUEST_HEADERS:X-Wire-Waf "@streq observe" "id:8701,phase:1,deny,status:403"'
+        bundle = resource("EdgionConfigData", "wire-rules", {
+            "data": {"type": "WafRuleBundle", "config": {
+                "version": "1", "profile": "baseline", "provenance": "edgion-tests/debug-wire",
+                "roots": ["main.conf"], "rules": [{"name": "main.conf", "content": rule}],
+            }},
+        })
+        policy = resource("EdgionConfigData", "wire-policy", {
+            "data": {"type": "WafPolicy", "config": {
+                "profiles": {"baseline": {"bundleRefs": [{"name": "wire-rules"}]}},
+                "defaultProfile": "baseline",
+            }},
+        })
         boundary = resource("EdgionPlugins", "boundary", {
-            "waf": {"mode": "detectionOnly", "rules":
-                    'SecRule REQUEST_HEADERS:X-Wire-Waf "@streq observe" "id:8701,phase:1,deny,status:403"'},
+            "waf": {"mode": "detectionOnly", "policyRef": {"name": "wire-policy"}},
             "accessLogExtern": [{"key": "wire_boundary", "from": "routeLabel", "name": "wire-snapshot"}],
         })
-        for obj in [*seeds, endpoints, boundary, self.route(False)]:
+        for obj in [*seeds, endpoints, bundle, policy, boundary, self.route(False)]:
             meta = obj["metadata"]
             filename = f"{obj['kind']}_{meta.get('namespace', '')}_{meta['name']}.yaml"
             write_json(self.work / "conf" / filename, obj)

@@ -4,7 +4,7 @@
 
 ## 背景
 
-`EdgionPlugin::ExtensionRef` 变体已移除，`EdgionPlugins.spec.requestPlugins / upstreamResponseFilterPlugins / upstreamResponseBodyFilterPlugins / upstreamResponsePlugins` 这四个 stage list 里不再支持 `type: ExtensionRef`。HTTPRoute / GRPCRoute 的 filter list 上的 `ExtensionRef`（Gateway API 标准）保留，HTTPBackendRef.filters 的 `ExtensionRef` 也保留。
+`EdgionPlugin::ExtensionRef` 变体已移除，`EdgionPlugins.spec.requestPlugins / responseHeaderPlugins / responseBodyPlugins / asyncResponsePlugins` 这四个 stage list 里不再支持 `type: ExtensionRef`。HTTPRoute / GRPCRoute 的 filter list 上的 `ExtensionRef`（Gateway API 标准）保留，HTTPBackendRef.filters 的 `ExtensionRef` 也保留。
 
 ## 例 1：原嵌套用法 → 拆成 aggregate EdgionPlugins
 

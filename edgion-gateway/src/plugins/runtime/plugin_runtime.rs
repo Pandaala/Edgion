@@ -1956,10 +1956,7 @@ impl PluginRuntime {
                     // turns a non-empty `invalid_plugins` into a fail-closed 500.
                     if let Some(error) = Self::response_plugin_validation_error(&entry.plugin) {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
-                        errors.push(format!(
-                            "upstreamResponseFilterPlugins[{}] ({}): {}",
-                            index, plugin_name, error
-                        ));
+                        errors.push(format!("responseHeaderPlugins[{}] ({}): {}", index, plugin_name, error));
                         entry_runtime.invalid_plugins.record(&entry.plugin);
                         break 'build_entry;
                     }
@@ -1971,10 +1968,7 @@ impl PluginRuntime {
                         None => entry.alias.clone(),
                         Some(err) => {
                             let plugin_name = Self::get_plugin_name(&entry.plugin);
-                            errors.push(format!(
-                                "upstreamResponseFilterPlugins[{}] ({}): {}",
-                                index, plugin_name, err
-                            ));
+                            errors.push(format!("responseHeaderPlugins[{}] ({}): {}", index, plugin_name, err));
                             None
                         }
                     };
@@ -1988,10 +1982,7 @@ impl PluginRuntime {
                         entry_alias.as_deref(),
                     ) {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
-                        errors.push(format!(
-                            "upstreamResponseFilterPlugins[{}] ({}): {}",
-                            index, plugin_name, err
-                        ));
+                        errors.push(format!("responseHeaderPlugins[{}] ({}): {}", index, plugin_name, err));
                         // Drop it exactly like an invalid alias, so the entry falls back
                         // to the `#index` form of its scope. Reporting alone would not be
                         // enough: lenient admission keeps an `Accepted=False` resource
@@ -2007,17 +1998,14 @@ impl PluginRuntime {
                     let dye_validation_err = entry.validate_dye();
                     if let Some(err) = &dye_validation_err {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
-                        errors.push(format!(
-                            "upstreamResponseFilterPlugins[{}] ({}): {}",
-                            index, plugin_name, err
-                        ));
+                        errors.push(format!("responseHeaderPlugins[{}] ({}): {}", index, plugin_name, err));
                     }
                     let dye_plan = if dye_validation_err.is_none() {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
                         Self::compile_entry_dye_plan(
                             entry.dye.as_ref(),
                             &entry.plugin,
-                            &format!("upstreamResponseFilterPlugins[{}] ({})", index, plugin_name),
+                            &format!("responseHeaderPlugins[{}] ({})", index, plugin_name),
                             &mut errors,
                             &mut entry_runtime.invalid_plugins,
                             ip,
@@ -2046,7 +2034,7 @@ impl PluginRuntime {
                             // Record it so `seal_fail_closed` fires.
                             let plugin_name = Self::get_plugin_name(&entry.plugin);
                             errors.push(format!(
-                                "upstreamResponseFilterPlugins[{}] ({}): plugin construction failed",
+                                "responseHeaderPlugins[{}] ({}): plugin construction failed",
                                 index, plugin_name
                             ));
                             entry_runtime.invalid_plugins.record(&entry.plugin);
@@ -2057,7 +2045,7 @@ impl PluginRuntime {
                             // silently no-op'ing.
                             let plugin_name = Self::get_plugin_name(&entry.plugin);
                             errors.push(format!(
-                            "upstreamResponseFilterPlugins[{}] ({}): plugin is not valid for upstream response filter stage",
+                            "responseHeaderPlugins[{}] ({}): plugin is not valid for upstream response filter stage",
                             index, plugin_name
                         ));
                             entry_runtime.invalid_plugins.record(&entry.plugin);
@@ -2118,7 +2106,7 @@ impl PluginRuntime {
                         _ => {
                             self.invalid_plugins.record_non_retainable("Dsl");
                             errors.push(format!(
-                                "upstreamResponsePlugins[{index}] (Dsl): invalid owning LinkSys reference"
+                                "asyncResponsePlugins[{index}] (Dsl): invalid owning LinkSys reference"
                             ));
                             continue;
                         }
@@ -2144,10 +2132,7 @@ impl PluginRuntime {
                     // turns a non-empty `invalid_plugins` into a fail-closed 500.
                     if let Some(error) = Self::response_plugin_validation_error(&entry.plugin) {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
-                        errors.push(format!(
-                            "upstreamResponsePlugins[{}] ({}): {}",
-                            index, plugin_name, error
-                        ));
+                        errors.push(format!("asyncResponsePlugins[{}] ({}): {}", index, plugin_name, error));
                         entry_runtime.invalid_plugins.record(&entry.plugin);
                         break 'build_entry;
                     }
@@ -2162,13 +2147,13 @@ impl PluginRuntime {
                     {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
                         errors.push(format!(
-                            "upstreamResponsePlugins[{}] ({}): body: plugin does not consume a body",
+                            "asyncResponsePlugins[{}] ({}): body: plugin does not consume a body",
                             index, plugin_name
                         ));
                     } else if let Some(err) = entry.body.as_ref().and_then(|b| b.validation_error()) {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
                         errors.push(format!(
-                            "upstreamResponsePlugins[{}] ({}): body: {}",
+                            "asyncResponsePlugins[{}] ({}): body: {}",
                             index, plugin_name, err
                         ));
                     }
@@ -2177,7 +2162,7 @@ impl PluginRuntime {
                         None => entry.alias.clone(),
                         Some(err) => {
                             let plugin_name = Self::get_plugin_name(&entry.plugin);
-                            errors.push(format!("upstreamResponsePlugins[{}] ({}): {}", index, plugin_name, err));
+                            errors.push(format!("asyncResponsePlugins[{}] ({}): {}", index, plugin_name, err));
                             None
                         }
                     };
@@ -2191,7 +2176,7 @@ impl PluginRuntime {
                         entry_alias.as_deref(),
                     ) {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
-                        errors.push(format!("upstreamResponsePlugins[{}] ({}): {}", index, plugin_name, err));
+                        errors.push(format!("asyncResponsePlugins[{}] ({}): {}", index, plugin_name, err));
                         // Drop it exactly like an invalid alias, so the entry falls back
                         // to the `#index` form of its scope. Reporting alone would not be
                         // enough: lenient admission keeps an `Accepted=False` resource
@@ -2207,14 +2192,14 @@ impl PluginRuntime {
                     let dye_validation_err = entry.validate_dye();
                     if let Some(err) = &dye_validation_err {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
-                        errors.push(format!("upstreamResponsePlugins[{}] ({}): {}", index, plugin_name, err));
+                        errors.push(format!("asyncResponsePlugins[{}] ({}): {}", index, plugin_name, err));
                     }
                     let dye_plan = if dye_validation_err.is_none() {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
                         Self::compile_entry_dye_plan(
                             entry.dye.as_ref(),
                             &entry.plugin,
-                            &format!("upstreamResponsePlugins[{}] ({})", index, plugin_name),
+                            &format!("asyncResponsePlugins[{}] ({})", index, plugin_name),
                             &mut errors,
                             &mut entry_runtime.invalid_plugins,
                             ip,
@@ -2269,7 +2254,7 @@ impl PluginRuntime {
                             // Record it so `seal_fail_closed` fires.
                             let plugin_name = Self::get_plugin_name(&entry.plugin);
                             errors.push(format!(
-                                "upstreamResponsePlugins[{}] ({}): plugin construction failed",
+                                "asyncResponsePlugins[{}] ({}): plugin construction failed",
                                 index, plugin_name
                             ));
                             entry_runtime.invalid_plugins.record(&entry.plugin);
@@ -2280,7 +2265,7 @@ impl PluginRuntime {
                             // silently no-op'ing.
                             let plugin_name = Self::get_plugin_name(&entry.plugin);
                             errors.push(format!(
-                                "upstreamResponsePlugins[{}] ({}): plugin is not valid for upstream response stage",
+                                "asyncResponsePlugins[{}] ({}): plugin is not valid for upstream response stage",
                                 index, plugin_name
                             ));
                             entry_runtime.invalid_plugins.record(&entry.plugin);
@@ -2344,10 +2329,7 @@ impl PluginRuntime {
                     // turns a non-empty `invalid_plugins` into a fail-closed 500.
                     if let Some(error) = Self::response_plugin_validation_error(&entry.plugin) {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
-                        errors.push(format!(
-                            "upstreamResponseBodyFilterPlugins[{}] ({}): {}",
-                            index, plugin_name, error
-                        ));
+                        errors.push(format!("responseBodyPlugins[{}] ({}): {}", index, plugin_name, error));
                         entry_runtime.invalid_plugins.record(&entry.plugin);
                         break 'build_entry;
                     }
@@ -2359,10 +2341,7 @@ impl PluginRuntime {
                         None => entry.alias.clone(),
                         Some(err) => {
                             let plugin_name = Self::get_plugin_name(&entry.plugin);
-                            errors.push(format!(
-                                "upstreamResponseBodyFilterPlugins[{}] ({}): {}",
-                                index, plugin_name, err
-                            ));
+                            errors.push(format!("responseBodyPlugins[{}] ({}): {}", index, plugin_name, err));
                             None
                         }
                     };
@@ -2376,10 +2355,7 @@ impl PluginRuntime {
                         entry_alias.as_deref(),
                     ) {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
-                        errors.push(format!(
-                            "upstreamResponseBodyFilterPlugins[{}] ({}): {}",
-                            index, plugin_name, err
-                        ));
+                        errors.push(format!("responseBodyPlugins[{}] ({}): {}", index, plugin_name, err));
                         // Drop it exactly like an invalid alias, so the entry falls back
                         // to the `#index` form of its scope. Reporting alone would not be
                         // enough: lenient admission keeps an `Accepted=False` resource
@@ -2395,17 +2371,14 @@ impl PluginRuntime {
                     let dye_validation_err = entry.validate_dye();
                     if let Some(err) = &dye_validation_err {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
-                        errors.push(format!(
-                            "upstreamResponseBodyFilterPlugins[{}] ({}): {}",
-                            index, plugin_name, err
-                        ));
+                        errors.push(format!("responseBodyPlugins[{}] ({}): {}", index, plugin_name, err));
                     }
                     let dye_plan = if dye_validation_err.is_none() {
                         let plugin_name = Self::get_plugin_name(&entry.plugin);
                         Self::compile_entry_dye_plan(
                             entry.dye.as_ref(),
                             &entry.plugin,
-                            &format!("upstreamResponseBodyFilterPlugins[{}] ({})", index, plugin_name),
+                            &format!("responseBodyPlugins[{}] ({})", index, plugin_name),
                             &mut errors,
                             &mut entry_runtime.invalid_plugins,
                             ip,
@@ -2435,7 +2408,7 @@ impl PluginRuntime {
                             // Record it so `seal_fail_closed` fires.
                             let plugin_name = Self::get_plugin_name(&entry.plugin);
                             errors.push(format!(
-                                "upstreamResponseBodyFilterPlugins[{}] ({}): plugin construction failed",
+                                "responseBodyPlugins[{}] ({}): plugin construction failed",
                                 index, plugin_name
                             ));
                             entry_runtime.invalid_plugins.record(&entry.plugin);
@@ -2446,7 +2419,7 @@ impl PluginRuntime {
                             // silently no-op'ing.
                             let plugin_name = Self::get_plugin_name(&entry.plugin);
                             errors.push(format!(
-                            "upstreamResponseBodyFilterPlugins[{}] ({}): plugin is not valid for upstream response body filter stage",
+                            "responseBodyPlugins[{}] ({}): plugin is not valid for upstream response body filter stage",
                             index, plugin_name
                         ));
                             entry_runtime.invalid_plugins.record(&entry.plugin);

@@ -5,7 +5,7 @@
 //
 // Configs defined in edgion-tests/integration/conf/EdgionPlugins/GlobalPluginsSnapshot/:
 //   01 EdgionPlugins gp-resp-header-modifier:
-//        upstreamResponseFilterPlugins -> ResponseHeaderModifier add X-Global-Plugin: yes
+//        responseHeaderPlugins -> ResponseHeaderModifier add X-Global-Plugin: yes
 //   02 EdgionGatewayConfig example-gateway override:
 //        globalPluginsRef = [gp-resp-header-modifier]
 //   03 HTTPRoute /headers -> test-http:30001 (no route-level filters)
@@ -55,7 +55,7 @@ fn assert_header_eq(resp: &reqwest::Response, name: &str, expected: &str) -> Res
 }
 
 impl GlobalPluginsSnapshotTestSuite {
-    // Verify that global upstreamResponseFilterPlugins runs and the response header is set.
+    // Verify that global responseHeaderPlugins runs and the response header is set.
     fn test_global_response_header_injected() -> TestCase {
         TestCase::new(
             "global_plugins_snapshot_response_header_injected",

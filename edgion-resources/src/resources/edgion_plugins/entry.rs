@@ -377,7 +377,7 @@ impl UpstreamResponseBodyFilterEntry {
     }
 }
 
-/// Async response-header entry in `upstreamResponsePlugins`. DSL scripts run
+/// Async response-header entry in `asyncResponsePlugins`. DSL scripts run
 /// here after all synchronous response-header filters and before headers are sent downstream.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

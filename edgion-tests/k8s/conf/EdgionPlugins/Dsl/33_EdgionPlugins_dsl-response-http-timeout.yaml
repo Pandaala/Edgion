@@ -4,7 +4,7 @@ metadata:
   name: dsl-response-http-timeout
   namespace: edgion-default
 spec:
-  upstreamResponsePlugins:
+  asyncResponsePlugins:
     # A successful slow call proves that the same destination is reachable and
     # the async response stage can drive the call through suspension.
     - enable: true

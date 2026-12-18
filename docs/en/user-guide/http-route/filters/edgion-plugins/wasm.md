@@ -101,7 +101,7 @@ capabilities explicitly.
 | `proxy_on_tick` | — (background) | Periodically, once the guest set a tick period (see [Timers](#shared-data-and-timers)) |
 | `proxy_on_done` / `proxy_on_delete` | — (per-context cleanup) | After each per-request context finishes |
 
-Wasm is not configured directly at `upstreamResponsePlugins`. A request entry
+Wasm is not configured directly at `asyncResponsePlugins`. A request entry
 can explicitly attach response companions using `response` below; they share
 its request execution and run at the final upstream-response stage.
 If a module needs the complete request body, place it in `requestPlugins`.
@@ -685,7 +685,7 @@ Confirm that the `Wasm` entry is under `requestPlugins` and the compiled guest a
 
 ### Q: My guest module isn't taking effect on the response phase?
 
-Place Wasm under `requestPlugins`. To migrate a response-only entry from `upstreamResponseFilterPlugins` or `upstreamResponseBodyFilterPlugins`, set `requestHooks: false` and enable `response.headers` or `response.body` respectively. Keep separate entries when they require independent state. Conditions now run once when the request reaches the entry. Check conditions that depend on later header or context changes, and check the order of response header rewrites: the companion runs at the final async upstream-header stage. A response-only entry reports an inapplicable request `body:` policy. Secret references in its unused `body.conditions` are skipped. Entry-level `conditions` still require their referenced credentials.
+Neither `responseHeaderPlugins` nor `responseBodyPlugins` accepts Wasm. Move any legacy response-only entry to `requestPlugins`, set `requestHooks: false` and enable `response.headers` for headers or `response.body` for chunks. Keep separate entries when they require independent state. Conditions now run once when the request reaches the entry. Check conditions that depend on later header or context changes, and check the order of response header rewrites: the companion runs at the final async upstream-header stage. A response-only entry reports an inapplicable request `body:` policy. Secret references in its unused `body.conditions` are skipped. Entry-level `conditions` still require their referenced credentials.
 
 ### Q: The controller rejected my EdgionPlugins resource?
 

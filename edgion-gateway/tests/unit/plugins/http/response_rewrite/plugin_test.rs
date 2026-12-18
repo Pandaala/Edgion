@@ -358,9 +358,9 @@ async fn compile_plugins_matches_schema_validation_and_seals_invalid_config() {
 
     assert_eq!(compiled.preparse_errors, schema_errors);
     assert_eq!(
-            compiled.preparse_errors,
-            vec!["upstreamResponseFilterPlugins[0] (ResponseRewrite): response header mutation targets a protected protocol field"]
-        );
+        compiled.preparse_errors,
+        vec!["responseHeaderPlugins[0] (ResponseRewrite): response header mutation targets a protected protocol field"]
+    );
     assert!(!compiled.is_activatable);
     assert!(!compiled.retain_previous_on_invalid_update);
     assert_eq!(compiled.plugin_runtime.upstream_response_plugins_count(), 0);

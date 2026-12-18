@@ -2,6 +2,7 @@
 
 - [Filters Overview](./overview.md)
 - [Plugin Composition and Execution Order 🔌](./plugin-composition.md)
+- [Migrate response plugin keys](../../../migrations/response-plugin-keys.md)
 - Gateway API Standard Filters
   - [RequestHeaderModifier](./gateway-api/request-header-modifier.md)
   - [ResponseHeaderModifier](./gateway-api/response-header-modifier.md)

@@ -19,7 +19,7 @@ spec:
           namespace: edgion-default
         name: "X-CSRF-Token"
         expires: 7200
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - enable: true
       type: ResponseHeaderModifier
       config:

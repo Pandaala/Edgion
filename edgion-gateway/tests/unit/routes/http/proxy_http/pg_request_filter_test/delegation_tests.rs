@@ -160,7 +160,7 @@ fn order_plugins(ns: &str, value: &str) -> Arc<crate::plugins::runtime::PluginRu
         json!({
             "requestPlugins": [{"type": "RequestHeaderModifier",
                 "config": {"add": [{"name": "x-order", "value": value}]}}],
-            "upstreamResponseFilterPlugins": [{"type": "ResponseHeaderModifier",
+            "responseHeaderPlugins": [{"type": "ResponseHeaderModifier",
                 "config": {"add": [{"name": "x-resp-order", "value": value}]}}],
         }),
     )

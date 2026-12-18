@@ -42,12 +42,41 @@ fn nested_ext_ref_in_body_filter_detected() {
         "default",
         "a",
         json!({
-            "upstreamResponseBodyFilterPlugins": [
+            "responseBodyPlugins": [
                 { "type": "ExtensionRef", "config": { "name": "B" } }
             ]
         }),
     );
     assert_eq!(first_nested_ext_ref_stage(&v), Some("upstreamResponseBodyFilter"));
+}
+
+#[test]
+fn response_fields_preserve_stage_identifiers_and_scan_order() {
+    let mut spec = json!({});
+    for (current, old, stage) in [
+        ("asyncResponsePlugins", "upstreamResponsePlugins", "upstreamResponse"),
+        (
+            "responseBodyPlugins",
+            "upstreamResponseBodyFilterPlugins",
+            "upstreamResponseBodyFilter",
+        ),
+        (
+            "responseHeaderPlugins",
+            "upstreamResponseFilterPlugins",
+            "upstreamResponseFilter",
+        ),
+    ] {
+        let entries = json!([{"type":"ExtensionRef","config":{"name":"nested"}}]);
+        assert_eq!(
+            first_nested_ext_ref_stage(&ep("default", "old", json!({(old): entries}))),
+            None
+        );
+        spec[current] = entries;
+        assert_eq!(
+            first_nested_ext_ref_stage(&ep("default", "current", spec.clone())),
+            Some(stage)
+        );
+    }
 }
 
 #[test]
@@ -59,7 +88,7 @@ fn first_stage_wins_when_multiple_present() {
             "requestPlugins": [
                 { "type": "ExtensionRef", "config": { "name": "B" } }
             ],
-            "upstreamResponsePlugins": [
+            "asyncResponsePlugins": [
                 { "type": "ExtensionRef", "config": { "name": "C" } }
             ]
         }),

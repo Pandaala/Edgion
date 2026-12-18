@@ -4,11 +4,12 @@
 
 ## 插件来源
 
-单次请求可从三个来源获取插件：
+单次请求可从四个来源获取插件：
 
 | 来源 | 声明方式 | 作用域 |
 |------|----------|--------|
 | **全局插件** | `EdgionGatewayConfig.spec.globalPluginsRef`（`EdgionPlugins` 引用列表） | 网关处理的所有请求 |
+| **Gateway 插件** | Gateway 上的 `edgion.io/edgion-plugins` 注解 | 该 Gateway 处理的请求 |
 | **路由规则插件** | HTTPRoute 的 `rules[].filters`——标准 Gateway API 过滤器和 `ExtensionRef` 条目 | 匹配到的规则 |
 | **BackendRef 插件** | `rules[].backendRefs[].filters` | 选中的后端 |
 
@@ -16,16 +17,18 @@
 
 ## 执行阶段
 
-Edgion 将插件执行划分为四个阶段，与代理生命周期对应：
+| `EdgionPlugins.spec` 字段 | 处理时机 | 插件示例 |
+|---|---|---|
+| `requestPlugins` | 向上游发送请求前，异步执行 | `JwtAuth` |
+| `responseHeaderPlugins` | 收到上游响应头时，同步修改响应头 | `ResponseRewrite` |
+| `asyncResponsePlugins` | 所有同步响应头插件执行完毕后、响应头发给客户端之前，可等待异步操作 | `Dsl` |
+| `responseBodyPlugins` | 随上游响应体逐块同步处理，不聚合完整响应 | `BandwidthLimit` |
 
-| 阶段 | 执行时机 | 同步 / 异步 |
-|------|----------|-------------|
-| **请求阶段** | 路由匹配后、联系上游之前 | 异步 |
-| **上游响应（Header）阶段** | 上游响应头到达时 | 同步 |
-| **上游响应（异步）阶段** | 所有同步上游响应头条目之后、响应头下发前执行（`upstreamResponsePlugins`；DSL 在此阶段运行） | 异步 |
-| **上游响应体阶段** | 从上游流式传回的每个响应体 chunk | 同步 |
+两个响应头阶段都可以修改响应头。响应脚本放在 `asyncResponsePlugins`，它不能读取完整响应体。仅处理响应的 Wasm 仍放在 `requestPlugins` 中，设置 `requestHooks: false` 并选择响应钩子。网关直接返回的本地响应可能跳过上游处理，普通缓存命中会跳过上游响应体插件。
 
-启用的 `upstreamResponsePlugins` 条目不能配置 `body`。省略 `enable` 时默认为 `true`，Kubernetes 也会拒绝该配置。禁用时可以保留格式合法的 `body`，启用前请移除。文件配置中启用的条目带有 `body` 时会报校验错误，脚本仍可能运行，大小限制不会生效。
+升级已有配置时，请参阅[响应插件字段迁移指南](../../../migrations/response-plugin-keys.md)。
+
+启用的 `asyncResponsePlugins` 条目不能配置 `body`。省略 `enable` 时默认为 `true`，Kubernetes 也会拒绝该配置。禁用时可以保留格式合法的 `body`，启用前请移除。文件配置中启用的条目带有 `body` 时会报校验错误，脚本仍可能运行，大小限制不会生效。
 如果响应阶段的 DSL 需要读取 `req.body`，请先在 `requestPlugins` 中使用 `RequestBodyBuffer` 缓存请求体。响应体仍按流式传输。
 
 每种插件类型只在特定阶段有效。若将插件放置在其不支持的阶段，路由将以 fail-closed 方式失败（见[失败关闭行为](#失败关闭行为)）。
@@ -34,32 +37,32 @@ Edgion 将插件执行划分为四个阶段，与代理生命周期对应：
 
 ### 请求阶段
 
-请求阶段插件按固定优先级跨三个来源依次执行：
+请求阶段插件按以下顺序执行：
 
 ```text
-全局请求插件  →  路由规则插件  →  BackendRef 插件
+全局插件  →  Gateway 插件  →  路由规则插件  →  选中的 BackendRef 插件
 ```
 
 每一层都可以在下一层执行前短路请求。例如，全局 IP 限制插件拒绝客户端后，请求将在任何路由或后端插件执行前终止。
 
 ### 响应阶段
 
-响应 Header 阶段按以下优先级运行：
+同步响应头、异步响应头和响应体三个阶段各自按以下顺序执行：
 
 ```text
-路由规则响应插件  →  BackendRef 响应插件  →  全局响应插件
+路由规则插件  →  选中的 BackendRef 插件  →  Gateway 插件  →  全局插件
 ```
 
 这遵循洋葱模型：最靠近上游的路由和后端插件先于包裹整个网关的全局插件运行。请求阶段插件排入队列的响应头操作（例如提前求值的 `ResponseHeaderModifier` 的 `set`）将首先被排空，响应插件因此能观察到这些变更。
 
-响应体阶段（由 `BandwidthLimit` 等流式插件使用）先执行路由规则插件，再执行全局插件。
+使用路由委托时，先从根路由到父路由依次执行祖先规则，再执行匹配到的规则。如果多个 `BandwidthLimit` 插件对同一个响应体数据块限速，Edgion 取其中最长的延迟。
 
 ## 单个来源内的顺序
 
 在同一来源和同一阶段内，插件按声明顺序执行：
 
 - 标准 Gateway API 过滤器按其在 `rules[].filters` 中的顺序运行。
-- `EdgionPlugins` 资源内的插件按 `spec.requestPlugins`、`spec.upstreamResponseFilterPlugins`、`spec.upstreamResponseBodyFilterPlugins`、`spec.upstreamResponsePlugins` 中的声明顺序运行。
+- 每个数组内的插件按声明顺序执行。调整 YAML 字段顺序不会改变阶段顺序。
 
 ## Gateway API 过滤器与阶段的映射
 

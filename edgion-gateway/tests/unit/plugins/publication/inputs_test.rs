@@ -383,7 +383,7 @@ fn fixed_link_sys_source_updates_publish_new_views_and_keep_captured_generations
         GatewayInput::from_gateway(&gateway),
     )]));
     let mut owner: edgion_resources::EdgionPlugins = serde_json::from_value(json!({
-        "metadata":{"name":"fixed-links","namespace":"apps"},"spec":{"upstreamResponsePlugins":[{
+        "metadata":{"name":"fixed-links","namespace":"apps"},"spec":{"asyncResponsePlugins":[{
             "type":"Dsl","config":{"name":"program","source":"let x = 1","linkSysRefs":[{"namespace":"apps","name":"first"}]}
         }]}
     })).unwrap();

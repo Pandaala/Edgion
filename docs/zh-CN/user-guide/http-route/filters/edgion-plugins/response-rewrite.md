@@ -25,7 +25,7 @@ kind: EdgionPlugins
 metadata:
   name: my-response-rewrite
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: ResponseRewrite
       config:
         statusCode: 200
@@ -277,7 +277,7 @@ metadata:
   name: api-response-rewrite
   namespace: default
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: ResponseRewrite
       config:
         # 统一返回 200
@@ -338,7 +338,7 @@ spec:
       config:
         uri: "/internal$uri"
         host: "backend.internal.svc"
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: ResponseRewrite
       config:
         headers:
@@ -360,7 +360,7 @@ spec:
       config:
         allowOrigins: "*"
         allowMethods: "GET,POST,PUT,DELETE"
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: ResponseRewrite
       config:
         headers:

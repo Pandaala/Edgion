@@ -361,7 +361,7 @@ pub trait RequestFilter: Send + Sync {
 每条路由规则（HTTPRoute/GRPCRoute）可关联一个 `EdgionPlugins` 资源，其中定义了该路由需要执行的插件列表。插件按声明顺序依次执行，形成插件链。
 
 关键机制：
-- **顺序执行。** 插件严格按照 EdgionPlugins 中 `requestPlugins`、`upstreamResponseFilterPlugins`、`upstreamResponsePlugins`、`upstreamResponseBodyFilterPlugins` 列表的声明顺序执行。
+- **顺序执行。** 插件严格按照 EdgionPlugins 中 `requestPlugins`、`responseHeaderPlugins`、`asyncResponsePlugins`、`responseBodyPlugins` 列表的声明顺序执行。
 - **短路中断。** 任何插件返回 `ErrResponse` 或 `ErrTerminateRequest`，将立即中断插件链，不再执行后续插件。这使得认证插件可以放在链首，未认证请求不会到达后续业务插件。
 - **条件执行。** 每个插件条目支持 `conditions` 配置，运行时在执行插件前先评估条件（基于请求 method、path、header、cookie 等），条件不满足则跳过该插件。这相当于为每个插件添加了一个前置的 if 判断。
 - **启用/禁用。** 每个插件条目支持 `enabled` 字段，设为 false 的插件会在构建 PluginRuntime 时被完全跳过。

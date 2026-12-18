@@ -138,9 +138,9 @@ async fn failed_ip_compilation_is_isolated_across_classes_and_policy_changes() {
             {"type":"HeaderCertAuth","config":{"mode":"Header","caSecretRefs":[{"name":"ca"}]}},
             {"type":"BasicAuth","conditions":conditions,"config":{"anonymous":"guest","authFailureDelayMs":0}}
         ],
-        "upstreamResponseFilterPlugins":[{"type":"ResponseHeaderModifier","conditions":conditions,"config":{"set":[]}}],
-        "upstreamResponseBodyFilterPlugins":[{"type":"BandwidthLimit","conditions":conditions,"config":{"rate":"1mb"}}],
-        "upstreamResponsePlugins":[{"type":"Dsl","conditions":conditions,"config":{"name":"response","source":"let x = 1"}}]
+        "responseHeaderPlugins":[{"type":"ResponseHeaderModifier","conditions":conditions,"config":{"set":[]}}],
+        "responseBodyPlugins":[{"type":"BandwidthLimit","conditions":conditions,"config":{"rate":"1mb"}}],
+        "asyncResponsePlugins":[{"type":"Dsl","conditions":conditions,"config":{"name":"response","source":"let x = 1"}}]
     }));
     let store = EdgionConfigDataStore::new();
     let clients = serde_json::from_value(json!({"metadata":{"name":"clients","namespace":"apps"},
@@ -457,15 +457,15 @@ fn rejected_wasm_never_reserves_its_siblings_alias_before_policy_masking() {
     for (stage, sibling) in [
         ("requestPlugins", json!({"type":"RequestHeaderModifier","config":{}})),
         (
-            "upstreamResponseFilterPlugins",
+            "responseHeaderPlugins",
             json!({"type":"ResponseHeaderModifier","config":{"set":[]}}),
         ),
         (
-            "upstreamResponseBodyFilterPlugins",
+            "responseBodyPlugins",
             json!({"type":"BandwidthLimit","config":{"rate":"100kb"}}),
         ),
         (
-            "upstreamResponsePlugins",
+            "asyncResponsePlugins",
             json!({"type":"Dsl","config":{"name":"pass","source":"return next()"}}),
         ),
     ] {
@@ -678,9 +678,9 @@ async fn non_executable_entries_fail_closed_even_when_disabled_or_policy_masked(
     .unwrap();
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         for enabled in [true, false] {
             for policy in [None, Some(&bypass)] {
@@ -972,7 +972,7 @@ fn transport_facts_follow_policy_views_cache_release_and_retained_generations() 
             false,
         ),
         (
-            "upstreamResponseBodyFilterPlugins",
+            "responseBodyPlugins",
             json!({"type":"BandwidthLimit","config":{"rate":"100kb"}}),
             false,
             true,
@@ -1071,7 +1071,7 @@ fn failed_transport_entries_never_publish_cached_raw_category() {
             json!({"type":"AiProxy","config":{"api":"anthropicMessages","conversion":"chatToAnthropic"}}),
         ),
         (
-            "upstreamResponseBodyFilterPlugins",
+            "responseBodyPlugins",
             // A typed entry in the wrong stage is maskable. Decode errors
             // must instead keep the non-executable gate above.
             json!({"type":"Wasm","config":{"artifactRefs":[{"name":"module"}]}}),

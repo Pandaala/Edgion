@@ -2,6 +2,7 @@
 
 - [过滤器总览](./overview.md)
 - [插件组合与引用 🔌](./plugin-composition.md)
+- [响应插件字段迁移指南](../../../migrations/response-plugin-keys.md)
 - Gateway API 标准过滤器
   - [RequestHeaderModifier](./gateway-api/request-header-modifier.md)
   - [ResponseHeaderModifier](./gateway-api/response-header-modifier.md)

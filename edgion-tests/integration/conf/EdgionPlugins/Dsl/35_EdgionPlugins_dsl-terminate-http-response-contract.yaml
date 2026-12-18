@@ -12,7 +12,7 @@ spec:
         source: |
           resp.set_header("x-dsl-queued", "response-stage")
         errorPolicy: deny
-  upstreamResponsePlugins:
+  asyncResponsePlugins:
     - enable: true
       type: Dsl
       config:

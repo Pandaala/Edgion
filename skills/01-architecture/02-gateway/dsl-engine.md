@@ -72,7 +72,7 @@ The language core (parser, AST, compiler, bytecode, errors, value, validator) li
 
 ## 3. Plugin entry points
 
-`DslPlugin` implements both `RequestFilter` (`requestPlugins`, async) and `UpstreamResponse` (`upstreamResponsePlugins`, async, Pingora `response_filter` hook) — built via `from_config()` and `from_config_response()` respectively from the same `DslConfig` (see `plugin.rs::resolve_parts`). DSL is not valid in the synchronous `upstreamResponseFilterPlugins` stage; the shared stage table (`HTTP_PLUGIN_STAGE_EXCEPTIONS` in `edgion-resources/.../edgion_plugins/validate.rs`) rejects it there at configuration validation.
+`DslPlugin` implements both `RequestFilter` (`requestPlugins`, async) and `UpstreamResponse` (`asyncResponsePlugins`, async, Pingora `response_filter` hook) — built via `from_config()` and `from_config_response()` respectively from the same `DslConfig` (see `plugin.rs::resolve_parts`). DSL is not valid in the synchronous `responseHeaderPlugins` stage; the shared stage table (`HTTP_PLUGIN_STAGE_EXCEPTIONS` in `edgion-resources/.../edgion_plugins/validate.rs`) rejects it there at configuration validation.
 
 Both factories call `resolve_parts()`, which:
 
@@ -215,7 +215,7 @@ and verification limits, see [the termination regression guard](../../04-review/
 
 There is no sync-to-async bridge. The former response entry point lived in the synchronous `UpstreamResponseFilter` stage and used `block_in_place(|| Handle::block_on(...))`; that panicked on the current-thread runtimes Pingora builds per worker when `server.work_stealing` is `false`, and pinned a worker thread for the duration of every `http.call` / `redis.*` call. Keep DSL out of synchronous stages; see [the regression guard](../../04-review/concurrency/regression-guards/dsl-response-stage-async-no-block-in-place.md).
 
-Stage-order consequence: the async response chain runs in `response_filter`, after every synchronous `upstreamResponseFilterPlugins` entry at all levels. In the same chain, request-owned response companions (ExtProc, Guardrail) and the `spec.waf` response phase of a runtime run before that runtime's DSL entries, and inner-level companions run before outer-level DSL, so DSL can overwrite a companion's header edits. The late request-body view is released after the async chain (`pg_response_filter.rs`), so a response-stage DSL can still read a request body captured by `RequestBodyBuffer`.
+Stage-order consequence: the async response chain runs in `response_filter`, after every synchronous `responseHeaderPlugins` entry at all levels. In the same chain, request-owned response companions (ExtProc, Guardrail) and the `spec.waf` response phase of a runtime run before that runtime's DSL entries, and inner-level companions run before outer-level DSL, so DSL can overwrite a companion's header edits. The late request-body view is released after the async chain (`pg_response_filter.rs`), so a response-stage DSL can still read a request body captured by `RequestBodyBuffer`.
 
 `UpstreamResponseBodyFilter` has no DSL entry point on purpose — that phase fires once per chunk, and the body-phase hot-path rules in [`05-plugin-system.md`](05-plugin-system.md) (the "no PluginLog in body phase" constraint) forbid per-chunk allocation. Running the VM there would violate them outright.
 

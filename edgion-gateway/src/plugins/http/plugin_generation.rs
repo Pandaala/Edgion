@@ -103,18 +103,14 @@ impl PluginGeneration {
         prepare!(
             source.spec.upstream_response_filter_plugins,
             ResponseFilter,
-            "upstreamResponseFilterPlugins"
+            "responseHeaderPlugins"
         );
         prepare!(
             source.spec.upstream_response_body_filter_plugins,
             ResponseBody,
-            "upstreamResponseBodyFilterPlugins"
+            "responseBodyPlugins"
         );
-        prepare!(
-            source.spec.upstream_response_plugins,
-            Response,
-            "upstreamResponsePlugins"
-        );
+        prepare!(source.spec.upstream_response_plugins, Response, "asyncResponsePlugins");
         Self {
             unrestricted: ClassEntries::prepare(&source, None),
             exceptions: None,

@@ -2,8 +2,8 @@
 //!
 //! * `GET /api/v1/diagnostics/nested_ext_ref_usage` — counts `EdgionPlugins`
 //!   resources that still embed `type: ExtensionRef` inside a stage list
-//!   (`requestPlugins` / `upstreamResponseFilterPlugins` /
-//!   `upstreamResponseBodyFilterPlugins` / `upstreamResponsePlugins`).
+//!   (`requestPlugins` / `responseHeaderPlugins` /
+//!   `responseBodyPlugins` / `asyncResponsePlugins`).
 //!
 //! * `GET /api/v1/diagnostics/conf-conflicts` — reports `(kind, key)` collisions
 //!   from the FileSystem backend's recursive scan.
@@ -95,9 +95,9 @@ fn first_nested_ext_ref_stage(item: &serde_json::Value) -> Option<&'static str> 
 
     const STAGES: &[(&str, &str)] = &[
         ("requestPlugins", "request"),
-        ("upstreamResponseFilterPlugins", "upstreamResponseFilter"),
-        ("upstreamResponseBodyFilterPlugins", "upstreamResponseBodyFilter"),
-        ("upstreamResponsePlugins", "upstreamResponse"),
+        ("responseHeaderPlugins", "upstreamResponseFilter"),
+        ("responseBodyPlugins", "upstreamResponseBodyFilter"),
+        ("asyncResponsePlugins", "upstreamResponse"),
     ];
 
     for (field, stage) in STAGES {

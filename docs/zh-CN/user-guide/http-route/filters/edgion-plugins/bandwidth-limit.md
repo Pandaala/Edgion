@@ -16,13 +16,13 @@ kind: EdgionPlugins
 metadata:
   name: bandwidth-limit-plugin
 spec:
-  upstreamResponseBodyFilterPlugins:
-      type: BandwidthLimit
+  responseBodyPlugins:
+    - type: BandwidthLimit
       config:
         rate: "100kb"
 ```
 
-> **注意**：此插件在 `upstreamResponseBodyFilterPlugins` 阶段执行，不是在 `requestPlugins` 中。
+> **注意**：此插件在 `responseBodyPlugins` 阶段执行，不是在 `requestPlugins` 中。
 
 ---
 
@@ -48,8 +48,8 @@ spec:
 ### 场景 1：限制下载速度
 
 ```yaml
-upstreamResponseBodyFilterPlugins:
-    type: BandwidthLimit
+responseBodyPlugins:
+  - type: BandwidthLimit
     config:
       rate: "1mb"
 ```
@@ -57,8 +57,8 @@ upstreamResponseBodyFilterPlugins:
 ### 场景 2：低带宽限制
 
 ```yaml
-upstreamResponseBodyFilterPlugins:
-    type: BandwidthLimit
+responseBodyPlugins:
+  - type: BandwidthLimit
     config:
       rate: "50kb"
 ```
@@ -68,8 +68,8 @@ upstreamResponseBodyFilterPlugins:
 支持小数值，且单位不区分大小写：
 
 ```yaml
-upstreamResponseBodyFilterPlugins:
-    type: BandwidthLimit
+responseBodyPlugins:
+  - type: BandwidthLimit
     config:
       # 1.5 MB/s = 1572864 字节/s
       rate: "1.5mb"
@@ -89,14 +89,14 @@ upstreamResponseBodyFilterPlugins:
 
 ### Q3：为什么 BandwidthLimit 没有效果？
 
-**A**：必须将其放在 `upstreamResponseBodyFilterPlugins` 阶段。放在 `requestPlugins` 或 `upstreamResponseFilterPlugins` 中无效，因为限速是通过延迟上游响应体 chunk 的发送来实现的。
+**A**：必须将其放在 `responseBodyPlugins` 阶段。放在 `requestPlugins` 或 `responseHeaderPlugins` 中会导致阶段校验失败。
 
 ---
 
 ## 注意事项
 
 1. 此插件仅限制下游（客户端方向）的响应带宽，不限制上游请求带宽
-2. 必须放在 `upstreamResponseBodyFilterPlugins` 中，放在 `requestPlugins` 中无效
+2. 必须放在 `responseBodyPlugins` 中，放在 `requestPlugins` 中会导致校验失败
 3. **限速作用域：速率作用于每个响应流（每个 HTTP 请求），既不是按连接也不是全局。**
    插件在 chunk 之间不维护状态，对每个上游 body chunk 返回 `chunk_size / rate` 的延迟，
    Pingora 在同一响应内的下一个 chunk 发送前等待该延迟。由此带来的实际表现：
@@ -137,8 +137,8 @@ kind: EdgionPlugins
 metadata:
   name: bandwidth-limit-plugin
 spec:
-  upstreamResponseBodyFilterPlugins:
-      type: BandwidthLimit
+  responseBodyPlugins:
+    - type: BandwidthLimit
       config:
         rate: "500kb"
 ```

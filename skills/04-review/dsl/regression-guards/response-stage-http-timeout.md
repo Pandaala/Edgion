@@ -41,7 +41,7 @@ no production timeout or synchronous-bridge defect was established or changed.
 
 - [DSL engine async execution](../../../01-architecture/02-gateway/dsl-engine.md#4-async-execution-and-termination)
   defines the response hook, which awaits the VM directly in the async
-  `upstreamResponsePlugins` stage (the former `block_in_place` bridge was
+  `asyncResponsePlugins` stage (the former `block_in_place` bridge was
   removed by dsl-08). `edgion-gateway/src/plugins/http/dsl/plugin.rs`
   implements this hook.
 - `DslConfig.http_max_timeout_ms` is resolved into immutable
@@ -55,7 +55,7 @@ no production timeout or synchronous-bridge defect was established or changed.
   against `/health` with requested timeout 2000 ms and cap 3000 ms. It exercises
   neither response-stage suspension nor a requested timeout above the cap.
 - The new `33_EdgionPlugins_dsl-response-http-timeout.yaml` uses two
-  `upstreamResponsePlugins` entries against test_server's `/delay/1`. A control
+  `asyncResponsePlugins` entries against test_server's `/delay/1`. A control
   with requested timeout and cap both 3000 ms must return HTTP 200 and the exact
   delayed body. A subsequent call requests 3000 ms with cap 10 ms and must
   return status zero, an empty body, and empty headers. The two plugins emit
@@ -94,7 +94,7 @@ They do not exercise a live HTTP or Redis server.
 
 Historical verification (2026-09-11) below predates dsl-08 and ran with the
 response scripts in the synchronous `upstreamResponseFilterPlugins` stage. The
-fixture now uses the async `upstreamResponsePlugins` stage and has not been
+fixture now uses the async `asyncResponsePlugins` stage and has not been
 re-run since that move.
 
 Verified on 2026-09-11:

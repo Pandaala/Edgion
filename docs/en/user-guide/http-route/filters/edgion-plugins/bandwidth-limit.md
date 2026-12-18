@@ -16,13 +16,13 @@ kind: EdgionPlugins
 metadata:
   name: bandwidth-limit-plugin
 spec:
-  upstreamResponseBodyFilterPlugins:
-      type: BandwidthLimit
+  responseBodyPlugins:
+    - type: BandwidthLimit
       config:
         rate: "100kb"
 ```
 
-> **Note**: This plugin runs in the `upstreamResponseBodyFilterPlugins` phase, not in `requestPlugins`.
+> **Note**: This plugin runs in the `responseBodyPlugins` phase, not in `requestPlugins`.
 
 ---
 
@@ -48,8 +48,8 @@ spec:
 ### Scenario 1: Limit Download Speed
 
 ```yaml
-upstreamResponseBodyFilterPlugins:
-    type: BandwidthLimit
+responseBodyPlugins:
+  - type: BandwidthLimit
     config:
       rate: "1mb"
 ```
@@ -57,8 +57,8 @@ upstreamResponseBodyFilterPlugins:
 ### Scenario 2: Low Bandwidth Limit
 
 ```yaml
-upstreamResponseBodyFilterPlugins:
-    type: BandwidthLimit
+responseBodyPlugins:
+  - type: BandwidthLimit
     config:
       rate: "50kb"
 ```
@@ -68,8 +68,8 @@ upstreamResponseBodyFilterPlugins:
 Decimal values are supported and the unit is case-insensitive:
 
 ```yaml
-upstreamResponseBodyFilterPlugins:
-    type: BandwidthLimit
+responseBodyPlugins:
+  - type: BandwidthLimit
     config:
       # 1.5 MB/s = 1572864 bytes/s
       rate: "1.5mb"
@@ -89,14 +89,14 @@ upstreamResponseBodyFilterPlugins:
 
 ### Q3: Why does my BandwidthLimit have no effect?
 
-**A**: It must be placed in the `upstreamResponseBodyFilterPlugins` phase. Putting it in `requestPlugins` or `upstreamResponseFilterPlugins` has no effect, because the throttle works by delaying upstream response body chunks.
+**A**: It must be placed in the `responseBodyPlugins` phase. Putting it in `requestPlugins` or `responseHeaderPlugins` causes a stage validation error.
 
 ---
 
 ## Important Notes
 
 1. This plugin only limits downstream (client-direction) response bandwidth, not upstream request bandwidth
-2. Must be placed in `upstreamResponseBodyFilterPlugins`; placing it in `requestPlugins` has no effect
+2. Must be placed in `responseBodyPlugins`; placement in `requestPlugins` fails validation
 3. **Scope: the rate cap is applied per response stream (per HTTP request), not per connection and not globally.**
    The plugin is stateless across chunks — each upstream body chunk yields a delay of `chunk_size / rate`,
    which Pingora applies before sending the next chunk on the same response. As a result:
@@ -139,8 +139,8 @@ kind: EdgionPlugins
 metadata:
   name: bandwidth-limit-plugin
 spec:
-  upstreamResponseBodyFilterPlugins:
-      type: BandwidthLimit
+  responseBodyPlugins:
+    - type: BandwidthLimit
       config:
         rate: "500kb"
 ```

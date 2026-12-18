@@ -439,13 +439,13 @@ impl EdgionPlugins {
         entries!(self.spec.request_plugins, "requestPlugins")
             .chain(entries!(
                 self.spec.upstream_response_filter_plugins,
-                "upstreamResponseFilterPlugins"
+                "responseHeaderPlugins"
             ))
             .chain(entries!(
                 self.spec.upstream_response_body_filter_plugins,
-                "upstreamResponseBodyFilterPlugins"
+                "responseBodyPlugins"
             ))
-            .chain(entries!(self.spec.upstream_response_plugins, "upstreamResponsePlugins"))
+            .chain(entries!(self.spec.upstream_response_plugins, "asyncResponsePlugins"))
     }
 
     /// Writable ingress cannot persist a marker in place of the operator's known config.
@@ -524,15 +524,9 @@ impl EdgionPlugins {
             };
         }
         compile_conditions!(self.spec.request_plugins, "requestPlugins");
-        compile_conditions!(
-            self.spec.upstream_response_filter_plugins,
-            "upstreamResponseFilterPlugins"
-        );
-        compile_conditions!(
-            self.spec.upstream_response_body_filter_plugins,
-            "upstreamResponseBodyFilterPlugins"
-        );
-        compile_conditions!(self.spec.upstream_response_plugins, "upstreamResponsePlugins");
+        compile_conditions!(self.spec.upstream_response_filter_plugins, "responseHeaderPlugins");
+        compile_conditions!(self.spec.upstream_response_body_filter_plugins, "responseBodyPlugins");
+        compile_conditions!(self.spec.upstream_response_plugins, "asyncResponsePlugins");
 
         // Secondary body-gate conditions (`entry.body.conditions`) — only the two
         // async stages carry `body`. Mirrors the gateway `compile_body_entries`.
@@ -553,7 +547,7 @@ impl EdgionPlugins {
             };
         }
         compile_body_conditions!(self.spec.request_plugins, "requestPlugins");
-        compile_body_conditions!(self.spec.upstream_response_plugins, "upstreamResponsePlugins");
+        compile_body_conditions!(self.spec.upstream_response_plugins, "asyncResponsePlugins");
 
         macro_rules! compile_dye_conditions {
             ($entries:expr, $label:literal) => {
@@ -570,15 +564,9 @@ impl EdgionPlugins {
             };
         }
         compile_dye_conditions!(self.spec.request_plugins, "requestPlugins");
-        compile_dye_conditions!(
-            self.spec.upstream_response_filter_plugins,
-            "upstreamResponseFilterPlugins"
-        );
-        compile_dye_conditions!(
-            self.spec.upstream_response_body_filter_plugins,
-            "upstreamResponseBodyFilterPlugins"
-        );
-        compile_dye_conditions!(self.spec.upstream_response_plugins, "upstreamResponsePlugins");
+        compile_dye_conditions!(self.spec.upstream_response_filter_plugins, "responseHeaderPlugins");
+        compile_dye_conditions!(self.spec.upstream_response_body_filter_plugins, "responseBodyPlugins");
+        compile_dye_conditions!(self.spec.upstream_response_plugins, "asyncResponsePlugins");
 
         // Reuse stateless configuration results only within this invocation.
         // Keep every source ordinal, including inert entries, so all passes retain
@@ -730,19 +718,19 @@ impl EdgionPlugins {
         validate_entries!(self.spec.request_plugins, "requestPlugins", "request", request);
         validate_entries!(
             self.spec.upstream_response_filter_plugins,
-            "upstreamResponseFilterPlugins",
+            "responseHeaderPlugins",
             "upstream response filter",
             upstream_response_filter
         );
         validate_entries!(
             self.spec.upstream_response_body_filter_plugins,
-            "upstreamResponseBodyFilterPlugins",
+            "responseBodyPlugins",
             "upstream response body filter",
             upstream_response_body_filter
         );
         validate_entries!(
             self.spec.upstream_response_plugins,
-            "upstreamResponsePlugins",
+            "asyncResponsePlugins",
             "upstream response",
             upstream_response
         );
@@ -835,7 +823,7 @@ impl EdgionPlugins {
         validate_body_entries!(self.spec.request_plugins, "requestPlugins", BodyStage::Request);
         validate_body_entries!(
             self.spec.upstream_response_plugins,
-            "upstreamResponsePlugins",
+            "asyncResponsePlugins",
             BodyStage::Response
         );
 

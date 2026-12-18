@@ -4,7 +4,7 @@ metadata:
   name: dsl-late-body-unbuffered
   namespace: edgion-default
 spec:
-  upstreamResponsePlugins:
+  asyncResponsePlugins:
     - type: Dsl
       config:
         name: "late-body-reader-without-buffer"

@@ -88,7 +88,7 @@ fn every_plugin_tls_location_pairs_only_its_actual_active_field() {
                 .is_none(),
             "{variant}"
         );
-        let owner = plugin(variant, "upstreamResponsePlugins", true, tls());
+        let owner = plugin(variant, "asyncResponsePlugins", true, tls());
         let prepared = PreparedPluginReferences::from_plugins(&owner);
         let binding = prepared.bind(&owner).unwrap();
         assert!(

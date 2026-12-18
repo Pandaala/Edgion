@@ -246,7 +246,7 @@ spec:
         vars:
           - name: src_ctx
             template: "ctx-value"
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - enable: true
       type: ResponseHeaderModifier
       config:
@@ -383,7 +383,7 @@ metadata:
   name: als-timeout
   namespace: edgion-default
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - enable: true
       type: ResponseHeaderModifier
       config:

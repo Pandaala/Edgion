@@ -275,7 +275,7 @@ spec:
 **Response phase — append upstream timing header:**
 
 ```yaml
-  upstreamResponsePlugins:
+  asyncResponsePlugins:
     - enable: true
       type: Dsl
       config:

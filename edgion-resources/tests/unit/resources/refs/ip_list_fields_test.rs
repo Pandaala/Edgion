@@ -397,12 +397,13 @@ fn acl_actual_side_profile_source_domain_proofs_reject_transplants() {
 
 #[test]
 fn inactive_acl_sites_clear_imported_authority_across_stages() {
-    let owner:EdgionPlugins=serde_json::from_value(json!({"metadata":{"name":"inactive"},"spec":{
+    let owner: EdgionPlugins = serde_json::from_value(json!({"metadata":{"name":"inactive"},"spec":{
         "requestPlugins":[{"type":"IpRestriction","enable":false,"config":{"allowRefs":[{"name":"request"}]}}],
-        "upstreamResponseFilterPlugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"response-filter"}]}}],
-        "upstreamResponseBodyFilterPlugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"response-body"}]}}],
-        "upstreamResponsePlugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"response"}]}}]
-    }})).unwrap();
+        "responseHeaderPlugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"response-filter"}]}}],
+        "responseBodyPlugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"response-body"}]}}],
+        "asyncResponsePlugins":[{"type":"IpRestriction","config":{"allowRefs":[{"name":"response"}]}}]
+    }}))
+    .unwrap();
     let prepared = PreparedIpListReferences::from_plugins(&owner);
     let binding = prepared.bind_plugins(&owner).unwrap();
     let refs = binding.http_entry(0).unwrap().references();
@@ -426,9 +427,9 @@ fn inactive_acl_sites_clear_imported_authority_across_stages() {
     assert!(proof.is_object());
     let stages = [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ];
     for stage in stages {
         let config = &mut wire["spec"][stage][0]["config"];

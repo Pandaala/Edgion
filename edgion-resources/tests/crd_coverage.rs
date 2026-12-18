@@ -300,9 +300,9 @@ fn fixed_field_scopes() -> Vec<FixedFieldScope> {
             EdgionPluginsStatus,
             &[
                 "spec.requestPlugins.config",
-                "spec.upstreamResponseFilterPlugins.config",
-                "spec.upstreamResponseBodyFilterPlugins.config",
-                "spec.upstreamResponsePlugins.config",
+                "spec.responseHeaderPlugins.config",
+                "spec.responseBodyPlugins.config",
+                "spec.asyncResponsePlugins.config",
                 // These shared references are preserved objects with no fixed
                 // children declared. Their containing fields remain compared.
                 "spec.*.conditions.*.*.ipRefs",
@@ -809,7 +809,7 @@ fn gateway_plugin_policy_preserves_defaults_overrides_and_status_bounds() {
 #[test]
 fn async_response_body_admission() {
     let spec = crd_section("edgion_plugins_crd.yaml", "spec");
-    let item = &spec["properties"]["upstreamResponsePlugins"]["items"];
+    let item = &spec["properties"]["asyncResponsePlugins"]["items"];
     assert_eq!(item["properties"]["body"]["type"], "object");
     assert_eq!(item["properties"]["enable"]["default"], true);
     let rule = &item["x-kubernetes-validations"][0];
@@ -1270,9 +1270,9 @@ fn geo_reference_wire_uses_existing_opaque_plugin_boundary_and_hides_proofs() {
             "edgion_plugins_crd.yaml",
             vec![
                 "requestPlugins",
-                "upstreamResponseFilterPlugins",
-                "upstreamResponseBodyFilterPlugins",
-                "upstreamResponsePlugins",
+                "responseHeaderPlugins",
+                "responseBodyPlugins",
+                "asyncResponsePlugins",
             ],
         ),
         ("edgion_stream_plugins_crd.yaml", vec!["plugins"]),

@@ -262,6 +262,31 @@ async fn read_only_delay(ctx: &mut EdgionHttpContext) -> Option<Duration> {
 }
 
 #[tokio::test]
+async fn response_body_key_controls_delay_on_replacement_and_removal() {
+    let mut ctx = EdgionHttpContext::default();
+    for (rate, expected) in [
+        (Some("2048"), Some(Duration::from_millis(500))),
+        (Some("1024"), Some(Duration::from_secs(1))),
+        (None, None),
+    ] {
+        let spec = match rate {
+            Some(rate) => serde_json::json!({
+                "responseBodyPlugins": [{"type":"BandwidthLimit", "config":{"rate":rate}}]
+            }),
+            None => serde_json::json!({}),
+        };
+        let owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
+            "metadata":{"name":"rate","namespace":"default"}, "spec":spec
+        }))
+        .unwrap();
+        let compiled = crate::plugins::http::compile_plugins(&owner);
+        assert!(compiled.is_activatable, "{:?}", compiled.preparse_errors);
+        ctx.route_unit = Some(http_route_unit(compiled.plugin_runtime.clone()));
+        assert_eq!(read_only_delay(&mut ctx).await, expected);
+    }
+}
+
+#[tokio::test]
 async fn grpc_route_preempts_http_route_and_http_route_is_the_fallback() {
     let mut ctx = EdgionHttpContext::default();
     ctx.route_unit = Some(http_route_unit(Arc::new(bandwidth_runtime("2048"))));
@@ -1364,7 +1389,7 @@ impl crate::plugins::runtime::traits::UpstreamResponseTrailer for IpAbortTrailer
 async fn unavailable_ip_body_event_aborts_pure_queued_output_before_any_trailer_dispatch() {
     let owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
         "metadata":{"name":"body-gate","namespace":"b2-body-gate"},
-        "spec":{"upstreamResponseBodyFilterPlugins":[{"type":"BandwidthLimit","config":{"rate":"1mb"},
+        "spec":{"responseBodyPlugins":[{"type":"BandwidthLimit","config":{"rate":"1mb"},
             "conditions":{"run":{"allOf":[{"type":"directPeerIpMatch","ipRefs":[{"name":"never-published-b2-list"}],"negate":true}]}}
         }]}
     })).unwrap();
@@ -1406,7 +1431,7 @@ async fn unavailable_ip_body_event_aborts_pure_queued_output_before_any_trailer_
 async fn ancestor_extension_ref_ip_dependency_resolves_at_its_level() {
     let owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
         "metadata":{"name":"body-gate","namespace":"m1-body-gate"},
-        "spec":{"upstreamResponseBodyFilterPlugins":[{"type":"BandwidthLimit","config":{"rate":"1mb"},
+        "spec":{"responseBodyPlugins":[{"type":"BandwidthLimit","config":{"rate":"1mb"},
             "conditions":{"run":{"allOf":[{"type":"directPeerIpMatch","ipRefs":[{"name":"never-published-m1-list"}],"negate":true}]}}
         }]}
     }))

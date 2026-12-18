@@ -81,7 +81,7 @@ spec:
           port: 30001
 ```
 
-> ExtProc 只能配置在 `requestPlugins`。一个匹配的条目是唯一 transaction owner；它创建不可 Clone 的请求级 logical `Process` stream，并由内部 response companion 继续使用同一条 stream。不能在 `upstreamResponsePlugins` 再配置第二个 ExtProc 条目来拼接事务。
+> ExtProc 只能配置在 `requestPlugins`。一个匹配的条目是唯一 transaction owner；它创建不可 Clone 的请求级 logical `Process` stream，并由内部 response companion 继续使用同一条 stream。不能在 `asyncResponsePlugins` 再配置第二个 ExtProc 条目来拼接事务。
 
 ## 配置参数
 

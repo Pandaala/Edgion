@@ -13,7 +13,7 @@ metadata:
   name: als-timeout
   namespace: edgion-default
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - enable: true
       type: ResponseHeaderModifier
       config:

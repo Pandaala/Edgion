@@ -104,6 +104,80 @@ async fn update_with_typo_is_not_rejected_and_carries_warning() {
 }
 
 #[tokio::test]
+async fn response_stage_writes_warn_before_stripping_removed_fields_and_preserve_new_arrays() {
+    use serde_json::json;
+
+    let (state, _tmp) = make_fs_state().await;
+    let kind = "EdgionPlugins";
+    for (old, current, entry) in [
+        (
+            "upstreamResponseFilterPlugins",
+            "responseHeaderPlugins",
+            json!({"type":"ResponseRewrite","config":{"statusCode":201}}),
+        ),
+        (
+            "upstreamResponseBodyFilterPlugins",
+            "responseBodyPlugins",
+            json!({"type":"BandwidthLimit","config":{"rate":"1mb"}}),
+        ),
+        (
+            "upstreamResponsePlugins",
+            "asyncResponsePlugins",
+            json!({"type":"Dsl","config":{"name":"marker","source":r#"resp.set_header("X-Test", "ok")"#}}),
+        ),
+    ] {
+        let name = current.to_ascii_lowercase();
+        let path = || Path((kind.to_string(), "default".to_string(), name.clone()));
+        for (removed, canonical) in [(true, false), (true, true), (false, true)] {
+            let mut spec = json!({});
+            if removed {
+                spec[old] = json!([]);
+            }
+            if canonical {
+                spec[current] = json!([entry]);
+            }
+            let raw = json!({
+                "apiVersion":"edgion.io/v1","kind":kind,
+                "metadata":{"name":name,"namespace":"default"},"spec":spec
+            });
+            let bytes = Bytes::from(raw.to_string());
+            let report =
+                crate::api::validate_handlers::validate_kind(State(state.clone()), Path(kind.into()), bytes.clone())
+                    .await
+                    .unwrap()
+                    .0
+                    .data
+                    .unwrap();
+            assert_eq!(report.unknown_field_check, "performed");
+            assert_eq!(report.ok, !removed);
+            let expected = if removed { vec![old.to_string()] } else { Vec::new() };
+            assert_eq!(report.unknown_fields, expected);
+            let warnings = if !canonical {
+                let (_, _, result) =
+                    create_namespaced(State(state.clone()), Path((kind.into(), "default".into())), bytes)
+                        .await
+                        .unwrap();
+                result.0.warnings
+            } else {
+                update_namespaced(State(state.clone()), path(), HeaderMap::new(), bytes)
+                    .await
+                    .unwrap()
+                    .0
+                    .warnings
+            };
+            assert_eq!(warnings, expected);
+            let Json(stored) = get_namespaced(State(state.clone()), path()).await.unwrap();
+            assert!(stored["spec"].get(old).is_none());
+            if canonical {
+                assert_eq!(stored["spec"][current][0]["type"], entry["type"]);
+            } else {
+                assert!(stored["spec"].get(current).is_none());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn strict_config_data_active_is_rejected_before_persisting_a_disabled_source() {
     use serde_json::json;
 
@@ -401,9 +475,9 @@ async fn undecodable_http_plugin_config_never_replaces_the_authored_source() {
     let original = tokio::fs::read(&file).await.unwrap();
     for stage in [
         "requestPlugins",
-        "upstreamResponseFilterPlugins",
-        "upstreamResponseBodyFilterPlugins",
-        "upstreamResponsePlugins",
+        "responseHeaderPlugins",
+        "responseBodyPlugins",
+        "asyncResponsePlugins",
     ] {
         assert_eq!(
             update_namespaced(

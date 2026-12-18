@@ -523,7 +523,7 @@ async fn gateway_request_id_initialization_signals_a_live_list_loss_after_first_
     use std::collections::{HashMap, HashSet};
     let owner = serde_json::from_value(serde_json::json!({
         "metadata":{"namespace":"early-id-test","name":"live-gate"},
-        "spec":{"upstreamResponseFilterPlugins":[{"type":"ResponseHeaderModifier","config":{"set":[]},
+        "spec":{"responseHeaderPlugins":[{"type":"ResponseHeaderModifier","config":{"set":[]},
             "conditions":{"run":{"allOf":[{"type":"remoteIpMatch","ipRefs":[{"name":"id-gate-list"}]}]}}}]}
     }))
     .unwrap();

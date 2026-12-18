@@ -251,7 +251,7 @@ metadata:
   name: grpc-bandwidth
   namespace: edgion-default
 spec:
-  upstreamResponseBodyFilterPlugins:
+  responseBodyPlugins:
   - type: BandwidthLimit
     config:
       rate: 100kb
@@ -281,7 +281,7 @@ metadata:
   name: grpc-header-only
   namespace: edgion-default
 spec:
-  upstreamResponsePlugins:
+  asyncResponsePlugins:
   - type: Dsl
     config:
       name: grpc-header-companion
@@ -294,7 +294,7 @@ metadata:
   name: grpc-late-conflict
   namespace: edgion-default
 spec:
-  upstreamResponsePlugins:
+  asyncResponsePlugins:
   - type: Dsl
     config:
       name: grpc-protected-request-mutation

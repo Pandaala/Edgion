@@ -4,6 +4,55 @@ use super::*;
 use crate::resources::common::log_labels::LOG_LABEL_MAX_COUNT;
 use crate::resources::http_route::{HTTPHeader, HTTPHeaderFilter};
 
+#[test]
+fn response_arrays_round_trip_in_stage_order() {
+    let spec: EdgionPluginsSpec = yaml_serde::from_str(
+        r#"
+requestPlugins:
+  - type: RequestHeaderModifier
+    config: {remove: [X-Test]}
+responseHeaderPlugins:
+  - type: ResponseRewrite
+    alias: first
+    config: {headers: {remove: [X-First]}}
+  - type: ResponseRewrite
+    alias: second
+    config: {headers: {remove: [X-Second]}}
+responseBodyPlugins:
+  - type: BandwidthLimit
+    config: {rate: 1mb}
+asyncResponsePlugins:
+  - type: Dsl
+    config:
+      name: marker
+      source: 'resp.set_header("X-Marker", "upstreamResponsePlugins")'
+"#,
+    )
+    .unwrap();
+    let plugins = EdgionPlugins::new("stages", spec);
+    assert_eq!(plugins.validate_plugins(), Vec::<String>::new());
+    let wire = serde_json::to_value(&plugins.spec).unwrap();
+    assert_eq!(wire["requestPlugins"][0]["type"], "RequestHeaderModifier");
+    assert_eq!(wire["responseHeaderPlugins"][0]["alias"], "first");
+    assert_eq!(wire["responseHeaderPlugins"][1]["alias"], "second");
+    assert_eq!(wire["responseBodyPlugins"][0]["type"], "BandwidthLimit");
+    assert_eq!(
+        wire["asyncResponsePlugins"][0]["config"]["source"],
+        r#"resp.set_header("X-Marker", "upstreamResponsePlugins")"#
+    );
+    let decoded: EdgionPluginsSpec = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(decoded.upstream_response_filter_plugins.as_ref().unwrap().len(), 2);
+    assert!(matches!(
+        decoded.upstream_response_body_filter_plugins.as_ref().unwrap()[0].plugin,
+        EdgionPlugin::BandwidthLimit(_)
+    ));
+    assert!(matches!(
+        decoded.upstream_response_plugins.as_ref().unwrap()[0].plugin,
+        EdgionPlugin::Dsl(_)
+    ));
+    assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
+}
+
 /// Helper function to create EdgionPlugins for testing
 fn create_edgion_plugins_with_request_filters(plugins: Option<Vec<RequestFilterEntry>>) -> EdgionPlugins {
     EdgionPlugins {

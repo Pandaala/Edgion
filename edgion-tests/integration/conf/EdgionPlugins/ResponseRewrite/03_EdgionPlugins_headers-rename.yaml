@@ -5,7 +5,7 @@ metadata:
   name: response-rewrite-headers-rename
   namespace: edgion-default
 spec:
-  upstreamResponseFilterPlugins:
+  responseHeaderPlugins:
     - type: ResponseRewrite
       config:
         headers:
