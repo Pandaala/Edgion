@@ -42,6 +42,24 @@ Route notifications and kept the separate Route-to-Gateway attachment gate.
 HTTPRoute still emits its listener-resolution INFO event during reconciliation.
 Queue counts distinguish policy scheduling from that diagnostic.
 
+## Policy changes that wake Routes
+
+The `ctrl-proc-05` follow-up (`controller-requeue-policy-route-kind`) replaced
+a duplicate list of five Route names in `notify_policy_change`. The list agreed
+with `ResourceKind::is_gateway_api_route()` at the time of the refactor.
+When the policy signature changes, collect Routes across old and new targets
+and deduplicate by kind and resource key before calling `requeue`.
+Service lookups use `forwarding_routes` to exclude mirror-only references.
+Keep the shared Route predicate after target lookup because the EdgionBackend
+index also returns policy subscribers. Recheck this boundary when either
+index changes its subscriber roles or the shared Route set changes.
+
+All seven Controller library tests matching `policy_ancestor_admission` or
+`service_ref` passed. The fanout test exercises HTTPRoute on Service targets,
+including dropped targets and unchanged signatures. The Service index test
+checks mirror isolation. Five-kind equivalence and EdgionBackend subscriber
+filtering were verified by source inspection.
+
 ## Verification and re-evaluation
 
 On the `d10a3b5b6` baseline, a weight-only GRPCRoute update scheduled each

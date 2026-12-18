@@ -79,10 +79,7 @@ pub(crate) async fn notify_policy_change(
             PolicyTargetKind::EdgionBackend => ctx.runtime().backend_ref_mgr.get_refs(&target.to_string()),
         };
         for reference in refs {
-            if matches!(
-                reference.kind_str(),
-                "HTTPRoute" | "GRPCRoute" | "TCPRoute" | "TLSRoute" | "UDPRoute"
-            ) {
+            if reference.kind.is_gateway_api_route() {
                 routes.insert((reference.kind_str().to_owned(), reference.resource_key()));
             }
         }
