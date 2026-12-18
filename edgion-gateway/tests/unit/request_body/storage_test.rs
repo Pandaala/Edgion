@@ -1298,6 +1298,48 @@ impl RawBodyScanner for FinishCountingScanner {
 }
 
 #[tokio::test]
+async fn cancelled_blocking_scan_releases_input_and_permit_at_the_right_stage() {
+    let limiter = Arc::new(Semaphore::new(1));
+    let held = limiter.clone().acquire_owned().await.unwrap();
+    let input: Arc<str> = Arc::from("queued");
+    let weak = Arc::downgrade(&input);
+    let mut queued = Box::pin(run_blocking_scan_with_limiter(move || Ok(input), limiter.clone()));
+    poll_fn(|cx| {
+        assert!(queued.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(queued);
+    assert!(weak.upgrade().is_none());
+    drop(held);
+
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let input: Arc<str> = Arc::from("running");
+    let weak = Arc::downgrade(&input);
+    let task = tokio::spawn(run_blocking_scan_with_limiter(
+        move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            drop(input);
+            Ok(())
+        },
+        limiter.clone(),
+    ));
+    ready.await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(weak.upgrade().is_some());
+    assert_eq!(limiter.available_permits(), 0);
+    release.send(()).unwrap();
+    let _permit = tokio::time::timeout(Duration::from_secs(5), limiter.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(weak.upgrade().is_none());
+}
+
+#[tokio::test]
 async fn blocking_work_waits_for_scan_lane_admission() {
     let limiter = Arc::new(Semaphore::new(1));
     let held = Arc::clone(&limiter).acquire_owned().await.unwrap();

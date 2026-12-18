@@ -302,6 +302,8 @@ body. Opaque-Body calls return 3xx responses without following redirects. By con
 
 `req.body.json_get()` accepts only a definite path rooted at `$`: `.member`, `["quoted member"]`, and non-negative `[index]` segments. Wildcards, recursive descent, filters, slices, unions, and dynamic paths are rejected at compile time.
 
+String `json_get()` and request body JSON scans share up to 32 blocking scan jobs per Gateway process with other blocking scans. A burst of string scans can delay body scans. Waiting for a slot does not change the JSON result limits.
+
 `req.body.json_select()` accepts a non-empty literal Map of unique output names
 to the same definite paths. It builds the shared-prefix plan during VM
 initialization, not per request. Use it instead of repeated `json_get` calls

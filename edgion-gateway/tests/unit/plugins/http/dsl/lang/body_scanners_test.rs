@@ -625,6 +625,32 @@ async fn spilled_body(body: &[u8]) -> std::sync::Arc<crate::request_body::BodySt
 }
 
 #[tokio::test]
+async fn owned_json_burst_and_spilled_scan_keep_independent_results() {
+    let view = spilled_body(br#"{"value":"disk"}"#).await;
+    let path = Arc::new(DefiniteJsonPath::parse("$.value").unwrap());
+    let mut scans = tokio::task::JoinSet::new();
+    for i in 0..64 {
+        let path = path.clone();
+        scans.spawn(async move {
+            let input = format!(r#"{{"value":"{i}"}}"#);
+            let result = JsonPathScanner::scan_owned(input.into(), path, 2).await.unwrap();
+            assert!(matches!(result, JsonScanValue::Value(Value::Str(s)) if *s == i.to_string()));
+        });
+    }
+    let (disk, duplicate, overflow) = tokio::join!(
+        view.scan_read(JsonPathScanner::new(path.clone(), 4), u64::MAX),
+        JsonPathScanner::scan_owned(Arc::from(r#"{"value":1,"val\u0075e":2}"#), path.clone(), 4),
+        JsonPathScanner::scan_owned(Arc::from(r#"{"value":"extra"}"#), path, 4),
+    );
+    assert!(matches!(disk.unwrap().value, JsonScanValue::Value(Value::Str(s)) if &*s == "disk"));
+    assert!(matches!(duplicate.unwrap(), JsonScanValue::Missing));
+    assert!(matches!(overflow.unwrap(), JsonScanValue::TooLong));
+    while let Some(result) = scans.join_next().await {
+        result.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn json_path_scan_over_spilled_storage_keeps_budget_and_validation_policy() {
     let path = Arc::new(DefiniteJsonPath::parse("$.tail").unwrap());
     let mut body = br#"{"pad":""#.to_vec();

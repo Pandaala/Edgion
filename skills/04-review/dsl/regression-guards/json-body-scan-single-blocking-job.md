@@ -1,10 +1,10 @@
 ---
 name: json-body-scan-single-blocking-job
-description: Use when reviewing DSL json_get/json_select over a request Body, ReadBodyScanner, or BodyStorageView::scan_read.
+description: Use when reviewing DSL json_get on strings or bodies, json_select, ReadBodyScanner, or BodyStorageView::scan_read.
 knowledge_type: regression-guards
 ---
 
-# DSL Body JSON scans run as one pull-based scan-lane job
+# DSL string and Body JSON scans share one blocking scan lane
 
 ## Conclusion and scope
 
@@ -25,8 +25,22 @@ decoded-key uniqueness, `Missing`/`TooLong`/`KeyLimit`) stays in
 `plugins/http/dsl/lang/body_scanners.rs`; snapshot traversal stays in
 `request_body/storage.rs`.
 
-The owned-string `json_get(Str)` path (`JsonPathScanner::scan_owned`) uses
-its own JSON permit plus the generic scan lane and shares the key policy.
+For `dsl-json-scan-concurrency`, `JsonPathScanner::scan_owned` now passes the
+existing `Arc<str>` and path directly to `run_blocking_scan`. The parser borrows
+the input bytes inside one blocking job. The former 32-slot string semaphore
+limited the number of strings running or waiting in the shared lane. It left
+the remaining callers holding their inputs in an outer queue. Removing it
+allows a larger burst of strings to queue ahead of a later Body scan. This
+ordering change is accepted. No class has reserved capacity.
+
+Before admission, dropping the future releases its input reference or Body
+snapshot. After submission the blocking closure owns the shared permit until
+work finishes. A detached string parse can run to completion. Body scans
+observe cancellation between chunks. Decoded keys and parser scratch live
+within the parse. Selected output can outlive the permit in the task result
+or VM. The lane bounds submitted jobs, not queued input bytes or total heap.
+See [plugin memory ownership](../../plugin-runtime/regression-guards/plugin-working-memory.md)
+and the [shared capacity evaluation](../../../../tasks/todo/shared-scan-capacity.md).
 
 ## Decoded key uniqueness
 
@@ -94,6 +108,13 @@ JSON cap without reducing that capacity.
   and cancellation checks run only per chunk fetch.
 
 ## Verification and re-evaluation
+
+`owned_json_burst_and_spilled_scan_keep_independent_results` checks concurrent
+string and spilled Body results, escaped duplicate names and overflow.
+`cancelled_blocking_scan_releases_input_and_permit_at_the_right_stage` checks
+ownership before admission and after the blocking closure starts. These tests
+do not measure queue latency. Revisit scheduling if mixed traffic shows
+unacceptable Body wait times.
 
 For `gw-ext3-02`, `cargo test -p edgion-gateway --lib -- plugins::http::dsl`
 passed 543 tests in the initial run, including escaped aliases, skipped

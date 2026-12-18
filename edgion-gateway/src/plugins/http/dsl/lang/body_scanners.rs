@@ -4,14 +4,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 use edgion_dsl::json_path::{DefiniteJsonPath, JsonPathSegment};
 use regex_automata::dfa::{dense, Automaton};
 use regex_automata::util::primitives::StateID;
 use regex_automata::Input;
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::request_body::BodyReadError;
 use crate::request_body::{BodyOperationError, ReadBodyScanner, ScanControl, TextBodyScanner};
@@ -65,17 +63,6 @@ pub(crate) enum JsonScanValue {
     KeyLimit,
 }
 
-/// Bounds owned-string JSON scans. Body scans run on the request-body scan
-/// lane and are bounded by its shared permit instead.
-static JSON_SCAN_LIMITER: OnceLock<Arc<Semaphore>> = OnceLock::new();
-
-async fn acquire_json_scan_permit() -> Result<OwnedSemaphorePermit, BodyOperationError> {
-    Arc::clone(JSON_SCAN_LIMITER.get_or_init(|| Arc::new(Semaphore::new(32))))
-        .acquire_owned()
-        .await
-        .map_err(|_| BodyOperationError::Body(BodyReadError::Incomplete))
-}
-
 /// Pull-based definite-path JSON scanner over a request body.
 pub(crate) struct JsonPathScanner {
     path: Arc<DefiniteJsonPath>,
@@ -106,9 +93,7 @@ impl JsonPathScanner {
         path: Arc<DefiniteJsonPath>,
         limit: usize,
     ) -> Result<JsonScanValue, BodyOperationError> {
-        let permit = acquire_json_scan_permit().await?;
         crate::request_body::run_blocking_scan(move || {
-            let _permit = permit;
             Ok(parse_json(
                 serde_json::Deserializer::from_slice(input.as_bytes()),
                 path.segments(),
