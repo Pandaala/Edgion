@@ -636,14 +636,9 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                 .add_ref(reference.into_key(), resource_ref.clone());
         }
 
-        // Track cross-namespace Secret references so ReferenceGrant changes requeue this Gateway
-        let cross_ns_ref = ResourceRef::new(
-            ResourceKind::Gateway,
-            g.metadata.namespace.clone(),
-            g.metadata.name.clone().unwrap_or_default(),
-        );
+        // Rebuild cross-namespace dependencies for ReferenceGrant changes.
         let cross_ns_manager = &ctx.runtime().cross_ns_ref_mgr;
-        cross_ns_manager.clear_value_refs(&cross_ns_ref);
+        cross_ns_manager.clear_value_refs(&resource_ref);
 
         // Clear the previous EdgionConfigData dependency before rebuilding the
         // annotation's complete reference set. Missing targets are registered
@@ -771,14 +766,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         ctx.runtime().stream_plugin_ref_mgr.clear_value_refs(&resource_ref);
         ctx.runtime().plugin_ref_mgr.clear_value_refs(&resource_ref);
         ctx.runtime().edgion_config_data_refs.clear_refs_from(&resource_ref);
-
-        // Clear cross-namespace reference tracking
-        let cross_ns_ref = ResourceRef::new(
-            ResourceKind::Gateway,
-            g.metadata.namespace.clone(),
-            g.metadata.name.clone().unwrap_or_default(),
-        );
-        ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&cross_ns_ref);
+        ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
 
         // Clear ListenerPortManager registration (use ns/name format, same as parse/update_status)
         let gateway_key = format!(

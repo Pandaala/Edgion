@@ -101,6 +101,16 @@ Gateway requests or establish an immediate data-plane revocation fence.
 
 ## Verification and re-evaluation
 
+For ctrl-proc-05 (`controller-requeue-gateway-owner-reuse`), Gateway parse and
+delete previously rebuilt an identical owner solely for cross-namespace cleanup.
+Both now borrow the existing `ResourceRef` with its original namespace, including
+`None`. This removes duplicate string clones without changing authorization.
+`gateway_cross_namespace_cleanup_preserves_same_name_peer` checks replacement
+without an intervening delete and deletion with a same-name subscriber in
+another namespace. The Controller library tests filtered by `gateway` and
+`reference_grant` passed (265 tests). Recheck owner identity if metadata
+normalization changes.
+
 The deterministic unit test
 `dependency_is_visible_before_authorization_read` executes an observation inside
 the protected read closure and confirms that the owner is already visible in

@@ -2155,6 +2155,36 @@ async fn gateway_plugin_reference_resolves_bare_source_but_reports_collision() {
 }
 
 #[tokio::test]
+async fn gateway_cross_namespace_cleanup_preserves_same_name_peer() {
+    let runtime = Arc::new(ControllerRuntime::default());
+    let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime.clone());
+    let handler = GatewayHandler::new(None, None);
+    let refs = &runtime.cross_ns_ref_mgr;
+    let owner = ResourceRef::new(ResourceKind::Gateway, Some("app".into()), "dns-gateway".into());
+    let peer = ResourceRef::new(ResourceKind::Gateway, Some("peer".into()), "dns-gateway".into());
+
+    for ns in ["app", "peer"] {
+        let _ = handler
+            .parse(make_gateway_with_dns_resolver_ref(ns, "dns/resolver"), &ctx)
+            .await;
+    }
+    assert!(refs.get_refs("dns").contains(&owner));
+
+    // A coalesced delete and recreate reaches parse without an intervening on_delete.
+    let replacement = make_gateway_with_dns_resolver_ref("app", "other/resolver");
+    let _ = handler.parse(replacement, &ctx).await;
+    assert_eq!(refs.get_refs("dns"), std::slice::from_ref(&peer));
+    assert_eq!(refs.get_refs("other"), [owner]);
+
+    let restored = make_gateway_with_dns_resolver_ref("app", "dns/resolver");
+    let _ = handler.parse(restored.clone(), &ctx).await;
+    assert!(refs.get_refs("other").is_empty());
+    assert_eq!(refs.get_refs("dns").len(), 2);
+    handler.on_delete(&restored, &ctx).await;
+    assert_eq!(refs.get_refs("dns"), [peer]);
+}
+
+#[tokio::test]
 async fn dns_gateway_actual_source_grant_transitions_and_invalid_owner_register_no_edges() {
     let runtime = Arc::new(ControllerRuntime::default());
     let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime.clone());
