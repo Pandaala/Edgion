@@ -47,7 +47,7 @@ use edgion_common::dns::{
     resolve, DnsError, DnsLookupFamily, DnsQueryPolicy, HttpDnsCandidate, PreparedHttpDns, ResolverSpec,
     StandardDnsServers,
 };
-use edgion_resources::constants::annotations::edgion::{DNS_LOOKUP_FAMILY, DNS_RESOLVER as DNS_RESOLVER_ANNOTATION};
+use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 use edgion_resources::resources::link_sys::LinkSys;
 use edgion_resources::resources::refs::dns_fields::DnsResolverOwner;
 
@@ -588,15 +588,7 @@ async fn query(job: &ResolveJob) -> Result<Vec<IpAddr>, DnsError> {
 }
 
 fn service_lookup_family(service: &Service, default: DnsLookupFamily) -> Result<DnsLookupFamily, &'static str> {
-    DnsLookupFamily::from_annotation(
-        service
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|annotations| annotations.get(DNS_LOOKUP_FAMILY))
-            .map(String::as_str),
-    )
-    .map(|family| family.unwrap_or(default))
+    DnsLookupFamily::from_annotation(service.annotation(key::DNS_LOOKUP_FAMILY)).map(|family| family.unwrap_or(default))
 }
 
 /// Tenant annotation permission is distinct from administrative default provenance.
@@ -609,7 +601,7 @@ fn service_resolver_candidate(service: &Service, runtime: &ControllerRuntime) ->
             }));
         }
     }
-    let servers = service.metadata.annotations.as_ref()?.get(DNS_RESOLVER_ANNOTATION)?;
+    let servers = service.annotation(key::DNS_RESOLVER)?;
     let servers = parse_dns_server_list(servers);
     (!servers.is_empty()).then(|| ResolverCandidate::Servers(StandardDnsServers::new(servers)))
 }

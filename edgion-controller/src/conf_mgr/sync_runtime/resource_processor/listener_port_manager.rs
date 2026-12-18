@@ -19,6 +19,7 @@
 //! Within each conflict key group, hostname intersection determines actual conflicts.
 
 use super::{BidirectionalRefManager, ResourceRef};
+use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 use edgion_resources::resources::gateway::HttpServiceDeclaration;
 use edgion_resources::{Gateway, ListenerKey, ResourceKind, ResourceMeta};
 use parking_lot::RwLock;
@@ -162,10 +163,7 @@ impl ListenerPortManager {
         }
         self.blockers.clear_value_refs(&owner);
         let dedicated = gateway
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|values| values.get(edgion_resources::constants::annotations::edgion::DEDICATED_GATEWAY_INSTANCE))
+            .annotation(key::DEDICATED_GATEWAY_INSTANCE)
             .is_some_and(|value| value == "true");
         let mut incoming = Vec::new();
         let mut rejected = HashMap::new();

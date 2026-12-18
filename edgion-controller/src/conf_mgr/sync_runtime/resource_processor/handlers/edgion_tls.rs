@@ -402,6 +402,12 @@ impl ProcessorHandler<EdgionTls> for EdgionTlsHandler {
                 &self.controller_name,
             );
         }
+        super::super::annotation_status::apply_to_parents(
+            "EdgionTls",
+            &tls.metadata,
+            &mut status.parents,
+            &self.controller_name,
+        );
     }
 }
 

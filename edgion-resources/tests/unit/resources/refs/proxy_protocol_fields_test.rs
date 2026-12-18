@@ -1,4 +1,5 @@
 use super::*;
+use crate::constants::annotations::edgion::INBOUND_PROXY_PROTOCOL;
 use serde_json::json;
 
 fn gateway(annotation: Option<&str>) -> Gateway {

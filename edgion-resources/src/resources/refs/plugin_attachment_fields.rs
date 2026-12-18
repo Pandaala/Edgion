@@ -1,6 +1,6 @@
 //! Actual plugin attachment fields; permission and runtime failure stay with consumers.
 use super::{ObjectIdentity, ReferenceError, ResourceScope};
-use crate::constants::annotations::edgion::{parse_plugin_ref_list, EDGION_PLUGINS, EDGION_STREAM_PLUGINS};
+use crate::constants::annotations::edgion::{key, parse_plugin_ref_list, ReadAnnotation};
 use crate::{EdgionGatewayConfig, Gateway};
 
 /// A checked cold key. Only actual owning fields can construct this projection.
@@ -40,10 +40,7 @@ impl HttpPluginAttachments<'_> {
             Self::Gateway(owner) => {
                 let namespace = owner.metadata.namespace.as_deref().unwrap_or("default");
                 let keys = owner
-                    .metadata
-                    .annotations
-                    .as_ref()
-                    .and_then(|annotations| annotations.get(EDGION_PLUGINS))
+                    .annotation(key::EDGION_PLUGINS)
                     .map(|value| parse_plugin_ref_list(value, namespace))
                     .unwrap_or_default();
                 if keys.is_empty() {
@@ -128,19 +125,26 @@ impl StreamPluginAttachment<'_> {
     /// Project once at the consumer's cold boundary. Preserve each field's existing
     /// target grammar instead of treating its lexical key as a typed target identity.
     pub fn key(self) -> Result<Option<String>, StreamAttachmentError> {
-        let (metadata, kind, gateway) = match self {
-            Self::Gateway(owner) => (&owner.metadata, "Gateway", true),
-            Self::Tcp(owner) => (&owner.metadata, "TCPRoute", false),
-            Self::Tls(owner) => (&owner.metadata, "TLSRoute", false),
-            Self::Udp(owner) => (&owner.metadata, "UDPRoute", false),
+        let (metadata, kind, value) = match self {
+            Self::Gateway(owner) => (&owner.metadata, "Gateway", owner.annotation(key::EDGION_STREAM_PLUGINS)),
+            Self::Tcp(owner) => (
+                &owner.metadata,
+                "TCPRoute",
+                owner.annotation(key::EDGION_STREAM_PLUGINS),
+            ),
+            Self::Tls(owner) => (
+                &owner.metadata,
+                "TLSRoute",
+                owner.annotation(key::EDGION_STREAM_PLUGINS),
+            ),
+            Self::Udp(owner) => (
+                &owner.metadata,
+                "UDPRoute",
+                owner.annotation(key::EDGION_STREAM_PLUGINS),
+            ),
         };
-        let Some(value) = metadata
-            .annotations
-            .as_ref()
-            .and_then(|annotations| annotations.get(EDGION_STREAM_PLUGINS))
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-        else {
+        let gateway = matches!(self, Self::Gateway(_));
+        let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
             return Ok(None);
         };
         let namespace = metadata.namespace.as_deref().unwrap_or("default");

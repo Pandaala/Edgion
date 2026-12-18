@@ -1,4 +1,5 @@
 use super::*;
+use crate::constants::annotations::edgion::DNS_RESOLVER_REF;
 use std::collections::BTreeMap;
 
 #[test]

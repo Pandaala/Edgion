@@ -11,6 +11,7 @@ use crate::runtime::server::proxy_protocol_policy::{
 };
 use crate::runtime::store::{get_global_gateway_store, get_listener_gateway_info_store, GatewayStore};
 use edgion_common::conf_sync::traits::ConfHandler;
+use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 use edgion_resources::prelude_resources::Gateway;
 use edgion_resources::ListenerKey;
 use edgion_resources::ResourceMeta;
@@ -86,10 +87,7 @@ fn gateway_in_scope(scope: Option<&str>, uid: Option<&str>, key: &str, gateway: 
 
 fn is_dedicated_gateway(gateway: &Gateway) -> bool {
     gateway
-        .metadata
-        .annotations
-        .as_ref()
-        .and_then(|value| value.get(edgion_resources::constants::annotations::edgion::DEDICATED_GATEWAY_INSTANCE))
+        .annotation(key::DEDICATED_GATEWAY_INSTANCE)
         .is_some_and(|value| value == "true")
 }
 

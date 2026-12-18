@@ -25,6 +25,20 @@ The same `edgion.io/*` prefix appears in different config locations:
 
 If the placement is wrong, the code path and the documentation usually drift with it.
 
+## Check annotation warnings
+
+Look for `InvalidAnnotation=True` in Gateway `status.conditions` or in Edgion's
+`status.parents[].conditions` on HTTPRoute, GRPCRoute, TCPRoute, TLSRoute,
+UDPRoute and EdgionTls. For example, a Gateway with `edgion.io/enable-htp2`
+reports an unknown key. Correct it to `edgion.io/enable-http2` to clear the warning.
+
+Edgion checks the spelling and resource scope of `edgion.io/` keys. It also checks
+values for HTTPRoute raw path and mirror settings and HTTPRoute/GRPCRoute
+`retry-non-idempotent` (use lowercase `"true"` or `"false"`). Other keys retain
+their own validation. The warning lists up to ten keys without their values and
+does not change acceptance or defaults. It requires an existing status entry
+with room for the condition. Third-party prefixes are ignored.
+
 ## High-Frequency `metadata.annotations`
 
 ### Gateway

@@ -24,6 +24,7 @@ use arc_swap::ArcSwap;
 use edgion_common::dns::resolver_select::candidate_from_dns_owner;
 use edgion_common::dns::DnsLookupFamily;
 use edgion_resources::constants::annotations::edgion as annotations;
+use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
 use edgion_resources::resources::gateway::gateway_listener_is_explicitly_ineligible;
 use edgion_resources::resources::gateway::{AllowedRoutes, ListenerPolicyDigest};
@@ -323,9 +324,7 @@ pub(crate) fn gateway_listener_entries(gateway: &Gateway) -> Vec<(ListenerKey, L
         .and_then(|map| map.get(annotations::METRICS_TEST_TYPE))
         .map(|s| TestType::from_str(s));
 
-    let require_sni_host_match = gateway_annotations
-        .and_then(|map| map.get(annotations::REQUIRE_SNI_HOST_MATCH))
-        .map(|v| v == "true");
+    let require_sni_host_match = gateway.annotation(key::REQUIRE_SNI_HOST_MATCH).map(|v| v == "true");
 
     let plugin_store_keys = http_attachment_keys(HttpPluginAttachments::Gateway(gateway));
 
@@ -333,15 +332,7 @@ pub(crate) fn gateway_listener_entries(gateway: &Gateway) -> Vec<(ListenerKey, L
     // `edgion.io/dns-resolver{,-ref}` annotations, so AI endpoint and external
     // jump resolution reads it off GatewayInfo without re-parsing.
     let dns_resolver_candidate = candidate_from_dns_owner(DnsResolverOwner::Gateway(gateway));
-    let dns_lookup_family = DnsLookupFamily::from_annotation(
-        gateway
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|values| values.get(annotations::DNS_LOOKUP_FAMILY))
-            .map(String::as_str),
-    )
-    .transpose();
+    let dns_lookup_family = DnsLookupFamily::from_annotation(gateway.annotation(key::DNS_LOOKUP_FAMILY)).transpose();
     if let Some(Err(error)) = dns_lookup_family {
         tracing::warn!(component = "listener_gateway_info", gateway = %gateway_name, error,
             "Invalid DNS family annotation; affected DNS queries will fail");

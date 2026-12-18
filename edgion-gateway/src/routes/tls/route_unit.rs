@@ -125,19 +125,17 @@ impl TlsRouteUnit {
         }
 
         let route_key = route.key_name();
-        let annotations = route.metadata.annotations.as_ref();
+        use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 
-        let proxy_protocol_version = annotations
-            .and_then(|a| a.get(edgion_resources::constants::annotations::edgion::PROXY_PROTOCOL))
-            .and_then(|v| match v.trim() {
-                "v2" => Some(2u8),
-                _ => None,
-            });
+        let proxy_protocol_version = route.annotation(key::PROXY_PROTOCOL).and_then(|v| match v.trim() {
+            "v2" => Some(2u8),
+            _ => None,
+        });
 
         let stream_plugin_store_key = resolve_stream_plugin_store_key(StreamPluginAttachment::Tls(&route));
 
-        let configured_max_connect_retries = annotations
-            .and_then(|a| a.get(edgion_resources::constants::annotations::edgion::MAX_CONNECT_RETRIES))
+        let configured_max_connect_retries = route
+            .annotation(key::MAX_CONNECT_RETRIES)
             .and_then(|v| v.trim().parse::<u32>().ok())
             .map(|v| v.max(1))
             .unwrap_or(DEFAULT_TLS_CONNECT_RETRIES);
@@ -151,7 +149,7 @@ impl TlsRouteUnit {
             );
         }
 
-        let tcp_keepalive = resolve_tcp_keepalive(annotations, &route_key);
+        let tcp_keepalive = resolve_tcp_keepalive(route.metadata.annotations.as_ref(), &route_key);
         let log_labels = crate::extract_log_labels(&route.metadata);
 
         Ok(TlsRouteUnit {

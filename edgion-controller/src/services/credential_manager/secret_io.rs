@@ -7,6 +7,10 @@
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
+pub use edgion_resources::constants::annotations::edgion::{
+    ANNOTATION_CONSUMER_GENERATION, ANNOTATION_CONSUMER_NAME, ANNOTATION_ISSUED_AT, ANNOTATION_LEADER_TERM,
+    ANNOTATION_PUBLICATION_GENERATION, ANNOTATION_SOURCE_INPUT_REVISION, ANNOTATION_SOURCE_NAME,
+};
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use k8s_openapi::ByteString;
@@ -27,18 +31,11 @@ pub const DATA_BEARER_TOKEN: &str = "bearerToken";
 pub const LABEL_MANAGED_BY: &str = MANAGED_BY_LABEL;
 pub const MANAGED_BY_VALUE: &str = REGISTRY_MANAGED_BY_VALUE;
 
-pub const ANNOTATION_CONSUMER_NAME: &str = "edgion.io/credential-consumer-name";
 pub const ANNOTATION_CONSUMER_UID: &str = CONSUMER_UID_ANNOTATION;
-pub const ANNOTATION_CONSUMER_GENERATION: &str = "edgion.io/credential-consumer-generation";
-pub const ANNOTATION_SOURCE_NAME: &str = "edgion.io/credential-source-name";
 pub const ANNOTATION_SOURCE_UID: &str = SOURCE_UID_ANNOTATION;
 pub const ANNOTATION_SOURCE_GENERATION: &str = SOURCE_GENERATION_ANNOTATION;
-pub const ANNOTATION_PUBLICATION_GENERATION: &str = "edgion.io/credential-publication-generation";
-pub const ANNOTATION_SOURCE_INPUT_REVISION: &str = "edgion.io/credential-source-input-revision";
 pub const ANNOTATION_BINDING_REVISION: &str = BINDING_REVISION_ANNOTATION;
-pub const ANNOTATION_ISSUED_AT: &str = "edgion.io/credential-issued-at";
 pub const ANNOTATION_VALID_UNTIL: &str = VALID_UNTIL_ANNOTATION;
-pub const ANNOTATION_LEADER_TERM: &str = "edgion.io/credential-leader-term";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsumerIdentity {

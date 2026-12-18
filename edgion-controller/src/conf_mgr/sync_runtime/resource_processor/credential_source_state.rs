@@ -9,6 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::Arc;
 
+pub use edgion_resources::constants::annotations::edgion::{
+    BINDING_REVISION_ANNOTATION, CONSUMER_UID_ANNOTATION, SOURCE_GENERATION_ANNOTATION, SOURCE_UID_ANNOTATION,
+    VALID_UNTIL_ANNOTATION,
+};
 use edgion_resources::resources::link_sys::{CredentialSourceConfig, CredentialSourceState, LinkSys, SystemConfig};
 use edgion_resources::resources::refs::FrozenFieldReference;
 use parking_lot::RwLock;
@@ -19,11 +23,6 @@ use super::ResourceRef;
 
 pub const MANAGED_BY_LABEL: &str = "edgion.io/managed-by";
 pub const MANAGED_BY_VALUE: &str = "oauth2-credential";
-pub const CONSUMER_UID_ANNOTATION: &str = "edgion.io/credential-consumer-uid";
-pub const SOURCE_UID_ANNOTATION: &str = "edgion.io/credential-source-uid";
-pub const SOURCE_GENERATION_ANNOTATION: &str = "edgion.io/credential-source-generation";
-pub const VALID_UNTIL_ANNOTATION: &str = "edgion.io/credential-valid-until";
-pub const BINDING_REVISION_ANNOTATION: &str = "edgion.io/credential-binding-revision";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CredentialSecretInput {

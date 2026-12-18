@@ -12,6 +12,7 @@
 //! - `ProcessorObj`: Object-safe trait for registry management
 //! - `HandlerContext`: Context passed to handler methods
 
+pub(crate) mod annotation_status;
 pub mod attached_route_tracker;
 pub mod backend_tls_policy_ref;
 pub mod configmap_utils;

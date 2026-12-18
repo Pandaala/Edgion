@@ -233,6 +233,12 @@ impl TlsRouteHandler {
                 &self.controller_name,
             );
         }
+        super::super::annotation_status::apply_to_parents(
+            "TLSRoute",
+            &route.metadata,
+            &mut status.parents,
+            &self.controller_name,
+        );
 
         // Globally rejected routes must not contribute to attachedRoutes.
         // Passing no parents also removes attachments from the prior generation.

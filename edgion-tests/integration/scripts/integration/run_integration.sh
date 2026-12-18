@@ -2615,6 +2615,14 @@ main() {
     # Setup cleanup on exit
     trap cleanup EXIT
 
+    REPORT_PHASE="annotation registry preflight"
+    log_section "Pre-flight Check: Annotation Registry"
+    if ! python3 "${PROJECT_ROOT}/cicd/checks/check_annotation_registry.py"; then
+        report_test "Preflight_AnnotationRegistry" "FAIL" "0"
+        exit 1
+    fi
+    report_test "Preflight_AnnotationRegistry" "PASS" "0"
+
     # Fail before building or starting dependencies if a fixed isolated port
     # cannot be bound. Docker-only scenarios are checked after Docker probing.
     if [ -z "$G_RESOURCE" ]; then

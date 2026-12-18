@@ -248,6 +248,11 @@ BUILD_BLOCKED_STATUS="NOT_STARTED"
 mkdir -p "$WORK_DIR"
 log_info "Run-all work directory: $WORK_DIR"
 
+if ! python3 "${PROJECT_ROOT}/cicd/checks/check_annotation_registry.py"; then
+    log_error "Annotation registration failed before integration preparation"
+    exit 1
+fi
+
 if $DO_PREPARE; then
     log_section "Build: prepare integration artifacts (top-level, once)"
     build_start=$(date +%s)

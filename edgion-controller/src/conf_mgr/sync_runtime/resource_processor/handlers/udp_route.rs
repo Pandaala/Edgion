@@ -239,6 +239,12 @@ impl ProcessorHandler<UDPRoute> for UdpRouteHandler {
                 &self.controller_name,
             );
         }
+        super::super::annotation_status::apply_to_parents(
+            "UDPRoute",
+            &route.metadata,
+            &mut status.parents,
+            &self.controller_name,
+        );
 
         if validation_errors.is_empty() || source_error.is_some() {
             let changed = super::route_utils::update_tracker_accepted_only(

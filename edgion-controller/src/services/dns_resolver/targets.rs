@@ -12,7 +12,7 @@ use k8s_openapi::api::core::v1::Service;
 use parking_lot::RwLock;
 use tokio::sync::Notify;
 
-use edgion_resources::constants::annotations::edgion::DNS_RESOLUTION_MODE;
+use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 use edgion_resources::resources::common::DnsResolutionMode;
 
 /// One processed Service and the revision of its last content change.
@@ -134,12 +134,7 @@ fn is_resolver_target(service: &Service) -> bool {
         .spec
         .as_ref()
         .is_some_and(|spec| spec.type_.as_deref() == Some("ExternalName") && spec.external_name.is_some());
-    let mode = service
-        .metadata
-        .annotations
-        .as_ref()
-        .and_then(|annotations| annotations.get(DNS_RESOLUTION_MODE))
-        .map(String::as_str);
+    let mode = service.annotation(key::DNS_RESOLUTION_MODE);
     let parsed = DnsResolutionMode::from_annotation(mode);
     if is_external_name {
         if let Err(error) = parsed {

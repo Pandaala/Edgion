@@ -19,6 +19,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Advisory Edgion annotation diagnostics](regression-guards/annotation-diagnostics.md)
+
 - [GatewayClass reporting and publication](regression-guards/gatewayclass-reporting-and-publication.md)
 
 - [Deployment-partitioned observations](regression-guards/deployment-partitioned-observations.md)

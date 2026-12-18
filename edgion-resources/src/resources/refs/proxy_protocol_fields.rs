@@ -1,7 +1,7 @@
 //! Actual Gateway inbound PROXY protocol annotation and reference ownership.
 
 use super::{GrantQuery, ObjectIdentity, ReferenceSource, ResourceScope};
-use crate::constants::annotations::edgion::INBOUND_PROXY_PROTOCOL;
+use crate::constants::annotations::edgion::{key, ReadAnnotation};
 use crate::resources::proxy_protocol::{
     InboundProxyProtocolAnnotation, ProxyProtocolConfigErrorCode, ProxyProtocolTrustPolicy,
 };
@@ -25,12 +25,7 @@ pub struct GatewayProxyProtocolField<'a> {
 
 impl<'a> GatewayProxyProtocolField<'a> {
     pub fn parse(owner: &'a Gateway) -> Result<Option<Self>, ProxyProtocolConfigErrorCode> {
-        let Some(raw) = owner
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|values| values.get(INBOUND_PROXY_PROTOCOL))
-        else {
+        let Some(raw) = owner.annotation(key::INBOUND_PROXY_PROTOCOL) else {
             return Ok(None);
         };
         Ok(Some(Self {

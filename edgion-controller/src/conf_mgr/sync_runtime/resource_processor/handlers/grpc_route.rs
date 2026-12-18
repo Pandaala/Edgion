@@ -19,6 +19,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::{
     HandlerContext, ProcessResult, ProcessorHandler, ResourceRef,
 };
 use crate::conf_mgr::ControllerRuntime;
+use edgion_resources::constants::annotations::edgion::HOSTNAME_RESOLUTION;
 use edgion_resources::prelude_resources::GRPCRoute;
 use edgion_resources::resources::common::{ParentReference, RefDenied};
 use edgion_resources::resources::grpc_route::{GRPCRouteFilter, GRPCRouteFilterType, GRPCRouteStatus};
@@ -216,7 +217,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         route.spec.resolved_listeners = None;
         route.spec.resolved_listener_grants.clear();
         if let Some(annotations) = route.metadata.annotations.as_mut() {
-            annotations.remove("edgion.io/hostname-resolution");
+            annotations.remove(HOSTNAME_RESOLUTION);
         }
         let valid_hostnames = source_valid && route.spec.validate_hostnames().is_ok();
 
@@ -231,7 +232,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             );
             if let Some(annotation) = resolved.annotation {
                 let annotations = route.metadata.annotations.get_or_insert_with(Default::default);
-                annotations.insert("edgion.io/hostname-resolution".to_string(), annotation);
+                annotations.insert(HOSTNAME_RESOLUTION.to_string(), annotation);
             }
         }
 
@@ -541,6 +542,12 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
                 &self.controller_name,
             );
         }
+        super::super::annotation_status::apply_to_parents(
+            "GRPCRoute",
+            &route.metadata,
+            &mut status.parents,
+            &self.controller_name,
+        );
 
         route.spec.resolved_listeners =
             super::route_utils::listener_keys_for_grants(&mut route.spec.resolved_listener_grants);

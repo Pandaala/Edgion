@@ -57,10 +57,15 @@ their listeners. Keep isolated process ports out of that file.
 
 ## Preflight quality gates
 
-Integration is the project's key control point, so `run_integration.sh` enforces four repo-wide quality gates near the top of `main()`, in order. **Any failure aborts with `exit 1` before any build or test runs**, and they run on every invocation — including `--no-prepare` (only the build step is gated by prepare, not these gates). The isolated-port preflight runs before these gates for a full sweep.
+`run_integration.sh` enforces five repo-wide quality gates, including on
+targeted and `--no-prepare` runs. Failure aborts the run. The annotation check
+precedes the isolated-port preflight on full sweeps. `run_all_integration.sh`
+also checks before its top-level build, even when the main job is omitted.
+The Kubernetes runner checks registration before contacting the cluster.
 
 | Gate | Entry point | Enforces |
 |------|-------------|----------|
+| Annotation Registry | `python3 cicd/checks/check_annotation_registry.py` | Edgion metadata keys have a single registered declaration |
 | English-Only Lint | `cicd/checks/check_english_only.sh` | no non-English letter scripts outside `docs/` and `tasks/` |
 | Agent-doc Validation | `python3 cicd/checks/validate_agent_docs.py` | `AGENTS.md` / `skills/` links, frontmatter, indexes, stale `src/` refs |
 | Types Purity | `cicd/checks/check_types_purity.sh` | `edgion-resources` stays a clean leaf crate (no `crate::core::` edges) |
@@ -68,7 +73,7 @@ Integration is the project's key control point, so `run_integration.sh` enforces
 
 These are a subset of repository quality gates, not a replacement for pre-commit or all
 GitHub workflows. The runner does not run fmt, workspace check/clippy, SSA-force,
-Gateway no-tracing, or every independent CI guard. To reproduce one of these four
+Gateway no-tracing, or every independent CI guard. To reproduce one of these
 preflights, run its `cicd/checks/*` entry point directly.
 
 ## Quick start
