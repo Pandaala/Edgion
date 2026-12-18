@@ -349,7 +349,7 @@ and fallback SNI applies to new handshakes.
 | `storage.memoryLimit` | `String` | `128KiB` | Resident payload threshold before optional spill |
 | `storage.spillToDisk` | `Boolean` | `true` | Allow disk spill above the memory threshold |
 | `storage.maxBufferedSize` | `String` | inherit maxBodySize | New capture owner retention capacity |
-| `storage.operationTimeout` | `String` | `5s` | Deadline for admission plus execution of one storage operation |
+| `storage.operationTimeout` | `String` | `5s` | Covers Tokio queue time and execution of one storage operation |
 
 Require `memoryLimit <= maxBufferedSize <= maxBodySize`, with omitted buffer capacity inherited from the body ceiling. Disabling spill additionally bounds new complete captures by the memory threshold. Required complete consumers fail when capacity is exceeded; they never receive a truncated snapshot. A new owner's capacity also bounds subsequent logical mutations. Existing complete snapshots retain their original owner's capacity. Explicit WAF raw-prefix capture currently retains its independent at-most-1MiB memory window; general inspection cutoff is a subsequent implementation stage.
 

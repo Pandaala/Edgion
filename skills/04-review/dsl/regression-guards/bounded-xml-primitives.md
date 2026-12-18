@@ -71,11 +71,11 @@ nil and are documented/tested as unsupported rather than adding an input copy.
 
 Body source admission checks the current resolved physical cap before parsing.
 DslBodyOps reserves/settles the shared BodyScanBudget and an owned scanner runs
-on the canonical blocking lane for memory and disk. Its transient input is bounded
+on Tokio's blocking pool for memory and disk. Its transient input is bounded
 and released. Moving the live work account leaves an exhausted VM placeholder;
 restore the returned account before handling any result. Storage/worker failure
-terminates fixed fail-close; cancellation retains the worker permit until bounded
-finish exits, without claiming immediate parser interruption.
+terminates fixed fail-close. A running parser can finish bounded work after
+cancellation and retains its input until it exits.
 
 XmlSetBody is both a capture reference and a mutation for source and independently
 validated bytecode, including string-only construction. Stage rejection and the

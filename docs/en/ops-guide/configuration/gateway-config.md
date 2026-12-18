@@ -776,6 +776,6 @@ Retained historical snapshots can add metadata, even within one capture.
 
 A request that cannot reserve capacity fails immediately with HTTP 503 and the
 access-log diagnostic `BodyCaptureCapacityExceeded`; there is no capacity wait
-queue. Per-request body limits still return 413. Existing storage I/O concurrency
-and timeout limits also remain in force. An already detached best-effort request
+queue. Per-request body limits still return 413. Storage I/O deadlines still
+apply. An already detached best-effort request
 mirror stops its own copy on capacity exhaustion without changing the main reply.

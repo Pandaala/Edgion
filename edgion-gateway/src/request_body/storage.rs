@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use bytes::Bytes;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use pingora_core::protocols::http::RequestBodyBuffer;
 use pingora_core::{Error as PingoraError, ErrorType, Result as PingoraResult};
 use sha2::{Digest, Sha256};
@@ -12,9 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tempfile::tempfile;
-use tokio::sync::{OnceCell, Semaphore};
-use tokio::task::JoinHandle;
+use tokio::sync::OnceCell;
+use tokio::task::JoinError;
 use tokio::time::{timeout_at, Instant};
+use tokio_util::task::AbortOnDropHandle;
 
 use super::budget::{self, CaptureLease, MemoryBuffer, Reservation, SharedReservation};
 use super::config::DEFAULT_STORAGE_OPERATION_TIMEOUT;
@@ -26,12 +27,22 @@ use super::operation::{
 use crate::request_body::{BodyReadError, BodyReadResult, RequestBodySnapshotReader};
 
 const SCAN_CHUNK_SIZE: usize = 64 * 1024;
-const SCAN_CONCURRENCY: usize = 32;
-const STORAGE_IO_CONCURRENCY: usize = 32;
 
-fn scan_limiter() -> &'static Arc<Semaphore> {
-    static LIMITER: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    LIMITER.get_or_init(|| Arc::new(Semaphore::new(SCAN_CONCURRENCY)))
+/// Tokio may retain an aborted task until a worker dequeues it. Keep the only
+/// strong owner of the input in the waiter until a worker claims it by upgrading
+/// the weak reference. The worker takes the closure before running any I/O.
+async fn run_blocking_work<T, F>(work: F) -> Result<Option<T>, JoinError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let pending = Arc::new(Mutex::new(Some(work)));
+    let queued = Arc::downgrade(&pending);
+    AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
+        let work = queued.upgrade()?.lock().take()?;
+        Some(work())
+    }))
+    .await
 }
 
 pub(crate) async fn run_blocking_scan<T, F>(work: F) -> Result<T, BodyOperationError>
@@ -39,29 +50,10 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, BodyOperationError> + Send + 'static,
 {
-    run_blocking_scan_with_limiter(work, Arc::clone(scan_limiter())).await
-}
-
-async fn run_blocking_scan_with_limiter<T, F>(work: F, limiter: Arc<Semaphore>) -> Result<T, BodyOperationError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, BodyOperationError> + Send + 'static,
-{
-    let permit = limiter
-        .acquire_owned()
-        .await
-        .map_err(|_| BodyOperationError::Body(BodyReadError::Incomplete))?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        work()
-    })
-    .await
-    .map_err(|_| BodyOperationError::Body(BodyReadError::Incomplete))?
-}
-
-fn storage_io_limiter() -> &'static Arc<Semaphore> {
-    static LIMITER: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    LIMITER.get_or_init(|| Arc::new(Semaphore::new(STORAGE_IO_CONCURRENCY)))
+    match run_blocking_work(work).await {
+        Ok(Some(result)) => result,
+        Ok(None) | Err(_) => Err(BodyOperationError::Body(BodyReadError::Incomplete)),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,8 +82,6 @@ include!("../../tests/support/request_body/storage_test/86_macro_invocation.rs")
 
 #[derive(Debug)]
 enum StorageIoError {
-    AdmissionTimeout,
-    AdmissionClosed,
     ExecutionTimeout,
     Join(tokio::task::JoinError),
     Io(io::Error),
@@ -100,8 +90,6 @@ enum StorageIoError {
 impl StorageIoError {
     const fn metric_reason(&self) -> &'static str {
         match self {
-            Self::AdmissionTimeout => "admission_timeout",
-            Self::AdmissionClosed => "admission_closed",
             Self::ExecutionTimeout => "execution_timeout",
             Self::Join(_) => "join_error",
             Self::Io(_) => "io_error",
@@ -124,114 +112,39 @@ impl Drop for StorageIoInFlight {
     }
 }
 
-struct AbortBlockingTask<T> {
-    handle: Option<JoinHandle<T>>,
-}
-
-impl<T> AbortBlockingTask<T> {
-    fn new(handle: JoinHandle<T>) -> Self {
-        Self { handle: Some(handle) }
-    }
-
-    fn handle_mut(&mut self) -> &mut JoinHandle<T> {
-        self.handle.as_mut().expect("blocking task handle is present")
-    }
-
-    fn disarm(&mut self) {
-        self.handle.take();
-    }
-}
-
-impl<T> Drop for AbortBlockingTask<T> {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
-    }
-}
-
 async fn run_storage_io<T, F>(timeout: Duration, operation: StorageIoOperation, work: F) -> Result<T, StorageIoError>
 where
     T: Send + 'static,
     F: FnOnce() -> io::Result<T> + Send + 'static,
 {
-    run_storage_io_with_limiter(Arc::clone(storage_io_limiter()), timeout, operation, work).await
-}
-
-async fn run_storage_io_with_limiter<T, F>(
-    limiter: Arc<Semaphore>,
-    timeout: Duration,
-    operation: StorageIoOperation,
-    work: F,
-) -> Result<T, StorageIoError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> io::Result<T> + Send + 'static,
-{
-    run_storage_io_retained_with_limiter(limiter, timeout, operation, work)
-        .await
-        .map(|output| output.value)
-}
-
-/// Mirror reads keep the canonical IO permit with their raw output, including
-/// completed output waiting in a JoinHandle. Other consumers release it on return.
-struct StorageIoOutput<T> {
-    value: T,
-    _permit: tokio::sync::OwnedSemaphorePermit,
-}
-
-impl<T: AsRef<[u8]>> AsRef<[u8]> for StorageIoOutput<T> {
-    fn as_ref(&self) -> &[u8] {
-        self.value.as_ref()
-    }
-}
-
-async fn run_storage_io_retained_with_limiter<T, F>(
-    limiter: Arc<Semaphore>,
-    timeout: Duration,
-    operation: StorageIoOperation,
-    work: F,
-) -> Result<StorageIoOutput<T>, StorageIoError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> io::Result<T> + Send + 'static,
-{
     let deadline = Instant::now() + timeout;
-    let permit = match timeout_at(deadline, limiter.acquire_owned()).await {
-        Err(_) => {
-            let error = StorageIoError::AdmissionTimeout;
-            record_storage_io_failure(operation, &error);
-            return Err(error);
-        }
-        Ok(Err(_)) => {
-            let error = StorageIoError::AdmissionClosed;
-            record_storage_io_failure(operation, &error);
-            return Err(error);
-        }
-        Ok(Ok(permit)) => permit,
-    };
 
     #[cfg(test)]
     let test_hook = STORAGE_IO_TEST_HOOK.try_with(Arc::clone).ok();
     let inflight = StorageIoInFlight::new();
-    let mut task = AbortBlockingTask::new(tokio::task::spawn_blocking(move || {
+    let task = run_blocking_work(move || {
         let _inflight = inflight;
+        // The waiter may be descheduled until both the timer and join are ready.
+        // Enforce the operation deadline at the worker, independent of poll order.
+        if Instant::now() >= deadline {
+            return Err(StorageIoError::ExecutionTimeout);
+        }
         #[cfg(test)]
         if let Some(hook) = test_hook {
             hook(operation);
         }
-        work().map(|value| StorageIoOutput { value, _permit: permit })
-    }));
+        let result = work();
+        if Instant::now() >= deadline {
+            return Err(StorageIoError::ExecutionTimeout);
+        }
+        result.map_err(StorageIoError::Io)
+    });
 
-    let result = match timeout_at(deadline, task.handle_mut()).await {
-        Err(_) => Err(StorageIoError::ExecutionTimeout),
+    let result = match timeout_at(deadline, task).await {
+        Err(_) | Ok(Ok(None)) => Err(StorageIoError::ExecutionTimeout),
         Ok(Err(error)) => Err(StorageIoError::Join(error)),
-        Ok(Ok(Err(error))) => Err(StorageIoError::Io(error)),
-        Ok(Ok(Ok(value))) => Ok(value),
+        Ok(Ok(Some(result))) => result,
     };
-    if !matches!(&result, Err(StorageIoError::ExecutionTimeout)) {
-        task.disarm();
-    }
     if let Err(error) = &result {
         record_storage_io_failure(operation, error);
     }
@@ -255,9 +168,7 @@ fn storage_io_pingora_error(context: &'static str, error: StorageIoError) -> Box
             }
         }
         StorageIoError::Join(error) => PingoraError::because(ErrorType::InternalError, context, error),
-        StorageIoError::AdmissionTimeout | StorageIoError::AdmissionClosed | StorageIoError::ExecutionTimeout => {
-            PingoraError::explain(ErrorType::InternalError, context)
-        }
+        StorageIoError::ExecutionTimeout => PingoraError::explain(ErrorType::InternalError, context),
     }
 }
 
@@ -783,7 +694,7 @@ impl BodyStorageView {
     }
 
     /// Run an owned pull-based scanner over the current immutable snapshot in
-    /// one admitted blocking-pool job.
+    /// one blocking-pool job.
     pub async fn scan_read<S>(
         &self,
         scanner: S,
@@ -1220,7 +1131,6 @@ struct BodySnapshotReader {
     segment_index: usize,
     segment_offset: u64,
     storage_operation_timeout: Duration,
-    retain_read_permit: bool,
     lease: Arc<CaptureLease>,
 }
 
@@ -1232,7 +1142,6 @@ impl BodySnapshotReader {
             segment_index: 0,
             segment_offset: 0,
             storage_operation_timeout,
-            retain_read_permit: false,
         }
     }
 
@@ -1303,7 +1212,6 @@ impl RequestBodySnapshotReader for BodySnapshotReader {
             });
         }
         self.snapshot = Arc::new(BodySnapshot::from_segments(segments).map_err(operation_to_body_error)?);
-        self.retain_read_permit = true;
         Ok(())
     }
 
@@ -1331,21 +1239,9 @@ impl RequestBodySnapshotReader for BodySnapshotReader {
                             _ => io::Error::other(error.to_string()),
                         })
                     };
-                    if self.retain_read_permit {
-                        let output = run_storage_io_retained_with_limiter(
-                            Arc::clone(storage_io_limiter()),
-                            self.storage_operation_timeout,
-                            StorageIoOperation::SnapshotRead,
-                            work,
-                        )
+                    run_storage_io(self.storage_operation_timeout, StorageIoOperation::SnapshotRead, work)
                         .await
-                        .map_err(storage_body_error)?;
-                        Bytes::from_owner(output)
-                    } else {
-                        run_storage_io(self.storage_operation_timeout, StorageIoOperation::SnapshotRead, work)
-                            .await
-                            .map_err(storage_body_error)?
-                    }
+                        .map_err(storage_body_error)?
                 }
                 _ => read_segment_chunk(segment, self.segment_offset, wanted).map_err(operation_to_body_error)?,
             };
@@ -1372,31 +1268,19 @@ fn operation_to_body_error(error: BodyOperationError) -> BodyReadError {
     }
 }
 
-/// Every job submitted to the blocking pool owns one scan permit for its full
-/// scanner lifetime. This bounds CPU-only memory scans as well as disk scans
-/// without conflating either with the per-operation storage-I/O deadline lane.
-/// Dropping the returned future cancels the job between chunks.
+/// Dropping the future cancels queued work and signals running scans between chunks.
 async fn run_cancellable_scan<T, F>(work: F) -> Result<T, BodyOperationError>
 where
     T: Send + 'static,
     F: FnOnce(&AtomicBool) -> Result<T, BodyOperationError> + Send + 'static,
 {
-    let permit = Arc::clone(scan_limiter())
-        .acquire_owned()
-        .await
-        .map_err(|_| BodyOperationError::Body(BodyReadError::Incomplete))?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let task_cancelled = Arc::clone(&cancelled);
     let mut guard = CancellationGuard {
         cancelled,
         completed: false,
     };
-    let result = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        work(&task_cancelled)
-    })
-    .await
-    .map_err(|_| BodyOperationError::Body(BodyReadError::Incomplete))?;
+    let result = run_blocking_scan(move || work(&task_cancelled)).await;
     guard.completed = true;
     result
 }

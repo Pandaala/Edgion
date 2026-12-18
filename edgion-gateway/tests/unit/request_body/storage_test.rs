@@ -85,33 +85,6 @@ async fn length_and_overwrite_require_complete_capture_and_follow_current_genera
     assert_eq!(view.generation(), 2);
 }
 
-#[tokio::test]
-async fn mirror_snapshot_read_output_holds_lane_until_last_clone() {
-    let limiter = Arc::new(Semaphore::new(1));
-    let worker_limiter = Arc::clone(&limiter);
-    let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
-    let worker = tokio::spawn(async move {
-        let output = run_storage_io_retained_with_limiter(
-            worker_limiter,
-            Duration::from_secs(1),
-            StorageIoOperation::SnapshotRead,
-            || Ok(Bytes::from(vec![b'x'; SCAN_CHUNK_SIZE])),
-        )
-        .await
-        .unwrap();
-        finished_tx.send(()).unwrap();
-        output
-    });
-    finished_rx.await.unwrap();
-    // The completed output may still be waiting inside the JoinHandle.
-    assert_eq!(limiter.available_permits(), 0);
-    let bytes = Bytes::from_owner(worker.await.unwrap());
-    let transport = bytes.slice(..1);
-    drop(bytes);
-    assert_eq!(limiter.available_permits(), 0);
-    drop(transport);
-    assert_eq!(limiter.available_permits(), 1);
-}
 use std::future::{poll_fn, Future};
 use std::io::Read as _;
 use std::task::Poll;
@@ -185,8 +158,12 @@ async fn snapshot_isolation_preserves_disk_ranges_without_memory_charge() {
     assert_eq!(reader.memory_bytes_to_isolate(), Some(0));
     reader.isolate_memory().unwrap();
     assert!(reader.snapshot.contains_disk());
-    assert_eq!(reader.next_chunk().await.unwrap().unwrap(), "payload");
+    let chunk = reader.next_chunk().await.unwrap().unwrap();
+    let retained = chunk.slice(1..);
+    drop(chunk);
     assert!(reader.next_chunk().await.unwrap().is_none());
+    drop(reader);
+    assert_eq!(retained, "ayload");
 }
 
 #[tokio::test]
@@ -1276,89 +1253,27 @@ impl RawBodyScanner for BlockingContextScanner {
     }
 }
 
-struct FinishCountingScanner {
-    finishes: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl RawBodyScanner for FinishCountingScanner {
-    type Output = ();
-
-    fn requires_blocking_context(&self) -> bool {
-        true
-    }
-
-    fn push(&mut self, _: &[u8]) -> Result<ScanControl, BodyOperationError> {
-        unreachable!("finish-only scanner must not receive body bytes")
-    }
-
-    fn finish(self) -> Result<Self::Output, BodyOperationError> {
-        self.finishes.fetch_add(1, Ordering::AcqRel);
-        Ok(())
-    }
-}
-
 #[tokio::test]
-async fn cancelled_blocking_scan_releases_input_and_permit_at_the_right_stage() {
-    let limiter = Arc::new(Semaphore::new(1));
-    let held = limiter.clone().acquire_owned().await.unwrap();
-    let input: Arc<str> = Arc::from("queued");
-    let weak = Arc::downgrade(&input);
-    let mut queued = Box::pin(run_blocking_scan_with_limiter(move || Ok(input), limiter.clone()));
-    poll_fn(|cx| {
-        assert!(queued.as_mut().poll(cx).is_pending());
-        Poll::Ready(())
-    })
-    .await;
-    drop(queued);
-    assert!(weak.upgrade().is_none());
-    drop(held);
-
+async fn cancelled_running_scan_keeps_input_until_completion() {
     let (started, ready) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
+    let (done, finished) = tokio::sync::oneshot::channel();
     let input: Arc<str> = Arc::from("running");
     let weak = Arc::downgrade(&input);
-    let task = tokio::spawn(run_blocking_scan_with_limiter(
-        move || {
-            started.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(5)).unwrap();
-            drop(input);
-            Ok(())
-        },
-        limiter.clone(),
-    ));
+    let task = tokio::spawn(run_blocking_scan(move || {
+        started.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(input);
+        done.send(()).unwrap();
+        Ok(())
+    }));
     ready.await.unwrap();
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     assert!(weak.upgrade().is_some());
-    assert_eq!(limiter.available_permits(), 0);
     release.send(()).unwrap();
-    let _permit = tokio::time::timeout(Duration::from_secs(5), limiter.acquire())
-        .await
-        .unwrap()
-        .unwrap();
+    finished.await.unwrap();
     assert!(weak.upgrade().is_none());
-}
-
-#[tokio::test]
-async fn blocking_work_waits_for_scan_lane_admission() {
-    let limiter = Arc::new(Semaphore::new(1));
-    let held = Arc::clone(&limiter).acquire_owned().await.unwrap();
-    let finishes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let scanner = FinishCountingScanner {
-        finishes: Arc::clone(&finishes),
-    };
-    let mut future = Box::pin(run_blocking_scan_with_limiter(move || scanner.finish(), limiter));
-
-    poll_fn(|context| match future.as_mut().poll(context) {
-        Poll::Pending => Poll::Ready(()),
-        Poll::Ready(_) => panic!("blocking finish bypassed scan-lane admission"),
-    })
-    .await;
-    assert_eq!(finishes.load(Ordering::Acquire), 0);
-
-    drop(held);
-    future.await.unwrap();
-    assert_eq!(finishes.load(Ordering::Acquire), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]

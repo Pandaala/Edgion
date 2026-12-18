@@ -302,7 +302,7 @@ body. Opaque-Body calls return 3xx responses without following redirects. By con
 
 `req.body.json_get()` accepts only a definite path rooted at `$`: `.member`, `["quoted member"]`, and non-negative `[index]` segments. Wildcards, recursive descent, filters, slices, unions, and dynamic paths are rejected at compile time.
 
-String `json_get()` and request body JSON scans share up to 32 blocking scan jobs per Gateway process with other blocking scans. A burst of string scans can delay body scans. Waiting for a slot does not change the JSON result limits.
+String `json_get()`, request body JSON scans and request body storage I/O share Tokio's blocking pool. The Gateway applies no separate concurrency caps to scans or storage jobs. Bursts can increase queue time. JSON result size limits still apply.
 
 `req.body.json_select()` accepts a non-empty literal Map of unique output names
 to the same definite paths. It builds the shared-prefix plan during VM
@@ -361,8 +361,9 @@ nested or repeated operations can exhaust cumulative work below the scalar cap.
 These are producer/cumulative allocation bounds, not a process-wide memory claim
 or an allocator-rounding guarantee.
 
-Body scans use the canonical blocking scanner lane; cancellation retains the
-bounded worker permit until it exits. Atomic `json.set_body` checks the existing
+Cancellation releases the inputs of a queued scan before a worker claims it.
+A running Body scan checks for cancellation between chunks. A disk read in
+progress can finish later. Atomic `json.set_body` checks the existing
 request stage, validates the whole output before one canonical overwrite and
 preserves security-inspection freeze. Every publication failure is fixed HTTP
 500, even under `errorPolicy: Ignore`; no partially reconstructed generation is

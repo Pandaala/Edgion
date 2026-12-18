@@ -117,6 +117,34 @@ async fn retained_bytes_and_replay_share_one_capture_and_memory_charge() {
 }
 
 #[tokio::test]
+async fn isolated_disk_chunk_keeps_memory_charge_through_last_slice() {
+    let budget = StorageBudget::new(8, 8, 1, 1);
+    TEST_BUDGET
+        .scope(Arc::clone(&budget), async {
+            let (mut storage, view) = BodyStorage::with_limits(1, 8);
+            storage.write(&Bytes::from_static(b"abcd")).await.unwrap();
+            storage.finish().await.unwrap();
+            let mut reader = view.snapshot_reader().unwrap();
+            reader.isolate_memory().unwrap();
+            assert_eq!(budget.usage(), [0, 4, 1, 1]);
+            let chunk = reader.next_chunk().await.unwrap().unwrap();
+            let clone = chunk.clone();
+            let slice = clone.slice(1..3);
+            assert_eq!(budget.usage(), [4, 4, 1, 1]);
+            drop(reader);
+            drop(view);
+            drop(storage);
+            drop(chunk);
+            drop(clone);
+            assert_eq!(slice, "bc");
+            assert_eq!(budget.usage(), [4, 0, 1, 0]);
+            drop(slice);
+            assert_eq!(budget.usage(), [0; 4]);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn spill_and_materialization_are_independently_accounted() {
     let budget = StorageBudget::new(8, 8, 3, 2);
     TEST_BUDGET

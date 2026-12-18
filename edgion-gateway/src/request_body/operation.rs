@@ -72,7 +72,7 @@ pub trait RawBodyScanner: Send + 'static {
 
 /// Owned pull-based scanner for parsers that require `std::io::Read`.
 ///
-/// The body subsystem runs `scan` inside one admitted blocking-pool job over
+/// The body subsystem runs `scan` inside one blocking-pool job over
 /// an immutable snapshot (a known-empty body uses an empty reader), so
 /// implementations may block on the reader and must not borrow VM or session
 /// state. Reader errors (scan budget, cancellation,

@@ -1,28 +1,45 @@
 ---
 name: request-body-storage-io-deadline
-description: Use when reviewing request-body spill, replay, materialization, snapshot reads, their blocking-pool admission, or storage timeout cleanup.
+description: Review request-body spill, replay, materialization, snapshot reads, scan scheduling and storage timeout cleanup.
 knowledge_type: regression-guards
 ---
 
-# Request-Body Storage I/O Has a Separate Bounded Lane
+# Request-body storage deadlines and blocking task cancellation
 
 ## Conclusion
 
-Every ordinary disk-backed `BodyStorage` file operation is admitted through a
-fixed process-wide semaphore before it is submitted to Tokio's blocking pool.
-Admission and execution share the request's resolved non-zero
-`storage.operationTimeout` deadline. Explicit plugin scan jobs retain their
-separate scan semaphore because their CPU/scanner lifetime is not a single
-storage operation.
+For `shared-scan-capacity`, the decision to remove both fixed job limits
+superseded tuning the scan count. `request_body/storage.rs` submits blocking
+scans and file operations directly to Tokio. The former process-wide gates
+made unrelated requests wait before submission even when workers were free.
+This change makes no throughput or latency claim. Under load, queued work can
+retain inputs, and slow disk calls can delay other users of the blocking pool.
+[Retained storage budgets](request-body-aggregate-budget.md) still apply.
 
-## Cancellation and Ownership
+`run_storage_io` starts the nonzero `storage.operationTimeout` deadline before
+submission. It covers queue time and execution of one spill, replay,
+materialization or snapshot operation. Expiry reports `execution_timeout`.
+The worker checks the deadline before starting work and when work returns.
+Tokio can poll a completed join before an expired timer when both are ready.
+The worker rejects late results even in this case. A result already available
+before the deadline can succeed when the waiter resumes late.
+The `edgion_request_body_storage_io_inflight` gauge follows the pending or
+running operation. Completed output can outlive the gauge entry. Explicit
+scans, including their disk chunk reads, remain outside this per-operation
+deadline. See the [scan deadline decision still needed](../../../../tasks/todo/request-body-scan-deadline.md).
 
-Timing out an awaited `spawn_blocking` task cannot interrupt a file-system
-syscall that has already started. The blocking closure therefore owns its
-storage permit until it really ends. A queued task is aborted when its waiter
-is cancelled; an active task may finish late, but at most 32 storage operations
-can remain queued or active. Once all permits are pinned, new requests expire
-while waiting for admission and do not submit more blocking work.
+## Cancellation and ownership
+
+Aborting a Tokio task can leave its closure in the queue until a worker
+dequeues it. In `run_blocking_work`, only the waiter owns pending work
+strongly. A worker claims it by upgrading a weak reference and takes the
+closure under a per-job lock released before executing it. Dropping the
+waiter before that claim releases the inputs, their reservations and the
+storage gauge even while the pool is saturated. Queue metadata and the weak
+allocation can remain until dequeue. After the claim, a running syscall
+can finish after timeout and retains the resources it uses. A running Body
+scan checks cancellation between chunks. A running string parse can finish
+after cancellation. See [DSL scan ownership](../../dsl/regression-guards/json-body-scan-single-blocking-job.md).
 
 Capture is transactional around blocking I/O: `BodyStorage` is changed to
 `Poisoned` before spill creation or append, and the disk state plus captured
@@ -48,13 +65,31 @@ chunk, and permanently fails replay for that request.
 ## Re-evaluation Triggers
 
 - The temporary storage backend gains an interruptible async file API.
-- Storage concurrency becomes a process-start setting; do not make it a
-  replaceable EGC hot-reload semaphore without preserving permits held by old
-  snapshots.
+- Mixed scans and file operations cause blocking pool contention or sustained
+  retention of queued inputs.
 - Explicit scan jobs receive their own wall-clock contract covering both
   scanner CPU and disk reads.
 
-## Reference Cases
+## Reference cases
+
+During the initial removal of both gates for `shared-scan-capacity`, all 705 Gateway library tests selected by
+`request_body:: plugins::http::dsl plugins::http::request_mirror storage_io` passed.
+`blocking_jobs_can_start_beyond_the_former_limit` started 33 jobs before
+releasing any of them, separately for scans and file operations.
+`queued_storage_timeout_and_cancelled_scan_skip_work` covers cancellation
+before execution. `cancelled_running_scan_keeps_input_until_completion`
+checks ownership after a scan starts. These checks do not measure capacity.
+
+Follow-up coverage includes `queued_spill_releases_reservations_before_the_worker_is_available`
+for queued cancellation, timeout metrics and budget reuse,
+`expired_queued_storage_skips_io_even_before_waiter_resumes` for delayed dispatch,
+and `storage_deadline_checks_completion_when_waiter_resumes_late` for both sides
+of the completion deadline.
+
+After the ownership and deadline fixes, the same Gateway library filters
+passed 709 tests. Six focused cases covering queued and running cancellation,
+deadline ordering, spill reservations and isolated disk slices also passed
+ten consecutive runs. These are functional tests, not load measurements.
 
 - `edgion-gateway/src/request_body/storage.rs`
 - `edgion-gateway/tests/unit/request_body/storage_test/storage_io_tests.rs`

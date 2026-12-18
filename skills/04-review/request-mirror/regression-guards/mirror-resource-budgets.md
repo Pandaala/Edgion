@@ -65,21 +65,19 @@ to bound aggregate retained bytes.
 
 Canonical authority: `skills/00-design-rules.md` sections D, U, V, W and
 `AGENTS.md` HTTP-body invariants. This implementation reuses canonical
-BodyStorage snapshots, its reader and storage IO lane; it creates no second
+BodyStorage snapshots, the snapshot reader and storage deadlines. It creates no second
 mutable request cache and never aggregates mirror responses.
 
 ## Alternatives and limits
 
-The 64MiB budget is retained mirror body payload, not total RSS. Allocator and
-queue metadata, connection/TLS buffers and canonical storage IO scratch are
-separate. Each isolated snapshot disk read retains a canonical storage IO
-permit with its raw output, including completed results waiting in a
-JoinHandle and returned Bytes clones. This bounds outstanding mirror disk
-scratch to 32 reads of at most 64KiB, even if a blocking read finishes after
-cancellation. Other snapshot consumers keep their existing output ownership.
-Do not claim that this temporary scratch is charged to the mirror payload
-budget. Counting only running syscalls would be insufficient because completed
-but unconsumed output can also accumulate.
+The 64MiB budget covers retained mirror payload. Allocator metadata, connection
+buffers and raw disk reads are separate. Snapshot reads use `read_at_most`,
+whose `MemoryBuffer` charges at most 64KiB per chunk to the
+[request-body storage budget](../../http-body/regression-guards/request-body-aggregate-budget.md).
+The charge follows the returned bytes through completed but unconsumed task
+results and clones. The last reference releases it. There is no separate
+operation count bound on these reads. Mirror send chunks still have their own
+charge.
 
 Copying admitted tee chunks and snapshot memory ranges costs CPU and bounded
 memory, but establishes ownership that shared `Bytes` slices cannot prove.
@@ -97,7 +95,11 @@ mirror access log. Admission skips remain in the primary PluginLog.
 
 ## Verification and re-evaluation
 
-Fresh verification on 2026-09-08:
+`isolated_disk_chunk_keeps_memory_charge_through_last_slice` checks that
+an isolated disk read retains its full memory charge through the final
+slice after the file and snapshot owners are gone.
+
+Historical verification on 2026-09-08
 
 - `cargo test -p edgion-gateway --lib mirror`: 32 passed, covering configuration
   boundaries, Controller/Gateway parity, defensive construction, shared
@@ -111,8 +113,8 @@ Fresh verification on 2026-09-08:
 - Workspace format, check, and Clippy passed; Clippy retains existing warnings.
   Agent-doc consistency, SSA force, metrics inventory, Pingora source policy,
   Gateway no-tracing, and diff whitespace guards passed.
-- Independent read-only review: LGTM after correcting storage IO output permit
-  retention and the documentation's latency claim.
+- Independent review covered the former storage permit design, superseded by
+  [direct blocking submission](../../http-body/regression-guards/request-body-storage-io-deadline.md).
 
 These are targeted tests, not a full-suite or end-to-end integration run.
 Existing integration scenarios and the vendored Gateway API CRDs are unchanged.

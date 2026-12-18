@@ -313,7 +313,9 @@ Pingora 在协议解析阶段拒绝包含多个 `Host` 头部字段的 HTTP/1.1 
 | `storage.memoryLimit` | `String` | `128KiB` | 落盘前的内存 payload 阈值 |
 | `storage.spillToDisk` | `Boolean` | `true` | 超过内存阈值后允许落盘 |
 | `storage.maxBufferedSize` | `String` | 继承 maxBodySize | 新缓存 owner 的保留容量上限 |
-| `storage.operationTimeout` | `String` | `5s` | 单次存储操作的准入及执行时限 |
+| `storage.operationTimeout` | `String` | `5s` | 单次存储操作的时限，包括在 Tokio 阻塞线程池中排队和执行的时间 |
+
+工作线程会跳过已过期的存储任务，并丢弃在截止时刻或之后完成的结果。已启动的文件操作可能在调用方超时后才结束。插件显式扫描请求体时，扫描内部的磁盘读取不受此时限约束。
 
 必须满足 `memoryLimit <= maxBufferedSize <= maxBodySize`，省略缓存上限时继承请求体上限。关闭落盘后，新完整缓存的容量还受内存阈值约束；超过容量会失败，不会返回不完整的 body。新 owner 的容量也约束后续正文修改；已有完整缓存保留原 owner 的容量。显式 WAF raw-prefix 使用独立的至多 1MiB 内存窗口。只有 WAF 需要正文时，full 检查可以在配置的检查或存储边界停止，由 `onLimit` 选择继续或拒绝；继续转发不会截断正文。其他需要完整正文的插件仍要求完整缓存。
 

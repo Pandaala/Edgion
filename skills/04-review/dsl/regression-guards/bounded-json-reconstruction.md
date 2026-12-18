@@ -46,7 +46,7 @@ inputs below scalar limits; these are producer bounds, not process-wide memory
 admission or guarantees about allocator rounding.
 
 Gateway DslBodyOps owns complete Body length admission, physical/scan accounts and
-the existing blocking lane. Malformed JSON/UTF-8 becomes nil; Body resource/storage/
+blocking scan dispatch. Malformed JSON/UTF-8 becomes nil; Body resource/storage/
 work failures are fixed fail-close. JsonSetBody validates a complete encoded
 string before one session overwrite and checks request_info.in_request_body_stage
 before allocation. Source/wire capture and mutation analysis recognize it;

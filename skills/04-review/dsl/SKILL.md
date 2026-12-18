@@ -41,7 +41,7 @@ before applying a decision to current code.
 
 - [Body text reads are bounded during decoding, with fetched-byte accounting](regression-guards/bounded-body-text-reads.md)
 
-- [JSONPath duplicate rejection and shared string and Body scan admission](regression-guards/json-body-scan-single-blocking-job.md)
+- [JSONPath duplicate rejection and single-job string and Body scans](regression-guards/json-body-scan-single-blocking-job.md)
 
 - [Shared script deadlines and response-stage HTTP timeouts](regression-guards/response-stage-http-timeout.md)
 

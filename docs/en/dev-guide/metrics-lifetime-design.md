@@ -249,7 +249,7 @@ The old cold-slot extraction decision concerned boilerplate, not this lifetime/c
 | edgion_gateway_waf_body_bytes_inspected_total | Counter | gateway | Fixed | direction (request/response) |
 | edgion_gateway_waf_execution_total | Counter | gateway | Fixed | phase (request_headers/request_body/response_headers/response_body/logging) |
 | edgion_gateway_waf_execution_microseconds_total | Counter | gateway | Fixed | phase (request_headers/request_body/response_headers/response_body/logging) |
-| edgion_request_body_storage_io_failures_total | Counter | gateway | Fixed | operation (spill_create/spill_write/replay_read/materialize_read/snapshot_read), reason (admission_timeout/admission_closed/execution_timeout/join_error/io_error) |
+| edgion_request_body_storage_io_failures_total | Counter | gateway | Fixed | operation (spill_create/spill_write/replay_read/materialize_read/snapshot_read), reason (execution_timeout/join_error/io_error) |
 | edgion_request_body_storage_io_inflight | Gauge | gateway | Fixed | none |
 | edgion_link_sys_es_bulk_channel_full_total | Counter | gateway | Fixed | none |
 | edgion_link_sys_health | Gauge | gateway | Dynamic | link |

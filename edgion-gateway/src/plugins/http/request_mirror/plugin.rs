@@ -84,7 +84,7 @@ fn snapshot_stream(
     futures::stream::try_unfold(
         (body, budget, abandon_reason, counters),
         |(mut body, budget, abandon_reason, counters)| async move {
-            // The canonical storage lane bounds transient disk-read scratch.
+            // The snapshot reader fetches at most one chunk per read.
             // Only retained send payload and isolated snapshot memory belong to
             // this budget; never materialize an entire disk-backed request.
             let data = body

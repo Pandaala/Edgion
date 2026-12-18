@@ -26,8 +26,8 @@ manifests in last-applied annotations. Original source and sync data stay intact
 Blocking reads would remove useful version diagnostics. Validate, create and update reject
 the redacted flag or literal mask values before persistence. The flag prevents
 accidental replay even for empty Secrets. This is not write authorization.
-See [remaining Kubernetes delegation work](../../../../tasks/todo/controller-secret-write-authorization.md)
-and [watch grant warnings](../../security/regression-guards/rbac-lint-watch-dangerous-grant.md).
+Kubernetes delegation remains separate follow-up work (`controller-secret-write-authorization`).
+See [watch grant warnings](../../security/regression-guards/rbac-lint-watch-dangerous-grant.md).
 
 ## Verification and re-evaluation
 

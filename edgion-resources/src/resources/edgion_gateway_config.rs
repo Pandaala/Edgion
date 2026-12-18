@@ -478,7 +478,7 @@ pub struct RequestBodyStorageConfig {
     /// New owner retention capacity; omission inherits maxBodySize.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_buffered_size: Option<String>,
-    /// Admission plus execution deadline for one storage file operation.
+    /// Deadline for blocking-pool queueing and execution of one storage file operation.
     #[serde(default = "default_request_body_storage_operation_timeout")]
     #[schemars(pattern(crate::duration::GEP2257_PATTERN))]
     pub operation_timeout: String,

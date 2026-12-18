@@ -16,7 +16,7 @@ invalid sizes and unknown fields; repeat initialization fails rather than
 publishing a second allowance. Library-only consumers receive finite defaults.
 Reservation is immediate CAS admission, with no capacity waiter queue.
 
-Per-request caps, EGC hot reload and the separate 32-operation storage I/O lane
+Per-request caps, EGC hot reload and storage operation deadlines
 remain independent. A per-request cap violation is 413; shared capacity refusal
 is `BodyReadError::CapacityExceeded`, HTTP 503, and canonical access-log
 `BodyCaptureCapacityExceeded`. Main-request consumers fail closed irrespective
@@ -48,10 +48,12 @@ before asynchronous scan/materialization waits.
 Each `BudgetedFile` closes its file before returning disk/file credits. Append
 reserves its full attempted growth into that shared file owner before the
 syscall; partial failure retains this conservative reservation until the file
-closes. Blocking jobs retain their file/input/output owners after cancellation
-or timeout, so request drop cannot return credits for resources still in use.
-Storage-owned raw disk scan buffers are also admitted. Existing storage I/O
-permits/deadlines and H1 cleanup/H2 stream isolation remain in force.
+closes. Cancellation or timeout releases an unclaimed job's inputs immediately.
+A worker that already claimed a job retains its file/input/output owners, so
+request drop cannot return credits for resources still in use.
+Storage-owned raw disk scan buffers are also admitted. The byte and file budgets
+remain independent of [blocking task scheduling](request-body-storage-io-deadline.md).
+Storage deadlines and H1 cleanup/H2 stream isolation remain in force.
 
 ## Limits and tradeoffs
 

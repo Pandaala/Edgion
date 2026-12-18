@@ -366,7 +366,7 @@ If the block is present and `xForwardedForLimit` is omitted, its default is 200.
 | `storage.memoryLimit` | `String` | `128KiB` | Resident payload threshold before optional spill |
 | `storage.spillToDisk` | `Boolean` | `true` | Allow disk spill above the memory threshold |
 | `storage.maxBufferedSize` | `String` | inherit maxBodySize | New capture owner retention capacity |
-| `storage.operationTimeout` | `String` | `5s` | Deadline for admission plus execution of one storage operation |
+| `storage.operationTimeout` | `String` | `5s` | Deadline for one storage operation, including queue time and execution in Tokio's blocking pool |
 
 Require `memoryLimit <= maxBufferedSize <= maxBodySize`, with omitted buffer capacity inherited from the body ceiling. Disabling spill additionally bounds new complete captures by the memory threshold. Required complete consumers fail when capacity is exceeded; they never receive a truncated snapshot. A new owner's capacity also bounds subsequent logical mutations. Existing complete snapshots retain their original owner's capacity. Explicit WAF raw-prefix capture retains its independent at-most-1MiB memory window. Full WAF-only inspection can stop at a configured inspection or storage boundary without truncating forwarding; its `onLimit` selects continue or reject. Other complete-body consumers still require complete capture.
 
@@ -383,7 +383,10 @@ configuration update is published. Each new request copies the resolved policy
 from an immutable snapshot without parsing sizes or taking a blocking lock. A
 plugin's `body.maxBodySize` may further tighten the limit for that plugin.
 `storage.operationTimeout` uses the shared GEP-2257 duration syntax (`500ms`,
-`5s`, `1m`) and must be greater than zero. A storage deadline is reported as a
+`5s`, `1m`) and must be greater than zero. The worker skips expired jobs and
+discards results completed at or after the deadline. A running file operation
+can outlive its caller. This timeout does not cover disk reads inside explicit
+plugin scans. A storage deadline is reported as a
 gateway-local storage failure, not as a downstream body-read timeout. Capture
 failure disables HTTP/1 connection reuse when unread body bytes may remain;
 HTTP/2 resets only the affected stream.

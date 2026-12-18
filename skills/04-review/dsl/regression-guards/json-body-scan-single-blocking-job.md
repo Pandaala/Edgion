@@ -4,7 +4,7 @@ description: Use when reviewing DSL json_get on strings or bodies, json_select, 
 knowledge_type: regression-guards
 ---
 
-# DSL string and Body JSON scans share one blocking scan lane
+# DSL string and Body JSON scans use one blocking job per parse
 
 ## Conclusion and scope
 
@@ -12,36 +12,28 @@ knowledge_type: regression-guards
 request-body-owned pull interface `ReadBodyScanner`. `DslBodyOps::scan_read_with`
 reserves the shared `BodyScanBudget`, then `RequestBodyState::scan_read` →
 `BodyStorageView::scan_read` runs the
-serde parser in exactly one admitted job on the request-body scan lane (the
-shared 32-permit scan limiter). The job reads the immutable `BodySnapshot`
+serde parser in exactly one Tokio blocking job. It reads the immutable `BodySnapshot`
 through `SnapshotRead`, an `io::Read` over the same `SnapshotChunks` cursor used
 by push scans: memory segments are borrowed, disk segments are read into one
 reusable budgeted scratch buffer, and both are fetched in 64 KiB chunks.
 
 Do not reintroduce a per-scan OS thread, a channel between storage and the
-parser, a per-chunk owned copy, a second permit for Body JSON scans, or an
+parser, a per-chunk owned copy, a scan semaphore, or an
 async-reader `block_on` bridge. JSON policy (path selection, capture limits,
 decoded-key uniqueness, `Missing`/`TooLong`/`KeyLimit`) stays in
 `plugins/http/dsl/lang/body_scanners.rs`; snapshot traversal stays in
 `request_body/storage.rs`.
 
-For `dsl-json-scan-concurrency`, `JsonPathScanner::scan_owned` now passes the
+For `dsl-json-scan-concurrency`, `JsonPathScanner::scan_owned` passes the
 existing `Arc<str>` and path directly to `run_blocking_scan`. The parser borrows
-the input bytes inside one blocking job. The former 32-slot string semaphore
-limited the number of strings running or waiting in the shared lane. It left
-the remaining callers holding their inputs in an outer queue. Removing it
-allows a larger burst of strings to queue ahead of a later Body scan. This
-ordering change is accepted. No class has reserved capacity.
-
-Before admission, dropping the future releases its input reference or Body
-snapshot. After submission the blocking closure owns the shared permit until
-work finishes. A detached string parse can run to completion. Body scans
-observe cancellation between chunks. Decoded keys and parser scratch live
-within the parse. Selected output can outlive the permit in the task result
-or VM. The lane bounds submitted jobs, not queued input bytes or total heap.
-See [plugin memory ownership](../../plugin-runtime/regression-guards/plugin-working-memory.md)
-and the [DSL scan worker design](../../../01-architecture/02-gateway/dsl-engine.md)
-when evaluating shared capacity.
+the input bytes inside one blocking job. Both string and Body jobs use
+[direct Tokio submission](../../http-body/regression-guards/request-body-storage-io-deadline.md).
+Dropping the waiter releases unclaimed input and requests cancellation of
+the queued task. Once started, a string
+parse may finish after cancellation and Body scans check between chunks.
+Decoded keys and parser scratch live within the parse. Selected output can
+outlive the job in the task result or VM. See
+[plugin memory ownership](../../plugin-runtime/regression-guards/plugin-working-memory.md).
 
 ## Decoded key uniqueness
 
@@ -69,7 +61,7 @@ Do not substitute the raw parser's whole-input cap or retain a full Body DOM.
 
 ## Rationale and evidence
 
-Before this change each Body JSON scan acquired a JSON permit, spawned a new
+Historically, each Body JSON scan acquired a JSON permit, spawned a new
 `edgion-json-path`/`edgion-json-select` OS thread fed by `mpsc::sync_channel(2)`,
 then acquired a second permit for a `spawn_blocking` push scan that copied every
 chunk into a `Vec`. The thread existed only to adapt serde's pull `Read` to the
@@ -89,21 +81,15 @@ Current semantics preserved by the cursor/reader:
 - `deserializer.end()` still reads to EOF, so full-document validation and the
   trailing-data `Missing` result are unchanged.
 - A known-empty body runs the scanner on `io::empty()` through the blocking
-  scan lane (parity with `scan_raw`) with zero bytes charged; a not-buffered
+  pool (parity with `scan_raw`) with zero bytes charged. A not-buffered
   body still reports `NotBuffered`.
-
-Concurrency decision: Body JSON scans now hold one permit on the generic
-32-permit scan lane shared with every other blocking body scan. Previously each
-scan held both a JSON permit and a scan permit (plus an OS thread), so effective
-Body JSON concurrency was already bounded by 32; the change removes the separate
-JSON cap without reducing that capacity.
 
 ## Alternatives and limits
 
 - Keeping the thread and pooling it was rejected: it keeps two blocking contexts
   and the chunk copy.
 - `block_on` over the async `RequestBodySnapshotReader` was rejected by the task
-  scope; it would nest runtime blocking inside the scan lane.
+  scope because it would nest runtime blocking inside the scan job.
 - serde_json's `IoRead` pulls one byte per `read` call, so `SnapshotRead::read`
   delegates to the `&[u8]` reader (keeping std's single-byte fast path); budget
   and cancellation checks run only per chunk fetch.
@@ -112,10 +98,9 @@ JSON cap without reducing that capacity.
 
 `owned_json_burst_and_spilled_scan_keep_independent_results` checks concurrent
 string and spilled Body results, escaped duplicate names and overflow.
-`cancelled_blocking_scan_releases_input_and_permit_at_the_right_stage` checks
-ownership before admission and after the blocking closure starts. These tests
-do not measure queue latency. Revisit scheduling if mixed traffic shows
-unacceptable Body wait times.
+The [storage tests](../../http-body/regression-guards/request-body-storage-io-deadline.md)
+cover queued and running cancellation. Revisit scheduling if mixed traffic
+shows unacceptable Body wait times.
 
 For `gw-ext3-02`, `cargo test -p edgion-gateway --lib -- plugins::http::dsl`
 passed 543 tests in the initial run, including escaped aliases, skipped
@@ -143,7 +128,7 @@ pull scan; storage-failure precedence relies on the same retained-error path
 covered by the budget and cancellation tests.
 
 Re-evaluate on changes to serde, key accounting, subtree skipping or capture
-failure precedence. Re-evaluate if the scan-lane permit count changes, if another Body parser needs
+failure precedence. Re-evaluate if scheduling changes, if another Body parser needs
 `io::Read`, or if Body JSON parsing moves off the blocking pool.
 
 ## Resolution references

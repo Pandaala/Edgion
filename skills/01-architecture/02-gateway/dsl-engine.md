@@ -130,12 +130,12 @@ To extend Body behavior, implement an owned scanner using `RawBodyScanner` or
 `TextBodyScanner` and invoke it through the runtime policy boundary. A parser
 that needs `std::io::Read` (the `json_get`/`json_select` Body scanners)
 implements `ReadBodyScanner` and runs through `DslBodyOps::scan_read_with`:
-one admitted scan-lane job pulls snapshot chunks directly, with no extra
+one Tokio blocking job pulls snapshot chunks directly, with no extra
 thread, channel, or per-chunk owned copy. Generic
 storage traversal, lossy decoding, and range mechanics belong in `request_body`;
 DSL values, compiled JSON paths, and regex plans belong in the DSL runtime.
 Scanners moved to blocking workers must remain `Send + 'static` and cannot
-borrow the session or VM. Reuse the existing bounded scan worker lane.
+borrow the session or VM. Reuse the request-body scan helpers.
 
 `read(offset, max_bytes)` uses the storage-aware `read_text_range` collector.
 The requested raw `max_bytes` must fit `max_string_len` (default 8 KiB;
@@ -170,12 +170,12 @@ own their Arc payloads; the existing per-character work and byte checks remain.
 
 Gateway `lang/xml_builtins.rs` owns runtime policy and an owned raw scanner.
 `DslBodyOps::parse_xml` checks current physical/source admission, reserves the
-shared BodyScanBudget and moves the live ValueWorkBudget into the canonical
-permit-limited blocking scan lane. The VM holds an exhausted placeholder until
+shared BodyScanBudget and moves the live ValueWorkBudget into the blocking
+scan job. The VM holds an exhausted placeholder until
 the worker returns its account; it restores the account before interpreting nil
 or error. The at-most-1-MiB parser input is transient derived-operation scratch,
 not another cache/replay source. Bounded finish may complete after cancellation;
-the permit and owned state stay with the worker until exit.
+the worker retains its state until exit.
 
 All XML producers precharge allocation/work; cached expanded summaries include
 repeated handles to bound alias expansion. Xml equality is handle identity and

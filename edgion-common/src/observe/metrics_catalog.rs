@@ -213,13 +213,7 @@ pub static DEFINITIONS: &[Definition] = &[
             },
             LabelDefinition {
                 key: "reason",
-                domain: LabelDomain::Closed(&[
-                    "admission_timeout",
-                    "admission_closed",
-                    "execution_timeout",
-                    "join_error",
-                    "io_error",
-                ]),
+                domain: LabelDomain::Closed(&["execution_timeout", "join_error", "io_error"]),
                 required: true,
             },
         ],
