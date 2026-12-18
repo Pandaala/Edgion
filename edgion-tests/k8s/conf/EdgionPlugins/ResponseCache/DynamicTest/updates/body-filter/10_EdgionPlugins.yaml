@@ -40,6 +40,8 @@ spec:
         vary:
           - type: header
             name: x-cache-vary
+          - type: header
+            name: accept-encoding
   responseBodyPlugins:
     - type: BandwidthLimit
       config:

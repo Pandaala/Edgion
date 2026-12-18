@@ -118,13 +118,20 @@ fn add_count(total: u64, count: u64) -> Result<u64> {
 }
 
 pub(crate) async fn origin_count(ctx: &TestContext, fixture_id: &str, backend_port: u16) -> Result<u64> {
+    origin_counts(ctx, &origin_hosts(ctx)?, fixture_id, backend_port)
+        .await?
+        .into_iter()
+        .try_fold(0, add_count)
+}
+
+async fn origin_counts(ctx: &TestContext, hosts: &[String], fixture_id: &str, backend_port: u16) -> Result<Vec<u64>> {
     validate_origin_target(fixture_id, backend_port)?;
     tokio::time::timeout(Duration::from_secs(10), async {
-        let mut total = 0;
-        for host in origin_hosts(ctx)? {
-            total = add_count(total, observe_one(ctx, &host, fixture_id, backend_port, false).await?)?;
+        let mut counts = Vec::with_capacity(hosts.len());
+        for host in hosts {
+            counts.push(observe_one(ctx, host, fixture_id, backend_port, false).await?);
         }
-        Ok(total)
+        Ok(counts)
     })
     .await
     .map_err(|_| anyhow!("origin observation helper timed out"))?
@@ -526,15 +533,15 @@ fn dynamic_ordinal(body: &[u8], port: u16) -> Result<u64> {
 }
 
 struct DynamicActivity {
-    before: u64,
-    after: u64,
+    before: Vec<u64>,
+    after: Vec<u64>,
     upstreams: usize,
     age: bool,
 }
 
 #[derive(Default)]
 struct DynamicMissReceipt {
-    origin: Option<(u64, Vec<u8>)>,
+    origin: Option<(Vec<u64>, Vec<u8>)>,
 }
 impl DynamicMissReceipt {
     fn pending_publication(
@@ -542,8 +549,8 @@ impl DynamicMissReceipt {
         phase: &str,
         reply: &Reply,
         log: &crate::access_log_client::AccessLogEntry,
-        before: u64,
-        after: u64,
+        before: &[u64],
+        after: &[u64],
     ) -> bool {
         if self.origin.is_some() || before != after || log.status_code() != Some(u64::from(reply.status)) {
             return false;
@@ -576,11 +583,16 @@ impl DynamicMissReceipt {
         let ordinal = dynamic_ordinal(body, port)?;
         match upstreams {
             1 => {
-                if after != add_count(before, 1)? || ordinal != after {
+                // The response ordinal belongs to the one replica that served the miss.
+                let mut changed = before.iter().zip(&after).filter(|(a, b)| a != b);
+                if before.len() != after.len()
+                    || !matches!(changed.next(), Some((&old, &new)) if old.checked_add(1) == Some(new) && new == ordinal)
+                    || changed.next().is_some()
+                {
                     bail!("dynamic origin ordinal and attempt count disagree");
                 }
                 let bypassed = !cached && self.origin.as_ref().is_some_and(|(last, _)| *last == before);
-                self.origin = Some((ordinal, body.to_vec()));
+                self.origin = Some((after, body.to_vec()));
                 Ok(bypassed)
             }
             0 if after == before => {
@@ -592,7 +604,7 @@ impl DynamicMissReceipt {
                     && self
                         .origin
                         .as_ref()
-                        .is_some_and(|(last, previous)| *last == after && *last == ordinal && previous == body))
+                        .is_some_and(|(last, previous)| *last == after && previous == body))
             }
             _ => bail!("dynamic response and actual origin activity disagree"),
         }
@@ -781,24 +793,26 @@ async fn dynamic_contract(ctx: &TestContext, phase: &str) -> Result<()> {
     let port = if phase == "target" || public_get { 30002 } else { 30001 };
     // Every invocation is one transition: the two reenabled transitions never share this owner.
     let mut receipt = DynamicMissReceipt::default();
+    let hosts = origin_hosts(ctx)?;
     loop {
         if !dynamic_resource_ready(ctx, |a, b| dynamic_profile_matches(a, b, phase)).await? {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         }
-        let before = origin_count(ctx, id, port).await?;
+        let before = origin_counts(ctx, &hosts, id, port).await?;
         // Every miss advances the next client address. A cache keyed by XFF can
         // never pass the cross-client check by warming both sides of a pair.
-        let address = std::net::Ipv6Addr::from((0x2001_0db8_u128 << 96) | u128::from(before)).to_string();
+        let total = before.iter().copied().try_fold(0, add_count)?;
+        let address = std::net::Ipv6Addr::from((0x2001_0db8_u128 << 96) | u128::from(total)).to_string();
         let extra = public_get.then_some(("x-forwarded-for", address.as_str()));
         let reply = probe(ctx, host, id, target, None, !public_get, extra).await?;
         let log = ctx
             .access_log_client()
             .get_access_log_with_retry(&reply.marker, 15, 200)
             .await?;
-        let after = origin_count(ctx, id, port).await?;
+        let after = origin_counts(ctx, &hosts, id, port).await?;
         // EndpointSlice and route-runtime publication can trail the raw resource view.
-        if receipt.pending_publication(phase, &reply, &log, before, after) {
+        if receipt.pending_publication(phase, &reply, &log, &before, &after) {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         }
@@ -873,39 +887,39 @@ mod tests {
         let code = "BackendEndpointSliceNotFoundByRoundRobinDefault";
         let missing = log(503, "error", code);
         let mut receipt = DynamicMissReceipt::default();
-        assert!(receipt.pending_publication("target", &reply(503), &missing, 4, 4));
+        assert!(receipt.pending_publication("target", &reply(503), &missing, &[4], &[4]));
         assert!(receipt.origin.is_none());
         for phase in ["initial", "disabled", "reenabled", "body-filter", "deleted"] {
-            assert!(!receipt.pending_publication(phase, &reply(503), &missing, 4, 4));
+            assert!(!receipt.pending_publication(phase, &reply(503), &missing, &[4], &[4]));
         }
         for status in [200, 404, 500, 502, 504] {
-            assert!(!receipt.pending_publication("target", &reply(status), &missing, 4, 4));
-            assert!(!receipt.pending_publication("target", &reply(503), &log(status, "error", code), 4, 4));
+            assert!(!receipt.pending_publication("target", &reply(status), &missing, &[4], &[4]));
+            assert!(!receipt.pending_publication("target", &reply(503), &log(status, "error", code), &[4], &[4]));
         }
-        assert!(!receipt.pending_publication("target", &reply(503), &log(503, "info", code), 4, 4));
-        assert!(!receipt.pending_publication("target", &reply(503), &log(503, "error", "InternalError"), 4, 4));
+        assert!(!receipt.pending_publication("target", &reply(503), &log(503, "info", code), &[4], &[4]));
+        assert!(!receipt.pending_publication("target", &reply(503), &log(503, "error", "InternalError"), &[4], &[4]));
         let absent = crate::access_log_client::AccessLogEntry {
             data: serde_json::json!({"request_info": {"status": 503}}),
         };
-        assert!(!receipt.pending_publication("target", &reply(503), &absent, 4, 4));
-        assert!(!receipt.pending_publication("target", &reply(503), &missing, 4, 5));
-        assert!(!receipt.pending_publication("target", &reply(503), &missing, 4, 3));
+        assert!(!receipt.pending_publication("target", &reply(503), &absent, &[4], &[4]));
+        assert!(!receipt.pending_publication("target", &reply(503), &missing, &[4], &[5]));
+        assert!(!receipt.pending_publication("target", &reply(503), &missing, &[4], &[3]));
 
         let body = |ordinal| format!("public cache fixture backend 30002 origin {ordinal}").into_bytes();
         let activity = |before, after, upstreams, age| DynamicActivity {
-            before,
-            after,
+            before: vec![before],
+            after: vec![after],
             upstreams,
             age,
         };
         // A transient response and a pre-existing hit cannot prove a new target miss.
         assert!(!receipt.observe(true, &body(4), 30002, activity(4, 4, 0, true)).unwrap());
-        assert!(receipt.pending_publication("target", &reply(503), &missing, 4, 4));
+        assert!(receipt.pending_publication("target", &reply(503), &missing, &[4], &[4]));
         assert!(!receipt
             .observe(true, &body(5), 30002, activity(4, 5, 1, false))
             .unwrap());
         // After the actual target miss, another 503 must fail the status assertion.
-        assert!(!receipt.pending_publication("target", &reply(503), &missing, 5, 5));
+        assert!(!receipt.pending_publication("target", &reply(503), &missing, &[5], &[5]));
         assert!(!receipt.observe(true, &body(4), 30002, activity(5, 5, 0, true)).unwrap());
         assert!(!receipt
             .observe(true, &body(5), 30002, activity(5, 5, 0, false))
@@ -932,9 +946,9 @@ mod tests {
                 }]}]
             }),
         };
-        assert!(receipt.pending_publication("public-get", &reply, &log, 3, 3));
-        assert!(!receipt.pending_publication("detached", &reply, &log, 3, 3));
-        assert!(!receipt.pending_publication("public-get", &reply, &log, 3, 4));
+        assert!(receipt.pending_publication("public-get", &reply, &log, &[3], &[3]));
+        assert!(!receipt.pending_publication("detached", &reply, &log, &[3], &[3]));
+        assert!(!receipt.pending_publication("public-get", &reply, &log, &[3], &[4]));
         for (pointer, replacement) in [
             ("/request_info/status", serde_json::json!(403)),
             ("/match_info/0/rsc/name", serde_json::json!("another-route")),
@@ -955,15 +969,15 @@ mod tests {
             let mut different = log.clone();
             *different.data.pointer_mut(pointer).unwrap() = replacement;
             assert!(
-                !receipt.pending_publication("public-get", &reply, &different, 3, 3),
+                !receipt.pending_publication("public-get", &reply, &different, &[3], &[3]),
                 "{pointer}"
             );
         }
         reply.body.clear();
-        assert!(!receipt.pending_publication("public-get", &reply, &log, 3, 3));
+        assert!(!receipt.pending_publication("public-get", &reply, &log, &[3], &[3]));
         reply.body = b"401 Unauthorized - Missing API key".to_vec();
-        receipt.origin = Some((3, Vec::new()));
-        assert!(!receipt.pending_publication("public-get", &reply, &log, 3, 3));
+        receipt.origin = Some((vec![3], Vec::new()));
+        assert!(!receipt.pending_publication("public-get", &reply, &log, &[3], &[3]));
     }
 
     #[test]
@@ -989,11 +1003,42 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_receipt_tracks_replica_local_ordinals_and_unchanged_hits() {
+        let mut receipt = DynamicMissReceipt::default();
+        let body = b"public cache fixture backend 30001 origin 1";
+        let activity = |before: &[u64], after: &[u64], upstreams| DynamicActivity {
+            before: before.to_vec(),
+            after: after.to_vec(),
+            upstreams,
+            age: upstreams == 0,
+        };
+        let first = &[1, 1, 0];
+        let next = &[1, 1, 1];
+        assert!(!receipt.observe(true, body, 30001, activity(first, next, 1)).unwrap());
+        assert!(receipt.observe(true, body, 30001, activity(next, next, 0)).unwrap());
+        let shifted = &[0, 2, 1];
+        assert!(!receipt
+            .observe(true, body, 30001, activity(shifted, shifted, 0))
+            .unwrap());
+        assert!(receipt.observe(true, body, 30001, activity(next, shifted, 0)).is_err());
+        for invalid in [&[2, 1, 0], &[0, 2, 1], &[1, 1, 2], &[1, 1, 0]] {
+            assert!(receipt.observe(true, body, 30001, activity(first, invalid, 1)).is_err());
+        }
+        let mut bypass = DynamicMissReceipt::default();
+        assert!(!bypass
+            .observe(false, body, 30001, activity(&[0, 0], &[1, 0], 1))
+            .unwrap());
+        assert!(bypass
+            .observe(false, body, 30001, activity(&[1, 0], &[1, 1], 1))
+            .unwrap());
+    }
+
+    #[test]
     fn dynamic_miss_receipt_requires_a_new_ordinal_and_resets_per_transition() {
         let body = |ordinal| format!("public cache fixture backend 30001 origin {ordinal}").into_bytes();
         let activity = |before, after, upstreams, age| DynamicActivity {
-            before,
-            after,
+            before: vec![before],
+            after: vec![after],
             upstreams,
             age,
         };
@@ -1080,6 +1125,31 @@ mod tests {
             }));
         }
     }
+    #[test]
+    fn kubernetes_cache_profiles_cover_the_compression_vary_header() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("k8s/conf/EdgionPlugins/ResponseCache");
+        for path in [
+            "10_EdgionPlugins_response-cache.yaml",
+            "DynamicTest/initial/10_EdgionPlugins.yaml",
+            "DynamicTest/updates/disable/10_EdgionPlugins.yaml",
+            "DynamicTest/updates/reenable/10_EdgionPlugins.yaml",
+            "DynamicTest/updates/body-filter/10_EdgionPlugins.yaml",
+            "DynamicTest/updates/public-get/10_EdgionPlugins.yaml",
+        ] {
+            let text = std::fs::read_to_string(root.join(path)).unwrap();
+            let plugins: edgion_resources::EdgionPlugins = yaml_serde::from_str(&text).unwrap();
+            assert!(plugins.validate_plugins().is_empty(), "invalid typed fixture {path}");
+            assert!(
+                plugins.spec.request_plugins.as_ref().unwrap().iter().any(|entry| {
+                    matches!(&entry.plugin, edgion_resources::EdgionPlugin::ResponseCache(config)
+                    if config.vary.iter().any(|source| matches!(source,
+                        edgion_resources::common::KeyGet::Header { name } if name == "accept-encoding")))
+                }),
+                "missing compression variation in {path}"
+            );
+        }
+    }
+
     #[test]
     fn bounded_origin_reply_rejects_missing_duplicate_extra_and_non_u64_fields() {
         assert_eq!(decode_count(br#"{"count":0}"#).unwrap(), 0);

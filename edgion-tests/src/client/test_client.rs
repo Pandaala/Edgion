@@ -579,6 +579,23 @@ mod capability_tests {
         let mut expected = serde_json::to_value(initial).unwrap();
         expected["ports"][0]["port"] = serde_json::json!(30002);
         assert_eq!(serde_json::to_value(target).unwrap(), expected);
+
+        let mut initial: k8s_openapi::api::core::v1::Service = yaml_serde::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/k8s/conf/EdgionPlugins/ResponseCache/DynamicTest/initial/01_Service.yaml"
+        )))
+        .unwrap();
+        let target: k8s_openapi::api::core::v1::Service = yaml_serde::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/k8s/conf/EdgionPlugins/ResponseCache/DynamicTest/updates/target/01_Service.yaml"
+        )))
+        .unwrap();
+        use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
+        let port = &mut initial.spec.as_mut().unwrap().ports.as_mut().unwrap()[0];
+        assert_eq!(port.port, 30001);
+        assert_eq!(port.target_port, Some(IntOrString::Int(30001)));
+        port.target_port = Some(IntOrString::Int(30002));
+        assert_eq!(target, initial);
     }
 
     #[test]

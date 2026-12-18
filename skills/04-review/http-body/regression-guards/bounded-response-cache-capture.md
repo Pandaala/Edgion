@@ -215,3 +215,44 @@ same-read origin tests plus static/dynamic real-origin integration. Historical
 C0 acceptance does not establish a completed public feature. Reevaluate on any
 owner, callback order, metadata format, certificate, key, transport or ledger
 change; fixture headers/body collection alone are not terminal trailer proof.
+
+## Dynamic origin counts across replicas
+
+RES-05 exposed a test assumption in `ResponseCacheDynamic` before its
+[response field transitions](../../plugin-runtime/intentional-design/http-plugin-stage-selection.md).
+The test server assigns an ordinal per process, fixture and port in
+`edgion-tests/src/server/test_server.rs`. A miss on the third replica can
+advance counts from `[1, 1, 0]` to `[1, 1, 1]` and return ordinal 1.
+Comparing that response with the aggregate 3 rejects a valid miss.
+
+In `edgion-tests/src/client/suites/edgion_plugins/response_cache/mod.rs`,
+`dynamic_contract` fixes the sorted endpoint order for each phase.
+`DynamicMissReceipt::observe` requires one logged upstream attempt and
+exactly one counter increment matching the returned ordinal. A hit needs
+zero attempts, Age, unchanged counters matching the last miss and identical
+body bytes. Two bypasses can legitimately return the same ordinal on
+different replicas. The aggregate still drives client address selection.
+
+Exercise `dynamic_receipt_tracks_replica_local_ordinals_and_unchanged_hits`.
+On a three-replica Kubernetes cluster with the corrected Vary configuration,
+the unmodified client at `825d7b191` failed the initial ordinal assertion and
+the corrected client passed the full dynamic scenario. Both static cache
+tests passed as well. The earlier failure did not record per-replica counts.
+Recheck the proof if backend membership changes during a phase, counters
+become shared or the fixture allows concurrent requests with the same ID.
+
+The later `updates/target` step needs a tracked fixture in both trees.
+The local runner changes the EndpointSlice port. Kubernetes keeps Service
+port 30001 and changes only its targetPort to 30002 so the cluster manages
+EndpointSlices. Keep both exact directory exceptions to the Git `target/`
+ignore rule. `response_cache_target_update_only_replaces_origin_port`
+compares the typed resources against their initial versions.
+
+Kubernetes enables shared response compression. With the original fixture,
+the final response carried `Vary: accept-encoding` and successive probes
+kept reaching origin. Disabling compression in a disposable cluster restored
+hits. With compression restored, declaring `accept-encoding` in each cache
+profile's `vary` list also restored hits and let ResponseCacheDynamic complete.
+Keep this field represented even on the public GET profile. Check
+`kubernetes_cache_profiles_cover_the_compression_vary_header` when changing
+fixtures. Preserve the final transport Vary check in `prepare_publication`.

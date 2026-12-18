@@ -45,8 +45,12 @@ Gateway indexed-path and exact delay tests, and local ResponseCacheDynamic
 passed. The dynamic case checks seven publications with header and script
 markers and both peers' array contents. A disposable Kubernetes cluster retained
 all three arrays through migration and rollback and enforced the async body CEL
-rule. The Kubernetes dynamic scenario stopped before the seven transitions,
-so their execution was verified locally only.
+rule. The first Kubernetes dynamic run stopped before the seven transitions.
+After [correcting the cache fixtures and replica checks](../../http-body/regression-guards/bounded-response-cache-capture.md#dynamic-origin-counts-across-replicas),
+ResponseCacheDynamic also passed on three Kubernetes replicas with compression
+enabled. Each publication checked the Controller and Gateway arrays, matching
+publication metadata and the uncached header and DSL markers. The body rate
+was checked in configuration, without inferring throughput from these probes.
 
 Revisit when a new phase, cross-stage state lifetime or ordering requirement
 cannot be expressed by the current model.

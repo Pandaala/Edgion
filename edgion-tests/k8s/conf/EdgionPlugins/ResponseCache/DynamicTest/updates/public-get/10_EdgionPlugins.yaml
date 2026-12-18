@@ -9,3 +9,6 @@ spec:
       config:
         maxTtl: 60s
         sharePublicGet: true
+        vary:
+          - type: header
+            name: accept-encoding

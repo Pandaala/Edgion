@@ -60,3 +60,4 @@ docs/.vitepress/cache/
 # Anchored and narrowed so a shared .cargo/config.toml stays possible later.
 /.cargo/config.toml
 !/edgion-tests/integration/conf/EdgionPlugins/ResponseCache/DynamicTest/updates/target/
+!/edgion-tests/k8s/conf/EdgionPlugins/ResponseCache/DynamicTest/updates/target/
