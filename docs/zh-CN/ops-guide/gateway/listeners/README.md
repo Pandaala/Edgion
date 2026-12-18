@@ -63,6 +63,7 @@ gRPC 没有独立的 Listener 协议。将 `GRPCRoute` 附加到 `HTTPS` Listene
 - **跨命名空间 AllowedRoutes**。默认的 `from: Same` 仅允许 Gateway 所在命名空间的路由附加。`from: All` 允许来自任意命名空间的路由。对于 HTTPRoute 和 GRPCRoute，使用 `from: Selector` 并配置标签选择器时，其行为取决于配置源。
   - **Kubernetes 模式**下，Controller 在一次授权计算中只读取一次路由所在 Namespace 的标签，供所有监听器和父引用共用。若 Namespace 记录缺失，选择器拒绝附加。更改标签键或值后，Gateway 收到更新的路由时，旧授权可以撤销，新授权可以生效。
   - **文件系统和 etcd 模式**均不监听 Kubernetes Namespace。缺少 Namespace 记录时，选择器回退为 `Same`。此时更改 Kubernetes 中的标签不会改变路由授权。
+- **四层路由的命名空间选择器**。在 Kubernetes 中，修改路由所在 Namespace 的标签后，Controller 会重新评估使用 `from: Selector` 的监听器与 TCPRoute、UDPRoute、TLSRoute 的挂载关系。标签不再匹配时会撤销挂载，重新匹配且满足其他条件时可恢复挂载，无需修改 Gateway 或路由。
 - **TLS Passthrough**：如需端到端加密到后端，使用 `protocol: TLS` + `mode: Passthrough` 并附加 `TLSRoute`。详见 [../../../user-guide/tls-route/overview.md](../../../user-guide/tls-route/overview.md)。
 
 ## 相关文档

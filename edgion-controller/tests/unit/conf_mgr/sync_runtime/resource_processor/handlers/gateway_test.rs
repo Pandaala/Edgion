@@ -524,7 +524,11 @@ fn proxy_protocol_missing_reference_is_invalid_and_registered() {
     ));
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/missing"),
-        vec!["Gateway:default/gateway".to_string()]
+        vec![ResourceRef::new(
+            ResourceKind::Gateway,
+            Some("default".into()),
+            "gateway".into()
+        )]
     );
 }
 
@@ -2438,7 +2442,7 @@ fn actual_proxy_owner_gate_prevents_decoy_reads_edges_and_stale_ready() {
             ));
             assert_eq!(
                 runtime.edgion_config_data_refs.get_refs("default/policy"),
-                ["Gateway:gateway"]
+                [ResourceRef::new(ResourceKind::Gateway, None, "gateway".into())]
             );
         } else {
             assert!(matches!(
@@ -2550,7 +2554,7 @@ fn actual_proxy_typed_grant_visibility_and_target_failure_order_are_preserved() 
     ));
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("policy/policy"),
-        ["Gateway:gateway"]
+        [ResourceRef::new(ResourceKind::Gateway, None, "gateway".into())]
     );
     assert_eq!(
         runtime.cross_ns_ref_mgr.get_refs("policy").as_slice(),
@@ -2629,7 +2633,7 @@ async fn actual_proxy_raw_none_owner_retargets_clears_and_recovers_without_stale
     let _ = handler.parse(gateway.clone(), &ctx).await;
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("policy/policy"),
-        ["Gateway:gateway"]
+        [ResourceRef::new(ResourceKind::Gateway, None, "gateway".into())]
     );
     assert_eq!(runtime.cross_ns_ref_mgr.get_refs("policy"), [owner]);
     gateway.metadata.annotations.as_mut().unwrap().insert(
@@ -2641,7 +2645,7 @@ async fn actual_proxy_raw_none_owner_retargets_clears_and_recovers_without_stale
     assert!(runtime.cross_ns_ref_mgr.get_refs("policy").is_empty());
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/replacement"),
-        ["Gateway:gateway"]
+        [ResourceRef::new(ResourceKind::Gateway, None, "gateway".into())]
     );
     handler.on_delete(&gateway, &ctx).await;
     assert!(runtime

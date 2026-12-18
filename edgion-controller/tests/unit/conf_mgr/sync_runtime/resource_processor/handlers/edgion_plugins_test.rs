@@ -2152,7 +2152,11 @@ async fn waf_bundle_refs_register_requeue_and_resolve_only_complete_pinned_sourc
     assert!(runtime
         .edgion_config_data_refs
         .get_refs("default/waf-policy")
-        .contains(&"EdgionPlugins:default/waf-owner".to_string()));
+        .contains(&ResourceRef::new(
+            edgion_resources::ResourceKind::EdgionPlugins,
+            Some("default".into()),
+            "waf-owner".into()
+        )));
     assert!(parsed.spec.waf.as_ref().unwrap().compile_generation().is_ok());
     assert_eq!(
         parsed.spec.waf.as_ref().unwrap().selected_profile.as_deref(),
@@ -2176,7 +2180,11 @@ async fn waf_bundle_refs_register_requeue_and_resolve_only_complete_pinned_sourc
     assert!(runtime
         .edgion_config_data_refs
         .get_refs("business/waf-profile")
-        .contains(&"EdgionPlugins:business/business-waf".to_string()));
+        .contains(&ResourceRef::new(
+            edgion_resources::ResourceKind::EdgionPlugins,
+            Some("business".into()),
+            "business-waf".into()
+        )));
     let mut fixed = resource.clone();
     fixed.metadata.name = Some("fixed-waf".into());
     fixed.spec.waf.as_mut().unwrap().active_profile_ref = None;
@@ -2211,7 +2219,11 @@ async fn waf_bundle_refs_register_requeue_and_resolve_only_complete_pinned_sourc
     assert!(!runtime
         .edgion_config_data_refs
         .get_refs("business/waf-profile")
-        .contains(&"EdgionPlugins:business/business-waf".to_string()));
+        .contains(&ResourceRef::new(
+            edgion_resources::ResourceKind::EdgionPlugins,
+            Some("business".into()),
+            "business-waf".into()
+        )));
 
     let mut digestless_bundle = bundle.clone();
     digestless_bundle.digest = None;
@@ -2378,7 +2390,11 @@ async fn waf_selector_cross_namespace_without_grant_uses_default_profile() {
     assert!(runtime
         .edgion_config_data_refs
         .get_refs("other-ns/waf-active")
-        .contains(&"EdgionPlugins:default/waf-owner".to_string()));
+        .contains(&ResourceRef::new(
+            edgion_resources::ResourceKind::EdgionPlugins,
+            Some("default".into()),
+            "waf-owner".into()
+        )));
     assert!(runtime
         .cross_ns_ref_mgr
         .get_refs("other-ns")
@@ -2751,16 +2767,20 @@ async fn test_parse_registers_cluster_region_ref_for_requeue() {
         ProcessResult::Skip { reason } => panic!("unexpected skip: {}", reason),
     };
 
-    let ep_key = "EdgionPlugins:default/dual-rr-ep";
+    let ep_key = ResourceRef::new(
+        edgion_resources::ResourceKind::EdgionPlugins,
+        Some("default".into()),
+        "dual-rr-ep".into(),
+    );
     let override_a_refs = runtime.edgion_config_data_refs.get_refs("default/override-a");
     let override_b_refs = runtime.edgion_config_data_refs.get_refs("default/override-b");
     assert!(
-        override_a_refs.contains(&ep_key.to_string()),
+        override_a_refs.contains(&ep_key),
         "override-a must reference ep; got: {:?}",
         override_a_refs
     );
     assert!(
-        override_b_refs.contains(&ep_key.to_string()),
+        override_b_refs.contains(&ep_key),
         "override-b must reference ep; got: {:?}",
         override_b_refs
     );
@@ -3263,10 +3283,14 @@ async fn cross_ns_canary_ref_registered_for_grant_revalidation() {
     );
 
     // edgion_config_data_refs must also track Canary (the same-resource requeue loop hookup).
-    let ep_key = "EdgionPlugins:team-a/canary-ep";
+    let ep_key = ResourceRef::new(
+        edgion_resources::ResourceKind::EdgionPlugins,
+        Some("team-a".into()),
+        "canary-ep".into(),
+    );
     let cd_refs = runtime.edgion_config_data_refs.get_refs("shared-ns/canary-selector");
     assert!(
-        cd_refs.contains(&ep_key.to_string()),
+        cd_refs.contains(&ep_key),
         "Canary active_profile_ref must be registered in edgion_config_data_refs; got: {:?}",
         cd_refs
     );
@@ -3455,10 +3479,14 @@ async fn cross_ns_request_access_policy_ref_registered_for_grant_revalidation() 
     );
 
     // edgion_config_data_refs must also track RequestAccessPolicy.
-    let ep_key = "EdgionPlugins:team-a/gac-ep";
+    let ep_key = ResourceRef::new(
+        edgion_resources::ResourceKind::EdgionPlugins,
+        Some("team-a".into()),
+        "gac-ep".into(),
+    );
     let cd_refs = runtime.edgion_config_data_refs.get_refs("shared-ns/gac-selector");
     assert!(
-        cd_refs.contains(&ep_key.to_string()),
+        cd_refs.contains(&ep_key),
         "RequestAccessPolicy active_profile_ref must be registered in edgion_config_data_refs; got: {:?}",
         cd_refs
     );
@@ -3802,7 +3830,11 @@ async fn request_access_policy_imported_url_candidate_binds_nested_secret() {
     assert_eq!(ctx.secret_ref_manager().get_refs("default/vendor-token").len(), 1);
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/vendor-list"),
-        vec!["EdgionPlugins:default/url-policy".to_string()]
+        vec![ResourceRef::new(
+            edgion_resources::ResourceKind::EdgionPlugins,
+            Some("default".into()),
+            "url-policy".into()
+        )]
     );
 
     let EdgionPlugin::RequestAccessPolicy(config) = &parsed.spec.request_plugins.as_ref().unwrap()[0].plugin else {
@@ -6992,7 +7024,11 @@ async fn rap_bound_ip_retains_valid_siblings_and_only_url_warnings() {
     assert!(config.resolution_warnings[0].contains("URL data ref default/missing-url is unavailable"));
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/missing-url"),
-        vec!["EdgionPlugins:rap-bare".to_string()]
+        vec![ResourceRef::new(
+            edgion_resources::ResourceKind::EdgionPlugins,
+            None,
+            "rap-bare".into()
+        )]
     );
     assert!(runtime.edgion_config_data_refs.get_refs("default/nets").is_empty());
     assert!(runtime.edgion_config_data_refs.get_refs("default/bad/name").is_empty());
@@ -7234,7 +7270,11 @@ async fn waf_bundle_grants_use_policy_source_through_add_and_revocation() {
         };
         assert_eq!(
             runtime.edgion_config_data_refs.get_refs("bundles/rules"),
-            ["EdgionConfigData:policies/policy"]
+            [ResourceRef::new(
+                edgion_resources::ResourceKind::EdgionConfigData,
+                Some("policies".into()),
+                "policy".into()
+            )]
         );
         let waf = parsed.spec.waf.as_ref().unwrap();
         let allowed = source == Some(("EdgionConfigData", "policies"));
@@ -7268,7 +7308,11 @@ async fn waf_bundle_grants_use_policy_source_through_add_and_revocation() {
         assert!(runtime
             .edgion_config_data_refs
             .get_refs("policies/policy")
-            .contains(&"EdgionPlugins:apps/waf-owner".into()));
+            .contains(&ResourceRef::new(
+                edgion_resources::ResourceKind::EdgionPlugins,
+                Some("apps".into()),
+                "waf-owner".into()
+            )));
     }
 }
 
@@ -7354,7 +7398,11 @@ async fn waf_policy_and_selector_grants_require_ep_source_through_revocation() {
             assert!(runtime
                 .edgion_config_data_refs
                 .get_refs(&format!("ops/{role}"))
-                .contains(&"EdgionPlugins:waf-owner".into()));
+                .contains(&ResourceRef::new(
+                    edgion_resources::ResourceKind::EdgionPlugins,
+                    None,
+                    "waf-owner".into()
+                )));
         }
     }
 }
@@ -7421,7 +7469,11 @@ async fn remaining_config_data_roles_validate_identity_and_recompute_current_gra
             assert!(runtime
                 .edgion_config_data_refs
                 .get_refs("shared/target")
-                .contains(&"EdgionPlugins:bare".into()));
+                .contains(&ResourceRef::new(
+                    edgion_resources::ResourceKind::EdgionPlugins,
+                    None,
+                    "bare".into()
+                )));
             // Readonly diagnostics use current permission even with the opposite transported marker.
             let entry = &mut parsed.spec.request_plugins.as_mut().unwrap()[0].plugin;
             let reference = match entry {
@@ -8654,6 +8706,17 @@ async fn wasm_artifact_credentials_and_read_proof_have_distinct_owners() {
     let proof = config.artifact_proof.as_ref().unwrap();
     assert_eq!(proof.keys, ["repo/a", "apps/b"]);
     assert_eq!(proof.scopes, [IpReadScope::ClusterOnly, IpReadScope::SameNamespace]);
+    let consumer = ResourceRef::new(
+        edgion_resources::ResourceKind::EdgionPlugins,
+        Some("apps".into()),
+        "consumer".into(),
+    );
+    for key in &proof.keys {
+        assert_eq!(
+            runtime.edgion_config_data_refs.get_refs(key),
+            std::slice::from_ref(&consumer)
+        );
+    }
     cooked.spec.data = ConfigEntry::Misc(json!({}));
     handler.parse(cooked, &ctx).await;
     assert!(runtime

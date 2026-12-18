@@ -821,34 +821,15 @@ pub(super) fn register_route_backend_refs(
 ) {
     // On HTTPRoute, this also drops the previous mirror edges. Mirror authorization
     // registers the new generation's distinct keys before reading each Service.
-    replace_target_refs(
-        &runtime.service_ref_mgr,
-        owner,
-        receipts.iter().filter_map(|r| r.service_key()),
-    );
+    runtime
+        .service_ref_mgr
+        .replace_route_targets(owner, receipts.iter().filter_map(|r| r.service_key()));
     if owner.kind == ResourceKind::HTTPRoute {
-        replace_target_refs(
+        super::super::service_ref::replace_target_refs(
             &runtime.backend_ref_mgr,
             owner,
             receipts.iter().filter_map(|r| r.backend_key()),
         );
-    }
-}
-
-fn replace_target_refs<'a>(
-    manager: &super::super::SecretRefManager,
-    owner: &ResourceRef,
-    desired: impl Iterator<Item = &'a str>,
-) {
-    let mut to_add: HashSet<&str> = desired.collect();
-    for key in manager.get_dependencies(&owner.key()) {
-        // A concurrently reconciling policy must always see retained forwarding edges.
-        if !to_add.remove(key.as_str()) {
-            manager.remove_ref(&key, owner);
-        }
-    }
-    for key in to_add {
-        manager.add_ref(key.to_string(), owner.clone());
     }
 }
 

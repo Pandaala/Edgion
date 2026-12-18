@@ -71,7 +71,7 @@ fn bind_artifacts(ep: &mut EdgionPlugins, owner: &ResourceRef, ctx: &HandlerCont
                     };
                     ctx.runtime()
                         .edgion_config_data_refs
-                        .add_ref(key.clone(), format!("{}:{}", owner.kind_str(), owner.resource_key()));
+                        .add_ref(key.clone(), owner.clone());
                     if query.source().scope() == query.target().scope() {
                         return IpReadScope::SameNamespace;
                     }
@@ -153,17 +153,6 @@ impl Default for EdgionPluginsHandler {
 // ============================================================================
 
 impl EdgionPluginsHandler {
-    /// Clear all EdgionConfigData reverse refs registered by this EdgionPlugins.
-    fn clear_config_data_refs(ep: &EdgionPlugins, ctx: &HandlerContext) {
-        let owner = ResourceRef::new(
-            ResourceKind::EdgionPlugins,
-            ep.metadata.namespace.clone(),
-            ep.metadata.name.clone().unwrap_or_default(),
-        );
-        let ep_key = format!("{}:{}", owner.kind_str(), owner.resource_key());
-        ctx.runtime().edgion_config_data_refs.clear_refs_from(&ep_key);
-    }
-
     /// Collect all `clusterRegionRef` EdgionConfigData keys from RegionRoute plugins.
     /// Returns "namespace/name" keys (namespace defaults to EP's namespace when absent).
     fn get_cluster_region_setting_keys(ep: &EdgionPlugins) -> Vec<String> {
@@ -340,11 +329,10 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         cred::resolve_managed_http(&mut ep, &credential_references, &resource_ref, ctx);
 
         // Clear existing EdgionConfigData refs for this EP, then re-register from scratch.
-        Self::clear_config_data_refs(&ep, ctx);
+        ctx.runtime().edgion_config_data_refs.clear_refs_from(&resource_ref);
 
         bind_artifacts(&mut ep, &resource_ref, ctx);
         let ns = ep.metadata.namespace.as_deref().unwrap_or("default");
-        let ep_key = format!("{}:{}", resource_ref.kind_str(), resource_ref.resource_key());
 
         // These Controller-resolved fields depend on the target and on its cross-namespace grant.
         for key in Self::get_cluster_region_setting_keys(&ep)
@@ -361,7 +349,7 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
                         .add_ref(target_ns.to_string(), resource_ref.clone());
                 }
             }
-            ctx.runtime().edgion_config_data_refs.add_ref(key, ep_key.clone());
+            ctx.runtime().edgion_config_data_refs.add_ref(key, resource_ref.clone());
         }
 
         // Mark cross-namespace EdgionConfigData refs as denied when no ReferenceGrant permits them.
@@ -425,7 +413,7 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         ctx.runtime()
             .credential_source_registry
             .forget_consumer(&resource_ref.resource_key());
-        Self::clear_config_data_refs(ep, ctx);
+        ctx.runtime().edgion_config_data_refs.clear_refs_from(&resource_ref);
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
         requeue_referencing_resources(ep, ctx).await;
 

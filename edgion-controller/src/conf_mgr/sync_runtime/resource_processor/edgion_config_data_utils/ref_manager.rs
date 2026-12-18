@@ -1,17 +1,18 @@
 //! EdgionConfigData Reference Manager
 //!
-//! Tracks which Gateway/EdgionPlugins/EdgionStreamPlugins resources reference a
+//! Tracks which Gateways, plugin resources and WAF policies reference a
 //! given EdgionConfigData. Used by EdgionConfigDataHandler to requeue every
 //! dependent through its normal workqueue when the target changes.
 
+use super::super::ResourceRef;
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 
 /// Tracks resources that reference a given EdgionConfigData.
 ///
-/// Key: `"namespace/ed_name"` -> Set of `"Kind:namespace/ep_name"` referencing it.
+/// Targets use semantic keys. Owners retain their original namespace for dispatch.
 pub struct EdgionConfigDataRefManager {
-    refs: RwLock<HashMap<String, HashSet<String>>>,
+    refs: RwLock<HashMap<String, HashSet<ResourceRef>>>,
 }
 
 impl EdgionConfigDataRefManager {
@@ -21,23 +22,21 @@ impl EdgionConfigDataRefManager {
         }
     }
 
-    /// Register that `dependent_key` (for example
-    /// `"Gateway:default/my-gateway"`) references `ed_key`.
-    pub fn add_ref(&self, ed_key: String, dependent_key: String) {
-        self.refs.write().entry(ed_key).or_default().insert(dependent_key);
+    pub fn add_ref(&self, ed_key: String, owner: ResourceRef) {
+        self.refs.write().entry(ed_key).or_default().insert(owner);
     }
 
     /// Remove all references owned by a dependent on update or delete.
-    pub fn clear_refs_from(&self, dependent_key: &str) {
+    pub fn clear_refs_from(&self, owner: &ResourceRef) {
         let mut map = self.refs.write();
         map.retain(|_, refs| {
-            refs.remove(dependent_key);
+            refs.remove(owner);
             !refs.is_empty()
         });
     }
 
-    /// Get all dependent keys that reference a given `ed_key`.
-    pub fn get_refs(&self, ed_key: &str) -> Vec<String> {
+    /// Get all dependents that reference a given `ed_key`.
+    pub fn get_refs(&self, ed_key: &str) -> Vec<ResourceRef> {
         self.refs
             .read()
             .get(ed_key)

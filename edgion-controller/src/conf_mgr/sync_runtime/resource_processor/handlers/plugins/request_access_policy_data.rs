@@ -29,7 +29,6 @@ pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn expand(
         ep.metadata.namespace.clone(),
         ep.metadata.name.clone().unwrap_or_default(),
     );
-    let owner_key = format!("{}:{}", resource_ref.kind_str(), resource_ref.resource_key());
     let count = ep.spec.request_plugins.as_ref().map_or(0, Vec::len);
     for index in 0..count {
         let entry = &mut ep.spec.request_plugins.as_mut().expect("current entry")[index];
@@ -64,7 +63,6 @@ pub(in crate::conf_mgr::sync_runtime::resource_processor::handlers) fn expand(
                                     .url_field(name, group_index, rule_index, reference)
                                     .ok_or(ReferenceError::StaleBinding)
                             },
-                            &owner_key,
                             &resource_ref,
                             ctx,
                             &mut warnings,
@@ -87,7 +85,6 @@ fn expand_url_rule<'a>(
     rule_name: &str,
     config: &mut UrlAccessRuleConfig,
     field_at: impl Fn(usize) -> Result<ConfigDataField<'a>, ReferenceError>,
-    owner_key: &str,
     resource_ref: &ResourceRef,
     ctx: &HandlerContext,
     warnings: &mut Vec<String>,
@@ -125,7 +122,7 @@ fn expand_url_rule<'a>(
                 continue;
             }
         };
-        register_ref(&field, owner_key, resource_ref, ctx);
+        register_ref(&field, resource_ref, ctx);
         let target_namespace = query.target().scope().namespace().expect("namespaced target");
         let resolution = resolve_field(&field, ctx);
         data_ref.ref_denied = resolution.denied;
@@ -175,14 +172,14 @@ fn expand_url_rule<'a>(
     config.resolved_candidates = Some(candidates);
 }
 
-fn register_ref(field: &ConfigDataField<'_>, owner_key: &str, resource_ref: &ResourceRef, ctx: &HandlerContext) {
+fn register_ref(field: &ConfigDataField<'_>, resource_ref: &ResourceRef, ctx: &HandlerContext) {
     let Ok(query) = field.query() else {
         return;
     };
     let target_namespace = query.target().scope().namespace().expect("namespaced target");
     ctx.runtime()
         .edgion_config_data_refs
-        .add_ref(field.key().expect("validated field"), owner_key.to_string());
+        .add_ref(field.key().expect("validated field"), resource_ref.clone());
     if query.source().scope() != query.target().scope() {
         ctx.runtime()
             .cross_ns_ref_mgr

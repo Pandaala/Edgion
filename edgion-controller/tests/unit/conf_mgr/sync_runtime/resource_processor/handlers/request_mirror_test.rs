@@ -89,7 +89,7 @@ async fn mirror_http_parse_tracks_rule_and_backend_refs_and_clears_old_dependenc
     assert!(runtime.cross_ns_ref_mgr.get_refs("target").contains(&owner));
     assert!(runtime
         .service_ref_mgr
-        .get_refs(&mirror_service_key("target", "shadow"))
+        .mirror_owners("target", "shadow")
         .contains(&owner));
     let mirrors: Vec<_> = route
         .spec
@@ -130,7 +130,7 @@ async fn mirror_http_parse_tracks_rule_and_backend_refs_and_clears_old_dependenc
     assert!(!runtime.cross_ns_ref_mgr.get_refs("target").contains(&owner));
     assert!(!runtime
         .service_ref_mgr
-        .get_refs(&mirror_service_key("target", "shadow"))
+        .mirror_owners("target", "shadow")
         .contains(&owner));
 
     let ProcessResult::Continue(restored) = handler.parse(original, &ctx).await else {
@@ -138,12 +138,12 @@ async fn mirror_http_parse_tracks_rule_and_backend_refs_and_clears_old_dependenc
     };
     assert!(runtime
         .service_ref_mgr
-        .get_refs(&mirror_service_key("target", "shadow"))
+        .mirror_owners("target", "shadow")
         .contains(&owner));
     handler.on_delete(&restored, &ctx).await;
     assert!(!runtime
         .service_ref_mgr
-        .get_refs(&mirror_service_key("target", "shadow"))
+        .mirror_owners("target", "shadow")
         .contains(&owner));
 }
 
@@ -169,31 +169,33 @@ async fn mirror_http_missing_namespace_uses_one_owner_for_replace_and_delete() {
     }))
     .unwrap();
     let owner = ResourceRef::new(ResourceKind::HTTPRoute, None, "mirrors".to_string());
-    let service_key = mirror_service_key("default", "shadow");
     let handler = HttpRouteHandler::default();
 
     let ProcessResult::Continue(_) = handler.parse(original.clone(), &ctx).await else {
         panic!("parse")
     };
-    assert_eq!(runtime.service_ref_mgr.get_refs(&service_key), vec![owner.clone()]);
     assert_eq!(
-        runtime.service_ref_mgr.get_dependencies(&owner.key()),
-        vec![service_key.clone()]
+        runtime.service_ref_mgr.mirror_owners("default", "shadow"),
+        vec![owner.clone()]
     );
+    runtime.service_ref_mgr.assert_only_mirror(&owner, "default", "shadow");
 
     let ProcessResult::Continue(_) = handler.parse(replacement, &ctx).await else {
         panic!("parse")
     };
-    assert!(runtime.service_ref_mgr.get_refs(&service_key).is_empty());
-    assert!(runtime.service_ref_mgr.get_dependencies(&owner.key()).is_empty());
+    assert!(runtime.service_ref_mgr.mirror_owners("default", "shadow").is_empty());
+    assert!(runtime.service_ref_mgr.owner_targets(&owner.key()).is_empty());
 
     let ProcessResult::Continue(restored) = handler.parse(original, &ctx).await else {
         panic!("parse")
     };
-    assert_eq!(runtime.service_ref_mgr.get_refs(&service_key), vec![owner.clone()]);
+    assert_eq!(
+        runtime.service_ref_mgr.mirror_owners("default", "shadow"),
+        vec![owner.clone()]
+    );
     handler.on_delete(&restored, &ctx).await;
-    assert!(runtime.service_ref_mgr.get_refs(&service_key).is_empty());
-    assert!(runtime.service_ref_mgr.get_dependencies(&owner.key()).is_empty());
+    assert!(runtime.service_ref_mgr.mirror_owners("default", "shadow").is_empty());
+    assert!(runtime.service_ref_mgr.owner_targets(&owner.key()).is_empty());
 }
 
 #[tokio::test]
@@ -243,7 +245,7 @@ async fn mirror_plugin_parse_recomputes_denial_and_status_on_grant_changes() {
         assert!(runtime.cross_ns_ref_mgr.get_refs("target").contains(&owner));
         assert!(runtime
             .service_ref_mgr
-            .get_refs(&mirror_service_key("target", "shadow"))
+            .mirror_owners("target", "shadow")
             .contains(&owner));
         input = ep;
     }
@@ -260,7 +262,7 @@ async fn mirror_plugin_parse_recomputes_denial_and_status_on_grant_changes() {
         .any(|c| { c["type"] == "ResolvedRefs" && c["status"] == "True" }));
     assert!(!runtime
         .service_ref_mgr
-        .get_refs(&mirror_service_key("target", "shadow"))
+        .mirror_owners("target", "shadow")
         .contains(&owner));
     input = disabled;
     input.spec.request_plugins = None;
@@ -274,12 +276,12 @@ async fn mirror_plugin_parse_recomputes_denial_and_status_on_grant_changes() {
     };
     assert!(runtime
         .service_ref_mgr
-        .get_refs(&mirror_service_key("target", "shadow"))
+        .mirror_owners("target", "shadow")
         .contains(&owner));
     handler.on_delete(&restored, &ctx).await;
     assert!(!runtime
         .service_ref_mgr
-        .get_refs(&mirror_service_key("target", "shadow"))
+        .mirror_owners("target", "shadow")
         .contains(&owner));
 }
 
@@ -429,7 +431,7 @@ fn mirror_invalid_fields_never_read_and_valid_edges_precede_grant_reads() {
             .authored_at(0, None, 0)
             .unwrap();
         resolve(field, |_| panic!("invalid descriptor must not authorize or register"));
-        assert!(runtime.service_ref_mgr.get_dependencies(&root.key()).is_empty());
+        assert!(runtime.service_ref_mgr.owner_targets(&root.key()).is_empty());
         assert!(runtime.cross_ns_ref_mgr.get_dependencies(&root.key()).is_empty());
     }
     for allowed in [false, true] {
@@ -444,7 +446,7 @@ fn mirror_invalid_fields_never_read_and_valid_edges_precede_grant_reads() {
             authorize_with(terminal, &root, true, &runtime, |query| {
                 assert_eq!(query.source().scope().namespace(), Some("app"));
                 assert_eq!(
-                    runtime.service_ref_mgr.get_refs(&mirror_service_key("target", "copy")),
+                    runtime.service_ref_mgr.mirror_owners("target", "copy"),
                     vec![root.clone()]
                 );
                 assert_eq!(runtime.cross_ns_ref_mgr.get_refs("target"), vec![root.clone()]);

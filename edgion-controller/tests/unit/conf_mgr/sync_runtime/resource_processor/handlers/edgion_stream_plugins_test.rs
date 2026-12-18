@@ -719,7 +719,11 @@ async fn gcir_selector_actual_source_grants_and_default_namespace_are_current() 
         );
         assert_eq!(
             runtime.edgion_config_data_refs.get_refs("shared/selector"),
-            ["EdgionStreamPlugins:bare-gcir"]
+            [ResourceRef::new(
+                ResourceKind::EdgionStreamPlugins,
+                None,
+                "bare-gcir".into()
+            )]
         );
         let raw = ResourceRef::new(ResourceKind::EdgionStreamPlugins, None, "bare-gcir".into());
         assert!(runtime.cross_ns_ref_mgr.get_refs("shared").contains(&raw));
@@ -799,7 +803,7 @@ async fn inactive_acl_sites_keep_passive_diagnostics_and_clear_all_executable_me
             json!({"type":"IpRestriction","enable":false,"config":refs})
         };
         let name = format!("inactive-{family}");
-        let key = format!("EdgionStreamPlugins:apps/{name}");
+        let key = ResourceRef::new(ResourceKind::EdgionStreamPlugins, Some("apps".into()), name.clone());
         let mut spec = json!({"plugins":[{"type":"GeoIpLocation","config":{"failOpen":true,"allowRuleGroups":[{"rules":[{"source":"DirectPeerIp","key":"cidr","ipRefs":[{"name":"geo"}]}]}]}}]});
         if family == "tls" {
             spec["tlsRoutePlugins"] = json!([entry]);
@@ -834,7 +838,7 @@ async fn inactive_acl_sites_keep_passive_diagnostics_and_clear_all_executable_me
             if family.contains("gcir") {
                 assert_eq!(
                     runtime.edgion_config_data_refs.get_refs("apps/selector"),
-                    [key.as_str()]
+                    std::slice::from_ref(&key)
                 );
             }
             assert!(runtime.edgion_config_data_refs.get_refs("apps/bad/name").is_empty());

@@ -26,9 +26,10 @@ flowchart LR
     end
 
     subgraph ServiceDeps
-        Service -- "on_change requeue\nServiceRefManager registrants" --> Routes["Route family\n(HTTP/GRPC/TCP/TLS/UDP)"]
+        Service -- "after_publish / after_unpublish\nServiceRefManager registrants" --> Routes["Route family\n(HTTP/GRPC/TCP/TLS/UDP)"]
+        Service -- "Declared target" --> ServicePolicies["BackendTLSPolicy / EdgionBackendTrafficPolicy"]
         Service -- "RequestMirror target\nService change" --> MirrorPlugins[EdgionPlugins]
-        Service -- "backendRef\nclusterIP" --> Gateway3["Gateway\n(derives status address)"]
+        Service -- "Gateway address Service" --> Gateway3["Gateway\n(derives status address)"]
     end
 
     subgraph ReferenceGrantDeps
@@ -45,10 +46,10 @@ flowchart LR
     end
 
     subgraph GatewayDeps
-        GW[Gateway] -- "on_change requeue\ngateway_route_index" --> Routes4["Route family\n(verifies listener match)"]
+        GW[Gateway] -- "listener change after publication or withdrawal\ngateway_route_index" --> Routes4["Route family\n(verifies listener match)"]
         GW -- "parentRef" --> EdgionTls2[EdgionTls]
         GW -- "gatewayRef / listener changes" --> EdgionAcme2[EdgionAcme]
-        Routes4 -- "on_change requeue" --> GW
+        Routes4 -- "changed attachment counts or dropped parents" --> GW
     end
 
     subgraph BackendDeps
@@ -70,9 +71,9 @@ flowchart LR
 | **ReferenceGrantStore** | ReferenceGrantHandler | Gateway, Route family, Service, EdgionAcme, LinkSys, EdgionPlugins and EdgionStreamPlugins under their finite cross-namespace policies; EdgionGatewayConfig material selection does not derive authority from this store |
 | **SecretRefManager** | Gateway certificate/EdgionTls/EdgionPlugins/BackendTLSPolicy/EdgionAcme/EdgionBackend/LinkSys/EdgionGatewayConfig (register material dependencies during parse; ConfigMap material uses `ConfigMap/ns/name` keys to preserve kind; Gateway frontend CA uses the separate manager below) | SecretHandler/ConfigMapHandler (look up dependents on on_change using their kind-specific key) |
 | **FrontendCaRefManager** (`frontend_ca_ref_manager`) | Gateway frontend CA acquisition (kind-qualified Secret/ConfigMap keys) | SecretHandler/ConfigMapHandler requeue registered Gateways on source changes/deletes |
-| **ServiceRefManager** | Route family (register forwarding and mirror targets during parse), EdgionPlugins (register enabled mirror targets during parse) | ServiceHandler (look up dependents after Service publication or withdrawal), BackendTLSPolicy (read forwarding-only keys in resolve_ancestor_gateways) |
-| **CrossNsRefManager** | Gateway / Route family / Service / EdgionAcme / LinkSys / EdgionPlugins / EdgionStreamPlugins (clear-before-add and register applicable cross-ns references during parse; EGC clears obsolete registrations but its administrative material selection adds no Grant source) | ReferenceGrantHandler (look up dependents on on_change) |
-| **EdgionConfigDataRefManager** | Gateway and plugin resources (clear-before-add during parse) | EdgionConfigData handler (requeue dependents on apply/delete) |
+| **ServiceRefManager** | Route family (register forwarding and mirror targets during parse), EdgionPlugins (register enabled mirror targets during parse), BackendTLSPolicy and EdgionBackendTrafficPolicy (subscribe even before target resolution) | ServiceHandler (look up dependents after Service publication or withdrawal), BackendTLSPolicy (read forwarding-only keys in resolve_ancestor_gateways) |
+| **CrossNsRefManager** | Gateway / Route family / Service / EdgionTls / EdgionAcme / LinkSys / EdgionPlugins / EdgionStreamPlugins (clear-before-add and register applicable cross-ns references during parse; EGC clears obsolete registrations but its administrative material selection adds no Grant source) | ReferenceGrantHandler (look up dependents on on_change) |
+| **EdgionConfigDataRefManager** | Gateway, plugin and EdgionConfigData WafPolicy owners (typed ResourceRef, clear-before-add during parse) | EdgionConfigData handler (requeue dependents on apply/delete) |
 | **ProxyProtocolListenerPolicyManager** | Gateway (atomic whole-Gateway contribution replacement) | Gateway handler (requeue only peers affected by a net physical-listener declaration change) |
 | **GatewayRouteIndex** | Route family / EdgionTls / EdgionAcme (write on reconcile) | GatewayHandler (refresh registered routes, TLS attachments and ACME selections), BackendTLSPolicy (read in resolve_ancestor_gateways) |
 | **DelegationGraph** (`http_route_delegation_graph`, participants only) | HTTPRoute (`sync_http_delegation_graph` during parse: own delegating targets + masks, declared route-kind parents, root flag, minimum level) | HTTPRoute (parse requeues target children, declared parents and level dependents; on_change `parents_naming` and on_delete `on_route_deleted` requeue affected participants; update_status reads confirmed edges and levels for child entries and parent `BackendNotFound`/`RefNotPermitted`; child `resolved_delegation_keys` from `confirmed_keys`) |

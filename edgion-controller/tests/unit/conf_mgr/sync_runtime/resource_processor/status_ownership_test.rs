@@ -392,7 +392,7 @@ async fn policy_ancestor_capacity_pipeline_both_families_recover_from_status_onl
     service_raw.upsert("apps/backend".into(), Arc::new(service.clone()));
     service_processor.set_raw_store(service_raw);
     service_processor.on_init_apply(service, None).await;
-    fixture.runtime.service_ref_mgr.add_ref(
+    fixture.runtime.service_ref_mgr.seed_forwarding(
         "apps/backend".into(),
         ResourceRef::new(ResourceKind::HTTPRoute, Some("apps".into()), "route".into()),
     );

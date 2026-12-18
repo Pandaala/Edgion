@@ -13,7 +13,7 @@ knowledge_type: mandatory-design
 **Any `ProcessorHandler` that calls `lookup_gateway()` in `parse()` MUST also:**
 
 1. Maintain `GatewayRouteIndex` dependencies on apply: ordinary Routes finalize their edge set in `on_change`; EdgionTls registers in `parse` before reading the published Gateway
-2. Implement cleanup in `on_delete()` with `remove_from_gateway_route_index()`
+2. Remove parent membership in `on_delete()`. Ordinary Routes use `RouteAttachment::remove`. EdgionTls and EdgionAcme use `remove_from_gateway_route_index`.
 
 Without this, when the handler processes a resource before its Gateway exists,
 `resolved_listeners` (or effective hostnames) will be permanently stale because
@@ -103,11 +103,19 @@ rereads. The etcd test exercises controller methods without a running server.
 When adding a new handler that references Gateway:
 
 1. Check if `parse()` calls `lookup_gateway()` or `route_utils::lookup_gateway()`
-2. If yes, verify apply-side dependency registration and its snapshot-read ordering; ordinary Routes finalize with `update_gateway_route_index()` in `on_change`
-3. Ensure `on_delete()` calls `remove_from_gateway_route_index()`
+2. Verify `RouteAttachment::subscribe` precedes the first ordinary Route snapshot read and `RouteAttachment::finish` runs in `on_change` after attachment counts are updated.
+3. Check the deletion order in `RouteAttachment::remove`. After removing parent membership, notify HTTP or gRPC delegation peers before clearing counts and refreshing Gateways.
 4. Add a `BothAbsentParentRef` integration test that includes a Gateway requeue cycle
 
 ## Background
+
+For ctrl-proc-05 (ARCH-001), five Route handlers repeated the ordering of
+registration, replacement and removal. The shared operations in `handlers/mod.rs`
+derive kind from the resource and index a missing namespace as `default`.
+Keep source validity and publication checks at each call site. A successful
+parse alone is too late to register. A denied attachment still needs a parent
+subscription. The published selector watcher uses `is_gateway_api_route()`
+and EdgionTls to avoid a second manually maintained Route list.
 
 During init phase, resources are processed by independent per-kind Workqueues
 in parallel. There is no guaranteed ordering between resource types. After init,

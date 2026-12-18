@@ -694,7 +694,7 @@ mod policy_precedence_test {
         processor.set_raw_store(raw);
         processor.save(service, None);
         runtime.processor_registry.register(processor);
-        runtime.service_ref_mgr.add_ref(
+        runtime.service_ref_mgr.seed_forwarding(
             "precision/backend".into(),
             ResourceRef::new(ResourceKind::HTTPRoute, Some("precision".into()), "route".into()),
         );

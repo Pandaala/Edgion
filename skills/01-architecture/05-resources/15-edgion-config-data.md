@@ -184,8 +184,10 @@ Namespace-visible targets require an exact grant from `gateway.networking.k8s.io
 
 - Looks up resources referencing this EdgionConfigData via `EdgionConfigDataRefManager` and requeues them.
   Consumers include Gateway inbound PROXY policies, EdgionPlugins (via `clusterRegionRef` in `RegionRouteConfig`
-  and `WafConfig.policyRef`, plugin `activeProfileRef`, and WafPolicy bundle refs) and EdgionStreamPlugins
-  (via `activeProfileRef` in `GlobalConnectionIpRestrictionConfig`). Runtime IP slots create no entry in this manager.
+  and `WafConfig.policyRef`, plugin `activeProfileRef`, Wasm artifacts and URL imports), EdgionStreamPlugins
+  (via `activeProfileRef` in `GlobalConnectionIpRestrictionConfig`) and EdgionConfigData WafPolicy owners
+  (via bundle references). Each target bucket stores typed `ResourceRef` owners. Dispatch uses the original
+  owner namespace, even when the target uses an implicit default. Runtime IP slots create no entry in this manager.
   A change in the global RealIp diagnostic directly requeues the owned classes that reference the target.
 
 ### on_delete

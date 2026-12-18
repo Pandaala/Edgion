@@ -119,20 +119,21 @@ when parentRef had only `name` + `namespace`.
 
 ## EdgionTls Requeue via gateway_route_index
 
-`EdgionTls` must register in `gateway_route_index` via its `on_change()` method.
-Without this, when a Gateway is added or its listeners change, EdgionTls would
-not be requeued to re-resolve its listener ports.
+Install parent dependencies before reading a Gateway snapshot. Otherwise the
+Gateway can publish between lookup and registration, leaving listener ports
+stale until an unrelated change. Gateway publication checks listener inputs
+before notifying dependents. Withdrawal also wakes affected dependents.
 
-**Bug history (2026-03):** EdgionTls originally had no `on_change()` at all.
-If EdgionTls was processed before its Gateway during init, `resolved_listeners`
-would permanently be empty with no requeue mechanism. Fixed by adding
-`on_change()` with `update_gateway_route_index()` and `on_delete()` with
-`remove_from_gateway_route_index()`.
+- EdgionTls and EdgionAcme replace their parent sets in `parse()`, notify
+  dropped Gateways and remove registrations on deletion. EdgionTls clears
+  parents for invalid operator dimensions. Its `on_change()` does no index work.
+- HTTPRoute, GRPCRoute, TCPRoute, UDPRoute and TLSRoute use
+  `RouteAttachment::subscribe` before lookup. They retain old parents through
+  listener count calculation, then call `finish` in `on_change()`.
 
-**Rule:** Any handler that calls `lookup_gateway()` in `parse()` MUST register
-in `gateway_route_index` via `on_change()` so that Gateway changes trigger
-requeue. Currently this applies to: TLSRoute, EdgionTls, HTTPRoute, GRPCRoute,
-TCPRoute, UDPRoute.
+**Bug history (2026-03)**. EdgionTls originally missed Gateway changes when
+processed first during initialization. The historical fix registered in
+`on_change()`. Current code registers earlier to cover concurrent publication.
 
 ## Implementation guidance
 

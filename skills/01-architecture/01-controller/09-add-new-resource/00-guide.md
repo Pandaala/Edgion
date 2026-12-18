@@ -107,7 +107,7 @@ What the handler usually owns:
 
 Important rules:
 
-- If `parse()` looks up Gateway relationships, register with `gateway_route_index` in `on_change()` / `on_delete()`
+- Subscribe in `gateway_route_index` before the first Gateway snapshot read. For Routes, use `RouteAttachment` to finalize parents after count updates and remove them on deletion.
 - If it tracks Service refs, Secret refs, or cross-namespace refs, follow the matching helper pattern used by similar handlers
 - If the resource needs no special logic, still add a minimal `ProcessorHandler<T>` so it participates in the normal processor lifecycle
 - For status-computing resources, use the generic `ResourceController` persistence path:

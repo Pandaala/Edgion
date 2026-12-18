@@ -33,12 +33,6 @@ use edgion_resources::resources::edgion_config_data::{ConfigEntry, EdgionConfigD
 use edgion_resources::resources::refs::waf_fields::{WafPolicyReferences, WafReference};
 use edgion_resources::ResourceKind;
 
-/// Kind string used when an EdgionConfigData registers a cross-EdgionConfigData reference in the shared
-/// `edgion_config_data_refs` manager. The existing `requeue_edgion_config_data_referrers` splits refs on `:`
-/// and uses the prefix as the kind for `ctx.requeue`, which matches the EdgionConfigData
-/// processor registered in the processor registry.
-const SELF_KIND: &str = "EdgionConfigData";
-
 pub struct EdgionConfigDataHandler {
     class_ownership: GatewayClassOwnership,
 }
@@ -46,10 +40,6 @@ pub struct EdgionConfigDataHandler {
 impl EdgionConfigDataHandler {
     pub fn new(class_ownership: GatewayClassOwnership) -> Self {
         Self { class_ownership }
-    }
-
-    fn self_ref_key(ed: &EdgionConfigData) -> String {
-        format!("{}:{}", SELF_KIND, Self::resource_ref(ed).resource_key())
     }
 
     fn resource_ref(ed: &EdgionConfigData) -> ResourceRef {
@@ -221,9 +211,7 @@ fn resolve_artifact(ed: &mut EdgionConfigData, ctx: &HandlerContext) {
 
 fn register_policy_refs(ed: &EdgionConfigData, ctx: &HandlerContext) {
     let owner = EdgionConfigDataHandler::resource_ref(ed);
-    ctx.runtime()
-        .edgion_config_data_refs
-        .clear_refs_from(&EdgionConfigDataHandler::self_ref_key(ed));
+    ctx.runtime().edgion_config_data_refs.clear_refs_from(&owner);
     ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&owner);
     let ConfigEntry::WafPolicy(policy) = &ed.spec.data else {
         return;
@@ -243,9 +231,7 @@ fn register_policy_refs(ed: &EdgionConfigData, ctx: &HandlerContext) {
         let target_ns = field.target().scope().namespace().expect("namespaced target");
         let target_key = field.key();
         if target_key != own_key {
-            ctx.runtime()
-                .edgion_config_data_refs
-                .add_ref(target_key, EdgionConfigDataHandler::self_ref_key(ed));
+            ctx.runtime().edgion_config_data_refs.add_ref(target_key, owner.clone());
         }
         if target_ns != namespace {
             ctx.runtime()
@@ -315,11 +301,8 @@ async fn requeue_edgion_config_data_referrers(ed: &EdgionConfigData, ctx: &Handl
     let name = ed.metadata.name.as_deref().unwrap_or("");
     let ed_key = EdgionConfigDataStore::make_key(Some(ns), name);
 
-    let refs = ctx.runtime().edgion_config_data_refs.get_refs(&ed_key);
-    for ep_key in refs {
-        if let Some((kind_str, key)) = ep_key.split_once(':') {
-            ctx.requeue(kind_str, key.to_string()).await;
-        }
+    for owner in ctx.runtime().edgion_config_data_refs.get_refs(&ed_key) {
+        ctx.requeue(owner.kind_str(), owner.resource_key()).await;
     }
 }
 
@@ -384,17 +367,14 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
             ed.metadata.namespace.as_deref(),
             ed.metadata.name.as_deref().unwrap_or(""),
         );
-        ctx.secret_ref_manager().clear_value_refs(&Self::resource_ref(ed));
+        let owner = Self::resource_ref(ed);
+        ctx.secret_ref_manager().clear_value_refs(&owner);
         let previous = ctx.runtime().edgion_config_data_store.remove(&key);
         notify_trusted_list_change(previous.as_ref(), None, &self.class_ownership, ctx).await;
 
         // Clear outgoing policy refs, then requeue all resources that referenced this object.
-        ctx.runtime()
-            .edgion_config_data_refs
-            .clear_refs_from(&EdgionConfigDataHandler::self_ref_key(ed));
-        ctx.runtime()
-            .cross_ns_ref_mgr
-            .clear_value_refs(&EdgionConfigDataHandler::resource_ref(ed));
+        ctx.runtime().edgion_config_data_refs.clear_refs_from(&owner);
+        ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&owner);
         requeue_edgion_config_data_referrers(ed, ctx).await;
         // Keep incoming refs: a deleted child may be recreated without its
         // parent changing, and that create must requeue the parent again.

@@ -150,7 +150,7 @@ pub(super) async fn requeue_authority_consumers(
             continue;
         }
         let service_key = format!("{}/{}", service.namespace, service.name);
-        for owner in ctx.runtime().service_ref_mgr.get_refs(&service_key) {
+        for owner in ctx.runtime().service_ref_mgr.policies(&service_key) {
             if owner.kind != ResourceKind::EdgionBackendTrafficPolicy {
                 continue;
             }
@@ -539,7 +539,7 @@ impl ProcessorHandler<EdgionBackendTrafficPolicy> for EdgionBackendTrafficPolicy
                 PolicyTargetKind::Service => ctx
                     .runtime()
                     .service_ref_mgr
-                    .add_ref(format!("{}/{}", target.namespace, target.name), resource_ref.clone()),
+                    .register_policy(format!("{}/{}", target.namespace, target.name), resource_ref.clone()),
                 PolicyTargetKind::EdgionBackend => ctx
                     .runtime()
                     .backend_ref_mgr

@@ -28,15 +28,6 @@ impl EdgionStreamPluginsHandler {
         Self
     }
 
-    fn self_ref_key(esp: &EdgionStreamPlugins) -> String {
-        let owner = ResourceRef::new(
-            ResourceKind::EdgionStreamPlugins,
-            esp.metadata.namespace.clone(),
-            esp.metadata.name.clone().unwrap_or_default(),
-        );
-        format!("{}:{}", owner.kind_str(), owner.resource_key())
-    }
-
     /// Iterate each GlobalConnectionIpRestriction plugin that has an `activeProfileRef`
     /// and yield `(selector_namespace, selector_name)`.
     fn iter_gcir_refs<'a>(esp: &'a EdgionStreamPlugins) -> impl Iterator<Item = (String, String)> + 'a {
@@ -182,19 +173,18 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
         ctx.clear_ip_binding_errors();
         // Rebuild outgoing EdgionConfigData refs from scratch so that an edit that removes
         // a GCIR entry correctly drops its old ref.
-        let self_ref = Self::self_ref_key(&esp);
-        ctx.runtime().edgion_config_data_refs.clear_refs_from(&self_ref);
         let resource_ref = ResourceRef::new(
             ResourceKind::EdgionStreamPlugins,
             esp.metadata.namespace.clone(),
             esp.metadata.name.clone().unwrap_or_default(),
         );
+        ctx.runtime().edgion_config_data_refs.clear_refs_from(&resource_ref);
         let esp_ns = esp.metadata.namespace.as_deref().unwrap_or("default");
         let cross_mgr = &ctx.runtime().cross_ns_ref_mgr;
         cross_mgr.clear_value_refs(&resource_ref);
         for (target_ns, name) in Self::iter_gcir_refs(&esp) {
             let key = EdgionConfigDataStore::make_key(Some(&target_ns), &name);
-            ctx.runtime().edgion_config_data_refs.add_ref(key, self_ref.clone());
+            ctx.runtime().edgion_config_data_refs.add_ref(key, resource_ref.clone());
             if target_ns != esp_ns {
                 cross_mgr.add_ref(target_ns, resource_ref.clone());
             }
@@ -211,14 +201,12 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
     }
 
     async fn on_delete(&self, esp: &EdgionStreamPlugins, ctx: &HandlerContext) {
-        ctx.runtime()
-            .edgion_config_data_refs
-            .clear_refs_from(&Self::self_ref_key(esp));
         let resource_ref = ResourceRef::new(
             ResourceKind::EdgionStreamPlugins,
             esp.metadata.namespace.clone(),
             esp.metadata.name.clone().unwrap_or_default(),
         );
+        ctx.runtime().edgion_config_data_refs.clear_refs_from(&resource_ref);
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
         requeue_referencing_gateways(esp, ctx).await;
     }

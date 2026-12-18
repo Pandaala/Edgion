@@ -13,7 +13,7 @@ use super::route_delegation::{
     child_entry_verdict, edge_message, parent_named_target_errors, resolve_child_keys, route_exists,
     sync_delegation_graph, ChildEntryVerdict, GrpcDelegationFacts, DELEGATION_ACCEPTED, INVALID_PARENT_REFS,
 };
-use super::{remove_from_attached_route_tracker, remove_from_gateway_route_index, update_gateway_route_index};
+use super::RouteAttachment;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     condition_reasons, condition_true, condition_types, set_parent_conditions_full, update_condition, AcceptedError,
     HandlerContext, ProcessResult, ProcessorHandler, ResourceRef,
@@ -162,12 +162,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default").to_string();
         let route_ns = route_ns.as_str();
         if let Some(parents) = route.spec.parent_refs.as_deref().filter(|_| source_valid) {
-            _ctx.runtime().gateway_route_index.register_route_dependencies(
-                ResourceKind::GRPCRoute,
-                &format!("{route_ns}/{}", grant_owner.name),
-                parents,
-                route_ns,
-            );
+            RouteAttachment::of(&route).subscribe(parents, _ctx);
         }
 
         // Authorize actual authored loans.
@@ -244,23 +239,9 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
     }
 
     async fn on_change(&self, route: &GRPCRoute, ctx: &HandlerContext) {
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-        let route_name = route.metadata.name.as_deref().unwrap_or("");
-
-        let dropped_gateways = update_gateway_route_index(
-            ResourceKind::GRPCRoute,
-            route_ns,
-            route_name,
-            route.spec.parent_refs.as_ref(),
-            ctx.runtime(),
-        );
-        ctx.requeue_changed_gateways(dropped_gateways).await;
-
-        // Delegation requeues (declared parents, target children, level
-        // dependents) are issued by `parse` from the delegation graph. Parents
-        // naming a newly created route refresh their `ResolvedRefs`, for
-        // ordinary routes too.
-        requeue_parents_naming_on_create(&format!("{route_ns}/{route_name}"), ctx).await;
+        let attachment = RouteAttachment::of(route);
+        attachment.finish(route.spec.parent_refs.as_deref(), ctx).await;
+        requeue_parents_naming_on_create(&attachment.key, ctx).await;
     }
 
     async fn on_delete(&self, route: &GRPCRoute, ctx: &HandlerContext) {
@@ -268,23 +249,9 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
         ctx.runtime().plugin_ref_mgr.clear_value_refs(&resource_ref);
 
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-        let route_name = route.metadata.name.as_deref().unwrap_or("");
         super::route_utils::clear_service_backend_refs(&resource_ref, ctx.runtime());
 
-        remove_from_gateway_route_index(ResourceKind::GRPCRoute, route_ns, route_name, ctx.runtime());
-
-        // Delegation cleanup: a participant leaves the graph and requeues its
-        // declared children and declared parents; parents naming this route
-        // refresh their `BackendNotFound`. An ordinary route costs one
-        // read-locked probe.
-        let route_key = format!("{route_ns}/{route_name}");
-        for key in ctx.runtime().grpc_route_delegation_graph.on_route_deleted(&route_key) {
-            ctx.requeue("GRPCRoute", key).await;
-        }
-
-        let removed = remove_from_attached_route_tracker(ResourceKind::GRPCRoute, route_ns, route_name, ctx.runtime());
-        ctx.requeue_changed_gateways(removed).await;
+        RouteAttachment::of(route).remove(ctx).await;
     }
 
     fn update_status(&self, route: &mut GRPCRoute, _ctx: &HandlerContext, validation_errors: &[String]) {

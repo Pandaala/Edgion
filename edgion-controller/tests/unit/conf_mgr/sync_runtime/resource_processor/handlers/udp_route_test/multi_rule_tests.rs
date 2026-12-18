@@ -55,8 +55,8 @@ async fn invalid_updates_withdraw_old_route_without_dependency_residue() {
     processor.on_init_apply(invalid.clone(), None).await;
     check_index(false);
     assert!(processor.get("default/r1").is_none());
-    assert!(runtime.service_ref_mgr.get_refs("default/svc-a").is_empty());
-    assert!(runtime.service_ref_mgr.get_refs("default/svc-b").is_empty());
+    assert!(runtime.service_ref_mgr.forwarding_routes("default/svc-a").is_empty());
+    assert!(runtime.service_ref_mgr.forwarding_routes("default/svc-b").is_empty());
 
     processor.on_init_apply(valid.clone(), None).await;
     check_index(true);
@@ -66,8 +66,8 @@ async fn invalid_updates_withdraw_old_route_without_dependency_residue() {
     processor.on_init_apply(invalid, None).await;
     check_index(false);
     assert!(processor.get("default/r1").is_none());
-    assert!(runtime.service_ref_mgr.get_refs("default/svc-a").is_empty());
-    assert!(runtime.service_ref_mgr.get_refs("default/svc-b").is_empty());
+    assert!(runtime.service_ref_mgr.forwarding_routes("default/svc-a").is_empty());
+    assert!(runtime.service_ref_mgr.forwarding_routes("default/svc-b").is_empty());
 
     processor.on_init_apply(valid, None).await;
     check_index(true);

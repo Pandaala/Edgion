@@ -29,6 +29,7 @@ ConfigMap, plugin/config-data references, and other runtime-owned indexes.
 |---|---|---|---|
 | Gateway → Routes | Published listener attachment inputs changed, or Gateway was unpublished | Registered Route kinds | `after_publish` atomically compares associated listener records and collects dependents; `after_unpublish` clears the record and requeues dependents |
 | Gateway → EdgionTls / EdgionAcme | Listener inputs change or Gateway is withdrawn | Registered TLS and ACME resources | Recompute attachments against the published Gateway |
+| Kubernetes Namespace → selector consumers | Changed Namespace labels or a subsequent LIST | Published selector Gateways, their indexed HTTPRoute, GRPCRoute, TCPRoute, UDPRoute, TLSRoute and EdgionTls dependents | Wake even denied consumers directly because listener comparison excludes observed Namespace labels. EdgionAcme does not use this selector. |
 | Route → Gateway | Accepted listener attachments change, or a Gateway parent is dropped | Affected Gateways | Refresh listener counts and clean up former parents after replacing the route's dependencies |
 | Post-init | `trigger_gateway_route_revalidation()` | All routes registered in the index | One-shot run that covers the case where Gateway arrives before Route |
 
@@ -36,7 +37,10 @@ ConfigMap, plugin/config-data references, and other runtime-owned indexes.
 
 HTTPRoute, GRPCRoute, TCPRoute, UDPRoute and TLSRoute register new parent edges before reading Gateway
 snapshots. Their normal `on_change` still replaces the complete edge set and
-requeues dropped parents after attachment counts change. EdgionTls also registers before its first Gateway read.
+requeues dropped parents after attachment counts change. Use `RouteAttachment::subscribe`,
+`finish` and `remove` in the Route handlers for these transitions. Keep the
+handler's eligibility checks before subscription. EdgionTls and EdgionAcme
+install their own exact parent sets before their first Gateway read.
 
 **Key files**:
 - `gateway_route_index.rs` — forward/reverse index + associated listener routing-input records
@@ -60,16 +64,18 @@ requeues dropped parents after attachment counts change. EdgionTls also register
 
 ### 3. ServiceRefManager
 
+For ctrl-proc-05, keep mirror key encoding private. Use `forwarding_routes` for ancestors and `policies` for declared policy subscribers, including unresolved ones. Only Service events use the union. Route replacement keeps unchanged forwarding edges visible while retiring previous mirrors. Register current mirrors before authorization. No second index or queue is needed.
+
 **Purpose**: resolve Service backend dependencies, covering all route types
 
 | Direction | Trigger | Target resources | Mechanism |
 |---|---|---|---|
-| Service → dependents | Service publication or withdrawal | Routes, mirror-enabled EdgionPlugins and backend policies registered for the Service | `service_event_refs` collects owners using forwarding and mirror keys and deduplicates them |
+| Service → dependents | Service publication or withdrawal | Routes, mirror-enabled EdgionPlugins and backend policies registered for the Service | `ServiceRefManager::event_refs` collects owners using forwarding and mirror keys and deduplicates them |
 | BackendTLSPolicy → EdgionBackendTrafficPolicy | A published Service gains, loses or changes a TLS validation hostname | Declared Service subscribers whose authority pattern rejects the old or new hostname | Compare the old and new TLS policy after publication or withdrawal. Include rejected traffic policies and enqueue each affected owner once. |
 | Route → backend policies | Forwarding targets or parent Gateway keys changed | BackendTLSPolicy and EdgionBackendTrafficPolicy on affected Service or EdgionBackend targets | With the same nonempty parents, notify targets added or removed. With different parents, notify targets on either side. Two empty parent sets, mirror references and listener sections contribute no change in ancestry. |
 
 **Key files**:
-- `service_ref.rs` — ServiceRefManager (alias for `BidirectionalRefManager<ResourceRef>`)
+- `service_ref.rs` — ServiceRefManager (role-specific wrapper around `BidirectionalRefManager<ResourceRef>`)
 - `handlers/service.rs` — requeue dependents after the Service enters or leaves the published cache
 - `handlers/route_utils.rs` — `register_route_backend_refs()` updates forwarding edges during Route parsing
 
@@ -158,7 +164,17 @@ Call sites:
 
 ### TriggerChain
 
-`TriggerChain` records the full requeue cascade path (e.g. `HTTPRoute/ns/r1 → Gateway/ns/gw1 → HTTPRoute/ns/r2`). Every call to `ctx.requeue(kind, key)` checks whether the target (kind, key) appears in the chain more times than `max_trigger_cycles` (default 5). If so, the requeue is dropped and an error is logged.
+The worker extends the incoming `TriggerChain` with its own kind and key before
+invoking a handler. `ctx.requeue(kind, key)` logs an error and drops the next
+notification when the current depth reaches `max_trigger_depth` (default 20)
+or the target pair already occurs `max_trigger_cycles` times (default 5).
+The limits apply to one cascade. A later independent event can start a new one.
+
+Each key can have both a ready entry and one outstanding timer. Repeated delayed
+requests leave the first timer and its chain in place. When that timer fires
+against a ready entry, the deeper chain survives. Ties retain the ready chain.
+Dequeuing clears ready membership before processing, allowing a new notification
+while the worker is busy. Check both stages when testing for convergence.
 
 ### Common Cycles and Change Guards
 
@@ -171,7 +187,7 @@ Route delegation can also requeue parents and children of the same kind (target
 children, declared parents, and level dependents, at most four hops; a cycle
 terminates because levels above five become "none"), and
 policy sibling-precedence changes can requeue peers. Change-detection guards
-reduce churn; TriggerChain remains the final bound for every cycle.
+reduce churn. TriggerChain bounds cascades that preserve the chain through dispatch.
 
 Do not model the full requeue graph as a DAG. Before adding an edge, identify its
 reverse or sibling paths, ensure stable no-change behavior, and preserve the

@@ -13,6 +13,11 @@ path = "src/lib.rs"
 name = "edgion-controller"
 path = "src/bin/edgion_controller.rs"
 
+[[bench]]
+name = "config_data_refs"
+path = "tests/benches/config_data_refs.rs"
+harness = false
+
 [lints]
 workspace = true
 

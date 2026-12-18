@@ -264,7 +264,7 @@ impl BackendTlsPolicyHandler {
                 PolicyTargetKind::Service => ctx
                     .runtime()
                     .service_ref_mgr
-                    .add_ref(format!("{}/{}", target.namespace, target.name), resource_ref.clone()),
+                    .register_policy(format!("{}/{}", target.namespace, target.name), resource_ref.clone()),
                 PolicyTargetKind::EdgionBackend => ctx
                     .runtime()
                     .backend_ref_mgr

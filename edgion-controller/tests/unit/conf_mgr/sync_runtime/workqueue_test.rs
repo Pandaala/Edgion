@@ -2,6 +2,47 @@
 use super::*;
 
 #[tokio::test]
+async fn delayed_duplicates_keep_first_chain_and_ready_wins_depth_ties() {
+    let queue = Workqueue::with_defaults("test");
+    let key = "ns/key".to_string();
+    let first = TriggerChain::new().extend("Gateway", "ns/first");
+    let other = TriggerChain::new().extend("Gateway", "ns/other");
+    assert!(
+        queue
+            .enqueue_after(key.clone(), Duration::from_millis(20), first.clone())
+            .await
+    );
+    // A duplicate timer cannot replace the original even with a deeper chain.
+    assert!(
+        !queue
+            .enqueue_after(key.clone(), Duration::ZERO, other.extend("Gateway", "ns/third"))
+            .await
+    );
+    let item = tokio::time::timeout(Duration::from_secs(2), queue.dequeue())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.trigger_chain.depth(), 1);
+    assert_eq!(item.trigger_chain.sources[0].key, "ns/first");
+
+    // Leave the first promotion ready until the second collides with it.
+    for chain in [first, other] {
+        assert!(queue.enqueue_after(key.clone(), Duration::ZERO, chain).await);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while queue.depths().2 != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(queue.depths(), (1, 1, 0));
+    }
+    let item = queue.dequeue().await.unwrap();
+    assert_eq!(item.trigger_chain.sources[0].key, "ns/first");
+    assert_eq!(queue.depths(), (0, 0, 0));
+}
+
+#[tokio::test]
 async fn test_workqueue_lifecycle_scenarios() {
     // scenario: baseline enqueue + dequeue
     {

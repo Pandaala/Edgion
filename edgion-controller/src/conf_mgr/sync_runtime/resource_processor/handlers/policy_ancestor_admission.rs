@@ -75,7 +75,7 @@ pub(crate) async fn notify_policy_change(
             PolicyTargetKind::Service => ctx
                 .runtime()
                 .service_ref_mgr
-                .get_refs(&format!("{}/{}", target.namespace, target.name)),
+                .forwarding_routes(&format!("{}/{}", target.namespace, target.name)),
             PolicyTargetKind::EdgionBackend => ctx.runtime().backend_ref_mgr.get_refs(&target.to_string()),
         };
         for reference in refs {
@@ -127,7 +127,7 @@ fn policies<T: kube::Resource + Any + Send + Sync>(
             PolicyTargetKind::Service => ctx
                 .runtime()
                 .service_ref_mgr
-                .get_refs(&format!("{}/{}", target.namespace, target.name)),
+                .policies(&format!("{}/{}", target.namespace, target.name)),
             PolicyTargetKind::EdgionBackend => ctx.runtime().backend_ref_mgr.get_refs(&target.to_string()),
         };
         for reference in references.into_iter().filter(|reference| reference.kind_str() == kind) {

@@ -13,7 +13,7 @@ use super::route_delegation::{
     DELEGATION_ACCEPTED, INVALID_PARENT_REFS,
 };
 use super::route_terminal::{populate_terminal_rule_identities, root_auth};
-use super::{remove_from_attached_route_tracker, remove_from_gateway_route_index, update_gateway_route_index};
+use super::RouteAttachment;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     condition_reasons, condition_true, condition_types, set_parent_conditions_full, update_condition, AcceptedError,
     HandlerContext, ProcessResult, ProcessorHandler, ResolvedRefsError, ResourceRef,
@@ -174,12 +174,7 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
         // Subscribe before reading any Gateway snapshot. Keep old parents until
         // on_change replaces the edges after attachment counts have been updated.
         if let Some(parents) = route.spec.parent_refs.as_deref().filter(|_| source_valid) {
-            _ctx.runtime().gateway_route_index.register_route_dependencies(
-                ResourceKind::HTTPRoute,
-                &format!("{route_ns}/{}", grant_owner.name),
-                parents,
-                route_ns,
-            );
+            RouteAttachment::of(&route).subscribe(parents, _ctx);
         }
 
         // This is controller-owned transport metadata. Kubernetes prunes it
@@ -306,22 +301,9 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
     }
 
     async fn on_change(&self, route: &HTTPRoute, ctx: &HandlerContext) {
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-        let route_name = route.metadata.name.as_deref().unwrap_or("");
-
-        let dropped_gateways = update_gateway_route_index(
-            ResourceKind::HTTPRoute,
-            route_ns,
-            route_name,
-            route.spec.parent_refs.as_ref(),
-            ctx.runtime(),
-        );
-        ctx.requeue_changed_gateways(dropped_gateways).await;
-        // Delegation requeues (declared parents, target children, level
-        // dependents) are issued by `parse` from the delegation graph. Parents
-        // naming a newly created route refresh their `ResolvedRefs`, for
-        // ordinary routes too.
-        requeue_parents_naming_on_create(&format!("{route_ns}/{route_name}"), ctx).await;
+        let attachment = RouteAttachment::of(route);
+        attachment.finish(route.spec.parent_refs.as_deref(), ctx).await;
+        requeue_parents_naming_on_create(&attachment.key, ctx).await;
     }
 
     async fn on_delete(&self, route: &HTTPRoute, ctx: &HandlerContext) {
@@ -330,24 +312,10 @@ impl ProcessorHandler<HTTPRoute> for HttpRouteHandler {
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
         ctx.runtime().plugin_ref_mgr.clear_value_refs(&resource_ref);
 
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-        let route_name = route.metadata.name.as_deref().unwrap_or("");
         ctx.runtime().backend_ref_mgr.clear_value_refs(&resource_ref);
         ctx.runtime().service_ref_mgr.clear_value_refs(&resource_ref);
 
-        remove_from_gateway_route_index(ResourceKind::HTTPRoute, route_ns, route_name, ctx.runtime());
-
-        // Delegation cleanup: a participant leaves the graph and requeues its
-        // declared children and declared parents; parents naming this route
-        // refresh their `BackendNotFound`. An ordinary route costs one
-        // read-locked probe.
-        let route_key = format!("{route_ns}/{route_name}");
-        for key in ctx.runtime().http_route_delegation_graph.on_route_deleted(&route_key) {
-            ctx.requeue("HTTPRoute", key).await;
-        }
-
-        let removed = remove_from_attached_route_tracker(ResourceKind::HTTPRoute, route_ns, route_name, ctx.runtime());
-        ctx.requeue_changed_gateways(removed).await;
+        RouteAttachment::of(route).remove(ctx).await;
     }
 
     fn update_status(&self, route: &mut HTTPRoute, _ctx: &HandlerContext, validation_errors: &[String]) {

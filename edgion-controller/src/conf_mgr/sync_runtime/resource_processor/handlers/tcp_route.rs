@@ -4,7 +4,7 @@
 
 use super::super::ref_grant::validate_tcp_route_if_enabled;
 use super::route_backend_refs;
-use super::{remove_from_attached_route_tracker, remove_from_gateway_route_index, update_gateway_route_index};
+use super::RouteAttachment;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     set_parent_conditions_full, AcceptedError, HandlerContext, ProcessResult, ProcessorHandler, ResourceRef,
 };
@@ -127,12 +127,7 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
 
         // Resolve listener keys from parentRefs for per-listener route isolation
         if let Some(parent_refs) = route.spec.parent_refs.as_ref().filter(|_| source_valid) {
-            _ctx.runtime().gateway_route_index.register_route_dependencies(
-                ResourceKind::TCPRoute,
-                &format!("{route_ns}/{}", route.metadata.name.as_deref().unwrap_or("")),
-                parent_refs,
-                route_ns,
-            );
+            RouteAttachment::of(&route).subscribe(parent_refs, _ctx);
             let attachments = super::route_utils::resolve_route_listener_attachments(
                 parent_refs,
                 route_ns,
@@ -163,32 +158,18 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
     }
 
     async fn on_change(&self, route: &TCPRoute, ctx: &HandlerContext) {
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-        let route_name = route.metadata.name.as_deref().unwrap_or("");
-
-        // Drop old parents only after update_status has refreshed their counts.
-        let dropped_gateways = update_gateway_route_index(
-            ResourceKind::TCPRoute,
-            route_ns,
-            route_name,
-            route.spec.parent_refs.as_ref(),
-            ctx.runtime(),
-        );
-        ctx.requeue_changed_gateways(dropped_gateways).await;
+        RouteAttachment::of(route)
+            .finish(route.spec.parent_refs.as_deref(), ctx)
+            .await;
     }
 
     async fn on_delete(&self, route: &TCPRoute, ctx: &HandlerContext) {
         let resource_ref = Self::create_resource_ref(route);
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
 
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-        let route_name = route.metadata.name.as_deref().unwrap_or("");
         super::route_utils::clear_service_backend_refs(&resource_ref, ctx.runtime());
 
-        remove_from_gateway_route_index(ResourceKind::TCPRoute, route_ns, route_name, ctx.runtime());
-
-        let removed = remove_from_attached_route_tracker(ResourceKind::TCPRoute, route_ns, route_name, ctx.runtime());
-        ctx.requeue_changed_gateways(removed).await;
+        RouteAttachment::of(route).remove(ctx).await;
     }
 
     fn update_status(&self, route: &mut TCPRoute, _ctx: &HandlerContext, validation_errors: &[String]) {

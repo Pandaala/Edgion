@@ -1,5 +1,4 @@
 //! Owner-bound mirror authorization and dependency registration.
-use crate::conf_mgr::sync_runtime::resource_processor::service_ref::mirror_service_key;
 use crate::conf_mgr::sync_runtime::resource_processor::status_utils::ResolvedRefsError;
 use crate::conf_mgr::sync_runtime::resource_processor::ResourceRef;
 use crate::conf_mgr::ControllerRuntime;
@@ -87,9 +86,7 @@ fn authorize_with<'a>(
     let target = query.target();
     let namespace = target.scope().namespace().unwrap_or_default();
     if service_enabled {
-        runtime
-            .service_ref_mgr
-            .add_ref(mirror_service_key(namespace, target.name()), root.clone());
+        runtime.service_ref_mgr.register_mirror(namespace, target.name(), root);
     }
     if query.source().scope() == target.scope() {
         return None;

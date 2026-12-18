@@ -33,7 +33,7 @@ fn resolve_policy_ancestor_gateways_maps_gateways_to_services() {
 
     // svc-a reaches gw-a via route-a; svc-b reaches gw-b via route-b.
     for (svc, route, gw) in [("svc-a", "route-a", "gw-a"), ("svc-b", "route-b", "gw-b")] {
-        rt.service_ref_mgr.add_ref(
+        rt.service_ref_mgr.seed_forwarding(
             format!("ns/{svc}"),
             ResourceRef::new(ResourceKind::HTTPRoute, Some("ns".to_string()), route.to_string()),
         );
@@ -41,7 +41,7 @@ fn resolve_policy_ancestor_gateways_maps_gateways_to_services() {
             .update_route(ResourceKind::HTTPRoute, &format!("ns/{route}"), &[gw_parent(gw)], "ns");
     }
     // A policy ref registered under the same Service key must be ignored.
-    rt.service_ref_mgr.add_ref(
+    rt.service_ref_mgr.register_policy(
         "ns/svc-a".to_string(),
         ResourceRef::new(
             ResourceKind::EdgionBackendTrafficPolicy,
@@ -91,7 +91,7 @@ fn typed_ancestor_resolver_separates_same_named_service_and_backend() {
     };
     runtime
         .service_ref_mgr
-        .add_ref("ns/shared".to_string(), service_route.clone());
+        .seed_forwarding("ns/shared".to_string(), service_route.clone());
     runtime.backend_ref_mgr.add_ref(ai_target.to_string(), ai_route.clone());
 
     let parent = |name: &str| ParentReference {
@@ -123,7 +123,6 @@ fn typed_ancestor_resolver_separates_same_named_service_and_backend() {
 
 #[test]
 fn remaining_raw_route_owners_use_semantic_gateway_ancestry_without_mirror_aliases() {
-    use crate::conf_mgr::sync_runtime::resource_processor::service_ref::mirror_service_key;
     use crate::conf_mgr::ControllerRuntime;
     use edgion_resources::resources::common::ParentReference;
     use std::sync::Arc;
@@ -141,18 +140,15 @@ fn remaining_raw_route_owners_use_semantic_gateway_ancestry_without_mirror_alias
             runtime
                 .gateway_route_index
                 .update_route(kind, "default/route", &[parent], "default");
-            runtime.service_ref_mgr.add_ref("default/service".into(), owner.clone());
             runtime
                 .service_ref_mgr
-                .add_ref(mirror_service_key("default", "mirror"), owner.clone());
+                .seed_forwarding("default/service".into(), owner.clone());
+            runtime.service_ref_mgr.register_mirror("default", "mirror", &owner);
             let map = resolve_policy_ancestor_gateways("default", &["service", "mirror"], "default/policy", &ctx);
             assert_eq!(map.len(), 1);
             assert_eq!(map["default/gateway"], BTreeSet::from(["default/service".to_string()]));
             assert_eq!(
-                crate::conf_mgr::sync_runtime::resource_processor::service_ref::forwarding_service_dependencies(
-                    &runtime.service_ref_mgr,
-                    &owner.key()
-                ),
+                runtime.service_ref_mgr.forwarding_dependencies(&owner.key()),
                 vec!["default/service"]
             );
         }

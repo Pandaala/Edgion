@@ -10,15 +10,57 @@ fn service_events_merge_forwarding_and_mirror_roles_without_duplicates() {
         Some("ns".to_string()),
         "plugins".to_string(),
     );
-    manager.add_ref("ns/service".to_string(), route.clone());
-    manager.add_ref(mirror_service_key("ns", "service"), route.clone());
-    manager.add_ref(mirror_service_key("ns", "service"), plugin.clone());
+    manager.replace_route_targets(&route, ["ns/service"].into_iter());
+    manager.register_mirror("ns", "service", &route);
+    manager.register_mirror("ns", "service", &plugin);
 
-    assert_eq!(manager.get_refs("ns/service"), vec![route.clone()]);
+    assert_eq!(manager.forwarding_routes("ns/service"), vec![route.clone()]);
     assert_eq!(
-        forwarding_service_dependencies(&manager, &route.key()),
+        manager.forwarding_dependencies(&route.key()),
         vec!["ns/service".to_string()]
     );
-    let refs: HashSet<_> = service_event_refs(&manager, "ns/service").into_iter().collect();
-    assert_eq!(refs, HashSet::from([route, plugin]));
+    let policy = ResourceRef::new(ResourceKind::BackendTLSPolicy, None, "policy".into());
+    manager.register_policy("ns/service".into(), policy.clone());
+    assert_eq!(manager.policies("ns/service"), std::slice::from_ref(&policy));
+    assert_eq!(manager.forwarding_routes("ns/service"), std::slice::from_ref(&route));
+    assert_eq!(
+        manager.event_refs("ns/service"),
+        HashSet::from([route.clone(), plugin.clone(), policy.clone()])
+    );
+
+    manager.replace_route_targets(&route, ["ns/service"].into_iter());
+    assert_eq!(manager.mirror_owners("ns", "service"), std::slice::from_ref(&plugin));
+    assert_eq!(manager.forwarding_routes("ns/service"), std::slice::from_ref(&route));
+    manager.replace_route_targets(&route, std::iter::empty());
+    manager.register_mirror("ns", "service", &route);
+    assert!(manager.forwarding_routes("ns/service").is_empty());
+    assert!(manager.forwarding_dependencies(&route.key()).is_empty());
+    manager.clear_value_refs(&policy);
+    assert_eq!(manager.event_refs("ns/service"), HashSet::from([route.clone(), plugin]));
+    manager.clear();
+    assert!(manager.event_refs("ns/service").is_empty());
+    assert!(manager.owner_targets(&route.key()).is_empty());
+}
+
+// Fixture helpers keep encoding and inspection of the reverse map local to this module.
+impl ServiceRefManager {
+    pub(crate) fn seed_forwarding(&self, target: String, route: ResourceRef) {
+        assert!(route.kind.is_gateway_api_route());
+        self.0.add_ref(target, route);
+    }
+
+    pub(crate) fn assert_only_mirror(&self, owner: &ResourceRef, namespace: &str, name: &str) {
+        assert_eq!(
+            self.owner_targets(&owner.key()),
+            [format!("{MIRROR}{namespace}/{name}")]
+        );
+    }
+
+    pub(crate) fn mirror_owners(&self, namespace: &str, name: &str) -> Vec<ResourceRef> {
+        self.0.get_refs(&format!("{MIRROR}{namespace}/{name}"))
+    }
+
+    pub(crate) fn owner_targets(&self, owner: &str) -> Vec<String> {
+        self.0.get_dependencies(owner)
+    }
 }

@@ -1,0 +1,649 @@
+{
+  "head": "f7025a31ee203ad0583a3755be544c20f1747bfb",
+  "scope": "Controller dependency and requeue call chains only",
+  "phase": "scoped analysis reviewed",
+  "files": {
+    "edgion-controller/src/api/access_handlers.rs": "8fc14de0965a519fd98b38643597acca1f7814eb719dd5e8e1e8e2066c19a218",
+    "edgion-controller/src/api/authz_classifier.rs": "bd6cb25825153d5402a19f46f4952403d9a611e61efcbb580681e7774edbb0e9",
+    "edgion-controller/src/api/authz_middleware.rs": "7e2814f6c871ce59dc83e9fc794e522a5cd536d475b1ed02756f6389bd7c19f7",
+    "edgion-controller/src/api/bounded_json.rs": "9f4b8793e9777924eaf8a17112a0d5028afb77195091aa8a4fb9c607fe9262af",
+    "edgion-controller/src/api/cli_token_middleware.rs": "b4cb8fe01d5c4f7d205e01468c75bda37a46ae76afba70fb2e4757167dcc0982",
+    "edgion-controller/src/api/cluster_handlers.rs": "199fb86da03ca1e646a8b49132c4d546a38d6cbe4e2ea532220783373d6c9cf2",
+    "edgion-controller/src/api/cluster_region_setting_handlers.rs": "176b42edd82945a209acea58ca725fc33373e925f4238e3fa01e2f97497b56ab",
+    "edgion-controller/src/api/common.rs": "3eab29332e05cce12609dc0353fabb3506f02a95f25c05fb92c286111eaa7c23",
+    "edgion-controller/src/api/configserver_handlers.rs": "bb753c337e80e91cfa53af815b4c8b9f9d9ec1d4d1228b5327ce19f5199f6832",
+    "edgion-controller/src/api/count_handlers.rs": "ead66bd86daf749c6a4ed127eb08ddad87c274a6f1bbfc3da81ab5264a5c8c0b",
+    "edgion-controller/src/api/debug_handlers.rs": "909df8e13b1900f5f7e66ca9b547ff9e08e183502626c6bb4e07f43e5655f94f",
+    "edgion-controller/src/api/diagnostics_handlers.rs": "9deb525a8f659de66bf59fe703548bcc0b9ebd9ead00f7d683d7c658e70ed9e8",
+    "edgion-controller/src/api/ip_allowlist.rs": "2696f3e6ad675957c8ee4b520c8246bd6f511ff6bdc4d21574729366eb5d6225",
+    "edgion-controller/src/api/mod.rs": "7f5a147626b36e00cd04df56b12917660c75c6ceeb03e7d3966376487c5f562d",
+    "edgion-controller/src/api/namespaced_handlers.rs": "1349258601d19e6629883cb3582317807e70bcee9b048c340aed2913763ab0bd",
+    "edgion-controller/src/api/public_paths.rs": "7492c7ff7e4c2f09e37a3717161fc3813fba51ef730304dd4411e3ac21667455",
+    "edgion-controller/src/api/region_route_handlers.rs": "75a69a9bc18d709804f39b0142656610f2a03489ec24787a7ba7921e8fb63681",
+    "edgion-controller/src/api/resource_locks.rs": "9c8b511e1f4ee22b70ca613e66940ef04930776332b151e37f042433d3f8a518",
+    "edgion-controller/src/api/types.rs": "ec507c77d16fab1dc236cbfa23d33a01084abb68606b4820a2d05b1067a02db3",
+    "edgion-controller/src/api/validate_handlers.rs": "d6b69346e5fa80904255c7917c836d19373cc171ce9231651c272de0d627f0cf",
+    "edgion-controller/src/api/wipe_handlers.rs": "7aab531c069ff3af28d11f61416ecdbab5c32d4b467a4ef6630ba36e70be346c",
+    "edgion-controller/src/authz/access.rs": "60580f87385247fab46f727603101e4383ad9cc9855559a9cff16f1ef9872197",
+    "edgion-controller/src/authz/lint.rs": "f1542d94018aabbb609c025cc4b890bebeac3b3d83888699c62af101f1b473a5",
+    "edgion-controller/src/authz/mod.rs": "0d39af527163dab4f768e5c94e5cddd5b8bdc4d438789e16fc04522e8b5bbcae",
+    "edgion-controller/src/bin/edgion_controller.rs": "8f88b31bcd10fd0796f4adf156536129c996435e5acdcbc63eeed31f3dfb6e20",
+    "edgion-controller/src/cli/mod.rs": "30e775ade3bd29e785efa0a58fb714574765a9fdc1c702b06a3710a1594bf465",
+    "edgion-controller/src/conf_mgr/conf_center/common.rs": "51c10a40c5fbdd727fd04cef9a05b32a4b50ca7b55603ed76a24c4b219816214",
+    "edgion-controller/src/conf_mgr/conf_center/config.rs": "c7f16ae35bd642b7a3c730a3153f16cccd0977bafbda719f123d591fe2ea0255",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/center.rs": "6e7ae5fd3017bef48d97ab8085fcaa5961078bd1d85b9e65fc76e4d9bc7242da",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/config.rs": "25e2a82ea4135918decbd323da296f74ed7da4bbd6fd9aa5bab92113856ba8d7",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/controller.rs": "cd18cd56ec98d4e64ecab6a16ace455f1a8f469cc385718ad6c84bb9e4371a7f",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/event.rs": "4280602c82a7f98aec9f7b4a9488a7e2fc643d6b7696c94ba4b7a42179433663",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/leader_election.rs": "e7ab6f778d92914f8f1e9565aaa76236eff60869dc13f4d8630cf7e0a399da59",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/leadership_gate.rs": "dd999fe3d10f0194261f44bff716060fa506ef1e34b560305479ba214d99af5a",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/mod.rs": "d8bcdaf270e145982dd0c0708e0447b992c9eca16dbf689d819de37be17bf0cb",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/resource_controller.rs": "0d0d2e6ec9060f6e1e844232d947be4cc9eec836f85d3e032bbe7473b6505a2e",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/source_query.rs": "48f34787d4903a18f7a556bbe3d5f0a4fe1831dc107f45a209280e2fce9fa0b3",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/status.rs": "ecb73bd77e642813d7a08bedc00993ecc3f8cfb58bdd95016f13c79ca9ed7caa",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/storage.rs": "58a8194195b2ba1111e85ca3adad34d02456c985f5cdbb8d5e8c1d518621a92c",
+    "edgion-controller/src/conf_mgr/conf_center/etcd/watcher.rs": "6c5b4ed680898e49c03a38de3a07b1487bf328c326834b9c879fea34c571fd11",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/center.rs": "3ca82805c08038db2893d9b2bbb6b3d1d452e89bbd5bf267aa71bd5aedd85fbf",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/config.rs": "d29cdffcbf3f191e5900a91b5e7622f12d15b59ec361e397c3a99fefeeec98a9",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/controller.rs": "a54d08467dacde8e686b7ce863c478caac95d4d04ea01ffa770ecaf18c0d76e1",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/event.rs": "1cb17e3380414e538704745fd4fc4415b2376959d19bb3808a003341a48d38da",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/file_watcher.rs": "a2e07c0fcd5af240514a98a862c4bf9f35dc3ab5bf4416f4a8b95c8ac974f264",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/mod.rs": "e15e0dbd9558d3273fa7cf7e6431483fe265614421dabe9aeadf9caec01c0a32",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/path_registry.rs": "887ddaddd237fefb4e2da72e7718b13b7690f88668663452e1a8c3a7da7b81ca",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/resource_controller.rs": "fd2d2ec1120252810b0607344f6fcc895922a6c98f5defe6f18b3e8603d2d821",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/source_query.rs": "439b0d96c32a60e02d234ac60524ca64f39a947271c7b101d8f66d15196520e7",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/status.rs": "cb8066010e0b5800e3ee839a5d3d97f8d679a7f8a9351cfac5da6141ccf9187f",
+    "edgion-controller/src/conf_mgr/conf_center/file_system/storage.rs": "12491949dd55e2f2a623c402581bff695fcca42551cba9f675c520923c2d3c10",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/center.rs": "c3377c1be01051b4a0be512dbe20a93fa621a732a86662ab703079f342f15d5c",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/config.rs": "7501fa4cea4f7b77b000b3cb1e4eddb318a0fe27d6ffc0a8e7eca751e40cd6eb",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/controller.rs": "b65c3d8c394c1c36e7d4acf729d3aaf998a1c5fea7fd93e75e68bab4c467710e",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/epoch.rs": "17ef67b28de5599d0c91c9a2c466ebaa9123233e1df4965fa8dd41cd2097c28c",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/leader_election.rs": "ad3cf56a87daea5bda28011c3806dbf01b9601f322e7e15eaedc4910238efef6",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/mod.rs": "20530795f169f6a32b96562b25d83493c46bce3992d58887179f1c1cb54fca69",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/namespace.rs": "9c5e84ec3043a4b31894255f26ed863f1c4de414c29db2a15660ce4d87894e91",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/resource_controller.rs": "b1c47130c23f9012841770ca2418f68b3f0c2f3a6851afc25b63f4104dd5b191",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/source_query.rs": "a7712705e8032df035d2355414e82249515dd558717bd53861dc45a0d14ed3e1",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/source_transport.rs": "95ecb46a2949e799a4c58dcc70a35cbe137fe7a4ac99e66646b381eb9f9725e1",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/storage.rs": "a5eec1bab9e832c902b21be90691ceca3d7e9c01e82f327d4b3ae0f92e3f1fe7",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/version_detection.rs": "6b0de0ec7be0b9a73814f01c2516fd996afee609fa12b4c3e5af78376ae1edce",
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/watch_source.rs": "e62bfb12403ebdd2e3ef1af6757f4369e94130b88335d2ae7771945d67cf70ee",
+    "edgion-controller/src/conf_mgr/conf_center/mod.rs": "34433ba09c8ebfa109a54034cdb98c7568d74fc959e07043d8c9014b484b6f10",
+    "edgion-controller/src/conf_mgr/conf_center/non_kube_common.rs": "e7aa65f9da1016faab1cacad09fec9f5e58ac60d4c17971015ec83a23a5a4d97",
+    "edgion-controller/src/conf_mgr/conf_center/recovery.rs": "8142592cccd0a734394423cb69ea0ffd3f1082c36b940f5f71597b376e57aed9",
+    "edgion-controller/src/conf_mgr/conf_center/source_query.rs": "23d3d8dd12d8ee03f249bf3ef0134a8188e26ec0c8d5f711c7a2f2419e39c351",
+    "edgion-controller/src/conf_mgr/conf_center/task_panic.rs": "d90510cd4d224722d4e5382e09dcf51feda30c9699a6b0ef41695e504ade30de",
+    "edgion-controller/src/conf_mgr/conf_center/traits.rs": "9a61dd578e7775dd5377c959b93933448bf33ecb0a1cf030e3ed39ac4b7e3a81",
+    "edgion-controller/src/conf_mgr/manager.rs": "b24ac7181e076337227691ba73483060483f2c573f058e939b239fe520a39f82",
+    "edgion-controller/src/conf_mgr/metadata_filter.rs": "10265add4554d91bd8687515203cd59af3848ff48e61531f923f55d10d4455b3",
+    "edgion-controller/src/conf_mgr/mod.rs": "8e920dd114e82245ed873c6b7d54f3f2e00c9af30e5897b57564e436e892ad69",
+    "edgion-controller/src/conf_mgr/processor_registry.rs": "74379db24eba23743aebe0e29fb8f8a927335d6ab7db18f5078ece6e334012ec",
+    "edgion-controller/src/conf_mgr/runtime.rs": "5e9b75bea5938fd6e96dc8d529098febd5b20512cc21c7d34d9a851651bdc6e1",
+    "edgion-controller/src/conf_mgr/schema_validator.rs": "8c9bb8b327a94550b03ce88722af005c8f79b9b3a9a1c6ed8a9916738e265491",
+    "edgion-controller/src/conf_mgr/sync_runtime/metrics.rs": "f75dda9ecf96906c925c26917bb48a26c25c74e9c4c361a8fbefc8eb12545e10",
+    "edgion-controller/src/conf_mgr/sync_runtime/mod.rs": "4523856657db2296a6db71a53ffdb47f1db31cb01c5263fdffb095af3b519197",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/attached_route_tracker.rs": "f2ec8aff527c0a95da6b0160aa8704f3d92770a392c4a90c789e7e1728e24958",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/backend_tls_policy_ref.rs": "6c3c673f66d7cdecdab586a3e9712d011af04f69654350fc42a3e1c05f3ecbe0",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/configmap_utils/configmap_store.rs": "528657590f14e6ed7ee276ffea284b4abf4b947b7fd51031a14538b8f4cfa613",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/configmap_utils/mod.rs": "7adc54f88e75d6bc5e10ec8c921ff0f5e541eccce51beda2fd64053f1094b8e9",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/context.rs": "68b9eb0fedaac7e84d23a9b04c67d207e2723e09970b7bbc69266ec7fa95df3d",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/credential/ca_refs.rs": "a81ad7afe7104f4c1a0ed293b0d512b9f2b6cdb3906c64aa966b889cd6f04914",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/credential/egc_tls.rs": "a6f8189cf331904f96c4d4f29401208b70a462b05a62b8ed8556841de3ccfab4",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/credential/mod.rs": "7b73c6613b98acbbe513f636347b2e74f88a93c4123014a81ee1803b716d9478",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/credential/pipeline.rs": "74ed468ed4ad0d38e79c65c097c1c165859b897feb6d08a6d2264354f70dd0a4",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/credential/request_secrets.rs": "772edfbb31fadf4ef42f2f50c025a026e3db24cf604ccfc8f4d9d6120a18c4d2",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/credential_source_state.rs": "4e0edde883ac470cc3fb2760c7e982d8361bd6618bb0a354488e54b4161f9193",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/delegation_graph.rs": "6a1be347a67d6203673af0078c5c2523ae9c45da0e5a9686c9b27863a7804f36",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/edgion_config_data_utils/edgion_config_data_store.rs": "0d61104d2cc9f01b07ba1facd62131e727d28df5569c04c4a45ca20717179727",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/edgion_config_data_utils/mod.rs": "30f9cead0e51551f3c0ffc697300bd3e74e7e8b0c824e9ee6adee873c21d3f44",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/edgion_config_data_utils/ref_manager.rs": "4b03f92cc95e8a2995802310f565c23f668356b9962c4a485da19eaa1e338b83",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/frontend_ca_ref.rs": "c6e878041849e49c1d483fca06a804b9db48f5250de1efcaccfcf221f1095e79",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/gateway_route_index.rs": "7724e325f74b7be518e0f9c9abb09d3ef67f1dcdf4fb895782316bf73572163a",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handler.rs": "f32ff0ea4c3643149080aead60ac78af611f3b248b9e336ce5b1fef3f920285c",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/auth_spec.rs": "4c4feaefaca5d7a491af9a13b648aff6f7711b997754bfa72a3d62b4b65c8380",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/backend_capability.rs": "850b72b14294ec97c923d165de59e93632429f852327ae6b3c3e4811ccc220dd",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/backend_tls_policy.rs": "3014220d01aaedac843deb2b3e444a90092e617785bbb947572631473bf30490",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/config_data_ref_mark.rs": "23acb544d92b4aab7e5fb88421a1ae68b8e8f121ee530d97f50e0751ffa41373",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/configmap.rs": "beb26f25044f670e066ba4e1ba1f6e03d06d83a3c4427ac98b2ba3c36e482f6f",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/dns_resolver_guard.rs": "ba01d6f99f6288f89b829b93c384b7ea94659d316b330ebe37499264ffe6a44e",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_acme.rs": "d9e50cd9f2781bf1538d96ae2861373b699c9bfd497ec89f9fbba5ef2b33c803",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_backend.rs": "bda3e8e40b43bf9fdbb685ff768e0e914238d5d13853a5acf92bc0bef45f1521",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_backend_traffic_policy.rs": "d20f9d80d1d3141ebbe6413a55ee360c0e447a0e3882c7f0dea00082770dfe33",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_config_data.rs": "58fcddb21090a210f58d7423bb19f3359b1a5e170fc6776ea66eebe6cd676dea",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_gateway_config.rs": "1aaf28b810a662a13c893416492883dfbc6c072bd088eed58a69a4c8fd2525bd",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_plugins.rs": "750eb229d49ae3075957c3fd6f07aa141f24156cf4ee90cbac13e7943c86d4f7",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_stream_plugins.rs": "32c4b03e2b93338121818e1fdc7bfeb4040e80a9affec5dce106d9e9957fb0bd",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_tls.rs": "9faba76566bd5ee5fb6f88f0c0d301c9ad184078cfeab15f83bdf59a14be3234",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/endpoint_slice.rs": "8e5ba33e6afc7120a07d3149b3acf63e5eefc38da49abcc1ccef1eed38d584fd",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/gateway.rs": "f1b83c736ddafe8b56b226b466042455aa8fe813fe9a50f27eb27b84dc37198d",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/gateway_class.rs": "4b71f26298d4b4d2609810116b3da3f734cba78a866c82eef76121113c21d743",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/grpc_route.rs": "e2df89d40ff4dba718495faf6ff3d07c0f61d0319ba1c3571f8a60dd6bee7fe8",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/grpc_route_delegation.rs": "98e2b081cd510c6e8c4ae62a51dbd9248541146a2343525d3a99f2d243260f93",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/hostname_resolution.rs": "7e8daa61b3f20e860c613e52c6ccbe277e38a6db9c82c6b55be1eb092a4e8a8f",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/http_route.rs": "ae44c836c3e8dd7916d7dab82c5370363a81cbfa8545e8ed4361ea743c0caa55",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/ip_list_refs.rs": "5ea8f96fc4279a47db624851258d8111657a751906a7d4c25afb35f8261a4f62",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/link_sys.rs": "699a87966e8f4545cea09dd9cc051a3043f71d36efbd0875e13260b00121ba9b",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/mod.rs": "33a2b37a38d71c167d42860ba3cc85081fcc573934859d06196545191adcdaa3",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/condition_tree.rs": "d956249f8f6cfbcbc3e31153098dc0e726882b0e15b32a5c0a40e6bc6ba23d1d",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/grpc_descriptor.rs": "69b2fb6ce75d833b01512105252a8fa9121fc7960cc8b8187b576ee1afb02514",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/mod.rs": "1c63fbe9f9d02f254c892d06de6095a407af8f1f9e400c0a00dd991956af0fe7",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/request_access_policy_data.rs": "1caeb8b92db89734d5575d8412f177d8ef54806c28311f49be6d381e1d4c503c",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/basic_auth.rs": "65a16c063b9a86d62c3f793d85ed275c1e17b99c2d4a3ad9966bede4efd76632",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/credential_injector.rs": "9dd6992ba3f5d59f507b0e2d8eba1d07ed0b832c988d2f594ec8a642878a7643",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/csrf.rs": "ae21036361fa73c351bd026ca1c335de9f8f3087d7ef1c44284aabc006b7f687",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/ext_proc.rs": "ca14e7b6a6e175e48e15c456a1264b648043f3c0229207d51218549cebc903a1",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/header_cert_auth.rs": "d724e6d758a18058720351e99dba57d8ff1d4bb25e6345ff346e60196285d089",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/hmac.rs": "1f87aa2a040557d9ab3f839908132a9441f9f823806b7e9a9868ead03f8e2de0",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/jwe.rs": "e2001b88ffa0229bc21a9cda129d6894cd1e1d472b2756ab17798657b6342887",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/jwt.rs": "d20b82ec822b7df8add985420b21ddd8e8bd550a9003c29185acd48e9920a84d",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/key_auth.rs": "adec9453d81487ff848cde739a817754f93f64d9304aae6a0d3776dffcf8c326",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/ldap_auth.rs": "12e430845b21bd16c0822f197a0edf0fa9aa0e1daf5d9f7dfef2a5eeae96cbd9",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/managed_http.rs": "58cd45788f46946fc975fd4f87d767383d222af3f98f9e73b2a592b9c8ee0bc3",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/mod.rs": "3624590a0ede5d418dda6254acb43cd74c8b32668f30125b5560e30f50bbe8ee",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/plugins/resolve_credential/openid_connect.rs": "25c925243c9c22343994b2c9b00400bdc9bb99de231eb9e69c60f64e877b9fa8",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/policy_ancestor_admission.rs": "6482c1ff519263e673055c43f0ed2eaf4a7a077a850ac301cfc0d8900b5f22ec",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/reference_grant.rs": "09394413d1b3ad25648ac0b204155c28131ce75f23a3961a3efc47374e1cf75b",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/request_mirror.rs": "ade931f1714e5761e2b0394ab17c2075cabf69fae4f8fe2d93fe8ed912fb2dd3",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/route_auth.rs": "883b055b4c635e853e9894ffe784d6308adec44f39324e37e41ab6c5cb3968b9",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/route_backend_refs.rs": "52c816a50c3fb3bd868f2b0c392dc8f7a46620e0ffe621bd9fec91acd1493304",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/route_delegation.rs": "2c81b2804cb78ebba74feadb9d35d1ae70587947ac32fc37ae390a9fa3f5a019",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/route_terminal.rs": "af78f976158a0cf1d9aab1a55a1a715308ae7bfd85c8a2187494d1dd93f2369c",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/route_utils.rs": "9ff80ce438894365ae6c4be93f6914ca786267e7728c20a73c7e0db12f9816c5",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/san_guard.rs": "b73aea358f5af9639ac78d278c76f3aad4ac1b9ba1f3dca577edd948bc0d5fd8",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/secret.rs": "cc3371ca0923b14374e89dce436176be8353e2c0c033949a638cfdaae5b4c10c",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/service.rs": "9166493c6ff24ee96841dc48aa649062c8ce92eb5aef545a2f23b1f5812c108b",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/tcp_route.rs": "ca49b85dc1e828a36a78bb120a0a8cd89a0ab126d3820e8b90756ad1b89a3c26",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/tls_route.rs": "2c4841fb56d003874305ad3653ceea2afdb3470beceb7ec6f5e13e2e0f80e5a0",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/udp_route.rs": "3c6a6c7e0032c1e6a9eaefd2dee1fd1359997dbbf97646c396f8b53be37df1e4",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/listener_port_manager.rs": "dfb253fe66ead69cace2eca16c770d95929b6c4dfc67627d344b568e345af137",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/mod.rs": "99ee97508b38930085dcb9c36faf95df34b6924b5df606d98046d90b1dd3316f",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/namespace_store.rs": "e7109ff93456ae0f5d0d92ddd3711975478d9c412f4e84157b5aecd27670410c",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/policy_ancestor_capacity.rs": "49b67697d53d58e82ef95fbb32db392a39d7458fe36563f7137018c770fe4085",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/processor.rs": "aaed287a824c7e0abae04071ed9f8276ac3d67a232e2845e1f65c44c8911f725",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/proxy_protocol_listener_policy.rs": "848267a75a4478022b0ab0e8746ae350765ea6edc0674219fc53ea46d2521778",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/raw_store.rs": "86ed3b7f95e141be265ebaecfaa8888ef6bc462176a9e18ee129e28b627527d6",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/ref_grant/cross_ns_ref_manager.rs": "797cee40ed0984da317351f2fb75dec4c7ea0c1cde7f92b85f6c1c71d59ceac2",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/ref_grant/edgion_config_data_grant.rs": "c967aeac7d7221d071caa22ae454d58c0454c34d99bae3c08adfdb13f1b228ee",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/ref_grant/events.rs": "65be4ab3ec976595004e744a4549887112c441bad36bee238adba30b037650b4",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/ref_grant/mod.rs": "d441f453efaa5d212a88d1517f07e2626652968c90a59fe70916077338dfa33c",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/ref_grant/revalidation_listener.rs": "22d2c0f79b3b54726bccaa0348250c17db3df001036d5d6b894def1ab5cba00b",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/ref_grant/store.rs": "d39651a0b0aaf80767c590140538bf0ffda3dc5dceea02009c2d682e78212601",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/ref_grant/validator.rs": "d64dd1c7c1c3645b3dfc3b3a1452847d0d35f045c5c57bd4d6616b9df21562c8",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/ref_manager.rs": "4afcf6a056dd50a86d0db0bd0fe17c8cd5017ee5186d53f1c457a1ce00991d4f",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/region_route_table/mod.rs": "1bfea482766b5a0057ef842d0d286ad33d874facf3c36ef5f1f273f8b6f021c4",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/secret_utils/mod.rs": "c01c439ed3313c9caa96bfe8b70e5d86f9c7dbb7e40a127e010b29adc0f72a59",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/secret_utils/secret_ref.rs": "7193d5b3fd9e189b1816422d3118ee557fc2d6a7104add10f7d8c3f6734cc3fd",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/service_ref.rs": "d2c359114ccfc2b2ff202acc73b8cbc050563a01458fedae16474e94acfecc40",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/status_diff.rs": "127afa781250253179c8d9ee092265c08bdba3c0eca80fae724cade87b446f55",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/status_observation.rs": "029ec4202103c429f56e10b3e19e1e168f885607b5759308f306d42fedf012ed",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/status_ownership.rs": "1ac334fe13c2229e608d589d8f5d5440569a0e023c63cbce3617007802cc7b41",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/status_pipeline.rs": "5124c0b947dcde561d1d58df4725625d4fad970c87e02eaf7479650092ce49f9",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/status_utils.rs": "12122d53ad392171c460a4e1e0e180dcd01b947b47dae93468b1ae64ed13cd7b",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/unknown_fields_stamp.rs": "c369ab9632c8ebdf062463e3c35bf10426e0e97a0e19839d6aba2927ade9b5cf",
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_version.rs": "fde1c67ffd5c882e76bf737d8f6a7c7e2885774a52165302b6a793a284e84c03",
+    "edgion-controller/src/conf_mgr/sync_runtime/shutdown.rs": "8d480f6c87cf3cfebee8e34f9fc4a3882283ae9a604e8b160d510d82e8b01805",
+    "edgion-controller/src/conf_mgr/sync_runtime/workqueue.rs": "e29e7944f1e17e5bb1bc68958f91be94ca3441c938a7dd34cddbf18e75fe30eb",
+    "edgion-controller/src/conf_sync/cache_server/cache.rs": "2e451203293aeea0f1152f958130bfd631159a387d7af20dfdf6c0efeae1fbaa",
+    "edgion-controller/src/conf_sync/cache_server/mod.rs": "12f952b9c8b829ca49f22f4105285cdb697e31b77f33a9405d110fd3da3f5427",
+    "edgion-controller/src/conf_sync/cache_server/store.rs": "85762a49a1d367d91566c909e76fa69e2844b9a8dbc189804764ecc6ae2037e0",
+    "edgion-controller/src/conf_sync/cache_server/types.rs": "3349c3b517cb8cfb81171b77a7c6c4200008581cd2c53564a8a832f287438d15",
+    "edgion-controller/src/conf_sync/cache_server/watch_batch.rs": "b0f060cf0675f1237bb3e68481acd1e30ab9023f6267b015fe837abda0d136d1",
+    "edgion-controller/src/conf_sync/conf_server/cert_watch.rs": "bd12d113aa8f0bd5a7d1513842170ca3593c35b992592eb62a3c48f80dd12aee",
+    "edgion-controller/src/conf_sync/conf_server/client_registry.rs": "cdb3ecec3cd4fd9bdf176eb2611ef68db24f2f4caea8921dc6d75e61ec2dabbf",
+    "edgion-controller/src/conf_sync/conf_server/config_sync_server.rs": "de4fa5c2cf8868deaeb2bd704418912e0bbbdd158de284810c70a62525390169",
+    "edgion-controller/src/conf_sync/conf_server/grpc_server.rs": "1e7c18b048b73c8f0f8b5f52bbb1dd45f1ec1319b50f449101de0ae9dc8f0d91",
+    "edgion-controller/src/conf_sync/conf_server/mod.rs": "2cf988ec6cbfc586813bb4b225c937a68c8dc1c8643c2431fa1c8af6fb326681",
+    "edgion-controller/src/conf_sync/conf_server/tls_identity.rs": "737e010bc3a2fd762d4783173c461cbb7a49790fd0f9d202778766c612e85091",
+    "edgion-controller/src/conf_sync/conf_server/traits.rs": "12897d1710ad3ac12b43a90259aa3356297805791d4c5b7f3c4ee5a8356c14cd",
+    "edgion-controller/src/conf_sync/mod.rs": "1152b2cb5b0182db520aadc4e51d9e0dfcb2bf3e2151e1df55a764208e9db1b0",
+    "edgion-controller/src/config/conf_center/config.rs": "4d45c78cad1392aea1e8e4e0160e6aa81028dc6830196706f14d61ea005bbce3",
+    "edgion-controller/src/config/conf_center/controller_identity.rs": "e5d74fc1d8df21d232b2b34e0b52c8f2bbcff97d180b9b17d606eb4b0339631f",
+    "edgion-controller/src/config/conf_center/etcd.rs": "06397e804c6665cf08b3c86e071955b6f618b807a83dce4f4f23774a33b8440e",
+    "edgion-controller/src/config/conf_center/file_system.rs": "0b69a043deb200575f246cdef1c1d2dafb755d765d45f4ec6c05ee62eb24c39d",
+    "edgion-controller/src/config/conf_center/kubernetes.rs": "8d8291ee5239595105bea05430fc4bdc35d6c21e5fbab2aacbebd4b153d15a2f",
+    "edgion-controller/src/config/conf_center/mod.rs": "2c540c8011bce297cfa5c7d182cc186e1d371c62ae87ae65b1e4bdfc7d15840a",
+    "edgion-controller/src/config/conf_center/readiness.rs": "1b3a2adb130975ced3ce8bfe6e7881e61eecc6e7f30294fe153f6f54d41dc28f",
+    "edgion-controller/src/config/mod.rs": "f272b5296657b1399b3238fe1ca13e679d15dd158668482b142d3f2ffdcd65ff",
+    "edgion-controller/src/fed_sync/center_watch/mod.rs": "6cf552be14931834167b054f61b78d0bf9452971599c1a2eb07d9b4506f73a1c",
+    "edgion-controller/src/fed_sync/center_watch/projection.rs": "9567af36381fd22994233e39c8c51bd0bd054b2d90cd204b1cc9ffce8053d9d5",
+    "edgion-controller/src/fed_sync/center_watch/publication.rs": "7cdce935087ecdd363ce11c36e74ae9147642f1100ae7c121639a738492b030a",
+    "edgion-controller/src/fed_sync/default_policy.rs": "6697059393699017c9149a93116cb20983eed02511a2c30a2bdf9e4213063010",
+    "edgion-controller/src/fed_sync/fed_client/center_watch.rs": "8765ea2cdaf3eed6255e03ab168396917ab28bc47693008d6ce1e9e85ddfb3dd",
+    "edgion-controller/src/fed_sync/fed_client/mod.rs": "65054bf54f76107148fe6a79a1f47ed2e16d8eb4f6de13e2c64594dab740de05",
+    "edgion-controller/src/fed_sync/fed_client/proxy.rs": "9d520cec2cd41570dfa7282cdf4ed3b9be314c23bc9d5a631292d773fd51d37f",
+    "edgion-controller/src/fed_sync/mod.rs": "5a0e224e2a470c57be3ff3960c16845b5fed2098af59d9247ee8b918fdb25741",
+    "edgion-controller/src/fed_sync/proto.rs": "0a9211a8cfb82280a3449bc4bc2a93b2bc591fb3d4c345dff014321e6ebf9158",
+    "edgion-controller/src/fed_sync/proto/fed_sync.proto": "a1b982585b6221bf60c3051283a5924470513201db3a97e0c27bf551667493b5",
+    "edgion-controller/src/fed_sync/spiffe.rs": "3f89631d6082b2f348cd57d407180c23a1ad9428ec2d0ebf620907ce526ef4f2",
+    "edgion-controller/src/fed_sync/supervisor.rs": "42630090e5abc7348f51494008feeb0bff71036b6242625e3f0d1ff0ea1ceba3",
+    "edgion-controller/src/lib.rs": "5a4d4a87b1f87d5b4c79588720b0a3851294e8ac3846adad9a21f36bbf43e502",
+    "edgion-controller/src/observe/mod.rs": "ec77ff997266af25894c7deebea200d43f23621627db9d54cffa54563591476c",
+    "edgion-controller/src/observe/status_metrics.rs": "7857054fa8973fcff52f451e6bf759e9c059af1ed3b35b2c2cdea5070999536d",
+    "edgion-controller/src/observe/unknown_fields_registry.rs": "738c07b4f6827eb1bc94f641deabd19274e0eb9adb3dbe50d54e99bed2cac373",
+    "edgion-controller/src/services/acme/acme_client.rs": "a706bde757fa002be0edf1d36bd9ca19626e225f5ae3eacec24a071d30f271b0",
+    "edgion-controller/src/services/acme/mod.rs": "ad6da448561208c9b850e5a6cf2739570a35e1696b1b23c20eb3a1d0dd006b33",
+    "edgion-controller/src/services/acme/secret_io.rs": "828ac2e0b432dafd9b4fbebb14183490f9cdb27a8fae1141a09ff25ba3405ffa",
+    "edgion-controller/src/services/acme/service.rs": "76459126376d7b5c851b8fed106bec855ed6a9bfd207bc7339f2cbed7df05a44",
+    "edgion-controller/src/services/conf_sync_ca/ca.rs": "2f1d7ac1245db57ab628cf6123feb051619fb4134f2e11e9d8eaaa7366ef3174",
+    "edgion-controller/src/services/conf_sync_ca/cert_util.rs": "8726ad01433e43c5440ec9ef47b66278f9f5ad55169f9b9d959fa50b06119b1f",
+    "edgion-controller/src/services/conf_sync_ca/identity_sync.rs": "84f61cb322bcab062914c67e7af8ba4f586e2741da186b7b677d4118ba30fb82",
+    "edgion-controller/src/services/conf_sync_ca/mod.rs": "ceeafb12e58f992d3e64182b486eddd7325688bf544908962a29965e91b06c67",
+    "edgion-controller/src/services/conf_sync_ca/provision.rs": "b9c7a03134233f7f9eb474ab2f8db947ba179ad6035cee2a42b94a03c793b4f2",
+    "edgion-controller/src/services/conf_sync_ca/rotation.rs": "3ca2e2f136692f587abbb31728510a1c1067847e3ec515592b150bd765fc6715",
+    "edgion-controller/src/services/conf_sync_ca/secret_io.rs": "8619c0d50736d8968d969b05d9fc4bbf8cfe024ea6992549bfcfabfa355f3654",
+    "edgion-controller/src/services/credential_manager/memory.rs": "eaa23cb879a973981312a69a3cd5dc3503f06c2331d29b32cc5401499c5335e7",
+    "edgion-controller/src/services/credential_manager/mod.rs": "35b54b17c26d97e61e25b7e3b6fd5d2e1bf91b07ff791c1754d2ce806cc138e7",
+    "edgion-controller/src/services/credential_manager/providers/mod.rs": "9221e200ad61445f36c81b568bffe3c1f178e9bfa1a8a4a34d101c170b9b1550",
+    "edgion-controller/src/services/credential_manager/providers/oauth2.rs": "7cb0969bee2318f2c96e4cd48ab10852f07c8055eedf8570c3755b29901d76c2",
+    "edgion-controller/src/services/credential_manager/scheduler.rs": "e5385bf6399982323eb00178ec5a9c52d92d663305c45ddd25f01a0e04246f68",
+    "edgion-controller/src/services/credential_manager/secret_io.rs": "14b5b06927ce0fe28ba9712e2636439642deb2c12a39b5b58c6337297a74e529",
+    "edgion-controller/src/services/credential_manager/service.rs": "9826451e66b6109ca2505087cb0807943951d28c78f933d046c67de16f2b5f47",
+    "edgion-controller/src/services/dns_resolver/mod.rs": "4465c20e4c29317ad7de723caca6e2eabb969810e28ee9f1eb59304b03ca31db",
+    "edgion-controller/src/services/dns_resolver/service.rs": "74e7fa2e10fa30cd3a713e4f0060d9c575647d3b04f3be405aeaaa9403ef74e4",
+    "edgion-controller/src/services/dns_resolver/synthetic.rs": "29f3b57326b4a8e57ddd2459a07d7ca9d25f0f55950907242a29f28c065a4022",
+    "edgion-controller/src/services/dns_resolver/targets.rs": "4467de4b1a1a714b06aedaf05368870b3680a1b2b63d334704ea3a47b95bb1e0",
+    "edgion-controller/src/services/mod.rs": "e97a70c967833b30e239b888010afe93b0946a4ecf9f249834edbc89edaa3506",
+    "edgion-controller/src/services/supervision.rs": "a60b10db67f629a9ca378e75dacb44f1a325d0cf720e31947ab39cc80a37d6ba"
+  },
+  "calls": {
+    "edgion-controller/src/conf_mgr/conf_center/etcd/resource_controller.rs": {
+      "on_event_key": [
+        285,
+        295,
+        301,
+        319
+      ],
+      "process_work_item": [
+        412,
+        448
+      ]
+    },
+    "edgion-controller/src/conf_mgr/conf_center/file_system/resource_controller.rs": {
+      "on_event_key": [
+        360,
+        462,
+        474,
+        490,
+        519
+      ],
+      "process_work_item": [
+        587,
+        643,
+        723,
+        758
+      ]
+    },
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/center.rs": {
+      "requeue_all": [
+        1289
+      ]
+    },
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/controller.rs": {
+      "requeue": [
+        612,
+        616
+      ]
+    },
+    "edgion-controller/src/conf_mgr/conf_center/kubernetes/resource_controller.rs": {
+      "requeue_ownership_dependents": [
+        544
+      ],
+      "on_event_key": [
+        550
+      ],
+      "requeue": [
+        626
+      ],
+      "process_work_item": [
+        695
+      ]
+    },
+    "edgion-controller/src/conf_mgr/processor_registry.rs": {
+      "requeue": [
+        192
+      ],
+      "requeue_with_chain": [
+        217
+      ],
+      "requeue_all_keys": [
+        301
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/context.rs": {
+      "requeue": [
+        149
+      ],
+      "requeue_with_chain": [
+        187
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/backend_tls_policy.rs": {
+      "requeue": [
+        350,
+        354,
+        395
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/configmap.rs": {
+      "requeue": [
+        67
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_acme.rs": {
+      "requeue": [
+        152
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_backend.rs": {
+      "requeue": [
+        68
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_backend_traffic_policy.rs": {
+      "requeue": [
+        177,
+        572,
+        577,
+        610
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_config_data.rs": {
+      "requeue": [
+        321
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_gateway_config.rs": {
+      "requeue_gateways_using_config": [
+        35
+      ],
+      "requeue": [
+        38
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_plugins.rs": {
+      "requeue": [
+        1216
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_stream_plugins.rs": {
+      "requeue": [
+        311
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_tls.rs": {
+      "requeue": [
+        208,
+        227
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/gateway.rs": {
+      "requeue": [
+        691,
+        733,
+        745,
+        758,
+        764,
+        800
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/gateway_class.rs": {
+      "requeue": [
+        197,
+        289
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/grpc_route.rs": {
+      "requeue": [
+        57,
+        216,
+        283
+      ],
+      "requeue_changed_gateways": [
+        257,
+        287
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/http_route.rs": {
+      "requeue": [
+        168,
+        272,
+        346,
+        719
+      ],
+      "requeue_changed_gateways": [
+        319,
+        350
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/link_sys.rs": {
+      "requeue": [
+        315,
+        331
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/mod.rs": {
+      "requeue": [
+        232
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/policy_ancestor_admission.rs": {
+      "requeue": [
+        91
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/secret.rs": {
+      "requeue": [
+        85
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/service.rs": {
+      "requeue": [
+        29,
+        34,
+        59
+      ],
+      "requeue_dependents": [
+        116,
+        121
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/tcp_route.rs": {
+      "requeue_changed_gateways": [
+        177,
+        191
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/tls_route.rs": {
+      "requeue_changed_gateways": [
+        165,
+        179
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/udp_route.rs": {
+      "requeue_changed_gateways": [
+        177,
+        191
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/processor.rs": {
+      "enqueue": [
+        508,
+        1043,
+        1121
+      ],
+      "requeue_changes": [
+        586,
+        658
+      ],
+      "requeue_changed_gateways": [
+        852,
+        933
+      ],
+      "enqueue_after": [
+        1048
+      ]
+    },
+    "edgion-controller/src/conf_mgr/sync_runtime/resource_processor/ref_grant/revalidation_listener.rs": {
+      "requeue": [
+        44,
+        80,
+        106,
+        145,
+        166,
+        193
+      ],
+      "requeue_with_chain": [
+        274
+      ]
+    },
+    "edgion-controller/src/fed_sync/fed_client/center_watch.rs": {
+      "requeue": [
+        170
+      ]
+    },
+    "edgion-controller/src/services/credential_manager/service.rs": {
+      "requeue": [
+        954,
+        1585
+      ]
+    },
+    "edgion-controller/src/services/dns_resolver/service.rs": {
+      "requeue": [
+        571
+      ]
+    }
+  },
+  "original": "ctrl-proc-05 remains open",
+  "drift": [],
+  "coverage": "Call chains and listed scheduling sites only. Source hashes track drift, not whole-file audit status.",
+  "partitions": {
+    "dispatch": "Queue, source controllers, lifecycle, processor core, grant events and services",
+    "routes": "Gateway, routes, listener and policy decisions",
+    "refs": "Reference managers, materials, plugin and configuration handlers"
+  },
+  "review": {
+    "cross-check": "dispatch checked ARCH-001/003 and L4. refs checked ARCH-002 and queue. Revised delegation ordering, ConfigData producers and relist semantics.",
+    "final_review": "LGTM after Center watch and path corrections. All four proposals confirmed as analysis only."
+  },
+  "artifacts": {
+    "ARCH-004-service-roles.md": "608660279fb82e480ee05d2474657b5b3408d82c975e5d82d295a8481a587e0d",
+    "ARCH-003-config-data-owner.md": "3aca92da53eadd981f0785f4e2d594a0689113d400b202f0eb0d59755893d895",
+    "INDEX.md": "36284a0d35dc557ff0f8b8d728689511953d83dac329fa4d5c7015f1895be91b",
+    "ARCH-001-dependency-lifecycle.md": "4ca3c304f72d6fda99746c12c480447c77b6cd5e6905dc7fe1774d6fce74b991",
+    "PLAN.md": "3a612e01e9e8613f0c7c315a3a72f9905c9f3ae11f0034f0286f7659a8015776",
+    "COVERAGE.md": "c17944e7f4b3a8be5bc1080f487e52d45f0354afe934edcdb7b61d8a18c2a306",
+    "ARCH-002-namespace-selector.md": "7a492e8f6442bee914eff2c43f60d21ae5fab2f6ba305a7a2fcdc14ffe139381"
+  },
+  "support": {
+    "edgion-gateway/src/routes/common.rs": "19fc926e4a10101c22d04949693569b0035686bb6c1e8ca8fa76ede1393d6cbc",
+    "edgion-gateway/src/routes/delegation/descent.rs": "28b75e79f1c15d6993df3d6852912aff6605be7c6a4453fe81b140895c2377d4",
+    "edgion-gateway/src/routes/delegation/index.rs": "af187533937bf70ba75cd0ba44656ea1a7d467d58258a9a46370e5287c28d4ba",
+    "edgion-gateway/src/routes/delegation/inherit.rs": "8559e08c9df99c58652a5999e1812e7536f008b67d846adc1d999bb82885fdf2",
+    "edgion-gateway/src/routes/delegation/mod.rs": "0a40e285911c8d2c5200571c1d80057a88cb17419a2efcc637b0249e01d06def",
+    "edgion-gateway/src/routes/delegation/slot.rs": "52ce054324f68c2f7f35bc378e8f439d0464b794115c6a5a2836fef7cd13e336",
+    "edgion-gateway/src/routes/grpc/conf_handler_impl.rs": "8d6abd00796dde7a177dbdbfb7e9c980b762edab0da4bc6422692c8efa4a606f",
+    "edgion-gateway/src/routes/grpc/delegation_build.rs": "ba604a992214d479b96389e1ab5c7ea36cda066cf1d617b30ee12138ebe3060c",
+    "edgion-gateway/src/routes/grpc/grpc_timeout.rs": "16cb89bf916af67b1b81cb25cb7533d35d9250e25ffe448d1901036541175433",
+    "edgion-gateway/src/routes/grpc/integration.rs": "f75adca03d634c9d3534aab3f90601b09e51fa947fbc67fad14a24d180e2f2de",
+    "edgion-gateway/src/routes/grpc/match_engine.rs": "aac386c2fa5e483dc36252676dcc9822604980620571a2e282424a104d33b33d",
+    "edgion-gateway/src/routes/grpc/match_unit.rs": "5a3f473b6ae8149a330f9658b213d12538a589945f724995d3106c68578b8eb0",
+    "edgion-gateway/src/routes/grpc/mod.rs": "2392bab9abfd625da4183f34d4d7e58116953cbb62861bb496e8bb5b17efdfcc",
+    "edgion-gateway/src/routes/grpc/routes_mgr.rs": "f92ea259af6f9243d867b1083ec34d60b573ce1bff1138409413c8c6e17ff20b",
+    "edgion-gateway/src/routes/http/conf_handler_impl.rs": "9930d7a539e60241d1767769b8ca9b652d06f9598b943b42870f73d78b4da02d",
+    "edgion-gateway/src/routes/http/delegation_build.rs": "01bf91ae5a4a038e66e2e9e00fbba544b72f7aa6456afe78f893a322595267a8",
+    "edgion-gateway/src/routes/http/match_engine/mod.rs": "e933be8e0374d8766c3511b7932fd5a2e61265d289491796709604c4b52d4120",
+    "edgion-gateway/src/routes/http/match_engine/radix_path.rs": "2924f8123734815ee405678d37b4d093b024a041be8d658a64c1255db4da2a77",
+    "edgion-gateway/src/routes/http/match_engine/radix_route_match.rs": "2cd3a3dee1e3244b97f3f279ede1d6a6219e6b95fd20ab775a14747ff9dcc117",
+    "edgion-gateway/src/routes/http/match_engine/regex_routes_engine.rs": "5ab1059231150fddf9e51db6d7259254c700f398953e0e65c3622122d5da1d8e",
+    "edgion-gateway/src/routes/http/match_unit.rs": "be48cb996be8cd050702d1da02e7056b62f4a94f91e87548687b799ded04d632",
+    "edgion-gateway/src/routes/http/mod.rs": "4307759dd003db2c0ba75a5417aa291a3b5229475e43e9bc15ef639be9cb0a1e",
+    "edgion-gateway/src/routes/http/proxy_http/content_type.rs": "40c85de7a8e61579f243733dc82ac8197007dc523226e681405d6d649f043b61",
+    "edgion-gateway/src/routes/http/proxy_http/global_plugins_resolve.rs": "1ae75ae423cea2a24a249b833e0b975250fc8ff68710fea19985781e3db9da1d",
+    "edgion-gateway/src/routes/http/proxy_http/mod.rs": "ad415616c44989ef06b7d2cb6016f4d63a8c493d5be9eaa899571082d5c50400",
+    "edgion-gateway/src/routes/http/proxy_http/parse_timeout.rs": "8c0f7284b22c36fd3b87dacf602a73253a41855ad7dbba34c0daf153b241b3dc",
+    "edgion-gateway/src/routes/http/proxy_http/pg_connected_to_upstream.rs": "ddf22a52a3ed6bf6855a2dbee9da3b257a30fdb8cb0db80cf685bf76ccee9c0b",
+    "edgion-gateway/src/routes/http/proxy_http/pg_early_request_filter.rs": "380ff78518c3efaa99bfc229574f220508fa5519cb95b888e8882520543159fb",
+    "edgion-gateway/src/routes/http/proxy_http/pg_error_while_proxy.rs": "e1960d2b61095121c6b507b64c909a4bb92c91d80760ec64efea1364c1bcbda7",
+    "edgion-gateway/src/routes/http/proxy_http/pg_fail_to_connect.rs": "306f7c9a7f15ed51952f0316936437cc868cf5d85b824e9e71cb3b49da2c6cb7",
+    "edgion-gateway/src/routes/http/proxy_http/pg_fail_to_proxy.rs": "efcd79a45b5cd3cba68ebd65a2189443e3d42fa45084df44ff1d9d7aa81de068",
+    "edgion-gateway/src/routes/http/proxy_http/pg_init_downstream_modules.rs": "b9dbbac0f155d58beab5ed339312fca6d7a59707a0c882b8d539e4334a65d8c1",
+    "edgion-gateway/src/routes/http/proxy_http/pg_logging.rs": "b83d82d89d21781774e30c14c58a11dc1c02506e1c54ab6bcc45f41dab2d5634",
+    "edgion-gateway/src/routes/http/proxy_http/pg_new_ctx.rs": "63e031a9e428f8867321c435fe18d390bfadb14a846d8f116f998680212f9315",
+    "edgion-gateway/src/routes/http/proxy_http/pg_request_body_filter.rs": "ac64812db0b8f70ee48b8a168821d69ab68e82a988b876a5c6f5417163270ac7",
+    "edgion-gateway/src/routes/http/proxy_http/pg_request_body_filter_action.rs": "b48366527f79b6409748d613335554fecd4a9065d393fdad3718750f5e791dcd",
+    "edgion-gateway/src/routes/http/proxy_http/pg_request_filter.rs": "a67a200c2e7e21aa2b9b73ccbae60820f48f9cd6cc288023b607ac504b64b9b9",
+    "edgion-gateway/src/routes/http/proxy_http/pg_response_filter.rs": "72101e916d4c4e3855e7f6001bc9a8c8204c2b3f0777c6935793de22e4936bb8",
+    "edgion-gateway/src/routes/http/proxy_http/pg_response_head.rs": "2dff2ab202c280f208e5602ebc2df3b19da23b115f4afa2be36c50971105ab8e",
+    "edgion-gateway/src/routes/http/proxy_http/pg_upstream_peer.rs": "defbb3b5f50865fa337d8d05826336386cedfca5092e2b33896d44f698a608e9",
+    "edgion-gateway/src/routes/http/proxy_http/pg_upstream_request_filter.rs": "a45fde07094b48010a4af2b3f6b31ef056c1e2d2d0f9574c68b0d96e7a674519",
+    "edgion-gateway/src/routes/http/proxy_http/pg_upstream_response_body_filter.rs": "61eac2e74fd5e0f3c03f997e3da38a48e6c6acb9c56a4d3a1b000d309a6b6258",
+    "edgion-gateway/src/routes/http/proxy_http/pg_upstream_response_filter.rs": "29055c37ad10f9d7c090de98093ae37c8c2109a5f9e4d6c25ff96d30e19dd7a2",
+    "edgion-gateway/src/routes/http/proxy_http/pg_upstream_response_trailer_filter.rs": "0b1b51a791920b38cdf87c9d8719e661515da6e04abc4307294de5365a60c13c",
+    "edgion-gateway/src/routes/http/proxy_http/preflight_handler.rs": "510a35f4bacb119bf390635c7e07aae28a5dbc4329dc11d612d2fe94daf5785a",
+    "edgion-gateway/src/routes/http/proxy_http/response_callback.rs": "541fff75746f237e464d0955e317efe83227e11c5b75dc7794dc36edbfbc8080",
+    "edgion-gateway/src/routes/http/redirect_http.rs": "7acc5a070f91a8c9bc3f63bb58a38addd97e5e174c1bc47a6ce8a9d45ab9d77e",
+    "edgion-gateway/src/routes/http/routes_mgr.rs": "c74d2cc089ae2dadf81325fa914f971785bb267e18fe6451b3cba74b806ba89c",
+    "edgion-gateway/src/routes/http/session_persistence.rs": "9529e634b0d967ce4860a19eb5caa9a96a03005bddbb6348bc759711a48206a6",
+    "edgion-gateway/src/routes/http/tests.rs": "38316beff2d9e89c727722070c1eaecbcc09912ed9a78fedd5dcca4cd555cdeb",
+    "edgion-gateway/src/routes/l4_duplex.rs": "2eb6bddbd99f3d54ede2711a193b2cbddd38d78f91de7b114235e06b7e02d418",
+    "edgion-gateway/src/routes/l4_partial_update.rs": "8c3f49aa6d879e95ac19ff2f0a8e20c042d7c30cb68acb1ace882bb296f31e2c",
+    "edgion-gateway/src/routes/l4_rebuild.rs": "4daa631743946b0dd833d8b7dd5436036cef61f40daa3f827eeeddfd370bf355",
+    "edgion-gateway/src/routes/mod.rs": "b1b9a6013a938edaf5f753c5858d32e4eb26a8123fdec450dcc98a7427e9f0ca",
+    "edgion-gateway/src/routes/tcp/conf_handler_impl.rs": "83c0d44667558fd9c38040e7863bef9f08ea98e7a3ce0241b7ae26fdb9e79fb5",
+    "edgion-gateway/src/routes/tcp/edgion_tcp.rs": "3c38da359974d93ea55c500f763a66b99ac8f8b8b803805a44cb6737d6d49607",
+    "edgion-gateway/src/routes/tcp/mod.rs": "e2a7ba2178c8b35afb4b437fe9bef5c854c6bd69715fc842a94c212f27723e23",
+    "edgion-gateway/src/routes/tcp/route_unit.rs": "dac6a64796d75408c4167ee074b04f77eebe92c61735a2b00c6d70ae9a33f7fc",
+    "edgion-gateway/src/routes/tcp/routes_mgr.rs": "44d94018dcf1dbcfe22454d8a56050beb2addd0c769f0b3a5ef6c2f8007bab42",
+    "edgion-gateway/src/routes/tcp/tcp_route_table.rs": "f9acf8834a3190dbee169483a263298ef8ee79d1e84e694b3838ab06c11dbeac",
+    "edgion-gateway/src/routes/tls/conf_handler_impl.rs": "07a4c55dc90eeabb620c95120d035e3c1b2775dee07652d8bf987fa7e71b56d0",
+    "edgion-gateway/src/routes/tls/gateway_tls_routes.rs": "9040324124afb60ee7655d785f059f14fcabb9683de502121f5c4a6812feb517",
+    "edgion-gateway/src/routes/tls/mod.rs": "62f156d0732cf58d924c6d060ac03af583f19e8f7aece97af92021f24ca7acd8",
+    "edgion-gateway/src/routes/tls/passthrough_proxy.rs": "1fccf4d107972835ca8b9418f07ceee8b1b54b9d278afd57b6e44b3d0a8d9c0a",
+    "edgion-gateway/src/routes/tls/proxy.rs": "3a1104862bf30ce6cc145f16d8ea1d808d6a5f9a5101a4107752a0ade8114f00",
+    "edgion-gateway/src/routes/tls/route_unit.rs": "5d39a58dc94fcf59cf8199494691e261d2a971a58e26618a61723209737c3a0e",
+    "edgion-gateway/src/routes/tls/routes_mgr.rs": "8023b97a862acbf5956d73cb3ab9df6d457732129fba4914d13675be12d8b9b2",
+    "edgion-gateway/src/routes/tls/sni_parser.rs": "18ba2406d29441ed2b13571a61916264fcbbfd44b7af196f20a778a82503ab0e",
+    "edgion-gateway/src/routes/udp/conf_handler_impl.rs": "935d0a2a3a424d424a87a8835c0567564abf2555ec750f985a2e4edc7d0a842a",
+    "edgion-gateway/src/routes/udp/edgion_udp.rs": "4e38e870db68062453fd875d7ed846403d355422910faf08016b7a0fe5e24501",
+    "edgion-gateway/src/routes/udp/mod.rs": "977874cb9a4c4a914380cfd59323fa98a6912b6044224dd54ce9279cce6807c0",
+    "edgion-gateway/src/routes/udp/route_unit.rs": "cbe7d75084d34e87a0f8ec11ab132546754d491e80bd5d8bfd281fe4d50a76d0",
+    "edgion-gateway/src/routes/udp/routes_mgr.rs": "99846a405acd10d56bf9a250cbbdfa61cd04a678acb0fdf5db5d0e58628bb291",
+    "edgion-gateway/src/routes/udp/udp_route_table.rs": "9995e9d42292668f81e9cef525055010babbc6cc5f25fd3af755727583d277ba",
+    "edgion-gateway/src/runtime/matching/mod.rs": "659ef4d19a4b91be7c552371a4a0f2b2add3ada362c8cf1993993aec70441dc1",
+    "edgion-gateway/src/runtime/matching/route.rs": "2f2bc165076b754fe82b6a20dcd9c3605b16a5b9748aab07376897f9e186c41e",
+    "edgion-gateway/src/runtime/matching/tls.rs": "cfdcebacb037e9e5086e6aeef78e91dc3a12c3d39afefe4b1db6f7ba09d5222b",
+    "edgion-resources/src/resources/refs/acme_fields.rs": "c9a40c8c1076b67c40f89e5ae62650637934a82c89a87677d2388284a6cc2476",
+    "edgion-resources/src/resources/refs/artifact.rs": "ecd1cc78d41660e87bc9080b5b26480178a49588215f57a3d49e8868667a302f",
+    "edgion-resources/src/resources/refs/backend_fields.rs": "80b732490332f5c325c225a34ab1a2722fc5f295987b7b28c753b5a89b0f3b3c",
+    "edgion-resources/src/resources/refs/backend_tls_fields.rs": "3e1b12a3f85d74f55b3be91651c52273ee01cdbee5616ed07a5303b28dd5c5bf",
+    "edgion-resources/src/resources/refs/condition_fields.rs": "baa9ec8a77be64994c589f62457c999954f4741b166c0a14ab3aa5a615b73818",
+    "edgion-resources/src/resources/refs/config_data_fields.rs": "7b061ce1303795073b431e280fcd9ae96285ab06c007ac6ef04dee75719282a4",
+    "edgion-resources/src/resources/refs/dns_fields.rs": "5f35c25901ea2d27887fd8c7fefe537f21901895fafed1065c06191a730ad68b",
+    "edgion-resources/src/resources/refs/edgion_tls_fields.rs": "9d5d495d15ce9890be6ff59c2c78a38d57705bcef6654e26f8bab1f2eaf3ecd5",
+    "edgion-resources/src/resources/refs/egc_tls_fields.rs": "844c86d7e619510a75e397e149ccd1d3688f9b5b384fa360c0fbfe560cd768b5",
+    "edgion-resources/src/resources/refs/extension_ref.rs": "4a0c827491675ab7537870d2c248caa211f2c521d02ee758063dceff17c359bb",
+    "edgion-resources/src/resources/refs/gateway_class_fields.rs": "ec3ccd16f4eb16d213cbeb6c5c5630fdc32a552cd0d54745cf6a434bb9437596",
+    "edgion-resources/src/resources/refs/gateway_process_locator.rs": "6bb5dacf5ee95759ab7fbc6fb5d330dc45c82b9e9e1d27751b689a4c7f9e5696",
+    "edgion-resources/src/resources/refs/gateway_tls_fields.rs": "7817d79d16931efb92ce2fa8606c5edd088cc12bd1f428c841840b0d4fce8344",
+    "edgion-resources/src/resources/refs/grants.rs": "6722118287597bda15f9586caaed08c36eae56f1f715ad7c7b2ddd60719486db",
+    "edgion-resources/src/resources/refs/health_tls_fields.rs": "42b86b97d6a41ebb7abf975ee5a550b1a1bac84fb51e34f0f4181a220cdfae70",
+    "edgion-resources/src/resources/refs/identity.rs": "c4dba70f146bc7fd82625e8d7e4b95264459ae59de3244b13ffac4c39241a040",
+    "edgion-resources/src/resources/refs/ip_list_fields.rs": "2f45a182788c8b53792cda20c6697efb25d652c72b73ebeda0c1b7d6a57218ef",
+    "edgion-resources/src/resources/refs/link_sys_fields.rs": "b0d4175d325febed08952f177fa564251227c6a20198867978197336e02f2a52",
+    "edgion-resources/src/resources/refs/mod.rs": "d723b44117726d4047ffb1dd5cba90767ef2a8a9316d5902233dc8d11c475f91",
+    "edgion-resources/src/resources/refs/outbound_tls.rs": "34e485e75d84b32cfdd62d0e2e74a3da6523a9e5fcda8112dda7a425b548c66a",
+    "edgion-resources/src/resources/refs/owned.rs": "f16e509407259f9ca156f733bd149979ac593b8cadbf74afcd4d7d19c85785b2",
+    "edgion-resources/src/resources/refs/parent_identity.rs": "9a77d7bf421155fbeda8ac72458bcffbb841468f7dad5fc86d01d5221bc46321",
+    "edgion-resources/src/resources/refs/plugin_attachment_fields.rs": "3067fc80845e81cafe8c624161592f81b69db0c4bfe138493148012e156fbe63",
+    "edgion-resources/src/resources/refs/plugin_fields.rs": "233aa8f745b124152ab74c3b696e8e6b86711eb571d86104e534644c977925fd",
+    "edgion-resources/src/resources/refs/plugin_target.rs": "35435809d2830536932c2f8d85b847b6f090497160ae3a1def8b0cda578b82ca",
+    "edgion-resources/src/resources/refs/policy_fields.rs": "7ab5faacae1d9138c504b243d8a2775fbfb0f2e3c03f08b95329bfdfcabef608",
+    "edgion-resources/src/resources/refs/proxy_protocol_fields.rs": "79675e2dd2dd0ec7054f72c0a1f572ef21edbab21bff0778c093014ac6646644",
+    "edgion-resources/src/resources/refs/route_auth_fields.rs": "da60aea3e52f3e15cdd4bdd81029cb2ed888dfa56693ceda3b997f77f6fef22a",
+    "edgion-resources/src/resources/refs/route_fields.rs": "1eb2228cb76e9a042850ff6d6cbbbf8a343d4be5981371f06b2bbd8b51d21f77",
+    "edgion-resources/src/resources/refs/source_contract.rs": "e14e3e022b3c83061354e39323b45847566ed70f4a064bb261ee65d508277409",
+    "edgion-resources/src/resources/refs/stream_plugin_fields.rs": "67ae214580c026f8913f34abaf4eb884132e0e4e8175afde26466ce06fcbb58c",
+    "edgion-resources/src/resources/refs/targets.rs": "8d7c99578a322a78a4ceff3cdfb3e2187fc4fc326635f714557a657c1ef0b924",
+    "edgion-resources/src/resources/refs/template_fields.rs": "71c3a11d3efc5ea50702b91d2d8165702f32d4e64c14d48274a0eaa58a455850",
+    "edgion-resources/src/resources/refs/waf_fields.rs": "799e0e7e6d0a3d882824c30943a9c1f0417948932a1e59b3c33389d02be101b3"
+  }
+}

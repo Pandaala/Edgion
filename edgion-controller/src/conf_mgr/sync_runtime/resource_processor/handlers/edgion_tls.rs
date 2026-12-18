@@ -85,7 +85,7 @@ fn field_status(
 /// - parse: Parse secret_ref -> fill spec.secret
 /// - parse: Parse client_auth.ca_secret_ref -> fill client_auth.ca_secret
 /// - parse: Register Secret references to SecretRefManager
-/// - on_change: Register in gateway_route_index so Gateway port/hostname changes trigger requeue
+/// - parse: Register parent dependencies before reading the Gateway snapshot
 /// - on_delete: Clear SecretRefManager and gateway_route_index references
 pub struct EdgionTlsHandler {
     controller_name: String,

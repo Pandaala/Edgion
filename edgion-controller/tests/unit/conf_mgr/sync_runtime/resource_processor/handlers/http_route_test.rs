@@ -2459,7 +2459,7 @@ async fn malformed_mirror_target_does_not_register_service_or_grant_recovery() {
     let ProcessResult::Continue(parsed) = HttpRouteHandler::default().parse(route, &ctx).await else {
         panic!("parse continues for status")
     };
-    assert!(runtime.service_ref_mgr.get_dependencies(&owner.key()).is_empty());
+    assert!(runtime.service_ref_mgr.owner_targets(&owner.key()).is_empty());
     assert!(runtime.cross_ns_ref_mgr.get_dependencies(&owner.key()).is_empty());
     assert!(!find_invalid_rule_details(&parsed, "app").is_empty());
 }

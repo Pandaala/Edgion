@@ -85,6 +85,10 @@ gRPC does not have its own listener protocol. Attach a `GRPCRoute` to an `HTTPS`
   - **File system and etcd.** These sources do not watch Kubernetes Namespaces. With no
     Namespace record, the selector falls back to `Same`. Changing labels in Kubernetes has
     no effect on these attachments.
+- **Namespace selectors for L4 routes.** In Kubernetes, changing the labels on a Route's
+  Namespace causes the Controller to reevaluate TCPRoute, UDPRoute and TLSRoute attachments
+  to listeners using `from: Selector`. Losing the match revokes the attachment. Matching
+  again restores it if the other requirements hold. No Gateway or Route edit is required.
 - **TLS Passthrough**: for end-to-end encryption to the backend, use protocol `TLS` with
   `mode: Passthrough` and attach a `TLSRoute`. See
   [../../../user-guide/tls-route/overview.md](../../../user-guide/tls-route/overview.md).

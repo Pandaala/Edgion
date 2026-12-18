@@ -20,7 +20,7 @@ async fn synthetic_dns_slices_enter_the_pipeline_only_when_unsourced() {
         runtime.clone(),
     ));
     runtime.processor_registry.register(policies.clone());
-    runtime.service_ref_mgr.add_ref(
+    runtime.service_ref_mgr.register_policy(
         "app/svc".into(),
         ResourceRef::new(ResourceKind::BackendTLSPolicy, Some("app".into()), "policy".into()),
     );

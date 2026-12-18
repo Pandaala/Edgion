@@ -65,7 +65,7 @@ async fn config_data_apply_and_delete_requeue_request_access_policy_dependents()
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
     let resource = resource();
     let source_key = "default/url-list".to_string();
-    let dependent_key = "EdgionPlugins:default/policy".to_string();
+    let dependent_key = ResourceRef::new(ResourceKind::EdgionPlugins, Some("default".into()), "policy".into());
 
     runtime
         .edgion_config_data_refs
@@ -78,13 +78,19 @@ async fn config_data_apply_and_delete_requeue_request_access_policy_dependents()
     assert_plugins_requeued(&processor).await;
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/url-list"),
-        ["EdgionPlugins:default/policy"]
+        [ResourceRef::new(
+            ResourceKind::EdgionPlugins,
+            Some("default".into()),
+            "policy".into()
+        )]
     );
     // Clearing another owner must preserve the deleted target's live incoming
     // edge: recreation wakes the unchanged consumer without re-registration.
-    runtime
-        .edgion_config_data_refs
-        .clear_refs_from("EdgionPlugins:default/other");
+    runtime.edgion_config_data_refs.clear_refs_from(&ResourceRef::new(
+        ResourceKind::EdgionPlugins,
+        Some("default".into()),
+        "other".into(),
+    ));
     EdgionConfigDataHandler::default().on_change(&resource, &ctx).await;
     assert_plugins_requeued(&processor).await;
 }
@@ -102,7 +108,7 @@ async fn proxy_protocol_config_data_apply_and_delete_requeue_gateway() {
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
     let resource = resource();
     let source_key = "default/url-list".to_string();
-    let dependent_key = "Gateway:default/gateway".to_string();
+    let dependent_key = ResourceRef::new(ResourceKind::Gateway, Some("default".into()), "gateway".into());
 
     runtime
         .edgion_config_data_refs
@@ -115,7 +121,11 @@ async fn proxy_protocol_config_data_apply_and_delete_requeue_gateway() {
     assert_gateway_requeued(&processor).await;
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/url-list"),
-        ["Gateway:default/gateway"]
+        [ResourceRef::new(
+            ResourceKind::Gateway,
+            Some("default".into()),
+            "gateway".into()
+        )]
     );
 }
 
@@ -135,6 +145,129 @@ fn waf_policy() -> EdgionConfigData {
     let mut resource = EdgionConfigData::new("policy", spec);
     resource.metadata.namespace = Some("default".to_string());
     resource
+}
+
+#[tokio::test]
+async fn handler_requeue_stops_at_depth_or_target_limit() {
+    let runtime = Arc::new(ControllerRuntime::default());
+    let processor = Arc::new(ResourceProcessor::<EdgionConfigData>::new(
+        "EdgionConfigData",
+        10,
+        Arc::new(ConfigDataNoop),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(processor.clone());
+    let queue = processor.workqueue();
+    let config = queue.config();
+    for (depth, occurrences, allowed) in [(19, 4, true), (20, 4, false), (19, 5, false)] {
+        let mut chain = TriggerChain::new();
+        for i in 0..depth {
+            let kind = if i < occurrences { "EdgionConfigData" } else { "Gateway" };
+            chain = chain.extend(kind, "default/target");
+        }
+        let ctx = HandlerContext::new(
+            None,
+            None,
+            chain,
+            config.max_trigger_cycles,
+            config.max_trigger_depth,
+            runtime.clone(),
+        );
+        ctx.requeue("EdgionConfigData", "default/target".into()).await;
+        assert_eq!(queue.backlog(), usize::from(allowed));
+        if allowed {
+            let item = tokio::time::timeout(Duration::from_secs(2), queue.dequeue())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(item.trigger_chain.depth(), depth);
+        }
+    }
+}
+
+#[tokio::test]
+async fn reciprocal_waf_dependencies_stop_and_recover_after_bundle_replacement() {
+    use serde_json::json;
+    let runtime = Arc::new(ControllerRuntime::default());
+    let processor = Arc::new(ResourceProcessor::new(
+        "EdgionConfigData",
+        10,
+        Arc::new(EdgionConfigDataHandler::default()),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(processor.clone());
+    let policy = |name: &str, target: &str| {
+        let mut owner = resource();
+        owner.metadata.name = Some(name.into());
+        owner.spec = serde_json::from_value(json!({"data":{"type":"WafPolicy","config":{
+            "profiles":{"base":{"bundleRefs":[{"name":target}]}},"defaultProfile":"base"
+        }}}))
+        .unwrap();
+        owner
+    };
+    let a = policy("a", "b");
+    let b = policy("b", "a");
+    processor.on_init_done();
+    let queue = processor.workqueue();
+    let next = || async {
+        tokio::time::timeout(Duration::from_secs(3), queue.dequeue())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let resolved = || {
+        processor
+            .get("default/a")
+            .unwrap()
+            .spec
+            .current_status
+            .unwrap()
+            .conditions
+            .into_iter()
+            .find(|c| c.type_ == condition_types::RESOLVED_REFS)
+            .unwrap()
+            .status
+    };
+    processor
+        .process_work_item("default/a", Some(a.clone()), None, TriggerChain::new())
+        .await;
+    processor
+        .process_work_item("default/b", Some(b.clone()), None, TriggerChain::new())
+        .await;
+    // The root B already counts toward the per-target limit.
+    for depth in 1..2 * queue.config().max_trigger_cycles {
+        let item = next().await;
+        assert_eq!(item.trigger_chain.depth(), depth);
+        let (key, source) = if depth % 2 == 1 {
+            ("default/a", &a)
+        } else {
+            ("default/b", &b)
+        };
+        assert_eq!(item.key, key);
+        processor
+            .process_work_item(key, Some(source.clone()), None, item.trigger_chain)
+            .await;
+    }
+    assert_eq!(queue.depths(), (0, 0, 0));
+    assert_eq!(resolved(), "False");
+
+    let mut bundle = b;
+    bundle.spec = serde_json::from_value(json!({"data":{"type":"WafRuleBundle","config":{
+        "version":"1","profile":"base","provenance":"fixture","roots":["main.conf"],
+        "rules":[{"name":"main.conf","content":"# fixture"}]
+    }}}))
+    .unwrap();
+    processor
+        .process_work_item("default/b", Some(bundle), None, TriggerChain::new())
+        .await;
+    let item = next().await;
+    assert_eq!(item.key, "default/a");
+    assert_eq!(item.trigger_chain.depth(), 1);
+    processor
+        .process_work_item(&item.key, Some(a), None, item.trigger_chain)
+        .await;
+    assert_eq!(resolved(), "True");
+    assert_eq!(queue.depths(), (0, 0, 0));
 }
 
 #[tokio::test]
@@ -160,12 +293,17 @@ async fn waf_policy_dependency_requeues_before_plugin_and_type_switch_clears_edg
     let _ = handler.parse(policy.clone(), &ctx).await;
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/rules"),
-        vec!["EdgionConfigData:default/policy"]
+        vec![ResourceRef::new(
+            ResourceKind::EdgionConfigData,
+            Some("default".into()),
+            "policy".into()
+        )]
     );
 
-    runtime
-        .edgion_config_data_refs
-        .add_ref("default/policy".into(), "EdgionPlugins:default/plugin".into());
+    runtime.edgion_config_data_refs.add_ref(
+        "default/policy".into(),
+        ResourceRef::new(ResourceKind::EdgionPlugins, Some("default".into()), "plugin".into()),
+    );
     let mut child = resource();
     child.metadata.name = Some("rules".into());
     handler.on_change(&child, &ctx).await;
@@ -229,7 +367,11 @@ async fn waf_policy_dependency_requeues_before_plugin_and_type_switch_clears_edg
     handler.update_status(&mut recovered, &ctx, &errors);
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/rules"),
-        vec!["EdgionConfigData:default/policy"]
+        vec![ResourceRef::new(
+            ResourceKind::EdgionConfigData,
+            Some("default".into()),
+            "policy".into()
+        )]
     );
     let accepted = recovered
         .status
@@ -315,7 +457,7 @@ async fn waf_bare_owner_keeps_raw_wake_key_and_cleans_retargeted_edges() {
     let _ = handler.parse(policy.clone(), &ctx).await;
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/rules"),
-        ["EdgionConfigData:policy"]
+        [ResourceRef::new(ResourceKind::EdgionConfigData, None, "policy".into())]
     );
     assert!(runtime.edgion_config_data_store.get(None, "policy").is_some());
     assert!(runtime
@@ -339,7 +481,7 @@ async fn waf_bare_owner_keeps_raw_wake_key_and_cleans_retargeted_edges() {
     assert!(runtime.edgion_config_data_refs.get_refs("default/rules").is_empty());
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/replacement"),
-        ["EdgionConfigData:policy"]
+        [ResourceRef::new(ResourceKind::EdgionConfigData, None, "policy".into())]
     );
     handler.on_delete(&policy, &ctx).await;
     assert!(runtime
@@ -364,7 +506,11 @@ fn waf_policy_invalid_optional_identity_is_partial_and_keeps_valid_missing_edge(
     register_policy_refs(&policy, &ctx);
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("default/rules"),
-        ["EdgionConfigData:default/policy"]
+        [ResourceRef::new(
+            ResourceKind::EdgionConfigData,
+            Some("default".into()),
+            "policy".into()
+        )]
     );
     assert!(runtime.edgion_config_data_refs.get_refs("/rules").is_empty());
     EdgionConfigDataHandler::default().update_status(&mut policy, &ctx, &[]);
@@ -435,7 +581,11 @@ async fn live_list_events_only_requeue_owners_with_a_separate_import_dependency(
     let _ = EdgionPluginsHandler.parse(owner, &ctx).await;
     assert_eq!(
         runtime.edgion_config_data_refs.get_refs("apps/networks"),
-        ["EdgionStreamPlugins:apps/mixed"]
+        [ResourceRef::new(
+            ResourceKind::EdgionStreamPlugins,
+            Some("apps".into()),
+            "mixed".into()
+        )]
     );
     let data_handler = EdgionConfigDataHandler::default();
     for delete in [false, true, false] {

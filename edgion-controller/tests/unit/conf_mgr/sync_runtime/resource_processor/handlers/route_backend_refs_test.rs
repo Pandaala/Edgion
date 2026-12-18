@@ -63,7 +63,10 @@ fn same_namespace_skips_authority_reads_and_receipts_preserve_duplicate_ports() 
     assert_eq!(receipts[0].source_kind, ResourceKind::HTTPRoute);
     assert_eq!(receipts[0].source_name, "owner");
     super::super::route_utils::register_route_backend_refs(&owner, &receipts, &runtime);
-    assert_eq!(runtime.service_ref_mgr.get_refs("default/service"), vec![owner.clone()]);
+    assert_eq!(
+        runtime.service_ref_mgr.forwarding_routes("default/service"),
+        vec![owner.clone()]
+    );
     assert!(runtime.cross_ns_ref_mgr.get_refs("default").is_empty());
 }
 
@@ -168,7 +171,7 @@ async fn all_five_invalid_owners_fail_closed_in_direct_status_and_recover_after_
                     }
                 }
                 assert!(runtime.cross_ns_ref_mgr.get_refs("target").is_empty());
-                assert!(runtime.service_ref_mgr.get_refs("target/service").is_empty());
+                assert!(runtime.service_ref_mgr.forwarding_routes("target/service").is_empty());
                 // Repair keeps the original backend slot and restarts ordinary publication.
                 parsed.metadata.name=Some("owner".into()); parsed.metadata.namespace=None;
                 parsed.spec.rules.as_mut().unwrap()[0].backend_refs.as_mut().unwrap()[0].namespace=None;
@@ -177,7 +180,7 @@ async fn all_five_invalid_owners_fail_closed_in_direct_status_and_recover_after_
                 assert!(repaired.spec.resolved_listeners.is_some(),"{} repaired attachment",$kind.as_str());
                 assert!(repaired.status.as_ref().unwrap().parents.iter().any(|parent|parent.conditions.iter().any(|condition|condition.type_=="Accepted" && condition.status=="True")));
                 assert_eq!($facade::from_route(&repaired).unwrap().effective().count(),1);
-                assert!(runtime.service_ref_mgr.get_refs("default/service").contains(&ResourceRef::new($kind,None,"owner".into())));
+                assert!(runtime.service_ref_mgr.forwarding_routes("default/service").contains(&ResourceRef::new($kind,None,"owner".into())));
             }
         }};
     }
@@ -237,7 +240,7 @@ async fn all_five_apply_replace_dependencies_and_clear_stale_denial_for_invalid_
             let ProcessResult::Continue(mut route)=handler.parse(route,&ctx).await else {panic!("first parse")};
             assert_eq!(runtime.cross_ns_ref_mgr.get_refs("old"),vec![owner.clone()]);
             assert_eq!(runtime.cross_ns_ref_mgr.get_refs("second"),vec![owner.clone()]);
-            assert_eq!(runtime.service_ref_mgr.get_refs("old/service"),vec![ResourceRef::new($kind,None,"owner".into())]);
+            assert_eq!(runtime.service_ref_mgr.forwarding_routes("old/service"),vec![ResourceRef::new($kind,None,"owner".into())]);
             for backend in route.spec.rules.as_mut().unwrap()[0].backend_refs.as_mut().unwrap() {
                 backend.port=Some(0);
                 backend.ref_denied=Some(RefDenied{target_namespace:"old".into(),target_name:"service".into(),reason:Some("stale".into())});
@@ -245,8 +248,8 @@ async fn all_five_apply_replace_dependencies_and_clear_stale_denial_for_invalid_
             let ProcessResult::Continue(route)=handler.parse(route,&ctx).await else {panic!("replacement parse")};
             assert!(runtime.cross_ns_ref_mgr.get_refs("old").is_empty());
             assert!(runtime.cross_ns_ref_mgr.get_refs("second").is_empty());
-            assert!(runtime.service_ref_mgr.get_refs("old/service").is_empty());
-            assert!(runtime.service_ref_mgr.get_refs("second/service").is_empty());
+            assert!(runtime.service_ref_mgr.forwarding_routes("old/service").is_empty());
+            assert!(runtime.service_ref_mgr.forwarding_routes("second/service").is_empty());
             assert!($facade::from_route(&route).unwrap().authored().all(|reference|reference.target_view().ref_denied().is_none()));
         }};
     }
@@ -367,8 +370,8 @@ async fn remaining_route_workers_preserve_raw_owner_through_service_lifecycle() 
                 let key=owner.resource_key();
                 let mut route:$route=serde_json::from_value(json!({"metadata":{"name":"route","namespace":namespace,"uid":"initial","generation":1},"spec":{"hostnames":["api.example.com"],"parentRefs":[{"name":"gateway","sectionName":$listener}],"rules":[{"backendRefs":[{"name":"old","port":80}]}]}})).unwrap();
                 raw.upsert(key.clone(),Arc::new(route.clone())); routes.on_event_key(key.clone()).await; step!(routes,raw,key);
-                assert_eq!(runtime.service_ref_mgr.get_refs("default/old"),vec![owner.clone()]);
-                assert_eq!(runtime.service_ref_mgr.get_dependencies(&owner.key()),vec!["default/old"]);
+                assert_eq!(runtime.service_ref_mgr.forwarding_routes("default/old"),vec![owner.clone()]);
+                assert_eq!(runtime.service_ref_mgr.owner_targets(&owner.key()),vec!["default/old"]);
                 for (generation,present) in [(2,true),(3,false),(4,true)] {
                     route.metadata.uid=Some(format!("replacement-{generation}")); route.metadata.generation=Some(generation);
                     raw.remove(&key); raw.upsert(key.clone(),Arc::new(route.clone()));
@@ -379,7 +382,7 @@ async fn remaining_route_workers_preserve_raw_owner_through_service_lifecycle() 
                     let conditions=&current.status.as_ref().unwrap().parents[0].conditions;
                     assert!(conditions.iter().any(|condition|condition.type_=="Accepted" && condition.status=="True"));
                     assert!(conditions.iter().any(|condition|condition.type_=="ResolvedRefs" && condition.status==if present {"True"} else {"False"}));
-                    assert_eq!(runtime.service_ref_mgr.get_refs("default/old"),vec![owner.clone()]);
+                    assert_eq!(runtime.service_ref_mgr.forwarding_routes("default/old"),vec![owner.clone()]);
                     assert_eq!(services.get("default/old").is_some(),present);
                 }
                 // Ordinary Service update preserves UID while changing its published port mapping.
@@ -401,8 +404,8 @@ async fn remaining_route_workers_preserve_raw_owner_through_service_lifecycle() 
                 assert_eq!(current.metadata.uid,route.metadata.uid);
                 assert_eq!(current.metadata.generation,route.metadata.generation);
                 assert_eq!(current.metadata.resource_version.as_deref(),Some("service-update"));
-                assert_eq!(runtime.service_ref_mgr.get_refs("default/old"),vec![owner.clone()]);
-                assert_eq!(runtime.service_ref_mgr.get_dependencies(&owner.key()),vec!["default/old"]);
+                assert_eq!(runtime.service_ref_mgr.forwarding_routes("default/old"),vec![owner.clone()]);
+                assert_eq!(runtime.service_ref_mgr.owner_targets(&owner.key()),vec!["default/old"]);
                 let route_queue_metrics = routes.workqueue().metrics();
                 let before_slices = route_queue_metrics.delayed_total.load(Ordering::Relaxed);
                 for present in [true,false] {
@@ -415,10 +418,10 @@ async fn remaining_route_workers_preserve_raw_owner_through_service_lifecycle() 
                     assert_eq!(routes.get(&key).unwrap().metadata.uid,route.metadata.uid);
                 }
                 for target in ["old","new","mirror-only"] {
-                    runtime.service_ref_mgr.add_ref(format!("default/{target}"),ResourceRef::new(ResourceKind::BackendTLSPolicy,Some("default".into()),format!("btp-{target}")));
-                    runtime.service_ref_mgr.add_ref(format!("default/{target}"),ResourceRef::new(ResourceKind::EdgionBackendTrafficPolicy,Some("default".into()),format!("ebtp-{target}")));
+                    runtime.service_ref_mgr.register_policy(format!("default/{target}"),ResourceRef::new(ResourceKind::BackendTLSPolicy,Some("default".into()),format!("btp-{target}")));
+                    runtime.service_ref_mgr.register_policy(format!("default/{target}"),ResourceRef::new(ResourceKind::EdgionBackendTrafficPolicy,Some("default".into()),format!("ebtp-{target}")));
                 }
-                runtime.service_ref_mgr.add_ref(super::super::super::service_ref::mirror_service_key("default","mirror-only"),owner.clone());
+                runtime.service_ref_mgr.register_mirror("default","mirror-only", &owner);
                 // A fresh source event may change weights without changing any policy ancestor.
                 let scheduled = || [btp.workqueue(), ebtp.workqueue()].map(|queue| queue.metrics().delayed_total.load(Ordering::Relaxed));
                 let before_weight = scheduled();
@@ -432,8 +435,8 @@ async fn remaining_route_workers_preserve_raw_owner_through_service_lifecycle() 
                 raw.upsert(key.clone(),Arc::new(route.clone())); routes.on_event_key(key.clone()).await;
                 assert_eq!(routes.workqueue().len(),1); step!(routes,raw,key);
                 assert_eq!(routes.get(&key).unwrap().metadata.uid.as_deref(),Some("coalesced"));
-                assert_eq!(runtime.service_ref_mgr.get_dependencies(&owner.key()),vec!["default/new"]);
-                assert!(!runtime.service_ref_mgr.get_refs("default/old").contains(&owner));
+                assert_eq!(runtime.service_ref_mgr.owner_targets(&owner.key()),vec!["default/new"]);
+                assert!(!runtime.service_ref_mgr.forwarding_routes("default/old").contains(&owner));
                 for (processor,prefix) in [(btp.workqueue(),"btp"),(ebtp.workqueue(),"ebtp")] {
                     let mut seen=std::collections::BTreeSet::new();
                     for _ in 0..2 { let item=tokio::time::timeout(std::time::Duration::from_secs(3),processor.dequeue()).await.unwrap().unwrap(); seen.insert(item.key.clone()); processor.done(&item.key); }
@@ -441,13 +444,13 @@ async fn remaining_route_workers_preserve_raw_owner_through_service_lifecycle() 
                     assert!(tokio::time::timeout(processor.config().default_requeue_delay+std::time::Duration::from_millis(20),processor.dequeue()).await.is_err());
                 }
                 raw.remove(&key); routes.on_event_key(key.clone()).await; step!(routes,raw,key);
-                assert!(routes.get(&key).is_none()); assert!(runtime.service_ref_mgr.get_dependencies(&owner.key()).is_empty());
-                assert!(!runtime.service_ref_mgr.get_refs("default/new").contains(&owner));
+                assert!(routes.get(&key).is_none()); assert!(runtime.service_ref_mgr.owner_targets(&owner.key()).is_empty());
+                assert!(!runtime.service_ref_mgr.forwarding_routes("default/new").contains(&owner));
                 for queue in [btp.workqueue(),ebtp.workqueue()] { let item=tokio::time::timeout(std::time::Duration::from_secs(3),queue.dequeue()).await.unwrap().unwrap(); assert!(item.key.ends_with("-new")); queue.done(&item.key); }
                 route.metadata.uid=Some("after-delete".into()); route.metadata.generation=Some(6);
                 raw.upsert(key.clone(),Arc::new(route)); routes.on_event_key(key.clone()).await; step!(routes,raw,key);
                 assert_eq!(routes.get(&key).unwrap().metadata.uid.as_deref(),Some("after-delete"));
-                assert_eq!(runtime.service_ref_mgr.get_dependencies(&owner.key()),vec!["default/new"]);
+                assert_eq!(runtime.service_ref_mgr.owner_targets(&owner.key()),vec!["default/new"]);
             }
         }};
     }

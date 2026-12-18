@@ -220,7 +220,7 @@ fn duplicate_direct_targets_are_rejected() {
 async fn unsupported_well_known_ca_gets_invalid_status_and_no_runtime_target() {
     let (ctx, runtime) = make_ctx();
     let handler = BackendTlsPolicyHandler::default();
-    runtime.service_ref_mgr.add_ref(
+    runtime.service_ref_mgr.seed_forwarding(
         "ns/svc".to_string(),
         ResourceRef::new(ResourceKind::HTTPRoute, Some("ns".to_string()), "route".to_string()),
     );
@@ -490,7 +490,7 @@ mod traffic_policy_recovery {
         // A stable forwarding Route reaches both Services through the same Gateway.
         let route = ResourceRef::new(ResourceKind::HTTPRoute, Some("ns".into()), "route".into());
         for service in ["ns/a", "ns/b", "ns/other"] {
-            runtime.service_ref_mgr.add_ref(service.into(), route.clone());
+            runtime.service_ref_mgr.seed_forwarding(service.into(), route.clone());
         }
         runtime.gateway_route_index.update_route(
             ResourceKind::HTTPRoute,
@@ -675,7 +675,7 @@ mod traffic_policy_recovery {
 async fn bare_policy_keeps_raw_winner_identity_and_semantic_target_dependencies() {
     let (ctx, runtime) = make_ctx();
     let handler = BackendTlsPolicyHandler::default();
-    runtime.service_ref_mgr.add_ref(
+    runtime.service_ref_mgr.seed_forwarding(
         "default/svc".into(),
         ResourceRef::new(ResourceKind::HTTPRoute, Some("default".into()), "route".into()),
     );
@@ -710,17 +710,17 @@ async fn bare_policy_keeps_raw_winner_identity_and_semantic_target_dependencies(
         .ancestors
         .iter()
         .any(|a| a.conditions.iter().any(|c| c.type_ == "Accepted" && c.status == "True")));
-    assert_eq!(runtime.service_ref_mgr.get_dependencies(&owner.key()), ["default/svc"]);
+    assert_eq!(runtime.service_ref_mgr.owner_targets(&owner.key()), ["default/svc"]);
     parsed.spec.target_refs[0].name = "next".into();
     let ProcessResult::Continue(mut replaced) = handler.parse(parsed, &ctx).await else {
         panic!()
     };
-    assert_eq!(runtime.service_ref_mgr.get_dependencies(&owner.key()), ["default/next"]);
+    assert_eq!(runtime.service_ref_mgr.owner_targets(&owner.key()), ["default/next"]);
     replaced.metadata.namespace = Some("".into());
     assert!(handler.evaluate_target(&replaced, &ctx).target.is_none());
     replaced.metadata.namespace = None;
     handler.on_delete(&replaced, &ctx).await;
-    assert!(runtime.service_ref_mgr.get_dependencies(&owner.key()).is_empty());
+    assert!(runtime.service_ref_mgr.owner_targets(&owner.key()).is_empty());
     assert!(runtime
         .backend_tls_policy
         .target_mgr()
@@ -764,7 +764,7 @@ fn backend_tls_actual_ca_kind_pairing_status_and_repair_are_readonly() {
     use k8s_openapi::ByteString;
     use std::collections::{BTreeMap, HashMap, HashSet};
     let (ctx, runtime) = make_ctx();
-    runtime.service_ref_mgr.add_ref(
+    runtime.service_ref_mgr.seed_forwarding(
         "apps/backend".into(),
         ResourceRef::new(ResourceKind::HTTPRoute, Some("apps".into()), "route".into()),
     );

@@ -23,7 +23,8 @@
 //! Concrete managers are type aliases:
 //! - `SecretRefManager = BidirectionalRefManager<ResourceRef>`
 //! - `CrossNamespaceRefManager = BidirectionalRefManager<ResourceRef>`
-//! - `ServiceRefManager = BidirectionalRefManager<ResourceRef>`
+//!
+//! ServiceRefManager wraps this index to distinguish mirrors from forwarding targets.
 
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};

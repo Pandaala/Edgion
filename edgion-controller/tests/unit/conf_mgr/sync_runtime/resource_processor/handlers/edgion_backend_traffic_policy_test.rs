@@ -19,7 +19,7 @@ fn make_handler() -> EdgionBackendTrafficPolicyHandler {
 /// Wire "route (ns/route) -> gateway (ns/gw)" and "svc -> route" so the
 /// ancestor resolver finds one ancestor Gateway for the Service.
 fn wire_service_to_gateway(rt: &ControllerRuntime, ns: &str, svc: &str, route: &str, gw: &str) {
-    rt.service_ref_mgr.add_ref(
+    rt.service_ref_mgr.seed_forwarding(
         format!("{ns}/{svc}"),
         ResourceRef::new(
             edgion_resources::ResourceKind::HTTPRoute,
@@ -313,7 +313,7 @@ async fn health_check_zero_port_withdraws_attachment_and_recovers_on_update() {
                 .len(),
             usize::from(valid)
         );
-        assert_eq!(rt.service_ref_mgr.get_dependencies(&owner.key()).len(), 1);
+        assert_eq!(rt.service_ref_mgr.owner_targets(&owner.key()).len(), 1);
         handler.update_status(&mut policy, &ctx, &errors);
         let accepted = ancestor_condition(&policy, "gw", condition_types::ACCEPTED);
         assert_eq!(accepted.status, if valid { "True" } else { "False" });
@@ -464,7 +464,7 @@ async fn mixed_policy_registers_dependencies_but_publishes_no_subset() {
         .target_mgr()
         .get_dependencies(&owner.key())
         .is_empty());
-    assert_eq!(rt.service_ref_mgr.get_dependencies(&owner.key()).len(), 1);
+    assert_eq!(rt.service_ref_mgr.owner_targets(&owner.key()).len(), 1);
     assert_eq!(rt.backend_ref_mgr.get_dependencies(&owner.key()).len(), 1);
 }
 
@@ -1315,10 +1315,7 @@ async fn invalid_identity_withdraws_whole_policy_but_keeps_valid_recovery_target
         .target_mgr()
         .get_dependencies(&owner.key())
         .is_empty());
-    assert_eq!(
-        runtime.service_ref_mgr.get_dependencies(&owner.key()),
-        ["default/valid"]
-    );
+    assert_eq!(runtime.service_ref_mgr.owner_targets(&owner.key()), ["default/valid"]);
     handler.update_status(&mut parsed, &ctx, &[]);
     let accepted = ancestor_condition(&parsed, "gateway", "Accepted");
     assert_eq!((&*accepted.status, &*accepted.reason), ("False", "Invalid"));
@@ -1353,9 +1350,9 @@ async fn invalid_identity_withdraws_whole_policy_but_keeps_valid_recovery_target
     let ProcessResult::Continue(replaced) = handler.parse(repaired, &ctx).await else {
         panic!()
     };
-    assert_eq!(runtime.service_ref_mgr.get_dependencies(&owner.key()), ["default/next"]);
+    assert_eq!(runtime.service_ref_mgr.owner_targets(&owner.key()), ["default/next"]);
     handler.on_delete(&replaced, &ctx).await;
-    assert!(runtime.service_ref_mgr.get_dependencies(&owner.key()).is_empty());
+    assert!(runtime.service_ref_mgr.owner_targets(&owner.key()).is_empty());
 }
 
 #[test]

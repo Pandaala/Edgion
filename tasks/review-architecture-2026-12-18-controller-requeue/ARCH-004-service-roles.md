@@ -1,0 +1,11 @@
+# ARCH-004 Encapsulate Service roles
+
+P3 optional architecture debt, ctrl-proc-05 at f7025a31e. No observed mismatch in current mirror delivery.
+
+service_ref.rs:14–46 already centralizes the mirror prefix and event union. The remaining problem is that the alias exposes arbitrary String operations at sites with different intents. handlers/request_mirror.rs:91 records a mirror before authority reads. handlers/route_utils.rs:817–854 replaces Route forwarding edges while keeping unchanged targets visible and retiring previous mirror edges. HTTP then registers current mirrors. EdgionPlugins clears its own mirrors. backend_tls_policy.rs:266 and edgion_backend_traffic_policy.rs:541 use ordinary Service keys for policy subscriptions, including unresolved targets. handlers/mod.rs:127–155,188–232 and policy_ancestor_admission.rs:77,129 read those keys in different directions.
+
+A future reader that unions both roles during ancestor discovery would incorrectly treat a mirror-only Route as forwarding. A notifier reading only the ordinary key would miss mirror-only consumers. Current service_ref_test.rs checks mixed-role notification. The accepted section-aware conflict index cannot replace ordinary policy subscriptions.
+
+If the boundary is changed, use a small Service-specific wrapper around the existing bidirectional manager. Offer named registration for forwarding, mirror and policy targets, lookup for forwarding Routes and subscribed policies, deduplicated event owners, owner cleanup and reset. Keep the current private encoding initially. Do not expose raw manager access or duplicate data. Preserve stats and ordinary target identity. Keep EdgionBackend separate. Split the paired manager loop in RoutePolicyInputs only if it can still share the target-set difference logic without dynamic dispatch.
+
+Preserve Service address notifications independently. Verify mixed-role deduplication, mirror-only exclusion from policy ancestry, denied and missing recovery, stable forwarding visibility, policy withdrawal, role switching, bare offline identity, coalesced recreation, reset and no new log fields. A broader typed graph or new source-key generic would affect unrelated managers. Leave the existing helpers in place if the wrapper only adds call layers.

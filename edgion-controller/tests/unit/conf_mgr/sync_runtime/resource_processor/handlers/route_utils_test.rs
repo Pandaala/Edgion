@@ -954,7 +954,6 @@ fn registration_only_extension_pass_does_not_inspect_ineligible_rule_material() 
 #[tokio::test]
 async fn raw_http_owner_mirror_does_not_contribute_policy_ancestry() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::HttpRouteHandler;
-    use crate::conf_mgr::sync_runtime::resource_processor::service_ref::mirror_service_key;
     use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ProcessorHandler, ResourceRef};
     use edgion_resources::resources::edgion_backend_traffic_policy::{PolicyTargetKey, PolicyTargetKind};
     use edgion_resources::ResourceKind;
@@ -970,9 +969,7 @@ async fn raw_http_owner_mirror_does_not_contribute_policy_ancestry() {
     })).unwrap();
     HttpRouteHandler::default().parse(route, &ctx).await;
     assert_eq!(
-        runtime
-            .service_ref_mgr
-            .get_refs(&mirror_service_key("children", "copy")),
+        runtime.service_ref_mgr.mirror_owners("children", "copy"),
         vec![ResourceRef::new(ResourceKind::HTTPRoute, None, "root".into())],
     );
     let target = PolicyTargetKey {

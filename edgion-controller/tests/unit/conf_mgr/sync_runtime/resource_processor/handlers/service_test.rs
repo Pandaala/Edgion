@@ -1,6 +1,5 @@
 use super::*;
 use crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionPluginsHandler;
-use crate::conf_mgr::sync_runtime::resource_processor::service_ref::mirror_service_key;
 use crate::conf_mgr::sync_runtime::resource_processor::{ResourceProcessor, ResourceRef};
 use crate::conf_mgr::sync_runtime::workqueue::TriggerChain;
 use crate::conf_mgr::ControllerRuntime;
@@ -90,9 +89,7 @@ async fn mirror_dependents_requeue_only_after_service_visibility_changes() {
         Some("default".to_string()),
         "mirrors".to_string(),
     );
-    runtime
-        .service_ref_mgr
-        .add_ref(mirror_service_key("default", "shadow"), owner);
+    runtime.service_ref_mgr.register_mirror("default", "shadow", &owner);
     let service = Service {
         metadata: ObjectMeta {
             namespace: Some("default".to_string()),

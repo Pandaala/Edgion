@@ -86,6 +86,25 @@ routes referencing published Gateways with selectors, including denied routes.
 This gives each Route publication consistent labels while updates propagate.
 Gateway snapshots for distinct parents can still differ.
 
+### Namespace label changes without listener edits
+
+For ARCH-002 (ctrl-proc-05), Kubernetes `requeue_selector_gateways` must wake
+indexed HTTPRoute, GRPCRoute, TCPRoute, UDPRoute, TLSRoute and EdgionTls
+consumers of published selector Gateways, including currently denied owners.
+The earlier filter missed all three L4 Route kinds. Gateway publication
+compares the listener configuration, which excludes observed Namespace labels.
+Reprocessing just the Gateway could therefore leave both stale acceptances
+and stale denials. EdgionAcme uses separate HTTP-01 attachment rules.
+
+Keep the watcher filter aligned with new consumers of `namespace_allowed_by_policy`.
+The regression `namespace_labels_refresh_l4_routes_without_listener_changes`
+failed on the missing direct TCPRoute notification before the correction.
+It then passed through grant, withdrawal and recovery for all three protocols,
+checking published status, listener projections, attachment counts and queue
+drain after Gateway feedback. The source lifecycle test also checks that
+Namespace relist and deletion do not wake EdgionAcme. These tests run in
+process and do not exercise live traffic.
+
 ## Alternatives and limits
 
 Keeping separate protocol matrices in `gateway.rs` and `route_utils.rs` was

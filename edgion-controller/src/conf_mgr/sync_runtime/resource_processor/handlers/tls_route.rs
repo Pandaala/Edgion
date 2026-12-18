@@ -4,7 +4,7 @@
 
 use super::super::ref_grant::validate_tls_route_if_enabled;
 use super::route_backend_refs;
-use super::{remove_from_attached_route_tracker, remove_from_gateway_route_index, update_gateway_route_index};
+use super::RouteAttachment;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     set_parent_conditions_full, AcceptedError, HandlerContext, ProcessResult, ProcessorHandler, ResourceRef,
 };
@@ -79,16 +79,7 @@ impl TlsRouteHandler {
         // concurrent Gateway publication cannot miss this route. on_change
         // removes old edges and requeues dropped parents after tracker updates.
         if source_valid {
-            ctx.runtime().gateway_route_index.register_route_dependencies(
-                ResourceKind::TLSRoute,
-                &format!(
-                    "{}/{}",
-                    route.metadata.namespace.as_deref().unwrap_or("default"),
-                    route.metadata.name.as_deref().unwrap_or("")
-                ),
-                route.spec.parent_refs.as_deref().unwrap_or_default(),
-                route.metadata.namespace.as_deref().unwrap_or("default"),
-            );
+            RouteAttachment::of(&route).subscribe(route.spec.parent_refs.as_deref().unwrap_or_default(), ctx);
         }
         Self::record_cross_ns_refs(&route, ctx);
         Self::register_service_refs(&route, ctx);
@@ -152,31 +143,18 @@ impl TlsRouteHandler {
     }
 
     async fn on_change_route(&self, route: &TLSRoute, ctx: &HandlerContext) {
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-        let route_name = route.metadata.name.as_deref().unwrap_or("");
-
-        let dropped_gateways = update_gateway_route_index(
-            ResourceKind::TLSRoute,
-            route_ns,
-            route_name,
-            route.spec.parent_refs.as_ref(),
-            ctx.runtime(),
-        );
-        ctx.requeue_changed_gateways(dropped_gateways).await;
+        RouteAttachment::of(route)
+            .finish(route.spec.parent_refs.as_deref(), ctx)
+            .await;
     }
 
     async fn on_delete_route(&self, route: &TLSRoute, ctx: &HandlerContext) {
         let resource_ref = Self::create_resource_ref(route);
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
 
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-        let route_name = route.metadata.name.as_deref().unwrap_or("");
         super::route_utils::clear_service_backend_refs(&resource_ref, ctx.runtime());
 
-        remove_from_gateway_route_index(ResourceKind::TLSRoute, route_ns, route_name, ctx.runtime());
-
-        let removed = remove_from_attached_route_tracker(ResourceKind::TLSRoute, route_ns, route_name, ctx.runtime());
-        ctx.requeue_changed_gateways(removed).await;
+        RouteAttachment::of(route).remove(ctx).await;
     }
 
     fn update_route_status(&self, route: &mut TLSRoute, ctx: &HandlerContext, validation_errors: &[String]) {

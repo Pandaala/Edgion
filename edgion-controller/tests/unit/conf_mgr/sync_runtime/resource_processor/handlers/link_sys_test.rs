@@ -1228,7 +1228,7 @@ async fn webhook_service_target_registers_no_service_ref() {
     let prepared = PreparedLinkSysReferences::from_link_sys(&resource);
     let mut binding = prepared.bind_mut(&mut resource).unwrap();
     let _ = resolve_for_spec(&ctx, &owner, &mut binding).await;
-    let refs = ctx.runtime().service_ref_mgr.get_refs("ns/websvc");
+    let refs = ctx.runtime().service_ref_mgr.event_refs("ns/websvc");
     assert!(
         refs.is_empty(),
         "webhook target must not register a service_ref after decouple"

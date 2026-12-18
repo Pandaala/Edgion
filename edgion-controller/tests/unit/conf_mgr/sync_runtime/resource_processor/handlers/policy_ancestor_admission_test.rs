@@ -21,7 +21,7 @@ async fn policy_ancestor_fanout_is_change_gated_and_includes_dropped_targets() {
     ));
     runtime.processor_registry.register(routes.clone());
     for (target, route) in [("old", "old-route"), ("new", "new-route")] {
-        runtime.service_ref_mgr.add_ref(
+        runtime.service_ref_mgr.seed_forwarding(
             format!("apps/{target}"),
             ResourceRef::new(
                 edgion_resources::ResourceKind::HTTPRoute,
@@ -255,7 +255,7 @@ async fn policy_ancestor_inventory_retains_indexed_absence_and_moved_uid_generat
     let raw = Arc::new(LocalRawStore::new());
     processor.set_raw_store(raw.clone());
     runtime.processor_registry.register(processor.clone());
-    runtime.service_ref_mgr.add_ref(
+    runtime.service_ref_mgr.register_policy(
         "apps/old".into(),
         ResourceRef::new(
             edgion_resources::ResourceKind::BackendTLSPolicy,

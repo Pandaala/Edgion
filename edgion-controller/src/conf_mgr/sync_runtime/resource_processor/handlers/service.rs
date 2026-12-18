@@ -36,10 +36,7 @@ impl ServiceHandler {
             }
         }
 
-        let refs = crate::conf_mgr::sync_runtime::resource_processor::service_ref::service_event_refs(
-            &ctx.runtime().service_ref_mgr,
-            &service_key,
-        );
+        let refs = ctx.runtime().service_ref_mgr.event_refs(&service_key);
         if refs.is_empty() {
             return;
         }

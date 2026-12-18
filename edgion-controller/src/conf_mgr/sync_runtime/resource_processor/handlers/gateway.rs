@@ -341,7 +341,7 @@ fn resolve_inbound_proxy_protocol_with_lookup(
     let target_key = format!("{target_namespace}/{target_name}");
     ctx.runtime()
         .edgion_config_data_refs
-        .add_ref(target_key, format!("Gateway:{}", resource_ref.resource_key()));
+        .add_ref(target_key, resource_ref.clone());
     if target_namespace != gateway_namespace {
         ctx.runtime()
             .cross_ns_ref_mgr
@@ -648,10 +648,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         // Clear the previous EdgionConfigData dependency before rebuilding the
         // annotation's complete reference set. Missing targets are registered
         // below as well, so their later arrival requeues this Gateway.
-        let gateway_config_data_ref_key = format!("Gateway:{}", resource_ref.resource_key());
-        ctx.runtime()
-            .edgion_config_data_refs
-            .clear_refs_from(&gateway_config_data_ref_key);
+        ctx.runtime().edgion_config_data_refs.clear_refs_from(&resource_ref);
 
         // Track a cross-namespace `edgion.io/dns-resolver-ref` (Gateway → httpdns
         // LinkSys) so a ReferenceGrant add/remove requeues this Gateway. The grant
@@ -773,9 +770,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         ctx.runtime().frontend_ca_ref_manager.clear_value_refs(&resource_ref);
         ctx.runtime().stream_plugin_ref_mgr.clear_value_refs(&resource_ref);
         ctx.runtime().plugin_ref_mgr.clear_value_refs(&resource_ref);
-        ctx.runtime()
-            .edgion_config_data_refs
-            .clear_refs_from(&format!("Gateway:{}", resource_ref.resource_key()));
+        ctx.runtime().edgion_config_data_refs.clear_refs_from(&resource_ref);
 
         // Clear cross-namespace reference tracking
         let cross_ns_ref = ResourceRef::new(

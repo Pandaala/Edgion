@@ -144,12 +144,21 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
         runtime.clone(),
     ));
     runtime.processor_registry.register(tls.clone());
+    let acme = Arc::new(ResourceProcessor::new(
+        "EdgionAcme",
+        10,
+        Arc::new(EdgionAcmeHandler::new()),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(acme.clone());
+    acme.on_init_done();
     tls.on_init_done();
     let parents = [serde_json::from_value(serde_json::json!({"name":"gateway", "namespace":"a"})).unwrap()];
     for kind in [
         edgion_resources::ResourceKind::HTTPRoute,
         edgion_resources::ResourceKind::GRPCRoute,
         edgion_resources::ResourceKind::EdgionTls,
+        edgion_resources::ResourceKind::EdgionAcme,
     ] {
         runtime.gateway_route_index.update_route(kind, "b/route", &parents, "b");
     }
@@ -260,6 +269,160 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
     assert!(runtime.namespace_store.get("b").is_none());
     shutdown.shutdown();
     task.await.unwrap().unwrap();
+    assert_eq!(
+        acme.workqueue().depths(),
+        (0, 0, 0),
+        "HTTP-01 does not use allowedRoutes"
+    );
+}
+
+#[tokio::test]
+async fn namespace_labels_refresh_l4_routes_without_listener_changes() {
+    check_namespace_refresh(TcpRouteHandler::default(), "TCP", |route: TCPRoute, allowed| {
+        assert_eq!(route.spec.resolved_listener_attachments.is_some(), allowed);
+        (
+            route.spec.resolved_listeners.unwrap_or_default(),
+            route.spec.current_status.unwrap().parents,
+        )
+    })
+    .await;
+    check_namespace_refresh(UdpRouteHandler::default(), "UDP", |route: UDPRoute, allowed| {
+        assert_eq!(route.spec.resolved_listener_attachments.is_some(), allowed);
+        (
+            route.spec.resolved_listeners.unwrap_or_default(),
+            route.spec.current_status.unwrap().parents,
+        )
+    })
+    .await;
+    check_namespace_refresh(TlsRouteHandler::default(), "TLS", |route: TLSRoute, _| {
+        let keys = route
+            .spec
+            .resolved_listeners
+            .unwrap_or_default()
+            .into_iter()
+            .map(|listener| {
+                assert_eq!(listener.hostnames, ["app.example.com"]);
+                listener.listener_key
+            })
+            .collect();
+        (keys, route.spec.current_status.unwrap().parents)
+    })
+    .await;
+}
+
+async fn check_namespace_refresh<R>(
+    handler: impl ProcessorHandler<R> + 'static,
+    protocol: &str,
+    fields: impl Fn(
+        R,
+        bool,
+    ) -> (
+        Vec<edgion_resources::ListenerKey>,
+        Vec<edgion_resources::resources::http_route::RouteParentStatus>,
+    ),
+) where
+    R: ResourceMeta + kube::Resource + Clone + Debug + serde::Serialize,
+{
+    use serde_json::json;
+    let runtime = Arc::new(ControllerRuntime::new());
+    let gateways = Arc::new(ResourceProcessor::new(
+        "Gateway",
+        10,
+        Arc::new(GatewayHandler::new(None, None)),
+        runtime.clone(),
+    ));
+    let routes = Arc::new(ResourceProcessor::new(
+        R::kind_name(),
+        10,
+        Arc::new(handler),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(gateways.clone());
+    runtime.processor_registry.register(routes.clone());
+    let mut listener = json!({
+        "name": "listener", "port": 8080, "protocol": protocol,
+        "allowedRoutes": {"namespaces": {"from": "Selector", "selector": {"matchLabels": {"team": "blue"}}}}
+    });
+    let mut spec = json!({
+        "parentRefs": [{"namespace": "a", "name": "gateway"}],
+        "rules": [{"backendRefs": [{"name": "backend", "port": 8080}]}]
+    });
+    if protocol == "TLS" {
+        listener["tls"] = json!({"mode":"Passthrough"});
+        spec["hostnames"] = json!(["app.example.com"]);
+    }
+    let gateway: Gateway = serde_json::from_value(json!({
+        "metadata": {"namespace": "a", "name": "gateway"},
+        "spec": {"gatewayClassName": "test", "listeners": [listener]}
+    }))
+    .unwrap();
+    let route: R = serde_json::from_value(json!({"metadata":{"namespace":"b","name":"route"},"spec":spec})).unwrap();
+    let raw = Arc::new(LocalRawStore::new());
+    raw.upsert("a/gateway".into(), Arc::new(gateway.clone()));
+    gateways.set_raw_store(raw);
+    runtime.namespace_store.upsert(ns("b"));
+    gateways.on_init_apply(gateway.clone(), None).await;
+    routes.on_init_apply(route.clone(), None).await;
+    gateways.on_init_done();
+    routes.on_init_done();
+
+    let check = |allowed: bool| {
+        let (keys, parents) = fields(routes.get("b/route").unwrap(), allowed);
+        assert_eq!(keys.len(), usize::from(allowed));
+        if allowed {
+            assert_eq!(keys[0].0, format!("0.0.0.0:8080/{protocol}"));
+        }
+        assert_eq!(parents.len(), 1);
+        let accepted = parents[0].conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
+        assert_eq!(accepted.status, if allowed { "True" } else { "False" });
+        assert_eq!(
+            runtime
+                .attached_route_tracker
+                .count_for_listener("a/gateway", "listener"),
+            i32::from(allowed)
+        );
+    };
+    check(false);
+    for allowed in [true, false, true] {
+        let mut namespace = ns("b");
+        if allowed {
+            namespace.metadata.labels = Some([("team".into(), "blue".into())].into());
+        }
+        assert!(runtime.namespace_store.upsert(namespace));
+        requeue_selector_gateways(runtime.clone()).await;
+        let gq = gateways.workqueue();
+        let rq = routes.workqueue();
+        // Consume the direct Gateway wake first. The listener has not changed.
+        assert_eq!(gq.depths(), (1, 1, 0));
+        let gw = gq.dequeue().await.unwrap();
+        gateways
+            .process_work_item(&gw.key, Some(gateway.clone()), None, gw.trigger_chain)
+            .await;
+        gq.done(&gw.key);
+        assert_eq!(
+            rq.depths(),
+            (1, 1, 0),
+            "missing direct Namespace refresh for {protocol}"
+        );
+        let item = rq.dequeue().await.unwrap();
+        assert_eq!(item.key, "b/route");
+        routes
+            .process_work_item(&item.key, Some(route.clone()), None, item.trigger_chain)
+            .await;
+        rq.done(&item.key);
+        check(allowed);
+        // Count feedback reaches the Gateway once, without cycling back to the Route.
+        let gw = tokio::time::timeout(Duration::from_secs(2), gq.dequeue())
+            .await
+            .unwrap()
+            .unwrap();
+        gateways
+            .process_work_item(&gw.key, Some(gateway.clone()), None, gw.trigger_chain)
+            .await;
+        gq.done(&gw.key);
+        assert_eq!(gq.depths(), (0, 0, 0));
+        assert_eq!(rq.depths(), (0, 0, 0));
+    }
 }
 
 #[tokio::test]

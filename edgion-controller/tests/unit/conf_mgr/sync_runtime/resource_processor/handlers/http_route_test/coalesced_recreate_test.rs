@@ -83,7 +83,6 @@ async fn coalesced_recreate_requeues_dropped_parent_gateway() {
 
 #[tokio::test]
 async fn coalesced_service_ai_retarget_requeues_dropped_policies_and_restores_mirror_role() {
-    use crate::conf_mgr::sync_runtime::resource_processor::service_ref::mirror_service_key;
     use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, RawStore, ResourceRef};
     use crate::conf_mgr::sync_runtime::workqueue::Workqueue;
     use edgion_resources::{BackendTLSPolicy, EdgionBackendTrafficPolicy, ResourceKind};
@@ -140,7 +139,7 @@ async fn coalesced_service_ai_retarget_requeues_dropped_policies_and_restores_mi
     ] {
         runtime
             .service_ref_mgr
-            .add_ref(format!("default/{target}"), policy(traffic, name));
+            .register_policy(format!("default/{target}"), policy(traffic, name));
     }
     for name in ["ai", "shared"] {
         runtime.backend_ref_mgr.add_ref(ai_key.into(), policy(traffic, name));
@@ -244,7 +243,10 @@ async fn coalesced_service_ai_retarget_requeues_dropped_policies_and_restores_mi
         assert_notifications(&traffic_queue, before, &affected).await;
         assert_notifications(&tls_queue, tls_before, if tls_affected { &["tls"] } else { &[] }).await;
         assert_eq!(
-            runtime.service_ref_mgr.get_refs("default/models").contains(&owner),
+            runtime
+                .service_ref_mgr
+                .forwarding_routes("default/models")
+                .contains(&owner),
             target == "Service"
         );
         assert_eq!(
@@ -255,7 +257,7 @@ async fn coalesced_service_ai_retarget_requeues_dropped_policies_and_restores_mi
             assert_eq!(
                 runtime
                     .service_ref_mgr
-                    .get_refs(&mirror_service_key("default", candidate))
+                    .mirror_owners("default", candidate)
                     .contains(&owner),
                 candidate == mirror
             );
@@ -266,7 +268,6 @@ async fn coalesced_service_ai_retarget_requeues_dropped_policies_and_restores_mi
 #[tokio::test]
 async fn mirror_service_worker_uses_raw_none_key_and_latest_recreated_owner() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::ServiceHandler;
-    use crate::conf_mgr::sync_runtime::resource_processor::service_ref::mirror_service_key;
     use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, RawStore, ResourceRef};
     use edgion_resources::ResourceKind;
     use k8s_openapi::api::core::v1::Service;
@@ -308,9 +309,7 @@ async fn mirror_service_worker_uses_raw_none_key_and_latest_recreated_owner() {
     route_worker(&routes, &raw).await;
     let root = ResourceRef::new(ResourceKind::HTTPRoute, None, "mirror-root".into());
     assert_eq!(
-        runtime
-            .service_ref_mgr
-            .get_refs(&mirror_service_key("default", "shadow")),
+        runtime.service_ref_mgr.mirror_owners("default", "shadow"),
         vec![root.clone()]
     );
     for (index, present) in [true, false, true].into_iter().enumerate() {
@@ -337,9 +336,7 @@ async fn mirror_service_worker_uses_raw_none_key_and_latest_recreated_owner() {
         assert_eq!(published.metadata.uid, route.metadata.uid);
         assert_eq!(published.metadata.generation, route.metadata.generation);
         assert_eq!(
-            runtime
-                .service_ref_mgr
-                .get_refs(&mirror_service_key("default", "shadow")),
+            runtime.service_ref_mgr.mirror_owners("default", "shadow"),
             vec![root.clone()]
         );
     }
@@ -385,10 +382,7 @@ async fn mirror_service_worker_uses_raw_none_key_and_latest_recreated_owner() {
     raw.upsert("mirror-root".into(), Arc::new(route));
     routes.on_event_key("mirror-root".into()).await;
     route_worker(&routes, &raw).await;
-    assert!(runtime
-        .service_ref_mgr
-        .get_refs(&mirror_service_key("default", "shadow"))
-        .is_empty());
+    assert!(runtime.service_ref_mgr.mirror_owners("default", "shadow").is_empty());
     raw.remove("mirror-root");
     routes.on_event_key("mirror-root".into()).await;
     route_worker(&routes, &raw).await;

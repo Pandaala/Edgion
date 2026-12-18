@@ -596,18 +596,14 @@ async fn requeue_selector_gateways(runtime: Arc<ControllerRuntime>) {
         });
         if uses_selector {
             // Namespace labels are not part of the Gateway listener config diff.
-            // Recompute both newly eligible and previously granted routes directly.
+            // Recompute denied and attached consumers alike. EdgionAcme uses
+            // HTTP-01 listener eligibility independently of allowedRoutes.
             routes.extend(
                 runtime
                     .gateway_route_index
                     .get_routes_for_gateway(&key)
                     .into_iter()
-                    .filter(|(kind, _)| {
-                        matches!(
-                            kind,
-                            ResourceKind::HTTPRoute | ResourceKind::GRPCRoute | ResourceKind::EdgionTls
-                        )
-                    }),
+                    .filter(|(kind, _)| kind.is_gateway_api_route() || *kind == ResourceKind::EdgionTls),
             );
             runtime.processor_registry.requeue("Gateway", key).await;
         }

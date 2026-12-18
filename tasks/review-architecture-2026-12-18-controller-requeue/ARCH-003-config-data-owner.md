@@ -1,0 +1,11 @@
+# ARCH-003 Use a typed ConfigData dependent
+
+P2 architecture debt under ctrl-proc-05 at f7025a31e. Controller only.
+
+EdgionConfigDataRefManager stores a set of strings per target. Gateway, EdgionPlugins, EdgionStreamPlugins and EdgionConfigData construct owner strings independently (handlers/gateway.rs:344,651,778, edgion_plugins.rs:73–74,163,347,364, edgion_stream_plugins.rs:31,185,216 and edgion_config_data.rs:51,248,393). edgion_config_data.rs:313–323 splits on a colon and skips an owner with no delimiter. Adding a new consumer requires matching this undocumented-at-the-type-level convention at registration, replacement and deletion. No malformed owner was observed.
+
+Use the existing ResourceRef as the set member and cleanup argument. Dispatch with kind_str() and resource_key(), never key() which embeds the kind. Preserve the exact existing owner namespace option, including a bare offline owner. Do not use target defaulting for owner identity. Keep target keys, one bucket map, read-lock release before dispatch, full owner cleanup, reset and notification phases. Include Wasm artifact binding and handlers/plugins/request_access_policy_data.rs:178–185 where the existing ResourceRef can replace the parallel owner_key parameter. Preserve the self-target exclusion in edgion_config_data.rs:245. Migrate all producers and tests in one change, without dual storage or old string adapters. Verify the concrete string encoding and enabled kinds of every producer before changing the type.
+
+Do not infer permission from membership. Preserve policy, configuration visibility, cross-namespace and WAF checks at the existing field adapters. An ordinary target deletion retains incoming subscriptions. Removing an owner removes its outgoing entries. Exercise target recreation without owner edits, shared targets, same name across kinds, retargeting, bare versus default, self-kind references, reset, and cycle limits. Compare allocation and lock costs before expanding this pattern. ResourceRef can own multiple strings. This change buys type safety, not proven memory savings.
+
+The alternative of a full bidirectional index changes memory and locking cost. handler-requeue/intentional-design/config-data-dependent-lookup.md accepts the current full-bucket cleanup scan until measured contention warrants a second index. Preserve that decision.

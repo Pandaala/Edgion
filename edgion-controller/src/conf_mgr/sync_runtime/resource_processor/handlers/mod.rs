@@ -75,15 +75,60 @@ use edgion_resources::resources::edgion_backend_traffic_policy::{PolicyTargetKey
 use edgion_resources::ResourceKind;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-/// Remove a Route's listener counts and return the Gateways to refresh.
-pub(crate) fn remove_from_attached_route_tracker(
-    route_kind: ResourceKind,
-    route_ns: &str,
-    route_name: &str,
-    runtime: &ControllerRuntime,
-) -> BTreeSet<String> {
-    let route_key = format!("{}/{}", route_ns, route_name);
-    runtime.attached_route_tracker.remove_route(route_kind, &route_key)
+/// Gateway index identity for one Gateway API Route. The raw workqueue key
+/// can be bare, but listener attachment uses the effective namespace.
+struct RouteAttachment<'a> {
+    kind: ResourceKind,
+    namespace: &'a str,
+    key: String,
+}
+
+impl<'a> RouteAttachment<'a> {
+    fn of<K: kube::Resource + edgion_resources::ResourceMeta>(route: &'a K) -> Self {
+        let meta = route.meta();
+        let namespace = meta.namespace.as_deref().unwrap_or("default");
+        Self {
+            kind: K::resource_kind(),
+            namespace,
+            key: format!("{namespace}/{}", meta.name.as_deref().unwrap_or("")),
+        }
+    }
+
+    /// Subscribe before the first Gateway read without losing old parents.
+    fn subscribe(&self, parents: &[ParentReference], ctx: &HandlerContext) {
+        ctx.runtime()
+            .gateway_route_index
+            .register_route_dependencies(self.kind, &self.key, parents, self.namespace);
+    }
+
+    /// Replace parents only after status has refreshed accepted listener counts.
+    async fn finish(&self, parents: Option<&[ParentReference]>, ctx: &HandlerContext) {
+        let dropped = ctx.runtime().gateway_route_index.update_route(
+            self.kind,
+            &self.key,
+            parents.unwrap_or_default(),
+            self.namespace,
+        );
+        ctx.requeue_changed_gateways(dropped).await;
+    }
+
+    async fn remove(&self, ctx: &HandlerContext) {
+        let runtime = ctx.runtime();
+        runtime.gateway_route_index.remove_route(self.kind, &self.key);
+        // Refresh delegation peers between parent removal and count cleanup.
+        let graph = match self.kind {
+            ResourceKind::HTTPRoute => Some(&runtime.http_route_delegation_graph),
+            ResourceKind::GRPCRoute => Some(&runtime.grpc_route_delegation_graph),
+            _ => None,
+        };
+        if let Some(graph) = graph {
+            for peer in graph.on_route_deleted(&self.key) {
+                ctx.requeue(self.kind.as_str(), peer).await;
+            }
+        }
+        let removed = runtime.attached_route_tracker.remove_route(self.kind, &self.key);
+        ctx.requeue_changed_gateways(removed).await;
+    }
 }
 
 /// Update the Gateway → Route index so that Gateway changes can requeue affected routes.
@@ -136,7 +181,7 @@ pub(crate) fn resolve_policy_ancestor_gateways_for_targets(
             PolicyTargetKind::Service => ctx
                 .runtime()
                 .service_ref_mgr
-                .get_refs(&format!("{}/{}", target.namespace, target.name)),
+                .forwarding_routes(&format!("{}/{}", target.namespace, target.name)),
             PolicyTargetKind::EdgionBackend => ctx.runtime().backend_ref_mgr.get_refs(&target.to_string()),
         };
         for route_ref in refs {
@@ -185,7 +230,7 @@ impl RoutePolicyInputs {
         let parents = runtime
             .gateway_route_index
             .get_gateways_for_route(owner.kind, &route_key);
-        let services = super::service_ref::forwarding_service_dependencies(&runtime.service_ref_mgr, &owner_key);
+        let services = runtime.service_ref_mgr.forwarding_dependencies(&owner_key);
         let backends = if owner.kind == ResourceKind::HTTPRoute {
             runtime.backend_ref_mgr.get_dependencies(&owner_key)
         } else {
@@ -207,27 +252,20 @@ impl RoutePolicyInputs {
         }
         let parents_changed = self.parents != current.parents;
         let mut policies = HashSet::new();
-        for (old, new, manager) in [
-            (&self.services, &current.services, &runtime.service_ref_mgr),
-            (&self.backends, &current.backends, &runtime.backend_ref_mgr),
-        ] {
-            // Include unresolved policies that never entered the conflict index.
-            let collect_policies = |target: &String| {
-                policies.extend(manager.get_refs(target).into_iter().filter(|r| {
-                    matches!(
-                        r.kind,
-                        ResourceKind::BackendTLSPolicy | ResourceKind::EdgionBackendTrafficPolicy
-                    )
-                }));
-            };
+        // A policy may have observed either side while both parent sets were visible.
+        fn visit(old: &HashSet<String>, new: &HashSet<String>, parents_changed: bool, f: impl FnMut(&String)) {
             if parents_changed {
-                // Policies may have observed either target set while parse was
-                // subscribed to both old and new parents.
-                old.union(new).for_each(collect_policies);
+                old.union(new).for_each(f);
             } else {
-                old.symmetric_difference(new).for_each(collect_policies);
+                old.symmetric_difference(new).for_each(f);
             }
         }
+        visit(&self.services, &current.services, parents_changed, |target| {
+            policies.extend(runtime.service_ref_mgr.policies(target))
+        });
+        visit(&self.backends, &current.backends, parents_changed, |target| {
+            policies.extend(super::service_ref::backend_policies(&runtime.backend_ref_mgr, target))
+        });
         for policy in policies {
             ctx.requeue(policy.kind_str(), policy.resource_key()).await;
         }
