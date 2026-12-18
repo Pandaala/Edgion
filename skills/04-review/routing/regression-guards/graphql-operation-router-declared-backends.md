@@ -36,7 +36,7 @@ owners in that backend runtime and its pinned ExtensionRefs before plugin/origin
 I/O. An incompatible owner on an unselected backend does not reject the request.
 
 GraphqlRateLimit and routing share envelope/parser/transport bounds and the
-[evaluation memory budget](../../rate-limit/regression-guards/graphql-query-cost-budgets.md).
+[per-request evaluation bounds](../../rate-limit/regression-guards/graphql-query-cost-budgets.md).
 SDL and Redis policy remain separate. Cost Work carries the
 frontend counter forward without resetting. No AST/body cache or response buffer
 is added. Auth and rewrites precede both plugins; operators keep later request

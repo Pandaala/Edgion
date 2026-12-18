@@ -8,7 +8,7 @@
 
 POST 使用 JSON 对象；GET 使用 URL 参数且不能携带请求体，GET mutation 返回 405。多操作文档必须用 operationName 选择一个操作，名称区分大小写。匿名或未匹配操作只能使用显式 defaultBackendRef，没有默认值则返回 400。选中的后端失败时不会切换到其他后端，请求原文保持不变。
 
-请求上限为 64 KiB，可配置更小值。解析还限制 JSON 深度、token、递归和工作量，并与其他 GraphQL 插件共享[插件工作内存](../../../../ops-guide/configuration/gateway-config.md#插件工作内存)，额度不足返回 503。不支持订阅、批量、APQ、压缩、multipart、委派路由、全局/Gateway/backendRef 挂载或 AI/gRPC 转换链路。
+请求上限为 64 KiB，可配置更小值。解析还限制 JSON 深度、token、递归和工作量。不支持订阅、批量、APQ、压缩、multipart、委派路由、全局/Gateway/backendRef 挂载或 AI/gRPC 转换链路。
 
 插件与 backendRefs 热更新都会重新校验；非法 rule 会被 Controller 移除，合法兄弟 rule 保留，此时请求可能返回 404。Gateway 对仍匹配到的非法挂载返回 500。成本限流独立配置 SDL 与 Redis，发生后续路由失败时不会退还已扣成本。
 

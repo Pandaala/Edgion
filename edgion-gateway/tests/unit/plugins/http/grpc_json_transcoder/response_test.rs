@@ -1,12 +1,7 @@
-use super::super::budget::Reservation;
 use super::*;
-use crate::plugins::resource_budget::{
-    Kind, PluginBudget, ResourceBudgetConfig, GRPC_PEAK, GRPC_RETAINED, TEST_BUDGET,
-};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use edgion_resources::grpc_transcoding::GrpcJsonTranscoderConfig;
 use pingora_proxy::{ResponseHeadBoundary, ResponseHeadBoundaryAction, ResponseHeadSource};
-use std::sync::LazyLock;
 fn processor(streaming: bool, format: GrpcJsonStreamFormat) -> GrpcResponseProcessor {
     configured_processor(streaming, format, false)
 }
@@ -20,8 +15,7 @@ fn configured_processor(streaming: bool, format: GrpcJsonStreamFormat, convert: 
 fn processor_from_config(config: GrpcJsonTranscoderConfig, method: &str, path: &str) -> GrpcResponseProcessor {
     let compiled = Arc::new(config.compile().unwrap());
     let binding = compiled.bind(method, path, None).unwrap().binding;
-    let reservation = Reservation::retain(resource_budget::process().try_reserve(Kind::Grpc, GRPC_PEAK).unwrap());
-    let plan = Arc::new(GrpcTranscodingPlan::new(compiled, binding, reservation, 5));
+    let plan = Arc::new(GrpcTranscodingPlan::new(compiled, binding, 5));
     let mut processor = GrpcResponseProcessor::new(plan);
     let mut header = ResponseHeader::build(200, None).unwrap();
     header.insert_header("content-type", "application/grpc+proto").unwrap();
@@ -43,86 +37,30 @@ fn trailers(code: &str) -> HeaderMap {
     trailers
 }
 
-fn one_peak_budget() -> PluginBudget {
-    let mut config = ResourceBudgetConfig::default();
-    config.limits.grpc_json_transcoder = Some("58MiB".into());
-    config.resolve().unwrap()
-}
-
 #[tokio::test]
-async fn stream_waits_at_first_complete_frame_and_returns_workspace_before_output_release() {
+async fn streaming_output_survives_exchange_cleanup() {
     use crate::plugins::runtime::traits::session::MockPluginSession;
-    static BUDGET: LazyLock<PluginBudget> = LazyLock::new(one_peak_budget);
-    TEST_BUDGET
-        .scope(&BUDGET, async {
-            let mut p = processor(true, GrpcJsonStreamFormat::Ndjson);
-            let protected = BUDGET.response_workspace(p.plan.deadline).await.unwrap();
-            let extra = BUDGET.response_workspace(p.plan.deadline).await.unwrap();
-            assert_eq!(BUDGET.used(Kind::Grpc), GRPC_PEAK);
-            let input = frame(&[8, 3]);
-            let fragment = p.feed(input.slice(..6));
-            assert!(
-                matches!(futures::poll!(Box::pin(fragment)), std::task::Poll::Ready(Ok(bytes)) if bytes.is_empty())
-            );
-
-            let mut chunk = Some(Bytes::from([&input[6..], &frame(&[])].concat()));
-            let mut sink = ResponseBodySink::new();
-            let mut session = MockPluginSession::new();
-            let mut callback = p.on_chunk(&mut chunk, false, ResponseStreamKind::None, &mut sink, &mut session);
-            assert!(futures::poll!(&mut callback).is_pending());
-            drop(protected);
-            callback.await;
-            assert!(!sink.is_terminated());
-            let output = chunk.unwrap();
-            assert_eq!(
-                output,
-                b"{\"type\":\"message\",\"data\":{\"number\":3}}\n{\"type\":\"message\",\"data\":{}}\n".as_slice()
-            );
-            let _reused = BUDGET.response_workspace(p.plan.deadline).await.unwrap();
-            drop(extra);
-            p.release_inflight();
-            assert_eq!(BUDGET.used(Kind::Grpc), GRPC_RETAINED);
-            drop(output);
-            assert_eq!(BUDGET.used(Kind::Grpc), 0);
-        })
-        .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn unary_terminal_workspace_wait_preserves_status_and_cleans_up_on_timeout_or_cancellation() {
-    use crate::response::driver::ResponseProcessorDriver;
-    static BUDGET: LazyLock<PluginBudget> = LazyLock::new(one_peak_budget);
-    TEST_BUDGET
-        .scope(&BUDGET, async {
-            for (status, cancel) in [("0", true), ("7", false)] {
-                let mut p = configured_processor(false, GrpcJsonStreamFormat::Ndjson, true);
-                let plan = p.plan.clone();
-                let _protected = BUDGET.response_workspace(plan.deadline).await.unwrap();
-                let extra = BUDGET.response_workspace(plan.deadline).await.unwrap();
-                if status == "0" {
-                    p.feed(frame(&[])).await.unwrap();
-                }
-                let driver = ResponseProcessorDriver::new(None, None, vec![Box::new(p)], vec![]).unwrap();
-                let evidence = trailers(status);
-                let mut pending = Box::pin(driver.finalize_grpc_transcoding(Some(&evidence), false));
-                assert!(futures::poll!(&mut pending).is_pending());
-                assert!(plan.ready.lock().is_none());
-                if cancel {
-                    drop(pending);
-                } else {
-                    tokio::time::advance(std::time::Duration::from_secs(31)).await;
-                    assert!(!pending.await.unwrap_err().retry());
-                }
-                drop(extra);
-                assert_eq!(BUDGET.used(Kind::Grpc), 0);
-                assert!(plan.ready.lock().is_none());
-                assert!(plan.output(vec![1]).is_err());
-                let mut ctx = crate::EdgionHttpContext::default();
-                plan.finalize_log(&mut ctx);
-                assert_eq!(ctx.request_info.grpc_status(), Some(status.parse().unwrap()));
-            }
-        })
-        .await;
+    let mut p = processor(true, GrpcJsonStreamFormat::Ndjson);
+    let input = frame(&[8, 3]);
+    assert!(p.feed(input.slice(..6)).unwrap().is_empty());
+    let mut chunk = Some(Bytes::from([&input[6..], &frame(&[])].concat()));
+    let mut sink = ResponseBodySink::new();
+    p.on_chunk(
+        &mut chunk,
+        false,
+        ResponseStreamKind::None,
+        &mut sink,
+        &mut MockPluginSession::new(),
+    )
+    .await;
+    assert!(!sink.is_terminated());
+    p.release_inflight();
+    assert!(p.plan.output(vec![1]).is_err());
+    drop(p);
+    assert_eq!(
+        chunk.unwrap(),
+        b"{\"type\":\"message\",\"data\":{\"number\":3}}\n{\"type\":\"message\",\"data\":{}}\n".as_slice()
+    );
 }
 
 #[tokio::test]
@@ -151,7 +89,7 @@ async fn status_conversion_requires_original_unary_error_without_data() {
             p.on_actual_upstream_trailers(None, true).await.unwrap();
         } else {
             if data {
-                p.feed(frame(&[])).await.unwrap();
+                p.feed(frame(&[])).unwrap();
             }
             let evidence = status_evidence(&actual, &p.plan);
             assert_eq!(evidence.contains_key("grpc-message"), enabled);
@@ -308,10 +246,10 @@ fn status_matches_literal_codes_for_all_short_header_values() {
 async fn streaming_fragmented_frames_and_real_status_emit_one_terminal() {
     let mut p = processor(true, GrpcJsonStreamFormat::Ndjson);
     let input = frame(&[8, 3]);
-    assert!(p.feed(input.slice(..2)).await.unwrap().is_empty());
-    assert!(p.feed(input.slice(2..6)).await.unwrap().is_empty());
+    assert!(p.feed(input.slice(..2)).unwrap().is_empty());
+    assert!(p.feed(input.slice(2..6)).unwrap().is_empty());
     assert_eq!(
-        p.feed(input.slice(6..)).await.unwrap(),
+        p.feed(input.slice(6..)).unwrap(),
         b"{\"type\":\"message\",\"data\":{\"number\":3}}\n".as_slice()
     );
     assert!(p.plan.terminal.lock().is_none());
@@ -333,7 +271,7 @@ async fn streaming_coalesced_sse_and_missing_status_are_distinct() {
     let mut input = frame(&[8, 1]).to_vec();
     input.extend_from_slice(&frame(&[8, 2]));
     assert_eq!(
-        p.feed(Bytes::from(input)).await.unwrap(),
+        p.feed(Bytes::from(input)).unwrap(),
         b"event: rpc_message\ndata: {\"number\":1}\n\nevent: rpc_message\ndata: {\"number\":2}\n\n".as_slice()
     );
     p.on_actual_upstream_trailers(None, false).await.unwrap();
@@ -344,7 +282,7 @@ async fn streaming_coalesced_sse_and_missing_status_are_distinct() {
 #[tokio::test]
 async fn unary_waits_for_real_status_and_preserves_post_onion_metadata() {
     let mut p = processor(false, GrpcJsonStreamFormat::Ndjson);
-    assert!(p.feed(frame(&[10, 2, b'o', b'k'])).await.unwrap().is_empty());
+    assert!(p.feed(frame(&[10, 2, b'o', b'k'])).unwrap().is_empty());
     assert!(p.plan.ready.lock().is_none());
     p.on_actual_upstream_trailers(Some(&trailers("0")), false)
         .await
@@ -363,19 +301,19 @@ async fn unary_waits_for_real_status_and_preserves_post_onion_metadata() {
 #[tokio::test]
 async fn unary_missing_status_extra_frames_truncation_and_expiration_fail_closed() {
     let mut p = processor(false, GrpcJsonStreamFormat::Ndjson);
-    p.feed(frame(&[])).await.unwrap();
+    p.feed(frame(&[])).unwrap();
     assert!(p.on_actual_upstream_trailers(None, false).await.is_err());
     let mut p = processor(false, GrpcJsonStreamFormat::Ndjson);
-    p.feed(frame(&[])).await.unwrap();
-    assert!(p.feed(frame(&[])).await.is_err());
+    p.feed(frame(&[])).unwrap();
+    assert!(p.feed(frame(&[])).is_err());
     let mut p = processor(false, GrpcJsonStreamFormat::Ndjson);
-    p.feed(Bytes::from_static(&[0, 0, 0])).await.unwrap();
+    p.feed(Bytes::from_static(&[0, 0, 0])).unwrap();
     assert!(p
         .on_actual_upstream_trailers(Some(&trailers("0")), false)
         .await
         .is_err());
     let mut p = processor(false, GrpcJsonStreamFormat::Ndjson);
-    p.feed(frame(&[])).await.unwrap();
+    p.feed(frame(&[])).unwrap();
     p.on_actual_upstream_trailers(Some(&trailers("0")), false)
         .await
         .unwrap();
@@ -404,8 +342,8 @@ async fn header_only_error_maps_to_rest_and_malformed_status_never_succeeds() {
     duplicate.append("grpc-status", "0".parse().unwrap());
     assert!(status(&duplicate).is_err());
     let mut p = processor(true, GrpcJsonStreamFormat::Ndjson);
-    assert!(p.feed(Bytes::from_static(&[1, 0, 0, 0, 0])).await.is_err());
-    assert!(p.feed(Bytes::from_static(&[0, 0, 16, 0, 0])).await.is_err());
+    assert!(p.feed(Bytes::from_static(&[1, 0, 0, 0, 0])).is_err());
+    assert!(p.feed(Bytes::from_static(&[0, 0, 16, 0, 0])).is_err());
 }
 
 #[tokio::test]
@@ -443,7 +381,7 @@ async fn mutable_companions_cannot_manufacture_transport_success() {
         let mut p = processor(false, GrpcJsonStreamFormat::Ndjson);
         let evidence = status_evidence(&actual, &p.plan);
         actual.insert("grpc-status", "0".parse().unwrap());
-        p.feed(frame(&[10, 2, b'o', b'k'])).await.unwrap();
+        p.feed(frame(&[10, 2, b'o', b'k'])).unwrap();
         let result = p.on_actual_upstream_trailers(Some(&evidence), false).await;
         if original == Some("7") {
             result.unwrap();
@@ -462,7 +400,7 @@ async fn mutable_companions_cannot_manufacture_transport_success() {
 #[tokio::test]
 async fn correction_late_conflict_cannot_publish_ready_unary_output() {
     let mut p = processor(false, GrpcJsonStreamFormat::Ndjson);
-    p.feed(frame(&[10, 2, b'o', b'k'])).await.unwrap();
+    p.feed(frame(&[10, 2, b'o', b'k'])).unwrap();
     p.on_actual_upstream_trailers(Some(&trailers("0")), false)
         .await
         .unwrap();
@@ -495,7 +433,7 @@ async fn correction_terminal_outcome_survives_unconditional_cleanup() {
         (None, "terminal status invalid"),
     ] {
         let mut p = processor(true, GrpcJsonStreamFormat::Ndjson);
-        p.feed(frame(&[8, 1])).await.unwrap();
+        p.feed(frame(&[8, 1])).unwrap();
         let evidence = code.map(trailers);
         p.on_actual_upstream_trailers(evidence.as_ref(), false).await.unwrap();
         p.finalize_incomplete("cancelled", "cleanup");
@@ -513,8 +451,8 @@ async fn correction_terminal_outcome_survives_unconditional_cleanup() {
     }
 }
 
-#[tokio::test]
-async fn correction_response_header_conflict_rejects_commit_and_processing() {
+#[test]
+fn correction_response_header_conflict_rejects_commit_and_processing() {
     for streaming in [false, true] {
         let mut p = processor(streaming, GrpcJsonStreamFormat::Ndjson);
         p.plan.reject_mutation();
@@ -523,7 +461,7 @@ async fn correction_response_header_conflict_rejects_commit_and_processing() {
             .insert_header("content-type", media(GrpcJsonStreamFormat::Ndjson, streaming))
             .unwrap();
         assert!(p.plan.head_plan(ResponseHeadSource::Origin, &header).is_err());
-        assert!(p.feed(frame(&[])).await.is_err());
+        assert!(p.feed(frame(&[])).is_err());
     }
 }
 
@@ -588,27 +526,27 @@ fn callback_writers() -> usize {
     CALLBACK_WRITERS.with(std::cell::Cell::get)
 }
 
-#[tokio::test]
-async fn callback_writer_follows_completed_stream_output() {
+#[test]
+fn callback_writer_follows_completed_stream_output() {
     let mut unary = processor(false, GrpcJsonStreamFormat::Ndjson);
     let before = callback_writers();
-    assert!(unary.feed(Bytes::new()).await.unwrap().is_empty());
+    assert!(unary.feed(Bytes::new()).unwrap().is_empty());
     let input = frame(&[10, 2, b'o', b'k']);
     for byte in 0..input.len() {
-        assert!(unary.feed(input.slice(byte..byte + 1)).await.unwrap().is_empty());
+        assert!(unary.feed(input.slice(byte..byte + 1)).unwrap().is_empty());
     }
     assert_eq!(callback_writers() - before, 0);
 
     for format in [GrpcJsonStreamFormat::Ndjson, GrpcJsonStreamFormat::Sse] {
         let mut p = processor(true, format);
         let before = callback_writers();
-        assert!(p.feed(Bytes::new()).await.unwrap().is_empty());
+        assert!(p.feed(Bytes::new()).unwrap().is_empty());
         let input = frame(&[8, 3]);
         for byte in 0..input.len() - 1 {
-            assert!(p.feed(input.slice(byte..byte + 1)).await.unwrap().is_empty());
+            assert!(p.feed(input.slice(byte..byte + 1)).unwrap().is_empty());
             assert_eq!(callback_writers() - before, 0);
         }
-        let output = p.feed(input.slice(input.len() - 1..)).await.unwrap();
+        let output = p.feed(input.slice(input.len() - 1..)).unwrap();
         let expected = match format {
             GrpcJsonStreamFormat::Ndjson => b"{\"type\":\"message\",\"data\":{\"number\":3}}\n".as_slice(),
             GrpcJsonStreamFormat::Sse => b"event: rpc_message\ndata: {\"number\":3}\n\n".as_slice(),
@@ -617,20 +555,20 @@ async fn callback_writer_follows_completed_stream_output() {
         assert_eq!(callback_writers() - before, 1);
         let mut coalesced = frame(&[]).to_vec();
         coalesced.extend_from_slice(&frame(&[8, 3]));
-        let output = p.feed(Bytes::from(coalesced)).await.unwrap();
+        let output = p.feed(Bytes::from(coalesced)).unwrap();
         let empty = match format {
             GrpcJsonStreamFormat::Ndjson => b"{\"type\":\"message\",\"data\":{}}\n".as_slice(),
             GrpcJsonStreamFormat::Sse => b"event: rpc_message\ndata: {}\n\n".as_slice(),
         };
         assert_eq!(output, [empty, expected].concat());
         assert_eq!(callback_writers() - before, 2);
-        assert!(p.feed(Bytes::new()).await.unwrap().is_empty());
+        assert!(p.feed(Bytes::new()).unwrap().is_empty());
         assert_eq!(callback_writers() - before, 2);
     }
 }
 
-#[tokio::test]
-async fn callback_writer_preserves_completed_record_work_bound() {
+#[test]
+fn callback_writer_preserves_completed_record_work_bound() {
     for format in [GrpcJsonStreamFormat::Ndjson, GrpcJsonStreamFormat::Sse] {
         let expected = match format {
             GrpcJsonStreamFormat::Ndjson => b"{\"type\":\"message\",\"data\":{}}\n".as_slice(),
@@ -639,7 +577,7 @@ async fn callback_writer_preserves_completed_record_work_bound() {
         for records in [256, 257] {
             let mut p = processor(true, format);
             let before = callback_writers();
-            let output = p.feed(Bytes::from(frame(&[]).repeat(records))).await;
+            let output = p.feed(Bytes::from(frame(&[]).repeat(records)));
             if records == 256 {
                 assert_eq!(output.unwrap(), expected.repeat(records));
             } else {
@@ -695,8 +633,8 @@ fn string_stream_processor(format: GrpcJsonStreamFormat) -> GrpcResponseProcesso
     processor_from_config(config, "POST", "/test.TestService/SayHello")
 }
 
-#[tokio::test]
-async fn callback_writer_preserves_aggregate_and_message_json_caps() {
+#[test]
+fn callback_writer_preserves_aggregate_and_message_json_caps() {
     use prost::Message;
     #[derive(prost::Message)]
     struct HelloResponse {
@@ -717,12 +655,12 @@ async fn callback_writer_preserves_aggregate_and_message_json_caps() {
         assert!(expected.len() > 512 * 1024);
         assert!(expected.len() <= 1024 * 1024);
         let before = callback_writers();
-        assert_eq!(p.feed(frame(&payload)).await.unwrap(), expected);
+        assert_eq!(p.feed(frame(&payload)).unwrap(), expected);
         assert_eq!(callback_writers() - before, 1);
         let mut coalesced = frame(&payload).to_vec();
         coalesced.extend_from_slice(&frame(&payload));
         assert!(coalesced.len() < 512 * 1024);
-        assert!(p.feed(Bytes::from(coalesced)).await.is_err());
+        assert!(p.feed(Bytes::from(coalesced)).is_err());
         assert_eq!(callback_writers() - before, 2);
 
         let mut p = string_stream_processor(format);
@@ -737,7 +675,7 @@ async fn callback_writer_preserves_aggregate_and_message_json_caps() {
             .decode(&payload, p.plan.compiled.limits, Some(format))
             .is_err());
         let before = callback_writers();
-        assert!(p.feed(frame(&payload)).await.is_err());
+        assert!(p.feed(frame(&payload)).is_err());
         assert_eq!(callback_writers() - before, 0);
     }
 }

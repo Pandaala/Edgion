@@ -9,7 +9,7 @@ knowledge_type: regression-guards
 GraphqlSafelist compiles at most128 bounded sources with canonical selection and
 stores SHA-256 digests plus actual query/mutation/name membership. Source limits
 are checked before copying/parsing. Runtime uses the same strict envelope,
-BodyStorage, [evaluation memory budget](graphql-query-cost-budgets.md) and carried Work as the other GraphQL plugins.
+BodyStorage, [per-request evaluation bounds](graphql-query-cost-budgets.md) and carried Work as the other GraphQL plugins.
 No expanded AST, document copy or selected-name allocation is added to lookup.
 
 Fingerprints hash length-delimited retained Apollo lexer tokens. Every token,

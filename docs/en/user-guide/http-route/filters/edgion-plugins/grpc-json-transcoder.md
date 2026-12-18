@@ -128,10 +128,9 @@ errors or an aborted exchange; the HTTP status is not rewritten.
 Hard bounds: 512 KiB per response protobuf message, 1 MiB per JSON record and
 outstanding converted output, 256 messages per processing callback, depth 32 and
 16384 structural nodes. JSON record limits must be at least 128 bytes.
-The [plugin working memory budget](../../../../ops-guide/configuration/gateway-config.md#plugin-working-memory)
-charges 32 MiB for request conversion and 6 MiB while waiting for the backend.
-Insufficient capacity before dispatch returns 503. Response conversion uses a temporary
-26 MiB workspace within the existing deadline. Cancellation and final output release return capacity.
+These limits apply per exchange. Publishing the encoded request, including a
+bodyless GET converted to an RPC, uses the existing request-body storage budget.
+Exhausted storage capacity returns 503 before dispatch.
 The plugin `timeout` uses the standard duration syntax (for example, `timeout: 5s`),
 defaults to `30s`, and accepts `1ms` through `30s`; zero does not disable it.
 It starts when the conversion plan is created and is shortened by applicable request

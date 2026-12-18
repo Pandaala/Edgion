@@ -749,44 +749,6 @@ conf_sync_security:
 - [Access Log Format](../observability/access-log.md)
 - [Working Directory Behavior](../../dev-guide/work-directory.md)
 
-## Plugin working memory
-
-`gateway.resource_budget` applies to gRPC JSON transcoding and GraphQL evaluation
-across all routes, listeners and configuration generations in one Gateway process.
-Changes require a restart. This example adds optional category ceilings to the default total.
-
-```yaml
-gateway:
-  resource_budget:
-    plugin_memory_limit: 512MiB
-    limits:
-      grpc_json_transcoder: 256MiB
-      graphql: 384MiB
-```
-
-| Field | Default | Minimum |
-|---|---|---|
-| `plugin_memory_limit` | `512MiB` | `122MiB` |
-| `limits.grpc_json_transcoder` | Total limit | `58MiB` |
-| `limits.graphql` | Total limit | `96MiB` |
-
-Each ceiling must fit within the total. Categories compete for shared capacity.
-A ceiling does not reserve that amount for its category. Invalid sizes and unknown
-fields in this section prevent startup. Size the process for BodyStorage, AI, Wasm,
-transport, allocator overhead and other memory separately.
-
-- The total and the transcoder ceiling both include the **same** 26 MiB reserved
-  for response conversion. Even at saturation, an admitted RPC can wait for this
-  workspace within its remaining deadline. Other conversions can use spare capacity.
-- A transcoder request needs 32 MiB to start and retains 6 MiB during upstream
-  waits. Outstanding response bytes keep their reservation until the last reference drops.
-- GraphQL reserves 96 MiB per synchronous evaluation after any body read. With
-  defaults and no other work, five evaluations fit in the remaining 486 MiB.
-  The example ceiling of 384 MiB allows four.
-
-New work that cannot reserve capacity returns HTTP 503 without waiting.
-These conservative charges model peak working memory. They do not measure process RSS.
-
 ## Process-wide request-body storage admission
 
 The startup-only `gateway.request_body_budget` settings apply to all listeners and

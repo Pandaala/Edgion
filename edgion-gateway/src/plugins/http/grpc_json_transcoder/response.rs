@@ -1,6 +1,5 @@
 use super::transport::Outcome;
 use super::{failure, GrpcTranscodingPlan};
-use crate::plugins::resource_budget::{self, Workspace};
 use crate::{
     ctx::ResponseStreamKind,
     plugins::runtime::traits::{ResponseStreamSession, StreamingResponseEvent, StreamingResponseProcessor},
@@ -140,15 +139,6 @@ enum FeedError {
     OutputLimit,
 }
 
-async fn response_workspace(plan: &GrpcTranscodingPlan) -> Option<Workspace<'static>> {
-    let Some(workspace) = resource_budget::process().response_workspace(plan.deadline).await else {
-        plan.record(Outcome::Expired);
-        return None;
-    };
-    // Waiting may have consumed the deadline or overlapped a late conflict.
-    plan.response_valid().then_some(workspace)
-}
-
 pub(crate) struct GrpcResponseProcessor {
     plan: Arc<GrpcTranscodingPlan>,
     prefix: [u8; 5],
@@ -178,8 +168,7 @@ impl GrpcResponseProcessor {
             finished: false,
         }
     }
-    async fn feed(&mut self, chunk: Bytes) -> Result<Bytes, FeedError> {
-        let mut workspace = None;
+    fn feed(&mut self, chunk: Bytes) -> Result<Bytes, FeedError> {
         let mut output = None;
         let mut pos = 0;
         let mut records = 0usize;
@@ -227,11 +216,6 @@ impl GrpcResponseProcessor {
                 }
                 self.messages = self.messages.checked_add(1).ok_or(FeedError::Invalid)?;
                 if self.plan.streaming() {
-                    // Charge once at the first complete frame. The rest of this
-                    // callback runs synchronously through output-credit transfer.
-                    if workspace.is_none() {
-                        workspace = Some(response_workspace(&self.plan).await.ok_or(FeedError::Invalid)?);
-                    }
                     let json = {
                         let payload = self.window.binary_bytes().map_err(|_| FeedError::Invalid)?;
                         self.plan
@@ -266,7 +250,7 @@ impl GrpcResponseProcessor {
             None => Ok(Bytes::new()),
         }
     }
-    async fn settle(&mut self, code: Option<u8>, metadata: Option<&HeaderMap>) -> pingora_core::Result<()> {
+    fn settle(&mut self, code: Option<u8>, metadata: Option<&HeaderMap>) -> pingora_core::Result<()> {
         if self.finished {
             return Err(failure());
         }
@@ -278,14 +262,6 @@ impl GrpcResponseProcessor {
         if self.prefix_len != 0 {
             self.plan.record(Outcome::InvalidFraming);
         }
-        // Fixed error bodies and stream terminal records fit in retained memory.
-        let decode_message = code == Some(0) && self.messages == 1 && !self.plan.streaming();
-        let convert_status = matches!(code, Some(1..)) && self.messages == 0 && self.plan.converts_status();
-        let _workspace = if valid && (decode_message || convert_status) {
-            Some(response_workspace(&self.plan).await.ok_or_else(failure)?)
-        } else {
-            None
-        };
         if valid {
             self.plan.record(match code {
                 Some(0) => Outcome::Success,
@@ -301,7 +277,7 @@ impl GrpcResponseProcessor {
                 return Err(failure());
             }
             *self.plan.terminal.lock() = Some(self.plan.output(output).map_err(|_| failure())?);
-            self.plan.release_reservation();
+            self.plan.close_output();
             return Ok(());
         }
         if !valid || code.is_none() || code == Some(0) && self.messages != 1 {
@@ -312,7 +288,7 @@ impl GrpcResponseProcessor {
             return Err(failure());
         }
         let code = code.ok_or_else(failure)?;
-        let output = if decode_message {
+        let output = if code == 0 {
             self.plan
                 .binding
                 .decode(&self.unary, self.plan.compiled.limits, None)
@@ -320,7 +296,7 @@ impl GrpcResponseProcessor {
                     self.plan.record(Outcome::InvalidFraming);
                     failure()
                 })?
-        } else if convert_status {
+        } else if self.messages == 0 && self.plan.converts_status() {
             let message = metadata
                 .and_then(|h| h.get("grpc-message"))
                 .and_then(|v| v.to_str().ok())
@@ -351,7 +327,7 @@ impl GrpcResponseProcessor {
         header.insert_header("content-length", body.len().to_string())?;
         header.remove_header("transfer-encoding");
         *self.plan.ready.lock() = Some(ResponseHeadReplacement::new(Box::new(header), vec![body]));
-        self.plan.release_reservation();
+        self.plan.close_output();
         Ok(())
     }
     fn abort(&mut self, sink: &mut ResponseBodySink) {
@@ -439,7 +415,7 @@ impl StreamingResponseProcessor for GrpcResponseProcessor {
             None => None,
         };
         let header_metadata = self.header_metadata.take();
-        self.settle(code, trailers.or(header_metadata.as_deref())).await
+        self.settle(code, trailers.or(header_metadata.as_deref()))
     }
     async fn on_event(
         &mut self,
@@ -458,7 +434,7 @@ impl StreamingResponseProcessor for GrpcResponseProcessor {
             Err(FeedError::Invalid)
         } else {
             match input {
-                Some(input) => self.feed(input).await,
+                Some(input) => self.feed(input),
                 None => Ok(Bytes::new()),
             }
         };
@@ -471,7 +447,6 @@ impl StreamingResponseProcessor for GrpcResponseProcessor {
                 if self.plan.streaming() {
                     match self
                         .settle(None, None)
-                        .await
                         .and_then(|_| self.plan.terminal.lock().take().ok_or_else(failure))
                     {
                         Ok(error) => {

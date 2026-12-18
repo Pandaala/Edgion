@@ -127,9 +127,10 @@ generated body, including originally bodyless requests and retries.
 ## Failures and reloads
 
 Adapter runtime rejections use the [fixed GraphQL JSON errors](graphql-errors.md). Invalid
-mapping/input returns400; method violations405; caps413; unsupported media/encoding415;
-evaluation admission exhaustion503; invalid order/publication returns500.
-Invalid enabled configuration uses the canonical plugin-configuration500 response.
+input or mappings return 400, unsupported methods return 405, oversized input
+returns 413 and unsupported media or encodings return 415. Request-body storage
+exhaustion returns 503. Invalid plugin order, configuration or other publication
+failures return 500.
 Rejections terminate before upstream attempts. Disabled entries are inert;
 invalid enabled updates fail closed and valid updates recover. An immutable
 generation remains pinned for requests already using it.

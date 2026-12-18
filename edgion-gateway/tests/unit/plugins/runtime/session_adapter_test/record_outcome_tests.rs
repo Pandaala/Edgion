@@ -339,7 +339,6 @@ pub(crate) async fn test_session() -> Session {
 #[tokio::test]
 async fn graphql_bodyless_get_inspection_freezes_future_replay_owner() {
     use crate::plugins::http::common::graphql_request;
-    let _lock = graphql_request::EVALUATION_TEST_LOCK.lock().await;
     let mut session = test_session().await;
     let mut ctx = EdgionHttpContext::default();
     ctx.request_info.body_declared = Some(false);

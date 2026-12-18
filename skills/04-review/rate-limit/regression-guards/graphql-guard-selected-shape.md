@@ -7,7 +7,7 @@ knowledge_type: regression-guards
 # GraphQL guard selected-operation shape
 
 GraphqlGuard uses canonical strict GraphQL GET/POST parsing and the process-wide
-[evaluation memory budget](graphql-query-cost-budgets.md). BodyStorage remains the only request-body owner.
+[per-request evaluation bounds](graphql-query-cost-budgets.md). BodyStorage remains the only request-body owner.
 The pure Resources shape visitor counts the selected operation's field occurrences,
 aliases and root fields, including reachable repeated fragments and all directive
 branches. Semantic field depth differs from the independent traversal recursion
@@ -78,7 +78,7 @@ Completed reports use existing bounded PluginLog numeric entries, with no query,
 operation-name or variable reflection. showQueryCost opt-in queues the completed
 estimate; Guard requires costing. Cost is an estimate, not a debit receipt. Shared
 GraphqlRateLimit records the estimate before capacity/dependency outcomes and passes
-the same scalar into the canonical weighted limiter; parsed owners/permits are
+the same scalar into the canonical weighted limiter; parsed owners are
 released first. No tracing, metrics, full-body owner or report cache is added.
 
 Re-evaluate measurement changes against hard failure/no-estimate, permission, Work,

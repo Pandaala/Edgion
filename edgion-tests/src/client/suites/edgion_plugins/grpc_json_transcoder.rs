@@ -208,7 +208,7 @@ impl TestSuite for GrpcJsonTranscoderTestSuite {
         let mut cases = vec![
             TestCase::new(
                 "transcoder_unary_during_two_streams",
-                "Two active streams leave working memory for another route",
+                "A unary request on another route succeeds while two streams remain open",
                 |ctx| {
                     Box::pin(async move {
                         let start = Instant::now();

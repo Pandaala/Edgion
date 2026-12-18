@@ -46,8 +46,8 @@ responsibility. All selected variable wrappers enforce the same eight-level boun
 including optional/defaulted variables without mappings. Per-value, binding,
 input and final-envelope caps are independent; the complete generated envelope
 is checked by the canonical frontend before mutation. CappedWriter prevents an
-oversized serialized output allocation. The [evaluation memory budget](../../rate-limit/regression-guards/graphql-query-cost-budgets.md)
-bounds construction after materialization. Parsed owners and the charge drop before publication.
+oversized serialized output allocation. The [evaluation work limit](../../rate-limit/regression-guards/graphql-query-cost-budgets.md)
+bounds construction after materialization. Parsed owners drop before publication.
 
 Publish only through canonical BodyStorage/replay, method/URI/header mutations.
 Consume REST query parameters. Upstream framing owns Content-Length and removes

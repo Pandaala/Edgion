@@ -491,9 +491,10 @@ denied. See [HTTP DNS endpoint policy](../../04-review/ssrf/regression-guards/ht
 
 ## Already canonical elsewhere (cross-links only)
 
-- **Plugin working memory** — GraphQL evaluation and gRPC JSON transcoding
-  use [one startup budget](../02-gateway/00-overview.md#plugin-working-memory).
-  BodyStorage shares the capacity primitive and keeps its own payload counters.
+- **Byte capacity** — [checked counters](../../../edgion-gateway/src/capacity.rs)
+  account for process-wide request-body storage and per-exchange outstanding
+  gRPC output. Each owner keeps its own balance. See
+  [plugin working memory](../02-gateway/00-overview.md#plugin-working-memory).
 - **Secret redaction + CRD schema hygiene** — `#[schemars(skip)]` /
   `edgion-resources/src/redact.rs` discipline: see the
   "CRD schema ↔ struct invariants" section of `AGENTS.md` and

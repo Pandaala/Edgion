@@ -168,11 +168,9 @@ fn test_route_unit(backend_refs: Vec<HTTPBackendRef>) -> HttpRouteRuleUnit {
 
 #[tokio::test]
 async fn selected_target_is_authorized_before_strict_jump_publication_without_fallback() {
-    use crate::plugins::http::common::graphql_request::EVALUATION_TEST_LOCK;
     use bytes::Bytes;
     use edgion_resources::resources::common::RefDenied;
     use http::{HeaderMap, HeaderValue};
-    let _guard = EVALUATION_TEST_LOCK.lock().await;
     let mut config = config();
     config.default_backend_ref = Some(DynUpstreamTarget {
         name: "orders".into(),

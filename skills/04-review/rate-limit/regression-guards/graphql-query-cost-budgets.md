@@ -60,18 +60,17 @@ against both leaf rejection and retained composite/fixed-weight charging tests.
 
 The pinned Apollo0.8.7/Rowan0.16.1 parser allocation ledger uses lexical preflight,
 4096 native tokens,256-byte nontrivia tokens,64 native recursion, bounded JSON and
-model cardinalities and 32768 evaluation work steps. For `gw-plugin2-01`,
-the [shared plugin budget](../../plugin-runtime/regression-guards/plugin-working-memory.md)
-replaces four fixed permits that also covered asynchronous materialization.
-Read the bounded body first, preserving storage errors. Charge 96 MiB without
-waiting before parsing GET or POST and release before Redis or upstream I/O.
-RestToGraphql uses the same charge during construction and envelope validation.
+model cardinalities and 32768 evaluation work steps. The Gateway evaluates each request
+independently after bounded materialization. Input and parser limits apply to
+both GET and POST. RestToGraphql validates the bounded generated envelope.
+The [memory ownership contract](../../plugin-runtime/regression-guards/plugin-working-memory.md)
+does not assign a process-wide parser quota.
 Frontend selection and cost evaluation
 carry one work counter without resetting it; parsed variables and CST metadata
 are borrowed from one owner. The conservative 96 MiB per evaluation excludes shared BodyStorage,
 compiled schema generations and allocator-wide RSS. Parser upgrades, cloning
 variables/CST subtrees, retaining error diagnostics, collecting expanded fragments
-or moving permit release across Redis require renewed resource review.
+or retaining parsed data across Redis require renewed resource review.
 
 The Apollo 0.8.7 upgrade received a renewed source-based resource review. Only
 lexer Unicode states and the unused StringValue decoding helper changed; grammar,
@@ -125,10 +124,8 @@ This is historical evidence. The subsequent user-requested SDL and Astra
 reviews both returned IssuesFound for the subsequently corrected leaf configuration;
 both freshly passed 11 Resources GraphQL tests, but neither independently
 proved the complete parser allocation ledger or measured peak heap.
-The historical four-request concurrent case isolated Redis atomic charging within the
-then-current four-permit parsing admission. Parser exhaustion is covered by the
-separate unit test. Final review evidence, exact commands and integration report
-locations were recorded in the original task artifacts noted above.
+The concurrent Redis case now offers eight requests against a quota for two.
+Only the business quota should reject a valid request when storage is available.
 Full cargo test --all was not run.
 
 Two independent specification reviews passed on 2026-10-07 after concrete fixes to
@@ -175,7 +172,7 @@ once child maxima finish; fragments preserve depth and deeper occurrences of the
 same type are excluded. Same-coordinate slots may charge different identities.
 Repeated aliases/spreads accumulate conservatively; base operation cost belongs
 only to total. Shared query/mutation root objects intentionally share coordinate
-budgets. Preserve one monotonic Work budget, existing hard caps and permit release
+budgets. Preserve one monotonic Work budget, existing hard caps and release of parsed owners
 before Redis. No nested/abstract quota generalization or new parsing cache follows.
 
 Total and active root capacity checks precede all Redis work. Absent roots skip

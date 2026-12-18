@@ -9,8 +9,6 @@ use edgion_resources::graphql_request::MAX_ENVELOPE_BYTES;
 use edgion_resources::resources::edgion_plugins::{BodyRequirement, GraphqlRateLimitConfig};
 
 use crate::plugins::http::common::graphql_request;
-#[cfg(test)]
-use crate::plugins::http::common::graphql_request::EVALUATION_TEST_LOCK;
 use crate::plugins::http::rate_limit_redis::RateLimitRedis;
 use crate::plugins::runtime::{PluginLog, PluginSession, RequestFilter};
 

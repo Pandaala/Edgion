@@ -16,7 +16,7 @@ GraphqlGuard、GraphqlSafelist、GraphqlRateLimit 和 GraphqlOperationRouter 自
 | 415 | UNSUPPORTED_MEDIA_TYPE | 媒体类型或编码不支持 |
 | 429 | RATE_LIMITED | 配额耗尽、身份缺失或 Redis Deny |
 | 500 | INTERNAL_SERVER_ERROR | 内部求值失败 |
-| 503 | GRAPHQL_ADMISSION_BUSY | 请求体容量或[插件工作内存](../../../../ops-guide/configuration/gateway-config.md#插件工作内存)耗尽 |
+| 503 | GRAPHQL_ADMISSION_BUSY | 请求体存储容量耗尽 |
 
 消息固定，不包含查询、变量、SDL 或依赖错误。HTTP 状态保持原有含义。
 限流响应沿用现有响应头：已知正等待时间时，Retry-After 向上取整；

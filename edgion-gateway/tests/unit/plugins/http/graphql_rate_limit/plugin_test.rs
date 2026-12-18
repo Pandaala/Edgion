@@ -84,8 +84,7 @@ fn constructor_independently_rejects_leaf_multiplier_rules() {
 }
 
 #[tokio::test]
-async fn transport_rejections_precede_reads_and_memory_admission_follows_reads() {
-    let _evaluation_test_guard = EVALUATION_TEST_LOCK.lock().await;
+async fn transport_rejections_precede_reads_and_storage_errors_keep_their_status() {
     let filter = filter(None);
     let mut log = PluginLog::new("GraphqlRateLimit");
 
@@ -107,35 +106,28 @@ async fn transport_rejections_precede_reads_and_memory_admission_follows_reads()
     get_body.expect_read_request_body().times(0);
     assert_eq!(status(filter.run_request(&mut get_body, &mut log).await), 400);
 
-    graphql_request::with_busy_budget(async {
-        let mut busy = session("POST", 2, true, None);
-        busy.expect_read_request_body()
-            .times(1)
-            .return_once(|_| Ok(Bytes::from_static(b"{}")));
-        assert_eq!(status(filter.run_request(&mut busy, &mut log).await), 503);
-        assert!(busy.ctx().response_cache_graphql_proof.get().is_none());
-        let mut get = session("GET", 0, false, Some("query=%7Busers%7Bname%7D%7D"));
-        get.expect_read_request_body().times(0);
-        assert_eq!(status(filter.run_request(&mut get, &mut log).await), 503);
+    for (error, expected) in [
+        (BodyReadError::CapacityExceeded, 503),
+        (BodyReadError::Unimplemented, 500),
+    ] {
         let mut unavailable = session("POST", 2, true, None);
         unavailable
             .expect_read_request_body()
-            .return_once(|_| Err(BodyReadError::Unimplemented));
-        assert_eq!(status(filter.run_request(&mut unavailable, &mut log).await), 500);
-    })
-    .await;
+            .times(1)
+            .return_once(move |_| Err(error));
+        assert_eq!(status(filter.run_request(&mut unavailable, &mut log).await), expected);
+        assert!(unavailable.ctx().response_cache_graphql_proof.get().is_none());
+    }
 
     let body = br#"{"query":"{ users { name } }"}"#;
     let mut valid = session("POST", body.len() as u64, true, None);
-    valid.expect_read_request_body().return_once(move |_| {
-        assert_eq!(graphql_request::evaluation_bytes(), 0);
-        Ok(Bytes::from_static(body))
-    });
+    valid
+        .expect_read_request_body()
+        .return_once(move |_| Ok(Bytes::from_static(body)));
     assert_eq!(
         filter.run_request(&mut valid, &mut log).await,
         PluginRunningResult::GoodNext
     );
-    assert_eq!(graphql_request::evaluation_bytes(), 0);
 
     // The borrowed query returned by the mock represents the current URI. This
     // test forbids the entry-frozen and copying APIs, as production borrows it.
@@ -155,7 +147,6 @@ async fn transport_rejections_precede_reads_and_memory_admission_follows_reads()
 
 #[tokio::test]
 async fn completed_estimate_is_visible_before_capacity_or_dependency_outcome() {
-    let _lock = EVALUATION_TEST_LOCK.lock().await;
     for capacity in [5, 100] {
         let mut config = config();
         config.show_query_cost = true;
@@ -175,7 +166,6 @@ async fn completed_estimate_is_visible_before_capacity_or_dependency_outcome() {
 
 #[tokio::test]
 async fn root_capacity_is_prechecked_before_total_debit_and_absent_root_is_skipped() {
-    let _guard = EVALUATION_TEST_LOCK.lock().await;
     let mut config = config();
     config.root_quotas = serde_json::from_value(json!([{
         "name":"users","field":"Query.users","policies":[{"rate":5,"interval":"1h"}]

@@ -1,5 +1,4 @@
-use super::{budget::Reservation, GrpcTranscodingPlan};
-use crate::plugins::resource_budget::{self, Kind, GRPC_PEAK};
+use super::GrpcTranscodingPlan;
 use crate::plugins::runtime::body_gate::{body_read_failure_result, record_body_read_error_status};
 use crate::plugins::runtime::{PluginLog, PluginSession, RequestFilter};
 use crate::request_body::BodyReadError;
@@ -135,10 +134,6 @@ impl RequestFilter for GrpcJsonTranscoder {
             log.push("deny media type");
             return reject(session, 415).await;
         }
-        let Some(peak) = resource_budget::process().try_reserve(Kind::Grpc, GRPC_PEAK) else {
-            log.push_err("conversion budget exhausted");
-            return reject(session, 503).await;
-        };
         let body = if len == 0 {
             Bytes::new()
         } else {
@@ -169,7 +164,6 @@ impl RequestFilter for GrpcJsonTranscoder {
                 return reject(session, 400).await;
             }
         };
-        let reservation = Reservation::retain(peak);
         let len = frame.len();
         if let Err(error) = session.overwrite_request_body(Bytes::from(frame)).await {
             record_body_read_error_status(session, &error);
@@ -200,7 +194,7 @@ impl RequestFilter for GrpcJsonTranscoder {
                 return reject(session, 500).await;
             }
         }
-        let plan = GrpcTranscodingPlan::new(self.compiled.clone(), binding, reservation, len);
+        let plan = GrpcTranscodingPlan::new(self.compiled.clone(), binding, len);
         if !session.install_grpc_transcoding(plan) {
             log.push_err("conversion owner conflict");
             return reject(session, 500).await;

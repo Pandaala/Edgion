@@ -3,7 +3,6 @@
 pub mod common;
 pub mod http;
 pub(crate) mod publication;
-pub mod resource_budget;
 pub mod runtime;
 pub mod stream;
 

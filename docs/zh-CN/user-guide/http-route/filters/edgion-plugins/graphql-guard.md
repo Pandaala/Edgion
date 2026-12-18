@@ -22,7 +22,7 @@ config:
 仍然不需要 Redis。成本含请求基础费用。schema 和非空 costRules 必须配合 maxCost，启用成本计算
 时不得允许 introspection。maxDepth:null 只关闭形状深度阈值，成本引擎仍保留独立的 32 层上限。
 
-复用严格 GET / JSON POST 和 64KiB 请求上限，以及共享的解析、工作量和并发限制。条件和策略可以
+复用严格 GET / JSON POST 和 64KiB 请求上限，以及单请求的解析和工作量限制。条件和策略可以
 跳过插件，需要明确配置。后端仍负责完整 GraphQL 校验和字段授权；响应继续流式转发。
 详见 [英文完整说明](../../../../../en/user-guide/http-route/filters/edgion-plugins/graphql-guard.md)。
 
@@ -61,7 +61,7 @@ introspection 拒绝仍返回 400；可选 SDL 成本计算保持原有语义。
 
 设置 `mode: measure`，先观察业务阈值；确定配置后改回默认的 `mode: enforce`。
 只有 maxDepth、maxAliases、maxRootFields、maxFields、maxCost 超限可以继续转发。
-格式错误、SDL 计算错误、内省禁用、根字段权限和解析/工作量/并发等硬限制仍然拦截；
+格式错误、SDL 计算错误、内省禁用、根字段权限和解析和工作量等硬限制仍然拦截；
 Safelist、Redis 限流等其他插件也继续执行。启用成本计算时，观察模式仍限制
 估算成本最多 1,000,000、字段深度最多 32；无法完成计算的请求不报告精确成本。
 

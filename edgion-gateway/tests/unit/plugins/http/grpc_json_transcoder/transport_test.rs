@@ -1,6 +1,4 @@
-use super::super::budget::Reservation;
 use super::*;
-use crate::plugins::resource_budget::{self, Kind, GRPC_PEAK};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use edgion_resources::grpc_transcoding::GrpcJsonTranscoderConfig;
 use pingora_core::upstreams::peer::{HttpPeer, Peer};
@@ -17,12 +15,7 @@ fn context_with_timeout(timeout: &str) -> EdgionHttpContext {
     let compiled = Arc::new(config.compile().unwrap());
     let binding = compiled.bind("GET", "/v1/hello/name", None).unwrap().binding;
     let mut ctx = EdgionHttpContext::default();
-    let mut plan = GrpcTranscodingPlan::new(
-        compiled,
-        binding,
-        Reservation::retain(resource_budget::process().try_reserve(Kind::Grpc, GRPC_PEAK).unwrap()),
-        11,
-    );
+    let mut plan = GrpcTranscodingPlan::new(compiled, binding, 11);
     plan.generation = ctx.request_body.generation();
     ctx.grpc_transcoding = Some(Arc::new(plan));
     ctx

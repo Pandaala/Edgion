@@ -310,9 +310,8 @@ impl TestSuite for GraphqlRateLimitTestSuite {
                         let outcome = async {
                             let key = uuid::Uuid::new_v4().to_string();
                             let mut calls = Vec::new();
-                            // Keep parser demand below the default working-memory budget
-                            // so this case isolates Redis atomic budget admission.
-                            for _ in 0..4 {
+                            // Only Redis quota should reject these independent evaluations.
+                            for _ in 0..8 {
                                 let ctx = ctx.clone();
                                 let key = key.clone();
                                 calls.push(tokio::spawn(async move { post(&ctx, HOST, SIMPLE, &key).await }));
@@ -327,8 +326,8 @@ impl TestSuite for GraphqlRateLimitTestSuite {
                                     status => return Err(format!("Unexpected concurrent status {status}")),
                                 }
                             }
-                            if allowed != 2 || denied != 2 {
-                                return Err(format!("Expected 2 allowed and 2 denied, got {allowed}/{denied}"));
+                            if allowed != 2 || denied != 6 {
+                                return Err(format!("Expected 2 allowed and 6 denied, got {allowed}/{denied}"));
                             }
                             Ok(())
                         }

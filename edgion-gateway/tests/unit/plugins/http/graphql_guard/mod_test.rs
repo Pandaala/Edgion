@@ -7,7 +7,6 @@ use serde_json::json;
 
 #[tokio::test]
 async fn shared_transport_enforces_guard_without_redis_or_request_mutation() {
-    let _lock = graphql_request::EVALUATION_TEST_LOCK.lock().await;
     let config: GraphqlGuardConfig = serde_json::from_value(json!({"maxAliases":0})).unwrap();
     let guard = GraphqlGuard::create(&config, None).unwrap();
     assert!(!guard.requires_materialized_request_body());
@@ -47,12 +46,10 @@ async fn shared_transport_enforces_guard_without_redis_or_request_mutation() {
         } else {
             assert!(matches!(result, PluginRunningResult::ErrResponse { status: 400, .. }));
         }
-        assert_eq!(graphql_request::evaluation_bytes(), 0);
     }
 }
 #[tokio::test]
 async fn root_denial_uses_shared_forbidden_json_without_request_mutation() {
-    let _lock = graphql_request::EVALUATION_TEST_LOCK.lock().await;
     let config: GraphqlGuardConfig = serde_json::from_value(json!({"rootFields":{"query":{"deny":["ping"]}}})).unwrap();
     let guard = GraphqlGuard::create(&config, None).unwrap();
     let mut session = MockPluginSession::new();
@@ -89,7 +86,6 @@ async fn root_denial_uses_shared_forbidden_json_without_request_mutation() {
 
 #[tokio::test]
 async fn measurement_logs_complete_scalars_and_optional_cost_without_reflecting_input() {
-    let _lock = graphql_request::EVALUATION_TEST_LOCK.lock().await;
     for show in [false, true] {
         let config: GraphqlGuardConfig = serde_json::from_value(json!({"mode":"measure","showQueryCost":show,
             "maxAliases":0,"maxCost":1,"schema":"type Query { ping:Int }"}))
@@ -132,13 +128,11 @@ async fn measurement_logs_complete_scalars_and_optional_cost_without_reflecting_
             assert!(!serialized.contains(forbidden));
         }
         assert!(log.ulog.is_none());
-        assert_eq!(graphql_request::evaluation_bytes(), 0);
     }
 }
 
 #[tokio::test]
 async fn measurement_hard_failure_emits_no_estimate_or_cost_header() {
-    let _lock = graphql_request::EVALUATION_TEST_LOCK.lock().await;
     let config: GraphqlGuardConfig = serde_json::from_value(json!({"mode":"measure","showQueryCost":true,
         "maxCost":1,"schema":"type Query { ping:Int }","costRules":[{"field":"Query.ping","weight":1_000_000}]}))
     .unwrap();

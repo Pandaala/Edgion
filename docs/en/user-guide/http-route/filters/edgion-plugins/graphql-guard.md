@@ -26,7 +26,7 @@ fragments do not add field depth. Aliases do not hide introspection: __schema an
 __type are denied by default; __typename is allowed and counted.
 
 Omitted limits use the values above. Explicit null disables that business limit;
-the envelope, parser, recursion, work and shared admission limits remain active.
+the envelope, parser, recursion and work limits remain active.
 Count limits accept 0..4096; zero forbids that shape. maxDepth accepts 1..32.
 In the default enforce mode, the plugin returns 400 for shape or cost violations and preserves original request
 bytes. It does not implement backend field authorization or full GraphQL execution.
@@ -117,7 +117,7 @@ config:
 
 Measurement relaxes only maxDepth/maxAliases/maxRootFields/maxFields/maxCost.
 Malformed requests, schema evaluation failures, introspection restrictions, root
-permissions, envelope/parser/work/recursion/admission bounds and arithmetic overflow
+permissions, envelope/parser/work/recursion bounds and arithmetic overflow
 still reject. Other plugins, including Safelist and Redis quotas, continue enforcing.
 When costing is enabled, measurement retains an independent maximum estimated cost
 of1,000,000 and field depth32; exceeding either rejects even in measure mode. A

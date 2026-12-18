@@ -117,7 +117,7 @@ select stricter supported limits. Byte caps do not substitute for structural or
 heap admission. Compiled descriptor input has its separate 512 KiB cold-path cap.
 
 Canonical compiler/codec ownership is in `edgion-resources/src/grpc_transcoding/`;
-exchange admission and output credits are in
+per-exchange output credits are in
 `edgion-gateway/src/plugins/http/grpc_json_transcoder/budget.rs`, framing/conversion
 in `response.rs`, and plan/header/deadline ownership in `transport.rs`.
 The [operator guide](../../../../docs/en/user-guide/http-route/filters/edgion-plugins/grpc-json-transcoder.md)
@@ -148,7 +148,7 @@ respective boundaries; source inspection establishes their production connection
 After synchronous encoding (including a caught error or unwind), the request
 entry explicitly drops its local input Bytes before result handling and body
 publication. Encoding returns an owned binding/frame and borrows no input bytes.
-The conversion reservation and canonical BodyStorage retain their own owners.
+Canonical BodyStorage retains its own owners.
 Initial memory and cached initial-disk materializations may remain shared with
 storage; an independently materialized mutation snapshot can be released earlier.
 This shortens local ownership, not the lifetime of every source allocation or a
@@ -188,7 +188,7 @@ binding timing was not measured after this rejection gate.
 Keep strict validation after path captures/scalar conversion and before query-pair
 processing, including ignored unknown parameters. Raw separators, plus handling,
 path wildcard decoding, the combined 65,536-byte input cap and 64 accumulated-
-selector rule remain unchanged. Existing conservative memory admission stays intact.
+selector rule remain unchanged. The per-exchange peak estimate still applies.
 This rejects the measured fallback design, not every possible validation-only
 approach. Revisit with a separately reviewed canonical validation design and
 representative workload evidence covering malformed and late-UTF-8 inputs; do not
@@ -201,7 +201,7 @@ The first completed streaming message acquires its 1 MiB capacity after successf
 ProtoJSON conversion and RawWindow Replace; subsequent messages in that callback
 share it. Empty feeds, fragmented unary input and incomplete streaming messages
 return empty Bytes without constructing the callback writer. Completed batches
-transfer Vec capacity to the output owner before releasing the workspace.
+transfer Vec capacity to the output owner before returning.
 Unary retention and status-before-publication remain independent. Error paths drop callback scratch;
 no writer is retained between callbacks and no response cache is added.
 
@@ -210,7 +210,7 @@ feed. This change removes that request at the framing owner, without changing th
 Resources writer or claiming measured allocator latency, RSS or throughput gains.
 Per-message JSON, aggregate callback output, 256-record callback work and actual
 outstanding Vec-capacity credits remain independent bounds. ARCH-033 preserved
-the reservation policy at the time. The ledger below reflects the later staged policy.
+the reservation policy at the time. The ledger below describes current ownership.
 
 The mirrored `response_test.rs` constructor observer uses a thread-local counter
 only in test builds. `callback_writer_follows_completed_stream_output` distinguishes
@@ -232,28 +232,22 @@ seam, streaming output owner, cap or callback work bound.
 
 ## Memory and time ledger
 
-For `gw-plugin2-01`, two idle RPCs previously held both 32 MiB peak reservations
-of a fixed 64 MiB pool and forced unrelated requests to return 503. Use the
-[plugin memory budget](../../plugin-runtime/regression-guards/plugin-working-memory.md)
-across instances and generations. After canonical capture, reserve 32 MiB before
-materialization/reflection. Drop temporary owners after encoding and shrink
-before publication to 6 MiB for retained state. This covers 2 MiB of window
-storage (or a unary wire message), 1 MiB replay, 1 MiB outstanding output and
-2 MiB for metadata, driver state and slack. BodyStorage separately meters stored
-payloads. Output credits charge Vec capacity. The retained reservation follows
-output Bytes through Bytes::from_owner until the last writer/reference drops.
-Release on failure, success and cancellation. Compiled descriptors retain their
-separate cold bounds and shared Arc ownership.
+The former two-permit gate and the later shared plugin pool have both been
+removed. The [request plugin](../../../../edgion-gateway/src/plugins/http/grpc_json_transcoder/plugin.rs)
+must publish the encoded frame through canonical BodyStorage before installing
+an RPC plan. This preserves process-wide capture and payload admission even
+for bodyless GETs. Storage exhaustion still fails before dispatch with 503.
+The storage budget does not account for conversion scratch or bound aggregate
+conversion memory. See [plugin memory ownership](../../plugin-runtime/regression-guards/plugin-working-memory.md).
 
-Add 26 MiB of temporary workspace for unary decoding or opt-in status rendering
-and for a streaming callback starting at its first complete message. The batch
-processes messages serially, keeping one callback writer. Return workspace before
-I/O. With the retained charge, the 32 MiB peak below remains unchanged. The
-protected workspace allows progress under pressure without a fresh post-dispatch
-503. Expiry still fails closed and an already committed stream cannot change status.
+Each response callback processes messages serially and converts synchronously.
+One per-exchange output counter charges Vec capacity through Bytes::from_owner
+until the last reference drops. Closing output prevents new charges without
+invalidating bytes already handed to the transport. Preserve the existing
+deadline, cancellation cleanup and terminal status checks.
 
-The 32 MiB reservation uses the following conservative peak ledger (the request
-and response peaks are alternatives, not concurrent full trees):
+The conservative peak estimate is 32 MiB per exchange. Request and response
+peaks occur at different times. The estimate is for review only.
 
 - 16 MiB structural allowance: at most 16384 admitted protobuf-shape nodes at
   1024 bytes each. This covers the bounded JSON tree, reflected message/field and
@@ -273,8 +267,7 @@ and response peaks are alternatives, not concurrent full trees):
   length calculation and frame allocation. DynamicMessage owns its field data.
   Materialized body and reflected message can remain live during framing; the same
   conservative 14 MiB allowance includes that overlap and a frame <=1 MiB plus five
-  bytes. Reservations are unchanged; earlier buffer release is not a measured RSS
-  reduction. Output encoding rejects oversize payloads before frame allocation.
+  bytes. Earlier buffer release does not establish a measured RSS reduction. Output encoding rejects oversize payloads before frame allocation.
 - The response buffer peak fits inside the same 14 MiB: canonical request replay,
   RawWindow backing/resident storage <=2 MiB, coalesced wire <=512 KiB, reflected
   and temporary transcode_to typed/text/wire representations bounded by that wire
@@ -304,7 +297,7 @@ remain independent. Request schema admission and response wire admission both ru
 before reflection. FieldMask expansions and temporary typed WKT representations
 are explicitly included rather than relying on a post-allocation encoded-size check.
 Revisit this ledger with any dependency container/layout change, new WKT, cap increase
-or new retained representation; do not silently increase the 32 MiB reservation.
+or new retained representation that may change the 32 MiB estimate.
 
 Use the existing canonical remaining request/backend deadline. Unary Hold has a
 real absolute timer with a 30 s maximum. The cold-compiled `timeout` setting

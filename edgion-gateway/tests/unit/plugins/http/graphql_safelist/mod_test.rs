@@ -7,7 +7,6 @@ use serde_json::json;
 
 #[tokio::test]
 async fn safelist_shares_get_post_transport_and_never_mutates_admitted_input() {
-    let _lock = graphql_request::EVALUATION_TEST_LOCK.lock().await;
     let config: GraphqlSafelistConfig = serde_json::from_value(json!({"operations":[{"query":"{ ping }"}]})).unwrap();
     let plugin = GraphqlSafelist::create(&config, None).unwrap();
     assert!(!plugin.requires_materialized_request_body());
@@ -51,6 +50,5 @@ async fn safelist_shares_get_post_transport_and_never_mutates_admitted_input() {
         } else {
             assert!(matches!(result, PluginRunningResult::ErrResponse { status: 403, .. }));
         }
-        assert_eq!(graphql_request::evaluation_bytes(), 0);
     }
 }

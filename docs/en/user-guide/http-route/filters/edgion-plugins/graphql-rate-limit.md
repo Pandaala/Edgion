@@ -125,7 +125,7 @@ Local HTTP rejections use the [GraphQL JSON error contract](graphql-errors.md).
 | Unsupported media/encoding | 415 |
 | Budget exhausted, all identity keys missing, or default Redis Deny | 429 |
 | Single cost exceeds a policy capacity | 429 without Retry-After or Redis debit |
-| Process evaluation admission exhausted | 503 |
+| Request-body storage capacity exhausted | 503 |
 | Invalid configuration, late placement, internal evaluation failure | 500 |
 
 Invalid enabled configuration reports `Accepted=False` and fails traffic closed,

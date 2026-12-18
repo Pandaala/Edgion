@@ -16,7 +16,7 @@ their HTTP rejections, with Content-Type application/json:
 | 415 | UNSUPPORTED_MEDIA_TYPE | Unsupported media type or encoding |
 | 429 | RATE_LIMITED | Quota exhausted, missing identity or Redis Deny |
 | 500 | INTERNAL_SERVER_ERROR | Internal evaluation failure |
-| 503 | GRAPHQL_ADMISSION_BUSY | Request-body capacity or [plugin working memory](../../../../ops-guide/configuration/gateway-config.md#plugin-working-memory) exhausted |
+| 503 | GRAPHQL_ADMISSION_BUSY | Request-body storage capacity exhausted |
 
 The message is always fixed; responses never include query text, variable values,
 SDL or dependency errors. The HTTP status remains meaningful. Rate-limit rejection

@@ -1097,19 +1097,6 @@ fn request_body_budget_is_a_strict_startup_configuration_subtree() {
 }
 
 #[test]
-fn plugin_budget_is_strict_and_resolves_startup_sizes() {
-    let (config, unknown) = deserialize_process_config(
-        "gateway:\n  resource_budget:\n    plugin_memory_limit: 192MiB\n    limits:\n      grpc_json_transcoder: 64MiB\n      graphql: 96MiB\n",
-    ).unwrap();
-    assert!(unknown.paths().next().is_none());
-    assert_eq!(config.gateway.resource_budget.plugin_memory_limit, "192MiB");
-    assert!(config.gateway.resource_budget.resolve().is_ok());
-    for bad in ["plugin_memory_limt: 1MiB", "limits:\n      graphqll: 1MiB"] {
-        assert!(deserialize_process_config(&format!("gateway:\n  resource_budget:\n    {bad}\n")).is_err());
-    }
-}
-
-#[test]
 fn max_downstream_connections_is_unset_by_default_and_rejects_zero() {
     assert_eq!(EdgionGatewayConfig::default().server.max_downstream_connections, None);
 

@@ -330,20 +330,12 @@ Client TCP connection
 
 ## Plugin working memory
 
-`plugins/resource_budget.rs` owns one startup-only process budget for synchronous
-GraphQL evaluation and gRPC JSON conversion. All generations use the same
-instance. The two categories share a total and have independent optional ceilings.
-`capacity.rs` provides checked atomic reservations and RAII release to this budget
-and the separate request-body storage budget. Keep body ownership in BodyStorage.
-
-Reserve before allocation, shrink when temporary owners drop and transfer charges
-with retained data. Reject new work without waiting if either counter refuses.
-Only an already admitted RPC can wait for protected response scratch, bounded by
-the existing plan deadline. Never hold scratch across I/O. Before adding another
-consumer, account for peak overlap, cancellation, last-owner release, failure
-after dispatch and the effect on progress for existing consumers. See
-[startup sizing](../../02-features/02-config/01-gateway-config.md#plugin-working-memory)
-and [admission tests](../../04-review/plugin-runtime/regression-guards/plugin-working-memory.md).
+GraphQL applies parser and work limits per evaluation. gRPC JSON transcoding
+bounds each message and exchange, including output buffers retained after a
+callback. Both use canonical request-body storage where needed. Only actual
+storage owners draw on that process-wide budget. Conversion and evaluation
+do not reserve estimated working memory or acquire plugin concurrency slots.
+See [resource ownership](../../04-review/plugin-runtime/regression-guards/plugin-working-memory.md).
 
 ## HTTPRoute gRPC JSON transcoding
 
@@ -356,8 +348,9 @@ same-namespace ConfigMap binaryData through the existing dependency/requeue mech
 
 The additional unary full-document exception is explicitly authorized in the
 [HTTP body rules](../../../AGENTS.md#http-body-handling-invariants). It admits one
-bounded message and uses the canonical Hold/Replace transport with per-exchange and
-process-wide memory limits; no response BodyStorage or general whole-body API exists.
+bounded message and uses the canonical Hold/Replace transport. Request-frame
+publication requires process-wide BodyStorage admission. Per-exchange conversion
+limits remain independent. No response BodyStorage or general whole-body API exists.
 Server streaming uses canonical RawWindow binary message windows and bounded output
 capacity. Finalization consumes immutable original grpc-status evidence after ordinary
 trailer companions. [Optional status conversion](grpc-json-status.md) pins bounded
@@ -392,9 +385,8 @@ GraphqlOperationRouter selects a declared Service backend inside an already
 matched, undelegated HTTPRoute rule. Shared graphql_request frontends own bounded
 GET/POST envelopes, syntax and verified operation selection; cost evaluation stays
 in graphql_cost. Gateway common/graphql_request owns transport checks and shares
-the [evaluation budget](#plugin-working-memory) with GraphqlRateLimit, GraphqlGuard,
-GraphqlSafelist and RestToGraphql. The charge starts after body reads and ends
-before upstream or Redis I/O. No second body cache or response aggregation is added.
+the [per-request limits](#plugin-working-memory) with GraphqlRateLimit, GraphqlGuard,
+GraphqlSafelist and RestToGraphql. Parsed owners drop before Redis or upstream I/O. No second body cache or response aggregation is added.
 
 Resources separates raw source-enabled structural binding from effective chain
 composition. Controller only invalidates structurally illegal attachments through

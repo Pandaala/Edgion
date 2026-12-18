@@ -174,10 +174,6 @@ impl RequestFilter for RestToGraphql {
                     }
                 }
             };
-            let _lease = match graphql_request::reserve_evaluation(session, log) {
-                Ok(lease) => lease,
-                Err(reply) => return reply,
-            };
             catch_redacted_panic(|| {
                 if input.len() > self.envelope_limit {
                     return Err(GraphqlError::TooLarge);

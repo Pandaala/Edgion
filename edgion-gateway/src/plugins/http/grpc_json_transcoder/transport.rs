@@ -1,4 +1,4 @@
-use super::budget::Reservation;
+use super::budget::OutputBudget;
 use crate::EdgionHttpContext;
 use edgion_resources::grpc_transcoding::{CompiledBinding, CompiledGrpcTranscoder};
 use parking_lot::Mutex;
@@ -64,7 +64,7 @@ impl TerminalOutcome {
 pub struct GrpcTranscodingPlan {
     pub(crate) compiled: Arc<CompiledGrpcTranscoder>,
     pub(crate) binding: Arc<CompiledBinding>,
-    reservation: Mutex<Option<Arc<Reservation>>>,
+    output_budget: Mutex<Option<OutputBudget>>,
     pub(crate) deadline: Instant,
     pub(crate) deadline_source: crate::response::deadline::DeadlineSource,
     pub(crate) request_len: usize,
@@ -80,14 +80,13 @@ impl GrpcTranscodingPlan {
     pub(super) fn new(
         compiled: Arc<CompiledGrpcTranscoder>,
         binding: Arc<CompiledBinding>,
-        reservation: Arc<Reservation>,
         request_len: usize,
     ) -> Self {
         let deadline = Instant::now() + compiled.timeout;
         Self {
             compiled,
             binding,
-            reservation: Mutex::new(Some(reservation)),
+            output_budget: Mutex::new(Some(OutputBudget::new())),
             request_len,
             deadline,
             deadline_source: crate::response::deadline::DeadlineSource::Hold,
@@ -105,7 +104,7 @@ impl GrpcTranscodingPlan {
         }
     }
     pub(crate) fn output(&self, bytes: Vec<u8>) -> Result<bytes::Bytes, ()> {
-        let result = self.reservation.lock().as_ref().ok_or(())?.output(bytes);
+        let result = self.output_budget.lock().as_ref().ok_or(())?.output(bytes);
         if result.is_err() {
             self.record(Outcome::OutputLimit);
         }
@@ -163,8 +162,8 @@ impl GrpcTranscodingPlan {
             }
         }
     }
-    pub(crate) fn release_reservation(&self) {
-        self.reservation.lock().take();
+    pub(crate) fn close_output(&self) {
+        self.output_budget.lock().take();
     }
     pub(crate) fn streaming(&self) -> bool {
         self.binding.method.is_server_streaming()
@@ -238,7 +237,7 @@ impl GrpcTranscodingPlan {
         self.ready.lock().take();
         self.terminal.lock().take();
         self.template.lock().take();
-        self.release_reservation();
+        self.close_output();
     }
 }
 pub(crate) fn failure() -> Box<pingora_core::Error> {

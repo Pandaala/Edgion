@@ -344,11 +344,6 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub request_body_budget: crate::request_body::budget::RequestBodyBudgetConfig,
 
-    /// Process-wide plugin working memory. Restart required.
-    #[arg(skip)]
-    #[serde(default)]
-    pub resource_budget: crate::plugins::resource_budget::ResourceBudgetConfig,
-
     /// How to select the FIPS-approved TLS policy (approved cipher list +
     /// curves) on downstream listeners. `auto` (the default) follows the host
     /// kernel's FIPS mode; `on` always enforces; `off` never does. A real FIPS
@@ -524,7 +519,6 @@ impl Default for GatewayConfig {
             admin_token: None,
             require_fips: false,
             request_body_budget: Default::default(),
-            resource_budget: Default::default(),
             geoip: crate::geoip::GeoIpConfig::default(),
             fips_policy: None,
             outbound_egress_block_private: false,
