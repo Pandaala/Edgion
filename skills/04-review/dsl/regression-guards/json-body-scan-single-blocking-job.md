@@ -40,7 +40,8 @@ observe cancellation between chunks. Decoded keys and parser scratch live
 within the parse. Selected output can outlive the permit in the task result
 or VM. The lane bounds submitted jobs, not queued input bytes or total heap.
 See [plugin memory ownership](../../plugin-runtime/regression-guards/plugin-working-memory.md)
-and the [shared capacity evaluation](../../../../tasks/todo/shared-scan-capacity.md).
+and the [DSL scan worker design](../../../01-architecture/02-gateway/dsl-engine.md)
+when evaluating shared capacity.
 
 ## Decoded key uniqueness
 

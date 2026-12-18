@@ -650,6 +650,45 @@ async fn service_seeds_load_balancer_without_restoring_rejected_sidecars() {
     }
 }
 
+#[tokio::test]
+async fn native_status_seed_distinguishes_invalid_json_from_opaque_observations() {
+    use edgion_resources::resources::common::ControllerStatus;
+    use edgion_resources::EdgionPlugins;
+
+    let mut plugins = EdgionPlugins::new("shared", Default::default());
+    plugins.metadata.namespace = Some("apps".into());
+    plugins.status = Some(ControllerStatus::default());
+    seed_existing_status(&mut plugins, "{");
+    assert!(matches!(&plugins.status, Some(ControllerStatus::Native(_))));
+
+    let sidecar = r#"{"controllers":false}"#;
+    let mut seeded = plugins.clone();
+    seed_existing_status(&mut seeded, sidecar);
+    assert!(
+        matches!(&seeded.status, Some(ControllerStatus::Opaque(value)) if value == &serde_json::json!({"controllers":false}))
+    );
+
+    // With no handler-generated status, the rejected local view must stay empty.
+    let processor = ResourceProcessor::new(
+        "EdgionPlugins",
+        8,
+        Arc::new(TestHandler),
+        Arc::new(ControllerRuntime::new()),
+    );
+    let WorkItemResult::Processed {
+        obj,
+        status_changed,
+        persisted_status,
+    } = processor.on_init_apply(plugins, Some(sidecar.into())).await
+    else {
+        panic!("opaque observations must not suppress publication");
+    };
+    assert!(obj.spec.current_status.is_none());
+    assert!(matches!(obj.status, Some(ControllerStatus::Opaque(_))));
+    assert!(!status_changed);
+    assert!(persisted_status.is_none());
+}
+
 #[test]
 fn seed_existing_status_ignores_unparseable_json() {
     use edgion_resources::prelude_resources::GatewayClass;

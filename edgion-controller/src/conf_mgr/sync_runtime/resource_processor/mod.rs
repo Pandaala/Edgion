@@ -38,15 +38,16 @@ pub mod status_diff;
 pub mod status_observation;
 pub mod status_ownership;
 mod status_pipeline;
-pub use status_pipeline::ResourceStatus;
 pub mod status_utils;
 pub(crate) mod unknown_fields_stamp;
 
 pub use context::HandlerContext;
 pub use credential::{ResolveError, SecretMaterialResolver};
 pub use handler::{ProcessResult, ProcessorHandler};
+pub use handlers::policy_ancestor_admission::PolicyRef;
 pub use processor::{extract_status_value, ProcessorObj, ResourceProcessor, WorkItemResult};
 pub use raw_store::{KubeRawStore, LocalRawStore, RawStore};
+pub use status_pipeline::ResourceStatus;
 // NOTE: `status_utils::condition_unknown` is intentionally NOT re-exported —
 // no in-tree caller uses it because `EdgionAcmeStatus` uses upstream
 // `k8s_openapi::Condition` (not our local `types::common::Condition`) and has

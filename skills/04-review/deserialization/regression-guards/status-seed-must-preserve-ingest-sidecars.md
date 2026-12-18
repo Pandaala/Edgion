@@ -18,9 +18,17 @@ and status_diff.
 FileSystem and etcd pass persisted JSON to seed_existing_status before parsing.
 Decode only the status field. Preserve metadata precision and spec state,
 including unknown_fields on EdgionPlugins, EdgionStreamPlugins, EdgionConfigData
-and LinkSys. Skip malformed, null and ErrorStatus seeds. A rejected seed leaves
-the object untouched. Service has status without a local projection and must
-never restore a rejected sidecar as complete history.
+and LinkSys. Invalid JSON, JSON null, recognized ErrorStatus documents and
+typed decoding errors leave the resource untouched during seeding. Service
+has status without a local projection and must never restore a rejected
+sidecar as complete history.
+
+For partitioned resources, `ControllerStatus<T>` can decode valid JSON such as
+`{"controllers":false}` as `Opaque`. This successful decode replaces the
+previous status. FileSystem and etcd clear both opaque values and imported
+controller envelopes before handler validation so only locally computed
+observations can populate `spec.currentStatus`. Clearing working status
+does not authorize deletion of the persisted document.
 
 ## Rationale and evidence
 
@@ -53,8 +61,10 @@ and [error sidecar cleanup](../../status/regression-guards/native-status-sidecar
 Recheck when adding a resource, changing status serialization or projection,
 or moving publication hooks. Cover seed_existing_status_preserves_all_unknown_field_sidecars,
 seed_existing_status_changes_only_typed_route_status,
+native_status_seed_distinguishes_invalid_json_from_opaque_observations,
 service_seeds_load_balancer_without_restoring_rejected_sidecars and the
 status_pipeline tests. Also verify the actual raw-version Kubernetes patch
-and preservation of foreign parents. For ctrl-proc-06, the Controller library
-suite passed 2,190 tests with 8 ignored, including these regressions. Local
-tests do not establish live cluster conformance.
+and preservation of foreign parents. The original ctrl-proc-06 Controller
+library run passed 2,190 tests with 8 ignored before the opaque seed test
+and the overfull policy scenario were added. Local tests do not establish
+live cluster conformance.

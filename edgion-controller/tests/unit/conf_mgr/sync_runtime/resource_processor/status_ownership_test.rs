@@ -372,9 +372,10 @@ impl ProcessorHandler<k8s_openapi::api::core::v1::Service> for Passthrough {}
 async fn policy_ancestor_capacity_pipeline_both_families_recover_from_status_only_release() {
     use crate::conf_mgr::sync_runtime::resource_processor::{
         handlers::{BackendTlsPolicyHandler, EdgionBackendTrafficPolicyHandler},
-        ResourceRef,
+        ResourceRef, WorkItemResult,
     };
     use crate::conf_mgr::sync_runtime::workqueue::TriggerChain;
+    use edgion_resources::resources::common::policy_ancestor_admission::PreparedPolicyAncestorAdmission;
     use edgion_resources::{BackendTLSPolicy, EdgionBackendTrafficPolicy, ResourceKind};
     let fixture = Fixture::new("a").await;
     let service_processor = Arc::new(ResourceProcessor::new(
@@ -451,16 +452,49 @@ async fn policy_ancestor_capacity_pipeline_both_families_recover_from_status_onl
             assert_eq!(published.status.as_ref().unwrap().ancestors.len(),16);
             assert!(published.spec.current_status.as_ref().unwrap().ancestors.is_empty());
             assert!(!published.spec.prepared_ancestor_admission.as_ref().unwrap().permits(Some("apps/a")));
+
             let http = route_processor!(edgion_resources::HTTPRoute,"HTTPRoute",crate::conf_mgr::sync_runtime::resource_processor::handlers::HttpRouteHandler);
             let grpc = route_processor!(edgion_resources::GRPCRoute,"GRPCRoute",crate::conf_mgr::sync_runtime::resource_processor::handlers::GrpcRouteHandler);
             let tcp = route_processor!(edgion_resources::TCPRoute,"TCPRoute",crate::conf_mgr::sync_runtime::resource_processor::handlers::TcpRouteHandler);
             let tls = route_processor!(edgion_resources::TLSRoute,"TLSRoute",crate::conf_mgr::sync_runtime::resource_processor::handlers::TlsRouteHandler);
             let udp = route_processor!(edgion_resources::UDPRoute,"UDPRoute",crate::conf_mgr::sync_runtime::resource_processor::handlers::UdpRouteHandler);
+
+            // An overfull observed list must survive publication without a write or a serving grant.
+            let mut overfull = policy.clone();
+            overfull.metadata.resource_version = Some("overflow".into());
+            let history = &mut overfull.status.as_mut().unwrap().ancestors;
+            let mut extra = history[0].clone();
+            extra.ancestor_ref.name = "foreign-overflow".into();
+            history.push(extra);
+            assert_eq!(history.len(), 17);
+            raw.upsert("apps/policy".into(), Arc::new(overfull.clone()));
+            let WorkItemResult::Processed { status_changed, persisted_status, .. } =
+                Box::pin(processor.process_work_item(
+                    "apps/policy", Some(overfull.clone()), None, TriggerChain::default(),
+                )).await
+            else {
+                panic!("{} must still publish an overfull policy", $kind);
+            };
+            assert!(!status_changed);
+            assert!(persisted_status.is_none());
+            let blocked = processor.get("apps/policy").unwrap();
+            assert_eq!(blocked.status.as_ref().unwrap().ancestors, overfull.status.unwrap().ancestors);
+            assert!(blocked.spec.current_status.as_ref().unwrap().ancestors.is_empty());
+            assert_eq!(
+                blocked.spec.prepared_ancestor_admission,
+                Some(PreparedPolicyAncestorAdmission::Scoped(Vec::new()))
+            );
+
             policy.status.as_mut().unwrap().ancestors.pop();
             policy.metadata.resource_version=Some("two".into());
             raw.upsert("apps/policy".into(),Arc::new(policy.clone()));
-            Box::pin(processor.process_work_item("apps/policy",Some(policy.clone()),None,TriggerChain::default())).await;
+            let WorkItemResult::Processed { status_changed: true, persisted_status: Some(restored), .. } =
+                Box::pin(processor.process_work_item("apps/policy",Some(policy.clone()),None,TriggerChain::default())).await
+            else {
+                panic!("{} must resume status writes after capacity returns", $kind);
+            };
             let recovered=processor.get("apps/policy").unwrap();
+            assert_eq!(restored, serde_json::to_value(&recovered.status).unwrap());
             assert_eq!(recovered.status.as_ref().unwrap().ancestors.len(),16);
             assert_eq!(recovered.spec.current_status.as_ref().unwrap().ancestors.len(),1);
             assert!(recovered.spec.prepared_ancestor_admission.as_ref().unwrap().permits(Some("apps/a")));
@@ -517,16 +551,23 @@ async fn policy_ancestor_capacity_pipeline_both_families_recover_from_status_onl
 
         }};
     }
-    exercise!(
-        BackendTLSPolicy,
-        "BackendTLSPolicy",
-        BackendTlsPolicyHandler::new("example.com/controller".into()),
-        json!({"targetRefs":[{"group":"","kind":"Service","name":"backend"}],"validation":{"hostname":"backend.example","wellKnownCACertificates":"System"}})
-    );
-    exercise!(
-        EdgionBackendTrafficPolicy,
-        "EdgionBackendTrafficPolicy",
-        EdgionBackendTrafficPolicyHandler::new("example.com/controller".into()),
-        json!({"targetRefs":[{"group":"","kind":"Service","name":"backend"}]})
-    );
+    // Each family drives five Route processors. Keep their futures off the test thread stack.
+    Box::pin(async {
+        exercise!(
+            BackendTLSPolicy,
+            "BackendTLSPolicy",
+            BackendTlsPolicyHandler::new("example.com/controller".into()),
+            json!({"targetRefs":[{"group":"","kind":"Service","name":"backend"}],"validation":{"hostname":"backend.example","wellKnownCACertificates":"System"}})
+        );
+    })
+    .await;
+    Box::pin(async {
+        exercise!(
+            EdgionBackendTrafficPolicy,
+            "EdgionBackendTrafficPolicy",
+            EdgionBackendTrafficPolicyHandler::new("example.com/controller".into()),
+            json!({"targetRefs":[{"group":"","kind":"Service","name":"backend"}]})
+        );
+    })
+    .await;
 }
