@@ -203,7 +203,7 @@ spec:
 
 将完整 HTTPS 地址存入 Secret 的指定键，末尾不要带换行符。`url` 和 `urlSecretRef` 必须二选一。Secret 默认与制品同命名空间，跨命名空间时需要用 ReferenceGrant 授权制品所属的 EdgionConfigData。Secret 写入者可以改变接收下载凭据的服务器，请严格限制写权限，并在签名到期前更新 Secret。缺失、无权读取或格式错误的地址会阻止加载。迁移时请清理 last-applied 注解中的旧地址，并轮换曾经暴露的签名。使用请求头鉴权时可配置 `source.fetch.authHeaderSecretRef`。
 
-将摘要替换为文件实际的 64 位十六进制 SHA-256。示例假设 `auth-v1` 已存在。URL 必须是绝对 HTTP(S) 地址，不能包含用户信息或片段。配置认证或 TLS 时必须用 HTTPS。Secret 和 CA 引用以制品为准。写入制品相当于发布可执行代码，请限制写权限。默认仅限同命名空间访问，跨命名空间可用 ReferenceGrant 授权。`Cluster` 允许所有命名空间引用。请省略 `spec.active`。
+将摘要替换为文件实际的 64 位十六进制 SHA-256。示例假设 `auth-v1` 已存在。URL 必须是绝对 HTTP(S) 地址，不能包含用户信息或片段。配置认证或 TLS 时必须用 HTTPS。Secret 和 CA 引用以制品为准。写入制品相当于发布可执行代码，请限制写权限。默认仅限同命名空间访问，跨命名空间可用 ReferenceGrant 授权。`Cluster` 允许所有命名空间引用。`WasmArtifact` 会拒绝包含不受支持字段 `spec.active` 的配置。
 
 1. 先用新名称创建制品。即使没有引用，每台 Gateway 也会预热。使用 Bearer 令牌逐台查询 `GET /api/v1/wasm/status?kind=artifact&namespace=apps&name=auth-v2`，确认状态为 `Ready`。
 2. 发布示例中的两个引用。逐台查询 `GET /api/v1/wasm/status?kind=plugin&namespace=apps&name=auth`，检查每个策略视图的条目序号、引用状态和 `selected`。制品编译后，各插件还需独立初始化。首次迁移不会自动回退到旧的本地来源。

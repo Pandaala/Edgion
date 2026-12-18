@@ -1114,7 +1114,6 @@ fn request_access_url_data(
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::RequestAccessUrlAllowList(RequestAccessUrlAllowListData { items: candidates }),
@@ -2033,7 +2032,6 @@ async fn waf_bundle_refs_register_requeue_and_resolve_only_complete_pinned_sourc
                 current_status: None,
                 unknown_fields: vec![],
                 enable: true,
-                active: None,
                 visibility: Default::default(),
                 data: ConfigEntry::WafRuleBundle(data),
             },
@@ -2047,7 +2045,6 @@ async fn waf_bundle_refs_register_requeue_and_resolve_only_complete_pinned_sourc
             current_status: None,
             unknown_fields: vec![],
             enable: true,
-            active: None,
             visibility: Default::default(),
             data: ConfigEntry::Selector(Selector {
                 active: Some("high".into()),
@@ -2106,7 +2103,6 @@ async fn waf_bundle_refs_register_requeue_and_resolve_only_complete_pinned_sourc
                 current_status: None,
                 unknown_fields: vec![],
                 enable: true,
-                active: None,
                 visibility: ConfigDataVisibility::Cluster,
                 data: ConfigEntry::WafPolicy(policy),
             },
@@ -2124,7 +2120,6 @@ async fn waf_bundle_refs_register_requeue_and_resolve_only_complete_pinned_sourc
                     current_status: None,
                     unknown_fields: vec![],
                     enable: true,
-                    active: None,
                     visibility: Default::default(),
                     data: ConfigEntry::Selector(Selector {
                         active: Some("default".into()),
@@ -2294,7 +2289,6 @@ async fn waf_selector_cross_namespace_without_grant_uses_default_profile() {
             current_status: None,
             unknown_fields: vec![],
             enable: true,
-            active: None,
             visibility: Default::default(),
             data: ConfigEntry::WafRuleBundle(bundle.clone()),
         },
@@ -2306,7 +2300,6 @@ async fn waf_selector_cross_namespace_without_grant_uses_default_profile() {
             current_status: None,
             unknown_fields: vec![],
             enable: true,
-            active: None,
             visibility: Default::default(),
             data: ConfigEntry::Selector(Selector {
                 active: Some("high".into()),
@@ -2330,7 +2323,6 @@ async fn waf_selector_cross_namespace_without_grant_uses_default_profile() {
             current_status: None,
             unknown_fields: vec![],
             enable: true,
-            active: None,
             visibility: Default::default(),
             data: ConfigEntry::WafPolicy(WafPolicyData {
                 profiles: std::collections::BTreeMap::from([
@@ -2431,7 +2423,6 @@ async fn missing_waf_policy_does_not_report_an_unchecked_selector_as_missing() {
                 current_status: None,
                 unknown_fields: vec![],
                 enable: true,
-                active: None,
                 visibility: Default::default(),
                 data: ConfigEntry::Selector(Selector {
                     active: Some("high".into()),
@@ -2488,7 +2479,6 @@ async fn waf_policy_grant_does_not_authorize_its_cross_namespace_bundle() {
             current_status: None,
             unknown_fields: vec![],
             enable: true,
-            active: None,
             visibility: ConfigDataVisibility::Cluster,
             data: ConfigEntry::WafPolicy(WafPolicyData {
                 profiles: std::collections::BTreeMap::from([(
@@ -2517,7 +2507,6 @@ async fn waf_policy_grant_does_not_authorize_its_cross_namespace_bundle() {
             current_status: None,
             unknown_fields: vec![],
             enable: true,
-            active: None,
             visibility: ConfigDataVisibility::Namespace,
             data: ConfigEntry::WafRuleBundle(bundle),
         },
@@ -2600,7 +2589,6 @@ async fn waf_bundle_reference_limit_stops_subscription_and_source_capture() {
                     current_status: None,
                     unknown_fields: vec![],
                     enable: true,
-                    active: None,
                     visibility: Default::default(),
                     data: ConfigEntry::WafPolicy(policy),
                 },
@@ -2615,7 +2603,6 @@ async fn waf_bundle_reference_limit_stops_subscription_and_source_capture() {
                     current_status: None,
                     unknown_fields: vec![],
                     enable: true,
-                    active: None,
                     visibility: Default::default(),
                     data: ConfigEntry::Misc(serde_json::json!({"payload": "present"})),
                 },
@@ -2665,7 +2652,6 @@ async fn test_validate_region_route_cluster_region_ref_ok() {
             current_status: None,
             unknown_fields: Vec::new(),
             enable: true,
-            active: None,
             visibility: Default::default(),
             data: ConfigEntry::ClusterRegionSetting(ClusterRegionSetting {
                 cluster_name: "prod".into(),
@@ -2718,7 +2704,6 @@ async fn test_parse_registers_cluster_region_ref_for_requeue() {
             EdgionConfigDataSpec {
                 current_status: None,
                 enable: true,
-                active: None,
                 visibility: Default::default(),
                 unknown_fields: Vec::new(),
                 data: ConfigEntry::ClusterRegionSetting(ClusterRegionSetting {
@@ -2839,7 +2824,6 @@ async fn test_validate_region_route_cluster_region_ref_type_mismatch() {
             current_status: None,
             unknown_fields: Vec::new(),
             enable: true,
-            active: None,
             visibility: Default::default(),
             data: ConfigEntry::KeyList(edgion_resources::resources::edgion_config_data::KeyListData {
                 match_mode: edgion_resources::resources::edgion_config_data::KeyMatchMode::default(),
@@ -2926,7 +2910,6 @@ fn test_region_route_invalid_overlay_keeps_base_accepted_and_recovers() {
             EdgionConfigDataSpec {
                 current_status: None,
                 enable: true,
-                active: None,
                 visibility: Default::default(),
                 unknown_fields: Vec::new(),
                 data: ConfigEntry::ClusterRegionSetting(ClusterRegionSetting {
@@ -2982,7 +2965,6 @@ fn test_region_route_disabled_overlay_and_disabled_consumer() {
             EdgionConfigDataSpec {
                 current_status: None,
                 enable: envelope_enable,
-                active: None,
                 visibility: Default::default(),
                 unknown_fields: Vec::new(),
                 data: ConfigEntry::ClusterRegionSetting(ClusterRegionSetting {
@@ -3035,7 +3017,6 @@ async fn test_resolve_canary_active_profile_refs_ok() {
             current_status: None,
             unknown_fields: Vec::new(),
             enable: true,
-            active: None,
             visibility: Default::default(),
             data: ConfigEntry::Selector(Selector {
                 active: Some("canary".to_string()),
@@ -3151,7 +3132,6 @@ async fn test_resolve_canary_active_profile_refs_type_mismatch() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::KeyList(edgion_resources::resources::edgion_config_data::KeyListData {
@@ -3226,7 +3206,6 @@ async fn cross_ns_canary_ref_registered_for_grant_revalidation() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::Selector(Selector {
@@ -3438,7 +3417,6 @@ async fn cross_ns_request_access_policy_ref_registered_for_grant_revalidation() 
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::Selector(Selector {
@@ -3568,7 +3546,6 @@ async fn request_access_policy_binds_present_and_missing_ip_siblings() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::IpList(IpListData {
@@ -3641,7 +3618,6 @@ async fn request_access_policy_private_ip_without_grant_keeps_status_intrinsic()
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::IpList(IpListData {
@@ -3714,7 +3690,6 @@ async fn request_access_policy_expands_url_data_and_tracks_dependency() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::RequestAccessUrlAllowList(RequestAccessUrlAllowListData {
@@ -4111,7 +4086,6 @@ async fn request_access_policy_imported_url_candidate_expands_nested_ip_refs() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: vec![],
             data: ConfigEntry::IpList(IpListData {
@@ -4198,7 +4172,6 @@ async fn request_access_policy_url_ref_failures_are_partial_and_keep_valid_sibli
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: vec![],
             data: ConfigEntry::IpList(IpListData {
@@ -4440,7 +4413,6 @@ async fn request_access_policy_url_ip_retarget_and_removal_clear_stale_dependenc
             EdgionConfigDataSpec {
                 current_status: None,
                 enable: true,
-                active: None,
                 visibility: Default::default(),
                 unknown_fields: vec![],
                 data: ConfigEntry::IpList(IpListData {
@@ -4895,7 +4867,6 @@ async fn request_access_policy_denied_active_profile_ref_reports_ref_not_permitt
             current_status: None,
             unknown_fields: Vec::new(),
             enable: true,
-            active: None,
             visibility: Default::default(), // Namespace visibility -> cross-ns requires grant
             data: ConfigEntry::Selector(Selector {
                 active: Some("lockdown".to_string()),
@@ -4962,7 +4933,6 @@ async fn disabled_selector_active_profile_ref_reports_not_found() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: false,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::Selector(Selector {
@@ -5791,7 +5761,6 @@ fn ip_list_config_data(namespace: &str, name: &str, cidr: &str) -> EdgionConfigD
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::IpList(IpListData {
@@ -7656,7 +7625,6 @@ async fn waf_static_selection_reuses_optional_trials_and_refreshes_policy_only_u
                 current_status: None,
                 unknown_fields: vec![],
                 enable: true,
-                active: None,
                 visibility: Default::default(),
                 data,
             },

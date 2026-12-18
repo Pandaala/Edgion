@@ -403,10 +403,12 @@ fn populate_unknown_fields_non_fatal<K: 'static>(kind: ResourceKind, yaml_value:
             if let Some(config_data) =
                 (parsed as &mut dyn std::any::Any).downcast_mut::<edgion_resources::EdgionConfigData>()
             {
-                config_data.spec.unknown_fields = edgion_resources::schema_check::unknown_key_paths(
-                    spec_value,
-                    edgion_resources::edgion_config_data_spec_schema(),
-                );
+                config_data
+                    .spec
+                    .set_ingest_unknown_fields(edgion_resources::schema_check::unknown_key_paths(
+                        spec_value,
+                        edgion_resources::edgion_config_data_spec_schema(),
+                    ));
             }
         }
         ResourceKind::LinkSys => {

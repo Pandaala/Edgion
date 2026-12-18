@@ -368,16 +368,16 @@ fn resolve_inbound_proxy_protocol_with_lookup(
             reference_identity,
         );
     }
-    if !target.spec.enable {
+    if target.spec.unsupported_active_error().is_some() {
         return invalid_proxy_protocol_state(
-            ProxyProtocolConfigErrorCode::ReferenceDisabled,
+            ProxyProtocolConfigErrorCode::ReferenceActiveUnsupported,
             listener_names,
             reference_identity,
         );
     }
-    if target.spec.active.is_some() {
+    if !target.spec.enable {
         return invalid_proxy_protocol_state(
-            ProxyProtocolConfigErrorCode::ReferenceActiveUnsupported,
+            ProxyProtocolConfigErrorCode::ReferenceDisabled,
             listener_names,
             reference_identity,
         );

@@ -121,7 +121,7 @@ requestPlugins:
 
 ### 热切换：运行时可切换的全量切换
 
-添加 `activeProfileRef`，指向一个 `Selector` 类型的 `EdgionConfigData`。翻转该 selector 的 `active` 字段即可将 100% 流量切到指定 profile，无需重新部署 `EdgionPlugins` 资源：
+将 `activeProfileRef` 指向一个 `Selector` 类型的 `EdgionConfigData`。修改 `spec.data.config.active` 即可将全部流量切到指定 profile，无需重新部署 `EdgionPlugins`。省略档位名称或用 `spec.enable: false` 停用 Selector 时，Canary 使用基础配置中的 `activeProfile`。
 
 ```yaml
 apiVersion: edgion.io/v1

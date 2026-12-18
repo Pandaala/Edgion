@@ -61,7 +61,6 @@ fn resource(index: usize, bundle: &WafRuleBundleData) -> EdgionConfigData {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             data: ConfigEntry::WafRuleBundle(bundle.clone()),
             unknown_fields: Vec::new(),

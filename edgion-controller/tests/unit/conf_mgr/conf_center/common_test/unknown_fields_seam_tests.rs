@@ -130,6 +130,37 @@ fn edgion_config_data_typo_populates_unknown_fields_with_exact_path() {
 }
 
 #[test]
+fn config_data_strict_active_survives_exhausted_unknown_field_walk() {
+    use edgion_resources::resources::edgion_plugins::plugin_configs::MAX_JSON_INSTANCE_NODES;
+    use serde_json::json;
+
+    let mut spec = serde_json::Map::new();
+    for index in 0..MAX_JSON_INSTANCE_NODES {
+        spec.insert(format!("a{index}"), json!(true));
+    }
+    spec.insert("active".into(), json!("low"));
+    spec.insert("enable".into(), json!(true));
+    spec.insert(
+        "data".into(),
+        json!({"type":"WafPolicy","config":{
+            "defaultProfile":"low","profiles":{"low":{"bundleRefs":[{"name":"base"}]}}
+        }}),
+    );
+    let doc = json!({"apiVersion":"edgion.io/v1","kind":"EdgionConfigData",
+        "metadata":{"name":"policy","namespace":"default"},"spec":spec});
+    let parsed: EdgionConfigData = parse_resource_content(&doc.to_string()).unwrap();
+    assert!(!parsed.spec.enable);
+    assert_eq!(
+        parsed.validate_pre_parse(),
+        ["Remove the unsupported field spec.active"]
+    );
+    let fields = &parsed.spec.unknown_fields;
+    assert!(fields.len() <= MAX_JSON_INSTANCE_NODES as usize);
+    assert!(fields.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(fields.last().unwrap(), "active");
+}
+
+#[test]
 fn proxy_protocol_config_data_typo_parses_and_is_fatal() {
     let parsed: EdgionConfigData = parse_resource_content(TYPO_PROXY_PROTOCOL_CONFIG_DATA)
         .expect("ProxyProtocolTrust typo must remain loadable for status reporting");

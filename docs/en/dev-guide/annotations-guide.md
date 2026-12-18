@@ -75,7 +75,7 @@ normalization, and `/0` reject the entire policy; there is no partial or wider
 fallback.
 
 The resource reference always targets `edgion.io/EdgionConfigData`. The target
-must have `spec.enable: true`, no `spec.active`, and
+must have `spec.enable: true` and
 `spec.data.type: ProxyProtocolTrust`. When EdgionConfigData reference validation
 is disabled, the reference is allowed. With validation enabled, a same-namespace
 reference is always allowed. A cross-namespace target with

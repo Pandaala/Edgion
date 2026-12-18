@@ -99,7 +99,6 @@ fn ip_list_resource(name: &str, enable: bool, description: Option<&str>, cidr: &
     let spec = EdgionConfigDataSpec {
         current_status: None,
         enable,
-        active: None,
         visibility: Default::default(),
         unknown_fields: Vec::new(),
         data: ConfigEntry::IpList(IpListData {
@@ -119,7 +118,6 @@ fn region_route_resource(name: &str, active: Option<&str>) -> Arc<EdgionConfigDa
     let spec = EdgionConfigDataSpec {
         current_status: None,
         enable: true,
-        active: None,
         visibility: Default::default(),
         unknown_fields: Vec::new(),
         data: ConfigEntry::ClusterRegionSetting(ClusterRegionSetting {
@@ -137,7 +135,6 @@ fn misc_resource(name: &str, value: serde_json::Value) -> Arc<EdgionConfigData> 
     let spec = EdgionConfigDataSpec {
         current_status: None,
         enable: true,
-        active: None,
         visibility: Default::default(),
         unknown_fields: Vec::new(),
         data: ConfigEntry::Misc(value),
@@ -151,7 +148,6 @@ fn selector_resource(name: &str, active: &str) -> Arc<EdgionConfigData> {
     let spec = EdgionConfigDataSpec {
         current_status: None,
         enable: true,
-        active: None,
         visibility: Default::default(),
         unknown_fields: Vec::new(),
         data: ConfigEntry::Selector(Selector {
@@ -168,7 +164,6 @@ fn named_ip_list_resource(name: &str, group: &str, cidr: &str) -> Arc<EdgionConf
     let spec = EdgionConfigDataSpec {
         current_status: None,
         enable: true,
-        active: None,
         visibility: Default::default(),
         unknown_fields: Vec::new(),
         data: ConfigEntry::IpList(IpListData {
@@ -241,7 +236,6 @@ fn replace_all_publishes_raw_and_indexes_in_same_generation() {
         let spec = EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::IpList(IpListData {
@@ -260,7 +254,6 @@ fn replace_all_publishes_raw_and_indexes_in_same_generation() {
         let spec = EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::KeyList(KeyListData {
@@ -410,7 +403,6 @@ fn region_route_override_is_available_from_raw_snapshot() {
         let spec = EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::ClusterRegionSetting(ClusterRegionSetting {
@@ -444,7 +436,6 @@ fn ip_list_is_indexed_and_matches() {
         let spec = EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::IpList(IpListData {
@@ -477,7 +468,6 @@ fn ip_list_disabled_is_not_indexed() {
         let spec = EdgionConfigDataSpec {
             current_status: None,
             enable: false,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::IpList(IpListData {
@@ -507,7 +497,6 @@ fn ip_list_empty_items_yields_empty_matcher() {
         let spec = EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::IpList(IpListData { items: vec![] }),

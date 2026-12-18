@@ -14,17 +14,21 @@ spec:
           properties:
             spec:
               type: object
+              # Preserve rejected keys until validation, including the transport-only status.
+              x-kubernetes-preserve-unknown-fields: true
+              not:
+                required: [active]
+              allOf:
+                - not:
+                    required: [currentStatus]
               required:
                 - data
-              description: "EdgionConfigData defines named typed data resources. Exactly one ConfigEntry variant (KeyList, IpList, RequestAccessUrlAllowList, ProxyProtocolTrust, Selector, ClusterRegionSetting, WafRuleBundle, WafPolicy, WasmArtifact, Misc) is selected by `data.type`. ProxyProtocolTrust, WafRuleBundle and WafPolicy are strict, non-overlay data and require enable=true with active absent. WafRuleBundle may change executable WAF policy; writing it grants control over WAF rules used by its consumers."
+              description: "EdgionConfigData defines named typed data resources. Exactly one ConfigEntry variant (KeyList, IpList, RequestAccessUrlAllowList, ProxyProtocolTrust, Selector, ClusterRegionSetting, WafRuleBundle, WafPolicy, WasmArtifact, Misc) is selected by `data.type`. ProxyProtocolTrust, WafRuleBundle and WafPolicy are strict, non-overlay data and require enable=true. Only Selector uses spec.data.config.active to select a profile. WafRuleBundle may change executable WAF policy; writing it grants control over WAF rules used by its consumers."
               properties:
                 enable:
                   type: boolean
                   default: true
-                  description: "Top-level kill switch. When false, consumers ignore this overlay and fall back to their own base defaults. Defaults to true."
-                active:
-                  type: string
-                  description: "Optional profile selector. When set, consumers that support preloaded profiles use this value to select the active profile from the base config. Consumers that do not support profiles ignore this field."
+                  description: "Defaults to true. When false, the resource is unavailable. Each consumer applies its own fallback or rejection policy."
                 visibility:
                   type: string
                   enum:

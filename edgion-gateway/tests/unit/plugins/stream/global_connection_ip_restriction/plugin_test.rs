@@ -35,7 +35,6 @@ fn profile(default_action: DefaultAction, allow_cidr: Option<&str>, deny_cidr: O
                     current_status: None,
                     unknown_fields: Vec::new(),
                     enable: true,
-                    active: None,
                     visibility: edgion_resources::resources::edgion_config_data::ConfigDataVisibility::Cluster,
                     data: ConfigEntry::IpList(IpListData {
                         items: vec![ip_group(group, cidr)],
@@ -84,7 +83,6 @@ fn insert_ed(ns: &str, name: &str, enable: bool, data: ConfigEntry) -> String {
             current_status: None,
             unknown_fields: Vec::new(),
             enable,
-            active: None,
             visibility: Default::default(),
             data,
         },

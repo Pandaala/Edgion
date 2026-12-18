@@ -16,8 +16,7 @@
 //! | Wasm module | `WasmArtifact` | Source, optional byte digest and download credentials |
 //! | Escape hatch | `Misc` | Third-party / unknown payloads |
 //!
-//! The top-level envelope carries `enable` (kill switch, default `true`) and
-//! `active` (profile selector, optional). Consumers own their switch semantics.
+//! The envelope controls enablement and visibility. Only Selector names an active profile.
 
 pub use crate::plugin_configs::wasm::WasmArtifact;
 pub mod ip_group;
@@ -90,23 +89,11 @@ pub struct EdgionConfigDataSpec {
     #[schemars(skip)]
     pub current_status: Option<EdgionConfigDataStatus>,
 
-    /// Top-level kill switch. When `false`, consumers must ignore this EdgionConfigData's
-    /// content and fall back to their own base defaults. Defaults to `true`.
-    ///
-    /// Wired by the H1 envelope kill-switch — both the RegionRoute and the
-    /// GlobalConnIp gateway plugins short-circuit to base + emit an
-    /// `overlay_disabled` Prometheus counter when this is `false`.
+    /// Defaults to true. A disabled resource is unavailable to consumers.
+    /// Canary uses its base profile, RequestAccessPolicy denies requests for a
+    /// disabled Selector, and RegionRoute follows its configured failure policy.
     #[serde(default = "default_enable")]
     pub enable: bool,
-
-    /// Optional profile selector. When set, consumers that support preloaded
-    /// profiles use this value to select the active profile from the base config.
-    /// Consumers that do not support profiles ignore this field.
-    ///
-    /// Not yet wired: RegionRoute has no profile concept (reserved per D-S3-A);
-    /// GlobalConnIp uses its own variant-inner `activeProfile` field, not this.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active: Option<String>,
 
     /// Cross-namespace reference visibility. See `ConfigDataVisibility`.
     #[serde(default)]
@@ -133,8 +120,6 @@ struct EdgionConfigDataSpecShadow {
     current_status: Option<EdgionConfigDataStatus>,
     #[serde(default = "default_enable")]
     enable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    active: Option<String>,
     #[serde(default)]
     visibility: ConfigDataVisibility,
     data: ConfigEntry,
@@ -145,7 +130,6 @@ impl From<EdgionConfigDataSpecShadow> for EdgionConfigDataSpec {
         Self {
             current_status: shadow.current_status,
             enable: shadow.enable,
-            active: shadow.active,
             visibility: shadow.visibility,
             data: shadow.data,
             unknown_fields: Vec::new(),
@@ -154,6 +138,34 @@ impl From<EdgionConfigDataSpecShadow> for EdgionConfigDataSpec {
 }
 
 impl EdgionConfigDataSpec {
+    fn rejects_envelope_active(&self) -> bool {
+        matches!(
+            self.data,
+            ConfigEntry::WafPolicy(_)
+                | ConfigEntry::WafRuleBundle(_)
+                | ConfigEntry::ProxyProtocolTrust(_)
+                | ConfigEntry::WasmArtifact(_)
+        )
+    }
+
+    /// Report the submitted key before the transport-safe disabled state obscures its cause.
+    pub fn unsupported_active_error(&self) -> Option<&'static str> {
+        (self.rejects_envelope_active() && self.unknown_fields.iter().any(|path| path == "active"))
+            .then_some("Remove the unsupported field spec.active")
+    }
+
+    /// Merge sorted schema findings with the strict key detected before normalization.
+    /// A wide document can exhaust the walk budget before it reaches that key.
+    pub fn set_ingest_unknown_fields(&mut self, mut paths: Vec<String>) {
+        if self.unsupported_active_error().is_some() {
+            if let Err(index) = paths.binary_search_by(|path| path.as_str().cmp("active")) {
+                // The walker charges one node for the root, leaving room for this key.
+                paths.insert(index, "active".into());
+            }
+        }
+        self.unknown_fields = paths;
+    }
+
     /// Validate a ProxyProtocolTrust entry without losing ingest-time unknown
     /// field findings. Consumers must use this instead of canonicalizing the
     /// policy directly so a typo can never be accepted after lenient capture.
@@ -184,12 +196,10 @@ impl<'de> Deserialize<'de> for EdgionConfigDataSpec {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
         let artifact = value.pointer("/data/type").and_then(|v| v.as_str()) == Some("WasmArtifact");
-        let unknown = if crate::schema_check::strict_ingest_enabled() {
-            crate::schema_check::unknown_key_paths(&value, edgion_config_data_spec_schema())
-        } else {
-            Vec::new()
-        };
+        let unknown = crate::schema_check::strict_ingest_enabled()
+            .then(|| crate::schema_check::unknown_key_paths(&value, edgion_config_data_spec_schema()));
         let valid_artifact_envelope = artifact && WasmArtifact::valid_envelope(&value);
+        let has_active = value.get("active").is_some();
         let parsed = EdgionConfigDataSpecShadow::deserialize(value);
         let mut spec: Self = match parsed {
             // Serde can also decode a tagged enum from [tag, payload]. Require
@@ -199,7 +209,6 @@ impl<'de> Deserialize<'de> for EdgionConfigDataSpec {
             _ => Self {
                 current_status: None,
                 enable: false,
-                active: None,
                 visibility: Default::default(),
                 // Keep the known type and discard every untrusted value. Empty
                 // required fields remain invalid across a conf-sync round trip.
@@ -210,7 +219,15 @@ impl<'de> Deserialize<'de> for EdgionConfigDataSpec {
                 unknown_fields: Vec::new(),
             },
         };
-        spec.unknown_fields = unknown;
+        // The removed key must not disappear into a valid strict policy on reserialization.
+        // WasmArtifact already rejects it in valid_envelope. Preserve no submitted value.
+        if has_active && spec.rejects_envelope_active() {
+            spec.enable = false;
+            spec.unknown_fields.push("active".into());
+        }
+        if let Some(paths) = unknown {
+            spec.set_ingest_unknown_fields(paths);
+        }
         Ok(spec)
     }
 }
@@ -371,15 +388,15 @@ impl EdgionConfigData {
     /// `Accepted=False/reason=Invalid` status condition by the Controller, and are also
     /// emitted as warnings by the data-plane `pre_parse` hook (see `impl_resource_meta!`).
     pub fn validate_pre_parse(&self) -> Vec<String> {
+        if let Some(error) = self.spec.unsupported_active_error() {
+            return vec![error.into()];
+        }
         let mut errors = Vec::new();
         match &self.spec.data {
             // IpList compilation is partial-good (see the partial-good spec): bad entries are
             // skipped at index-build time and surfaced via the PartiallyInvalid status condition,
             // NOT rejected here. KeyList/ClusterRegionSetting remain all-or-nothing.
             ConfigEntry::WasmArtifact(a) => {
-                if self.spec.active.is_some() {
-                    errors.push("WasmArtifact does not accept active".into())
-                }
                 if let Err(e) = a.validate_descriptor() {
                     errors.push(e)
                 }
@@ -422,8 +439,8 @@ impl EdgionConfigData {
                 }
             }
             ConfigEntry::WafPolicy(policy) => {
-                if !self.spec.enable || self.spec.active.is_some() {
-                    errors.push("WafPolicy requires enable=true and active absent".to_string());
+                if !self.spec.enable {
+                    errors.push("WafPolicy requires enable=true".to_string());
                 }
                 if self
                     .spec
@@ -438,8 +455,8 @@ impl EdgionConfigData {
                 }
             }
             ConfigEntry::WafRuleBundle(bundle) => {
-                if !self.spec.enable || self.spec.active.is_some() {
-                    errors.push("WafRuleBundle requires enable=true and active absent".to_string());
+                if !self.spec.enable {
+                    errors.push("WafRuleBundle requires enable=true".to_string());
                 }
                 if self
                     .spec

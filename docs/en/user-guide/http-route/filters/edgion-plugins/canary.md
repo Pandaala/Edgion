@@ -121,7 +121,7 @@ This is useful when the cutover decision is part of your GitOps/CI pipeline rath
 
 ### Hot-Swap: Runtime-Switchable Cutover
 
-Add `activeProfileRef` to point at a `Selector` `EdgionConfigData`. Flipping the selector's `active` field switches 100% of traffic to the named profile without redeploying the `EdgionPlugins` resource:
+Point `activeProfileRef` at a `Selector` `EdgionConfigData`. Set `spec.data.config.active` to switch all traffic to a named profile without redeploying `EdgionPlugins`. If you omit the profile name or disable the Selector with `spec.enable: false`, Canary uses its base `activeProfile`.
 
 ```yaml
 apiVersion: edgion.io/v1

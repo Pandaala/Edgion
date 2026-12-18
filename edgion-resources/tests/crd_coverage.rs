@@ -392,6 +392,22 @@ fn boundary_paths(projection: &Value, path: &str, opaque: &[&str], paths: &mut V
 }
 
 #[test]
+fn config_data_rejects_removed_active_before_it_can_disappear() {
+    let spec = crd_section("edgion_config_data_crd.yaml", "spec");
+    assert!(spec["properties"].get("active").is_none());
+    assert_eq!(spec["x-kubernetes-preserve-unknown-fields"], true);
+    assert_eq!(spec["not"]["required"], serde_json::json!(["active"]));
+    assert_eq!(
+        spec["allOf"][0]["not"]["required"],
+        serde_json::json!(["currentStatus"])
+    );
+    assert_eq!(
+        spec["properties"]["data"]["properties"]["config"]["x-kubernetes-preserve-unknown-fields"],
+        true
+    );
+}
+
+#[test]
 fn all_custom_crds_have_explicit_fixed_field_scopes() {
     let scopes = fixed_field_scopes();
     let covered: BTreeSet<_> = scopes.iter().map(|scope| scope.file.to_string()).collect();

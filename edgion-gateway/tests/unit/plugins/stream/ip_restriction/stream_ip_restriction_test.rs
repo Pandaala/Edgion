@@ -11,7 +11,6 @@ fn seed_iplist(ns: &str, name: &str, cidr: &str) {
     let spec = EdgionConfigDataSpec {
         current_status: None,
         enable: true,
-        active: None,
         visibility: Default::default(),
         unknown_fields: Vec::new(),
         data: ConfigEntry::IpList(IpListData {

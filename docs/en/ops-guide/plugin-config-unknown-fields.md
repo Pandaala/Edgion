@@ -13,9 +13,20 @@ For `EdgionConfigData`, the detector checks the typed `KeyList`, `IpList`,
 `RequestAccessUrlAllowList` and `Selector` payloads. ClusterRegionSetting rejects unknown payload fields during deserialization. Credential and
 authentication sub-structures within typed policy data remain strict security boundaries.
 `data.type: Misc` is the documented free-form escape hatch, so
-arbitrary keys below `Misc.config` are intentionally not reported. Kubernetes prunes unknown
-siblings at the structural `spec` and `data` levels before the Controller sees them; raw-body
-FileSystem, etcd, Admin write, and validate ingresses can additionally report those envelope keys.
+arbitrary keys below `Misc.config` are intentionally not reported. Kubernetes preserves
+unknown keys directly under `spec` but prunes unknown siblings of `spec.data.config`
+and `spec.data.type`. FileSystem, etcd and Admin inputs can report those siblings.
+
+Remove `spec.active` from existing manifests before updating them. Kubernetes rejects
+that key and the Controller-only `spec.currentStatus`. To select a profile, set
+`spec.data.config.active` on a `Selector`. To disable a resource, set `spec.enable: false`.
+Canary falls back to its base profile when a Selector is disabled. RequestAccessPolicy
+denies requests if its configured Selector is disabled.
+
+For `WasmArtifact`, `WafPolicy`, `WafRuleBundle` and `ProxyProtocolTrust`, the Admin API
+rejects writes containing `spec.active` with HTTP 400 and leaves the stored source
+unchanged. FileSystem and etcd report the invalid key and prevent use of that input.
+`WasmArtifact` also rejects other unknown keys directly under `spec`.
 
 For `LinkSys`, the detector checks the typed `redis`, `etcd`, `elasticsearch`, `kafka`, `webhook`,
 and `httpdns` provider bodies. Declared maps and arbitrary-JSON values remain open below their

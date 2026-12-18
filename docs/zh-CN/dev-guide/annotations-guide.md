@@ -71,7 +71,7 @@ Gateway 中忽略 UDP。显式列表必须包含 1–64 个不重复且真实存
 伪造 header 改写 `RemoteIp`。裸 IP 会规范化为 `/32` 或 `/128`；空列表、非法 CIDR、
 规范化后重复项以及 `/0` 会使整条策略无效，不会部分生效或退化为更宽的信任范围。
 
-引用目标必须是已启用、没有 `spec.active` overlay、且 `data.type: ProxyProtocolTrust` 的
+引用目标必须是已启用（`spec.enable` 默认为 `true`）且满足 `spec.data.type: ProxyProtocolTrust` 的
 `EdgionConfigData`。关闭 ECD 引用校验时允许引用；开启时，同 namespace 始终允许，跨
 namespace 的 `visibility: Cluster` 无需 grant，跨 namespace 的 `visibility: Namespace`
 则需要从 `gateway.networking.k8s.io/Gateway` 到 `edgion.io/EdgionConfigData` 的精确

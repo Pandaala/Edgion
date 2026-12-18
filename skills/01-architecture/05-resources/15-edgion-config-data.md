@@ -70,7 +70,7 @@ and [validation guard](../../04-review/routing/regression-guards/region-route-ef
 ## Variant Taxonomy
 
 Wire shape: `data: { type: <Variant>, config: {...} }` (`#[serde(tag="type", content="config")]`).
-Envelope (any variant): `enable: bool` (default true), `active: Option<String>`, `visibility: Namespace|Cluster` (default `Namespace` — governs cross-ns reference access; see [Cross-Namespace Reference Grants](#cross-namespace-reference-grants)).
+Envelope (any variant): `enable: bool` (default true), `visibility: Namespace|Cluster` (default `Namespace` — governs cross-ns reference access; see [Cross-Namespace Reference Grants](#cross-namespace-reference-grants)).
 
 | Group | Variant | Shape | Notes |
 |-------|---------|-------|-------|
@@ -78,11 +78,11 @@ Envelope (any variant): `enable: bool` (default true), `active: Option<String>`,
 | std primitive | `KeyList` | `{ matchMode: exact\|regex, items: [KeyGroup] }` | Unified string+regex via `matchMode` |
 | std primitive | `IpList` | `{ items: [IpGroup] }` | Radix-tree CIDR matcher; consumed by IpRestriction (HTTP/L4/TLS-route) and GCIR per-profile via `allowRefs`/`denyRefs` |
 | typed policy data | `RequestAccessUrlAllowList` | `{ items: [UrlAccessCandidate] }` | URL allow candidates expanded into RequestAccessPolicy by the Controller |
-| selector | `Selector` | `{ active?: string, description?: string }` | Active-profile selector; switches among the consumer's git-owned profiles |
+| selector | `Selector` | `{ active?: string, description?: string }` | `spec.data.config.active` selects a consumer-owned profile. Omit it to keep the default. |
 | regional setting | `ClusterRegionSetting` | `{ clusterName, regionName, regions }` | Required local identity and complete table; strict payload |
-| security policy | `ProxyProtocolTrust` | `{ mode: required }` or `{ mode: trustedSources, trustedCidrs: [...] }` | Non-overlay, all-or-nothing Gateway listener trust policy. Requires envelope `enable=true` and `active` absent. Unknown config fields are fatal rather than advisory. |
-| executable policy data | `WafRuleBundle` | `{ version, profile, provenance, digest?, roots, rules, phraseAssets? }` | Non-overlay WAF rule and phrase-asset inputs. Structural validation is strict; an optional digest self-checks contents. A WAF profile aggregates ordered references with optional `expectedDigest` pins and strictly compiles the selected generation. Requires `enable=true`, `active` absent, and no unknown config fields. |
-| WAF policy | `WafPolicy` | `{ profiles, defaultProfile }` | Shared aggregation of ordered bundle references. EdgionPlugins fixes one `policyRef` and may select a profile with `activeProfile` or `activeProfileRef`; the Controller transports the selected profile's accepted bundles for Gateway compilation. Requires `enable=true`, `active` absent, and no unknown config fields. |
+| security policy | `ProxyProtocolTrust` | `{ mode: required }` or `{ mode: trustedSources, trustedCidrs: [...] }` | Non-overlay, all-or-nothing Gateway listener trust policy. Requires `enable=true`. Unknown config fields are fatal rather than advisory. |
+| executable policy data | `WafRuleBundle` | `{ version, profile, provenance, digest?, roots, rules, phraseAssets? }` | Non-overlay WAF rule and phrase-asset inputs. Structural validation is strict; an optional digest self-checks contents. A WAF profile aggregates ordered references with optional `expectedDigest` pins and strictly compiles the selected generation. Requires `enable=true` and no unknown config fields. |
+| WAF policy | `WafPolicy` | `{ profiles, defaultProfile }` | Shared aggregation of ordered bundle references. EdgionPlugins fixes one `policyRef` and may select a profile with `activeProfile` or `activeProfileRef`; the Controller transports the selected profile's accepted bundles for Gateway compilation. Requires `enable=true` and no unknown config fields. |
 | escape hatch | `Misc` | `x-kubernetes-preserve-unknown-fields` | Third-party / unknown / experimental only |
 
 ## Open Extension Types
@@ -121,15 +121,25 @@ path, and IP-match data remains advisory.
 
 `Misc.config` remains deliberately free-form and is never inspected for unknown keys. The
 openness is scoped to that config node; raw-document ingresses still report unknown siblings
-of `data.config` or unknown fields in the spec envelope. Kubernetes is different because its
-structural CRD prunes unknown `spec`/`data` siblings before the watcher sees the object, so the
-Kubernetes capture guarantee applies only below the preserved `data.config` node.
+of `data.config` or unknown fields in the spec envelope. The CRD preserves unknown keys
+directly under `spec` and inside `spec.data.config`. Kubernetes resumes pruning at the declared
+`spec.data` object, so unknown siblings of `config` there can still be pruned.
+
+`spec.active` is unsupported. Preserving unknown envelope keys lets the CRD reject it with
+`not: { required: [active] }` because the key survives pruning. On FS and etcd ingest, the
+same key disables `WafPolicy`, `WafRuleBundle` and `ProxyProtocolTrust` and invalidates the
+`WasmArtifact` descriptor. These invalid states survive conf_sync without forwarding the key.
+For these four variants the local validation error names the unsupported key. Admin
+create and update return HTTP 400 before writing, and the validate endpoint reports
+the cause in `validationErrors`.
+Ordinary typed inputs follow the advisory unknown-field policy. The CRD also rejects
+`spec.currentStatus` so preserving unknown keys cannot admit Controller-only status.
 
 Findings live in `EdgionConfigDataSpec::unknown_fields`, an in-process-only sidecar marked
 `#[serde(skip)]` and `#[schemars(skip)]`. It is absent from both the CRD and conf_sync wire.
 
 No separate `StringList`/`RegexList` (folded into `KeyList(matchMode)`). No standalone `Switch` variant
-(`enable`/`active` live on the envelope). `Selector` replaced the former `GlobalConnIpRestrictionOverride`
+(`spec.enable` controls resource availability). `Selector` replaced the former `GlobalConnIpRestrictionOverride`
 overlay: GlobalConnectionIpRestriction now owns named reference-only profiles (git-owned plugin config) and
 exposes only "which profile is active" as the hot-swappable surface — see the example below.
 
@@ -147,7 +157,7 @@ write permissions with that authority in mind.
 `ProxyProtocolTrust` is
 a security-policy target for `Gateway.metadata.annotations["edgion.io/inbound-proxy-protocol"]`,
 not an overlay and never fails to a base. Unknown fields, invalid CIDRs, `enable=false`, any
-`active`, or a wrong variant make the referring Gateway explicitly Invalid. Same-namespace
+`spec.active`, or a wrong variant make the referring Gateway explicitly Invalid. Same-namespace
 references are allowed; cross-namespace Cluster-visible targets need no grant; cross-namespace
 Namespace-visible targets require an exact grant from `gateway.networking.k8s.io/Gateway` to
 `edgion.io/EdgionConfigData`.

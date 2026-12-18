@@ -104,6 +104,74 @@ async fn update_with_typo_is_not_rejected_and_carries_warning() {
 }
 
 #[tokio::test]
+async fn strict_config_data_active_is_rejected_before_persisting_a_disabled_source() {
+    use serde_json::json;
+
+    let (state, tmp) = make_fs_state().await;
+    let kind = "EdgionConfigData";
+    let create_path = || Path((kind.to_string(), "default".into()));
+    for (name, variant, config) in [
+        (
+            "policy",
+            "WafPolicy",
+            json!({"defaultProfile":"low","profiles":{"low":{"bundleRefs":[{"name":"base"}]}}}),
+        ),
+        (
+            "bundle",
+            "WafRuleBundle",
+            json!({"version":"1","profile":"local","provenance":"test/revision",
+            "roots":["main.conf"],"rules":[{"name":"main.conf","content":"SecAction \"id:1,phase:1,pass\""}]}),
+        ),
+        ("trust", "ProxyProtocolTrust", json!({"mode":"required"})),
+        ("artifact", "WasmArtifact", json!({"source":{"file":"demo.wasm"}})),
+    ] {
+        let mut doc = json!({
+            "apiVersion":"edgion.io/v1", "kind":kind,
+            "metadata":{"name":name,"namespace":"default"},
+            "spec":{"enable":true,"data":{"type":variant,"config":config}}
+        });
+        let clean = Bytes::from(doc.to_string());
+        doc["spec"]["active"] = json!("low");
+        let invalid = Bytes::from(doc.to_string());
+        let report =
+            crate::api::validate_handlers::validate_kind(State(state.clone()), Path(kind.into()), invalid.clone())
+                .await
+                .unwrap()
+                .0
+                .data
+                .unwrap();
+        assert!(!report.ok);
+        assert_eq!(report.unknown_field_check, "performed");
+        assert_eq!(report.unknown_fields, ["active"]);
+        assert_eq!(report.validation_errors, ["Remove the unsupported field spec.active"]);
+        let file = tmp.path().join(format!("default/{kind}_default_{name}.yaml"));
+        assert_eq!(
+            create_namespaced(State(state.clone()), create_path(), invalid.clone())
+                .await
+                .err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        assert!(!file.exists());
+        let _ = create_namespaced(State(state.clone()), create_path(), clean)
+            .await
+            .unwrap();
+        let original = tokio::fs::read(&file).await.unwrap();
+        assert_eq!(
+            update_namespaced(
+                State(state.clone()),
+                Path((kind.into(), "default".into(), name.into())),
+                HeaderMap::new(),
+                invalid
+            )
+            .await
+            .err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(tokio::fs::read(&file).await.unwrap(), original);
+    }
+}
+
+#[tokio::test]
 async fn config_data_create_and_update_carry_typed_unknown_field_warning() {
     let (state, _tmp) = make_fs_state().await;
     let created = create_namespaced(

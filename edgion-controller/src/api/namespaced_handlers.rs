@@ -277,7 +277,7 @@ pub async fn create_namespaced(
         }
         edgion_resources::ResourceKind::EdgionConfigData => {
             let metadata: EdgionConfigData = parse_resource_and_update_version(&content, !is_k8s)?;
-            if !super::common::artifact_source_errors(&metadata).is_empty() {
+            if !super::common::config_data_source_errors(&metadata).is_empty() {
                 return Err(StatusCode::BAD_REQUEST);
             }
             validate_resource(state.schema_validator.as_ref(), kind, &metadata, is_k8s)?;
@@ -634,7 +634,7 @@ pub async fn update_namespaced(
         }
         edgion_resources::ResourceKind::EdgionConfigData => {
             let metadata: EdgionConfigData = parse_resource_and_update_version(&content, !is_k8s)?;
-            if !super::common::artifact_source_errors(&metadata).is_empty() {
+            if !super::common::config_data_source_errors(&metadata).is_empty() {
                 return Err(StatusCode::BAD_REQUEST);
             }
             validate_resource(state.schema_validator.as_ref(), kind, &metadata, is_k8s)?;

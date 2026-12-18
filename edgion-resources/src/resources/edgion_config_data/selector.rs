@@ -12,8 +12,8 @@
 //!   This is a deliberate no-op, never a bypass. A selector can only switch among the
 //!   consumer's git-owned profiles; it can never disable the consumer.
 //!
-//! The envelope `enable`/`active` on `EdgionConfigDataSpec` still apply: `enable=false`
-//! makes the consumer ignore this selector entirely (fail-to-base).
+//! Only `spec.data.config.active` selects a profile. Setting `spec.enable=false`
+//! disables the Selector. Each consumer defines how it handles a disabled Selector.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

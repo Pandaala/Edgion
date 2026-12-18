@@ -328,14 +328,15 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
     fn preparse(&self, ed: &mut EdgionConfigData, _ctx: &HandlerContext) -> Vec<String> {
         if !ed.spec.unknown_fields.is_empty() {
             let paths = bounded_unknown_field_paths(&ed.spec.unknown_fields);
-            if matches!(
-                ed.spec.data,
-                ConfigEntry::ProxyProtocolTrust(_) | ConfigEntry::WafPolicy(_)
-            ) && ed
-                .spec
-                .unknown_fields
-                .iter()
-                .any(|path| path == "data.config" || path.starts_with("data.config."))
+            if ed.spec.unsupported_active_error().is_some()
+                || matches!(
+                    ed.spec.data,
+                    ConfigEntry::ProxyProtocolTrust(_) | ConfigEntry::WafPolicy(_)
+                ) && ed
+                    .spec
+                    .unknown_fields
+                    .iter()
+                    .any(|path| path == "data.config" || path.starts_with("data.config."))
             {
                 tracing::warn!(
                     component = "conf_mgr",

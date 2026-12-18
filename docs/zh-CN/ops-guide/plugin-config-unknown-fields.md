@@ -10,9 +10,17 @@ fail-open（失败即放行），而不是无害的空操作。
 对于 `EdgionConfigData`，检测器覆盖 `KeyList`、`IpList`、`RequestAccessUrlAllowList`、
 `Selector` 类型化 payload。ClusterRegionSetting 的未知字段会在反序列化时被拒绝。类型化策略数据内部的凭据与认证子结构仍然是
 严格的安全边界。`data.type: Misc` 是文档明确声明的自由格式逃生口，因此
-`Misc.config` 下的任意键不会被报告。Kubernetes 会在 Controller 看到对象之前裁剪结构化
-`spec` 和 `data` 层的未知 sibling；FileSystem、etcd、Admin 写入及 validate 这些能读取原始
-文档的入口，还可以报告这些 envelope 键。
+`Misc.config` 下的任意键不会被报告。Kubernetes 会保留 `spec` 直属的未知键，但会裁剪
+与 `spec.data.config`、`spec.data.type` 同级的未知键。FileSystem、etcd 和 Admin 入口可以报告这些同级键。
+
+更新已有配置前，请删除 `spec.active`。Kubernetes 会拒绝该字段及 Controller 专用的
+`spec.currentStatus`。选择档位时，请设置 `Selector` 的 `spec.data.config.active`。
+禁用资源时，请设置 `spec.enable: false`。如果引用的 Selector 被禁用，Canary 会回退到基础档位，
+RequestAccessPolicy 会拒绝请求。
+
+对 `WasmArtifact`、`WafPolicy`、`WafRuleBundle` 和 `ProxyProtocolTrust`，Admin API 会拒绝含有
+`spec.active` 的写入请求，返回 HTTP 400 并保留原配置。FileSystem 和 etcd 会报告该非法字段，
+阻止使用这份输入。`WasmArtifact` 还会拒绝 `spec` 直属的其他未知键。
 
 对于 `LinkSys`，检测器覆盖 `redis`、`etcd`、`elasticsearch`、`kafka`、`webhook` 和
 `httpdns` 六种类型化 provider 配置。声明为 map 或任意 JSON 的字段，其内部仍是开放边界；

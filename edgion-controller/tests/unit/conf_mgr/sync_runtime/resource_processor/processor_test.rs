@@ -532,7 +532,6 @@ fn seed_existing_status_preserves_all_unknown_field_sidecars() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: ConfigDataVisibility::Namespace,
             data: ConfigEntry::Misc(serde_json::json!({})),
             unknown_fields: expected.clone(),

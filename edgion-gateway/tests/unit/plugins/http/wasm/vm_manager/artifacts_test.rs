@@ -76,7 +76,10 @@ fn relist_visibility_add_replacement_and_withdrawal() {
     assert!(live().is_none());
     raw.spec.enable = true;
     store.full_set(&map(&raw));
-    raw.spec.active = Some("invalid".into());
+    assert!(live().is_some());
+    let mut submitted = serde_json::to_value(&raw).unwrap();
+    submitted["spec"]["active"] = serde_json::json!("invalid");
+    let raw = serde_json::from_value(submitted).unwrap();
     store.partial_update(HashMap::new(), map(&raw), HashSet::new());
     assert!(live().is_none());
 }

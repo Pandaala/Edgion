@@ -8,7 +8,6 @@ fn bundle(source: &str) -> EdgionConfigData {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: vec![],
             data: ConfigEntry::WafRuleBundle(WafRuleBundleData {

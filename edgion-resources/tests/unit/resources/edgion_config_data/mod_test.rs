@@ -2,6 +2,67 @@ use super::*;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 
 #[test]
+fn removed_active_is_never_transported_or_used_for_selection() {
+    use serde_json::json;
+    for (kind, config) in [
+        ("IpList", json!({"items": []})),
+        ("Selector", json!({})),
+        ("ProxyProtocolTrust", json!({"mode":"required"})),
+        ("WasmArtifact", json!({"source":{"file":"demo.wasm"}})),
+        (
+            "WafPolicy",
+            json!({"defaultProfile":"low","profiles":{"low":{"bundleRefs":[{"name":"base"}]}}}),
+        ),
+        (
+            "WafRuleBundle",
+            json!({"version":"1","profile":"local","provenance":"test/revision",
+            "roots":["main.conf"],"rules":[{"name":"main.conf","content":"SecAction \"id:1,phase:1,pass\""}]}),
+        ),
+    ] {
+        let mut raw = json!({"data":{"type":kind,"config":config}});
+        let decode = |value| EdgionConfigData::new("example", serde_json::from_value(value).unwrap());
+        let original = decode(raw.clone());
+        assert!(original.validate_pre_parse().is_empty(), "{kind}");
+        let schema = edgion_config_data_spec_schema();
+        assert!(
+            crate::schema_check::unknown_key_paths(&raw, schema).is_empty(),
+            "{kind}"
+        );
+        raw["active"] = json!("low");
+        assert_eq!(
+            crate::schema_check::unknown_key_paths(&raw, schema),
+            ["active"],
+            "{kind}"
+        );
+        let submitted = decode(raw);
+        if !matches!(kind, "IpList" | "Selector") {
+            assert_eq!(
+                submitted.validate_pre_parse(),
+                ["Remove the unsupported field spec.active"],
+                "{kind}"
+            );
+        }
+        let wire = serde_json::to_value(&submitted.spec).unwrap();
+        assert!(wire.get("active").is_none());
+        let received = decode(wire);
+        for resource in [submitted, received] {
+            match kind {
+                "IpList" | "Selector" => {
+                    assert!(resource.spec.enable);
+                    assert!(resource.validate_pre_parse().is_empty());
+                    assert_eq!(
+                        serde_json::to_value(&resource.spec).unwrap(),
+                        serde_json::to_value(&original.spec).unwrap()
+                    );
+                }
+                "ProxyProtocolTrust" => assert!(!resource.spec.enable),
+                _ => assert!(!resource.validate_pre_parse().is_empty(), "{kind}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn iplist_with_duplicate_cidr_is_partial_not_pre_parse_error() {
     use crate::matcher::ip_cidr_helpers::collect_entry_errors;
     let items = vec![
@@ -19,7 +80,6 @@ fn iplist_with_duplicate_cidr_is_partial_not_pre_parse_error() {
     let spec = EdgionConfigDataSpec {
         current_status: None,
         enable: true,
-        active: None,
         visibility: ConfigDataVisibility::Namespace,
         data: ConfigEntry::IpList(IpListData { items: items.clone() }),
         unknown_fields: Vec::new(),
@@ -59,7 +119,6 @@ fn iplist_host_bit_duplicate_is_partial_not_pre_parse_error() {
     let spec = EdgionConfigDataSpec {
         current_status: None,
         enable: true,
-        active: None,
         visibility: ConfigDataVisibility::Namespace,
         data: ConfigEntry::IpList(IpListData { items: items.clone() }),
         unknown_fields: Vec::new(),

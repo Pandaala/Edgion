@@ -69,7 +69,7 @@ equality:
   or spec changes therefore remain visible. `EdgionConfigDataSpec::unknown_fields`
   is `#[serde(skip)]` and is not part of the Gateway conf-sync wire value.
 - IpList matcher equality compares `spec.enable` plus the ordered group names and
-  ordered CIDR strings. `IpGroup.description`, resource metadata, `active`, and
+  ordered CIDR strings. `IpGroup.description`, resource metadata, and
   `visibility` do not affect `build_grouped_matcher_partial` and do not trigger a
   recompile or repeated warning.
 - Selector changes need no derived rebuild. ClusterRegionSetting table changes

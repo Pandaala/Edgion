@@ -360,7 +360,6 @@ pub fn inspect_local_waf_tags<'a>(
             return report;
         };
         if !resource.spec.enable
-            || resource.spec.active.is_some()
             || !resource.spec.unknown_fields.is_empty()
             || bundle.validate().is_err()
             || resources[..index].iter().any(|prior| {

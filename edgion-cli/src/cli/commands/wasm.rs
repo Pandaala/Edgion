@@ -837,7 +837,6 @@ fn convert_plugin(plugin: PluginConfigDto, report: &mut ReportBuilder) -> Option
             })),
             enable: true,
             visibility: Default::default(),
-            active: None,
             current_status: None,
             unknown_fields: Vec::new(),
         },

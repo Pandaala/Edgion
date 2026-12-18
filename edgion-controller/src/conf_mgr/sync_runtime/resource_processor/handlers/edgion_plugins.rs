@@ -711,7 +711,6 @@ fn resolve_waf_bundles(ep: &mut EdgionPlugins, ctx: &HandlerContext) {
     let allowed = waf_reference_allowed(&policy_field, policy_target.spec.visibility, ctx);
     let policy_usable = allowed
         && policy_target.spec.enable
-        && policy_target.spec.active.is_none()
         && !policy_target
             .spec
             .unknown_fields
@@ -763,7 +762,6 @@ fn resolve_waf_bundles(ep: &mut EdgionPlugins, ctx: &HandlerContext) {
         return;
     };
     if !policy_target.spec.enable
-        || policy_target.spec.active.is_some()
         || policy_target
             .spec
             .unknown_fields
@@ -854,7 +852,7 @@ fn resolve_waf_bundles(ep: &mut EdgionPlugins, ctx: &HandlerContext) {
                                     reason: Some("NoMatchingReferenceGrant".to_string()),
                                 });
                                 Some(WafBundleResolutionKind::Denied)
-                            } else if !target.spec.enable || target.spec.active.is_some() {
+                            } else if !target.spec.enable {
                                 Some(WafBundleResolutionKind::Disabled)
                             } else if target
                                 .spec

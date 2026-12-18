@@ -169,7 +169,7 @@ pub async fn validate_kind(
     let validation_errors: Vec<String> = match kind {
         ResourceKind::EdgionConfigData => {
             let data: EdgionConfigData = parse_resource_and_update_version(&content, false)?;
-            super::common::artifact_source_errors(&data)
+            super::common::config_data_source_errors(&data)
         }
         ResourceKind::LinkSys => {
             let linksys: LinkSys = parse_resource_and_update_version(&content, false)?;

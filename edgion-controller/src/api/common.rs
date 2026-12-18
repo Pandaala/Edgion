@@ -2,8 +2,12 @@ use crate::conf_mgr::ConfWriterError;
 use axum::http::{header::IF_MATCH, HeaderMap, StatusCode};
 use edgion_resources::ResourceKind;
 
-/// Source writes cannot supply material owned by the Controller.
-pub(super) fn artifact_source_errors(data: &edgion_resources::EdgionConfigData) -> Vec<String> {
+/// Check strict envelope errors before a write can persist a disabled replacement.
+/// Artifact sources also cannot supply material owned by the Controller.
+pub(super) fn config_data_source_errors(data: &edgion_resources::EdgionConfigData) -> Vec<String> {
+    if let Some(error) = data.spec.unsupported_active_error() {
+        return vec![error.into()];
+    }
     let edgion_resources::ConfigEntry::WasmArtifact(artifact) = &data.spec.data else {
         return Vec::new();
     };

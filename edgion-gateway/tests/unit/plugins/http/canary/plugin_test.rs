@@ -157,17 +157,10 @@ fn selector_active_overrides_base() {
     let test_key = "unit-test-ns/canary-selector-override";
     let mut ed = EdgionConfigData::new(
         "canary-selector-override",
-        EdgionConfigDataSpec {
-            current_status: None,
-            enable: true,
-            active: None,
-            visibility: Default::default(),
-            unknown_fields: Vec::new(),
-            data: ConfigEntry::Selector(Selector {
-                active: Some("canary".to_string()),
-                description: None,
-            }),
-        },
+        serde_json::from_value(serde_json::json!({
+            "data": {"type": "Selector", "config": {"active": "canary"}}
+        }))
+        .unwrap(),
     );
     ed.metadata.namespace = Some("unit-test-ns".to_string());
     get_global_edgion_config_data_store().insert_raw_for_test(test_key, Arc::new(ed));
@@ -188,7 +181,6 @@ fn selector_kill_switch_falls_back_to_base() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: false, // envelope kill-switch
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::Selector(Selector {
@@ -220,7 +212,6 @@ fn selector_unknown_name_falls_back_to_base() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::Selector(Selector {
@@ -249,17 +240,10 @@ fn selector_none_active_is_noop_uses_base() {
     let test_key = "unit-test-ns/canary-selector-none-active";
     let mut ed = EdgionConfigData::new(
         "canary-selector-none-active",
-        EdgionConfigDataSpec {
-            current_status: None,
-            enable: true,
-            active: None,
-            visibility: Default::default(),
-            unknown_fields: Vec::new(),
-            data: ConfigEntry::Selector(Selector {
-                active: None,
-                description: None,
-            }),
-        },
+        serde_json::from_value(serde_json::json!({
+            "data": {"type": "Selector", "config": {}}
+        }))
+        .unwrap(),
     );
     ed.metadata.namespace = Some("unit-test-ns".to_string());
     get_global_edgion_config_data_store().insert_raw_for_test(test_key, Arc::new(ed));
@@ -290,7 +274,6 @@ fn selector_wrong_type_falls_back_and_logs_type_mismatch() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             unknown_fields: Vec::new(),
             data: ConfigEntry::KeyList(KeyListData {

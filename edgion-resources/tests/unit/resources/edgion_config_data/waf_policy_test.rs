@@ -63,7 +63,6 @@ fn policy_resource_requires_enabled_unambiguous_envelope() {
         EdgionConfigDataSpec {
             current_status: None,
             enable: true,
-            active: None,
             visibility: Default::default(),
             data: ConfigEntry::WafPolicy(policy()),
             unknown_fields: vec![],
@@ -74,9 +73,10 @@ fn policy_resource_requires_enabled_unambiguous_envelope() {
     resource.spec.enable = false;
     assert!(!resource.validate_pre_parse().is_empty());
     resource.spec.enable = true;
-    resource.spec.active = Some("low".into());
-    assert!(!resource.validate_pre_parse().is_empty());
-    resource.spec.active = None;
+    let mut raw = serde_json::to_value(&resource).unwrap();
+    raw["spec"]["active"] = serde_json::json!("low");
+    let invalid: EdgionConfigData = serde_json::from_value(raw).unwrap();
+    assert!(!invalid.validate_pre_parse().is_empty());
     resource.spec.unknown_fields.push("data.config.defaultProfiles".into());
     assert!(!resource.validate_pre_parse().is_empty());
 }
