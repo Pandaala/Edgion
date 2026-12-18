@@ -1,19 +1,73 @@
 ---
 name: local-file-per-batch-size-rotation
-description: Use when reviewing LinkSys local-file log-rotation Size-overshoot findings — the Size check moved out of the timer block into a per-batch check after each flush, bounding overshoot to one batch.
+description: Review LocalFile batch rotation, archive name discovery and retention boundaries.
 knowledge_type: regression-guards
 ---
 
-# LinkSys local-file LocalFileWriter Size-Rotation Timer-Gate Overshoot
+# LocalFile rotation and archive retention
 
-**Status / verdict**: fixed (link-sys-F010, 2026-05-25)
+## Conclusion and scope
 
-When reviewing LinkSys local-file log-rotation findings of the form "`LocalFileWriter`'s writer thread gates the `RotationStrategy::Size` `current_size >= max_size` check behind the `rotation_check_interval` timer (default 30s) / the batch-write loop accumulates bytes with no post-write size check / the active file overshoots `max_size` by ~interval × throughput between timer firings (link-sys-F010)": **fixed (link-sys-F010, 2026-05-25)**. `data_sender_impl.rs` (`edgion-gateway/src/link_sys/providers/local_file/`) removed the `Size` arm from the timer block (now `RotationStrategy::Never | RotationStrategy::Size(_) => {}`) and added a dedicated per-batch `if let RotationStrategy::Size(max_size) = &strategy { if current_size >= *max_size { rotate_for_size(...) } }` check after each batch flush, so the active file overshoots by at most one batch (≤1000 lines); `Daily`/`Hourly` keep the timer gate (wall-clock strategies do not benefit from per-batch checks). Docs (`gateway-config.md` en + zh-CN) clarify `check_interval_secs` now governs only the time-based strategies. No deterministic test — timing-driven on a spawned writer thread with no local-file test harness; disproportionate for a Low finding (same rationale class as link-sys-F004). Re-reports of the timer-gated-size-overshoot form are not accepted; verify the per-batch size check after the batch flush before re-reporting.
+The LocalFile worker checks size after each successful batch flush. Daily and
+hourly rotation use the timer. The one-batch overshoot bound assumes successful
+rotation and accurate size tracking. See [disk recovery limits](../../link-sys/intentional-design/healthy-semantics-intentional-non-flips.md)
+and the [operator configuration](../../../../docs/en/ops-guide/configuration/gateway-config.md).
 
-## Historical resolution evidence: link-sys-F010
+## Rationale and evidence
 
-`LocalFileWriter`'s writer thread (`edgion-gateway/src/link_sys/providers/local_file/data_sender_impl.rs`) gated the `RotationStrategy::Size` `current_size >= max_size` check behind the same `rotation_check_interval` timer (default 30s) used by the wall-clock `Daily`/`Hourly` strategies. The per-batch write loop (up to 1000 lines/batch) accumulated `current_size` with no post-write size check, so between timer firings the active file could overshoot `max_size` roughly unbounded (≈ interval × throughput; ~30 MB at 1 MB/s with the default 30s). No data loss (files rotate eventually) but disk usage exceeded the operator's configured limit in high-throughput deployments. Fixed: the `Size` arm was removed from the timer block (now `RotationStrategy::Never \| RotationStrategy::Size(_) => {}`) and a dedicated `if let RotationStrategy::Size(max_size) = &strategy { if current_size >= *max_size { rotate_for_size(...) } }` check runs after every batch flush, so the active file overshoots by at most one batch (≤1000 lines). `Daily`/`Hourly` keep the timer gate (wall-clock strategies do not benefit from per-batch checks). Docs (`gateway-config.md` en + zh-CN) clarify that `check_interval_secs` now governs only the time-based strategies. Behavioral but timing-driven on a spawned writer thread with no existing local-file test harness — a deterministic integration test is disproportionate for a Low finding; covered by the Step 5 review of the deterministic per-batch trigger. Re-reports of the timer-gated-size-overshoot form are not accepted; verify the per-batch size check after the batch flush before re-reporting.
+In [the writer](../../../../edgion-gateway/src/link_sys/providers/local_file/data_sender_impl.rs),
+`rotate_for_size` rescans after a no-replace collision. Previously an extensionless
+path generated `fallback.1.log` but discovery and retention expected a trailing
+dot. All three attempts could select 1 again, including after restart (R1).
+After reopening the base, `rotate_active_file` calls `cleanup_old_files`.
+Previously a loose prefix and extension match could expire `access.audit.log`
+or displace a real archive from the retention count (R2).
+
+[Rotation helpers](../../../../edgion-gateway/src/link_sys/providers/local_file/rotation.rs)
+share the effective stem and extension. Only archives default to `.log`.
+Discovery considers occupied canonical positive u32 indices. Cleanup counts
+regular files with those indices or exact calendar dates with optional two-digit
+hours (00-23). All formats share one modification-time budget across strategy
+changes. Zero disables cleanup.
+
+The worker passes the archive it just created to cleanup. Modification time
+remains the primary key. Equal timestamps previously left retention to
+directory enumeration order, which could discard the new batch. Ties now
+favor that archive, then descending numeric indices, then descending
+fixed-width calendar names. This is a deterministic policy, not a record of
+the creation order of older tied files.
+
+When the maximum u32 index is occupied, a second scan sorts occupied indices
+and finds the first positive gap. Directories and other non-files also reserve
+indices. The usual scan still takes constant auxiliary space. If no index
+is available the worker keeps the active file, and no-replace creation still
+handles races. Never widen the recognized suffix range to recover from
+exhaustion because that would also expand the set of files eligible for deletion.
+
+## Alternatives and limits
+
+A name alone cannot distinguish a foreign file with an exact archive name.
+Reserve these names per directory, including the shared namespace of
+`fallback` and `fallback.log`. No-replace creation protects existing paths
+during rotation. It does not exempt matching archives from later retention.
+
+## Verification and re-evaluation
+
+The original implementation failed the restart and neighbor preservation
+tests. After the follow-up fixes, all 32 tests passed with
+`cargo test -p edgion-gateway --lib link_sys::providers::local_file`.
+The follow-up cases cover tied timestamps, a shared mixed-strategy budget
+with conflicting filename and modification order, and index reuse around
+occupied names at the u32 limit. The timestamp fixtures use writable handles.
+The LocalFile unit suite exercises repeated flushed batches, existing
+archives, both base name forms, malformed and overlapping names, and finite
+and unlimited retention for size, daily and hourly archives. Tests drive the
+sink and filesystem helpers directly without waiting for a clock boundary.
+Recheck both generation and recognition when changing naming, rotation
+scheduling, collision handling or retention.
 
 ## Resolution references
 
-- `link-sys-F010` — 2026-05-25.
+- `link-sys-F010` (2026-05-25) moved size checks out of the timer block.
+- `gw-infra2-02 follow-up R1` corrected extensionless archive discovery and retention.
+- `gw-infra2-02 follow-up R2` restricted cleanup to generated archive names.

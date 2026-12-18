@@ -88,7 +88,7 @@ access_log:
       path: logs/edgion_access.log
       # queueSize: 80000                   # Default: cpu_cores × 10000
       # rotation:
-      #   strategy: daily                  # daily | hourly | never | { Size: 104857600 }
+      #   strategy: daily                  # daily | hourly | never | { size: 104857600 }
       #   maxFiles: 7
       #   checkIntervalSecs: 30
 
@@ -528,7 +528,7 @@ All business log types (`access_log`, `ssl_log`, `tcp_log`, `tls_log`, `udp_log`
 | `output.localFile.path` | `String` | — | Log file path (relative to work_dir); independent of `logging.log_dir` |
 | `output.localFile.queueSize` | `Integer` | CPU cores × 10000 | Write queue size |
 | `output.localFile.rotation.strategy` | `Enum` | — | Rotation strategy (see table below) |
-| `output.localFile.rotation.maxFiles` | `Integer` | — | Number of rotated files to retain; `0` means unlimited |
+| `output.localFile.rotation.maxFiles` | `Integer` | `10` | Number of rotated files to retain; `0` means unlimited |
 | `output.localFile.rotation.checkIntervalSecs` | `Integer` | `30` | Check interval in seconds for the time-based strategies (`daily` / `hourly`). The `Size` strategy is checked after every write batch and is not affected by this field. |
 
 **`rotation.strategy` values:**
@@ -538,7 +538,21 @@ All business log types (`access_log`, `ssl_log`, `tcp_log`, `tls_log`, `udp_log`
 | `"daily"` | Rotate at midnight each day |
 | `"hourly"` | Rotate every hour |
 | `"never"` | No rotation |
-| `{ Size: 104857600 }` | Rotate by file size (bytes), default 100 MB |
+| `{ size: 104857600 }` | Rotate by file size (bytes), default 100 MB |
+
+The active file keeps its configured name. For an extensionless path such as
+`logs/fallback`, archives use `.log`. Both `logs/fallback` and `logs/fallback.log`
+produce names such as `fallback.1.log`, `fallback.2026-12-18.log` and
+`fallback.2026-12-18-15.log`. Use separate directories or distinct stems for
+these writers. Reserve all three archive name formats for the writer, even
+after changing strategies. A finite `maxFiles` keeps the most recently modified
+archives across these formats. When modification times tie, the new archive
+comes first, followed by numbered archives in descending numeric order and
+then calendar archives in descending date and hour order.
+An unrelated file with an exact archive name can be deleted.
+When index `4294967295` is occupied, size rotation reuses the lowest free
+positive index. If all indices are occupied, writes continue in the active
+file until an index becomes available.
 
 ### request_mirror
 

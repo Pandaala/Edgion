@@ -34,45 +34,81 @@ pub fn get_size_rotated_path(base_path: &Path, index: u32) -> PathBuf {
     }
 }
 
-/// Find the next available index for size-based rotation
-/// Scans existing files and returns the next index to use
-pub fn find_next_size_index(base_path: &Path) -> u32 {
-    let Some(parent) = base_path.parent() else {
-        return 0;
-    };
+fn archive_parts(path: &Path) -> (&str, &str) {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("log");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("log");
+    (stem, ext)
+}
 
-    let stem = base_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let ext = base_path.extension().and_then(|e| e.to_str()).unwrap_or("");
+fn archive_suffix<'a>(name: &'a str, stem: &str, ext: &str) -> Option<&'a str> {
+    name.strip_prefix(stem)?
+        .strip_prefix('.')?
+        .strip_suffix(ext)?
+        .strip_suffix('.')
+}
 
-    let mut max_index: u32 = 0;
+fn size_index(suffix: &str) -> Option<u32> {
+    if suffix.starts_with(['0', '+']) {
+        return None;
+    }
+    suffix.parse().ok()
+}
 
-    if let Ok(entries) = fs::read_dir(parent) {
-        for entry in entries.flatten() {
-            if let Some(filename) = entry.path().file_name().and_then(|n| n.to_str()) {
-                // Match pattern: {stem}.{number}.{ext}
-                let prefix = format!("{}.", stem);
-                let suffix = format!(".{}", ext);
-
-                if let Some(middle) = filename
-                    .strip_prefix(&prefix)
-                    .and_then(|rest| rest.strip_suffix(&suffix))
-                {
-                    if let Ok(index) = middle.parse::<u32>() {
-                        max_index = max_index.max(index);
-                    }
-                }
+fn is_time_suffix(suffix: &str) -> bool {
+    // Chrono accepts unpadded fields. Require the exact spelling emitted by the writer.
+    let date = match suffix.len() {
+        10 => suffix,
+        13 => {
+            let Some((date, hour)) = suffix.rsplit_once('-') else {
+                return false;
+            };
+            if hour.len() != 2 || !hour.bytes().all(|b| b.is_ascii_digit()) || hour > "23" {
+                return false;
             }
+            date
         }
+        _ => return false,
+    };
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok_and(|parsed| parsed.to_string() == date)
+}
+
+/// Scan all occupied names, including non-files that would block archive creation.
+pub fn find_next_size_index(base_path: &Path) -> Option<u32> {
+    let parent = base_path.parent()?;
+    let (stem, ext) = archive_parts(base_path);
+    let indices = || {
+        fs::read_dir(parent).map(|entries| {
+            entries.flatten().filter_map(|entry| {
+                let name = entry.file_name();
+                size_index(archive_suffix(name.to_str()?, stem, ext)?)
+            })
+        })
+    };
+    // A write-only directory can still accept a no-replace attempt at index 1.
+    let max = indices().ok().and_then(Iterator::max).unwrap_or(0);
+    if let Some(next) = max.checked_add(1) {
+        return Some(next);
     }
 
-    max_index + 1
+    // Only pay for sorting when the highest representable name is occupied.
+    let mut occupied: Vec<_> = indices().ok()?.collect();
+    occupied.sort_unstable();
+    let mut next = 1;
+    for index in occupied {
+        if index > next {
+            break;
+        }
+        if index == next {
+            next = index.checked_add(1)?;
+        }
+    }
+    Some(next)
 }
 
 /// Append suffix before file extension
 /// e.g., "logs/access.log" + "2025-12-05" => "logs/access.2025-12-05.log"
 fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("log");
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("log");
+    let (stem, ext) = archive_parts(path);
     let new_name = format!("{}.{}.{}", stem, suffix, ext);
     path.with_file_name(new_name)
 }
@@ -97,9 +133,8 @@ pub fn open_log_file(path: &Path) -> Result<File, std::io::Error> {
 
 /// Cleanup old rotated files, keeping only max_files most recent ones
 ///
-/// Scans directory for files matching the pattern: {stem}.*.{ext}
-/// Sorts by modification time and removes oldest files exceeding max_files
-pub fn cleanup_old_files(base_path: &Path, max_files: usize) {
+/// Count only regular files with a generated size, daily or hourly suffix.
+pub fn cleanup_old_files(base_path: &Path, archive_path: &Path, max_files: usize) {
     if max_files == 0 {
         return; // 0 means unlimited
     }
@@ -108,41 +143,33 @@ pub fn cleanup_old_files(base_path: &Path, max_files: usize) {
         return;
     };
 
-    let stem = base_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let ext = base_path.extension().and_then(|e| e.to_str()).unwrap_or("");
-
-    // Pattern: {stem}.*.{ext} (e.g., "access.2025-12-05.log")
-    let pattern_prefix = format!("{}.", stem);
-    let pattern_suffix = format!(".{}", ext);
-
-    // Collect matching files with their modification times
-    let mut files: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
-
-    if let Ok(entries) = fs::read_dir(parent) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if let Some(filename) = path.file_name().and_then(|n| n.to_str()) {
-                // Match pattern: starts with "{stem}." and ends with ".{ext}"
-                // But exclude the base file itself (no date suffix)
-                if filename.starts_with(&pattern_prefix)
-                    && filename.ends_with(&pattern_suffix)
-                    && filename != format!("{}.{}", stem, ext)
-                {
-                    if let Ok(metadata) = entry.metadata() {
-                        if let Ok(modified) = metadata.modified() {
-                            files.push((path, modified));
-                        }
-                    }
-                }
+    let (stem, ext) = archive_parts(base_path);
+    let Ok(entries) = fs::read_dir(parent) else { return };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(suffix) = name.to_str().and_then(|name| archive_suffix(name, stem, ext)) else {
+            continue;
+        };
+        let index = size_index(suffix);
+        if index.is_none() && !is_time_suffix(suffix) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else { continue };
+        if metadata.is_file() {
+            if let Ok(modified) = metadata.modified() {
+                let path = entry.path();
+                files.push((modified, path == archive_path, index, path));
             }
         }
     }
 
-    // Sort by modification time (newest first)
-    files.sort_by_key(|item| std::cmp::Reverse(item.1));
+    // Prefer the just-created archive on ties, even after index reuse.
+    // Remaining ties use numeric indices, then fixed-width calendar names.
+    files.sort_unstable_by(|a, b| b.cmp(a));
 
     // Remove files exceeding max_files
-    for (path, _) in files.into_iter().skip(max_files) {
+    for (_, _, _, path) in files.into_iter().skip(max_files) {
         if let Err(e) = fs::remove_file(&path) {
             tracing::warn!(error = %e, path = %path.display(), "Failed to cleanup old log file");
         } else {

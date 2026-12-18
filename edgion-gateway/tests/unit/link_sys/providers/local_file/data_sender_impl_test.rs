@@ -293,6 +293,112 @@ fn batch_sink_idle_retry_recovers_after_failures_clear() {
 }
 
 #[test]
+fn size_rotation_preserves_distinct_batches_and_neighbor_logs() {
+    for name in ["access.log", "access"] {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join(name);
+        let neighbor = dir.path().join("access.audit.log");
+        fs::write(&neighbor, "audit").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&neighbor)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let file = open_log_file(&base).unwrap();
+        let identity = Some(opened_file_state(&file).unwrap().0);
+        let mut sink = BatchSink::new(
+            BufWriter::new(file),
+            LogType::Access,
+            0,
+            Arc::new(AtomicBool::new(true)),
+            identity,
+        );
+
+        for index in 1..=3 {
+            let line = format!("batch {index}");
+            sink.write_line(&line);
+            assert!(sink.flush());
+            assert!(sink.current_size >= 8);
+            assert!(rotate_for_size(&mut sink, &base, 1, true, |file| file));
+            let archive = dir.path().join(format!("access.{index}.log"));
+            assert_eq!(fs::read_to_string(&archive).unwrap(), format!("{line}\n"));
+            assert_eq!(fs::read_to_string(&neighbor).unwrap(), "audit");
+            assert_eq!(fs::read_to_string(&base).unwrap(), "");
+            if index > 1 {
+                assert!(!dir.path().join(format!("access.{}.log", index - 1)).exists());
+            }
+            fs::OpenOptions::new()
+                .write(true)
+                .open(archive)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(60))
+                .unwrap();
+        }
+        sink.write_line("live");
+        assert!(sink.flush());
+        assert_eq!(fs::read_to_string(base).unwrap(), "live\n");
+    }
+}
+
+#[test]
+fn size_rotation_reuses_free_indices_at_the_limit_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("fallback");
+    let last = get_size_rotated_path(&base, u32::MAX);
+    fs::write(&last, "last").unwrap();
+    let reserved = get_size_rotated_path(&base, 2);
+    fs::create_dir(&reserved).unwrap();
+    let file = open_log_file(&base).unwrap();
+    let identity = Some(opened_file_state(&file).unwrap().0);
+    let mut sink = BatchSink::new(
+        BufWriter::new(file),
+        LogType::Access,
+        0,
+        Arc::new(AtomicBool::new(true)),
+        identity,
+    );
+    for index in [1, 3] {
+        sink.write_line(&format!("batch {index}"));
+        assert!(sink.flush());
+        assert!(rotate_for_size(&mut sink, &base, 0, true, |file| file));
+        assert_eq!(
+            fs::read_to_string(get_size_rotated_path(&base, index)).unwrap(),
+            format!("batch {index}\n")
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(get_size_rotated_path(&base, 1)).unwrap(),
+        "batch 1\n"
+    );
+    assert_eq!(fs::read_to_string(last).unwrap(), "last");
+    assert!(reserved.is_dir());
+    assert!(base.is_file());
+}
+
+#[test]
+fn size_rotation_after_restart_keeps_existing_extensionless_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("fallback");
+    let first = dir.path().join("fallback.1.log");
+    fs::write(&first, "prior").unwrap();
+    let file = open_log_file(&base).unwrap();
+    let identity = Some(opened_file_state(&file).unwrap().0);
+    let mut sink = BatchSink::new(
+        BufWriter::new(file),
+        LogType::Access,
+        0,
+        Arc::new(AtomicBool::new(true)),
+        identity,
+    );
+    sink.write_line("new");
+    assert!(sink.flush());
+    assert!(rotate_for_size(&mut sink, &base, 2, true, |file| file));
+    assert_eq!(fs::read_to_string(first).unwrap(), "prior");
+    assert_eq!(fs::read_to_string(dir.path().join("fallback.2.log")).unwrap(), "new\n");
+}
+
+#[test]
 fn size_rotation_keeps_base_path_active_when_archive_is_backfilled() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("es_fallback.log");

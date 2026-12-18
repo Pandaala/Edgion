@@ -86,7 +86,7 @@ access_log:
       path: logs/edgion_access.log
       # queueSize: 80000                   # 默认 cpu_cores × 10000
       # rotation:
-      #   strategy: daily                  # daily | hourly | never | { Size: 104857600 }
+      #   strategy: daily                  # daily | hourly | never | { size: 104857600 }
       #   maxFiles: 7
       #   checkIntervalSecs: 30
 
@@ -406,7 +406,7 @@ TLS 握手卸载仅用于 HTTPS 和终止 TLS 的监听器。每个实际监听�
 | `output.localFile.path` | `String` | — | 日志文件路径（相对 work_dir），与 `logging.log_dir` 无关 |
 | `output.localFile.queueSize` | `Integer` | CPU 核心数 × 10000 | 写入队列大小 |
 | `output.localFile.rotation.strategy` | `Enum` | — | 轮转策略（见下表） |
-| `output.localFile.rotation.maxFiles` | `Integer` | — | 保留的轮转文件数，`0` 表示无限 |
+| `output.localFile.rotation.maxFiles` | `Integer` | `10` | 保留的轮转文件数，`0` 表示无限 |
 | `output.localFile.rotation.checkIntervalSecs` | `Integer` | `30` | 时间型策略（`daily` / `hourly`）的检查间隔秒数。`Size` 策略在每批写入后检查，不受此字段影响。 |
 
 **`rotation.strategy` 可选值：**
@@ -416,7 +416,17 @@ TLS 握手卸载仅用于 HTTPS 和终止 TLS 的监听器。每个实际监听�
 | `"daily"` | 每日零点轮转 |
 | `"hourly"` | 每小时轮转 |
 | `"never"` | 不轮转 |
-| `{ Size: 104857600 }` | 按文件大小轮转（字节），默认 100 MB |
+| `{ size: 104857600 }` | 按文件大小轮转（字节），默认 100 MB |
+
+活动文件保留配置中的原名。路径没有扩展名时，归档默认使用 `.log`。
+例如，`logs/fallback` 和 `logs/fallback.log` 都会生成 `fallback.1.log`、
+`fallback.2026-12-18.log` 或 `fallback.2026-12-18-15.log`。
+请将这两个输出放在不同目录，或使用不同的文件主名。即使更换轮转策略，也应为该输出保留这三种归档名称。
+当 `maxFiles` 大于 0 时，三种归档合并计算，按修改时间保留最新的文件。
+修改时间相同时，优先保留本次生成的归档，再按编号从大到小保留数字归档，最后按日期和小时从新到旧保留时间归档。
+其他文件如果与归档完全同名，也可能被删除。
+当编号 `4294967295` 已被占用时，按大小轮转会复用最小的空闲正整数编号。
+如果所有编号都被占用，日志会继续写入活动文件，直到有编号可用。
 
 ### request_mirror
 

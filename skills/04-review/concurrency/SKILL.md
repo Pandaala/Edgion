@@ -46,7 +46,7 @@ before applying a decision to current code.
 - [Leader Pod Label Fire-and-Forget Desync — FIXED (tick-based resync)](regression-guards/leader-pod-label-tick-resync.md)
 - [LinkSys runtime mutation preserves concurrent updates](regression-guards/link-sys-runtime-insert-remove-rcu.md)
 - [runtime F-013 — `ListenerGatewayInfoStore` publishes flat + index via a single `ArcSwap` snapshot](regression-guards/listener-gateway-info-dual-arcswap-merged-snapshot.md)
-- [LinkSys local-file LocalFileWriter Size-Rotation Timer-Gate Overshoot](regression-guards/local-file-per-batch-size-rotation.md)
+- [LocalFile rotation and archive retention](regression-guards/local-file-per-batch-size-rotation.md)
 - [OnceLock init: keep `.set()` outside `debug_assert!`](regression-guards/oncelock-debug-assert-pitfall.md)
 - [Body-Buffer Capture Cancellation — FIXED (session poison flag, fail closed)](regression-guards/pingora-body-buffer-capture-cancel-poison.md)
 - [H2 Bodyless Replay Registration Requires an Ended Downstream Stream — FIXED](regression-guards/pingora-body-buffer-h2-bodyless-end-stream-required.md)

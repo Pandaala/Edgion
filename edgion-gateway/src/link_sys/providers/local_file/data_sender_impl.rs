@@ -478,7 +478,7 @@ where
     sink.identity = Some(identity);
     sink.current_size = current_size;
     sink.set_path_ok(true);
-    cleanup_old_files(base_path, max_files);
+    cleanup_old_files(base_path, archive_path, max_files);
     RotationOutcome::Rotated
 }
 
@@ -494,7 +494,12 @@ where
     F: Fn(fs::File) -> W,
 {
     for _ in 0..3 {
-        let size_index = find_next_size_index(base_path);
+        let Some(size_index) = find_next_size_index(base_path) else {
+            if log_failure {
+                tracing::warn!(path = %base_path.display(), "No available size rotation index found; check directory access and archive count");
+            }
+            return false;
+        };
         let archive_path = get_size_rotated_path(base_path, size_index);
         match rotate_active_file(sink, base_path, &archive_path, max_files, log_failure, &wrap) {
             RotationOutcome::Rotated => {
