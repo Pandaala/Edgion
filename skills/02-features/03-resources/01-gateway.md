@@ -167,7 +167,20 @@ status:
 
 ## Listener Conflict Detection
 
-Native `Conflicted` detection compares listeners within one Gateway using socket address and identical hostname. Cross-Gateway compatible sharing remains allowed.
+Within one Gateway, compare the local address, port and transport. UDP and TCP
+can use the same port number. TCP and UDP each allow only one listener per
+transport and port regardless of hostname. For a single HTTP, HTTPS or TLS
+protocol, only identical hostnames conflict, including two absent hostnames.
+Edgion does not multiplex different TCP-based protocols. Each member of such
+a group gets `Conflicted=True` with reason `ProtocolConflict`, `Accepted=False`
+and `Programmed=False`. A shared Gateway cannot join an admitted TCP service
+on the same logical address and port with a different protocol. The first
+admitted group stays in place. Conflict messages show up to four peers and
+the omitted count. All owners still participate in reevaluation.
+An inherited process IP and an explicit IPv4 wildcard belong to different
+admission groups. They can serve different protocols on disjoint sockets.
+Follow the [bind representation rules](../02-config/01-gateway-config.md)
+when two Gateways use the same socket.
 
 For HTTP-family listeners in one shared Gateway process, across GatewayClasses, the first eligible compatible group processed by the Gateway queue establishes the effective service policy. An incompatible later listener receives `Accepted=False` with reason `SharedListenerPolicyConflict` and `Programmed=False`; its message identifies the blocking Gateways and differing policy field. Healthy sibling listeners remain enabled. Blocker updates and deletion requeue dependent Gateways to reevaluate admission; processing order is reconsidered after Controller restart. Dedicated Gateways are isolated from this shared-service arbitration. Gateways whose published class or parametersRef cannot construct a service do not contribute blockers; existing EGC-to-Class-to-Gateway requeues reevaluate them after publication.
 

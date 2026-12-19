@@ -231,6 +231,12 @@ async fn gateway_crud_projects_beta_source_onto_selected_transport() {
     assert_eq!(projected["metadata"], source["metadata"]);
     assert_eq!(projected["spec"], source["spec"]);
     assert_eq!(projected["status"], source["status"]);
+    let mut internal = projected.clone();
+    internal["spec"]["sharedListenerAdmissionPending"] = json!(true);
+    let clean = storage
+        .parse_dynamic_object("Gateway", &internal.to_string(), &transport)
+        .unwrap();
+    assert_eq!(serde_json::to_value(clean).unwrap()["spec"], source["spec"]);
     let beta_transport = ApiResource::from_gvk(&GroupVersionKind::gvk(
         "gateway.networking.k8s.io",
         "v1beta1",

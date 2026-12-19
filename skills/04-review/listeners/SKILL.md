@@ -26,6 +26,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Listener protocol compatibility and shared admission](regression-guards/listener-protocol-compatibility.md)
 - [Withdraw readiness before listener shutdown](regression-guards/readiness-before-listener-shutdown.md)
 
 - [Downstream connection admission and exact live counts](regression-guards/downstream-connection-admission.md)

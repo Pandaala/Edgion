@@ -213,7 +213,10 @@ kubectl exec -n edgion-system "$POD" -- kill -TERM "$CTRL_PID"
 
 ### Hostname conflict-detection rule (important)
 
-The Gateway API spec defines `Conflicted` as **exactly identical** socket-address+hostname combinations (the conflict-detection key is grouped by socket address via `make_conflict_key(SocketAddr)`), not as hostname intersection.
+Within one Gateway, apply hostname equality only to listeners using the same
+HTTP, HTTPS or TLS protocol on the same socket. First separate UDP from TCP
+and reject incompatible TCP protocols regardless of hostname. See
+[listener compatibility](../../02-features/03-resources/01-gateway.md#listener-conflict-detection).
 
 - `None` (wildcard) + `None` → **Conflicted** (both are wildcards)
 - `foo.example.com` + `foo.example.com` → **Conflicted**

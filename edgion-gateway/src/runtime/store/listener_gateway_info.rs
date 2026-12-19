@@ -435,13 +435,16 @@ impl ListenerGatewayInfoStore {
         let mut index_map: HashMap<ListenerKey, GatewayInfoIndex> = HashMap::new();
 
         for gateway in gateways {
-            // The admission snapshot can also block a frozen socket whose declaration was deleted.
-            if !blocked.is_empty() {
-                for listener in gateway.spec.listeners.iter().flatten() {
-                    let key = ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol);
-                    if blocked.contains(&key) {
-                        isolated_stream_keys.insert(key);
-                    }
+            // The proxy retains its original manager. A conflict withdraws the
+            // owner from routing but must not retire that handle while declared.
+            // A frozen PROXY block alone cannot keep a deleted declaration alive.
+            for listener in gateway.spec.listeners.iter().flatten() {
+                if !listener.protocol.eq_ignore_ascii_case("TCP") && !listener.protocol.eq_ignore_ascii_case("TLS") {
+                    continue;
+                }
+                let key = ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol);
+                if blocked.contains(&key) || is_listener_conflicted(gateway, &listener.name) {
+                    isolated_stream_keys.insert(key);
                 }
             }
             for (key, entry) in gateway_listener_entries(gateway) {

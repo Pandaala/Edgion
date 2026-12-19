@@ -21,8 +21,8 @@ Authorization is decided per `(verb, kind)`:
   `RegionRoute`). Kind matching is **case-sensitive**; use the canonical PascalCase
   spelling. Verbs are case-insensitive.
 
-Authorization is **not per-object**: a `EdgionConfigData` write grant covers all
-EdgionConfigData objects, not specific named ones.
+Controller RBAC rules cannot restrict access by namespace or object name.
+This limit also applies to [CLI tokens](#cli-token-rbac).
 
 ## Built-in default (when `rbac` is omitted)
 
@@ -31,11 +31,11 @@ default policy applies automatically:
 
 | Verb(s) | Kinds | Allowed |
 |---------|-------|---------|
-| `get`, `list`, `watch`, `list-keys` | All resource kinds **except** `Secret` | Yes |
+| `get`, `list`, `list-keys` | All resource kinds **except** `Secret` | Yes |
 | `get`, `list`, `watch`, `list-keys` | `Secret` | **No** — credential safety |
 | `create`, `update`, `delete` | `EdgionConfigData` | Yes |
 | `create`, `update`, `delete` | Any other kind | No |
-| `list`, `failover` | `RegionRoute` (synthetic label, not a resource kind) | Yes |
+| `list`, `watch`, `failover` | `RegionRoute` (synthetic label, not a resource kind) | Yes |
 | `server-info` | `NonResource` (synthetic label, not a resource kind) | Yes |
 | `diagnostics`, and everything else | Any | No |
 
@@ -46,14 +46,9 @@ Key notes:
 - The `EdgionConfigData` write grant covers **all** plugin metadata, not only
   region-route or IP-restriction records. This is a known limitation of the
   kind-level granularity.
-- `RegionRoute` is a synthetic classifier label (not a `ResourceKind` variant).
-  `list` covers the effective read endpoint
-  (`GET /api/v1/region-routes/effective`);
-  `failover` covers the POST failover endpoint. `get` is intentionally NOT
-  granted: no classifier route emits `(get, RegionRoute)`, so allowing it would
-  be a dead permission. These verbs are kept in a separate rule from the
-  ResourceKind read rule because `RegionRoute` is not part of the
-  exhaustiveness gate.
+- `RegionRoute` is a synthetic classifier label. `list` covers
+  `GET /api/v1/region-routes/effective`, `watch` covers federation subscriptions
+  and `failover` covers the POST failover endpoint. No route uses `(get, RegionRoute)`.
 
 When an explicit `rbac` block is present it **fully overrides** the built-in
 default. There is no merging.
@@ -112,10 +107,10 @@ center:
         ca: certs/grpc/primary/ca.crt
   rbac:
     allow:
-      - verbs: [get, list, watch]
+      - verbs: [get, list]
         kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service, EdgionConfigData,
                 EdgionGatewayConfig, EdgionTls]
-      - verbs: [get, list]
+      - verbs: [list, watch]
         kinds: [RegionRoute]
 ```
 
@@ -141,7 +136,7 @@ center:
         ca: certs/grpc/primary/ca.crt
   rbac:
     allow:
-      - verbs: [get, list, watch, create, update, delete]
+      - verbs: [get, list, create, update, delete]
         kinds: [EdgionConfigData]
       - verbs: [failover]
         kinds: [RegionRoute]
@@ -194,7 +189,7 @@ center:
   rbac:
     allow:
       # Center sync: read and write plugin metadata
-      - verbs: [get, list, watch, create, update, delete]
+      - verbs: [get, list, create, update, delete]
         kinds: [EdgionConfigData]
       # Regional failover
       - verbs: [failover]
@@ -206,7 +201,7 @@ center:
 
 ## Security notes
 
-### Wildcard read exposes credential material
+### Sensitive data in read responses
 
 Controller HTTP Secret reads use the same diagnostic view for local tokens and
 federated requests across Kubernetes, filesystem and etcd. Compare the same
@@ -220,15 +215,12 @@ omit labels and annotations, including in metadata-only key lists. Create and
 update reject marked views or literal mask values with HTTP 400. Use the
 original manifest for writes. Existing write permissions still apply.
 
-Limit read grants as well. Other resource kinds may contain sensitive data.
-Federation watch uses a separate stream and can carry credentials if Secret
-sync is enabled and watch access is granted.
+The default federation policy denies Secret access. Other readable resource
+kinds may still contain sensitive data. An explicit `rbac` replaces the default.
+Federation Watch currently accepts only `RegionRoute` and rejects Secret
+subscriptions even with a wildcard grant.
 
-The built-in default avoids this by excluding the `Secret` kind. Any explicit
-`rbac` block is the operator's full responsibility.
-
-**Always enumerate concrete kinds for read grants.** Use example 2 or 5 as a
-template rather than `kinds: ["*"]`.
+**List the kinds each reader needs.** Examples 2 and 5 show how to do this.
 
 ### Wide write grants
 
@@ -237,12 +229,29 @@ template rather than `kinds: ["*"]`.
   objects, not only specific ones.
 - `server-info` and `diagnostics` expose process and configuration details.
 
-### No per-object granularity
+### Scope of Kubernetes Secret writes
 
-The `(verb, kind)` model bounds which operations on which resource types are
-allowed. It does **not** restrict which named objects within a kind can be
-accessed. A grant of `update:EdgionConfigData` allows updating any EdgionConfigData
-object, not only specific ones.
+The default federation policy denies Secret reads and writes. The local admin
+token grants full access. Rules in `cli_tokens` or an explicit `center.rbac` can
+grant `create`, `update` or `delete` on Secrets, including through matching
+wildcards. Redacting read responses does not restrict those writes.
+
+In the standard Kubernetes deployment, the Controller writes using its own
+ServiceAccount. The caller's personal Kubernetes RoleBindings do not apply.
+All callers share the Controller's `watch_namespaces` setting. The default
+`[]` covers all namespaces. Kubernetes also checks the Controller's permissions.
+
+For example, suppose the Controller can update Secrets in both `test` and
+`prod`. A CI job that normally deploys only to `test` can use a token with
+`update Secret` to request changes to production credentials. Successful
+write logs identify the operation and target but omit the calling token's
+name and the end user's identity.
+
+If a team should manage only `test`, grant its own Kubernetes identities the
+required permissions through a [RoleBinding](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#rolebinding-and-clusterrolebinding)
+in `test` and have the team use the Kubernetes API directly. Before narrowing
+the Controller's own Secret write permissions, check which namespaces and
+verbs it needs for internal CA rotation, ACME certificates and managed credentials.
 
 ### Canonical kind casing
 
@@ -256,10 +265,14 @@ form: `EdgionConfigData`, `HTTPRoute`, `GRPCRoute`, `RegionRoute`, `Service`,
 
 ## CLI Token RBAC
 
-CLI tokens let `edgion-cli` (or any HTTP client) call the Controller Admin API
-with a **static Bearer token** carrying fine-grained RBAC permissions, without
-interactive login. This is the recommended path for CI pipelines, automation
-scripts, and service accounts that must call the Admin API non-interactively.
+Reserve Controller Admin API access for platform administrators and trusted
+automation. Any HTTP client can use a CLI token. Issue a separate token to
+each job with only the verbs and resource kinds it needs. Keep the admin
+token private.
+
+**Do not issue Controller tokens to application users who require namespace
+isolation.** Even if a job specifies `-n test`, the token holder can select
+another namespace. See [Scope of Kubernetes Secret writes](#scope-of-kubernetes-secret-writes).
 
 The authorization model is identical to [Center RBAC](#how-it-works): each
 token carries a `[center].rbac`-style `FedRbacConfig` (same `verbs × kinds`
@@ -310,7 +323,7 @@ cli_tokens:
     token_sha256: "<SHA-256 from gen-token>"
     rbac:
       allow:
-        - verbs: [get, list, watch, create, update, delete]
+        - verbs: [get, list, create, update, delete]
           kinds: [EdgionConfigData]
 ```
 
@@ -341,15 +354,13 @@ token) or `403 Forbidden` (permission denied). The only public auth endpoint is
 
 ### Security notes
 
-**1. Wide verb grants equal full admin access.**
-A token whose `rbac` grants `verbs: ["*"]` on the full admin router — including
-`failover`, `acme-trigger`, `conf-sync-rotate`, `server-info`, and `diagnostics` — is
-effectively equivalent to the allow-all admin token. Grant the minimum set of
-verbs the consumer actually needs.
+**1. Limit both verbs and kinds.**
+`verbs: ["*"]` covers all operations on the kinds in that rule. Combining it
+with `kinds: ["*"]` grants full admin access. List the verbs and kinds each job needs.
 
-**2. Wildcard read exposes credential material.**
-Secret HTTP reads still reveal names and versions. Always enumerate
-concrete kinds for any read grant. See the [wildcard-read security note](#wildcard-read-exposes-credential-material) above.
+**2. Limit read access.**
+Secret HTTP reads still reveal names and versions. See
+[Sensitive data in read responses](#sensitive-data-in-read-responses).
 
 **3. Verb and kind strings are canonical-cased.**
 Verb strings are matched case-insensitively (`get`, `GET`, and `Get` all work).
@@ -386,12 +397,11 @@ These paths bypass `ensure_auth` entirely and do not read from or write to
 `~/.edgion/token`. Each invocation is fully stateless with respect to the
 local token cache.
 
-**9. Integration-test carve-outs are test-only.**
-The `wipe-all` and `debug` verbs, and the integration-testing-mode flag, are
-test-only entry points that bypass normal RBAC checks entirely when enabled.
-They **must never be enabled in production**. CLI token policy does not govern
-these paths — they are guarded by the `--integration-testing-mode` startup flag
-on the Controller process, not by the RBAC engine.
+**9. Reserve test endpoints for isolated test environments.**
+The Controller registers bulk cleanup and debug routes only in `--test-mode`.
+They still require `wipe-all` or `debug` on `NonResource`. The `wipe-all`
+operation can delete multiple resource kinds, including Secrets. Never
+enable test mode in production.
 
 ### Configuration schema reference
 

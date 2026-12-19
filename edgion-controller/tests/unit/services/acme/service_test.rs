@@ -32,6 +32,7 @@ fn test_gateway() -> Gateway {
             ..Default::default()
         },
         spec: GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: Some(
                 serde_json::from_value(serde_json::json!({
                     "listeners": [{"name":"http", "supportedKinds":[], "attachedRoutes":0, "conditions":[]}]

@@ -310,7 +310,9 @@ listener set requires a process restart. Gateways that share one local socket
 must use the same bind representation: leave `local-bind-ip` absent on all of
 them, or set the same explicit IP on all of them. Mixing an inherited
 `gateway.bind_ip` with an explicit annotation for that same IP creates
-different logical listener keys and is rejected at startup.
+inconsistent bind representations and is rejected at startup, including
+when the default is `0.0.0.0`. An inherited specific IPv6 address and an
+explicit IPv4 wildcard can serve different protocols on the same port.
 
 ### conf_sync_security
 

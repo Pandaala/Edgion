@@ -803,7 +803,8 @@ impl EdgionGatewayCli {
         // 21. Create and configure Pingora server (in Tokio runtime context for UDP listeners)
         let readiness_drain = Duration::from_secs(config.server.readiness_drain_seconds.unwrap_or_default());
         let pingora_server = runtime.block_on(async {
-            tokio::task::spawn_blocking(move || create_and_configure_server(config_client, &config))
+            let snapshot = crate::runtime::server::base::StartupGateways::load(&config_client).await?;
+            tokio::task::spawn_blocking(move || create_and_configure_server(config_client, &config, snapshot))
                 .await
                 .map_err(|error| anyhow!("Gateway listener construction task failed: {error}"))?
         });

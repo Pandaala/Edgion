@@ -1,29 +1,17 @@
 //! Listener Port Manager
 //!
-//! Tracks port usage within each Gateway for intra-gateway conflict detection.
-//! Per Gateway API spec, Conflicted condition applies only within a single Gateway;
-//! different Gateways may independently use the same port.
-//!
-//! ## Design
-//!
-//! - Forward index: conflict_key → Set of ListenerRefs (all listeners using this socket address)
-//! - Reverse index: gateway_key → Set of conflict_keys (all socket addresses used by this gateway)
-//! - Conflict detection considers hostname intersection (wildcard-aware)
-//!
-//! ## Conflict Key Format
-//!
-//! Conflict keys group listeners that bind the same OS socket (same IP:port):
-//! - Format: "{ip}:{port}" (e.g. "0.0.0.0:443")
-//! - Protocol is excluded because HTTP/HTTPS/TLS/TCP all bind the same OS socket on a given (ip, port)
-//!
-//! Within each conflict key group, hostname intersection determines actual conflicts.
+//! Within a Gateway, group by local address and transport before comparing
+//! protocols and hostnames. Across shared Gateways, admit only one compatible
+//! TCP service per address and requeue blocked peers after an owner changes.
 
 use super::{BidirectionalRefManager, ResourceRef};
 use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
+use edgion_resources::listener_key::resolve_listener_addr;
 use edgion_resources::resources::gateway::HttpServiceDeclaration;
 use edgion_resources::{Gateway, ListenerKey, ResourceKind, ResourceMeta};
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 
 /// Listener reference (gateway + listener name + hostname for conflict checking)
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -32,41 +20,59 @@ pub struct ListenerRef {
     pub gateway_key: String,
     /// Listener name within the gateway
     pub listener_name: String,
+    pub protocol: String,
     /// Hostname (None = wildcard, matches everything)
     pub hostname: Option<String>,
 }
 
 impl ListenerRef {
-    pub fn new(gateway_key: impl Into<String>, listener_name: impl Into<String>, hostname: Option<String>) -> Self {
+    pub fn new(
+        gateway_key: impl Into<String>,
+        listener_name: impl Into<String>,
+        protocol: String,
+        hostname: Option<String>,
+    ) -> Self {
         Self {
             gateway_key: gateway_key.into(),
             listener_name: listener_name.into(),
+            protocol,
             hostname,
         }
     }
 }
 
-/// Conflict group key: listeners on the same socket address can conflict.
-/// Format: "{ip}:{port}" — protocol is excluded because HTTP/HTTPS/TLS/TCP
-/// all bind the same OS socket on a given (ip, port).
-pub type ConflictKey = String;
-
-/// Build conflict key from a socket address.
-///
-/// Groups listeners by their OS socket address (ip:port) so that hostname
-/// intersection can be checked within each group during conflict detection.
-/// Protocol is excluded from the key because different protocols on the same
-/// (ip, port) bind the same OS socket.
-pub fn make_conflict_key(addr: std::net::SocketAddr) -> ConflictKey {
-    addr.to_string() // e.g. "0.0.0.0:443"
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PortKey {
+    addr: SocketAddr,
+    udp: bool,
 }
 
-pub type PortKey = ConflictKey;
+/// Physical socket and the protocol that would have to serve it.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ConflictKey {
+    socket: PortKey,
+    protocol: String,
+}
+
+pub fn make_conflict_key(addr: SocketAddr, protocol: &str) -> ConflictKey {
+    ConflictKey {
+        socket: PortKey {
+            addr,
+            udp: protocol.eq_ignore_ascii_case("UDP"),
+        },
+        protocol: protocol.to_ascii_uppercase(),
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct ListenerConflict {
+    pub protocol_conflict: bool,
+    pub message: String,
+}
 
 /// Check if two listener hostnames are identical (i.e. truly conflict).
 ///
-/// Per Gateway API spec, Conflicted means two listeners have the same
-/// port+protocol+hostname combination — not merely overlapping hostnames.
+/// Within one HTTP, HTTPS or TLS protocol, identical names conflict.
 /// Overlapping hostnames (e.g. wildcard vs specific) are handled by routing
 /// priority and are explicitly allowed when GatewayHTTPListenerIsolation is supported.
 ///
@@ -78,17 +84,70 @@ fn hostnames_conflict(a: Option<&str>, b: Option<&str>) -> bool {
     a == b
 }
 
-/// A member of the first admitted compatible HTTP service group.
+/// A member of the first admitted compatible TCP service group.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SharedListenerMember {
     pub gateway_key: String,
     pub listener_name: String,
-    pub declaration: HttpServiceDeclaration,
+    pub protocol: String,
+    declaration: Option<HttpServiceDeclaration>,
 }
+
+pub(crate) enum SharedConflict {
+    Protocol,
+    HttpPolicy(&'static str),
+}
+
+pub(crate) struct SharedRejection {
+    pub conflict: SharedConflict,
+    pub blockers: Vec<SharedListenerMember>,
+    pub omitted: usize,
+}
+
+// Each peer list can be repeated in three conditions on 64 listeners.
+// Sample before cloning or formatting, independently of dependency tracking.
+fn conflict_sample<T>(mut peers: Vec<T>, compare: impl FnMut(&T, &T) -> std::cmp::Ordering) -> (Vec<T>, usize) {
+    const MAX_PEERS: usize = 4;
+    peers.sort_unstable_by(compare);
+    let omitted = peers.len().saturating_sub(MAX_PEERS);
+    peers.truncate(MAX_PEERS);
+    (peers, omitted)
+}
+
+/// Multiple conflict categories can share the same Gateway condition.
+/// Bound each list before joining them so their combined message fits the CRD.
+pub(super) fn summarize_conflicting_listeners(names: Vec<&str>) -> String {
+    let (sample, omitted) = conflict_sample(names, Ord::cmp);
+    if omitted == 0 {
+        format!("{sample:?}")
+    } else {
+        format!("{sample:?} (omitted listeners: {omitted})")
+    }
+}
+
+impl SharedListenerMember {
+    fn conflict_with(&self, protocol: &str, declaration: Option<HttpServiceDeclaration>) -> Option<SharedConflict> {
+        if self.protocol != protocol {
+            return Some(SharedConflict::Protocol);
+        }
+        self.declaration
+            .zip(declaration)
+            .filter(|(owner, candidate)| owner != candidate)
+            .map(|(owner, candidate)| SharedConflict::HttpPolicy(owner.conflicting_field(candidate)))
+    }
+}
+/// An inherited address is a placeholder. Only the Gateway process knows
+/// whether it overlaps an explicitly configured IPv4 wildcard.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct SharedBind {
+    addr: SocketAddr,
+    inherited: bool,
+}
+
 #[derive(Default)]
 struct SharedListenerState {
-    groups: HashMap<ListenerKey, Vec<SharedListenerMember>>,
-    gateway_groups: HashMap<String, HashSet<ListenerKey>>,
+    groups: HashMap<SharedBind, Vec<SharedListenerMember>>,
+    gateway_groups: HashMap<String, HashSet<SharedBind>>,
     changed: HashMap<String, HashSet<String>>,
 }
 #[derive(serde::Serialize)]
@@ -106,17 +165,15 @@ pub struct SharedListenerStats {
     pub blocked_keys: Vec<String>,
 }
 
-/// Tracks native intra-Gateway socket conflicts and compatible shared HTTP groups.
-/// Native conflicts require identical hostnames within one Gateway. Shared service
-/// admission compares effective physical policy across the shared process.
+/// Tracks native intra-Gateway socket conflicts and compatible shared TCP groups.
 pub struct ListenerPortManager {
     shared: RwLock<SharedListenerState>,
     blockers: BidirectionalRefManager<ResourceRef>,
     /// Forward index: conflict_key → listeners using this socket address
-    port_to_listeners: RwLock<HashMap<ConflictKey, HashSet<ListenerRef>>>,
+    port_to_listeners: RwLock<HashMap<PortKey, HashSet<ListenerRef>>>,
 
     /// Reverse index: gateway_key → conflict_keys it uses
-    gateway_to_ports: RwLock<HashMap<String, HashSet<ConflictKey>>>,
+    gateway_to_ports: RwLock<HashMap<String, HashSet<PortKey>>>,
 }
 
 impl ListenerPortManager {
@@ -135,7 +192,7 @@ impl ListenerPortManager {
         &self,
         gateway: &Gateway,
         eligible: &HashSet<String>,
-    ) -> HashMap<String, Vec<SharedListenerMember>> {
+    ) -> HashMap<String, SharedRejection> {
         let key = gateway.key_name();
         let owner = ResourceRef::new(
             ResourceKind::Gateway,
@@ -153,7 +210,7 @@ impl ListenerPortManager {
                         .iter()
                         .filter(|member| member.gateway_key == key)
                         .cloned()
-                        .map(|member| (domain.clone(), member)),
+                        .map(|member| (domain, member)),
                 );
                 members.retain(|member| member.gateway_key != key);
                 if members.is_empty() {
@@ -169,6 +226,7 @@ impl ListenerPortManager {
         let mut rejected = HashMap::new();
         let mut domains = HashSet::new();
         if !dedicated {
+            let inherited = gateway.annotation(key::LOCAL_BIND_IP).is_none();
             for listener in gateway
                 .spec
                 .listeners
@@ -176,29 +234,68 @@ impl ListenerPortManager {
                 .flatten()
                 .filter(|listener| eligible.contains(&listener.name))
             {
-                let Some(declaration) = HttpServiceDeclaration::from_gateway(gateway, &listener.protocol) else {
-                    continue;
+                let domain = SharedBind {
+                    addr: resolve_listener_addr(gateway, listener.port),
+                    inherited,
                 };
-                let domain = ListenerKey::new(
-                    edgion_resources::listener_key::resolve_listener_addr(gateway, listener.port),
-                    &listener.protocol,
+                let protocol = listener.protocol.to_ascii_uppercase();
+                // UDP is the only datagram service. It can never compete for a TCP bind.
+                if protocol == "UDP" {
+                    continue;
+                }
+                let declaration = HttpServiceDeclaration::from_gateway(gateway, &protocol);
+                let local = state.groups.get(&domain).map_or(&[][..], Vec::as_slice);
+                // The Gateway publishes routes by ListenerKey even before a restart.
+                // An inherited bind and an explicit wildcard may be distinct sockets,
+                // but identical HTTP(S) keys must still agree on service policy.
+                // A local protocol conflict takes priority over policy admission.
+                let alias = SharedBind {
+                    inherited: !inherited,
+                    ..domain
+                };
+                let aliases = state.groups.get(&alias);
+                // A peer blocked by the other representation's HTTP policy
+                // must learn about a newly admitted local protocol as well.
+                affected_sources.extend(
+                    local
+                        .iter()
+                        .chain(aliases.into_iter().flatten())
+                        .map(|member| member.gateway_key.clone()),
                 );
-                let members = state.groups.entry(domain.clone()).or_default();
-                affected_sources.extend(members.iter().map(|member| member.gateway_key.clone()));
-                if members.first().is_some_and(|member| member.declaration != declaration) {
-                    let blocking = members.clone();
-                    for member in &blocking {
+                let aliases = aliases.filter(|peers| {
+                    declaration.is_some()
+                        && local.first().is_none_or(|member| member.protocol == protocol)
+                        && peers.first().is_some_and(|member| member.protocol == protocol)
+                });
+                let members = local.iter().chain(aliases.into_iter().flatten());
+                if let Some(conflict) = members
+                    .clone()
+                    .next()
+                    .and_then(|member| member.conflict_with(&protocol, declaration))
+                {
+                    for member in members.clone() {
                         self.blockers.add_ref(member.gateway_key.clone(), owner.clone());
                     }
-                    rejected.insert(listener.name.clone(), blocking);
+                    let (sample, omitted) = conflict_sample(members.collect(), |a, b| {
+                        (&a.gateway_key, &a.listener_name).cmp(&(&b.gateway_key, &b.listener_name))
+                    });
+                    rejected.insert(
+                        listener.name.clone(),
+                        SharedRejection {
+                            conflict,
+                            blockers: sample.into_iter().cloned().collect(),
+                            omitted,
+                        },
+                    );
                 } else {
                     let member = SharedListenerMember {
                         gateway_key: key.clone(),
                         listener_name: listener.name.clone(),
+                        protocol,
                         declaration,
                     };
-                    incoming.push((domain.clone(), member.clone()));
-                    members.push(member);
+                    incoming.push((domain, member.clone()));
+                    state.groups.entry(domain).or_default().push(member);
                     domains.insert(domain);
                 }
             }
@@ -206,7 +303,7 @@ impl ListenerPortManager {
         if !domains.is_empty() {
             state.gateway_groups.insert(key.clone(), domains);
         }
-        let normalize = |entries: &mut Vec<(ListenerKey, SharedListenerMember)>| {
+        let normalize = |entries: &mut Vec<(SharedBind, SharedListenerMember)>| {
             entries.sort_by(|a, b| (&a.0, &a.1.listener_name).cmp(&(&b.0, &b.1.listener_name)))
         };
         normalize(&mut previous);
@@ -243,7 +340,15 @@ impl ListenerPortManager {
         gateway_keys.sort();
         let mut blocker_keys = self.blockers.all_source_keys();
         blocker_keys.sort();
-        let mut group_keys = state.groups.keys().map(ToString::to_string).collect::<Vec<_>>();
+        let mut group_keys = state
+            .groups
+            .iter()
+            .filter_map(|(bind, members)| {
+                members
+                    .first()
+                    .map(|member| ListenerKey::new(bind.addr, &member.protocol).to_string())
+            })
+            .collect::<Vec<_>>();
         group_keys.sort();
         let mut pending_gateway_keys = state.changed.keys().cloned().collect::<Vec<_>>();
         pending_gateway_keys.sort();
@@ -299,9 +404,14 @@ impl ListenerPortManager {
         for (listener_name, conflict_key, hostname) in listeners {
             // Normalize empty hostname to None (wildcard)
             let hostname = hostname.as_ref().filter(|h| !h.is_empty()).cloned();
-            let listener_ref = ListenerRef::new(gateway_key, listener_name.clone(), hostname);
-            port_map.entry(conflict_key.clone()).or_default().insert(listener_ref);
-            conflict_keys.insert(conflict_key.clone());
+            let listener_ref = ListenerRef::new(
+                gateway_key,
+                listener_name.clone(),
+                conflict_key.protocol.clone(),
+                hostname,
+            );
+            port_map.entry(conflict_key.socket).or_default().insert(listener_ref);
+            conflict_keys.insert(conflict_key.socket);
         }
 
         if !conflict_keys.is_empty() {
@@ -345,15 +455,12 @@ impl ListenerPortManager {
 
     /// Detect intra-gateway port conflicts for a specific gateway.
     ///
-    /// Two listeners sharing a socket address conflict only if their hostnames are
-    /// identical: both wildcard (`None`), or the same concrete string. Overlapping
-    /// but distinct hostnames (wildcard vs concrete, or two different concrete
-    /// values) are not conflicts — routing priority resolves the overlap per
-    /// GatewayHTTPListenerIsolation semantics.
+    /// Edgion cannot multiplex distinct TCP services on a socket. Within a
+    /// single protocol only HTTP, HTTPS and TLS can distinguish hostnames.
     ///
     /// # Lock Order
     /// Always acquires locks in order: gateway_to_ports -> port_to_listeners
-    pub fn detect_conflicts(&self, gateway_key: &str) -> HashMap<String, String> {
+    pub fn detect_conflicts(&self, gateway_key: &str) -> HashMap<String, ListenerConflict> {
         let mut conflicts = HashMap::new();
 
         let gw_map = self.gateway_to_ports.read();
@@ -375,24 +482,38 @@ impl ListenerPortManager {
                 continue;
             }
 
-            // Check hostname intersection pairwise: two listeners on the same socket address
-            // conflict if they have the same hostname (including both being wildcard).
+            let protocol_conflict = same_gw.iter().any(|other| other.protocol != same_gw[0].protocol);
+            let port_only = matches!(same_gw[0].protocol.as_str(), "TCP" | "UDP");
             for (i, listener) in same_gw.iter().enumerate() {
-                let mut others: Vec<&str> = same_gw
+                let others: Vec<&str> = same_gw
                     .iter()
                     .enumerate()
                     .filter(|(j, other)| {
-                        *j != i && hostnames_conflict(listener.hostname.as_deref(), other.hostname.as_deref())
+                        *j != i
+                            && (protocol_conflict
+                                || port_only
+                                || hostnames_conflict(listener.hostname.as_deref(), other.hostname.as_deref()))
                     })
                     .map(|(_, l)| l.listener_name.as_str())
                     .collect();
                 // Condition messages are semantic status: hash iteration must
                 // not turn a status-only WATCH into another status write.
-                others.sort_unstable();
-
                 if !others.is_empty() {
-                    let reason = format!("Socket {}: conflicts with: {}", conflict_key, others.join(", "));
-                    conflicts.insert(listener.listener_name.clone(), reason);
+                    let (sample, omitted) = conflict_sample(others, Ord::cmp);
+                    let mut message = format!("Socket {}: conflicts with: {}", conflict_key.addr, sample.join(", "));
+                    if omitted > 0 {
+                        message.push_str(&format!("; omitted listeners: {omitted}"));
+                    }
+                    if protocol_conflict {
+                        message.push_str(". Use a separate port for each TCP-based protocol");
+                    }
+                    conflicts.insert(
+                        listener.listener_name.clone(),
+                        ListenerConflict {
+                            protocol_conflict,
+                            message,
+                        },
+                    );
                 }
             }
         }

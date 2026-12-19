@@ -68,11 +68,34 @@ gRPC does not have its own listener protocol. Attach a `GRPCRoute` to an `HTTPS`
 - [gRPC listener](grpc.md)
 - [TCP listener](tcp.md)
 
+## Sharing a listener port
+
+Each listener on a Gateway needs a unique `name`. For the same local address and port,
+use the following rules.
+
+- TCP and UDP can share a port number. For example, a DNS service can declare both
+  `TCP:53` and `UDP:53`. Each transport uses its own socket.
+- Multiple HTTP listeners can share a port with different `hostname` values. The same
+  rule applies to a group of HTTPS listeners or a group of TLS passthrough listeners.
+- Use only one of `TCP`, `HTTP`, `HTTPS` or `TLS` per TCP socket. Give HTTPS termination
+  and TLS passthrough separate ports or local addresses even if their hostnames differ.
+
+Within one Gateway, all listeners in an incompatible protocol group report
+`Conflicted=True` with reason `ProtocolConflict`, `Accepted=False` and `Programmed=False`.
+Other ports and a UDP listener on the same port can still serve traffic.
+
+When Gateways share a process, the Controller keeps the first admitted service and
+rejects later incompatible protocols on that address and port. It reevaluates those
+listeners when the owner releases the address and port. Restart the Gateway process
+to bind a new socket or change the service protocol.
+
+For a shared TCP socket, either let every Gateway inherit the process bind IP
+or set the same explicit `edgion.io/local-bind-ip` on each Gateway. Mixing
+the two forms on one socket fails startup. When a conflict clears on an
+existing TCP or TLS listener, route updates can resume without a restart.
+
 ## Edge cases
 
-- **Multiple listeners**: a Gateway can expose several listeners at once; each `name` must be
-  unique. Two listeners may share a `port` only if they are distinguished by `hostname` and
-  use compatible protocols (for example, multiple `HTTPS` listeners with different SNI).
 - **Hostname selection**: a request is matched to the most specific listener `hostname`. A
   listener with no `hostname` matches any host; a wildcard `*.example.com` matches one label.
 - **Cross-namespace AllowedRoutes.** The default `from: Same` allows routes from the Gateway's

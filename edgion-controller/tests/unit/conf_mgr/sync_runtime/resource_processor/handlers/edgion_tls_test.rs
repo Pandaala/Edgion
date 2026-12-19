@@ -33,6 +33,7 @@ fn make_https_gateway(ns: &str, name: &str) -> Gateway {
             ..Default::default()
         },
         spec: GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: None,
             gateway_class_name: "test".to_string(),
             listeners: Some(vec![GatewayListener {

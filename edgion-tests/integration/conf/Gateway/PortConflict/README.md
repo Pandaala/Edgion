@@ -4,7 +4,7 @@ This test suite validates the port conflict detection feature as per Gateway API
 
 ## Gateway API Requirements
 
-According to Gateway API spec (gateway-api-standard-v1.5.0.yaml):
+The suite checks listener status against the vendored Gateway API v1.6.2.
 
 1. **MUST**: Set `Conflicted` condition to `True` on conflicting Listeners
 2. **MUST NOT**: Pick a "winner" - all indistinct Listeners must not be accepted
@@ -13,8 +13,10 @@ According to Gateway API spec (gateway-api-standard-v1.5.0.yaml):
 
 ## Distinct Listener Rules
 
-- **HTTP, HTTPS, TLS**: Port + Hostname must be different
-- **TCP, UDP**: Port must be different (hostname not considered)
+- Within one HTTP, HTTPS or TLS protocol, listeners on the same port must
+  have different hostnames. Edgion rejects mixed protocols on one TCP socket.
+- TCP and UDP can share a port number. Two TCP listeners or two UDP listeners
+  in one Gateway conflict on the same port regardless of hostname.
 
 ## Test Scenarios
 
@@ -35,7 +37,8 @@ Two Gateways each with one Listener using the same port:
 - Gateway A: Listener `http` on port 31261
 - Gateway B: Listener `http` on port 31261
 
-Conflict detection is Gateway-internal only. Different Gateways using the same port is NOT a conflict.
+Both Gateways declare compatible HTTP services. Shared admission preserves
+the first admitted service if another Gateway declares an incompatible protocol.
 
 **Expected Result**:
 - Both Gateways' Listeners are NOT marked as `Conflicted`

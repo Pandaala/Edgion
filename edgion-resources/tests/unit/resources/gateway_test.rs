@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn shared_admission_marker_is_transport_only() {
+    let schema = schemars::schema_for!(GatewaySpec);
+    assert!(schema.as_value()["properties"]
+        .get("sharedListenerAdmissionPending")
+        .is_none());
+    let mut spec: GatewaySpec = serde_json::from_value(serde_json::json!({"gatewayClassName": "edge"})).unwrap();
+    assert!(!spec.shared_listener_admission_pending);
+    spec.shared_listener_admission_pending = true;
+    let wire = serde_json::to_value(&spec).unwrap();
+    assert_eq!(wire["sharedListenerAdmissionPending"], true);
+    assert!(
+        serde_json::from_value::<GatewaySpec>(wire)
+            .unwrap()
+            .shared_listener_admission_pending
+    );
+}
+
+#[test]
 fn gateway_listener_secrets_redacted_under_guard() {
     use crate::redact::AdminRedactGuard;
     use k8s_openapi::api::core::v1::Secret;
@@ -64,6 +82,7 @@ fn test_gateway_serialization() {
             ..Default::default()
         },
         spec: GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: None,
             gateway_class_name: "test-class".to_string(),
             listeners: Some(vec![Listener {

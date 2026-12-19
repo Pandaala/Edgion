@@ -103,14 +103,15 @@ permits(verb, kind) = any rule where
 - **Verb strings are matched lowercase** (config verbs are lowercased at compile time).
 - **Policy config kinds are case-sensitive** — a `cli_tokens` / `center.rbac` rule must name the canonical PascalCase kind exactly (`HTTPRoute`). Incoming request paths are normalized to the canonical kind by the classifier *before* the policy check, so URL casing itself is not significant — only the casing of the kind strings you write in config.
 - `verbs: ["*"]` + `kinds: ["*"]` is the allow-all wildcard — exactly what the local admin token gets. Grant scoped cli tokens narrowly.
+- Rules have no per-caller namespace or object filter. In Kubernetes mode, authorized Secret writes use the Controller's identity within the shared storage namespace filter. See [Controller Secret write delegation](../../04-review/admin-api/intentional-design/controller-secret-write-delegation.md).
 
 ### Built-in default Center policy
 
 Module: `edgion-controller/src/fed_sync/default_policy.rs`. Applied **only when `center.rbac` is absent** (if the operator supplies `center.rbac`, it is used verbatim and the default is not applied). The default is a minimal, useful-out-of-the-box allow set:
 
-- **Read** (`get` / `list` / `watch` / `list-keys`) on **every ResourceKind except `Secret`**. `Secret` is excluded so the default policy never exposes credentials to federation clients. (`EdgionTls` is *not* excluded — it is a link reference, not raw key material.)
+- **Read** (`get` / `list` / `list-keys`) on **every ResourceKind except `Secret`**.
 - **Write** (`create` / `update` / `delete`) on **`EdgionConfigData` only** (the region-route and ip-restriction handlers drive this kind).
-- **`list` / `failover`** on the synthetic **`RegionRoute`** label. `get` is intentionally absent because no classifier route emits `(get, RegionRoute)`.
+- **`list` / `watch` / `failover`** on the synthetic **`RegionRoute`** label. Federation Watch accepts only this view, even for wildcard policies. No classifier route emits `(get, RegionRoute)`.
 - **`server-info`** on synthetic **`NonResource`** for read-only server identity/readiness checks.
 - **Nothing else**: no `diagnostics`, `wipe-all`, or `debug`.
 

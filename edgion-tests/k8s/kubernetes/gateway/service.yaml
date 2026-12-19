@@ -787,6 +787,18 @@ spec:
     port: 31993
     targetPort: 31993
     protocol: TCP
+  - name: p32002
+    port: 32002
+    targetPort: 32002
+    protocol: TCP
+  - name: p32003
+    port: 32003
+    targetPort: 32003
+    protocol: TCP
+  - name: p32004
+    port: 32004
+    targetPort: 32004
+    protocol: TCP
   - name: p32005
     port: 32005
     targetPort: 32005

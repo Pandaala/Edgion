@@ -6,7 +6,7 @@ fn addr(port: u16) -> SocketAddr {
 }
 
 fn key(port: u16) -> ConflictKey {
-    make_conflict_key(addr(port))
+    make_conflict_key(addr(port), "HTTP")
 }
 
 #[test]
@@ -17,20 +17,31 @@ fn conflict_messages_are_stable_across_registration_order() {
         ("a-tcp".to_string(), key(80), None),
         ("m-tls".to_string(), key(80), None),
     ];
-    let expected = HashMap::from([
-        (
-            "a-tcp".to_string(),
-            "Socket 0.0.0.0:80: conflicts with: m-tls, z-http".to_string(),
-        ),
-        (
-            "m-tls".to_string(),
-            "Socket 0.0.0.0:80: conflicts with: a-tcp, z-http".to_string(),
-        ),
-        (
-            "z-http".to_string(),
-            "Socket 0.0.0.0:80: conflicts with: a-tcp, m-tls".to_string(),
-        ),
-    ]);
+    let expected = HashMap::from(
+        [
+            (
+                "a-tcp".to_string(),
+                "Socket 0.0.0.0:80: conflicts with: m-tls, z-http".to_string(),
+            ),
+            (
+                "m-tls".to_string(),
+                "Socket 0.0.0.0:80: conflicts with: a-tcp, z-http".to_string(),
+            ),
+            (
+                "z-http".to_string(),
+                "Socket 0.0.0.0:80: conflicts with: a-tcp, m-tls".to_string(),
+            ),
+        ]
+        .map(|(name, message)| {
+            (
+                name,
+                ListenerConflict {
+                    protocol_conflict: false,
+                    message,
+                },
+            )
+        }),
+    );
     for round in 0..12 {
         listeners.rotate_left(1);
         if round % 2 == 0 {
@@ -45,16 +56,14 @@ fn conflict_messages_are_stable_across_registration_order() {
 
 #[test]
 fn test_make_conflict_key() {
-    // All protocols on the same (ip, port) produce the same conflict key
-    assert_eq!(make_conflict_key(addr(80)), "0.0.0.0:80");
-    assert_eq!(make_conflict_key(addr(443)), "0.0.0.0:443");
-
-    // Different ports produce different keys
-    assert_ne!(make_conflict_key(addr(80)), make_conflict_key(addr(443)));
+    assert_eq!(key(80), make_conflict_key(addr(80), "http"));
+    assert_eq!(key(80).socket, make_conflict_key(addr(80), "TCP").socket);
+    assert_ne!(key(80).socket, make_conflict_key(addr(80), "udp").socket);
+    assert_ne!(key(80).socket, key(443).socket);
 
     // Custom IP address
     let custom = SocketAddr::new("192.168.1.1".parse::<IpAddr>().unwrap(), 8080);
-    assert_eq!(make_conflict_key(custom), "192.168.1.1:8080");
+    assert_ne!(make_conflict_key(custom, "HTTP").socket, key(8080).socket);
 }
 
 #[test]
@@ -226,8 +235,8 @@ fn test_conflict_tcp_and_http_same_socket() {
     manager.register_gateway(
         "default/gw",
         &[
-            ("tcp-80".to_string(), key(80), None),
-            ("http-80".to_string(), key(80), None),
+            ("tcp-80".to_string(), make_conflict_key(addr(80), "TCP"), None),
+            ("http-80".to_string(), key(80), Some("a.example.com".into())),
         ],
     );
 
@@ -235,6 +244,7 @@ fn test_conflict_tcp_and_http_same_socket() {
     assert_eq!(conflicts.len(), 2);
     assert!(conflicts.contains_key("tcp-80"));
     assert!(conflicts.contains_key("http-80"));
+    assert!(conflicts.values().all(|conflict| conflict.protocol_conflict));
 }
 
 #[test]
@@ -303,6 +313,118 @@ fn shared_gateway(name: &str, redirect: bool) -> Gateway {
 }
 
 #[test]
+fn same_http_key_enforces_policy_and_tracks_owners_across_bind_representations() {
+    for owner_explicit in [false, true] {
+        let make = |name, explicit, redirect| {
+            let mut gateway = shared_gateway(name, redirect);
+            if explicit {
+                gateway.metadata.annotations.as_mut().unwrap().insert(
+                    edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP.into(),
+                    "0.0.0.0".into(),
+                );
+            }
+            gateway
+        };
+        let owner = make("owner", owner_explicit, false);
+        let peer = make("peer", !owner_explicit, true);
+        let compatible = make("compatible", !owner_explicit, false);
+        let manager = ListenerPortManager::new();
+        let eligible = HashSet::from(["http".into()]);
+        assert!(manager.replace_shared_listeners(&owner, &eligible).is_empty());
+        manager.published_shared_dependents("test/owner");
+        let rejected = manager.replace_shared_listeners(&peer, &eligible);
+        assert!(matches!(
+            rejected["http"].conflict,
+            SharedConflict::HttpPolicy("serviceMode")
+        ));
+        assert_eq!(rejected["http"].blockers[0].gateway_key, "test/owner");
+        assert!(manager.replace_shared_listeners(&compatible, &eligible).is_empty());
+        assert_eq!(
+            manager.published_shared_dependents("test/compatible")[0].resource_key(),
+            "test/peer"
+        );
+        assert_eq!(
+            manager.replace_shared_listeners(&peer, &eligible)["http"]
+                .blockers
+                .len(),
+            2
+        );
+        assert_eq!(
+            manager.remove_shared_gateway(&compatible)[0].resource_key(),
+            "test/peer"
+        );
+        assert_eq!(
+            manager.replace_shared_listeners(&peer, &eligible)["http"]
+                .blockers
+                .len(),
+            1
+        );
+        assert_eq!(manager.remove_shared_gateway(&owner)[0].resource_key(), "test/peer");
+        assert!(manager.replace_shared_listeners(&peer, &eligible).is_empty());
+        assert_eq!(manager.shared_stats().blocker_references, 0);
+    }
+}
+
+#[test]
+fn a_new_local_protocol_requeues_a_peer_blocked_by_the_other_bind_representation() {
+    let manager = ListenerPortManager::new();
+    let http = HashSet::from(["http".into()]);
+    let owner = shared_gateway("owner", false);
+    let mut peer = shared_gateway("peer", true);
+    peer.metadata.annotations.as_mut().unwrap().insert(
+        edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP.into(),
+        "0.0.0.0".into(),
+    );
+    let stream = serde_json::from_value(serde_json::json!({
+        "metadata": {"name":"stream", "namespace":"test", "annotations":{"edgion.io/local-bind-ip":"0.0.0.0"}},
+        "spec":{"gatewayClassName":"shared","listeners":[{"name":"tcp","port":8080,"protocol":"TCP"}]}
+    }))
+    .unwrap();
+    assert!(manager.replace_shared_listeners(&owner, &http).is_empty());
+    manager.published_shared_dependents("test/owner");
+    let rejected = manager.replace_shared_listeners(&peer, &http);
+    assert!(matches!(rejected["http"].conflict, SharedConflict::HttpPolicy(_)));
+    assert!(manager
+        .replace_shared_listeners(&stream, &HashSet::from(["tcp".into()]))
+        .is_empty());
+    let queued = manager.published_shared_dependents("test/stream");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].resource_key(), "test/peer");
+    let rejected = manager.replace_shared_listeners(&peer, &http);
+    assert!(matches!(rejected["http"].conflict, SharedConflict::Protocol));
+    assert_eq!(rejected["http"].blockers[0].gateway_key, "test/stream");
+    assert_eq!(manager.remove_shared_gateway(&stream)[0].resource_key(), "test/peer");
+    let rejected = manager.replace_shared_listeners(&peer, &http);
+    assert!(matches!(rejected["http"].conflict, SharedConflict::HttpPolicy(_)));
+    assert_eq!(rejected["http"].blockers[0].gateway_key, "test/owner");
+}
+
+#[test]
+fn omitted_owners_still_trigger_reconciliation() {
+    let manager = ListenerPortManager::new();
+    let eligible = HashSet::from(["http".into()]);
+    for name in ["z", "e", "d", "c", "b", "a"] {
+        manager.replace_shared_listeners(&shared_gateway(name, false), &eligible);
+    }
+    let rejected = manager.replace_shared_listeners(&shared_gateway("peer", true), &eligible);
+    let sample = &rejected["http"];
+    assert_eq!(sample.omitted, 2);
+    assert_eq!(
+        sample
+            .blockers
+            .iter()
+            .map(|b| b.gateway_key.as_str())
+            .collect::<Vec<_>>(),
+        ["test/a", "test/b", "test/c", "test/d"]
+    );
+    assert_eq!(manager.shared_stats().blocker_references, 6);
+    assert_eq!(
+        manager.remove_shared_gateway(&shared_gateway("z", false))[0].resource_key(),
+        "test/peer"
+    );
+}
+
+#[test]
 fn shared_compatible_group_replaces_all_blockers_and_recovers_on_member_delete() {
     let manager = ListenerPortManager::new();
     let eligible = HashSet::from(["http".into()]);
@@ -311,17 +433,23 @@ fn shared_compatible_group_replaces_all_blockers_and_recovers_on_member_delete()
     let c = shared_gateway("c", false);
     assert!(manager.replace_shared_listeners(&a, &eligible).is_empty());
     manager.published_shared_dependents("test/a");
-    assert_eq!(manager.replace_shared_listeners(&b, &eligible)["http"].len(), 1);
+    assert_eq!(
+        manager.replace_shared_listeners(&b, &eligible)["http"].blockers.len(),
+        1
+    );
     assert!(manager.replace_shared_listeners(&c, &eligible).is_empty());
     assert_eq!(
         manager.published_shared_dependents("test/c")[0].resource_key(),
         "test/b"
     );
-    assert_eq!(manager.replace_shared_listeners(&b, &eligible)["http"].len(), 2);
+    assert_eq!(
+        manager.replace_shared_listeners(&b, &eligible)["http"].blockers.len(),
+        2
+    );
     assert_eq!(manager.shared_stats().blocker_references, 2);
     assert_eq!(manager.remove_shared_gateway(&a)[0].resource_key(), "test/b");
     assert_eq!(
-        manager.replace_shared_listeners(&b, &eligible)["http"][0].gateway_key,
+        manager.replace_shared_listeners(&b, &eligible)["http"].blockers[0].gateway_key,
         "test/c"
     );
     assert_eq!(manager.shared_stats().blocker_keys, vec!["test/c"]);
@@ -357,12 +485,12 @@ fn shared_arbitration_is_processing_order_local_and_cross_class() {
     let mut a = shared_gateway("a", false);
     assert!(manager.replace_shared_listeners(&z, &eligible).is_empty());
     assert_eq!(
-        manager.replace_shared_listeners(&a, &eligible)["http"][0].gateway_key,
+        manager.replace_shared_listeners(&a, &eligible)["http"].blockers[0].gateway_key,
         "test/z"
     );
     a.spec.gateway_class_name = "other".into();
     assert_eq!(
-        manager.replace_shared_listeners(&a, &eligible)["http"][0].gateway_key,
+        manager.replace_shared_listeners(&a, &eligible)["http"].blockers[0].gateway_key,
         "test/z"
     );
     assert_eq!(manager.remove_shared_gateway(&z)[0].resource_key(), "test/a");

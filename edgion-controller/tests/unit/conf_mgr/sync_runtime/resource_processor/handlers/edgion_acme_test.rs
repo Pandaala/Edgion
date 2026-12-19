@@ -79,6 +79,7 @@ fn make_gateway(namespace: &str, name: &str, listeners: Vec<Listener>) -> Gatewa
             ..Default::default()
         },
         spec: GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: Some(current_status),
             gateway_class_name: "edgion".to_string(),
             listeners: Some(listeners),

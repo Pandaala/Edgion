@@ -56,9 +56,22 @@ gRPC 没有独立的 Listener 协议。将 `GRPCRoute` 附加到 `HTTPS` Listene
 - [gRPC 监听器](grpc.md)
 - [TCP 监听器](tcp.md)
 
+## 多个 Listener 共用端口
+
+同一 Gateway 中每个 Listener 的 `name` 必须唯一。选择相同的本地地址和端口时，按以下规则配置。
+
+- TCP 和 UDP 可以共用端口号。例如，DNS 服务可以同时声明 `TCP:53` 和 `UDP:53`。每种传输协议各使用一个套接字。
+- 多个 HTTP Listener 可以通过不同的 `hostname` 共用端口。多个 HTTPS Listener 或多个 TLS 透传 Listener 也可以按同样方式配置。
+- `TCP`、`HTTP`、`HTTPS` 和 `TLS` 之间不能混用同一个 TCP 套接字。即使主机名不同，也要为 HTTPS 终止和 TLS 透传分配不同的端口或本地地址。
+
+同一 Gateway 内发生协议冲突时，受影响的 Listener 均显示 `Conflicted=True`、原因 `ProtocolConflict`，并且 `Accepted=False`、`Programmed=False`。其他端口和同端口的 UDP Listener 可继续使用。
+
+多个 Gateway 共享进程时，Controller 保留先准入的服务，拒绝后来申请同一地址和端口的不兼容协议。原服务释放该地址和端口后，Controller 会重新评估被拒绝的 Listener。若需绑定新套接字或切换服务协议，请重启 Gateway 进程。
+
+共享同一 TCP 套接字时，所有 Gateway 应统一继承进程的绑定地址，或全部通过 `edgion.io/local-bind-ip` 显式指定同一地址。混用两种写法会导致启动失败。已有 TCP 或 TLS 监听器的冲突解除后，路由可以继续热更新，无需重启。
+
 ## 边界情况
 
-- **多个 Listener**：Gateway 可以同时暴露多个 Listener，每个 `name` 必须唯一。两个 Listener 仅在通过 `hostname` 区分且使用兼容协议时（例如多个具有不同 SNI 的 `HTTPS` Listener）才可以共享同一个 `port`。
 - **hostname 选择**：请求匹配最具体的 Listener `hostname`。没有 `hostname` 的 Listener 匹配任意主机；通配符 `*.example.com` 仅匹配一个标签。
 - **跨命名空间 AllowedRoutes**。默认的 `from: Same` 仅允许 Gateway 所在命名空间的路由附加。`from: All` 允许来自任意命名空间的路由。对于 HTTPRoute 和 GRPCRoute，使用 `from: Selector` 并配置标签选择器时，其行为取决于配置源。
   - **Kubernetes 模式**下，Controller 在一次授权计算中只读取一次路由所在 Namespace 的标签，供所有监听器和父引用共用。若 Namespace 记录缺失，选择器拒绝附加。更改标签键或值后，Gateway 收到更新的路由时，旧授权可以撤销，新授权可以生效。

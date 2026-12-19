@@ -31,6 +31,7 @@ fn gateway(state: ResolvedInboundProxyProtocol) -> edgion_resources::Gateway {
     let mut gateway = edgion_resources::Gateway::new(
         "shutdown",
         GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: None,
             gateway_class_name: "edgion".to_string(),
             listeners: Some(vec![Listener {

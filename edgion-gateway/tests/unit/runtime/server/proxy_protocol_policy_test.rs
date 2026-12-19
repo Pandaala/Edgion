@@ -31,6 +31,7 @@ fn gateway(name: &str, port: i32, state: ResolvedInboundProxyProtocol) -> Gatewa
     let mut gateway = Gateway::new(
         name,
         GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: None,
             gateway_class_name: "edgion".to_string(),
             listeners: Some(vec![Listener {

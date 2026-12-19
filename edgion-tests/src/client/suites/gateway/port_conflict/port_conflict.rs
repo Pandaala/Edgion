@@ -1,11 +1,9 @@
 // Port Conflict Detection Test Suite
 //
-// Tests Gateway API port conflict detection feature.
-// Conflict detection is Gateway-internal only (not cross-Gateway).
-// Validates that:
-// 1. Same Gateway, same port listeners -> Conflicted=True, ListenersNotValid
-// 2. Different Gateways, same port -> NO conflict (each Gateway healthy)
-// 3. Same port with different hostnames (HTTP) -> NOT a conflict
+// HTTP listeners on the same local address and port:
+// 1. Identical hostnames on one Gateway -> Conflicted=True, ListenersNotValid
+// 2. Compatible HTTP services on different Gateways -> both healthy
+// 3. Different hostnames on one Gateway -> both healthy
 //
 // Required config files (in edgion-tests/integration/conf/Gateway/PortConflict/):
 // - Gateway_internal_conflict.yaml     # Single Gateway with internal port conflict
@@ -214,13 +212,11 @@ impl PortConflictTestSuite {
         )
     }
 
-    /// Test: Cross-Gateway same port is NOT a conflict.
-    /// Conflict detection is Gateway-internal only, so two different
-    /// Gateways using the same port should each be healthy (no Conflicted, no ListenersNotValid).
+    /// Compatible HTTP listeners on different Gateways can share a port.
     fn test_cross_gateway_no_conflict() -> TestCase {
         TestCase::new(
             "cross_gateway_no_conflict",
-            "Test cross-Gateway same port is NOT a conflict (conflict is Gateway-internal only)",
+            "Compatible HTTP services on different Gateways share a port",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
@@ -289,8 +285,7 @@ impl PortConflictTestSuite {
                             }
                             TestResult::passed_with_message(
                                 start.elapsed(),
-                                "Both Gateways report http Conflicted=False (cross-Gateway same port is allowed)"
-                                    .to_string(),
+                                "Both Gateways report Conflicted=False for compatible HTTP listeners".to_string(),
                             )
                         }
                         _ => TestResult::failed(

@@ -299,6 +299,7 @@ fn make_test_gateway(ns: &str) -> Gateway {
             ..Default::default()
         },
         spec: GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: None,
             gateway_class_name: "test".to_string(),
             listeners: None,
@@ -3384,8 +3385,7 @@ async fn offline_listener_port_bounds_withdraw_invalid_generations_and_recover()
     }
 }
 
-#[tokio::test]
-async fn shared_http_admission_preserves_partial_listeners_and_native_status_contract() {
+async fn shared_listener_runtime() -> Arc<ControllerRuntime> {
     let runtime = Arc::new(ControllerRuntime::new());
     let classes = Arc::new(ResourceProcessor::<edgion_resources::GatewayClass>::new(
         "GatewayClass",
@@ -3405,6 +3405,336 @@ async fn shared_http_admission_preserves_partial_listeners_and_native_status_con
             None,
         )
         .await;
+    runtime
+}
+
+fn protocol_gateway(name: &str, protocols: &[&str]) -> Gateway {
+    use serde_json::json;
+    let listeners = protocols
+        .iter()
+        .enumerate()
+        .map(|(index, &protocol)| {
+            let mut entry = json!({"name": format!("entry-{index}"), "port": 8443, "protocol": protocol});
+            if !matches!(protocol, "TCP" | "UDP") {
+                entry["hostname"] = json!(format!("host-{index}.example.com"));
+            }
+            if protocol == "TLS" {
+                entry["tls"] = json!({"mode":"Passthrough"});
+            } else if protocol == "HTTPS" {
+                entry["tls"] = json!({"mode":"Terminate", "options":{"edgion.io/cert-provider":"EdgionTls"}});
+            }
+            entry
+        })
+        .collect::<Vec<_>>();
+    serde_json::from_value(json!({
+        "metadata":{"name":name, "namespace":"test", "generation":1},
+        "spec":{"gatewayClassName":"shared", "listeners":listeners}
+    }))
+    .unwrap()
+}
+
+fn assert_protocol_admission(gateway: &Gateway, admitted: &[bool]) {
+    use edgion_resources::resources::gateway::gateway_listener_is_conflicted;
+    let status = gateway.spec.current_status.as_ref().unwrap();
+    let listeners = status.listeners.as_ref().unwrap();
+    assert_eq!(listeners.len(), admitted.len());
+    for (index, &allowed) in admitted.iter().enumerate() {
+        let name = format!("entry-{index}");
+        let listener = listeners.iter().find(|listener| listener.name == name).unwrap();
+        assert_eq!(gateway_listener_is_conflicted(gateway, &name), !allowed);
+        for kind in ["Conflicted", "Accepted", "Programmed"] {
+            let condition = listener
+                .conditions
+                .iter()
+                .find(|condition| condition.type_ == kind)
+                .unwrap();
+            let positive = if kind == "Conflicted" { !allowed } else { allowed };
+            assert_eq!(
+                condition.status,
+                if positive { "True" } else { "False" },
+                "{condition:?}"
+            );
+            if !allowed && kind != "Programmed" {
+                assert_eq!(condition.reason, "ProtocolConflict");
+            }
+        }
+    }
+    let conditions = status.conditions.as_ref().unwrap();
+    assert_eq!(
+        conditions
+            .iter()
+            .any(|c| c.type_ == "ListenersNotValid" && c.status == "True"),
+        admitted.contains(&false)
+    );
+    for kind in ["Accepted", "Programmed"] {
+        let condition = conditions.iter().find(|c| c.type_ == kind).unwrap();
+        assert_eq!(
+            condition.status,
+            if admitted.contains(&true) { "True" } else { "False" }
+        );
+    }
+}
+
+#[tokio::test]
+async fn processor_distinguishes_udp_and_rejects_incompatible_tcp_protocols() {
+    for (protocols, admitted) in [
+        (vec!["TCP", "UDP"], vec![true, true]),
+        (vec!["HTTP", "TCP"], vec![false, false]),
+        (vec!["HTTP", "HTTPS"], vec![false, false]),
+        (vec!["HTTPS", "TLS"], vec![false, false]),
+        (vec!["TLS", "HTTP", "UDP"], vec![false, false, true]),
+        (vec!["HTTP", "TCP", "HTTP", "UDP"], vec![false, false, false, true]),
+        (vec!["HTTPS", "HTTPS", "UDP"], vec![true, true, true]),
+    ] {
+        let runtime = shared_listener_runtime().await;
+        let processor = ResourceProcessor::new("Gateway", 16, Arc::new(GatewayHandler::new(None, None)), runtime);
+        processor
+            .on_init_apply(protocol_gateway("edge", &protocols), None)
+            .await;
+        assert_protocol_admission(&processor.get("test/edge").unwrap(), &admitted);
+    }
+}
+
+#[tokio::test]
+async fn incompatible_protocols_and_mixed_tls_modes_leave_no_distinct_listener() {
+    let runtime = shared_listener_runtime().await;
+    let processor = ResourceProcessor::new("Gateway", 16, Arc::new(GatewayHandler::new(None, None)), runtime);
+    let mut gateway = protocol_gateway("edge", &["HTTP", "TCP", "TLS", "TLS"]);
+    let listeners = gateway.spec.listeners.as_mut().unwrap();
+    listeners[2].port = 443;
+    listeners[3].port = 443;
+    listeners[2].tls.as_mut().unwrap().mode = Some(GatewayTlsMode::Terminate);
+    processor.on_init_apply(gateway, None).await;
+    assert_protocol_admission(&processor.get("test/edge").unwrap(), &[false; 4]);
+}
+
+#[tokio::test]
+async fn shared_protocol_rejection_preserves_transition_times_until_recovery() {
+    let runtime = shared_listener_runtime().await;
+    let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime);
+    let handler = GatewayHandler::new(None, None);
+    let mut owner = protocol_gateway("owner", &["TCP"]);
+    let mut peer = protocol_gateway("peer", &["HTTP"]);
+    handler.update_status(&mut owner, &ctx, &[]);
+    handler.update_status(&mut peer, &ctx, &[]);
+    let status = peer.status.as_mut().unwrap();
+    let old = "2020-01-01T00:00:00Z";
+    for condition in status
+        .conditions
+        .iter_mut()
+        .flatten()
+        .chain(status.listeners.as_mut().unwrap()[0].conditions.iter_mut())
+    {
+        condition.last_transition_time = old.into();
+    }
+    peer.metadata.generation = Some(2);
+    handler.update_status(&mut peer, &ctx, &[]);
+    let status = peer.status.as_ref().unwrap();
+    assert!(status
+        .conditions
+        .iter()
+        .flatten()
+        .any(|c| c.type_ == "ListenersNotValid"));
+    for condition in status
+        .conditions
+        .iter()
+        .flatten()
+        .chain(status.listeners.as_ref().unwrap()[0].conditions.iter())
+    {
+        assert_eq!(condition.last_transition_time, old, "{condition:?}");
+        assert_eq!(condition.observed_generation, Some(2));
+    }
+
+    handler.on_delete(&owner, &ctx).await;
+    handler.update_status(&mut peer, &ctx, &[]);
+    let status = peer.status.as_ref().unwrap();
+    assert!(!status
+        .conditions
+        .iter()
+        .flatten()
+        .any(|c| c.type_ == "ListenersNotValid"));
+    for condition in status
+        .conditions
+        .iter()
+        .flatten()
+        .chain(status.listeners.as_ref().unwrap()[0].conditions.iter())
+    {
+        assert_eq!(
+            condition.last_transition_time == old,
+            condition.type_ == "ResolvedRefs",
+            "{condition:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn conflict_diagnostics_bound_complete_status_for_maximum_listener_names() {
+    use edgion_resources::resources::gateway::MAX_GATEWAY_LISTENERS;
+    let make = |name: &str, protocol, mixed| {
+        let mut gateway = protocol_gateway(name, &[protocol; MAX_GATEWAY_LISTENERS]);
+        let listeners = gateway.spec.listeners.as_mut().unwrap();
+        if mixed {
+            listeners[0] = protocol_gateway("tcp", &["TCP"]).spec.listeners.unwrap().remove(0);
+        }
+        for (index, listener) in listeners.iter_mut().enumerate() {
+            listener.name = format!(
+                "{index:02}{}.{}.{}.{}",
+                "a".repeat(61),
+                "b".repeat(63),
+                "c".repeat(63),
+                "d".repeat(61)
+            );
+            assert_eq!(listener.name.len(), 253);
+        }
+        gateway
+    };
+    for (shared, proxy) in [(false, false), (true, false), (false, true)] {
+        let runtime = shared_listener_runtime().await;
+        let processor = ResourceProcessor::new(
+            "Gateway",
+            16,
+            Arc::new(GatewayHandler::new(None, None)),
+            runtime.clone(),
+        );
+        if proxy {
+            let mut peer = protocol_gateway("proxy", &["HTTP", "TCP"]);
+            peer.metadata.annotations =
+                make_proxy_protocol_gateway(r#"{"source":"inline","config":{"mode":"required"}}"#)
+                    .metadata
+                    .annotations;
+            processor.on_init_apply(peer, None).await;
+        }
+        let (mut target, omitted) = if shared {
+            processor.on_init_apply(make("owner", "HTTP", false), None).await;
+            (make("target", "TLS", false), 60)
+        } else {
+            (make("target", "HTTP", true), 59)
+        };
+        let mut previous = BTreeMap::new();
+        for _ in 0..2 {
+            processor.on_init_apply(target.clone(), None).await;
+            let gateway = processor.get("test/target").unwrap();
+            let status = gateway.status.as_ref().unwrap();
+            let patch = serde_json::json!({"metadata":{"resourceVersion":"1"}, "status":status});
+            assert!(serde_json::to_vec(&patch).unwrap().len() < 512 * 1024);
+            target.status = Some(status.clone());
+            assert!(serde_json::to_vec(&target).unwrap().len() < 512 * 1024);
+            let listeners = status.listeners.as_ref().unwrap();
+            assert_eq!(listeners.len(), MAX_GATEWAY_LISTENERS);
+            let conditions = status.conditions.as_ref().unwrap();
+            for condition in conditions.iter().chain(listeners.iter().flat_map(|l| &l.conditions)) {
+                assert!(condition.message.chars().count() <= 32_768, "{}", condition.type_);
+            }
+            let aggregate = conditions.iter().find(|c| c.type_ == "ListenersNotValid").unwrap();
+            assert_eq!(
+                aggregate.message.matches("omitted listeners: 60").count(),
+                if proxy { 2 } else { 1 }
+            );
+            if proxy {
+                assert_eq!(aggregate.reason, "ProxyProtocolPolicyConflict");
+            }
+            for listener in listeners {
+                let conflict = listener.conditions.iter().find(|c| c.type_ == "Conflicted").unwrap();
+                assert_eq!(
+                    conflict.reason,
+                    if proxy {
+                        "ProxyProtocolPolicyConflict"
+                    } else {
+                        "ProtocolConflict"
+                    }
+                );
+                assert_eq!(conflict.status, "True");
+                assert!(conflict.message.contains(&format!("omitted listeners: {omitted}")));
+                if let Some(first) = previous.insert(listener.name.clone(), conflict.message.clone()) {
+                    assert_eq!(conflict.message, first);
+                }
+            }
+            target.spec.listeners.as_mut().unwrap().reverse();
+        }
+    }
+}
+
+#[tokio::test]
+async fn inherited_bind_does_not_claim_the_explicit_ipv4_wildcard() {
+    use edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP;
+    for reverse in [false, true] {
+        let runtime = shared_listener_runtime().await;
+        let processor = ResourceProcessor::new(
+            "Gateway",
+            16,
+            Arc::new(GatewayHandler::new(None, None)),
+            runtime.clone(),
+        );
+        let mut stream = protocol_gateway("stream", &["TCP"]);
+        stream.metadata.annotations = Some(BTreeMap::from([(LOCAL_BIND_IP.into(), "0.0.0.0".into())]));
+        let mut pair = [stream, protocol_gateway("web", &["HTTP"])];
+        if reverse {
+            pair.reverse();
+        }
+        for gateway in pair {
+            processor.on_init_apply(gateway, None).await;
+        }
+        for name in ["stream", "web"] {
+            assert_protocol_admission(&processor.get(&format!("test/{name}")).unwrap(), &[true]);
+        }
+        assert_eq!(runtime.listener_port_manager.shared_stats().groups, 2);
+        let mut another = protocol_gateway("another", &["HTTP"]);
+        another.metadata.annotations = Some(BTreeMap::from([(LOCAL_BIND_IP.into(), "0.0.0.0".into())]));
+        processor.on_init_apply(another, None).await;
+        assert_protocol_admission(&processor.get("test/another").unwrap(), &[false]);
+    }
+}
+
+#[tokio::test]
+async fn shared_protocol_conflicts_recover_after_owner_withdrawal() {
+    use std::time::Duration;
+    for (first, second) in [("TCP", "HTTP"), ("HTTP", "HTTPS"), ("TLS", "HTTPS"), ("HTTPS", "TLS")] {
+        let runtime = shared_listener_runtime().await;
+        let processor = Arc::new(ResourceProcessor::new(
+            "Gateway",
+            16,
+            Arc::new(GatewayHandler::new(None, None)),
+            runtime.clone(),
+        ));
+        runtime.processor_registry.register(processor.clone());
+        let peer = protocol_gateway("peer", &[second, "UDP"]);
+        processor.on_init_apply(protocol_gateway("owner", &[first]), None).await;
+        processor.on_init_apply(peer.clone(), None).await;
+        processor.on_init_done();
+        assert_protocol_admission(&processor.get("test/owner").unwrap(), &[true]);
+        let rejected = processor.get("test/peer").unwrap();
+        assert_protocol_admission(&rejected, &[false, true]);
+        if second == "HTTPS" {
+            let tls = rejected.spec.listeners.as_ref().unwrap()[0].tls.as_ref().unwrap();
+            assert_eq!(
+                tls.frontend_matcher_eligibility,
+                Some(FrontendMatcherEligibility::StrictReject)
+            );
+        }
+        assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 1);
+
+        let queue = processor.workqueue();
+        processor.on_event_key("test/owner".into()).await;
+        for (key, value) in [("test/owner", None), ("test/peer", Some(peer))] {
+            let item = tokio::time::timeout(Duration::from_secs(2), queue.dequeue())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(item.key, key);
+            processor
+                .process_work_item(&item.key, value, None, item.trigger_chain)
+                .await;
+            queue.done(&item.key);
+        }
+        assert_protocol_admission(&processor.get("test/peer").unwrap(), &[true, true]);
+        assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 0);
+        assert!(queue.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn shared_http_admission_preserves_partial_listeners_and_native_status_contract() {
+    let runtime = shared_listener_runtime().await;
     let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime.clone());
     let handler = GatewayHandler::new(None, None);
     let document = |name: &str, redirect: bool, sibling: bool| {
@@ -3465,6 +3795,80 @@ async fn shared_http_admission_preserves_partial_listeners_and_native_status_con
         .conditions
         .iter()
         .any(|condition| condition.type_ == "Accepted" && condition.status == "True"));
+}
+
+#[tokio::test]
+async fn late_config_keeps_admission_pending_until_each_gateway_has_reconciled() {
+    use super::super::{EdgionGatewayConfigHandler, GatewayClassHandler, GatewayClassOwnership};
+    use crate::conf_mgr::sync_runtime::resource_processor::{LocalRawStore, RawStore};
+    use edgion_resources::{EdgionGatewayConfig, GatewayClass};
+    let runtime = Arc::new(ControllerRuntime::default());
+    let classes = Arc::new(ResourceProcessor::<GatewayClass>::new(
+        "GatewayClass",
+        16,
+        Arc::new(GatewayClassHandler::new(GatewayClassOwnership::new(
+            "edgion.io/gateway-controller".into(),
+        ))),
+        runtime.clone(),
+    ));
+    let configs = Arc::new(ResourceProcessor::new(
+        "EdgionGatewayConfig",
+        16,
+        Arc::new(EdgionGatewayConfigHandler::default()),
+        runtime.clone(),
+    ));
+    let gateways = Arc::new(ResourceProcessor::new(
+        "Gateway",
+        16,
+        Arc::new(GatewayHandler::new(None, None)),
+        runtime.clone(),
+    ));
+    let raw = Arc::new(LocalRawStore::new());
+    gateways.set_raw_store(raw.clone());
+    runtime.processor_registry.register(classes.clone());
+    runtime.processor_registry.register(configs.clone());
+    runtime.processor_registry.register(gateways.clone());
+    classes
+        .on_init_apply(
+            serde_json::from_value(serde_json::json!({
+                "metadata":{"name":"shared"},
+                "spec":{"controllerName":"edgion.io/gateway-controller",
+                    "parametersRef":{"group":"edgion.io","kind":"EdgionGatewayConfig","name":"late"}}
+            }))
+            .unwrap(),
+            None,
+        )
+        .await;
+    for (name, protocol) in [("web", "HTTP"), ("stream", "TCP")] {
+        let gateway = protocol_gateway(name, &[protocol]);
+        raw.upsert(format!("test/{name}"), Arc::new(gateway.clone()));
+        gateways.on_init_apply(gateway, None).await;
+    }
+    configs
+        .on_init_apply(EdgionGatewayConfig::new("late", Default::default()), None)
+        .await;
+    let pending = || {
+        gateways
+            .list()
+            .iter()
+            .filter(|g| g.spec.shared_listener_admission_pending)
+            .count()
+    };
+    assert_eq!(pending(), 2);
+    for remaining in [1, 0] {
+        let item = tokio::time::timeout(std::time::Duration::from_secs(2), gateways.workqueue().dequeue())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut source = (*raw.get(&item.key).unwrap()).clone();
+        source.spec.shared_listener_admission_pending = true;
+        gateways
+            .process_work_item(&item.key, Some(source), None, item.trigger_chain.clone())
+            .await;
+        gateways.workqueue().done(&item.key);
+        assert_eq!(pending(), remaining);
+        assert_protocol_admission(&gateways.get(&item.key).unwrap(), &[remaining == 1]);
+    }
 }
 
 #[tokio::test]

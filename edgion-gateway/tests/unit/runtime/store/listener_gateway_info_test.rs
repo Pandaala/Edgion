@@ -69,6 +69,7 @@ fn make_gateway(listener_name: &str, conditions: Vec<Condition>) -> Gateway {
             ..Default::default()
         },
         spec: GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: None,
             gateway_class_name: "test".to_string(),
             listeners: Some(vec![Listener {
@@ -225,6 +226,7 @@ fn test_not_programmed_no_status() {
     let gw = Gateway {
         metadata: ObjectMeta::default(),
         spec: GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: None,
             gateway_class_name: "t".to_string(),
             listeners: None,

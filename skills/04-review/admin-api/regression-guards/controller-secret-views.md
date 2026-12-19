@@ -36,7 +36,7 @@ Gateway cert queries accept only an explicit token or EDGION_GATEWAY_ADMIN_TOKEN
 Blocking reads would remove useful version diagnostics. Validate, create and update reject
 the redacted flag or literal mask values before persistence. The flag prevents
 accidental replay even for empty Secrets. This is not write authorization.
-Kubernetes delegation remains separate follow-up work (`controller-secret-write-authorization`).
+See the separate [Kubernetes write delegation decision](../intentional-design/controller-secret-write-delegation.md).
 See [watch grant warnings](../../security/regression-guards/rbac-lint-watch-dangerous-grant.md).
 
 ## Verification and re-evaluation
@@ -66,4 +66,4 @@ transport and is outside this projection.
 
 ## Resolution references
 
-- ctrl-svc-01 (P2), HTTP read protection implemented, write policy deferred.
+- ctrl-svc-01 (P2), HTTP read protection implemented. The linked decision covers write authority.

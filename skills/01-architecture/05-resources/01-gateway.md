@@ -61,22 +61,34 @@ This does not unbind a socket or change the startup-only listener lifecycle (ARC
 5. **Replace physical-listener contributions atomically**: publish the complete Gateway
    contribution set to `ProxyProtocolListenerPolicyManager`; requeue only peers affected by a net
    declaration change. Apply fully replaces old contributions and delete replaces with an empty set.
+6. Register supported listeners by resolved local address and transport in
+   `ListenerPortManager`. Keep the normalized service protocol for each member.
 
-### on_change
+### after_publish and after_unpublish
 
-1. **Requeue related routes**: via `GatewayRouteIndex`, find all routes whose parentRef points to this Gateway, and when a Listener's hostname or port has changed, requeue them so resolved_hostnames and resolved_listeners are recomputed
+- After publishing changed shared membership, requeue dependent Gateways
+  through the Gateway workqueue.
+- Use `GatewayRouteIndex` to requeue affected routes after a listener
+  configuration change or withdrawal. Resolvers read the published Gateway.
 
 ### on_delete
 
 - Clear SecretRefManager and CrossNsRefManager registrations
 - Clear EdgionConfigData reverse references and atomically remove PROXY policy contributions
-- Clear hostname/port caches in GatewayRouteIndex
+- Remove listener registrations and shared ownership, then requeue blocked peers.
 
 ### update_status
 
+The Controller recomputes the transport-only `spec.sharedListenerAdmissionPending`
+flag on every apply. It marks a shared TCP-based declaration whose class or EGC
+is not yet usable for admission. GatewayClass retains parameter diagnostics.
+Publication requeues clear the flag together with the new listener decision.
+See [startup ordering](../02-gateway/01-startup-shutdown.md).
+
 - **Gateway-level Conditions**:
-  - `Accepted`: True when there are no validation_errors
-  - `ListenersNotValid`: True when there is a port conflict within the same Gateway
+  - `Accepted` and `Programmed` are false when a protocol mix leaves no distinct
+    supported listener or shared admission rejects every eligible listener.
+  - `ListenersNotValid` reports local conflicts and shared protocol conflicts.
   - `ResolvedRefs`: one merged condition for plugin, stream-plugin, DNS-resolver,
     inbound PROXY and backend client-certificate references. An unpermitted
     `spec.tls.backend.clientCertificateRef` sets `RefNotPermitted`; an invalid,
@@ -84,8 +96,10 @@ This does not unbind a socket or change the startup-only listener lifecycle (ARC
     not match its certificate sets `InvalidCertificate`. See the
     [backend client-certificate status guard](../../04-review/status/regression-guards/gateway-backend-client-certificate-resolved-refs.md).
 - **Listener-level** (each Listener independently):
-  - `Accepted`: True when there are no validation_errors
-  - `Conflicted`: True when Listener ports conflict within the same Gateway (not detected across Gateways)
+  - Incompatible TCP-based protocols set `Conflicted=True` with `ProtocolConflict`,
+    `Accepted=False` and `Programmed=False`. Local detection rejects the whole
+    group. Shared admission rejects incompatible new members before merging.
+    See [listener compatibility](../../02-features/03-resources/01-gateway.md#listener-conflict-detection).
   - `ResolvedRefs`: checks the certificateRef kind (must be Secret), whether the Secret exists, whether the Secret data is valid (contains tls.crt/tls.key, non-empty, valid PEM, **cert/key public-key match**), and whether cross-namespace references are permitted by ReferenceGrant
   - Inbound PROXY policy errors merge into the existing condition types without duplicates. Intrinsic
     JSON/selection/policy errors set Accepted false; reference failures set ResolvedRefs false;

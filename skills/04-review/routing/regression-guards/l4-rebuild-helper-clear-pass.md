@@ -82,6 +82,12 @@ by its echo response, after the last route was withdrawn and trust restored.
 The route-manager unit suite passed, including termination and passthrough SNI
 selection through the original TLS manager after full and incremental rebuilds.
 
+The same retention rule applies to TCP and TLS declarations withdrawn by a
+listener conflict. `bound_tcp_manager_survives_protocol_conflict_without_routes`
+covers an initially empty socket and last-route removal during a conflict.
+The isolated key never authorizes traffic. Recovery must publish into the
+original handle, and deleting the declaration must still permit retirement.
+
 These invariants establish clearing, not Gateway delete/recreate recovery on a
 retained proxy. PGIS is a logical-owner inventory; it does not prove a socket has
 retired. See the [accepted restart boundary](../../listeners/intentional-design/gateway-recreation-requires-restart.md).

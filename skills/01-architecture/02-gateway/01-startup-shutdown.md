@@ -76,7 +76,31 @@ callback. At the start of each handshake it reads the published policy: `disable
 parsing, `required` requires a valid header, and `trustedSources` checks the transport peer
 against the current CIDR matcher before inspecting for an optional header.
 
-Shared HTTP-family policy admission is performed by the existing Controller Gateway queue. Startup excludes shared-policy-rejected and native Conflicted listeners before deduplicating physical services. Admitted declarations take priority over native readiness failures; absent a healthy declaration, native TLS placeholder services remain bound so a missing certificate Secret can recover without restarting. Runtime admission changes refresh eligible route, TLS and redirect ownership on existing listeners. HTTP/gRPC manager handles remain present while their Gateway declarations exist, with empty tables during complete rejection; true deletion retains the existing old-handle fail-closed behavior. This does not dynamically bind new ports or switch an existing service between HTTP, redirect or H2 policies: those physical changes require restart.
+The Controller Gateway queue handles shared protocol and HTTP policy admission.
+Before server construction, `StartupGateways` takes the scoped runtime Gateway
+snapshot and resolves each GatewayClass once. If a usable class still has a
+Gateway with `sharedListenerAdmissionPending`, it refreshes both inputs for up
+to 30 seconds. Timeout fails startup before any bind. An unusable class is
+skipped without delaying other Gateways. PROXY preflight sees the entire
+scoped snapshot, including skipped Gateways.
+
+Startup excludes shared-policy rejections and Conflicted listeners before
+deduplicating physical services. Admitted services take priority over native
+readiness failures. Among fallback candidates, a missing serving certificate
+or frontend CA takes precedence, then Gateway key and listener name break
+ties. A missing certificate Secret can recover without restart on a retained
+HTTPS service. Skip a recovery socket only if a different TCP
+protocol already occupies the same logical address and actual bind. Wildcard
+overlaps, inconsistent address representations and overlapping admitted
+services with different keys still fail startup.
+
+Runtime admission changes refresh eligible route, TLS and redirect ownership on
+existing listeners. HTTP/gRPC manager handles remain present while their Gateway
+declarations exist, with empty tables during complete rejection. TCP and TLS
+retain existing manager handles during protocol conflicts without retaining
+routing eligibility. True deletion
+retains the existing old-handle fail-closed behavior. Binding new ports or
+changing service protocol, redirect or H2 policy requires restart.
 
 ### 4. Pingora handoff
 
@@ -86,7 +110,7 @@ Shared HTTP-family policy admission is performed by the existing Controller Gate
    (`threads`, `work_stealing`, grace periods, keepalive pool, error log, and `ca_file` = the
    System CA bundle, rechecked with BoringSSL because Pingora unwraps its load).
 2. Create and bootstrap `pingora_core::Server`.
-3. Create `GatewayBase`, list Gateway resources, and configure startup listener sockets.
+3. Create `GatewayBase` and configure listener sockets from the pinned startup snapshot.
    Normal HTTP proxy services receive the prepared H2 options through
    `Service::app_logic_mut()` before endpoints are added; TLS H2 and h2c share this
    policy. Defaults retain Pingora's header and stream bounds. Local H2 settings

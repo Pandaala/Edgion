@@ -21,6 +21,26 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# The default client connects to the Service. Comparing it only to a deployed
+# copy of the same manifest cannot catch missing scenario ports.
+python3 - "${SCRIPT_DIR}/../../../.." <<'PYPORTS'
+import json
+from pathlib import Path
+import sys
+import yaml
+
+root = Path(sys.argv[1])
+suites = json.loads((root / "integration/conf/ports.json").read_text())["suites"]
+service = yaml.safe_load((root / "k8s/kubernetes/gateway/service.yaml").read_text())
+ports = [(entry["port"], entry.get("targetPort", entry["port"])) for entry in service["spec"]["ports"]
+         if entry.get("protocol", "TCP") == "TCP"]
+for suffix, protocol in [("", "http"), ("/Healthy", "http"), ("/SecretRecovery", "https")]:
+    name = "Gateway/SharedHttpPolicyAdmission" + suffix
+    port = suites[name][protocol]
+    if ports.count((port, port)) != 1:
+        raise SystemExit(f"{name} requires one Gateway Service TCP port {port} targeting {port}")
+PYPORTS
+
 fail() {
   echo "ERROR: $*" >&2
   exit 1

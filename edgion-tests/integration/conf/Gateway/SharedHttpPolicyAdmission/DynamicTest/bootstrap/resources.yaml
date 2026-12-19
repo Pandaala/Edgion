@@ -85,6 +85,22 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
+  name: shared-policy-invalid-http
+  namespace: edgion-test
+spec:
+  gatewayClassName: shared-policy
+  listeners:
+    - name: web
+      protocol: HTTP
+      port: 32004
+      allowedRoutes:
+        kinds:
+          - kind: TLSRoute
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
   name: shared-policy-tls
   namespace: edgion-test
 spec:

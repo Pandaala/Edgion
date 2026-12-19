@@ -2,7 +2,7 @@
 
 use crate::cli::config::EdgionGatewayConfig;
 use crate::conf_sync::ConfigClient;
-use crate::runtime::server::base::GatewayBase;
+use crate::runtime::server::base::{GatewayBase, StartupGateways};
 use crate::runtime::server::downstream_connections::ConnectionCounter;
 use crate::runtime::server::downstream_h2::DownstreamH2Policy;
 use crate::runtime::server::proxy_protocol_policy::{
@@ -135,7 +135,7 @@ mod server_conf_tests;
 ///
 /// 1. Builds `ServerConf` from local YAML configuration
 /// 2. Creates and bootstraps the Pingora server
-/// 3. Fetches all Gateway resources from `ConfigClient`
+/// 3. Uses the scoped Gateway snapshot captured after shared admission
 /// 4. Delegates to `GatewayBase` to configure listeners for each Gateway
 ///
 /// # Requirements
@@ -144,6 +144,7 @@ mod server_conf_tests;
 pub fn create_and_configure_server(
     config_client: Arc<ConfigClient>,
     gateway_config: &EdgionGatewayConfig,
+    snapshot: StartupGateways,
 ) -> Result<Server> {
     let downstream_h2_policy = DownstreamH2Policy::try_from(&gateway_config.server)?;
     // One process-wide counter for every Pingora listener; unset = unlimited.
@@ -157,15 +158,12 @@ pub fn create_and_configure_server(
     tracing::info!("Pingora server initialized");
 
     // 3. Create GatewayBase (only for Gateway logic, doesn't own pingora_server)
-    let gateway_base = GatewayBase::new(config_client.clone(), gateway_config.gateway.bind_ip);
+    let gateway_base = GatewayBase::new(config_client, gateway_config.gateway.bind_ip);
 
-    // 4. Fetch Gateway resources
-    let gateways = config_client.list_gateways().data;
-
-    // 5. Configure all listeners on the Pingora server
+    // 4. Configure the same listener snapshot that passed admission.
     gateway_base.configure_listeners(
         &mut pingora_server,
-        gateways,
+        snapshot,
         &downstream_h2_policy,
         &downstream_connections,
     )?;

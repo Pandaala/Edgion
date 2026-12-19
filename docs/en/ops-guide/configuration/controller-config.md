@@ -502,7 +502,7 @@ gateway:
 
 ## Authentication
 
-The Controller Admin API uses **Istio-style, token-only** authentication. Every request to a `/api/v1/*` business route must carry an `Authorization: Bearer <token>` header. There is **no** browser login, **no** session cookie, and **no** OIDC for the Admin API — those were removed. (The browser dashboard now lives in the separate Center project; the Controller no longer hosts one.)
+For direct requests to Controller Admin API business routes under `/api/v1/*`, send an `Authorization: Bearer <token>` header. The Controller does not support browser login, session cookies or OIDC login. The separate Center project hosts the dashboard.
 
 A single pre-shared **admin token** grants full (allow-all) access. It is supplied via one of the following (highest precedence first):
 
@@ -526,7 +526,7 @@ edgion-cli login --token <TOKEN>
 
 ### Authorization model
 
-A token maps to an RBAC policy. The **local admin token** maps to an allow-all (wildcard) policy — it can perform every operation on every kind. Fine-grained, per-token RBAC is available through `cli_tokens` (see below) and through federation (`center.rbac`); both are unchanged. There is no separate "superuser" concept beyond the allow-all admin token.
+**Reserve the local admin token for platform administrators.** It grants every operation on every resource kind. Configure separate `cli_tokens` for trusted automation and `center.rbac` for the federated Center. Both policies grant verbs on resource kinds, with no namespace or object restrictions per caller. Review the [scope of Kubernetes Secret writes](../federation-rbac.md#scope-of-kubernetes-secret-writes) before issuing tokens.
 
 Authentication is **Bearer-only** — there is no httpOnly cookie and no server-side session.
 
@@ -556,7 +556,7 @@ admin_token: "edg_..."
 
 ### [cli_tokens] — Static CLI Tokens
 
-Static Bearer tokens for programmatic or CI access to the Admin API. Each token is bound to a fine-grained RBAC policy. Tokens are stored as SHA-256 hex digests (never plaintext). Changes require restarting every Controller replica.
+Give each trusted CI job or service a separate static Bearer token with only the permissions it needs. Store only its SHA-256 hex digest in this configuration. Restart every Controller replica after changes.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -570,9 +570,8 @@ cli_tokens:
     token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
     rbac:
       allow:
-        # Enumerate concrete kinds; never use kinds: ["*"] with read verbs
-        # (wildcard reads may expose sensitive metadata and watch streams).
-        - verbs: [get, list, watch]
+        # List only the kinds this job needs. Wildcards can expose sensitive metadata.
+        - verbs: [get, list]
           kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service, EdgionGatewayConfig]
   - name: "deploy-bot"
     token_sha256: "1111111111111111111111111111111111111111111111111111111111111111"

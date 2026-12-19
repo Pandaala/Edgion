@@ -262,3 +262,82 @@ fn test_unit_arc_reused_across_table_rebuild() {
         "unit Arc must survive repeated rebuilds"
     );
 }
+
+#[test]
+fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
+    use crate::runtime::store::ListenerGatewayInfoStore;
+    use edgion_resources::Gateway;
+    use serde_json::json;
+
+    let gateway: Gateway = crate::test_current_status::from_value(json!({
+        "metadata": {"namespace":"default", "name":"test-gateway"},
+        "spec": {"gatewayClassName":"shared", "listeners":[{"name":"tcp","port":8443,"protocol":"TCP"}]}
+    }))
+    .unwrap();
+    let mut conflict = gateway.clone();
+    conflict.spec.listeners.as_mut().unwrap().push(
+        serde_json::from_value(json!({
+            "name":"web","port":8443,"protocol":"HTTP","hostname":"web.example.com"
+        }))
+        .unwrap(),
+    );
+    conflict.spec.current_status = Some(
+        serde_json::from_value(json!({
+            "listeners": (["tcp","web"].map(|name| json!({
+                "name":name, "supportedKinds":[], "attachedRoutes":0,
+                "conditions":[{"type":"Conflicted","status":"True","reason":"ProtocolConflict",
+                    "message":"Incompatible protocols","lastTransitionTime":"2026-12-19T00:00:00Z"}]
+            })))
+        }))
+        .unwrap(),
+    );
+    let key = make_listener_key(8443, "TCP");
+    let affected = HashSet::from([key.clone()]);
+    for delete_last in [false, true] {
+        let store = ListenerGatewayInfoStore::new();
+        let managers = GlobalTcpRouteManagers::new();
+        let active = || store.stream_route_manager_keys("TCP", |k| managers.by_listener.contains_key(k));
+        let publish = |gw: &Gateway| store.rebuild_with_isolation(std::slice::from_ref(gw), HashSet::new());
+        publish(&conflict);
+        drive_rebuild_all(&managers, active());
+        assert!(
+            !managers.by_listener.contains_key(&key),
+            "no new manager for a skipped service"
+        );
+
+        publish(&gateway);
+        drive_rebuild_all(&managers, active());
+        let bound = managers.get_or_create_listener_manager(&key);
+        if delete_last {
+            managers.insert_route(test_unit("default", "old", key.clone()));
+            drive_rebuild_affected(&managers, &affected, active());
+            assert!(bound.load_route_table().match_route().is_some());
+        }
+        assert_eq!(publish(&conflict), (true, true));
+        assert!(store.get(&key).is_empty(), "retention must not authorize forwarding");
+        drive_rebuild_all(&managers, active());
+        if delete_last {
+            managers.remove_route("default/old");
+            drive_rebuild_affected(&managers, &affected, active());
+        }
+        assert!(bound.load_route_table().match_route().is_none());
+        publish(&gateway);
+        drive_rebuild_all(&managers, active());
+        assert!(Arc::ptr_eq(&bound, &managers.get_or_create_listener_manager(&key)));
+        let new_route = test_unit("default", "new", key.clone());
+        managers.insert_route(new_route.clone());
+        drive_rebuild_affected(&managers, &affected, active());
+        assert!(Arc::ptr_eq(
+            &new_route,
+            &bound.load_route_table().match_route().unwrap()
+        ));
+        assert!(store.get_index(&key).get("default/test-gateway", "tcp").is_some());
+
+        publish(&conflict);
+        managers.remove_route("default/new");
+        assert_eq!(store.rebuild_with_isolation(&[], HashSet::new()), (false, true));
+        drive_rebuild_all(&managers, active());
+        assert!(!managers.by_listener.contains_key(&key));
+        assert!(bound.load_route_table().match_route().is_none());
+    }
+}

@@ -18,6 +18,7 @@ use pingora_core::server::Server;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub struct GatewayBase {
     config_client: Arc<ConfigClient>,
@@ -46,6 +47,55 @@ fn resolve_gateway_config_name(class: &GatewayClass, mut exists: impl FnMut(&str
     Ok(Some(name.to_owned()))
 }
 
+/// A class may become constructible before the Controller has reprocessed all
+/// its Gateways. Pin one resolution per class for this exact startup attempt.
+pub(crate) struct StartupGateways {
+    gateways: Vec<Gateway>,
+    configs: HashMap<String, Result<Option<String>>>,
+}
+
+impl StartupGateways {
+    fn capture(gateways: Vec<Gateway>, mut resolve: impl FnMut(&str) -> Result<Option<String>>) -> Option<Self> {
+        let mut configs = HashMap::new();
+        for gateway in &gateways {
+            let class = &gateway.spec.gateway_class_name;
+            let config = configs.entry(class.clone()).or_insert_with(|| resolve(class));
+            if config.is_ok() && gateway.spec.shared_listener_admission_pending {
+                return None;
+            }
+        }
+        Some(Self { gateways, configs })
+    }
+
+    pub(crate) async fn load(client: &ConfigClient) -> Result<Self> {
+        Self::wait_for_admission(|| {
+            // GatewayHandler scopes this list and publishes each batch under one
+            // write lock. The raw client cache may still have an unprocessed delta.
+            let gateways = crate::runtime::store::get_global_gateway_store().read().list_gateways();
+            Self::capture(gateways, |name| {
+                let class = client.get_gateway_class(name).context("GatewayClass not found")?;
+                resolve_gateway_config_name(&class, |target| client.get_edgion_gateway_config(target).is_some())
+            })
+        })
+        .await
+    }
+
+    async fn wait_for_admission(mut capture: impl FnMut() -> Option<Self>) -> Result<Self> {
+        // Bound only the late-dependency window. Permanently missing classes
+        // and targets are skipped as usual, without delaying healthy Gateways.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(snapshot) = capture() {
+                    return snapshot;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .context("Timed out waiting for shared listener admission after GatewayClass configuration became available")
+    }
+}
+
 impl GatewayBase {
     pub fn new(config_client: Arc<ConfigClient>, bind_ip: Option<IpAddr>) -> Self {
         Self {
@@ -62,7 +112,7 @@ impl GatewayBase {
     /// Configure listeners on Pingora server for all Gateway resources.
     ///
     /// This method:
-    /// 1. For each Gateway, fetches its GatewayClass and EdgionGatewayConfig.
+    /// 1. Uses the pinned GatewayClass resolution for each Gateway.
     /// 2. For each listener in the Gateway, adds it to the Pingora server.
     ///
     /// # Startup invariant
@@ -72,13 +122,14 @@ impl GatewayBase {
     /// method. This is enforced by `cli/mod.rs` step 18 (`wait_for_ready`),
     /// which blocks until the gateway cache's `reset()` has synchronously
     /// driven `full_set` (`cache_data.rs::CacheData::reset`).
-    pub fn configure_listeners(
+    pub(crate) fn configure_listeners(
         &self,
         pingora_server: &mut Server,
-        gateways: Vec<edgion_resources::Gateway>,
+        snapshot: StartupGateways,
         downstream_h2_policy: &DownstreamH2Policy,
         downstream_connections: &Arc<ConnectionCounter>,
     ) -> Result<()> {
+        let StartupGateways { gateways, configs } = snapshot;
         let policy_runtime = get_global_proxy_protocol_policy_runtime();
         let startup = policy_runtime
             .prepare_startup(gateways.iter())
@@ -116,53 +167,31 @@ impl GatewayBase {
 
         // Process each Gateway and configure listeners
         for gateway in gateways.iter() {
-            // Get GatewayClass for this Gateway
             let gateway_class_name = &gateway.spec.gateway_class_name;
-            let Some(gateway_class) = self.config_client.get_gateway_class(gateway_class_name) else {
-                tracing::warn!(
-                    gateway = %gateway.key_name(),
-                    gateway_class = %gateway_class_name,
-                    "GatewayClass not found, skipping Gateway"
-                );
-                continue;
-            };
-
-            // Get EdgionGatewayConfig for this Gateway
-            let edgion_gateway_config_name = match resolve_gateway_config_name(&gateway_class, |name| {
-                self.config_client.get_edgion_gateway_config(name).is_some()
-            }) {
-                Ok(Some(name)) => Some(name),
-                Ok(None) => {
-                    tracing::info!(
-                        gateway = %gateway.key_name(),
-                        gateway_class = %gateway_class_name,
-                        "GatewayClass has no parametersRef, using built-in defaults"
-                    );
-                    None
-                }
+            let config = configs
+                .get(gateway_class_name)
+                .context("Missing startup class resolution")?;
+            let egc = match config {
+                Ok(name) => crate::config::bind_gateway_config(name.as_deref()),
                 Err(error) => {
                     tracing::warn!(
                         gateway = %gateway.key_name(),
                         gateway_class = %gateway_class_name,
-                        error = %error,
-                        "GatewayClass parametersRef unusable, skipping Gateway"
+                        "{error}, skipping Gateway"
                     );
                     continue;
                 }
             };
 
-            let egc = crate::config::bind_gateway_config(edgion_gateway_config_name.as_deref());
-
             // Process listeners for this Gateway
             if let Some(listeners) = &gateway.spec.listeners {
-                let gateway_bind_ip = edgion_resources::listener_key::gateway_local_bind_ip(gateway)
-                    .with_context(|| {
+                let gateway_bind_ip =
+                    edgion_resources::listener_key::gateway_local_bind_ip(gateway).with_context(|| {
                         format!(
                             "Gateway '{}' has an invalid edgion.io/local-bind-ip annotation",
                             gateway.key_name()
                         )
-                    })?
-                    .unwrap_or(self.bind_ip);
+                    })?;
                 tracing::info!(
                     "Processing gateway {} with {} listeners",
                     gateway.name_any(),
@@ -213,7 +242,7 @@ impl GatewayBase {
                         gateway_key: gateway.key_name(),
                         listener: listener.clone(),
                         listener_key: listener_key.clone(),
-                        bind_ip: gateway_bind_ip,
+                        bind_ip: gateway_bind_ip.unwrap_or(self.bind_ip),
                         access_logger: self.get_access_logger(),
                         egc: Arc::clone(&egc),
                         server_conf: server_conf_arc.clone(),
@@ -240,7 +269,11 @@ impl GatewayBase {
                         },
                     };
 
-                    candidates.push((native_fallback, context));
+                    candidates.push(StartupCandidate {
+                        context,
+                        inherited: gateway_bind_ip.is_none(),
+                        fallback_addr: native_fallback.then_some(addr),
+                    });
                 }
             }
         }
@@ -284,26 +317,68 @@ struct StartupSelection {
     retained: BTreeMap<ListenerKey, RetainedBind>,
 }
 
-fn select_startup_listener_contexts(
-    mut candidates: Vec<(bool, listener_builder::ListenerContext)>,
-) -> Result<StartupSelection> {
-    // Stable ordering preserves input precedence among equally eligible owners.
-    candidates.sort_by_key(|(native_fallback, _)| *native_fallback);
-    let mut bound_listeners: HashMap<ListenerKey, (SocketAddr, bool)> = HashMap::new();
+struct StartupCandidate {
+    context: listener_builder::ListenerContext,
+    inherited: bool,
+    fallback_addr: Option<SocketAddr>,
+}
+
+// Admitted candidates retain Controller precedence. Between native failures,
+// reserve the service that can recover when certificate material arrives.
+// Cache iteration order is not stable across replicas.
+fn fallback_order(candidate: &StartupCandidate) -> Option<(bool, &str, &str)> {
+    use edgion_resources::resources::gateway::{FrontendCAResolutionError, ServingCertificateResolutionError};
+    candidate.fallback_addr?;
+    let context = &candidate.context;
+    let listener = &context.listener;
+    let missing_certificate = listener.tls.as_ref().is_some_and(|tls| {
+        tls.resolved_certificate_refs
+            .iter()
+            .flatten()
+            .any(|reference| reference.error == Some(ServingCertificateResolutionError::NotFound))
+            || tls
+                .resolved_frontend_ca_refs
+                .iter()
+                .flatten()
+                .any(|reference| reference.error == Some(FrontendCAResolutionError::NotFound))
+    });
+    Some((!missing_certificate, &context.gateway_key, &listener.name))
+}
+
+struct SelectedSocket {
+    addr: SocketAddr,
+    udp: bool,
+    inherited: bool,
+}
+
+fn select_startup_listener_contexts(mut candidates: Vec<StartupCandidate>) -> Result<StartupSelection> {
+    candidates.sort_by(|left, right| fallback_order(left).cmp(&fallback_order(right)));
+    let mut bound_listeners: HashMap<ListenerKey, SelectedSocket> = HashMap::new();
     let mut selected = Vec::new();
     let mut retained = BTreeMap::<ListenerKey, RetainedBind>::new();
-    for (_, context) in candidates {
+    for StartupCandidate {
+        fallback_addr,
+        inherited,
+        context,
+    } in candidates
+    {
         let socket_addr = context.socket_addr();
         let is_udp = context.listener.protocol.eq_ignore_ascii_case("UDP");
-        if let Some((previous_addr, _)) = bound_listeners.get(&context.listener_key) {
+        if let Some(previous) = bound_listeners.get(&context.listener_key) {
             anyhow::ensure!(
-                *previous_addr == socket_addr,
+                previous.addr == socket_addr,
                 "Gateway '{}' listener '{}' shares logical listener '{}' but binds {} instead of {}",
                 context.gateway_key,
                 context.listener.name,
                 context.listener_key,
                 socket_addr,
-                previous_addr
+                previous.addr
+            );
+            anyhow::ensure!(
+                is_udp || previous.inherited == inherited,
+                "Listener '{}' mixes inherited and explicit bind addresses on {}",
+                context.listener_key,
+                socket_addr
             );
             if let Some(bind) = retained.get_mut(&context.listener_key) {
                 bind.co_owners.insert(context.gateway_key.clone());
@@ -312,21 +387,39 @@ fn select_startup_listener_contexts(
                 key = %context.listener_key, "Listener skipped - already bound (routes served via global table)");
             continue;
         }
-        if let Some((previous_key, (previous_addr, _))) =
-            bound_listeners.iter().find(|(_, (previous_addr, previous_udp))| {
-                socket_bindings_overlap(*previous_addr, *previous_udp, socket_addr, is_udp)
-            })
+        if let Some((previous_key, previous)) = bound_listeners
+            .iter()
+            .find(|(_, previous)| socket_bindings_overlap(previous.addr, previous.udp, socket_addr, is_udp))
         {
+            // Native readiness failures (e.g. a missing Secret) do not participate
+            // in shared admission. Yield only on the same logical AND physical
+            // endpoint. Wildcard overlaps and inconsistent bind representations
+            // remain startup errors, regardless of map iteration order.
+            if previous.addr == socket_addr
+                && previous.inherited == inherited
+                && is_tcp_listener(&context.listener)
+                && previous_key.protocol() != context.listener_key.protocol()
+                && fallback_addr.is_some_and(|addr| ListenerKey::new(addr, previous_key.protocol()) == *previous_key)
+            {
+                continue;
+            }
             anyhow::bail!(
                 "Gateway '{}' listener '{}' binds {} which overlaps listener '{}' on {}",
                 context.gateway_key,
                 context.listener.name,
                 socket_addr,
                 previous_key,
-                previous_addr
+                previous.addr
             );
         }
-        bound_listeners.insert(context.listener_key.clone(), (socket_addr, is_udp));
+        bound_listeners.insert(
+            context.listener_key.clone(),
+            SelectedSocket {
+                addr: socket_addr,
+                udp: is_udp,
+                inherited,
+            },
+        );
         if is_tcp_listener(&context.listener) {
             retained.insert(
                 context.listener_key.clone(),

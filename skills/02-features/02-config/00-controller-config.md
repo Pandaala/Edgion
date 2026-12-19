@@ -670,7 +670,7 @@ Connects this Controller to a Federation Center. Omit this section entirely if y
 | `env` | `Vec<String>` | `[]` | Environment tags reported to Center (e.g. `["production"]`). |
 | `tag` | `Vec<String>` | `[]` | Arbitrary extension tags reported to Center. |
 | `security` | `ConfSyncSecurityConfig` | — | mTLS certificates for the gRPC channel (same format as `conf_sync_security`). Required -- federation fails closed without it. |
-| `rbac` | `FedRbacConfig?` | `null` | RBAC for Center operations. **Absent => built-in default policy applies (read `get`/`list`/`watch`/`list-keys` on all ResourceKinds except `Secret`; write `create`/`update`/`delete` on `EdgionConfigData`; `list`/`failover` on synthetic `RegionRoute`; `server-info` on synthetic `NonResource`). Present => the explicit rules fully override the default.** |
+| `rbac` | `FedRbacConfig?` | `null` | Omission selects the built-in Center policy below. Explicit rules replace it in full. |
 
 ### `[center.rbac]` -- Federation RBAC
 
@@ -678,15 +678,15 @@ Connects this Controller to a Federation Center. Omit this section entirely if y
 
 | What | Allowed |
 |------|---------|
-| Read (`get`, `list`, `watch`, `list-keys`) | All resource kinds **except** `Secret` (EdgionTls IS readable; only the Secret kind is excluded for credential safety) |
+| Read (`get`, `list`, `list-keys`) | All resource kinds **except** `Secret` |
 | Write (`create`, `update`, `delete`) | `EdgionConfigData` only (drives IP-restriction sync + region-route sync; grants write to ALL plugin metadata) |
-| `list`, `failover` | `RegionRoute` (synthetic label): `list` covers the effective read endpoint (`GET /api/v1/region-routes/effective`); `failover` covers the POST failover endpoint. No route classifies as `(get, RegionRoute)`. |
+| `list`, `watch`, `failover` | `RegionRoute` (synthetic label) for effective reads, dedicated federation subscriptions and failover |
 | `server-info` | `NonResource` (synthetic label): read-only server identity/readiness checks |
 | Everything else (`diagnostics`, `wipe-all`, `debug`, etc.) | Denied |
 
 **When `rbac` is present**, the explicit rules fully override the built-in default. This is how operators grant more (e.g., Secret read) or less than the default.
 
-> **Security:** There is no server-side Secret backstop on the federation path. A wildcard read (`kinds: ["*"]` with `get`, `list`, or `watch`) lets Center read Secret / EdgionTls private-key material via the blind proxy. Always enumerate concrete kinds for any UI surface. The built-in default avoids this by excluding `Secret` explicitly.
+> **Security** — Enumerate concrete kinds for reads. Controller HTTP Secret views mask values but still expose metadata. Federation Watch accepts only `RegionRoute`. Explicit Secret write grants can affect every namespace within the Controller's writable scope. See [Controller Secret write delegation](../../04-review/admin-api/intentional-design/controller-secret-write-delegation.md).
 
 **Example: explicit minimal allowlist (automated operations only):**
 
@@ -705,7 +705,7 @@ center:
         ca: certs/grpc/primary/ca.crt
   rbac:
     allow:
-      - verbs: [get, list, watch, create, update, delete]
+      - verbs: [get, list, create, update, delete]
         kinds: [EdgionConfigData]
       - verbs: [failover]
         kinds: [RegionRoute]
@@ -713,7 +713,7 @@ center:
 
 | Rule | Covers |
 |------|--------|
-| `get/list/watch/create/update/delete` on `EdgionConfigData` | IP-restriction plugin sync + region-route sync; `list` also serves Center blind-proxy UI list pages |
+| `get/list/create/update/delete` on `EdgionConfigData` | Read and manage plugin metadata for IP restrictions and regional routing |
 | `failover` on `RegionRoute` | Regional failover endpoint |
 
 > **Cross-reference:** this change also fixes review finding `controller-01` -- the federation path now routes through the Admin API authorization layer instead of a bare unauthenticated router. See `skills/04-review/federation/regression-guards/fed-proxy-mtls-fail-close.md` for the prior mTLS fix and the new RBAC fix status.
@@ -726,7 +726,7 @@ center:
 
 ## `[cli_tokens]` — Static CLI Tokens (Admin API Access)
 
-Static Bearer tokens that grant role-scoped access to the Controller Admin API. Each entry binds a token to a fine-grained RBAC policy using the same `(verb, kind)` model as `[center].rbac`. Tokens are never stored in plaintext — only their SHA-256 hex digest is persisted. Changes require restarting every Controller replica.
+Use static Bearer tokens for trusted automation. Each entry binds a token to the same `(verb, kind)` policy model as `[center].rbac`, without per-token namespace or object restrictions. Store only the SHA-256 hex digest in this configuration. Changes require restarting every Controller replica.
 
 **Source:** `edgion-controller/src/config/mod.rs` (`CliTokenConfig`).
 
@@ -750,7 +750,7 @@ cli_tokens:
     rbac:
       allow:
         # Enumerate concrete kinds; NEVER use kinds: ["*"] with read verbs
-        # (wildcard read exposes Secret and EdgionTls private-key material).
+        # Wildcard reads can expose sensitive metadata.
         - verbs: [get, list]
           kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service, EdgionGatewayConfig, EdgionTls]
 
@@ -759,7 +759,7 @@ cli_tokens:
     token_sha256: "1111111111111111111111111111111111111111111111111111111111111111"
     rbac:
       allow:
-        - verbs: [get, list, watch, create, update, delete]
+        - verbs: [get, list, create, update, delete]
           kinds: [EdgionConfigData]
 ```
 

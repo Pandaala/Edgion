@@ -334,7 +334,7 @@ Kubernetes 模式（拥有自己基于 Lease 的 HA）不受影响。
 
 ## 认证
 
-Controller Admin API 采用 **Istio 风格的纯 Token 认证**。每个对 `/api/v1/*` 业务路由的请求都必须携带 `Authorization: Bearer <token>` 头。**不再有**浏览器登录、会话 Cookie 或 Admin API 的 OIDC——这些已被移除。（浏览器仪表板现已迁移到独立的 Center 项目；Controller 不再托管仪表板。）
+直接调用 Controller Admin API 的 `/api/v1/*` 业务路由时，请在请求头中提供 `Authorization: Bearer <token>`。Controller 不提供浏览器登录、会话 Cookie 或 OIDC 登录。浏览器仪表板由独立的 Center 项目提供。
 
 单个预共享的**管理员 Token** 授予完整（allow-all）访问权限。其来源如下（优先级从高到低）：
 
@@ -358,7 +358,7 @@ edgion-cli login --token <TOKEN>
 
 ### 授权模型
 
-Token 映射到一个 RBAC 策略。**本地管理员 Token** 映射到 allow-all（通配符）策略——可对任意 kind 执行任意操作。细粒度的按 Token RBAC 通过 `cli_tokens`（见下文）和联邦（`center.rbac`）提供，两者均保持不变。除 allow-all 管理员 Token 外，不再有独立的"superuser"概念。
+**本地管理员 Token 仅供平台管理员使用**，可对所有资源类型执行全部管理操作。为受信任的自动化任务单独配置 `cli_tokens`，为联邦 Center 配置 `center.rbac`。两者都按操作和资源类型授权，无法限定到某个命名空间或对象。发放令牌前，请核对 [Kubernetes Secret 写入范围](../federation-rbac.md#kubernetes-secret-写入范围)。
 
 认证为 **纯 Bearer**——没有 httpOnly Cookie，也没有服务端会话。
 
@@ -388,7 +388,7 @@ admin_token: "edg_..."
 
 ### [cli_tokens] — 静态 CLI Token
 
-用于编程或 CI 访问 Admin API 的静态 Bearer Token。每个 Token 绑定到细粒度的 RBAC 策略。Token 以 SHA-256 十六进制摘要存储（永不明文）。修改后需要重启每个 Controller 副本。
+为每个受信任的 CI 任务或服务配置独立的静态 Bearer Token 和最小权限规则。配置中只保存 Token 的 SHA-256 十六进制摘要。修改后需要重启每个 Controller 副本。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
@@ -402,9 +402,8 @@ cli_tokens:
     token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
     rbac:
       allow:
-        # 枚举具体 kind；切勿对读取动词使用 kinds: ["*"]
-        # （通配符读取可能暴露敏感元数据和 watch 数据流）
-        - verbs: [get, list, watch]
+        # 只列出任务需要读取的资源类型。通配符可能暴露敏感元数据。
+        - verbs: [get, list]
           kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service, EdgionGatewayConfig]
   - name: "deploy-bot"
     token_sha256: "1111111111111111111111111111111111111111111111111111111111111111"

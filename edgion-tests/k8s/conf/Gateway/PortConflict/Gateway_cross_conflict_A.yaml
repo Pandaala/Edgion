@@ -1,6 +1,6 @@
 # Test: Cross-Gateway Same Port - Gateway A
 # This Gateway uses the same port as Gateway B (31261)
-# After fix: cross-Gateway same port is NOT a conflict (conflict is Gateway-internal only)
+# Both Gateways declare compatible HTTP services on this port.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:

@@ -98,6 +98,12 @@ pub struct GatewaySpec {
     #[schemars(skip)]
     pub current_status: Option<GatewayStatus>,
 
+    /// Shared admission could not run with the published class/config yet.
+    /// The Gateway must refresh this snapshot if those inputs become usable at startup.
+    #[serde(default, skip_serializing_if = "crate::resources::common::is_false")]
+    #[schemars(skip)]
+    pub shared_listener_admission_pending: bool,
+
     /// GatewayClassName used for this Gateway
     pub gateway_class_name: String,
 
@@ -167,6 +173,7 @@ impl From<GatewayBeta> for Gateway {
         Self {
             metadata: beta.metadata,
             spec: GatewaySpec {
+                shared_listener_admission_pending: false,
                 current_status: None,
                 gateway_class_name: beta.spec.gateway_class_name,
                 listeners: beta.spec.listeners,

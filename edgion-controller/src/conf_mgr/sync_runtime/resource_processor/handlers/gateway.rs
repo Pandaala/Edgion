@@ -10,11 +10,14 @@
 use super::super::credential::pipeline::{
     authorize_bound_gateway_frontend_ca, fetch_bound_configmap, fetch_bound_secret, BoundFetchOutcome, PendingReason,
 };
+use crate::conf_mgr::sync_runtime::resource_processor::listener_port_manager::{
+    summarize_conflicting_listeners, SharedConflict,
+};
 use crate::conf_mgr::sync_runtime::resource_processor::ref_grant::decide_edgion_config_data_ref;
 use crate::conf_mgr::sync_runtime::resource_processor::{
-    condition_false, condition_reasons, condition_true, condition_types, make_conflict_key, ConflictKey,
-    HandlerContext, ProcessResult, ProcessorHandler, ProxyProtocolListenerContribution, ProxyProtocolPolicyDeclaration,
-    ResourceRef,
+    condition_false, condition_reasons, condition_true, condition_types, make_conflict_key,
+    update_condition as update_gateway_condition, ConflictKey, HandlerContext, ProcessResult, ProcessorHandler,
+    ProxyProtocolListenerContribution, ProxyProtocolPolicyDeclaration, ResourceRef,
 };
 use crate::conf_mgr::ControllerRuntime;
 use crate::config::is_reference_grant_validation_enabled;
@@ -691,9 +694,10 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
             .as_deref()
             .unwrap_or_default()
             .iter()
+            .filter(|l| is_supported_listener_protocol(&l.protocol))
             .map(|l| {
                 let addr = resolve_listener_addr(&g, l.port);
-                let conflict_key = make_conflict_key(addr);
+                let conflict_key = make_conflict_key(addr, &l.protocol);
                 (l.name.clone(), conflict_key, l.hostname.clone())
             })
             .collect();
@@ -963,16 +967,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                     || proxy_protocol_affected.contains(&listener.name)
                     || proxy_protocol_conflicts.contains(&listener.name);
                 tls.frontend_matcher_eligibility = if blocked_by_unrelated_listener_state {
-                    let has_edgion_tls_provider = tls
-                        .options
-                        .as_ref()
-                        .and_then(|options| options.get("edgion.io/cert-provider"))
-                        .is_some_and(|value| value.as_str() == Some("EdgionTls"));
-                    Some(if has_edgion_tls_provider || tls.frontend_validation.is_some() {
-                        FrontendMatcherEligibility::StrictReject
-                    } else {
-                        FrontendMatcherEligibility::Omit
-                    })
+                    Some(blocked_frontend_eligibility(tls))
                 } else {
                     info.and_then(|info| info.frontend_matcher_eligibility)
                         .or(Some(FrontendMatcherEligibility::Omit))
@@ -980,13 +975,14 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
             }
         }
 
-        // Initialize status if not present
+        // Native eligibility is provisional. Compare transition times only
+        // after shared admission has produced the final conditions.
         let status = gateway.status.get_or_insert_with(GatewayStatus::default);
-
         status.addresses = Some(derived_addresses);
 
         // Initialize conditions if not present
         let conditions = status.conditions.get_or_insert_with(Vec::new);
+        let mut previous_conditions = std::mem::take(conditions);
 
         let proxy_intrinsic_error = proxy_protocol_error
             .as_ref()
@@ -1001,6 +997,12 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
             .count();
         let all_listeners_unsupported =
             !listener_infos.is_empty() && unsupported_listener_count == listener_infos.len();
+        let no_distinct_listener = conflicts.values().any(|conflict| conflict.protocol_conflict)
+            && listener_infos.iter().all(|info| {
+                !is_supported_listener_protocol(&info.protocol)
+                    || info.mixed_tls_conflict
+                    || conflicts.contains_key(&info.name)
+            });
         let invalid_infrastructure_parameters = validation_errors == ["spec.infrastructure is unsupported"]
             && gateway
                 .spec
@@ -1011,7 +1013,11 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
 
         // Set Gateway-level conditions. Intrinsic PROXY annotation errors are
         // admission errors; reference failures are merged into ResolvedRefs.
-        if validation_errors.is_empty() && proxy_intrinsic_error.is_none() && !all_listeners_unsupported {
+        if validation_errors.is_empty()
+            && proxy_intrinsic_error.is_none()
+            && !all_listeners_unsupported
+            && !no_distinct_listener
+        {
             let cond = condition_true(
                 condition_types::ACCEPTED,
                 if unsupported_listener_count > 0 {
@@ -1037,11 +1043,15 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                 generation,
             );
             update_gateway_condition(conditions, cond);
-        } else if all_listeners_unsupported && validation_errors.is_empty() {
+        } else if (all_listeners_unsupported || no_distinct_listener) && validation_errors.is_empty() {
             let cond = condition_false(
                 condition_types::ACCEPTED,
                 condition_types::LISTENERS_NOT_VALID,
-                "No supported listeners",
+                if no_distinct_listener {
+                    "No distinct listeners"
+                } else {
+                    "No supported listeners"
+                },
                 generation,
             );
             update_gateway_condition(conditions, cond);
@@ -1123,7 +1133,8 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         // Gateway-level Programmed condition:
         // - True when gateway-level validation passes (Accepted=True), meaning
         //   the controller has fully processed this Gateway at the current generation.
-        // - False when validation fails or no listener uses a supported protocol.
+        // - False when validation fails, every listener is unsupported or
+        //   a protocol conflict leaves no distinct supported listener.
         //
         // Per Gateway API spec (GEP-1364): gateway-level Programmed indicates the
         // controller has processed the Gateway spec and sent configuration to the
@@ -1135,6 +1146,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         {
             if validation_errors.is_empty()
                 && !all_listeners_unsupported
+                && !no_distinct_listener
                 && !address_unavailable
                 && proxy_protocol_error
                     .as_ref()
@@ -1162,6 +1174,8 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                             "Dedicated Gateway Service has no assigned external address".to_string()
                         } else if matches!(dedicated_address_state, Some(DedicatedAddressState::Unusable(_))) {
                             "Dedicated Gateway Service does not have every requested external address".to_string()
+                        } else if no_distinct_listener {
+                            "No distinct listeners".to_string()
                         } else if all_listeners_unsupported {
                             "No supported listeners".to_string()
                         } else {
@@ -1186,15 +1200,17 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
 
         // ListenersNotValid: shared PROXY policy conflict is process-fatal and
         // therefore also blocks the Gateway-level Programmed condition.
-        let mut conflicting_names: Vec<&String> = conflicts.keys().collect();
-        conflicting_names.sort_unstable();
+        let conflicting_names = || summarize_conflicting_listeners(conflicts.keys().map(String::as_str).collect());
         if !proxy_protocol_conflicts.is_empty() {
             let mut message = format!(
-                "Listeners have conflicting inbound PROXY protocol policies: {:?}",
-                proxy_protocol_conflicts
+                "Listeners have conflicting inbound PROXY protocol policies: {}",
+                summarize_conflicting_listeners(proxy_protocol_conflicts.iter().map(String::as_str).collect())
             );
             if !conflicts.is_empty() {
-                message.push_str(&format!("; listeners also have port conflicts: {conflicting_names:?}"));
+                message.push_str(&format!(
+                    "; listeners also have port conflicts: {}",
+                    conflicting_names()
+                ));
             }
             let cond = condition_true(
                 condition_types::LISTENERS_NOT_VALID,
@@ -1207,18 +1223,23 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
             let cond = condition_true(
                 condition_types::LISTENERS_NOT_VALID,
                 condition_reasons::LISTENER_CONFLICT,
-                format!("Listeners have port conflicts: {:?}", conflicting_names),
+                format!("Listeners have port conflicts: {}", conflicting_names()),
                 generation,
             );
             update_gateway_condition(conditions, cond);
-        } else {
-            // Remove ListenersNotValid condition if no conflicts
-            conditions.retain(|c| c.type_ != condition_types::LISTENERS_NOT_VALID);
         }
 
-        // Update listener statuses using pre-computed info
+        // Keep retained listeners in place. New listeners are appended after
+        // them so the saved conditions stay aligned through shared admission.
+        let mut previous_listener_conditions = Vec::new();
         if !listener_infos.is_empty() {
             let listener_statuses = status.listeners.get_or_insert_with(Vec::new);
+            listener_statuses.retain(|ls| listener_infos.iter().any(|info| info.name == ls.name));
+            previous_listener_conditions.extend(
+                listener_statuses
+                    .iter_mut()
+                    .map(|ls| std::mem::take(&mut ls.conditions)),
+            );
 
             for ListenerInfo {
                 name,
@@ -1232,21 +1253,17 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                 frontend_matcher_eligibility: _,
             } in listener_infos
             {
-                let listener_status = listener_statuses.iter_mut().find(|ls| ls.name == name);
-
-                let ls = if let Some(ls) = listener_status {
+                let ls = if let Some(ls) = listener_statuses.iter_mut().find(|ls| ls.name == name) {
                     ls
                 } else {
-                    let new_ls = ListenerStatus {
+                    listener_statuses.push(ListenerStatus {
                         name,
-                        supported_kinds: supported_kinds.clone(),
+                        supported_kinds: Vec::new(),
                         attached_routes: 0,
                         conditions: Vec::new(),
-                    };
-                    listener_statuses.push(new_ls);
+                    });
                     listener_statuses.last_mut().expect("just pushed; Vec is non-empty")
                 };
-
                 ls.supported_kinds = supported_kinds;
                 ls.attached_routes = route_count;
 
@@ -1254,6 +1271,14 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                     .as_ref()
                     .filter(|_| proxy_protocol_affected.contains(&ls.name));
                 let proxy_listener_conflict = proxy_protocol_conflicts.contains(&ls.name);
+                let conflict = conflicts.get(&ls.name);
+                let protocol_conflict = if mixed_tls_conflict {
+                    Some("Mixed TLS termination modes on the same port are not supported")
+                } else {
+                    conflict
+                        .filter(|value| value.protocol_conflict)
+                        .map(|value| value.message.as_str())
+                };
 
                 // Set Conflicted condition: mixed TLS mode, port conflict, or
                 // mismatched PROXY policy on one physical listener.
@@ -1262,8 +1287,8 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                     if mixed_tls_conflict {
                         message.push_str("; mixed TLS termination modes also conflict on this listener");
                     }
-                    if let Some(reason) = conflicts.get(&ls.name) {
-                        message.push_str(&format!("; port conflict: {reason}"));
+                    if let Some(conflict) = conflict {
+                        message.push_str(&format!("; port conflict: {}", conflict.message));
                     }
                     let cond = condition_true(
                         condition_types::CONFLICTED,
@@ -1273,20 +1298,20 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                     );
                     update_gateway_condition(&mut ls.conditions, cond);
                     true
-                } else if mixed_tls_conflict {
+                } else if let Some(message) = protocol_conflict {
                     let cond = condition_true(
                         condition_types::CONFLICTED,
                         condition_reasons::PROTOCOL_CONFLICT,
-                        "Mixed TLS termination modes on the same port are not supported",
+                        message,
                         generation,
                     );
                     update_gateway_condition(&mut ls.conditions, cond);
                     true
-                } else if let Some(reason) = conflicts.get(&ls.name) {
+                } else if let Some(conflict) = conflict {
                     let cond = condition_true(
                         condition_types::CONFLICTED,
                         condition_reasons::LISTENER_CONFLICT,
-                        reason.clone(),
+                        conflict.message.clone(),
                         generation,
                     );
                     update_gateway_condition(&mut ls.conditions, cond);
@@ -1311,30 +1336,30 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
                     no_valid_ca_certificate,
                     !is_supported_listener_protocol(&protocol),
                     unsupported_tls_mode,
-                    mixed_tls_conflict,
+                    protocol_conflict,
                     proxy_listener_error,
                     protocol.eq_ignore_ascii_case("UDP"),
                     proxy_listener_conflict,
                 );
             }
-
-            // Remove stale listener statuses for listeners no longer in the spec
-            let current_listener_names: Vec<&str> = gateway
-                .spec
-                .listeners
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|l| l.name.as_str())
-                .collect();
-            listener_statuses.retain(|ls| current_listener_names.contains(&ls.name.as_str()));
         } else {
             // All listeners removed from spec: clear status listeners
             status.listeners = Some(Vec::new());
         }
 
-        apply_shared_http_admission(gateway, _ctx);
-        if let Some(conditions) = gateway.status.as_mut().and_then(|s| s.conditions.as_mut()) {
+        apply_shared_listener_admission(gateway, _ctx);
+        if let Some(status) = gateway.status.as_mut() {
+            let conditions = status.conditions.get_or_insert_with(Vec::new);
+            if !conditions
+                .iter()
+                .any(|c| c.type_ == condition_types::LISTENERS_NOT_VALID)
+            {
+                previous_conditions.retain(|c| c.type_ != condition_types::LISTENERS_NOT_VALID);
+            }
+            merge_final_conditions(conditions, previous_conditions);
+            for (listener, old) in status.listeners.iter_mut().flatten().zip(previous_listener_conditions) {
+                merge_final_conditions(&mut listener.conditions, old);
+            }
             super::super::annotation_status::apply_to_gateway(&gateway.metadata, conditions);
         }
 
@@ -1349,8 +1374,26 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
     }
 }
 
-fn apply_shared_http_admission(gateway: &mut Gateway, ctx: &HandlerContext) {
+fn blocked_frontend_eligibility(tls: &GatewayTLSConfig) -> FrontendMatcherEligibility {
+    let has_edgion_tls_provider = tls
+        .options
+        .as_ref()
+        .and_then(|options| options.get("edgion.io/cert-provider"))
+        .is_some_and(|value| value.as_str() == Some("EdgionTls"));
+    if has_edgion_tls_provider || tls.frontend_validation.is_some() {
+        FrontendMatcherEligibility::StrictReject
+    } else {
+        FrontendMatcherEligibility::Omit
+    }
+}
+
+fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) {
     let constructible = shared_gateway_is_constructible(gateway, ctx.runtime());
+    // Native listener conditions do not attest to shared admission. Mark this
+    // projection until the class/EGC publication requeue has run for this Gateway.
+    gateway.spec.shared_listener_admission_pending = !constructible
+        && !has_dedicated_gateway_instance(gateway)
+        && gateway.spec.listeners.iter().flatten().any(is_tcp_listener);
     let eligible = gateway
         .status
         .as_ref()
@@ -1376,48 +1419,85 @@ fn apply_shared_http_admission(gateway: &mut Gateway, ctx: &HandlerContext) {
         return;
     }
     let generation = gateway.metadata.generation;
-    let declarations = gateway
-        .spec
-        .listeners
-        .iter()
-        .flatten()
-        .filter_map(|listener| {
-            edgion_resources::resources::gateway::HttpServiceDeclaration::from_gateway(gateway, &listener.protocol)
-                .map(|declaration| (listener.name.clone(), declaration))
-        })
-        .collect::<std::collections::HashMap<_, _>>();
     let Some(status) = gateway.status.as_mut() else {
         return;
     };
+    let mut protocol_conflicts = Vec::new();
     for listener in status.listeners.iter_mut().flatten() {
-        if let Some(blockers) = rejected.get(&listener.name) {
-            let declaration = declarations.get(&listener.name).copied();
-            let mut descriptions = blockers
-                .iter()
-                .map(|blocker| {
-                    format!(
-                        "Gateway '{}' listener '{}' ({})",
-                        blocker.gateway_key,
-                        blocker.listener_name,
-                        declaration
-                            .map(|declaration| blocker.declaration.conflicting_field(declaration))
-                            .unwrap_or("serviceMode")
-                    )
-                })
-                .collect::<Vec<_>>();
-            descriptions.sort();
-            descriptions.dedup();
-            let message = format!(
-                "Shared HTTP listener policy conflicts with {}; use compatible settings or another local address/port",
-                descriptions.join(", ")
-            );
+        let Some(rejection) = rejected.get(&listener.name) else {
+            continue;
+        };
+        let mut descriptions = rejection
+            .blockers
+            .iter()
+            .map(|blocker| {
+                let field = match rejection.conflict {
+                    SharedConflict::Protocol => blocker.protocol.as_str(),
+                    SharedConflict::HttpPolicy(field) => field,
+                };
+                format!(
+                    "Gateway '{}' listener '{}' ({field})",
+                    blocker.gateway_key, blocker.listener_name
+                )
+            })
+            .collect::<Vec<_>>();
+        if rejection.omitted > 0 {
+            descriptions.push(format!("omitted listeners: {}", rejection.omitted));
+        }
+        let (reason, summary) = match rejection.conflict {
+            SharedConflict::Protocol => (condition_reasons::PROTOCOL_CONFLICT, "Shared listener protocol"),
+            SharedConflict::HttpPolicy(_) => ("SharedListenerPolicyConflict", "Shared HTTP listener policy"),
+        };
+        descriptions.insert(
+            0,
+            format!("{summary} conflict. Use compatible settings or another local address/port"),
+        );
+        let message = super::super::status_utils::bounded_diagnostics(descriptions.into_iter());
+        if matches!(rejection.conflict, SharedConflict::Protocol) {
+            protocol_conflicts.push(listener.name.as_str());
             update_gateway_condition(
                 &mut listener.conditions,
-                condition_false("Accepted", "SharedListenerPolicyConflict", message.clone(), generation),
+                condition_true(condition_types::CONFLICTED, reason, message.clone(), generation),
             );
+        }
+        update_gateway_condition(
+            &mut listener.conditions,
+            condition_false("Accepted", reason, message.clone(), generation),
+        );
+        update_gateway_condition(
+            &mut listener.conditions,
+            condition_false("Programmed", "Invalid", message, generation),
+        );
+    }
+    if !protocol_conflicts.is_empty() {
+        // The TLS matcher also consumes the explicit frontend eligibility
+        // projection. Apply the same exclusion as a native socket conflict.
+        for listener in gateway.spec.listeners.iter_mut().flatten() {
+            if protocol_conflicts.contains(&listener.name.as_str()) {
+                if let Some(tls) = listener.tls.as_mut() {
+                    tls.frontend_matcher_eligibility = Some(blocked_frontend_eligibility(tls));
+                }
+            }
+        }
+        let conditions = status.conditions.get_or_insert_with(Vec::new);
+        let message = format!(
+            "Shared listener protocol conflicts: {}",
+            summarize_conflicting_listeners(protocol_conflicts)
+        );
+        if let Some(existing) = conditions
+            .iter_mut()
+            .find(|c| c.type_ == condition_types::LISTENERS_NOT_VALID)
+        {
+            existing.message.push_str(&format!("; {message}"));
+        } else {
             update_gateway_condition(
-                &mut listener.conditions,
-                condition_false("Programmed", "Invalid", message, generation),
+                conditions,
+                condition_true(
+                    condition_types::LISTENERS_NOT_VALID,
+                    condition_reasons::PROTOCOL_CONFLICT,
+                    message,
+                    generation,
+                ),
             );
         }
     }
@@ -1430,7 +1510,7 @@ fn apply_shared_http_admission(gateway: &mut Gateway, ctx: &HandlerContext) {
             condition_false(
                 "Accepted",
                 "ListenersNotValid",
-                "No eligible listeners remain after shared HTTP policy admission",
+                "No eligible listeners remain after shared listener admission",
                 generation,
             ),
         );
@@ -1439,7 +1519,7 @@ fn apply_shared_http_admission(gateway: &mut Gateway, ctx: &HandlerContext) {
             condition_false(
                 "Programmed",
                 "Invalid",
-                "No eligible listeners remain after shared HTTP policy admission",
+                "No eligible listeners remain after shared listener admission",
                 generation,
             ),
         );
@@ -2112,25 +2192,20 @@ fn assigned_service_addresses(svc: &Service) -> Vec<GatewayStatusAddress> {
         .collect()
 }
 
-/// Update or insert a condition in Gateway conditions list
-fn update_gateway_condition(
-    conditions: &mut Vec<edgion_resources::resources::common::Condition>,
-    new_condition: edgion_resources::resources::common::Condition,
+/// Merge once per condition type to preserve unrelated conditions and
+/// lastTransitionTime when admission leaves the published status unchanged.
+fn merge_final_conditions(
+    current: &mut Vec<edgion_resources::resources::common::Condition>,
+    mut previous: Vec<edgion_resources::resources::common::Condition>,
 ) {
-    if let Some(existing) = conditions.iter_mut().find(|c| c.type_ == new_condition.type_) {
-        let status_changed = existing.status != new_condition.status;
-        existing.status = new_condition.status;
-        existing.reason = new_condition.reason;
-        existing.message = new_condition.message;
-        existing.observed_generation = new_condition.observed_generation;
-        if status_changed {
-            existing.last_transition_time = new_condition.last_transition_time;
-        }
-    } else {
-        conditions.push(new_condition);
+    if previous.is_empty() {
+        return;
     }
+    for condition in current.drain(..) {
+        update_gateway_condition(&mut previous, condition);
+    }
+    *current = previous;
 }
-
 /// Update listener conditions
 ///
 /// # Arguments
@@ -2148,12 +2223,12 @@ fn update_listener_conditions(
     no_valid_ca_certificate: bool,
     unsupported_protocol: bool,
     unsupported_tls_mode: bool,
-    mixed_tls_conflict: bool,
+    protocol_conflict: Option<&str>,
     proxy_protocol_error: Option<&(ProxyProtocolConfigErrorCode, String)>,
     is_udp_listener: bool,
     proxy_protocol_conflict: bool,
 ) {
-    // Accepted: False if mixed TLS termination on the same port
+    // Incompatible protocols and mixed TLS modes cannot share an acceptor.
     let proxy_intrinsic_error = proxy_protocol_error
         .filter(|(code, _)| !is_proxy_protocol_reference_error(*code) && !is_proxy_protocol_shared_conflict(*code));
     let proxy_reference_error = proxy_protocol_error.filter(|(code, _)| is_proxy_protocol_reference_error(*code));
@@ -2176,11 +2251,11 @@ fn update_listener_conditions(
         messages.push(message.clone());
         let cond = condition_false(condition_types::ACCEPTED, reason, messages.join("; "), generation);
         update_gateway_condition(&mut ls.conditions, cond);
-    } else if mixed_tls_conflict {
+    } else if let Some(message) = protocol_conflict {
         let cond = condition_false(
             condition_types::ACCEPTED,
             condition_reasons::PROTOCOL_CONFLICT,
-            "Mixed TLS termination modes on the same port are not supported",
+            message,
             generation,
         );
         update_gateway_condition(&mut ls.conditions, cond);
@@ -2269,7 +2344,7 @@ fn update_listener_conditions(
         || unsupported_protocol
         || no_valid_ca_certificate
         || unsupported_tls_mode
-        || mixed_tls_conflict
+        || protocol_conflict.is_some()
         || proxy_intrinsic_error.is_some()
     {
         let cond = condition_false(

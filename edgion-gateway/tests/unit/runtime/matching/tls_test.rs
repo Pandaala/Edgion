@@ -26,6 +26,7 @@ fn create_test_gateway(name: &str, namespace: &str, listeners: Vec<Listener>) ->
             ..Default::default()
         },
         spec: GatewaySpec {
+            shared_listener_admission_pending: false,
             current_status: None,
             gateway_class_name: "test-class".to_string(),
             listeners: Some(listeners),

@@ -11,7 +11,7 @@ Controller 通过评估从实际匹配路由派生出的 `(verb, kind)` 对，�
 - **verb**——操作类型：`get`、`list`、`list-keys`、`watch`、`create`、`update`、`delete`、`failover`、`server-info`、`diagnostics` 等。
 - **kind**——PascalCase 资源种类（如 `EdgionConfigData`、`HTTPRoute`、`RegionRoute`）。Kind 匹配**区分大小写**；使用规范 PascalCase 拼写。Verb 不区分大小写。
 
-授权**不是基于对象**的：`EdgionConfigData` 写入授权覆盖所有 EdgionConfigData 对象，而非特定命名对象。
+Controller 的 RBAC 规则不按命名空间或对象名称授权。这一限制也适用于 [CLI Token](#cli-token-rbac)。
 
 ## 内置默认值（省略 `rbac` 时）
 
@@ -19,11 +19,11 @@ Controller 通过评估从实际匹配路由派生出的 `(verb, kind)` 对，�
 
 | Verb | Kind | 是否允许 |
 |------|------|---------|
-| `get`、`list`、`watch`、`list-keys` | **除 `Secret` 外**的所有资源 | 是 |
+| `get`、`list`、`list-keys` | **除 `Secret` 外**的所有资源 | 是 |
 | `get`、`list`、`watch`、`list-keys` | `Secret` | **否**——凭据安全 |
 | `create`、`update`、`delete` | `EdgionConfigData` | 是 |
 | `create`、`update`、`delete` | 任何其他 kind | 否 |
-| `list`、`failover` | `RegionRoute`（合成标签，非资源 kind） | 是 |
+| `list`、`watch`、`failover` | `RegionRoute`（合成标签，非资源 kind） | 是 |
 | `server-info` | `NonResource`（合成标签，非资源 kind） | 是 |
 | `diagnostics` 及其他 | 任何 | 否 |
 
@@ -31,7 +31,7 @@ Controller 通过评估从实际匹配路由派生出的 `(verb, kind)` 对，�
 
 - `EdgionTls` 在默认策略下**可读**（TLS 配置，非通过 Secret 暴露的原始密钥材料），只有 `Secret` kind 被排除。
 - `EdgionConfigData` 写入授权覆盖**所有**插件元数据，而非仅限 region-route 或 IP-restriction 记录。这是 kind 级粒度的已知限制。
-- `RegionRoute` 是合成分类标签（非 `ResourceKind` 变体）。`list` 覆盖 effective 读取端点（`GET /api/v1/region-routes/effective`）；`failover` 覆盖 POST failover 端点。`get` **故意不授予**：没有任何分类器路由产生 `(get, RegionRoute)`，授予它只会是一条死权限。这两个 verb 与 ResourceKind 读取规则分开，因为 `RegionRoute` 不参与穷举性验证。
+- `RegionRoute` 是合成分类标签。`list` 用于 `GET /api/v1/region-routes/effective`，`watch` 用于联邦订阅，`failover` 用于 POST 故障切换。没有路由使用 `(get, RegionRoute)`。
 
 存在显式 `rbac` 块时，它**完全覆盖**内置默认。不进行合并。
 
@@ -83,10 +83,10 @@ center:
         ca: certs/grpc/primary/ca.crt
   rbac:
     allow:
-      - verbs: [get, list, watch]
+      - verbs: [get, list]
         kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service, EdgionConfigData,
                 EdgionGatewayConfig, EdgionTls]
-      - verbs: [get, list]
+      - verbs: [list, watch]
         kinds: [RegionRoute]
 ```
 
@@ -110,7 +110,7 @@ center:
         ca: certs/grpc/primary/ca.crt
   rbac:
     allow:
-      - verbs: [get, list, watch, create, update, delete]
+      - verbs: [get, list, create, update, delete]
         kinds: [EdgionConfigData]
       - verbs: [failover]
         kinds: [RegionRoute]
@@ -160,7 +160,7 @@ center:
   rbac:
     allow:
       # Center 同步：读写插件元数据
-      - verbs: [get, list, watch, create, update, delete]
+      - verbs: [get, list, create, update, delete]
         kinds: [EdgionConfigData]
       # 区域 failover
       - verbs: [failover]
@@ -172,26 +172,30 @@ center:
 
 ## 安全说明
 
-### 通配符读取会暴露凭据材料
+### 读取结果中的敏感信息
 
 在 Kubernetes、文件系统和 etcd 模式下，本地令牌和联邦请求通过 Controller HTTP 接口读取 Secret 时都会得到脱敏视图。排查更新时，对比两次查询的 UID 和 `metadata.resourceVersion`。同一对象的版本变化也可能仅由元数据更新引起，不能据此断定凭据内容已变化或 Gateway 已加载新值。
 
 单条和列表查询保留 Secret 类型和键名，将 `data` 和 `stringData` 中的每个值替换为 `[redacted]`，并标记 `redacted: true`。Secret 响应省略标签和注解，元数据列表也遵循此规则。创建和更新时，带此标记或包含上述占位值的 Secret 会返回 HTTP 400。请使用原始清单写入。现有写权限保持不变。
 
-仍应限制读取授权。其他资源可能包含敏感信息。联邦 watch 使用独立的数据流，启用 Secret 同步并授权 watch 后可能传输凭据。
+默认联邦策略拒绝访问 Secret，其他可读资源仍可能包含敏感信息。显式配置的 `rbac` 会替换默认策略。联邦 Watch 目前只接受 `RegionRoute`，即使策略包含通配符，也不能订阅 Secret。
 
-内置默认值通过排除 `Secret` kind 来避免这一问题。任何显式 `rbac` 块均由运维人员全权负责。
-
-**对读取授权始终枚举具体 kind。** 使用示例 2 或 5 作为模板，而非 `kinds: ["*"]`。
+**只列出调用方需要读取的资源类型。** 具体配置见示例 2 和 5。
 
 ### 宽泛的写入授权
 
 - 写入授权（`create`、`update`、`delete`）允许 Center 修改所授权 kind 的资源。`EdgionConfigData` 写入授权覆盖**所有**插件元数据对象，而非特定对象。
 - `server-info` 和 `diagnostics` 会暴露进程和配置详情。
 
-### 无对象级粒度
+### Kubernetes Secret 写入范围
 
-`(verb, kind)` 模型限定了允许对哪些资源类型执行哪些操作。它**不**限制同一 kind 中哪些命名对象可以被访问。`update:EdgionConfigData` 授权允许更新任何 EdgionConfigData 对象，而非仅特定对象。
+默认联邦策略拒绝对 Secret 的读写。本地管理员 Token 拥有全部权限。`cli_tokens` 或显式 `center.rbac` 规则可以授予 Secret 的 `create`、`update` 或 `delete` 权限，对应的通配符也会生效。读取结果脱敏不限制这些写操作。
+
+在标准 Kubernetes 部署中，Controller 使用自己的 ServiceAccount 执行写入。调用者个人的 Kubernetes RoleBinding 不参与这次授权。`watch_namespaces` 是整个 Controller 共用的范围，默认值 `[]` 表示所有命名空间。集群还会检查 Controller 的权限。
+
+例如，假设 Controller 可以更新 `test` 和 `prod` 中的 Secret。即使某个 CI 任务平时只部署到 `test`，持有 `update Secret` 权限的令牌也能请求更新 `prod` 的凭据。成功日志记录操作和目标，无法据此确定调用令牌或最终用户。
+
+如果业务团队只应管理 `test`，请让团队使用自己的 Kubernetes 身份，通过 `test` 中的 [RoleBinding](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#rolebinding-and-clusterrolebinding) 授予所需权限，直接调用 Kubernetes API。收紧 Controller 自身的 Secret 写权限前，请核对内部 CA 轮换、ACME 证书和托管凭据所需的命名空间及操作。
 
 ### 规范 kind 大小写
 
@@ -201,7 +205,9 @@ center:
 
 ## CLI Token RBAC
 
-CLI Token 允许 `edgion-cli`（或任何 HTTP 客户端）使用携带细粒度 RBAC 权限的**静态 Bearer Token** 调用 Controller Admin API，无需交互式登录。这是 CI 管道、自动化脚本和必须非交互式调用 Admin API 的服务账号的推荐方式。
+仅向平台管理员和受信任的自动化任务提供 Controller Admin API 访问权限。任何 HTTP 客户端都可以使用 CLI Token。请为每个任务单独发放令牌，只授予必要的操作和资源类型，避免共享管理员 Token。
+
+**不要向需要按命名空间隔离的业务用户发放 Controller Token。** 即使任务指定了 `-n test`，持有者仍可选择其他命名空间。详见 [Kubernetes Secret 写入范围](#kubernetes-secret-写入范围)。
 
 授权模型与[Center RBAC](#工作原理)相同：每个 Token 携带 `[center].rbac` 风格的 `FedRbacConfig`（相同的 `verbs × kinds` 分类法，相同的默认拒绝行为，相同的规范大小写规则）。Verb 和 kind 的完整列表及大小写规则见上方[工作原理](#工作原理)。
 
@@ -245,7 +251,7 @@ cli_tokens:
     token_sha256: "<gen-token 生成的 SHA-256>"
     rbac:
       allow:
-        - verbs: [get, list, watch, create, update, delete]
+        - verbs: [get, list, create, update, delete]
           kinds: [EdgionConfigData]
 ```
 
@@ -273,11 +279,11 @@ edgion-cli get httproute -n production
 
 ### 安全说明
 
-**1. 宽泛的 verb 授权等于完整管理员权限。**
-`rbac` 授予 `verbs: ["*"]` 覆盖完整 admin router（包括 `failover`、`acme-trigger`、`conf-sync-rotate`、`server-info` 和 `diagnostics`）的 Token 实际上等同于 allow-all 管理员 Token。授予消费方实际需要的最小 verb 集。
+**1. 同时限制操作和资源类型。**
+`verbs: ["*"]` 覆盖规则所列类型的全部操作。同时配置 `kinds: ["*"]` 会授予完整管理员权限。请明确列出每个任务所需的操作和类型。
 
-**2. 通配符读取会暴露凭据材料。**
-Secret 的 HTTP 读取仍会显示名称和版本。对所有读取授权始终枚举具体 kind。见上方[通配符读取会暴露凭据材料](#通配符读取会暴露凭据材料)。
+**2. 限制读取权限。**
+Secret 的 HTTP 读取仍会显示名称和版本。详见[读取结果中的敏感信息](#读取结果中的敏感信息)。
 
 **3. Verb 和 Kind 字符串使用规范大小写。**
 Verb 字符串不区分大小写匹配（`get`、`GET`、`Get` 均有效）。Kind 字符串与规范 PascalCase Kind 名称**区分大小写**匹配。大小写错误的 kind（如 `edgionconfigdata`）永远静默不匹配任何请求。始终使用规范 PascalCase：`EdgionConfigData`、`HTTPRoute`、`Service` 等。
@@ -297,8 +303,8 @@ Verb 字符串不区分大小写匹配（`get`、`GET`、`Get` 均有效）。Ki
 **8. `EDGION_TOKEN` / `--token` 不使用缓存的会话 Token。**
 这些路径完全绕过 `ensure_auth`，不读取也不写入 `~/.edgion/token`。每次调用对本地 Token 缓存完全无状态。
 
-**9. 集成测试豁免仅限测试。**
-`wipe-all` 和 `debug` verb，以及集成测试模式标志，是完全绕过正常 RBAC 检查的仅测试入口。**绝对不要在生产中启用它们。** CLI Token 策略不管辖这些路径——它们由 Controller 进程的 `--integration-testing-mode` 启动标志保护，而非 RBAC 引擎。
+**9. 测试接口仅用于隔离的测试环境。**
+Controller 仅在启用 `--test-mode` 时注册批量清理和调试接口，仍会检查 `NonResource` 上的 `wipe-all` 或 `debug` 权限。`wipe-all` 可删除包括 Secret 在内的多种资源。请勿在生产环境启用测试模式。
 
 ### 配置 schema 参考
 

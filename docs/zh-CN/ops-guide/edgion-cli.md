@@ -2,6 +2,10 @@
 
 `edgion-cli` 是 Edgion 的命令行管理工具，用于查看和管理网关资源配置。
 
+> **谁可以使用管理接口？** 请将 Controller Admin API 访问权限限于平台管理员和受信任的自动化任务。管理员 Token 拥有全部权限。每个自动化任务应使用单独的 [CLI Token](federation-rbac.md#cli-token-rbac)，只授予必需的操作和资源类型。
+>
+> 如果业务用户只能管理自己的命名空间，请勿向其发放 Controller Token。CLI 的 `-n` 和清单中的 `metadata.namespace` 只选择操作目标，令牌本身没有命名空间限制。在 Kubernetes 中，请让用户用自己的身份运行 `kubectl`，通过目标命名空间内的 RoleBinding 授权。
+
 ## 安装
 
 编译后的二进制文件位于 `target/release/edgion-cli` 或 `target/debug/edgion-cli`。
@@ -42,7 +46,7 @@ CLI 会打印警告，HTTPS 验证失败。
 edgion-cli --server https://edgion-controller.example.com:12101 --ca-cert ./corp-ca.pem get httproute
 ```
 
-`edgion-cli` 采用**纯 Token**方式：使用单个 Bearer Token（Istio 风格）向 Controller Admin API 认证。CLI 中不再有用户名/密码登录，也没有 OIDC。Token 可以是本地管理员 Token，也可以是以 `edg_` 为前缀的 `cli_tokens` Token。Token 优先级（从高到低）：
+`edgion-cli` 使用 Bearer Token 向 Controller Admin API 认证。CLI 不支持用户名密码或 OIDC 登录。Token 可以是本地管理员 Token，也可以是以 `edg_` 为前缀的 `cli_tokens` Token。CLI 按以下顺序选择 Token。
 
 1. `--token <TOKEN>` 标志（仅长选项，`-t` 已被 `--target` 占用）
 2. `EDGION_TOKEN` 环境变量（避免 Token 暴露在 shell 历史记录中）
@@ -420,7 +424,7 @@ edgion-cli gen-certs --output k8s
 
 ### gen-token - 生成静态 CLI Token
 
-生成新的角色范围 CLI Token，用于访问 Controller Admin API。不依赖运行中的 Controller。输出包含以 `edg_` 为前缀的 Token 及其 SHA-256 十六进制摘要。
+在本地生成以 `edg_` 为前缀的 Token 及其 SHA-256 十六进制摘要。生成 Token 不会自动授予任何权限。平台管理员需要在 Controller 上配置对应的规则。
 
 ```bash
 edgion-cli gen-token
@@ -439,10 +443,9 @@ SHA-256 (paste into controller cli_tokens[].token_sha256):
 **工作流程：**
 
 1. 运行 `edgion-cli gen-token` 生成 Token。
-2. 将 SHA-256 行粘贴到 Controller 配置文件的 `cli_tokens[].token_sha256` 中。
+2. 为该任务添加一个具名的 `cli_tokens` 条目，将摘要填入 `token_sha256`，在 `rbac.allow` 中列出必要的操作和资源类型。
 3. 重启使用此配置的每个 Controller 实例。
-4. 通过 Secret 管理器或环境变量将 `edg_...` Token 分发给消费方——切勿以明文存储于文件或 shell 历史记录中。
-5. 消费方通过 `--token edg_...` 或 `export EDGION_TOKEN=edg_...` 使用 Token。
+4. 通过凭据管理系统将原始 Token 注入受信任任务的 `EDGION_TOKEN` 环境变量，避免在脚本或 shell 历史记录中保存明文。
 
 > **安全说明：** SHA-256 是对完整的 `edg_` 前缀 Token 计算的——即作为 `Authorization: Bearer` 值发送的完整字符串。Controller 配置中只存储 SHA-256 摘要，切勿存储原始 Token。
 

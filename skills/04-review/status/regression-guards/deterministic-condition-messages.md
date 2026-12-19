@@ -10,8 +10,18 @@ knowledge_type: regression-guards
 
 Gateway status messages sort conflict names before formatting them. The shared
 ListenerPortManager sorts each listener's conflicting peers; GatewayHandler
-sorts the aggregate names once for both ordinary port-conflict messages and
-messages combined with inbound PROXY protocol conflicts.
+limits each sorted list of names in the aggregate condition to four entries
+and reports omitted counts. Local port, inbound PROXY and shared protocol
+conflicts can coexist. Their combined message must fit the 32,768-character
+Gateway API condition limit even if the same name appears in multiple lists.
+
+Repeated listener conditions include at most four sorted peers and an omitted
+count. Keep the complete shared blocker graph. At 64 listeners, repeating all
+253-character peer names across several conditions can exceed a cluster's
+object limit even when each message fits. The regression
+`conflict_diagnostics_bound_complete_status_for_maximum_listener_names`
+checks individual conditions, the serialized status patch and the Gateway
+for local, shared and combined PROXY conflicts in opposite declaration orders.
 
 ## Rationale and evidence
 

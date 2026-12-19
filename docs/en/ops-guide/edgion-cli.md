@@ -2,6 +2,10 @@
 
 `edgion-cli` is Edgion's command line management tool for viewing and managing gateway resource configurations.
 
+> **Who should have management access?** Reserve Controller Admin API access for platform administrators and trusted automation. The admin token grants full access. Give each automation job a separate [CLI token](federation-rbac.md#cli-token-rbac) with only the verbs and resource kinds it needs.
+>
+> Do not issue Controller tokens to application users who should manage only their own namespace. The CLI flag `-n` and the manifest field `metadata.namespace` select the target. Neither restricts the token. On Kubernetes, have users run `kubectl` with their own identities and grant access through a RoleBinding in the target namespace.
+
 ## Installation
 
 The compiled binary is located at `target/release/edgion-cli` or `target/debug/edgion-cli`.
@@ -49,10 +53,9 @@ For a server certificate issued by a private CA, pass that CA with `--ca-cert <P
 edgion-cli --server https://edgion-controller.example.com:12101 --ca-cert ./corp-ca.pem get httproute
 ```
 
-`edgion-cli` is **token-only**: it authenticates to the Controller Admin API with a
-single Bearer token (Istio-style). There is no username/password login and no OIDC
-in the CLI. The token can be the local admin token or an `edg_`-prefixed `cli_tokens`
-token. Token precedence (highest first):
+`edgion-cli` authenticates to the Controller Admin API with a Bearer token.
+The CLI does not support password or OIDC login. It accepts the local admin
+token or an `edg_`-prefixed `cli_tokens` entry. It checks these sources in order.
 
 1. `--token <TOKEN>` flag (long-only; `-t` is taken by `--target`)
 2. `EDGION_TOKEN` environment variable (avoids exposing the token in shell history)
@@ -477,9 +480,9 @@ After generating certificates, configure mTLS in your YAML config files. See [Co
 
 ### gen-token - Generate a Static CLI Token
 
-Generate a new role-scoped CLI token for use with the Controller Admin API.
-Does not require a running Controller. The output is the `edg_`-prefixed token
-and its SHA-256 hex digest.
+Generate an `edg_`-prefixed token and its SHA-256 hex digest locally.
+Generating a token grants no access. A platform administrator assigns its
+permissions in the Controller configuration.
 
 ```bash
 edgion-cli gen-token
@@ -498,12 +501,11 @@ SHA-256 (paste into controller cli_tokens[].token_sha256):
 **Workflow:**
 
 1. Run `edgion-cli gen-token` to mint a token.
-2. Paste the SHA-256 line into `cli_tokens[].token_sha256` in the Controller
-   configuration file.
+2. Add a named `cli_tokens` entry for the job. Set `token_sha256` to the digest
+   and list the required verbs and resource kinds in `rbac.allow`.
 3. Restart each Controller instance that uses this configuration.
-4. Distribute the `edg_...` token to the consumer via a secret manager or
-   environment variable — never in plaintext files or shell history.
-5. The consumer uses it via `--token edg_...` or `export EDGION_TOKEN=edg_...`.
+4. Use a secret manager to inject the raw token into the trusted job's
+   `EDGION_TOKEN` environment variable. Keep it out of scripts and shell history.
 
 > **Security:** the SHA-256 is computed over the full `edg_`-prefixed token —
 > the exact string sent as the `Authorization: Bearer` value. Never store the raw
