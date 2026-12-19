@@ -1,6 +1,6 @@
 ---
 name: plugin-config-regex-dfa-size-limit
-description: Use when reviewing plugin config structs (proxy_rewrite / ctx_set / direct_endpoint / dynamic_*_upstream / cors) or shared MatchCore conditions that compile an operator-supplied regex with bare `Regex::new` and a finding proposes capping the automata via `RegexBuilder` size_limit/dfa_size_limit; explains why this is an accepted tradeoff (not fixed) despite the DSL precedent.
+description: Use when reviewing proposals to tighten default regex engine limits for plugin configs and shared MatchCore conditions.
 status: accepted-tradeoff
 finding_id: fr-hplug-01
 closed: 2026-05-31
@@ -11,8 +11,8 @@ knowledge_type: intentional-design
 
 ## Conclusion
 
-The plugin config structs compile operator-supplied regex patterns with bare
-`regex::Regex::new(pattern)` (no `size_limit` / `dfa_size_limit`) at the following sites:
+The following sites compile operator-supplied regex patterns with the default
+`size_limit` and `dfa_size_limit` of `regex::Regex` or `regex::RegexSet`:
 
 - `edgion-resources/src/resources/edgion_plugins/plugin_configs/proxy_rewrite.rs` (private `prepare`, shared by `check_fields` and `precompile`)
 - `edgion-resources/src/resources/edgion_plugins/plugin_configs/ctx_set.rs` (`validate` — extract + transform)
@@ -20,7 +20,7 @@ The plugin config structs compile operator-supplied regex patterns with bare
 - `edgion-resources/src/resources/edgion_plugins/plugin_configs/dynamic_external_upstream.rs` (`check_fields`, `validate`)
 - `edgion-resources/src/resources/edgion_plugins/plugin_configs/dynamic_internal_upstream.rs` (`validate`)
 - `edgion-resources/src/resources/edgion_plugins/plugin_configs/cors.rs` (same pattern, adjacent)
-- `edgion-resources/src/resources/edgion_plugins/conditions.rs` (`MatchCore::compile` — joins the operator-authored pattern list before compiling)
+- `edgion-resources/src/resources/edgion_plugins/conditions.rs` (`MatchCore::compile` uses a single `RegexSet` with [independent patterns](../../plugin-metadata/regression-guards/condition-regex-list-isolation.md))
 
 Proposals to replace these with the P3-g5-015 capped builder
 (`RegexBuilder::new(pattern).size_limit(1 << 20).dfa_size_limit(1 << 20).build()`) are
@@ -57,7 +57,7 @@ limit from 10 MiB to 1 MiB and the lazy-DFA cache from 2 MiB to 1 MiB. This is n
 automaton growth.
 
 These engine limits do not bound every allocation around compilation: the operator-provided
-pattern text, `MatchCore`'s joined `String`, and parser intermediates can still grow linearly with
+pattern text, the strings retained by `RegexSet`, and parser intermediates can still grow with
 the admitted configuration payload. The surrounding configuration transport limits and trusted
 operator boundary are therefore part of this tradeoff; this note does not claim one 10 MiB knob
 bounds total compiler memory. Amplification across many plugin instances still requires a trusted

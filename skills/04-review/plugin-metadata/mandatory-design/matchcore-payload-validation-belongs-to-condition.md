@@ -12,8 +12,8 @@ knowledge_type: mandatory-design
 ## Conclusion
 
 `keyMatch`, `jwtClaimMatch`, and `mtlsMatch` require at least one non-empty
-`values` or `regex` list. The invariant is owned by `Condition::validate_at`,
-which serves both entry-level conditions and `allOf` consumers. A plugin must
+`values` or `regex` list. `Condition::validate_for_profile` calls
+`validate_match_core` for every placement. A plugin must
 retain only its container rules and must not duplicate a subset of the matcher
 payload validation.
 

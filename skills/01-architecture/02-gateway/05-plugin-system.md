@@ -431,7 +431,7 @@ Unresolved-reference policy is consumer-specific. Static unresolved references i
 
 The Gateway converts schema-level `ConditionSet` / `PluginConditions` values
 into one shared immutable compiled representation when it builds the plugin
-runtime. Besides preserving the regexes compiled during preparse, this step builds a
+runtime. Besides compiling regexes on the private condition leaves, this step builds a
 header-only HMAC verifier once and retains its credential map for the lifetime of the
 runtime snapshot. Entry wrappers, secondary body gates, dye rules, RequestRestriction,
 and RequestAccessPolicy must use this compiled representation; constructing an HMAC
@@ -491,20 +491,25 @@ only the selected CN/fingerprint into owned VM values. See the
 
 ### ⚠️ Critical constraint: regex must be compiled during runtime construction
 
-`KeyMatch` supports a `regex` field. The `compiled_regex` field is annotated with `#[serde(skip)]` and is `None` after deserialization. **`compile()` MUST run before the runtime is published**; otherwise every request that hits the fallback path will execute `Regex::new()`, causing significant CPU overhead. The Controller validates the schema for status but does not build a runtime. The Gateway compiles conditions while building each EdgionPlugins resource generation.
+`KeyMatch`, `JwtClaimMatch` and `MtlsMatch` share `MatchCore`. Each `regex` item is an
+independent expression. `MatchCore::compile` builds one `RegexSet` for a nonempty
+list so inline flags stay local and a syntax error invalidates the condition.
+`compiled_regex` is skipped by serde and schemars. **Compile before publication**
+on every Gateway generation, including the private leaf in `CompiledCondition::compile`.
+Requests only query the compiled set. An absent matcher cannot supply a regex hit.
 
 **Validation and compile call chains**:
 
 ```
 Controller EdgionPluginsHandler::preparse()
-  → EdgionPlugins::validate_plugins()      # schema validation for status; no runtime
+  → EdgionPlugins::validate_plugins_before_waf_resolution()  # status validation
 
 Gateway HTTP/stream source and EGC/binding/attachment callbacks
   → PluginPublisher                       # plugins/publication/
       → prepare class exceptions when a plugin source or class policy changes
       → compile demanded slots using the generation's prepared class decision
           → permitted entry cache         # constructors/companions shared by source
-          → compile_plugin_conditions()   # compile once, never on request path
+          → compile_plugin_conditions()   # validate active gates before dispatch
           → effective cross-entry validation
           → seal_fail_closed() / seal_plugin_policy()
       → current-policy retention checks

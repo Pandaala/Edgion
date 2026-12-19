@@ -138,7 +138,8 @@ body 门闩；它的 outbound webhook body 与被代理的客户端请求体无�
 
 ## 缺失值与 `negate`
 
-每个变体都有 `negate`（布尔，默认 `false`）。
+除 [`rateLimitExceeded`](#ratelimitexceeded) 外，所有条件都支持 `negate`（布尔，默认 `false`）。
+`rateLimitExceeded` 必须省略这个字段，即使值为 `false` 也不能填写。
 
 1. 键缺失时，**基值为 false**（匹配本身未成功）。
 2. 然后 `negate` 取反。**缺失 + `negate: true` 为 true** — 这就是原先 exclude 对缺失键的判定。
@@ -151,7 +152,11 @@ body 门闩；它的 outbound webhook body 与被代理的客户端请求体无�
 
 匹配是**精确匹配**。`values` 不支持通配符（`/api/*` 就是字面量 `/api/*`）。前缀（及其它） glob 形态应写进 `regex`，例如 `/api/*` → `^/api/.*`。
 
-`values` 与 `regex` 是或（OR）：任一侧命中，条件即为真。
+`values` 与 `regex` 任一侧命中，条件即为真。
+
+`regex` 的每一项都必须是完整的表达式。任一项命中即可，内联标志只在所在项内生效。
+例如，`regex: ["(?i)^/public/", "^/Admin$"]` 会匹配 `/PUBLIC/news` 和 `/Admin`，
+不会匹配 `/admin`。只要有一项无效，整个条件就无效，即使其他正则或精确值能匹配也一样。
 
 `keyMatch`、`jwtClaimMatch` 与 `mtlsMatch` 必须至少配置一个非空的
 `values` 或 `regex` 列表。无论条件出现在插件 `run`/`skip`、body、dye、
@@ -190,6 +195,9 @@ Condition 类型，以及适用时的访问器。位置能够区分直接叶子�
 
 ## 示例
 
+请求没有 `X-Canary` 头，且路径为 `/health`、`/ready` 或以 `/api/` 开头时，插件才会运行。
+把 `values` 和 `regex` 放在同一个 `keyMatch` 中，路径命中任一列表即可。
+
 ```yaml
 conditions:
   run:
@@ -197,14 +205,7 @@ conditions:
       - type: keyMatch
         key: { type: path }
         values: ["/health", "/ready"]
-        caseSensitive: true
-      - type: keyMatch
-        key: { type: path }
         regex: ["^/api/.*"]
-      - type: keyMatch
-        key: { type: path }
-        values: ["/health", "/ready"]
-        negate: true   # exclude 写法
       - type: keyExist
         key: { type: header, name: X-Canary }
         negate: true   # 请求头不存在时运行

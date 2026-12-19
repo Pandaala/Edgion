@@ -869,6 +869,11 @@ fn active_condition_error_matrix_seals_fail_closed() {
         gateway_errors.sort();
 
         assert_eq!(gateway_errors, controller_errors, "static validation parity: {name}");
+        assert_eq!(
+            gateway_errors.len(),
+            1,
+            "unexpected secondary error for {name}: {gateway_errors:?}"
+        );
         assert!(
             compiled
                 .preparse_errors
@@ -881,6 +886,24 @@ fn active_condition_error_matrix_seals_fail_closed() {
         assert!(!compiled.retain_previous_on_invalid_update, "{name}");
         assert_leading_reject(&compiled);
     }
+}
+
+#[test]
+fn invalid_regex_does_not_mask_an_independently_missing_match_payload() {
+    let resource = entry_condition_resource(conditions(serde_json::json!({
+        "run": {"allOf": [
+            {"type": "keyMatch", "key": {"type": "path"}, "regex": ["("]},
+            {"type": "keyMatch", "key": {"type": "method"}}
+        ]}
+    })));
+    let expected = [
+        "requestPlugins[0] conditions regex: Invalid condition regex item 1",
+        "requestPlugins[0] conditions: keyMatch requires values or regex",
+    ];
+    assert_eq!(resource.validate_plugins(), expected);
+    let compiled = compile_plugins(&resource);
+    assert_eq!(compiled.preparse_errors, expected);
+    assert_leading_reject(&compiled);
 }
 
 #[test]

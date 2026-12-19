@@ -418,6 +418,8 @@ pub(crate) fn compile_plugins_with_cache(
 /// are also recorded in `PluginRuntime` so `compile_plugins` installs the
 /// canonical fail-closed gate.
 fn compile_plugin_conditions(ep: &mut EdgionPlugins, errors: &mut Vec<String>, runtime: &mut PluginRuntime) {
+    // Validate each original gate before compilation clears invalid regexes.
+    // Report regex errors first, in the same order as Controller validation.
     // One entry may fail in its primary gate, secondary body gate, and several
     // dye rules. Preserve every detailed diagnostic, but record its plugin name
     // only once for the eventual RejectFilter access-log entry.
@@ -435,14 +437,6 @@ fn compile_plugin_conditions(ep: &mut EdgionPlugins, errors: &mut Vec<String>, r
                     }
                     let mut invalid = false;
                     if let Some(conds) = entry.conditions.as_mut() {
-                        if let Err(errs) = conds.compile() {
-                            invalid = true;
-                            for e in errs {
-                                let msg = format!("{}[{}] conditions regex: {}", $label, i, e);
-                                tracing::warn!("{}", msg);
-                                errors.push(msg);
-                            }
-                        }
                         let validation = if $label == "requestPlugins"
                             && matches!(
                                 entry.plugin,
@@ -452,6 +446,14 @@ fn compile_plugin_conditions(ep: &mut EdgionPlugins, errors: &mut Vec<String>, r
                         } else {
                             conds.validate()
                         };
+                        if let Err(errs) = conds.compile() {
+                            invalid = true;
+                            for e in errs {
+                                let msg = format!("{}[{}] conditions regex: {}", $label, i, e);
+                                tracing::warn!("{}", msg);
+                                errors.push(msg);
+                            }
+                        }
                         if let Err(errs) = validation {
                             invalid = true;
                             for e in errs {
@@ -494,13 +496,14 @@ fn compile_plugin_conditions(ep: &mut EdgionPlugins, errors: &mut Vec<String>, r
                     }
                     let mut invalid = false;
                     if let Some(conds) = entry.body.as_mut().and_then(|b| b.conditions.as_mut()) {
+                        let validation = conds.validate();
                         if let Err(errs) = conds.compile() {
                             invalid = true;
                             for e in errs {
                                 errors.push(format!("{}[{}] body conditions regex: {}", $label, i, e));
                             }
                         }
-                        if let Err(errs) = conds.validate() {
+                        if let Err(errs) = validation {
                             invalid = true;
                             for e in errs {
                                 errors.push(format!("{}[{}] body conditions: {}", $label, i, e));
@@ -537,13 +540,14 @@ fn compile_plugin_conditions(ep: &mut EdgionPlugins, errors: &mut Vec<String>, r
                     if let Some(dye) = entry.dye.as_mut() {
                         for rule in dye.request.iter_mut().chain(dye.response.iter_mut()) {
                             if let Some(conds) = rule.conditions.as_mut() {
+                                let validation = conds.validate();
                                 if let Err(errs) = conds.compile() {
                                     invalid = true;
                                     for e in errs {
                                         errors.push(format!("{}[{}] dye conditions regex: {}", $label, i, e));
                                     }
                                 }
-                                if let Err(errs) = conds.validate() {
+                                if let Err(errs) = validation {
                                     invalid = true;
                                     for e in errs {
                                         errors.push(format!("{}[{}] dye conditions: {}", $label, i, e));

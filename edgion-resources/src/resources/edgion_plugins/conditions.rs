@@ -242,7 +242,7 @@ pub struct MatchCore {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<String>>,
 
-    /// Regex patterns to match (merged into a single regex with `|`).
+    /// Independent regex patterns. A match on any item satisfies the regex predicate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regex: Option<Vec<String>>,
 
@@ -255,10 +255,10 @@ pub struct MatchCore {
     #[schemars(skip)]
     pub values_set: Option<HashSet<String>>,
 
-    /// Compiled regex (runtime only, merged from all patterns).
+    /// Runtime-only matcher for the whole list.
     #[serde(skip)]
     #[schemars(skip)]
-    pub compiled_regex: Option<regex::Regex>,
+    pub compiled_regex: Option<regex::RegexSet>,
 }
 
 impl Default for MatchCore {
@@ -279,7 +279,7 @@ impl MatchCore {
             || self.regex.as_ref().is_some_and(|patterns| !patterns.is_empty())
     }
 
-    /// Compile exact values (optional path normalization + HashSet) and merge regex.
+    /// Compile exact values (optional path normalization + HashSet) and the regex set.
     ///
     /// `normalize_paths` is supplied by the enclosing variant (`key.type: path`).
     /// Exact `values` are normalized; regex is never normalized.
@@ -293,11 +293,10 @@ impl MatchCore {
             }
         }
 
-        if let Some(patterns) = &self.regex {
-            if !patterns.is_empty() {
-                let combined = patterns.join("|");
-                self.compiled_regex = Some(regex::Regex::new(&combined)?);
-            }
+        self.values_set = None;
+        self.compiled_regex = None;
+        if let Some(patterns) = self.regex.as_ref().filter(|patterns| !patterns.is_empty()) {
+            self.compiled_regex = Some(compile_regex_set(patterns)?);
         }
 
         if let Some(values) = &self.values {
@@ -357,6 +356,27 @@ impl MatchCore {
     pub fn has_uncompiled_regex(&self) -> bool {
         self.compiled_regex.is_none() && self.regex.as_ref().is_some_and(|p| !p.is_empty())
     }
+}
+
+fn compile_regex_set(patterns: &[String]) -> Result<regex::RegexSet, regex::Error> {
+    regex::RegexSet::new(patterns).map_err(|error| match error {
+        regex::Error::Syntax(_) => {
+            // RegexSet drops the item index. On failure, locate the syntax error
+            // without echoing pattern text. A zero program budget on this diagnostic
+            // pass limits compilation after parsing. Ignore size errors here.
+            let invalid = patterns.iter().position(|pattern| {
+                matches!(
+                    regex::RegexBuilder::new(pattern).size_limit(0).build(),
+                    Err(regex::Error::Syntax(_))
+                )
+            });
+            regex::Error::Syntax(match invalid {
+                Some(index) => format!("Invalid condition regex item {}", index + 1),
+                None => "Invalid condition regex set".to_string(),
+            })
+        }
+        other => other,
+    })
 }
 
 /// Key existence condition

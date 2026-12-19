@@ -7,7 +7,7 @@ closed: 2026-09-05
 knowledge_type: intentional-design
 ---
 
-# Auth Identity Headers Overwrite Written Names Only — ACCEPTED-TRADEOFF
+# Authentication identity sources and header ownership — ACCEPTED-TRADEOFF
 
 ## Conclusion
 
@@ -36,6 +36,36 @@ Fix suggestions of the form "unify identity-header sanitization across every aut
 "always strip client-supplied `X-Consumer-Username` / `X-Anonymous-Consumer` before auth",
 "make last-plugin or first-plugin identity ownership canonical", or "add forged-header
 upstream-observation coverage that assumes that contract" are **not accepted**.
+
+## Identity used by policy
+
+For `res-07` the project chose to keep authentication results local to each
+plugin and let policies select their input through [KeyGet](../../plugin-metadata/mandatory-design/keyget-is-local-io-free.md)
+and [Condition](../../plugin-metadata/mandatory-design/condition-set-single-owner.md).
+An API key can identify an application while a JWT identifies a person. Keeping
+these inputs separate avoids implicit precedence, account linking, group merging
+and a shared anonymous-user policy. This fits the [plugin design guide](../../../01-architecture/02-gateway/12-edgion-plugin-dev.md#no-consumer-model).
+
+Operators must ensure that the intended producer runs before each identity-based
+decision, establishes the required value on every allowed path and retains control
+of that value until use. BasicAuth writes `X-Consumer-Username` for both verified
+and configured anonymous users. When `ConditionalRequestFilter::run_request`
+skips BasicAuth, the incoming header can survive. The session adapter reads
+`KeyGet::Header` from the current headers. A client value can therefore select
+the wrong rate-limit or AI quota bucket. Ordinary `KeyGet::Ctx` variables also
+depend on their writers, including DSL `ctx.set`.
+
+The [shared key resolver](../../rate-limit/regression-guards/key-extraction-shared-helper.md)
+accepts a present value without checking its origin. Even with `onKeyMiss: Deny`,
+a [partial composite key](../../rate-limit/regression-guards/multi-source-key-composition-injective.md)
+still selects a bucket. Validate required identity dimensions before admission.
+The decision preserves existing cleanup guarantees for executing plugins.
+
+Static review checked the BasicAuth success, conditional skip and partial-key
+unit assertions separately. No end-to-end identity guarantee was tested.
+Revisit protected, source-specific outputs if a concrete policy such as
+[AI model access](../../../../tasks/todo/ai-todo/trusted-identity-and-model-access.md)
+cannot establish the required identity with existing mechanisms.
 
 ## Core Rationale
 
@@ -83,7 +113,7 @@ plugin writes them.
 
 ## Re-evaluation Triggers
 
-Re-open this decision only if:
+Revisit global header sanitization if:
 
 - An upstream authorization path treats leftover `X-Anonymous-Consumer` as authoritative
   even after a successful authenticated username write.
@@ -110,3 +140,4 @@ Do not infer sanitize-before-rules behavior from the D0052 projection-order corr
 - `D0037` — 2026-09-05 (accepted tradeoff).
 - `D0038` — 2026-09-05 (accepted tradeoff).
 - `D0052` — 2026-09-11 (deterministic projection fixed; skip-write behavior unchanged).
+- `res-07` — 2026-12-19 (user accepted per-plugin identity sources and the configuration responsibility).

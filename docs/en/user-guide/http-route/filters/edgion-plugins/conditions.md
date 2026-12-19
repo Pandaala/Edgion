@@ -151,7 +151,9 @@ configuration-time check applies in every Condition consumer.
 
 ## Missing values and `negate`
 
-Every variant has `negate` (boolean, default `false`).
+All conditions except [`rateLimitExceeded`](#ratelimitexceeded) support
+`negate` (boolean, default `false`). Omit this field on `rateLimitExceeded`,
+even when its value would be `false`.
 
 1. A missing key is **base false** (the match itself did not succeed).
 2. Then `negate` inverts the result. **Missing + `negate: true` is true** — this is the exclude-preserving missing-key verdict.
@@ -164,7 +166,12 @@ Use `values: ["…"]` for exact matches. The singular `value` field is gone.
 
 Matching is **exact**. There is no wildcard syntax in `values` (`/api/*` is the literal string `/api/*`). Prefix (and other) glob shapes belong in `regex`, for example `/api/*` → `^/api/.*`.
 
-`values` and `regex` are OR-ed: the condition is true if either side matches.
+The condition is true if either `values` or `regex` matches.
+
+Each `regex` item must be a complete expression. Any item can match, and inline flags
+apply only within that item. For example, `regex: ["(?i)^/public/", "^/Admin$"]`
+matches `/PUBLIC/news` and `/Admin` but leaves `/admin` unmatched. An invalid item
+makes the entire condition invalid, even if another item or an exact value matches.
 
 `keyMatch`, `jwtClaimMatch`, and `mtlsMatch` must configure at least one
 non-empty `values` or `regex` list. This is validated uniformly wherever a
@@ -210,6 +217,10 @@ Body-phase and dye evaluation remain silent regardless of leaf count.
 
 ## Example
 
+The plugin runs when the request has no `X-Canary` header and the path is
+`/health`, `/ready`, or starts with `/api/`. The two path lists belong to one
+`keyMatch` so either list can satisfy the path check.
+
 ```yaml
 conditions:
   run:
@@ -217,14 +228,7 @@ conditions:
       - type: keyMatch
         key: { type: path }
         values: ["/health", "/ready"]
-        caseSensitive: true
-      - type: keyMatch
-        key: { type: path }
         regex: ["^/api/.*"]
-      - type: keyMatch
-        key: { type: path }
-        values: ["/health", "/ready"]
-        negate: true   # exclude spelling
       - type: keyExist
         key: { type: header, name: X-Canary }
         negate: true   # run when the header is absent

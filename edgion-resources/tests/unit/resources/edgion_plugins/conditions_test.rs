@@ -251,6 +251,64 @@ fn test_key_match_compile_multi_regex() {
 }
 
 #[test]
+fn regex_list_scopes_flags_and_comments_to_each_item() {
+    let mut core = MatchCore {
+        values: Some(vec!["/Exact".into()]),
+        case_sensitive: false,
+        ..core_regex(vec![
+            "(?i)^/public/".into(),
+            "^/Admin$".into(),
+            "(?x)^/docs$ # end of pattern".into(),
+            "^/About$".into(),
+        ])
+    };
+    core.compile(false).unwrap();
+    for path in ["/exact", "/PUBLIC/a", "/Admin", "/docs", "/About"] {
+        assert!(core.matches(path), "{path}");
+    }
+    for path in ["/admin", "/DOCS", "/about"] {
+        assert!(!core.matches(path), "{path}");
+    }
+}
+
+#[test]
+fn regex_list_allows_independent_capture_names() {
+    let mut core = core_regex(vec!["^(?P<id>foo)$".into(), "^(?P<id>bar)$".into()]);
+    core.compile(false).unwrap();
+    assert!(core.matches("foo"));
+    assert!(core.matches("bar"));
+    assert!(!core.matches("foobar"));
+}
+
+#[test]
+fn regex_list_rejects_fragments_without_retaining_a_previous_matcher() {
+    for patterns in [["(a", "b)"], [r"foo\", "bar"]] {
+        let mut core = core_regex(vec!["^previous$".into()]);
+        core.compile(false).unwrap();
+        assert!(core.matches("previous"));
+        core.regex = Some(vec!["^ok$".into(), patterns[0].into(), patterns[1].into()]);
+        let error = core.compile(false).unwrap_err().to_string();
+        assert!(error.contains("item 2"), "{error}");
+        assert!(!error.contains(patterns[0]), "{error}");
+        assert!(!core.matches("previous"));
+        assert!(!core.matches("ok"));
+    }
+}
+
+#[test]
+fn regex_list_distinguishes_syntax_from_program_size_errors() {
+    let mut core = core_regex(vec![r"\w{1000}".into()]);
+    assert!(matches!(core.compile(false), Err(regex::Error::CompiledTooBig(_))));
+
+    // The set parses every pattern before building the combined program.
+    core.regex = Some(vec![r"\w{1000}".into(), "(".into()]);
+    assert_eq!(
+        core.compile(false).unwrap_err().to_string(),
+        "Invalid condition regex item 2"
+    );
+}
+
+#[test]
 fn test_key_match_compile_hashset() {
     // Create more than 16 values to trigger HashSet compilation
     let values: Vec<String> = (0..20).map(|i| format!("value{}", i)).collect();
@@ -272,6 +330,22 @@ fn test_key_match_compile_hashset() {
     assert!(set.contains("value0"));
     assert!(set.contains("value19"));
     assert!(!set.contains("value20"));
+}
+
+#[test]
+fn recompiling_replaces_the_exact_value_cache_when_the_list_shrinks_or_disappears() {
+    for values in [Some(vec!["new".to_string()]), None] {
+        let mut core = core_values((0..=VALUES_HASHSET_THRESHOLD).map(|i| format!("old-{i}")).collect());
+        core.compile(false).unwrap();
+        assert!(core.matches("old-0"));
+
+        core.values = values;
+        core.regex = Some(vec!["^other$".into()]);
+        core.compile(false).unwrap();
+        assert!(!core.matches("old-0"));
+        assert_eq!(core.matches("new"), core.values.is_some());
+        assert!(core.matches("other"));
+    }
 }
 
 #[test]

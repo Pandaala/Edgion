@@ -255,8 +255,8 @@ pub fn collect_rate_limit_dependency_errors_with_aliases<'a>(
 
 /// Compile + validate the regex conditions on a single entry, pushing any
 /// errors with the same wording the gateway's `compile_plugin_conditions` uses.
-/// `compile()` mutates in place, so we operate on a clone (only the errors are
-/// wanted here).
+/// Compilation clears invalid regexes. Compile a private copy so validation
+/// still sees the configured payload, including in the body and dye gates.
 fn collect_condition_errors(
     conds: &PluginConditions,
     label: &str,
@@ -264,8 +264,7 @@ fn collect_condition_errors(
     redis_run: bool,
     errors: &mut Vec<String>,
 ) {
-    let mut conds = conds.clone();
-    if let Err(errs) = conds.compile() {
+    if let Err(errs) = conds.clone().compile() {
         for e in errs {
             errors.push(format!("{}[{}] conditions regex: {}", label, index, e));
         }
@@ -282,14 +281,11 @@ fn collect_condition_errors(
     }
 }
 
-/// Same as [`collect_condition_errors`] but for a plugin's secondary body gate
-/// conditions (`entry.body.conditions`) — mirrors the gateway's
-/// `compile_body_entries` wording (`"... body conditions ..."`).
+/// Validate dye conditions against the source and compile a private copy.
 fn collect_dye_condition_errors(dye: &super::dye::DyeSuite, label: &str, index: usize, errors: &mut Vec<String>) {
     for rule in dye.request.iter().chain(dye.response.iter()) {
         if let Some(conds) = rule.conditions.as_ref() {
-            let mut conds = conds.clone();
-            if let Err(errs) = conds.compile() {
+            if let Err(errs) = conds.clone().compile() {
                 for e in errs {
                     errors.push(format!("{}[{}] dye conditions regex: {}", label, index, e));
                 }
@@ -304,8 +300,7 @@ fn collect_dye_condition_errors(dye: &super::dye::DyeSuite, label: &str, index: 
 }
 
 fn collect_body_condition_errors(conds: &PluginConditions, label: &str, index: usize, errors: &mut Vec<String>) {
-    let mut conds = conds.clone();
-    if let Err(errs) = conds.compile() {
+    if let Err(errs) = conds.clone().compile() {
         for e in errs {
             errors.push(format!("{}[{}] body conditions regex: {}", label, index, e));
         }

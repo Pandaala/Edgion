@@ -22,6 +22,8 @@ enum Phase {
     Invalid(&'static str),
     InvalidConfig,
     MergedRegex,
+    ConditionRegex,
+    InvalidConditionRegex,
     Disabled,
 }
 
@@ -43,13 +45,29 @@ fn plugin(phase: Phase) -> Value {
         Phase::Disabled => config["allowMethods"] = json!("Bad Name"),
         _ => {}
     }
-    json!({
+    let mut resource = json!({
         "apiVersion": "edgion.io/v1", "kind": "EdgionPlugins",
         "metadata": {"name": NAME, "namespace": NS},
         "spec": {"requestPlugins": [{
             "type": "Cors", "enable": !matches!(phase, Phase::Disabled), "config": config
         }]}
-    })
+    });
+    let mut condition = json!({"type": "keyMatch", "key": {"type": "method"}});
+    match phase {
+        // Only GET skips CORS. The second pattern must remain case-sensitive for OPTIONS.
+        Phase::ConditionRegex => condition["regex"] = json!(["(?i)^get$", "^options$"]),
+        Phase::InvalidConditionRegex => {
+            // Keep the payload valid even after compilation clears the bad regex.
+            // A matching exact value must never hide the regex failure.
+            condition["values"] = json!(["GET"]);
+            condition["regex"] = json!(["(GET", "OPTIONS)"]);
+        }
+        _ => return resource,
+    }
+    resource["spec"]["requestPlugins"][0]["conditions"] = json!({
+        "skip": {"allOf": [condition]}
+    });
+    resource
 }
 
 async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
@@ -74,6 +92,13 @@ async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
             entry["enable"].as_bool().unwrap_or(true) == expected_entry["enable"].as_bool().unwrap_or(true),
             "Controller has a different enable state"
         );
+        for field in ["regex", "values"] {
+            let path = format!("/conditions/skip/allOf/0/{field}");
+            ensure!(
+                entry.pointer(&path) == expected_entry.pointer(&path),
+                "Controller has a different skip {field} list"
+            );
+        }
         if matches!(phase, Phase::InvalidConfig) {
             ensure!(
                 entry["type"] == "InvalidConfig" && entry["config"] == json!({"pluginType":"Cors"}),
@@ -91,7 +116,10 @@ async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
             .iter()
             .find(|c| c["type"] == "Accepted")
             .context("missing Accepted condition")?;
-        let invalid = matches!(phase, Phase::Invalid(_) | Phase::InvalidConfig | Phase::MergedRegex);
+        let invalid = matches!(
+            phase,
+            Phase::Invalid(_) | Phase::InvalidConfig | Phase::MergedRegex | Phase::InvalidConditionRegex
+        );
         if let Some(generation) = resource["metadata"]["generation"].as_i64() {
             ensure!(accepted["observedGeneration"] == generation, "stale Accepted condition");
         }
@@ -123,15 +151,19 @@ async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
                     .is_some_and(|message| message.contains("allow_origins_by_regex item 2")),
                 "missing merged-regex diagnostic"
             );
+        } else if matches!(phase, Phase::InvalidConditionRegex) {
+            ensure!(
+                accepted["reason"] == "Invalid"
+                    && accepted["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("conditions regex:") && m.contains("item 1")),
+                "missing condition regex diagnostic"
+            );
         }
     }
 
     for method in [Method::GET, Method::OPTIONS] {
-        if !matches!(
-            phase,
-            Phase::Valid | Phase::Invalid(_) | Phase::InvalidConfig | Phase::MergedRegex
-        ) && method == Method::OPTIONS
-        {
+        if matches!(phase, Phase::Absent | Phase::Disabled) && method == Method::OPTIONS {
             continue;
         }
         let preflight = method == Method::OPTIONS;
@@ -147,8 +179,8 @@ async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
         let response = request.send().await?;
         let expected = match phase {
             Phase::Absent => 404,
-            Phase::Invalid(_) | Phase::InvalidConfig | Phase::MergedRegex => 500,
-            Phase::Valid if preflight => 204,
+            Phase::Invalid(_) | Phase::InvalidConfig | Phase::MergedRegex | Phase::InvalidConditionRegex => 500,
+            Phase::Valid | Phase::ConditionRegex if preflight => 204,
             _ => 200,
         };
         ensure!(
@@ -157,7 +189,7 @@ async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
             response.status()
         );
         let headers = response.headers();
-        if matches!(phase, Phase::Valid) {
+        if matches!(phase, Phase::Valid) || (matches!(phase, Phase::ConditionRegex) && preflight) {
             for (name, expected) in [
                 ("access-control-allow-origin", ORIGIN),
                 ("access-control-allow-credentials", "true"),
@@ -248,6 +280,14 @@ static PHASES: &[PhaseSuite] = &[
         factory: || Box::new(Suite(Phase::MergedRegex)),
     },
     PhaseSuite {
+        name: "condition_regex",
+        factory: || Box::new(Suite(Phase::ConditionRegex)),
+    },
+    PhaseSuite {
+        name: "invalid_condition_regex",
+        factory: || Box::new(Suite(Phase::InvalidConditionRegex)),
+    },
+    PhaseSuite {
         name: "disabled",
         factory: || Box::new(Suite(Phase::Disabled)),
     },
@@ -282,6 +322,10 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
                 ("expose", Phase::Invalid("exposeHeaders")),
                 ("merged_regex", Phase::MergedRegex),
                 ("disabled", Phase::Disabled),
+                ("valid", Phase::Valid),
+                ("condition_regex", Phase::ConditionRegex),
+                ("invalid_condition_regex", Phase::InvalidConditionRegex),
+                ("condition_regex", Phase::ConditionRegex),
                 ("valid", Phase::Valid),
             ] {
                 if matches!(phase, Phase::InvalidConfig) {

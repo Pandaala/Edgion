@@ -25,6 +25,7 @@ before applying a decision to current code.
 ## Regression guards
 
 - [Condition descriptor type matches the schema discriminator — FIXED (cl-07)](regression-guards/condition-descriptor-type-matches-schema.md)
+- [Independent regex list items in shared conditions](regression-guards/condition-regex-list-isolation.md)
 - [TimeRangeCondition RFC3339 preparse validation — FIXED](regression-guards/conditions-timerange-preparse-validation.md)
 - [Disabled Plugin Entry Conditions Are Not Compiled/Validated — FIXED](regression-guards/disabled-entry-conditions-not-compiled.md)
 - [RequestRestriction predicates log descriptors — FIXED (cl-08)](regression-guards/request-restriction-sync-predicates-log-descriptors.md)
