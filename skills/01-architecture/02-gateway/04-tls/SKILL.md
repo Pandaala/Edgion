@@ -5,6 +5,18 @@ description: TLS subsystem overview — TLS Store, SNI matching, certificate man
 
 # TLS subsystem overview
 
+## Downstream certificate diagnostics
+
+The [certificate endpoints](../../01-controller/02-admin-api.md#downstream-certificate-diagnostics)
+pin EdgionTls and native Gateway matcher snapshots separately. Each row describes
+one candidate. `Loaded` describes compilation and attachment only. SNI, client
+capabilities and selection precedence still apply. A retained EdgionTls identity
+uses the compiled predecessor's Secret UID, resourceVersion and leaf. Keep the latest
+rejection category separate from that identity. Reason-only updates preserve the
+matcher indexes. A direct rejection also sets `lastUpdateRejected`. Native
+Gateway entries preserve version metadata in compiled reference order. Keep
+diagnostic work off the handshake path and never serialize resolved Secrets.
+
 ## Unified downstream TLS policy
 
 `ResolvedGatewayConfig.downstream_tls` owns `DownstreamTlsPolicy`: the EGC

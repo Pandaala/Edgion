@@ -67,9 +67,9 @@ Validation is lazy: the first request returns `401` (unknown token) or `403`
 
 | Target | Configuration view | Default port | Commands |
 |--------|--------------------|--------------|----------|
-| `center` (default) | Source configuration stored by the Controller | 12101 | `get`, `apply`, `delete`, `diff`, `diagnostics`, `server-info`, `fleet-sync-status` |
-| `server` | Processed configuration published by the Controller | 12101 | `get`, `route-status` (read-only) |
-| `client` | Configuration cached on the selected Gateway instance | 12001 | `get` (read-only) |
+| `center` (default) | Source configuration stored by the Controller | 12101 | `cert`, `get`, `apply`, `delete`, `diff`, `diagnostics`, `server-info`, `fleet-sync-status` |
+| `server` | Processed configuration published by the Controller | 12101 | `cert`, `get`, `route-status` (read-only) |
+| `client` | Configuration cached on the selected Gateway instance | 12001 | `cert`, `get` (read-only) |
 
 ### Usage Examples
 
@@ -201,6 +201,40 @@ edgion-cli get service backend-svc -n default -o json
 | referencegrant | ReferenceGrant |
 | backendtlspolicy | BackendTLSPolicy |
 | edgiongatewayconfig | Edgion Gateway configuration |
+
+### cert - Check downstream certificate rotation
+
+```bash
+edgion-cli cert list -n shop --limit 10
+edgion-cli cert get site -n shop -o json
+edgion-cli -t client --server "${GATEWAY_ADMIN_URL:?}" cert get site -n shop -o yaml
+```
+
+For `-t client cert`, use `--token` or set `EDGION_GATEWAY_ADMIN_TOKEN`. This command ignores `EDGION_TOKEN` and the Controller login cache.
+
+For `cert`, both `center` (default) and `server` read the Controller's in-memory
+view. With scoped tokens, `list` requires Secret list permission and `get`
+requires Secret get permission. Use `client` with the selected Gateway's admin
+token to inspect its downstream TLS candidates. Compare the Secret UID,
+`resourceVersion` and leaf serial number between the two processes. A Gateway
+may retain an earlier certificate after a rejected update. Check `state`,
+`lastUpdateRejected` and `reasons`. A loaded candidate alone cannot establish
+which certificate a specific SNI handshake selected. Neither command returns
+PEM, private keys or raw Secret data.
+
+`list` searches all namespaces by default. `get NAME` defaults to namespace
+`default`. Both filter by Secret namespace. A Secret can appear multiple times
+for different owners, listeners or reference indices. An empty page means no
+matches on that page in the selected runtime. The default table shows a summary.
+Use `-o json` or `-o yaml` for full diagnostic fields, including validity dates,
+issuer and DNS names when available.
+
+Both commands return one page of up to `--limit` rows (1–50, default 20).
+Pass the suggested `--offset` (0–10000, default 0) to continue. JSON and YAML
+include `nextOffset` when another page is available. Each request reads current
+state, so concurrent updates can cause skipped or repeated rows.
+
+See the [certificate diagnostics API](infrastructure/secret-management.md#certificate-diagnostics-api) for curl examples, response fields and states.
 
 ### route-status - Inspect Route conditions by parent
 

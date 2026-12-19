@@ -21,6 +21,16 @@ responses through `api/secret_view.rs`. Only diagnostic fields and masked key ma
 survive. Metadata lists also omit annotations and labels. This includes copies of
 manifests in last-applied annotations. Original source and sync data stay intact.
 
+The separate certificate routes classify named reads as get Secret and collections
+as list Secret. Preserve these explicit rules before the diagnostics fallback.
+The ready Controller projects observed TLS Secrets through certificate_page.
+Test bare default namespace aliases, conflicting identities, paging bounds,
+and the absence of PEM and unrelated Secret fields. The Gateway projects
+compiled candidates independently. A retained identity must report its own version
+and the latest fixed rejection category. Check the serving generation on both
+sides of Controller reads. Validate the page role even on empty CLI results.
+Gateway cert queries accept only an explicit token or EDGION_GATEWAY_ADMIN_TOKEN.
+
 ## Alternatives and limits
 
 Blocking reads would remove useful version diagnostics. Validate, create and update reject

@@ -56,9 +56,9 @@ edgion-cli --server https://edgion-controller.example.com:12101 --ca-cert ./corp
 
 | 目标 | 配置视图 | 默认端口 | 命令 |
 |------|----------|----------|------|
-| `center`（默认） | Controller 持久化的源配置 | 12101 | `get`、`apply`、`delete`、`diff`、`diagnostics`、`server-info`、`fleet-sync-status` |
-| `server` | Controller 处理并发布的配置 | 12101 | `get`、`route-status`（只读） |
-| `client` | 所选 Gateway 实例上缓存的配置 | 12001 | `get`（只读） |
+| `center`（默认） | Controller 持久化的源配置 | 12101 | `cert`、`get`、`apply`、`delete`、`diff`、`diagnostics`、`server-info`、`fleet-sync-status` |
+| `server` | Controller 处理并发布的配置 | 12101 | `cert`、`get`、`route-status`（只读） |
+| `client` | 所选 Gateway 实例上缓存的配置 | 12001 | `cert`、`get`（只读） |
 
 ### 使用示例
 
@@ -178,6 +178,35 @@ edgion-cli get service backend-svc -n default -o json
 | referencegrant | ReferenceGrant |
 | backendtlspolicy | BackendTLSPolicy |
 | edgiongatewayconfig | Edgion Gateway 配置 |
+
+### cert - 排查下游证书轮换
+
+```bash
+edgion-cli cert list -n shop --limit 10
+edgion-cli cert get site -n shop -o json
+edgion-cli -t client --server "${GATEWAY_ADMIN_URL:?}" cert get site -n shop -o yaml
+```
+
+`-t client cert` 优先使用 `--token`，其次读取 `EDGION_GATEWAY_ADMIN_TOKEN`。此命令不会读取 `EDGION_TOKEN` 或 Controller 登录缓存。
+
+对 `cert` 命令，`center`（默认）和 `server` 都查询 Controller 的内存状态。
+使用受限令牌时，`list` 需要 Secret 的 list 权限，`get` 需要 Secret 的 get 权限。
+用 `client` 和目标 Gateway 的管理令牌查看该实例的下游 TLS 候选证书。
+对比两端的 Secret UID、`resourceVersion` 和叶证书序列号，可判断更新是否到达该实例。
+如果更新被拒绝，Gateway 可能继续使用旧证书，请检查 `state`、`lastUpdateRejected`
+和 `reasons`。仅凭候选证书已加载，无法确认某次 SNI 握手实际选中了它。
+两条命令均不返回 PEM、私钥或 Secret 原始数据。
+
+`list` 默认查询所有命名空间，`get NAME` 默认查询 `default`。两者均按 Secret
+所在的命名空间过滤。同一个 Secret 可能被多个资源、监听器或引用位置使用，因此能返回多行。
+空页表示所选进程当前这一页没有匹配记录。默认表格显示摘要，使用 `-o json` 或 `-o yaml`
+查看完整诊断字段，包括可用的有效期、签发者和 DNS 名称。
+
+每次请求返回一页，`--limit` 指定每页行数（1–50，默认 20）。按提示传入
+`--offset`（0–10000，默认 0）继续查询。还有下一页时，JSON 和 YAML 会包含
+`nextOffset`。每次请求都会读取当前状态，并发更新可能导致跨页漏行或重复。
+
+查看[证书诊断 API](infrastructure/secret-management.md#证书诊断-api) 的 curl 示例、返回字段和状态说明。
 
 ### route-status - 按父对象查看路由条件
 

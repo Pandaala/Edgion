@@ -56,6 +56,11 @@ pub fn classify(method: &Method, matched_path: Option<&str>, kind_param: Option<
 
     // Literal (no-{kind}-param) routes first.
     match (m.as_str(), template) {
+        // Public certificate details still require access to the underlying Secret.
+        ("GET", "/api/v1/diagnostics/certificates") => return Some((Verb::List, ResourceKind::Secret.as_str().into())),
+        ("GET", "/api/v1/diagnostics/certificates/{namespace}/{name}") => {
+            return Some((Verb::Get, ResourceKind::Secret.as_str().into()))
+        }
         ("GET", "/api/v1/cluster-region-settings/keys") => return Some((Verb::List, "EdgionConfigData".into())),
         ("GET", "/api/v1/cluster-region-settings/{namespace}/{name}") => {
             return Some((Verb::Get, "EdgionConfigData".into()))

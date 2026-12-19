@@ -1,4 +1,5 @@
 pub mod apply;
+pub mod cert;
 pub mod delete;
 pub mod diff;
 pub mod fleet_sync_status;

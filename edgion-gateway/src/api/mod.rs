@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod admin_auth;
+mod certificates;
 
 async fn sync_status(
     State(client): State<Arc<ConfigClient>>,
@@ -299,6 +300,11 @@ fn create_admin_router_with_testing_mode(
     );
     let inspection = Router::new()
         .route("/api/v1/sync-status", get(sync_status))
+        .route("/api/v1/diagnostics/certificates", get(certificates::list))
+        .route(
+            "/api/v1/diagnostics/certificates/{namespace}/{name}",
+            get(certificates::list),
+        )
         .with_state(config_client)
         .layer(auth.clone())
         .layer(axum::middleware::from_fn(

@@ -67,6 +67,7 @@ pub struct Cli {
     /// cached token in `~/.edgion/token`.  When resolved, `ensure_auth`
     /// (the `/auth/status` pre-flight check) is skipped entirely; the first
     /// real request performs lazy validation (401 = unknown token, 403 = denied).
+    /// Gateway cert queries use --token or EDGION_GATEWAY_ADMIN_TOKEN only.
     /// NOTE: `-t` is taken by `--target`; this flag is long-only.
     #[arg(long, value_name = "TOKEN")]
     pub token: Option<String>,
@@ -89,6 +90,10 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Inspect downstream certificates in the Controller runtime or a Gateway instance
+    #[command(subcommand)]
+    Cert(commands::cert::CertificateCommand),
+
     /// Apply a configuration from a file or directory
     Apply {
         /// File or directory path; repeat the flag to reuse one client for an ordered batch
@@ -325,6 +330,11 @@ impl Cli {
         if route_status && self.target != TargetType::Server {
             anyhow::bail!("route-status requires --target server");
         }
+        if let Commands::Cert(command) = &self.command {
+            let query = command.query()?;
+            let client = self.authenticated_client(true, &[]).await?;
+            return command.execute(&client, query).await;
+        }
         let client = self.authenticated_client(diff || route_status, &[]).await?;
         self.dispatch(client).await
     }
@@ -346,21 +356,25 @@ impl Cli {
         // When a token is resolved we inject it as a static Bearer and skip
         // ensure_auth entirely. Lazy validation: the first real request returns
         // 401 (unknown token) or 403 (denied).
-        let cli_token = auto_auth::resolve_token(self.token.as_deref());
+        let cli_token = if self.target == TargetType::Client && matches!(self.command, Commands::Cert(_)) {
+            Some(auto_auth::gateway_token(self.token.as_deref())?)
+        } else {
+            auto_auth::resolve_token(self.token.as_deref())
+        };
         let trust = ServerTrust::from_ca_cert(self.ca_cert.as_deref())
-            .map_err(|e| setup_error(e, "could not configure Controller trust"))?;
+            .map_err(|e| setup_error(e, "could not configure admin API trust"))?;
         let mut server = self.server.clone();
         if restrict_diagnostics {
-            anyhow::ensure!(self.socket.is_none(), "command requires an HTTP(S) Controller endpoint");
+            anyhow::ensure!(self.socket.is_none(), "command requires an HTTP(S) admin endpoint");
             if let Some(base) = &mut server {
-                let url = url::Url::parse(base).map_err(|_| anyhow::anyhow!("invalid Controller endpoint"))?;
+                let url = url::Url::parse(base).map_err(|_| anyhow::anyhow!("invalid admin endpoint"))?;
                 anyhow::ensure!(
                     matches!(url.scheme(), "http" | "https")
                         && url.username().is_empty()
                         && url.password().is_none()
                         && url.query().is_none()
                         && url.fragment().is_none(),
-                    "invalid Controller endpoint"
+                    "invalid admin endpoint"
                 );
                 *base = url.as_str().trim_end_matches('/').to_owned();
             }
@@ -368,7 +382,7 @@ impl Cli {
 
         let needs_auth_probe = cli_token.is_none();
         let mut client = EdgionClient::for_endpoints(self.target, server, &trust, cli_token, gateway_origins)
-            .map_err(|e| setup_error(e, "could not configure Controller connection"))?;
+            .map_err(|e| setup_error(e, "could not configure admin API connection"))?;
         if needs_auth_probe {
             client.ensure_auth().await.map_err(|error| {
                 if restrict_diagnostics && !error.is::<client::AuthProbeError>() {
@@ -439,6 +453,7 @@ impl Cli {
                 .await
             }
             Commands::GenCerts(_)
+            | Commands::Cert(_)
             | Commands::FleetSyncStatus(_)
             | Commands::Login { .. }
             | Commands::GenToken

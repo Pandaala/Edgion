@@ -14,6 +14,9 @@ use std::sync::{Arc, LazyLock};
 /// Type alias for the secret map: "namespace/name" -> Secret
 type SecretMap = HashMap<String, Secret>;
 
+#[path = "certificate_page.rs"]
+mod certificate_page;
+
 /// Global Secret Store
 pub struct SecretStore {
     secrets: RwLock<SecretMap>,

@@ -23,9 +23,9 @@ pub(super) struct TlsEntry {
     compiled: Arc<CompiledEdgionTls>,
     validation: CertValidationResult,
     matchable: bool,
-    /// true once a bad update was rejected for this key; used to log only on
-    /// the valid->rejected transition (cleared when a valid update lands).
-    rejected_active: bool,
+    /// Latest rejected update for a retained generation. Only the first rejection
+    /// in a run is logged. A successful update clears the reason.
+    retained_reason: Option<&'static str>,
 }
 
 /// Deterministic precedence for EdgionTls resources colliding on the same host.
@@ -132,13 +132,8 @@ struct CertRejectedLog<'a> {
 /// Emit a structured rejection record to tls.log (config-sync path; not the
 /// handshake hot path). Fire-and-forget onto the current runtime since the
 /// store update path is synchronous.
-fn record_rejected(key: &str, validation: &CertValidationResult) {
+fn record_rejected(key: &str, reason: &'static str) {
     let (ns, name) = key.split_once('/').unwrap_or(("", key));
-    let reason = validation
-        .errors
-        .first()
-        .map(|e| e.status_reason())
-        .unwrap_or("Invalid");
     tracing::error!(component = "tls_store", key = %key, reason = %reason,
         "Rejected invalid cert update; retaining last-known-good");
     let entry = CertRejectedLog {
@@ -185,7 +180,31 @@ pub(super) struct TlsSnapshotData {
     invalid_count: usize,
 }
 
+pub(crate) struct CertificateEntry<'a> {
+    pub owner: &'a str,
+    pub compiled: &'a CompiledEdgionTls,
+    pub retained_reason: Option<&'static str>,
+    pub rejection: Option<&'static str>,
+}
+
 impl TlsCertMatcherSnapshot {
+    /// Inspect the same accepted generations as the matcher, including unindexed resources.
+    pub(crate) fn certificate_entries(&self) -> impl Iterator<Item = CertificateEntry<'_>> {
+        self.data.entries.iter().map(|(owner, entry)| CertificateEntry {
+            owner,
+            compiled: &entry.compiled,
+            retained_reason: entry.retained_reason,
+            rejection: (!entry.matchable).then(|| {
+                entry
+                    .validation
+                    .errors
+                    .first()
+                    .map(|error| error.status_reason())
+                    .unwrap_or("InvalidAttachmentDimensions")
+            }),
+        })
+    }
+
     pub fn entry_count(&self) -> usize {
         self.data.entries.size()
     }
@@ -234,24 +253,24 @@ impl TlsStore {
         let tls = compile_allowed_sans_for_runtime(tls);
         let validation = validate_cert(&tls);
         if !validation.is_valid {
-            if let Some(existing) = previous.filter(|entry| dimensions_valid && entry.validation.is_valid) {
-                let retained = retain_authorized_certificate(&existing.compiled, &tls);
-                if existing.rejected_active && Arc::ptr_eq(&existing.compiled, &retained) {
-                    return existing.clone();
-                }
-                if !existing.rejected_active {
-                    record_rejected(key, &validation);
-                }
-                let mut kept = (**existing).clone();
-                kept.compiled = retained;
-                kept.rejected_active = true;
-                return Arc::new(kept);
-            }
             let reason = validation
                 .errors
                 .first()
                 .map(|error| error.status_reason())
                 .unwrap_or("Invalid");
+            if let Some(existing) = previous.filter(|entry| dimensions_valid && entry.validation.is_valid) {
+                let retained = retain_authorized_certificate(&existing.compiled, &tls);
+                if existing.retained_reason == Some(reason) && Arc::ptr_eq(&existing.compiled, &retained) {
+                    return existing.clone();
+                }
+                if existing.retained_reason.is_none() {
+                    record_rejected(key, reason);
+                }
+                let mut kept = (**existing).clone();
+                kept.compiled = retained;
+                kept.retained_reason = Some(reason);
+                return Arc::new(kept);
+            }
             tracing::warn!(component = "tls_store", key = %key, reason = %reason,
                 error_count = validation.errors.len(), "Certificate validation failed");
         }
@@ -278,7 +297,7 @@ impl TlsStore {
             compiled,
             validation,
             matchable,
-            rejected_active: false,
+            retained_reason: None,
         })
     }
 

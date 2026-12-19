@@ -1791,3 +1791,58 @@ fn der_list_digest_is_length_and_boundary_sensitive() {
     assert_ne!(digest(&[b"ab"]), digest(&[b"ab", b""]));
     assert_ne!(digest(&[b"a", b"b"]), digest(&[b"b", b"a"]));
 }
+
+#[test]
+fn certificate_diagnostic_versions_follow_the_published_native_chain_set() {
+    let matcher = GatewayTlsMatcher::new();
+    let mut tls = make_tls_config("expected", None);
+    let mut outcomes = Vec::new();
+    for (index, name) in ["expected", "second"].into_iter().enumerate() {
+        if index > 0 {
+            let mut reference = tls.certificate_refs.as_ref().unwrap()[0].clone();
+            reference.name = name.into();
+            tls.certificate_refs.as_mut().unwrap().push(reference);
+        }
+        let mut secret = valid_server_secret();
+        secret.metadata.name = Some(name.into());
+        secret.metadata.uid = Some(format!("uid-{index}"));
+        secret.metadata.resource_version = Some(format!("rv-{index}"));
+        outcomes.push(ResolvedServingCertificateReference {
+            index: index as _,
+            source: ServingCertificateSourceIdentity {
+                group: "".into(),
+                kind: "Secret".into(),
+                namespace: "default".into(),
+                name: name.into(),
+            },
+            secret: Some(secret),
+            error: None,
+        });
+    }
+    tls.resolved_certificate_refs = Some(outcomes);
+    let publish = |tls: GatewayTLSConfig| {
+        matcher.rebuild_from_gateways(&[create_test_gateway(
+            "gw",
+            "default",
+            vec![
+                create_test_listener("named", Some("server.example.com"), Some(tls.clone())),
+                create_test_listener("catch-all", None, Some(tls)),
+            ],
+        )]);
+        matcher.snapshot()
+    };
+    let accepted = publish(tls.clone());
+    tls.resolved_certificate_refs.as_mut().unwrap()[1].secret = None;
+    let rejected = publish(tls);
+    assert_eq!(accepted.certificate_entries().count(), 2);
+    for entry in accepted.certificate_entries() {
+        assert_eq!(entry.certificate_versions.len(), 2);
+        assert_eq!(entry.certificate_versions[0].uid.as_deref(), Some("uid-0"));
+        assert_eq!(entry.certificate_versions[1].resource_version.as_deref(), Some("rv-1"));
+    }
+    assert_eq!(rejected.certificate_entries().count(), 2);
+    for entry in rejected.certificate_entries() {
+        assert!(entry.compiled_serving_certificates.is_none());
+        assert!(entry.certificate_versions.is_empty());
+    }
+}

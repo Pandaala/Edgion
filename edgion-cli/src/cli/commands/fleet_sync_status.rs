@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio::time::{timeout_at, Instant};
 use url::Url;
-use zeroize::Zeroizing;
 
 #[derive(Args, Debug)]
 pub struct FleetArgs {
@@ -93,19 +92,11 @@ impl FleetArgs {
     }
 
     pub(crate) async fn inspect(&self, controller: &EdgionClient, peers: Vec<String>) -> Result<()> {
-        let token = std::env::var("EDGION_GATEWAY_ADMIN_TOKEN")
-            .ok()
-            .map(Zeroizing::new)
-            .context("set EDGION_GATEWAY_ADMIN_TOKEN to the Gateway admin credential")?;
-        let token = token.trim();
-        ensure!(
-            !token.is_empty(),
-            "set EDGION_GATEWAY_ADMIN_TOKEN to the Gateway admin credential"
-        );
+        let token = crate::cli::auto_auth::gateway_token(None)?;
         let deadline = Instant::now() + Duration::from_secs(30);
         let first = baseline(controller).await.context("could not sample Controller")?;
         // Leave one full request timeout for the closing Controller sample.
-        let samples = sample_gateways(controller, &peers, token, deadline - REQUEST_TIMEOUT).await;
+        let samples = sample_gateways(controller, &peers, &token, deadline - REQUEST_TIMEOUT).await;
         let mut counts = BTreeMap::new();
         for snapshot in samples.iter().flatten() {
             *counts.entry(snapshot.instance_id.clone()).or_insert(0usize) += 1;

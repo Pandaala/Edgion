@@ -270,7 +270,7 @@ pub fn parse_gateway_client_identity(
     Ok((chain, private_key))
 }
 
-fn check_parsed_pair(leaf_der: &[u8], private_key: &StrictPrivateKey) -> Result<(), KeyCertMatchError> {
+pub(crate) fn check_parsed_pair(leaf_der: &[u8], private_key: &StrictPrivateKey) -> Result<(), KeyCertMatchError> {
     let (_, cert) = X509Certificate::from_der(leaf_der)
         .map_err(|e| KeyCertMatchError::CertParse(format!("X.509 parse error: {}", e)))?;
     let cert_pubkey_spki_der = cert.public_key().raw;

@@ -168,3 +168,26 @@ fn wasm_plugin_status_resolves_only_unique_default_owners() {
     sources.remove("example");
     assert_eq!(status(&sources), Ok(Some("default".into())));
 }
+
+#[tokio::test]
+async fn certificate_diagnostic_routes_require_bearer_and_reject_bad_queries() {
+    let admin = create_admin_router_with_testing_mode(test_client(), Some(TEST_ADMIN_TOKEN.to_string()), false);
+    let base = "/api/v1/diagnostics/certificates";
+    for path in [base.to_owned(), format!("{base}/test/leaf")] {
+        let request = Request::builder().uri(&path).body(Body::empty()).unwrap();
+        let response = admin.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()[axum::http::header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            status_of(create_probe_router(test_client()), &path).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(status_of(admin.clone(), &path).await, StatusCode::OK);
+    }
+    for suffix in ["?name=leaf", "?offset=bad", "?limit=0", "/test/leaf?namespace=other"] {
+        assert_eq!(
+            status_of(admin.clone(), &format!("{base}{suffix}")).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}

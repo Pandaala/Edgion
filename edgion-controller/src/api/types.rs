@@ -20,6 +20,14 @@ impl AdminState {
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)
     }
 
+    /// A retired generation can clear and repopulate the same runtime during an inspection.
+    pub(super) fn ensure_current_server(&self, observed: &Arc<ConfigSyncServer>) -> Result<(), StatusCode> {
+        if !Arc::ptr_eq(observed, &self.config_sync_server()?) {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Ok(())
+    }
+
     /// Get the ConfCenter from ConfMgr
     pub fn conf_center(&self) -> Arc<dyn ConfCenter> {
         self.conf_mgr.conf_center()

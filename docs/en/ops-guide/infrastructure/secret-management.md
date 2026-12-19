@@ -95,6 +95,58 @@ See `skills/02-features/02-config/03-auth-bootstrap.md` for the full bootstrap m
 - Confirm a [ReferenceGrant](./reference-grant.md) authorizes the reference when the Secret is in another namespace.
 - Confirm the Secret key names match what the consumer expects (`tls.crt`/`tls.key` for TLS, `ca.crt` for a CA, plugin-specific keys for plugins).
 
+### Did the Gateway load the rotated certificate?
+
+Use [edgion-cli cert](../edgion-cli.md) to compare the Controller and one Gateway. The Controller requires the corresponding Secret read permission. A diagnostics grant alone is insufficient.
+
+Compare UID, resourceVersion and leaf serial number. `Observed` means the Controller
+has seen the Secret. `Retained` means an earlier certificate survived a rejected
+update. Inspect `reasons` on rejected rows. `Loaded` alone cannot confirm which
+certificate an SNI handshake selects. `timeStatus` checks leaf dates only.
+On HTTP 413, narrow the filter or reduce the page size. Retry later on 429 or
+while the Controller is initializing (503). Loopback requests use the same redaction.
+
+#### Certificate diagnostics API
+
+Use the Controller token on port 12101 and the selected Gateway's admin
+token on port 12001. These examples assume local HTTP listeners.
+
+```bash
+curl -fsS -H "Authorization: Bearer ${EDGION_TOKEN:?}" \
+  'http://127.0.0.1:12101/api/v1/diagnostics/certificates?namespace=default&limit=20&offset=0'
+
+curl -fsS -H "Authorization: Bearer ${EDGION_GATEWAY_ADMIN_TOKEN:?}" \
+  'http://127.0.0.1:12001/api/v1/diagnostics/certificates/default/my-tls-secret'
+```
+
+| GET path | Controller permission | Filter |
+|---|---|---|
+| `/api/v1/diagnostics/certificates` | `list Secret` | Optional `namespace`, defaults to all |
+| `/api/v1/diagnostics/certificates/{namespace}/{name}` | `get Secret` | Secret namespace and name |
+
+Every response page includes `data.role` (`Controller` or `Gateway`). The CLI rejects missing or mismatched roles even on empty pages.
+
+Both paths accept `limit` (1–50, default 20) and `offset` (0–10000, default 0).
+Read `data.items` and pass `data.nextOffset` as the next offset until omitted.
+Each page samples current state. Filter inventories over 10,001 rows by namespace or Secret.
+
+| Row fields | Meaning |
+|---|---|
+| `namespace`, `name`, `uid`, `resourceVersion` | Secret identity and version, when available. A metadata change alone can change the version. |
+| `source`, `owner`, `listener`, `referenceIndex` | Controller Secret or Gateway candidate from EdgionTls or Gateway. Native certificate references are numbered from zero. |
+| `state`, `lastUpdateRejected`, `reasons` | Controller reports `Observed`. Gateway reports `Loaded`, `Retained`, `Unattached` or `Rejected`. Check the rejection flag even for an unattached candidate. |
+| `certificate` | Leaf `serialNumber`, `subject`, `issuer`, `keyAlgorithm`, `dnsNames` (up to 32), `dnsNamesTruncated`, `notBefore`, `notAfter`, `remainingSeconds`, `timeStatus` and `chainLength`. Null if unavailable. |
+| `keyMatchesCertificate` | True for a matching key, false for a mismatch, null when unknown. |
+
+Gateway reports `lastUpdateRejected=true` for a rejected update, including a failed first load or a retained identity with no remaining attachment.
+For `Retained`, the UID, version and leaf describe the previous certificate. The latest rejection category appears in `reasons` until a successful update.
+The Controller may omit a native Gateway listener with an invalid reference. Check the listener's `ResolvedRefs` condition on empty results.
+Retry on HTTP 503 if the Controller changes generation during inspection.
+
+The Controller includes TLS Secrets and other Secrets containing `tls.crt`.
+In file mode, `AmbiguousSecretIdentity` means a bare name and an explicit
+`default` entry coexist. Resolve the duplicate before comparing versions.
+
 ### TLS handshake failure
 
 - Confirm the certificate chain and the private key match.

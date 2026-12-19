@@ -4,6 +4,7 @@ pub(crate) mod authz_classifier;
 mod access_handlers;
 pub(crate) mod authz_middleware;
 mod bounded_json;
+mod certificates;
 pub(crate) mod cli_token_middleware;
 mod cluster_handlers;
 mod cluster_region_setting_handlers;
@@ -273,10 +274,7 @@ async fn get_sync_status(
 ) -> Result<Json<ApiResponse<ControllerSnapshot>>, StatusCode> {
     let server = state.config_sync_server()?;
     let versions = server.ready_versions();
-    // A retired server may already be clearing its stores while this request holds its Arc.
-    if !Arc::ptr_eq(&server, &state.config_sync_server()?) {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
+    state.ensure_current_server(&server)?;
     Ok(Json(ApiResponse::ok_body(ControllerSnapshot {
         sample: query.sample,
         server_id: server.server_id(),
@@ -497,6 +495,11 @@ pub fn create_admin_router(conf_mgr: Arc<ConfMgr>, schema_validator: Arc<SchemaV
         .route("/api/v1/services/acme/{namespace}/{name}/trigger", post(trigger_acme))
         // Services: conf_sync rotation manual trigger
         .route("/api/v1/services/conf-sync-ca/rotate", post(trigger_conf_sync_rotate))
+        .route("/api/v1/diagnostics/certificates", get(certificates::inspect))
+        .route(
+            "/api/v1/diagnostics/certificates/{namespace}/{name}",
+            get(certificates::inspect),
+        )
         // Diagnostics: roadmap data conditions (e.g. ExtensionRef → Envoy alignment)
         .route(
             "/api/v1/diagnostics/nested_ext_ref_usage",

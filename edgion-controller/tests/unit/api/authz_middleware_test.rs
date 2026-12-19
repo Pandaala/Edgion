@@ -197,3 +197,155 @@ async fn source_count_authorization_runs_before_the_source_handler() {
         assert_eq!(hits.load(Ordering::Relaxed), usize::from(expected == StatusCode::OK));
     }
 }
+
+#[test]
+fn certificate_routes_enforce_secret_verbs_and_read_the_observed_runtime() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(check_certificate_routes());
+}
+
+async fn check_certificate_routes() {
+    use crate::conf_mgr::{ConfCenterConfig, ConfMgr, FileSystemConfig, SchemaValidator};
+    let tmp = tempfile::tempdir().unwrap();
+    let config = FileSystemConfig::new(tmp.path().to_path_buf()).with_controller_name("edgion.io/gateway-controller");
+    let mgr = Arc::new(ConfMgr::create(ConfCenterConfig::FileSystem(config)).await.unwrap());
+    let base = crate::api::create_admin_router(mgr.clone(), Arc::new(SchemaValidator::empty()));
+    let router = |verb: &str, kind: &str| {
+        let az = Arc::new(Authorizer::new(CenterPolicy::from_config(&FedRbacConfig {
+            allow: vec![FedAllowRule {
+                verbs: vec![verb.into()],
+                kinds: vec![kind.into()],
+            }],
+        })));
+        base.clone()
+            .route_layer(axum::middleware::from_fn_with_state(az.clone(), authz_layer))
+            .layer(axum::Extension(az.center_role()))
+    };
+    let list = "/api/v1/diagnostics/certificates";
+    let get = "/api/v1/diagnostics/certificates/default/site";
+    for (verb, kind, can_list, can_get) in [
+        ("diagnostics", "*", false, false),
+        ("get", "Secret", false, true),
+        ("list", "Secret", true, false),
+        ("get", "Gateway", false, false),
+    ] {
+        for (uri, allowed) in [(list, can_list), (get, can_get)] {
+            assert_eq!(
+                status_of(router(verb, kind), "GET", uri, None).await,
+                if allowed {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::FORBIDDEN
+                },
+                "{verb} {kind} {uri}"
+            );
+        }
+    }
+    for (verb, uri) in [
+        ("get", format!("{get}?namespace=other")),
+        ("list", format!("{list}?name=site")),
+        ("list", format!("{list}?limit=0")),
+        ("get", format!("{get}?raw=true")),
+    ] {
+        assert_eq!(
+            status_of(router(verb, "Secret"), "GET", &uri, None).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["site.example.com".into()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let doc = serde_json::json!({
+        "apiVersion":"v1","kind":"Secret","metadata":{"namespace":"default","name":"site"},
+        "type":"kubernetes.io/tls","stringData":{"tls.crt":cert.pem(),"tls.key":key.serialize_pem(),"password":"private-sentinel"}
+    });
+    std::fs::write(
+        tmp.path().join("Secret_default_site.yaml"),
+        yaml_serde::to_string(&doc).unwrap(),
+    )
+    .unwrap();
+    let shutdown = crate::conf_mgr::ShutdownHandle::new();
+    let lifecycle = {
+        let shutdown = shutdown.clone();
+        let mgr = mgr.clone();
+        tokio::spawn(async move { mgr.start_with_shutdown(shutdown).await })
+    };
+    let timeout = std::time::Duration::from_secs(10);
+    tokio::time::timeout(timeout, async {
+        while !mgr.is_ready() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    for (verb, uri) in [("list", list), ("get", get)] {
+        let response = router(verb, "Secret")
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(
+            !text.contains("private-sentinel") && !text.contains("PRIVATE KEY") && !text.contains("BEGIN CERTIFICATE")
+        );
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["data"]["role"], "Controller");
+        let row = &body["data"]["items"][0];
+        assert_eq!(row["state"], "Observed");
+        assert_eq!(row["certificate"]["dnsNames"][0], "site.example.com");
+        assert_eq!(row["keyMatchesCertificate"], true);
+    }
+    let state = crate::api::build_admin_state(mgr.clone(), Arc::new(SchemaValidator::empty()));
+    let observed = state.config_sync_server().unwrap();
+    assert!(state.ensure_current_server(&observed).is_ok());
+    let other = Arc::new(crate::conf_sync::conf_server::ConfigSyncServer::new());
+    assert_eq!(
+        state.ensure_current_server(&other),
+        Err(StatusCode::SERVICE_UNAVAILABLE)
+    );
+    // Occupy the sole blocking worker until the request's generation has retired.
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let blocker = tokio::task::spawn_blocking(move || {
+        started.send(()).unwrap();
+        wait.recv_timeout(timeout).unwrap();
+    });
+    running.await.unwrap();
+    let mut pending = std::pin::pin!(status_of(router("get", "Secret"), "GET", get, None));
+    assert!(futures::poll!(&mut pending).is_pending());
+    shutdown.shutdown();
+    tokio::time::timeout(timeout, async {
+        while state.config_sync_server().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+    blocker.await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(timeout, pending).await.unwrap(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    tokio::time::timeout(timeout, lifecycle)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state.ensure_current_server(&observed),
+        Err(StatusCode::SERVICE_UNAVAILABLE)
+    );
+    assert_eq!(
+        status_of(router("get", "Secret"), "GET", get, None).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}

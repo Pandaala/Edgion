@@ -6,7 +6,6 @@ impl TlsStore {
             .load()
             .entries
             .get(key)
-            .map(|e| e.rejected_active)
-            .unwrap_or(false)
+            .is_some_and(|e| e.retained_reason.is_some())
     }
 }

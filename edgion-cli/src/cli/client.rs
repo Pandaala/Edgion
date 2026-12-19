@@ -345,15 +345,48 @@ impl EdgionClient {
     }
 
     pub(super) async fn sync_status<T: serde::de::DeserializeOwned>(&self, sample: &str) -> Result<T> {
+        let request = self
+            .client
+            .get(self.build_url("/api/v1/sync-status"))
+            .query(&[("sample", sample)]);
+        // Both snapshots contain short identifiers and counters for a fixed kind inventory.
+        self.read_snapshot(request, 256 * 1024).await
+    }
+
+    pub(super) async fn certificates(
+        &self,
+        query: &edgion_common::certificate_diagnostics::CertificateQuery,
+    ) -> Result<edgion_common::certificate_diagnostics::CertificatePage> {
+        let mut url = url::Url::parse(&self.build_url("/api/v1/diagnostics/certificates"))
+            .map_err(|_| anyhow::anyhow!("invalid admin endpoint"))?;
+        if let Some(name) = &query.name {
+            let namespace = query
+                .namespace
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("missing namespace"))?;
+            url.path_segments_mut()
+                .map_err(|_| anyhow::anyhow!("invalid admin endpoint"))?
+                .extend([namespace, name]);
+        } else if let Some(namespace) = &query.namespace {
+            url.query_pairs_mut().append_pair("namespace", namespace);
+        }
+        let request = self
+            .client
+            .get(url)
+            .query(&[("limit", query.limit()), ("offset", query.offset())]);
+        self.read_snapshot(request, 10 * 1024 * 1024).await
+    }
+
+    async fn read_snapshot<T: serde::de::DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+        max_bytes: usize,
+    ) -> Result<T> {
         #[derive(serde::Deserialize)]
         struct Envelope<T> {
             success: bool,
             data: T,
         }
-        let request = self
-            .client
-            .get(self.build_url("/api/v1/sync-status"))
-            .query(&[("sample", sample)]);
         let mut response = self
             .authenticate_request(request)
             .send()
@@ -361,15 +394,13 @@ impl EdgionClient {
             .map_err(|_| anyhow::anyhow!("unreachable"))?;
         let status = response.status();
         anyhow::ensure!(status.is_success(), "HTTP {}", status.as_u16());
-        // Both snapshots contain short identifiers and counters for a fixed kind inventory.
-        const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
             .map_err(|_| anyhow::anyhow!("invalid response"))?
         {
-            anyhow::ensure!(chunk.len() <= MAX_SNAPSHOT_BYTES - body.len(), "snapshot too large");
+            anyhow::ensure!(chunk.len() <= max_bytes - body.len(), "snapshot too large");
             body.extend_from_slice(&chunk);
         }
         let envelope: Envelope<T> = serde_json::from_slice(&body).map_err(|_| anyhow::anyhow!("invalid response"))?;

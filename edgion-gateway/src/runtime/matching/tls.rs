@@ -44,6 +44,13 @@ use std::sync::{Arc, LazyLock};
 
 const MAX_COLLISION_PARTICIPANTS: usize = 64;
 
+/// Only the metadata of an identity-checked Secret survives beside its compiled certificate.
+#[derive(Clone)]
+pub(crate) struct CertificateVersion {
+    pub uid: Option<String>,
+    pub resource_version: Option<String>,
+}
+
 /// Gateway TLS entry containing certificate references and resolved secrets
 #[derive(Clone)]
 pub struct GatewayTlsEntry {
@@ -59,6 +66,7 @@ pub struct GatewayTlsEntry {
     pub certificate_refs: Vec<SecretObjectReference>,
     /// Exact identity-checked serving certificates compiled on matcher rebuild.
     pub compiled_serving_certificates: Option<Arc<[Arc<CompiledServingCertificate>]>>,
+    pub(crate) certificate_versions: Vec<CertificateVersion>,
     /// Immutable trust store compiled once when the matcher snapshot is built.
     pub compiled_frontend_ca_store: Option<Arc<X509Store>>,
     /// Immutable frontend client-auth decision compiled when the matcher
@@ -199,6 +207,7 @@ impl GatewayTlsEntry {
             gateway_creation_ts: None,
             certificate_refs: Vec::new(),
             compiled_serving_certificates: None,
+            certificate_versions: Vec::new(),
             compiled_frontend_ca_store: None,
             frontend_mtls,
             session_context: SessionContextId([0; 32]),
@@ -591,6 +600,18 @@ pub struct GatewayTlsMatcherSnapshot {
 }
 
 impl GatewayTlsMatcherSnapshot {
+    /// All published candidates, including collisions and catch-all listeners.
+    pub(crate) fn certificate_entries(&self) -> impl Iterator<Item = &GatewayTlsEntry> {
+        self.data.iter().flat_map(|data| {
+            data.listener_names
+                .values()
+                .flat_map(|index| index.groups())
+                .flat_map(|(_, slot)| slot.entries.iter())
+                .chain(data.fallback_listener_map.values().flatten())
+                .map(Arc::as_ref)
+        })
+    }
+
     pub(crate) fn resolve_sni<'a>(&'a self, key: &'a ListenerKey, sni: &str) -> Option<TlsSniSelection<'a>> {
         let data = self.data.as_deref()?;
         let mut selection = TlsSniSelection {
@@ -889,6 +910,27 @@ impl GatewayTlsMatcher {
                     tls_config.resolved_certificate_refs.as_deref(),
                     &gateway_namespace,
                 );
+                // Compilation verifies the complete list, including its order and source identities.
+                let certificate_versions = compiled_serving
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .zip(tls_config.resolved_certificate_refs.as_deref().unwrap_or_default())
+                    .map(|(_, outcome)| CertificateVersion {
+                        uid: outcome
+                            .secret
+                            .as_ref()
+                            .and_then(|s| s.metadata.uid.as_ref())
+                            .filter(|s| s.len() <= 512)
+                            .cloned(),
+                        resource_version: outcome
+                            .secret
+                            .as_ref()
+                            .and_then(|s| s.metadata.resource_version.as_ref())
+                            .filter(|s| s.len() <= 512)
+                            .cloned(),
+                    })
+                    .collect();
                 let compiled_frontend = compile_frontend_mtls(
                     tls_config.frontend_validation.as_ref(),
                     tls_config.resolved_frontend_ca_refs.as_deref(),
@@ -920,6 +962,7 @@ impl GatewayTlsMatcher {
                     gateway_creation_ts: gateway.metadata.creation_timestamp.clone(),
                     certificate_refs: cert_refs,
                     compiled_serving_certificates: compiled_serving,
+                    certificate_versions,
                     compiled_frontend_ca_store: compiled_frontend.store,
                     frontend_mtls: compiled_frontend.outcome,
                     session_context,

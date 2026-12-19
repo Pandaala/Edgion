@@ -1,6 +1,7 @@
 pub mod admin_http;
 pub mod allowed_san;
 pub mod cert_util;
+pub mod certificate_diagnostics;
 pub mod conf_sync;
 pub mod dns;
 pub mod egress;

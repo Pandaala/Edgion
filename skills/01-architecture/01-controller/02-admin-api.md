@@ -227,6 +227,23 @@ Successful `POST` creates respond with **`201 Created`** and a `Location` header
 
 Cluster-scoped resources (such as GatewayClass) have no namespace dimension. The handler validates internally via `is_kind_cluster_scoped()` whether the kind is actually cluster-scoped, and returns `400` if it does not match.
 
+### Downstream certificate diagnostics
+
+Both admin servers support GET on `/api/v1/diagnostics/certificates` (optional
+`namespace`) and `/api/v1/diagnostics/certificates/{namespace}/{name}` (Secret identity).
+The Controller classifies these as `list Secret` and `get Secret` before generic
+diagnostics. It reads only the ready runtime's SecretStore. A TLS type or
+`tls.crt` qualifies. The Gateway reads [published TLS candidates](../02-gateway/04-tls/SKILL.md)
+under its admin authentication. Neither route returns PEM, private keys or parser errors.
+
+The shared CertificatePage contains a required `role` (Controller or Gateway),
+`items` and an optional `nextOffset`. Both routes
+accept `limit` (1-50, default 20) and `offset` (0-10000). Each page samples current
+state. Invalid filters return 400. Narrow the filter on 413 (over 10001 matching rows
+or a size bound) or reduce the page size for the Controller's 8 MiB TLS material
+budget. Each server permits two concurrent blocking reads and returns 429 when busy.
+The Controller returns 503 during initialization or when the serving generation changes during the read. `timeStatus` checks leaf dates only.
+
 ### Secret diagnostic views
 
 HTTP source and cache Secret responses preserve identity, resourceVersion,
