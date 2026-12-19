@@ -31,6 +31,40 @@ use super::MirrorBodyBudget;
 
 pub struct RequestMirrorPlugin {
     config: HTTPRequestMirrorFilter,
+    dispatch: Arc<MirrorDispatch>,
+}
+
+/// Only the compiled generation is pinned at the filter position. The outcome
+/// lets one pass update native and nested logs independently of dispatch order.
+pub struct PendingMirror {
+    dispatch: Arc<MirrorDispatch>,
+    outcome: MirrorOutcome,
+}
+
+enum MirrorOutcome {
+    Info(&'static str),
+    Error(&'static str),
+}
+
+struct PreparedRequest {
+    permit: tokio::sync::OwnedSemaphorePermit,
+    process_permit: tokio::sync::OwnedSemaphorePermit,
+    target: String,
+    url: String,
+    method: reqwest::Method,
+    headers: HeaderMap,
+    committed_body: Option<PreparedSnapshot>,
+}
+
+/// AI peer selection replaces the live request with a provider-specific one.
+/// Keep these bounded snapshots local to the selection future. An admission
+/// failure drops them and their permits without starting any writer.
+pub(crate) struct AiMirrors {
+    pending: Vec<PendingMirror>,
+    requests: Vec<(usize, PreparedRequest)>,
+}
+
+struct MirrorDispatch {
     target: Result<CompiledMirrorTarget, &'static str>,
     tuning: MirrorTuning,
     semaphore: Arc<Semaphore>,
@@ -168,14 +202,16 @@ impl RequestMirrorPlugin {
         }
 
         Some(Self {
-            target,
-            semaphore: Arc::new(Semaphore::new(tuning.max_concurrent)),
-            budget: global_budget(),
-            max_buffered_bytes: limits.max_buffered_bytes,
             config: cfg,
-            tuning,
-            #[cfg(test)]
-            writer_events: None,
+            dispatch: Arc::new(MirrorDispatch {
+                target,
+                semaphore: Arc::new(Semaphore::new(tuning.max_concurrent)),
+                budget: global_budget(),
+                max_buffered_bytes: limits.max_buffered_bytes,
+                tuning,
+                #[cfg(test)]
+                writer_events: None,
+            }),
         })
     }
 
@@ -215,7 +251,9 @@ impl RequestMirrorPlugin {
         }
         None
     }
+}
 
+impl MirrorDispatch {
     fn mirror_config(&self) -> MirrorConfig {
         MirrorConfig {
             connect_timeout: Duration::from_millis(self.tuning.connect_timeout_ms.max(1)),
@@ -287,7 +325,7 @@ impl RequestFilter for RequestMirrorPlugin {
     }
 
     async fn run_request(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {
-        if let Err(reason) = &self.target {
+        if let Err(reason) = &self.dispatch.target {
             log.push_err(reason);
             return PluginRunningResult::GoodNext;
         }
@@ -296,28 +334,96 @@ impl RequestFilter for RequestMirrorPlugin {
             return PluginRunningResult::GoodNext;
         }
 
+        let pending = PendingMirror {
+            dispatch: Arc::clone(&self.dispatch),
+            outcome: MirrorOutcome::Info("mirror skipped"),
+        };
+        if let Some(index) = session.defer_request_mirror(pending) {
+            log.set_internal_token(format!("mirror:{index}"));
+        } else {
+            log.push_err("mirror unavailable");
+        }
+        PluginRunningResult::GoodNext
+    }
+}
+
+impl AiMirrors {
+    pub(crate) async fn capture(mut pending: Vec<PendingMirror>, session: &mut dyn PluginSession) -> Self {
+        let mut requests = Vec::with_capacity(pending.len());
+        for (index, mirror) in pending.iter_mut().enumerate() {
+            match mirror.dispatch.prepare(session).await {
+                Ok(request) if request.committed_body.is_some() => requests.push((index, request)),
+                // Never tee a provider upload if the client snapshot is missing.
+                Ok(_) => mirror.outcome = MirrorOutcome::Error("mirror body snapshot error"),
+                Err(outcome) => mirror.outcome = outcome,
+            }
+        }
+        Self { pending, requests }
+    }
+
+    pub(crate) fn dispatch(mut self, session: &mut dyn PluginSession) -> Vec<PendingMirror> {
+        for (index, request) in self.requests {
+            let mirror = &mut self.pending[index];
+            mirror.outcome = mirror.dispatch.send(session, request);
+        }
+        self.pending
+    }
+}
+
+impl PendingMirror {
+    pub(crate) async fn dispatch_all(pending: &mut [Self], session: &mut dyn PluginSession) {
+        for mirror in pending {
+            mirror.outcome = match mirror.dispatch.prepare(session).await {
+                Ok(request) => mirror.dispatch.send(session, request),
+                Err(outcome) => outcome,
+            };
+        }
+    }
+
+    pub(crate) fn finish_logs(pending: &[Self], stages: &mut [crate::plugins::runtime::StageLogs]) {
+        for stage in stages {
+            let nested = stage.edgion_plugins.iter_mut().flat_map(|entry| &mut entry.logs);
+            for log in stage.filters.iter_mut().chain(nested) {
+                if log.name != "RequestMirror" {
+                    continue;
+                }
+                let Some(mirror) = log
+                    .internal_token
+                    .as_deref()
+                    .and_then(|token| token.strip_prefix("mirror:"))
+                    .and_then(|slot| slot.parse::<usize>().ok())
+                    .and_then(|slot| pending.get(slot))
+                else {
+                    continue;
+                };
+                match mirror.outcome {
+                    MirrorOutcome::Info(message) => log.push(message),
+                    MirrorOutcome::Error(reason) => log.push_err(reason),
+                };
+                log.internal_token = None;
+            }
+        }
+    }
+}
+
+impl MirrorDispatch {
+    async fn prepare(&self, session: &mut dyn PluginSession) -> Result<PreparedRequest, MirrorOutcome> {
+        use MirrorOutcome::{Error, Info};
         let Ok(permit) = self.semaphore.clone().try_acquire_owned() else {
-            log.push("mirror skipped concurrency");
-            return PluginRunningResult::GoodNext;
+            return Err(Info("mirror skipped concurrency"));
         };
 
         let Some(process_permit) = self.budget.try_acquire_task() else {
-            log.push("mirror skipped process concurrency");
-            return PluginRunningResult::GoodNext;
+            return Err(Info("mirror skipped process concurrency"));
         };
 
         let ctx = session.ctx();
         if ctx.backend_mtls_blocks_mirror() {
-            log.push("mirror skipped backend mTLS");
-            return PluginRunningResult::GoodNext;
+            return Err(Info("mirror skipped backend mTLS"));
         }
-        let (target, base_url) = match self.resolve_target(ctx.allow_loopback_upstream, ctx.egc.degrade_threshold) {
-            Ok(v) => v,
-            Err(_e) => {
-                log.push_err("mirror resolve error");
-                return PluginRunningResult::GoodNext;
-            }
-        };
+        let (target, base_url) = self
+            .resolve_target(ctx.allow_loopback_upstream, ctx.egc.degrade_threshold)
+            .map_err(|_| Error("mirror resolve error"))?;
 
         let path = session.get_path();
         let query = session.request_query();
@@ -327,23 +433,18 @@ impl RequestFilter for RequestMirrorPlugin {
             format!("{base_url}{path}")
         };
 
-        let Ok(method) = reqwest::Method::from_bytes(session.get_method().as_bytes()) else {
-            log.push_err("mirror invalid method");
-            return PluginRunningResult::GoodNext;
-        };
+        let method =
+            reqwest::Method::from_bytes(session.get_method().as_bytes()).map_err(|_| Error("mirror invalid method"))?;
         let has_committed_body = session.ctx().request_body.has_cached_body();
 
         let committed_body = if has_committed_body {
-            let Ok(reader) = session.request_body_snapshot_reader(false).await else {
-                log.push_err("mirror body snapshot error");
-                return PluginRunningResult::GoodNext;
-            };
+            let reader = session
+                .request_body_snapshot_reader(false)
+                .await
+                .map_err(|_| Error("mirror body snapshot error"))?;
             match prepare_snapshot(reader, &self.budget) {
                 Ok(body) => Some(body),
-                Err(reason) => {
-                    log.push(reason);
-                    return PluginRunningResult::GoodNext;
-                }
+                Err(reason) => return Err(Info(reason)),
             }
         } else {
             None
@@ -357,6 +458,27 @@ impl RequestFilter for RequestMirrorPlugin {
             headers.remove(reqwest::header::CONTENT_LENGTH);
             headers.remove(reqwest::header::TRANSFER_ENCODING);
         }
+        Ok(PreparedRequest {
+            permit,
+            process_permit,
+            target,
+            url,
+            method,
+            headers,
+            committed_body,
+        })
+    }
+
+    fn send(&self, session: &mut dyn PluginSession, request: PreparedRequest) -> MirrorOutcome {
+        let PreparedRequest {
+            permit,
+            process_permit,
+            target,
+            url,
+            method,
+            headers,
+            committed_body,
+        } = request;
         let trace_id = if self.tuning.mirror_log {
             session
                 .ctx()
@@ -491,8 +613,8 @@ impl RequestFilter for RequestMirrorPlugin {
         // no body bytes can follow. `declares_body()` is intentionally not used:
         // it infers from Content-Length, which an H2 client can contradict by
         // sending DATA after `Content-Length: 0`. Arming the cancellation guard
-        // when headers already ended the stream would make a later request-stage
-        // rejection abort a mirror whose empty body is already complete. `false`
+        // when headers already ended the stream would let terminal cleanup
+        // abort a mirror whose empty body is already complete. `false`
         // or `None` remains conservative and keeps the armed streaming path.
         let body_ended_at_headers = session.request_headers_end_stream() == Some(true);
         if uses_committed_snapshot || body_ended_at_headers {
@@ -516,12 +638,10 @@ impl RequestFilter for RequestMirrorPlugin {
             }) {
                 // Dropping the rejected armed state cancels its detached writer
                 // as BodyAbandoned; no body tap is installed after policy freeze.
-                log.push_err("mirror body stage frozen");
-                return PluginRunningResult::GoodNext;
+                return MirrorOutcome::Error("mirror body stage frozen");
             }
         }
-        log.push("mirror sent");
-        PluginRunningResult::GoodNext
+        MirrorOutcome::Info("mirror sent")
     }
 }
 

@@ -6,4 +6,5 @@ mod plugin;
 
 pub use budget::{init_global_budget, MirrorBodyBudget};
 pub use config::{RequestMirrorGlobalConfig, ResolvedRequestMirrorGlobalConfig};
-pub use plugin::RequestMirrorPlugin;
+pub(crate) use plugin::AiMirrors;
+pub use plugin::{PendingMirror, RequestMirrorPlugin};

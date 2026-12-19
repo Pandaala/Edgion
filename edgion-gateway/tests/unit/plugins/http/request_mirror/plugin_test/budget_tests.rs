@@ -25,7 +25,7 @@ fn mirror_direct_construction_normalizes_before_tokio_allocation() {
             max_buffered_bytes: "999999999999999999999GiB".to_string(),
             ..Default::default()
         };
-        let plugin = owned_plugin(tuning);
+        let plugin = owned_plugin(tuning).dispatch;
         assert_eq!(plugin.semaphore.available_permits(), 1024);
         assert_eq!(plugin.max_buffered_bytes, 1024 * 1024);
         let (_tx, _rx) = mpsc::channel::<Bytes>(plugin.mirror_config().max_buffered_chunks);
@@ -36,7 +36,7 @@ fn mirror_direct_construction_normalizes_before_tokio_allocation() {
         max_buffered_bytes: MirrorTuning::MAX_BUFFERED_BYTES.to_string(),
         ..Default::default()
     };
-    let plugin = owned_plugin(tuning);
+    let plugin = owned_plugin(tuning).dispatch;
     assert_eq!(plugin.semaphore.available_permits(), MirrorTuning::MAX_CONCURRENT);
     let (_tx, _rx) = mpsc::channel::<Bytes>(plugin.mirror_config().max_buffered_chunks);
     let budget = plugin.budget.body_budget(plugin.max_buffered_bytes);
@@ -96,21 +96,22 @@ async fn mirror_old_generation_holds_global_capacity_without_blocking_main_reque
     let shared = MirrorBudget::new(1, 8).unwrap();
     let mut old = owned_plugin(MirrorTuning::default());
     let mut new = owned_plugin(MirrorTuning::default());
-    assert!(Arc::ptr_eq(&old.budget, &new.budget));
-    old.budget = Arc::clone(&shared);
-    new.budget = shared;
-    let in_flight = old.budget.try_acquire_task().unwrap();
+    assert!(Arc::ptr_eq(&old.dispatch.budget, &new.dispatch.budget));
+    Arc::get_mut(&mut old.dispatch).unwrap().budget = Arc::clone(&shared);
+    Arc::get_mut(&mut new.dispatch).unwrap().budget = shared;
+    let in_flight = old.dispatch.budget.try_acquire_task().unwrap();
     drop(old);
     // No session method or network call is allowed after failed global admission.
     let mut session = MockPluginSession::new();
     let mut log = PluginLog::new("RequestMirror");
     assert_eq!(
-        new.run_request(&mut session, &mut log).await,
+        arming_tests::run_admitted(&new, &mut session, &mut log).await,
         PluginRunningResult::GoodNext
     );
-    assert_eq!(new.semaphore.available_permits(), 1024);
+    assert_eq!(log.render_for_test(), "mirror skipped process concurrency");
+    assert_eq!(new.dispatch.semaphore.available_permits(), 1024);
     drop(in_flight);
-    assert!(new.budget.try_acquire_task().is_some());
+    assert!(new.dispatch.budget.try_acquire_task().is_some());
 }
 
 async fn captured(

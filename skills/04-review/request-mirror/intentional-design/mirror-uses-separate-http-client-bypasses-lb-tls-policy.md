@@ -16,14 +16,13 @@ shadow copy of a request via a standalone `reqwest::Client` rather than through 
 `LbBackend` / `get_peer` upstream machinery used by the primary request. As a result the
 mirror path diverges from the primary path in three ways:
 
-1. **LB policy bypass** — `RequestMirrorPlugin::resolve_target` now calls `select_service_endpoint`
+1. **LB policy bypass** — `MirrorDispatch::resolve_target` calls `select_service_endpoint`
    with no explicit LB policy (the historical `select_roundrobin_backend_key` was replaced).
    It uses the default selector; the route's configured EWMA / LeastConn / ConsistentHash policy
    does not apply to mirror traffic.
 2. **BackendTLSPolicy bypass** — the scheme is a port heuristic `port == 443 → https`
-   inside `RequestMirrorPlugin::resolve_target`, marked with a BackendTLSPolicy TODO; a mirror target
-   requiring mTLS never receives a client certificate, so the backend silently rejects the mirror
-   connection.
+   inside `RequestMirrorPlugin::new`. The mirror client does not present a client
+   certificate to a target requiring mTLS.
 3. **Dedicated connection pool** — mirror traffic uses a process-wide `reqwest::Client` singleton
    separate from the primary Pingora upstream pool. The singleton survives `EdgionPlugins`
    reloads and shares its pool across every RequestMirror instance. (This client-sharing
@@ -61,20 +60,19 @@ mTLS client certs are sourced for a fire-and-forget shadow request) that needs a
 
 **2. The blast radius is shadow traffic only**
 
-The mirror is fire-and-forget: `<RequestMirrorPlugin as RequestFilter>::run_request` spawns the
-send task and immediately returns `GoodNext`; failures surface only in `mirror_log` + a metric and
-never affect the primary response. So the BackendTLSPolicy bypass
+The filter queues a sampled target. After
+[peer admission](../regression-guards/request-mirror-committed-body-snapshot.md),
+`MirrorDispatch::send` starts the detached writer. Transport failures leave the
+primary response unchanged. The BackendTLSPolicy bypass
 degrades the *mirror*, not production traffic — it is a silent shadow-path failure, not a
 request-correctness or security hole on the live path. LB-policy divergence likewise only changes
 how shadow load is distributed; round-robin for shadow traffic is an acceptable simplification.
 This is consistent with a medium-severity gap, not a critical one.
 
-**3. The BackendTLSPolicy gap is an acknowledged Phase-2 item, not an oversight**
+**3. The original review accepted the port heuristic**
 
-The port-heuristic scheme carries an explicit `Use BackendTLSPolicy to
-determine TLS instead of port heuristic` TODO in `RequestMirrorPlugin::resolve_target`. The
-limitation is recorded at the call site; it is a deferred feature, not an undiagnosed defect, and
-re-filing it as a bug does not change the disposition.
+The historical call-site TODO is gone. The compiled scheme still depends on
+the Service port. This decision covers transport policy only.
 
 ## Fix Suggestions Not Accepted
 
@@ -112,8 +110,8 @@ Re-open this decision only if:
   [filter-iteration-control-sync-phase-tradeoff.md](../../plugin-runtime/compatibility-constraints/filter-iteration-control-sync-phase-tradeoff.md),
   [body-filter-read-only-by-design.md](../../http-body/intentional-design/body-filter-read-only-by-design.md).
 - Source: `edgion-gateway/src/plugins/http/request_mirror/plugin.rs`
-  (`RequestMirrorPlugin::resolve_target` for round-robin + port-heuristic scheme, and its
-  `<RequestMirrorPlugin as RequestFilter>::run_request` implementation for the fire-and-forget spawn);
+  (`RequestMirrorPlugin::new` for the scheme, `MirrorDispatch::resolve_target`
+  for endpoint selection and `MirrorDispatch::send` for the detached writer)
   `edgion-gateway/src/backends/selector.rs` (`select_service_endpoint` and eligibility/degradation).
 </content>
 </invoke>

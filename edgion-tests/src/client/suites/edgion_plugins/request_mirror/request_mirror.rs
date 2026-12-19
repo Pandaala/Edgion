@@ -8,15 +8,12 @@
 // - Verify hop-by-hop headers are stripped
 // - Verify host header is updated to the mirror backend
 // - Verify sampling (fraction) logic: 50% fraction over N requests ≈ 50%
-// - Verify access log contains "mirror-started" plugin log
+// - Verify access log contains "mirror sent" plugin log
 // - Verify GET requests (no body) are mirrored correctly
 // - Verify POST requests with body are mirrored correctly
 // - Verify channelFullTimeoutMs: main request completes normally even when mirror is slow
-// - Verify a bodyless request rejected by a LATER request plugin still delivers a
-//   complete mirror request (regression guard for the MirrorCancellation arming
-//   decision: `request_filter` returning "response already sent" skips
-//   `request_body_filter_action` entirely, so an armed guard would abort a mirror
-//   whose zero-byte body was already complete)
+// - Verify route and backend rejections suppress dispatch even with a complete body
+// - Verify mirrors carry authenticated identity and omit credentials hidden by backend auth
 //
 // Config files (edgion-tests/integration/conf/EdgionPlugins/RequestMirror/):
 //   01_EdgionPlugins_request-mirror-basic.yaml    → 100% mirror, host: mirror-basic.example.com
@@ -28,19 +25,22 @@
 //   HTTPRoute_default_mirror-sampled-route.yaml   → binds mirror-sampled.example.com
 //   HTTPRoute_default_mirror-timeout-route.yaml   → binds mirror-timeout.example.com
 //   HTTPRoute_default_mirror-reject-route.yaml    → binds mirror-reject.example.com
+//   HTTPRoute_default_mirror-auth-route.yaml      → buffer, mirror, then backend BasicAuth (05-07)
 
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
+use anyhow::{ensure, Context};
 use serde_json::Value;
 use std::time::Instant;
 use tokio::time::{sleep, Duration};
 
 pub struct RequestMirrorTestSuite;
 
-// Hostnames corresponding to the three plugin configs
+// Hostnames corresponding to the test routes
 const HOST_BASIC: &str = "mirror-basic.example.com";
 const HOST_SAMPLED: &str = "mirror-sampled.example.com";
 const HOST_TIMEOUT: &str = "mirror-timeout.example.com";
 const HOST_REJECT: &str = "mirror-reject.example.com";
+const HOST_AUTH: &str = "mirror-auth.example.com";
 
 fn mirror_backend_hosts(ctx: &TestContext) -> Vec<String> {
     let k8s_mode = std::env::var("EDGION_TEST_K8S_MODE")
@@ -70,6 +70,34 @@ fn gen_trace_id(label: &str) -> String {
     format!("mirror-test-{}-{}", label, uuid::Uuid::new_v4())
 }
 
+fn mirror_query_url(host: &str, trace_id: &str) -> String {
+    let id = crate::access_log_client::trace_id_for_marker(trace_id);
+    match host.parse::<std::net::Ipv6Addr>() {
+        Ok(ip) => format!("http://[{ip}]:30001/mirror/query/{id}"),
+        Err(_) => format!("http://{host}:30001/mirror/query/{id}"),
+    }
+}
+
+/// Native route filters and EdgionPlugins bundles use different log containers.
+fn plugin_logs(entry: &Value) -> impl Iterator<Item = &Value> {
+    entry["stage_logs"].as_array().into_iter().flatten().flat_map(|stage| {
+        let filters = stage["filters"].as_array().into_iter().flatten();
+        let nested = stage["edgion_plugins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|bundle| bundle["logs"].as_array().into_iter().flatten());
+        filters.chain(nested)
+    })
+}
+
+fn plugin_messages<'a>(entry: &'a Value, name: &'a str) -> impl Iterator<Item = &'a str> {
+    plugin_logs(entry)
+        .filter(move |plugin| plugin["name"] == name)
+        .flat_map(|plugin| plugin["log"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+}
+
 /// Poll /mirror/query/{trace_id} on the test_server HTTP backend (port 30001 direct)
 /// until the mirror capture (with x-mirror: "true") is found or retries are exhausted.
 /// Returns Ok(captures) or Err(reason).
@@ -84,12 +112,7 @@ async fn poll_mirror_received(
 
     for attempt in 0..=retries {
         for host in &hosts {
-            let direct_url = format!(
-                "http://{}:30001/mirror/query/{}",
-                host,
-                crate::access_log_client::trace_id_for_marker(trace_id)
-            );
-            match client.get(&direct_url).send().await {
+            match client.get(mirror_query_url(host, trace_id)).send().await {
                 Ok(resp) => {
                     if let Ok(body) = resp.json::<Value>().await {
                         let found = body["found"].as_bool().unwrap_or(false);
@@ -188,14 +211,10 @@ impl RequestMirrorTestSuite {
                                     ),
                                 );
                             };
-                            let has_mirror_hdr = cap["headers"]["x-mirror"]
-                                .as_str()
-                                .map(|v| v == "true")
-                                .unwrap_or(false);
-                            if !has_mirror_hdr {
+                            if cap["method"] != "GET" || cap["body"] != "" {
                                 return TestResult::failed(
                                     start.elapsed(),
-                                    format!("x-mirror header missing in mirror request; headers: {}", cap["headers"]),
+                                    "Expected a complete bodyless GET mirror".to_string(),
                                 );
                             }
                             TestResult::passed_with_message(
@@ -453,11 +472,11 @@ impl RequestMirrorTestSuite {
         )
     }
 
-    // ==================== TC-06: access log contains mirror-started plugin log ====================
+    // ==================== TC-06: access log contains mirror sent plugin log ====================
     fn test_access_log_mirror_started() -> TestCase {
         TestCase::new(
             "mirror_access_log_plugin_log",
-            "RequestMirror: access log contains 'mirror-started' plugin log entry",
+            "RequestMirror: access log contains 'mirror sent' plugin log entry",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
@@ -492,53 +511,13 @@ impl RequestMirrorTestSuite {
                         Err(e) => return TestResult::failed(start.elapsed(), format!("Access log not found: {}", e)),
                     };
 
-                    // Walk stage_logs[].edgion_plugins[].logs[].log[] looking for "mirror sent"
-                    let stage_logs = entry.data["stage_logs"].as_array();
-                    let found_mirror_log = stage_logs
-                        .map(|stages| {
-                            stages.iter().any(|stage| {
-                                stage["edgion_plugins"]
-                                    .as_array()
-                                    .map(|ep| {
-                                        ep.iter().any(|p| {
-                                            p["logs"]
-                                                .as_array()
-                                                .map(|logs| {
-                                                    logs.iter().any(|l| {
-                                                        l["log"]
-                                                            .as_array()
-                                                            .map(|items| {
-                                                                items.iter().any(|item| {
-                                                                    item.as_str()
-                                                                        .map(|s| s.contains("mirror sent"))
-                                                                        .unwrap_or(false)
-                                                                })
-                                                            })
-                                                            .unwrap_or(false)
-                                                    })
-                                                })
-                                                .unwrap_or(false)
-                                        })
-                                    })
-                                    .unwrap_or(false)
-                            })
-                        })
-                        .unwrap_or(false);
-
-                    if found_mirror_log {
+                    if plugin_messages(&entry.data, "RequestMirror").any(|line| line == "mirror sent") {
                         TestResult::passed_with_message(
                             start.elapsed(),
                             "'mirror sent' found in access log ✓".to_string(),
                         )
                     } else {
-                        let raw = serde_json::to_string_pretty(&entry.data).unwrap_or_default();
-                        TestResult::failed(
-                            start.elapsed(),
-                            format!(
-                                "'mirror sent' not found in access log. Raw: {}",
-                                &raw[..raw.len().min(1000)]
-                            ),
-                        )
+                        TestResult::failed(start.elapsed(), "Missing RequestMirror dispatch log".to_string())
                     }
                 })
             },
@@ -795,132 +774,153 @@ impl RequestMirrorTestSuite {
         )
     }
 
-    // ============ TC-11: bodyless request rejected by a later plugin is still mirrored ============
-    //
-    // Regression guard for the MirrorCancellation arming decision.
-    //
-    // The mirror-reject bundle runs RequestMirror first and then an
-    // unconditional-deny RequestRestriction. The deny writes a 403 and returns
-    // ErrTerminateRequest, so `ProxyHttp::request_filter` returns Ok(true) and
-    // Pingora goes straight to `logging()` — `request_body_filter_action` is
-    // never invoked, so no body event can ever reach the mirror.
-    //
-    // This GET ends its downstream stream on the request headers, so the zero
-    // bytes already handed to the mirror writer task ARE its complete body. If the plugin had installed
-    // armed streaming state for it, the defensive cleanup on the logging path
-    // would drop the fail-closed guard, abort the in-flight mirror request
-    // mid-write, and record `body_abandoned` — the mirror backend would then see
-    // no capture at all (or an aborted one).
-    fn test_bodyless_reject_still_mirrored() -> TestCase {
-        TestCase::new(
-            "mirror_bodyless_reject_still_mirrored",
-            "RequestMirror: bodyless request rejected by a later plugin still delivers a complete mirror",
-            |ctx: TestContext| {
-                Box::pin(async move {
-                    let start = Instant::now();
-                    reset_mirror_store(&ctx).await;
+    // TC-11 through TC-13 exercise the same dispatch gate for a nested plugin
+    // and a native HTTPRoute filter followed by selected-backend authentication.
+    fn test_dispatch_gate(case: DispatchCase) -> TestCase {
+        let (name, description) = match case {
+            DispatchCase::RestrictedGet => (
+                "mirror_bodyless_reject_not_mirrored",
+                "RequestMirror: a later RequestRestriction prevents a bodyless mirror",
+            ),
+            DispatchCase::UnauthorizedPost => (
+                "mirror_backend_reject_not_mirrored",
+                "RequestMirror: backend authentication failure prevents a buffered mirror",
+            ),
+            DispatchCase::AuthenticatedPost => (
+                "mirror_backend_authenticated",
+                "RequestMirror: a buffered mirror uses the authenticated identity without credentials",
+            ),
+        };
+        TestCase::new(name, description, move |ctx: TestContext| {
+            Box::pin(async move {
+                let start = Instant::now();
+                match case.check(&ctx).await {
+                    Ok(()) => TestResult::passed(start.elapsed()),
+                    Err(err) => TestResult::failed(start.elapsed(), err.to_string()),
+                }
+            })
+        })
+    }
+}
 
-                    let trace_id = gen_trace_id("reject-bodyless");
-                    let url = format!("{}/mirror/capture", ctx.http_url());
+#[derive(Clone, Copy)]
+enum DispatchCase {
+    RestrictedGet,
+    UnauthorizedPost,
+    AuthenticatedPost,
+}
 
-                    // This ordinary GET ends on its request headers, so no body
-                    // chunk can be teed to the mirror.
-                    let resp = match ctx
-                        .http_client
-                        .get(&url)
-                        .header("host", HOST_REJECT)
-                        .header(
-                            "traceparent",
-                            crate::access_log_client::traceparent_for_marker(&trace_id),
-                        )
-                        .send()
-                        .await
-                    {
-                        Ok(r) => r,
-                        Err(e) => return TestResult::failed(start.elapsed(), format!("main request failed: {}", e)),
-                    };
+impl DispatchCase {
+    async fn check(self, ctx: &TestContext) -> anyhow::Result<()> {
+        const BODY: &str = "buffered mirror test";
+        let trace_id = gen_trace_id("dispatch");
+        let url = format!("{}/mirror/capture", ctx.http_url());
+        let post = || {
+            ctx.http_client
+                .post(&url)
+                .header("host", HOST_AUTH)
+                .header("x-consumer-username", "untrusted")
+                .body(BODY)
+        };
+        let (request, expected_status) = match self {
+            Self::RestrictedGet => (ctx.http_client.get(&url).header("host", HOST_REJECT), 403),
+            Self::UnauthorizedPost => (post(), 401),
+            Self::AuthenticatedPost => (post().basic_auth("mirror-user", Some("test-password")), 200),
+        };
+        let response = request
+            .header(
+                "traceparent",
+                crate::access_log_client::traceparent_for_marker(&trace_id),
+            )
+            .header("access_log", "test_store")
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        ensure!(
+            status == expected_status,
+            "Expected HTTP {expected_status}, got {status}"
+        );
+        let body = response.text().await?;
+        if matches!(self, Self::RestrictedGet) {
+            ensure!(
+                body.contains("Denied after mirror"),
+                "Expected the configured restriction response"
+            );
+        }
 
-                    // Assertion 1: the main request MUST be short-circuited by the
-                    // second plugin. Without this, a route that silently never
-                    // rejects (wrong plugin order, dropped bundle, misbound
-                    // hostname) would make the mirror assertion below pass while
-                    // testing nothing at all.
-                    let status = resp.status().as_u16();
-                    let body = resp.text().await.unwrap_or_default();
-                    if status != 403 {
-                        return TestResult::failed(
-                            start.elapsed(),
-                            format!(
-                                "main request should be rejected with 403 by RequestRestriction, got {} (body: {})",
-                                status, body
-                            ),
-                        );
-                    }
-                    // Assertion 2: the 403 came from the configured deny rule, not
-                    // from some other gateway-side rejection that happens to share
-                    // the status code.
-                    if !body.contains("Denied after mirror") {
-                        return TestResult::failed(
-                            start.elapsed(),
-                            format!("403 body does not carry the configured deny message; got: {}", body),
-                        );
-                    }
-
-                    // Assertion 3: the mirror request still reached the mirror
-                    // backend. Pre-fix this is where the regression showed up —
-                    // the armed guard aborted the mirror send on the logging path.
-                    let captures = match poll_mirror_received(&ctx, &trace_id, 20, 100).await {
-                        Ok(c) => c,
-                        Err(e) => {
-                            return TestResult::failed(
-                                start.elapsed(),
-                                format!("mirror not received for a rejected bodyless request: {}", e),
-                            );
-                        }
-                    };
-                    let Some(cap) = find_mirror_capture(&captures) else {
-                        return TestResult::failed(
-                            start.elapsed(),
-                            format!(
-                                "No mirror capture found (x-mirror: true); {} total capture(s)",
-                                captures.len()
-                            ),
-                        );
-                    };
-
-                    // Assertion 4: the mirror is a faithful copy of the bodyless
-                    // GET. /mirror/query exposes method, path, headers and the
-                    // captured body, so "complete" here means "GET with an empty
-                    // body" whose downstream transport ended at the headers.
-                    let method = cap["method"].as_str().unwrap_or("");
-                    if method != "GET" {
-                        return TestResult::failed(
-                            start.elapsed(),
-                            format!("Expected GET in mirror capture, got '{}'", method),
-                        );
-                    }
-                    let mirrored_body = cap["body"].as_str().unwrap_or("");
-                    if !mirrored_body.is_empty() {
-                        return TestResult::failed(
-                            start.elapsed(),
-                            format!(
-                                "Mirror of a bodyless request should carry no body, got {} byte(s): '{}'",
-                                mirrored_body.len(),
-                                mirrored_body
-                            ),
-                        );
-                    }
-
-                    TestResult::passed_with_message(
-                        start.elapsed(),
-                        format!(
-                            "Main request rejected 403 by the later plugin, mirror still delivered ({} capture(s), GET, 0-byte body) ✓",
-                            captures.len()
-                        ),
-                    )
-                })
-            },
-        )
+        // The final access log records scheduling synchronously. A negative
+        // capture query alone could race an already scheduled mirror.
+        let entry = ctx
+            .access_log_client()
+            .get_access_log_with_retry(&trace_id, 15, 200)
+            .await?;
+        ensure!(
+            entry.status_code() == Some(u64::from(status)),
+            "Access log status mismatch"
+        );
+        if !matches!(self, Self::RestrictedGet) {
+            ensure!(
+                plugin_logs(&entry.data)
+                    .any(|log| log["name"] == "RequestBodyBuffer" && log.get("cond_skip").is_none()),
+                "RequestBodyBuffer did not run"
+            );
+        }
+        let denied_by = match self {
+            Self::RestrictedGet => "RequestRestriction",
+            Self::UnauthorizedPost => "BasicAuth",
+            Self::AuthenticatedPost => {
+                ensure!(
+                    plugin_messages(&entry.data, "RequestMirror").any(|line| line == "mirror sent"),
+                    "No dispatch recorded for the authenticated request"
+                );
+                let captures = poll_mirror_received(ctx, &trace_id, 20, 100)
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                let mirror = find_mirror_capture(&captures).context("Missing mirror capture")?;
+                ensure!(
+                    mirror["method"] == "POST" && mirror["body"] == BODY,
+                    "Buffered mirror body or method mismatch"
+                );
+                let headers = &mirror["headers"];
+                ensure!(
+                    headers["x-consumer-username"] == "mirror-user",
+                    "Mirror did not carry the authenticated identity"
+                );
+                ensure!(
+                    headers.get("authorization").is_none(),
+                    "Mirror retained a hidden credential"
+                );
+                return Ok(());
+            }
+        };
+        ensure!(
+            plugin_messages(&entry.data, denied_by).any(|line| line.starts_with("Deny ")),
+            "Expected denial by {denied_by}"
+        );
+        let mut mirrors = plugin_logs(&entry.data).filter(|log| log["name"] == "RequestMirror");
+        let mirror = mirrors
+            .next()
+            .context("Missing RequestMirror filter before rejection")?;
+        ensure!(
+            mirrors.next().is_none() && mirror.get("cond_skip").is_none() && mirror.get("log").is_none(),
+            "Expected one sampled mirror without dispatch, skip or error"
+        );
+        for host in mirror_backend_hosts(ctx) {
+            let result = ctx.http_client.get(mirror_query_url(&host, &trace_id)).send().await?;
+            ensure!(
+                result.status() == 200,
+                "Mirror query failed with HTTP {}",
+                result.status()
+            );
+            let query: Value = result.json().await?;
+            ensure!(
+                query["found"] == false
+                    && query["count"] == 0
+                    && query["captures"].as_array().is_some_and(Vec::is_empty),
+                "Expected a valid empty backend capture result after rejection"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -941,7 +941,9 @@ impl TestSuite for RequestMirrorTestSuite {
             Self::test_channel_full_timeout_no_main_block(),
             Self::test_query_string_forwarded(),
             Self::test_mirror_headers_correct(),
-            Self::test_bodyless_reject_still_mirrored(),
+            Self::test_dispatch_gate(DispatchCase::RestrictedGet),
+            Self::test_dispatch_gate(DispatchCase::UnauthorizedPost),
+            Self::test_dispatch_gate(DispatchCase::AuthenticatedPost),
         ]
     }
 }

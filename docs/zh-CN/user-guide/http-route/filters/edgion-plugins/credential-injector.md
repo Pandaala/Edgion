@@ -145,7 +145,7 @@ Controller 在 `rotation.interval`（默认 `15m`）与 issuer 返回的 token �
 
 - 同一 Header 的后一个 `CredentialInjector` 生效。
 - 后续的 Header set、append 或 remove 会取消待执行的凭据注入。
-- 声明在注入器之前的镜像可能看到客户端的原始 Header，声明在注入器之后的镜像看不到目标 Header。
+- 无论镜像与注入器的声明顺序如何，镜像都看不到注入器已删除的客户端原始值。如果后续插件重新写入该请求头，镜像可能包含新值。
 - 镜像永远不会收到已解析的 Secret 值。
 - 一个逻辑请求的重试会保留该请求首次解析的凭据 generation，包括后端级 `ExtensionRef` 插件。
 

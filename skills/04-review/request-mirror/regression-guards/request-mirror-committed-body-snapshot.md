@@ -1,17 +1,52 @@
 ---
 name: request-mirror-committed-body-snapshot
-description: Use when reviewing RequestMirror body admission at rule or backend scope, committed snapshots, cursor isolation, framing, and discarded mirror responses.
+description: Use when reviewing RequestMirror post-filter dispatch, auth rejection, body admission at rule or backend scope, committed snapshots, cursor isolation, framing, and discarded mirror responses.
 status: fixed
-finding_id: BODY-014
-closed: 2026-07-27
 knowledge_type: regression-guards
 ---
 
-# RequestMirror body admission and committed snapshots
+# RequestMirror post-filter dispatch and committed snapshots
 
-## Conclusion
+## Conclusion and scope
 
-When an earlier request plugin has created a canonical `BodyStorageView`,
+For native HTTPRoute filters and EdgionPlugins, sample at the declared position
+and dispatch only once, at the end of the first successful peer selection on
+Pingora attempt 1. A rule or selected-backend rejection, local response or
+failed peer admission cannot publish a mirror. See the
+[proxy lifecycle](../../../01-architecture/02-gateway/02-pingora-lifecycle.md).
+
+**gw-plugin2-02** (fixed, 2026-12-19). Previously
+`RequestMirrorPlugin::run_request` launched the HTTP writer inline. An empty or
+committed body detached immediately. A subsequent denial could leave a complete
+copy with untrusted identity headers at the mirror. Even cancelling a streaming
+upload cannot recall headers or a prefix already sent. The old TC-11 assertion
+requiring delivery after a 403 was superseded.
+
+- `plugins/http/request_mirror/plugin.rs` checks the compiled reference and
+  sampling decision. `PluginAuxState.pending_mirrors` pins each selected
+  `Arc<MirrorDispatch>` without reading headers or body. Plugin termination
+  discards pending entries. Selection failures return before dispatch.
+- `pg_upstream_peer::upstream_peer` calls
+  `PingoraSessionAdapter::dispatch_pending_mirrors` after the applicable request
+  chains, peer selection, circuit breaker, authority, mTLS and transcoding gates.
+  The adapter consumes the queue once. The native or nested request plugin log
+  reports `mirror sent` only when a writer starts, without claiming delivery.
+- `MirrorDispatch::prepare` reads the filtered method, path, query, headers and
+  body. A later BasicAuth can replace `X-Consumer-Username` and remove
+  `Authorization` via `hideCredentials`. Unwritten names and cookies may remain.
+  This does not establish a trusted principal. See the
+  [identity projection limits](../../security/intentional-design/auth-identity-headers-overwrite-written-names.md).
+  The mirror still uses endpoint `Host`, skips protected certificate headers,
+  observes the conservative backend mTLS exclusion, and never receives
+  CredentialInjector mutations deferred to the primary attempt.
+- AI routing uses a different boundary. `ai/runtime/dispatch.rs::prepare_ready_attempt`
+  changes the body and applies backend header modifiers and provider credentials
+  directly to the session. `AiMirrors` captures the post-rule request before
+  that work. It requires a committed snapshot and holds existing mirror permits
+  through AI selection. Failed admission drops both without a writer. Never
+  fall back to copying the provider session.
+
+When request plugins have created a canonical `BodyStorageView`,
 RequestMirror captures the current immutable committed snapshot using the
 canonical snapshot reader. Before detaching, it reserves process body budget
 and isolates just the snapshot's memory segments into owned send data; disk
@@ -19,8 +54,8 @@ segments remain streamed without whole-body materialization. The mirror never
 consumes Pingora's upstream replay cursor. With no body
 view, RequestMirror retains its original streaming tee behavior.
 
-Native HTTPRoute `backendRefs[].filters` mirrors may install that read-only tee
-during the first backend request dispatch. This does not reopen request-body
+The final dispatch pass can install a read-only tee for a native HTTPRoute
+`backendRefs[].filters` mirror just as for a rule mirror. This does not reopen request-body
 capture or mutation and does not change the primary relay plan. The permission
 is local to `PingoraSessionAdapter`, never a persistent flag on `RequestInfo`.
 
@@ -31,9 +66,9 @@ headers arrive; it is never aggregated.
 
 **1. The mirror is a later logical body owner**
 
-Request plugins run serially. A mutation committed before RequestMirror must be
-visible to both RequestMirror and every upstream attempt. Reading the current
-view produces that version without retaining a mutable plugin owner.
+Request plugins run serially. Include changes committed even by filters
+declared after RequestMirror. Read the current view at the applicable boundary
+above without retaining a mutable plugin owner.
 
 **2. Snapshot and replay cursors remain independent**
 
@@ -64,20 +99,19 @@ after `RequestInfo.in_request_body_stage` became false, so without a committed
 snapshot its `set_mirror_state` call failed with `mirror body stage frozen`.
 Explicit prebuffering avoided the error but did not fix streaming admission.
 
-`pg_upstream_peer::select_http_backend` now uses the backend-specific request
-dispatcher. Its adapter grants `backend_mirror_allowed` only when Pingora's
-canonical `request_attempt_id()` is 1. In the locked fork revision `518f727`,
-`HttpProxy::proxy_to_upstream` calls `upstream_peer` before connecting and before
-any H1/H2 body relay callback. Thus the selected backend's first dispatch sees
-the entire upcoming body sequence. All other adapter construction sites deny
-this additional permission, and cancellation drops it with the adapter.
+`PingoraSessionAdapter::for_backend_request` grants `backend_mirror_allowed`
+only when Pingora's canonical `request_attempt_id()` is 1. The final mirror
+pass uses that temporary permission. In locked fork revision `9eb88ed`,
+`HttpProxy::proxy_to_upstream` calls `upstream_peer` before connecting and
+before any H1/H2 body relay callback. Cancellation drops the permission with
+the adapter.
 
 The `RequestBodyPluginState` replay predicate only includes handler and WAF
 sources. Mirror observation does not alter framing, the frozen relay source,
 or replayability. Do not move the freeze or preselect a backend merely to
 install a mirror. Capture, mutation, stream handler installation and WAF
 streaming still require the original request stage. Backend ExtensionRef
-request entries use the same adapter and inherit only this mirror permission.
+entries queue the same intent as native filters.
 
 The selected backend is retained across ordinary retries, so its request chain
 does not rerun. A mirror that received `Complete` or `Abandoned` retires before
@@ -108,12 +142,36 @@ response from retaining a mirror concurrency permit.
 Re-open this decision only if:
 
 - RequestMirror gains response-dependent behavior.
-- Request-body versions can change after the request plugin chain.
+- Request filters, admission gates, provider credentials or body rewrites move
+  across the snapshot or dispatch boundary.
 - The mirror transport stops accepting an independently owned immutable body.
 - Backend request dispatch moves after body delivery, starts running again on
   retries, or Pingora changes its attempt identity or relay-callback ordering.
 
-## Verification of backend admission
+## Post-filter dispatch verification
+
+The network-free arming tests cover termination with and without a committed
+body, post-sampling mutation, nested and native plugin log ownership, and a
+simulated AI provider rewrite between capture and admission. The RequestMirror
+suite uses access logs and backend captures together. TC-11 checks a nested
+RequestRestriction denial. TC-12 and TC-13 exercise a buffered POST through a
+native mirror followed by backend BasicAuth, with rejection and success on the
+same route. See [writer isolation](unit-tests-without-network.md).
+
+On 2026-12-19, `cargo test -p edgion-gateway --lib -- mirror plugins::runtime::session_adapter::record_outcome_tests`
+passed all 158 selected tests, including the three new arming cases.
+The local integration utilities started the freshly built
+Gateway, Controller and test server with each selected fixture set on
+`127.0.0.1`. `test_client -g -r EdgionPlugins -i RequestMirror` passed
+13/13. Both 403 and 401 had no dispatch record and no backend receipt.
+The 200 control delivered the complete body and authenticated username
+without Authorization. `RequestMirrorReferenceGrant` passed dynamically.
+`EdgionPlugins/BodyPlugins` passed 32/32, including shorter, longer and Wasm
+mutations. Both stacks passed `cache_residue --mode fail` before cleanup.
+These runs cover local HTTP traffic. They do not exercise Kubernetes or a live
+AI provider.
+
+## Historical verification of backend admission
 
 Verified on 2026-09-10:
 
@@ -166,6 +224,8 @@ separate evidence.
 
 ## Resolution references
 
+- `gw-plugin2-02` — fixed mirror timing and post-filter request contents.
+  The endpoint Host convention is unchanged.
 - `BODY-014` — 2026-07-27.
 - `D0066` / `bound-request-mirror-concurrency-and-buffering` — replaces full
   snapshot materialization with budgeted snapshot streaming. Verification is

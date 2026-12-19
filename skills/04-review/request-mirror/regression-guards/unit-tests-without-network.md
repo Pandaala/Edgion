@@ -8,7 +8,7 @@ knowledge_type: regression-guards
 
 ## Conclusion and scope
 
-RequestMirror unit tests exercise the real sampling, endpoint selection, semaphore,
+RequestMirror unit tests exercise the real sampling, pending registration, endpoint selection, semaphore,
 header preparation, committed snapshot, streaming channel, cancellation, and outcome
 logic. Only the writer's HTTP exchange is replaced by an in-memory consumer under
 `cfg(test)`. The production writer retains the dedicated canonical HTTP client,
@@ -53,13 +53,18 @@ positive cases, which would bypass the arming behavior under test.
 The in-memory consumer is not evidence for reqwest wire framing, DNS, TLS, transport
 error classification, or access-log sink delivery. Mirror logging remains disabled
 in the test fixture; final outcome assertions cover the state used by logs/metrics,
-not a running log pipeline. Existing integration tests remain unchanged, including
+not a running log pipeline. Live delivery is covered separately by
 `edgion-tests/src/client/suites/edgion_plugins/request_mirror/` and body-plugin mirror
 scenarios. See also [committed snapshot ownership](request-mirror-committed-body-snapshot.md).
 
 ## Verification and re-evaluation
 
-Verified on 2026-09-07:
+The `run_admitted` helper exercises registration and dispatch separately.
+Termination tests verify that registration never starts a writer. The AI
+isolation test changes the live request between capture and dispatch and
+checks the client snapshot. It simulates provider writes without a live provider.
+
+Historical D0067 verification on 2026-09-07:
 
 - `cargo test -p edgion-gateway --lib plugins::http::request_mirror::`: 11 passed.
 - The resulting unit-test executable passed 20 additional runs of the same

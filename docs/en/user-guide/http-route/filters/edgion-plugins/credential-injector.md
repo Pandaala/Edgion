@@ -192,8 +192,8 @@ Credential mutation follows normal request-plugin declaration order:
 
 - a later `CredentialInjector` for the same header wins;
 - a later header set, append, or remove cancels the pending injection;
-- a mirror declared before the injector may observe the client's original
-  header, while a mirror declared after it observes no target header;
+- in either plugin order, the mirror omits the client value removed by the injector.
+  If a later plugin writes the header again, the mirror may include the new value.
 - mirrors never receive the resolved Secret value;
 - retries for one logical request keep the credential generation first
   resolved by that request, including backend-level `ExtensionRef` plugins.

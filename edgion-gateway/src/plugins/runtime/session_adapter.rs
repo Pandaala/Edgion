@@ -19,6 +19,7 @@ use super::traits::{DyeOutcome, PluginSession, PluginSessionError, PluginSession
 use crate::ai::AiAttemptPlan;
 use crate::ctx::UpstreamDye;
 use crate::link_sys::template::evaluate_template;
+use crate::plugins::http::request_mirror::{AiMirrors, PendingMirror};
 use crate::request_body::budget::{CaptureLease, MemoryBuffer};
 use crate::request_body::{BodyOperationError, BodyScanResult};
 use crate::request_body::{BodyReadError, BodyReadResult, RequestBodyChunkConsumer, RequestBodySnapshotReader};
@@ -607,7 +608,7 @@ impl<'a> PingoraSessionAdapter<'a> {
         self.ctx.delegated.as_ref()?.grpc_ancestors.get(self.level?)
     }
 
-    /// Only the backend request dispatcher may use this constructor. Its first
+    /// The backend request dispatcher and its final mirror pass use this constructor. Its first
     /// canonical attempt runs before the body pump. Mirror observation changes
     /// neither framing nor replay policy; all other body capabilities remain
     /// subject to the request-stage freeze. Dropping this adapter revokes the
@@ -618,6 +619,42 @@ impl<'a> PingoraSessionAdapter<'a> {
         adapter.backend_mirror_allowed = allowed;
         adapter.backend_request_dispatch = true;
         adapter
+    }
+
+    /// AI preparation writes provider credentials directly into the session.
+    /// Capture the post-rule request before that boundary, without sending it.
+    pub(crate) async fn capture_ai_mirrors(inner: &mut Session, ctx: &mut EdgionHttpContext) -> Option<AiMirrors> {
+        let pending = ctx.take_pending_mirrors()?;
+        let mut adapter = PingoraSessionAdapter::for_backend_request(inner, ctx);
+        if !adapter.backend_mirror_allowed || adapter.ctx.plugin_terminated() {
+            return None;
+        }
+        Some(AiMirrors::capture(pending, &mut adapter).await)
+    }
+
+    /// Called only after peer selection and request policy checks succeed.
+    /// Consuming the list before any await prevents duplicate dispatch on retry.
+    pub(crate) async fn dispatch_pending_mirrors(
+        inner: &mut Session,
+        ctx: &mut EdgionHttpContext,
+        ai: Option<AiMirrors>,
+    ) {
+        if ctx.has_ai_attempt_plan() {
+            if let Some(ai) = ai {
+                let mut adapter = PingoraSessionAdapter::for_backend_request(inner, ctx);
+                let pending = ai.dispatch(&mut adapter);
+                PendingMirror::finish_logs(&pending, ctx.stage_logs_mut());
+            }
+            return;
+        }
+        let Some(mut pending) = ctx.take_pending_mirrors() else {
+            return;
+        };
+        let mut adapter = PingoraSessionAdapter::for_backend_request(inner, ctx);
+        if adapter.backend_mirror_allowed && !adapter.ctx.plugin_terminated() {
+            PendingMirror::dispatch_all(&mut pending, &mut adapter).await;
+        }
+        PendingMirror::finish_logs(&pending, ctx.stage_logs_mut());
     }
 
     /// Align the wire with Pingora's non-reusable upstream-peer error path.
@@ -2585,6 +2622,10 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         override_host: Option<String>,
     ) -> SetJumpOutcome {
         self.ctx.try_set_jump(target, priority, override_host)
+    }
+
+    fn defer_request_mirror(&mut self, mirror: PendingMirror) -> Option<usize> {
+        Some(self.ctx.defer_request_mirror(mirror))
     }
 
     fn set_mirror_state(&mut self, state: MirrorState) -> bool {

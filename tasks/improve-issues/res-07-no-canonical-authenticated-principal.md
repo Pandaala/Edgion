@@ -77,14 +77,17 @@ indistinguishable from client-supplied input whenever the auth plugin did not ru
 
 ## Related findings
 
-- gw-plugin-01, gw-plugin2-02 (client-forged identity headers reaching upstream / mirrors) — a canonical principal would give these a single trusted source.
+- gw-plugin-01 concerns client-supplied identity headers reaching the upstream.
+- [gw-plugin2-02](../../skills/04-review/request-mirror/regression-guards/request-mirror-committed-body-snapshot.md)
+  fixed premature mirror dispatch. A header that no plugin overwrites can still
+  carry client input. The canonical principal proposed here remains separate.
 
 ## Verification (independent)
 
 - **Verdict**: CONFIRMED — Severity P2 unchanged (direction with a real spoofing exposure in common limiter/quota configs).
 - `basic_auth/plugin.rs:176-188` projects identity only by setting the `X-Consumer-Username` request header (anonymous projection also sets `X-Anonymous-Consumer`). `key_auth/plugin.rs:39,79,186` uses the same header.
 - No principal type or `KeyGet` principal source exists (`grep Principal` in `edgion-gateway/src` hits only `ai/runtime/attempt_plan.rs`, which is unrelated). Downstream keying therefore reads a header that a client can also send when the auth entry did not run.
-- Overlaps gw-plugin-01 and gw-plugin2-02 (other batches) for the header-forgery symptom. This finding is the structural fix.
+- The original review identified shared symptoms with gw-plugin-01 and gw-plugin2-02.
 
 ## Re-verification (feature-10-28)
 

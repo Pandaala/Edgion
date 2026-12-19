@@ -7,10 +7,10 @@
 
 ## 概述
 
-Request Mirror 将入站请求异步镜像到另一个后端服务，主请求的处理不受镜像结果影响。适用于流量复制、灰度测试、请求审计等场景。
+Request Mirror 将获准转发的请求异步复制到另一个后端服务，适用于流量复制和影子测试。镜像结果不会改变主请求的响应。
 
 **特性**：
-- 异步镜像，不阻塞主请求
+- 异步发送，无需等待镜像响应
 - 支持按比例采样镜像流量
 - 镜像结果可记录在 access log 中
 - 支持并发限制，防止镜像目标过载
@@ -24,7 +24,7 @@ metadata:
   name: mirror-plugin
 spec:
   requestPlugins:
-      type: RequestMirror
+    - type: RequestMirror
       config:
         backendRef:
           name: mirror-service
@@ -32,6 +32,16 @@ spec:
 ```
 
 ---
+
+## 认证与镜像
+
+Edgion 在 `RequestMirror` 的声明位置检查配置的条件并采样。发送前，当前请求适用的请求阶段插件都必须放行。普通 `backendRef` 选路还会执行所选后端的插件。请求阶段的拒绝、重定向或其他本地响应都会阻止镜像发送。
+
+例如，在 `RequestMirror` 之后配置 [BasicAuth](./basic-auth.md) 并启用 `hideCredentials: true`。认证失败返回 401 时，镜像服务收不到请求。认证成功且后续插件未再改写这些头时，副本包含认证后的 `X-Consumer-Username`，不含 `Authorization`。
+
+镜像不会统一清除凭据或身份头。未被插件处理的客户端身份头和 Cookie 仍可能发送给镜像服务。仅在主请求发往上游时才注入的 [CredentialInjector](./credential-injector.md) 凭据不会进入副本。[HeaderCertAuth](./header-cert-auth.md) 保护的证书头也不会被复制，启用 `requireBackendMtls` 时会跳过镜像。
+
+两种配置方式的发送时机、`Host` 改写、请求体处理和重试行为相同，详见[发送时机与请求内容](../gateway-api/request-mirror.md#发送时机与请求内容)。
 
 ## 跨命名空间授权
 
@@ -163,7 +173,7 @@ requestPlugins:
 2. 镜像失败不会导致主请求失败
 3. 请求体也会被镜像，`maxBufferedChunks` 和 `maxBufferedBytes` 分别限制持有的块数和字节数；它们限制同时持有的数据，而非累计上传大小
 4. 当并发镜像数达到 `maxConcurrent` 上限时，新的镜像请求会被丢弃
-5. 如果镜像停止前下游传输没有到达真实 EOS，Edgion 会取消镜像请求，避免镜像目标把不完整上传当成完整 body；镜像结果为 `body_abandoned`。这既包括主上游停止消费请求 body，也包括后置请求阶段插件在 body pump 运行前结束请求。只有请求头携带传输层 EOS 才能证明空 body 已完整；HTTP/2 中仅有 `Content-Length: 0` 声明并不能提供该保证
+5. 如果主后端在客户端上传完成前停止接收请求体，Edgion 会取消未完成的流式镜像，结果为 `body_abandoned`。已发出的数据无法撤回。只有请求头携带传输层 EOS 才能证明空请求体已完整，HTTP/2 中仅有 `Content-Length: 0` 无法提供该保证
 
 ---
 

@@ -7,10 +7,10 @@
 
 ## Overview
 
-Request Mirror asynchronously mirrors inbound requests to another backend service without affecting the primary request processing. Useful for traffic replication, canary testing, and request auditing.
+Request Mirror asynchronously copies requests admitted for forwarding to a second backend for traffic replication or shadow testing. The mirror result does not change the primary response.
 
 **Features**:
-- Asynchronous mirroring, does not block primary request
+- Asynchronous delivery without waiting for a mirror response
 - Supports fractional traffic sampling
 - Mirror results can be recorded in access logs
 - Concurrency limits to prevent mirror target overload
@@ -24,7 +24,7 @@ metadata:
   name: mirror-plugin
 spec:
   requestPlugins:
-      type: RequestMirror
+    - type: RequestMirror
       config:
         backendRef:
           name: mirror-service
@@ -32,6 +32,28 @@ spec:
 ```
 
 ---
+
+## Authentication and mirroring
+
+Edgion evaluates any configured conditions and samples traffic at the declared
+position of `RequestMirror`. All applicable request plugins must allow the request
+before Edgion sends the copy. Ordinary `backendRef` routing includes the
+selected backend's plugins. A rejection,
+redirect, or other local response during the request stage prevents delivery.
+
+For example, suppose [BasicAuth](./basic-auth.md) runs after `RequestMirror` with
+`hideCredentials: true`. If authentication fails with 401, the mirror service
+receives no request. If authentication succeeds and no later plugin changes these
+headers, the copy carries the authenticated `X-Consumer-Username` and omits `Authorization`.
+
+Mirroring does not strip all credentials or identity headers. Client-supplied identity
+headers and cookies that plugins leave untouched can reach the mirror service.
+The copy excludes [CredentialInjector](./credential-injector.md) credentials added
+only to primary upstream attempts and certificate headers protected by
+[HeaderCertAuth](./header-cert-auth.md). Enabling `requireBackendMtls` suppresses mirroring.
+
+Both forms follow the same rules for dispatch, `Host` rewriting, request bodies,
+and retries. See [Dispatch timing and request contents](../gateway-api/request-mirror.md#dispatch-timing-and-request-contents).
 
 ## Cross-namespace authorization
 
@@ -197,7 +219,7 @@ requestPlugins:
 3. Request body is also mirrored; `maxBufferedChunks` and `maxBufferedBytes` independently bound retained stream data. These are buffering limits, not cumulative upload size limits
 4. When concurrent mirrors reach `maxConcurrent`, new mirror requests are dropped
 5. `channelFullTimeoutMs: 0` (default) abandons the mirror immediately when its body queue is full; a small positive value (100–500ms) grants a brief back-pressure window before abandoning. Byte-budget admission never waits
-6. If the downstream transport does not reach its real end-of-stream before mirroring stops, Edgion cancels the mirror request rather than letting the mirror target accept a partial upload as complete; the mirror outcome is `body_abandoned`. This covers both the primary upstream stopping body consumption and a later request-stage plugin ending the request before the body pump runs. Only a transport-level end-of-stream on the request headers proves that an empty body is already complete; a `Content-Length: 0` declaration alone does not provide that guarantee on HTTP/2
+6. If the primary backend stops reading before the client finishes uploading, Edgion cancels the incomplete streaming mirror with outcome `body_abandoned`. It cannot recall bytes already sent. Only a transport-level end-of-stream on the request headers proves an empty body is complete. On HTTP/2, `Content-Length: 0` alone cannot establish that
 
 ---
 

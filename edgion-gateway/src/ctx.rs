@@ -1795,6 +1795,7 @@ struct PluginAuxState {
     require_backend_mtls: bool,
     current_dye_plan: Option<Arc<crate::plugins::runtime::CompiledDyePlan>>,
     dye_handled_request_names: Vec<Arc<str>>,
+    pending_mirrors: Vec<crate::plugins::http::request_mirror::PendingMirror>,
     mirror_state: Option<MirrorState>,
     json_schema_validation_claimed: bool,
     resolved_backend_ext_refs: HashMap<String, Option<Arc<PluginRuntime>>>,
@@ -2406,6 +2407,7 @@ impl EdgionHttpContext {
     #[inline]
     pub(crate) fn terminate_plugin_execution(&mut self) {
         self.plugin_execution.terminated = true;
+        drop(self.take_pending_mirrors());
     }
 
     #[inline]
@@ -2620,6 +2622,23 @@ impl EdgionHttpContext {
     pub(crate) fn dye_handled_request_names(&self) -> &[Arc<str>] {
         self.plugin_aux()
             .map_or(&[], |state| state.dye_handled_request_names.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn defer_request_mirror(
+        &mut self,
+        mirror: crate::plugins::http::request_mirror::PendingMirror,
+    ) -> usize {
+        let pending = &mut self.ensure_plugin_aux().pending_mirrors;
+        let index = pending.len();
+        pending.push(mirror);
+        index
+    }
+
+    #[inline]
+    pub(crate) fn take_pending_mirrors(&mut self) -> Option<Vec<crate::plugins::http::request_mirror::PendingMirror>> {
+        let pending = &mut self.plugin_aux_mut()?.pending_mirrors;
+        (!pending.is_empty()).then(|| std::mem::take(pending))
     }
 
     #[inline]

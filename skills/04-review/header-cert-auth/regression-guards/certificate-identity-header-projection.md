@@ -27,8 +27,9 @@ leaves over 16 KiB before any per-request encoding, preserving metadata.
 Anonymous continuation always removes the credential.
 The plugin seals the resulting value or absence in sparse request state.
 pg_upstream_request_filter rejects changes before each main upstream attempt.
-Later RequestMirror instances skip copying certificate values. The HTTP client can still supply defaults such as `Accept: */*`. Earlier copies
-are outside the executing plugin's control. Order authentication first.
+[Post-filter mirror dispatch](../../request-mirror/regression-guards/request-mirror-committed-body-snapshot.md)
+excludes sealed names even when RequestMirror precedes HeaderCertAuth.
+The HTTP client can still supply defaults such as `Accept: */*`.
 Reserve X-Forwarded-For, X-Mirror, traceparent, tracestate, X-Trace-Id and grpc-timeout for
 their later writers, including for identity outputs. An enabled HeaderCertAuth
 in either generation under the current GatewayClass policy blocks
@@ -55,7 +56,7 @@ configured key nor a successful handshake proves remote acceptance, including
 on resumed sessions (RFC 8446 Appendix E.1.2). Ingress trust remains independent.
 
 The [separate mirror client](../../request-mirror/intentional-design/mirror-uses-separate-http-client-bypasses-lb-tls-policy.md)
-can dispatch first. Before arming a writer, inspect the captured global,
+does not inherit the primary peer's TLS identity. Before arming a writer, inspect the captured global,
 Gateway, ancestor, leaf and candidate backend runtimes. Skip mirrors even
 for a conditional requirement or an unselected backend. Only actual plugin
 execution constrains the primary peer. Re-evaluate on changes to dispatch,

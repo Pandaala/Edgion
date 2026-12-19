@@ -195,7 +195,7 @@ DN/SAN 和指纹值（例如包含控制字符）会被省略，不会保留客�
 
 证书头不能与启用的身份输出头或匿名标记同名。主请求每次向后端发送前都会复查证书头，后续改写造成冲突时会在本地拒绝请求。
 
-当 `requireBackendMtls` 关闭时，请将认证放在镜像之前。认证后执行的镜像不会复制该证书头的值。镜像客户端仍可能添加 `Accept: */*` 等默认值。先前已发送的镜像无法撤回。
+当 `requireBackendMtls` 关闭时，只要 HeaderCertAuth 实际执行，[RequestMirror](./request-mirror.md) 就不会复制它保护的证书头的值，无论两个插件的声明顺序如何。认证拒绝时不会发送镜像。镜像客户端仍可能添加 `Accept: */*` 等默认值。
 
 使用 EdgionTls 的 Connection 模式需要在 EdgionTls 上设置
 `edgion.io/expose-client-cert: "true"`。通过 Gateway 的 `spec.tls.frontend.default` 或

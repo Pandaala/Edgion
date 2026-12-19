@@ -52,7 +52,7 @@ the two ForwardAuth modes disagree: `forwardBody: true` sends no `Expect`
 
 **4. `request_mirror` already established this behavior**
 
-`RequestMirror::build_headers`
+`MirrorDispatch::build_headers`
 (`edgion-gateway/src/plugins/http/request_mirror/plugin.rs`) has stripped
 `expect` inline, next to its hop-by-hop filter, since before this finding. The
 fix aligns the shared outbound builder with the precedent rather than inventing

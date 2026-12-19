@@ -3,6 +3,7 @@
 use super::*;
 use crate::backends::get_roundrobin_store;
 use crate::plugins::http::common::http_client::get_mirror_http_client;
+use crate::plugins::runtime::session_adapter::{record_outcome_tests, PingoraSessionAdapter};
 use crate::plugins::runtime::traits::session::MockPluginSession;
 use crate::plugins::runtime::traits::test_helpers::setup_header_mocks;
 use crate::EdgionHttpContext;
@@ -70,8 +71,29 @@ pub(super) async fn consume_without_network(
 
 fn observe_writer(plugin: &mut RequestMirrorPlugin) -> mpsc::UnboundedReceiver<WriterEvent> {
     let (tx, rx) = mpsc::unbounded_channel();
-    plugin.writer_events = Some(tx);
+    Arc::get_mut(&mut plugin.dispatch).unwrap().writer_events = Some(tx);
     rx
+}
+
+/// Exercise both the real filter registration and the post-filter dispatch.
+pub(super) async fn run_admitted(
+    plugin: &RequestMirrorPlugin,
+    session: &mut dyn PluginSession,
+    log: &mut PluginLog,
+) -> PluginRunningResult {
+    let mut original = record_outcome_tests::test_session().await;
+    let mut ctx = EdgionHttpContext::new();
+    let mut adapter = PingoraSessionAdapter::new(&mut original, &mut ctx);
+    let result = plugin.run_request(&mut adapter, log).await;
+    assert!(log.render_for_test().is_empty());
+    ctx.finish_plugin_stage("request_filters", vec![std::mem::replace(log, PluginLog::disabled())]);
+    let mut pending = ctx.take_pending_mirrors().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(ctx.take_pending_mirrors().is_none());
+    PendingMirror::dispatch_all(&mut pending, session).await;
+    PendingMirror::finish_logs(&pending, ctx.stage_logs_mut());
+    *log = ctx.stage_logs_mut()[0].filters.pop().unwrap();
+    result
 }
 
 async fn next_event(events: &mut mpsc::UnboundedReceiver<WriterEvent>) -> WriterEvent {
@@ -115,7 +137,10 @@ async fn assert_finished(
         panic!("expected completed mirror writer");
     };
     assert_eq!((status, bytes, chunks), expected);
-    assert_eq!(plugin.semaphore.available_permits(), plugin.tuning.max_concurrent);
+    assert_eq!(
+        plugin.dispatch.semaphore.available_permits(),
+        plugin.dispatch.tuning.max_concurrent
+    );
     assert!(events.try_recv().is_err());
 }
 
@@ -219,7 +244,7 @@ fn mirror_omits_owned_certificate_names_even_after_later_writes() {
         &[("X-Client-Cert", "unexpected"), ("X-Other", "keep")],
         None,
     );
-    let headers = test_plugin().build_headers(&session, "backend");
+    let headers = test_plugin().dispatch.build_headers(&session, "backend");
     assert!(!headers.contains_key("x-client-cert"));
     assert_eq!(headers["x-other"], "keep");
 }
@@ -258,17 +283,22 @@ async fn disabled_sampling_and_saturated_concurrency_do_not_start_writer() {
         } else {
             Some(
                 plugin
+                    .dispatch
                     .semaphore
                     .clone()
-                    .try_acquire_many_owned(plugin.tuning.max_concurrent as u32)
+                    .try_acquire_many_owned(plugin.dispatch.tuning.max_concurrent as u32)
                     .unwrap(),
             )
         };
-        // Any endpoint/session access would fail an unmet mock expectation.
+        // No post-filter session access is allowed before concurrency admission.
         let mut session = MockPluginSession::new();
         let mut log = PluginLog::new("RequestMirror");
         assert_eq!(
-            plugin.run_request(&mut session, &mut log).await,
+            if disabled {
+                plugin.run_request(&mut session, &mut log).await
+            } else {
+                run_admitted(&plugin, &mut session, &mut log).await
+            },
             PluginRunningResult::GoodNext
         );
         assert_eq!(
@@ -281,7 +311,10 @@ async fn disabled_sampling_and_saturated_concurrency_do_not_start_writer() {
         );
         assert!(events.try_recv().is_err());
         drop(held);
-        assert_eq!(plugin.semaphore.available_permits(), plugin.tuning.max_concurrent);
+        assert_eq!(
+            plugin.dispatch.semaphore.available_permits(),
+            plugin.dispatch.tuning.max_concurrent
+        );
     }
 }
 
@@ -312,7 +345,161 @@ async fn denied_or_wrong_kind_mirror_never_arms_or_uses_session() {
         );
         assert!(log.render_for_test().contains(diagnostic));
         assert!(events.try_recv().is_err());
-        assert_eq!(plugin.semaphore.available_permits(), plugin.tuning.max_concurrent);
+        assert_eq!(
+            plugin.dispatch.semaphore.available_permits(),
+            plugin.dispatch.tuning.max_concurrent
+        );
+    }
+}
+
+#[tokio::test]
+async fn later_rejection_drops_bodyless_and_committed_mirrors_without_a_writer() {
+    insert_test_endpoint_slice();
+    for cached in [false, true] {
+        let mut plugin = test_plugin();
+        let mut events = observe_writer(&mut plugin);
+        let mut session = record_outcome_tests::test_session().await;
+        let mut ctx = EdgionHttpContext::new();
+        let (mut storage, view) = crate::request_body::BodyStorage::new(1024, 1024);
+        if cached {
+            storage.write(&Bytes::from_static(b"committed")).await.unwrap();
+            storage.finish().await.unwrap();
+            ctx.request_body.install(view);
+        }
+        let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+        let mut log = PluginLog::new("RequestMirror");
+        assert_eq!(
+            plugin.run_request(&mut adapter, &mut log).await,
+            PluginRunningResult::GoodNext
+        );
+        assert_eq!(Arc::strong_count(&plugin.dispatch), 2);
+        assert_eq!(
+            plugin.dispatch.semaphore.available_permits(),
+            plugin.dispatch.tuning.max_concurrent
+        );
+        assert!(log.render_for_test().is_empty());
+        adapter.set_terminate();
+        assert!(ctx.plugin_terminated());
+        assert!(ctx.take_pending_mirrors().is_none());
+        assert!(!ctx.has_mirror_state());
+        assert_eq!(Arc::strong_count(&plugin.dispatch), 1);
+        drop(plugin);
+        assert!(events.recv().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn deferred_mirror_reads_final_request_and_keeps_nested_log_ownership() {
+    insert_test_endpoint_slice();
+    let mut plugin = test_plugin();
+    let mut events = observe_writer(&mut plugin);
+    let mut session = record_outcome_tests::test_session().await;
+    let mut ctx = EdgionHttpContext::new();
+    ctx.request_query.capture(None).unwrap();
+    let (mut storage, view) = crate::request_body::BodyStorage::new(1024, 1024);
+    storage.write(&Bytes::from_static(b"original")).await.unwrap();
+    storage.finish().await.unwrap();
+    ctx.request_body.install(view.clone());
+    let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+    adapter.set_request_header("x-consumer-username", "client").unwrap();
+    adapter.set_request_header("authorization", "test").unwrap();
+    let mut nested = PluginLog::with_alias("RequestMirror", Some("early"));
+    assert_eq!(
+        plugin.run_request(&mut adapter, &mut nested).await,
+        PluginRunningResult::GoodNext
+    );
+    let mut saturated = test_plugin_with_tuning(MirrorTuning {
+        max_concurrent: 1,
+        ..Default::default()
+    });
+    let mut skipped_events = observe_writer(&mut saturated);
+    let _held = saturated.dispatch.semaphore.try_acquire().unwrap();
+    let mut native = PluginLog::new("RequestMirror");
+    assert_eq!(
+        saturated.run_request(&mut adapter, &mut native).await,
+        PluginRunningResult::GoodNext
+    );
+    adapter
+        .set_request_header("x-consumer-username", "authenticated")
+        .unwrap();
+    adapter.remove_request_header("authorization").unwrap();
+    adapter.set_upstream_uri("/final").unwrap();
+    adapter.set_request_query("keep=1").unwrap();
+    view.overwrite_body(Bytes::from_static(b"filtered")).unwrap();
+    let index = ctx.start_pending_edgion_plugins_log("test".into());
+    ctx.pending_edgion_plugins_log_mut(index).unwrap().logs.push(nested);
+    ctx.finish_plugin_stage("request_filters", vec![native]);
+    let mut pending = ctx.take_pending_mirrors().unwrap();
+    assert_eq!(pending.len(), 2);
+    let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+    PendingMirror::dispatch_all(&mut pending, &mut adapter).await;
+    PendingMirror::finish_logs(&pending, ctx.stage_logs_mut());
+    assert!(ctx.take_pending_mirrors().is_none());
+    let stage = &ctx.stage_logs()[0];
+    assert_eq!(stage.filters[0].render_for_test(), "mirror skipped concurrency");
+    assert_eq!(stage.edgion_plugins[0].logs[0].render_for_test(), "mirror sent");
+    assert!(skipped_events.try_recv().is_err());
+    let WriterEvent::Prepared {
+        url, headers, snapshot, ..
+    } = next_event(&mut events).await
+    else {
+        panic!("expected a prepared snapshot");
+    };
+    assert_eq!(url, format!("http://{TEST_ADDR}:{TEST_PORT}/final?keep=1"));
+    assert_eq!(headers["x-consumer-username"], "authenticated");
+    assert!(!headers.contains_key("authorization"));
+    assert_eq!(snapshot.unwrap(), "filtered");
+    assert_finished(&mut events, &plugin, ("ok", 8, 1)).await;
+}
+
+#[tokio::test]
+async fn ai_mirror_waits_for_admission_and_never_reads_provider_rewrites() {
+    insert_test_endpoint_slice();
+    for admitted in [false, true] {
+        let mut plugin = test_plugin();
+        let mut events = observe_writer(&mut plugin);
+        let mut session = record_outcome_tests::test_session().await;
+        let mut ctx = EdgionHttpContext::new();
+        ctx.request_query.capture(None).unwrap();
+        let (mut storage, view) = crate::request_body::BodyStorage::new(1024, 1024);
+        storage.write(&Bytes::from_static(b"client")).await.unwrap();
+        storage.finish().await.unwrap();
+        ctx.request_body.install(view.clone());
+        let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+        let mut log = PluginLog::new("RequestMirror");
+        plugin.run_request(&mut adapter, &mut log).await;
+        adapter.set_upstream_uri("/client").unwrap();
+        let pending = ctx.take_pending_mirrors().unwrap();
+        let mut adapter = PingoraSessionAdapter::new(&mut session, &mut ctx);
+        let captured = AiMirrors::capture(pending, &mut adapter).await;
+        adapter.set_request_header("authorization", "provider").unwrap();
+        adapter.set_request_header("x-api-key", "provider").unwrap();
+        adapter.set_upstream_uri("/provider").unwrap();
+        adapter.set_request_query("provider=1").unwrap();
+        view.overwrite_body(Bytes::from_static(b"converted")).unwrap();
+        assert!(events.try_recv().is_err());
+        if !admitted {
+            drop(captured);
+            assert_eq!(
+                plugin.dispatch.semaphore.available_permits(),
+                plugin.dispatch.tuning.max_concurrent
+            );
+            drop(plugin);
+            assert!(events.recv().await.is_none());
+            continue;
+        }
+        captured.dispatch(&mut adapter);
+        let WriterEvent::Prepared {
+            url, headers, snapshot, ..
+        } = next_event(&mut events).await
+        else {
+            panic!("expected a client snapshot");
+        };
+        assert_eq!(url, format!("http://{TEST_ADDR}:{TEST_PORT}/client"));
+        assert!(!headers.contains_key("authorization"));
+        assert!(!headers.contains_key("x-api-key"));
+        assert_eq!(snapshot.unwrap(), "client");
+        assert_finished(&mut events, &plugin, ("ok", 6, 1)).await;
     }
 }
 
@@ -343,7 +530,7 @@ async fn committed_snapshot_has_independent_body_and_framing() {
     let mut log = PluginLog::new("RequestMirror");
 
     assert_eq!(
-        plugin.run_request(&mut session, &mut log).await,
+        run_admitted(&plugin, &mut session, &mut log).await,
         PluginRunningResult::GoodNext
     );
     assert_eq!(log.render_for_test(), "mirror sent");
@@ -372,7 +559,7 @@ async fn headers_end_stream_does_not_install_armed_streaming_state() {
         session.expect_set_mirror_state().never();
         let mut log = PluginLog::new("RequestMirror");
 
-        let result = plugin.run_request(&mut session, &mut log).await;
+        let result = run_admitted(&plugin, &mut session, &mut log).await;
 
         assert_eq!(result, PluginRunningResult::GoodNext);
         assert_eq!(log.render_for_test(), "mirror sent");
@@ -399,12 +586,15 @@ async fn headers_without_end_stream_keep_armed_streaming_state() {
     });
     let mut log = PluginLog::new("RequestMirror");
 
-    let result = plugin.run_request(&mut session, &mut log).await;
+    let result = run_admitted(&plugin, &mut session, &mut log).await;
 
     assert_eq!(result, PluginRunningResult::GoodNext);
     assert_eq!(log.render_for_test(), "mirror sent");
     assert_prepared(&mut events, None, "").await;
-    assert_eq!(plugin.semaphore.available_permits(), plugin.tuning.max_concurrent - 1);
+    assert_eq!(
+        plugin.dispatch.semaphore.available_permits(),
+        plugin.dispatch.tuning.max_concurrent - 1
+    );
     let MirrorState::Streaming {
         body_tx,
         writer_handle,
@@ -441,7 +631,7 @@ async fn unknown_headers_end_stream_keeps_armed_streaming_state() {
     });
     let mut log = PluginLog::new("RequestMirror");
 
-    let result = plugin.run_request(&mut session, &mut log).await;
+    let result = run_admitted(&plugin, &mut session, &mut log).await;
 
     assert_eq!(result, PluginRunningResult::GoodNext);
     assert_eq!(log.render_for_test(), "mirror sent");
@@ -462,7 +652,7 @@ async fn frozen_body_stage_refuses_streaming_mirror_install() {
     });
     let mut log = PluginLog::new("RequestMirror");
 
-    let result = plugin.run_request(&mut session, &mut log).await;
+    let result = run_admitted(&plugin, &mut session, &mut log).await;
 
     assert_eq!(result, PluginRunningResult::GoodNext);
     assert_eq!(log.render_for_test(), "err: mirror body stage frozen");
@@ -480,7 +670,7 @@ async fn invalid_mirror_targets_are_cold_and_never_use_session_or_writer() {
     ] {
         let config = serde_json::from_value(serde_json::json!({"backendRef":backend})).unwrap();
         let mut plugin = owned_plugin(config, MirrorTuning::default());
-        assert!(plugin.target.is_err());
+        assert!(plugin.dispatch.target.is_err());
         let mut events = observe_writer(&mut plugin);
         let mut session = MockPluginSession::new();
         let mut log = PluginLog::new("RequestMirror");
@@ -489,14 +679,17 @@ async fn invalid_mirror_targets_are_cold_and_never_use_session_or_writer() {
             PluginRunningResult::GoodNext
         );
         assert!(events.try_recv().is_err());
-        assert_eq!(plugin.semaphore.available_permits(), plugin.tuning.max_concurrent);
+        assert_eq!(
+            plugin.dispatch.semaphore.available_permits(),
+            plugin.dispatch.tuning.max_concurrent
+        );
     }
     insert_test_endpoint_slice();
     let mut plugin = test_plugin();
-    let key = plugin.target.as_ref().ok().unwrap().service_key.clone();
+    let key = plugin.dispatch.target.as_ref().ok().unwrap().service_key.clone();
     assert_eq!(key, format!("{TEST_NS}/{TEST_SERVICE}"));
     // The runtime target is immutable even if diagnostic config is changed in this private test.
     plugin.config.backend_ref.name = "decoy".into();
-    assert!(plugin.resolve_target(true, 0).is_ok());
-    assert_eq!(plugin.target.as_ref().ok().unwrap().service_key, key);
+    assert!(plugin.dispatch.resolve_target(true, 0).is_ok());
+    assert_eq!(plugin.dispatch.target.as_ref().ok().unwrap().service_key, key);
 }

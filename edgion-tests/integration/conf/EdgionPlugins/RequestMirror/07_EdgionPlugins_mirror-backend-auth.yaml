@@ -1,0 +1,16 @@
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: mirror-backend-auth
+  namespace: edgion-default
+spec:
+  requestPlugins:
+    - type: BasicAuth
+      config:
+        realm: Mirror
+        hideCredentials: true
+        secretGroups:
+          - name: default
+            secretRefs:
+              - name: mirror-auth-user
+                namespace: edgion-default

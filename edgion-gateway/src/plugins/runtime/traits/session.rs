@@ -758,8 +758,14 @@ pub trait PluginSession: Send + Sync {
         SetJumpOutcome::Rejected
     }
 
-    /// Install request mirror state used by the request-body-filter tee.
-    /// Returns `false` after the request-scoped body policy has frozen.
+    /// Retain a sampled mirror until peer admission. The returned request-local
+    /// slot identifies its plugin log. Unsupported sessions skip the mirror.
+    fn defer_request_mirror(&mut self, _mirror: crate::plugins::http::request_mirror::PendingMirror) -> Option<usize> {
+        None
+    }
+
+    /// Install the read-only request-body tee. After the request body policy
+    /// freezes, only the first-attempt backend adapter may install it.
     fn set_mirror_state(&mut self, state: MirrorState) -> bool;
 
     // ========== Shared request-body capture ==========

@@ -21,4 +21,4 @@ before applying a decision to current code.
 
 - [Unit tests isolate the writer transport](regression-guards/unit-tests-without-network.md)
 - [Shared concurrency and retained body budgets](regression-guards/mirror-resource-budgets.md)
-- [Body admission and committed snapshots](regression-guards/request-mirror-committed-body-snapshot.md)
+- [Post-filter dispatch and committed snapshots](regression-guards/request-mirror-committed-body-snapshot.md)

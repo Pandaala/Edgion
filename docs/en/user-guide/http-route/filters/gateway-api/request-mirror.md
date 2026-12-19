@@ -2,7 +2,27 @@
 
 ## Overview
 
-`RequestMirror` copies a fraction of incoming requests to a second backend while the original request is still served normally by the route's primary backend. It is a standard Gateway API filter and runs in the request stage. Mirroring is fire-and-forget: the mirrored response is discarded and never affects the client, so it is safe for shadow testing a new service version against live traffic.
+`RequestMirror` is a standard Gateway API filter that copies a fraction of traffic to a second backend for shadow testing. Edgion discards the mirror response. The mirror backend still processes the request, so isolate writes to protect production data.
+
+## Dispatch timing and request contents
+
+Edgion samples traffic at the filter's declared position. On the first forwarding attempt,
+Edgion sends the copy asynchronously only after the applicable request plugins
+and peer selection checks allow forwarding. Ordinary `backendRef` routing
+includes the selected backend's plugins. `DirectEndpoint` and `ExternalJump`
+bypass that plugin chain. A rejection, redirect, or other local response during the
+request stage prevents delivery even if Edgion already sampled the request.
+
+The copy uses the filtered method, path, query string, and headers, including
+changes by request plugins listed after the mirror. Edgion sets `X-Mirror: true`
+and replaces `Host` with the mirror endpoint's `IP:port`. If the mirror service
+routes by hostname, make sure it accepts this `Host`.
+
+For AI routes, the copy uses the buffered request after rule plugins finish and
+before the Gateway applies provider-specific backend headers, credentials, URL
+changes or body conversion. Edgion skips the copy if the snapshot is unavailable.
+
+The copy may contain remaining credentials and client-supplied identity headers. Send copies only to trusted services and review [how authentication affects mirroring](../edgion-plugins/request-mirror.md#authentication-and-mirroring).
 
 ## Request bodies and backend filters
 
@@ -10,12 +30,13 @@ You can configure the filter under `rules[].filters` or
 `rules[].backendRefs[].filters`. A backend-level mirror runs only for the selected
 backend. Both locations support request bodies without requiring
 `RequestBodyBuffer`: bytes are copied as the primary request streams upstream,
-within the mirror's queue and byte budgets. If an earlier plugin already buffered
-or modified the request body, the mirror reads that committed body snapshot.
+within the mirror's queue and byte budgets. If a request-stage plugin buffered
+or modified the body, the mirror reads the latest snapshot committed by those plugins.
 
 Mirroring alone does not disable primary-request retries or change primary body
-framing. A completed or abandoned mirror is not restarted for a retry. Mirror
-failure continues to leave the primary request running.
+framing. Retries do not resend the mirror. The primary request continues if
+mirroring fails. Edgion sends the copy without waiting for a primary response.
+A later primary failure or interrupted upload cannot recall bytes already sent.
 
 ## Cross-namespace authorization
 
@@ -133,7 +154,7 @@ budgets; raising the byte limit deliberately permits more retained memory.
 
 ### Example 1: Mirror all traffic to a shadow service
 
-Send a copy of every request to a new version of the service for comparison.
+Sample all requests admitted for forwarding and send copies to a new version of the service for comparison.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -201,7 +222,6 @@ spec:
 
 ## Notes
 
-- The mirror is non-blocking: the client always receives the primary backend's response, and the mirrored response is discarded.
 - If the mirror queue is full and `edgion.io/mirror-channel-full-timeout-ms` elapses, the mirror for that request is dropped rather than delaying the original request.
 - If the downstream transport does not reach its real end-of-stream before mirroring stops, Edgion cancels the mirror request rather than letting the mirror target accept a partial upload as complete; the mirror outcome is `body_abandoned`. Only a transport-level end-of-stream on the request headers proves that an empty body is already complete; a `Content-Length: 0` declaration alone does not provide that guarantee on HTTP/2.
 - This is the standard Gateway API mirror, which targets a `backendRef`. For richer mirroring options — such as inline tuning fields or finer control beyond a `backendRef` — see the [Edgion RequestMirror plugin](../edgion-plugins/request-mirror.md), whose config embeds the tuning knobs directly (its CRD is not subject to structural-schema pruning).

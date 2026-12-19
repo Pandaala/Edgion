@@ -64,6 +64,8 @@
 - 标准 Gateway API 过滤器按其在 `rules[].filters` 中的顺序运行。
 - 每个数组内的插件按声明顺序执行。调整 YAML 字段顺序不会改变阶段顺序。
 
+[RequestMirror](./gateway-api/request-mirror.md) 在声明位置检查配置的条件并采样。后续插件的修改也会体现在镜像中。即使镜像排在认证之前，认证拒绝时也不会发送副本。
+
 ## Gateway API 过滤器与阶段的映射
 
 在 `rules[].filters` 中编写标准过滤器时，Edgion 会自动将其路由到正确的阶段：
@@ -73,7 +75,7 @@
 | `RequestHeaderModifier` | 请求阶段 |
 | `RequestRedirect` | 请求阶段（终止） |
 | `URLRewrite` | 请求阶段 |
-| `RequestMirror` | 请求阶段（非阻塞） |
+| `RequestMirror` | 请求阶段采样，放行后异步发送 |
 | `ResponseHeaderModifier` | 上游响应（Header）阶段 |
 | `ExtensionRef` | 请求阶段 + 上游响应（Header）阶段 + 上游响应（异步）阶段 + 上游响应体阶段 |
 

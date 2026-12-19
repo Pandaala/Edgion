@@ -1,0 +1,36 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mirror-auth-route
+  namespace: edgion-default
+spec:
+  parentRefs:
+    - name: edgion-plugins-gateway
+      namespace: edgion-test
+  hostnames:
+    - mirror-auth.example.com
+  rules:
+    # A complete body is available before sampling, but only the selected
+    # backend can authenticate the request and remove the credentials.
+    - filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: edgion.io
+            kind: EdgionPlugins
+            name: mirror-auth-buffer
+        - type: RequestMirror
+          requestMirror:
+            backendRef:
+              name: test-http
+              namespace: edgion-test
+              port: 30001
+      backendRefs:
+        - name: test-http
+          namespace: edgion-test
+          port: 30001
+          filters:
+            - type: ExtensionRef
+              extensionRef:
+                group: edgion.io
+                kind: EdgionPlugins
+                name: mirror-backend-auth

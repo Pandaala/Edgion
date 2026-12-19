@@ -1,0 +1,11 @@
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: mirror-auth-buffer
+  namespace: edgion-default
+spec:
+  requestPlugins:
+    - type: RequestBodyBuffer
+      config: {}
+      body:
+        maxBodySize: 1MiB

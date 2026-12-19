@@ -111,9 +111,9 @@ The most complex phase, responsible for request parsing and route matching:
    request-plugin chain completes, the context closes request-body capability
    installation. BackendRef-stage plugins may read an already captured
    snapshot, but cannot first install full-body capture, mutation,
-   or a streamed handler. The first HTTP backend request dispatch has a separate
-   adapter-local permission to install a read-only mirror tee before the body
-   pump starts; it changes neither framing nor replay policy. Pingora freezes the request-scoped
+   or a streamed handler. RequestMirror samples at its filter position and
+   queues a compiled target without starting a writer. Termination discards
+   the queue. Pingora freezes the request-scoped
    `RequestRelayPlan` before the upstream attempt loop. Ordinary requests keep
    replayable framing; any installed per-chunk handler selects the streamed,
    non-replayable plan. Retry decisions use Pingora's live
@@ -140,8 +140,7 @@ remains predispatch. The list below describes ordinary route selection:
    - Regular path: `RouteRules::select_backend()` performs weighted round-robin BackendRef selection, then `get_peer()` selects a specific endpoint via LB.
 4. **BackendTLSPolicy lookup**: look up the TLS policy by Service namespace.
 5. **Backend-level plugin execution**: `backend_ref.plugin_runtime.run_backend_request_plugins()`.
-   The adapter permits mirror installation only for canonical Pingora attempt 1.
-   That permission expires with the adapter; all other frozen body gates remain closed.
+   Backend filters can also queue mirrors. The request-body policy remains frozen.
 6. **Peer configuration**:
    - Timeouts: route-level `backend_request_timeout` overrides global `request_timeout`; uniformly sets connection / read / write timeout.
    - Idle timeout: uses the global `idle_timeout`.
@@ -149,6 +148,12 @@ remains predispatch. The list below describes ordinary route selection:
 7. **Metric updates**: increment `try_cnt`, record upstream IP/port, capture the first upstream timestamp only for `Latency` test metrics. The typed
    request-local test owner is allocated on demand and survives backend replacement;
    only `Lb` test mode retains a hash key. Ordinary retry counters remain inline.
+8. **[Mirror dispatch](../../04-review/request-mirror/regression-guards/request-mirror-committed-body-snapshot.md)** occurs
+   after request filters and peer admission succeed, before returning the peer.
+   The final adapter can install a read-only tee only on canonical Pingora
+   attempt 1. Buffered requests use an independent committed snapshot. AI
+   routes capture that snapshot and filtered headers before provider preparation
+   rewrites the live session. Retries never start another writer.
 
 ### Phase 4: connected_to_upstream
 
@@ -345,7 +350,9 @@ Wrap-up phase after the request completes:
 3. **Response status update**: obtain the final response status code via `session.response_written()`.
 4. **Prometheus metrics**: `record_backend_request()` records along the gateway/route/backend/protocol/status_group dimensions.
 5. **AccessLog generation**: `AccessLogEntry::from_context(ctx)` → `to_json()` → `access_logger.send()`.
-6. **Mirror cleanup**: `ctx.mirror_state.take()` drops the JoinHandle to detach the mirror task.
+6. **Mirror cleanup** drops any remaining streaming state via `take_mirror_state`.
+   Its armed cancellation guard abandons an incomplete upload. Completed
+   snapshots and headers-only requests already belong to their detached writers.
 7. **Integration testing storage**: when `integration_testing_mode` is enabled and the request carries an `access_log: test_store` header, store into the Access Log Store.
 
 ## ConnectionFilter (TCP layer)
@@ -401,7 +408,8 @@ Typical uses: IP allow/deny lists, geolocation filtering, connection rate limiti
 | `direct_endpoint` | `Option<DirectEndpointPreset>` | Exact upstream address set by the DirectEndpoint plugin |
 | `internal_jump` | `Option<InternalJumpPreset>` | Internal jump target set by the DynamicInternalUpstream plugin |
 | `external_jump` | `Option<ExternalJumpPreset>` | External jump target set by the DynamicExternalUpstream plugin |
-| `mirror_state` | `Option<MirrorState>` | Request mirror state |
+| `pending_mirrors` | `Vec<PendingMirror>` | Sampled mirror targets awaiting admission in sparse plugin state |
+| `mirror_state` | `Option<MirrorState>` | Active streaming tee in sparse plugin state |
 
 ### UpstreamInfo time metrics
 

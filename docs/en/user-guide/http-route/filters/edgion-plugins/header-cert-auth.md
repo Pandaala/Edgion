@@ -197,7 +197,7 @@ output names and unrelated headers are not reserved.
 
 Keep the certificate name distinct from active identity outputs and the anonymous marker. The Gateway checks the certificate header before each upstream attempt and rejects conflicting later changes locally.
 
-When `requireBackendMtls` is off, place authentication before mirroring. Subsequent mirrors do not copy the certificate value. The mirror client can still add its own defaults such as `Accept: */*`. Earlier mirrors have already captured their headers.
+When `requireBackendMtls` is off and HeaderCertAuth runs, [RequestMirror](./request-mirror.md) omits the protected certificate header value in either plugin order. An authentication rejection prevents mirror delivery. The mirror client can still add its own defaults such as `Accept: */*`.
 
 For Connection mode with EdgionTls, enable `edgion.io/expose-client-cert: "true"` on the
 EdgionTls resource. Gateway mTLS configured through `spec.tls.frontend.default` or

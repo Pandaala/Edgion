@@ -68,6 +68,8 @@ Within one source and one stage, plugins run in declaration order:
 - Standard Gateway API filters run in the order they appear in `rules[].filters`.
 - Each array runs in declaration order. Changing the order of YAML keys does not change the stage order.
 
+[RequestMirror](./gateway-api/request-mirror.md) evaluates any configured conditions and samples traffic at its declared position. The copy reflects changes by later plugins. An authentication rejection prevents delivery even when the mirror appears first.
+
 ## How Gateway API filters map to stages
 
 When you write a standard filter in `rules[].filters`, Edgion routes it to the right stage automatically:
@@ -77,7 +79,7 @@ When you write a standard filter in `rules[].filters`, Edgion routes it to the r
 | `RequestHeaderModifier` | Request |
 | `RequestRedirect` | Request (terminating) |
 | `URLRewrite` | Request |
-| `RequestMirror` | Request (non-blocking) |
+| `RequestMirror` | Request sampling, asynchronous delivery after admission |
 | `ResponseHeaderModifier` | Upstream response (header) |
 | `ExtensionRef` | Request + upstream response (header) + upstream response (async) + upstream response body |
 

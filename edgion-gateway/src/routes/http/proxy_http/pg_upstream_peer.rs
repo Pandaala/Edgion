@@ -189,6 +189,11 @@ pub async fn upstream_peer(
         }
     }
 
+    let ai_mirrors = if ctx.has_ai_attempt_plan() {
+        PingoraSessionAdapter::capture_ai_mirrors(session, ctx).await
+    } else {
+        None
+    };
     // Route to appropriate handler based on matched route type (not protocol)
     let mut peer = if ctx.is_grpc_route_matched {
         upstream_peer_grpc(edgion_http, session, ctx).await?
@@ -271,6 +276,8 @@ pub async fn upstream_peer(
         peer.options.write_timeout = Some(peer.options.write_timeout.unwrap_or(cap).min(cap));
     }
 
+    // All applicable request filters and peer admission checks have passed.
+    PingoraSessionAdapter::dispatch_pending_mirrors(session, ctx, ai_mirrors).await;
     Ok(peer)
 }
 
