@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tempfile::tempfile;
@@ -689,8 +689,11 @@ impl BodyStorageView {
             return scan_snapshot_owned(snapshot, scanner, max_scan_bytes, None);
         }
 
-        run_cancellable_scan(move |cancelled| scan_snapshot_owned(snapshot, scanner, max_scan_bytes, Some(cancelled)))
-            .await
+        let timeout = snapshot.contains_disk().then_some(self.inner.storage_operation_timeout);
+        run_cancellable_scan(timeout, move |control| {
+            scan_snapshot_owned(snapshot, scanner, max_scan_bytes, Some(control))
+        })
+        .await
     }
 
     /// Run an owned pull-based scanner over the current immutable snapshot in
@@ -704,8 +707,9 @@ impl BodyStorageView {
         S: ReadBodyScanner,
     {
         let (snapshot, _) = self.snapshot().map_err(BodyOperationError::Body)?;
-        run_cancellable_scan(move |cancelled| {
-            scan_snapshot_read_owned(snapshot, scanner, max_scan_bytes, Some(cancelled))
+        let timeout = snapshot.contains_disk().then_some(self.inner.storage_operation_timeout);
+        run_cancellable_scan(timeout, move |control| {
+            scan_snapshot_read_owned(snapshot, scanner, max_scan_bytes, Some(control))
         })
         .await
     }
@@ -1268,33 +1272,111 @@ fn operation_to_body_error(error: BodyOperationError) -> BodyReadError {
     }
 }
 
+struct ScanControlState {
+    cancelled: AtomicBool,
+    clock: Option<ScanClock>,
+}
+
+struct ScanClock {
+    origin: Instant,
+    timeout: Duration,
+    // Nanoseconds since submission. Zero means parsing. Only the worker writes
+    // after submission, so a normal read needs no waiter wakeup or timer reset.
+    deadline_ns: AtomicU64,
+}
+
+impl ScanClock {
+    fn new(timeout: Duration) -> Self {
+        Self {
+            origin: Instant::now(),
+            timeout,
+            deadline_ns: AtomicU64::new(u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX)),
+        }
+    }
+
+    fn finish_wait(&self, deadline: Instant) -> Result<(), BodyOperationError> {
+        // Reject late work even if the join is polled before the timer.
+        if Instant::now() >= deadline {
+            return Err(BodyOperationError::Body(BodyReadError::StorageFailure));
+        }
+        self.deadline_ns.store(0, Ordering::Release);
+        Ok(())
+    }
+
+    fn read(&self, work: impl FnOnce() -> io::Result<()>) -> Result<(), BodyOperationError> {
+        let deadline = Instant::now() + self.timeout;
+        let ns = deadline.saturating_duration_since(self.origin).as_nanos();
+        self.deadline_ns
+            .store(u64::try_from(ns).unwrap_or(u64::MAX), Ordering::Release);
+        #[cfg(test)]
+        let test_hook = STORAGE_IO_TEST_HOOK.try_with(Arc::clone).ok();
+        #[cfg(test)]
+        if let Some(hook) = test_hook {
+            hook(StorageIoOperation::SnapshotRead);
+        }
+        let result = work();
+        self.finish_wait(deadline)?;
+        result.map_err(|error| BodyOperationError::Body(io_body_error(&error)))
+    }
+
+    async fn expired(&self) {
+        let timer = tokio::time::sleep_until(self.origin + self.timeout);
+        tokio::pin!(timer);
+        loop {
+            timer.as_mut().await;
+            // Sample time first. A read starting after this observation cannot
+            // expire before now + timeout, even if the worker is parsing now.
+            let now = Instant::now();
+            let ns = self.deadline_ns.load(Ordering::Acquire);
+            let next = if ns == 0 {
+                now + self.timeout
+            } else {
+                self.origin + Duration::from_nanos(ns)
+            };
+            if now >= next {
+                return;
+            }
+            timer.as_mut().reset(next);
+        }
+    }
+}
+
 /// Dropping the future cancels queued work and signals running scans between chunks.
-async fn run_cancellable_scan<T, F>(work: F) -> Result<T, BodyOperationError>
+async fn run_cancellable_scan<T, F>(timeout: Option<Duration>, work: F) -> Result<T, BodyOperationError>
 where
     T: Send + 'static,
-    F: FnOnce(&AtomicBool) -> Result<T, BodyOperationError> + Send + 'static,
+    F: FnOnce(&ScanControlState) -> Result<T, BodyOperationError> + Send + 'static,
 {
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let task_cancelled = Arc::clone(&cancelled);
-    let mut guard = CancellationGuard {
-        cancelled,
-        completed: false,
-    };
-    let result = run_blocking_scan(move || work(&task_cancelled)).await;
-    guard.completed = true;
-    result
-}
-
-struct CancellationGuard {
-    cancelled: Arc<AtomicBool>,
-    completed: bool,
-}
-
-impl Drop for CancellationGuard {
-    fn drop(&mut self) {
-        if !self.completed {
-            self.cancelled.store(true, Ordering::Release);
+    let control = Arc::new(ScanControlState {
+        cancelled: AtomicBool::new(false),
+        clock: timeout.map(ScanClock::new),
+    });
+    let worker = Arc::clone(&control);
+    let _guard = CancellationGuard(&control.cancelled);
+    #[cfg(test)]
+    let test_hook = STORAGE_IO_TEST_HOOK.try_with(Arc::clone).ok();
+    let scan = run_blocking_scan(move || {
+        if let Some(clock) = &worker.clock {
+            clock.finish_wait(clock.origin + clock.timeout)?;
         }
+        #[cfg(test)]
+        if let Some(hook) = test_hook {
+            return STORAGE_IO_TEST_HOOK.sync_scope(hook, || work(&worker));
+        }
+        work(&worker)
+    });
+    let Some(clock) = &control.clock else { return scan.await };
+    tokio::select! {
+        result = scan => result,
+        _ = clock.expired() => Err(BodyOperationError::Body(BodyReadError::StorageFailure)),
+    }
+}
+
+struct CancellationGuard<'a>(&'a AtomicBool);
+
+impl Drop for CancellationGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -1302,12 +1384,12 @@ fn scan_snapshot_owned<S>(
     snapshot: Arc<BodySnapshot>,
     mut scanner: S,
     max_scan_bytes: u64,
-    cancelled: Option<&AtomicBool>,
+    control: Option<&ScanControlState>,
 ) -> Result<BodyScanResult<S::Output>, BodyOperationError>
 where
     S: RawBodyScanner,
 {
-    let mut chunks = SnapshotChunks::new(&snapshot, max_scan_bytes, cancelled);
+    let mut chunks = SnapshotChunks::new(&snapshot, max_scan_bytes, control);
     while chunks.advance()? {
         if scanner.push(chunks.chunk())? == ScanControl::Stop {
             break;
@@ -1323,13 +1405,13 @@ fn scan_snapshot_read_owned<S>(
     snapshot: Arc<BodySnapshot>,
     scanner: S,
     max_scan_bytes: u64,
-    cancelled: Option<&AtomicBool>,
+    control: Option<&ScanControlState>,
 ) -> Result<BodyScanResult<S::Output>, BodyOperationError>
 where
     S: ReadBodyScanner,
 {
     let mut reader = SnapshotRead {
-        chunks: SnapshotChunks::new(&snapshot, max_scan_bytes, cancelled),
+        chunks: SnapshotChunks::new(&snapshot, max_scan_bytes, control),
         position: 0,
         error: None,
     };
@@ -1358,7 +1440,7 @@ enum CurrentChunk<'a> {
 struct SnapshotChunks<'a> {
     snapshot: &'a BodySnapshot,
     max_scan_bytes: u64,
-    cancelled: Option<&'a AtomicBool>,
+    control: Option<&'a ScanControlState>,
     segment_index: usize,
     local_offset: u64,
     bytes_scanned: u64,
@@ -1367,11 +1449,11 @@ struct SnapshotChunks<'a> {
 }
 
 impl<'a> SnapshotChunks<'a> {
-    fn new(snapshot: &'a BodySnapshot, max_scan_bytes: u64, cancelled: Option<&'a AtomicBool>) -> Self {
+    fn new(snapshot: &'a BodySnapshot, max_scan_bytes: u64, control: Option<&'a ScanControlState>) -> Self {
         Self {
             snapshot,
             max_scan_bytes,
-            cancelled,
+            control,
             segment_index: 0,
             local_offset: 0,
             bytes_scanned: 0,
@@ -1405,7 +1487,10 @@ impl<'a> SnapshotChunks<'a> {
                 self.local_offset = 0;
                 continue;
             }
-            if self.cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            if self
+                .control
+                .is_some_and(|state| state.cancelled.load(Ordering::Acquire))
+            {
                 return Err(BodyOperationError::Body(BodyReadError::Incomplete));
             }
             if self.bytes_scanned == self.max_scan_bytes {
@@ -1449,8 +1534,11 @@ impl<'a> SnapshotChunks<'a> {
                         self.disk_scratch = Some(MemoryBuffer::new(wanted, Arc::clone(&file.lease))?);
                     }
                     let scratch = self.disk_scratch.as_mut().ok_or(BodyReadError::Incomplete)?;
-                    read_exact_at_into(file, &mut scratch.writable()[..wanted], source_offset)
-                        .map_err(|error| BodyOperationError::Body(io_body_error(&error)))?;
+                    let clock = self
+                        .control
+                        .and_then(|state| state.clock.as_ref())
+                        .ok_or(BodyReadError::Incomplete)?;
+                    clock.read(|| read_exact_at_into(file, &mut scratch.writable()[..wanted], source_offset))?;
                     scratch.set_len(wanted);
                     CurrentChunk::Disk
                 }

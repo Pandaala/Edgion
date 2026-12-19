@@ -299,6 +299,41 @@ async fn phase_two_headers_do_not_read_body_in_either_inspection_mode() {
 }
 
 #[tokio::test]
+async fn expired_cached_prefix_stops_before_reading() {
+    use pingora_core::protocols::http::RequestBodyBuffer;
+    let plugin = plugin_with_inspection(
+        "SecRule REQUEST_BODY \"@pm blocked\" \"id:20,phase:2,deny,status:409\"\n",
+        WafMode::On,
+        WafRequestBodyInspection::Prefix,
+    );
+    let mut session = MockPluginSession::new();
+    let mut waf = MockWafSessionCapability::new();
+    let mut ctx = EdgionHttpContext::default();
+    let (mut storage, view) = crate::request_body::BodyStorage::new(1, 128);
+    storage.write(&Bytes::from_static(b"payload")).await.unwrap();
+    storage.finish().await.unwrap();
+    ctx.request_body.install(view);
+    ctx.request_info.set_grpc_client_deadline(std::time::Instant::now());
+    expect_request_head_with_context(&mut session, &mut waf, "/stream", Vec::new(), ctx);
+    session.expect_read_request_body_prefix().times(0);
+    session
+        .expect_record_error()
+        .withf(|code| *code == edgion_resources::EdgionErrorCode::GrpcClientDeadlineExceeded)
+        .once()
+        .return_const(());
+    session
+        .expect_waf()
+        .return_var(Box::new(waf) as Box<dyn WafSessionCapability>);
+    assert_eq!(
+        RequestFilter::run_request(&plugin, &mut session, &mut PluginLog::new(NAME)).await,
+        PluginRunningResult::ErrResponse {
+            status: 504,
+            body: None
+        }
+    );
+}
+
+#[tokio::test]
 async fn raw_phrase_prefix_is_decided_before_returning_to_dispatch() {
     let plugin = plugin_with_inspection(
         "SecRule REQUEST_BODY \"@pm blocked\" \"id:20,phase:2,deny,status:409\"\n",

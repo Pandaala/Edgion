@@ -360,6 +360,9 @@ values when publishing an `EdgionGatewayConfig` update. Each new request copies
 the resolved boolean, integer, and duration fields from an immutable snapshot;
 it never parses sizes/durations or takes a blocking lock. Storage deadline
 expiry is a gateway-local storage failure, not a downstream read timeout.
+For explicit scans of disk or mixed snapshots, queueing and each disk chunk
+read receive separate operation timeouts. Parsing and memory-only scans are
+outside this storage limit. An earlier request deadline still applies.
 
 ### spec.preflightPolicy
 

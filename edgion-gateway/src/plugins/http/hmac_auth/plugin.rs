@@ -108,6 +108,7 @@ pub(crate) enum HmacVerifyOutcome {
     CaptureFailure(BodyReadError),
     LogicalBodyLimit(BodyReadError),
     DigestReadFailure(BodyReadError),
+    ScanDeadlineExceeded(edgion_resources::EdgionErrorCode),
 }
 
 impl std::fmt::Debug for HmacVerifyOutcome {
@@ -118,6 +119,7 @@ impl std::fmt::Debug for HmacVerifyOutcome {
             Self::CaptureFailure(reason) => f.debug_tuple("CaptureFailure").field(reason).finish(),
             Self::LogicalBodyLimit(reason) => f.debug_tuple("LogicalBodyLimit").field(reason).finish(),
             Self::DigestReadFailure(reason) => f.debug_tuple("DigestReadFailure").field(reason).finish(),
+            Self::ScanDeadlineExceeded(_) => f.write_str("ScanDeadlineExceeded"),
         }
     }
 }
@@ -284,7 +286,13 @@ impl HmacVerifier {
             if let Some(error) = over_plugin_limit_len(self.logical_limit_bytes, body_len) {
                 return HmacVerifyOutcome::LogicalBodyLimit(error);
             }
-            match HmacAuth::verify_body_digest_expected(session, &expected).await {
+            let deadline = session.ctx().request_deadline_with_error();
+            let digest = HmacAuth::verify_body_digest_expected(session, &expected);
+            let result = match crate::request_body::scan_before_deadline(deadline, digest).await {
+                Ok(result) => result,
+                Err(code) => return HmacVerifyOutcome::ScanDeadlineExceeded(code),
+            };
+            match result {
                 Ok(()) => {}
                 Err(BodyDigestError::Invalid(message)) => {
                     return HmacVerifyOutcome::NoMatch(HmacVerifyFailure::BadDigest(message));
@@ -719,6 +727,9 @@ impl RequestFilter for HmacAuth {
     async fn run_request(&self, session: &mut dyn PluginSession, plugin_log: &mut PluginLog) -> PluginRunningResult {
         let username = match self.verifier.verify(session).await {
             HmacVerifyOutcome::Verified { username } => username,
+            HmacVerifyOutcome::ScanDeadlineExceeded(code) => {
+                return crate::plugins::runtime::body_gate::scan_deadline_failure(session, code)
+            }
             HmacVerifyOutcome::CaptureFailure(error) | HmacVerifyOutcome::LogicalBodyLimit(error) => {
                 return body_read_failure_result(session, self.verifier.body_requirement(), plugin_log, &error);
             }

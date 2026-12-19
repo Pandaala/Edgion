@@ -1,3 +1,4 @@
+use super::tests::{capture, read_prefix, GatedReadScanner};
 use super::*;
 use bytes::Bytes;
 use parking_lot::Mutex;
@@ -32,6 +33,114 @@ async fn wait_until_entered(mut entered: tokio::sync::mpsc::UnboundedReceiver<()
         .await
         .expect("storage operation enters blocking closure")
         .expect("hook reports entry");
+}
+
+#[tokio::test]
+async fn stalled_scan_returns_before_disk_release_and_keeps_worker_budget() {
+    use crate::request_body::budget::{StorageBudget, TEST_BUDGET};
+    for (pull, cancel) in [(true, false), (false, false), (true, true)] {
+        let budget = StorageBudget::new(128, 128, 1, 1);
+        let view = TEST_BUDGET
+            .scope(Arc::clone(&budget), async {
+                let (mut storage, view) = BodyStorage::with_storage_timeout(1, 128, Duration::from_millis(150));
+                capture(&mut storage, &[b"payload"]).await;
+                if pull {
+                    view.prepend(Bytes::from_static(b"head")).unwrap();
+                }
+                view
+            })
+            .await;
+        let gate = blocking_hook(StorageIoOperation::SnapshotRead);
+        let task = tokio::spawn(STORAGE_IO_TEST_HOOK.scope(gate.hook, async move {
+            if pull {
+                view.scan_read(read_prefix(128), 128).await.map(|_| ())
+            } else {
+                view.sha256_scan(128).await.map(|_| ())
+            }
+        }));
+        wait_until_entered(gate.entered).await;
+        if cancel {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        } else {
+            let result = tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                result,
+                Err(BodyOperationError::Body(BodyReadError::StorageFailure))
+            ));
+        }
+        assert!(budget.usage()[0] >= 7);
+        assert_eq!(budget.usage()[1..], [7, 1, 1]);
+        gate.release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while budget.usage() != [0; 4] {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[test]
+fn queued_disk_scan_expires_without_starting_and_releases_input() {
+    single_blocking_worker().block_on(async {
+        let (mut storage, view) = BodyStorage::with_storage_timeout(1, 128, Duration::from_millis(150));
+        capture(&mut storage, &[b"payload"]).await;
+        let (release, worker) = occupy_worker().await;
+        let snapshot = view.snapshot().unwrap().0;
+        let owners = Arc::strong_count(&snapshot);
+        let result = tokio::time::timeout(Duration::from_secs(2), view.sha256_scan(128))
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            Err(BodyOperationError::Body(BodyReadError::StorageFailure))
+        ));
+        assert_eq!(Arc::strong_count(&snapshot), owners);
+        release.send(()).unwrap();
+        worker.await.unwrap();
+        assert_eq!(view.sha256_scan(128).await.unwrap().bytes_scanned, 7);
+    });
+}
+
+#[tokio::test]
+async fn healthy_scan_allows_slow_parsing_between_disk_reads() {
+    let (mut storage, view) = BodyStorage::with_storage_timeout(1, 200_000, Duration::from_millis(100));
+    capture(&mut storage, &[&vec![b'a'; SCAN_CHUNK_SIZE * 2]]).await;
+    let (first_read, first) = mpsc::sync_channel(1);
+    let (release, resume) = mpsc::sync_channel(1);
+    let (next_read_failed, failed) = mpsc::sync_channel(1);
+    let scanner = GatedReadScanner {
+        first_read,
+        release: resume,
+        next_read_failed,
+    };
+    let task = tokio::spawn(async move { view.scan_read(scanner, u64::MAX).await });
+    tokio::task::spawn_blocking(move || first.recv().unwrap())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(240)).await;
+    assert!(!task.is_finished());
+    release.send(()).unwrap();
+    assert_eq!(task.await.unwrap().unwrap().bytes_scanned, (SCAN_CHUNK_SIZE * 2) as u64);
+    assert!(!failed.recv().unwrap());
+}
+
+#[test]
+fn scan_worker_rejects_late_completion_without_polling_waiter() {
+    let clock = ScanClock::new(Duration::from_millis(20));
+    let result = clock.read(|| {
+        std::thread::sleep(Duration::from_millis(35));
+        Ok(())
+    });
+    assert!(matches!(
+        result,
+        Err(BodyOperationError::Body(BodyReadError::StorageFailure))
+    ));
 }
 
 #[tokio::test]

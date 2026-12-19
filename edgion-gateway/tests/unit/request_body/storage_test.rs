@@ -211,7 +211,7 @@ async fn disk_read_and_join_failures_are_storage_failures() {
     assert!(matches!(join, Err(StorageIoError::Join(_))));
 }
 
-async fn capture(storage: &mut BodyStorage, chunks: &[&[u8]]) {
+pub(super) async fn capture(storage: &mut BodyStorage, chunks: &[&[u8]]) {
     for chunk in chunks {
         storage.write(&Bytes::copy_from_slice(chunk)).await.unwrap();
     }
@@ -1319,7 +1319,7 @@ async fn cancelled_disk_scan_stops_between_chunks() {
 }
 
 /// Reads up to `limit` bytes through the pull reader and records the thread.
-struct ReadPrefixScanner {
+pub(super) struct ReadPrefixScanner {
     limit: usize,
     caller: std::thread::ThreadId,
 }
@@ -1334,7 +1334,7 @@ impl ReadBodyScanner for ReadPrefixScanner {
     }
 }
 
-fn read_prefix(limit: usize) -> ReadPrefixScanner {
+pub(super) fn read_prefix(limit: usize) -> ReadPrefixScanner {
     ReadPrefixScanner {
         limit,
         caller: std::thread::current().id(),
@@ -1399,10 +1399,10 @@ async fn scan_read_budget_exhaustion_overrides_the_parser_result() {
 
 /// Reads one chunk, reports it, then waits until the caller has dropped the
 /// scan future before attempting the next read.
-struct GatedReadScanner {
-    first_read: std::sync::mpsc::SyncSender<()>,
-    release: std::sync::mpsc::Receiver<()>,
-    next_read_failed: std::sync::mpsc::SyncSender<bool>,
+pub(super) struct GatedReadScanner {
+    pub(super) first_read: std::sync::mpsc::SyncSender<()>,
+    pub(super) release: std::sync::mpsc::Receiver<()>,
+    pub(super) next_read_failed: std::sync::mpsc::SyncSender<bool>,
 }
 
 impl ReadBodyScanner for GatedReadScanner {

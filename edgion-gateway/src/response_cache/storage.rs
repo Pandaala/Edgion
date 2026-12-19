@@ -984,7 +984,15 @@ impl RequestState {
                 {
                     return None;
                 }
-                let scan = ctx.request_body.sha256_scan(65536).await.ok()?;
+                // A cache key is optional. Stop waiting for its digest at the
+                // request deadline and leave request expiry to the proxy.
+                let scan = crate::request_body::scan_before_deadline(
+                    ctx.request_deadline_with_error(),
+                    ctx.request_body.sha256_scan(65536),
+                )
+                .await
+                .ok()?
+                .ok()?;
                 if ctx.request_body.generation() != Some(proof.generation) {
                     return None;
                 }

@@ -22,6 +22,25 @@ pub use operation::{
 pub use state::RequestBodyState;
 pub(crate) use storage::run_blocking_scan;
 pub use storage::{BodyStorage, BodyStorageView};
+
+/// Bound an explicit scan when the caller has no enclosing request timer.
+/// Preserve the request expiry source independently of the storage result.
+pub(crate) async fn scan_before_deadline<T>(
+    deadline: Option<(tokio::time::Instant, edgion_resources::EdgionErrorCode)>,
+    scan: impl std::future::Future<Output = T>,
+) -> Result<T, edgion_resources::EdgionErrorCode> {
+    let Some((deadline, code)) = deadline else {
+        return Ok(scan.await);
+    };
+    if tokio::time::Instant::now() >= deadline {
+        return Err(code);
+    }
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => Err(code),
+        result = scan => Ok(result),
+    }
+}
 #[cfg(test)]
 pub(crate) use storage::{StorageIoOperation, STORAGE_IO_TEST_HOOK};
 

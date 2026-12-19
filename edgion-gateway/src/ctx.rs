@@ -3844,14 +3844,23 @@ impl EdgionHttpContext {
 
     /// Earliest absolute route or gRPC client deadline, shared across plugin stages.
     pub(crate) fn request_deadline(&self) -> Option<tokio::time::Instant> {
+        self.request_deadline_with_error().map(|(at, _)| at)
+    }
+
+    pub(crate) fn request_deadline_with_error(&self) -> Option<(tokio::time::Instant, EdgionErrorCode)> {
         let route = self
             .request_timeout()
-            .and_then(|timeout| self.start_time.checked_add(timeout));
-        [route, self.request_info.grpc_client_deadline()]
+            .and_then(|timeout| self.start_time.checked_add(timeout))
+            .map(|at| (at, EdgionErrorCode::RequestTimeoutExceeded));
+        let grpc = self
+            .request_info
+            .grpc_client_deadline()
+            .map(|at| (at, EdgionErrorCode::GrpcClientDeadlineExceeded));
+        [route, grpc]
             .into_iter()
             .flatten()
-            .min()
-            .map(tokio::time::Instant::from_std)
+            .min_by_key(|(at, _)| *at)
+            .map(|(at, code)| (tokio::time::Instant::from_std(at), code))
     }
 
     /// True when a route-level `request_timeout` is set and `start_time`

@@ -437,6 +437,7 @@ fn hmac_hit_log_contains_group_and_user() {
 /// `signed_headers` are the lowercased names (e.g. `["@request-target","date","digest"]`).
 fn signed_session(signed_headers: &[&str], digest: Option<&str>, body: &'static [u8]) -> MockPluginSession {
     let mut session = signed_session_without_digest_read(signed_headers, digest);
+    session.expect_ctx().return_const(crate::EdgionHttpContext::default());
     session
         .expect_request_body_sha256()
         .returning(move || Ok(Sha256::digest(body).into()));
@@ -1175,11 +1176,36 @@ async fn prepared_challenge_rejects_invalid_direct_hmac_construction_before_writ
 }
 
 #[tokio::test]
+async fn expired_request_stops_digest_before_hashing() {
+    let plugin = plugin_validate_body();
+    let mut session =
+        signed_session_without_digest_read(&["@request-target", "date", "digest"], Some(&body_digest(b"body")));
+    let mut ctx = crate::EdgionHttpContext::default();
+    ctx.request_info.set_grpc_client_deadline(std::time::Instant::now());
+    session.expect_ctx().return_const(ctx);
+    session.expect_ensure_request_body().return_const(Ok(4));
+    session.expect_request_body_sha256().times(0);
+    session
+        .expect_record_error()
+        .withf(|code| *code == EdgionErrorCode::GrpcClientDeadlineExceeded)
+        .once()
+        .return_const(());
+    assert_eq!(
+        plugin.run_request(&mut session, &mut PluginLog::new("HmacAuth")).await,
+        PluginRunningResult::ErrResponse {
+            status: 504,
+            body: None
+        }
+    );
+}
+
+#[tokio::test]
 async fn digest_capacity_exhaustion_returns_local_503_instead_of_auth_denial() {
     let plugin = plugin_validate_body();
     let mut session =
         signed_session_without_digest_read(&["@request-target", "date", "digest"], Some(&body_digest(b"body")));
     session.expect_ensure_request_body().return_const(Ok(4));
+    session.expect_ctx().return_const(crate::EdgionHttpContext::default());
     session
         .expect_request_body_sha256()
         .returning(|| Err(BodyReadError::CapacityExceeded));

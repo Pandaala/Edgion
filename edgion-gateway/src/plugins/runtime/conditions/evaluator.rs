@@ -255,6 +255,9 @@ impl CompiledCondition {
                     MatchState::False
                 }
             }
+            HmacVerifyOutcome::ScanDeadlineExceeded(code) => {
+                return Err(crate::plugins::runtime::body_gate::scan_deadline_failure(session, code))
+            }
             HmacVerifyOutcome::CaptureFailure(error) | HmacVerifyOutcome::DigestReadFailure(error) => {
                 return Err(body_read_failure_result(
                     session,

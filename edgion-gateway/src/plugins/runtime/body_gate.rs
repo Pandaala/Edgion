@@ -116,6 +116,15 @@ pub(crate) fn record_body_read_error_status(session: &mut dyn PluginSession, err
     session.record_error(status);
 }
 
+/// Request expiry during inspection is distinct from downstream capture timeout.
+pub(crate) fn scan_deadline_failure(session: &mut dyn PluginSession, code: EdgionErrorCode) -> PluginRunningResult {
+    session.record_error(code);
+    PluginRunningResult::ErrResponse {
+        status: 504,
+        body: None,
+    }
+}
+
 /// Wrapper that force-buffers the request body before running the inner filter.
 pub struct BodyGatedRequestFilter {
     inner: Box<dyn RequestFilter>,

@@ -123,9 +123,10 @@ waits until its future is dropped, then the next fetch must fail),
 `truncated_and_malformed_json_bodies_return_missing`,
 `json_path_scan_over_spilled_storage_keeps_budget_and_validation_policy`, and the existing spilled
 VM tests in `dsl/mod_test/body_value.rs`. No micro-benchmark was recorded; the
-thread elimination is structural. No test injects a disk read failure into a
-pull scan; storage-failure precedence relies on the same retained-error path
-covered by the budget and cancellation tests.
+thread elimination is structural. That run did not inject a disk read
+failure into a pull scan. The [scan deadline tests](../../http-body/regression-guards/request-body-storage-io-deadline.md)
+now simulate a stalled read in the shared cursor. This covers timeout
+handling separately from ordinary file I/O errors.
 
 Re-evaluate on changes to serde, key accounting, subtree skipping or capture
 failure precedence. Re-evaluate if scheduling changes, if another Body parser needs

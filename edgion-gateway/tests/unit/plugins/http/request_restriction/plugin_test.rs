@@ -649,6 +649,7 @@ async fn hmac_body_all_of_matches_signed_request() {
     session.expect_get_path().return_const("/v1/items".to_string());
     session.expect_get_query().returning(|| None);
     session.expect_get_method().return_const("POST".to_string());
+    session.expect_ctx().return_const(crate::EdgionHttpContext::default());
     session
         .expect_request_body_sha256()
         .returning(move || Ok(Sha256::digest(body).into()));

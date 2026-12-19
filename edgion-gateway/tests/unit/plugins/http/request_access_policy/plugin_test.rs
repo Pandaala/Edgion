@@ -631,6 +631,7 @@ async fn hmac_digest_read_failure_is_terminal_for_the_policy() {
         ],
     );
     session.expect_ensure_request_body().returning(|_| Ok(1));
+    session.expect_ctx().return_const(crate::EdgionHttpContext::default());
     session
         .expect_request_body_sha256()
         .returning(|| Err(BodyReadError::Timeout));

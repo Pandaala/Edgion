@@ -24,9 +24,37 @@ Tokio can poll a completed join before an expired timer when both are ready.
 The worker rejects late results even in this case. A result already available
 before the deadline can succeed when the waiter resumes late.
 The `edgion_request_body_storage_io_inflight` gauge follows the pending or
-running operation. Completed output can outlive the gauge entry. Explicit
-scans, including their disk chunk reads, remain outside this per-operation
-deadline. The scan deadline decision remains open (`request-body-scan-deadline`).
+running operation. Completed output can outlive the gauge entry.
+
+## Explicit scans
+
+For `shared-scan-capacity follow-up 03` (`request-body-scan-deadline`),
+the former scan exclusion allowed a stalled synchronous read to hold a
+caller indefinitely without a request deadline. Disk and mixed snapshots
+now use the owner's `storage.operationTimeout` separately for blocking-pool
+queueing and each `SnapshotChunks` read of up to 64 KiB. A short read does
+not renew the chunk deadline. Memory-only scans and parsing have no storage
+timer. Total latency can exceed one timeout even on a healthy scan.
+
+`run_cancellable_scan` supervises one blocking job with one resettable timer.
+`ScanClock` publishes the current deadline or zero during processing. The
+waiter samples time before loading the deadline so the next check cannot
+skip a newly started read. The worker checks expiry at dispatch and on read
+completion even when the waiter runs late. The scan stays outside the
+standalone file-job gauge. Timing out releases the caller while a running
+read retains its snapshot and scratch reservations until it exits.
+
+Storage expiry returns `StorageFailure`. DSL maps this to `BodyAccess`
+(HTTP 500) without settling the reserved scan budget. GraphQL POST cache
+binding skips the cache on digest failure. WAF cached prefix reads use
+`read_range` and HMAC digest checks use `sha256`. Storage failure follows
+their existing policy (500 for WAF and HMAC conditions, opaque 401 for
+standalone HMAC). Uncached WAF prefix capture is a separate operation.
+`scan_before_deadline` uses the earlier route or gRPC deadline for these
+non-DSL callers. Expiry skips cache binding or stops HMAC and WAF with 504
+and the request error source, never a downstream capture 408. DSL retains
+its enclosing VM deadline and error policy. Revisit if a new
+scan consumer needs a separate request deadline or chunk boundaries change.
 
 ## Cancellation and ownership
 
@@ -71,6 +99,15 @@ chunk, and permanently fails replay for that request.
   scanner CPU and disk reads.
 
 ## Reference cases
+
+For the explicit scan deadline change, 995 Gateway library tests passed
+across request bodies, DSL, response cache, HMAC, WAF, request access
+policy, request restriction and runtime conditions. All six new cases
+passed five additional runs. They cover queue expiry and input release,
+stalled push and mixed pull scans, cancellation and retained storage
+budgets, slow parsing between reads, late worker completion, and expired
+HMAC and cached WAF requests. The stalled read is simulated with the
+storage test hook. These tests do not measure production disk latency.
 
 During the initial removal of both gates for `shared-scan-capacity`, all 705 Gateway library tests selected by
 `request_body:: plugins::http::dsl plugins::http::request_mirror storage_io` passed.

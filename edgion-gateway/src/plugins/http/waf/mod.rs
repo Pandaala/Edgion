@@ -522,11 +522,18 @@ impl RequestFilter for WafPlugin {
             request_id.as_bytes(),
             &headers,
         );
-        let (physical_limit, expensive_checks) = {
+        let (physical_limit, expensive_checks, prefix_deadline) = {
             let ctx = session.ctx();
             (
                 ctx.request_body_config.max_body_size_bytes,
                 ctx.egc.waf_expensive_checks,
+                if self.shared.request_body_inspection == WafRequestBodyInspection::Prefix
+                    && ctx.request_body.has_cached_body()
+                {
+                    ctx.request_deadline_with_error()
+                } else {
+                    None
+                },
             )
         };
         let Ok(physical_limit) = usize::try_from(physical_limit) else {
@@ -685,13 +692,15 @@ impl RequestFilter for WafPlugin {
         }
         let mut body = if self.shared.requires_request_body && !structured_published {
             let result = if prefix_mode {
-                session
-                    .read_request_body_prefix(self.shared.request_body_prefix_bytes)
-                    .await
-                    .map(|(body, complete)| {
-                        prefix_complete = complete;
-                        body
-                    })
+                let prefix = session.read_request_body_prefix(self.shared.request_body_prefix_bytes);
+                let result = match crate::request_body::scan_before_deadline(prefix_deadline, prefix).await {
+                    Ok(result) => result,
+                    Err(code) => return crate::plugins::runtime::body_gate::scan_deadline_failure(session, code),
+                };
+                result.map(|(body, complete)| {
+                    prefix_complete = complete;
+                    body
+                })
             } else if policy.native_prefix {
                 let mut observer = RawInspectionWindow(policy.window);
                 match session

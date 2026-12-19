@@ -385,8 +385,19 @@ plugin's `body.maxBodySize` may further tighten the limit for that plugin.
 `storage.operationTimeout` uses the shared GEP-2257 duration syntax (`500ms`,
 `5s`, `1m`) and must be greater than zero. The worker skips expired jobs and
 discards results completed at or after the deadline. A running file operation
-can outlive its caller. This timeout does not cover disk reads inside explicit
-plugin scans. A storage deadline is reported as a
+can outlive its caller.
+
+When a request-body scan includes disk data, the queue wait and each disk
+chunk read have separate limits. With the default `5s`, a scan can take
+longer than five seconds if each wait finishes in time. Parsing and memory-only
+scans are exempt. An earlier request deadline still takes precedence.
+A storage timeout returns HTTP 500 for DSL scans, WAF scans of a cached
+prefix and HMAC conditions. Standalone HMAC authentication retains its
+generic HTTP 401 for digest read failures. If the request deadline expires
+first, WAF and HMAC scans return HTTP 504 and DSL uses its existing deadline
+policy. Either timeout skips GraphQL caching during cache key calculation.
+
+A storage deadline is reported as a
 gateway-local storage failure, not as a downstream body-read timeout. Capture
 failure disables HTTP/1 connection reuse when unread body bytes may remain;
 HTTP/2 resets only the affected stream.
