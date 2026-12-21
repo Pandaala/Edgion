@@ -2,7 +2,7 @@
 name: credential-copy-retention
 description: Use when reviewing proposals to remove, move, or zeroize existing authentication, managed-credential, TLS, or ACME credential owners.
 status: accepted-tradeoff
-finding_id: D0036
+finding_id: D0036, res-08
 closed: 2026-09-12
 knowledge_type: intentional-design
 ---
@@ -63,6 +63,30 @@ boundaries. Edgion's own redaction, sensitive-header marking, schema/transport,
 fail-closed authentication, hot-reload, retry, and access-log rules remain the
 authority.
 
+### Embedded Secret transport
+
+For `res-08` (P3, 2026-12-21), the user accepted extra fields in existing
+embedded Secrets subject to continued admin and Debug redaction. Keep the
+resolved material with its consumer. Separate named delivery would require
+coordinating consumer updates, rotation and revocation across independent
+Watch streams. The cost of the current design is repeated payloads and
+residency for shared Secrets. Changes requeue referencing resources and
+can invalidate runtime state. Rebuilds depend on the consumer.
+
+For example, Controller `resolve_health_tls` puts the fetched Secret in
+`ActiveHealthCheckConfig.resolved_ca_certificates`. After checking source
+identity, the Gateway needs only `ca.crt` from each CA data map. A synthetic
+two-policy List retained an unrelated key in both copies. Removing that key
+left the resolved CA unchanged. Production overhead remains unmeasured.
+
+Keep the [schema and transport rules](../../../01-architecture/05-resources/00-schema-transport-contract.md),
+[admin masking](../../admin-api/mandatory-design/gateway-admin-configclient-redaction.md)
+and [Debug redaction](../regression-guards/credential-material-debug-redaction.md).
+The review verified all 18 embedded fields with synthetic values and passed
+45 targeted resource, Controller and Gateway tests. Revisit if these output
+paths change, extra keys cause exposure, or measured rotation costs justify
+separate delivery.
+
 ## Alternatives and limits
 
 The rejected alternative was a broad move/`Zeroizing` migration. It would touch
@@ -78,7 +102,7 @@ CredentialInjector explicitly requires it, or adding a new owner without need.
 
 ## Verification and re-evaluation
 
-This closure changes review knowledge only. It does not change runtime behavior,
+The D0036 closure changed review knowledge only. It did not change runtime behavior,
 configuration, user documentation, authentication results, forwarding, hot reload,
 or integration fixtures, so no runtime test is required for the disposition itself.
 Fresh closure verification on 2026-09-12 passed `cargo fmt --all`,

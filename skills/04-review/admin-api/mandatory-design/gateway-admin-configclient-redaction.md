@@ -8,13 +8,17 @@ knowledge_type: mandatory-design
 (loopback by default), but every resolved/inline secret they serialize is mandatorily
 redacted to `"[redacted]"`.
 
-**Mechanism:** `edgion-resources/src/redact.rs` provides a gateway-only thread-local RAII
-`AdminRedactGuard` and two generic serde `serialize_with` adapters (`redact_opt`,
-`redact_required`). Secret-bearing fields on the synced resource structs carry the
-adapter; the guard is constructed inside the synchronous `list_client_resources`
-(`edgion-gateway/src/api/mod.rs`), covering both the list and get-by-name paths. Default
-(no guard) emits real values, so the controller's conf_sync transport serialization
-— a different process that never constructs the guard — is unaffected.
+`edgion-resources/src/redact.rs` provides the thread-local `AdminRedactGuard` and
+the `redact_opt` and `redact_required` serde adapters. Both binaries hold the guard
+during synchronous admin serialization. Gateway `/configclient` uses
+`list_client_resources` in `edgion-gateway/src/api/mod.rs`. Controller `/configserver`
+uses `AdminState::cache_list_resources` in `edgion-controller/src/api/types.rs`.
+Both paths reuse the guarded list for named reads.
+
+Controller admin reads use the uncached `ConfigSyncServer::list`. Normal conf_sync
+serialization runs outside the guard and carries real values. If a guard is active,
+`list_sync_cached` bypasses the transport cache so admin reads cannot return cached
+credentials or replace the transport payload with masked values.
 
 **Why independent from access-log masking:** access-log masking (`edgion-resources/src/sensitive.rs`,
 `SENSITIVE_MODE`) is operator-configurable (Off/Replace/Wrap). Admin redaction is a
