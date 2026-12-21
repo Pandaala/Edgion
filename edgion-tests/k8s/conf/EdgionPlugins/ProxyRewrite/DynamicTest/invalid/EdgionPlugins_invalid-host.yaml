@@ -1,0 +1,10 @@
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: proxy-host-from-header
+  namespace: edgion-default
+spec:
+  requestPlugins:
+    - type: ProxyRewrite
+      config:
+        host: "bad host"

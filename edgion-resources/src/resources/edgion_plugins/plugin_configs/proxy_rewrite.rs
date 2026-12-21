@@ -3,7 +3,7 @@
 //! Rewrites requests before forwarding to upstream services.
 //! Supports URI, Host, Method, and Headers modification.
 
-use http::header::HeaderName;
+use http::{header::HeaderName, uri::PathAndQuery, HeaderValue};
 use jsonptr::PointerBuf;
 use regex::{Regex, RegexBuilder};
 
@@ -11,7 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::json_schema_validation::profile_json_value;
-use crate::common::strict_header_authority;
+use crate::common::{is_valid_host_authority, strict_header_authority};
+use crate::gwapi_types::{is_valid_header_token, HEADER_NAME_MAX_LEN};
 use crate::resources::common::request_template::{
     CompiledTemplate, SecretPolicy, TemplateAdmission, TemplateSegment, TemplateVarType, VariablePolicy,
 };
@@ -512,6 +513,52 @@ impl ProxyRewriteConfig {
         self.prepare().err()
     }
 
+    fn validate_static_fields(&self) -> Result<(), String> {
+        if let Some(host) = self.host.as_deref() {
+            if HeaderValue::try_from(host).is_err() || !is_valid_host_authority(host) {
+                return Err("host must be a valid HTTP Host with an optional port in 1..=65535".into());
+            }
+        }
+        if let Some(uri) = self.uri.as_deref() {
+            // A variable can supply the leading slash. A literal dollar alone is ordinary path data.
+            let templated = uri.as_bytes().windows(2).any(|pair| {
+                pair[0] == b'$'
+                    && (pair[1].is_ascii_alphabetic() || (self.regex_uri.is_some() && pair[1].is_ascii_digit()))
+            });
+            if !templated && (!uri.starts_with('/') || uri.contains('#') || PathAndQuery::try_from(uri).is_err()) {
+                return Err(
+                    "uri must start with '/' and contain a valid path and optional query without a fragment".into(),
+                );
+            }
+        }
+        if let Some(headers) = &self.headers {
+            let valid_name = |name: &str| name.len() <= HEADER_NAME_MAX_LEN as usize && is_valid_header_token(name);
+            for (action, entries) in [("add", &headers.add), ("set", &headers.set)] {
+                for (index, entry) in entries.iter().flatten().enumerate() {
+                    if !valid_name(&entry.name) {
+                        return Err(format!(
+                            "headers.{action}[{index}].name must be an HTTP token of 1 to {HEADER_NAME_MAX_LEN} bytes"
+                        ));
+                    }
+                    // Variable markers are valid header bytes. Substitution cannot remove literal controls.
+                    if HeaderValue::try_from(entry.value.as_str()).is_err() {
+                        return Err(format!(
+                            "headers.{action}[{index}].value must be a valid HTTP header value"
+                        ));
+                    }
+                }
+            }
+            for (index, name) in headers.remove.iter().flatten().enumerate() {
+                if !valid_name(name) {
+                    return Err(format!(
+                        "headers.remove[{index}] must be an HTTP token of 1 to {HEADER_NAME_MAX_LEN} bytes"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn prepare(&self) -> Result<PreparedRewrite, String> {
         if self.host.is_some() && self.host_from_header.is_some() {
             return Err("host and hostFromHeader are mutually exclusive".to_string());
@@ -549,6 +596,7 @@ impl ProxyRewriteConfig {
             }
         }
 
+        self.validate_static_fields()?;
         let compiled_regex = self
             .regex_uri
             .as_ref()

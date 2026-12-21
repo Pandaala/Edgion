@@ -51,6 +51,16 @@ spec:
 | `jsonBody` | Object | none | Structurally rewrite a buffered JSON request body |
 | `jsonBody.operations` | Array\<Object\> | **Required** | Ordered RFC 6902 operations: `add`, `remove`, `replace`, `move`, `copy`, or `test` |
 
+### Configuration validation
+
+Edgion checks enabled rules when loading or updating the configuration.
+
+- Set `host` to a host such as `backend.internal` or `[::1]:8080`. An optional port must be in the range 1–65535. Omit the scheme, user information and path.
+- A static `uri` must start with `/` and may include a query, as in `/search?scope=all`. Omit fragments such as `#section`. Templates such as `$uri/suffix` are resolved per request.
+- Names in `headers.add`, `headers.set` and `headers.remove` must be HTTP tokens of 1–256 bytes. Values in `add` and `set` must be valid HTTP header values. Line breaks are invalid even alongside variables.
+
+If a check fails, the Controller reports `Accepted=False` on `EdgionPlugins`. Under the default policy, requests that reach the invalid plugin return HTTP 500 until you correct the configuration.
+
 ### Read Host from a request header
 
 ```yaml

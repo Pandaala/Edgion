@@ -51,6 +51,16 @@ spec:
 | `jsonBody` | Object | 否 | 结构化重写已缓冲的 JSON 请求 Body |
 | `jsonBody.operations` | Array | 是（配置 `jsonBody` 时） | 按顺序执行的 RFC 6902 操作：`add`、`remove`、`replace`、`move`、`copy`、`test` |
 
+### 配置校验
+
+Edgion 在加载或更新配置时检查已启用的规则。
+
+- `host` 填写主机名或 IP 地址，例如 `backend.internal` 或 `[::1]:8080`。可选端口的范围为 1–65535。请省略协议、用户信息和路径。
+- 静态 `uri` 必须以 `/` 开头，可以包含查询串，例如 `/search?scope=all`。请省略 `#section` 等片段。包含变量的模板（如 `$uri/suffix`）在请求时解析。
+- `headers.add`、`headers.set` 和 `headers.remove` 中的名称必须是 1–256 字节的合法 HTTP 字段名。`add` 和 `set` 的值必须符合 HTTP 请求头值的语法，即使包含变量也不能带换行符。
+
+如果校验失败，Controller 会将 `EdgionPlugins` 标记为 `Accepted=False`。在默认策略下，执行到该无效插件的请求会收到 HTTP 500，直到配置修正。
+
 ### 从请求头读取 Host
 
 ```yaml

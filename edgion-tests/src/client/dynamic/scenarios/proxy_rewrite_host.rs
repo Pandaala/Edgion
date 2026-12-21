@@ -1,12 +1,18 @@
-//! Header-derived Host allowlists must change atomically with plugin generations.
+//! Host allowlist updates, invalid static Host rejection and recovery.
 
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
+use crate::suites::status::helpers::fetch_resource_status;
 use anyhow::{ensure, Result};
 use std::time::{Duration, Instant};
 
-struct HostSuite(Option<&'static str>);
+#[derive(Clone, Copy)]
+enum HostSuite {
+    Absent,
+    Allowed(&'static str),
+    Invalid,
+}
 
 impl TestSuite for HostSuite {
     fn name(&self) -> &str {
@@ -18,7 +24,7 @@ impl TestSuite for HostSuite {
     }
 
     fn test_cases(&self) -> Vec<TestCase> {
-        let allowed = self.0;
+        let phase = *self;
         vec![TestCase::new(
             "host_allowlist",
             "Verify forwarded Host and fail-closed inputs after reload",
@@ -26,6 +32,27 @@ impl TestSuite for HostSuite {
                 Box::pin(async move {
                     let start = Instant::now();
                     let result: Result<()> = async {
+                        if !matches!(phase, HostSuite::Absent) {
+                            let resource = fetch_resource_status(
+                                &ctx,
+                                "EdgionPlugins",
+                                "edgion-default",
+                                "proxy-host-from-header",
+                            )
+                            .await
+                            .map_err(anyhow::Error::msg)?;
+                            let expected = if matches!(phase, HostSuite::Invalid) {
+                                "False"
+                            } else {
+                                "True"
+                            };
+                            ensure!(
+                                crate::dynamic::status::conditions(&resource)?.iter().any(|condition| {
+                                    condition["type"] == "Accepted" && condition["status"] == expected
+                                }),
+                                "expected Accepted={expected}"
+                            );
+                        }
                         for values in [
                             vec![],
                             vec![""],
@@ -43,10 +70,11 @@ impl TestSuite for HostSuite {
                                 request = request.header("x-backend-host", *value);
                             }
                             let response = request.send().await?;
-                            let expected = match allowed {
-                                None => 404,
-                                Some(host) if values == vec![host] => 200,
-                                Some(_) => 400,
+                            let expected = match phase {
+                                HostSuite::Absent => 404,
+                                HostSuite::Invalid => 500,
+                                HostSuite::Allowed(host) if values == [host] => 200,
+                                HostSuite::Allowed(_) => 400,
                             };
                             ensure!(
                                 response.status().as_u16() == expected,
@@ -59,7 +87,10 @@ impl TestSuite for HostSuite {
                                     let (name, value) = line.trim().split_once(':')?;
                                     name.eq_ignore_ascii_case("host").then_some(value.trim())
                                 });
-                                ensure!(echoed == allowed, "origin Host differs from selected input");
+                                ensure!(
+                                    echoed == values.first().copied(),
+                                    "origin Host differs from selected input"
+                                );
                             }
                         }
                         Ok(())
@@ -77,13 +108,13 @@ impl TestSuite for HostSuite {
 }
 
 fn absent() -> Box<dyn TestSuite> {
-    Box::new(HostSuite(None))
+    Box::new(HostSuite::Absent)
 }
 fn initial() -> Box<dyn TestSuite> {
-    Box::new(HostSuite(Some("api.internal")))
+    Box::new(HostSuite::Allowed("api.internal"))
 }
 fn updated() -> Box<dyn TestSuite> {
-    Box::new(HostSuite(Some("admin.internal")))
+    Box::new(HostSuite::Allowed("admin.internal"))
 }
 
 static PHASES: &[PhaseSuite] = &[
@@ -98,6 +129,10 @@ static PHASES: &[PhaseSuite] = &[
     PhaseSuite {
         name: "updated",
         factory: updated,
+    },
+    PhaseSuite {
+        name: "invalid",
+        factory: || Box::new(HostSuite::Invalid),
     },
 ];
 
@@ -124,6 +159,8 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
             ctx.apply_dir("updates/").await?;
             ctx.wait_phase(SCENARIO, "updated", Duration::from_secs(20)).await?;
+            ctx.apply_dir("invalid/").await?;
+            ctx.wait_phase(SCENARIO, "invalid", Duration::from_secs(20)).await?;
             ctx.apply_dir("initial/").await?;
             ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await
         }
