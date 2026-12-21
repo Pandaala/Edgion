@@ -16,6 +16,9 @@ spec:
       protocol: HTTP
       port: 32003
       hostname: shared-policy-b.sandbox.example.com
+    - name: stream
+      protocol: TCP
+      port: 32009
     - name: tcp
       protocol: TCP
       port: 32002

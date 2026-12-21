@@ -95,6 +95,7 @@ pub(crate) struct SharedListenerMember {
 
 pub(crate) enum SharedConflict {
     Protocol,
+    DuplicateTcp,
     HttpPolicy(&'static str),
 }
 
@@ -129,6 +130,10 @@ impl SharedListenerMember {
     fn conflict_with(&self, protocol: &str, declaration: Option<HttpServiceDeclaration>) -> Option<SharedConflict> {
         if self.protocol != protocol {
             return Some(SharedConflict::Protocol);
+        }
+        // Raw TCP has no hostname or SNI to distinguish a second listener.
+        if protocol == "TCP" {
+            return Some(SharedConflict::DuplicateTcp);
         }
         self.declaration
             .zip(declaration)

@@ -16,6 +16,20 @@ admission, backend selection and peer preparation. After copying keepalive into
 the peer, it explicitly drops its unit Arc before upstream connect and relay.
 New connections select from the latest table.
 
+`resolvedListeners` puts candidates in a physical listener bucket. An accepted
+parent can still refer to a conflicted Gateway listener in that bucket.
+Selecting the smallest key before checking ownership let a conflicted
+`a-route` hide a healthy `z-route`. `TcpRouteTable::from_units` now uses
+`check_gateway_listener_match` on each unit's accepted parents and the current
+listener index before taking the minimum. The table retains every unit and an
+optional selected index. `GatewayHandler` rebuilds TCP tables on changes to
+logical listener membership or constraints even if the physical key survives.
+
+Policy availability and plugin decisions never affect ranking. The connection
+still rechecks the selected owner and policy against its live publication.
+Missing policy, denial or a stale selection during publication must stop the
+connection without trying a second route. The two publications are independent.
+
 The upstream address String is moved into `TcpContext.upstream_addr` before
 address validation and borrowed for `BasicPeer` construction. Unsafe-address
 failures retain the same diagnostic address and bounded denial reason. No
@@ -41,7 +55,7 @@ Previously a named route-table guard lived in the async connection function
 until it returned. Although `TcpRouteTable::match_route` already returned an
 owned unit Arc, a long-lived connection also retained the entire old table and
 all its other candidates after a reload. The synchronous selection boundary
-limits this retention without copying schema or changing first-match ordering.
+limits this retention without copying schema.
 This follows [Rust clone guidance](../../../03-coding/02-rust-coding-rules.md)
 and complements [configuration-time schema sharing](tcp-route-schema-arc-sharing.md).
 
@@ -75,10 +89,19 @@ upstream write is blocked. Direct callbacks cover every error-to-status mapping
 and cumulative counters. These tests use no network or global configuration
 mutation, and do not establish a fresh transport integration result.
 
-Verification filters: `routes::tcp` (22 passed), `routes::l4_duplex` (21 passed),
+Historical verification filters for retention: `routes::tcp` (22 passed), `routes::l4_duplex` (21 passed),
 and `observe::logs::tcp_log` (4 passed), using
 `cargo test --locked -q -p edgion-gateway --lib`. Targeted rustfmt check,
 `git diff --check`, and agent-doc validation also passed.
+
+`tcp_owner_changes_refresh_selection_on_the_same_socket` reproduced selection
+of `default/a-route` instead of `default/z-route` before the fix. It covers
+both arrival orders, withdrawal, restoration, changing `allowedRoutes`, an empty
+selection, minimum-key selection and missing policy. The targeted Gateway
+suite passed all 95 tests, including this case and retained-manager recovery.
+Recheck when parent acceptance, listener index
+publication, policy lookup or TCP table rebuild triggers change. See the
+[shared admission guard](../../listeners/regression-guards/listener-protocol-compatibility.md).
 
 Re-evaluate when selection stops returning an owned unit, connection code loads
 another table guard across I/O, prepared peer/backend data borrows the unit, a
@@ -101,3 +124,4 @@ allocation-count, RSS, async-frame-size or throughput improvement is claimed.
 ## Resolution references
 
 - B0199: TCP connection snapshot retention and redundant address-copy removal.
+- `tcp-route-ineligible-owner-selection` — fixed selection before owner eligibility.

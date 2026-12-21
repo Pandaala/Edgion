@@ -3,6 +3,29 @@
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
+/// Feed the real cold TCP matcher without publishing process-wide Gateway state.
+pub(crate) fn tcp_listener(
+    port: u16,
+    owners: &[(&str, &str, &str)],
+) -> crate::runtime::store::listener_gateway_info::TestListenerIndexGuard {
+    use crate::runtime::store::listener_gateway_info::{ListenerGatewayInfoStore, TestListenerIndexGuard};
+    let gateways: Vec<_> = owners
+        .iter()
+        .map(|(namespace, gateway, section)| {
+            from_value(json!({
+                "metadata": {"namespace":namespace, "name":gateway},
+                "spec":{"gatewayClassName":"shared", "listeners":[{"name":section,"protocol":"TCP","port":port}]}
+            }))
+            .unwrap()
+        })
+        .collect();
+    let store = ListenerGatewayInfoStore::new();
+    store.rebuild_with_isolation(&gateways, Default::default());
+    let key = edgion_resources::ListenerKey::new(([0, 0, 0, 0], port).into(), "TCP");
+    let index = store.get_index(&key);
+    TestListenerIndexGuard::install(key, index)
+}
+
 /// Deserialize a fixture representing a completed Controller publication.
 /// Raw-input and missing-projection tests must use ordinary serde instead.
 pub(crate) fn from_value<T: DeserializeOwned>(mut value: Value) -> serde_json::Result<T> {

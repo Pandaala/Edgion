@@ -16,6 +16,14 @@ UDP or other-port sibling remains eligible. Native PROXY policy conflicts
 retain their diagnostic priority. Within one HTTP, HTTPS or TLS protocol,
 only identical hostnames conflict. TCP and UDP ignore hostnames.
 
+Across shared Gateways, the first admitted raw TCP listener owns its
+`SharedBind`. A second raw TCP listener with the same resolved address,
+port and bind representation reports `Conflicted=True` and `Accepted=False`
+with reason `ListenerConflict`, plus `Programmed=False`. The Gateway queue
+determines admission order, which can change on restart. Ordinary TCPRoute
+attachment remains independent. The [TCP selection guard](../../routing/regression-guards/tcp-connection-snapshot-ownership.md)
+also covers listeners rejected for other reasons.
+
 ## Rationale and evidence
 
 The [vendored Gateway API](../../../../config/crd/gateway-api/gateway-api-standard-v1.6.2.yaml)
@@ -28,8 +36,10 @@ hostless TCP plus UDP and missed incompatible protocols with different names.
 `GatewayHandler::parse` registers the transport and normalized protocol.
 `ListenerPortManager::detect_conflicts` checks the whole group within a
 Gateway. Before merging shared Gateways, `replace_shared_listeners` compares
-each eligible TCP service to the first admitted group, then checks HTTP
-policy for the same protocol. A rejected newcomer cannot displace an owner.
+each eligible TCP service to the first admitted group. A protocol equality
+check alone admitted duplicate raw TCP listeners without a dispatch key.
+`SharedListenerMember::conflict_with` rejects that pair before HTTP policy
+comparison. A rejected newcomer cannot displace an owner.
 The existing blocker edges trigger reevaluation after publication or deletion.
 Dedicated Gateways and unconstructible classes do not contribute. Preserve
 transition times against the final conditions after shared admission,
@@ -67,7 +77,14 @@ HTTP and HTTPS service policy checks still span both bind representations
 when the logical ListenerKey matches. Live route publication uses that key
 and cannot rerun startup socket selection during a hot update.
 
-During resolution, `SharedHttpPolicyAdmission` passed with the local test
+Raw TCP duplicate detection uses the exact bind representation. A rejected
+listener skipped at startup is absent from `RetainedBind`. When the last
+startup owner leaves, `prepare_updates` can trigger `ListenerPolicyTransition`
+if inbound PROXY is enabled even when the replacement declares the same policy.
+Preserve [inbound PROXY continuity](../../../01-architecture/02-gateway/inbound-proxy-policy-isolation.md).
+Reevaluation by the Controller alone cannot establish socket continuity.
+
+During the earlier protocol fix, `SharedHttpPolicyAdmission` passed with the local test
 client against the integration stack. It verified HTTP traffic withdrawal
 and recovery on a bound port and UDP status. A separate temporary loopback
 test with the Controller and Gateway verified TCP and UDP echoes on one port.
@@ -76,6 +93,19 @@ port closed with both listeners reporting `ProtocolConflict`. Across two
 Gateways requesting HTTP and TCP on a fourth port, exactly one owner was
 admitted and the port accepted connections.
 
+`shared_tcp_admission_keeps_the_incumbent_until_withdrawal` reproduced the
+missing conflict before the duplicate TCP check. It exercises both orders
+and automatic reevaluation. The separate-bind test covers dedicated Gateways,
+distinct IPs and ports, and the inherited-address boundary.
+
+Both tests passed in the Controller processor suite. The local
+`SharedHttpPolicyAdmission` run with inbound PROXY disabled verified TCP echo
+from A while B reported `ProtocolConflict` and then `ListenerConflict`.
+Both TCPRoute parents remained accepted. After A left, B returned HTTP 200
+over the same TCP socket. Restoring the original conflict restored the echo.
+This exercises a continuously retained listener, without extending the
+[Gateway recreation contract](../intentional-design/gateway-recreation-requires-restart.md).
+
 Recheck when protocol multiplexing, bind identity, shared admission,
 status projection or native recovery priority changes.
 
@@ -83,3 +113,4 @@ status projection or native recovery priority changes.
 
 - `ctrl-proc2-01` — fixed transport separation and protocol conflict reporting
   before incompatible services could reach startup.
+- `tcp-route-ineligible-owner-selection` — reject competing raw TCP listeners at shared admission.

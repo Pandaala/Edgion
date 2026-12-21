@@ -68,7 +68,11 @@ gRPC 没有独立的 Listener 协议。将 `GRPCRoute` 附加到 `HTTPS` Listene
 
 多个 Gateway 共享进程时，Controller 保留先准入的服务，拒绝后来申请同一地址和端口的不兼容协议。原服务释放该地址和端口后，Controller 会重新评估被拒绝的 Listener。若需绑定新套接字或切换服务协议，请重启 Gateway 进程。
 
-共享同一 TCP 套接字时，所有 Gateway 应统一继承进程的绑定地址，或全部通过 `edgion.io/local-bind-ip` 显式指定同一地址。混用两种写法会导致启动失败。已有 TCP 或 TLS 监听器的冲突解除后，路由可以继续热更新，无需重启。
+同一绑定地址和端口只允许一个原生 `TCP` Listener。第二个 Gateway 申请相同绑定时，该 Listener 会显示 `Conflicted=True`、原因 `ListenerConflict`，并且 `Accepted=False`、`Programmed=False`。先准入的一方继续服务。Controller 重启后处理顺序可能变化。若两个服务都要接收流量，请使用不同的端口或互不重叠的本地 IP。
+
+同一套接字的各个 Gateway 应统一继承进程的绑定地址，或全部通过 `edgion.io/local-bind-ip` 显式指定同一地址。Controller 分开检查这两种写法。混用会导致启动失败，热更新不会重新执行启动时的绑定检查。
+
+已有 TCP 或 TLS 监听器的冲突解除后，路由可以继续热更新。如果启用了入站 PROXY 协议，原绑定方退出且接手方未参与启动时的绑定，即使策略相同，Gateway 也可能报告 `ListenerPolicyTransition` 并需要重启。
 
 ## 边界情况
 

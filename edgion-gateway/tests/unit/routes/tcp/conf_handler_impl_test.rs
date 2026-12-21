@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_current_status::tcp_listener;
 
 #[test]
 fn owner_and_status_updates_replace_acceptance_with_unchanged_listeners() {
@@ -108,6 +109,8 @@ fn create_test_tcp_route(
 
 #[test]
 fn test_tcp_route_full_set() {
+    let _first = tcp_listener(9000, &[("default", "gateway1", "tcp-9000")]);
+    let _second = tcp_listener(9001, &[("default", "gateway1", "tcp-9001")]);
     let managers = GlobalTcpRouteManagers::new();
     let key9000 = make_listener_key(9000, "TCP");
     let key9001 = make_listener_key(9001, "TCP");
@@ -141,6 +144,8 @@ fn test_tcp_route_full_set() {
 
 #[test]
 fn test_partial_update_shares_schema_and_preserves_prior_generation() {
+    let _old = tcp_listener(9400, &[("default", "gateway", "old")]);
+    let _new = tcp_listener(9401, &[("default", "gateway", "new")]);
     let managers = GlobalTcpRouteManagers::new();
     let old_listener = make_listener_key(9400, "TCP");
     let new_listener = make_listener_key(9401, "TCP");
@@ -181,6 +186,7 @@ fn test_partial_update_shares_schema_and_preserves_prior_generation() {
     let parent = &mut updated.spec.parent_refs.as_mut().unwrap()[0];
     parent.section_name = Some("new".to_string());
     parent.port = Some(9401);
+    updated.spec.current_status.as_mut().unwrap().parents[0].parent_ref = parent.clone();
     updated.spec.rules.as_mut().unwrap()[0].backend_refs.as_mut().unwrap()[0].name = "new-service".to_string();
     let updated = Arc::new(updated);
     managers.partial_update(
@@ -221,6 +227,8 @@ fn test_partial_update_shares_schema_and_preserves_prior_generation() {
 
 #[test]
 fn test_misclassified_add_rebuilds_old_listener() {
+    let _first = tcp_listener(9000, &[("default", "gw1", "tcp-9000")]);
+    let _second = tcp_listener(9001, &[("default", "gw1", "tcp-9001")]);
     // Simulates upstream misclassification: an existing key is sent in
     // the `add` bucket instead of `update`. Pre-collection of affected
     // listeners must include add.keys() so the old listener is scheduled
@@ -279,6 +287,7 @@ fn test_misclassified_add_rebuilds_old_listener() {
 
 #[test]
 fn invalid_source_withdraws_units_listener_and_publication_and_repairs_bare_key() {
+    let _listener = tcp_listener(19876, &[("default", "gateway", "tcp")]);
     use crate::plugins::publication::inputs::GatewayInput;
     use edgion_resources::ResourceMeta;
     use serde_json::json;

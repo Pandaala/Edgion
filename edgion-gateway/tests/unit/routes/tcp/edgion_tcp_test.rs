@@ -35,7 +35,9 @@ fn route_unit(name: &str) -> Arc<TcpRouteUnit> {
             spec: TCPRouteSpec {
                 current_status: None,
                 resolved_status_controller: Some("edgion.io/gateway-controller".into()),
-                parent_refs: None,
+                parent_refs: Some(vec![
+                    serde_json::from_value(serde_json::json!({"name":"gateway"})).unwrap()
+                ]),
                 rules: None,
                 resolved_listeners: None,
                 resolved_listener_attachments: None,
@@ -48,7 +50,8 @@ fn route_unit(name: &str) -> Arc<TcpRouteUnit> {
 
 #[test]
 fn selected_unit_survives_reload_without_retaining_old_table() {
-    let manager = TcpPortRouteManager::new();
+    let _listener = crate::test_current_status::tcp_listener(9000, &[("default", "gateway", "tcp")]);
+    let manager = TcpPortRouteManager::new(ListenerKey::new("0.0.0.0:9000".parse().unwrap(), "TCP"));
     assert!(select_route_unit(&manager).is_none());
 
     let old_unit = route_unit("a");

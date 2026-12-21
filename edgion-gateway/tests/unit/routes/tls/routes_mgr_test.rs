@@ -311,7 +311,8 @@ fn bound_tls_manager_recovers_after_proxy_policy_isolation() {
         listener.tls = None;
         let tcp_key = make_listener_key(8443, "TCP");
         managers.get_or_create_listener_manager(&tcp_key);
-        assert_eq!(publish(&overlapping), (false, true));
+        let changes = publish(&overlapping);
+        assert!(!changes.keys && changes.isolated_stream_keys);
         assert!(policy.isolated_stream_keys().contains(&key));
         assert_eq!(store.stream_route_manager_keys("TCP", |_| true), vec![tcp_key.clone()]);
         managers.rebuild_all_listener_managers_locked(&store);

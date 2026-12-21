@@ -2740,6 +2740,8 @@ main() {
                 suites="${base_suites},LinkSys/Redis,EdgionBackend/Responses"
             elif [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "WafDynamic" ]; then
                 suites="${base_suites},EdgionPlugins/base,EdgionPlugins/Waf/DynamicTest"
+            elif [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "SharedHttpPolicyAdmission" ]; then
+                suites="${base_suites},TCPRoute/Basic,Gateway/SharedHttpPolicyAdmission"
             elif [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "TLS/BackendTLS" ]; then
                 suites="${base_suites},HTTPRoute/Backend/BackendTLS"
             elif [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "TLS/BackendTLSSAN" ]; then
@@ -3032,6 +3034,7 @@ main() {
         || { [ "$G_RESOURCE" = "HTTPRoute" ] && { [ "$G_ITEM" = "Backend/InformationalRetry" ] || [ "$G_ITEM" = "Transport" ] || [ "$G_ITEM" = "MetricsLifetime" ]; }; } \
         || { [ "$G_RESOURCE" = "HTTPRoute" ] && [ "$G_ITEM" = "Backend/DnsResolution" ] && { [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution" ] || [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution,HTTPRoute/Backend/DnsResolutionFlap/DynamicTest" ]; }; } \
         || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "WafDynamic" ]; } \
+        || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "SharedHttpPolicyAdmission" ] && [ "$suites" = "base,HTTPRoute/Basic,TCPRoute/Basic,Gateway/SharedHttpPolicyAdmission" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && { [ "$G_ITEM" = "Wasm" ] || [ "$G_ITEM" = "BodyPlugins" ] || [ "$G_ITEM" = "Csrf" ]; } && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/${G_ITEM}" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && [ "$G_ITEM" = "DynamicExternalUpstream" ] && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/DynamicExternalUpstream" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && [ "$G_ITEM" = "LdapAuthTls" ] && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/LdapAuthTls" ]; } \

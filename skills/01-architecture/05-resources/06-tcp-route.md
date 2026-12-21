@@ -1,6 +1,6 @@
 ---
 name: resource-tcp-route
-description: TCPRoute resource — L4 TCP routing, per-listener route table, first-match semantics.
+description: TCPRoute resource — L4 TCP routing and per-listener route eligibility.
 ---
 
 # TCPRoute resource
@@ -50,7 +50,7 @@ TCPRoute's ConfHandler compiles routes into `GlobalTcpRouteManagers`:
 1. **Route compilation**: call `initialize_route()` to compile the shared `Arc<TCPRoute>` schema into a `TcpRouteUnit`; invalid source identity rejects executable compilation before runtime or plugin demand is built
 2. **Per-listener management**: based on resolved_listeners, register into the route manager of the corresponding `ListenerKey`
 3. **Full / incremental updates**: full_set clears and rebuilds all route caches and listener managers; partial_update collects affected listeners (old + new) and rebuilds only those listeners' route tables
-4. **First-match semantics**: sort compiled units by resource key (`namespace/name`) at table-build time and select the first unit. This is a deterministic fallback for an over-bound listener, not registration order or full Gateway API conflict arbitration
+4. At table build time, match accepted parents against the serving listener index and select the minimum eligible resource key (`namespace/name`). Recompute when logical owners change. Policy denial or unavailability cannot promote another route.
 
 See [Gateway TCP route details](../02-gateway/03-routes/03-tcp-route.md) for the canonical table, compilation, and snapshot ownership description.
 

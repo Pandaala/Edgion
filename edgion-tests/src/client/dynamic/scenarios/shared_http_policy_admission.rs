@@ -1,12 +1,14 @@
-//! Protocol and shared HTTP policy conflicts preserve healthy listeners and recover.
+//! Protocol, TCP ownership and shared HTTP policy conflicts preserve healthy listeners and recover.
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
+use crate::dynamic::status::attachment_conditions;
 use crate::dynamic::ScenarioCtx;
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use crate::port_config::{PortConfig, PortKind};
 use anyhow::{ensure, Context, Result};
 use base64::Engine;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const NAMESPACE: &str = "edgion-test";
 const CONVERGENCE: Duration = Duration::from_secs(20);
@@ -30,6 +32,63 @@ async fn probe(ctx: &TestContext, host: &str, port: u16, expected: u16) -> Resul
         response.status().as_u16() == expected,
         "Gateway {host} port {port}: expected {expected}, got {}",
         response.status()
+    );
+    Ok(())
+}
+
+async fn probe_tcp(ctx: &TestContext, port: u16, phase: Phase) -> Result<()> {
+    // Raw TCP carries the same request to A's echo server or B's HTTP server.
+    const REQUEST: &[u8] = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let expected = if matches!(phase, Phase::Released) {
+        b"HTTP/1.1 200 ".as_slice()
+    } else {
+        REQUEST
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut stream = tokio::net::TcpStream::connect((ctx.target_host.as_str(), port)).await?;
+        stream.write_all(REQUEST).await?;
+        let mut response = vec![0; expected.len()];
+        stream.read_exact(&mut response).await?;
+        ensure!(response == expected, "wrong TCP backend on port {port}");
+        Ok(())
+    })
+    .await
+    .context("TCP owner probe timed out")?
+}
+
+// The data-plane projection is exactly the Controller status shipped by conf_sync.
+async fn published(ctx: &TestContext, kind: &str) -> Result<Value> {
+    let gateway_url =
+        std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL").unwrap_or_else(|_| format!("http://{}:12001", ctx.target_host));
+    let url = format!("{}/configclient/{kind}/list", gateway_url.trim_end_matches('/'));
+    let mut request = ctx.http_client.get(url).timeout(Duration::from_secs(3));
+    if let Some(token) = std::env::var("EDGION_GATEWAY_ADMIN_TOKEN")
+        .ok()
+        .or_else(|| ctx.admin_token.clone())
+    {
+        request = request.bearer_auth(token);
+    }
+    Ok(request.send().await?.error_for_status()?.json().await?)
+}
+
+fn resource<'a>(body: &'a Value, name: &str) -> Result<&'a Value> {
+    body["data"]
+        .as_array()
+        .context("missing resource list")?
+        .iter()
+        .find(|item| item["metadata"]["namespace"] == NAMESPACE && item["metadata"]["name"] == name)
+        .with_context(|| format!("missing published resource {name}"))
+}
+
+fn assert_accepted(route: &Value, parent: Value) -> Result<()> {
+    let observation = json!({"metadata": route["metadata"], "status": route["spec"]["currentStatus"]});
+    let conditions = attachment_conditions(&observation, "parents", "parentRef", &serde_json::from_value(parent)?)?;
+    ensure!(
+        conditions.iter().any(|c| c["type"] == "Accepted"
+            && c["status"] == "True"
+            && c["observedGeneration"] == route["metadata"]["generation"]),
+        "listener admission rejected route {}",
+        route["metadata"]["name"]
     );
     Ok(())
 }
@@ -64,49 +123,40 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     let healthy = ports
         .require_port("Gateway/SharedHttpPolicyAdmission/Healthy", PortKind::Http)
         .map_err(anyhow::Error::msg)?;
+    let tcp = ports
+        .require_port("Gateway/SharedHttpPolicyAdmission", PortKind::Tcp)
+        .map_err(anyhow::Error::msg)?;
     let rejected = matches!(phase, Phase::Rejected | Phase::ProtocolConflict);
     if !matches!(phase, Phase::Released) {
         probe(ctx, "a", shared, 200).await?;
     }
     probe(ctx, "b", shared, if rejected { 404 } else { 200 }).await?;
     probe(ctx, "b", healthy, 200).await?;
-    // The data-plane projection is exactly the Controller status shipped by conf_sync.
-    let gateway_url =
-        std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL").unwrap_or_else(|_| format!("http://{}:12001", ctx.target_host));
-    let url = format!("{}/configclient/Gateway/list", gateway_url.trim_end_matches('/'));
-    let mut request = ctx.http_client.get(url).timeout(Duration::from_secs(3));
-    if let Some(token) = std::env::var("EDGION_GATEWAY_ADMIN_TOKEN")
-        .ok()
-        .or_else(|| ctx.admin_token.clone())
-    {
-        request = request.bearer_auth(token);
-    }
-    let body: Value = request.send().await?.error_for_status()?.json().await?;
-    let gateway = body["data"]
-        .as_array()
-        .context("missing Gateway list")?
-        .iter()
-        .find(|gateway| {
-            gateway["metadata"]["namespace"] == NAMESPACE && gateway["metadata"]["name"] == "shared-policy-b"
-        })
-        .context("missing B Gateway")?;
+    probe_tcp(ctx, tcp, phase).await?;
+    let gateways = published(ctx, "Gateway").await?;
+    let gateway = resource(&gateways, "shared-policy-b")?;
     let listeners = gateway["spec"]["currentStatus"]["listeners"]
         .as_array()
         .context("missing published listener status")?;
-    let mixed = matches!(phase, Phase::ProtocolConflict);
-    let names: &[&str] = if mixed {
-        &["shared", "healthy", "tcp", "udp"]
-    } else {
-        &["shared", "healthy"]
+    let names: &[&str] = match phase {
+        Phase::Compatible => &["shared", "healthy", "stream", "overlap"],
+        Phase::ProtocolConflict => &["shared", "healthy", "stream", "tcp", "udp"],
+        Phase::Rejected | Phase::Released => &["shared", "healthy", "stream"],
     };
     ensure!(listeners.len() == names.len(), "unexpected listener status count");
     for &name in names {
-        let conflict = mixed && matches!(name, "shared" | "tcp");
-        let admitted = !(conflict || (name == "shared" && rejected));
+        let conflict = match (phase, name) {
+            (Phase::Compatible, "stream" | "overlap") | (Phase::ProtocolConflict, "shared" | "tcp") => {
+                Some("ProtocolConflict")
+            }
+            (Phase::ProtocolConflict | Phase::Rejected, "stream") => Some("ListenerConflict"),
+            _ => None,
+        };
+        let admitted = conflict.is_none() && !(name == "shared" && rejected);
         let conflicted = listener_condition(gateway, name, "Conflicted")?;
         ensure!(
-            conflicted["status"] == if conflict { "True" } else { "False" }
-                && (!conflict || conflicted["reason"] == "ProtocolConflict"),
+            conflicted["status"] == if conflict.is_some() { "True" } else { "False" }
+                && conflict.is_none_or(|reason| conflicted["reason"] == reason),
             "unexpected {name} conflict: {conflicted}"
         );
         for kind in ["Accepted", "Programmed"] {
@@ -115,6 +165,12 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
                 condition["status"] == if admitted { "True" } else { "False" },
                 "unexpected {name} {kind}: {condition}"
             );
+            if let Some(reason) = conflict {
+                ensure!(
+                    condition["reason"] == if kind == "Accepted" { reason } else { "Invalid" },
+                    "unexpected {name} {kind} reason: {condition}"
+                );
+            }
         }
     }
     if matches!(phase, Phase::Rejected) {
@@ -133,41 +189,27 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     }
     // Listener admission only changes traffic ownership. Ordinary Route
     // acceptance and parsed attachments remain valid throughout these phases.
-    let url = format!("{}/configclient/HTTPRoute/list", gateway_url.trim_end_matches('/'));
-    let mut request = ctx.http_client.get(url).timeout(Duration::from_secs(3));
-    if let Some(token) = std::env::var("EDGION_GATEWAY_ADMIN_TOKEN")
-        .ok()
-        .or_else(|| ctx.admin_token.clone())
-    {
-        request = request.bearer_auth(token);
-    }
-    let body: Value = request.send().await?.error_for_status()?.json().await?;
-    let route = body["data"]
-        .as_array()
-        .context("missing HTTPRoute list")?
-        .iter()
-        .find(|route| route["metadata"]["namespace"] == NAMESPACE && route["metadata"]["name"] == "shared-policy-b")
-        .context("missing B Route")?;
+    let routes = published(ctx, "HTTPRoute").await?;
+    let route = resource(&routes, "shared-policy-b")?;
     ensure!(
         route["spec"]["resolvedListeners"]
             .as_array()
             .is_some_and(|keys| keys.len() == 2),
         "listener admission changed ordinary Route attachments"
     );
-    ensure!(
-        route["spec"]["currentStatus"]["parents"]
-            .as_array()
-            .is_some_and(|parents| {
-                parents.iter().any(|parent| {
-                    parent["conditions"].as_array().is_some_and(|conditions| {
-                        conditions
-                            .iter()
-                            .any(|condition| condition["type"] == "Accepted" && condition["status"] == "True")
-                    })
-                })
-            }),
-        "listener admission rejected the ordinary B Route"
-    );
+    assert_accepted(route, json!({"name": "shared-policy-b"}))?;
+    let routes = published(ctx, "TCPRoute").await?;
+    for (name, parent) in [("a-shared-tcp", "shared-policy-b"), ("z-shared-tcp", "shared-policy-a")] {
+        if parent == "shared-policy-a" && matches!(phase, Phase::Released) {
+            continue;
+        }
+        let route = resource(&routes, name)?;
+        assert_accepted(route, json!({"name": parent, "sectionName": "stream"}))?;
+        ensure!(
+            route["spec"]["resolvedListeners"] == json!([format!("0.0.0.0:{tcp}/TCP")]),
+            "missing ordinary TCP attachment for {name}"
+        );
+    }
     Ok(())
 }
 struct AdmissionSuite(Phase);

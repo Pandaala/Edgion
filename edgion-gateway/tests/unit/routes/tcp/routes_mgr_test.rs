@@ -229,6 +229,7 @@ fn test_rebuild_affected_orphan_sweep() {
 /// would make `ptr_eq` fail here.
 #[test]
 fn test_unit_arc_reused_across_table_rebuild() {
+    let _listener = crate::test_current_status::tcp_listener(9700, &[("default", "test-gateway", "tcp")]);
     let managers = GlobalTcpRouteManagers::new();
     let key = make_listener_key(9700, "TCP");
     managers.insert_route(test_unit("default", "route1", key.clone()));
@@ -265,6 +266,7 @@ fn test_unit_arc_reused_across_table_rebuild() {
 
 #[test]
 fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
+    use crate::runtime::store::listener_gateway_info::TestListenerIndexGuard;
     use crate::runtime::store::ListenerGatewayInfoStore;
     use edgion_resources::Gateway;
     use serde_json::json;
@@ -297,7 +299,14 @@ fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
         let store = ListenerGatewayInfoStore::new();
         let managers = GlobalTcpRouteManagers::new();
         let active = || store.stream_route_manager_keys("TCP", |k| managers.by_listener.contains_key(k));
-        let publish = |gw: &Gateway| store.rebuild_with_isolation(std::slice::from_ref(gw), HashSet::new());
+        let mut current = None;
+        let mut publish = |gw: &Gateway| {
+            let changes = store.rebuild_with_isolation(std::slice::from_ref(gw), HashSet::new());
+            // A thread-local override also shadows reads from this local store.
+            drop(current.take());
+            current = Some(TestListenerIndexGuard::install(key.clone(), store.get_index(&key)));
+            changes
+        };
         publish(&conflict);
         drive_rebuild_all(&managers, active());
         assert!(
@@ -313,7 +322,8 @@ fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
             drive_rebuild_affected(&managers, &affected, active());
             assert!(bound.load_route_table().match_route().is_some());
         }
-        assert_eq!(publish(&conflict), (true, true));
+        let changes = publish(&conflict);
+        assert!(changes.keys && changes.isolated_stream_keys);
         assert!(store.get(&key).is_empty(), "retention must not authorize forwarding");
         drive_rebuild_all(&managers, active());
         if delete_last {
@@ -335,7 +345,8 @@ fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
 
         publish(&conflict);
         managers.remove_route("default/new");
-        assert_eq!(store.rebuild_with_isolation(&[], HashSet::new()), (false, true));
+        let changes = store.rebuild_with_isolation(&[], HashSet::new());
+        assert!(!changes.keys && changes.isolated_stream_keys);
         drive_rebuild_all(&managers, active());
         assert!(!managers.by_listener.contains_key(&key));
         assert!(bound.load_route_table().match_route().is_none());

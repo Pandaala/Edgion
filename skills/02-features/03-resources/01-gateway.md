@@ -177,6 +177,14 @@ and `Programmed=False`. A shared Gateway cannot join an admitted TCP service
 on the same logical address and port with a different protocol. The first
 admitted group stays in place. Conflict messages show up to four peers and
 the omitted count. All owners still participate in reevaluation.
+
+For raw TCP, only one listener can occupy a shared bind. The first eligible
+listener admitted by the Gateway queue keeps the bind. A second Gateway's
+TCP listener receives `Conflicted=True` and `Accepted=False` with reason
+`ListenerConflict`, plus `Programmed=False`. The Controller requeues blocked
+Gateways when the owner changes or leaves. Queue order can change on restart.
+TCPRoute parent acceptance remains independent of this runtime eligibility.
+
 An inherited process IP and an explicit IPv4 wildcard belong to different
 admission groups. They can serve different protocols on disjoint sockets.
 Follow the [bind representation rules](../02-config/01-gateway-config.md)

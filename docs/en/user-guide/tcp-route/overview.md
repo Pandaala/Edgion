@@ -47,7 +47,14 @@ Specifies which TCP listener of which Gateway this route binds to:
 | `namespace` | String | No | Gateway namespace (defaults to the route's namespace) |
 | `sectionName` | String | No | Listener name |
 
-Each TCP listener typically binds to only one TCPRoute, since there are no Layer 7 match conditions to differentiate traffic.
+Use one TCPRoute per TCP listener. A route parent can report `Accepted=True`
+even when its listener cannot serve traffic due to a conflict. Among routes
+that a serving listener currently allows, Edgion selects the lexicographically
+smallest `namespace/name`. New connections use the updated selection when
+listener ownership changes.
+
+If the selected route's plugin policy is unavailable or denies the connection,
+Edgion closes the connection without trying another route.
 
 ### Rules
 

@@ -88,7 +88,7 @@ See [startup ordering](../02-gateway/01-startup-shutdown.md).
 - **Gateway-level Conditions**:
   - `Accepted` and `Programmed` are false when a protocol mix leaves no distinct
     supported listener or shared admission rejects every eligible listener.
-  - `ListenersNotValid` reports local conflicts and shared protocol conflicts.
+  - `ListenersNotValid` reports local conflicts, shared protocol conflicts and duplicate shared TCP bindings.
   - `ResolvedRefs`: one merged condition for plugin, stream-plugin, DNS-resolver,
     inbound PROXY and backend client-certificate references. An unpermitted
     `spec.tls.backend.clientCertificateRef` sets `RefNotPermitted`; an invalid,
@@ -100,6 +100,9 @@ See [startup ordering](../02-gateway/01-startup-shutdown.md).
     `Accepted=False` and `Programmed=False`. Local detection rejects the whole
     group. Shared admission rejects incompatible new members before merging.
     See [listener compatibility](../../02-features/03-resources/01-gateway.md#listener-conflict-detection).
+  - For raw TCP, a second shared Gateway on the same logical bind receives
+    `Conflicted=True` and `Accepted=False` with reason `ListenerConflict`,
+    plus `Programmed=False`. Owner withdrawal requeues blocked Gateways.
   - `ResolvedRefs`: checks the certificateRef kind (must be Secret), whether the Secret exists, whether the Secret data is valid (contains tls.crt/tls.key, non-empty, valid PEM, **cert/key public-key match**), and whether cross-namespace references are permitted by ReferenceGrant
   - Inbound PROXY policy errors merge into the existing condition types without duplicates. Intrinsic
     JSON/selection/policy errors set Accepted false; reference failures set ResolvedRefs false;

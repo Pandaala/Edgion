@@ -7,7 +7,7 @@ description: TCP route — per-listener route table, TCP proxy implementation, C
 
 ## Overview
 
-TCPRoute implements the L4 TCP routing capability of the Gateway API. TCP routing semantics are much simpler than HTTP/gRPC — there is no hostname or path matching dimension; each listener is bound to a set of routes and uses first-match semantics to select the backend.
+TCPRoute implements L4 TCP routing without hostname or path matching. Each physical listener preselects one route with a serving logical listener.
 
 ## Module structure
 
@@ -28,13 +28,13 @@ edgion-gateway/src/routes/tcp/
 ```rust
 pub struct TcpRouteTable {
     routes: Vec<Arc<TcpRouteUnit>>,
+    selected: Option<usize>,
 }
 ```
 
-- **Build**: `from_units` Arc-clones cached compiled units into a Vec and places the smallest resource key (`namespace/name`) first for deterministic selection; other entries remain retained without sorting.
-- **Match**: `match_route()` uses first-match semantics — clones the first unit's Arc.
-- TCP has no hostname dimension (unlike TLS's SNI matching), so no `Rfc6125HostnameMatcher` index is needed.
-- Per the Gateway API spec, each TCP listener is typically bound to at most one TCPRoute.
+- `TcpPortRouteManager.listener_key` selects the current `GatewayInfoIndex`. For each cached unit, `from_units` checks its accepted parent references through `check_gateway_listener_match` with the route namespace and kind.
+- `selected` holds the index of the smallest eligible resource key (`namespace/name`) or `None`. The table retains all candidate Arcs for snapshot ownership and accounting. No sort or per-connection scan is needed.
+- `match_route()` clones only the selected Arc. Admission checks its owner and live plugin policy through `resolve_route_owner_scope`. An unavailable policy or denial terminates the connection without fallback.
 
 ## Route management, bucketing, rebuild, ConfHandler
 
@@ -49,7 +49,9 @@ stream-plugin store key, and keepalive configuration.
 Listener bucketing uses `resolved_listeners`. Full replacement rebuilds all
 listener tables; deltas rebuild only affected listeners under the existing
 rebuild lock. Rebuilds reuse cached units, preserving unchanged siblings' WRR
-cursors. Old snapshots retain old units; new schema generations create new
+cursors. A Gateway update that changes TCP owners or their listener constraints
+also rebuilds TCP tables even when the physical keys stay unchanged.
+Old snapshots retain old units; new schema generations create new
 units. Empty/removed listener managers are cleared, including handles retained
 by proxies. See the [shared L4 orchestration](SKILL.md#shared-l4-per-listener-management-tcp--tls--udp)
 for bucketing and clear-pass mechanics, and the

@@ -3,6 +3,23 @@ use edgion_resources::resources::common::ParentReference;
 use edgion_resources::resources::tcp_route::*;
 use edgion_resources::ResourceMeta;
 
+fn build_table(units: &HashMap<String, Arc<TcpRouteUnit>>) -> TcpRouteTable {
+    let owners: Vec<_> = units
+        .values()
+        .map(|unit| {
+            (
+                unit.route().metadata.namespace.as_deref().unwrap(),
+                "test-gateway",
+                "tcp",
+            )
+        })
+        .collect();
+    let _listener = crate::test_current_status::tcp_listener(9000, &owners);
+    let index = crate::runtime::get_listener_gateway_info_store()
+        .get_index(&edgion_resources::ListenerKey::new(([0, 0, 0, 0], 9000).into(), "TCP"));
+    TcpRouteTable::from_units(units, &index)
+}
+
 fn create_test_tcp_route(namespace: &str, name: &str, port: u16) -> TCPRoute {
     crate::test_current_status::processed(TCPRoute {
         metadata: kube::api::ObjectMeta {
@@ -41,7 +58,7 @@ fn test_match_route_is_deterministic() {
     units.insert(route_b.key_name(), Arc::new(TcpRouteUnit::from_route(route_b).unwrap()));
     units.insert(route_a.key_name(), Arc::new(TcpRouteUnit::from_route(route_a).unwrap()));
 
-    let table = TcpRouteTable::from_units(&units);
+    let table = build_table(&units);
     assert_eq!(table.route_count(), 2);
     assert_eq!(table.match_route().unwrap().key_name(), "a/route");
 }
@@ -64,7 +81,7 @@ fn test_resource_key_order_and_snapshot_ownership() {
         })
         .collect();
     let weak_units: Vec<_> = units.values().map(Arc::downgrade).collect();
-    let table = TcpRouteTable::from_units(&units);
+    let table = build_table(&units);
     assert_eq!(table.match_route().unwrap().key_name(), "a-b/z");
     drop(units);
     assert_eq!(table.route_count(), 3);
@@ -83,11 +100,11 @@ fn test_equal_resource_keys_preserve_first_input_identity() {
         })
         .collect();
     let first = units.values().next().unwrap();
-    let table = TcpRouteTable::from_units(&units);
+    let table = build_table(&units);
     assert!(Arc::ptr_eq(&table.match_route().unwrap(), first));
     assert_eq!(table.route_count(), 8);
 
-    let empty = TcpRouteTable::from_units(&HashMap::new());
+    let empty = build_table(&HashMap::new());
     assert!(empty.match_route().is_none());
     assert_eq!(empty.route_count(), 0);
 }

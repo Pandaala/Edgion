@@ -3434,6 +3434,10 @@ fn protocol_gateway(name: &str, protocols: &[&str]) -> Gateway {
 }
 
 fn assert_protocol_admission(gateway: &Gateway, admitted: &[bool]) {
+    assert_listener_admission(gateway, admitted, "ProtocolConflict");
+}
+
+fn assert_listener_admission(gateway: &Gateway, admitted: &[bool], conflict_reason: &str) {
     use edgion_resources::resources::gateway::gateway_listener_is_conflicted;
     let status = gateway.spec.current_status.as_ref().unwrap();
     let listeners = status.listeners.as_ref().unwrap();
@@ -3455,7 +3459,7 @@ fn assert_protocol_admission(gateway: &Gateway, admitted: &[bool]) {
                 "{condition:?}"
             );
             if !allowed && kind != "Programmed" {
-                assert_eq!(condition.reason, "ProtocolConflict");
+                assert_eq!(condition.reason, conflict_reason);
             }
         }
     }
@@ -3682,6 +3686,116 @@ async fn inherited_bind_does_not_claim_the_explicit_ipv4_wildcard() {
         another.metadata.annotations = Some(BTreeMap::from([(LOCAL_BIND_IP.into(), "0.0.0.0".into())]));
         processor.on_init_apply(another, None).await;
         assert_protocol_admission(&processor.get("test/another").unwrap(), &[false]);
+    }
+}
+
+#[tokio::test]
+async fn shared_tcp_admission_keeps_the_incumbent_until_withdrawal() {
+    use std::time::Duration;
+    for (first, second) in [("a", "z"), ("z", "a")] {
+        let runtime = shared_listener_runtime().await;
+        let processor = Arc::new(ResourceProcessor::new(
+            "Gateway",
+            16,
+            Arc::new(GatewayHandler::new(None, None)),
+            runtime.clone(),
+        ));
+        runtime.processor_registry.register(processor.clone());
+        let owner = protocol_gateway(first, &["TCP"]);
+        let peer = protocol_gateway(second, &["TCP", "UDP"]);
+        let owner_key = format!("test/{first}");
+        let peer_key = format!("test/{second}");
+        processor.on_init_apply(owner.clone(), None).await;
+        processor.on_init_apply(peer.clone(), None).await;
+        processor.on_init_done();
+        let queue = processor.workqueue();
+        let process_next = async |key: &str, value: Option<Gateway>| {
+            let item = tokio::time::timeout(Duration::from_secs(2), queue.dequeue())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(item.key, key);
+            processor
+                .process_work_item(&item.key, value, None, item.trigger_chain)
+                .await;
+            queue.done(&item.key);
+        };
+        let assert_incumbent = || {
+            assert_protocol_admission(&processor.get(&owner_key).unwrap(), &[true]);
+            assert_listener_admission(&processor.get(&peer_key).unwrap(), &[false, true], "ListenerConflict");
+            assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 1);
+            assert_eq!(queue.backlog(), 0);
+        };
+        assert_incumbent();
+        processor.on_event_key(owner_key.clone()).await;
+        process_next(&owner_key, Some(owner.clone())).await;
+        assert_incumbent();
+
+        processor.on_event_key(owner_key.clone()).await;
+        process_next(&owner_key, Some(protocol_gateway(first, &["TCP", "HTTP"]))).await;
+        assert_protocol_admission(&processor.get(&owner_key).unwrap(), &[false, false]);
+        process_next(&peer_key, Some(peer)).await;
+        assert_protocol_admission(&processor.get(&peer_key).unwrap(), &[true, true]);
+        assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 0);
+
+        processor.on_event_key(owner_key.clone()).await;
+        process_next(&owner_key, Some(owner.clone())).await;
+        assert_listener_admission(&processor.get(&owner_key).unwrap(), &[false], "ListenerConflict");
+        assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 1);
+        assert_eq!(queue.backlog(), 0);
+        processor.on_event_key(peer_key.clone()).await;
+        process_next(&peer_key, None).await;
+        process_next(&owner_key, Some(owner)).await;
+        assert_protocol_admission(&processor.get(&owner_key).unwrap(), &[true]);
+        assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 0);
+        assert_eq!(queue.backlog(), 0);
+    }
+}
+
+#[tokio::test]
+async fn shared_tcp_admission_preserves_separate_binds_and_dedicated_instances() {
+    use edgion_resources::constants::annotations::edgion::{DEDICATED_GATEWAY_INSTANCE, LOCAL_BIND_IP};
+    use edgion_resources::resources::gateway::gateway_listener_is_explicitly_ineligible;
+    use edgion_resources::ResourceMeta;
+    for reverse in [false, true] {
+        let runtime = shared_listener_runtime().await;
+        let processor = ResourceProcessor::new("Gateway", 16, Arc::new(GatewayHandler::new(None, None)), runtime);
+        let annotated = |name, key: &str, value: &str| {
+            let mut gateway = protocol_gateway(name, &["TCP"]);
+            gateway.metadata.annotations = Some(BTreeMap::from([(key.into(), value.into())]));
+            gateway
+        };
+        let mut pair = [
+            protocol_gateway("inherited", &["TCP"]),
+            annotated("wildcard", LOCAL_BIND_IP, "0.0.0.0"),
+        ];
+        if reverse {
+            pair.reverse();
+        }
+        // Startup must still see both representations to reject an ambiguous bind.
+        for gateway in pair {
+            let key = gateway.key_name();
+            processor.on_init_apply(gateway, None).await;
+            assert_protocol_admission(&processor.get(&key).unwrap(), &[true]);
+        }
+        processor
+            .on_init_apply(annotated("duplicate", LOCAL_BIND_IP, "0.0.0.0"), None)
+            .await;
+        assert_listener_admission(&processor.get("test/duplicate").unwrap(), &[false], "ListenerConflict");
+        let mut other_port = protocol_gateway("other-port", &["TCP"]);
+        other_port.spec.listeners.as_mut().unwrap()[0].port += 1;
+        for gateway in [
+            other_port,
+            annotated("other", LOCAL_BIND_IP, "192.0.2.1"),
+            annotated("dedicated", DEDICATED_GATEWAY_INSTANCE, "true"),
+        ] {
+            let key = gateway.key_name();
+            processor.on_init_apply(gateway, None).await;
+            assert!(!gateway_listener_is_explicitly_ineligible(
+                &processor.get(&key).unwrap(),
+                "entry-0"
+            ));
+        }
     }
 }
 

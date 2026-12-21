@@ -46,7 +46,9 @@ spec:
 | `namespace` | String | 否 | Gateway 命名空间（默认同路由） |
 | `sectionName` | String | 否 | 监听器名称 |
 
-每个 TCP 监听器通常只绑定一个 TCPRoute，因为没有七层匹配条件来区分流量。
+建议每个 TCP 监听器只绑定一个 TCPRoute。路由的父引用已被接受（`Accepted=True`）时，对应监听器仍可能因冲突无法服务。Gateway 只在当前监听器可用且允许挂载的路由中，按 `namespace/name` 字典序选择最小的一条。监听器归属变化后，新连接使用更新后的选择。
+
+若选中路由的插件策略不可用或拒绝连接，Gateway 会关闭连接，不会改用其他路由。
 
 ### Rules
 

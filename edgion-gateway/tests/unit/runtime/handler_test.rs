@@ -1,5 +1,116 @@
 use super::*;
 
+#[tokio::test]
+async fn tcp_owner_changes_refresh_selection_on_the_same_socket() {
+    use crate::plugins::publication::global_publisher;
+    use crate::plugins::stream::connection_filter_bridge::resolve_route_owner_scope;
+    use edgion_resources::TCPRoute;
+    use serde_json::json;
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::handler::tests",
+        "tcp_owner_changes_refresh_selection_on_the_same_socket",
+        "EDGION_TCP_OWNER_CHILD",
+        "tcp",
+        || async {
+            let handler = GatewayHandler::new();
+            let managers = get_global_tcp_route_managers();
+            let key = ListenerKey::new("0.0.0.0:9140".parse().unwrap(), "TCP");
+            let gateway = |name: &str, conflict: bool| {
+                let mut gw: Gateway = crate::test_current_status::from_value(json!({
+                    "metadata":{"namespace":"default","name":name},
+                    "spec":{"gatewayClassName":"ready","listeners":[{"name":"tcp","port":9140,"protocol":"TCP"}]}
+                }))
+                .unwrap();
+                if conflict {
+                    let condition =
+                        &mut gw.spec.current_status.as_mut().unwrap().listeners.as_mut().unwrap()[0].conditions[0];
+                    condition.type_ = "Conflicted".into();
+                    condition.reason = "ListenerConflict".into();
+                }
+                (gw.key_name(), Arc::new(gw))
+            };
+            let route = |name: &str, gateway: &str| {
+                let route: TCPRoute = crate::test_current_status::from_value(json!({
+                    "kind":"TCPRoute", "metadata":{"namespace":"default","name":name},
+                    "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
+                        "parentRefs":[{"name":gateway,"sectionName":"tcp","port":9140}],
+                        "resolvedListeners":[key], "rules":[{"backendRefs":[{"name":gateway,"port":80}]}]}
+                }))
+                .unwrap();
+                (route.key_name(), Arc::new(route))
+            };
+            let publisher = global_publisher();
+            let ready = Arc::new(
+                serde_json::from_value(json!({
+                    "metadata":{"name":"ready"}, "spec":{"controllerName":"edgion.io/gateway-controller"}
+                }))
+                .unwrap(),
+            );
+            publisher.replace_gateway_classes(HashMap::from([("ready".into(), ready)]));
+
+            for reverse in [false, true] {
+                let mut gateways = [gateway("a", false), gateway("b", true)];
+                let mut routes = [route("z-route", "a"), route("a-route", "b")];
+                if reverse {
+                    gateways.reverse();
+                    routes.reverse();
+                }
+                handler.full_set(&HashMap::from([gateways[0].clone()]));
+                managers.full_set(&HashMap::from([routes[0].clone()]));
+                handler.partial_update(HashMap::from([gateways[1].clone()]), HashMap::new(), HashSet::new());
+                managers.partial_update(HashMap::from([routes[1].clone()]), HashMap::new(), HashSet::new());
+                let bound = managers.get_or_create_listener_manager(&key);
+                let selected = || bound.load_route_table().match_route().unwrap();
+                let z = selected();
+                assert_eq!(z.key_name(), "default/z-route");
+                assert_eq!(bound.load_route_table().route_count(), 2);
+
+                // Change only the published logical owners. No route update or physical key change.
+                let switch = |a, b| {
+                    handler.partial_update(
+                        HashMap::new(),
+                        HashMap::from([gateway("a", a), gateway("b", b)]),
+                        HashSet::new(),
+                    )
+                };
+                switch(true, false);
+                assert_eq!(selected().key_name(), "default/a-route");
+                switch(false, true);
+                assert!(Arc::ptr_eq(&selected(), &z));
+                switch(true, true);
+                assert!(bound.load_route_table().match_route().is_none());
+                switch(false, false);
+                assert_eq!(selected().key_name(), "default/a-route");
+
+                // The same listener names and socket can acquire new allowedRoutes.
+                let (name, mut limited) = gateway("b", false);
+                Arc::make_mut(&mut limited).spec.listeners.as_mut().unwrap()[0].allowed_routes =
+                    Some(serde_json::from_value(json!({"kinds":[{"kind":"TLSRoute"}]})).unwrap());
+                handler.partial_update(HashMap::new(), HashMap::from([(name, limited)]), HashSet::new());
+                assert!(Arc::ptr_eq(&selected(), &z));
+                switch(false, false);
+                assert_eq!(selected().key_name(), "default/a-route");
+
+                // The first eligible owner has no policy. A healthy sibling must not take over.
+                let (name, mut unavailable) = gateway("b", false);
+                Arc::make_mut(&mut unavailable).spec.gateway_class_name = "missing".into();
+                handler.partial_update(HashMap::new(), HashMap::from([(name, unavailable)]), HashSet::new());
+                let view = publisher.snapshot();
+                let scope = |unit: &crate::routes::tcp::TcpRouteUnit| {
+                    resolve_route_owner_scope(&view, &key, unit.resolved_parent_refs(), "", "default", "TCPRoute")
+                };
+                assert!(scope(&z).is_some());
+                assert_eq!(selected().key_name(), "default/a-route");
+                assert!(scope(&selected()).is_none());
+                managers.full_set(&HashMap::new());
+                handler.full_set(&HashMap::new());
+            }
+        },
+    )
+    .await;
+}
+
 #[test]
 fn gateway_scope_matches_exact_namespace_and_name() {
     let mut gateway: Gateway = serde_json::from_value(serde_json::json!({

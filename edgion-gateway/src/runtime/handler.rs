@@ -39,17 +39,19 @@ pub struct GatewayHandler {
 impl GatewayHandler {
     /// Publish the new listener inventory before rebuilding the route tables that consume it.
     fn rebuild_listener_routes(&self, gateways: &[Gateway], http_membership_changed: bool) {
-        let (eligible_changed, isolated_changed) = get_listener_gateway_info_store()
+        let changes = get_listener_gateway_info_store()
             .rebuild_with_isolation(gateways, self.policy_runtime.isolated_stream_keys());
-        if eligible_changed || http_membership_changed {
+        if changes.keys || http_membership_changed {
             get_global_http_route_managers().rebuild_all_listener_managers();
             get_global_grpc_route_managers().rebuild_all_listener_managers();
         }
-        if eligible_changed || isolated_changed {
+        if changes.keys || changes.isolated_stream_keys || changes.tcp_owners {
             get_global_tcp_route_managers().rebuild_all_listener_managers();
+        }
+        if changes.keys || changes.isolated_stream_keys {
             get_global_tls_route_managers().rebuild_all_listener_managers();
         }
-        if eligible_changed {
+        if changes.keys {
             get_global_udp_route_managers().rebuild_all_listener_managers();
         }
         get_global_http_route_managers().refresh_delegation_gateways();

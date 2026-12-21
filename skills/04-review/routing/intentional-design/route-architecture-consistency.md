@@ -45,9 +45,9 @@ types to ensure architectural alignment.
 
 | Dimension | TCP | UDP | TLS | HTTP | gRPC |
 |-----------|-----|-----|-----|------|------|
-| **Match type** | First match | First match | SNI hostname match | Domain → Path → Deep match | Hostname → ranked Service/Method → Deep match |
-| **Match engine** | `Vec::first()` | `Vec::first()` | `RadixHostnameMatcher` (exact → wildcard) | `RadixRouteMatchEngine` + `RegexRoutesEngine` | `GrpcMatchEngine` (hostname groups plus five indexed streams merged by build-time rank) |
-| **Gateway validation** | No | No | No | Yes (`deep_match` with `gateway_infos`) | Yes (`deep_match` with `gateway_infos`) |
+| **Match type** | Minimum eligible key | First match | SNI hostname match | Domain → Path → Deep match | Hostname → ranked Service/Method → Deep match |
+| **Match engine** | Preselected optional index | `Vec::first()` | `RadixHostnameMatcher` (exact → wildcard) | `RadixRouteMatchEngine` + `RegexRoutesEngine` | `GrpcMatchEngine` (hostname groups plus five indexed streams merged by build-time rank) |
+| **Gateway validation** | Accepted parent and serving listener, then live owner and policy check | No | No | Yes (`deep_match` with `gateway_infos`) | Yes (`deep_match` with `gateway_infos`) |
 
 ### `resolved_listeners` Handling
 
@@ -91,7 +91,7 @@ policy and index in one publication; L4 loads its retained manager snapshot.
 
 | Protocol | Proxy struct | Route load | Match call |
 |----------|-------------|------------|------------|
-| **TCP** | `EdgionTcpProxy` | `self.tcp_route_manager.load_route_table()` | `route_table.match_route()` → first |
+| **TCP** | `EdgionTcpProxy` | `self.tcp_route_manager.load_route_table()` | `route_table.match_route()` → preselected eligible unit |
 | **UDP** | `EdgionUdpProxy` | `self.udp_route_manager.load_route_table()` for a new client session | `route_table.match_route()` → first; established sessions use their pinned upstream |
 | **TLS** | `EdgionTlsTcpProxy` | `self.tls_route_manager.load_route_table()` | `route_table.match_route(sni)` |
 | **HTTP** | `EdgionHttpProxy` | captured publication `http_routes(&self.http_route_manager)` | `port_routes.match_route(session, ctx, &gateway_infos)` |
@@ -145,7 +145,7 @@ counts are updated. See the [handler requeue rule](../../handler-requeue/mandato
 | `record_cross_ns_refs` | Yes | Yes | Yes | Yes | Yes |
 | `register_service_refs` | Yes | Yes | Yes | Yes | Yes |
 | `ref_denied` marking | Yes | Yes | Yes | Yes | Yes |
-| Clear `resolved_listeners` before resolve | No | No | No | Yes | Yes |
+| Clear `resolved_listeners` before resolve | Yes | Yes | Yes | Yes | Yes |
 | Resolve `resolved_listeners` | Yes | Yes | Yes | Yes | Yes |
 | Resolve `resolved_hostnames` | No (L4) | No (L4) | No | Yes | Yes |
 | Hostname resolution annotation | No | No | No | Yes | Yes |
@@ -200,6 +200,8 @@ full_set (independent gRPC watch streams, non-deterministic order). To handle th
 When the listener-key set changes, `GatewayHandler::full_set()` and
 `partial_update()` call `rebuild_all_listener_managers()` for HTTP, gRPC, TCP,
 TLS, and UDP after the listener inventory is published by `GatewayHandler::rebuild_listener_routes`.
+TCP also rebuilds when a logical owner or its listener constraints change on
+an existing key, so selection follows the current index without a Route event.
 
 This ensures routes cached before Gateways arrived are redistributed to the
 correct per-listener managers once `ListenerGatewayInfoStore` is populated. For
@@ -212,14 +214,14 @@ snapshots still visible through retained listener handles.
 
 | # | Finding | Severity | Affected | Recommendation |
 |---|---------|----------|----------|----------------|
-| 1 | TCP/UDP/TLS do not clear `resolved_listeners` before recompute in `parse()`; HTTP/gRPC do | Medium | Controller handlers | Add `route.spec.resolved_listeners = None` at start of `parse()` in TCP/UDP/TLS for consistency |
+| 1 | ~~L4 handlers retained stale listener keys before resolution~~ | ~~Medium~~ | ~~Controller handlers~~ | **Resolved** — `handlers/{tcp_route,udp_route,tls_route}.rs` clear `route.spec.resolved_listeners` before resolving parents. Shared admission can still leave valid attachments to conflicted listeners. |
 | 2 | ~~TCP/UDP/TLS warn when `resolved_listeners` is empty after `parse()`; HTTP/gRPC do not~~ | ~~Low~~ | ~~Controller handlers~~ | **Resolved** — all protocols now skip+warn when `resolved_listeners` is empty (Service refactoring) |
 | 3 | ~~HTTP/gRPC stored raw route values directly while TCP/UDP/TLS cached raw route `Arc`s~~ | ~~Low~~ | ~~Gateway route managers~~ | **Resolved by architecture evolution** — HTTP/gRPC caches now hold `Arc` schema resources; TCP/UDP/TLS caches hold compiled route units so selectors and plugin state survive listener-table rebuilds |
 | 4 | gRPC `route_units_cache` uses `Mutex`; all other caches use `DashMap` | Low | gRPC route manager | Consider `DashMap` if contention becomes measurable |
 | 5 | ~~TCP stream-plugin fail-close logged via `tracing::warn!` on the per-connection hot path; TLS used `ctx.err_log`~~ | ~~P1~~ | ~~`routes/tcp/edgion_tcp.rs`~~ | **Resolved** (gateway-routes-01, 2026-05-24) — `check_stream_plugins` now returns `StreamPluginCheck::Deny(&'static str)`; reason flows into `TcpContext.deny_reason` → `TcpLogEntry`, matching the TLS access-log channel. See [../observability/tcp-stream-plugin-no-tracing.md](../../observability/mandatory-design/tcp-stream-plugin-no-tracing.md) |
 | 6 | ~~gRPC `GrpcMatchEngine::match_route` propagated `deep_match` `Err` via `?` at every priority tier, aborting the whole match and masking lower-priority buckets; HTTP's `try_route_deep_match` deliberately swallows the `Err` and continues~~ | ~~P3~~ | ~~`routes/grpc/match_engine.rs`~~ | **Resolved** (gateway-routes-06, 2026-05-24) — added private `try_route_deep_match_unit` helper (`Ok(None) \| Err(_) => None`); all 7 tier call sites now use it instead of `?`, mirroring `routes/http/match_engine/radix_route_match.rs::try_route_deep_match`. Only `parse_grpc_path` still propagates `Err`. Latent only (today `deep_match` never returns `Err` because `match_header` always returns `Ok`) |
 | 7 | Historical mixed-case wildcard finding (`gateway-routes-03`): the recorded store-lowercasing and case-insensitive suffix fix does not describe the current implementation | Not established for canonical inputs | `runtime/matching/route.rs`, `runtime/store/listener_gateway_info.rs` | **Current scope:** PGIS preserves listener hostname bytes; wildcard matching uses case-sensitive `ends_with`, while exact matching uses `eq_ignore_ascii_case`. Canonical Gateway hostname grammar is lowercase, and HTTP host / ClientHello SNI input paths normalize case. This is not a general matcher normalization guarantee: configured `fallback_sni` is returned verbatim. The historical mixed-case configuration example does not establish a defect for canonical inputs; re-evaluate if an accepted input path violates these assumptions, without treating the old resolution claim as current evidence. |
-| 8 | ~~The former schema-route table builders collected `HashMap::values()` in per-process random order while `match_route` returned `.first()`; an over-bound TCP/UDP listener could therefore select a different route across rebuilds or replicas~~ | ~~P3~~ | ~~`routes/tcp/tcp_route_table.rs`, `routes/udp/udp_route_table.rs`~~ | **Resolved** (gateway-routes-05, 2026-05-25) — the current `from_units` builders place the minimum resource key (`namespace/name`) first before publication, so first-match is deterministic. Single-route listeners are unaffected; Controller conflict status remains the first line of defence |
+| 8 | ~~Random iteration could decide TCP/UDP selection on an over-bound listener~~ | ~~P3~~ | ~~`routes/tcp/tcp_route_table.rs`, `routes/udp/udp_route_table.rs`~~ | **Resolved** (gateway-routes-05, 2026-05-25) by deterministic minimum-key selection. TCP now ranks only [eligible owners](../regression-guards/tcp-connection-snapshot-ownership.md). |
 
 ---
 
@@ -232,7 +234,7 @@ same error-continuation contract; the seven-tier helper no longer exists.
 | # | Item | Priority | Status |
 |---|------|----------|--------|
 | 1 | ~~Per-listener isolation for HTTP/gRPC~~ | ~~P3~~ | **Done** — implemented per-listener `GlobalHttpRouteManagers` / `GlobalGrpcRouteManagers` with `ListenerKey` |
-| 2 | Align `resolved_listeners` clearing in TCP/UDP/TLS controller handlers | P4 | Open |
+| 2 | ~~Align `resolved_listeners` clearing in TCP/UDP/TLS controller handlers~~ | ~~P4~~ | **Done** — see inconsistency 1 |
 | 3 | ~~Align warning behavior for empty `resolved_listeners` across all handlers~~ | ~~P4~~ | **Done** — unified skip+warn behavior across all protocols |
 | 4 | Consider `DashMap` for gRPC `route_units_cache` | P5 | Open |
 
@@ -249,18 +251,18 @@ same error-continuation contract; the seven-tier helper no longer exists.
 | Proxy | `routes/tcp/edgion_tcp.rs` | `routes/udp/edgion_udp.rs` | `routes/tls/proxy.rs` | `routes/http/proxy_http/` | `routes/grpc/integration.rs` |
 | Controller handler | `handlers/tcp_route.rs` | `handlers/udp_route.rs` | `handlers/tls_route.rs` | `handlers/http_route.rs` | `handlers/grpc_route.rs` |
 | Access log | `observe/logs/tcp_log.rs` | `observe/logs/udp_log.rs` | `observe/logs/tls_log.rs` | `observe/access_log/entry.rs` | (shared with HTTP) |
-| Runtime handler | — | — | — | `runtime/handler.rs` (cross-handler rebuild) | (same) |
+| Runtime handler | `runtime/handler.rs` (cross-handler rebuild) | (same) | (same) | (same) | (same) |
 
 ## TCP/UDP first-match preparation
 
 The TCP/UDP table builders retain every compiled unit Arc and its contribution
-to `route_count` and manager residue statistics. Only the first entry is exposed
-by matching; the remaining entries need no ordering. For multiple entries,
-`min_by_key` computes each canonical value-derived resource key once and swaps
-the first minimum into position zero. First-equal behavior matches the former
-stable sort, including direct inputs whose map keys differ from unit metadata.
-Empty and singleton tables skip key generation. Snapshot publication, selectors,
-all unit lifetimes and dynamic plugin lookup remain unchanged.
+to `route_count` and manager residue statistics. Matching exposes at most one
+unit. UDP swaps the first minimum into position zero. TCP records an optional
+index after matching accepted parents against serving listeners. This keeps
+the connection lookup constant-time at the cost of rebuilding TCP tables when
+logical ownership changes. Neither protocol needs a full sort. Both use the
+canonical resource key derived from the unit, preserve first-equal identity
+and skip key generation for empty and singleton tables.
 
 This reduces cold construction comparisons/key generation to linear work; it
 makes no measured request-throughput or retained-memory claim. Re-evaluate if

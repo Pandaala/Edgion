@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use crate::routes::tcp::route_unit::TcpRouteUnit;
 use crate::routes::tcp::tcp_route_table::TcpRouteTable;
+use crate::runtime::store::get_listener_gateway_info_store;
 use edgion_resources::resources::TCPRoute;
 use edgion_resources::ListenerKey;
 
@@ -18,18 +19,14 @@ use edgion_resources::ListenerKey;
 /// Route data is owned by `GlobalTcpRouteManagers`; this struct only
 /// holds the compiled route snapshot for one listener.
 pub struct TcpPortRouteManager {
+    listener_key: ListenerKey,
     route_table: ArcSwap<TcpRouteTable>,
 }
 
-impl Default for TcpPortRouteManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl TcpPortRouteManager {
-    pub fn new() -> Self {
+    pub fn new(listener_key: ListenerKey) -> Self {
         Self {
+            listener_key,
             route_table: ArcSwap::from_pointee(TcpRouteTable::new()),
         }
     }
@@ -42,7 +39,8 @@ impl TcpPortRouteManager {
     /// Rebuild the route table from units belonging to this listener.
     /// Called by `GlobalTcpRouteManagers` during rebuild.
     pub fn rebuild(&self, units: &HashMap<String, Arc<TcpRouteUnit>>) {
-        let new_table = TcpRouteTable::from_units(units);
+        let index = get_listener_gateway_info_store().get_index(&self.listener_key);
+        let new_table = TcpRouteTable::from_units(units, &index);
 
         tracing::debug!(
             component = "tcp_port_route_manager",
@@ -109,7 +107,7 @@ impl GlobalTcpRouteManagers {
     pub fn get_or_create_listener_manager(&self, key: &ListenerKey) -> Arc<TcpPortRouteManager> {
         self.by_listener
             .entry(key.clone())
-            .or_insert_with(|| Arc::new(TcpPortRouteManager::new()))
+            .or_insert_with(|| Arc::new(TcpPortRouteManager::new(key.clone())))
             .value()
             .clone()
     }
@@ -150,7 +148,7 @@ impl GlobalTcpRouteManagers {
 
     /// Rebuild body. The caller MUST hold `rebuild_lock`.
     pub(crate) fn rebuild_all_listener_managers_locked(&self) {
-        let active = crate::runtime::store::get_listener_gateway_info_store()
+        let active = get_listener_gateway_info_store()
             .stream_route_manager_keys("TCP", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_all_l4_listener_managers(
             "global_tcp_route_managers",
@@ -167,7 +165,7 @@ impl GlobalTcpRouteManagers {
     /// listeners. Delegates to the shared L4 orchestrator
     /// `routes::l4_rebuild::rebuild_affected_l4_listener_managers`.
     pub fn rebuild_affected_listener_managers(&self, affected_listeners: &HashSet<ListenerKey>) {
-        let active = crate::runtime::store::get_listener_gateway_info_store()
+        let active = get_listener_gateway_info_store()
             .stream_route_manager_keys("TCP", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_affected_l4_listener_managers(
             "global_tcp_route_managers",

@@ -89,10 +89,22 @@ rejects later incompatible protocols on that address and port. It reevaluates th
 listeners when the owner releases the address and port. Restart the Gateway process
 to bind a new socket or change the service protocol.
 
-For a shared TCP socket, either let every Gateway inherit the process bind IP
-or set the same explicit `edgion.io/local-bind-ip` on each Gateway. Mixing
-the two forms on one socket fails startup. When a conflict clears on an
-existing TCP or TLS listener, route updates can resume without a restart.
+Only one raw `TCP` listener can use a given bind address and port in a shared
+process. If another Gateway requests the same binding, its listener reports
+`Conflicted=True` with reason `ListenerConflict`, `Accepted=False` and
+`Programmed=False`. The first admitted listener keeps serving. Processing order
+may change after a Controller restart. Use different ports or disjoint local
+IPs if both services need to receive traffic.
+
+For one socket, either let every Gateway inherit the process bind IP or set
+the same explicit `edgion.io/local-bind-ip` on each Gateway. The Controller
+checks these forms separately. Mixing them on one socket fails startup.
+Hot updates do not repeat the startup bind checks.
+
+When a conflict clears on an existing TCP or TLS listener, route updates can
+resume. With inbound PROXY protocol enabled, replacing the original bind owner
+with a Gateway that did not participate in the startup bind can trigger
+`ListenerPolicyTransition` and require a restart even with identical policies.
 
 ## Edge cases
 

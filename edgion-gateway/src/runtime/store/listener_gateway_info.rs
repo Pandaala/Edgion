@@ -130,6 +130,7 @@ impl GatewayInfoIndex {
 }
 
 /// All listeners of a single Gateway on one port, with O(1) listener_name lookup.
+#[derive(PartialEq)]
 pub struct GatewayListeners {
     by_name: HashMap<String, (ListenerEntry, Option<ListenerPolicyDigest>)>,
     all: Vec<ListenerEntry>,
@@ -186,7 +187,7 @@ const EXACT_HASH_THRESHOLD: usize = 16;
 /// Specificity: exact > wildcard > catch-all (no hostname). Every admitted
 /// listener contributes, including listeners that serve no Route or deny the
 /// Route's namespace/kind, because they still shadow less-specific listeners.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct HostnameSpecificity {
     /// Exact listener hostnames, ASCII-lowercased (exact matching is ASCII-case-insensitive).
     exact: Vec<Box<str>>,
@@ -291,6 +292,12 @@ pub struct ListenerGatewayInfoStore {
     // Single ArcSwap so that `flat` and `index` are always swapped atomically
     // and one snapshot load observes an epoch-consistent pair.
     snapshot: ArcSwap<ListenerGatewayInfoSnapshot>,
+}
+
+pub(crate) struct ListenerChanges {
+    pub keys: bool,
+    pub isolated_stream_keys: bool,
+    pub tcp_owners: bool,
 }
 
 /// Project an HTTP attachment field into ordered cold plugin keys. An invalid
@@ -428,8 +435,12 @@ impl ListenerGatewayInfoStore {
             .collect()
     }
 
-    /// Publish eligible and isolated keys together and report which sets changed.
-    pub(crate) fn rebuild_with_isolation(&self, gateways: &[Gateway], blocked: HashSet<ListenerKey>) -> (bool, bool) {
+    /// Publish eligible and isolated keys together with the logical listener index.
+    pub(crate) fn rebuild_with_isolation(
+        &self,
+        gateways: &[Gateway],
+        blocked: HashSet<ListenerKey>,
+    ) -> ListenerChanges {
         let mut isolated_stream_keys = HashSet::new();
         let mut port_map: HashMap<ListenerKey, Vec<Arc<GatewayInfo>>> = HashMap::new();
         let mut index_map: HashMap<ListenerKey, GatewayInfoIndex> = HashMap::new();
@@ -488,10 +499,17 @@ impl ListenerGatewayInfoStore {
             gateway_listener_entries = total_entries,
             "Rebuilt listener GatewayInfo store"
         );
-        (
-            eligible_changed,
-            previous.isolated_stream_keys != next.isolated_stream_keys,
-        )
+        // A TCP owner or its allowedRoutes may change on a socket that stays bound.
+        // Changes to the key set already rebuild all TCP tables.
+        let tcp_owners = !eligible_changed
+            && next.index.iter().any(|(key, index)| {
+                key.protocol() == "TCP" && previous.index.get(key).is_none_or(|old| old.gateways != index.gateways)
+            });
+        ListenerChanges {
+            keys: eligible_changed,
+            isolated_stream_keys: previous.isolated_stream_keys != next.isolated_stream_keys,
+            tcp_owners,
+        }
     }
 }
 

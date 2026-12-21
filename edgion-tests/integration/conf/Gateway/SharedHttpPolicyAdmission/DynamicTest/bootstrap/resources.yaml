@@ -20,6 +20,9 @@ spec:
       protocol: HTTP
       port: 32002
       hostname: shared-policy-a.sandbox.example.com
+    - name: stream
+      protocol: TCP
+      port: 32009
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -40,6 +43,43 @@ spec:
       protocol: HTTP
       port: 32003
       hostname: shared-policy-b.sandbox.example.com
+    - name: stream
+      protocol: TCP
+      port: 32009
+    - name: overlap
+      protocol: HTTP
+      port: 32009
+      hostname: overlap.sandbox.example.com
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata:
+  name: z-shared-tcp
+  namespace: edgion-test
+spec:
+  parentRefs:
+    - name: shared-policy-a
+      sectionName: stream
+  rules:
+    - backendRefs:
+        - name: test-tcp
+          port: 30010
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata:
+  name: a-shared-tcp
+  namespace: edgion-test
+spec:
+  parentRefs:
+    - name: shared-policy-b
+      sectionName: stream
+  rules:
+    - backendRefs:
+        - name: test-http
+          port: 30001
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
