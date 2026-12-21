@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [HTTP access-control roles and shared matching](intentional-design/http-access-control-roles.md)
+
 - [HTTP plugin stage selection and ordering](intentional-design/http-plugin-stage-selection.md)
 
 - [Constructor side effects in rejected IP views](intentional-design/rejected-ip-view-construction.md)
