@@ -61,8 +61,21 @@ a [partial composite key](../../rate-limit/regression-guards/multi-source-key-co
 still selects a bucket. Validate required identity dimensions before admission.
 The decision preserves existing cleanup guarantees for executing plugins.
 
-Static review checked the BasicAuth success, conditional skip and partial-key
-unit assertions separately. No end-to-end identity guarantee was tested.
+Before evaluating entry conditions, `run_request_plugins_impl` calls
+`strip_request_dye_once`. It strips only names declared by request dye rules
+and does nothing without a plan. BasicAuth alone does not reserve its output header.
+Conditions can also read JWT/OIDC claims from context or mTLS fields from
+the client certificate. A header-based policy and these source-specific
+conditions have different inputs.
+
+The original review inspected unit assertions. A follow-up run of
+`cargo test -p edgion-gateway --lib` with targeted filters passed 26 tests
+covering BasicAuth writes and failures, conditional skips, request dye cleanup,
+KeyAuth and ForwardAuth outputs, missing claims and certificates, shared key
+resolution, Redis quota preparation and AI bucket construction. These tests
+exercise the stages separately. They do not establish an end-to-end identity
+guarantee.
+
 Revisit protected, source-specific outputs if a concrete policy such as
 [AI model access](../../../../tasks/todo/ai-todo/trusted-identity-and-model-access.md)
 cannot establish the required identity with existing mechanisms.
