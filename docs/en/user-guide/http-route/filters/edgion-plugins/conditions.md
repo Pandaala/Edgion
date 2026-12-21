@@ -88,7 +88,7 @@ body gate: its outbound webhook body is unrelated to the proxied request body.
 | `keyExist` | True when the key is present. |
 | `keyMatch` | True when the key's value is in `values` **or** matches `regex`. `negate: true` is the exclude spelling. |
 | `timeRange` | True when now is on or after `after` and strictly before `before` (RFC3339). Either bound may be omitted. |
-| `probability` | True with probability `ratio` (0.0–1.0). Optional `key` makes the sample deterministic. |
+| `probability` | True with probability `ratio` (0.0–1.0). When `key` resolves, its value determines the sample. |
 | `directPeerIpMatch` | True when the immediate TCP peer is in referenced IpLists. |
 | `remoteIpMatch` | True when the RealIp-resolved client is in referenced IpLists. |
 | `secretMatch` | True when the request key equals the selected Secret data value. `secretKey` names that data entry. |
@@ -100,10 +100,38 @@ There is no separate `include` / `exclude` type. A former `include` is `keyMatch
 
 `hmacAuth.validateRequestBody` is rejected on entry-level `run` / `skip`, body
 gates, and dye conditions. It is valid inside RequestAccessPolicy and
-RequestRestriction ConditionSets. An ordinary request-value miss or failed
+RequestRestriction ConditionSets. A missing `keyMatch` value or failed
 HMAC verification is base false, then `negate` applies. An unresolved
 ConfigData or Secret reference is different: it never matches and `negate`
 never inverts it.
+
+## Response body sampling
+
+The Gateway evaluates each `responseBodyPlugins` entry's `conditions` for every response body chunk.
+For a `ratio` strictly between 0 and 1, each evaluation of `probability` draws a fresh random sample if you omit `key` or the key lookup fails.
+For example, with only `ratio: 0.1` controlling [BandwidthLimit](./bandwidth-limit.md), each chunk has a 10% chance of being throttled. A single download can have both throttled and unthrottled chunks.
+
+To keep the sampling result consistent throughout a download, choose a key that always resolves to the same value within that response.
+This example samples by `traceId`. Requests that share a trace ID also share the sampling result.
+Other conditions still apply per chunk. For example, a `timeRange` condition can change as a download crosses the end of the time window.
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: sampled-downloads
+spec:
+  responseBodyPlugins:
+    - type: BandwidthLimit
+      conditions:
+        run:
+          allOf:
+            - type: probability
+              ratio: 0.1
+              key: { type: traceId }
+      config:
+        rate: "1mb"
+```
 
 ## ConfigData and Secret references
 
@@ -155,10 +183,10 @@ All conditions except [`rateLimitExceeded`](#ratelimitexceeded) support
 `negate` (boolean, default `false`). Omit this field on `rateLimitExceeded`,
 even when its value would be `false`.
 
-1. A missing key is **base false** (the match itself did not succeed).
-2. Then `negate` inverts the result. **Missing + `negate: true` is true** — this is the exclude-preserving missing-key verdict.
+For `keyExist` and `keyMatch`, a missing key yields `false` before negation and `true` with `negate: true`.
 
-`keyExist` treats absence as false, then applies `negate`. `timeRange` and `probability` invert their computed result.
+If a `probability` key lookup fails, the Gateway still samples using `ratio`. Setting `negate: true` inverts that sample.
+For `timeRange`, it inverts the time window check.
 
 ## `values` (not `value`)
 

@@ -98,8 +98,9 @@ responseBodyPlugins:
 1. 此插件仅限制下游（客户端方向）的响应带宽，不限制上游请求带宽
 2. 必须放在 `responseBodyPlugins` 中，放在 `requestPlugins` 中会导致校验失败
 3. **限速作用域：速率作用于每个响应流（每个 HTTP 请求），既不是按连接也不是全局。**
-   插件在 chunk 之间不维护状态，对每个上游 body chunk 返回 `chunk_size / rate` 的延迟，
-   Pingora 在同一响应内的下一个 chunk 发送前等待该延迟。由此带来的实际表现：
+   Gateway 逐块判断条目的 `conditions`。插件只对通过条件的非空分块返回 `chunk_size / rate` 的延迟。
+   如果省略概率条件的 `key` 或取不到键值，同一次下载可能只对部分分块限速。参见[响应正文的概率抽样](./conditions.md#响应正文的概率抽样)。
+   插件在分块之间不保留状态。Pingora 在发送下一个分块前等待该延迟。以下速率说明假设所有分块都限速。
    - 每个正在进行的响应独立享有约 `rate` 字节/秒的吞吐。
    - HTTP/2 多路复用：同一连接上的 N 个并发流各自获得完整 `rate`，整条连接的聚合带宽可达 N × `rate`。
    - HTTP/1.1 keep-alive：同一连接上串行的多次响应各自独立享有完整 `rate`。

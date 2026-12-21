@@ -125,6 +125,23 @@ streaming and no-per-chunk-log invariants in any follow-up.
 
 ## Resolution references
 
+- `gw-plugrt-04` (P3) clarified the documentation. The
+  [plugin architecture](../../../01-architecture/02-gateway/05-plugin-system.md)
+  calls for live evaluation on every response-body callback. In
+  `responseBodyPlugins`, `ConditionalUpstreamResponseBodyFilter` checks the
+  compiled entry conditions before calling `BandwidthLimit`. For a ratio
+  strictly between zero and one, `ProbabilityCondition::evaluate` draws again
+  whenever reached with no key or a failed lookup. A stable resolved value
+  such as `traceId` keeps that predicate consistent across chunks and requests
+  sharing the value. Other predicates still read current inputs. The
+  [per-stream pacing rule](../../rate-limit/intentional-design/bandwidth-limit-per-stream.md)
+  governs the delay for each eligible chunk.
+  Caching the entry result would freeze time and IP matches as well.
+  Revisit if the sampling unit or missing-key policy changes. Verified the
+  source path, parsed the matching English and Chinese
+  [sampling examples](../../../../docs/en/user-guide/http-route/filters/edgion-plugins/conditions.md#response-body-sampling)
+  with PyYAML and checked their links. No runtime or throughput test was run
+  for this documentation change.
 - `tasks/todo/reduce-response-body-condition-extraction-cost.md` (2026-09-07):
   response-body condition extraction cost; selected live reads corrected while
   other sources retain their per-evaluation semantics.

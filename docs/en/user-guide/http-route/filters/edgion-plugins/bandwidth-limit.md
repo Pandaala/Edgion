@@ -98,8 +98,9 @@ responseBodyPlugins:
 1. This plugin only limits downstream (client-direction) response bandwidth, not upstream request bandwidth
 2. Must be placed in `responseBodyPlugins`; placement in `requestPlugins` fails validation
 3. **Scope: the rate cap is applied per response stream (per HTTP request), not per connection and not globally.**
-   The plugin is stateless across chunks — each upstream body chunk yields a delay of `chunk_size / rate`,
-   which Pingora applies before sending the next chunk on the same response. As a result:
+   The Gateway checks the entry's `conditions` for each chunk. The plugin returns a delay of `chunk_size / rate` only for nonempty chunks that pass the conditions.
+   If you omit the probability condition's `key` or the key lookup fails, only some chunks of a download may be throttled. See [Response body sampling](./conditions.md#response-body-sampling).
+   The plugin is stateless across chunks. Pingora waits for that delay before sending the next chunk. The rates below assume that throttling applies to every chunk.
    - Each in-flight response gets approximately `rate` bytes/second of throughput on its own.
    - HTTP/2 multiplexing: N concurrent streams on the same connection each get the full `rate`, so the
      aggregate connection bandwidth can reach N × `rate`.

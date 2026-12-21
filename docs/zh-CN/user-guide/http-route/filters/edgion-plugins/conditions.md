@@ -80,7 +80,7 @@ body 门闩；它的 outbound webhook body 与被代理的客户端请求体无�
 | `keyExist` | 键存在则为真。 |
 | `keyMatch` | 键的值落在 `values` 中，**或**匹配 `regex`，则为真。`negate: true` 是 exclude 的写法。 |
 | `timeRange` | 当前时间不早于 `after` 且严格早于 `before`（RFC3339）则为真。任一边界都可省略。 |
-| `probability` | 以 `ratio`（0.0–1.0）的概率为真。可选 `key` 使抽样确定化。 |
+| `probability` | 以 `ratio`（0.0–1.0）的概率为真。能取到 `key` 的值时，按该值确定抽样结果。 |
 | `directPeerIpMatch` | 直接 TCP 对端落在 `ipRefs` 引用的 IpList 中则为真。 |
 | `remoteIpMatch` | RealIp 解析出的客户端落在 `ipRefs` 引用的 IpList 中则为真。 |
 | `secretMatch` | 请求键的值等于指定的 Secret data 值则为真；`secretKey` 指定 data 项。 |
@@ -90,7 +90,35 @@ body 门闩；它的 outbound webhook body 与被代理的客户端请求体无�
 
 没有独立的 `include` / `exclude` 类型。原先的 `include` 写成 `keyMatch`；原先的 `exclude` 写成带 `negate: true` 的 `keyMatch`。
 
-`hmacAuth.validateRequestBody` 在条目级 `run` / `skip`、body 门闩和染色条件上会被拒绝。它在 RequestAccessPolicy 与 RequestRestriction 的 ConditionSet 中合法。普通的请求值缺失或 HMAC 校验失败以 false 为基值，然后再应用 `negate`。ConfigData 或 Secret 引用未解析是另一种状态：它始终不匹配，`negate` 也不会将其反转。
+`hmacAuth.validateRequestBody` 在条目级 `run` / `skip`、body 门闩和染色条件上会被拒绝。它在 RequestAccessPolicy 与 RequestRestriction 的 ConditionSet 中合法。`keyMatch` 取不到键值或 HMAC 校验失败时，基值为 `false`，然后再应用 `negate`。ConfigData 或 Secret 引用未解析是另一种状态：它始终不匹配，`negate` 也不会将其反转。
+
+## 响应正文的概率抽样
+
+Gateway 对每个响应正文分块重新判断 `responseBodyPlugins` 条目的 `conditions`。
+当 `ratio` 大于 0 且小于 1 时，如果省略 `key` 或取不到键值，每次执行到该条件都会重新随机抽样。
+例如，仅用 `ratio: 0.1` 控制 [BandwidthLimit](./bandwidth-limit.md) 时，每个分块各有 10% 的机会被限速，同一次下载可能只有部分分块受到限速。
+
+要让一次下载中的所有分块得到相同的抽样结果，请选择始终可用且值不变的键。
+下面的配置按 `traceId` 抽样。共享同一追踪 ID 的请求也会得到相同的抽样结果。
+其他条件仍会逐块判断，例如下载跨过 `timeRange` 的结束时间后，时间条件的结果会改变。
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: sampled-downloads
+spec:
+  responseBodyPlugins:
+    - type: BandwidthLimit
+      conditions:
+        run:
+          allOf:
+            - type: probability
+              ratio: 0.1
+              key: { type: traceId }
+      config:
+        rate: "1mb"
+```
 
 ## ConfigData 与 Secret 引用
 
@@ -141,10 +169,10 @@ body 门闩；它的 outbound webhook body 与被代理的客户端请求体无�
 除 [`rateLimitExceeded`](#ratelimitexceeded) 外，所有条件都支持 `negate`（布尔，默认 `false`）。
 `rateLimitExceeded` 必须省略这个字段，即使值为 `false` 也不能填写。
 
-1. 键缺失时，**基值为 false**（匹配本身未成功）。
-2. 然后 `negate` 取反。**缺失 + `negate: true` 为 true** — 这就是原先 exclude 对缺失键的判定。
+对于 `keyExist` 和 `keyMatch`，键缺失时基值为 `false`，设置 `negate: true` 后结果为 `true`。
 
-`keyExist` 将不存在视为 false，再应用 `negate`。`timeRange` 与 `probability` 对其计算结果取反。
+`probability` 取不到键值时仍按 `ratio` 抽样。`negate: true` 对抽样结果取反。
+`timeRange` 则对时间范围的判断结果取反。
 
 ## `values`（不是 `value`）
 
