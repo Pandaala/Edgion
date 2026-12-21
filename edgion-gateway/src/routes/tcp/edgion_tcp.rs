@@ -153,7 +153,15 @@ impl EdgionTcpProxy {
         gateway_config: &ResolvedGatewayConfig,
     ) {
         // 1. Match TCPRoute unit from per-port route table
-        let Some(unit) = select_route_unit(&self.tcp_route_manager) else {
+        let Some((unit, attachment_index)) = select_route_unit(&self.tcp_route_manager) else {
+            ctx.status = TcpStatus::NoRouteMatched;
+            return;
+        };
+        let Some(attachment) = unit
+            .accepted_attachments()
+            .get(attachment_index)
+            .filter(|attachment| attachment.listener_key == self.listener_key)
+        else {
             ctx.status = TcpStatus::NoRouteMatched;
             return;
         };
@@ -171,7 +179,7 @@ impl EdgionTcpProxy {
         let Some((owner, scope)) = resolve_route_owner_scope(
             &publication,
             &self.listener_key,
-            unit.resolved_parent_refs(),
+            std::slice::from_ref(&attachment.parent),
             "",
             tcp_route.metadata.namespace.as_deref().unwrap_or("default"),
             "TCPRoute",
@@ -307,7 +315,7 @@ impl EdgionTcpProxy {
 }
 
 /// Retain only the selected unit through admission and preparation, not the full table.
-fn select_route_unit(manager: &TcpPortRouteManager) -> Option<Arc<TcpRouteUnit>> {
+fn select_route_unit(manager: &TcpPortRouteManager) -> Option<(Arc<TcpRouteUnit>, usize)> {
     manager.load_route_table().match_route()
 }
 

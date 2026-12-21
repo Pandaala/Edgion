@@ -1,6 +1,164 @@
 use super::*;
 
 #[tokio::test]
+async fn tcp_multi_parent_selection_requires_the_exact_attachment() {
+    use crate::plugins::publication::global_publisher;
+    use crate::plugins::stream::connection_filter_bridge::resolve_route_owner_scope;
+    use edgion_resources::TCPRoute;
+    use serde_json::json;
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::handler::tests",
+        "tcp_multi_parent_selection_requires_the_exact_attachment",
+        "EDGION_TCP_MULTI_PARENT_CHILD",
+        "tcp",
+        || async {
+            let handler = GatewayHandler::new();
+            let managers = get_global_tcp_route_managers();
+            let publisher = global_publisher();
+            publisher.replace_gateway_classes(HashMap::from([(
+                "ready".into(),
+                Arc::new(
+                    serde_json::from_value(json!({
+                        "metadata":{"name":"ready"}, "spec":{"controllerName":"edgion.io/gateway-controller"}
+                    }))
+                    .unwrap(),
+                ),
+            )]));
+            let p = ListenerKey::new("0.0.0.0:9150".parse().unwrap(), "TCP");
+            let q = ListenerKey::new("0.0.0.0:9151".parse().unwrap(), "TCP");
+            let gateway = |name: &str| {
+                let mut gw: Gateway = crate::test_current_status::from_value(json!({
+                    "metadata":{"namespace":"infra","name":name},
+                    "spec":{"gatewayClassName":"ready","listeners":[
+                        {"name":"p","port":9150,"protocol":"TCP","allowedRoutes":{"namespaces":{
+                            "from":"Selector","selector":{"matchLabels":{"team":"z"}}}}},
+                        {"name":"q","port":9151,"protocol":"TCP","allowedRoutes":{"namespaces":{"from":"All"}}}
+                    ]}
+                }))
+                .unwrap();
+                if name != "a" {
+                    let listeners = gw.spec.listeners.as_mut().unwrap();
+                    listeners[0].allowed_routes =
+                        Some(serde_json::from_value(json!({"namespaces":{"from":"All"}})).unwrap());
+                    listeners[1].protocol = "HTTP".into();
+                    listeners[1].port = 9150;
+                    for listener in gw.spec.current_status.as_mut().unwrap().listeners.as_mut().unwrap() {
+                        listener.conditions[0].type_ = "Conflicted".into();
+                        listener.conditions[0].reason = "ProtocolConflict".into();
+                    }
+                }
+                (gw.key_name(), Arc::new(gw))
+            };
+            let attachment = |gateway: &str, name: &str, key: &ListenerKey| {
+                json!({
+                    "gatewayNamespace":"infra","gatewayName":gateway,"listenerName":name,"listenerKey":key
+                })
+            };
+            let route = |ns: &str, name: &str, gw: &str, grant: bool| {
+                let mut parents = vec![json!({"namespace":"infra","name":gw,"sectionName":"p"})];
+                let mut attachments = vec![attachment(gw, "p", &p)];
+                let mut keys = vec![&p];
+                if ns == "m" {
+                    parents.push(json!({"namespace":"infra","name":"a"}));
+                    attachments.push(attachment("a", "q", &q));
+                    keys.push(&q);
+                    if grant {
+                        attachments.push(attachment("a", "p", &p));
+                    }
+                }
+                let route: TCPRoute = crate::test_current_status::from_value(json!({
+                    "kind":"TCPRoute","metadata":{"namespace":ns,"name":name},
+                    "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
+                        "parentRefs":parents,"resolvedListeners":keys,"resolvedListenerAttachments":attachments,
+                        "rules":[{"backendRefs":[{"name":name,"port":80}]}]}
+                }))
+                .unwrap();
+                (route.key_name(), Arc::new(route))
+            };
+            let check = |key: &ListenerKey, section: &str, expected: Option<(&str, &str)>| {
+                let bound = managers.get_or_create_listener_manager(key);
+                let selected = bound.load_route_table().match_route();
+                let Some((ns, name)) = expected else {
+                    assert!(selected.is_none());
+                    return;
+                };
+                let (unit, position) = selected.unwrap();
+                assert_eq!(unit.key_name(), format!("{ns}/{name}"));
+                let view = publisher.snapshot();
+                let (owner, scope) = resolve_route_owner_scope(
+                    &view,
+                    key,
+                    std::slice::from_ref(&unit.accepted_attachments()[position].parent),
+                    "",
+                    ns,
+                    "TCPRoute",
+                )
+                .unwrap();
+                assert_eq!(owner.gateway_key(), "infra/a");
+                assert_eq!(owner.listener_name.as_deref(), Some(section));
+                assert!(Arc::ptr_eq(&scope, &view.gateway("infra/a").unwrap().scope));
+                assert_eq!(unit.select_backend().unwrap().service().unwrap().name(), name);
+            };
+            for routes_first in [false, true] {
+                let gateways = HashMap::from([gateway("a"), gateway("b"), gateway("c")]);
+                let routes = HashMap::from([
+                    route("a", "only", "c", false),
+                    route("m", "multi", "b", false),
+                    route("z", "good", "a", false),
+                ]);
+                if routes_first {
+                    managers.full_set(&routes);
+                    handler.full_set(&gateways);
+                } else {
+                    handler.full_set(&gateways);
+                    managers.full_set(&routes);
+                }
+                check(&p, "p", Some(("z", "good")));
+                check(&q, "q", Some(("m", "multi")));
+                managers.partial_update(HashMap::new(), HashMap::new(), HashSet::from(["z/good".into()]));
+                check(&p, "p", None);
+                // Only the attachment changes. Both physical keys and accepted parents stay present.
+                for grant in [true, false] {
+                    managers.partial_update(
+                        HashMap::new(),
+                        HashMap::from([route("m", "multi", "b", grant)]),
+                        HashSet::new(),
+                    );
+                    check(&p, "p", grant.then_some(("m", "multi")));
+                    check(&q, "q", Some(("m", "multi")));
+                }
+                // Recreate the serving Gateway and the only eligible P route in both orders.
+                handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from(["infra/a".into()]));
+                let add_gateway =
+                    || handler.partial_update(HashMap::from([gateway("a")]), HashMap::new(), HashSet::new());
+                let add_route = || {
+                    managers.partial_update(
+                        HashMap::from([route("z", "good", "a", false)]),
+                        HashMap::new(),
+                        HashSet::new(),
+                    )
+                };
+                if routes_first {
+                    add_route();
+                    check(&q, "q", None);
+                    add_gateway();
+                } else {
+                    add_gateway();
+                    check(&q, "q", Some(("m", "multi")));
+                    add_route();
+                }
+                check(&p, "p", Some(("z", "good")));
+                check(&q, "q", Some(("m", "multi")));
+                managers.full_set(&HashMap::new());
+                handler.full_set(&HashMap::new());
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn tcp_owner_changes_refresh_selection_on_the_same_socket() {
     use crate::plugins::publication::global_publisher;
     use crate::plugins::stream::connection_filter_bridge::resolve_route_owner_scope;
@@ -35,6 +193,7 @@ async fn tcp_owner_changes_refresh_selection_on_the_same_socket() {
                     "kind":"TCPRoute", "metadata":{"namespace":"default","name":name},
                     "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
                         "parentRefs":[{"name":gateway,"sectionName":"tcp","port":9140}],
+                        "resolvedListenerAttachments":[{"gatewayNamespace":"default","gatewayName":gateway,"listenerName":"tcp","listenerKey":key}],
                         "resolvedListeners":[key], "rules":[{"backendRefs":[{"name":gateway,"port":80}]}]}
                 }))
                 .unwrap();
@@ -61,7 +220,7 @@ async fn tcp_owner_changes_refresh_selection_on_the_same_socket() {
                 handler.partial_update(HashMap::from([gateways[1].clone()]), HashMap::new(), HashSet::new());
                 managers.partial_update(HashMap::from([routes[1].clone()]), HashMap::new(), HashSet::new());
                 let bound = managers.get_or_create_listener_manager(&key);
-                let selected = || bound.load_route_table().match_route().unwrap();
+                let selected = || bound.load_route_table().match_route().unwrap().0;
                 let z = selected();
                 assert_eq!(z.key_name(), "default/z-route");
                 assert_eq!(bound.load_route_table().route_count(), 2);
@@ -98,7 +257,7 @@ async fn tcp_owner_changes_refresh_selection_on_the_same_socket() {
                 handler.partial_update(HashMap::new(), HashMap::from([(name, unavailable)]), HashSet::new());
                 let view = publisher.snapshot();
                 let scope = |unit: &crate::routes::tcp::TcpRouteUnit| {
-                    resolve_route_owner_scope(&view, &key, unit.resolved_parent_refs(), "", "default", "TCPRoute")
+                    resolve_route_owner_scope(&view, &key, std::slice::from_ref(&unit.accepted_attachments()[0].parent), "", "default", "TCPRoute")
                 };
                 assert!(scope(&z).is_some());
                 assert_eq!(selected().key_name(), "default/a-route");

@@ -20,7 +20,7 @@ fn owner_and_status_updates_replace_acceptance_with_unchanged_listeners() {
     route.spec.current_status.as_mut().unwrap().parents[0].controller_name = "example.net/other".into();
     managers.full_set(&HashMap::from([(key.clone(), Arc::new(route.clone()))]));
     let original = managers.get_route(&key).unwrap();
-    assert_eq!(original.resolved_parent_refs().len(), 1);
+    assert_eq!(original.accepted_attachments().len(), 1);
 
     // The current owner rejects while the complete status reports acceptance.
     route.spec.resolved_status_controller = Some("example.net/owner".into());
@@ -31,9 +31,9 @@ fn owner_and_status_updates_replace_acceptance_with_unchanged_listeners() {
         HashMap::from([(key.clone(), Arc::new(route.clone()))]),
         HashSet::new(),
     );
-    assert!(managers.get_route(&key).unwrap().resolved_parent_refs().is_empty());
+    assert!(managers.get_route(&key).unwrap().accepted_attachments().is_empty());
     assert_eq!(
-        original.resolved_parent_refs().len(),
+        original.accepted_attachments().len(),
         1,
         "in-flight snapshot stays immutable"
     );
@@ -47,10 +47,10 @@ fn owner_and_status_updates_replace_acceptance_with_unchanged_listeners() {
         HashMap::from([(key.clone(), Arc::new(route.clone()))]),
         HashSet::new(),
     );
-    assert_eq!(managers.get_route(&key).unwrap().resolved_parent_refs().len(), 1);
+    assert_eq!(managers.get_route(&key).unwrap().accepted_attachments().len(), 1);
     route.spec.resolved_status_controller = None;
     managers.full_set(&HashMap::from([(key.clone(), Arc::new(route))]));
-    assert!(managers.get_route(&key).unwrap().resolved_parent_refs().is_empty());
+    assert!(managers.get_route(&key).unwrap().accepted_attachments().is_empty());
     managers.partial_update(HashMap::new(), HashMap::new(), HashSet::from([key.clone()]));
     assert!(managers.get_route(&key).is_none());
 }
@@ -100,8 +100,10 @@ fn create_test_tcp_route(
                     ref_denied: None,
                 }]),
             }]),
-            resolved_listeners: Some(vec![listener_key]),
-            resolved_listener_attachments: None,
+            resolved_listeners: Some(vec![listener_key.clone()]),
+            resolved_listener_attachments: Some(vec![
+                crate::test_current_status::listener_grant(namespace, gateway, listener_name, listener_key).attachment,
+            ]),
         },
         status: None,
     })
@@ -179,10 +181,11 @@ fn test_partial_update_shares_schema_and_preserves_prior_generation() {
     assert!(Arc::ptr_eq(&sibling_source, sibling.route()));
     let old_manager = managers.get_or_create_listener_manager(&old_listener);
     let old_snapshot = Arc::clone(&old_manager.load_route_table());
-    assert!(Arc::ptr_eq(&prior, &old_snapshot.match_route().unwrap()));
+    assert!(Arc::ptr_eq(&prior, &old_snapshot.match_route().unwrap().0));
 
     let mut updated = (*source).clone();
     updated.spec.resolved_listeners = Some(vec![new_listener.clone()]);
+    updated.spec.resolved_listener_attachments = sibling_source.spec.resolved_listener_attachments.clone();
     let parent = &mut updated.spec.parent_refs.as_mut().unwrap()[0];
     parent.section_name = Some("new".to_string());
     parent.port = Some(9401);
@@ -202,7 +205,7 @@ fn test_partial_update_shares_schema_and_preserves_prior_generation() {
     let new_manager = managers.get_or_create_listener_manager(&new_listener);
     assert!(Arc::ptr_eq(
         &current,
-        &new_manager.load_route_table().match_route().unwrap()
+        &new_manager.load_route_table().match_route().unwrap().0
     ));
     assert_eq!(
         current.select_backend().unwrap().service().unwrap().name(),
@@ -211,7 +214,7 @@ fn test_partial_update_shares_schema_and_preserves_prior_generation() {
 
     // Retained input and in-flight snapshots keep the previous generation.
     assert_eq!(resolved_listeners_for_route(&source), &[old_listener]);
-    assert!(Arc::ptr_eq(&prior, &old_snapshot.match_route().unwrap()));
+    assert!(Arc::ptr_eq(&prior, &old_snapshot.match_route().unwrap().0));
     assert!(Arc::ptr_eq(&source, prior.route()));
     assert_eq!(
         prior.select_backend().unwrap().service().unwrap().name(),

@@ -1,5 +1,5 @@
 {
-  "current_max": 32009,
+  "current_max": 32010,
   "suites": {
     "PluginPolicy": {
       "udp": 58338,
@@ -485,7 +485,8 @@
       "tcp": 32009
     },
     "Gateway/SharedHttpPolicyAdmission/Healthy": {
-      "http": 32003
+      "http": 32003,
+      "tcp": 32010
     },
     "Gateway/SharedHttpPolicyAdmission/SecretRecovery": {
       "https": 32004

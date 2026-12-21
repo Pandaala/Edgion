@@ -27,8 +27,10 @@ fn create_test_tcp_route(namespace: &str, name: &str, listener_key: ListenerKey)
                 port: None,
             }]),
             rules: Some(vec![]),
-            resolved_listeners: Some(vec![listener_key]),
-            resolved_listener_attachments: None,
+            resolved_listeners: Some(vec![listener_key.clone()]),
+            resolved_listener_attachments: Some(vec![
+                crate::test_current_status::listener_grant(namespace, "test-gateway", "tcp", listener_key).attachment,
+            ]),
         },
         status: None,
     })
@@ -243,7 +245,8 @@ fn test_unit_arc_reused_across_table_rebuild() {
         .unwrap()
         .load_route_table()
         .match_route()
-        .unwrap();
+        .unwrap()
+        .0;
     assert!(
         Arc::ptr_eq(&cached, &served),
         "table must serve the cached unit Arc, not a freshly-built one"
@@ -257,7 +260,8 @@ fn test_unit_arc_reused_across_table_rebuild() {
         .unwrap()
         .load_route_table()
         .match_route()
-        .unwrap();
+        .unwrap()
+        .0;
     assert!(
         Arc::ptr_eq(&cached, &served2),
         "unit Arc must survive repeated rebuilds"
@@ -339,7 +343,7 @@ fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
         drive_rebuild_affected(&managers, &affected, active());
         assert!(Arc::ptr_eq(
             &new_route,
-            &bound.load_route_table().match_route().unwrap()
+            &bound.load_route_table().match_route().unwrap().0
         ));
         assert!(store.get_index(&key).get("default/test-gateway", "tcp").is_some());
 

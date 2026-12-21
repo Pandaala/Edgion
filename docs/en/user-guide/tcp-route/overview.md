@@ -53,6 +53,11 @@ that a serving listener currently allows, Edgion selects the lexicographically
 smallest `namespace/name`. New connections use the updated selection when
 listener ownership changes.
 
+Each listener evaluates the route separately. For example, if Gateway A allows
+your namespace on port 9001 only, attaching the same route to Gateway B on
+port 9000 does not let it receive traffic from A on port 9000. This also
+applies when the reference to A omits both `sectionName` and `port`.
+
 If the selected route's plugin policy is unavailable or denies the connection,
 Edgion closes the connection without trying another route.
 

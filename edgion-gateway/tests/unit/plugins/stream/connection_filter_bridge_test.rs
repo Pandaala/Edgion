@@ -87,14 +87,20 @@ fn stream_parent_ports_preserve_scope_across_gateway_publications() {
             "apiVersion": "gateway.networking.k8s.io/v1", "kind": kind,
             "metadata": {"namespace": "default", "name": "port-owner"},
             "spec": {"resolvedStatusController": "edgion.io/gateway-controller",
+                "resolvedListenerAttachments": [
+                    {"gatewayNamespace":"default","gatewayName":"a","listenerName":"stream-8080","listenerKey":format!("0.0.0.0:8080/{protocol}")},
+                    {"gatewayNamespace":"default","gatewayName":"b","listenerName":"stream-8081","listenerKey":format!("0.0.0.0:8081/{protocol}")}
+                ],
                 "parentRefs": [{"name": "a", "port": 8080}, {"name": "b", "port": 8081}],
                 "rules": [{"backendRefs": [{"name": "svc", "port": 80}]}]}
         });
         let parents = match kind {
             "TCPRoute" => TcpRouteUnit::from_route(Arc::new(crate::test_current_status::from_value(route).unwrap()))
                 .unwrap()
-                .resolved_parent_refs()
-                .to_vec(),
+                .accepted_attachments()
+                .iter()
+                .map(|a| a.parent.clone())
+                .collect(),
             "UDPRoute" => UdpRouteUnit::from_route(Arc::new(crate::test_current_status::from_value(route).unwrap()))
                 .unwrap()
                 .resolved_parent_refs()

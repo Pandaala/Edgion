@@ -28,13 +28,14 @@ edgion-gateway/src/routes/tcp/
 ```rust
 pub struct TcpRouteTable {
     routes: Vec<Arc<TcpRouteUnit>>,
-    selected: Option<usize>,
+    selected: Option<SelectedTcpRoute>,
 }
 ```
 
-- `TcpPortRouteManager.listener_key` selects the current `GatewayInfoIndex`. For each cached unit, `from_units` checks its accepted parent references through `check_gateway_listener_match` with the route namespace and kind.
-- `selected` holds the index of the smallest eligible resource key (`namespace/name`) or `None`. The table retains all candidate Arcs for snapshot ownership and accounting. No sort or per-connection scan is needed.
-- `match_route()` clones only the selected Arc. Admission checks its owner and live plugin policy through `resolve_route_owner_scope`. An unavailable policy or denial terminates the connection without fallback.
+- `TcpRouteUnit` intersects the accepted Gateway parents with `resolvedListenerAttachments` in authored parent order. Each compiled attachment identifies the physical key, Gateway namespace and name, exact section and port. Missing attachments yield no match.
+- `TcpPortRouteManager.listener_key` selects the current `GatewayInfoIndex`. For each cached unit, `from_units` checks only attachments on that physical key through `check_gateway_listener_match` with the route namespace and kind.
+- `selected` holds the route and attachment indices for the smallest eligible resource key (`namespace/name`) or `None`. The table retains all candidate Arcs for snapshot ownership and accounting. No sort or per-connection scan is needed.
+- `match_route()` returns the selected unit Arc and its attachment index. Admission checks that exact owner and live plugin policy through `resolve_route_owner_scope`. A stale selection, unavailable policy or denial terminates the connection without fallback.
 
 ## Route management, bucketing, rebuild, ConfHandler
 

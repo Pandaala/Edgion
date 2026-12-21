@@ -807,3 +807,7 @@ spec:
     port: 32009
     targetPort: 32009
     protocol: TCP
+  - name: p32010
+    port: 32010
+    targetPort: 32010
+    protocol: TCP

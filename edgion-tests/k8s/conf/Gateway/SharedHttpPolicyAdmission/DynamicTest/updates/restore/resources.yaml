@@ -15,6 +15,18 @@ spec:
     - name: stream
       protocol: TCP
       port: 32009
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: edgion-test
+    - name: other
+      protocol: TCP
+      port: 32010
+      allowedRoutes:
+        namespaces:
+          from: All
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -38,6 +50,9 @@ spec:
     - name: stream
       protocol: TCP
       port: 32009
+      allowedRoutes:
+        namespaces:
+          from: All
     - name: overlap
       protocol: HTTP
       port: 32009

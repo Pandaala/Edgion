@@ -3,12 +3,17 @@ use crate::runtime::{check_gateway_listener_match, GatewayInfoIndex};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+struct SelectedTcpRoute {
+    route_index: usize,
+    attachment_index: usize,
+}
+
 /// All candidates for one physical TCP listener and its preselected route.
 /// A listener ownership change can change the winner without changing any route.
 #[derive(Default)]
 pub struct TcpRouteTable {
     routes: Vec<Arc<TcpRouteUnit>>,
-    selected: Option<usize>,
+    selected: Option<SelectedTcpRoute>,
 }
 
 impl TcpRouteTable {
@@ -24,18 +29,36 @@ impl TcpRouteTable {
         let selected = routes
             .iter()
             .enumerate()
-            .filter(|(_, unit)| {
+            .filter_map(|(route_index, unit)| {
+                let key = index.listener_key.as_ref()?;
                 let namespace = unit.route().metadata.namespace.as_deref().unwrap_or("default");
-                check_gateway_listener_match(unit.resolved_parent_refs(), index, "", namespace, "TCPRoute").is_some()
+                let attachment_index = unit.accepted_attachments().iter().position(|attachment| {
+                    &attachment.listener_key == key
+                        && check_gateway_listener_match(
+                            std::slice::from_ref(&attachment.parent),
+                            index,
+                            "",
+                            namespace,
+                            "TCPRoute",
+                        )
+                        .is_some()
+                })?;
+                Some(SelectedTcpRoute {
+                    route_index,
+                    attachment_index,
+                })
             })
-            .min_by_key(|(_, unit)| (routes.len() > 1).then(|| unit.key_name()))
-            .map(|(i, _)| i);
+            .min_by_key(|selected| (routes.len() > 1).then(|| routes[selected.route_index].key_name()));
         Self { routes, selected }
     }
 
     /// Admission rechecks this one route against the current policy publication.
-    pub fn match_route(&self) -> Option<Arc<TcpRouteUnit>> {
-        self.routes.get(self.selected?).cloned()
+    pub fn match_route(&self) -> Option<(Arc<TcpRouteUnit>, usize)> {
+        let selected = self.selected.as_ref()?;
+        Some((
+            self.routes.get(selected.route_index)?.clone(),
+            selected.attachment_index,
+        ))
     }
 
     pub fn route_count(&self) -> usize {

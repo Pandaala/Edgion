@@ -20,10 +20,23 @@ New connections select from the latest table.
 parent can still refer to a conflicted Gateway listener in that bucket.
 Selecting the smallest key before checking ownership let a conflicted
 `a-route` hide a healthy `z-route`. `TcpRouteTable::from_units` now uses
-`check_gateway_listener_match` on each unit's accepted parents and the current
-listener index before taking the minimum. The table retains every unit and an
-optional selected index. `GatewayHandler` rebuilds TCP tables on changes to
-logical listener membership or constraints even if the physical key survives.
+`check_gateway_listener_match` on exact accepted attachments for the current
+physical key before taking the minimum. The table retains every unit and the
+selected route and attachment indices when a match exists. `GatewayHandler`
+rebuilds TCP tables on changes to logical listener membership or constraints
+even if the physical key survives.
+
+An unqualified parent A can be accepted through A/Q while B/P puts the
+same route into P's table. That combination cannot authorize A/P. The
+Controller checks Namespace labels in `resolve_parent_listeners` and publishes
+`TCPRouteSpec.resolved_listener_attachments` alongside the physical key union.
+`TcpRouteUnit::from_route` intersects that projection with the current
+Controller's accepted Gateway references, preserving their order and checking
+namespace, name, section, port and TCP protocol. Absent attachments grant
+nothing. The live check receives only the selected attachment's narrowed
+parent, even if another parent would pass on a newer policy snapshot.
+See [declared parent ports](runtime-parent-port-eligibility.md) and
+[Namespace updates](route-listener-protocol-acceptance-parity.md).
 
 Policy availability and plugin decisions never affect ranking. The connection
 still rechecks the selected owner and policy against its live publication.
@@ -94,6 +107,22 @@ and `observe::logs::tcp_log` (4 passed), using
 `cargo test --locked -q -p edgion-gateway --lib`. Targeted rustfmt check,
 `git diff --check`, and agent-doc validation also passed.
 
+`tcp_multi_parent_selection_requires_the_exact_attachment` reproduced
+`m/multi` displacing `z/good` on P before the correction. With the correction
+the targeted Gateway tests passed for P selecting `z/good` and Q selecting
+`m/multi`, including policy scope and Service selection. Removing `z/good`
+leaves P unmatched until an A/P attachment arrives. Removing that attachment
+withdraws forwarding even when both accepted parents and physical keys remain.
+The fixture supplies processed Controller projections. The local
+`SharedHttpPolicyAdmission` dynamic scenario passed with real Controller
+resolution. New connections on P reached echo, closed after removal, reached
+HTTP after the grant, closed after revocation and returned to echo on restore.
+Q reached HTTP throughout these changes. A locally conflicted declaration
+keeps Q's manager alive during the separate Gateway deletion phase. Removing
+its last declaration in the initial fixture reproduced the documented
+[restart boundary](../../listeners/intentional-design/gateway-recreation-requires-restart.md).
+This run did not exercise Kubernetes Namespace label updates.
+
 `tcp_owner_changes_refresh_selection_on_the_same_socket` reproduced selection
 of `default/a-route` instead of `default/z-route` before the fix. It covers
 both arrival orders, withdrawal, restoration, changing `allowedRoutes`, an empty
@@ -125,3 +154,4 @@ allocation-count, RSS, async-frame-size or throughput improvement is claimed.
 
 - B0199: TCP connection snapshot retention and redundant address-copy removal.
 - `tcp-route-ineligible-owner-selection` — fixed selection before owner eligibility.
+- `tcp-route-multi-parent-listener-eligibility` (CAND-G-001) — fixed cross-parent eligibility by pinning an exact TCP attachment.

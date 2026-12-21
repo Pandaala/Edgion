@@ -13,8 +13,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const NAMESPACE: &str = "edgion-test";
 const CONVERGENCE: Duration = Duration::from_secs(20);
 #[derive(Clone, Copy)]
+enum TcpBackend {
+    Echo,
+    Http,
+    Closed,
+}
+#[derive(Clone, Copy)]
 enum Phase {
-    Compatible,
+    Compatible(TcpBackend),
     ProtocolConflict,
     Rejected,
     Released,
@@ -36,17 +42,12 @@ async fn probe(ctx: &TestContext, host: &str, port: u16, expected: u16) -> Resul
     Ok(())
 }
 
-async fn probe_tcp(ctx: &TestContext, port: u16, phase: Phase) -> Result<()> {
-    // Raw TCP carries the same request to A's echo server or B's HTTP server.
+async fn probe_tcp(ctx: &TestContext, port: u16, backend: TcpBackend) -> Result<()> {
+    // Raw TCP carries the same request to the echo server or the HTTP server.
     const REQUEST: &[u8] = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    let expected = if matches!(phase, Phase::Released) {
-        b"HTTP/1.1 200 ".as_slice()
-    } else {
-        REQUEST
-    };
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut stream = tokio::net::TcpStream::connect((ctx.target_host.as_str(), port)).await?;
-        if matches!(phase, Phase::Rejected | Phase::ProtocolConflict) {
+        if matches!(backend, TcpBackend::Closed) {
             // The retained socket must close without a byte from either backend.
             let response = async {
                 stream.write_all(REQUEST).await?;
@@ -63,10 +64,15 @@ async fn probe_tcp(ctx: &TestContext, port: u16, phase: Phase) -> Result<()> {
                 {
                     Ok(())
                 }
-                Ok(_) => anyhow::bail!("conflicting TCP listeners forwarded traffic on port {port}"),
+                Ok(_) => anyhow::bail!("unexpected TCP forwarding on port {port}"),
                 Err(error) => Err(error.into()),
             };
         }
+        let expected = if matches!(backend, TcpBackend::Http) {
+            b"HTTP/1.1 200 ".as_slice()
+        } else {
+            REQUEST
+        };
         stream.write_all(REQUEST).await?;
         let mut response = vec![0; expected.len()];
         stream.read_exact(&mut response).await?;
@@ -92,13 +98,13 @@ async fn published(ctx: &TestContext, kind: &str) -> Result<Value> {
     Ok(request.send().await?.error_for_status()?.json().await?)
 }
 
-fn resource<'a>(body: &'a Value, name: &str) -> Result<&'a Value> {
+fn resource<'a>(body: &'a Value, namespace: &str, name: &str) -> Result<&'a Value> {
     body["data"]
         .as_array()
         .context("missing resource list")?
         .iter()
-        .find(|item| item["metadata"]["namespace"] == NAMESPACE && item["metadata"]["name"] == name)
-        .with_context(|| format!("missing published resource {name}"))
+        .find(|item| item["metadata"]["namespace"] == namespace && item["metadata"]["name"] == name)
+        .with_context(|| format!("missing published resource {namespace}/{name}"))
 }
 
 fn assert_accepted(route: &Value, parent: Value) -> Result<()> {
@@ -153,10 +159,15 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     }
     probe(ctx, "b", shared, if rejected { 404 } else { 200 }).await?;
     probe(ctx, "b", healthy, 200).await?;
-    probe_tcp(ctx, tcp, phase).await?;
+    let backend = match phase {
+        Phase::Compatible(backend) => backend,
+        Phase::ProtocolConflict | Phase::Rejected => TcpBackend::Closed,
+        Phase::Released => TcpBackend::Http,
+    };
+    probe_tcp(ctx, tcp, backend).await?;
     let gateways = published(ctx, "Gateway").await?;
     if !matches!(phase, Phase::Released) {
-        let a = resource(&gateways, "shared-policy-a")?;
+        let a = resource(&gateways, NAMESPACE, "shared-policy-a")?;
         let conflict = listener_condition(a, "stream", "Conflicted")?;
         ensure!(
             conflict["status"] == if rejected { "True" } else { "False" }
@@ -170,19 +181,19 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
             );
         }
     }
-    let gateway = resource(&gateways, "shared-policy-b")?;
+    let gateway = resource(&gateways, NAMESPACE, "shared-policy-b")?;
     let listeners = gateway["spec"]["currentStatus"]["listeners"]
         .as_array()
         .context("missing published listener status")?;
     let names: &[&str] = match phase {
-        Phase::Compatible => &["shared", "healthy", "stream", "overlap"],
+        Phase::Compatible(_) => &["shared", "healthy", "stream", "overlap"],
         Phase::ProtocolConflict => &["shared", "healthy", "stream", "tcp", "udp"],
         Phase::Rejected | Phase::Released => &["shared", "healthy", "stream"],
     };
     ensure!(listeners.len() == names.len(), "unexpected listener status count");
     for &name in names {
         let conflict = match (phase, name) {
-            (Phase::Compatible, "stream" | "overlap") | (Phase::ProtocolConflict, "shared" | "tcp") => {
+            (Phase::Compatible(_), "stream" | "overlap") | (Phase::ProtocolConflict, "shared" | "tcp") => {
                 Some("ProtocolConflict")
             }
             (Phase::ProtocolConflict | Phase::Rejected, "stream") => Some("ListenerConflict"),
@@ -226,7 +237,7 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     // Listener admission only changes traffic ownership. Ordinary Route
     // acceptance and parsed attachments remain valid throughout these phases.
     let routes = published(ctx, "HTTPRoute").await?;
-    let route = resource(&routes, "shared-policy-b")?;
+    let route = resource(&routes, NAMESPACE, "shared-policy-b")?;
     ensure!(
         route["spec"]["resolvedListeners"]
             .as_array()
@@ -235,11 +246,45 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     );
     assert_accepted(route, json!({"name": "shared-policy-b"}))?;
     let routes = published(ctx, "TCPRoute").await?;
-    for (name, parent) in [("a-shared-tcp", "shared-policy-b"), ("z-shared-tcp", "shared-policy-a")] {
-        if parent == "shared-policy-a" && matches!(phase, Phase::Released) {
-            continue;
+    if let Phase::Compatible(backend) = phase {
+        let other = ports
+            .require_port("Gateway/SharedHttpPolicyAdmission/Healthy", PortKind::Tcp)
+            .map_err(anyhow::Error::msg)?;
+        let multi = resource(&routes, "edgion-default", "multi-shared-tcp")?;
+        assert_accepted(multi, json!({"namespace": NAMESPACE, "name": "shared-policy-a"}))?;
+        assert_accepted(
+            multi,
+            json!({"namespace": NAMESPACE, "name": "shared-policy-b", "sectionName": "stream"}),
+        )?;
+        // Only B contributes the shared port until A explicitly admits this namespace.
+        let attachment = |gateway: &str, listener: &str, port: u16| {
+            json!({"gatewayNamespace": NAMESPACE, "gatewayName": gateway,
+                "listenerName": listener, "listenerKey": format!("0.0.0.0:{port}/TCP")})
+        };
+        let mut expected = vec![attachment("shared-policy-a", "other", other)];
+        if matches!(backend, TcpBackend::Http) {
+            expected.push(attachment("shared-policy-a", "stream", tcp));
         }
-        let route = resource(&routes, name)?;
+        expected.push(attachment("shared-policy-b", "stream", tcp));
+        let actual = &multi["spec"]["resolvedListenerAttachments"];
+        ensure!(
+            actual.as_array() == Some(&expected),
+            "unexpected multi-parent attachments: {actual}"
+        );
+        probe_tcp(ctx, other, TcpBackend::Http).await?;
+    }
+    for (name, parent) in [("a-shared-tcp", "shared-policy-b"), ("z-shared-tcp", "shared-policy-a")] {
+        if parent == "shared-policy-a" {
+            match phase {
+                Phase::Released => continue,
+                Phase::Compatible(TcpBackend::Closed | TcpBackend::Http) => {
+                    ensure!(resource(&routes, NAMESPACE, name).is_err(), "echo route still present");
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let route = resource(&routes, NAMESPACE, name)?;
         assert_accepted(route, json!({"name": parent, "sectionName": "stream"}))?;
         ensure!(
             route["spec"]["resolvedListeners"] == json!([format!("0.0.0.0:{tcp}/TCP")]),
@@ -272,7 +317,7 @@ impl TestSuite for AdmissionSuite {
     }
 }
 fn compatible() -> Box<dyn TestSuite> {
-    Box::new(AdmissionSuite(Phase::Compatible))
+    Box::new(AdmissionSuite(Phase::Compatible(TcpBackend::Echo)))
 }
 fn rejected() -> Box<dyn TestSuite> {
     Box::new(AdmissionSuite(Phase::Rejected))
@@ -284,6 +329,14 @@ static PHASES: &[PhaseSuite] = &[
     PhaseSuite {
         name: "compatible",
         factory: compatible,
+    },
+    PhaseSuite {
+        name: "tcp_unmatched",
+        factory: || Box::new(AdmissionSuite(Phase::Compatible(TcpBackend::Closed))),
+    },
+    PhaseSuite {
+        name: "tcp_granted",
+        factory: || Box::new(AdmissionSuite(Phase::Compatible(TcpBackend::Http))),
     },
     PhaseSuite {
         name: "protocol_conflict",
@@ -301,7 +354,13 @@ static PHASES: &[PhaseSuite] = &[
 async fn restore(ctx: &ScenarioCtx) -> Result<()> {
     // `bootstrap` owns Gateways A and B; this copy only restores them (kept
     // outside the initial fixtures, so every object has one initial owner).
-    ctx.apply_dir("updates/restore").await?;
+    let gateways = ctx.apply_dir("updates/restore").await;
+    let route = ctx.apply_dir("bootstrap/z-shared-tcp.yaml").await;
+    if let (Err(gateways), Err(route)) = (&gateways, &route) {
+        anyhow::bail!("gateway restore failed: {gateways:#}; echo route restore failed: {route:#}");
+    }
+    gateways?;
+    route?;
     ctx.wait_phase(SCENARIO, "compatible", CONVERGENCE).await
 }
 async fn recover_initially_missing_certificate(ctx: &ScenarioCtx) -> Result<()> {
@@ -427,6 +486,21 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
         let result = async {
             recover_initially_missing_certificate(&ctx).await?;
             restore(&ctx).await?;
+            let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
+            ensure!(
+                client
+                    .delete("TCPRoute", Some(NAMESPACE), "z-shared-tcp")
+                    .await?
+                    .status()
+                    .is_success(),
+                "echo route deletion failed"
+            );
+            ctx.wait_phase(SCENARIO, "tcp_unmatched", CONVERGENCE).await?;
+            ctx.apply_dir("updates/grant").await?;
+            ctx.wait_phase(SCENARIO, "tcp_granted", CONVERGENCE).await?;
+            ctx.apply_dir("updates/restore").await?;
+            ctx.wait_phase(SCENARIO, "tcp_unmatched", CONVERGENCE).await?;
+            restore(&ctx).await?;
             ctx.apply_dir("updates/protocol-conflict").await?;
             ctx.wait_phase(SCENARIO, "protocol_conflict", CONVERGENCE).await?;
             restore(&ctx).await?;
@@ -435,7 +509,6 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             restore(&ctx).await?;
             ctx.apply_dir("updates").await?;
             ctx.wait_phase(SCENARIO, "rejected", CONVERGENCE).await?;
-            let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
             ensure!(
                 client
                     .delete("Gateway", Some(NAMESPACE), "shared-policy-a")

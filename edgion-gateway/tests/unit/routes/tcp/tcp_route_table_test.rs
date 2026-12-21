@@ -39,8 +39,19 @@ fn create_test_tcp_route(namespace: &str, name: &str, port: u16) -> TCPRoute {
                 port: Some(port as i32),
             }]),
             rules: Some(vec![]),
-            resolved_listeners: None,
-            resolved_listener_attachments: None,
+            resolved_listeners: Some(vec![edgion_resources::ListenerKey::new(
+                ([0, 0, 0, 0], port).into(),
+                "TCP",
+            )]),
+            resolved_listener_attachments: Some(vec![
+                crate::test_current_status::listener_grant(
+                    namespace,
+                    "test-gateway",
+                    "tcp",
+                    edgion_resources::ListenerKey::new(([0, 0, 0, 0], port).into(), "TCP"),
+                )
+                .attachment,
+            ]),
         },
         status: None,
     })
@@ -60,7 +71,50 @@ fn test_match_route_is_deterministic() {
 
     let table = build_table(&units);
     assert_eq!(table.route_count(), 2);
-    assert_eq!(table.match_route().unwrap().key_name(), "a/route");
+    assert_eq!(table.match_route().unwrap().0.key_name(), "a/route");
+}
+
+#[test]
+fn tcp_selection_rejects_missing_or_mismatched_attachments() {
+    let source = create_test_tcp_route("default", "route", 9000);
+    let attachment = source.spec.resolved_listener_attachments.as_ref().unwrap()[0].clone();
+    let mut invalid = Vec::new();
+    for (namespace, gateway, section, key) in [
+        ("other", "test-gateway", "tcp", "0.0.0.0:9000/TCP"),
+        ("default", "other", "tcp", "0.0.0.0:9000/TCP"),
+        ("default", "test-gateway", "other", "0.0.0.0:9000/TCP"),
+        ("default", "test-gateway", "tcp", "0.0.0.0:9001/TCP"),
+        ("default", "test-gateway", "tcp", "0.0.0.0:9000/UDP"),
+        ("default", "test-gateway", "tcp", "invalid/TCP"),
+    ] {
+        invalid.push(
+            crate::test_current_status::listener_grant(
+                namespace,
+                gateway,
+                section,
+                edgion_resources::ListenerKey(key.into()),
+            )
+            .attachment,
+        );
+    }
+    for projected in [None, Some(vec![]), Some(invalid)] {
+        let mut route = source.clone();
+        route.spec.resolved_listener_attachments = projected;
+        assert!(TcpRouteUnit::from_route(Arc::new(route))
+            .unwrap()
+            .accepted_attachments()
+            .is_empty());
+    }
+    // A physical key on another address must not qualify even when everything else matches.
+    let mut route = source;
+    let mut other = attachment;
+    other.listener_key = edgion_resources::ListenerKey("127.0.0.1:9000/TCP".into());
+    route.spec.resolved_listener_attachments = Some(vec![other]);
+    let unit = Arc::new(TcpRouteUnit::from_route(Arc::new(route)).unwrap());
+    assert_eq!(unit.accepted_attachments().len(), 1);
+    assert!(build_table(&HashMap::from([(unit.key_name(), unit)]))
+        .match_route()
+        .is_none());
 }
 
 #[test]
@@ -82,11 +136,11 @@ fn test_resource_key_order_and_snapshot_ownership() {
         .collect();
     let weak_units: Vec<_> = units.values().map(Arc::downgrade).collect();
     let table = build_table(&units);
-    assert_eq!(table.match_route().unwrap().key_name(), "a-b/z");
+    assert_eq!(table.match_route().unwrap().0.key_name(), "a-b/z");
     drop(units);
     assert_eq!(table.route_count(), 3);
     assert!(weak_units.iter().all(|unit| unit.upgrade().is_some()));
-    assert_eq!(table.match_route().unwrap().key_name(), "a-b/z");
+    assert_eq!(table.match_route().unwrap().0.key_name(), "a-b/z");
     drop(table);
     assert!(weak_units.iter().all(|unit| unit.upgrade().is_none()));
 }
@@ -101,7 +155,7 @@ fn test_equal_resource_keys_preserve_first_input_identity() {
         .collect();
     let first = units.values().next().unwrap();
     let table = build_table(&units);
-    assert!(Arc::ptr_eq(&table.match_route().unwrap(), first));
+    assert!(Arc::ptr_eq(&table.match_route().unwrap().0, first));
     assert_eq!(table.route_count(), 8);
 
     let empty = build_table(&HashMap::new());

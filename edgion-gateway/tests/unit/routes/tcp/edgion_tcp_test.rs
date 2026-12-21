@@ -39,8 +39,16 @@ fn route_unit(name: &str) -> Arc<TcpRouteUnit> {
                     serde_json::from_value(serde_json::json!({"name":"gateway"})).unwrap()
                 ]),
                 rules: None,
-                resolved_listeners: None,
-                resolved_listener_attachments: None,
+                resolved_listeners: Some(vec![ListenerKey::new(([0, 0, 0, 0], 9000).into(), "TCP")]),
+                resolved_listener_attachments: Some(vec![
+                    crate::test_current_status::listener_grant(
+                        "default",
+                        "gateway",
+                        "tcp",
+                        ListenerKey::new(([0, 0, 0, 0], 9000).into(), "TCP"),
+                    )
+                    .attachment,
+                ]),
             },
             status: None,
         })))
@@ -63,7 +71,7 @@ fn selected_unit_survives_reload_without_retaining_old_table() {
         ("default/b".to_string(), sibling),
     ]));
     let old_table = Arc::downgrade(&manager.load_route_table());
-    let selected = select_route_unit(&manager).unwrap();
+    let selected = select_route_unit(&manager).unwrap().0;
     assert!(Arc::ptr_eq(&selected, &old_unit_weak.upgrade().unwrap()));
 
     let new_unit = route_unit("a");
@@ -77,7 +85,7 @@ fn selected_unit_survives_reload_without_retaining_old_table() {
         old_unit_weak.upgrade().is_some(),
         "the connection keeps its selected generation"
     );
-    assert!(Arc::ptr_eq(&select_route_unit(&manager).unwrap(), &new_unit));
+    assert!(Arc::ptr_eq(&select_route_unit(&manager).unwrap().0, &new_unit));
     assert!(!Arc::ptr_eq(&selected, &new_unit));
     drop(selected);
     assert!(old_unit_weak.upgrade().is_none());

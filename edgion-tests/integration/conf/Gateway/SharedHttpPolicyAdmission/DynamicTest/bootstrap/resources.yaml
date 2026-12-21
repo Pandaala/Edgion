@@ -23,6 +23,18 @@ spec:
     - name: stream
       protocol: TCP
       port: 32009
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: edgion-test
+    - name: other
+      protocol: TCP
+      port: 32010
+      allowedRoutes:
+        namespaces:
+          from: All
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -46,25 +58,66 @@ spec:
     - name: stream
       protocol: TCP
       port: 32009
+      allowedRoutes:
+        namespaces:
+          from: All
     - name: overlap
       protocol: HTTP
       port: 32009
       hostname: overlap.sandbox.example.com
 
 ---
+# Keep the other socket declared during A's deletion. Neither listener can serve.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shared-policy-other-overlap
+  namespace: edgion-test
+spec:
+  gatewayClassName: shared-policy
+  listeners:
+    - name: other
+      protocol: TCP
+      port: 32010
+    - name: overlap
+      protocol: HTTP
+      port: 32010
+      hostname: other-overlap.sandbox.example.com
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: multi-shared-tcp
+  namespace: edgion-test
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: TCPRoute
+      namespace: edgion-default
+  to:
+    - group: ""
+      kind: Service
+      name: test-http
+
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: TCPRoute
 metadata:
-  name: z-shared-tcp
-  namespace: edgion-test
+  name: multi-shared-tcp
+  namespace: edgion-default
 spec:
   parentRefs:
-    - name: shared-policy-a
+    - name: shared-policy-b
+      namespace: edgion-test
       sectionName: stream
+    - name: shared-policy-a
+      namespace: edgion-test
   rules:
     - backendRefs:
-        - name: test-tcp
-          port: 30010
+        - name: test-http
+          namespace: edgion-test
+          port: 30001
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
