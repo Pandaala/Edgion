@@ -16,12 +16,12 @@ UDP or other-port sibling remains eligible. Native PROXY policy conflicts
 retain their diagnostic priority. Within one HTTP, HTTPS or TLS protocol,
 only identical hostnames conflict. TCP and UDP ignore hostnames.
 
-Across shared Gateways, the first admitted raw TCP listener owns its
-`SharedBind`. A second raw TCP listener with the same resolved address,
-port and bind representation reports `Conflicted=True` and `Accepted=False`
-with reason `ListenerConflict`, plus `Programmed=False`. The Gateway queue
-determines admission order, which can change on restart. Ordinary TCPRoute
-attachment remains independent. The [TCP selection guard](../../routing/regression-guards/tcp-connection-snapshot-ownership.md)
+Across shared Gateways, every otherwise eligible raw TCP listener on the
+same `SharedBind` (resolved address, port and bind representation) conflicts
+when at least two remain. Each reports `Conflicted=True` and `Accepted=False`
+with reason `ListenerConflict`, plus `Programmed=False`. After reconciliation
+no new connection can select either listener. Ordinary TCPRoute attachment
+remains independent. The [TCP selection guard](../../routing/regression-guards/tcp-connection-snapshot-ownership.md)
 also covers listeners rejected for other reasons.
 
 ## Rationale and evidence
@@ -35,12 +35,21 @@ hostless TCP plus UDP and missed incompatible protocols with different names.
 
 `GatewayHandler::parse` registers the transport and normalized protocol.
 `ListenerPortManager::detect_conflicts` checks the whole group within a
-Gateway. Before merging shared Gateways, `replace_shared_listeners` compares
-each eligible TCP service to the first admitted group. A protocol equality
-check alone admitted duplicate raw TCP listeners without a dispatch key.
-`SharedListenerMember::conflict_with` rejects that pair before HTTP policy
-comparison. A rejected newcomer cannot displace an owner.
-The existing blocker edges trigger reevaluation after publication or deletion.
+Gateway. The vendored Gateway API's distinctness rules also apply to merged
+Gateways and prohibit choosing a winner among indistinguishable listeners.
+The earlier duplicate check excluded only the later raw TCP declaration.
+In [all-serve mode](../../../01-architecture/01-controller/03-config-center/02-kubernetes/01-ha-mode.md)
+each replica publishes its own `spec.currentStatus` before the leader check
+for status persistence. Opposite arrival orders could permanently select
+different Services even after replaying the leader's status.
+
+`replace_shared_listeners` now keeps `DuplicateTcp` members in the exact
+bind group even while rejecting them. Index native eligibility before shared
+rejection so a rejected member stays visible to its peers. Changes requeue
+the other raw TCP members on old and new binds through the single Gateway
+queue. An unchanged replay triggers no further membership work. The full
+group drives reevaluation independently of the bounded diagnostic sample.
+Protocol and HTTP policy conflicts retain their directional blocker edges.
 Dedicated Gateways and unconstructible classes do not contribute. Preserve
 transition times against the final conditions after shared admission,
 [deterministic diagnostics](../../status/regression-guards/deterministic-condition-messages.md)
@@ -93,17 +102,21 @@ port closed with both listeners reporting `ProtocolConflict`. Across two
 Gateways requesting HTTP and TCP on a fourth port, exactly one owner was
 admitted and the port accepted connections.
 
-`shared_tcp_admission_keeps_the_incumbent_until_withdrawal` reproduced the
-missing conflict before the duplicate TCP check. It exercises both orders
-and automatic reevaluation. The separate-bind test covers dedicated Gateways,
-distinct IPs and ports, and the inherited-address boundary.
+`shared_tcp_conflicts_converge_across_all_serve_controllers` failed on the
+previous implementation because the first listener still served. It passed
+in the Controller processor suite after the fix. Two independent runtimes
+process opposite orders, release C's TCP port while keeping HTTP, observe
+or coalesce A's withdrawal, replay leader status and recover after B leaves.
+The test compares semantic status after draining each queue. It does not
+run Kubernetes election or establish atomic publication across Gateways.
+The separate-bind test covers dedicated Gateways, distinct IPs and ports,
+and the inherited-address boundary.
 
-Both tests passed in the Controller processor suite. The local
-`SharedHttpPolicyAdmission` run with inbound PROXY disabled verified TCP echo
-from A while B reported `ProtocolConflict` and then `ListenerConflict`.
-Both TCPRoute parents remained accepted. After A left, B returned HTTP 200
-over the same TCP socket. Restoring the original conflict restored the echo.
-This exercises a continuously retained listener, without extending the
+An earlier `SharedHttpPolicyAdmission` run kept A serving while B reported
+`ListenerConflict`. That expectation is obsolete. The updated dynamic
+scenario checks closure without a backend response during duplicate TCP
+admission, unchanged TCPRoute attachments and recovery on a retained
+socket. This does not extend the
 [Gateway recreation contract](../intentional-design/gateway-recreation-requires-restart.md).
 
 Recheck when protocol multiplexing, bind identity, shared admission,
@@ -114,3 +127,4 @@ status projection or native recovery priority changes.
 - `ctrl-proc2-01` — fixed transport separation and protocol conflict reporting
   before incompatible services could reach startup.
 - `tcp-route-ineligible-owner-selection` — reject competing raw TCP listeners at shared admission.
+- `tcp-listener-all-serve-owner-convergence` (CAND-C-001) — fixed divergent TCP ownership by rejecting every duplicate.

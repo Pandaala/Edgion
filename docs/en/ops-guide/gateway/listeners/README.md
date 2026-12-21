@@ -89,12 +89,14 @@ rejects later incompatible protocols on that address and port. It reevaluates th
 listeners when the owner releases the address and port. Restart the Gateway process
 to bind a new socket or change the service protocol.
 
-Only one raw `TCP` listener can use a given bind address and port in a shared
-process. If another Gateway requests the same binding, its listener reports
+If multiple shared Gateways declare otherwise eligible raw `TCP` listeners
+on the same bind address and port, **all of those listeners stop forwarding
+new connections**, including the one that served traffic first. Each reports
 `Conflicted=True` with reason `ListenerConflict`, `Accepted=False` and
-`Programmed=False`. The first admitted listener keeps serving. Processing order
-may change after a Controller restart. Use different ports or disjoint local
-IPs if both services need to receive traffic.
+`Programmed=False`. Use different ports or disjoint local IPs to serve both.
+The Controller automatically reevaluates the remaining listener when the
+conflict clears. If the Gateway skipped this socket at startup, restart the
+Gateway process to bind it.
 
 For one socket, either let every Gateway inherit the process bind IP or set
 the same explicit `edgion.io/local-bind-ip` on each Gateway. The Controller

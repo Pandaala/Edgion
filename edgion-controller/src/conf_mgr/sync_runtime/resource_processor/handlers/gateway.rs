@@ -727,7 +727,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
             .listener_port_manager
             .published_shared_dependents(&gateway.key_name())
         {
-            ctx.requeue("Gateway", dependent.resource_key()).await;
+            ctx.requeue("Gateway", dependent).await;
         }
         let gateway_key = format!(
             "{}/{}",
@@ -758,7 +758,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
 
     async fn on_delete(&self, g: &Gateway, ctx: &HandlerContext) {
         for dependent in ctx.runtime().listener_port_manager.remove_shared_gateway(g) {
-            ctx.requeue("Gateway", dependent.resource_key()).await;
+            ctx.requeue("Gateway", dependent).await;
         }
         let resource_ref = ResourceRef::new(
             ResourceKind::Gateway,

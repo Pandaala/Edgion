@@ -178,11 +178,12 @@ on the same logical address and port with a different protocol. The first
 admitted group stays in place. Conflict messages show up to four peers and
 the omitted count. All owners still participate in reevaluation.
 
-For raw TCP, only one listener can occupy a shared bind. The first eligible
-listener admitted by the Gateway queue keeps the bind. A second Gateway's
-TCP listener receives `Conflicted=True` and `Accepted=False` with reason
-`ListenerConflict`, plus `Programmed=False`. The Controller requeues blocked
-Gateways when the owner changes or leaves. Queue order can change on restart.
+For raw TCP, two or more otherwise eligible listeners on the same shared
+bind all receive `Conflicted=True` and `Accepted=False` with reason
+`ListenerConflict`, plus `Programmed=False`. No listener wins by queue order.
+The Controller reevaluates the group when membership changes. A single
+remaining listener can serve on a retained socket. A socket skipped at
+startup requires a Gateway restart.
 TCPRoute parent acceptance remains independent of this runtime eligibility.
 
 An inherited process IP and an explicit IPv4 wildcard belong to different

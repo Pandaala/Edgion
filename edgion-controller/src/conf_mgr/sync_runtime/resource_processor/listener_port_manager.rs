@@ -1,8 +1,8 @@
 //! Listener Port Manager
 //!
 //! Within a Gateway, group by local address and transport before comparing
-//! protocols and hostnames. Across shared Gateways, admit only one compatible
-//! TCP service per address and requeue blocked peers after an owner changes.
+//! protocols and hostnames. Across shared Gateways, retain compatible groups
+//! and reject every raw TCP declaration on a duplicate bind.
 
 use super::{BidirectionalRefManager, ResourceRef};
 use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
@@ -84,7 +84,7 @@ fn hostnames_conflict(a: Option<&str>, b: Option<&str>) -> bool {
     a == b
 }
 
-/// A member of the first admitted compatible TCP service group.
+/// A shared service member. Raw TCP declarations remain indexed during conflicts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SharedListenerMember {
     pub gateway_key: String,
@@ -153,6 +153,7 @@ struct SharedBind {
 struct SharedListenerState {
     groups: HashMap<SharedBind, Vec<SharedListenerMember>>,
     gateway_groups: HashMap<String, HashSet<SharedBind>>,
+    /// Gateway keys to requeue after publishing the changed membership.
     changed: HashMap<String, HashSet<String>>,
 }
 #[derive(serde::Serialize)]
@@ -278,10 +279,10 @@ impl ListenerPortManager {
                     .next()
                     .and_then(|member| member.conflict_with(&protocol, declaration))
                 {
-                    for member in members.clone() {
-                        self.blockers.add_ref(member.gateway_key.clone(), owner.clone());
-                    }
-                    let (sample, omitted) = conflict_sample(members.collect(), |a, b| {
+                    // Duplicate TCP is symmetric. Group membership already tracks
+                    // all peers, so do not build a quadratic graph of blocker edges.
+                    let duplicate_tcp = matches!(conflict, SharedConflict::DuplicateTcp);
+                    let (sample, omitted) = conflict_sample(members.clone().collect(), |a, b| {
                         (&a.gateway_key, &a.listener_name).cmp(&(&b.gateway_key, &b.listener_name))
                     });
                     rejected.insert(
@@ -292,17 +293,22 @@ impl ListenerPortManager {
                             omitted,
                         },
                     );
-                } else {
-                    let member = SharedListenerMember {
-                        gateway_key: key.clone(),
-                        listener_name: listener.name.clone(),
-                        protocol,
-                        declaration,
-                    };
-                    incoming.push((domain, member.clone()));
-                    state.groups.entry(domain).or_default().push(member);
-                    domains.insert(domain);
+                    if !duplicate_tcp {
+                        for member in members {
+                            self.blockers.add_ref(member.gateway_key.clone(), owner.clone());
+                        }
+                        continue;
+                    }
                 }
+                let member = SharedListenerMember {
+                    gateway_key: key.clone(),
+                    listener_name: listener.name.clone(),
+                    protocol,
+                    declaration,
+                };
+                incoming.push((domain, member.clone()));
+                state.groups.entry(domain).or_default().push(member);
+                domains.insert(domain);
             }
         }
         if !domains.is_empty() {
@@ -314,30 +320,45 @@ impl ListenerPortManager {
         normalize(&mut previous);
         normalize(&mut incoming);
         if previous != incoming {
-            state.changed.entry(key).or_default().extend(affected_sources);
+            let mut dependents: HashSet<_> = affected_sources
+                .into_iter()
+                .flat_map(|source| self.blockers.get_refs(&source))
+                .map(|peer| peer.resource_key())
+                .collect();
+            // Both joining and leaving change the conflict status or diagnostics
+            // of the remaining declarations on that exact bind.
+            for (domain, member) in previous.iter().chain(&incoming) {
+                if member.protocol == "TCP" {
+                    dependents.extend(
+                        state
+                            .groups
+                            .get(domain)
+                            .into_iter()
+                            .flatten()
+                            .filter(|peer| peer.gateway_key != key && peer.protocol == "TCP")
+                            .map(|peer| peer.gateway_key.clone()),
+                    );
+                }
+            }
+            state.changed.entry(key).or_default().extend(dependents);
         }
         rejected
     }
 
-    pub(crate) fn published_shared_dependents(&self, key: &str) -> Vec<ResourceRef> {
-        let Some(sources) = self.shared.write().changed.remove(key) else {
-            return Vec::new();
-        };
-        sources
-            .into_iter()
-            .flat_map(|source| self.blockers.get_refs(&source))
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect()
+    pub(crate) fn published_shared_dependents(&self, key: &str) -> HashSet<String> {
+        self.shared.write().changed.remove(key).unwrap_or_default()
     }
-    pub(crate) fn remove_shared_gateway(&self, gateway: &Gateway) -> Vec<ResourceRef> {
+    pub(crate) fn remove_shared_gateway(&self, gateway: &Gateway) -> HashSet<String> {
         self.replace_shared_listeners(gateway, &HashSet::new());
-        let mut dependents = self
-            .published_shared_dependents(&gateway.key_name())
-            .into_iter()
-            .collect::<HashSet<_>>();
-        dependents.extend(self.blockers.clear_source_refs(&gateway.key_name()));
-        dependents.into_iter().collect()
+        let key = gateway.key_name();
+        let mut dependents = self.published_shared_dependents(&key);
+        dependents.extend(
+            self.blockers
+                .clear_source_refs(&key)
+                .into_iter()
+                .map(|peer| peer.resource_key()),
+        );
+        dependents
     }
     pub fn shared_stats(&self) -> SharedListenerStats {
         let state = self.shared.read();

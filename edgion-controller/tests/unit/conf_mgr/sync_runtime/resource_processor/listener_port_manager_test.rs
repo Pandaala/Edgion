@@ -313,6 +313,50 @@ fn shared_gateway(name: &str, redirect: bool) -> Gateway {
 }
 
 #[test]
+fn shared_tcp_bind_move_notifies_all_peers_beyond_the_diagnostic_sample() {
+    let manager = ListenerPortManager::new();
+    let eligible = HashSet::from(["tcp".to_string()]);
+    let tcp = |name: &str, port: u16| -> Gateway {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"namespace": "test", "name": name},
+            "spec": {"gatewayClassName": "shared", "listeners": [{"name": "tcp", "protocol": "TCP", "port": port}]}
+        }))
+        .unwrap()
+    };
+    let mut peers = HashSet::new();
+    for name in ["z", "c", "b", "d", "a"] {
+        let gateway = tcp(name, 8080);
+        manager.replace_shared_listeners(&gateway, &eligible);
+        assert_eq!(manager.published_shared_dependents(&gateway.key_name()), peers);
+        peers.insert(gateway.key_name());
+    }
+    let moving = tcp("moving", 8080);
+    let rejected = manager.replace_shared_listeners(&moving, &eligible);
+    assert_eq!(rejected["tcp"].omitted, 1);
+    assert_eq!(rejected["tcp"].blockers[0].gateway_key, "test/a");
+    assert_eq!(manager.published_shared_dependents("test/moving"), peers);
+    assert_eq!(manager.shared_stats().blocker_references, 0);
+    manager.replace_shared_listeners(&moving, &eligible);
+    assert!(manager.published_shared_dependents("test/moving").is_empty());
+
+    let other = tcp("other", 9090);
+    manager.replace_shared_listeners(&other, &eligible);
+    assert!(manager.published_shared_dependents("test/other").is_empty());
+    peers.insert(other.key_name());
+    let moved = tcp("moving", 9090);
+    let rejected = manager.replace_shared_listeners(&moved, &eligible);
+    assert_eq!(rejected["tcp"].blockers[0].gateway_key, "test/other");
+    assert_eq!(manager.published_shared_dependents("test/moving"), peers);
+    assert_eq!(manager.remove_shared_gateway(&moved), HashSet::from([other.key_name()]));
+    for name in ["z", "c", "b", "d", "a"] {
+        manager.remove_shared_gateway(&tcp(name, 8080));
+    }
+    manager.remove_shared_gateway(&other);
+    let stats = manager.shared_stats();
+    assert_eq!((stats.groups, stats.members, stats.pending_publications), (0, 0, 0));
+}
+
+#[test]
 fn same_http_key_enforces_policy_and_tracks_owners_across_bind_representations() {
     for owner_explicit in [false, true] {
         let make = |name, explicit, redirect| {
@@ -340,8 +384,8 @@ fn same_http_key_enforces_policy_and_tracks_owners_across_bind_representations()
         assert_eq!(rejected["http"].blockers[0].gateway_key, "test/owner");
         assert!(manager.replace_shared_listeners(&compatible, &eligible).is_empty());
         assert_eq!(
-            manager.published_shared_dependents("test/compatible")[0].resource_key(),
-            "test/peer"
+            manager.published_shared_dependents("test/compatible"),
+            HashSet::from(["test/peer".to_string()])
         );
         assert_eq!(
             manager.replace_shared_listeners(&peer, &eligible)["http"]
@@ -350,8 +394,8 @@ fn same_http_key_enforces_policy_and_tracks_owners_across_bind_representations()
             2
         );
         assert_eq!(
-            manager.remove_shared_gateway(&compatible)[0].resource_key(),
-            "test/peer"
+            manager.remove_shared_gateway(&compatible),
+            HashSet::from(["test/peer".to_string()])
         );
         assert_eq!(
             manager.replace_shared_listeners(&peer, &eligible)["http"]
@@ -359,7 +403,10 @@ fn same_http_key_enforces_policy_and_tracks_owners_across_bind_representations()
                 .len(),
             1
         );
-        assert_eq!(manager.remove_shared_gateway(&owner)[0].resource_key(), "test/peer");
+        assert_eq!(
+            manager.remove_shared_gateway(&owner),
+            HashSet::from(["test/peer".to_string()])
+        );
         assert!(manager.replace_shared_listeners(&peer, &eligible).is_empty());
         assert_eq!(manager.shared_stats().blocker_references, 0);
     }
@@ -389,11 +436,14 @@ fn a_new_local_protocol_requeues_a_peer_blocked_by_the_other_bind_representation
         .is_empty());
     let queued = manager.published_shared_dependents("test/stream");
     assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].resource_key(), "test/peer");
+    assert_eq!(queued, HashSet::from(["test/peer".to_string()]));
     let rejected = manager.replace_shared_listeners(&peer, &http);
     assert!(matches!(rejected["http"].conflict, SharedConflict::Protocol));
     assert_eq!(rejected["http"].blockers[0].gateway_key, "test/stream");
-    assert_eq!(manager.remove_shared_gateway(&stream)[0].resource_key(), "test/peer");
+    assert_eq!(
+        manager.remove_shared_gateway(&stream),
+        HashSet::from(["test/peer".to_string()])
+    );
     let rejected = manager.replace_shared_listeners(&peer, &http);
     assert!(matches!(rejected["http"].conflict, SharedConflict::HttpPolicy(_)));
     assert_eq!(rejected["http"].blockers[0].gateway_key, "test/owner");
@@ -419,8 +469,8 @@ fn omitted_owners_still_trigger_reconciliation() {
     );
     assert_eq!(manager.shared_stats().blocker_references, 6);
     assert_eq!(
-        manager.remove_shared_gateway(&shared_gateway("z", false))[0].resource_key(),
-        "test/peer"
+        manager.remove_shared_gateway(&shared_gateway("z", false)),
+        HashSet::from(["test/peer".to_string()])
     );
 }
 
@@ -439,21 +489,21 @@ fn shared_compatible_group_replaces_all_blockers_and_recovers_on_member_delete()
     );
     assert!(manager.replace_shared_listeners(&c, &eligible).is_empty());
     assert_eq!(
-        manager.published_shared_dependents("test/c")[0].resource_key(),
-        "test/b"
+        manager.published_shared_dependents("test/c"),
+        HashSet::from(["test/b".to_string()])
     );
     assert_eq!(
         manager.replace_shared_listeners(&b, &eligible)["http"].blockers.len(),
         2
     );
     assert_eq!(manager.shared_stats().blocker_references, 2);
-    assert_eq!(manager.remove_shared_gateway(&a)[0].resource_key(), "test/b");
+    assert_eq!(manager.remove_shared_gateway(&a), HashSet::from(["test/b".to_string()]));
     assert_eq!(
         manager.replace_shared_listeners(&b, &eligible)["http"].blockers[0].gateway_key,
         "test/c"
     );
     assert_eq!(manager.shared_stats().blocker_keys, vec!["test/c"]);
-    assert_eq!(manager.remove_shared_gateway(&c)[0].resource_key(), "test/b");
+    assert_eq!(manager.remove_shared_gateway(&c), HashSet::from(["test/b".to_string()]));
     assert!(manager.replace_shared_listeners(&b, &eligible).is_empty());
     assert_eq!(manager.shared_stats().blocked_gateways, 0);
     manager.published_shared_dependents("test/b");
@@ -493,7 +543,7 @@ fn shared_arbitration_is_processing_order_local_and_cross_class() {
         manager.replace_shared_listeners(&a, &eligible)["http"].blockers[0].gateway_key,
         "test/z"
     );
-    assert_eq!(manager.remove_shared_gateway(&z)[0].resource_key(), "test/a");
+    assert_eq!(manager.remove_shared_gateway(&z), HashSet::from(["test/a".to_string()]));
     assert!(manager.replace_shared_listeners(&a, &eligible).is_empty());
     let mut compatible = shared_gateway("compatible", false);
     compatible.spec.gateway_class_name = "third".into();
@@ -518,7 +568,7 @@ fn shared_dependencies_use_canonical_namespace_less_keys() {
     manager.replace_shared_listeners(&a, &eligible);
     manager.published_shared_dependents(&a.key_name());
     manager.replace_shared_listeners(&b, &eligible);
-    assert_eq!(manager.remove_shared_gateway(&a)[0].resource_key(), "b");
+    assert_eq!(manager.remove_shared_gateway(&a), HashSet::from(["b".to_string()]));
     assert!(manager.replace_shared_listeners(&b, &eligible).is_empty());
     manager.published_shared_dependents(&b.key_name());
     assert_eq!(manager.shared_stats().pending_publications, 0);

@@ -3690,9 +3690,41 @@ async fn inherited_bind_does_not_claim_the_explicit_ipv4_wildcard() {
 }
 
 #[tokio::test]
-async fn shared_tcp_admission_keeps_the_incumbent_until_withdrawal() {
+async fn shared_tcp_conflicts_converge_across_all_serve_controllers() {
+    use crate::conf_mgr::sync_runtime::resource_processor::status_diff::status_semantically_changed;
     use std::time::Duration;
-    for (first, second) in [("a", "z"), ("z", "a")] {
+
+    async fn drain(processor: &ResourceProcessor<Gateway>, inputs: &HashMap<&str, Gateway>) {
+        let queue = processor.workqueue();
+        let mut processed = 0;
+        while queue.backlog() != 0 {
+            processed += 1;
+            assert!(processed <= 12, "shared membership never settled");
+            let item = tokio::time::timeout(Duration::from_secs(2), queue.dequeue())
+                .await
+                .unwrap()
+                .unwrap();
+            processor
+                .process_work_item(
+                    &item.key,
+                    inputs.get(item.key.as_str()).cloned(),
+                    None,
+                    item.trigger_chain,
+                )
+                .await;
+            queue.done(&item.key);
+        }
+    }
+
+    let mut c = protocol_gateway("c", &["HTTP", "TCP"]);
+    c.spec.listeners.as_mut().unwrap()[0].port = 8080;
+    let mut inputs = HashMap::from([
+        ("test/c", c),
+        ("test/a", protocol_gateway("a", &["TCP"])),
+        ("test/b", protocol_gateway("b", &["TCP", "UDP"])),
+    ]);
+    let mut replicas = Vec::new();
+    for order in [["test/c", "test/a", "test/b"], ["test/c", "test/b", "test/a"]] {
         let runtime = shared_listener_runtime().await;
         let processor = Arc::new(ResourceProcessor::new(
             "Gateway",
@@ -3701,54 +3733,81 @@ async fn shared_tcp_admission_keeps_the_incumbent_until_withdrawal() {
             runtime.clone(),
         ));
         runtime.processor_registry.register(processor.clone());
-        let owner = protocol_gateway(first, &["TCP"]);
-        let peer = protocol_gateway(second, &["TCP", "UDP"]);
-        let owner_key = format!("test/{first}");
-        let peer_key = format!("test/{second}");
-        processor.on_init_apply(owner.clone(), None).await;
-        processor.on_init_apply(peer.clone(), None).await;
+        for key in order {
+            processor.on_init_apply(inputs[key].clone(), None).await;
+        }
         processor.on_init_done();
-        let queue = processor.workqueue();
-        let process_next = async |key: &str, value: Option<Gateway>| {
-            let item = tokio::time::timeout(Duration::from_secs(2), queue.dequeue())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(item.key, key);
-            processor
-                .process_work_item(&item.key, value, None, item.trigger_chain)
-                .await;
-            queue.done(&item.key);
-        };
-        let assert_incumbent = || {
-            assert_protocol_admission(&processor.get(&owner_key).unwrap(), &[true]);
-            assert_listener_admission(&processor.get(&peer_key).unwrap(), &[false, true], "ListenerConflict");
-            assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 1);
-            assert_eq!(queue.backlog(), 0);
-        };
-        assert_incumbent();
-        processor.on_event_key(owner_key.clone()).await;
-        process_next(&owner_key, Some(owner.clone())).await;
-        assert_incumbent();
+        drain(&processor, &inputs).await;
+        assert_listener_admission(&processor.get("test/c").unwrap(), &[true, false], "ListenerConflict");
+        assert_listener_admission(&processor.get("test/a").unwrap(), &[false], "ListenerConflict");
+        assert_listener_admission(&processor.get("test/b").unwrap(), &[false, true], "ListenerConflict");
+        replicas.push(processor);
+    }
 
-        processor.on_event_key(owner_key.clone()).await;
-        process_next(&owner_key, Some(protocol_gateway(first, &["TCP", "HTTP"]))).await;
-        assert_protocol_admission(&processor.get(&owner_key).unwrap(), &[false, false]);
-        process_next(&peer_key, Some(peer)).await;
-        assert_protocol_admission(&processor.get(&peer_key).unwrap(), &[true, true]);
-        assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 0);
+    // C keeps its HTTP service. Neither remaining TCP declaration may serve.
+    inputs.get_mut("test/c").unwrap().spec.listeners.as_mut().unwrap().pop();
+    for replica in &replicas {
+        replica.on_event_key("test/c".into()).await;
+        drain(replica, &inputs).await;
+        assert_protocol_admission(&replica.get("test/c").unwrap(), &[true]);
+        assert_listener_admission(&replica.get("test/a").unwrap(), &[false], "ListenerConflict");
+        assert_listener_admission(&replica.get("test/b").unwrap(), &[false, true], "ListenerConflict");
+    }
 
-        processor.on_event_key(owner_key.clone()).await;
-        process_next(&owner_key, Some(owner.clone())).await;
-        assert_listener_admission(&processor.get(&owner_key).unwrap(), &[false], "ListenerConflict");
-        assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 1);
-        assert_eq!(queue.backlog(), 0);
-        processor.on_event_key(peer_key.clone()).await;
-        process_next(&peer_key, None).await;
-        process_next(&owner_key, Some(owner)).await;
-        assert_protocol_admission(&processor.get(&owner_key).unwrap(), &[true]);
-        assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 0);
-        assert_eq!(queue.backlog(), 0);
+    // Only one worker observes A's temporary native conflict. Its peer coalesces recovery.
+    let a = inputs
+        .insert("test/a", protocol_gateway("a", &["TCP", "HTTP"]))
+        .unwrap();
+    for replica in &replicas {
+        replica.on_event_key("test/a".into()).await;
+    }
+    drain(&replicas[0], &inputs).await;
+    assert_protocol_admission(&replicas[0].get("test/a").unwrap(), &[false, false]);
+    assert_protocol_admission(&replicas[0].get("test/b").unwrap(), &[true, true]);
+    inputs.insert("test/a", a);
+    for replica in &replicas {
+        replica.on_event_key("test/a".into()).await;
+        drain(replica, &inputs).await;
+        assert_listener_admission(&replica.get("test/a").unwrap(), &[false], "ListenerConflict");
+        assert_listener_admission(&replica.get("test/b").unwrap(), &[false, true], "ListenerConflict");
+    }
+
+    // Compare live projections before and after replaying the leader's persisted status.
+    for (key, input) in &mut inputs {
+        let leader = replicas[0].get(key).unwrap();
+        let follower = replicas[1].get(key).unwrap();
+        assert!(!status_semantically_changed(
+            "Gateway",
+            &serde_json::to_string(&leader.spec.current_status).unwrap(),
+            &serde_json::to_string(&follower.spec.current_status).unwrap(),
+            Some("test"),
+        ));
+        input.status = leader.status;
+    }
+    for (index, replica) in replicas.iter().enumerate() {
+        let mut keys = ["test/a", "test/b", "test/c"];
+        if index == 1 {
+            keys.reverse();
+        }
+        for key in keys {
+            replica.on_event_key(key.into()).await;
+        }
+        drain(replica, &inputs).await;
+        for (key, input) in &inputs {
+            assert!(!status_semantically_changed(
+                "Gateway",
+                &serde_json::to_string(&input.status).unwrap(),
+                &serde_json::to_string(&replica.get(key).unwrap().spec.current_status).unwrap(),
+                Some("test"),
+            ));
+        }
+    }
+
+    inputs.remove("test/b");
+    for replica in &replicas {
+        replica.on_event_key("test/b".into()).await;
+        drain(replica, &inputs).await;
+        assert_protocol_admission(&replica.get("test/a").unwrap(), &[true]);
     }
 }
 

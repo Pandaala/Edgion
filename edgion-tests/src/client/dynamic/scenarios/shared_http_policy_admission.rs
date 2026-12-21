@@ -46,6 +46,27 @@ async fn probe_tcp(ctx: &TestContext, port: u16, phase: Phase) -> Result<()> {
     };
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut stream = tokio::net::TcpStream::connect((ctx.target_host.as_str(), port)).await?;
+        if matches!(phase, Phase::Rejected | Phase::ProtocolConflict) {
+            // The retained socket must close without a byte from either backend.
+            let response = async {
+                stream.write_all(REQUEST).await?;
+                stream.read(&mut [0u8; 1]).await
+            }
+            .await;
+            return match response {
+                Ok(0) => Ok(()),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                    ) =>
+                {
+                    Ok(())
+                }
+                Ok(_) => anyhow::bail!("conflicting TCP listeners forwarded traffic on port {port}"),
+                Err(error) => Err(error.into()),
+            };
+        }
         stream.write_all(REQUEST).await?;
         let mut response = vec![0; expected.len()];
         stream.read_exact(&mut response).await?;
@@ -134,6 +155,21 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     probe(ctx, "b", healthy, 200).await?;
     probe_tcp(ctx, tcp, phase).await?;
     let gateways = published(ctx, "Gateway").await?;
+    if !matches!(phase, Phase::Released) {
+        let a = resource(&gateways, "shared-policy-a")?;
+        let conflict = listener_condition(a, "stream", "Conflicted")?;
+        ensure!(
+            conflict["status"] == if rejected { "True" } else { "False" }
+                && (!rejected || conflict["reason"] == "ListenerConflict"),
+            "unexpected TCP conflict on Gateway A: {conflict}"
+        );
+        for kind in ["Accepted", "Programmed"] {
+            ensure!(
+                listener_condition(a, "stream", kind)?["status"] == if rejected { "False" } else { "True" },
+                "unexpected TCP {kind} on Gateway A"
+            );
+        }
+    }
     let gateway = resource(&gateways, "shared-policy-b")?;
     let listeners = gateway["spec"]["currentStatus"]["listeners"]
         .as_array()

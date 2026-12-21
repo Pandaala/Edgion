@@ -100,9 +100,11 @@ See [startup ordering](../02-gateway/01-startup-shutdown.md).
     `Accepted=False` and `Programmed=False`. Local detection rejects the whole
     group. Shared admission rejects incompatible new members before merging.
     See [listener compatibility](../../02-features/03-resources/01-gateway.md#listener-conflict-detection).
-  - For raw TCP, a second shared Gateway on the same logical bind receives
+  - For raw TCP, retain every otherwise eligible declaration in the exact
+    shared bind group. When two or more remain, each receives
     `Conflicted=True` and `Accepted=False` with reason `ListenerConflict`,
-    plus `Programmed=False`. Owner withdrawal requeues blocked Gateways.
+    plus `Programmed=False`. A membership change requeues peers on the
+    old and new binds so the last remaining listener recovers.
   - `ResolvedRefs`: checks the certificateRef kind (must be Secret), whether the Secret exists, whether the Secret data is valid (contains tls.crt/tls.key, non-empty, valid PEM, **cert/key public-key match**), and whether cross-namespace references are permitted by ReferenceGrant
   - Inbound PROXY policy errors merge into the existing condition types without duplicates. Intrinsic
     JSON/selection/policy errors set Accepted false; reference failures set ResolvedRefs false;
