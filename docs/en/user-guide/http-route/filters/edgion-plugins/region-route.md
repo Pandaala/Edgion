@@ -46,6 +46,7 @@ spec:
       config:
         clusterRegionRef:
           name: local-region
+        maxHops: 1
         failOpen: true
         statusOnError: 503
         keyGet:
@@ -86,6 +87,7 @@ an earlier Canary at priority 100 in place.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `upstreamPriority` | `100` | Remote forwarding priority (0–65535). Set `0` to tie with other plugins at their defaults. |
+| `maxHops` | `1` | Total RegionRoute forwards allowed per request, an integer from 0 to 255. Set `0` to disable enforcement on this plugin instance. |
 | `clusterRegionRef` | Required | Setting name and optional namespace |
 | `failOpen` | `true` | Continue when operational configuration is unavailable |
 | `statusOnError` | `503` | HTTP status, 400–599, when failOpen is false |
@@ -135,6 +137,52 @@ normal routing continues.
 
 `failoverTo` must name another row. Cycles and self-references are invalid.
 Execution follows one hop: for `a -> b -> c`, selecting a routes to b.
+
+## Limit cross-region forwarding
+
+The default allows one cross-region hop. If A forwards to B, B still evaluates
+its own table. A local match proceeds normally. If B's final upstream choice
+would forward the request again through RegionRoute, B returns HTTP 508 before
+connecting and records `RegionRouteHopLimitExceeded` in the access log.
+For gRPC requests handled by HTTPRoute, this maps to HTTP 200 with
+`grpc-status: 13` (INTERNAL). GRPCRoute uses its own backend selection.
+Only unavailable configuration with `failOpen: false` uses `statusOnError`
+(default 503). An HTTPRoute configured to retry 503 does not retry 508
+unless its effective `retry.codes` also lists 508. Keep 508 out of the rule
+and any delegating parents to avoid repeating a blocked request.
+
+For a request that must travel A → B → C, set `maxHops: 2` on the participating
+gateways. Each gateway checks its own limit. Retries reuse the same hop count.
+Ordinary service backends receive no counter, so a new call through a public
+endpoint starts at zero. With `0`, the gateway still increments and forwards the
+count, saturating at 255. Disabling enforcement everywhere in a cycle removes
+this protection.
+
+The Controller omits `maxHops` when its value is 1, even if set explicitly.
+Older gateways accept that configuration but do not enforce the limit.
+Upgrade all gateways and the Controller before setting a different value,
+including 0. Older versions reject the new field. If existing traffic needs
+multiple regional forwards, coordinate the rollout to avoid the one-hop default.
+
+Gateways reserve the `X-Edgion-Region-Hop` request header even when RegionRoute
+is absent. The following request outputs reject that name regardless of case.
+
+- CredentialInjector, RequestId, HeaderCertAuth and `forwardedHeaders.remoteIpHeader`
+- KeyAuth, HmacAuth and ForwardAuth identity headers
+- JwtAuth and OpenidConnect claims, JweDecrypt payload headers and `forwardHeader`
+- RegionRoute `hashCalc.writeBack` request headers and request dye headers
+
+Preserve the counter on intermediate proxies between regions.
+Removing or resetting it breaks hop
+accounting. Keep it separate from application headers. Duplicate fields and
+values outside canonical decimal 1–255 exhaust any enabled limit. A client
+can only restrict forwarding of its own request with this header. It cannot
+select a destination or force local handling.
+
+Client-writable headers or cookies in `hashKeyGet` or `RouteByDirectRegion.keyFrom`
+let clients influence placement. For tenant isolation or data residency, use
+verified identity information or have a trusted ingress strip external values
+and supply the routing inputs.
 
 ## Unavailable configuration and recovery
 

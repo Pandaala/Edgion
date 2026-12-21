@@ -17,6 +17,9 @@ canonicalizes destinations to ASCII lowercase, rejects destinations that collide
 case within one plugin execution path, and sorts entries by canonical destination. OIDC reserves
 each enabled fixed output (`X-Access-Token`, `X-ID-Token`, `X-Userinfo`, and `Authorization`), while
 JweDecrypt reserves its `forwardHeader`; a configured projection cannot claim the same destination.
+The [RegionRoute hop header](../../routing/regression-guards/region-route-forwarding-limit.md)
+is reserved for the gateway across these mappings and JweDecrypt `forwardHeader`,
+including when there is no payload mapping.
 Request processing consumes only that immutable plan, never the source `HashMap`.
 
 This correction is local to each executing plugin instance. Separate plugins retain execution-order,

@@ -16,10 +16,10 @@ pub fn validate_auth_realm(realm: &str) -> Result<(), &'static str> {
 /// Request headers no auth plugin may own as an identity output.
 ///
 /// Owned outputs are removed on every continuation. Host is protocol-owned
-/// (HTTP/2 authority can recreate it after sanitation); the others carry message
-/// framing or connection semantics, so removing them would change how the
-/// upstream parses the request rather than which identity it sees.
+/// (HTTP/2 authority can recreate it after sanitation). The proxy also owns
+/// regional forwarding, message framing and connection semantics.
 pub const RESERVED_AUTH_OUTPUT_HEADER_NAMES: &[&str] = &[
+    crate::gwapi_types::REGION_HOP_HEADER,
     "host",
     ":authority",
     "content-length",
@@ -54,6 +54,11 @@ pub fn validate_owned_header_names(field: &str, names: &[String]) -> Result<(), 
             ));
         }
         if is_reserved_auth_output_header(name) {
+            if name.eq_ignore_ascii_case(crate::gwapi_types::REGION_HOP_HEADER) {
+                return Err(format!(
+                    "{field}[{index}] cannot target the reserved RegionRoute hop header"
+                ));
+            }
             return Err(format!(
                 "{field}[{index}] cannot be Host or a framing/hop-by-hop header; use a dedicated identity header"
             ));

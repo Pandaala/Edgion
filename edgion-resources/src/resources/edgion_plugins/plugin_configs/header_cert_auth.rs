@@ -254,6 +254,7 @@ impl HeaderCertAuthConfig {
         // Final proxy, trace and mirror writers own these names after request filters run.
         fn gateway_owned(name: &str) -> bool {
             [
+                crate::gwapi_types::REGION_HOP_HEADER,
                 "x-forwarded-for",
                 "x-mirror",
                 "traceparent",

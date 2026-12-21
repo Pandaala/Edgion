@@ -44,6 +44,7 @@ spec:
       config:
         clusterRegionRef:
           name: local-region
+        maxHops: 1
         failOpen: true
         statusOnError: 503
         keyGet:
@@ -71,6 +72,7 @@ spec:
 | 插件字段 | 默认值 | 含义 |
 | --- | --- | --- |
 | `upstreamPriority` | `100` | 仅远端跳转比较优先级，范围 0–65535。显式填写 `0` 可与其他插件按默认同级竞争。 |
+| `maxHops` | `1` | 同一请求允许的跨区域转发总次数，整数 0–255。`0` 仅关闭当前插件实例的限制。 |
 | `clusterRegionRef` | 必填 | 设置名称及可选命名空间 |
 | `failOpen` | `true` | 配置不可用时继续后续插件和正常代理 |
 | `statusOnError` | `503` | failOpen=false 时返回的 HTTP 状态码，范围 400–599 |
@@ -102,6 +104,42 @@ IPv6 记录的主机名需要配置 `ipv6Only` 或 `all`。解析失败会缓存
 远程路由保留原始 Host、SNI、路径和请求体。目标等于设置中的 regionName 时，
 保留已有上游，尚未选择时继续正常路由。failoverTo 必须指向另一行，不允许自引用和循环；执行时只跳一层，
 例如 `a -> b -> c` 中选中 a 的请求实际路由到 b。
+
+## 限制跨区域转发
+
+默认允许一次跨区。假设 A 将请求转发给 B，B 仍按自己的区域表选区。若 B 选中本地，
+请求正常处理。若 B 最终又要通过 RegionRoute 转发到其他区域，网关会在建立连接前返回
+HTTP 508，并在访问日志中记录 `RegionRouteHopLimitExceeded`。通过 HTTPRoute 处理
+的 gRPC 请求会收到 HTTP 200 和 `grpc-status: 13`（INTERNAL）。GRPCRoute 走自己的
+后端选择流程。只有配置不可用且 `failOpen: false` 时才使用 `statusOnError`（默认 503）。
+HTTPRoute 配置重试 503 不会连带重试 508。为避免重复发送已被拦截的请求，请确认当前
+规则和委托它的上级规则都没有在 `retry.codes` 中列出 508。
+
+如果同一个请求需要经过 A → B → C，可在相关网关配置 `maxHops: 2`。各网关独立检查
+自己的上限。上游重试沿用同一跳数。普通业务后端收到的请求不带计数头，服务再通过公网
+发起的新请求从零开始。设为 `0` 时仍递增并传递计数，最多记到 255。若环路上所有网关
+都关闭限制，将失去这项保护。
+
+当 `maxHops` 为 1 时，Controller 下发配置会省略该字段，显式配置 1 也一样。
+旧版网关能读取这份配置，但不会执行跳数限制。请在所有网关和 Controller 都升级后再配置
+其他值（包括 0），否则旧版本会拒绝该字段。如果现有流量需要多次跨区转发，请协调升级
+和切流时机，避免升级期间默认的一跳限制影响业务。
+
+即使没有配置 RegionRoute，网关也会保留请求头 `X-Edgion-Region-Hop`。
+以下请求头写入配置均禁止使用该名称，大小写不同也会被拒绝。
+
+- CredentialInjector、RequestId、HeaderCertAuth 和 `forwardedHeaders.remoteIpHeader`
+- KeyAuth、HmacAuth 和 ForwardAuth 的身份头
+- JwtAuth 和 OpenidConnect 的声明映射、JweDecrypt 的载荷映射和 `forwardHeader`
+- RegionRoute 的 `hashCalc.writeBack` 请求头和请求染色头
+
+跨区链路中的中间代理必须保留该头，删除或重置它会破坏计数。不要将它用作业务请求头。
+重复、非规范或超出 1–255 的值按已用尽跳数
+处理。客户端提供计数只能限制自身的转发，不能指定目标区域或强制本地处理。
+
+若使用 `hashKeyGet` 或 `RouteByDirectRegion.keyFrom` 读取客户端可写的请求头或
+Cookie，客户端就能影响选区。涉及租户隔离或数据驻留时，请使用经过验证的身份信息，
+或由可信入口清除外部值并重新写入选区信息。
 
 ## 配置异常与动态恢复
 

@@ -54,6 +54,15 @@ fn response_header_policy_does_not_widen_request_dye_restrictions() {
 }
 
 #[test]
+fn region_hop_marker_is_reserved_only_for_request_dye() {
+    let marker = rule("X-Edgion-REGION-Hop", &[DyeOutcome::Success], None);
+    let request = suite(vec![marker.clone()], vec![]);
+    assert!(request.validation_error(true, ALL_CAPS, &[]).is_some());
+    let response = suite(vec![], vec![marker]);
+    assert!(response.validation_error(true, ALL_CAPS, &[]).is_none());
+}
+
+#[test]
 fn invalid_and_denied_names_rejected() {
     let s = suite(vec![], vec![rule("Bad Name", &[DyeOutcome::Success], None)]);
     assert!(s

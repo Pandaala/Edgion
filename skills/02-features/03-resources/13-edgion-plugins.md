@@ -146,7 +146,7 @@ See [ordered selection](../../01-architecture/02-gateway/upstream-selection-arbi
 | `DynamicInternalUpstream` | Dynamic internal upstream |
 | `DynamicExternalUpstream` | Dynamic external upstream |
 | `AllEndpointStatus` | All-endpoint status query |
-| `RegionRoute` | Ordered regional routing using required clusterRegionRef to ClusterRegionSetting. The plugin owns logic and failOpen/statusOnError; the setting owns clusterName, regionName and regions. The Controller returns a limited effective observation DTO; HTTPRoute/GRPCRoute usages retain resolved-rule attribution. |
+| `RegionRoute` | Ordered regional routing using required clusterRegionRef to ClusterRegionSetting. The plugin owns logic, failOpen/statusOnError and maxHops (0–255, default 1, zero disables local enforcement). The setting owns clusterName, regionName and regions. The Controller returns a limited effective observation DTO. HTTPRoute/GRPCRoute usages retain resolved-rule attribution. |
 
 > Note: `EdgionPlugin::ExtensionRef` (the nested form) has been removed. Multi-plugin reuse is achieved via an aggregate EdgionPlugins resource or by listing multiple ExtensionRef entries side-by-side in the HTTPRoute filter list. See `docs/en/migrations/<version>-extension-ref.md`; the paired Chinese page is under `docs/zh-CN/migrations/`.
 

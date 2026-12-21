@@ -1,8 +1,9 @@
-use crate::gwapi_types::{is_valid_header_token, HEADER_NAME_MAX_LEN};
+use crate::gwapi_types::{is_valid_header_token, HEADER_NAME_MAX_LEN, REGION_HOP_HEADER};
 use std::collections::{HashMap, HashSet};
 
 pub const INVALID_HEADER_DESTINATION: &str = "claim-to-header destination must be a valid HTTP header name";
 pub const DUPLICATE_HEADER_DESTINATION: &str = "claim-to-header destinations must be unique ignoring ASCII case";
+const REGION_HOP_DESTINATION: &str = "header projection cannot target the reserved RegionRoute hop header";
 pub(super) const PROTOCOL_OWNED_CLAIM_DESTINATION: &str =
     "claimsToHeaders cannot target Host or a framing/hop-by-hop header; use a dedicated identity header";
 
@@ -65,6 +66,13 @@ pub fn compile_claim_header_projection_with_owned_destinations(
     mapping: Option<&HashMap<String, String>>,
     owned_destinations: &[&str],
 ) -> Result<ClaimHeaderProjectionPlan, &'static str> {
+    // JweDecrypt writes forwardHeader even without a payload mapping.
+    if owned_destinations
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(REGION_HOP_HEADER))
+    {
+        return Err(REGION_HOP_DESTINATION);
+    }
     let Some(mapping) = mapping else {
         return Ok(ClaimHeaderProjectionPlan::default());
     };
@@ -79,6 +87,9 @@ pub fn compile_claim_header_projection_with_owned_destinations(
         }
 
         let canonical_header_name = header_name.to_ascii_lowercase();
+        if canonical_header_name == REGION_HOP_HEADER {
+            return Err(REGION_HOP_DESTINATION);
+        }
         if !seen_destinations.insert(canonical_header_name.clone()) {
             return Err(DUPLICATE_HEADER_DESTINATION);
         }

@@ -25,6 +25,7 @@ fn sample_external() -> ExternalJumpPreset {
         use_tls: true,
         sni: "api.example.com".to_string(),
         preserve_raw_path: false,
+        region_max_hops: None,
         upstream_read_timeout_override: None,
     }
 }

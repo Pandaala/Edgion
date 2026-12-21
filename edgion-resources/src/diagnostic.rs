@@ -120,6 +120,9 @@ pub enum EdgionErrorCode {
     /// X-Forwarded-For header too long (HTTP 400)
     XffHeaderTooLong,
 
+    /// The winning remote RegionRoute would exceed the configured forwarding limit.
+    RegionRouteHopLimitExceeded,
+
     /// Path contains escaped slash/backslash rejected by path normalization policy (HTTP 400)
     PathEscapedSlashRejected,
 
@@ -448,6 +451,7 @@ impl EdgionErrorCode {
             Self::AiSseMalformedQuotaTerminated => "AiSseMalformedQuotaTerminated",
             Self::HostMissing => "HostMissing",
             Self::XffHeaderTooLong => "XffHeaderTooLong",
+            Self::RegionRouteHopLimitExceeded => "RegionRouteHopLimitExceeded",
             Self::PathEscapedSlashRejected => "PathEscapedSlashRejected",
             Self::PathInvalidPercentEncoding => "PathInvalidPercentEncoding",
             Self::RouteNotFound => "RouteNotFound",

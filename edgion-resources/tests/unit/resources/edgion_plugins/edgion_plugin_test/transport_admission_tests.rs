@@ -2,6 +2,79 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn region_route_max_hops_survives_transport_and_rejects_invalid_types() {
+    assert_eq!(RegionRouteConfig::default().max_hops, 1);
+    let mut wire = json!({"type": "RegionRoute", "config": {"clusterRegionRef": {"name": "regions"}}});
+    for limit in [None, Some(1), Some(0), Some(3), Some(u8::MAX)] {
+        if let Some(value) = limit {
+            wire["config"]["maxHops"] = json!(value);
+        }
+        let plugin: EdgionPlugin = serde_json::from_value(wire.clone()).unwrap();
+        let encoded = serde_json::to_value(plugin).unwrap();
+        let config = &encoded["config"];
+        if limit.unwrap_or(1) == 1 {
+            assert!(config.get("maxHops").is_none());
+        } else {
+            assert_eq!(config["maxHops"], limit.unwrap());
+        }
+        let EdgionPlugin::RegionRoute(decoded) = serde_json::from_value(encoded).unwrap() else {
+            panic!("expected RegionRoute after transport");
+        };
+        assert_eq!(decoded.max_hops, limit.unwrap_or(1));
+    }
+    for invalid in [json!(-1), json!(256), json!(1.5), json!("0"), json!(null), json!(false)] {
+        wire["config"]["maxHops"] = invalid;
+        assert!(serde_json::from_value::<EdgionPlugin>(wire.clone()).is_err());
+    }
+}
+
+#[test]
+fn region_hop_header_is_reserved_for_request_outputs() {
+    for (name, reserved) in [("X-Edgion-REGION-hop", true), ("X-Edgion-Region-Hop-Id", false)] {
+        for (kind, config) in [
+            ("KeyAuth", json!({"anonymous":"guest","upstreamHeaderFields":[name]})),
+            ("HmacAuth", json!({"anonymous":"guest","upstreamHeaderFields":[name]})),
+            (
+                "ForwardAuth",
+                json!({"target":{"name":"auth","port":8080},"decision":{"upstreamHeaders":[name]}}),
+            ),
+            (
+                "JwtAuth",
+                json!({"anonymous":"guest","claimsToHeaders":{"tenant":name}}),
+            ),
+            (
+                "OpenidConnect",
+                json!({"discovery":"https://idp.example.com/discovery","clientId":"client",
+                "bearerOnly":true,"claimsToHeaders":{"tenant":name}}),
+            ),
+            ("JweDecrypt", json!({"secretRef":{"name":"jwe"},"forwardHeader":name})),
+            (
+                "JweDecrypt",
+                json!({"secretRef":{"name":"jwe"},"payloadToHeaders":{"tenant":name}}),
+            ),
+            (
+                "RegionRoute",
+                json!({"clusterRegionRef":{"name":"regions"},
+                "hashCalc":{"writeBack":[{"type":"header","name":name}]}}),
+            ),
+        ] {
+            let plugin: EdgionPlugin = serde_json::from_value(json!({"type":kind,"config":config})).unwrap();
+            let error = plugin.validation_error();
+            if reserved {
+                assert!(
+                    error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("reserved RegionRoute hop header")),
+                    "{kind}: {error:?}"
+                );
+            } else {
+                assert_eq!(error, None, "{kind}");
+            }
+        }
+    }
+}
+
+#[test]
 fn upstream_priority_defaults_and_explicit_values_survive_transport() {
     assert_eq!(RegionRouteConfig::default().upstream_priority, 100);
     let from = json!({"type": "header", "name": "X-Target"});

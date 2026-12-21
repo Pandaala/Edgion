@@ -296,6 +296,7 @@ impl RegionRoute {
                 sni,
                 // Cross-region hop: the peer gateway handles its own path normalization.
                 preserve_raw_path: true,
+                region_max_hops: Some(self.base.max_hops),
                 upstream_read_timeout_override: None,
             }),
             priority,

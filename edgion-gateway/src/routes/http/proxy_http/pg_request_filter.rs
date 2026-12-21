@@ -498,6 +498,13 @@ pub async fn request_filter(
     ctx.request_info.in_request_body_stage = false;
 
     if ctx.jump.is_some() {
+        // Only the final winner can consume a hop. Reject before committing
+        // success dye, consulting the cache, or opening an upstream connection.
+        if let Err(code) = super::region_hop::next_hop(ctx) {
+            ctx.record_error(code);
+            crate::runtime::server::end_response_508(session, ctx, &edgion_http.server_header_opts).await?;
+            return Ok(true);
+        }
         crate::plugins::runtime::PingoraSessionAdapter::new(session, ctx).commit_upstream_selection()?;
     }
     crate::response_cache::lifecycle::bind_request(session, ctx).await;

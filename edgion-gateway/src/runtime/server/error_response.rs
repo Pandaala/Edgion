@@ -396,6 +396,25 @@ pub async fn end_response_502(
     .await
 }
 
+/// Stop a forwarding loop before dispatch. gRPC uses its normal INTERNAL mapping.
+pub(crate) async fn end_response_508(
+    session: &mut Session,
+    ctx: &mut EdgionHttpContext,
+    server_header_opts: &ServerHeaderOpts,
+) -> pingora_core::Result<()> {
+    if ctx.request_info.is_grpc_request {
+        return send_grpc_trailers_only(session, ctx, server_header_opts, 508).await;
+    }
+    send_html_error(
+        session,
+        ctx,
+        server_header_opts,
+        508,
+        html_error_body!("508 Loop Detected"),
+    )
+    .await
+}
+
 /// Fail-safe for plugins that returned
 /// [`ErrTerminateRequest`](edgion_resources::filters::PluginRunningResult::ErrTerminateRequest)
 /// without writing a response.

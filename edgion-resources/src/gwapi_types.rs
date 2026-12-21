@@ -53,8 +53,12 @@ pub const HTTP_HOP_BY_HOP_HEADER_NAMES: &[&str] = &[
 /// Default upstream header carrying the final resolved remote IP.
 pub const DEFAULT_REMOTE_IP_HEADER: &str = "X-Real-IP";
 
+/// Request marker owned by the proxy across RegionRoute forwards.
+pub const REGION_HOP_HEADER: &str = "x-edgion-region-hop";
+
 /// Additional names reserved only for the configured RemoteIp write target.
-const REMOTE_IP_ONLY_RESERVED_HEADER_NAMES: [&str; 8] = [
+const REMOTE_IP_ONLY_RESERVED_HEADER_NAMES: [&str; 9] = [
+    REGION_HOP_HEADER,
     "host",
     "content-length",
     "x-forwarded-for",
@@ -114,7 +118,7 @@ pub fn is_http_framing_or_hop_by_hop_header_name(name: &str) -> bool {
 /// Validate an operator-configured upstream header that carries `RemoteIp`.
 ///
 /// The scalar remote-IP value must never overwrite framing, hop-by-hop, or the
-/// Gateway-managed `X-Forwarded-For` chain or request origin headers.
+/// Gateway-managed forwarding chain, region count or request origin headers.
 pub fn validate_remote_ip_header_name(name: &str) -> Result<(), String> {
     if name.len() > HEADER_NAME_MAX_LEN as usize || !is_valid_header_token(name) {
         return Err("forwardedHeaders.remoteIpHeader must be a valid HTTP header name".to_string());

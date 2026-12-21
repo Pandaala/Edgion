@@ -22,6 +22,12 @@ pub struct RegionRouteConfig {
     #[serde(default = "default_upstream_priority")]
     pub upstream_priority: u16,
 
+    /// Maximum number of RegionRoute forwards on one request. Zero disables
+    /// enforcement here while preserving the count for the next gateway.
+    // Keep the default absent on the wire. Strict readers reject unknown config fields.
+    #[serde(default = "default_max_hops", skip_serializing_if = "is_default_max_hops")]
+    pub max_hops: u8,
+
     /// Shared key extraction for RouteByKeyConfMatch and RouteByHashRange.
     #[serde(default)]
     pub key_get: Vec<KeyGet>,
@@ -79,8 +85,8 @@ pub struct RegionDef {
 
     /// Target backend endpoint: "host" or "host:port".
     ///
-    /// Only the upstream IP changes (via DNS resolution of this host).
-    /// The original request's SNI (from Host header) and all request headers are preserved.
+    /// The gateway resolves this host and uses the original Host for SNI.
+    /// Each regional forward carries a gateway-managed X-Edgion-Region-Hop count.
     /// Port defaults to 443 when tls=true, 80 when tls=false.
     pub backend_endpoint: String,
 
@@ -166,6 +172,14 @@ pub enum RouteRule {
 
 fn default_upstream_priority() -> u16 {
     100
+}
+
+fn default_max_hops() -> u8 {
+    1
+}
+
+fn is_default_max_hops(value: &u8) -> bool {
+    *value == default_max_hops()
 }
 
 fn default_true() -> bool {
@@ -263,6 +277,11 @@ impl RegionRouteConfig {
             return Some("statusOnError must be in 400..=599".to_string());
         }
         for target in self.hash_calc.iter().flat_map(|calc| &calc.write_back) {
+            if let KeySet::Header { name } = target {
+                if name.eq_ignore_ascii_case(crate::gwapi_types::REGION_HOP_HEADER) {
+                    return Some("hashCalc.writeBack cannot target the reserved RegionRoute hop header".into());
+                }
+            }
             if let KeySet::ResponseHeader { name } = target {
                 if name.len() > HEADER_NAME_MAX_LEN as usize || !is_valid_header_token(name) {
                     return Some(
@@ -286,6 +305,7 @@ impl Default for RegionRouteConfig {
     fn default() -> Self {
         Self {
             upstream_priority: default_upstream_priority(),
+            max_hops: default_max_hops(),
             key_get: Vec::new(),
             hash_key_get: None,
             hash_calc: None,

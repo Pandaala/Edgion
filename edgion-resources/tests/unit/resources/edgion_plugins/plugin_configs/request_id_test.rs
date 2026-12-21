@@ -35,6 +35,7 @@ fn renamed_sensitive_sources_and_reserved_destinations_are_rejected() {
         "tracestate",
         "x-trace-id",
         "X-Trace-Id",
+        "X-Edgion-Region-Hop",
         "Connection",
         "X-Forwarded-For",
         "Cookie",

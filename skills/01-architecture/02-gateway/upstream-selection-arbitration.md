@@ -33,6 +33,15 @@ resolving the region. A default remote selection beats an earlier default Canary
 With an explicit regional zero the earlier Canary wins. An earlier priority 101
 keeps its target even when the regional rules match a remote destination.
 
+Carry `config.maxHops` with the remote RegionRoute candidate. Consume the
+reserved `X-Edgion-Region-Hop` once before request plugins. Only the final
+regional winner can exhaust the limit (default 1). Reject before committing
+success effects, binding the cache or dialing. Zero disables this check at
+the current gateway. Publish one incremented count on each upstream attempt
+from the same entry snapshot, saturating at 255. Other winners and ordinary
+local backends receive no marker. See the
+[forwarding guard](../../04-review/routing/regression-guards/region-route-forwarding-limit.md).
+
 Use the same comparison at publication as at eligibility. A strict GraphQL
 selection bypasses ordinary priority shortcuts so real conflicts in either
 order retain their fatal behavior. Reuse the request's selected target on retry.

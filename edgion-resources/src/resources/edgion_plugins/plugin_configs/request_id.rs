@@ -119,6 +119,7 @@ pub fn valid_request_id_header(name: &str) -> bool {
             | "traceparent"
             | "tracestate"
             | "x-trace-id"
+            | crate::gwapi_types::REGION_HOP_HEADER
             | "forwarded"
             | "via"
             | "expect"

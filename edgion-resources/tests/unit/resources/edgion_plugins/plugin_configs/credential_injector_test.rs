@@ -45,7 +45,13 @@ fn rejects_invalid_refs_headers_prefixes_and_reserved_targets() {
     cfg.credential_ref.group = Some("example.io".to_string());
     assert!(cfg.validation_error().unwrap().contains("group"));
 
-    for name in ["bad header", "Content-Length", "X-Forwarded-Proto", "Cookie"] {
+    for name in [
+        "bad header",
+        "Content-Length",
+        "X-Forwarded-Proto",
+        "X-Edgion-Region-Hop",
+        "Cookie",
+    ] {
         let cfg = config(CredentialInjectionTarget::Header {
             name: name.to_string(),
             value_prefix: String::new(),

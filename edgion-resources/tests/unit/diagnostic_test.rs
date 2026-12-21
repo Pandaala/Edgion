@@ -34,6 +34,10 @@ fn diagnostic_codes_serialize_as_stable_strings() {
         ),
         (EdgionErrorCode::HostMissing, "HostMissing"),
         (EdgionErrorCode::XffHeaderTooLong, "XffHeaderTooLong"),
+        (
+            EdgionErrorCode::RegionRouteHopLimitExceeded,
+            "RegionRouteHopLimitExceeded",
+        ),
         (EdgionErrorCode::PathEscapedSlashRejected, "PathEscapedSlashRejected"),
         (
             EdgionErrorCode::PathInvalidPercentEncoding,

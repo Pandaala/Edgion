@@ -130,6 +130,7 @@ async fn html_error_helpers_preserve_exact_bodies_headers_and_statuses() {
         (500, "500 Internal Server Error"),
         (502, "502 Bad Gateway"),
         (503, "503 Service Temporarily Unavailable"),
+        (508, "508 Loop Detected"),
     ] {
         let (mut session, mut client) = live_downstream_session().await;
         let mut ctx = EdgionHttpContext::new();
@@ -141,7 +142,8 @@ async fn html_error_helpers_preserve_exact_bodies_headers_and_statuses() {
             500 => end_response_500(&mut session, &mut ctx, &opts).await,
             502 => end_response_502(&mut session, &mut ctx, &opts).await,
             503 => end_response_503(&mut session, &mut ctx, &opts).await,
-            _ => unreachable!("the table contains only the six HTML error statuses"),
+            508 => end_response_508(&mut session, &mut ctx, &opts).await,
+            _ => unreachable!("the table contains only HTML error statuses"),
         }
         .unwrap();
 
@@ -179,6 +181,20 @@ async fn html_error_helpers_preserve_exact_bodies_headers_and_statuses() {
             );
         assert_eq!(&wire[body_start..], expected.as_bytes(), "HTML body for {status}");
     }
+}
+
+#[tokio::test]
+async fn region_hop_limit_uses_grpc_internal_for_grpc_requests() {
+    let (mut session, _client) = live_downstream_session().await;
+    let mut ctx = EdgionHttpContext::new();
+    ctx.request_info.is_grpc_request = true;
+    end_response_508(&mut session, &mut ctx, &ServerHeaderOpts::default())
+        .await
+        .unwrap();
+    let response = session.response_written().unwrap();
+    assert_eq!(response.status.as_u16(), 200);
+    assert_eq!(response.headers["grpc-status"], "13");
+    assert_eq!(ctx.final_downstream_status(), Some(200));
 }
 
 #[tokio::test]

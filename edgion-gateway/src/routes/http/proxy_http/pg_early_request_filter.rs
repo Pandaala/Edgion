@@ -42,6 +42,8 @@ async fn initialize_request_ids_with_publisher(
     if ctx.plugin_terminated() || ctx.global_request_ids_initialized {
         return Ok(());
     }
+    ctx.region_hops
+        .get_or_insert_with(|| super::region_hop::take_incoming(session.req_header_mut()));
     ctx.request_info.trace_id.initialize(&session.req_header().headers);
     ctx.request_info.trace_id.reconcile_request(session.req_header_mut());
     super::pg_request_filter::capture_tls_metadata(session, ctx);

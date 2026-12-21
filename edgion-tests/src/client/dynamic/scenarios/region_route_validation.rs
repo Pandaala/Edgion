@@ -12,6 +12,7 @@ const NS: &str = "edgion-test";
 const OVERLAY: &str = "rrv-overlay";
 const CONSUMERS: [&str; 2] = ["rrv-small", "rrv-large"];
 const TIMEOUT: Duration = Duration::from_secs(20);
+const HOP_HEADER: &str = "X-Edgion-Region-Hop";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -33,6 +34,9 @@ enum Phase {
     Omitted,
     OneHop,
     Chain,
+    DefaultHops,
+    TwoHops,
+    UnlimitedHops,
 }
 
 fn region(name: &str, low: u16, high: u16, port: u16) -> Value {
@@ -121,6 +125,7 @@ impl Phase {
 
     fn applies(self, small: bool) -> bool {
         matches!(self, Self::Initial | Self::Replacement | Self::OneHop | Self::Chain)
+            || matches!(self, Self::DefaultHops | Self::TwoHops | Self::UnlimitedHops)
             || self == Self::SmallModulo && !small
     }
 
@@ -186,6 +191,7 @@ phases! {
     missing_target => MissingTarget, cycle => Cycle, empty => Empty,
     missing => Missing, disabled => Disabled, wrong_type => WrongType,
     unsupported => Unsupported, omitted => Omitted, one_hop => OneHop, chain => Chain,
+    default_hops => DefaultHops, two_hops => TwoHops, unlimited_hops => UnlimitedHops,
 }
 
 fn authed(ctx: &TestContext, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -401,12 +407,56 @@ async fn check_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
             entry["regions"] == expected_regions,
             "wrong effective table for {name}: {entry}"
         );
-        check_traffic(ctx, name, phase, small).await?;
+        let (limit, probes): (u8, &[Probe]) = match (phase, small) {
+            (Phase::DefaultHops, true) => (1, &[Probe::Reject(1), Probe::Local(1)]),
+            (Phase::TwoHops, true) => (2, &[Probe::Forward(1), Probe::Reject(2)]),
+            (Phase::UnlimitedHops, true) => (0, &[Probe::Forward(2)]),
+            (Phase::DefaultHops | Phase::TwoHops | Phase::UnlimitedHops, false) => (1, &[Probe::Reject(1)]),
+            _ => {
+                check_traffic(ctx, name, phase, small, Probe::Original).await?;
+                continue;
+            }
+        };
+        let published = resource(ctx, "EdgionPlugins", name, true)
+            .await?
+            .context("Gateway consumer missing")?;
+        let expected = (limit != 1).then(|| json!(limit));
+        for consumer in [&plugin, &published] {
+            let config = &consumer["spec"]["requestPlugins"][0]["config"];
+            ensure!(
+                config.is_object() && config.get("maxHops") == expected.as_ref(),
+                "{name}: expected effective maxHops={limit} with the default omitted"
+            );
+        }
+        for &probe in probes {
+            check_traffic(ctx, name, phase, small, probe)
+                .await
+                .with_context(|| format!("{name} {probe:?}"))?;
+        }
     }
     Ok(())
 }
 
-async fn check_traffic(ctx: &TestContext, name: &str, phase: Phase, small: bool) -> Result<()> {
+#[derive(Clone, Copy, Debug)]
+enum Probe {
+    Original,
+    Local(u8),
+    Forward(u8),
+    Reject(u8),
+}
+
+fn echoed_hop(body: &str) -> Result<Option<&str>> {
+    let (_, headers) = body.split_once("\nHeaders:\n").context("missing echo headers")?;
+    let mut values = headers.lines().filter_map(|line| {
+        let (name, value) = line.trim().split_once(':')?;
+        name.eq_ignore_ascii_case(HOP_HEADER).then_some(value.trim())
+    });
+    let value = values.next();
+    ensure!(values.next().is_none(), "duplicate forwarded hop marker");
+    Ok(value)
+}
+
+async fn check_traffic(ctx: &TestContext, name: &str, phase: Phase, small: bool, probe: Probe) -> Result<()> {
     let target = phase.selected(small);
     let trace = format!("rrv-{}", uuid::Uuid::new_v4());
     let mut request = ctx
@@ -417,14 +467,23 @@ async fn check_traffic(ctx: &TestContext, name: &str, phase: Phase, small: bool)
         .header("traceparent", crate::access_log_client::traceparent_for_marker(&trace))
         .header("access_log", "test_store")
         .timeout(Duration::from_secs(3));
-    if matches!(phase, Phase::OneHop | Phase::Chain) {
+    if let Probe::Local(hops) | Probe::Forward(hops) | Probe::Reject(hops) = probe {
+        request = request.header(HOP_HEADER, hops.to_string());
+    }
+    if matches!(probe, Probe::Local(_)) {
+        request = request.header("X-Direct-Region", "c");
+    } else if matches!(phase, Phase::OneHop | Phase::Chain) {
         request = request.header("X-Direct-Region", "a");
     }
     let response = request.send().await?;
     let status = response.status().as_u16();
-    if target == "base" {
+    if matches!(probe, Probe::Reject(_)) {
+        ensure!(status == 508, "expected hop rejection, got {status}");
+        let _ = response.bytes().await?;
+    } else if target == "base" || matches!(probe, Probe::Local(_)) {
         ensure!(status == 200, "{name}: base pass-through returned {status}");
         let body = response.text().await?;
+        ensure!(echoed_hop(&body)?.is_none(), "hop marker reached a local backend");
         ensure!(
             body.contains("Server: 0.0.0.0:30001"),
             "base response did not reach the shared backend"
@@ -432,8 +491,17 @@ async fn check_traffic(ctx: &TestContext, name: &str, phase: Phase, small: bool)
     } else if k8s_mode() {
         ensure!(status == 200, "{name}: selected cluster Service returned {status}");
         let port = if target == "a" { 30001 } else { 30002 };
+        let body = response.text().await?;
+        let next_hop = match probe {
+            Probe::Forward(hops) => hops + 1,
+            _ => 1,
+        };
         ensure!(
-            response.text().await?.contains(&format!("Server: 0.0.0.0:{port}")),
+            echoed_hop(&body)? == Some(next_hop.to_string().as_str()),
+            "expected forwarded hop {next_hop}"
+        );
+        ensure!(
+            body.contains(&format!("Server: 0.0.0.0:{port}")),
             "selected cluster Service reached the wrong listener"
         );
     } else {
@@ -462,7 +530,15 @@ async fn check_traffic(ctx: &TestContext, name: &str, phase: Phase, small: bool)
         .collect();
     ensure!(logs.len() == 1, "expected one RegionRoute execution");
     let log = logs[0].to_string();
-    if target == "base" {
+    if matches!(probe, Probe::Reject(_)) {
+        ensure!(
+            entry.status_code() == Some(508) && entry.has_diagnostic("error", "RegionRouteHopLimitExceeded"),
+            "missing hop-limit rejection in access log"
+        );
+        ensure!(entry.upstream_count() == 0, "hop rejection attempted an upstream");
+    } else if matches!(probe, Probe::Local(_)) {
+        ensure!(log.contains("local_region, pass"), "expected local region selection");
+    } else if target == "base" {
         ensure!(log.contains("setting_"), "configuration error was not recorded: {log}");
     } else {
         let port = if target == "a" { 30001 } else { 30002 };
@@ -615,7 +691,7 @@ async fn failover(ctx: &TestContext, from: &str, to: &str, expected_status: u16)
 }
 
 async fn run_inner(ctx: &ScenarioCtx) -> Result<()> {
-    // Consumers are applied once. Every subsequent mutation targets only the setting.
+    // Keep consumers unchanged through all setting-only transitions.
     let initial = Phase::Initial.resource().context("initial overlay missing")?;
     ctx.test_ctx
         .apply_yaml(&yaml_serde::to_string(&initial)?)
@@ -674,14 +750,41 @@ async fn run_inner(ctx: &ScenarioCtx) -> Result<()> {
     ctx.wait_phase(SCENARIO, "chain", TIMEOUT).await?;
     failover(&ctx.test_ctx, "c", "a", 422).await?;
     ctx.wait_phase(SCENARIO, "chain", TIMEOUT).await?;
-    for (name, spec) in CONSUMERS.iter().zip(consumer_specs) {
+    for (name, spec) in CONSUMERS.iter().zip(&consumer_specs) {
         let current = stored(&ctx.test_ctx, "EdgionPlugins", name)
             .await?
             .context("consumer disappeared")?;
         ensure!(
-            current["spec"] == spec,
+            &current["spec"] == spec,
             "consumer {name} changed during setting-only transitions"
         );
+    }
+
+    // Keep the same remote destination while changing only rrv-small's forwarding budget.
+    publish(ctx, Phase::Initial, "default_hops").await?;
+    let mut plugin = json!({
+        "apiVersion": "edgion.io/v1", "kind": "EdgionPlugins",
+        "metadata": {"name": CONSUMERS[0], "namespace": NS},
+        "spec": {"requestPlugins": consumer_specs[0]["requestPlugins"]},
+    });
+    for (limit, phase) in [
+        (Some(2), "two_hops"),
+        (Some(0), "unlimited_hops"),
+        (None, "default_hops"),
+    ] {
+        let config = plugin["spec"]["requestPlugins"][0]["config"]
+            .as_object_mut()
+            .context("missing RegionRoute config")?;
+        if let Some(limit) = limit {
+            config.insert("maxHops".into(), json!(limit));
+        } else {
+            config.remove("maxHops");
+        }
+        ctx.test_ctx
+            .apply_yaml(&yaml_serde::to_string(&plugin)?)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        ctx.wait_phase(SCENARIO, phase, TIMEOUT).await?;
     }
     Ok(())
 }
@@ -760,6 +863,7 @@ mod tests {
                 "rrv-overlay"
             );
             assert!(plugin["spec"]["requestPlugins"][0]["config"].get("regions").is_none());
+            assert!(plugin["spec"]["requestPlugins"][0]["config"].get("maxHops").is_none());
         }
     }
 

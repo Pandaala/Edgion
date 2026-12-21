@@ -12,6 +12,7 @@ pub const CREDENTIAL_INJECTOR_VALUE_PREFIX_MAX_LEN: usize = 256;
 pub const CREDENTIAL_INJECTOR_FINAL_VALUE_MAX_LEN: usize = 16 * 1024;
 
 const RESERVED_TARGET_HEADER_NAMES: &[&str] = &[
+    crate::gwapi_types::REGION_HOP_HEADER,
     "host",
     ":authority",
     "content-length",

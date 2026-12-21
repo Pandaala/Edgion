@@ -1516,6 +1516,9 @@ pub struct ExternalJumpPreset {
     /// Default `false`: a future plugin that forgets to set this explicitly
     /// will not silently degrade to raw-forwarding behavior.
     pub preserve_raw_path: bool,
+    /// RegionRoute limit on the winning jump. None for ordinary external
+    /// upstreams, Some(0) when only counting is enabled.
+    pub region_max_hops: Option<u8>,
     /// Optional per-read upstream timeout supplied by the jump owner.
     ///
     /// When present, this replaces the normal route/global backendRequest
@@ -2184,6 +2187,8 @@ pub struct EdgionHttpContext {
     pub(crate) request_query: crate::request_query::RequestQuery,
 
     pub(crate) jump: Option<Box<UpstreamSelection>>,
+    /// Entry count before request edits. None until the raw header is consumed.
+    pub(crate) region_hops: Option<u8>,
     strict_jump: bool,
     jump_conflict: bool,
 
@@ -3399,6 +3404,7 @@ impl EdgionHttpContext {
             parsed_request_caches: ParsedRequestCaches::default(),
             request_query: crate::request_query::RequestQuery::default(),
             jump: None,
+            region_hops: None,
             strict_jump: false,
             jump_conflict: false,
             uri_finalized: false,

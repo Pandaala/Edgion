@@ -303,6 +303,89 @@ fn assert_http_fallback(session: &Session, ctx: &EdgionHttpContext) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn region_route_inconsistent_tables_stop_before_the_return_jump() {
+    use crate::plugins::http::compile_plugins;
+    use crate::plugins::runtime::edgion_config_data::get_global_edgion_config_data_store;
+    use crate::UpstreamJumpTarget;
+
+    let fixture = Fixture::new(false, true, false, false, false);
+    let mut forwarded = None;
+    // Both tables are valid. Only the owner of slot 600 differs.
+    for (local, split, target) in [("a", 500, "b.example"), ("b", 700, "a.example")] {
+        let name = format!("region-hop-{local}");
+        let setting = serde_json::from_value(json!({
+            "metadata": {"name": name, "namespace": NAMESPACE},
+            "spec": {"data": {"type": "ClusterRegionSetting", "config": {
+                "clusterName": "test", "regionName": local,
+                "regions": [
+                    {"name": "a", "hashRange": [0, split - 1], "backendEndpoint": "a.example"},
+                    {"name": "b", "hashRange": [split, 999], "backendEndpoint": "b.example"}
+                ]
+            }}}
+        }))
+        .unwrap();
+        get_global_edgion_config_data_store().insert_raw_for_test(format!("{NAMESPACE}/{name}"), Arc::new(setting));
+        let resource = serde_json::from_value(json!({
+            "metadata": {"name": name, "namespace": NAMESPACE},
+            "spec": {"requestPlugins": [{"type":"RegionRoute",
+                "dye": {"request": [{"name": "x-selected-region"}]},
+                "config": {
+                    "clusterRegionRef": {"name": name},
+                    "hashKeyGet": [{"type":"header","name":"x-hash"}],
+                    "routeRules": [{"type":"RouteByHashRange"}]
+                }
+            }]}
+        }))
+        .unwrap();
+        let compiled = compile_plugins(&resource);
+        assert!(compiled.is_activatable, "{:?}", compiled.preparse_errors);
+        let (mut session, _client) = session("application/json").await;
+        let mut ctx = fixture.context();
+        if let Some(headers) = forwarded.take() {
+            *session.req_header_mut() = headers;
+        } else {
+            session.req_header_mut().insert_header("x-hash", "600").unwrap();
+        }
+        super::super::pg_early_request_filter::early_request_filter(&fixture.proxy, &mut session, &mut ctx)
+            .await
+            .unwrap();
+        assert!(!session.req_header().headers.contains_key("x-edgion-region-hop"));
+        compiled
+            .plugin_runtime
+            .run_request_plugins(&mut session, &mut ctx)
+            .await;
+        assert!(matches!(ctx.jump_target(), Some(UpstreamJumpTarget::External(p)) if p.domain == target));
+        let stopped = request_filter(&fixture.proxy, &mut session, &mut ctx).await.unwrap();
+        if local == "b" {
+            assert!(stopped);
+            assert_eq!(session.response_written().unwrap().status.as_u16(), 508);
+            assert!(ctx
+                .diagnostics
+                .contains_error(EdgionErrorCode::RegionRouteHopLimitExceeded));
+            assert!(!session.req_header().headers.contains_key("x-selected-region"));
+            assert!(ctx.backend_context.is_none());
+            continue;
+        }
+        assert!(!stopped);
+        assert_eq!(session.req_header().headers["x-selected-region"], "b");
+        for _ in 0..2 {
+            let mut attempt = session.req_header().clone();
+            super::super::pg_upstream_request_filter::upstream_request_filter(
+                &fixture.proxy,
+                &mut session,
+                &mut attempt,
+                &mut ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(attempt.headers["x-edgion-region-hop"], "1");
+            assert_eq!(attempt.headers["x-hash"], "600");
+            forwarded = Some(attempt);
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn forwarded_origin_rejects_connection_nominated_port() {
     let fixture = Fixture::new(false, true, false, false, false);
     for (option, rejected) in [("Upgrade", false), ("upgrade, X-FoRwArDeD-PoRt", true)] {

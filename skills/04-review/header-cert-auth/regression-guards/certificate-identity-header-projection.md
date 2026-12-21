@@ -30,7 +30,7 @@ pg_upstream_request_filter rejects changes before each main upstream attempt.
 [Post-filter mirror dispatch](../../request-mirror/regression-guards/request-mirror-committed-body-snapshot.md)
 excludes sealed names even when RequestMirror precedes HeaderCertAuth.
 The HTTP client can still supply defaults such as `Accept: */*`.
-Reserve X-Forwarded-For, X-Mirror, traceparent, tracestate, X-Trace-Id and grpc-timeout for
+Reserve X-Forwarded-For, X-Edgion-Region-Hop, X-Mirror, traceparent, tracestate, X-Trace-Id and grpc-timeout for
 their later writers, including for identity outputs. An enabled HeaderCertAuth
 in either generation under the current GatewayClass policy blocks
 [DSL/WAF runtime retention](../../plugin-runtime/intentional-design/edgionplugins-key-scoped-last-known-good.md)

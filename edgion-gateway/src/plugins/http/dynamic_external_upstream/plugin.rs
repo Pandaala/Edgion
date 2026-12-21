@@ -119,6 +119,7 @@ impl RequestFilter for DynamicExternalUpstream {
             // Regular external server (not another gateway): let the global
             // `forward_normalized_path` / per-route annotation policy decide.
             preserve_raw_path: false,
+            region_max_hops: None,
             upstream_read_timeout_override: None,
         };
         match publish_upstream_jump(

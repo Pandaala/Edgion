@@ -143,7 +143,9 @@ impl DyeSuite {
                 if !is_valid_header_token(&rule.name) {
                     return Some(format!("dye.{}: invalid header name '{}'", direction, rule.name));
                 }
-                if DENIED_DYE_HEADER_NAMES.contains(&rule.name.to_ascii_lowercase().as_str()) {
+                if DENIED_DYE_HEADER_NAMES.contains(&rule.name.to_ascii_lowercase().as_str())
+                    || (direction == "request" && rule.name.eq_ignore_ascii_case(crate::gwapi_types::REGION_HOP_HEADER))
+                {
                     return Some(format!(
                         "dye.{}: header '{}' is not allowed as a dye header",
                         direction, rule.name

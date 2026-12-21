@@ -167,6 +167,7 @@ fn certificate_header_cannot_own_transport_or_active_identity_names() {
 fn gateway_owned_headers_cannot_carry_certificates_or_identity() {
     for name in [
         "X-Forwarded-FOR",
+        "X-Edgion-Region-Hop",
         "x-MIRROR",
         "TraceParent",
         "TraceState",

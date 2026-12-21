@@ -19,7 +19,8 @@ The normal `RegionRoute` static suite remains a separate selected verification.
 invalid hash modulo. Both valid consumers refer to `rrv-overlay`. The scenario creates
 the setting through generic resource HTTP ingest; its compact, deterministic
 phase payloads live in `region_route_validation.rs` alongside the expectations.
-Consumers are applied once and their stored specs are checked again at the end.
+The scenario checks that consumer specs stay unchanged through the setting and
+failover transitions, then updates only `rrv-small` for the hop-limit checks.
 
 - The initial table selects `a`; a valid replacement selects `b` for hash 10.
 - Before each invalid/absent/inert transition, `b` is observed, so retaining the
@@ -41,6 +42,17 @@ Consumers are applied once and their stored specs are checked again at the end.
   the FS run also checks resourceVersion (Kubernetes status writes can change it).
 - Legal writes form `a -> b -> c`. Requests selecting `a` must stop at `b`.
 
+## Forwarding limit
+
+The scenario restores the initial table and simulates prior RegionRoute forwards
+with `X-Edgion-Region-Hop`. The default rejects another remote forward at count 1.
+Selecting local region `c` at that count reaches the shared backend without the
+marker. Setting `maxHops: 2` permits count 1 and rejects count 2. Setting
+`maxHops: 0` permits count 2. Omitting the field again restores the default.
+`rrv-large` retains the default throughout. Each rejection must return 508, record
+`RegionRouteHopLimitExceeded` and show zero upstream attempts in the access log.
+These probes use one Gateway and do not create a live forwarding loop.
+
 ## Synchronization and observation limits
 
 All transitions and cleanup use `ScenarioCtx::wait_phase`, with no fixed sleep
@@ -52,10 +64,10 @@ claim a transaction across the separate management reads.
 
 Traffic uses hash 10 (or direct region `a` for failover) and a fresh trace ID.
 Continue must return the shared port-30001 backend response and log the
-configuration-unavailable reason without selecting a regional endpoint. Remote targets intentionally retain loopback endpoints: production
-address safety rejects the jump (`BackendLocalhostNotAllowed`), and the existing RegionRoute access log proves
-the exact selected region and endpoint. This verifies routing intent and preserves
-address enforcement; it does not claim successful cross-region network delivery.
+configuration-unavailable reason without selecting a regional endpoint. When the
+hop limit allows a remote jump, production address safety still rejects the
+loopback endpoint (`BackendLocalhostNotAllowed`). The RegionRoute access log proves
+the exact selected region and endpoint. The local run verifies routing intent only.
 No DNS or post-resolution security policy is relaxed.
 
 Cleanup removes only the scenario's `rrv-*` resources and waits for their absence

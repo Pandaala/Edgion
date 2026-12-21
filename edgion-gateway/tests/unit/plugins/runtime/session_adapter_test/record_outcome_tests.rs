@@ -1179,6 +1179,7 @@ pub(crate) fn external_choice() -> UpstreamJumpTarget {
         use_tls: true,
         sni: "remote.example".into(),
         preserve_raw_path: false,
+        region_max_hops: None,
         upstream_read_timeout_override: None,
     })
 }

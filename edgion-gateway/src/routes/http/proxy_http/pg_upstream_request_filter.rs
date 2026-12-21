@@ -65,6 +65,7 @@ pub async fn upstream_request_filter(
     // authoritative even when its name overlaps a managed RequestId header.
     ctx.request_info.trace_id.reconcile_request(upstream_request);
     finalize_forwarded_headers(&ctx.egc.remote_ip_header, upstream_request, ctx);
+    super::region_hop::publish(upstream_request, ctx)?;
 
     if !ctx.certificate_headers_intact(&upstream_request.headers) {
         ctx.record_error(edgion_resources::EdgionErrorCode::AuthHeaderMutationRejected);
