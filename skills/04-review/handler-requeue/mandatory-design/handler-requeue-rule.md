@@ -10,7 +10,7 @@ knowledge_type: mandatory-design
 
 ## Rule
 
-**Any `ProcessorHandler` that calls `lookup_gateway()` in `parse()` MUST also:**
+**Any `ProcessorHandler` that reads a Gateway for attachment in `parse()` or `update_status()` MUST also:**
 
 1. Maintain `GatewayRouteIndex` dependencies on apply: ordinary Routes finalize their edge set in `on_change`; EdgionTls registers in `parse` before reading the published Gateway
 2. Remove parent membership in `on_delete()`. Ordinary Routes use `RouteAttachment::remove`. EdgionTls and EdgionAcme use `remove_from_gateway_route_index`.
@@ -58,7 +58,13 @@ Gateway source read, the transport parent status (`Accepted=True`), and the
 Gateway's attached route count. FileSystem rejects an HTTPRoute with no
 namespace at ingestion so the queued key identifies the original source file.
 Reprocessing an unchanged Gateway alone cannot
-repair a missed notification because listener inputs are compared on publication.
+repair a missed notification because attachment inputs are compared on publication.
+Include the Gateway UID, class name and published Kubernetes GatewayClass UID
+used by `serving_gateway` in that comparison.
+During coalesced replacement, raw ownership notifications can reach Routes before
+the replacement is published. A matching new publication must wake those Routes
+even when all listener fields are unchanged. See the
+[TCPRoute publication regression](../../routing/regression-guards/route-listener-protocol-acceptance-parity.md#tcproute-parent-publication-and-coalesced-edits).
 
 For `controller-grpc-tcp-udp-route-gateway-dependency-order`, the GRPC, TCP
 and UDP variants of `routes_converge_after_concurrent_gateway_publication`
@@ -95,14 +101,14 @@ rereads. The etcd test exercises controller methods without a running server.
 | `grpc_route.rs` | Yes (via hostname_resolution) | Yes |
 | `tls_route.rs` | Yes | Yes |
 | `edgion_tls.rs` | Yes | Registered in parse before the published Gateway lookup; on_change has no index work |
-| `tcp_route.rs` | Yes (via resolve_route_listener_attachments) | Yes |
+| `tcp_route.rs` | No. Subscribe in parse before RouteGateway::resolve in update_status | Yes |
 | `udp_route.rs` | Yes (via resolve_route_listener_attachments) | Yes |
 
 ## How to verify
 
 When adding a new handler that references Gateway:
 
-1. Check if `parse()` calls `lookup_gateway()` or `route_utils::lookup_gateway()`
+1. Identify the first raw or published Gateway read in `parse()` or `update_status()`.
 2. Verify `RouteAttachment::subscribe` precedes the first ordinary Route snapshot read and `RouteAttachment::finish` runs in `on_change` after attachment counts are updated.
 3. Check the deletion order in `RouteAttachment::remove`. After removing parent membership, notify HTTP or gRPC delegation peers before clearing counts and refreshing Gateways.
 4. Add a `BothAbsentParentRef` integration test that includes a Gateway requeue cycle

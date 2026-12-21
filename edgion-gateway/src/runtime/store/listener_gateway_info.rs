@@ -346,7 +346,11 @@ pub(crate) fn gateway_listener_entries(gateway: &Gateway) -> Vec<(ListenerKey, L
     }
 
     for listener in listeners {
-        if gateway_listener_is_explicitly_ineligible(gateway, &listener.name) {
+        // Native conditions can be positive before shared TCP admission.
+        // A class or config update alone must not activate this owner.
+        if (gateway.spec.shared_listener_admission_pending && listener.protocol.eq_ignore_ascii_case("TCP"))
+            || gateway_listener_is_explicitly_ineligible(gateway, &listener.name)
+        {
             continue;
         }
 
@@ -446,15 +450,16 @@ impl ListenerGatewayInfoStore {
         let mut index_map: HashMap<ListenerKey, GatewayInfoIndex> = HashMap::new();
 
         for gateway in gateways {
-            // The proxy retains its original manager. A conflict withdraws the
-            // owner from routing but must not retire that handle while declared.
-            // A frozen PROXY block alone cannot keep a deleted declaration alive.
+            // A TCP proxy keeps its original manager across any loss of eligibility.
+            // Collect all declared TCP keys, then subtract serving keys below.
+            // TLS retains only conflicts and PROXY isolation while still declared.
             for listener in gateway.spec.listeners.iter().flatten() {
-                if !listener.protocol.eq_ignore_ascii_case("TCP") && !listener.protocol.eq_ignore_ascii_case("TLS") {
+                let tcp = listener.protocol.eq_ignore_ascii_case("TCP");
+                if !tcp && !listener.protocol.eq_ignore_ascii_case("TLS") {
                     continue;
                 }
                 let key = ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol);
-                if blocked.contains(&key) || is_listener_conflicted(gateway, &listener.name) {
+                if tcp || blocked.contains(&key) || is_listener_conflicted(gateway, &listener.name) {
                     isolated_stream_keys.insert(key);
                 }
             }

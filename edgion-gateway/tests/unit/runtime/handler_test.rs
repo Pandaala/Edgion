@@ -158,11 +158,119 @@ async fn tcp_multi_parent_selection_requires_the_exact_attachment() {
     .await;
 }
 
+fn tcp_owner_route(name: &str, gateway: &str, key: &ListenerKey) -> (String, Arc<edgion_resources::TCPRoute>) {
+    let route: edgion_resources::TCPRoute = crate::test_current_status::from_value(serde_json::json!({
+        "kind":"TCPRoute", "metadata":{"namespace":"default","name":name},
+        "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
+            "parentRefs":[{"name":gateway,"sectionName":"tcp","port":9140}],
+            "resolvedListenerAttachments":[{"gatewayNamespace":"default","gatewayName":gateway,"listenerName":"tcp","listenerKey":key}],
+            "resolvedListeners":[key], "rules":[{"backendRefs":[{"name":gateway,"port":80}]}]}
+    }))
+    .unwrap();
+    (route.key_name(), Arc::new(route))
+}
+
+#[tokio::test]
+async fn tcp_pending_owner_waits_for_gateway_admission_after_config_arrives() {
+    use crate::plugins::publication::global_publisher;
+    use crate::plugins::stream::connection_filter_bridge::resolve_route_owner_scope;
+    use serde_json::json;
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::handler::tests",
+        "tcp_pending_owner_waits_for_gateway_admission_after_config_arrives",
+        "EDGION_TCP_PENDING_OWNER_CHILD",
+        "tcp",
+        || async {
+            let handler = GatewayHandler::new();
+            let managers = get_global_tcp_route_managers();
+            let publisher = global_publisher();
+            let key = ListenerKey::new("0.0.0.0:9140".parse().unwrap(), "TCP");
+            let gateway = |name: &str, pending: bool| {
+                let mut gw: Gateway = crate::test_current_status::from_value(json!({
+                    "metadata":{"namespace":"default","name":name},
+                    "spec":{"gatewayClassName":name,"sharedListenerAdmissionPending":pending,
+                        "listeners":[{"name":"tcp","port":9140,"protocol":"TCP"}]}
+                }))
+                .unwrap();
+                let conditions =
+                    &mut gw.spec.current_status.as_mut().unwrap().listeners.as_mut().unwrap()[0].conditions;
+                let mut programmed = conditions[0].clone();
+                programmed.type_ = "Programmed".into();
+                programmed.reason = "Programmed".into();
+                conditions.push(programmed);
+                (gw.key_name(), Arc::new(gw))
+            };
+            let ready = json!({"metadata":{"name":"ready"},"spec":{"controllerName":"edgion.io/gateway-controller"}});
+            let late = json!({"metadata":{"name":"late"},"spec":{"controllerName":"edgion.io/gateway-controller",
+                "parametersRef":{"group":"edgion.io","kind":"EdgionGatewayConfig","name":"config"}}});
+            publisher.replace_gateway_classes(HashMap::from([
+                ("ready".into(), Arc::new(serde_json::from_value(ready).unwrap())),
+                ("late".into(), Arc::new(serde_json::from_value(late).unwrap())),
+            ]));
+            let routes = HashMap::from([
+                tcp_owner_route("a-route", "late", &key),
+                tcp_owner_route("z-route", "ready", &key),
+            ]);
+            for routes_first in [false, true] {
+                publisher.replace_gateway_configs(HashMap::new());
+                if routes_first {
+                    managers.full_set(&routes);
+                    handler.full_set(&HashMap::from([gateway("ready", false)]));
+                    handler.partial_update(HashMap::from([gateway("late", true)]), HashMap::new(), HashSet::new());
+                } else {
+                    handler.full_set(&HashMap::from([gateway("ready", false), gateway("late", true)]));
+                    managers.full_set(&routes);
+                }
+                let bound = managers.get_or_create_listener_manager(&key);
+                let selected = || bound.load_route_table().match_route().unwrap().0;
+                let admitted = |unit: &crate::routes::tcp::TcpRouteUnit| {
+                    resolve_route_owner_scope(
+                        &publisher.snapshot(),
+                        &key,
+                        std::slice::from_ref(&unit.accepted_attachments()[0].parent),
+                        "",
+                        "default",
+                        "TCPRoute",
+                    )
+                    .is_some()
+                };
+                let late_route = managers.get_route("default/a-route").unwrap();
+                let healthy = selected();
+                assert_eq!(healthy.key_name(), "default/z-route");
+                assert!(admitted(&healthy));
+                assert_eq!(get_listener_gateway_info_store().get(&key).len(), 1);
+                assert!(publisher
+                    .snapshot()
+                    .listener_index(&key)
+                    .unwrap()
+                    .get_gateway("default/late")
+                    .is_none());
+
+                // A policy refresh alone cannot admit a pending Gateway or authorize a stale selection.
+                let config = serde_json::from_value(json!({"metadata":{"name":"config"},"spec":{}})).unwrap();
+                publisher.replace_gateway_configs(HashMap::from([("config".into(), Arc::new(config))]));
+                assert!(Arc::ptr_eq(&selected(), &healthy));
+                assert!(!admitted(&late_route));
+                handler.partial_update(
+                    HashMap::new(),
+                    HashMap::from([gateway("late", false)]),
+                    HashSet::from(["default/ready".into()]),
+                );
+                assert!(Arc::ptr_eq(&selected(), &late_route));
+                assert!(admitted(&late_route));
+                managers.full_set(&HashMap::new());
+                handler.full_set(&HashMap::new());
+            }
+        },
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn tcp_owner_changes_refresh_selection_on_the_same_socket() {
     use crate::plugins::publication::global_publisher;
     use crate::plugins::stream::connection_filter_bridge::resolve_route_owner_scope;
-    use edgion_resources::TCPRoute;
     use serde_json::json;
 
     crate::test_subprocess::assert_in_subprocess_async(
@@ -188,17 +296,6 @@ async fn tcp_owner_changes_refresh_selection_on_the_same_socket() {
                 }
                 (gw.key_name(), Arc::new(gw))
             };
-            let route = |name: &str, gateway: &str| {
-                let route: TCPRoute = crate::test_current_status::from_value(json!({
-                    "kind":"TCPRoute", "metadata":{"namespace":"default","name":name},
-                    "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
-                        "parentRefs":[{"name":gateway,"sectionName":"tcp","port":9140}],
-                        "resolvedListenerAttachments":[{"gatewayNamespace":"default","gatewayName":gateway,"listenerName":"tcp","listenerKey":key}],
-                        "resolvedListeners":[key], "rules":[{"backendRefs":[{"name":gateway,"port":80}]}]}
-                }))
-                .unwrap();
-                (route.key_name(), Arc::new(route))
-            };
             let publisher = global_publisher();
             let ready = Arc::new(
                 serde_json::from_value(json!({
@@ -210,7 +307,10 @@ async fn tcp_owner_changes_refresh_selection_on_the_same_socket() {
 
             for reverse in [false, true] {
                 let mut gateways = [gateway("a", false), gateway("b", true)];
-                let mut routes = [route("z-route", "a"), route("a-route", "b")];
+                let mut routes = [
+                    tcp_owner_route("z-route", "a", &key),
+                    tcp_owner_route("a-route", "b", &key),
+                ];
                 if reverse {
                     gateways.reverse();
                     routes.reverse();
@@ -257,7 +357,14 @@ async fn tcp_owner_changes_refresh_selection_on_the_same_socket() {
                 handler.partial_update(HashMap::new(), HashMap::from([(name, unavailable)]), HashSet::new());
                 let view = publisher.snapshot();
                 let scope = |unit: &crate::routes::tcp::TcpRouteUnit| {
-                    resolve_route_owner_scope(&view, &key, std::slice::from_ref(&unit.accepted_attachments()[0].parent), "", "default", "TCPRoute")
+                    resolve_route_owner_scope(
+                        &view,
+                        &key,
+                        std::slice::from_ref(&unit.accepted_attachments()[0].parent),
+                        "",
+                        "default",
+                        "TCPRoute",
+                    )
                 };
                 assert!(scope(&z).is_some());
                 assert_eq!(selected().key_name(), "default/a-route");

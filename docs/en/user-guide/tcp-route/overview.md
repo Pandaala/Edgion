@@ -53,6 +53,12 @@ that a serving listener currently allows, Edgion selects the lexicographically
 smallest `namespace/name`. New connections use the updated selection when
 listener ownership changes.
 
+If a GatewayClass references a missing EdgionGatewayConfig, its TCP
+listeners wait for shared admission and cannot displace an admitted listener.
+On an already bound port, you can correct an invalid `allowedRoutes.kinds`
+in place and add a TCPRoute without restarting the Gateway. Keep the Gateway
+and the listener declaration in place during the repair.
+
 Each listener evaluates the route separately. For example, if Gateway A allows
 your namespace on port 9001 only, attaching the same route to Gateway B on
 port 9000 does not let it receive traffic from A on port 9000. This also

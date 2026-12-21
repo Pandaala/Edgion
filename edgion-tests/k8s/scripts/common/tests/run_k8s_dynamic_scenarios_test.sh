@@ -34,7 +34,8 @@ suites = json.loads((root / "integration/conf/ports.json").read_text())["suites"
 service = yaml.safe_load((root / "k8s/kubernetes/gateway/service.yaml").read_text())
 ports = [(entry["port"], entry.get("targetPort", entry["port"])) for entry in service["spec"]["ports"]
          if entry.get("protocol", "TCP") == "TCP"]
-for suffix, protocol in [("", "http"), ("", "tcp"), ("/Healthy", "http"), ("/SecretRecovery", "https")]:
+for suffix, protocol in [("", "http"), ("", "tcp"), ("/Healthy", "http"), ("/Healthy", "tcp"),
+                         ("/SecretRecovery", "https"), ("/TcpRecovery", "tcp")]:
     name = "Gateway/SharedHttpPolicyAdmission" + suffix
     port = suites[name][protocol]
     if ports.count((port, port)) != 1:

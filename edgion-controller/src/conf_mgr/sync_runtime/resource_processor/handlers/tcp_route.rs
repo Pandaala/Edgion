@@ -4,6 +4,7 @@
 
 use super::super::ref_grant::validate_tcp_route_if_enabled;
 use super::route_backend_refs;
+use super::route_utils::{RouteGateway, RouteNamespace};
 use super::RouteAttachment;
 use crate::conf_mgr::sync_runtime::resource_processor::{
     set_parent_conditions_full, AcceptedError, HandlerContext, ProcessResult, ProcessorHandler, ResourceRef,
@@ -14,6 +15,7 @@ use edgion_resources::resources::refs::plugin_attachment_fields::StreamPluginAtt
 use edgion_resources::resources::refs::route_fields::TcpRouteBackendRefs;
 use edgion_resources::resources::tcp_route::TCPRouteStatus;
 use edgion_resources::ResourceKind;
+use std::collections::{HashMap, HashSet};
 
 /// TCPRoute handler
 pub struct TcpRouteHandler {
@@ -92,7 +94,6 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
         Self::register_service_refs(&route, _ctx);
 
         // Mark denied cross-namespace references
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
         let decisions = TcpRouteBackendRefs::from_route(&route)
             .map(|references| {
                 route_backend_refs::resolve_denials(
@@ -125,33 +126,10 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
         route.spec.resolved_listeners = None;
         route.spec.resolved_listener_attachments = None;
 
-        // Resolve listener keys from parentRefs for per-listener route isolation
-        if let Some(parent_refs) = route.spec.parent_refs.as_ref().filter(|_| source_valid) {
+        // Subscribe before update_status reads any Gateway. Keep the old
+        // dependency edges until the new attachment counts are published.
+        if let Some(parent_refs) = route.spec.parent_refs.as_deref().filter(|_| source_valid) {
             RouteAttachment::of(&route).subscribe(parent_refs, _ctx);
-            let attachments = super::route_utils::resolve_route_listener_attachments(
-                parent_refs,
-                route_ns,
-                ResourceKind::TCPRoute,
-                _ctx.runtime(),
-            );
-            if !attachments.is_empty() {
-                let mut keys: Vec<_> = attachments
-                    .iter()
-                    .map(|attachment| attachment.listener_key.clone())
-                    .collect();
-                keys.sort();
-                keys.dedup();
-                route.spec.resolved_listeners = Some(keys);
-                route.spec.resolved_listener_attachments = Some(attachments);
-            }
-        }
-
-        if route.spec.resolved_listeners.is_none() {
-            tracing::debug!(
-                route = %route.metadata.name.as_deref().unwrap_or(""),
-                ns = route_ns,
-                "TCPRoute has no resolved_listeners: Gateway not yet available or no matching listeners"
-            );
         }
 
         ProcessResult::Continue(route)
@@ -174,10 +152,6 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
 
     fn update_status(&self, route: &mut TCPRoute, _ctx: &HandlerContext, validation_errors: &[String]) {
         let source_error = TcpRouteBackendRefs::from_route(route).err();
-        if source_error.is_some() {
-            route.spec.resolved_listeners = None;
-            route.spec.resolved_listener_attachments = None;
-        }
         let generation = route.metadata.generation;
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
 
@@ -204,17 +178,29 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
         ));
 
         let status = route.status.get_or_insert_with(|| TCPRouteStatus { parents: vec![] });
-
+        let namespace = RouteNamespace::new(route_ns);
+        let mut gateways = HashMap::new();
+        let mut counts = HashSet::new();
+        let mut attachments = Vec::new();
         if let Some(parent_refs) = &route.spec.parent_refs {
             for parent_ref in parent_refs {
-                let mut accepted_errors = super::route_utils::gateway_parent_status_errors(
-                    source_error.is_none().then_some(route_ns),
-                    parent_ref,
-                    None,
-                    "TCPRoute",
-                    _ctx.runtime(),
-                );
-                accepted_errors.extend(validation_accepted_errors.clone());
+                let parent = parent_ref.canonical_identity(Some(route_ns));
+                let accepted_errors = if validation_accepted_errors.is_empty() && parent.is_gateway() {
+                    // Different sections of the same Gateway must see one publication.
+                    let gateway = gateways
+                        .entry((parent.namespace, parent.name))
+                        .or_insert_with(|| RouteGateway::resolve(_ctx.runtime(), parent.namespace, parent.name));
+                    gateway.evaluate(
+                        &namespace,
+                        parent_ref,
+                        None,
+                        ResourceKind::TCPRoute,
+                        Some(&mut counts),
+                        |_, attachment| attachments.push(attachment),
+                    )
+                } else {
+                    validation_accepted_errors.clone()
+                };
 
                 let ps = super::route_utils::parent_status_for_update(
                     &mut status.parents,
@@ -246,14 +232,19 @@ impl ProcessorHandler<TCPRoute> for TcpRouteHandler {
             &self.controller_name,
         );
 
+        attachments.sort_unstable();
+        attachments.dedup();
+        let mut keys: Vec<_> = attachments.iter().map(|a| a.listener_key.clone()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        route.spec.resolved_listeners = (!keys.is_empty()).then_some(keys);
+        route.spec.resolved_listener_attachments = (!attachments.is_empty()).then_some(attachments);
+
         if validation_errors.is_empty() || source_error.is_some() {
-            let changed = super::route_utils::update_tracker_accepted_only(
+            let changed = _ctx.runtime().attached_route_tracker.update_route(
                 ResourceKind::TCPRoute,
-                route_ns,
-                route.metadata.name.as_deref().unwrap_or(""),
-                route.spec.parent_refs.as_ref().filter(|_| source_error.is_none()),
-                None,
-                _ctx.runtime(),
+                &RouteAttachment::of(route).key,
+                counts,
             );
             _ctx.record_attachment_changes(changed);
         }

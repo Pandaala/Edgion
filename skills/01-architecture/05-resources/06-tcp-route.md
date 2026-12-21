@@ -20,20 +20,19 @@ TCPRoute defines L4 TCP-layer routing rules, forwarding TCP connections to backe
 
 ### validate
 
-1. Calls `validate_tcp_route_if_enabled()` (currently a no-op; cross-namespace validation is handled via `ref_denied` in the parse stage)
-2. Calls `validate_backend_refs()` to validate all backendRefs
+1. `validate_tcp_route_if_enabled()` checks the single-rule limit.
+2. `TcpRouteBackendRefs::from_route` validates the source identity.
 
 ### parse
 
 1. Record cross-namespace references in CrossNsRefManager
 2. Register Service references in ServiceRefManager
 3. Mark rejected cross-namespace backendRefs (set `ref_denied`)
-4. Clear and recompute `resolved_listeners`: derive physical keys from `resolve_route_listener_attachments()` for the authored parents (always look up the Gateway to obtain address and protocol; when sectionName+port are both present, validate consistency), subject to the allowedRoutes namespace policy
-5. If resolved_listeners is None, log a debug message (the Gateway may not have arrived yet)
+4. Clear both derived listener fields and subscribe to parent changes before reading any Gateway.
 
 ### on_change
 
-Register into GatewayRouteIndex (Gateway changes trigger requeue), update AttachedRouteTracker, and requeue the parent Gateway when needed.
+Replace dependency edges after the attachment counts have been calculated and requeue affected Gateways.
 
 ### on_delete
 
@@ -41,7 +40,14 @@ Clear registrations in CrossNsRefManager, ServiceRefManager, GatewayRouteIndex, 
 
 ### update_status
 
-Produce a RouteParentStatus for each parentRef and set the Accepted and ResolvedRefs Conditions. TCPRoute does not pass route_hostnames (TCP has no domain concept).
+Invalid sources and multi-rule routes receive `Invalid` without parent
+lookup or derived attachments. Otherwise evaluate each parent against a single Gateway observation per namespace/name
+and one Route Namespace label snapshot. Use the same matching listeners for
+`Accepted`, `attachedRoutes` and `resolved_listener_attachments`. Derive
+`resolved_listeners` from the sorted, deduplicated exact attachments.
+Kubernetes requires a published, owned Gateway for serving attachments.
+Raw parents can supply diagnostics and owned counts while awaiting publication.
+TCP has no hostname match. Backend and plugin errors contribute to `ResolvedRefs`.
 
 ## Gateway-side processing
 

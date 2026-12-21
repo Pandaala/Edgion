@@ -28,7 +28,8 @@ even if the physical key survives.
 
 An unqualified parent A can be accepted through A/Q while B/P puts the
 same route into P's table. That combination cannot authorize A/P. The
-Controller checks Namespace labels in `resolve_parent_listeners` and publishes
+Controller checks Namespace labels through `RouteGateway::evaluate` and
+`validate_on_gateway` during `TcpRouteHandler::update_status` and publishes
 `TCPRouteSpec.resolved_listener_attachments` alongside the physical key union.
 `TcpRouteUnit::from_route` intersects that projection with the current
 Controller's accepted Gateway references, preserving their order and checking
@@ -37,6 +38,15 @@ nothing. The live check receives only the selected attachment's narrowed
 parent, even if another parent would pass on a newer policy snapshot.
 See [declared parent ports](runtime-parent-port-eligibility.md) and
 [Namespace updates](route-listener-protocol-acceptance-parity.md).
+
+TCP review A1 found that a GatewayClass with missing configuration could
+leave native listener conditions positive while the Controller excluded
+that Gateway from shared admission. Its earlier-sorting route displaced
+the admitted owner and then failed policy lookup. The common
+`gateway_listener_entries` projection now withholds pending raw TCP
+listeners from both the routing and plugin indexes. The class or EGC
+arriving alone cannot admit the listener. Wait for the Controller's Gateway
+publication clearing `sharedListenerAdmissionPending` and check its conditions.
 
 Policy availability and plugin decisions never affect ranking. The connection
 still rechecks the selected owner and policy against its live publication.
@@ -106,6 +116,12 @@ Historical verification filters for retention: `routes::tcp` (22 passed), `route
 and `observe::logs::tcp_log` (4 passed), using
 `cargo test --locked -q -p edgion-gateway --lib`. Targeted rustfmt check,
 `git diff --check`, and agent-doc validation also passed.
+
+`tcp_pending_owner_waits_for_gateway_admission_after_config_arrives` selected
+`a-route` instead of `z-route` before the A1 correction. It passed with both
+arrival orders, an EGC-only refresh and a new Gateway decision. The
+nonpending missing-policy case still denies without fallback. Recheck both
+indexes when changing listener projection or independent class refresh.
 
 `tcp_multi_parent_selection_requires_the_exact_attachment` reproduced
 `m/multi` displacing `z/good` on P before the correction. With the correction

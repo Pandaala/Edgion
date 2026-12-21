@@ -44,7 +44,7 @@ struct Inner {
     forward: HashMap<String, HashSet<RouteEntry>>,
     reverse: HashMap<RouteEntry, HashSet<String>>,
     /// Routing inputs, preserving each logical listener's field associations.
-    gateway_listeners: HashMap<String, Vec<ListenerRouteConfig>>,
+    gateway_listeners: HashMap<String, GatewayRouteConfig>,
 }
 
 impl Inner {
@@ -130,6 +130,16 @@ impl Inner {
     }
 }
 
+/// A Route can observe a new raw identity before publication. Wake it again
+/// when serving_gateway can match that identity, even for identical listeners.
+#[derive(Debug, PartialEq)]
+struct GatewayRouteConfig {
+    uid: Option<String>,
+    gateway_class_name: String,
+    gateway_class_uid: Option<String>,
+    listeners: Vec<ListenerRouteConfig>,
+}
+
 /// Inputs consumed by Route, EdgionTls, and HTTP-01 attachment resolution.
 #[derive(Debug, PartialEq)]
 struct ListenerRouteConfig {
@@ -198,13 +208,19 @@ impl GatewayRouteIndex {
         &self,
         gateway_key: &str,
         gateway: &Gateway,
+        gateway_class_uid: Option<&str>,
     ) -> Option<Vec<(ResourceKind, String)>> {
-        let listeners = ListenerRouteConfig::for_gateway(gateway);
+        let config = GatewayRouteConfig {
+            uid: gateway.metadata.uid.clone(),
+            gateway_class_name: gateway.spec.gateway_class_name.clone(),
+            gateway_class_uid: gateway_class_uid.map(str::to_owned),
+            listeners: ListenerRouteConfig::for_gateway(gateway),
+        };
         let mut inner = self.inner.write();
-        if inner.gateway_listeners.get(gateway_key) == Some(&listeners) {
+        if inner.gateway_listeners.get(gateway_key) == Some(&config) {
             return None;
         }
-        inner.gateway_listeners.insert(gateway_key.to_string(), listeners);
+        inner.gateway_listeners.insert(gateway_key.to_string(), config);
         Some(inner.collect_routes_for_gateway(gateway_key))
     }
 

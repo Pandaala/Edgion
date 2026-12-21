@@ -86,6 +86,43 @@ routes referencing published Gateways with selectors, including denied routes.
 This gives each Route publication consistent labels while updates propagate.
 Gateway snapshots for distinct parents can still differ.
 
+### TCPRoute parent publication and coalesced edits
+
+TCP review B2 exposed the same raw-versus-published race in TCPRoute.
+The handler resolved attachments from the published Gateway but read the raw
+object again for parent acceptance and counts. A temporary `All` to `Same`
+edit restored before Gateway dequeue could leave one all-serve replica
+rejecting a parent indefinitely. The final listener inputs did not change,
+so the Gateway index had no reason to wake the Route.
+
+`TcpRouteHandler::parse` subscribes before any parent read. During
+`update_status`, `RouteGateway` pins the parent observation by namespace
+and name across sections. The shared evaluator emits counts and serving
+attachments from the same matches that establish acceptance. A raw-only
+Kubernetes parent can supply diagnostics and owned counts, never a serving
+attachment. TCP keeps its existing Namespace absence behavior. Logical
+attachment remains independent of shared listener admission.
+Invalid sources and multi-rule TCPRoutes skip parent evaluation so an
+unsubscribed, rejected route cannot retain a parent-dependent diagnosis.
+
+During a coalesced Gateway replacement, a Route may observe the new raw
+UID while only the old Gateway is published. It must withdraw that parent's
+serving attachments until the matching publication. `GatewayRouteIndex`
+compares Gateway UID, class name and published Kubernetes GatewayClass UID
+alongside listener inputs to wake the Route after publication. A replacement
+class can temporarily invalidate ownership of several unchanged Gateways.
+The Gateway replacement test timed out waiting for that wakeup
+when only listener fields were compared. This covers Controller attachment
+refresh and leaves the [proxy restart boundary](../../listeners/intentional-design/gateway-recreation-requires-restart.md)
+unchanged.
+
+`tcp_status_counts_and_attachments_follow_the_same_gateway_publication`
+failed before the fix with `Accepted=False` on A. It passed after the fix
+with both worker schedules, two parents, a second route on A, coalesced
+edits and a published restriction followed by recovery. These are in-process
+queue tests, without Kubernetes status writes or a live multi-replica cluster.
+Recheck when changing parent lookup, the Gateway index or status projection.
+
 ### Namespace label changes without listener edits
 
 For ARCH-002 (ctrl-proc-05), Kubernetes `requeue_selector_gateways` must wake

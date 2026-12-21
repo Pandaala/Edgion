@@ -1,4 +1,5 @@
 //! Protocol, TCP ownership and shared HTTP policy conflicts preserve healthy listeners and recover.
+use super::ai_backend_cleanup::{cleanup_resources, combine_outcomes, run_with_cleanup};
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::status::attachment_conditions;
 use crate::dynamic::ScenarioCtx;
@@ -11,6 +12,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const NAMESPACE: &str = "edgion-test";
+const TCP_RECOVERY: &str = "shared-policy-tcp-recovery";
+const TCP_GATEWAY: &str = "bootstrap/tcp-recovery.yaml";
 const CONVERGENCE: Duration = Duration::from_secs(20);
 #[derive(Clone, Copy)]
 enum TcpBackend {
@@ -24,6 +27,13 @@ enum Phase {
     ProtocolConflict,
     Rejected,
     Released,
+}
+
+#[derive(Clone, Copy)]
+enum TcpRecovery {
+    Empty,
+    Invalid,
+    Forwarding,
 }
 
 async fn probe(ctx: &TestContext, host: &str, port: u16, expected: u16) -> Result<()> {
@@ -142,6 +152,70 @@ fn listener_condition<'a>(gateway: &'a Value, name: &str, kind: &str) -> Result<
     Ok(condition)
 }
 
+async fn assert_tcp_recovery(ctx: &TestContext, phase: TcpRecovery) -> Result<()> {
+    let port = PortConfig::load()
+        .map_err(anyhow::Error::msg)?
+        .require_port("Gateway/SharedHttpPolicyAdmission/TcpRecovery", PortKind::Tcp)
+        .map_err(anyhow::Error::msg)?;
+    let gateways = published(ctx, "Gateway").await?;
+    let gateway = resource(&gateways, NAMESPACE, TCP_RECOVERY)?;
+    let invalid = matches!(phase, TcpRecovery::Invalid);
+    let declarations = gateways["data"]
+        .as_array()
+        .context("missing Gateway list")?
+        .iter()
+        .filter_map(|item| item["spec"]["listeners"].as_array())
+        .flatten()
+        .filter(|listener| listener["port"] == port && listener["protocol"] == "TCP")
+        .count();
+    let listener = &gateway["spec"]["listeners"][0];
+    ensure!(
+        declarations == 1
+            && listener["port"] == port
+            && listener["protocol"] == "TCP"
+            && listener["allowedRoutes"]["kinds"][0]["kind"] == if invalid { "TLSRoute" } else { "TCPRoute" }
+            && gateway["spec"]["resolvedInboundProxyProtocol"]["state"] == "disabled",
+        "expected an isolated TCP recovery socket with inbound PROXY disabled"
+    );
+    ensure!(
+        listener_condition(gateway, "stream", "Conflicted")?["status"] == "False"
+            && listener_condition(gateway, "stream", "Programmed")?["status"] == if invalid { "False" } else { "True" },
+        "unexpected TCP recovery listener admission"
+    );
+    if invalid {
+        let refs = listener_condition(gateway, "stream", "ResolvedRefs")?;
+        ensure!(
+            refs["status"] == "False" && refs["reason"] == "InvalidRouteKinds",
+            "expected invalid route kinds on the retained TCP listener"
+        );
+    }
+
+    let routes = published(ctx, "TCPRoute").await?;
+    let key = format!("0.0.0.0:{port}/TCP");
+    if matches!(phase, TcpRecovery::Forwarding) {
+        let route = resource(&routes, NAMESPACE, TCP_RECOVERY)?;
+        assert_accepted(route, json!({"name": TCP_RECOVERY, "sectionName": "stream"}))?;
+        ensure!(
+            route["spec"]["resolvedListeners"] == json!([key]),
+            "wrong recovery socket"
+        );
+        probe_tcp(ctx, port, TcpBackend::Echo).await
+    } else {
+        // A cached route could keep the manager alive even if the sole declaration were lost.
+        let routes = routes["data"].as_array().context("missing TCPRoute list")?;
+        for route in routes {
+            ensure!(
+                !((route["metadata"]["namespace"] == NAMESPACE && route["metadata"]["name"] == TCP_RECOVERY)
+                    || route["spec"]["resolvedListeners"]
+                        .as_array()
+                        .is_some_and(|keys| keys.iter().any(|entry| entry == &key))),
+                "unexpected TCPRoute on the empty recovery socket"
+            );
+        }
+        probe_tcp(ctx, port, TcpBackend::Closed).await
+    }
+}
+
 async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     let ports = PortConfig::load().map_err(anyhow::Error::msg)?;
     let shared = ports
@@ -166,6 +240,13 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     };
     probe_tcp(ctx, tcp, backend).await?;
     let gateways = published(ctx, "Gateway").await?;
+    let pending = resource(&gateways, NAMESPACE, "shared-policy-unusable")?;
+    ensure!(
+        pending["spec"]["sharedListenerAdmissionPending"] == true
+            && listener_condition(pending, "stream", "Programmed")?["status"] == "True"
+            && listener_condition(pending, "stream", "Conflicted")?["status"] == "False",
+        "expected a natively valid TCP listener awaiting shared admission"
+    );
     if !matches!(phase, Phase::Released) {
         let a = resource(&gateways, NAMESPACE, "shared-policy-a")?;
         let conflict = listener_condition(a, "stream", "Conflicted")?;
@@ -246,6 +327,10 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     );
     assert_accepted(route, json!({"name": "shared-policy-b"}))?;
     let routes = published(ctx, "TCPRoute").await?;
+    let attachment = |gateway: &str, listener: &str, port: u16| {
+        json!({"gatewayNamespace": NAMESPACE, "gatewayName": gateway,
+            "listenerName": listener, "listenerKey": format!("0.0.0.0:{port}/TCP")})
+    };
     if let Phase::Compatible(backend) = phase {
         let other = ports
             .require_port("Gateway/SharedHttpPolicyAdmission/Healthy", PortKind::Tcp)
@@ -257,10 +342,6 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
             json!({"namespace": NAMESPACE, "name": "shared-policy-b", "sectionName": "stream"}),
         )?;
         // Only B contributes the shared port until A explicitly admits this namespace.
-        let attachment = |gateway: &str, listener: &str, port: u16| {
-            json!({"gatewayNamespace": NAMESPACE, "gatewayName": gateway,
-                "listenerName": listener, "listenerKey": format!("0.0.0.0:{port}/TCP")})
-        };
         let mut expected = vec![attachment("shared-policy-a", "other", other)];
         if matches!(backend, TcpBackend::Http) {
             expected.push(attachment("shared-policy-a", "stream", tcp));
@@ -273,7 +354,11 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
         );
         probe_tcp(ctx, other, TcpBackend::Http).await?;
     }
-    for (name, parent) in [("a-shared-tcp", "shared-policy-b"), ("z-shared-tcp", "shared-policy-a")] {
+    for (name, parent) in [
+        ("a-pending-tcp", "shared-policy-unusable"),
+        ("a-shared-tcp", "shared-policy-b"),
+        ("z-shared-tcp", "shared-policy-a"),
+    ] {
         if parent == "shared-policy-a" {
             match phase {
                 Phase::Released => continue,
@@ -287,26 +372,35 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
         let route = resource(&routes, NAMESPACE, name)?;
         assert_accepted(route, json!({"name": parent, "sectionName": "stream"}))?;
         ensure!(
-            route["spec"]["resolvedListeners"] == json!([format!("0.0.0.0:{tcp}/TCP")]),
+            route["spec"]["resolvedListeners"] == json!([format!("0.0.0.0:{tcp}/TCP")])
+                && route["spec"]["resolvedListenerAttachments"] == json!([attachment(parent, "stream", tcp)]),
             "missing ordinary TCP attachment for {name}"
         );
     }
     Ok(())
 }
-struct AdmissionSuite(Phase);
+#[derive(Clone, Copy)]
+enum AdmissionSuite {
+    Shared(Phase),
+    Recovery(TcpRecovery),
+}
 impl TestSuite for AdmissionSuite {
     fn name(&self) -> &str {
         "SharedHttpPolicyAdmissionPhase"
     }
     fn test_cases(&self) -> Vec<TestCase> {
-        let phase = self.0;
+        let suite = *self;
         vec![TestCase::new(
             "shared_http_admission",
             "Conflicts withdraw only affected listeners and dependency requeue recovers them",
             move |ctx| {
                 Box::pin(async move {
                     let start = Instant::now();
-                    match assert_phase(&ctx, phase).await {
+                    let result = match suite {
+                        AdmissionSuite::Shared(phase) => assert_phase(&ctx, phase).await,
+                        AdmissionSuite::Recovery(phase) => assert_tcp_recovery(&ctx, phase).await,
+                    };
+                    match result {
                         Ok(()) => TestResult::passed(start.elapsed()),
                         Err(error) => TestResult::failed(start.elapsed(), format!("{error:#}")),
                     }
@@ -317,30 +411,42 @@ impl TestSuite for AdmissionSuite {
     }
 }
 fn compatible() -> Box<dyn TestSuite> {
-    Box::new(AdmissionSuite(Phase::Compatible(TcpBackend::Echo)))
+    Box::new(AdmissionSuite::Shared(Phase::Compatible(TcpBackend::Echo)))
 }
 fn rejected() -> Box<dyn TestSuite> {
-    Box::new(AdmissionSuite(Phase::Rejected))
+    Box::new(AdmissionSuite::Shared(Phase::Rejected))
 }
 fn released() -> Box<dyn TestSuite> {
-    Box::new(AdmissionSuite(Phase::Released))
+    Box::new(AdmissionSuite::Shared(Phase::Released))
 }
 static PHASES: &[PhaseSuite] = &[
+    PhaseSuite {
+        name: "tcp_empty",
+        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Empty)),
+    },
+    PhaseSuite {
+        name: "tcp_invalid",
+        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Invalid)),
+    },
+    PhaseSuite {
+        name: "tcp_recovered",
+        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Forwarding)),
+    },
     PhaseSuite {
         name: "compatible",
         factory: compatible,
     },
     PhaseSuite {
         name: "tcp_unmatched",
-        factory: || Box::new(AdmissionSuite(Phase::Compatible(TcpBackend::Closed))),
+        factory: || Box::new(AdmissionSuite::Shared(Phase::Compatible(TcpBackend::Closed))),
     },
     PhaseSuite {
         name: "tcp_granted",
-        factory: || Box::new(AdmissionSuite(Phase::Compatible(TcpBackend::Http))),
+        factory: || Box::new(AdmissionSuite::Shared(Phase::Compatible(TcpBackend::Http))),
     },
     PhaseSuite {
         name: "protocol_conflict",
-        factory: || Box::new(AdmissionSuite(Phase::ProtocolConflict)),
+        factory: || Box::new(AdmissionSuite::Shared(Phase::ProtocolConflict)),
     },
     PhaseSuite {
         name: "rejected",
@@ -363,6 +469,33 @@ async fn restore(ctx: &ScenarioCtx) -> Result<()> {
     route?;
     ctx.wait_phase(SCENARIO, "compatible", CONVERGENCE).await
 }
+async fn reset_tcp_recovery(ctx: &ScenarioCtx) -> Result<()> {
+    combine_outcomes([
+        ("restore TCP listener", ctx.apply_dir(TCP_GATEWAY).await),
+        (
+            "remove temporary route",
+            cleanup_resources(ctx, &[("TCPRoute", NAMESPACE, TCP_RECOVERY)]).await,
+        ),
+    ])?;
+    ctx.wait_phase(SCENARIO, "tcp_empty", CONVERGENCE).await
+}
+
+async fn recover_tcp_listener(ctx: &ScenarioCtx) -> Result<()> {
+    run_with_cleanup(
+        reset_tcp_recovery(ctx),
+        async {
+            ctx.apply_dir("updates/tcp-recovery/invalid.yaml").await?;
+            ctx.wait_phase(SCENARIO, "tcp_invalid", CONVERGENCE).await?;
+            ctx.apply_dir(TCP_GATEWAY).await?;
+            ctx.wait_phase(SCENARIO, "tcp_empty", CONVERGENCE).await?;
+            ctx.apply_dir("updates/tcp-recovery/route.yaml").await?;
+            ctx.wait_phase(SCENARIO, "tcp_recovered", CONVERGENCE).await
+        },
+        |_| reset_tcp_recovery(ctx),
+    )
+    .await
+}
+
 async fn recover_initially_missing_certificate(ctx: &ScenarioCtx) -> Result<()> {
     const CERT: &str = "shared-policy-recovery-cert";
     const HOST: &str = "gateway-tls.test.com";
@@ -420,18 +553,6 @@ async fn recover_initially_missing_certificate(ctx: &ScenarioCtx) -> Result<()> 
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let local_process = if std::env::var("EDGION_TEST_K8S_MODE").as_deref() == Ok("true") {
-        ensure!(
-            std::env::var("EDGION_TEST_GATEWAY_RESTART_GUARD").as_deref() == Ok("true"),
-            "Kubernetes certificate recovery requires the runner Gateway restart guard"
-        );
-        None
-    } else {
-        let work_dir = std::env::var("EDGION_WORK_DIR").context("missing integration work directory")?;
-        let pid_path = std::path::Path::new(&work_dir).join("pids/gateway.pid");
-        let pid_before = tokio::fs::read_to_string(&pid_path).await?;
-        Some((pid_path, pid_before))
-    };
     let recovery = async {
         // Generate an owned certificate in either topology; never read redacted
         // Admin output or depend on a host-local generated fixture.
@@ -465,12 +586,6 @@ async fn recover_initially_missing_certificate(ctx: &ScenarioCtx) -> Result<()> 
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        if let Some((pid_path, pid_before)) = &local_process {
-            ensure!(
-                tokio::fs::read_to_string(pid_path).await? == *pid_before,
-                "certificate recovery restarted the Gateway"
-            );
-        }
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -484,7 +599,26 @@ async fn recover_initially_missing_certificate(ctx: &ScenarioCtx) -> Result<()> 
 fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
     Box::pin(async move {
         let result = async {
+            let local_process = if std::env::var("EDGION_TEST_K8S_MODE").as_deref() == Ok("true") {
+                ensure!(
+                    std::env::var("EDGION_TEST_GATEWAY_RESTART_GUARD").as_deref() == Ok("true"),
+                    "Kubernetes recovery requires the runner Gateway restart guard"
+                );
+                None
+            } else {
+                let work_dir = std::env::var("EDGION_WORK_DIR").context("missing integration work directory")?;
+                let pid_path = std::path::Path::new(&work_dir).join("pids/gateway.pid");
+                let pid_before = tokio::fs::read_to_string(&pid_path).await?;
+                Some((pid_path, pid_before))
+            };
             recover_initially_missing_certificate(&ctx).await?;
+            recover_tcp_listener(&ctx).await?;
+            if let Some((pid_path, pid_before)) = local_process {
+                ensure!(
+                    tokio::fs::read_to_string(pid_path).await? == pid_before,
+                    "listener recovery restarted the Gateway"
+                );
+            }
             restore(&ctx).await?;
             let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
             ensure!(

@@ -153,6 +153,230 @@ fn listener(name: &str, hostname: Option<&str>, port: i32) -> serde_json::Value 
 }
 
 #[tokio::test]
+async fn tcp_status_counts_and_attachments_follow_the_same_gateway_publication() {
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::{
+        GatewayClassHandler, GatewayClassOwnership, TcpRouteHandler,
+    };
+    use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::KubernetesStatusIdentity;
+    use crate::conf_mgr::sync_runtime::resource_processor::RawStore;
+    use edgion_resources::{GatewayClass, TCPRoute};
+    use serde_json::json;
+
+    for route_first in [true, false] {
+        let runtime = Arc::new(ControllerRuntime::default());
+        let controller = "edgion.io/gateway-controller";
+        runtime.set_status_identity(KubernetesStatusIdentity {
+            controller_name: controller.into(),
+        });
+        let owner = || GatewayClassOwnership::new(controller.into());
+        let classes = Arc::new(ResourceProcessor::new(
+            "GatewayClass",
+            16,
+            Arc::new(GatewayClassHandler::new(owner())),
+            runtime.clone(),
+        ));
+        let gateways = Arc::new(ResourceProcessor::new(
+            "Gateway",
+            16,
+            Arc::new(GatewayHandler::new(Some(owner()), None)),
+            runtime.clone(),
+        ));
+        let routes = Arc::new(ResourceProcessor::new(
+            "TCPRoute",
+            16,
+            Arc::new(TcpRouteHandler::default()),
+            runtime.clone(),
+        ));
+        let class_raw = Arc::new(LocalRawStore::new());
+        let raw = Arc::new(LocalRawStore::new());
+        let route_raw = Arc::new(LocalRawStore::new());
+        classes.set_raw_store(class_raw.clone());
+        gateways.set_raw_store(raw.clone());
+        routes.set_raw_store(route_raw.clone());
+        runtime.processor_registry.register(classes.clone());
+        runtime.processor_registry.register(gateways.clone());
+        runtime.processor_registry.register(routes.clone());
+        let class: GatewayClass = serde_json::from_value(json!({
+            "metadata":{"name":"test","uid":"class-uid"}, "spec":{"controllerName":controller}
+        }))
+        .unwrap();
+        class_raw.upsert("test".into(), Arc::new(class.clone()));
+        classes.on_init_apply(class, None).await;
+        let make_gateway = |name: &str, port: i32, from: &str| -> Gateway {
+            serde_json::from_value(json!({
+                "metadata":{"name":name, "namespace":"apps", "uid":name},
+                "spec":{"gatewayClassName":"test","listeners":[{"name":"tcp","protocol":"TCP","port":port,
+                    "allowedRoutes":{"namespaces":{"from":from}}}]}
+            }))
+            .unwrap()
+        };
+        for (name, port) in [("a", 8080), ("b", 8081)] {
+            let gateway = make_gateway(name, port, "All");
+            raw.upsert(format!("apps/{name}"), Arc::new(gateway.clone()));
+            gateways.on_init_apply(gateway, None).await;
+        }
+        for (ns, parents) in [("m", vec!["a", "b"]), ("z", vec!["a"])] {
+            let parents: Vec<_> = parents
+                .into_iter()
+                .map(|name| json!({"name":name,"namespace":"apps"}))
+                .collect();
+            let route: TCPRoute = serde_json::from_value(json!({
+                "metadata":{"name":"route","namespace":ns,"uid":ns},
+                "spec":{"parentRefs":parents,"rules":[{"backendRefs":[{"name":"backend","port":8080}]}]}
+            }))
+            .unwrap();
+            route_raw.upsert(format!("{ns}/route"), Arc::new(route.clone()));
+            routes.on_init_apply(route, None).await;
+        }
+        routes.on_init_done();
+        gateways.on_init_done();
+        let gq = gateways.workqueue();
+        let rq = routes.workqueue();
+        let process_route = async |item: WorkItem| {
+            let route = (*route_raw.get(&item.key).unwrap()).clone();
+            routes
+                .process_work_item(&item.key, Some(route), None, item.trigger_chain)
+                .await;
+            rq.done(&item.key);
+        };
+        let drain_gateways = async || {
+            let marker = "test/after-feedback";
+            assert!(
+                gq.enqueue_after(marker.into(), gq.config().default_requeue_delay * 2, Default::default())
+                    .await
+            );
+            loop {
+                let item = dequeue(&gq).await;
+                if item.key == marker {
+                    gq.done(marker);
+                    break;
+                }
+                let gateway = (*raw.get(&item.key).unwrap()).clone();
+                gateways
+                    .process_work_item(&item.key, Some(gateway), None, item.trigger_chain)
+                    .await;
+                gq.done(&item.key);
+            }
+        };
+        let edit = async |from: &str| {
+            raw.upsert("apps/a".into(), Arc::new(make_gateway("a", 8080, from)));
+            gateways.on_event_key("apps/a".into()).await;
+        };
+        let check = |allowed: bool| {
+            let spec = routes.get("m/route").unwrap().spec;
+            let parents = spec.current_status.unwrap().parents;
+            let attachments = spec.resolved_listener_attachments.unwrap();
+            let keys = spec.resolved_listeners.unwrap();
+            assert_eq!(parents.len(), 2);
+            for (name, port, accepted, count) in
+                [("a", 8080, allowed, if allowed { 2 } else { 0 }), ("b", 8081, true, 1)]
+            {
+                let key = format!("0.0.0.0:{port}/TCP");
+                let parent = parents.iter().find(|p| p.parent_ref.name == name).unwrap();
+                assert_eq!(
+                    parent.conditions.iter().find(|c| c.type_ == "Accepted").unwrap().status,
+                    if accepted { "True" } else { "False" },
+                    "parent {name}, route_first={route_first}"
+                );
+                assert_eq!(
+                    attachments
+                        .iter()
+                        .any(|a| a.gateway_name == name && a.listener_key.0 == key),
+                    accepted
+                );
+                assert_eq!(keys.iter().any(|k| k.0 == key), accepted);
+                let gateway = gateways.get(&format!("apps/{name}")).unwrap();
+                assert_eq!(
+                    gateway.spec.current_status.unwrap().listeners.unwrap()[0].attached_routes,
+                    count
+                );
+            }
+        };
+        drain_gateways().await;
+        check(true);
+        // A Route wakeup races with two raw edits coalesced into one Gateway dequeue.
+        edit("Same").await;
+        routes.on_event_key("m/route".into()).await;
+        if route_first {
+            process_route(dequeue(&rq).await).await;
+        }
+        edit("All").await;
+        drain_gateways().await;
+        if !route_first {
+            process_route(dequeue(&rq).await).await;
+            drain_gateways().await;
+        }
+        assert!(rq.is_empty() && gq.is_empty());
+        check(true);
+
+        // A restriction that actually publishes must withdraw both routes on A only.
+        for from in ["Same", "All"] {
+            edit(from).await;
+            drain_gateways().await;
+            for _ in 0..2 {
+                process_route(dequeue(&rq).await).await;
+            }
+            drain_gateways().await;
+            assert!(rq.is_empty() && gq.is_empty());
+            check(from == "All");
+        }
+
+        // A coalesced delete/create can replace the UID with identical listeners.
+        // Ownership notifications can wake the Route before Gateway publication.
+        let mut replacement = make_gateway("a", 8080, "All");
+        replacement.metadata.uid = Some("new-a".into());
+        raw.upsert("apps/a".into(), Arc::new(replacement));
+        routes.on_event_key("m/route".into()).await;
+        process_route(dequeue(&rq).await).await;
+        let attachments = routes
+            .get("m/route")
+            .unwrap()
+            .spec
+            .resolved_listener_attachments
+            .unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].gateway_name, "b");
+        gateways.on_event_key("apps/a".into()).await;
+        drain_gateways().await;
+        for _ in 0..2 {
+            process_route(dequeue(&rq).await).await;
+        }
+        drain_gateways().await;
+        assert!(rq.is_empty() && gq.is_empty());
+        check(true);
+
+        // Both parents depend on the same class. A class replacement can
+        // invalidate their ownership before either Gateway is processed.
+        classes.on_init_done();
+        let mut class = (*class_raw.get("test").unwrap()).clone();
+        class.metadata.uid = Some("new-class".into());
+        class_raw.upsert("test".into(), Arc::new(class.clone()));
+        routes.on_event_key("m/route".into()).await;
+        process_route(dequeue(&rq).await).await;
+        assert!(routes
+            .get("m/route")
+            .unwrap()
+            .spec
+            .resolved_listener_attachments
+            .is_none());
+        classes.on_event_key("test".into()).await;
+        let cq = classes.workqueue();
+        let item = dequeue(&cq).await;
+        classes
+            .process_work_item(&item.key, Some(class), None, item.trigger_chain)
+            .await;
+        cq.done(&item.key);
+        drain_gateways().await;
+        for _ in 0..2 {
+            process_route(dequeue(&rq).await).await;
+        }
+        drain_gateways().await;
+        assert!(rq.is_empty() && gq.is_empty());
+        check(true);
+    }
+}
+
+#[tokio::test]
 async fn http_attached_count_uses_evaluated_gateway() {
     use crate::conf_mgr::sync_runtime::resource_processor::handlers::HttpRouteHandler;
     check_attached_count(HttpRouteHandler::default(), |r: edgion_resources::HTTPRoute| {
@@ -917,9 +1141,11 @@ async fn check_gateway_publication<R>(
         read: AtomicBool::new(false),
     });
     gateways.set_raw_store(missing.clone());
-    let ProcessResult::Continue(second) = handler.parse(route("second"), &ctx).await else {
+    let ProcessResult::Continue(mut second) = handler.parse(route("second"), &ctx).await else {
         panic!("expected the second route to be publishable");
     };
+    // TCP derives the attachment alongside parent status, after subscribing in parse.
+    handler.update_status(&mut second, &ctx, &[]);
     assert!(missing.read.load(Ordering::Relaxed));
     assert!(fields(second.clone()).0.is_none());
     let gq = gateways.workqueue();

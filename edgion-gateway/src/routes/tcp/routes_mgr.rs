@@ -105,6 +105,13 @@ impl GlobalTcpRouteManagers {
     /// Called by `listener_builder` at startup. The returned `Arc` is stable;
     /// route updates only swap the inner `ArcSwap<TcpRouteTable>`.
     pub fn get_or_create_listener_manager(&self, key: &ListenerKey) -> Arc<TcpPortRouteManager> {
+        // Startup must not insert a manager between a rebuild's snapshot of
+        // existing isolated keys and its orphan sweep.
+        let _guard = self.lock_rebuild();
+        self.get_or_create_listener_manager_locked(key)
+    }
+
+    fn get_or_create_listener_manager_locked(&self, key: &ListenerKey) -> Arc<TcpPortRouteManager> {
         self.by_listener
             .entry(key.clone())
             .or_insert_with(|| Arc::new(TcpPortRouteManager::new(key.clone())))
@@ -156,7 +163,7 @@ impl GlobalTcpRouteManagers {
             &self.route_cache,
             active,
             |u| resolved_listeners_for_route(u.route()).to_vec(),
-            |k| self.get_or_create_listener_manager(k),
+            |k| self.get_or_create_listener_manager_locked(k),
             |m, units| m.rebuild(units),
         );
     }
@@ -174,7 +181,7 @@ impl GlobalTcpRouteManagers {
             affected_listeners,
             active,
             |u| resolved_listeners_for_route(u.route()).to_vec(),
-            |k| self.get_or_create_listener_manager(k),
+            |k| self.get_or_create_listener_manager_locked(k),
             |m, units| m.rebuild(units),
         );
     }

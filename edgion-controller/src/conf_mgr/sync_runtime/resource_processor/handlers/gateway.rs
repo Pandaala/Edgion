@@ -737,7 +737,12 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
         // Route resolvers prefer the published Gateway cache. Enqueue only
         // after publication, with a config gate to break Route/Gateway cycles.
         let route_index = &ctx.runtime().gateway_route_index;
-        if let Some(routes) = route_index.update_listener_config_and_collect_routes(&gateway_key, gateway) {
+        let class = ctx
+            .runtime()
+            .status_identity()
+            .and_then(|_| published_gateway_class(gateway, ctx.runtime()));
+        let class_uid = class.as_ref().and_then(|class| class.metadata.uid.as_deref());
+        if let Some(routes) = route_index.update_listener_config_and_collect_routes(&gateway_key, gateway, class_uid) {
             for (route_kind, route_key) in routes {
                 ctx.requeue(route_kind.as_str(), route_key).await;
             }
@@ -1540,14 +1545,20 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
     }
 }
 
-fn shared_gateway_is_constructible(gateway: &Gateway, runtime: &ControllerRuntime) -> bool {
-    use edgion_resources::resources::refs::gateway_class_fields::GatewayClassParametersRef;
-    let Some(class) = runtime
+fn published_gateway_class(
+    gateway: &Gateway,
+    runtime: &ControllerRuntime,
+) -> Option<Arc<edgion_resources::GatewayClass>> {
+    runtime
         .processor_registry
         .get("GatewayClass")
         .and_then(|processor| processor.get_cached_any(&gateway.spec.gateway_class_name))
         .and_then(|class| class.downcast::<edgion_resources::GatewayClass>().ok())
-    else {
+}
+
+fn shared_gateway_is_constructible(gateway: &Gateway, runtime: &ControllerRuntime) -> bool {
+    use edgion_resources::resources::refs::gateway_class_fields::GatewayClassParametersRef;
+    let Some(class) = published_gateway_class(gateway, runtime) else {
         return false;
     };
     match GatewayClassParametersRef::from_class(&class) {

@@ -356,3 +356,109 @@ fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
         assert!(bound.load_route_table().match_route().is_none());
     }
 }
+
+#[tokio::test]
+async fn bound_tcp_manager_survives_unprogrammed_and_pending_declarations() {
+    use edgion_common::conf_sync::traits::ConfHandler;
+    use edgion_resources::Gateway;
+    use serde_json::json;
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::tcp::routes_mgr::tests",
+        "bound_tcp_manager_survives_unprogrammed_and_pending_declarations",
+        "EDGION_TCP_UNPROGRAMMED_CHILD",
+        "tcp",
+        || async {
+            let handler = crate::runtime::create_gateway_handler();
+            let managers = get_global_tcp_route_managers();
+            let key = make_listener_key(9141, "TCP");
+            let gateway: Gateway = crate::test_current_status::from_value(json!({
+                "metadata":{"namespace":"default","name":"test-gateway"},
+                "spec":{"gatewayClassName":"shared","listeners":[{"name":"tcp","port":9141,"protocol":"TCP"}]}
+            }))
+            .unwrap();
+            let mut unprogrammed = gateway.clone();
+            unprogrammed.spec.listeners.as_mut().unwrap()[0].allowed_routes =
+                Some(serde_json::from_value(json!({"kinds":[{"kind":"TLSRoute"}]})).unwrap());
+            let conditions = &mut unprogrammed
+                .spec
+                .current_status
+                .as_mut()
+                .unwrap()
+                .listeners
+                .as_mut()
+                .unwrap()[0]
+                .conditions;
+            for (kind, reason) in [
+                ("Programmed", "Invalid"),
+                ("Conflicted", "NoConflicts"),
+                ("ResolvedRefs", "InvalidRouteKinds"),
+            ] {
+                let mut condition = conditions[0].clone();
+                condition.type_ = kind.into();
+                condition.status = "False".into();
+                condition.reason = reason.into();
+                conditions.push(condition);
+            }
+            let mut pending = gateway.clone();
+            pending.spec.shared_listener_admission_pending = true;
+            let snapshot = |gw: &Gateway| HashMap::from([("default/test-gateway".into(), Arc::new(gw.clone()))]);
+            let route = |name: &str| {
+                HashMap::from([(
+                    format!("default/{name}"),
+                    Arc::new(create_test_tcp_route("default", name, key.clone())),
+                )])
+            };
+            for unavailable in [&unprogrammed, &pending] {
+                for gateway_first in [true, false] {
+                    handler.full_set(&snapshot(unavailable));
+                    assert!(!managers.by_listener.contains_key(&key), "no manager before binding");
+                    // A recovery socket may bind before the first successful publication.
+                    let bound = managers.get_or_create_listener_manager(&key);
+                    managers.full_set(&HashMap::new());
+                    assert!(Arc::ptr_eq(&bound, &managers.get_or_create_listener_manager(&key)));
+                    handler.full_set(&snapshot(&gateway));
+                    managers.full_set(&route("old"));
+                    assert!(bound.load_route_table().match_route().is_some());
+
+                    if gateway_first {
+                        handler.partial_update(HashMap::new(), snapshot(unavailable), HashSet::new());
+                        assert!(bound.load_route_table().match_route().is_none());
+                        managers.partial_update(HashMap::new(), HashMap::new(), HashSet::from(["default/old".into()]));
+                    } else {
+                        managers.full_set(&HashMap::new());
+                        handler.full_set(&snapshot(unavailable));
+                    }
+                    assert!(get_listener_gateway_info_store().get(&key).is_empty());
+                    assert_eq!(bound.load_route_table().route_count(), 0);
+                    assert!(managers.by_listener.contains_key(&key));
+                    if gateway_first {
+                        handler.full_set(&snapshot(&gateway));
+                        managers.partial_update(route("replacement"), HashMap::new(), HashSet::new());
+                    } else {
+                        managers.full_set(&route("replacement"));
+                        assert!(bound.load_route_table().match_route().is_none());
+                        handler.partial_update(HashMap::new(), snapshot(&gateway), HashSet::new());
+                    }
+                    assert!(Arc::ptr_eq(&bound, &managers.get_or_create_listener_manager(&key)));
+                    assert_eq!(
+                        bound.load_route_table().match_route().unwrap().0.key_name(),
+                        "default/replacement"
+                    );
+
+                    handler.full_set(&snapshot(unavailable));
+                    managers.full_set(&HashMap::new());
+                    assert!(managers.by_listener.contains_key(&key));
+                    handler.partial_update(
+                        HashMap::new(),
+                        HashMap::new(),
+                        HashSet::from(["default/test-gateway".into()]),
+                    );
+                    assert!(!managers.by_listener.contains_key(&key));
+                    assert_eq!(bound.load_route_table().route_count(), 0);
+                }
+            }
+        },
+    )
+    .await;
+}

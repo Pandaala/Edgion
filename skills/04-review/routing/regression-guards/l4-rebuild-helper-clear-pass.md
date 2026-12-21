@@ -88,6 +88,24 @@ covers an initially empty socket and last-route removal during a conflict.
 The isolated key never authorizes traffic. Recovery must publish into the
 original handle, and deleting the declaration must still permit retirement.
 
+TCP review B1 extended retention to every still-declared raw TCP key.
+An invalid `allowedRoutes.kinds` can set `Programmed=False` without a
+conflict or PROXY block. With no cached route on the key, the old sweep
+removed the manager held by the proxy. Repair then updated a different
+manager and the bound port kept returning `NoRouteMatched`.
+
+`rebuild_with_isolation` now subtracts the serving keys from all declared
+TCP keys. Retain only an existing manager for the remainder, including
+pending admission. A retained key cannot authorize a route. Startup binds
+the TCP manager under the existing rebuild lock so a recovery socket cannot
+insert a new handle between the existing-key check and the orphan sweep.
+Rebuild callbacks use the lock-held helper. The TLS and UDP rules are unchanged.
+The regression
+`bound_tcp_manager_survives_unprogrammed_and_pending_declarations` failed
+on manager removal before the correction and passed afterward, including
+the original handle, full and incremental updates and actual removal.
+Recheck when changing the declared-key inventory or either orphan sweep.
+
 These invariants establish clearing, not Gateway delete/recreate recovery on a
 retained proxy. PGIS is a logical-owner inventory; it does not prove a socket has
 retired. See the [accepted restart boundary](../../listeners/intentional-design/gateway-recreation-requires-restart.md).

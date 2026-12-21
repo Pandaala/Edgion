@@ -48,6 +48,8 @@ spec:
 
 建议每个 TCP 监听器只绑定一个 TCPRoute。路由的父引用已被接受（`Accepted=True`）时，对应监听器仍可能因冲突无法服务。Gateway 只在当前监听器可用且允许挂载的路由中，按 `namespace/name` 字典序选择最小的一条。监听器归属变化后，新连接使用更新后的选择。
 
+如果 GatewayClass 引用的 EdgionGatewayConfig 尚不存在，其 TCP 监听器会等待共享准入，不会抢占已获准监听器的流量。对于已经绑定的端口，只要保留 Gateway 和原监听器声明，就可以原地修正错误的 `allowedRoutes.kinds` 并添加 TCPRoute，无需重启 Gateway。
+
 每个监听器单独判断路由能否挂载。例如，Gateway A 只在 9001 端口允许你的命名空间。即使同一条路由已挂载到 Gateway B 的 9000 端口，它也不能接收 A 的 9000 端口上的流量。引用 A 时省略 `sectionName` 和 `port` 也遵循这一规则。
 
 若选中路由的插件策略不可用或拒绝连接，Gateway 会关闭连接，不会改用其他路由。

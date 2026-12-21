@@ -134,6 +134,10 @@ async fn coalesced_recreate_requeues_btp_on_dropped_backend_service() {
 
 #[tokio::test]
 async fn multi_rule_update_withdraws_old_route_without_dependency_residue() {
+    use crate::conf_mgr::sync_runtime::resource_processor::{
+        handlers::GatewayHandler, HandlerContext, ProcessorHandler,
+    };
+
     let runtime = Arc::new(ControllerRuntime::default());
     let processor =
         ResourceProcessor::<TCPRoute>::new("TCPRoute", 100, Arc::new(TcpRouteHandler::default()), runtime.clone());
@@ -162,6 +166,42 @@ async fn multi_rule_update_withdraws_old_route_without_dependency_residue() {
             ref_denied: None,
         }]),
     });
+
+    // A rejected route does not subscribe. Its rejection must not depend on
+    // whether the parent was available when status was computed.
+    let handler = TcpRouteHandler::default();
+    let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime.clone());
+    let gateways = Arc::new(ResourceProcessor::new(
+        "Gateway",
+        16,
+        Arc::new(GatewayHandler::new(None, None)),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(gateways.clone());
+    for present in [false, true] {
+        if present {
+            gateways.save(
+                serde_json::from_value(serde_json::json!({
+                    "metadata": {"namespace": "default", "name": "rejected"},
+                    "spec": {"gatewayClassName": "test", "listeners": [{"name":"tcp","protocol":"TCP","port":8080}]}
+                }))
+                .unwrap(),
+                None,
+            );
+        }
+        let mut route = invalid.clone();
+        let errors = handler.validate(&route, &ctx);
+        handler.update_status(&mut route, &ctx, &errors);
+        let status = route.status.unwrap();
+        let accepted = status.parents[0]
+            .conditions
+            .iter()
+            .find(|c| c.type_ == "Accepted")
+            .unwrap();
+        assert_eq!(accepted.reason, "Invalid");
+        assert!(route.spec.resolved_listeners.is_none());
+        assert!(route.spec.resolved_listener_attachments.is_none());
+    }
 
     processor.on_init_apply(invalid.clone(), None).await;
     check_index(false);

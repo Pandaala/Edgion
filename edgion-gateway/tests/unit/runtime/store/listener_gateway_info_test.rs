@@ -304,6 +304,24 @@ fn listener_publication_uses_only_current_status() {
 }
 
 #[test]
+fn pending_shared_admission_only_withdraws_raw_tcp_entries() {
+    let gateway: Gateway = crate::test_current_status::from_value(serde_json::json!({
+        "metadata":{"namespace":"default","name":"mixed"},
+        "spec":{"gatewayClassName":"shared","sharedListenerAdmissionPending":true,"listeners":[
+            {"name":"raw","port":11000,"protocol":"tcp"},
+            {"name":"udp","port":11000,"protocol":"UDP"},
+            {"name":"tls","port":11001,"protocol":"TLS"},
+            {"name":"http","port":11002,"protocol":"HTTP"},
+            {"name":"https","port":11003,"protocol":"HTTPS"}
+        ]}
+    }))
+    .unwrap();
+    let entries = gateway_listener_entries(&gateway);
+    let protocols: HashSet<_> = entries.iter().map(|(key, _)| key.protocol()).collect();
+    assert_eq!(protocols, HashSet::from(["UDP", "TLS", "HTTP", "HTTPS"]));
+}
+
+#[test]
 fn test_rebuild_skips_not_programmed_listener() {
     let store = ListenerGatewayInfoStore::new();
 

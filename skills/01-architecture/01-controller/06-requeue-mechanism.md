@@ -27,8 +27,7 @@ ConfigMap, plugin/config-data references, and other runtime-owned indexes.
 
 | Direction | Trigger | Target resources | Mechanism |
 |---|---|---|---|
-| Gateway → Routes | Published listener attachment inputs changed, or Gateway was unpublished | Registered Route kinds | `after_publish` atomically compares associated listener records and collects dependents; `after_unpublish` clears the record and requeues dependents |
-| Gateway → EdgionTls / EdgionAcme | Listener inputs change or Gateway is withdrawn | Registered TLS and ACME resources | Recompute attachments against the published Gateway |
+| Gateway → Routes, EdgionTls and EdgionAcme | Gateway UID, class name, published Kubernetes class UID or listener attachment inputs changed, or Gateway was unpublished | Indexed dependents | `after_publish` compares the published identity and listeners and collects dependents under one lock. `after_unpublish` clears the record and requeues dependents. |
 | Kubernetes Namespace → selector consumers | Changed Namespace labels or a subsequent LIST | Published selector Gateways, their indexed HTTPRoute, GRPCRoute, TCPRoute, UDPRoute, TLSRoute and EdgionTls dependents | Wake even denied consumers directly because listener comparison excludes observed Namespace labels. EdgionAcme does not use this selector. |
 | Route → Gateway | Accepted listener attachments change, or a Gateway parent is dropped | Affected Gateways | Refresh listener counts and clean up former parents after replacing the route's dependencies |
 | Post-init | `trigger_gateway_route_revalidation()` | All routes registered in the index | One-shot run that covers the case where Gateway arrives before Route |

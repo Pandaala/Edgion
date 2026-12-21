@@ -16,4 +16,6 @@ Bootstrap also declares HTTPS with an absent certificate Secret and a competing 
 
 Startup reference validation exempts only this Gateway's exact missing certificate reference for this suite. Resource synchronization, all other missing references, and the scenario's explicit absence checks remain enforced.
 
-An additional Gateway references an absent EGC and declares an incompatible policy on the same HTTP key. It must not block the usable cross-class owners.
+`shared-policy-unusable` references an absent EGC and declares an incompatible policy on the same HTTP key. Its TCP listener on 32009 also has a valid attachment to `a-pending-tcp`, which sorts ahead of both same-namespace routes and points to HTTP. While shared admission is pending, the usable HTTP listeners must keep serving and the TCP probe must still reach A's echo backend. With the echo route removed, the pending route must leave new connections unmatched.
+
+`shared-policy-tcp-recovery` owns port 32011 alone, with inbound PROXY disabled and no TCPRoute. Changing only `allowedRoutes.kinds` from TCPRoute to TLSRoute must yield `Programmed=False`, `Conflicted=False` and `InvalidRouteKinds`. Fresh connections must close without data. After the original kind is restored, adding a TCPRoute must return the echo on the original socket without recreating the Gateway or restarting the process. Cleanup removes the route and verifies the initial state.

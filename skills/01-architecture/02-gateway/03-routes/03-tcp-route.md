@@ -34,6 +34,7 @@ pub struct TcpRouteTable {
 
 - `TcpRouteUnit` intersects the accepted Gateway parents with `resolvedListenerAttachments` in authored parent order. Each compiled attachment identifies the physical key, Gateway namespace and name, exact section and port. Missing attachments yield no match.
 - `TcpPortRouteManager.listener_key` selects the current `GatewayInfoIndex`. For each cached unit, `from_units` checks only attachments on that physical key through `check_gateway_listener_match` with the route namespace and kind.
+- `gateway_listener_entries` excludes raw TCP listeners awaiting shared admission from both the routing and plugin indexes, even if native conditions are positive. A GatewayClass or config publication alone cannot make them eligible.
 - `selected` holds the route and attachment indices for the smallest eligible resource key (`namespace/name`) or `None`. The table retains all candidate Arcs for snapshot ownership and accounting. No sort or per-connection scan is needed.
 - `match_route()` returns the selected unit Arc and its attachment index. Admission checks that exact owner and live plugin policy through `resolve_route_owner_scope`. A stale selection, unavailable policy or denial terminates the connection without fallback.
 
@@ -49,12 +50,15 @@ stream-plugin store key, and keepalive configuration.
 
 Listener bucketing uses `resolved_listeners`. Full replacement rebuilds all
 listener tables; deltas rebuild only affected listeners under the existing
-rebuild lock. Rebuilds reuse cached units, preserving unchanged siblings' WRR
+rebuild lock. Startup takes that lock when obtaining the proxy's manager
+to serialize its creation with orphan removal. Rebuilds reuse cached units, preserving unchanged siblings' WRR
 cursors. A Gateway update that changes TCP owners or their listener constraints
 also rebuilds TCP tables even when the physical keys stay unchanged.
 Old snapshots retain old units; new schema generations create new
-units. Empty/removed listener managers are cleared, including handles retained
-by proxies. See the [shared L4 orchestration](SKILL.md#shared-l4-per-listener-management-tcp--tls--udp)
+units. A declared TCP key keeps its existing manager through temporary loss
+of eligibility, even without any routes. The proxy sees an empty selection
+until the same manager is repopulated. Removing the last declaration and
+route can retire the manager. See the [shared L4 orchestration](SKILL.md#shared-l4-per-listener-management-tcp--tls--udp)
 for bucketing and clear-pass mechanics, and the
 [schema-sharing regression guard](../../../04-review/routing/regression-guards/tcp-route-schema-arc-sharing.md).
 

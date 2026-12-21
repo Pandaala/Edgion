@@ -811,3 +811,7 @@ spec:
     port: 32010
     targetPort: 32010
     protocol: TCP
+  - name: p32011
+    port: 32011
+    targetPort: 32011
+    protocol: TCP
