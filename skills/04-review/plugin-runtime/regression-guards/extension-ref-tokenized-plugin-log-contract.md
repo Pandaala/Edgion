@@ -105,7 +105,7 @@ checked the generic JSON, content type and length from the shared writer.
 It included `body_only_gateway_and_global_timings_follow_final_header_order`.
 Body-only Gateway and global scopes reserve slots without advancing IP
 preflight to the header stage. An expanded run also exposed a separate
-[sparse state layout assertion](../../../../tasks/todo/recheck-plugin-aux-state-layout-after-pending-mirrors.md).
+[sparse state layout assertion](../../cpu-memory/intentional-design/http-request-context-layout-budget.md#pending-request-mirrors).
 
 Local Gateway verification passed DebugAccessLog (7 cases), BandwidthLimit
 (3 cases), DanglingExtensionRef (3 cases) and the RouteExtensionRefOutcome

@@ -4,7 +4,8 @@ use super::*;
 #[cfg(target_pointer_width = "64")]
 fn plugin_state_layout_keeps_hot_and_sparse_costs_separate() {
     assert_eq!(std::mem::size_of::<PluginExecutionState>(), 112);
-    assert_eq!(std::mem::size_of::<PluginAuxState>(), 320);
+    // The pending mirror vector adds 24 bytes only to the lazy auxiliary state.
+    assert_eq!(std::mem::size_of::<PluginAuxState>(), 344);
     assert_eq!(std::mem::size_of::<Option<Box<PluginAuxState>>>(), 8);
 }
 
@@ -30,6 +31,7 @@ fn ordinary_context_keeps_plugin_aux_unallocated_on_reads() {
         assert!(ctx.resolved_global_plugins().is_none());
         assert!(ctx.resolved_gateway_plugins().is_none());
         assert!(ctx.resolved_route_ext_refs().is_none());
+        assert!(ctx.take_pending_mirrors().is_none());
         assert!(ctx.take_mirror_state().is_none());
     });
 

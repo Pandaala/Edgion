@@ -198,6 +198,31 @@ that seals a certificate header allocates its first entry separately,
 sharing the sensitive header bytes across attempts. Recheck these costs
 if certificate ownership or retry handling changes.
 
+## Pending request mirrors
+
+`recheck-plugin-aux-state-layout-after-pending-mirrors` corrected the stale
+320-byte assertion after commit `5e0a53a259`. On `aarch64-apple-darwin`,
+rustc 1.99.1 `-Zprint-type-sizes` measured `PluginAuxState` at 344 bytes
+(338 field bytes, six tail padding, alignment eight). The entire increase
+is the 24-byte `pending_mirrors: Vec<PendingMirror>` header. Body timings
+belong to `ResponseProcessingState`. The inline `PluginExecutionState` and
+nullable auxiliary pointer remain 112 and eight bytes respectively.
+
+The accepted cost applies to every allocated auxiliary box, even when only
+another plugin needs it. An empty vector allocates no element storage.
+`EdgionHttpContext::defer_request_mirror` pushes sampled targets into the
+vector. Termination drops the queue, and the adapter takes it once for
+[deferred dispatch or AI capture](../../request-mirror/regression-guards/request-mirror-committed-body-snapshot.md).
+Keeping the header here avoids charging every request for it or allocating
+a separate box for the vector on mirrored requests.
+
+The repair run of `cargo test -p edgion-gateway --lib ctx::plugin_request_state_tests`
+passed all nine tests. They guard the exact 64-bit layout independently
+of allocation counts. Taking an absent queue leaves the box absent and
+allocates zero bytes. The 13 mirror arming and four response processing
+tests also passed. Recheck if queue ownership, sparse state usage or target
+layout changes. The measurement excludes vector capacity and allocator overhead.
+
 ## Route delegation chain (2026-11-03)
 
 Cascading HTTPRoute delegation adds one nullable owner,
