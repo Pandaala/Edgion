@@ -104,6 +104,22 @@ or the earlier-stage limitations described above.
 
 - `ARCH-037` — final-stage original-span replacement and escaped-dollar boundary.
 
+## URI template selection and regex captures
+
+`CAND-C-PRIORITY` corrected the guides' claim that setting `uri` disables
+the entire `regexUri` configuration. Both fields can be present.
+`ProxyRewriteConfig::prepare` still compiles `regexUri.pattern`, and the
+typed configuration still requires `regexUri.replacement`. In `run_request`,
+the plugin matches the current normalized path before rewriting it. When `uri` is set,
+`rewrite_uri` skips the replacement template but passes the captures to
+`resolve_variables`. Header templates use those same captures. A pattern
+that does not match leaves `$1` literal in both templates.
+
+The Gateway entry test `uri_overrides_regex_replacement_but_keeps_captures`
+checks the path and header writes for both examples in the guides.
+Recheck both examples if capture timing, the no-match behavior or URI
+template selection changes.
+
 ## Combined integration registration
 
 `ProxyRewriteTestSuite::test_cases` includes the existing `combined` case exactly

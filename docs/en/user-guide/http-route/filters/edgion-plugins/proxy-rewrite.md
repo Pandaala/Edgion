@@ -35,10 +35,10 @@ spec:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `uri` | String | none | New request path, supports variable substitution. Mutually exclusive with `regexUri`; `uri` has higher priority |
-| `regexUri` | Object | none | Regex-based URI rewriting |
-| `regexUri.pattern` | String | **Required** (within `regexUri`) | Regex match pattern |
-| `regexUri.replacement` | String | **Required** (within `regexUri`) | Replacement template, supports `$1-$9` capture groups |
+| `uri` | String | none | Upstream path template. Takes precedence over `regexUri.replacement` |
+| `regexUri` | Object | none | Match the current normalized path and capture values for templates |
+| `regexUri.pattern` | String | **Required** (within `regexUri`) | Regular expression evaluated even when `uri` is set |
+| `regexUri.replacement` | String | **Required** (within `regexUri`) | Path template used only when the pattern matches and `uri` is absent |
 | `host` | String | none | New Host request header value |
 | `hostFromHeader` | Object | none | Read Host from exactly one request header; mutually exclusive with `host` |
 | `hostFromHeader.name` | String | **Required** | Case-insensitive source header name |
@@ -56,7 +56,8 @@ spec:
 Edgion checks enabled rules when loading or updating the configuration.
 
 - Set `host` to a host such as `backend.internal` or `[::1]:8080`. An optional port must be in the range 1–65535. Omit the scheme, user information and path.
-- A static `uri` must start with `/` and may include a query, as in `/search?scope=all`. Edgion also checks the fixed parts of templates for errors such as spaces and fragments (`#section`). A leading variable can supply the slash, as in `$uri/suffix`. A bare `$arg_` has no parameter name and stays literal. Variable values are resolved per request.
+- A static `uri` must start with `/` and may include a query, as in `/search?scope=all`. Edgion also checks the fixed parts of templates for spaces and fragments (`#section`). A bare `$arg_` has no parameter name and stays literal.
+- In a `uri` template, only `$uri` can supply a leading slash. Query parameters, path parameters and regex captures encode `/` as `%2F`, so Edgion rejects `$arg_prefix-v1/users`. Use `/v1/$arg_prefix/users` to keep the leading slash for every request. An empty variable can expose a later slash, so `$arg_prefix/users` passes validation but produces a valid path only when `prefix` is absent or empty.
 - Names in `headers.add`, `headers.set` and `headers.remove` must be HTTP tokens of 1–256 bytes. Values in `add` and `set` must be valid HTTP header values. Line breaks are invalid even alongside variables.
 
 If a check fails, the Controller reports `Accepted=False` on the affected `EdgionPlugins` resource. Under the default policy, the Gateway rejects every request entering that resource's request chain before running any of its configured plugins. This includes requests that would normally skip `ProxyRewrite` based on its conditions. Ordinary HTTP requests receive HTTP 500. Correct the configuration to restore the chain.
@@ -110,9 +111,9 @@ The following variables can be used in templates:
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `$uri` | Original request path | `/api/users` |
+| `$uri` | Current normalized path before this rule rewrites it | `/api/users` |
 | `$arg_xxx` | Query parameter value | `$arg_id` → gets `123` from `?id=123` |
-| `$1-$9` | Regex capture groups (`regexUri` scenarios only) | `/users/$1` |
+| `$1-$9` | Capture groups from a matching `regexUri.pattern`, also available in `uri` and request header values | `/users/$1` |
 | `$xxx` | Path parameters (extracted from `/:xxx` defined in HTTPRoute) | `$uid` |
 
 In the final named-path substitution step, path parameters use complete names: `$id` and `$id2` are independent, and every repeated occurrence is replaced. Undefined parameters remain literal; present empty values become empty strings. Values are URL-encoded for both URI and request-header use. `$uri` and `$arg_` variables are handled by earlier steps; this named-path behavior does not change their substitution rules.
@@ -136,7 +137,7 @@ config:
 
 ### 2. Using the $uri Variable
 
-Preserve the original path and add a prefix/suffix:
+Add a prefix and suffix to the current path.
 
 ```yaml
 config:
@@ -187,15 +188,11 @@ config:
 > `ProxyRewrite` plugin (`type: ProxyRewrite`). The capture-group rewrite shown
 > in scenarios 4 and 5 above *is* the "ProxyRewriteRegex" behavior. Use the
 > `uri` field for a static path and the `regexUri` field (with `pattern` +
-> `replacement`) when you need to capture parts of the incoming path.
+> `replacement`) when you need to capture parts of the current path.
 
-The two URI-rewrite modes are mutually exclusive in effect — when both `uri` and
-`regexUri` are set, `uri` wins and `regexUri` is ignored:
-
-| Mode | Field | When to use |
-|------|-------|-------------|
-| Static | `uri` | The upstream path is a fixed string (optionally with `$uri` / `$arg_*` variables). |
-| Regex | `regexUri.pattern` + `regexUri.replacement` | The upstream path must capture segments of the request path via `$1`, `$2`, … |
+To rewrite the path only on a match, omit `uri`. If the pattern does not
+match, the path stays unchanged. The “URI vs regexUri Priority” section below
+shows an example with both fields.
 
 ```yaml
 # Capture and reshape the path, and inject a marker header.
@@ -414,16 +411,30 @@ URI, Host, method, and header rewrites.
 
 ### 1. URI vs regexUri Priority
 
-When both `uri` and `regexUri` are configured, **`uri` has higher priority** and `regexUri` will be ignored.
+When both fields are set, **`uri` selects the path template**. Edgion still validates
+`regexUri.pattern` and matches it against the current normalized path, including
+any earlier rewrites. Its captures are available
+in `uri` and request header values. You must still supply `regexUri.replacement`,
+but Edgion skips that template.
 
 ```yaml
-# uri takes effect, regexUri is ignored
 config:
-  uri: "/new/path"
+  uri: "/new/$1"
   regexUri:
-    pattern: "^/api/(.*)"
-    replacement: "/internal/$1"
+    pattern: "^/api/([0-9]+)$"
+    replacement: "/alt/$1"
+  headers:
+    set:
+      - name: X-Item
+        value: "$1"
 ```
+
+| Request path | Upstream path | Upstream `X-Item` |
+|---|---|---|
+| `/api/42` | `/new/42` | `42` |
+| `/api/abc` | `/new/$1` | `$1` |
+
+When the pattern does not match, `$1` stays literal in both templates.
 
 ### 2. Host Field Conflict
 

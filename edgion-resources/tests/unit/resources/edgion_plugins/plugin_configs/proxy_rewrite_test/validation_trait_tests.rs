@@ -49,11 +49,34 @@ fn static_uri_requires_an_origin_form_path_without_a_fragment() {
 }
 
 #[test]
+fn encoded_uri_variables_cannot_supply_a_leading_slash() {
+    for uri in [
+        "$arg_prefix-v1/users",
+        "$id-v1/users",
+        "$arg_a$id?x=1",
+        "$arg_prefix",
+        "$arg_a-v1$uri",
+    ] {
+        assert_invalid_rewrite(serde_json::json!({"uri": uri}), "uri");
+    }
+    assert_invalid_rewrite(
+        serde_json::json!({
+            "uri": "$1-v1/users",
+            "regexUri": {"pattern": "^/(.*)$", "replacement": "/$1"}
+        }),
+        "uri",
+    );
+}
+
+#[test]
 fn uri_validation_preserves_variable_and_literal_dollar_boundaries() {
     for uri in [
         "/literal/$arg_",
         "/$1",
         "$uri/suffix",
+        "$uri",
+        "$arg_optional$uri",
+        "$arg_a$id$uri?lang=en",
         "$arg_key/path",
         "$id/path",
         "/$arg_key?x=%23",
@@ -86,6 +109,10 @@ fn empty_uri_expansions_do_not_count_against_the_literal_path_limit() {
     assert!(config.precompile());
     config.uri = Some(format!("$arg_first$arg_second{path}"));
     assert!(config.precompile());
+    config.uri = Some(format!("$uri{}", &path[1..]));
+    assert!(config.precompile());
+    config.uri = Some(format!("$uri{path}"));
+    assert!(!config.precompile());
     config.uri = Some(format!("{path}x$arg_optional"));
     assert!(!config.precompile());
 }

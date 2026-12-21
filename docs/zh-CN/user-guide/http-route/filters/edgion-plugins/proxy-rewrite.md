@@ -35,10 +35,10 @@ spec:
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `uri` | String | 否 | 新的请求路径，支持变量替换。与 `regexUri` 二选一，`uri` 优先级更高 |
-| `regexUri` | Object | 否 | 正则表达式 URI 重写 |
-| `regexUri.pattern` | String | 是 | 正则匹配模式 |
-| `regexUri.replacement` | String | 是 | 替换模板，支持 `$1-$9` 捕获组 |
+| `uri` | String | 否 | 上游路径模板，优先于 `regexUri.replacement` |
+| `regexUri` | Object | 否 | 匹配当前规范化路径，为模板提供捕获值 |
+| `regexUri.pattern` | String | 配置 `regexUri` 时必填 | 正则表达式，即使配置了 `uri` 也会执行匹配 |
+| `regexUri.replacement` | String | 配置 `regexUri` 时必填 | 仅在正则匹配且未配置 `uri` 时使用的路径模板 |
 | `host` | String | 否 | 新的 Host 请求头值 |
 | `hostFromHeader` | Object | 否 | 从唯一的请求头值读取 Host，与 `host` 互斥 |
 | `hostFromHeader.name` | String | 是（配置 `hostFromHeader` 时） | 来源请求头名称，不区分大小写 |
@@ -56,7 +56,8 @@ spec:
 Edgion 在加载或更新配置时检查已启用的规则。
 
 - `host` 填写主机名或 IP 地址，例如 `backend.internal` 或 `[::1]:8080`。可选端口的范围为 1–65535。请省略协议、用户信息和路径。
-- 静态 `uri` 必须以 `/` 开头，可以包含查询串，例如 `/search?scope=all`。Edgion 也会检查模板固定部分中的空格、片段（如 `#section`）等错误。开头的斜杠可以由变量提供，例如 `$uri/suffix`。单独的 `$arg_` 没有参数名，会保留原文。变量值在请求时解析。
+- 静态 `uri` 必须以 `/` 开头，可以包含查询串，例如 `/search?scope=all`。Edgion 也会检查模板固定部分中的空格、片段（如 `#section`）等错误。单独的 `$arg_` 没有参数名，会保留原文。
+- 在 `uri` 模板中，只有 `$uri` 能提供开头的斜杠。查询参数、路径参数和正则捕获组中的 `/` 都会编码为 `%2F`，因此 Edgion 会拒绝 `$arg_prefix-v1/users`。可写成 `/v1/$arg_prefix/users`，保证路径始终以斜杠开头。变量为空时，后面的斜杠可以成为首字符，因此 `$arg_prefix/users` 能通过校验，但只有 `prefix` 缺失或为空时才会生成合法路径。
 - `headers.add`、`headers.set` 和 `headers.remove` 中的名称必须是 1–256 字节的合法 HTTP 字段名。`add` 和 `set` 的值必须符合 HTTP 请求头值的语法，即使包含变量也不能带换行符。
 
 如果校验失败，Controller 会将对应的 `EdgionPlugins` 资源标记为 `Accepted=False`。在默认策略下，Gateway 会在执行该资源配置的任何插件之前，拒绝所有进入其请求链的请求，即使请求按条件本应跳过 `ProxyRewrite`。普通 HTTP 请求会收到 HTTP 500。修正配置后，请求链即可恢复。
@@ -95,9 +96,9 @@ spec:
 
 | 变量 | 说明 | 示例 |
 |------|------|------|
-| `$uri` | 原始请求路径 | `/api/users` |
+| `$uri` | 本条规则重写前的当前规范化路径 | `/api/users` |
 | `$arg_xxx` | 查询参数值 | `$arg_id` → 获取 `?id=123` 中的 `123` |
-| `$1-$9` | 正则捕获组（仅 `regexUri` 场景） | `/users/$1` |
+| `$1-$9` | `regexUri.pattern` 匹配成功后的捕获组，也可用于 `uri` 和请求头值 | `/users/$1` |
 | `$xxx` | 路径参数（从 HTTPRoute 定义的 `/:xxx` 提取） | `$uid` |
 
 在最后的命名路径参数替换步骤中，路径参数按完整名称替换：`$id` 和 `$id2` 相互独立，重复出现的变量都会替换。未定义的参数保持原样；值为空的参数替换为空字符串。参数值会进行 URL 编码，适用于 URI 和请求头。`$uri` 和 `$arg_` 变量由前面的步骤处理，此处的命名路径参数行为不改变它们的替换规则。
@@ -121,7 +122,7 @@ config:
 
 ### 2. 使用 $uri 变量
 
-保留原始路径并添加前缀/后缀：
+给当前路径添加前缀和后缀。
 
 ```yaml
 config:
@@ -167,14 +168,9 @@ config:
 
 ### 关于 `ProxyRewriteRegex` 模式的说明
 
-> **说明**：**不存在独立的 `ProxyRewriteRegex` 插件类型**。正则 URI 重写是单一 `ProxyRewrite` 插件（`type: ProxyRewrite`）的 `regexUri` 模式。上面场景 4 和场景 5 展示的捕获组重写，即为所谓的"ProxyRewriteRegex"行为。静态路径请使用 `uri` 字段，需要捕获入站路径片段时请使用 `regexUri` 字段（含 `pattern` + `replacement`）。
+> **说明**：**不存在独立的 `ProxyRewriteRegex` 插件类型**。正则 URI 重写是单一 `ProxyRewrite` 插件（`type: ProxyRewrite`）的 `regexUri` 模式。上面场景 4 和场景 5 展示的捕获组重写，即为所谓的"ProxyRewriteRegex"行为。静态路径请使用 `uri` 字段，需要捕获当前路径片段时请使用 `regexUri` 字段（含 `pattern` + `replacement`）。
 
-两种 URI 重写模式互斥——当 `uri` 和 `regexUri` 同时设置时，`uri` 优先，`regexUri` 被忽略：
-
-| 模式 | 字段 | 适用场景 |
-|------|------|----------|
-| 静态 | `uri` | 上游路径为固定字符串（可选带 `$uri` / `$arg_*` 变量） |
-| 正则 | `regexUri.pattern` + `regexUri.replacement` | 需要通过 `$1`、`$2`…… 捕获请求路径片段时 |
+如果只想在正则匹配时重写路径，请省略 `uri`。匹配失败时路径保持不变。两个字段同时配置的示例见下文“URI 与 regexUri 优先级”。
 
 ```yaml
 # 捕获并重塑路径，同时注入标记头
@@ -383,16 +379,26 @@ Content-Type；charset 如存在必须为 UTF-8，Content-Encoding 必须缺省�
 
 ### 1. URI 与 regexUri 优先级
 
-当同时配置 `uri` 和 `regexUri` 时，**`uri` 优先级更高**，`regexUri` 会被忽略。
+同时配置两个字段时，**路径模板由 `uri` 决定**。Edgion 仍会校验 `regexUri.pattern`，并用它匹配当前规范化路径，其中包含前序插件的改写结果。匹配得到的捕获值可用于 `uri` 和请求头值。此时仍需填写 `regexUri.replacement`，但 Edgion 会跳过该模板。
 
 ```yaml
-# uri 会生效，regexUri 被忽略
 config:
-  uri: "/new/path"
+  uri: "/new/$1"
   regexUri:
-    pattern: "^/api/(.*)"
-    replacement: "/internal/$1"
+    pattern: "^/api/([0-9]+)$"
+    replacement: "/alt/$1"
+  headers:
+    set:
+      - name: X-Item
+        value: "$1"
 ```
+
+| 请求路径 | 上游路径 | 上游 `X-Item` |
+|---|---|---|
+| `/api/42` | `/new/42` | `42` |
+| `/api/abc` | `/new/$1` | `$1` |
+
+正则未匹配时，两个模板中的 `$1` 都会保留原文。
 
 ### 2. Host 字段冲突
 

@@ -14,9 +14,17 @@ a leading slash and a valid `PathAndQuery`. Reject fragments explicitly because
 the parser can drop them. Check fixed URI bytes even when variables occur.
 Bare `$arg_` stays literal because the query name must be nonempty and the
 named-path pass skips the reserved prefix. Numeric captures require `regexUri`.
-For syntax checks only, omit variable spans and allow a leading variable
-to supply a missing slash. This keeps `$uri/suffix` valid without admitting
-`/bad path/$arg_` or charging absent query arguments against the URI limit.
+For syntax checks, represent each raw `$uri` by its shortest path, `/`.
+Query arguments, named parameters and numeric captures encode slashes as
+`%2F` in the `uri` field. Treat those substitutions as potentially empty
+for this check. It does not prove a particular route can supply an empty
+value. Named path parameter extraction skips empty segments, and unknown
+names remain literal at runtime.
+This accepts `$arg_key/path` and `$arg_key$uri` when an empty argument can
+expose the leading slash. Adding a slash for every leading variable used
+to admit `$arg_prefix-v1/users`, which always fails URI parsing and leaves
+the original path in place. The separate `regexUri.replacement` branch
+has its own raw-capture rules.
 Every add, set and remove name must pass the shared
 HTTP token predicate and 256-byte bound. Check the configured add/set value as
 a header value even alongside variables, whose markers are legal header bytes.
@@ -45,7 +53,7 @@ own precedence.
 ## Alternatives and limits
 
 Keep [variable substitution](proxy-rewrite-path-token-boundaries.md) at request
-time. A template can supply the leading slash. This check does not guarantee
+time. This check does not guarantee
 that every expansion, regex replacement or appended request query will parse.
 Preserve add/set/remove ordering and [trusted framing choices](../../http-body/intentional-design/plugin-authored-request-framing-is-trusted.md).
 The list limits and duplicate policy of [Gateway API modifiers](header-modifier-validation.md)
@@ -64,6 +72,13 @@ The follow-up URI regressions passed all 30 resource ProxyRewrite tests,
 including the literal path length limit with an empty argument.
 Recheck if the variable syntax, request-target parser, Host policy or
 invalid-update policy changes.
+
+For `CAND-A-001`, `encoded_uri_variables_cannot_supply_a_leading_slash`
+failed before the fix. All 994 resource plugin tests then passed, covering
+validation, precompilation and the minimum byte cost of `$uri` at the path
+limit. The dynamic
+`invalid-uri-prefix` phase checks rejection and recovery separately from
+the existing invalid fixed bytes case.
 
 ## Resolution references
 

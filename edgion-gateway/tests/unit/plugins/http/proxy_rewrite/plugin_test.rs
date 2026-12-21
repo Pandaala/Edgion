@@ -64,6 +64,38 @@ async fn request_entry_preserves_current_query_and_original_path_across_rewrite(
 }
 
 #[tokio::test]
+async fn uri_overrides_regex_replacement_but_keeps_captures() {
+    let config = serde_json::from_value(serde_json::json!({
+        "uri": "/new/$1",
+        "regexUri": {"pattern": "^/api/([0-9]+)$", "replacement": "/alt/$1"},
+        "headers": {"set": [{"name": "X-Item", "value": "$1"}]}
+    }))
+    .unwrap();
+    let plugin = plugin(&config);
+    for (path, expected_uri, expected_header) in [("/api/42", "/new/42", "42"), ("/api/abc", "/new/$1", "$1")] {
+        let mut session = MockPluginSession::new();
+        session.expect_get_path().return_const(path.to_string());
+        session.expect_request_query().return_const(None);
+        session
+            .expect_set_upstream_uri()
+            .with(mockall::predicate::eq(expected_uri))
+            .times(1)
+            .returning(|_| Ok(()));
+        session
+            .expect_set_request_header()
+            .withf(move |name, value| name == "X-Item" && value == expected_header)
+            .times(1)
+            .returning(|_, _| Ok(()));
+        assert!(matches!(
+            plugin
+                .run_request(&mut session, &mut PluginLog::new("ProxyRewrite"))
+                .await,
+            PluginRunningResult::GoodNext
+        ));
+    }
+}
+
+#[tokio::test]
 async fn json_body_patch_is_ordered_and_published_once() {
     let plugin = plugin(&ProxyRewriteConfig {
         json_body: Some(JsonBodyRewrite {

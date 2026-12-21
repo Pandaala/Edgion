@@ -32,9 +32,9 @@ pub const MAX_JSON_POINTER_TOKENS: usize = 64;
 /// ```yaml
 /// type: ProxyRewrite
 /// config:
-///   # URI rewrite (choose one: uri or regexUri)
+///   # Fixed upstream path
 ///   uri: "/internal/api/v2"
-///   # Or use regex:
+///   # For a path selected by regex, omit uri and configure:
 ///   # regexUri:
 ///   #   pattern: "^/api/v1/users/([0-9]+)"
 ///   #   replacement: "/user-service/$1"
@@ -54,17 +54,19 @@ pub struct ProxyRewriteConfig {
     /// New upstream URI path.
     ///
     /// Supports variable substitution:
-    /// - `$uri` - original request path
+    /// - `$uri` - current normalized path before this rewrite
     /// - `$arg_<name>` - query parameter value
+    /// - `$1` through `$9` - captures when `regexUri.pattern` matches
     ///
     /// Query string from original request is preserved automatically.
-    /// When both `uri` and `regexUri` are configured, `uri` takes priority.
+    /// When set, this template takes precedence over `regexUri.replacement`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
 
     /// Regex-based URI rewrite.
     ///
-    /// Uses regex to match the original path and generates a new path using the replacement template.
+    /// Matches the current normalized path to supply captures to URI and request header templates.
+    /// The replacement template selects the path only on a match when `uri` is absent.
     /// The replacement supports `$1`, `$2`, etc. for capture group references.
     ///
     /// Query string from original request is preserved automatically.
@@ -520,28 +522,22 @@ impl ProxyRewriteConfig {
             }
         }
         if let Some(uri) = self.uri.as_deref() {
-            // Check the fixed path and query bytes. Variables may be empty, so do
-            // not charge them against PathAndQuery's limit before substitution.
-            // Like resolve_variables, reserve "arg_" and expand captures only with regexUri.
+            // Only $uri expands to a raw path. Other variables encode slashes
+            // and may be empty, exposing a later literal slash or $uri.
             static VARIABLE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
                 Regex::new(r"\$uri|\$arg_\w+|\$[a-zA-Z][a-zA-Z0-9_]*|\$(\d)")
                     .expect("valid ProxyRewrite variable syntax")
             });
-            let mut leading_variable = false;
-            let mut path = VARIABLE.replace_all(uri, |caps: &regex::Captures| {
+            let path = VARIABLE.replace_all(uri, |caps: &regex::Captures| {
                 let token = caps.get(0).expect("a regex match always contains group zero");
-                if token.as_str() == "$arg_" || (caps.get(1).is_some() && self.regex_uri.is_none()) {
+                if token.as_str() == "$uri" {
+                    "/"
+                } else if token.as_str() == "$arg_" || (caps.get(1).is_some() && self.regex_uri.is_none()) {
                     &uri[token.range()]
                 } else {
-                    leading_variable |= token.start() == 0;
                     ""
                 }
             });
-            // A leading variable can supply the slash, but a literal slash after
-            // an empty leading argument must count only once.
-            if leading_variable && !path.starts_with('/') {
-                path.to_mut().insert(0, '/');
-            }
             if !path.starts_with('/') || path.contains('#') || PathAndQuery::try_from(path.as_ref()).is_err() {
                 return Err(
                     "uri must start with '/' and contain a valid path and optional query without a fragment".into(),

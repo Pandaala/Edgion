@@ -174,6 +174,15 @@ static PHASES: &[PhaseSuite] = &[
             })
         },
     },
+    PhaseSuite {
+        name: "invalid-uri-prefix",
+        factory: || {
+            Box::new(HostSuite::Invalid {
+                field: "uri",
+                value: "$arg_prefix-v1/users",
+            })
+        },
+    },
 ];
 
 async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
@@ -199,14 +208,13 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
             ctx.apply_dir("updates/").await?;
             ctx.wait_phase(SCENARIO, "updated", Duration::from_secs(20)).await?;
-            ctx.apply_dir("updates/invalid/").await?;
-            ctx.wait_phase(SCENARIO, "invalid", Duration::from_secs(20)).await?;
-            ctx.apply_dir("initial/").await?;
-            ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
-            ctx.apply_dir("updates/invalid-uri/").await?;
-            ctx.wait_phase(SCENARIO, "invalid-uri", Duration::from_secs(20)).await?;
-            ctx.apply_dir("initial/").await?;
-            ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await
+            for phase in ["invalid", "invalid-uri", "invalid-uri-prefix"] {
+                ctx.apply_dir(&format!("updates/{phase}/")).await?;
+                ctx.wait_phase(SCENARIO, phase, Duration::from_secs(20)).await?;
+                ctx.apply_dir("initial/").await?;
+                ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
+            }
+            Ok(())
         }
         .await;
         let cleanup = cleanup(&ctx).await;
