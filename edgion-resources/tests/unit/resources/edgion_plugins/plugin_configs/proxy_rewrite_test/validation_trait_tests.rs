@@ -35,9 +35,59 @@ fn static_uri_requires_an_origin_form_path_without_a_fragment() {
         "/bad path",
         "/path#private",
         "/bad $",
+        "/bad path/$arg_",
+        "/path#private/$arg_",
+        "$arg_/relative",
+        "$1/without-regex",
+        "$uri/bad path",
+        "/$arg_key#private",
+        "/$id?x=bad value",
+        "relative/$id",
     ] {
         assert_invalid_rewrite(serde_json::json!({"uri": uri}), "uri");
     }
+}
+
+#[test]
+fn uri_validation_preserves_variable_and_literal_dollar_boundaries() {
+    for uri in [
+        "/literal/$arg_",
+        "/$1",
+        "$uri/suffix",
+        "$arg_key/path",
+        "$id/path",
+        "/$arg_key?x=%23",
+    ] {
+        let mut config = ProxyRewriteConfig {
+            uri: Some(uri.into()),
+            ..Default::default()
+        };
+        assert_eq!(config.validation_error(), None, "{uri}");
+        assert!(config.precompile());
+    }
+    let mut config: ProxyRewriteConfig = serde_json::from_value(serde_json::json!({
+        "uri": "$1/path",
+        "regexUri": {"pattern": "^/(.*)$", "replacement": "/$1"}
+    }))
+    .unwrap();
+    assert_eq!(config.validation_error(), None);
+    assert!(config.precompile());
+}
+
+#[test]
+fn empty_uri_expansions_do_not_count_against_the_literal_path_limit() {
+    let path = format!("/{}", "a".repeat(u16::MAX as usize - 2));
+    let mut config = ProxyRewriteConfig {
+        uri: Some(format!("{path}$arg_optional")),
+        ..Default::default()
+    };
+    assert!(config.precompile());
+    config.uri = Some(format!("$arg_optional{path}"));
+    assert!(config.precompile());
+    config.uri = Some(format!("$arg_first$arg_second{path}"));
+    assert!(config.precompile());
+    config.uri = Some(format!("{path}x$arg_optional"));
+    assert!(!config.precompile());
 }
 
 #[test]

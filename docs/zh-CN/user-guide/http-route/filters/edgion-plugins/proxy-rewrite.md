@@ -56,10 +56,10 @@ spec:
 Edgion 在加载或更新配置时检查已启用的规则。
 
 - `host` 填写主机名或 IP 地址，例如 `backend.internal` 或 `[::1]:8080`。可选端口的范围为 1–65535。请省略协议、用户信息和路径。
-- 静态 `uri` 必须以 `/` 开头，可以包含查询串，例如 `/search?scope=all`。请省略 `#section` 等片段。包含变量的模板（如 `$uri/suffix`）在请求时解析。
+- 静态 `uri` 必须以 `/` 开头，可以包含查询串，例如 `/search?scope=all`。Edgion 也会检查模板固定部分中的空格、片段（如 `#section`）等错误。开头的斜杠可以由变量提供，例如 `$uri/suffix`。单独的 `$arg_` 没有参数名，会保留原文。变量值在请求时解析。
 - `headers.add`、`headers.set` 和 `headers.remove` 中的名称必须是 1–256 字节的合法 HTTP 字段名。`add` 和 `set` 的值必须符合 HTTP 请求头值的语法，即使包含变量也不能带换行符。
 
-如果校验失败，Controller 会将 `EdgionPlugins` 标记为 `Accepted=False`。在默认策略下，执行到该无效插件的请求会收到 HTTP 500，直到配置修正。
+如果校验失败，Controller 会将对应的 `EdgionPlugins` 资源标记为 `Accepted=False`。在默认策略下，Gateway 会在执行该资源配置的任何插件之前，拒绝所有进入其请求链的请求，即使请求按条件本应跳过 `ProxyRewrite`。普通 HTTP 请求会收到 HTTP 500。修正配置后，请求链即可恢复。
 
 ### 从请求头读取 Host
 
@@ -589,8 +589,9 @@ spec:
 **常见原因**：
 1. `host` 字段与 `headers.set` 中的 Host 冲突
 2. `regexUri.pattern` 正则语法错误
+3. 固定 Host、URI 或请求头未通过[配置校验](#配置校验)
 
-**解决**：查看网关启动日志中的配置验证错误信息。
+查看对应 `EdgionPlugins` 资源的 `Accepted=False` 条件中的错误消息。修正提示的字段后，确认更新后的 `Accepted` 恢复为 `True`。
 
 ---
 

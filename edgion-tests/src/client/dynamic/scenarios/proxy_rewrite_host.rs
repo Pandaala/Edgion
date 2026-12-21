@@ -1,4 +1,4 @@
-//! Host allowlist updates, invalid static Host rejection and recovery.
+//! Host allowlist updates, invalid static Host and URI rejection, and recovery.
 
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
@@ -11,7 +11,53 @@ use std::time::{Duration, Instant};
 enum HostSuite {
     Absent,
     Allowed(&'static str),
-    Invalid,
+    Invalid { field: &'static str, value: &'static str },
+}
+
+impl HostSuite {
+    async fn check_status(self, ctx: &TestContext) -> Result<()> {
+        let (field, value) = match self {
+            Self::Absent => return Ok(()),
+            Self::Allowed(host) => ("hostFromHeader", host),
+            Self::Invalid { field, value } => (field, value),
+        };
+        let resource = fetch_resource_status(ctx, "EdgionPlugins", "edgion-default", "proxy-host-from-header")
+            .await
+            .map_err(anyhow::Error::msg)?;
+        // Both allowlists are Accepted, so match the phase in the same Controller snapshot.
+        let config = &resource["spec"]["requestPlugins"][0]["config"];
+        let expected = if matches!(self, Self::Allowed(_)) {
+            ensure!(
+                config[field]["allowRegex"] == value.replace('.', r"\."),
+                "waiting for the expected Host allowlist"
+            );
+            "True"
+        } else {
+            ensure!(config[field] == value, "waiting for the invalid {field} setting");
+            "False"
+        };
+        let generation = resource["metadata"]["generation"].as_i64();
+        let accepted = crate::dynamic::status::conditions(&resource)?
+            .iter()
+            .find(|condition| condition["type"] == "Accepted")
+            .ok_or_else(|| anyhow::anyhow!("missing Accepted condition"))?;
+        ensure!(
+            accepted["status"] == expected
+                && generation.is_none_or(|current| accepted["observedGeneration"].as_i64() == Some(current)),
+            "expected current Accepted={expected} for ProxyRewrite {field}"
+        );
+        if matches!(self, Self::Invalid { .. }) {
+            let diagnostic = format!("requestPlugins[0] (ProxyRewrite): {field} must ");
+            ensure!(
+                accepted["reason"] == "Invalid"
+                    && accepted["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains(&diagnostic)),
+                "expected the {field} validation error"
+            );
+        }
+        Ok(())
+    }
 }
 
 impl TestSuite for HostSuite {
@@ -32,27 +78,7 @@ impl TestSuite for HostSuite {
                 Box::pin(async move {
                     let start = Instant::now();
                     let result: Result<()> = async {
-                        if !matches!(phase, HostSuite::Absent) {
-                            let resource = fetch_resource_status(
-                                &ctx,
-                                "EdgionPlugins",
-                                "edgion-default",
-                                "proxy-host-from-header",
-                            )
-                            .await
-                            .map_err(anyhow::Error::msg)?;
-                            let expected = if matches!(phase, HostSuite::Invalid) {
-                                "False"
-                            } else {
-                                "True"
-                            };
-                            ensure!(
-                                crate::dynamic::status::conditions(&resource)?.iter().any(|condition| {
-                                    condition["type"] == "Accepted" && condition["status"] == expected
-                                }),
-                                "expected Accepted={expected}"
-                            );
-                        }
+                        phase.check_status(&ctx).await?;
                         for values in [
                             vec![],
                             vec![""],
@@ -72,7 +98,7 @@ impl TestSuite for HostSuite {
                             let response = request.send().await?;
                             let expected = match phase {
                                 HostSuite::Absent => 404,
-                                HostSuite::Invalid => 500,
+                                HostSuite::Invalid { .. } => 500,
                                 HostSuite::Allowed(host) if values == [host] => 200,
                                 HostSuite::Allowed(_) => 400,
                             };
@@ -132,7 +158,21 @@ static PHASES: &[PhaseSuite] = &[
     },
     PhaseSuite {
         name: "invalid",
-        factory: || Box::new(HostSuite::Invalid),
+        factory: || {
+            Box::new(HostSuite::Invalid {
+                field: "host",
+                value: "bad host",
+            })
+        },
+    },
+    PhaseSuite {
+        name: "invalid-uri",
+        factory: || {
+            Box::new(HostSuite::Invalid {
+                field: "uri",
+                value: "/bad path/$arg_",
+            })
+        },
     },
 ];
 
@@ -159,8 +199,12 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
             ctx.apply_dir("updates/").await?;
             ctx.wait_phase(SCENARIO, "updated", Duration::from_secs(20)).await?;
-            ctx.apply_dir("invalid/").await?;
+            ctx.apply_dir("updates/invalid/").await?;
             ctx.wait_phase(SCENARIO, "invalid", Duration::from_secs(20)).await?;
+            ctx.apply_dir("initial/").await?;
+            ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
+            ctx.apply_dir("updates/invalid-uri/").await?;
+            ctx.wait_phase(SCENARIO, "invalid-uri", Duration::from_secs(20)).await?;
             ctx.apply_dir("initial/").await?;
             ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await
         }

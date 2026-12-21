@@ -56,10 +56,10 @@ spec:
 Edgion checks enabled rules when loading or updating the configuration.
 
 - Set `host` to a host such as `backend.internal` or `[::1]:8080`. An optional port must be in the range 1–65535. Omit the scheme, user information and path.
-- A static `uri` must start with `/` and may include a query, as in `/search?scope=all`. Omit fragments such as `#section`. Templates such as `$uri/suffix` are resolved per request.
+- A static `uri` must start with `/` and may include a query, as in `/search?scope=all`. Edgion also checks the fixed parts of templates for errors such as spaces and fragments (`#section`). A leading variable can supply the slash, as in `$uri/suffix`. A bare `$arg_` has no parameter name and stays literal. Variable values are resolved per request.
 - Names in `headers.add`, `headers.set` and `headers.remove` must be HTTP tokens of 1–256 bytes. Values in `add` and `set` must be valid HTTP header values. Line breaks are invalid even alongside variables.
 
-If a check fails, the Controller reports `Accepted=False` on `EdgionPlugins`. Under the default policy, requests that reach the invalid plugin return HTTP 500 until you correct the configuration.
+If a check fails, the Controller reports `Accepted=False` on the affected `EdgionPlugins` resource. Under the default policy, the Gateway rejects every request entering that resource's request chain before running any of its configured plugins. This includes requests that would normally skip `ProxyRewrite` based on its conditions. Ordinary HTTP requests receive HTTP 500. Correct the configuration to restore the chain.
 
 ### Read Host from a request header
 
@@ -620,8 +620,9 @@ spec:
 **Common causes**:
 1. `host` field conflicts with Host in `headers.set`
 2. `regexUri.pattern` has regex syntax errors
+3. The fixed Host, URI or request headers fail [configuration validation](#configuration-validation)
 
-**Solution**: Check the configuration validation error messages in the gateway startup logs.
+Check the message on the `Accepted=False` condition of the affected `EdgionPlugins` resource. Correct the reported field and verify that `Accepted` returns to `True` after the update.
 
 ---
 

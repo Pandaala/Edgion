@@ -520,12 +520,29 @@ impl ProxyRewriteConfig {
             }
         }
         if let Some(uri) = self.uri.as_deref() {
-            // A variable can supply the leading slash. A literal dollar alone is ordinary path data.
-            let templated = uri.as_bytes().windows(2).any(|pair| {
-                pair[0] == b'$'
-                    && (pair[1].is_ascii_alphabetic() || (self.regex_uri.is_some() && pair[1].is_ascii_digit()))
+            // Check the fixed path and query bytes. Variables may be empty, so do
+            // not charge them against PathAndQuery's limit before substitution.
+            // Like resolve_variables, reserve "arg_" and expand captures only with regexUri.
+            static VARIABLE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+                Regex::new(r"\$uri|\$arg_\w+|\$[a-zA-Z][a-zA-Z0-9_]*|\$(\d)")
+                    .expect("valid ProxyRewrite variable syntax")
             });
-            if !templated && (!uri.starts_with('/') || uri.contains('#') || PathAndQuery::try_from(uri).is_err()) {
+            let mut leading_variable = false;
+            let mut path = VARIABLE.replace_all(uri, |caps: &regex::Captures| {
+                let token = caps.get(0).expect("a regex match always contains group zero");
+                if token.as_str() == "$arg_" || (caps.get(1).is_some() && self.regex_uri.is_none()) {
+                    &uri[token.range()]
+                } else {
+                    leading_variable |= token.start() == 0;
+                    ""
+                }
+            });
+            // A leading variable can supply the slash, but a literal slash after
+            // an empty leading argument must count only once.
+            if leading_variable && !path.starts_with('/') {
+                path.to_mut().insert(0, '/');
+            }
+            if !path.starts_with('/') || path.contains('#') || PathAndQuery::try_from(path.as_ref()).is_err() {
                 return Err(
                     "uri must start with '/' and contain a valid path and optional query without a fragment".into(),
                 );
