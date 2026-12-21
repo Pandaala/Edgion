@@ -11,6 +11,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [GeoIpLocation country and continent code warnings](intentional-design/geoip-code-warnings.md)
 - [deny_unknown_fields on LinkSys credential structs vs forward compat — ACCEPTED-TRADEOFF (the attribute is the inline-credential defense)](intentional-design/deny-unknown-fields-credential-structs-forward-compat-tradeoff.md)
 - [`edgion.io/managed-by` Is Inert on EdgionConfigData — WONT-FIX (no ownership mechanism)](intentional-design/edgion-config-data-managed-by-is-inert.md)
 - [Gateway process configuration is local YAML only](intentional-design/gateway-process-config-is-yaml-only.md)
