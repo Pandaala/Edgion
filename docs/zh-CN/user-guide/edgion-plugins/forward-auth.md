@@ -29,7 +29,7 @@ ForwardAuth 插件将鉴权逻辑委托给外部服务。对于每个入站请�
 - **声明式成功判定** — 不限于 2xx 状态码，可选地通过 `success.body` 要求特定的 JSON body 字段（适用于返回 `200 OK` 但携带错误信息的鉴权服务）
 - **可配置的重试退避** — 指数或固定退避、抖动、可选的 `Retry-After` 感知，以及（针对 ForwardAuth）默认在超时时重试——因为鉴权检查是幂等的
 - **SSRF 防护** — target 为 Kubernetes Service `backendRef`；解析后的 Pod IP 在拨号前经 `validate_endpoint_backend_addr` 校验
-- **暴力破解防护** — 可配置 `authFailureDelayMs` 在鉴权失败响应前增加延迟
+- 可选的 `decision.authFailureDelayMs` 在认证失败后延迟响应，降低串行重试频率。
 - **热重载** — 无需重启网关，配置变更立即生效
 
 ## 核心流程
@@ -123,7 +123,7 @@ spec:
 | `decision.upstreamHeaders` | array\<string\> | `[]` | 鉴权成功时，从鉴权响应复制到上游请求的 Header 列表。复制前会先从请求中删除列表里的每个头名，因此鉴权服务没有返回的头保持为空——包括客户端自己发送的同名头，例如 `Authorization`，链路中后续插件也看不到它。返回的值按原始字节复制（包括 UTF-8）。开启 `hideCredentials` 时会先删除客户端的 `Authorization`，因此鉴权服务返回的 `Authorization` 仍会转发。头名必须合法，且不能是 `Host` 或报文分帧/逐跳头（`Content-Length`、`Transfer-Encoding`、`TE`、`Trailer`、`Expect`、`Connection`、`Keep-Alive`、`Proxy-Connection`、`Upgrade`）（准入时拒绝）。若某个头无法清除或写入，或 `hideCredentials` 无法删除 `Authorization`，请求在 `authFailureDelayMs` 之后以固定的 `403 Forbidden` 拒绝（不带鉴权服务的响应体和响应头），诊断码为 `AuthHeaderMutationRejected`。如 `[X-User-ID, X-User-Role]`。 |
 | `decision.clientHeaders` | array\<string\> | `[]` | 鉴权失败时，从鉴权响应复制到客户端响应的 Header 列表。如 `[WWW-Authenticate]`。 |
 | `decision.hideCredentials` | boolean | `false` | 鉴权成功后，从上游请求中移除 `authorization` 头。 |
-| `decision.authFailureDelayMs` | integer | `0` | 鉴权失败响应前的延迟（毫秒），增加暴力破解的时间成本。 |
+| `decision.authFailureDelayMs` | integer | `0` | 认证失败响应前额外等待 0–5000 毫秒。省略或设为 `0` 时不等待，超过上限的配置无效。调用认证服务的超时由 `timeoutMs` 单独控制。 |
 
 ### `request.headers.forwardAll` 默认语义
 

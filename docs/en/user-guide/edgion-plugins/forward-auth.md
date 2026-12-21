@@ -30,7 +30,7 @@ This is the classic external auth pattern, comparable to:
 - **Configurable retry backoff** — exponential or fixed backoff, jitter, a `Retry-After`-aware opt-in, and (for ForwardAuth) retrying on timeout by default, since an auth check is idempotent
 - **Service or URL target** — `target` is a Kubernetes Service `backendRef` by default, or an external URL (`target.url`); see [Target](#target) below
 - **SSRF protection** — a Service target's resolved pod IPs are validated by `validate_endpoint_backend_addr` before dialing; a URL target has its own egress guard (see [Target](#target))
-- **Brute-force mitigation** — optional `authFailureDelayMs` delay on auth failure responses
+- Optional `decision.authFailureDelayMs` slows sequential retries after authentication failures.
 - **Hot reload** — configuration changes take effect immediately without a gateway restart
 
 ## Core Flow
@@ -124,7 +124,7 @@ Missing `warnIfMissing` origin fields are omitted and share at most one `warn ou
 | `decision.upstreamHeaders` | array\<string\> | `[]` | Headers copied from the auth response to the upstream request on success. Every listed name is first removed from the request, so a name the auth service does not return stays absent — including one the client sent itself, such as `Authorization`, and including for later plugins in the chain. Returned values are copied byte-for-byte, including UTF-8. With `hideCredentials`, the client `Authorization` is removed first, so an `Authorization` returned by the auth service is still forwarded. Names must be valid header names and cannot be `Host` or a framing/hop-by-hop header (`Content-Length`, `Transfer-Encoding`, `TE`, `Trailer`, `Expect`, `Connection`, `Keep-Alive`, `Proxy-Connection`, `Upgrade`) (rejected at admission). If a header cannot be cleared or written, or `hideCredentials` cannot remove `Authorization`, the request is rejected with a fixed `403 Forbidden` (no auth-service body or headers) after `authFailureDelayMs`; the diagnostic is `AuthHeaderMutationRejected`. Example: `[X-User-ID, X-User-Role]`. |
 | `decision.clientHeaders` | array\<string\> | `[]` | Headers copied from the auth response to the client response on auth failure. Example: `[WWW-Authenticate]`. |
 | `decision.hideCredentials` | boolean | `false` | Remove the `authorization` header from the upstream request after successful auth. |
-| `decision.authFailureDelayMs` | integer | `0` | Delay in milliseconds before sending an auth failure response. Increases the cost of brute-force attacks. |
+| `decision.authFailureDelayMs` | integer | `0` | Extra wait before an authentication failure response, 0–5000 ms. Omit or set to `0` for no delay. Higher values are invalid. The separate `timeoutMs` controls the auth service call. |
 
 ### `request.headers.forwardAll` Default Semantics
 
@@ -366,7 +366,7 @@ spec:
 | Custom success codes / body predicate | `success.statusCodes` / `success.body` | no (2xx only) | no (2xx only) | no (2xx only) |
 | Error status on auth service unavailable | `statusOnError` (always fail-close) | no | `status_on_error` | no |
 | Hide credentials | `decision.hideCredentials` | no | no | no |
-| Brute-force delay | `decision.authFailureDelayMs` | no | no | no |
+| Failure delay | `decision.authFailureDelayMs` | no | no | no |
 | SSRF protection | Service backendRef IP guard, or URL target egress guard (`blockPrivate`) | no | no | no |
 | Cookie forwarding | via `forwardAll` or `origin` | yes | yes | yes |
 | TLS support | yes (`tls` block) | yes | yes | yes |

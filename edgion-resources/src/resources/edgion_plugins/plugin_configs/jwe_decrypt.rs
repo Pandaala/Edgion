@@ -140,8 +140,9 @@ pub struct JweDecryptConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_algorithms: Option<Vec<JweContentEncryption>>,
 
-    /// Delay in milliseconds before auth failure response.
+    /// Extra wait before an authentication failure response, in milliseconds. Zero disables it.
     #[serde(default)]
+    #[schemars(range(max = super::MAX_AUTH_FAILURE_DELAY_MS))]
     pub auth_failure_delay_ms: u64,
 
     /// Store decrypted payload into `jwe_payload` context variable.
@@ -228,6 +229,9 @@ impl JweDecryptConfig {
     }
 
     pub fn detect_validation_error(&self) -> Option<String> {
+        if let Err(error) = super::validate_auth_failure_delay(self.auth_failure_delay_ms) {
+            return Some(error.to_owned());
+        }
         if self.secret_ref.is_none() {
             return Some("secretRef is required".to_string());
         }

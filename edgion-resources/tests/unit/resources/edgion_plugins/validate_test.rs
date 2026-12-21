@@ -171,6 +171,69 @@ fn with_request_plugins(entries: Vec<RequestFilterEntry>) -> EdgionPlugins {
 }
 
 #[test]
+fn auth_failure_delay_bounds_apply_to_all_enabled_auth_plugins() {
+    let anonymous = json!({"anonymous": "guest"});
+    for (kind, mut config) in [
+        ("BasicAuth", anonymous.clone()),
+        ("KeyAuth", anonymous.clone()),
+        ("JwtAuth", anonymous.clone()),
+        ("HmacAuth", anonymous),
+        ("JweDecrypt", json!({"secretRef": {"name": "key"}})),
+        ("HeaderCertAuth", json!({"mode": "Connection"})),
+        (
+            "LdapAuth",
+            json!({"ldapHost":"ldap.example.com", "baseDn":"dc=example,dc=com", "attribute":"uid"}),
+        ),
+        (
+            "ForwardAuth",
+            json!({"target":{"name":"auth","port":8080}, "decision":{}}),
+        ),
+        (
+            "OpenidConnect",
+            json!({
+                "discovery":"https://idp.example.com/.well-known/openid-configuration",
+                "clientId":"api", "bearerOnly":true, "verificationMode":"JwksOnly"
+            }),
+        ),
+    ] {
+        let nested = kind == "ForwardAuth";
+        let path = if nested {
+            "/decision/authFailureDelayMs"
+        } else {
+            "/authFailureDelayMs"
+        };
+        for delay in [None, Some(0), Some(1), Some(5_000), Some(5_001), Some(u64::MAX)] {
+            if let Some(ms) = delay {
+                let owner = if nested { &mut config["decision"] } else { &mut config };
+                owner["authFailureDelayMs"] = json!(ms);
+            }
+            let mut entry: RequestFilterEntry = serde_json::from_value(json!({"type":kind, "config":config})).unwrap();
+            let wire = serde_json::to_value(&entry).unwrap();
+            let ms = delay.unwrap_or_default();
+            assert_eq!(wire["config"].pointer(path), Some(&json!(ms)), "{kind}");
+            let errors = with_request_plugins(vec![entry.clone()]).validate_plugins();
+            if ms <= 5_000 {
+                assert!(errors.is_empty(), "{kind} {ms}: {errors:?}");
+            } else {
+                let field = if nested {
+                    "decision.authFailureDelayMs"
+                } else {
+                    "authFailureDelayMs"
+                };
+                assert_eq!(
+                    errors,
+                    [format!(
+                        "requestPlugins[0] ({kind}): {field} must be between 0 and 5000 milliseconds"
+                    )]
+                );
+                entry.enable = false;
+                assert!(with_request_plugins(vec![entry]).validate_plugins().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn controller_validate_plugins_matches_wasm_raw_config_validation() {
     let mut config: WasmConfig = serde_json::from_value(serde_json::json!({"artifactRefs":[{"name":"demo"}]})).unwrap();
     config.plugin_config = Some(WasmRawConfig::base64("/wA="));

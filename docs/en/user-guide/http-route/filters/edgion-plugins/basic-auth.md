@@ -67,7 +67,7 @@ filters:
 | `realm` | String | `"API Gateway"` | Authentication realm name, displayed in the browser login dialog; [Character rules](README.md#authentication-realm) |
 | `hideCredentials` | Boolean | `false` | Whether to hide the Authorization header from the upstream service |
 | `anonymous` | String | none | Anonymous username. When set, unauthenticated requests are also allowed with this username |
-| `authFailureDelayMs` | Integer | `0` | Fixed delay (milliseconds) added before returning an auth failure response. Slows brute-force guessing; it does not equalize response timing — see [Security Best Practices · Mitigating Enumeration and Brute-Force](#6-mitigating-enumeration-and-brute-force-recommended) below |
+| `authFailureDelayMs` | Integer | `0` | Extra wait before an authentication failure response, 0–5000 ms. Omit or set to `0` for no delay. Higher values are invalid. |
 
 ### BasicAuthSecretGroup sub-fields
 
@@ -333,47 +333,31 @@ Content-Type: text/plain
 
 Basic Auth has a **username enumeration timing side channel**: when the requested username does not exist, the plugin returns 401 without running the hash verify; when the username exists but the password is wrong, the plugin runs the htpasswd verify path. `{SHA}` verifies in well under a microsecond for typical passwords and APR-MD5 / MD5-crypt (1000 MD5 rounds) in roughly 0.1-0.7 ms depending on password length, so the absolute time difference is small — but it is still statistically observable, especially over LAN, and the user-existence signal alone is enough to drive offline brute-force against any leaked hash.
 
-This is a common property of gateway-layer Basic Auth (Traefik, Nginx, Envoy, Kong and other mainstream gateways likewise do not eliminate this at the code layer). **The recommended mitigation is a configuration-level combination of the following two settings**, which make each guess expensive and cap the probing rate. Neither removes the timing difference itself: the failure delay is a fixed sleep added *after* verification, so the known-user verify time is still present on top of it.
-
-**① Set `authFailureDelayMs` (required)**
+Apply [RateLimitLocal](rate-limit-local.md) before BasicAuth to limit the request rate. This example groups requests by direct peer IP for clients that connect directly to the gateway. Behind a trusted proxy, configure trusted proxies before limiting by resolved client IP.
 
 ```yaml
-filters:
-  - type: BasicAuth
-    config:
-      secretGroups:
-        - name: default
-          secretRefs:
-            - name: api-user
-      authFailureDelayMs: 500  # Fixed 500ms delay added to every auth failure
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: basic-auth-limited
+spec:
+  requestPlugins:
+    - type: RateLimitLocal
+      config:
+        rate: 10
+        interval: "1s"
+        key:
+          - type: directPeerIp
+    - type: BasicAuth
+      config:
+        secretGroups:
+          - name: default
+            secretRefs:
+              - name: api-user
+        authFailureDelayMs: 500
 ```
 
-- Recommended value `>= 500`
-- Raises brute-force cost: from thousands of attempts/sec down to ~2/sec per connection
-- It does **not** hide the user-existence signal: the delay is the same for both paths, so the sub-millisecond verify difference remains measurable by averaging many probes. Rate limiting (②) is what bounds how many probes an attacker can average
-
-**② Add upstream rate limiting (recommended)**
-
-```yaml
-filters:
-  # First, rate-limit by source IP to cap the enumeration probing rate
-  - type: RateLimitLocal
-    config:
-      rate: 10           # 10 per second
-      burst: 20
-      key: "$remote_ip"
-
-  # Then do Basic Auth
-  - type: BasicAuth
-    config:
-      secretGroups:
-        - name: default
-          secretRefs:
-            - name: api-user
-      authFailureDelayMs: 500
-```
-
-**Why not dummy hash verify at the code layer?** Even with cheap hashes, running an extra verify for unknown users would still amplify wasted CPU under enumeration traffic. The `authFailureDelayMs` + upstream rate-limit combination accepts the small timing difference and instead bounds how fast it can be probed, without creating that amplification vector; this is consistent with mainstream gateway practice.
+The optional `authFailureDelayMs: 500` adds 500 ms after failed verification while the gateway retains request state. It slows sequential retries but cannot limit concurrent attempts or equalize verification times. Edgion skips hash verification for unknown users to avoid extra CPU work.
 
 ### ❌ Avoid
 

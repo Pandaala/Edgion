@@ -125,7 +125,7 @@ async fn missing_and_invalid_authorization_endpoints_return_fixed_dependency_res
 async fn missing_and_blocked_introspection_endpoints_are_not_bearer_rejections() {
     for endpoint in [None, Some("http://169.254.169.254/private-metadata".into())] {
         let mut cfg = config();
-        cfg.auth_failure_delay_ms = 60_000;
+        cfg.auth_failure_delay_ms = 5_000;
         let plugin = OpenidConnect::new(&cfg, "default".into());
         let mut doc = discovery("https://idp.example.test");
         doc.introspection_endpoint = endpoint;
@@ -143,7 +143,7 @@ async fn missing_and_blocked_introspection_endpoints_are_not_bearer_rejections()
 #[tokio::test]
 async fn authentication_delay_happens_before_any_response_write() {
     let mut cfg = config();
-    cfg.auth_failure_delay_ms = 60_000;
+    cfg.auth_failure_delay_ms = 5_000;
     let plugin = OpenidConnect::new(&cfg, "default".into());
     let mut session = request(None);
     let mut log = PluginLog::new("OpenidConnect");

@@ -77,7 +77,7 @@ spec:
 | `allowAnonymous` | Boolean | `false` | Allow the request as anonymous when authentication fails |
 | `errorStatus` | Integer | `401` | Status code on verification failure (must be 400–599) |
 | `errorMessage` | String | `"TLS certificate failed verification"` | Error message on failure |
-| `authFailureDelayMs` | Integer | `0` | Fixed delay (ms) before returning an auth-failure response |
+| `authFailureDelayMs` | Integer | `0` | Extra wait before an authentication failure response, 0–5000 ms. Omit or set to `0` for no delay. Higher values are invalid. |
 
 ### `upstreamHeaders` sub-fields
 

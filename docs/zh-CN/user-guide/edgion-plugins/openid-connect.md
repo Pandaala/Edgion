@@ -220,7 +220,7 @@ Discovery/JWKS 继续使用专用 snapshot provider；refresh singleflight regis
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `hideCredentials` | Boolean | `false` | 认证成功后是否移除客户端原始 `Authorization` 头。此开关不控制会话/状态 Cookie；Gateway 自有 Cookie 在代理前始终剥离。 |
-| `authFailureDelayMs` | Integer | `0` | 认证失败延迟（毫秒），防止暴力破解 |
+| `authFailureDelayMs` | Integer | `0` | 认证失败响应前额外等待 0–5000 毫秒。省略或设为 `0` 时不等待，超过上限的配置无效。 |
 
 ### 网络参数
 

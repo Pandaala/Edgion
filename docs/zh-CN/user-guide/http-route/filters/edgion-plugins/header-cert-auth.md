@@ -77,7 +77,7 @@ spec:
 | `allowAnonymous` | Boolean | ❌ | `false` | 认证失败时是否以匿名身份放行 |
 | `errorStatus` | Integer | ❌ | `401` | 验证失败返回的状态码（必须在 400–599 之间） |
 | `errorMessage` | String | ❌ | `"TLS certificate failed verification"` | 验证失败消息 |
-| `authFailureDelayMs` | Integer | ❌ | `0` | 返回认证失败响应前的固定延迟（毫秒） |
+| `authFailureDelayMs` | Integer | ❌ | `0` | 认证失败响应前额外等待 0–5000 毫秒。省略或设为 `0` 时不等待，超过上限的配置无效。 |
 
 \* Header 模式下必填。
 

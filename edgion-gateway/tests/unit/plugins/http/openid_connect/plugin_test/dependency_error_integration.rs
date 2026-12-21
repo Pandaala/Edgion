@@ -175,7 +175,7 @@ async fn introspection_status_failure_flows_through_request_filter_as_fixed_502(
         .mount(&server)
         .await;
     let mut cfg = config();
-    cfg.auth_failure_delay_ms = 60_000;
+    cfg.auth_failure_delay_ms = 5_000;
     let plugin = OpenidConnect::new(&cfg, "default".into());
     plugin.jwks_provider.seed_discovery(discovery(&server.uri())).await;
     let mut session = request(Some("private-access-token"));

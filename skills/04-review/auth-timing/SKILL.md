@@ -20,6 +20,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Authentication failure delay bounds](regression-guards/auth-failure-delay-bounds.md)
 - [Basic Auth Username-Existence Timing Difference: No Code-Layer Dummy Verify](regression-guards/basic-auth-username-enumeration.md)
 - [HeaderCertAuth Failure Delay Uses the Shared Helper — FIXED](regression-guards/header-cert-auth-shared-failure-delay.md)
 

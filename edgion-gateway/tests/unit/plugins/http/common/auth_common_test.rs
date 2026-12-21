@@ -12,6 +12,17 @@ use std::sync::Arc;
 
 use edgion_resources::resources::edgion_plugins::compile_claim_header_projection;
 
+#[tokio::test(start_paused = true)]
+async fn auth_failure_delay_skips_zero_and_caps_unvalidated_waits() {
+    use tokio::time::{Duration, Instant};
+
+    for (input, expected) in [(0, 0), (300, 300), (5_000, 5_000), (5_001, 5_000), (u64::MAX, 5_000)] {
+        let started = Instant::now();
+        super::apply_auth_failure_delay(input).await;
+        assert_eq!(started.elapsed(), Duration::from_millis(expected), "{input}");
+    }
+}
+
 #[tokio::test]
 async fn projection_clears_duplicate_inputs_even_for_skipped_values_and_exhausted_budget() {
     use crate::plugins::runtime::PingoraSessionAdapter;

@@ -470,10 +470,17 @@ spec:
                           hideCredentials:
                             type: boolean
                             description: "Remove API Key from request after validation"
-                          authFailureDelayMs:
+                          authFailureDelayMs: &authFailureDelayMs
                             type: integer
                             minimum: 0
-                            description: "Delay response on auth failure in milliseconds"
+                            maximum: 5000
+                            description: "Extra wait before an authentication failure response in milliseconds. Omit or set to zero to disable."
+                          # ForwardAuth keeps the delay under decision.
+                          decision:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                            properties:
+                              authFailureDelayMs: *authFailureDelayMs
                           anonymous:
                             type: string
                             description: "Anonymous consumer name; allows unauthenticated requests"

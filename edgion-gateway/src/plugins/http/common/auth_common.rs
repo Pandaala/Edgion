@@ -2,6 +2,7 @@
 
 use bytes::Bytes;
 use edgion_resources::resources::edgion_plugins::auth_realm::validate_auth_realm;
+use edgion_resources::resources::edgion_plugins::plugin_configs::MAX_AUTH_FAILURE_DELAY_MS;
 use edgion_resources::resources::edgion_plugins::ClaimHeaderProjectionPlan;
 use pingora_http::ResponseHeader;
 use serde::{Deserialize, Serialize};
@@ -298,12 +299,11 @@ fn escape_quoted_string(value: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Apply authentication failure delay to mitigate brute-force / credential-stuffing attacks.
-///
-/// Call this before returning a 401/403 error response. When `delay_ms` is 0, this is a no-op.
+/// Slow sequential retries after authentication fails. Zero skips the timer.
 pub async fn apply_auth_failure_delay(delay_ms: u64) {
     if delay_ms > 0 {
-        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        // Validation rejects oversized values. Bound even callers that bypass plugin compilation.
+        tokio::time::sleep(Duration::from_millis(delay_ms.min(MAX_AUTH_FAILURE_DELAY_MS))).await;
     }
 }
 

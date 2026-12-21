@@ -131,8 +131,9 @@ pub struct HeaderCertAuthConfig {
     /// Authentication failure message.
     #[serde(default = "default_error_message")]
     pub error_message: String,
-    /// Optional delay before auth failure response (ms).
+    /// Extra wait before an authentication failure response, in milliseconds. Zero disables it.
     #[serde(default)]
+    #[schemars(range(max = super::MAX_AUTH_FAILURE_DELAY_MS))]
     pub auth_failure_delay_ms: u64,
 
     // === Runtime fields (controller populated) ===
@@ -251,6 +252,9 @@ impl Default for HeaderCertAuthConfig {
 
 impl HeaderCertAuthConfig {
     pub fn detect_validation_error(&self) -> Option<String> {
+        if let Err(error) = super::validate_auth_failure_delay(self.auth_failure_delay_ms) {
+            return Some(error.to_owned());
+        }
         // Final proxy, trace and mirror writers own these names after request filters run.
         fn gateway_owned(name: &str) -> bool {
             [

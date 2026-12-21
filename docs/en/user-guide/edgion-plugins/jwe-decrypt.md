@@ -22,7 +22,7 @@ Use cases:
 - Prepares one immutable AES-GCM cipher when each plugin runtime generation is constructed; a Secret update is resolved by the Controller and takes effect through publication of a replacement generation
 - Requires the protected header to be a JSON object with unique member names and rejects `zip` or `crit`; unknown non-critical parameters remain accepted and are authenticated as part of the original protected-header AAD
 - Supports `payloadToHeaders` dot-notation paths (e.g., `user.department`)
-- Supports failure delay (`authFailureDelayMs`) to reduce timing side-channel risks
+- Optional `authFailureDelayMs` slows sequential retries after authentication failures.
 - Supports `base64Secret` for double-base64-encoded keys
 
 ## Quick Start
@@ -97,7 +97,7 @@ spec:
 | `maxHeaderValueBytes` | Integer | `4096` | Maximum size per mapped header value |
 | `maxTotalHeaderBytes` | Integer | `16384` | Maximum total size for all mapped headers |
 | `storePayloadInCtx` | Boolean | `false` | Store the decrypted payload in the `jwe_payload` context variable (readable by downstream plugins; excluded from access log) |
-| `authFailureDelayMs` | Integer | `0` | Delay in milliseconds before sending an auth failure response (reduces timing side-channels) |
+| `authFailureDelayMs` | Integer | `0` | Extra wait before an authentication failure response, 0–5000 ms. Omit or set to `0` for no delay. Higher values are invalid. |
 
 Payload-header destinations are canonicalized and ordered before request processing. Case variants such as `X-User` and `x-user` therefore conflict within one JweDecrypt plugin configuration and are rejected. Separate plugins retain execution-order, last-write-wins behavior.
 
@@ -169,9 +169,9 @@ spec:
         maxTotalHeaderBytes: 16384
 ```
 
-### 3. Lenient mode with timing protection
+### 3. Lenient mode with an optional failure delay
 
-Allow requests without a JWE token (anonymous pass-through) and add a 200 ms delay on auth failures to reduce timing-based enumeration.
+Allow requests without a JWE token to pass through anonymously. When a supplied token fails authentication, wait an extra 200 ms to slow sequential retries.
 
 ```yaml
 apiVersion: edgion.io/v1

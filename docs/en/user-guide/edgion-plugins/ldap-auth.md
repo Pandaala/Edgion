@@ -83,7 +83,7 @@ mode with `attribute: uid`. The header then carries the entry's value, `alice`.
 | `nestedGroups` | Boolean | `false` | Match nested groups with the Active Directory in-chain rule `1.2.840.113556.1.4.1941` (not supported by OpenLDAP) |
 | `headerType` | String | `ldap` | Authentication header scheme name |
 | `hideCredentials` | Boolean | `false` | Whether to remove the authentication header before forwarding. If it cannot be removed, the request is denied with the normal `401` after `authFailureDelayMs` (access log `credential removal failed`, diagnostic `AuthHeaderMutationRejected`) instead of forwarding the credential |
-| `authFailureDelayMs` | Integer | `0` | Delay before returning a credential-related 401 response, in milliseconds |
+| `authFailureDelayMs` | Integer | `0` | Extra wait before a 401 or 403 response, 0–5000 ms. Omit or set to `0` for no delay. Higher values are invalid. |
 | `anonymous` | String | none | Anonymous username; applies only when both credential headers are missing |
 | `realm` | String | `API Gateway` | `WWW-Authenticate` realm; [Character rules](../http-route/filters/edgion-plugins/README.md#authentication-realm) |
 | `timeout` | Integer | `10000` | LDAP timeout (milliseconds), applied separately to connecting (DNS resolution, TCP, StartTLS, TLS handshake) and to the bind plus unbind (in search mode: service bind, search, user bind, with group requirements the service re-bind and group search, and unbind together); one LDAP exchange can take up to twice this value, plus `authFailureDelayMs` on a 401 or 403 |

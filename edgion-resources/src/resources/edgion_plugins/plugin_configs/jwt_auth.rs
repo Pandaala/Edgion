@@ -184,9 +184,9 @@ pub struct JwtAuthConfig {
     #[serde(default)]
     pub maximum_expiration: u64,
 
-    /// Delay in milliseconds before returning 401 on auth failure.
-    /// Helps prevent timing attacks. 0 means no delay.
+    /// Extra wait before an authentication failure response, in milliseconds. Zero disables it.
     #[serde(default)]
+    #[schemars(range(max = super::MAX_AUTH_FAILURE_DELAY_MS))]
     pub auth_failure_delay_ms: u64,
 
     /// If true, store decoded JWT claims in context variable "jwt_claims" as JSON string.
@@ -273,6 +273,9 @@ use crate::resources::edgion_plugins::PluginValidation;
 
 impl PluginValidation for JwtAuthConfig {
     fn validation_error(&self) -> Option<String> {
+        if let Err(error) = super::validate_auth_failure_delay(self.auth_failure_delay_ms) {
+            return Some(error.to_owned());
+        }
         if let Err(error) = validate_auth_realm(&self.realm) {
             return Some(error.to_string());
         }

@@ -137,10 +137,9 @@ pub struct LdapAuthConfig {
     #[serde(default)]
     pub hide_credentials: bool,
 
-    /// Delay in milliseconds before returning an authentication failure response.
-    /// Increases the time cost for brute-force / credential-stuffing attacks.
-    /// Default: 0 (no delay).
+    /// Extra wait before an authentication failure response, in milliseconds. Zero disables it.
     #[serde(default)]
+    #[schemars(range(max = super::MAX_AUTH_FAILURE_DELAY_MS))]
     pub auth_failure_delay_ms: u64,
 
     /// Username used for anonymous pass-through when no credentials
@@ -257,6 +256,9 @@ impl LdapAuthConfig {
 
     /// Validate configuration and return error message when invalid.
     pub fn get_validation_error(&self) -> Option<&str> {
+        if let Err(error) = super::validate_auth_failure_delay(self.auth_failure_delay_ms) {
+            return Some(error);
+        }
         if let Err(error) = validate_auth_realm(&self.realm) {
             return Some(error);
         }

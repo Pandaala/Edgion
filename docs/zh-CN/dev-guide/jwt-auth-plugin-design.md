@@ -51,7 +51,7 @@ JOSE header 中的 `kid` 或 `keyid` 不参与凭证选择。选择器只从配�
 | `lifetimeGracePeriod` | Integer | `0` | `exp` 和已存在 `nbf` 声明的宽限秒数 |
 | `base64Secret` | Boolean | `false` | `false` 直接使用 Controller 提供的 UTF-8 字节；`true` 在 Kubernetes 解码 Secret `.data` 外层后，再把该字符串按 standard Base64 解码 |
 | `maximumExpiration` | Integer | `0` | `exp` 距当前时间的最大值；`0` 关闭该附加上限 |
-| `authFailureDelayMs` | Integer | `0` | 缺少 Token 和 Token 无效时，在返回 401 前等待的毫秒数 |
+| `authFailureDelayMs` | Integer | `0` | 认证失败响应前额外等待 0–5000 毫秒。省略或设为 `0` 时不等待，超过上限的配置无效。适用于缺少或无效的令牌。 |
 | `realm` | String | `jwt` | Bearer `WWW-Authenticate` challenge 使用的 realm |
 | `storeClaimsInCtx` | Boolean | `false` | 将已验证声明存入 `jwt_claims`，供下游插件使用 |
 | `claimsToHeaders` | Object | 无 | 将已验证声明显式映射到受大小限制的上游请求头 |

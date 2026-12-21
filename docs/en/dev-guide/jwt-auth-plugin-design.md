@@ -51,7 +51,7 @@ A JOSE header `kid` or `keyid` is not a credential selector. The selector is rea
 | `lifetimeGracePeriod` | Integer | `0` | Leeway in seconds for `exp` and present `nbf` claims |
 | `base64Secret` | Boolean | `false` | `false` uses the Controller-provided UTF-8 bytes; `true` decodes that string as standard Base64 after Kubernetes has decoded the outer Secret `.data` layer |
 | `maximumExpiration` | Integer | `0` | Maximum `exp` distance from the current time; `0` disables this additional cap |
-| `authFailureDelayMs` | Integer | `0` | Delay before missing-token and invalid-token 401 responses |
+| `authFailureDelayMs` | Integer | `0` | Extra wait before an authentication failure response, 0–5000 ms. Omit or set to `0` for no delay. Higher values are invalid. Applies to missing and invalid tokens. |
 | `realm` | String | `jwt` | Realm used in the Bearer `WWW-Authenticate` challenge |
 | `storeClaimsInCtx` | Boolean | `false` | Stores verified claims in `jwt_claims` for downstream plugins |
 | `claimsToHeaders` | Object | none | Explicitly maps verified claims to bounded upstream request headers; destinations are case-insensitive and unique per plugin instance |

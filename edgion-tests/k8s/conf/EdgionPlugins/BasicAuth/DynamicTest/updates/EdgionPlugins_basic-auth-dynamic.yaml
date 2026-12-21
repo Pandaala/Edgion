@@ -11,6 +11,7 @@ spec:
       type: BasicAuth
       config:
         realm: 'Dynamic "Partner"\'
+        authFailureDelayMs: 300
         hideCredentials: false
         secretGroups:
           - name: default

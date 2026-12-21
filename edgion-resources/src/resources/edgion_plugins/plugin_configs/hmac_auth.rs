@@ -32,7 +32,9 @@ pub struct HmacAuthConfig {
     pub anonymous: Option<String>,
     #[schemars(default = "default_realm")]
     pub realm: String,
+    /// Extra wait before an authentication failure response, in milliseconds. Zero disables it.
     #[schemars(default)]
+    #[schemars(range(max = super::MAX_AUTH_FAILURE_DELAY_MS))]
     pub auth_failure_delay_ms: u64,
     #[schemars(default)]
     pub upstream_header_fields: Vec<String>,
@@ -204,6 +206,9 @@ impl Default for HmacAuthConfig {
 
 impl HmacAuthConfig {
     pub fn detect_validation_error(&self) -> Option<String> {
+        if let Err(error) = super::validate_auth_failure_delay(self.auth_failure_delay_ms) {
+            return Some(error.to_owned());
+        }
         if let Err(error) = validate_auth_realm(&self.realm) {
             return Some(error.to_string());
         }

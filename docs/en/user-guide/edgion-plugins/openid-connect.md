@@ -244,7 +244,7 @@ Claim-header destinations are canonicalized and ordered before request processin
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `hideCredentials` | Boolean | `false` | Whether to remove the original client `Authorization` header after successful bearer auth. This flag does not control session or state cookies; those Gateway-owned cookies are always stripped before proxying. |
-| `authFailureDelayMs` | Integer | `0` | Authentication failure delay (milliseconds), mitigates brute-force attacks |
+| `authFailureDelayMs` | Integer | `0` | Extra wait before an authentication failure response, 0–5000 ms. Omit or set to `0` for no delay. Higher values are invalid. |
 
 ### Network Parameters
 

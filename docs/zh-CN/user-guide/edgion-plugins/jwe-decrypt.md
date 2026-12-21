@@ -22,7 +22,7 @@
 - 每一代插件运行时在构造时准备一个不可变的 AES-GCM cipher；Secret 更新由 Controller 重新解析，并通过发布替换代生效
 - protected header 必须是成员名唯一的 JSON 对象，并拒绝包含 `zip` 或 `crit` 的 protected header；未知的非 critical 参数仍可接受，并作为原始 protected-header AAD 的一部分参与认证
 - 支持 `payloadToHeaders` dot-notation 路径（如 `user.department`）
-- 支持失败延迟（`authFailureDelayMs`）降低时序侧信道风险
+- 可选的 `authFailureDelayMs` 在认证失败后延迟响应，降低串行重试频率。
 - 支持 `base64Secret` 对双重 base64 编码的密钥做额外解码
 
 ## 快速开始
@@ -97,7 +97,7 @@ spec:
 | `maxHeaderValueBytes` | Integer | `4096` | 每个映射头值的最大大小 |
 | `maxTotalHeaderBytes` | Integer | `16384` | 所有映射头的总大小上限 |
 | `storePayloadInCtx` | Boolean | `false` | 将解密后的 payload 存入上下文变量 `jwe_payload`（供下游插件读取；已从访问日志中排除） |
-| `authFailureDelayMs` | Integer | `0` | 认证失败响应前的延迟毫秒数（降低时序侧信道风险） |
+| `authFailureDelayMs` | Integer | `0` | 认证失败响应前额外等待 0–5000 毫秒。省略或设为 `0` 时不等待，超过上限的配置无效。 |
 
 ### 已配置的投影头
 
@@ -162,9 +162,9 @@ spec:
         maxTotalHeaderBytes: 16384
 ```
 
-### 3. 宽松模式 + 时序保护
+### 3. 宽松模式与可选的失败延迟
 
-允许无 JWE token 的请求（匿名放行），并在认证失败时添加 200ms 延迟以降低基于时序的枚举攻击风险。
+允许未携带 JWE 令牌的请求匿名通过。请求携带的令牌未通过认证时，额外等待 200 毫秒，降低串行重试频率。
 
 ```yaml
 apiVersion: edgion.io/v1

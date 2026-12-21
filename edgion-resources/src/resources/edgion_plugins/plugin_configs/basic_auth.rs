@@ -72,10 +72,9 @@ pub struct BasicAuthConfig {
     #[serde(default)]
     pub hide_credentials: bool,
 
-    /// Delay in milliseconds before returning an authentication failure response.
-    /// Increases the time cost for brute-force / credential-stuffing attacks.
-    /// Default: 0 (no delay).
+    /// Extra wait before an authentication failure response, in milliseconds. Zero disables it.
     #[serde(default)]
+    #[schemars(range(max = super::MAX_AUTH_FAILURE_DELAY_MS))]
     pub auth_failure_delay_ms: u64,
 
     /// Realm for WWW-Authenticate header
@@ -115,6 +114,9 @@ impl Default for BasicAuthConfig {
 
 impl BasicAuthConfig {
     pub fn detect_validation_error(&self) -> Option<String> {
+        if let Err(error) = super::validate_auth_failure_delay(self.auth_failure_delay_ms) {
+            return Some(error.to_owned());
+        }
         if let Err(error) = validate_auth_realm(&self.realm) {
             return Some(error.to_string());
         }

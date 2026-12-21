@@ -1,7 +1,7 @@
 // BasicAuth dynamic hot-reload test suites.
 //
 // Initial: alice 200, bob 200
-// Update:  alice 200, bob 401
+// Update:  alice 200, bob 401 after a 300 ms failure delay
 //
 // Grouped variant (initial_grouped / updates_grouped):
 // Initial: alice (partner-a) 200, bob (partner-b) 200
@@ -144,7 +144,10 @@ impl BasicAuthDynamicUpdateTestSuite {
                 Box::pin(async move {
                     let start = Instant::now();
                     match do_request(&ctx, "bob", "bob-secret").await {
-                        Ok(401) => TestResult::passed(start.elapsed()),
+                        Ok(401) if start.elapsed() >= std::time::Duration::from_millis(300) => {
+                            TestResult::passed(start.elapsed())
+                        }
+                        Ok(401) => TestResult::failed(start.elapsed(), "missing reloaded 300 ms failure delay".into()),
                         Ok(s) => TestResult::failed(start.elapsed(), format!("expected 401 (bob removed) got {}", s)),
                         Err(e) => TestResult::failed(start.elapsed(), format!("req err: {}", e)),
                     }

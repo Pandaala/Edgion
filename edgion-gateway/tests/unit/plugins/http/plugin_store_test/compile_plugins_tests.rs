@@ -1117,6 +1117,41 @@ fn disabled_and_scoped_bypass_malformed_conditions_remain_inert() {
 }
 
 #[test]
+fn auth_failure_delay_over_limit_fails_closed_before_filter_construction() {
+    for (kind, config) in [
+        (
+            "BasicAuth",
+            serde_json::json!({"anonymous":"guest", "authFailureDelayMs":5001}),
+        ),
+        (
+            "ForwardAuth",
+            serde_json::json!({
+                "target":{"name":"auth","port":8080}, "decision":{"authFailureDelayMs":5001}
+            }),
+        ),
+    ] {
+        let ep: EdgionPlugins = serde_json::from_value(serde_json::json!({
+            "apiVersion":"edgion.io/v1", "kind":"EdgionPlugins",
+            "metadata":{"name":"delay-test", "namespace":"default"},
+            "spec":{"requestPlugins":[{"type":kind, "config":config}]}
+        }))
+        .unwrap();
+        let compiled = compile_plugins(&ep);
+        assert_eq!(compiled.preparse_errors, ep.validate_plugins(), "{kind}");
+        assert!(compiled
+            .preparse_errors
+            .iter()
+            .any(|e| e.contains("authFailureDelayMs")));
+        assert!(!compiled.is_activatable);
+        assert!(!compiled.retain_previous_on_invalid_update);
+        assert_eq!(
+            compiled.plugin_runtime.request_plugins_iter().next().unwrap().name(),
+            "RejectInvalidConfig"
+        );
+    }
+}
+
+#[test]
 fn auth_realm_invalid_configs_match_controller_validation_and_fail_closed() {
     for kind in [
         "BasicAuth",

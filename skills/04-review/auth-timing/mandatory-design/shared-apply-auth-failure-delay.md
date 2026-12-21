@@ -6,23 +6,12 @@ knowledge_type: mandatory-design
 
 # HTTP auth plugins — reuse `auth_common::apply_auth_failure_delay`
 
-The auth-failure delay (brute-force / credential-stuffing mitigation, called
-before sending a 401/403) lives in a single shared helper:
-
-```rust
-// edgion-gateway/src/plugins/http/common/auth_common.rs
-pub async fn apply_auth_failure_delay(delay_ms: u64) {
-    if delay_ms > 0 {
-        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-    }
-}
-```
-
-**Rule**: every HTTP auth plugin reads `self.config.auth_failure_delay_ms`
-and calls `auth_common::apply_auth_failure_delay(...)` directly. No plugin
-should declare a private `apply_auth_failure_delay` method that re-implements
-the same `if > 0 { sleep }` logic — silent drift hazard if the helper later
-adds jitter, exponential back-off, or metrics instrumentation.
+Under the [cross-cutting unification rule](../../../00-design-rules.md#d-cross-cutting-unification--one-canonical-implementation-per-mechanism),
+HTTP auth plugins pass their configured failure delay to the single
+`auth_common::apply_auth_failure_delay` implementation in
+`edgion-gateway/src/plugins/http/common/auth_common.rs`. A private timer
+would bypass the [shared delay bound](../regression-guards/auth-failure-delay-bounds.md).
+The wait slows sequential retries and does not limit concurrent requests.
 
 ## Compliant plugins (call the shared helper directly)
 

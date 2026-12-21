@@ -62,7 +62,7 @@ spec:
 |------|------|------|--------|------|
 | `keySources` | Array | ❌ | `[{type:"header",name:"apikey"}, {type:"query",name:"apikey"}]` | Key 来源列表 |
 | `hideCredentials` | Boolean | ❌ | `false` | 验证后是否从请求中移除 API Key |
-| `authFailureDelayMs` | Integer | ❌ | `0` | 认证失败后延迟响应毫秒数，防暴力破解 |
+| `authFailureDelayMs` | Integer | ❌ | `0` | 认证失败响应前额外等待 0–5000 毫秒。省略或设为 `0` 时不等待，超过上限的配置无效。 |
 | `anonymous` | String | ❌ | 无 | 匿名用户名，设置后未认证请求也允许通过 |
 | `realm` | String | ❌ | `"API Gateway"` | 认证域名称; [字符规则](README.md#authentication-realm) |
 | `keyField` | String | ❌ | `"key"` | Secret 中存储 key 值的字段名 |

@@ -77,7 +77,7 @@ bind 模式认证成功后，网关将凭证中的用户名写入 `credentialIde
 | `nestedGroups` | Boolean | `false` | 用 Active Directory 的链式规则 `1.2.840.113556.1.4.1941` 匹配嵌套组（OpenLDAP 不支持） |
 | `headerType` | String | `ldap` | 认证头方案名 |
 | `hideCredentials` | Boolean | `false` | 是否移除认证头再转发。若无法移除，请求在 `authFailureDelayMs` 之后以普通的 `401` 拒绝（访问日志记录 `credential removal failed`，诊断码 `AuthHeaderMutationRejected`），凭证不会被转发 |
-| `authFailureDelayMs` | Integer | `0` | 返回凭证相关 401 响应前的延迟，单位为毫秒 |
+| `authFailureDelayMs` | Integer | `0` | 认证失败的 401 或 403 响应前额外等待 0–5000 毫秒。省略或设为 `0` 时不等待，超过上限的配置无效。 |
 | `anonymous` | String | 无 | 匿名用户名；仅当两个凭证头都缺失时生效 |
 | `realm` | String | `API Gateway` | `WWW-Authenticate` realm; [字符规则](../http-route/filters/edgion-plugins/README.md#authentication-realm) |
 | `timeout` | Integer | `10000` | LDAP 超时（毫秒），分别作用于建连阶段（DNS 解析、TCP、StartTLS、TLS 握手）和 bind 加 unbind 阶段（搜索模式下该阶段包含服务账号 bind、搜索、用户 bind，配置组要求时还包含服务账号重新 bind 和组搜索，以及 unbind）；一次 LDAP 交互最长为该值的两倍，返回 401 或 403 时另加 `authFailureDelayMs` |

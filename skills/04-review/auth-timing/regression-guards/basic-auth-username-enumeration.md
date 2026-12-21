@@ -17,7 +17,7 @@ Historical note (superseded 2026-11-05): the known-user path used to run `tokio:
 ## Reasons
 
 - **Dummy verify is an anti-pattern in gateway scenarios**: even with cheap hashes, running an extra verify for unknown users amplifies wasted CPU under enumeration traffic; with bcrypt-class hashes it is even worse (~200ms / 1 core per probe)
-- **Peer gateway products consistently do not implement it**: Traefik (`basicauth`), Nginx (`auth_basic`), Envoy (`basic_auth` filter), Kong (`basic-auth` plugin), HAProxy (`http-request auth`), APISIX (`basic-auth`) all do not perform code-layer dummy verify; this is "the mainstream gateway-layer practice"
+- **Peer approaches vary**. [Traefik BasicAuth](https://github.com/traefik/traefik/blob/master/pkg/middlewares/auth/basic_auth.go) calls `checkSecret` with `notFoundSecret` for an unknown user. [Envoy BasicAuth](https://github.com/envoyproxy/envoy/blob/main/source/extensions/filters/http/basic_auth/basic_auth_filter.cc) returns false on a lookup miss. Edgion weighs the verification cost independently.
 - **Spring Security / Django doing dummy verify** is because in framework-layer single-machine validation scenarios there is no CPU-amplification concern, which is not equivalent to the gateway scenario
 - **Edgion's mitigation is at the config layer**: `BasicAuthConfig.authFailureDelayMs` slows each failed guess (it does not equalize timing); the `RateLimitLocal` plugin can stack on top to limit enumeration rate
 
@@ -34,7 +34,7 @@ Verify three points before closing:
 
 - `basic_auth/plugin.rs` does not introduce a dummy verify (keeps the "return immediately for unknown user" path)
 - `BasicAuthConfig.auth_failure_delay_ms` still defaults to `0` (operator enables explicitly)
-- `docs/{zh-CN,en}/user-guide/http-route/filters/edgion-plugins/basic-auth.md` "Security Best Practices" section still contains a "Defense against enumeration and brute force (recommended config)" paragraph, with recommended value `>= 500`
+- `docs/{zh-CN,en}/user-guide/http-route/filters/edgion-plugins/basic-auth.md` explains rate limiting before authentication and shows an optional 500 ms [bounded delay](auth-failure-delay-bounds.md).
 
 All three satisfied → not a real issue; point to the M4 FIXED (doc-only) decision in `tasks/security-audit/01-auth-plugins.md` and close.
 

@@ -67,7 +67,7 @@ filters:
 | `realm` | String | `"API Gateway"` | 认证域名称，显示在浏览器登录框中; [字符规则](README.md#authentication-realm) |
 | `hideCredentials` | Boolean | `false` | 是否隐藏 Authorization 头，不传递给上游服务 |
 | `anonymous` | String | 无 | 匿名用户名。设置后，未认证请求也会被允许，并设置此用户名 |
-| `authFailureDelayMs` | Integer | `0` | 认证失败时额外增加的固定延迟（毫秒）。用于拖慢暴力破解，但不会拉平响应时间，详见下方[安全最佳实践 · 防枚举与暴力破解](#6-防枚举与暴力破解推荐配置) |
+| `authFailureDelayMs` | Integer | `0` | 认证失败响应前额外等待 0–5000 毫秒。省略或设为 `0` 时不等待，超过上限的配置无效。 |
 
 ### BasicAuthSecretGroup 子字段
 
@@ -333,47 +333,31 @@ Content-Type: text/plain
 
 Basic Auth 存在**用户名枚举时序侧信道**：当请求的用户名不存在时，插件不会执行哈希校验直接返回 401；当用户名存在但密码错误时，插件会走 htpasswd 校验路径。`{SHA}` 对常规长度的密码单次校验远低于 1 微秒，APR-MD5 / MD5-crypt（1000 轮 MD5）视密码长度约 0.1–0.7 毫秒，绝对时间差很小——但局域网内仍可通过统计观测到，且只要拿到「用户是否存在」这一信号，攻击者就可以对外部泄漏的哈希做离线暴力破解。
 
-这是网关层 Basic Auth 的普遍现象（Traefik、Nginx、Envoy、Kong 等主流网关同样未在代码层做时序消除）。**推荐的缓解策略是在配置层面组合使用以下两项**，让每次猜测代价变高并限制探测速率。两者都不能消除时间差本身：失败延迟是在校验**之后**追加的固定睡眠，已知用户的校验耗时依然叠加在上面。
-
-**① 设置 `authFailureDelayMs`（必做）**
+建议在 BasicAuth 前配置 [RateLimitLocal](rate-limit-local.md) 限制请求频率。下面的示例按直连来源 IP 限流，适用于客户端直接连接网关的场景。如果网关位于可信代理之后，请先配置可信代理，再按解析出的客户端 IP 限流。
 
 ```yaml
-filters:
-  - type: BasicAuth
-    config:
-      secretGroups:
-        - name: default
-          secretRefs:
-            - name: api-user
-      authFailureDelayMs: 500  # 每次认证失败固定追加 500ms 延迟
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: basic-auth-limited
+spec:
+  requestPlugins:
+    - type: RateLimitLocal
+      config:
+        rate: 10
+        interval: "1s"
+        key:
+          - type: directPeerIp
+    - type: BasicAuth
+      config:
+        secretGroups:
+          - name: default
+            secretRefs:
+              - name: api-user
+        authFailureDelayMs: 500
 ```
 
-- 建议值 `>= 500`
-- 提高暴力破解成本：原本每秒可尝试数千次，限制后降至每连接 ~2 次/秒
-- 它**不能**隐藏「用户是否存在」的信号：两条路径追加的延迟相同，亚毫秒级的校验差异仍可通过大量探测取平均测出。限制攻击者能做多少次探测，靠的是 ② 速率限制
-
-**② 上游叠加速率限制（推荐）**
-
-```yaml
-filters:
-  # 先按来源 IP 限流，限制枚举尝试速率
-  - type: RateLimitLocal
-    config:
-      rate: 10           # 每秒 10 次
-      burst: 20
-      key: "$remote_ip"
-
-  # 再做 Basic Auth
-  - type: BasicAuth
-    config:
-      secretGroups:
-        - name: default
-          secretRefs:
-            - name: api-user
-      authFailureDelayMs: 500
-```
-
-**为什么不做代码层 dummy 哈希校验？** 即便用的是开销很低的哈希，对未知用户额外跑一次校验，在枚举流量下仍会被放大成无谓的 CPU 消耗。`authFailureDelayMs` + 上游限流的组合接受这点微小的时间差，转而限制它能被探测的速度，同时不引入这种放大攻击面，与业界网关主流做法一致。
+示例中的 `authFailureDelayMs: 500` 是可选设置。网关在校验失败后额外等待 500 毫秒，期间仍保留请求状态。它能降低串行重试频率，但无法限制并发尝试，也无法消除两条路径之间的耗时差异。网关对不存在的用户跳过哈希校验，以避免额外的 CPU 开销。
 
 ### ❌ 避免做法
 

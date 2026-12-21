@@ -62,7 +62,7 @@ spec:
 |-----------|------|---------|-------------|
 | `keySources` | Array\<Object\> | `[{type:"header",name:"apikey"}, {type:"query",name:"apikey"}]` | Key source list (see sub-table) |
 | `hideCredentials` | Boolean | `false` | Remove API Key from request after validation |
-| `authFailureDelayMs` | Integer | `0` | Delay response on auth failure (brute force protection) |
+| `authFailureDelayMs` | Integer | `0` | Extra wait before an authentication failure response, 0–5000 ms. Omit or set to `0` for no delay. Higher values are invalid. |
 | `anonymous` | String | none | Anonymous username; unauthenticated requests pass through |
 | `realm` | String | `"API Gateway"` | Authentication realm name; [Character rules](README.md#authentication-realm) |
 | `keyField` | String | `"key"` | Field name storing the key value in Secret |

@@ -74,7 +74,7 @@ spec:
 | `hideCredentials` | Boolean | `false` | After successful authentication, remove `Authorization`, `Proxy-Authorization`, and `Signature` before proxying. `Signature` is stripped only; it is not an authentication source. Anonymous requests that skip authentication do not run this cleanup |
 | `anonymous` | String | none | Anonymous username |
 | `realm` | String | `"edgion"` | Authentication realm; [Character rules](README.md#authentication-realm) |
-| `authFailureDelayMs` | Integer | `0` | Auth failure response delay (ms) |
+| `authFailureDelayMs` | Integer | `0` | Extra wait before an authentication failure response, 0–5000 ms. Omit or set to `0` for no delay. Higher values are invalid. |
 | `minSecretLength` | Integer | `32` | Minimum secret key length |
 | `secretField` | String | `"secret"` | Shared-key field name in each `credentials.yaml` list entry |
 | `usernameField` | String | `"username"` | Username field name in each `credentials.yaml` list entry |

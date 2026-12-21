@@ -73,7 +73,7 @@ spec:
 | `hideCredentials` | Boolean | ❌ | `false` | 认证成功后，转发前移除 `Authorization`、`Proxy-Authorization` 和 `Signature`。`Signature` 只被摘掉，不是认证源。跳过认证的匿名请求不会做这次清理 |
 | `anonymous` | String | ❌ | 无 | 匿名用户名 |
 | `realm` | String | ❌ | `"edgion"` | 认证域; [字符规则](README.md#authentication-realm) |
-| `authFailureDelayMs` | Integer | ❌ | `0` | 认证失败延迟响应毫秒数 |
+| `authFailureDelayMs` | Integer | ❌ | `0` | 认证失败响应前额外等待 0–5000 毫秒。省略或设为 `0` 时不等待，超过上限的配置无效。 |
 | `minSecretLength` | Integer | ❌ | `32` | 最小密钥长度 |
 | `secretField` | String | ❌ | `"secret"` | `credentials.yaml` 每个列表条目中共享密钥的字段名 |
 | `usernameField` | String | ❌ | `"username"` | `credentials.yaml` 每个列表条目中用户名的字段名 |

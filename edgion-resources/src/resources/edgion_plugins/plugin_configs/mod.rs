@@ -189,6 +189,16 @@ pub use wasm_oci::{OciImageRef, OciPullPolicy, WasmOciSpec};
 pub use wasm_registry::RegistryAuth;
 pub use webhook_key_get::{WebhookExtract, WebhookKeyGetConfig, WebhookVar};
 
+/// Maximum extra wait before returning an authentication failure, in milliseconds.
+pub const MAX_AUTH_FAILURE_DELAY_MS: u64 = 5_000;
+
+fn validate_auth_failure_delay(delay_ms: u64) -> Result<(), &'static str> {
+    if delay_ms > MAX_AUTH_FAILURE_DELAY_MS {
+        return Err("authFailureDelayMs must be between 0 and 5000 milliseconds");
+    }
+    Ok(())
+}
+
 /// Validate a security-sensitive template against the restricted variable
 /// allow-list: only controller-resolved or non-client-controlled variables.
 ///
