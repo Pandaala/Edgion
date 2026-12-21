@@ -39,7 +39,7 @@ spec:
 | `regexUri` | Object | none | Match the current normalized path and capture values for templates |
 | `regexUri.pattern` | String | **Required** (within `regexUri`) | Regular expression evaluated even when `uri` is set |
 | `regexUri.replacement` | String | **Required** (within `regexUri`) | Path template used only when the pattern matches and `uri` is absent |
-| `host` | String | none | New Host request header value |
+| `host` | String | none | New Host value with an optional port from 1 to 65535. Use brackets only around an IPv6 address without a zone identifier, for example `[2001:db8::1]:443`. IPvFuture is unsupported. |
 | `hostFromHeader` | Object | none | Read Host from exactly one request header; mutually exclusive with `host` |
 | `hostFromHeader.name` | String | **Required** | Case-insensitive source header name |
 | `hostFromHeader.allowRegex` | String | **Required** | Full-value Rust regex allowlist, including any port; 1–4096 bytes |

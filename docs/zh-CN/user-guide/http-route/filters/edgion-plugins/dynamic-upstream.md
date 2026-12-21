@@ -210,7 +210,7 @@ spec:
 | `domain` | String | **必填** | 目标域名（主机名；拒绝空格、`/`、`\`、`@`、`#`、`?`、`[`、`]` 及控制字符） |
 | `port` | Integer | `tls: true` 时为 `443`，否则为 `80` | 目标端口 |
 | `tls` | Boolean | `true` | 是否对上游连接使用 TLS |
-| `overrideHost` | String | 原始请求 Host | 可选。省略时保留原始请求 Host；若设置，必须非空，且为合法 HTTP 头值与 Host authority。 |
+| `overrideHost` | String | 原始请求 Host | 可选。设置时须为非空的合法 HTTP Host，可带 1–65535 的端口。方括号只能包围 IPv6 地址，例如 `[2001:db8::1]`。不支持区域标识和 IPvFuture。 |
 | `sni` | String | `domain` 的值 | 可选。省略时 TLS 使用 `domain`；若设置，必须非空，且与 `domain` 使用相同的字符规则。空 SNI 会被拒绝。 |
 
 主机名通过 Gateway 的后端 DNS 应答缓存解析。解析器和地址族依次取自 Gateway 的

@@ -11,6 +11,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Shared Host authority validation](regression-guards/host-authority-validation.md)
 - [Forwarded origin defaults](regression-guards/forwarded-origin-defaults.md)
 
 - [http1-05 — Empty Host / :authority rejected for gRPC](regression-guards/grpc-empty-authority.md)

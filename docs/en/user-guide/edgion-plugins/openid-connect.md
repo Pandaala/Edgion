@@ -85,6 +85,12 @@ spec:
 | `logoutPath` | String | `"/logout"` | Path that triggers logout, must start with `/` |
 | `postLogoutRedirectUri` | String | none | Redirect URI after logout. A path uses the same request authority and listener TLS state as `redirectUri`. Use an absolute URL when the public origin differs, including when TLS is terminated in front of the gateway |
 
+For path-based redirects, brackets in the request authority must enclose an IPv6 address
+without a zone identifier, such as `[2001:db8::1]:8443`. IPvFuture is unsupported.
+If the authority is invalid, the plugin cannot build the login callback and omits
+`post_logout_redirect_uri` from the identity provider logout URL. Absolute redirect URLs
+do not use the request authority.
+
 ### Session Parameters
 
 | Parameter | Type | Default | Description |

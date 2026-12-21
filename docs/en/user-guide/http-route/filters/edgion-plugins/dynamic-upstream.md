@@ -221,7 +221,7 @@ spec:
 | `domain` | String | **Required** | Target domain (hostname; rejects spaces, `/`, `\`, `@`, `#`, `?`, `[`, `]`, and control characters) |
 | `port` | Integer | `443` if `tls: true`, else `80` | Target port |
 | `tls` | Boolean | `true` | Use TLS for the upstream connection |
-| `overrideHost` | String | original request Host | Optional. When omitted, the original request Host is kept. When set, must be nonempty, a valid HTTP header value, and a valid Host authority. |
+| `overrideHost` | String | original request Host | Optional. Supply a nonempty HTTP Host with an optional port from 1 to 65535. Brackets must enclose an IPv6 address such as `[2001:db8::1]`. Zone identifiers and IPvFuture are unsupported. |
 | `sni` | String | the `domain` value | Optional. When omitted, TLS uses `domain`. When set, must be nonempty and follow the same character rules as `domain`. Empty SNI is rejected. |
 
 Hostnames resolve through the Gateway's backend DNS answer cache. The resolver

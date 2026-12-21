@@ -3,6 +3,7 @@
 use http::uri::Authority;
 
 /// Validate a non-empty Host authority with no userinfo and an optional port in 1..=65535.
+/// Brackets are reserved for IPv6 literals without a zone identifier.
 pub fn is_valid_host_authority(value: &str) -> bool {
     parse_host_authority(value).is_some()
 }
@@ -16,6 +17,11 @@ fn parse_host_authority(value: &str) -> Option<Authority> {
     let host = authority.host();
     if host.is_empty() {
         return None;
+    }
+    // Authority balances brackets but also accepts "[]" and "a[b]".
+    if host.contains(['[', ']']) {
+        let ip = host.strip_prefix('[')?.strip_suffix(']')?;
+        ip.parse::<std::net::Ipv6Addr>().ok()?;
     }
     if value == host {
         return Some(authority);
@@ -35,18 +41,21 @@ pub fn strict_header_authority(value: &str) -> Option<Authority> {
     }
     let authority = parse_host_authority(value)?;
     let host = authority.host();
-    let valid = if let Some(ip) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-        ip.parse::<std::net::Ipv6Addr>().is_ok()
-    } else {
-        let host = host.strip_suffix('.').unwrap_or(host);
-        host.len() <= 253
-            && host.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-    };
+    if host.starts_with('[') {
+        return Some(authority);
+    }
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let valid = host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
     valid.then_some(authority)
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/common/host_authority_test.rs"]
+mod tests;

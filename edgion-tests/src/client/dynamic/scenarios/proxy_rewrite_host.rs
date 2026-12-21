@@ -166,6 +166,15 @@ static PHASES: &[PhaseSuite] = &[
         },
     },
     PhaseSuite {
+        name: "invalid-brackets",
+        factory: || {
+            Box::new(HostSuite::Invalid {
+                field: "host",
+                value: "[invalid]:443",
+            })
+        },
+    },
+    PhaseSuite {
         name: "invalid-uri",
         factory: || {
             Box::new(HostSuite::Invalid {
@@ -208,7 +217,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.wait_phase(SCENARIO, "initial", Duration::from_secs(20)).await?;
             ctx.apply_dir("updates/").await?;
             ctx.wait_phase(SCENARIO, "updated", Duration::from_secs(20)).await?;
-            for phase in ["invalid", "invalid-uri", "invalid-uri-prefix"] {
+            for phase in ["invalid", "invalid-brackets", "invalid-uri", "invalid-uri-prefix"] {
                 ctx.apply_dir(&format!("updates/{phase}/")).await?;
                 ctx.wait_phase(SCENARIO, phase, Duration::from_secs(20)).await?;
                 ctx.apply_dir("initial/").await?;

@@ -39,7 +39,7 @@ spec:
 | `regexUri` | Object | 否 | 匹配当前规范化路径，为模板提供捕获值 |
 | `regexUri.pattern` | String | 配置 `regexUri` 时必填 | 正则表达式，即使配置了 `uri` 也会执行匹配 |
 | `regexUri.replacement` | String | 配置 `regexUri` 时必填 | 仅在正则匹配且未配置 `uri` 时使用的路径模板 |
-| `host` | String | 否 | 新的 Host 请求头值 |
+| `host` | String | 否 | 新的 Host 请求头值，可带 1–65535 的端口。方括号只能包围不带区域标识的 IPv6 地址，例如 `[2001:db8::1]:443`。不支持 IPvFuture。 |
 | `hostFromHeader` | Object | 否 | 从唯一的请求头值读取 Host，与 `host` 互斥 |
 | `hostFromHeader.name` | String | 是（配置 `hostFromHeader` 时） | 来源请求头名称，不区分大小写 |
 | `hostFromHeader.allowRegex` | String | 是（配置 `hostFromHeader` 时） | 匹配完整值（含端口）的 Rust 正则白名单，1–4096 字节 |

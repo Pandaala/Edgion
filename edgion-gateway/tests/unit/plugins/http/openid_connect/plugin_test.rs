@@ -786,6 +786,61 @@ fn path_redirect_uris_ignore_x_forwarded_host() {
     );
 }
 
+#[tokio::test]
+async fn malformed_bracketed_host_cannot_supply_redirect_authority() {
+    use super::{AuthFailure, OidcVerifyError};
+
+    let mut cfg = base_config();
+    cfg.redirect_uri = Some("/oidc/callback".into());
+    cfg.post_logout_redirect_uri = Some("/after-logout".into());
+    let plugin = OpenidConnect::new(&cfg, "default".into());
+    plugin
+        .jwks_provider
+        .seed_discovery(DiscoveryDocument {
+            issuer: "https://idp.example.com".into(),
+            jwks_uri: "https://idp.example.com/jwks".into(),
+            end_session_endpoint: Some("https://idp.example.com/logout".into()),
+            authorization_endpoint: None,
+            token_endpoint: None,
+            introspection_endpoint: None,
+            userinfo_endpoint: None,
+            revocation_endpoint: None,
+        })
+        .await;
+
+    for host in ["[invalid]", "[]:80", "a[b]"] {
+        let mut session = MockPluginSession::new();
+        setup_header_mocks(&mut session, &[("host", host)]);
+        assert!(matches!(
+            plugin.resolve_redirect_uri(&session),
+            Err(OidcVerifyError::Auth(AuthFailure::MissingRedirectHost))
+        ));
+        let target = plugin.resolve_post_logout_redirect_uri_for_idp(&session);
+        assert_eq!(target, None);
+        assert_eq!(
+            plugin.build_logout_redirect_target("/after-logout", target, None).await,
+            "https://idp.example.com/logout"
+        );
+    }
+}
+
+#[test]
+fn absolute_redirects_do_not_require_a_request_authority() {
+    let mut cfg = base_config();
+    cfg.redirect_uri = Some("https://public.example/callback".into());
+    cfg.post_logout_redirect_uri = Some("https://public.example/logout".into());
+    let plugin = OpenidConnect::new(&cfg, "default".into());
+    let session = MockPluginSession::new();
+    assert_eq!(
+        plugin.resolve_redirect_uri(&session).unwrap(),
+        "https://public.example/callback"
+    );
+    assert_eq!(
+        plugin.resolve_post_logout_redirect_uri_for_idp(&session),
+        cfg.post_logout_redirect_uri
+    );
+}
+
 #[test]
 fn default_callback_and_path_logout_use_h2_authority() {
     static AUTHORITIES: std::sync::LazyLock<[http::uri::Authority; 2]> = std::sync::LazyLock::new(|| {

@@ -84,6 +84,10 @@ spec:
 | `logoutPath` | String | `"/logout"` | 触发登出的路径，须以 `/` 开头 |
 | `postLogoutRedirectUri` | String | 无 | 登出后重定向 URI。路径形式与 `redirectUri` 一样使用请求的 authority 和监听器 TLS 状态。公开 origin 不同时请使用绝对 URL，包括 TLS 在网关前终止的场景 |
 
+使用路径形式的重定向地址时，请求 authority 中的方括号只能包围不带区域标识的 IPv6 地址，例如
+`[2001:db8::1]:8443`。不支持 IPvFuture。若 authority 无效，插件无法生成登录回调地址，
+也会在身份提供商的登出 URL 中省略 `post_logout_redirect_uri`。配置为绝对 URL 的重定向地址不依赖请求 authority。
+
 ### Session 参数
 
 | 参数 | 类型 | 默认值 | 说明 |

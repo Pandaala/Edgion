@@ -16,6 +16,45 @@ use edgion_resources::resources::http_route::{HTTPHeader, HTTPHeaderFilter};
 use edgion_resources::resources::plugin_policy::PluginPolicyAction;
 
 #[test]
+fn static_host_validation_matches_gateway_construction() {
+    for (host, valid) in [
+        ("[invalid]", false),
+        ("[invalid]:80", false),
+        ("[]", false),
+        ("[]:80", false),
+        ("a[b]", false),
+        ("a[b]:80", false),
+        ("[::1]:443", true),
+        ("api,west.example:8443", true),
+    ] {
+        for entry in [
+            serde_json::json!({"type":"ProxyRewrite","config":{"host":host}}),
+            serde_json::json!({"type":"DynamicExternalUpstream","config":{
+                "from":{"type":"header","name":"X-Region"},
+                "domainMap":{"us":{"domain":"api.example.com","port":443,"tls":true,"overrideHost":host}}
+            }}),
+        ] {
+            let owner: EdgionPlugins = serde_json::from_value(serde_json::json!({
+                "metadata":{"name":"host","namespace":"default"},
+                "spec":{"requestPlugins":[entry]}
+            }))
+            .unwrap();
+            let errors = owner.validate_plugins_before_waf_resolution();
+            let compiled = compile_plugins(&owner);
+            assert_eq!(compiled.preparse_errors, errors);
+            assert_eq!(compiled.is_activatable, valid, "{entry}");
+            if valid {
+                assert!(errors.is_empty(), "{errors:?}");
+            } else {
+                assert_eq!(errors.len(), 1);
+                assert!(errors[0].contains("Host"), "{errors:?}");
+                assert!(!errors[0].contains(host), "{errors:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn response_header_key_has_indexed_validation_and_compilation_parity() {
     for entry in [
         serde_json::json!({"type":"Dsl","config":{"name":"status","source":"resp.set_status(201)"}}),
