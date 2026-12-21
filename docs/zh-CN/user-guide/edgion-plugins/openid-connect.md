@@ -4,6 +4,8 @@
 > 
 > OpenidConnect 是 `EdgionPlugins` CRD 提供的 OIDC/OAuth2 认证插件，不属于标准 Gateway API。
 
+> ⚠️ **升级前请检查身份提供方的地址。** 现在默认要求 HTTPS。请将配置和发现文档中的 HTTP 地址改为 HTTPS。如果发现地址使用非标准路径，或身份提供方声明的签发者与推导值不同，请设置 `discoveryIssuer`。
+
 `OpenidConnect` 是请求阶段认证插件，用于在请求进入 upstream 前完成 OIDC/OAuth2 认证。
 
 ## 已实现能力
@@ -24,7 +26,9 @@
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `discovery` | String | —（必填） | OIDC Discovery 端点 URL，必须以 `http://` 或 `https://` 开头 |
+| `discovery` | String | —（必填） | OIDC 发现文档的绝对 URL，默认要求 HTTPS |
+| `discoveryIssuer` | String | 从 `discovery` 推导 | 发现文档中预期的 `issuer`，必须是无查询参数和片段的绝对 URL |
+| `allowInsecureHttp` | Boolean | `false` | 设为 `true` 才允许身份提供方使用明文 HTTP。仅建议在隔离测试环境中开启 |
 | `clientId` | String | —（必填） | OAuth2 Client ID |
 | `clientSecretRef` | Object | 无 | 引用包含 client secret 的 K8s Secret |
 | `bearerOnly` | Boolean | `false` | 仅验证 Bearer Token，不启用浏览器登录流程 |
@@ -38,6 +42,35 @@
 > `unauthAction: Auth`）下，`requiredScopes` 在配置时会被接受，但运行时**不会**强制校验——
 > 任何已认证用户都会通过，与 token 携带的 scope 无关。如需按 scope 限制访问，请将
 > `bearerOnly` 设为 `true`。
+
+### 发现文档与签发者校验
+
+默认情况下，`discovery`、`discoveryIssuer`、`introspectionEndpoint` 以及发现文档中所有非空的授权、JWKS、令牌、用户信息、内省、撤销和注销端点都必须使用绝对 HTTPS URL。即使当前模式不使用某个端点，Gateway 也会在缓存前检查它。任何一项不合规，Gateway 都会拒绝整份文档。
+
+省略 `discoveryIssuer` 时，Gateway 从 `discovery` 原文中去掉末尾的 `/.well-known/openid-configuration`，得到预期签发者。如果没有该后缀，必须显式设置 `discoveryIssuer`。文档中的 `issuer` 必须与预期值完全一致，包括末尾的斜杠。令牌校验参数 `issuers` 不会改变这项检查。
+
+以下示例通过集群内部的 Service 获取文档，并校验文档声明的外部签发者。
+
+> ⚠️ **仅供隔离测试使用**。HTTP 可能暴露客户端密钥和令牌，也无法防止发现文档或验签公钥在传输中被篡改。开启 `allowInsecureHttp` 后，签发者校验、出站访问限制和 HTTPS 的 TLS 策略仍然生效。
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: oidc-internal
+  namespace: edgion-test
+spec:
+  requestPlugins:
+    - type: OpenidConnect
+      config:
+        discovery: "http://idp.edgion-test.svc.cluster.local/realms/demo/.well-known/openid-configuration"
+        discoveryIssuer: "https://idp.example.com/realms/demo"
+        allowInsecureHttp: true
+        clientId: "my-api"
+        bearerOnly: true
+        verificationMode: JwksOnly
+        unauthAction: Deny
+```
 
 ### 认证流程参数
 
@@ -135,13 +168,13 @@ Cookie 中没有 access token，或到达刷新时间点时触发刷新。刷新
 | `tokenSigningAlg` | String | 无 | 指定 Token 签名算法（不可为 `none`） |
 | `allowedSigningAlgs` | Array\<String\> | 无 | 允许的签名算法列表（不可包含 `none`） |
 | `useJwks` | Boolean | `true` | 是否使用 JWKS 进行本地验证 |
-| `verify` | Boolean | `true` | 是否验证 OIDC Provider 的 TLS 证书。`false` 时跳过对端证书验证（由运维人员负责，启动时记录 WARN）。对于使用私有 CA 的 IdP，请配合 `validation.caCertificateRefs`（Secret/ConfigMap 引用列表，含 `ca.crt` 键）或 `validation.wellKnownCACertificates: System` 使用；`validation.subjectAltNames` 会增加 SAN 固定并强制进行完整证书验证。如需对 IdP 进行 mTLS 连接，请配合 `clientCertificateRef`（含 `tls.crt`/`tls.key` 的 Secret）。已声明的 TLS 材料如果未解析、只解析了一部分或格式错误，OIDC 插件构建会失败，受影响路由将 fail-close；系统绝不会回退到忽略声明策略的客户端。内联 CA（`caCert`）已不再支持。注意：上表「基础参数」中的 `clientSecretRef` 是 OAuth2 客户端密钥，与 TLS 配置无关。 |
-| `issuers` | Array\<String\> | 无 | 允许的 issuer 列表 |
+| `tls.verify` | Boolean | 继承 `outboundTls.verify`（默认 `true`） | 控制 HTTPS 的证书校验。设为 `false` 可跳过证书校验，但不会允许 HTTP。对于使用私有 CA 的 IdP，请配合 `tls.validation.caCertificateRefs`（Secret/ConfigMap 引用列表，含 `ca.crt` 键）或 `tls.validation.wellKnownCACertificates: System` 使用；`tls.validation.subjectAltNames` 会增加 SAN 固定并强制进行完整证书验证。如需对 IdP 进行 mTLS 连接，请配合 `tls.clientCertificateRef`（含 `tls.crt`/`tls.key` 的 Secret）。已声明的 TLS 材料如果未解析、只解析了一部分或格式错误，OIDC 插件构建会失败，受影响路由将 fail-close；系统绝不会回退到忽略声明策略的客户端。内联 CA（`caCert`）已不再支持。注意：上表「基础参数」中的 `clientSecretRef` 是 OAuth2 客户端密钥，与 TLS 配置无关。 |
+| `issuers` | Array\<String\> | 无 | 令牌 `iss` 的允许列表。省略时使用发现文档的签发者，空列表关闭令牌的签发者校验 |
 | `audiences` | Array\<String\> | 无 | 允许的 audience 列表 |
 | `clockSkewSeconds` | Integer | `120` | 时钟偏差容差（秒） |
 | `jwksCacheTtl` | Integer | `300` | JWKS 缓存 TTL（秒），取值范围 1～31536000（一年） |
 | `jwksMinRefreshInterval` | Integer | `10` | JWKS 最小刷新间隔（秒），取值范围 1～31536000（一年） |
-| `introspectionEndpoint` | String | 无 | 自定义 Introspection 端点 URL |
+| `introspectionEndpoint` | String | 无 | 自定义令牌内省端点的绝对 URL，默认要求 HTTPS |
 | `introspectionEndpointAuthMethod` | Enum | `client_secret_basic` | Introspection 端点认证方式。可选值：`client_secret_basic` | `client_secret_post` |
 | `introspectionCacheTtl` | Integer | `0` | Introspection 结果缓存 TTL（秒），`0` 禁用 |
 | `tokenEndpointAuthMethod` | Enum | `client_secret_basic` | Token 端点认证方式。可选值：`client_secret_basic` | `client_secret_post` |
@@ -244,7 +277,8 @@ config:
   useNonce: true     # 必开
   sessionCookieSecure: true      # 默认已 true，保持
   sessionCookieSameSite: "Lax"   # 默认已 Lax，根据跨站需求可调
-  verify: true                   # 默认已 true，切勿关闭
+  tls:
+    verify: true
   verificationMode: Auto
 ```
 

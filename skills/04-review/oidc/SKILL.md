@@ -28,6 +28,7 @@ before applying a decision to current code.
 - [OIDC introspection cache shares claims instead of deep-cloning them](regression-guards/introspection-claims-shared-ownership.md)
 
 - [OpenID Connect Dial-time Egress Policy — FIXED](regression-guards/dial-time-egress-policy.md)
+- [Discovery issuer and endpoint validation](regression-guards/discovery-issuer-and-endpoint-validation.md)
 - [OpenID Connect Discovery Failure Backoff — FIXED](regression-guards/discovery-failure-backoff.md)
 - [OpenID Connect JWKS unit tests isolate the outbound GET](regression-guards/jwks-unit-tests-without-network.md)
 - [OIDC JWKS interval fields are bounded at admission (auth-03)](regression-guards/jwks-interval-upper-bound.md)

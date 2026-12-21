@@ -75,6 +75,12 @@ pub enum VerificationMode {
 pub struct OpenidConnectConfig {
     // Required
     pub discovery: String,
+    /// Exact discovery metadata issuer. Defaults to the standard discovery URL prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_issuer: Option<String>,
+    /// Permit cleartext provider URLs only for explicitly opted-in deployments.
+    #[serde(default)]
+    pub allow_insecure_http: bool,
     pub client_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_secret_ref: Option<SecretObjectReference>,
@@ -329,6 +335,8 @@ impl Default for OpenidConnectConfig {
     fn default() -> Self {
         Self {
             discovery: String::new(),
+            discovery_issuer: None,
+            allow_insecure_http: false,
             client_id: String::new(),
             client_secret_ref: None,
             bearer_only: false,
@@ -451,16 +459,63 @@ impl OpenidConnectConfig {
         )
     }
 
+    /// Shared by configuration admission and the Gateway's discovery document validator.
+    pub fn provider_url_allowed(raw: &str, allow_insecure_http: bool) -> bool {
+        // URL parsing alone can repair missing slashes, strip whitespace or treat
+        // backslashes as separators. Require an explicit, unambiguous authority.
+        let Some((scheme, rest)) = raw.split_once("://") else {
+            return false;
+        };
+        if !(scheme.eq_ignore_ascii_case("https") || (allow_insecure_http && scheme.eq_ignore_ascii_case("http"))) {
+            return false;
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.is_empty()
+            || authority.contains('@')
+            || raw.contains(['\\', '#'])
+            || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return false;
+        }
+        url::Url::parse(raw).is_ok_and(|url| url.has_host() && url.port() != Some(0))
+    }
+
+    /// Validate the configured provider URLs and return the exact issuer to pin.
+    /// Token claim policy (`issuers`) is independent of metadata identity.
+    pub fn validate_provider_urls(&self) -> Result<&str, &'static str> {
+        if self.discovery.is_empty() {
+            return Err("discovery is required");
+        }
+        if !Self::provider_url_allowed(&self.discovery, self.allow_insecure_http) {
+            return Err("discovery must be a valid HTTPS URL (HTTP requires allowInsecureHttp)");
+        }
+        if self
+            .introspection_endpoint
+            .as_deref()
+            .is_some_and(|url| !Self::provider_url_allowed(url, self.allow_insecure_http))
+        {
+            return Err("introspectionEndpoint must be a valid HTTPS URL (HTTP requires allowInsecureHttp)");
+        }
+        let issuer = self
+            .discovery_issuer
+            .as_deref()
+            .or_else(|| self.discovery.strip_suffix("/.well-known/openid-configuration"))
+            .ok_or("discoveryIssuer is required for a nonstandard discovery URL")?;
+        if issuer.contains('?') || !Self::provider_url_allowed(issuer, self.allow_insecure_http) {
+            return Err(
+                "discoveryIssuer must be a valid HTTPS URL without query or fragment (HTTP requires allowInsecureHttp)",
+            );
+        }
+        Ok(issuer)
+    }
+
     /// Validate configuration and return first error.
     pub fn get_validation_error(&self) -> Option<&str> {
         if let Err(error) = validate_auth_realm(&self.realm) {
             return Some(error);
         }
-        if self.discovery.is_empty() {
-            return Some("discovery is required");
-        }
-        if !self.discovery.starts_with("https://") && !self.discovery.starts_with("http://") {
-            return Some("discovery must start with http:// or https://");
+        if let Err(error) = self.validate_provider_urls() {
+            return Some(error);
         }
         if self.client_id.is_empty() {
             return Some("clientId is required");

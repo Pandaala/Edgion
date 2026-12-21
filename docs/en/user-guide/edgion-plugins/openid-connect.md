@@ -4,6 +4,8 @@
 > 
 > OpenidConnect is an OIDC/OAuth2 authentication plugin provided by the `EdgionPlugins` CRD, not part of the standard Gateway API.
 
+> ⚠️ **Check your identity provider URLs before upgrading.** HTTPS is now required by default. Switch HTTP URLs to HTTPS in both your configuration and the discovery document. Set `discoveryIssuer` if you use a nonstandard discovery path or the provider declares a different issuer than the one derived from the URL.
+
 `OpenidConnect` is a request-phase authentication plugin that completes OIDC/OAuth2 authentication before requests reach the upstream.
 
 ## Implemented Capabilities
@@ -25,7 +27,9 @@
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `discovery` | String | — (required) | OIDC Discovery endpoint URL, must start with `http://` or `https://` |
+| `discovery` | String | — (required) | Absolute URL of the OIDC discovery document. Requires HTTPS by default |
+| `discoveryIssuer` | String | Derived from `discovery` | Expected `issuer` in the discovery document. Must be an absolute URL without a query or fragment |
+| `allowInsecureHttp` | Boolean | `false` | Set to `true` to allow cleartext HTTP for the identity provider. Use only in isolated test environments |
 | `clientId` | String | — (required) | OAuth2 Client ID |
 | `clientSecretRef` | Object | none | Reference to a K8s Secret containing the client secret |
 | `bearerOnly` | Boolean | `false` | Only validate Bearer Tokens, do not enable browser login flow |
@@ -39,6 +43,35 @@
 > includes `unauthAction: Auth`), `requiredScopes` is accepted at config time but **not**
 > enforced at runtime — every authenticated user passes regardless of the token's scopes.
 > To restrict access by scope, set `bearerOnly: true`.
+
+### Discovery Document and Issuer Validation
+
+By default, `discovery`, `discoveryIssuer`, and `introspectionEndpoint` must be absolute HTTPS URLs. The same rule applies to every nonempty authorization, JWKS, token, UserInfo, introspection, revocation, and end-session URL in the discovery document. The Gateway checks even unused endpoints before caching and rejects the entire document if any check fails.
+
+When you omit `discoveryIssuer`, the Gateway removes the exact suffix `/.well-known/openid-configuration` from `discovery` to derive the expected issuer. If that suffix is absent, set `discoveryIssuer` explicitly. The document's `issuer` must match exactly, including any trailing slash. The `issuers` setting for token validation does not change this check.
+
+This example fetches the document through an in-cluster Service and checks the external issuer declared by the provider.
+
+> ⚠️ **For isolated tests only.** HTTP can expose client secrets and tokens and allows changes to discovery metadata or verification keys in transit. Enabling `allowInsecureHttp` keeps issuer checks, outbound egress restrictions, and TLS policy for HTTPS connections in effect.
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: oidc-internal
+  namespace: edgion-test
+spec:
+  requestPlugins:
+    - type: OpenidConnect
+      config:
+        discovery: "http://idp.edgion-test.svc.cluster.local/realms/demo/.well-known/openid-configuration"
+        discoveryIssuer: "https://idp.example.com/realms/demo"
+        allowInsecureHttp: true
+        clientId: "my-api"
+        bearerOnly: true
+        verificationMode: JwksOnly
+        unauthAction: Deny
+```
 
 ### Authentication Flow Parameters
 
@@ -155,13 +188,13 @@ Operational and security notes:
 | `tokenSigningAlg` | String | none | Specify token signing algorithm (cannot be `none`) |
 | `allowedSigningAlgs` | Array\<String\> | none | Allowed signing algorithms list (cannot contain `none`) |
 | `useJwks` | Boolean | `true` | Whether to use JWKS for local verification |
-| `verify` | Boolean | `true` | Verify the OIDC Provider's TLS certificate. When `false`, the gateway skips peer certificate validation (operator responsibility; a WARN is logged at startup). For private-CA IdPs, pair with `validation.caCertificateRefs` (list of Secret/ConfigMap refs each with a `ca.crt` key) or `validation.wellKnownCACertificates: System`. `validation.subjectAltNames` adds SAN pinning and forces full certificate verification. For mutual TLS to the IdP, pair with `clientCertificateRef` (Secret with `tls.crt`/`tls.key` keys). Unresolved, partial, or malformed declared TLS material rejects OIDC plugin construction and seals the affected route fail-closed; it never falls back to a client that omits the declared policy. Inline CA (`caCert`) is no longer supported. Note: `clientSecretRef` in the Basic Parameters table above is the OAuth2 client secret, separate from TLS configuration. |
-| `issuers` | Array\<String\> | none | Allowed issuer list |
+| `tls.verify` | Boolean | Inherits `outboundTls.verify` (default `true`) | Controls certificate verification for HTTPS. Setting this to `false` can skip certificate checks but does not enable HTTP. For private-CA IdPs, pair with `tls.validation.caCertificateRefs` (list of Secret/ConfigMap refs each with a `ca.crt` key) or `tls.validation.wellKnownCACertificates: System`. `tls.validation.subjectAltNames` adds SAN pinning and forces full certificate verification. For mutual TLS to the IdP, pair with `tls.clientCertificateRef` (Secret with `tls.crt`/`tls.key` keys). Unresolved, partial, or malformed declared TLS material rejects OIDC plugin construction and seals the affected route fail-closed; it never falls back to a client that omits the declared policy. Inline CA (`caCert`) is no longer supported. Note: `clientSecretRef` in the Basic Parameters table above is the OAuth2 client secret, separate from TLS configuration. |
+| `issuers` | Array\<String\> | none | Allowed token `iss` values. Omit to use the issuer from discovery. An empty list disables the token issuer check |
 | `audiences` | Array\<String\> | none | Allowed audience list |
 | `clockSkewSeconds` | Integer | `120` | Clock skew tolerance (seconds) |
 | `jwksCacheTtl` | Integer | `300` | JWKS cache TTL (seconds). Range: 1 to 31536000 (one year) |
 | `jwksMinRefreshInterval` | Integer | `10` | Minimum JWKS refresh interval (seconds). Range: 1 to 31536000 (one year) |
-| `introspectionEndpoint` | String | none | Custom introspection endpoint URL |
+| `introspectionEndpoint` | String | none | Absolute URL of the custom introspection endpoint. Requires HTTPS by default |
 | `introspectionEndpointAuthMethod` | Enum | `client_secret_basic` | Introspection endpoint auth method. Values: `client_secret_basic` | `client_secret_post` |
 | `introspectionCacheTtl` | Integer | `0` | Introspection result cache TTL (seconds), `0` disables |
 | `tokenEndpointAuthMethod` | Enum | `client_secret_basic` | Token endpoint auth method. Values: `client_secret_basic` | `client_secret_post` |
@@ -278,7 +311,8 @@ config:
   useNonce: true             # required
   sessionCookieSecure: true      # already default true, keep
   sessionCookieSameSite: "Lax"   # already default Lax, adjust per cross-site needs
-  verify: true                   # already default true, never disable
+  tls:
+    verify: true
   verificationMode: Auto
 ```
 

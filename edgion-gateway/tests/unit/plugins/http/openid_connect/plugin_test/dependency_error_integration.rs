@@ -32,6 +32,8 @@ async fn dependency_failure(endpoint: Endpoint, response: ResponseTemplate) {
         .await;
     let mut cfg = config();
     cfg.discovery = format!("{}/private-discovery", server.uri());
+    cfg.discovery_issuer = Some(server.uri());
+    cfg.allow_insecure_http = true;
     cfg.discovery_max_response_bytes = 256;
     cfg.jwks_max_response_bytes = 256;
     let plugin = OpenidConnect::new(&cfg, "default".into());
@@ -213,9 +215,17 @@ async fn userinfo_failure_keeps_authenticated_request_and_claim_header_fallback(
         session
             .expect_remove_request_cookies()
             .returning(|_| Ok(crate::request_cookie::CookieEditOutcome::Removed));
+        let mut sequence = mockall::Sequence::new();
+        session
+            .expect_remove_request_header()
+            .withf(|name| name == "x-userinfo")
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| Ok(()));
         session
             .expect_set_request_header_value()
             .times(1)
+            .in_sequence(&mut sequence)
             .returning(move |name, value| {
                 assert_eq!(name, "X-Userinfo");
                 assert!(value.is_sensitive());

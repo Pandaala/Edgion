@@ -302,11 +302,12 @@ class Scenario:
                     phase = parts[1]
                     jwks_host = BLOCKED_JWKS_HOST if phase.endswith("blocked-jwks") else IDP_HOST
                     token_host = BLOCKED_TOKEN_HOST if phase.endswith("blocked-token") else IDP_HOST
+                    token_scheme = "http" if phase.endswith("http-token") else "https"
                     base = f"https://{IDP_HOST}:{state.port}/oidc/{phase}"
                     handler.send_json(200, {
-                        "issuer": state.issuer,
+                        "issuer": base if phase.endswith("wrong-issuer") else state.issuer,
                         "authorization_endpoint": f"{base}/authorize",
-                        "token_endpoint": f"https://{token_host}:{state.port}/oidc/{phase}/token",
+                        "token_endpoint": f"{token_scheme}://{token_host}:{state.port}/oidc/{phase}/token",
                         "jwks_uri": f"https://{jwks_host}:{state.port}/oidc/{phase}/jwks",
                     })
                     return
@@ -448,6 +449,7 @@ class Scenario:
             validation["subjectAltNames"] = [{"type": "Hostname", "hostname": IDP_HOST}]
         config = {
             "discovery": f"https://{discovery_host}:{self.state.port}/oidc/{phase}/.well-known/openid-configuration",
+            "discoveryIssuer": self.state.issuer,
             "clientId": "test-client",
             "clientSecretRef": {"name": "oidc-egress-client"},
             "sessionSecretRef": {"name": "oidc-egress-session"},
@@ -634,6 +636,20 @@ metrics:
         drops = self.assert_transport_isolation(phase, metric_before, 1)
         self.record_result(phase, "full", san, status, drops)
 
+    def exercise_invalid_document(self, phase, san):
+        metric_before = self.metrics()
+        self.apply_plugin(phase, san)
+        discovery = f"/oidc/{phase}/.well-known/openid-configuration"
+        wait_for(f"{phase} discovery fetch", lambda: self.state.snapshot()["hits"].get(discovery, 0) > 0)
+        # An invalid document must fail before any authorization redirect.
+        response = wait_for(
+            f"{phase} discovery rejection",
+            lambda: (candidate if (candidate := self.gateway_request("/protected"))[0] == 502 else None),
+        )
+        self.assert_public_failure(phase, response)
+        drops = self.assert_transport_isolation(phase, metric_before, 1)
+        self.record_result(phase, "invalid-document", san, 502, drops)
+
     def exercise_blocked_discovery(self, phase, san):
         metric_before = self.metrics()
         snapshot_before = self.state.snapshot()
@@ -713,6 +729,9 @@ metrics:
 
     def exercise(self):
         for branch, san in [("default", False), ("san", True)]:
+            invalid = "wrong-issuer" if san else "http-token"
+            self.exercise_invalid_document(f"{branch}-{invalid}", san)
+            # A valid replacement must restore the entire flow without a restart.
             self.exercise_full_flow(f"{branch}-full", san)
             self.exercise_blocked_discovery(f"{branch}-blocked-discovery", san)
             self.exercise_blocked_jwks(f"{branch}-blocked-jwks", san)

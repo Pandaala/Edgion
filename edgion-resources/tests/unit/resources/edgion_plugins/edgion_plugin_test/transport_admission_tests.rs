@@ -44,7 +44,7 @@ fn region_hop_header_is_reserved_for_request_outputs() {
             ),
             (
                 "OpenidConnect",
-                json!({"discovery":"https://idp.example.com/discovery","clientId":"client",
+                json!({"discovery":"https://idp.example.com/.well-known/openid-configuration","clientId":"client",
                 "bearerOnly":true,"claimsToHeaders":{"tenant":name}}),
             ),
             ("JweDecrypt", json!({"secretRef":{"name":"jwe"},"forwardHeader":name})),

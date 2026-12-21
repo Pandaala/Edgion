@@ -84,6 +84,70 @@ fn oidc_rejects_invalid_logical_record_budget_during_validation() {
 }
 
 #[test]
+fn provider_urls_require_https_unless_explicitly_enabled() {
+    let mut cfg: OpenidConnectConfig = serde_json::from_value(json!({
+        "discovery": "http://idp.test/tenant/.well-known/openid-configuration",
+        "clientId": "client", "bearerOnly": true, "verificationMode": "JwksOnly",
+        "tls": {"verify": false}
+    }))
+    .unwrap();
+    assert!(!cfg.allow_insecure_http);
+    assert!(cfg.get_validation_error().unwrap().starts_with("discovery "));
+    cfg.allow_insecure_http = true;
+    assert_eq!(cfg.validate_provider_urls(), Ok("http://idp.test/tenant"));
+    cfg.discovery_issuer = Some("https://external.test/tenant/".into());
+    let wire = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(wire["allowInsecureHttp"], true);
+    assert_eq!(wire["discoveryIssuer"], "https://external.test/tenant/");
+    let mut cfg: OpenidConnectConfig = serde_json::from_value(wire).unwrap();
+    assert_eq!(cfg.validate_provider_urls(), Ok("https://external.test/tenant/"));
+    assert_eq!(cfg.get_validation_error(), None);
+    cfg.discovery = "https://idp.test/config".into();
+    cfg.allow_insecure_http = false;
+    cfg.introspection_endpoint = Some("http://idp.test/introspect".into());
+    assert!(cfg
+        .get_validation_error()
+        .unwrap()
+        .starts_with("introspectionEndpoint "));
+    cfg.allow_insecure_http = true;
+    assert_eq!(cfg.get_validation_error(), None);
+    cfg.allow_insecure_http = false;
+    cfg.introspection_endpoint = Some("https://idp.test/introspect?tenant=a".into());
+    assert_eq!(cfg.get_validation_error(), None);
+    cfg.discovery_issuer = None;
+    cfg.issuers = Some(vec!["https://external.test".into()]);
+    assert!(cfg.get_validation_error().unwrap().contains("nonstandard"));
+    for issuer in ["", "http://idp.test", "https://idp.test?q", "https://idp.test#fragment"] {
+        cfg.discovery_issuer = Some(issuer.into());
+        assert!(cfg.get_validation_error().unwrap().starts_with("discoveryIssuer "));
+    }
+}
+
+#[test]
+fn provider_urls_reject_malformed_or_unsupported_input_even_with_http_enabled() {
+    for raw in [
+        "",
+        "ftp://idp.test",
+        "//idp.test",
+        "https:/idp.test",
+        "https:///idp.test",
+        "https://",
+        "https://idp.test:0",
+        "https://idp.test:99999",
+        "https://user@idp.test",
+        "https://idp.test/path#fragment",
+        "https://idp.test\\path",
+        "https://idp.test/\n",
+    ] {
+        assert!(!OpenidConnectConfig::provider_url_allowed(raw, true), "{raw:?}");
+    }
+    assert!(OpenidConnectConfig::provider_url_allowed(
+        "https://[2001:db8::1]:8443/keys?set=1",
+        false
+    ));
+}
+
+#[test]
 fn test_validation_requires_discovery_and_client_id() {
     let cfg = OpenidConnectConfig::default();
     assert_eq!(cfg.get_validation_error(), Some("discovery is required"));
@@ -343,7 +407,7 @@ fn validation_rejects_case_insensitive_claim_header_destination_collision() {
 fn validation_rejects_protocol_owned_host_claim_destination() {
     for destination in ["Host", "host", "HOST", "hOsT", "X-Tenant"] {
         let config = OpenidConnectConfig {
-            discovery: "https://idp.example.com/discovery".to_string(),
+            discovery: "https://idp.example.com/.well-known/openid-configuration".to_string(),
             client_id: "client".to_string(),
             bearer_only: true,
             verification_mode: VerificationMode::JwksOnly,

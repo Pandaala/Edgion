@@ -8,6 +8,8 @@ spec:
     - type: OpenidConnect
       config:
         discovery: "http://edgion-test-server.edgion-test.svc.cluster.local:30040/oidc/.well-known/openid-configuration"
+        allowInsecureHttp: true
+        discoveryIssuer: "http://127.0.0.1:30040/oidc"
         clientId: test-client
         clientSecretRef:
           name: oidc-session-expiry

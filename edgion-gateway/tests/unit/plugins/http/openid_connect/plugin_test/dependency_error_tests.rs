@@ -7,7 +7,7 @@ use serde_json::json;
 
 pub(super) fn config() -> OpenidConnectConfig {
     OpenidConnectConfig {
-        discovery: "https://idp.example.test/discovery".into(),
+        discovery: "https://idp.example.test/.well-known/openid-configuration".into(),
         client_id: "fixture-client".into(),
         resolved_oidc_client_secret: Some("private-client-secret".into()),
         resolved_session_secret: Some("private-session-secret-32-bytes-long".into()),

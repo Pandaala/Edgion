@@ -152,17 +152,23 @@ impl DiscoveryDoc for DiscoveryDocument {
     }
 }
 
-/// Build a config-aware discovery validator that fails fetch when a required
-/// endpoint is missing for the configured plugin behavior.
-fn build_discovery_validator(config: &OpenidConnectConfig) -> DiscoveryValidator<DiscoveryDocument> {
+/// Pin metadata identity and validate all advertised endpoints before publication.
+fn build_discovery_validator(
+    config: &OpenidConnectConfig,
+) -> Result<DiscoveryValidator<DiscoveryDocument>, &'static str> {
     // Snapshot config flags into the closure so it stays Send + Sync + 'static.
+    let expected_issuer = config.validate_provider_urls()?.to_owned();
+    let allow_insecure_http = config.allow_insecure_http;
     let unauth_action = config.unauth_action;
     let needs_token_endpoint = config.unauth_action == UnauthAction::Auth
         || config.verification_mode != VerificationMode::JwksOnly
         || config.renew_access_token_on_expiry;
     let needs_userinfo = config.set_userinfo_header;
 
-    Arc::new(move |doc: &DiscoveryDocument| {
+    Ok(Arc::new(move |doc: &DiscoveryDocument| {
+        if doc.issuer != expected_issuer {
+            return Err(OidcDependencyFailure::InvalidDocument);
+        }
         if unauth_action == UnauthAction::Auth
             && doc
                 .authorization_endpoint
@@ -178,10 +184,26 @@ fn build_discovery_validator(config: &OpenidConnectConfig) -> DiscoveryValidator
         if needs_userinfo && doc.userinfo_endpoint.as_deref().filter(|v| !v.is_empty()).is_none() {
             return Err(OidcDependencyFailure::MissingEndpoint);
         }
-        // introspection_endpoint can be overridden at the plugin config layer
-        // (`config.introspection_endpoint`), so we do not enforce it at fetch time.
+        // An introspection override can supply a missing URL. Any nonempty
+        // metadata URL still has to satisfy the same transport policy.
+        for endpoint in [
+            Some(doc.jwks_uri.as_str()),
+            doc.authorization_endpoint.as_deref(),
+            doc.token_endpoint.as_deref(),
+            doc.introspection_endpoint.as_deref(),
+            doc.userinfo_endpoint.as_deref(),
+            doc.revocation_endpoint.as_deref(),
+            doc.end_session_endpoint.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !endpoint.is_empty() && !OpenidConnectConfig::provider_url_allowed(endpoint, allow_insecure_http) {
+                return Err(OidcDependencyFailure::InvalidDocument);
+            }
+        }
         Ok(())
-    })
+    }))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -332,6 +354,7 @@ impl OpenidConnect {
         // See docs/superpowers/specs/2026-04-26-uri-normalization-design.md §3.5.
         let mut config = config.as_ref().clone();
         let claim_header_projection = config.compile_claim_header_projection().map_err(str::to_owned)?;
+        let discovery_validator = build_discovery_validator(&config)?;
         // Preserve direct-constructor claim validation priority before TLS identity.
         let proof = Self::validate_tls_entry(entry, defaults)?;
         let plugin_namespace = entry
@@ -444,7 +467,7 @@ impl OpenidConnect {
                 discovery_failure_backoff: DISCOVERY_FAILURE_BACKOFF,
                 component_label: "openid_connect",
             };
-            JwksProvider::new(provider_config, client, build_discovery_validator(&config))
+            JwksProvider::new(provider_config, client, discovery_validator)
         };
 
         // Pre-warm discovery cache in the background. The gateway logout path reads

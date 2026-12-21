@@ -2124,13 +2124,48 @@ fn inline_descriptor_factory_and_unsupported_stage_compiler_errors_remain_unchan
 }
 
 #[test]
+fn oidc_provider_urls_have_matching_schema_and_runtime_admission() {
+    for (field, url) in [
+        ("discovery", "http://idp.test/.well-known/openid-configuration"),
+        ("introspectionEndpoint", "http://idp.test/introspect"),
+        ("discoveryIssuer", "http://idp.test"),
+    ] {
+        for allow in [false, true] {
+            let mut config = serde_json::json!({
+                "discovery":"https://idp.test/.well-known/openid-configuration",
+                "clientId":"client", "bearerOnly":true, "verificationMode":"JwksOnly",
+            });
+            config[field] = serde_json::json!(url);
+            if allow {
+                config["allowInsecureHttp"] = serde_json::json!(true);
+            }
+            let owner: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
+                "metadata":{"name":"oidc-provider","namespace":"apps"},
+                "spec":{"requestPlugins":[{"type":"OpenidConnect","config":config}]}
+            }))
+            .unwrap();
+            let errors = owner.validate_plugins();
+            let compiled = crate::plugins::http::compile_plugins(&owner);
+            assert_eq!(compiled.preparse_errors, errors);
+            assert_eq!(compiled.is_activatable, allow);
+            if allow {
+                assert!(errors.is_empty());
+            } else {
+                assert_eq!(errors.len(), 1);
+                assert!(errors[0].contains(field) && !errors[0].contains("idp.test"));
+            }
+        }
+    }
+}
+
+#[test]
 fn authenticated_host_claim_destinations_fail_shared_admission_before_runtime_construction() {
     for (kind, config) in [
         ("JwtAuth", serde_json::json!({"anonymous":"guest"})),
         (
             "OpenidConnect",
             serde_json::json!({
-                "discovery":"https://idp.example.com/discovery", "clientId":"client",
+                "discovery":"https://idp.example.com/.well-known/openid-configuration", "clientId":"client",
                 "bearerOnly":true, "verificationMode":"JwksOnly"
             }),
         ),
@@ -3103,7 +3138,7 @@ fn oidc_actual_tls_preflight_precedes_cache_and_fresh_generations_recover() {
         ..Default::default()
     };
     let base = serde_json::json!({"metadata":{"name":"oidc","namespace":"apps","uid":"first"},"spec":{
-        "requestPlugins":[{"type":"OpenidConnect","config":{"discovery":"https://idp.example.com/discovery","clientId":"client","bearerOnly":true,
+        "requestPlugins":[{"type":"OpenidConnect","config":{"discovery":"https://idp.example.com/.well-known/openid-configuration","clientId":"client","bearerOnly":true,
             "tls":{"verify":true,"validation":{"caCertificateRefs":[{"kind":"Secret","name":"ca"}]}},"resolvedCaCertificates":[secret]}}]
     }});
     let owner: EdgionPlugins = serde_json::from_value(base.clone()).unwrap();

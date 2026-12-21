@@ -8,6 +8,7 @@ spec:
     - type: OpenidConnect
       config:
         discovery: "http://127.0.0.1:30040/oidc/.well-known/openid-configuration"
+        allowInsecureHttp: true
         clientId: test-client
         clientSecretRef:
           name: oidc-session-expiry

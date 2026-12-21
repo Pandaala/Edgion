@@ -4406,9 +4406,92 @@ fn oidc_admit_allows_loopback_ip_literal_in_unit_tests() {
 }
 
 #[tokio::test]
+async fn discovery_rejects_each_cleartext_endpoint_before_cache_or_key_fetch() {
+    use super::super::jwks_provider::{ScriptedHttp, DISCOVERY_PATH, JWKS_PATH};
+    use super::OidcDependencyFailure;
+
+    let mut cfg = base_config();
+    cfg.introspection_endpoint = Some("https://other.test/introspect".into());
+    let valid = json!({
+        "issuer": "https://idp.example.com",
+        "jwks_uri": "https://keys.example.com/jwks?tenant=test",
+        "authorization_endpoint": "https://idp.example.com/authorize",
+        "token_endpoint": "https://idp.example.com/token",
+        "userinfo_endpoint": "https://idp.example.com/userinfo"
+    });
+    for field in [
+        "jwks_uri",
+        "authorization_endpoint",
+        "token_endpoint",
+        "introspection_endpoint",
+        "userinfo_endpoint",
+        "revocation_endpoint",
+        "end_session_endpoint",
+    ] {
+        let mut doc = valid.clone();
+        doc[field] = json!("http://idp.example.com/private-endpoint");
+        let script = ScriptedHttp::new();
+        script.enqueue_http(DISCOVERY_PATH, 200, doc.to_string());
+        let plugin = OpenidConnect::new(&cfg, "default".into());
+        plugin.jwks_provider.install_scripted_http(script.clone());
+        for _ in 0..2 {
+            let err = plugin
+                .jwks_provider
+                .get_jwks(false)
+                .await
+                .expect_err("reject before JWKS");
+            assert_eq!(err.failure, OidcDependencyFailure::InvalidDocument, "{field}");
+            assert_eq!(err.log_tag(), "discovery document invalid");
+        }
+        assert!(plugin.jwks_provider.cached_discovery().await.is_none());
+        assert_eq!(script.hits(DISCOVERY_PATH), 1);
+        assert_eq!(script.hits(JWKS_PATH), 0);
+        let mut opted_in = cfg.clone();
+        opted_in.allow_insecure_http = true;
+        let validate = super::build_discovery_validator(&opted_in).unwrap();
+        assert_eq!(validate(&serde_json::from_value(doc).unwrap()), Ok(()), "{field}");
+    }
+}
+
+#[test]
+fn discovery_pins_exact_issuer_independently_of_token_policy_and_http_opt_in() {
+    use super::OidcDependencyFailure;
+
+    let mut cfg = base_config();
+    cfg.discovery = "https://idp.example.com/tenant/.well-known/openid-configuration".into();
+    let mut doc = super::dependency_error_tests::discovery("https://idp.example.com/tenant");
+    doc.jwks_uri = "https://keys.example.com/jwks?set=1".into();
+    for issuers in [None, Some(vec![]), Some(vec!["https://other.test".into()])] {
+        cfg.issuers = issuers;
+        let validate = super::build_discovery_validator(&cfg).unwrap();
+        doc.issuer = "https://idp.example.com/tenant".into();
+        assert_eq!(validate(&doc), Ok(()));
+        for wrong in [
+            "https://other.test",
+            "https://idp.example.com/tenant/",
+            "https://idp.example.com/Tenant",
+        ] {
+            doc.issuer = wrong.into();
+            assert_eq!(validate(&doc), Err(OidcDependencyFailure::InvalidDocument));
+        }
+    }
+    cfg.discovery = "http://idp.internal/config".into();
+    cfg.discovery_issuer = Some("https://external.test/tenant/".into());
+    assert!(actual_oidc(&cfg, "default".into()).is_err());
+    cfg.allow_insecure_http = true;
+    let validate = super::build_discovery_validator(&cfg).unwrap();
+    assert_eq!(validate(&doc), Err(OidcDependencyFailure::InvalidDocument));
+    doc.issuer = "https://external.test/tenant/".into();
+    assert_eq!(validate(&doc), Ok(()));
+    doc.jwks_uri = "ftp://keys.example.com/jwks".into();
+    assert_eq!(validate(&doc), Err(OidcDependencyFailure::InvalidDocument));
+}
+
+#[tokio::test]
 async fn oidc_discovery_fetch_rejects_link_local_ip_literal() {
     let mut config = base_config();
     config.discovery = "http://169.254.169.254/.well-known/openid-configuration".to_string();
+    config.allow_insecure_http = true;
     let plugin = OpenidConnect::new(&config, "default".to_string());
     let err = plugin
         .get_or_fetch_discovery()
@@ -4793,6 +4876,15 @@ fn oidc_both_tls_branches_use_the_captured_global_generation() {
     );
 }
 
+fn signing_policy_config() -> OpenidConnectConfig {
+    use super::super::jwks_provider::{ScriptedHttp, DISCOVERY_PATH};
+    OpenidConnectConfig {
+        discovery: format!("{}{DISCOVERY_PATH}", ScriptedHttp::origin()),
+        allow_insecure_http: true,
+        ..base_config()
+    }
+}
+
 fn signing_policy_script() -> Arc<super::super::jwks_provider::ScriptedHttp> {
     use super::super::jwks_provider::{ScriptedHttp, DISCOVERY_PATH, JWKS_PATH};
     use base64::Engine;
@@ -4888,7 +4980,7 @@ async fn auto_header_routing_preserves_jwt_failures_and_introspection_choice() {
     }
     for use_jwks in [false, true] {
         for (token, expected) in &cases {
-            let mut config = base_config();
+            let mut config = signing_policy_config();
             config.verification_mode = VerificationMode::Auto;
             config.use_jwks = use_jwks;
             config.token_signing_alg = Some("HS256".to_string());
@@ -4946,7 +5038,7 @@ async fn jwt_exp_is_required_even_when_expiration_comparison_is_disabled() {
     use super::super::error::{AuthFailure, OidcVerifyError};
     use super::super::jwks_provider::ScriptedHttp;
 
-    let mut config = base_config();
+    let mut config = signing_policy_config();
     config.token_signing_alg = Some("HS256".to_string());
     config.allowed_signing_algs = Some(vec!["HS256".to_string()]);
     config.clock_skew_seconds = 0;
@@ -4993,7 +5085,7 @@ async fn prepared_signing_policy_preserves_header_first_and_cold_provider_reject
 
     let token = signing_policy_token("client", "expected-nonce");
     for expected in [Some("HS256"), None] {
-        let mut config = base_config();
+        let mut config = signing_policy_config();
         config.token_signing_alg = expected.map(str::to_owned);
         assert!(config.get_validation_error().is_none());
         let plugin = actual_oidc(&config, "default".to_string()).expect("policy preserves construction");
@@ -5023,7 +5115,7 @@ async fn prepared_signing_policy_retains_old_generation_and_id_token_audience_no
     use super::super::error::{AuthFailure, OidcVerifyError};
     use super::super::jwks_provider::{DISCOVERY_PATH, JWKS_PATH};
 
-    let mut config = base_config();
+    let mut config = signing_policy_config();
     config.token_signing_alg = Some("HS256".to_string());
     config.allowed_signing_algs = Some(vec!["HS256".to_string()]);
     config.audiences = Some(vec!["resource-api".to_string()]);
@@ -5288,7 +5380,7 @@ async fn prepared_oidc_challenge_preserves_dynamic_descriptions_and_utf8_realm()
 async fn allow_expired_keeps_nbf_and_claim_format_checks() {
     use super::super::error::{AuthFailure, OidcVerifyError};
     use super::super::jwks_provider::ScriptedHttp;
-    let mut config = base_config();
+    let mut config = signing_policy_config();
     config.token_signing_alg = Some("HS256".into());
     config.allowed_signing_algs = Some(vec!["HS256".into()]);
     config.clock_skew_seconds = 0;

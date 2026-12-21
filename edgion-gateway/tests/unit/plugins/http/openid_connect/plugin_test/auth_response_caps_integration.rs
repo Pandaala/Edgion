@@ -111,6 +111,8 @@ async fn call_endpoint(endpoint: Endpoint, size: usize, chunked: bool) -> Verify
     });
     let config = OpenidConnectConfig {
         discovery: format!("{origin}/discovery"),
+        discovery_issuer: Some(origin.clone()),
+        allow_insecure_http: true,
         client_id: "fixture-client".to_string(),
         resolved_oidc_client_secret: Some("fixture-secret".to_string()),
         bearer_only: true,
