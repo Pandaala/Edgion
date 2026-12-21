@@ -157,6 +157,19 @@ fn format_into<A: smallvec::Array<Item = u8>>(buf: &mut SmallVec<A>, fmt: &str, 
     append(buf, rest)
 }
 
+/// How the stage runner accounts for a filter invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginLogMode<'a> {
+    /// Measure the plugin's work. Body callbacks may only contribute to a request-wide summary.
+    Timed,
+    /// Attribute elapsed time to the referenced plugins and keep the reference untimed.
+    Reference,
+    /// Add response-header work to the request plugin that installed this companion.
+    Companion(&'a str),
+    /// A dedicated access-log block already accounts for this work.
+    Suppressed,
+}
+
 /// Plugin log entry — fixed structure for plugin execution logging.
 ///
 /// Serialization is custom (see `impl Serialize` below): the two physical
@@ -551,6 +564,81 @@ impl EdgionPluginsLogToken {
     }
 }
 
+/// Final headers and read-only body callbacks visit the same pinned runtimes
+/// in response order. A slot per occurrence keeps repeated attachments distinct.
+/// Only the terminal access-log hook materializes the individual plugin logs.
+#[derive(Default)]
+pub(crate) struct BodyTimings {
+    slots: Vec<BodyTiming>,
+    resources: Vec<EdgionPluginsLog>,
+    cursor: usize,
+}
+
+struct BodyTiming {
+    runtime_id: u64,
+    index: usize,
+    resource: Option<usize>,
+    filter: std::sync::Arc<dyn super::traits::UpstreamResponseBodyFilter>,
+    elapsed: Option<std::time::Duration>,
+}
+
+impl BodyTimings {
+    pub(crate) fn prepare(&mut self, runtime: &super::PluginRuntime, name: Option<String>) {
+        let resource = name.map(|name| {
+            self.resources.push(EdgionPluginsLog { name, logs: Vec::new() });
+            self.resources.len() - 1
+        });
+        for (index, filter) in runtime.upstream_response_body_plugins_iter().enumerate() {
+            if filter.log_mode() == PluginLogMode::Timed {
+                self.slots.push(BodyTiming {
+                    runtime_id: runtime.cache_identity(),
+                    index,
+                    resource,
+                    filter: filter.clone(),
+                    elapsed: None,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn begin_pass(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub(crate) fn record(&mut self, runtime_id: u64, index: usize, elapsed: std::time::Duration) {
+        let Some(slot) = self.slots.get_mut(self.cursor) else {
+            return;
+        };
+        self.cursor += 1;
+        // Never attribute a sample to another filter if dispatch ordering changes.
+        if (slot.runtime_id, slot.index) == (runtime_id, index) {
+            slot.elapsed = Some(slot.elapsed.unwrap_or_default().saturating_add(elapsed));
+        }
+    }
+
+    pub(crate) fn emit(mut self, stages: &mut Vec<StageLogs>) {
+        let mut filters = Vec::new();
+        for slot in self.slots {
+            let Some(elapsed) = slot.elapsed else { continue };
+            let mut log = PluginLog::with_alias(slot.filter.name(), slot.filter.alias());
+            log.time_cost = Some(u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX));
+            if let Some(index) = slot.resource {
+                self.resources[index].logs.push(log);
+            } else {
+                filters.push(log);
+            }
+        }
+        self.resources.retain(|group| !group.logs.is_empty());
+        if !filters.is_empty() || !self.resources.is_empty() {
+            stages.push(StageLogs {
+                stage: "upstream_response_body_filters",
+                filters,
+                edgion_plugins: self.resources,
+            });
+        }
+    }
+}
+
 /// Stage logs for a specific execution stage
 #[derive(Debug, Clone, Serialize)]
 pub struct StageLogs {
@@ -561,6 +649,21 @@ pub struct StageLogs {
     /// EdgionPlugins logs (flattened, in execution order)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub edgion_plugins: Vec<EdgionPluginsLog>,
+}
+
+impl StageLogs {
+    /// Request-owned companions share one log across dispatch and terminal reporting.
+    pub(crate) fn find_owner<'a>(stages: &'a mut [Self], identity: &str) -> Option<&'a mut PluginLog> {
+        stages
+            .iter_mut()
+            .flat_map(|stage| {
+                stage
+                    .filters
+                    .iter_mut()
+                    .chain(stage.edgion_plugins.iter_mut().flat_map(|group| &mut group.logs))
+            })
+            .find(|log| log.internal_token.as_deref() == Some(identity))
+    }
 }
 
 #[cfg(test)]

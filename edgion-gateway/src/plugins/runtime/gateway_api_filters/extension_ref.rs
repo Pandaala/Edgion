@@ -6,15 +6,15 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use pingora_http::ResponseHeader;
 
 use crate::plugins::runtime::log::EdgionPluginsLogToken;
-use crate::plugins::runtime::log::PluginLog;
+use crate::plugins::runtime::log::{PluginLog, PluginLogMode};
+use crate::plugins::runtime::plugin_runtime::Dispatch;
 use crate::plugins::runtime::traits::{
     PluginSession, RequestFilter, UpstreamResponse, UpstreamResponseBodyFilter, UpstreamResponseFilter,
 };
 use crate::plugins::runtime::PluginRuntime;
-use edgion_resources::filters::{PluginRunningResult, PluginRunningStage};
+use edgion_resources::filters::PluginRunningResult;
 use edgion_resources::resources::refs::route_fields::RouteExtensionField;
 
 /// Project only an actual validated local field into a cold store key.
@@ -23,30 +23,8 @@ pub(crate) fn extension_ref_key(field: RouteExtensionField<'_>) -> Option<String
     Some(format!("{}/{}", target.scope().namespace()?, target.name()))
 }
 
-/// Error response body written when an ExtensionRef cannot be resolved
-/// (cycle, depth exceeded, referenced EdgionPlugins not found).
-const EXTENSION_REF_ERROR_BODY: &str = r#"{"message":"plugin reference error"}"#;
-
-/// Write a 500 response with a diagnostic JSON body for an async stage that
-/// hit a prepare-execution error. Called from `run_extension_async`'s `Err`
-/// arm so clients don't see a naked 502 with no log context.
-async fn write_extension_ref_error_response(session: &mut dyn PluginSession) {
-    match ResponseHeader::build(500, None) {
-        Ok(mut hdr) => {
-            let _ = hdr.insert_header("Content-Type", "application/json");
-            if session.write_response_header(Box::new(hdr), false).await.is_ok() {
-                let _ = session
-                    .write_response_body(Some(Bytes::from_static(EXTENSION_REF_ERROR_BODY.as_bytes())), true)
-                    .await;
-            }
-        }
-        Err(_) => {
-            // ResponseHeader::build(500, ...) cannot fail in practice.
-            // If the session is already broken, fall through to ErrTerminateRequest
-            // and let the runtime surface the termination.
-        }
-    }
-}
+/// Fixed HTTP rejection for an unsupported or unresolved reference.
+const EXTENSION_REF_ERROR_BODY: &[u8] = br#"{"message":"Internal gateway error"}"#;
 
 /// Precomputed ExtensionRef target shared by all stage-specific filter clones.
 struct ExtensionRefTarget {
@@ -169,239 +147,6 @@ impl ExtensionRefFilter {
         self.resolve_runtime_silent(session)
             .is_none_or(|runtime| runtime.ip_dependencies_available(session))
     }
-
-    /// Execute the referenced EdgionPlugins's plugin runtime
-    fn run_extension(
-        &self,
-        stage: PluginRunningStage,
-        session: &mut dyn PluginSession,
-        log: &mut PluginLog,
-    ) -> PluginRunningResult {
-        let Ok((plugin_runtime, log_token)) = self.prepare_execution(session, log) else {
-            // Sync stage: no `await`, so we cannot write a response body
-            // here. Signal the status via `ErrResponse` instead. The
-            // response runner (`check_response_stage_terminate`) turns this
-            // into a local reply: it builds a fresh `500` and `response_filter`
-            // writes it to the client, replacing the upstream response.
-            // `body` is `None`, so the client gets a bare `500` (no JSON
-            // envelope); the request-stage `run_extension_async` path is the
-            // one that writes a JSON body. A bare `ErrTerminateRequest` would
-            // trip the runtime's 502 fail-safe, masking this as a plugin-reference
-            // error.
-            return PluginRunningResult::ErrResponse {
-                status: 500,
-                body: None,
-            };
-        };
-
-        if !plugin_runtime.ip_dependencies_available(session) {
-            return PluginRunningResult::ErrResponse {
-                status: 500,
-                body: None,
-            };
-        }
-        match stage {
-            PluginRunningStage::UpstreamResponseFilter => {
-                for plugin in plugin_runtime.upstream_response_plugins_iter() {
-                    // Install this inner filter's dye plan before invocation,
-                    // mirroring `PluginRuntime::run_upstream_response_plugins_sync`
-                    // — an ExtensionRef bundle iterates its nested runtime's
-                    // filters directly rather than through that loop, so this
-                    // call site must do it itself or the bundle's dye rules
-                    // never render (response-stage: no strip).
-                    session.install_dye_plan(plugin.dye_plan().cloned());
-                    let suppress_log = plugin.suppress_automatic_log();
-                    let mut inner_log = if suppress_log {
-                        PluginLog::disabled()
-                    } else {
-                        PluginLog::with_alias(plugin.name(), plugin.alias())
-                    };
-                    let result = plugin.run_upstream_response_filter(session, &mut inner_log);
-                    if !suppress_log {
-                        session.push_to_edgion_plugins_log(&log_token, inner_log);
-                    }
-
-                    if !matches!(result, PluginRunningResult::GoodNext | PluginRunningResult::Nothing) {
-                        return result;
-                    }
-                }
-                PluginRunningResult::GoodNext
-            }
-            PluginRunningStage::Request | PluginRunningStage::UpstreamResponse => {
-                // Not executed in sync path
-                PluginRunningResult::GoodNext
-            }
-        }
-    }
-
-    /// Async version for stages that require it
-    async fn run_extension_async(
-        &self,
-        stage: PluginRunningStage,
-        session: &mut dyn PluginSession,
-        log: &mut PluginLog,
-    ) -> PluginRunningResult {
-        let Ok((plugin_runtime, log_token)) = self.prepare_execution(session, log) else {
-            // Response stage: a direct write + ErrTerminateRequest would be
-            // forwarded over by the upstream response (the response runner only
-            // aborts on an ErrResponse local-reply, not on ErrTerminateRequest).
-            // Return ErrResponse so `check_response_stage_terminate` builds the
-            // single replacement reply. The public response entry dispatches
-            // its already resolved runtime directly through the prepared path.
-            if matches!(stage, PluginRunningStage::UpstreamResponse) {
-                return PluginRunningResult::ErrResponse {
-                    status: 500,
-                    body: None,
-                };
-            }
-            // Request stage: without writing a response here, ErrTerminateRequest
-            // would surface as a naked 502 (no plugin name in access log, no body)
-            // — practically impossible to triage. Write a 500 + JSON body so the
-            // terminated request is diagnosable from the client side too.
-            write_extension_ref_error_response(session).await;
-            return PluginRunningResult::ErrTerminateRequest;
-        };
-
-        Self::run_prepared_extension_async(stage, session, plugin_runtime, log_token).await
-    }
-
-    /// Keep the selected request-pinned runtime alive across inner awaits.
-    async fn run_prepared_extension_async(
-        stage: PluginRunningStage,
-        session: &mut dyn PluginSession,
-        plugin_runtime: Arc<PluginRuntime>,
-        log_token: EdgionPluginsLogToken,
-    ) -> PluginRunningResult {
-        if !plugin_runtime.ip_dependencies_available(session) {
-            return PluginRunningResult::ErrResponse {
-                status: 500,
-                body: None,
-            };
-        }
-        match stage {
-            PluginRunningStage::Request => {
-                let outcome_frame = if plugin_runtime.rate_limit_local_outcome_slots() > 0 {
-                    session.begin_rate_limit_local_frame(plugin_runtime.rate_limit_local_outcome_slots())
-                } else {
-                    None
-                };
-                for plugin in plugin_runtime.request_plugins_iter() {
-                    // Install this inner filter's dye plan + run the
-                    // request-direction anti-spoof strip before invocation,
-                    // mirroring `PluginRuntime::run_request_plugins` — an
-                    // ExtensionRef bundle iterates its nested runtime's
-                    // filters directly rather than through that loop, so this
-                    // call site must do it itself or the bundle's dye rules
-                    // (and the strip) never run.
-                    session.install_dye_plan(plugin.dye_plan().cloned());
-                    session.strip_request_dye_once();
-                    let suppress_log = plugin.suppress_automatic_log();
-                    let mut inner_log = if suppress_log {
-                        PluginLog::disabled()
-                    } else {
-                        PluginLog::with_alias(plugin.name(), plugin.alias())
-                    };
-                    let result = plugin.run_request(session, &mut inner_log).await;
-                    if !suppress_log {
-                        session.push_to_edgion_plugins_log(&log_token, inner_log);
-                    }
-
-                    if !matches!(result, PluginRunningResult::GoodNext | PluginRunningResult::Nothing) {
-                        if outcome_frame.is_some() {
-                            session.end_rate_limit_local_frame(outcome_frame);
-                        }
-                        return result;
-                    }
-                }
-                if outcome_frame.is_some() {
-                    session.end_rate_limit_local_frame(outcome_frame);
-                }
-                PluginRunningResult::GoodNext
-            }
-            PluginRunningStage::UpstreamResponse => {
-                for plugin in plugin_runtime.upstream_response_async_plugins_iter() {
-                    // See the Request arm above: mirrors
-                    // `PluginRuntime::run_upstream_response_plugins_async`
-                    // (response-stage: no strip).
-                    session.install_dye_plan(plugin.dye_plan().cloned());
-                    let suppress_log = plugin.suppress_automatic_log();
-                    let mut inner_log = if suppress_log {
-                        PluginLog::disabled()
-                    } else {
-                        PluginLog::with_alias(plugin.name(), plugin.alias())
-                    };
-                    let result = plugin.run_upstream_response(session, &mut inner_log).await;
-                    if !suppress_log {
-                        session.push_to_edgion_plugins_log(&log_token, inner_log);
-                    }
-
-                    if !matches!(result, PluginRunningResult::GoodNext | PluginRunningResult::Nothing) {
-                        return result;
-                    }
-                }
-                PluginRunningResult::GoodNext
-            }
-            PluginRunningStage::UpstreamResponseFilter => {
-                for plugin in plugin_runtime.upstream_response_plugins_iter() {
-                    // See the Request arm above: mirrors
-                    // `PluginRuntime::run_upstream_response_plugins_sync`
-                    // (response-stage: no strip).
-                    session.install_dye_plan(plugin.dye_plan().cloned());
-                    let suppress_log = plugin.suppress_automatic_log();
-                    let mut inner_log = if suppress_log {
-                        PluginLog::disabled()
-                    } else {
-                        PluginLog::with_alias(plugin.name(), plugin.alias())
-                    };
-                    let result = plugin.run_upstream_response_filter(session, &mut inner_log);
-                    if !suppress_log {
-                        session.push_to_edgion_plugins_log(&log_token, inner_log);
-                    }
-
-                    if !matches!(result, PluginRunningResult::GoodNext | PluginRunningResult::Nothing) {
-                        return result;
-                    }
-                }
-                PluginRunningResult::GoodNext
-            }
-        }
-    }
-
-    /// Run extension ref for body filter stage.
-    ///
-    /// Resolves silently and dispatches to inner body plugins without any
-    /// per-chunk log allocation. See `resolve_runtime_silent` for why.
-    fn run_extension_body(
-        &self,
-        body: &Option<bytes::Bytes>,
-        end_of_stream: bool,
-        session: &mut dyn PluginSession,
-    ) -> Option<std::time::Duration> {
-        let plugin_runtime = self.resolve_runtime_silent(session)?;
-        if !plugin_runtime.ip_dependencies_available(session) {
-            session.mark_ip_body_denied();
-            return None;
-        }
-
-        let mut max_delay: Option<std::time::Duration> = None;
-        for plugin in plugin_runtime.upstream_response_body_plugins_iter() {
-            // See `run_extension_async`'s Request arm: mirrors
-            // `PluginRuntime::run_upstream_response_body_plugins` (response-stage:
-            // no strip; no PluginLog here either, matching that loop).
-            session.install_dye_plan(plugin.dye_plan().cloned());
-            if let Some(d) = plugin.run_upstream_response_body_filter(body, end_of_stream, session) {
-                max_delay = Some(match max_delay {
-                    Some(current) => current.max(d),
-                    None => d,
-                });
-            }
-            if session.ctx().ip_body_denied() {
-                break;
-            }
-        }
-
-        max_delay
-    }
 }
 
 #[async_trait]
@@ -410,9 +155,20 @@ impl RequestFilter for ExtensionRefFilter {
         "ExtensionRef"
     }
 
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Reference
+    }
+
     async fn run_request(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {
-        self.run_extension_async(PluginRunningStage::Request, session, log)
-            .await
+        let Ok((runtime, token)) = self.prepare_execution(session, log) else {
+            // Leave grpc-message to the runtime's standard INTERNAL mapping.
+            let body = (!session.is_grpc_request()).then(|| {
+                let _ = session.set_response_header("Content-Type", "application/json");
+                Bytes::from_static(EXTENSION_REF_ERROR_BODY)
+            });
+            return PluginRunningResult::ErrResponse { status: 500, body };
+        };
+        runtime.run_referenced_request(session, token).await
     }
 }
 
@@ -421,12 +177,22 @@ impl UpstreamResponseFilter for ExtensionRefFilter {
         "ExtensionRef"
     }
 
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Reference
+    }
+
     fn run_upstream_response_filter(
         &self,
         session: &mut dyn PluginSession,
         log: &mut PluginLog,
     ) -> PluginRunningResult {
-        self.run_extension(PluginRunningStage::UpstreamResponseFilter, session, log)
+        let Ok((runtime, token)) = self.prepare_execution(session, log) else {
+            return PluginRunningResult::ErrResponse {
+                status: 500,
+                body: None,
+            };
+        };
+        runtime.run_sync_chain(Dispatch::Extension { session, token })
     }
 }
 
@@ -435,13 +201,18 @@ impl UpstreamResponseBodyFilter for ExtensionRefFilter {
         "ExtensionRef"
     }
 
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Reference
+    }
+
     fn run_upstream_response_body_filter(
         &self,
         body: &Option<bytes::Bytes>,
         end_of_stream: bool,
         session: &mut dyn PluginSession,
     ) -> Option<std::time::Duration> {
-        self.run_extension_body(body, end_of_stream, session)
+        self.resolve_runtime_silent(session)?
+            .run_body_chain(session, body, end_of_stream)
     }
 }
 
@@ -451,35 +222,25 @@ impl UpstreamResponse for ExtensionRefFilter {
         "ExtensionRef"
     }
 
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Reference
+    }
+
     async fn run_upstream_response(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {
-        // Resolve silently first. The async UpstreamResponse stage is rare, so
-        // most referenced bundles have zero async plugins; returning early here
-        // avoids the per-response log-token + empty-bundle-log overhead that
-        // every ExtensionRef route would otherwise pay. A dangling/unsupported
-        // ref maps to `ErrResponse` (NOT a direct write): in the response stage
-        // the runner only honors `ErrResponse` as a local-reply short-circuit,
-        // so a direct write would be forwarded over by the upstream response.
-        match self.resolve_runtime_silent(session) {
-            Some(rt) if rt.upstream_response_async_plugins_count() > 0 => {
-                log.set_refer_to(self.target.name.clone());
-                let token = session.start_edgion_plugins_log(self.target.name.clone());
-                Self::run_prepared_extension_async(PluginRunningStage::UpstreamResponse, session, rt, token).await
-            }
-            // Tag the log entry as a reference so the access log records it
-            // consistently with the other stages (the runner uses `refer_to` to
-            // identify ExtensionRef entries and skip a misleading time_cost).
-            Some(_) => {
-                log.set_refer_to(self.target.name.clone());
-                PluginRunningResult::GoodNext
-            }
-            None => {
-                log.set_refer_to(self.target.name.clone());
-                PluginRunningResult::ErrResponse {
-                    status: 500,
-                    body: None,
-                }
-            }
+        // Resolve once and avoid an empty resource log for the common case
+        // where this bundle has no async response filters.
+        log.set_refer_to(self.target.name.clone());
+        let Some(runtime) = self.resolve_runtime_silent(session) else {
+            return PluginRunningResult::ErrResponse {
+                status: 500,
+                body: None,
+            };
+        };
+        if runtime.upstream_response_async_plugins_count() == 0 {
+            return PluginRunningResult::GoodNext;
         }
+        let token = session.start_edgion_plugins_log(self.target.name.clone());
+        runtime.run_async_chain(Dispatch::Extension { session, token }).await
     }
 }
 

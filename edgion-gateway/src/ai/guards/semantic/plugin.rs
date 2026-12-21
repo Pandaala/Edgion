@@ -8,6 +8,7 @@ use tokio::sync::Semaphore;
 use super::attached::{AttachedGuardrail, GuardrailSummary};
 use super::response::{response_head_hold_limits, GuardrailResponseProcessor};
 use crate::plugins::http::common::outbound::client::{ManagedOutboundClient, PreparedManagedHttp};
+use crate::plugins::runtime::log::PluginLogMode;
 use crate::plugins::runtime::{PluginLog, PluginSession, RequestFilter, UpstreamResponse};
 use crate::routes::http::proxy_http::content_type::{is_sse_content_type, response_is_identity_encoded};
 use edgion_resources::filters::PluginRunningResult;
@@ -151,8 +152,8 @@ impl UpstreamResponse for Guardrail {
         PLUGIN_NAME
     }
 
-    fn suppress_automatic_log(&self) -> bool {
-        true
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Companion(&self.identity)
     }
 
     async fn run_upstream_response(

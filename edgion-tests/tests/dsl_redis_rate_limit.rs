@@ -257,6 +257,19 @@ impl PluginSession for ResultSession {
     fn push_to_edgion_plugins_log(&mut self, _token: &EdgionPluginsLogToken, _log: PluginLog) {
         panic!("unexpected session operation")
     }
+    fn record_companion_timing(&mut self, _identity: &str, _elapsed_us: u64) {
+        panic!("unexpected session operation")
+    }
+    fn prepare_body_timings(
+        &mut self,
+        _runtime: &edgion_gateway::plugins::runtime::PluginRuntime,
+        _resource: Option<&EdgionPluginsLogToken>,
+    ) {
+        panic!("unexpected session operation")
+    }
+    fn record_body_timing(&mut self, _runtime_id: u64, _index: usize, _elapsed: std::time::Duration) {
+        panic!("unexpected session operation")
+    }
     fn key_get(&self, _key: &KeyGet) -> Option<String> {
         panic!("unexpected session operation")
     }

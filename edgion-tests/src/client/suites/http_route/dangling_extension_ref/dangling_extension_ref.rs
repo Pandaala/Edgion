@@ -10,7 +10,7 @@ pub struct DanglingExtensionRefTestSuite;
 fn expect_plugin_error(name: &'static str, host: &'static str, path: &'static str) -> TestCase {
     TestCase::new(
         name,
-        "The matched filter returns its fixed reference error",
+        "The runtime returns a generic gateway error for the matched filter",
         move |ctx: TestContext| {
             Box::pin(async move {
                 let start = Instant::now();
@@ -24,8 +24,8 @@ fn expect_plugin_error(name: &'static str, host: &'static str, path: &'static st
                     let status = response.status();
                     let body = response.text().await?;
                     anyhow::ensure!(
-                        status == 500 && body.contains("plugin reference error"),
-                        "expected plugin reference error, got {status}: {body}"
+                        status == 500 && body == r#"{"message":"Internal gateway error"}"#,
+                        "expected generic gateway error, got HTTP {status}"
                     );
                     Ok::<_, anyhow::Error>(())
                 }

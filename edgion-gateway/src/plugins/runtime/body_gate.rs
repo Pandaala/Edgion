@@ -32,7 +32,7 @@
 
 use async_trait::async_trait;
 
-use super::log::PluginLog;
+use super::log::{PluginLog, PluginLogMode};
 use super::traits::{PluginSession, RequestFilter, UpstreamResponse};
 use crate::plugins::runtime::conditions::{CompiledPluginConditions, EvaluationResult};
 use crate::request_body::BodyReadError;
@@ -154,6 +154,10 @@ impl BodyGatedRequestFilter {
 
 #[async_trait]
 impl RequestFilter for BodyGatedRequestFilter {
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        self.inner.log_mode()
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -230,6 +234,10 @@ impl BodyGatedUpstreamResponse {
 
 #[async_trait]
 impl UpstreamResponse for BodyGatedUpstreamResponse {
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        self.inner.log_mode()
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }

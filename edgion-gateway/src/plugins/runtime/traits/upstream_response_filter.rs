@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::session::PluginSession;
 use crate::plugins::runtime::dye_plan::CompiledDyePlan;
-use crate::plugins::runtime::log::PluginLog;
+use crate::plugins::runtime::log::{PluginLog, PluginLogMode};
 use edgion_resources::filters::PluginRunningResult;
 
 /// Synchronous final-response-header processing in Pingora's
@@ -50,12 +50,9 @@ pub trait UpstreamResponseFilter: Send + Sync {
         None
     }
 
-    /// Suppress the generic stage log only when a canonical dedicated top-level
-    /// access-log block owns the same outcome. Conditional wrappers delegate
-    /// this value to their wrapped implementation; ordinary plugins return
-    /// `false` and aggregate one plugin log entry per stage, never tracing.
-    fn suppress_automatic_log(&self) -> bool {
-        false
+    /// A plugin with a dedicated access-log block can suppress the generic entry.
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Timed
     }
 
     /// Run the synchronous final-response-header filter.

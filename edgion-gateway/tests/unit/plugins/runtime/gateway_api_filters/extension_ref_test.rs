@@ -86,7 +86,13 @@ async fn request_inner_early_result_is_logged_and_propagated() {
     session.expect_install_dye_plan().return_const(());
     session.expect_strip_request_dye_once().return_const(());
     session.expect_set_response_header().times(1).returning(|_, _| Ok(()));
-    session.expect_push_to_edgion_plugins_log().times(1).return_const(());
+    session
+        .expect_push_to_edgion_plugins_log()
+        .once()
+        .returning(|token, log| {
+            assert_eq!(token.idx(), 0);
+            assert!(log.time_cost.is_some());
+        });
 
     let mut filter = owned_rule_extension_filter(
         "ns".to_string(),
@@ -259,7 +265,7 @@ fn backend_scope_uses_request_pinned_runtime_across_attempts() {
     );
     let mut log = PluginLog::new("test");
     for _ in 0..2 {
-        let result = filter.run_extension(PluginRunningStage::UpstreamResponseFilter, &mut session, &mut log);
+        let result = filter.run_upstream_response_filter(&mut session, &mut log);
         assert_eq!(result, PluginRunningResult::GoodNext);
     }
     // Verify refer_to is set
@@ -340,7 +346,7 @@ fn index_hit_uses_resolved_target() {
     filter.set_index(0);
 
     let mut log = PluginLog::new("test");
-    let result = filter.run_extension(PluginRunningStage::UpstreamResponseFilter, &mut session, &mut log);
+    let result = filter.run_upstream_response_filter(&mut session, &mut log);
     assert_eq!(result, PluginRunningResult::GoodNext);
 }
 
@@ -370,7 +376,7 @@ fn index_miss_returns_500() {
     filter.set_index(7);
 
     let mut log = PluginLog::new("test");
-    let result = filter.run_extension(PluginRunningStage::UpstreamResponseFilter, &mut session, &mut log);
+    let result = filter.run_upstream_response_filter(&mut session, &mut log);
     assert_eq!(
         result,
         PluginRunningResult::ErrResponse {
@@ -381,27 +387,9 @@ fn index_miss_returns_500() {
 }
 
 /// An ExtensionRef whose `kind` is not `EdgionPlugins` must fail closed.
-/// `prepare_execution` returns `Err(())`, which `run_extension_async`
-/// (the request stage) maps to a 500 response + JSON body followed by
-/// `ErrTerminateRequest` — NOT `GoodNext`.
-///
-/// Note: the request-stage path returns `ErrTerminateRequest` (after writing
-/// a 500 + body itself) rather than `ErrResponse { status: 500 }`, which is
-/// what the sync `run_extension` `Err` arm returns. We assert that, plus
-/// verify the mock session received the 500 header write, so the test
-/// genuinely proves fail-closed behavior.
+/// The outer writer owns the HTTP JSON response or the generic gRPC error.
 #[tokio::test]
 async fn unsupported_kind_fails_closed() {
-    let mut session = MockPluginSession::new();
-    session.expect_write_response_header().times(1).returning(|hdr, _eos| {
-        assert_eq!(hdr.status.as_u16(), 500);
-        Ok(())
-    });
-    session
-        .expect_write_response_body()
-        .times(1)
-        .returning(|_body, _eos| Ok(()));
-
     let filter = owned_extension_filter(
         "default".to_string(),
         LocalObjectReference {
@@ -410,12 +398,25 @@ async fn unsupported_kind_fails_closed() {
             name: "x".into(),
         },
     );
-    let mut log = PluginLog::with_alias("ExtensionRef", None);
-    let result = filter.run_request(&mut session, &mut log).await;
-    assert!(
-        matches!(result, PluginRunningResult::ErrTerminateRequest),
-        "unsupported ExtensionRef kind must fail closed (500 written + ErrTerminateRequest), got {result:?}"
-    );
+    for grpc in [false, true] {
+        let mut session = MockPluginSession::new();
+        session.expect_is_grpc_request().once().return_const(grpc);
+        session
+            .expect_set_response_header()
+            .with(eq("Content-Type"), eq("application/json"))
+            .times(usize::from(!grpc))
+            .returning(|_, _| Ok(()));
+        session.expect_write_response_header().never();
+        session.expect_write_response_body().never();
+        let mut log = PluginLog::with_alias("ExtensionRef", None);
+        assert_eq!(
+            filter.run_request(&mut session, &mut log).await,
+            PluginRunningResult::ErrResponse {
+                status: 500,
+                body: (!grpc).then(|| Bytes::from_static(br#"{"message":"Internal gateway error"}"#)),
+            }
+        );
+    }
 }
 
 #[test]
@@ -431,7 +432,7 @@ fn empty_group_does_not_alias_edgion_io() {
     );
     let mut log = PluginLog::with_alias("ExtensionRef", None);
     assert_eq!(
-        filter.run_extension(PluginRunningStage::UpstreamResponseFilter, &mut session, &mut log),
+        filter.run_upstream_response_filter(&mut session, &mut log),
         PluginRunningResult::ErrResponse {
             status: 500,
             body: None,
@@ -486,32 +487,32 @@ async fn invalid_name_never_resolves_at_any_stage_or_allocates_body_logs() {
         session.expect_resolved_route_ext_ref().never();
         session.expect_pinned_backend_ext_ref().never();
         session.expect_start_edgion_plugins_log().never();
-        session.expect_write_response_header().times(1).returning(|header, _| {
-            assert_eq!(header.status.as_u16(), 500);
-            Ok(())
-        });
-        session.expect_write_response_body().times(1).returning(|body, end| {
-            assert_eq!(body.unwrap().as_ref(), EXTENSION_REF_ERROR_BODY.as_bytes());
-            assert!(end);
-            Ok(())
-        });
+        session.expect_is_grpc_request().once().return_const(false);
+        session
+            .expect_set_response_header()
+            .with(eq("Content-Type"), eq("application/json"))
+            .once()
+            .returning(|_, _| Ok(()));
+        session.expect_write_response_header().never();
+        session.expect_write_response_body().never();
         let mut log = PluginLog::new("ExtensionRef");
         assert_eq!(
             filter.run_request(&mut session, &mut log).await,
-            PluginRunningResult::ErrTerminateRequest
+            PluginRunningResult::ErrResponse {
+                status: 500,
+                body: Some(Bytes::from_static(EXTENSION_REF_ERROR_BODY)),
+            }
         );
         assert!(log.render_for_test().contains("extension ref target not supported"));
         assert_eq!(
-            filter.run_extension(PluginRunningStage::UpstreamResponseFilter, &mut session, &mut log),
+            filter.run_upstream_response_filter(&mut session, &mut log),
             PluginRunningResult::ErrResponse {
                 status: 500,
                 body: None
             }
         );
         assert_eq!(
-            filter
-                .run_extension_async(PluginRunningStage::UpstreamResponse, &mut session, &mut log)
-                .await,
+            filter.run_upstream_response(&mut session, &mut log).await,
             PluginRunningResult::ErrResponse {
                 status: 500,
                 body: None

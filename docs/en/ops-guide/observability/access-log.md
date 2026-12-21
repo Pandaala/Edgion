@@ -266,28 +266,38 @@ estimated usage recorded here and is not a claim that all reserved tokens were c
 
 ### `stage_logs` fields
 
-`stage_logs` is an array of stage groups; each group holds the per-plugin logs for one execution stage.
+Each stage lists direct plugins and references in `filters[]`. For an `ExtensionRef`, match `refer_to` to the corresponding `edgion_plugins[].name` in the same stage and inspect that group's `logs[]`. The reference itself carries no duplicate timing.
 
 ```json
-"stage_logs": [
-  {
-    "stage": "request_filters",
-    "logs": [
-      { "name": "BasicAuth", "time_cost": 5, "log": ["Auth success"] },
-      { "name": "Cors", "time_cost": 2, "log": ["CORS resp set"] }
-    ]
-  }
-]
+{
+  "stage_logs": [
+    {
+      "stage": "request_filters",
+      "filters": [{ "name": "ExtensionRef", "refer_to": "auth-plugins" }],
+      "edgion_plugins": [{
+        "name": "auth-plugins",
+        "logs": [
+          { "name": "BasicAuth", "time_cost": 5, "log": ["Auth success"] },
+          { "name": "Cors", "time_cost": 2, "log": ["CORS resp set"] }
+        ]
+      }]
+    }
+  ]
+}
 ```
+
+Plugin entries in both arrays use the same fields. `time_cost` includes condition checks and waits during the plugin call, including calls that end the chain early. Durations below one microsecond appear as `0`. WAF reports phase timing in its dedicated `execution_us` fields. For ExtProc and Guardrail, the request entry's `time_cost` sums the request call and its response-header companion, including an external call made only at response headers. It excludes later streaming and trailer callbacks.
+
+At request completion, `upstream_response_body_filters` reports cumulative callback time once per attachment. Referenced plugins appear directly in `edgion_plugins[]`, with repeated names in execution order. Entries with no callbacks are omitted. Timing includes condition checks even if every check skips the plugin. Body summaries omit `cond_skip`. A `BandwidthLimit` timing excludes the gateway’s subsequent wait and does not establish that throttling occurred.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `stage` | String | Execution stage. Examples: `request_filters`, `upstream_response_filters` |
-| `logs[].name` | String | Plugin name |
-| `logs[].time_cost` | Integer | Plugin execution time in **microseconds** |
-| `logs[].cond_skip` | String | Why the plugin was skipped (`skip:<type>,<detail>` or `!run:<type>,<detail>`). Unchanged; omitted when the plugin ran. |
-| `logs[].log` | Array\<String\> | Log lines emitted by the plugin. A composite condition scope (more than one atomic leaf) also pushes value-free descriptors for matched leaves, including their stable set location. Zero/one-leaf scopes suppress this redundant match-only signal. `cond_skip`, named-group attribution, final policy outcomes, and errors are unaffected. Body/dye evaluation stays silent. |
-| `logs[].log_full` | Boolean | Present and `true` only when the plugin's log buffer overflowed and entries were dropped |
+| `name` | String | Plugin name |
+| `time_cost` | Integer | Plugin execution time in **microseconds** |
+| `cond_skip` | String | Reason for skipping a request or response-header plugin, such as `skip:skip.anyOf[0]:keyExist:hdr:X-Internal` or `!run:run.allOf[0]:probability`. |
+| `log` | Array\<String\> | Log lines emitted by the plugin. A composite condition scope (more than one atomic leaf) also pushes value-free descriptors for matched leaves, including their stable set location. Zero/one-leaf scopes suppress this redundant match-only signal. `cond_skip`, named-group attribution, final policy outcomes, and errors are unaffected. Body/dye evaluation stays silent. |
+| `log_full` | Boolean | Present and `true` only when the plugin's log buffer overflowed and entries were dropped |
 
 Common plugin log lines:
 
@@ -704,7 +714,7 @@ cat logs/edgion_access.log | jq 'select(.request_info.status >= 400 and .request
 cat logs/edgion_access.log | jq -r '[.request_info.path, .backend_context.upstreams[0].ht] | @tsv' | sort -k2 -n
 
 # Plugin executions over 100 microseconds
-cat logs/edgion_access.log | jq '.stage_logs[]?.logs[]? | select(.time_cost > 100)'
+cat logs/edgion_access.log | jq '.stage_logs[]? | (.filters[]?, .edgion_plugins[]?.logs[]?) | select(.time_cost > 100)'
 
 # Trace one request end to end
 cat logs/edgion_access.log | jq 'select(.request_info.trace_id == "4bf92f3577b34da6a3ce929d0e0e4736")'
@@ -715,7 +725,7 @@ Key fields to watch:
 - `ht` (header time): backend time-to-first-byte; high values point to backend latency.
 - `ct` (connect time): high values point to network or connection-pool issues.
 - `et` (elapsed): total per-attempt time, including retries.
-- `stage_logs[].time_cost`: plugin overhead in microseconds.
+- `stage_logs[].filters[].time_cost` and `stage_logs[].edgion_plugins[].logs[].time_cost`: plugin overhead in microseconds.
 - `log_full: true`: a plugin's log buffer overflowed.
 
 ## FAQ

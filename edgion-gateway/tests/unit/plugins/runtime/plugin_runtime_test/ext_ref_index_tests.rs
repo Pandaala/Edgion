@@ -139,6 +139,221 @@ fn rule_scope_assigns_sequential_indices() {
     assert_eq!(keys[1], Some("ns1/p2".to_string()));
 }
 
+#[tokio::test]
+async fn route_extension_times_inner_plugins_and_propagates_one_response_override() {
+    use crate::plugins::runtime::conditions::rate_limit_local_outcome::RateLimitLocalOutcome;
+    use crate::plugins::runtime::session_adapter::record_outcome_tests::test_session;
+
+    let resource: EdgionPlugins = serde_json::from_value(serde_json::json!({
+        "metadata": {"namespace": "apps", "name": "bundle"},
+        "spec": {
+            "requestPlugins": [
+                {"type": "RateLimitLocal", "alias": "local", "config": {
+                    "rate": 100, "interval": "1h", "key": [],
+                    "onLimitExceeded": "Continue", "showLimitHeaders": false
+                }},
+                {"type": "RateLimitRedis", "alias": "overflow", "conditions": {"run": {"allOf": [
+                    {"type": "rateLimitExceeded", "pluginAlias": "local"}
+                ]}}, "config": {
+                    "quotas": [{"name": "default", "key": [], "policies": [
+                        {"rate": 1, "interval": "1h", "algorithm": "TokenBucket"}
+                    ]}],
+                    "redisRef": "apps/intentionally-absent", "onRedisFailure": "Deny", "showLimitHeaders": false
+                }}
+            ],
+            "responseHeaderPlugins": [
+                {"type": "ResponseHeaderModifier", "alias": "mark", "config": {
+                    "set": [{"name": "x-stage", "value": "sync"}]
+                }}
+            ],
+            "asyncResponsePlugins": [
+                {"type": "Dsl", "alias": "stop", "config": {"name": "deny", "source": "return terminate()"}},
+                {"type": "Dsl", "alias": "later", "config": {"name": "unreached", "source": "return terminate()"}}
+            ]
+        }
+    }))
+    .unwrap();
+    let compiled = crate::plugins::http::compile_plugins(&resource);
+    assert!(compiled.is_activatable, "{:?}", compiled.preparse_errors);
+    assert_eq!(compiled.plugin_runtime.rate_limit_local_outcome_slots(), 1);
+    let route = owned_http_rule(&[make_ext_ref_filter("bundle")], "apps", &MirrorTuning::default());
+    let mut session = test_session().await;
+    let mut ctx = EdgionHttpContext::new();
+    ctx.install_resolved_route_ext_refs(vec![Some(Arc::clone(&compiled.plugin_runtime))]);
+
+    // The inner local pass must skip Redis without overwriting the enclosing outcome.
+    let outer = ctx.begin_rate_limit_local_frame(1);
+    assert!(ctx.set_rate_limit_local_outcome(0, RateLimitLocalOutcome::Exceeded));
+    route.run_request_plugins(&mut session, &mut ctx).await;
+    assert!(!ctx.plugin_terminated());
+    assert_eq!(ctx.rate_limit_local_outcome(0), RateLimitLocalOutcome::Exceeded);
+    ctx.end_rate_limit_local_frame(outer);
+
+    let mut response = ResponseHeader::build(200, None).unwrap();
+    route.run_upstream_response_plugins_sync(&mut session, &mut ctx, &mut response);
+    assert_eq!(response.headers["x-stage"], "sync");
+    route
+        .run_upstream_response_plugins_async(&mut session, &mut ctx, &mut response)
+        .await;
+    assert!(ctx.plugin_terminated());
+    assert_eq!(ctx.take_pending_response_local_reply().unwrap().0.status, 502);
+    assert_eq!(ctx.response_denial(), None);
+
+    let stages = ctx.stage_logs();
+    assert_eq!(stages.len(), 3);
+    for (stage, (name, aliases)) in stages.iter().zip([
+        ("request_filters", &["local", "overflow"][..]),
+        ("upstream_response_filters", &["mark"][..]),
+        ("upstream_responses", &["stop"][..]),
+    ]) {
+        assert_eq!(stage.stage, name);
+        assert_eq!(stage.filters.len(), 1);
+        assert_eq!(stage.filters[0].refer_to.as_deref(), Some("bundle"));
+        assert_eq!(stage.filters[0].time_cost, None);
+        assert_eq!(stage.edgion_plugins.len(), 1);
+        let bundle = &stage.edgion_plugins[0];
+        assert_eq!(bundle.name, "bundle");
+        assert_eq!(bundle.logs.len(), aliases.len());
+        for (log, alias) in bundle.logs.iter().zip(aliases) {
+            assert_eq!(log.alias.as_deref(), Some(*alias));
+            assert!(log.time_cost.is_some(), "missing time_cost for {alias}");
+        }
+    }
+    assert!(stages[0].edgion_plugins[0].logs[1].cond_skip.is_some());
+    let last = &stages[2];
+    let wrapper = last.filters[0].render_for_test();
+    let inner = last.edgion_plugins[0].logs[0].render_for_test();
+    assert_eq!(wrapper.matches("replace response 502").count(), 1);
+    assert!(!inner.contains("replace response"));
+}
+
+#[tokio::test]
+async fn response_companion_charges_only_its_request_owner() {
+    use crate::plugins::runtime::log::{EdgionPluginsLog, PluginLogMode, StageLogs};
+    use crate::plugins::runtime::session_adapter::record_outcome_tests::test_session;
+
+    struct Companion;
+    #[async_trait::async_trait]
+    impl UpstreamResponse for Companion {
+        fn name(&self) -> &str {
+            "Companion"
+        }
+
+        fn log_mode(&self) -> PluginLogMode<'_> {
+            PluginLogMode::Companion("owner")
+        }
+
+        async fn run_upstream_response(&self, _: &mut dyn PluginSession, _: &mut PluginLog) -> PluginRunningResult {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            PluginRunningResult::GoodNext
+        }
+    }
+
+    let mut runtime = PluginRuntime::new();
+    runtime.add_upstream_response(Box::new(Companion));
+    let mut session = test_session().await;
+    let mut response = ResponseHeader::build(200, None).unwrap();
+    let mut ctx = EdgionHttpContext::new();
+    let mut owner = PluginLog::new("Companion");
+    owner.set_internal_token("owner".to_owned());
+    owner.time_cost = Some(7);
+    ctx.push_stage_log(StageLogs {
+        stage: "request_filters",
+        filters: vec![PluginLog::new("Companion")],
+        edgion_plugins: vec![EdgionPluginsLog {
+            name: "bundle".to_owned(),
+            logs: vec![owner],
+        }],
+    });
+    runtime
+        .run_upstream_response_plugins_async(&mut session, &mut ctx, &mut response)
+        .await;
+    let stages = ctx.stage_logs();
+    assert_eq!(stages.len(), 1);
+    assert_eq!(stages[0].filters[0].time_cost, None);
+    assert!(stages[0].edgion_plugins[0].logs[0].time_cost.unwrap() > 7);
+
+    let mut ctx = EdgionHttpContext::new();
+    runtime
+        .run_upstream_response_plugins_async(&mut session, &mut ctx, &mut response)
+        .await;
+    assert!(ctx.stage_logs().is_empty());
+}
+
+#[tokio::test]
+async fn repeated_body_attachments_accumulate_once_without_chunk_allocations() {
+    use crate::plugins::runtime::session_adapter::record_outcome_tests::test_session;
+    let resource: EdgionPlugins = serde_json::from_value(serde_json::json!({
+        "metadata": {"namespace": "apps", "name": "limits"},
+        "spec": {"responseBodyPlugins": [
+            {"type":"BandwidthLimit", "alias":"slow", "config":{"rate":"1kb"}},
+            {"type":"BandwidthLimit", "alias":"fast", "config":{"rate":"2kb"}}
+        ]}
+    }))
+    .unwrap();
+    let compiled = crate::plugins::http::compile_plugins(&resource);
+    assert!(compiled.is_activatable, "{:?}", compiled.preparse_errors);
+    let runtime = &compiled.plugin_runtime;
+    let mut route = owned_http_rule(
+        &[make_ext_ref_filter("limits"), make_ext_ref_filter("limits")],
+        "apps",
+        &MirrorTuning::default(),
+    );
+    // A direct filter appended to the same chain must follow the references.
+    assert!(route
+        .add_from_upstream_response_body_filters(
+            resource.spec.upstream_response_body_filter_plugins.as_deref().unwrap(),
+            "apps"
+        )
+        .is_empty());
+    let mut ctx = EdgionHttpContext::new();
+    ctx.install_resolved_route_ext_refs(vec![Some(runtime.clone()), Some(runtime.clone())]);
+    let mut session = test_session().await;
+    let mut response = ResponseHeader::build(200, None).unwrap();
+    route.run_upstream_response_plugins_sync(&mut session, &mut ctx, &mut response);
+    let body = Some(bytes::Bytes::from_static(&[0; 1024]));
+    let before = ctx.stage_logs().len();
+    let (_, stats) = crate::test_allocation_counter::count_allocation_stats(|| {
+        for _ in 0..32 {
+            ctx.begin_body_timing_pass();
+            let delay = route.run_upstream_response_body_plugins(&mut session, &mut ctx, &body, false);
+            assert_eq!(delay, Some(Duration::from_secs(1)));
+        }
+    });
+    assert_eq!(stats.calls, 0);
+    assert_eq!(ctx.stage_logs().len(), before);
+    assert!(ctx.pending_edgion_plugins_log_mut(0).is_none());
+    // An interrupted response may reach logging without a final body callback.
+    ctx.finish_body_timings();
+    ctx.finish_body_timings();
+    assert_eq!(ctx.stage_logs().len(), before + 1);
+    let stage = &ctx.stage_logs()[before];
+    assert_eq!(stage.stage, "upstream_response_body_filters");
+    assert_eq!(stage.edgion_plugins.len(), 2);
+    for group in &stage.edgion_plugins {
+        assert_eq!(group.name, "limits");
+    }
+    for logs in std::iter::once(&stage.filters).chain(stage.edgion_plugins.iter().map(|group| &group.logs)) {
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].alias.as_deref(), Some("slow"));
+        assert_eq!(logs[1].alias.as_deref(), Some("fast"));
+        assert!(logs
+            .iter()
+            .all(|log| log.name == "BandwidthLimit" && log.time_cost.is_some()));
+    }
+
+    // Convert to microseconds only once, preserving sub-microsecond samples.
+    ctx.prepare_body_timings(runtime, None);
+    for _ in 0..3 {
+        ctx.begin_body_timing_pass();
+        ctx.record_body_timing(runtime.cache_identity(), 0, Duration::from_nanos(800));
+    }
+    ctx.finish_body_timings();
+    let sparse = ctx.stage_logs().last().unwrap();
+    assert_eq!(sparse.filters.len(), 1);
+    assert_eq!(sparse.filters[0].time_cost, Some(2));
+}
+
 #[test]
 fn backend_scope_does_not_collect_keys() {
     let filters = vec![make_ext_ref_filter("p1")];
@@ -326,16 +541,21 @@ async fn invalid_effective_backend_extension_rejects_without_any_target_query() 
             let mut session = MockPluginSession::new();
             session.expect_resolved_route_ext_ref().never();
             session.expect_pinned_backend_ext_ref().never();
-            session.expect_write_response_header().once().returning(|header, _| {
-                assert_eq!(header.status.as_u16(), 500);
-                Ok(())
-            });
-            session.expect_write_response_body().once().returning(|_, _| Ok(()));
+            session.expect_is_grpc_request().once().return_const(grpc);
+            if !grpc {
+                session.expect_set_response_header().once().returning(|name, value| {
+                    assert_eq!((name, value), ("Content-Type", "application/json"));
+                    Ok(())
+                });
+            }
             let filter = runtime.request_plugins_iter().next().unwrap();
             let mut log = PluginLog::new(filter.name());
             assert_eq!(
                 filter.run_request(&mut session, &mut log).await,
-                PluginRunningResult::ErrTerminateRequest
+                PluginRunningResult::ErrResponse {
+                    status: 500,
+                    body: (!grpc).then(|| bytes::Bytes::from_static(br#"{"message":"Internal gateway error"}"#)),
+                }
             );
             assert!(log.render_for_test().contains("extension ref target not supported"));
         }

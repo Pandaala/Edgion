@@ -93,6 +93,7 @@ pub async fn logging(
         return;
     }
 
+    ctx.finish_body_timings();
     let mut entry = AccessLogEntry::from_context(ctx);
     entry.waf = ctx.waf_access_log();
     // Resolve operator-declared `ext` fields here rather than in a request-stage
@@ -151,21 +152,8 @@ async fn finalize_attached_ext_proc_logs(ctx: &mut EdgionHttpContext) {
         let Some(line) = owner.take_summary_line() else {
             continue;
         };
-        'stages: for stage in stages.iter_mut() {
-            for log in &mut stage.filters {
-                if log.internal_token.as_deref() == Some(identity.as_str()) {
-                    log.push(&line);
-                    break 'stages;
-                }
-            }
-            for resource in &mut stage.edgion_plugins {
-                for log in &mut resource.logs {
-                    if log.internal_token.as_deref() == Some(identity.as_str()) {
-                        log.push(&line);
-                        break 'stages;
-                    }
-                }
-            }
+        if let Some(log) = crate::plugins::runtime::log::StageLogs::find_owner(stages, identity) {
+            log.push(&line);
         }
     }
 }

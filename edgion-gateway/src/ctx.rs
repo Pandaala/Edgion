@@ -1859,6 +1859,7 @@ impl RequestBodyPluginState {
 /// Terminal arbitration and response-write facts stay inline because AI and
 /// ordinary streaming responses use them without installing this state.
 struct ResponseProcessingState {
+    body_timings: crate::plugins::runtime::log::BodyTimings,
     stream_processors: Vec<Box<dyn StreamingResponseProcessor>>,
     trailer_companions: Vec<Box<dyn UpstreamResponseTrailer>>,
     processor_driver: Option<std::sync::Arc<crate::response::driver::ResponseProcessorDriver>>,
@@ -1870,6 +1871,7 @@ struct ResponseProcessingState {
 impl Default for ResponseProcessingState {
     fn default() -> Self {
         Self {
+            body_timings: Default::default(),
             stream_processors: Vec::new(),
             trailer_companions: Vec::new(),
             processor_driver: None,
@@ -2369,6 +2371,31 @@ impl EdgionHttpContext {
     #[inline]
     pub(crate) fn push_stage_log(&mut self, log: StageLogs) {
         self.plugin_execution.stage_logs.push(log);
+    }
+
+    pub(crate) fn prepare_body_timings(&mut self, runtime: &PluginRuntime, resource: Option<String>) {
+        self.ensure_response_processing()
+            .body_timings
+            .prepare(runtime, resource);
+    }
+
+    pub(crate) fn begin_body_timing_pass(&mut self) {
+        if let Some(state) = self.response_processing_mut() {
+            state.body_timings.begin_pass();
+        }
+    }
+
+    pub(crate) fn record_body_timing(&mut self, runtime_id: u64, index: usize, elapsed: std::time::Duration) {
+        if let Some(state) = self.response_processing_mut() {
+            state.body_timings.record(runtime_id, index, elapsed);
+        }
+    }
+
+    pub(crate) fn finish_body_timings(&mut self) {
+        if let Some(state) = self.response_processing_mut() {
+            let timings = std::mem::take(&mut state.body_timings);
+            timings.emit(&mut self.plugin_execution.stage_logs);
+        }
     }
 
     pub(crate) fn finish_plugin_stage(&mut self, stage: &'static str, filters: Vec<crate::plugins::PluginLog>) {

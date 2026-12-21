@@ -190,7 +190,7 @@ async fn check_protocol(ctx: &TestContext, protocol: Protocol, repaired: bool) -
                         .await?;
                     let status = response.status();
                     let body = response.text().await?;
-                    if status == 500 && body.contains("plugin reference error") {
+                    if status == 500 && body == r#"{"message":"Internal gateway error"}"# {
                         return Ok(Outcome::ExtensionError);
                     }
                     ensure!(status == 200, "unexpected HTTP response: {status} {body}");

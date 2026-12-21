@@ -21,7 +21,7 @@ The operator-actionable diagnostic must already be on `PluginLog::push_err(...)`
 for the operator and continuously leaks internal topology to every request that hits the
 misconfigured route.
 
-`body: None` is also acceptable (e.g. `extension_ref::run_extension`). A short, generic
+`body: None` is also acceptable (e.g. `ExtensionRefFilter::run_upstream_response_filter`). A short, generic
 `{"message":"Internal gateway error"}` is acceptable when a JSON body is expected. Prefer the
 shortest body that conveys "the gateway has an internal problem" without naming the subsystem.
 
@@ -65,8 +65,9 @@ shortest body that conveys "the gateway has an internal problem" without naming 
   (`service region-route ref unresolved`, `service region-route missing clusterRef`,
   `cluster region-route ref unresolved`) remain in `resolve_config` for the access log.
   See `edgion-gateway/src/plugins/http/region_route/plugin.rs` BrokenRef arm.
-- **gateway_api_filters::extension_ref (existing pattern)**: uses `body: None` on its
-  fail-closed 500 — the canonical "no detail leak" shape; safe template.
+- **gateway_api_filters::extension_ref**: missing targets return a bodiless
+  500 in response-header dispatch. Request dispatch uses a fixed generic
+  HTTP message or the standard gRPC error mapping. Lookup details stay in the log.
 - **Sibling plugins with client-actionable validation messages**
   (`direct_endpoint`, `dynamic_internal_upstream`, `dynamic_external_upstream`): not covered
   by this rule (see "Core rationale" — client-facing prerequisites, not internal topology).

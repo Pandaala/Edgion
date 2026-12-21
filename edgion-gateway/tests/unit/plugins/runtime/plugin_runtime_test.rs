@@ -2498,6 +2498,12 @@ fn managed_http_identity_and_tls_gate_precede_cached_success_and_preserve_inert_
             first.upstream_response_async_plugins_count(),
             usize::from(kind == "Guardrail")
         );
+        if kind == "Guardrail" {
+            assert!(matches!(
+                first.upstream_response_async_plugins_iter().next().unwrap().log_mode(),
+                crate::plugins::runtime::log::PluginLogMode::Companion(_)
+            ));
+        }
         let mut reused = PluginRuntime::new();
         assert!(reused.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
         assert!(Arc::ptr_eq(
@@ -3381,6 +3387,10 @@ async fn ext_proc_actual_tls_preflight_precedes_cache_and_fresh_generations_reco
     let mut first = PluginRuntime::new();
     assert!(first.add_resource_filters_with_cache(&owner, &mut cache).is_empty());
     assert_eq!(first.upstream_response_async_plugins_count(), 1);
+    assert!(matches!(
+        first.upstream_response_async_plugins_iter().next().unwrap().log_mode(),
+        crate::plugins::runtime::log::PluginLogMode::Companion(_)
+    ));
     let first_filter = first.request_plugins_iter().next().unwrap().clone();
     let mut repeat = PluginRuntime::new();
     assert!(repeat.add_resource_filters_with_cache(&owner, &mut cache).is_empty());

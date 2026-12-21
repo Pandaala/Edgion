@@ -302,52 +302,51 @@ impl PluginLogsTestSuite {
 
                     match send_and_fetch_log(&ctx, &trace_id, "plugin-test.example.com", "/health").await {
                         Ok(access_log) => {
-                            let mut all_valid = true;
-                            let mut error_msg = String::new();
-
+                            let mut timed = 0;
+                            let mut observed = Vec::new();
                             for stage in &access_log.stage_logs {
-                                for plugin in &stage.filters {
-                                    // ExtensionRef filters have refer_to set, they don't track time_cost
-                                    let is_extension_ref = plugin.name == "ExtensionRef" || plugin.refer_to.is_some();
-
-                                    match plugin.time_cost {
-                                        None => {
-                                            if !is_extension_ref {
-                                                all_valid = false;
-                                                error_msg = format!(
-                                                    "Filter '{}' in stage '{}' missing time_cost",
-                                                    plugin.name, stage.stage
-                                                );
-                                                break;
-                                            }
+                                let nested = stage.edgion_plugins.iter().flat_map(|bundle| &bundle.logs);
+                                for plugin in stage.filters.iter().chain(nested) {
+                                    match (&plugin.refer_to, plugin.time_cost) {
+                                        (Some(_), None) => continue,
+                                        (None, Some(0..=1_000_000)) => timed += 1,
+                                        _ => {
+                                            return TestResult::failed(
+                                                start.elapsed(),
+                                                format!(
+                                                    "Invalid time_cost {:?} for '{}' in '{}'",
+                                                    plugin.time_cost, plugin.name, stage.stage
+                                                ),
+                                            )
                                         }
-                                        Some(tc) => {
-                                            // Check reasonable range (< 1 second = 1,000,000 microseconds)
-                                            if tc > 1_000_000 {
-                                                all_valid = false;
-                                                error_msg = format!(
-                                                    "Filter '{}' has unreasonable time_cost: {} us",
-                                                    plugin.name, tc
-                                                );
-                                                break;
+                                    }
+                                }
+                                for bundle in &stage.edgion_plugins {
+                                    if bundle.name == "debug-access-log-test" {
+                                        for plugin in &bundle.logs {
+                                            if plugin.time_cost.is_some() {
+                                                observed.push((stage.stage.as_str(), plugin.name.as_str()));
                                             }
                                         }
                                     }
                                 }
-                                if !all_valid {
-                                    break;
+                            }
+                            for expected in [
+                                ("request_filters", "Cors"),
+                                ("request_filters", "Csrf"),
+                                ("upstream_response_filters", "ResponseHeaderModifier"),
+                            ] {
+                                if !observed.contains(&expected) {
+                                    return TestResult::failed(
+                                        start.elapsed(),
+                                        format!("Missing timing for {expected:?}, observed {observed:?}"),
+                                    );
                                 }
                             }
-
-                            if all_valid {
-                                let total_filters: usize = access_log.stage_logs.iter().map(|s| s.filters.len()).sum();
-                                TestResult::passed_with_message(
-                                    start.elapsed(),
-                                    format!("All {} filters have valid time_cost", total_filters),
-                                )
-                            } else {
-                                TestResult::failed(start.elapsed(), error_msg)
-                            }
+                            TestResult::passed_with_message(
+                                start.elapsed(),
+                                format!("{timed} plugins have valid time_cost"),
+                            )
                         }
                         Err(e) => TestResult::failed(start.elapsed(), e),
                     }

@@ -52,7 +52,7 @@ Acceptance criteria for initial publication and updates:
 | RequestFilter | `RequestFilter` | Before forwarding to upstream | async | `run_request(&self, session, log) -> PluginRunningResult` | Can terminate the request or return a custom response |
 | UpstreamResponseFilter | `UpstreamResponseFilter` | After upstream response headers received | sync | `run_upstream_response_filter(&self, session, log) -> PluginRunningResult` | Can modify response headers, terminate |
 | UpstreamResponse | `UpstreamResponse` | Final response headers, before downstream header commit and body streaming | async | `run_upstream_response(&self, session, log) -> PluginRunningResult` | Await header decisions, modify headers, or install bounded streaming companions |
-| UpstreamResponseBodyFilter | `UpstreamResponseBodyFilter` | Data callbacks and terminal completion without trailers | sync | `run_upstream_response_body_filter(&self, body, end_of_stream, session) -> Option<Duration>` | Returns Duration for bandwidth limiting; **note: the signature deliberately omits `&mut PluginLog`** — see the "no PluginLog in body phase" constraint below |
+| UpstreamResponseBodyFilter | `UpstreamResponseBodyFilter` | Data callbacks, nonempty flushes before trailers and terminal completion without trailers | sync | `run_upstream_response_body_filter(&self, body, end_of_stream, session) -> Option<Duration>` | Returns Duration for bandwidth limiting; **note: the signature deliberately omits `&mut PluginLog`** — see the "no PluginLog in body phase" constraint below |
 
 The response stages have distinct boundaries. The Gateway's
 `pg_upstream_response_filter` skips interim 1xx, arbitrates status retries,
@@ -108,8 +108,9 @@ Execution flow notes:
 - Within each phase, plugins run in registration order.
 - If any plugin returns `ErrTerminateRequest` or `ErrResponse`, the phase terminates immediately and subsequent plugins are skipped.
 - In the UpstreamResponseBodyFilter phase, when multiple plugins return Duration values, the maximum is used (the strictest limit takes effect).
-- After each phase completes, plugin logs are recorded into `ctx.stage_logs`, including plugin name, elapsed time, and conditional-skip information.
-- **Exception**: the UpstreamResponseBodyFilter phase **does not** write to `ctx.stage_logs` and does not push entries into `ctx.pending_edgion_plugins_logs`. This phase runs on data callbacks and no-trailers terminal completion; per-callback logging would blow up log volume on long streams. See the "no PluginLog in body phase" constraint below.
+- Direct and referenced filters share four typed loops in `plugins/runtime/plugin_runtime/dispatch.rs`. ExtensionRef resolves the request-pinned target and supplies a resource log token for logged stages. The outer adapter owns protocol replies and the stage drain.
+- After request and response-header dispatch, `ctx.stage_logs` contains plugin name, elapsed microseconds and conditional-skip information. `PluginLogMode::Timed` is the default, including early returns. `Reference` retains attribution without timing the container. `Companion(identity)` adds the async response-header call to the matching request log by internal token, including response-only ExtProc waits. A skipped request with no owner gains no entry. Streaming processors and trailers are separate. `Suppressed` preserves dedicated WAF phase accounting.
+- **Exception**: the UpstreamResponseBodyFilter phase **does not** write to `ctx.stage_logs` and does not push entries into `ctx.pending_edgion_plugins_logs`. This phase runs on data callbacks, nonempty flushes before trailers and no-trailers terminal completion; per-callback logging would blow up log volume on long streams. See the "no PluginLog in body phase" constraint below.
 
 Unary GrpcJsonTranscoder replacement is a separate bounded owner: its final JSON
 bypasses upstream body filters, so incompatible body consumers are rejected using
@@ -268,7 +269,7 @@ The typed driver keeps these events distinct:
 | `Data { end_of_stream: false }` | Run on the mutable current chunk/window | Run on the immutable current chunk/window with `end_of_stream = false` | None |
 | `Data { end_of_stream: true }` | Run | Run with `end_of_stream = true` | Dispatch `None` to `UpstreamResponseTrailer` companions |
 | `TerminalWithoutTrailers` | Run the typed terminal event | Run once with `body = None` and `end_of_stream = true` | Dispatch `None` to companions; this is also the header-only response path |
-| `TerminalBeforeTrailers` | Run the typed terminal event | Do not run | Keep the trailer lifecycle open for the actual transport trailer callback |
+| `TerminalBeforeTrailers` | Run the typed terminal event | Run only on nonempty flushed bytes with `end_of_stream = false` | Keep the trailer lifecycle open for the actual transport trailer callback |
 | Actual trailers | Already flushed at `TerminalBeforeTrailers` | Do not run | Dispatch `Some(&mut HeaderMap)` to `UpstreamResponseTrailer` companions |
 
 A filter must tolerate `body = None` and must not treat a missing chunk as missing
@@ -521,7 +522,7 @@ Gateway HTTP/stream source and EGC/binding/attachment callbacks
 
 ### ⚠️ Critical constraint: no PluginLog in body phase (per-chunk path must allocate zero)
 
-**Background**: the trait signature of `UpstreamResponseBodyFilter::run_upstream_response_body_filter` **deliberately omits** the `&mut PluginLog` parameter. The body phase covers data callbacks and terminal completion without trailers — for a long stream (gRPC server-streaming, large file downloads), this can mean hundreds to thousands of invocations per request. Any per-chunk log allocation accumulates at O(chunks × plugins) and has previously caused two bugs:
+**Background**: the trait signature of `UpstreamResponseBodyFilter::run_upstream_response_body_filter` **deliberately omits** the `&mut PluginLog` parameter. The body phase covers data callbacks, nonempty flushes before trailers and terminal completion without trailers — for a long stream (gRPC server-streaming, large file downloads), this can mean hundreds to thousands of invocations per request. Any per-chunk log allocation accumulates at O(chunks × plugins) and has previously caused two bugs:
 
 - `ExtensionRefFilter` called `start_edgion_plugins_log` in the body phase, pushing one entry per chunk into `ctx.pending_edgion_plugins_logs` without a stage drain — long streams leaked memory continuously (fixed, issue g2-001).
 - `run_upstream_response_body_plugins` allocated a `PluginLog::new(filter.name())` for every filter on every chunk and immediately dropped it — pure wasted allocation, plus silent loss of `cond_skip` and other diagnostics (fixed, issue g2-004).
@@ -532,7 +533,7 @@ Gateway HTTP/stream source and EGC/binding/attachment callbacks
 2. **When implementing a new body-phase filter**, do not call `log.push*`, `log.set_*`, or any
    `tracing::` macro. Use bounded metrics or per-request aggregation emitted outside the per-chunk path.
 3. **When adding a new body-phase wrapper** (similar to `ConditionalUpstreamResponseBodyFilter`), do not create temporary logs via `PluginLog::new(...)`. Condition evaluation must go through `CompiledPluginConditions::evaluate`, never `evaluate_detail`.
-4. **For "body-phase summaries"** (e.g., how many times this request hit rate limiting): aggregate per-request, not push per-chunk. Add an aggregation slot in `EdgionHttpContext`, accumulate during the body phase, and emit once at the end of the request into `stage_logs`. **Never** write per-chunk execution traces into the access log.
+4. **Body-phase summaries** use request-scoped aggregation. Final synchronous headers prepare `BodyTimings` in the lazy response-processing state for actual read-only filters, including body-only Gateway and global runtimes. Each body pass visits the same pinned scopes in order and accumulates callback durations by occurrence. The terminal access logger emits `upstream_response_body_filters` once, including interrupted streams. Exclude scheduled throttle delays. **Never** write per-chunk execution traces into the access log.
 5. **ExtensionRef body path**: use `ExtensionRefFilter::resolve_runtime_silent`, **not** `prepare_execution` (the latter calls `start_edgion_plugins_log`).
 6. **Resource / configuration error diagnostics** ("referenced EdgionPlugins not found", "wrong kind", etc.) should be surfaced in Controller preparse / status conditions; **do not** rely on body-phase runtime logs as a backstop — body phase silently no-ops, and per-chunk error logs are themselves a DoS risk.
 

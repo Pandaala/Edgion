@@ -329,7 +329,7 @@ pub fn upstream_response_filter(
         }
     }
 
-    run_response_header_sync_tail(edgion_http, session, upstream_response, ctx)
+    run_response_header_sync_tail(session, upstream_response, ctx)
 }
 
 /// Replay only source-independent header duties. Origin timing, retry, health and
@@ -343,7 +343,7 @@ pub(super) fn cached_response_filter(
     ctx.reset_response_override();
     normalize_final_response_headers(response, ctx, &edgion_http.server_header_opts);
     select_normalized_upstream_candidate(ctx, response.status.as_u16());
-    run_response_header_sync_tail(edgion_http, session, response, ctx)
+    run_response_header_sync_tail(session, response, ctx)
 }
 
 /// Run the matched route's sync upstream-response chain: a delegated chain's
@@ -371,7 +371,6 @@ pub(super) fn run_route_upstream_response_sync(
 }
 
 fn run_response_header_sync_tail(
-    _edgion_http: &EdgionHttpProxy,
     session: &mut Session,
     upstream_response: &mut ResponseHeader,
     ctx: &mut EdgionHttpContext,
@@ -407,36 +406,25 @@ fn run_response_header_sync_tail(
         }
     }
 
-    // Gateway-level plugins (response onion: before GatewayClass-global).
+    // Gateway before GatewayClass-global. A body-only runtime needs timing
+    // slots, but its IP policy still belongs to the body callback.
     if !response_stage_settled(ctx) {
-        if let Some(plugins) = ctx.resolved_gateway_plugins() {
+        for plugins in [ctx.resolved_gateway_plugins(), ctx.resolved_global_plugins()]
+            .into_iter()
+            .flatten()
+        {
             for runtime in plugins.iter() {
                 if response_stage_settled(ctx) {
                     break;
                 }
-                if runtime.upstream_response_plugins_count() == 0 {
-                    continue;
+                if runtime.upstream_response_plugins_count() > 0 {
+                    runtime.run_upstream_response_plugins_sync(session, ctx, upstream_response);
+                } else if runtime.upstream_response_body_plugins_count() > 0 {
+                    ctx.prepare_body_timings(runtime, None);
                 }
-                runtime.run_upstream_response_plugins_sync(session, ctx, upstream_response);
             }
         }
     }
-
-    // Run global plugins last (onion: response stages go inner → outer).
-    if !response_stage_settled(ctx) {
-        if let Some(plugins) = ctx.resolved_global_plugins() {
-            for runtime in plugins.iter() {
-                if response_stage_settled(ctx) {
-                    break;
-                }
-                if runtime.upstream_response_plugins_count() == 0 {
-                    continue;
-                }
-                runtime.run_upstream_response_plugins_sync(session, ctx, upstream_response);
-            }
-        }
-    }
-
     // H1 chooses chunked framing after this hook, so stale length metadata
     // must be gone here even if a pending operation or sync plugin restored it.
     if !response_stage_settled(ctx) {

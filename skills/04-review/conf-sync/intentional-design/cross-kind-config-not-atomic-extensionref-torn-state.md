@@ -40,11 +40,11 @@ fail closed" and warns of a "brief security-plugin bypass window violating
 compliance". That premise does not hold for the ExtensionRef path. When the
 referenced `EdgionPlugins` is absent from the `.scope` `PluginScope` inside the
 request-captured `GatewayScope`,
-`ExtensionRefFilter::prepare_execution`
-pushes `"extension ref not found"` and returns `Err(())`, which every caller maps
-to a **transient HTTP 500** (`run_extension` -> `ErrResponse { status: 500 }`;
-`run_extension_async` request stage -> 500 + JSON body + `ErrTerminateRequest`;
-`run_upstream_response` -> `ErrResponse { status: 500 }`). The whole referenced
+`ExtensionRefFilter::prepare_execution` records `"extension ref not found"`.
+`run_request` returns `ErrResponse` so the runtime writes a **transient HTTP 500**
+with a fixed JSON body or the standard gRPC `INTERNAL` error. Both response
+header stages return a bodiless 500 through `ErrResponse` on a missing target.
+The whole referenced
 bundle is unavailable -> 500; individual plugins inside it are never selectively
 skipped. So the window **fails closed** (transient 500), it does not let a request
 through with security plugins bypassed.

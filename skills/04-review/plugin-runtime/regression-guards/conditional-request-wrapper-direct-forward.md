@@ -20,9 +20,9 @@ which owns the entry's alias, dye plan, and rate-limit condition binding. Its
   conditions, records `set_cond_skip` on Skip, propagates evaluation errors, and
   then awaits the inner filter.
 
-The wrapper object itself must stay: the runner reads its `name`, `alias`,
-`dye_plan`, and `suppress_automatic_log`. Response-stage wrappers are outside
-this rule.
+The runner reads the wrapper's `name`, `alias`, `dye_plan`, and `log_mode`.
+The wrapper delegates the log mode to its inner filter. Response-stage
+wrappers are outside this rule.
 
 ## Rationale and evidence
 

@@ -364,11 +364,17 @@ async fn invalid_extension_after_native_cors_uses_original_preflight_error_entry
     runtime.run_preflight_gate(&mut session, &mut ctx).await;
     assert!(ctx.plugin_terminated());
     assert_eq!(session.response_written().unwrap().status.as_u16(), 500);
+    let headers = &session.response_written().unwrap().headers;
+    assert_eq!(headers["content-type"], "application/json");
+    assert_eq!(
+        headers["content-length"],
+        r#"{"message":"Internal gateway error"}"#.len().to_string()
+    );
     let mut response = [0; 4096];
     let received = client.read(&mut response).await.unwrap();
     assert!(std::str::from_utf8(&response[..received])
         .unwrap()
-        .contains(r#"{"message":"plugin reference error"}"#));
+        .contains(r#"{"message":"Internal gateway error"}"#));
     let logs = serde_json::to_string(ctx.stage_logs()).unwrap();
     assert!(logs.contains("ExtensionRef"));
     assert!(logs.contains("extension ref target not supported"));

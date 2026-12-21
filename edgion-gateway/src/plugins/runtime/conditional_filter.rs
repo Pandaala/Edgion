@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::dye_plan::CompiledDyePlan;
-use super::log::PluginLog;
+use super::log::{PluginLog, PluginLogMode};
 use super::traits::{
     PluginSession, RequestFilter, UpstreamResponse, UpstreamResponseBodyFilter, UpstreamResponseFilter,
 };
@@ -84,8 +84,8 @@ impl RequestFilter for ConditionalRequestFilter {
         self.dye_plan.as_ref()
     }
 
-    fn suppress_automatic_log(&self) -> bool {
-        self.inner.suppress_automatic_log()
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        self.inner.log_mode()
     }
 
     fn run_request<'life0, 'life1, 'life2, 'async_trait>(
@@ -167,8 +167,8 @@ impl UpstreamResponseFilter for ConditionalUpstreamResponseFilter {
         self.dye_plan.as_ref()
     }
 
-    fn suppress_automatic_log(&self) -> bool {
-        self.inner.suppress_automatic_log()
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        self.inner.log_mode()
     }
 
     fn run_upstream_response_filter(
@@ -248,6 +248,10 @@ impl UpstreamResponseBodyFilter for ConditionalUpstreamResponseBodyFilter {
         self.dye_plan.as_ref()
     }
 
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        self.inner.log_mode()
+    }
+
     fn run_upstream_response_body_filter(
         &self,
         body: &Option<bytes::Bytes>,
@@ -318,8 +322,8 @@ impl UpstreamResponse for ConditionalUpstreamResponse {
         self.dye_plan.as_ref()
     }
 
-    fn suppress_automatic_log(&self) -> bool {
-        self.inner.suppress_automatic_log()
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        self.inner.log_mode()
     }
 
     async fn run_upstream_response(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {

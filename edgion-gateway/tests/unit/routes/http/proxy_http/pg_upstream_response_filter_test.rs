@@ -10,6 +10,50 @@ use pingora_core::protocols::http::RequestBodyBuffer;
 use pingora_http::ResponseHeader;
 use pingora_proxy::ResponseBodySink;
 
+#[tokio::test]
+async fn body_only_gateway_and_global_timings_follow_final_header_order() {
+    use crate::plugins::runtime::session_adapter::record_outcome_tests::test_session;
+    use crate::routes::http::proxy_http::pg_upstream_response_body_filter::run_read_only_body_plugins;
+    use std::sync::Arc;
+    let mut ctx = EdgionHttpContext::new();
+    for alias in ["gateway", "global"] {
+        let resource: edgion_resources::EdgionPlugins = serde_json::from_value(serde_json::json!({
+            "metadata": {"namespace": "apps", "name": alias},
+            "spec": {"responseBodyPlugins": [
+                {"type": "BandwidthLimit", "alias": alias, "config": {"rate": "1kb"}}
+            ]}
+        }))
+        .unwrap();
+        let compiled = crate::plugins::http::compile_plugins(&resource);
+        assert!(compiled.is_activatable, "{:?}", compiled.preparse_errors);
+        assert_eq!(compiled.plugin_runtime.upstream_response_plugins_count(), 0);
+        let runtimes = Some(Arc::from(vec![compiled.plugin_runtime.clone()]));
+        if alias == "gateway" {
+            ctx.install_resolved_gateway_plugins(runtimes);
+        } else {
+            ctx.install_resolved_global_plugins(runtimes);
+        }
+    }
+    let mut session = test_session().await;
+    let mut header = ResponseHeader::build(200, None).unwrap();
+    super::run_response_header_sync_tail(&mut session, &mut header, &mut ctx).unwrap();
+    assert!(ctx.stage_logs().is_empty());
+    let body = Some(Bytes::from_static(&[0; 1024]));
+    for eos in [false, true] {
+        assert_eq!(
+            run_read_only_body_plugins(&mut session, &mut ctx, &body, eos),
+            Some(std::time::Duration::from_secs(1))
+        );
+    }
+    ctx.finish_body_timings();
+    assert_eq!(ctx.stage_logs().len(), 1);
+    let logs = &ctx.stage_logs()[0].filters;
+    assert_eq!(logs.len(), 2);
+    assert_eq!(logs[0].alias.as_deref(), Some("gateway"));
+    assert_eq!(logs[1].alias.as_deref(), Some("global"));
+    assert!(logs.iter().all(|log| log.time_cost.is_some()));
+}
+
 struct ProviderHeaderReset;
 
 #[async_trait]

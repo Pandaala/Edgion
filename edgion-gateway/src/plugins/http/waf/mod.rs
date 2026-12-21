@@ -17,7 +17,7 @@ use edgion_waf::seclang::{
 
 use crate::ctx::{WafErrorCode, WafLogPhase, WafPhase, WafPhaseClaim};
 use crate::plugins::runtime::body_gate::body_read_failure_result;
-use crate::plugins::runtime::log::PluginLog;
+use crate::plugins::runtime::log::{PluginLog, PluginLogMode};
 use crate::plugins::runtime::traits::{
     PluginSession, PluginSessionHeaderExt, RequestFilter, UpstreamResponse, UpstreamResponseFilter,
 };
@@ -476,8 +476,8 @@ impl RequestFilter for WafPlugin {
         NAME
     }
 
-    fn suppress_automatic_log(&self) -> bool {
-        true
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Suppressed
     }
 
     async fn run_request(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {
@@ -805,8 +805,8 @@ impl UpstreamResponseFilter for WafPlugin {
         NAME
     }
 
-    fn suppress_automatic_log(&self) -> bool {
-        true
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Suppressed
     }
 
     fn run_upstream_response_filter(
@@ -862,8 +862,8 @@ impl UpstreamResponse for WafPlugin {
         NAME
     }
 
-    fn suppress_automatic_log(&self) -> bool {
-        true
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Suppressed
     }
 
     async fn run_upstream_response(

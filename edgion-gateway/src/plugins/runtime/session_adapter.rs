@@ -2550,6 +2550,29 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         }
     }
 
+    fn record_companion_timing(&mut self, identity: &str, elapsed_us: u64) {
+        if let Some(log) = crate::plugins::runtime::log::StageLogs::find_owner(self.ctx.stage_logs_mut(), identity) {
+            log.time_cost = Some(log.time_cost.unwrap_or_default().saturating_add(elapsed_us));
+        }
+    }
+
+    fn prepare_body_timings(
+        &mut self,
+        runtime: &crate::plugins::runtime::PluginRuntime,
+        resource: Option<&EdgionPluginsLogToken>,
+    ) {
+        let name = resource.and_then(|token| {
+            self.ctx
+                .pending_edgion_plugins_log_mut(token.idx())
+                .map(|log| log.name.clone())
+        });
+        self.ctx.prepare_body_timings(runtime, name);
+    }
+
+    fn record_body_timing(&mut self, runtime_id: u64, index: usize, elapsed: std::time::Duration) {
+        self.ctx.record_body_timing(runtime_id, index, elapsed);
+    }
+
     fn key_get(&self, key: &KeyGet) -> Option<String> {
         match key {
             KeyGet::TraceId => self.get_request_id_ref().map(str::to_owned),

@@ -414,6 +414,7 @@ pub(super) fn run_read_only_body_plugins(
     end_of_stream: bool,
 ) -> Option<Duration> {
     let mut max_delay: Option<Duration> = None;
+    ctx.begin_body_timing_pass();
     // Delegated chains: ancestors first (root -> parent), each as its own level.
     // Index loop: one refcount bump per level per chunk, the same as the leaf.
     for level in 0..ctx.ancestor_count() {

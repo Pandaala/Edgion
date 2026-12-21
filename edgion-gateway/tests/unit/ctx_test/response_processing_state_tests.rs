@@ -3,7 +3,8 @@ use super::*;
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn response_processing_state_has_one_scenario_box() {
-    assert_eq!(std::mem::size_of::<ResponseProcessingState>(), 120);
+    // Two empty vectors and the cursor for request-scoped body timings.
+    assert_eq!(std::mem::size_of::<ResponseProcessingState>(), 176);
     assert_eq!(std::mem::size_of::<Option<Box<ResponseProcessingState>>>(), 8);
 }
 

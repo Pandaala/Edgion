@@ -720,6 +720,20 @@ pub trait PluginSession: Send + Sync {
     /// If the token's index is not present in the pending list, the log is ignored.
     fn push_to_edgion_plugins_log(&mut self, token: &EdgionPluginsLogToken, log: PluginLog);
 
+    /// Account for an attached response callback on the original request plugin.
+    fn record_companion_timing(&mut self, identity: &str, elapsed_us: u64);
+
+    /// Reserve timing slots once during final response header dispatch.
+    #[allow(clippy::needless_lifetimes)] // automock needs a named lifetime inside Option.
+    fn prepare_body_timings<'a>(
+        &mut self,
+        runtime: &crate::plugins::runtime::PluginRuntime,
+        resource: Option<&'a EdgionPluginsLogToken>,
+    );
+
+    /// Only accumulate elapsed time here. Body callbacks cannot allocate or log.
+    fn record_body_timing(&mut self, runtime_id: u64, index: usize, elapsed: std::time::Duration);
+
     // ========== KeyGet/KeySet unified accessor methods ==========
 
     /// Read one optional string from the request using a KeyGet accessor.

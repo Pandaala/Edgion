@@ -11,17 +11,6 @@ pub struct PluginConf {
     pub config: serde_json::Value,
 }
 
-/// Filter running stage
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-pub enum PluginRunningStage {
-    /// request_filter (async)
-    Request,
-    /// upstream_response_filter (sync)
-    UpstreamResponseFilter,
-    /// response_filter (async)
-    UpstreamResponse,
-}
-
 /// Filter running result
 ///
 /// Deliberately NOT `Serialize`/`Deserialize`/`JsonSchema`: this is a

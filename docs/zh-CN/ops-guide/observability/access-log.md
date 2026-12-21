@@ -249,28 +249,38 @@ Elasticsearch 恢复后，网关会自动恢复发送新日志。已有降级日
 
 ### `stage_logs` 字段
 
-`stage_logs` 是阶段组的数组；每个组包含一个执行阶段的每插件日志。
+每个阶段的 `filters[]` 记录直接执行的插件和引用项。遇到 `ExtensionRef`，按 `refer_to` 查找同一阶段中对应的 `edgion_plugins[].name`，再查看该组的 `logs[]`。引用项本身不重复计时。
 
 ```json
-"stage_logs": [
-  {
-    "stage": "request_filters",
-    "logs": [
-      { "name": "BasicAuth", "time_cost": 5, "log": ["Auth success"] },
-      { "name": "Cors", "time_cost": 2, "log": ["CORS resp set"] }
-    ]
-  }
-]
+{
+  "stage_logs": [
+    {
+      "stage": "request_filters",
+      "filters": [{ "name": "ExtensionRef", "refer_to": "auth-plugins" }],
+      "edgion_plugins": [{
+        "name": "auth-plugins",
+        "logs": [
+          { "name": "BasicAuth", "time_cost": 5, "log": ["Auth success"] },
+          { "name": "Cors", "time_cost": 2, "log": ["CORS resp set"] }
+        ]
+      }]
+    }
+  ]
+}
 ```
+
+两处的插件记录使用相同字段。`time_cost` 包含条件判断和插件调用期间的等待，提前返回也计时。耗时不足一微秒时值为 `0`。WAF 通过专用日志中的 `execution_us` 记录各阶段耗时。ExtProc 和 Guardrail 的请求记录中，`time_cost` 是请求调用和对应响应头回调的耗时之和，包含仅在响应头阶段发起的外部调用。后续流式处理器和尾部回调的耗时不计入该值。
+
+`upstream_response_body_filters` 在请求结束时按挂载位置汇总只读响应体插件的回调耗时。引用的插件直接列在 `edgion_plugins[]` 中，同名组按执行顺序区分。没有回调就不输出。条件判断也计时，即使每次都跳过插件逻辑，响应体汇总也不记录 `cond_skip`。例如，`BandwidthLimit` 的耗时不含网关随后等待的时间，出现计时记录也不能证明触发了限速。
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `stage` | String | 执行阶段。示例：`request_filters`、`upstream_response_filters` |
-| `logs[].name` | String | 插件名称 |
-| `logs[].time_cost` | Integer | 插件执行时间（**微秒**） |
-| `logs[].cond_skip` | String | 插件被跳过的原因（`skip:<type>,<detail>` 或 `!run:<type>,<detail>`）。格式不变；插件实际执行时省略。 |
-| `logs[].log` | Array\<String\> | 插件输出的日志行。复合条件范围（超过一个原子叶子）还会为命中叶子写入不含值且带稳定集合位置的描述符；零个或一个叶子的范围会抑制这条重复的仅匹配信号。`cond_skip`、命名分组归因、最终策略结果与错误不受影响。body / 染色求值保持静默。 |
-| `logs[].log_full` | Boolean | 仅在插件日志缓冲区溢出并丢弃条目时出现且为 `true` |
+| `name` | String | 插件名称 |
+| `time_cost` | Integer | 插件执行时间（**微秒**） |
+| `cond_skip` | String | 请求或响应头阶段跳过插件的原因，例如 `skip:skip.anyOf[0]:keyExist:hdr:X-Internal` 或 `!run:run.allOf[0]:probability`。 |
+| `log` | Array\<String\> | 插件输出的日志行。复合条件范围（超过一个原子叶子）还会为命中叶子写入不含值且带稳定集合位置的描述符；零个或一个叶子的范围会抑制这条重复的仅匹配信号。`cond_skip`、命名分组归因、最终策略结果与错误不受影响。body / 染色求值保持静默。 |
+| `log_full` | Boolean | 仅在插件日志缓冲区溢出并丢弃条目时出现且为 `true` |
 
 常见插件日志行：
 
@@ -585,7 +595,7 @@ cat logs/edgion_access.log | jq 'select(.request_info.status >= 400 and .request
 cat logs/edgion_access.log | jq -r '[.request_info.path, .backend_context.upstreams[0].ht] | @tsv' | sort -k2 -n
 
 # 耗时超过 100 微秒的插件执行
-cat logs/edgion_access.log | jq '.stage_logs[]?.logs[]? | select(.time_cost > 100)'
+cat logs/edgion_access.log | jq '.stage_logs[]? | (.filters[]?, .edgion_plugins[]?.logs[]?) | select(.time_cost > 100)'
 
 # 端到端追踪一个请求
 cat logs/edgion_access.log | jq 'select(.request_info.trace_id == "4bf92f3577b34da6a3ce929d0e0e4736")'
@@ -596,7 +606,7 @@ cat logs/edgion_access.log | jq 'select(.request_info.trace_id == "4bf92f3577b34
 - `ht`（首字节时间）：后端首字节时间；值高说明后端延迟高。
 - `ct`（连接时间）：值高说明网络或连接池问题。
 - `et`（总耗时）：每次尝试的总时间，含重试。
-- `stage_logs[].time_cost`：插件开销（微秒）。
+- `stage_logs[].filters[].time_cost` 和 `stage_logs[].edgion_plugins[].logs[].time_cost`：插件开销（微秒）。
 - `log_full: true`：插件日志缓冲区溢出。
 
 ## 常见问题

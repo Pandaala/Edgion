@@ -37,9 +37,9 @@ fn plugin_with_inspection(rules: &str, mode: WafMode, inspection: WafRequestBody
 #[test]
 fn dedicated_summary_suppresses_all_generic_stage_logs() {
     let plugin = plugin("SecAction \"id:1,phase:1,pass\"\n", WafMode::On);
-    assert!(RequestFilter::suppress_automatic_log(&plugin));
-    assert!(UpstreamResponseFilter::suppress_automatic_log(&plugin));
-    assert!(UpstreamResponse::suppress_automatic_log(&plugin));
+    assert_eq!(RequestFilter::log_mode(&plugin), PluginLogMode::Suppressed);
+    assert_eq!(UpstreamResponseFilter::log_mode(&plugin), PluginLogMode::Suppressed);
+    assert_eq!(UpstreamResponse::log_mode(&plugin), PluginLogMode::Suppressed);
 }
 
 #[test]

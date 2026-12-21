@@ -16,7 +16,7 @@ use super::attached::{AttachedExtProc, OverridePhase};
 use super::client::ExtProcClient;
 use super::mutation;
 use crate::plugins::runtime::body_gate::record_body_read_error_status;
-use crate::plugins::runtime::log::la;
+use crate::plugins::runtime::log::{la, PluginLogMode};
 use crate::plugins::runtime::{DyeOutcome, PluginLog, PluginSession, RequestFilter, UpstreamResponse};
 use crate::request_body::BodyReadError;
 use edgion_common::ext_proc::proto::{
@@ -892,8 +892,8 @@ impl UpstreamResponse for ExtProc {
         &self.name
     }
 
-    fn suppress_automatic_log(&self) -> bool {
-        true
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Companion(&self.identity)
     }
 
     async fn run_upstream_response(&self, session: &mut dyn PluginSession, log: &mut PluginLog) -> PluginRunningResult {

@@ -45,9 +45,10 @@ never rolled back.
 
 Operator lists cannot grant access to protocol-owned names. Ordinary writers
 skip protected fields including request Host and pseudo-headers. The response
-companion suppresses automatic logging (`ExtProc::suppress_automatic_log`).
-The runtime discards that phase's PluginLog even for immediate replies.
-The owner reports an exchange summary. Keep the
+companion returns `PluginLogMode::Companion` from `UpstreamResponse::log_mode`.
+The runtime adds the response-header call duration to the request owner's
+`time_cost` without publishing a second log, even for immediate replies.
+The owner reports one exchange summary. Keep the
 [shared response policy](../../plugin-runtime/regression-guards/response-header-mutation-policy.md)
 and stricter trailer rejection including Host. Request Host had been editable,
 so the original example of an already ignored request Host was inaccurate.

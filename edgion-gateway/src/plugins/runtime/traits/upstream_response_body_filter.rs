@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use super::session::PluginSession;
 use crate::plugins::runtime::dye_plan::CompiledDyePlan;
+use crate::plugins::runtime::log::PluginLogMode;
 
 /// Read-only plugins for Pingora's upstream response-body callback.
 ///
 /// Callbacks cover ordinary data tasks and the `body = None`, end-of-stream
-/// terminal-without-trailers task used by header-only responses. They do not
-/// run for `TerminalBeforeTrailers`. Here, end of stream means that the response
-/// closes without trailers.
+/// terminal-without-trailers task used by header-only responses. If processors
+/// flush nonempty bytes at `TerminalBeforeTrailers`, those bytes run once with
+/// `end_of_stream = false`. Trailers own the final completion in that case.
 ///
 /// The body is an immutable view of only the current chunk or window. This
 /// stage cannot aggregate or mutate the response body and cannot deny the
@@ -53,6 +54,11 @@ pub trait UpstreamResponseBodyFilter: Send + Sync {
     /// Plain plugin impls do not need to implement this.
     fn dye_plan(&self) -> Option<&Arc<CompiledDyePlan>> {
         None
+    }
+
+    /// Timing is request-scoped. No mode permits a per-chunk log entry.
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Timed
     }
 
     /// Run the synchronous upstream response-body filter.

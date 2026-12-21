@@ -42,6 +42,8 @@ use super::conditional_filter::{
 };
 use super::entry_bundle::{EntryBundle, EntryCache, EntryOutcome, EntrySlot, EntryStage};
 use super::log::PluginLog;
+
+mod dispatch;
 use super::reject_filter::RejectFilter;
 use super::session_adapter::PingoraSessionAdapter;
 use super::traits::{
@@ -101,6 +103,7 @@ use crate::plugins::runtime::gateway_api_filters::{
     DebugAccessLogToHeaderFilter, ExtensionRefFilter, GapiCorsFilter, RequestHeaderModifierFilter,
     RequestRedirectFilter, ResponseHeaderModifierFilter, URLRewriteFilter,
 };
+pub(super) use dispatch::Dispatch;
 
 #[inline]
 fn elapsed_micros(started: Instant) -> u64 {
@@ -3199,11 +3202,6 @@ impl PluginRuntime {
         // Snapshot before `ctx` is borrowed by `session_adapter`. Set in
         // `pg_request_filter` and not mutated during plugin execution.
         let is_grpc_request = ctx.request_info.is_grpc_request || ctx.is_grpc_route_matched;
-        let outcome_frame = if filters.is_empty() || phase == RequestIdPhase::Early {
-            None
-        } else {
-            ctx.begin_rate_limit_local_frame(self.rate_limit_local_outcome_slots)
-        };
         let mut filter_logs = Vec::new();
         let mut session_adapter = if backend_request {
             PingoraSessionAdapter::for_backend_request(s, ctx)
@@ -3211,115 +3209,76 @@ impl PluginRuntime {
             PingoraSessionAdapter::new(s, ctx).with_level(level)
         };
 
-        let unavailable = !self.policy_blocked() && !self.ip_dependencies_available(&mut session_adapter);
-        let filters = if unavailable {
-            self.ip_unavailable_gate
-                .as_ref()
-                .map(std::slice::from_ref)
-                .unwrap_or(filters)
-        } else {
-            filters
-        };
-        for filter in filters {
-            let is_request_id = filter.name() == "RequestId";
-            if !unavailable
-                && ((phase == RequestIdPhase::Early && !is_request_id)
-                    || (phase == RequestIdPhase::AfterEarly && is_request_id))
-            {
-                continue;
-            }
-            // Install this entry's dye plan before invocation (Task 7's
-            // record_outcome lifts it back out of ctx). Request-direction
-            // anti-spoof strip runs here too, before the plugin's kill
-            // switch / gating / conditions, so a client-forged value of a
-            // name this entry declares can never survive into the plugin.
-            session_adapter.install_dye_plan(filter.dye_plan().cloned());
-            session_adapter.strip_request_dye_once();
+        let result = self
+            .run_request_chain(
+                filters,
+                phase,
+                Dispatch::Stage {
+                    adapter: &mut session_adapter,
+                    logs: &mut filter_logs,
+                },
+            )
+            .await;
 
-            let suppress_log = filter.suppress_automatic_log();
-            let mut plugin_log = if suppress_log {
-                PluginLog::disabled()
+        if ErrTerminateRequest == result {
+            session_adapter.set_terminate();
+        } else if let PluginRunningResult::ErrResponse { status, body } = result {
+            let (status, body) = if edgion_resources::http_status::is_valid_final_http_status(status) {
+                (status, body)
             } else {
-                PluginLog::with_alias(filter.name(), filter.alias())
+                (500, None)
             };
-            let start = (!suppress_log).then(std::time::Instant::now);
-
-            let result = filter.run_request(&mut session_adapter, &mut plugin_log).await;
-
-            // Skip time_cost for ExtensionRef (identified by refer_to being set)
-            if let Some(start) = start.filter(|_| plugin_log.refer_to.is_none()) {
-                plugin_log.time_cost = Some(elapsed_micros(start));
-            }
-            if !suppress_log {
-                if filter_logs.is_empty() {
-                    filter_logs.reserve(filters.len());
+            if is_grpc_request {
+                // gRPC route: route to the gRPC-native error path. The
+                // HTTP-style resp built below would otherwise be discarded
+                // by `write_response_header`'s gRPC re-route (see
+                // `send_grpc_trailers_only`), losing any queued
+                // response-header ops. `send_grpc_error_direct` drains
+                // those ops itself and re-asserts the gRPC content-type
+                // contract.
+                let (grpc_status, default_msg) = http_to_grpc_status(status);
+                // `grpc-message` is a trailer value, so only a valid UTF-8
+                // body can carry it. A non-UTF-8 body (reachable now that
+                // the body is raw `Bytes`, e.g. from a Wasm guest) falls
+                // back to the mapped default rather than putting invalid
+                // bytes into a header.
+                let body_msg = body.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+                if body.is_some() && body_msg.is_none() {
+                    session_adapter.note_grpc_message_body_not_utf8();
                 }
-                filter_logs.push(plugin_log);
-            }
+                let message = body_msg.or(Some(default_msg));
+                let _ = session_adapter.send_grpc_error_direct(grpc_status, message).await;
+            } else if let Ok(status_code) = http::StatusCode::from_u16(status) {
+                if let Ok(mut resp) = ResponseHeader::build(status_code, Some(2)) {
+                    let _ = resp.insert_header("content-type", "text/plain");
+                    let len = body.as_ref().map(|b| b.len()).unwrap_or(0);
+                    // Apply queued ops first so plugin-set values (e.g. Mock's
+                    // Content-Type) override the runtime defaults, THEN re-assert
+                    // framing so a queued Content-Length / Transfer-Encoding (now
+                    // reachable via an ext_proc ImmediateResponse's header mutation)
+                    // cannot desync the wire from the actual body length.
+                    session_adapter.drain_pending_response_header_ops(&mut resp);
+                    let _ = resp.remove_header(&http::header::TRANSFER_ENCODING);
+                    let _ = resp.insert_header("content-length", len.to_string());
 
-            if ErrTerminateRequest == result {
-                session_adapter.set_terminate();
-                break;
-            } else if let PluginRunningResult::ErrResponse { status, body } = result {
-                let (status, body) = if edgion_resources::http_status::is_valid_final_http_status(status) {
-                    (status, body)
-                } else {
-                    (500, None)
-                };
-                if is_grpc_request {
-                    // gRPC route: route to the gRPC-native error path. The
-                    // HTTP-style resp built below would otherwise be discarded
-                    // by `write_response_header`'s gRPC re-route (see
-                    // `send_grpc_trailers_only`), losing any queued
-                    // response-header ops. `send_grpc_error_direct` drains
-                    // those ops itself and re-asserts the gRPC content-type
-                    // contract.
-                    let (grpc_status, default_msg) = http_to_grpc_status(status);
-                    // `grpc-message` is a trailer value, so only a valid UTF-8
-                    // body can carry it. A non-UTF-8 body (reachable now that
-                    // the body is raw `Bytes`, e.g. from a Wasm guest) falls
-                    // back to the mapped default rather than putting invalid
-                    // bytes into a header.
-                    let body_msg = body.as_deref().and_then(|b| std::str::from_utf8(b).ok());
-                    if body.is_some() && body_msg.is_none() {
-                        session_adapter.note_grpc_message_body_not_utf8();
-                    }
-                    let message = body_msg.or(Some(default_msg));
-                    let _ = session_adapter.send_grpc_error_direct(grpc_status, message).await;
-                } else if let Ok(status_code) = http::StatusCode::from_u16(status) {
-                    if let Ok(mut resp) = ResponseHeader::build(status_code, Some(2)) {
-                        let _ = resp.insert_header("content-type", "text/plain");
-                        let len = body.as_ref().map(|b| b.len()).unwrap_or(0);
-                        // Apply queued ops first so plugin-set values (e.g. Mock's
-                        // Content-Type) override the runtime defaults, THEN re-assert
-                        // framing so a queued Content-Length / Transfer-Encoding (now
-                        // reachable via an ext_proc ImmediateResponse's header mutation)
-                        // cannot desync the wire from the actual body length.
-                        session_adapter.drain_pending_response_header_ops(&mut resp);
-                        let _ = resp.remove_header(&http::header::TRANSFER_ENCODING);
-                        let _ = resp.insert_header("content-length", len.to_string());
-
-                        if session_adapter
-                            .write_response_header(Box::new(resp), body.is_none())
-                            .await
-                            .is_ok()
-                        {
-                            if let Some(b) = body {
-                                let _ = session_adapter.write_response_body(Some(b), true).await;
-                            }
+                    if session_adapter
+                        .write_response_header(Box::new(resp), body.is_none())
+                        .await
+                        .is_ok()
+                    {
+                        if let Some(b) = body {
+                            let _ = session_adapter.write_response_body(Some(b), true).await;
                         }
                     }
                 }
-                session_adapter.set_terminate();
-                break;
-            } else if let PluginRunningResult::ErrGrpcError { grpc_status, message } = result {
-                // Send gRPC native error: HTTP 200 + grpc-status/grpc-message trailers
-                let _ = session_adapter
-                    .send_grpc_error_direct(grpc_status, message.as_deref())
-                    .await;
-                session_adapter.set_terminate();
-                break;
             }
+            session_adapter.set_terminate();
+        } else if let PluginRunningResult::ErrGrpcError { grpc_status, message } = result {
+            // Send gRPC native error: HTTP 200 + grpc-status/grpc-message trailers
+            let _ = session_adapter
+                .send_grpc_error_direct(grpc_status, message.as_deref())
+                .await;
+            session_adapter.set_terminate();
         }
 
         if session_adapter.ctx().plugin_terminated() {
@@ -3329,7 +3288,6 @@ impl PluginRuntime {
         }
 
         ctx.finish_plugin_stage("request_filters", filter_logs);
-        ctx.end_rate_limit_local_frame(outcome_frame);
     }
 
     /// Run upstream_response_filter stage filters (sync)
@@ -3353,58 +3311,10 @@ impl PluginRuntime {
         let mut filter_logs = Vec::new();
         let mut session_adapter =
             PingoraSessionAdapter::with_response_header(s, ctx, response_header).with_level(level);
-        if !self.ip_dependencies_available(&mut session_adapter) {
-            let mut log = PluginLog::new("IpList");
-            check_response_stage_terminate(
-                PluginRunningResult::ErrResponse {
-                    status: 500,
-                    body: None,
-                },
-                &mut log,
-                &mut session_adapter,
-            );
-            session_adapter.set_terminate();
-            drop(session_adapter);
-            ctx.finish_plugin_stage("upstream_response_filters", vec![log]);
-            return;
-        }
-
-        for filter in &self.upstream_response_plugins {
-            // Install this entry's dye plan before invocation (Task 7's
-            // record_outcome lifts it back out of ctx). Response-stage
-            // loops do not strip: request-direction rules are meaningless
-            // here (validation forbids them on non-request-stage entries).
-            session_adapter.install_dye_plan(filter.dye_plan().cloned());
-
-            let suppress_log = filter.suppress_automatic_log();
-            let mut plugin_log = if suppress_log {
-                PluginLog::disabled()
-            } else {
-                PluginLog::with_alias(filter.name(), filter.alias())
-            };
-            let start = (!suppress_log).then(std::time::Instant::now);
-
-            let result = filter.run_upstream_response_filter(&mut session_adapter, &mut plugin_log);
-
-            // Skip time_cost for ExtensionRef (identified by refer_to being set)
-            if let Some(start) = start.filter(|_| plugin_log.refer_to.is_none()) {
-                plugin_log.time_cost = Some(elapsed_micros(start));
-            }
-
-            let should_terminate = check_response_stage_terminate(result, &mut plugin_log, &mut session_adapter);
-            if !suppress_log {
-                if filter_logs.is_empty() {
-                    filter_logs.reserve(self.upstream_response_plugins.len());
-                }
-                filter_logs.push(plugin_log);
-            }
-
-            if should_terminate {
-                session_adapter.set_terminate();
-                break;
-            }
-        }
-
+        self.run_sync_chain(Dispatch::Stage {
+            adapter: &mut session_adapter,
+            logs: &mut filter_logs,
+        });
         ctx.finish_plugin_stage("upstream_response_filters", filter_logs);
     }
 
@@ -3448,36 +3358,8 @@ impl PluginRuntime {
         level: Option<usize>,
     ) -> Option<Duration> {
         let mut session_adapter = PingoraSessionAdapter::new(s, ctx).with_level(level);
-        if !self.ip_dependencies_available(&mut session_adapter) {
-            session_adapter.mark_ip_body_denied();
-            return None;
-        }
-        if self.upstream_response_body_plugins.is_empty() {
-            return None;
-        }
-        let mut max_delay: Option<Duration> = None;
-
-        for filter in &self.upstream_response_body_plugins {
-            // Install this entry's dye plan before invocation (Task 7's
-            // record_outcome lifts it back out of ctx). Body filters have no
-            // PluginLog anchor (see the trait's no-per-chunk-logging doc), so
-            // this is the loop-top install rather than the PluginLog line.
-            session_adapter.install_dye_plan(filter.dye_plan().cloned());
-
-            if let Some(d) = filter.run_upstream_response_body_filter(body, end_of_stream, &mut session_adapter) {
-                max_delay = Some(match max_delay {
-                    Some(current) => current.max(d),
-                    None => d,
-                });
-            }
-            if session_adapter.ctx().ip_body_denied() {
-                break;
-            }
-        }
-
-        max_delay
+        self.run_body_chain(&mut session_adapter, body, end_of_stream)
     }
-
     pub(crate) fn check_body_ip_dependencies(&self, session: &mut Session, ctx: &mut EdgionHttpContext) {
         self.check_body_ip_dependencies_at(session, ctx, None);
     }
@@ -3519,60 +3401,11 @@ impl PluginRuntime {
         let mut filter_logs = Vec::new();
         let mut session_adapter =
             PingoraSessionAdapter::with_response_header(s, ctx, response_header).with_level(level);
-        if !self.ip_dependencies_available(&mut session_adapter) {
-            let mut log = PluginLog::new("IpList");
-            check_response_stage_terminate(
-                PluginRunningResult::ErrResponse {
-                    status: 500,
-                    body: None,
-                },
-                &mut log,
-                &mut session_adapter,
-            );
-            session_adapter.set_terminate();
-            drop(session_adapter);
-            ctx.finish_plugin_stage("upstream_responses", vec![log]);
-            return;
-        }
-
-        for filter in &self.upstream_response_async_plugins {
-            // Install this entry's dye plan before invocation (Task 7's
-            // record_outcome lifts it back out of ctx). Response-stage
-            // loops do not strip: request-direction rules are meaningless
-            // here (validation forbids them on non-request-stage entries).
-            session_adapter.install_dye_plan(filter.dye_plan().cloned());
-
-            let suppress_log = filter.suppress_automatic_log();
-            let mut plugin_log = if suppress_log {
-                PluginLog::disabled()
-            } else {
-                PluginLog::with_alias(filter.name(), filter.alias())
-            };
-            let start = (!suppress_log).then(std::time::Instant::now);
-
-            let result = filter
-                .run_upstream_response(&mut session_adapter, &mut plugin_log)
-                .await;
-
-            // Skip time_cost for ExtensionRef (identified by refer_to being set)
-            if let Some(start) = start.filter(|_| plugin_log.refer_to.is_none()) {
-                plugin_log.time_cost = Some(elapsed_micros(start));
-            }
-
-            let should_terminate = check_response_stage_terminate(result, &mut plugin_log, &mut session_adapter);
-            if !suppress_log {
-                if filter_logs.is_empty() {
-                    filter_logs.reserve(self.upstream_response_async_plugins.len());
-                }
-                filter_logs.push(plugin_log);
-            }
-
-            if should_terminate {
-                session_adapter.set_terminate();
-                break;
-            }
-        }
-
+        self.run_async_chain(Dispatch::Stage {
+            adapter: &mut session_adapter,
+            logs: &mut filter_logs,
+        })
+        .await;
         ctx.finish_plugin_stage("upstream_responses", filter_logs);
     }
 }

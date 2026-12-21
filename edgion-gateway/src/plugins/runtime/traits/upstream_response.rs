@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::session::PluginSession;
 use crate::plugins::runtime::dye_plan::CompiledDyePlan;
-use crate::plugins::runtime::log::PluginLog;
+use crate::plugins::runtime::log::{PluginLog, PluginLogMode};
 use async_trait::async_trait;
 use edgion_resources::filters::PluginRunningResult;
 
@@ -47,8 +47,8 @@ pub trait UpstreamResponse: Send + Sync {
 
     /// Internal companions may attach their outcome to the request-stage owner
     /// and suppress a second automatic stage log.
-    fn suppress_automatic_log(&self) -> bool {
-        false
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Timed
     }
 
     /// Run the async final-response-header handler.

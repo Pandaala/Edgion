@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::session::PluginSession;
 use crate::plugins::runtime::dye_plan::CompiledDyePlan;
-use crate::plugins::runtime::log::PluginLog;
+use crate::plugins::runtime::log::{PluginLog, PluginLogMode};
 use async_trait::async_trait;
 use edgion_resources::filters::PluginRunningResult;
 
@@ -45,11 +45,9 @@ pub trait RequestFilter: Send + Sync {
         true
     }
 
-    /// Plugins with a dedicated top-level access-log block may suppress the
-    /// generic per-stage entry. The runner still supplies a writable scratch
-    /// log so shared failure helpers keep one interface.
-    fn suppress_automatic_log(&self) -> bool {
-        false
+    /// Suppressed entries still receive a scratch log for shared failure helpers.
+    fn log_mode(&self) -> PluginLogMode<'_> {
+        PluginLogMode::Timed
     }
 
     /// Run the request filter (async)
