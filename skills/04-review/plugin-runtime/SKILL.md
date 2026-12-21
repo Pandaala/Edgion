@@ -11,6 +11,8 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [HTTP plugin instance state across source changes](intentional-design/http-plugin-instance-lifetime.md)
+
 - [HTTP access-control roles and shared matching](intentional-design/http-access-control-roles.md)
 
 - [HTTP plugin stage selection and ordering](intentional-design/http-plugin-stage-selection.md)

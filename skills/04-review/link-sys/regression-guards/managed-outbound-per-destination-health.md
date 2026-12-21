@@ -91,7 +91,9 @@ separate admission flag to clear.
   cost of timed recovery.
 - Active un-eject can let an endpoint with a healthy probe path but failing real
   calls flap between ejected and admitted.
-- Health lives in the client; a client rebuild still resets it (gw-plugrt-02).
+- Health lives in the client. A rebuild resets it. See the accepted
+  [HTTP plugin instance lifetime](../../plugin-runtime/intentional-design/http-plugin-instance-lifetime.md)
+  for gw-plugrt-02.
 - Probe load is now destinations × clients per interval.
 - Authority calls run before the health and rate gates render the authority, so
   `edgion_gateway_upstream_authority_rejected_total` also counts calls that would have
