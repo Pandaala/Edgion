@@ -35,6 +35,10 @@ pub struct GraphqlGuardConfig {
     pub schema: Option<String>,
     #[serde(default)]
     pub cost_rules: Vec<GraphqlCostRule>,
+    /// Assumed items per unconfigured list layer when costing is enabled. Defaults to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1_000_000))]
+    pub default_list_size: Option<u32>,
     #[serde(default)]
     pub root_fields: Option<GraphqlRootFieldsConfig>,
 }
@@ -166,23 +170,26 @@ impl GraphqlGuardConfig {
                 return Err("allowIntrospection must be false when maxCost is configured".into());
             }
             let schema = self.schema.as_deref().ok_or("maxCost requires schema")?;
-            Some(CompiledGraphqlCost::compile(
-                schema,
-                &self.cost_rules,
-                if self.mode == GraphqlGuardMode::Measure {
-                    1_000_000
-                } else {
-                    max_cost
-                },
-                if self.mode == GraphqlGuardMode::Measure {
-                    32
-                } else {
-                    self.max_depth.unwrap_or(32)
-                },
-            )?)
+            Some(
+                CompiledGraphqlCost::compile(
+                    schema,
+                    &self.cost_rules,
+                    if self.mode == GraphqlGuardMode::Measure {
+                        1_000_000
+                    } else {
+                        max_cost
+                    },
+                    if self.mode == GraphqlGuardMode::Measure {
+                        32
+                    } else {
+                        self.max_depth.unwrap_or(32)
+                    },
+                )?
+                .with_default_list_size(self.default_list_size)?,
+            )
         } else {
-            if self.schema.is_some() || !self.cost_rules.is_empty() {
-                return Err("schema and costRules require maxCost".into());
+            if self.schema.is_some() || !self.cost_rules.is_empty() || self.default_list_size.is_some() {
+                return Err("schema, costRules and defaultListSize require maxCost".into());
             }
             None
         };

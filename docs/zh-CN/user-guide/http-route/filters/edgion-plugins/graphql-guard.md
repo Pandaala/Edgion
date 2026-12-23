@@ -18,9 +18,13 @@ config:
 各分支均保守计数。fragment 本身不增加字段深度。默认禁止 __schema 和 __type，别名和 fragment
 不能绕过；__typename 允许并计数。默认 enforce 模式下超过阈值返回 400，原始请求保持不变。
 
-可选 maxCost + schema + costRules 复用 [GraphqlRateLimit 的 SDL 成本模型](graphql-rate-limit.md)，
-仍然不需要 Redis。成本含请求基础费用。schema 和非空 costRules 必须配合 maxCost，启用成本计算
-时不得允许 introspection。maxDepth:null 只关闭形状深度阈值，成本引擎仍保留独立的 32 层上限。
+配置 `maxCost` 和 `schema` 可启用 [GraphqlRateLimit 的 SDL 成本模型](graphql-rate-limit.md#成本与配置)，
+无需 Redis。成本包含请求基础费用。仅在启用成本计算后，才能配置非空的 `costRules` 或为
+`defaultListSize` 指定数值。未匹配规则的复合类型列表每层按该项数放大子字段成本。
+取值为 1 到 1,000,000 的整数，省略或设为 `null` 时按 1 计算。
+
+`schema` 必须配合 `maxCost` 使用。启用成本计算时不得允许 introspection。
+`maxDepth: null` 只关闭形状深度阈值，成本引擎仍保留独立的 32 层上限。
 
 复用严格 GET / JSON POST 和 64KiB 请求上限，以及单请求的解析和工作量限制。条件和策略可以
 跳过插件，需要明确配置。后端仍负责完整 GraphQL 校验和字段授权；响应继续流式转发。

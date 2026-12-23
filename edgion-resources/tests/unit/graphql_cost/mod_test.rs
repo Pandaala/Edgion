@@ -21,6 +21,56 @@ fn estimate(model: &CompiledGraphqlCost, query: &str) -> Result<u32, GraphqlErro
 }
 
 #[test]
+fn default_list_size_scales_each_unconfigured_layer_and_root_charge() {
+    let schema = "type Query { users(first:Int=99):[User!]! matrix:[[User!]!]! one:User ids:[ID!]! colors:[Color] }
+        type User { id:ID friends:[User] } enum Color { RED }";
+    let query = "{ users(first:2) { friends { id } } }";
+    for (size, total) in [(None, 4), (Some(1), 4), (Some(10), 112)] {
+        let m = model(schema, &[])
+            .with_default_list_size(size)
+            .unwrap()
+            .with_root_fields(["Query.users"])
+            .unwrap();
+        let report = quota_report(&m, query).unwrap();
+        assert_eq!((report.total, report.roots[0]), (total, total - 1));
+        assert_eq!(estimate(&m, "{users{friends{id}}}"), Ok(total));
+        assert_eq!(estimate(&m, "{one{id} ids colors}"), Ok(5));
+        assert_eq!(estimate(&m, "{matrix{id}}"), Ok(if size == Some(10) { 102 } else { 3 }));
+    }
+}
+
+#[test]
+fn explicit_concrete_or_interface_rules_replace_the_list_fallback() {
+    let schema = "interface I { users(first:Int):[User] } type Query implements I { users(first:Int):[User!]! }
+        type User { id:ID }";
+    for (rules, total) in [
+        (vec![("I.users", 3, &[][..], 1)], 5),
+        (vec![("Query.users", 1, &["first"][..], 1)], 4),
+        (
+            vec![("I.users", 3, &[][..], 1), ("Query.users", 1, &["first"][..], 1)],
+            5,
+        ),
+    ] {
+        let m = model(schema, &rules).with_default_list_size(Some(100)).unwrap();
+        assert_eq!(estimate(&m, "{users(first:2){id}}"), Ok(total));
+    }
+}
+
+#[test]
+fn list_fallback_preserves_abstract_maxima_and_rejects_only_used_overflow() {
+    let schema = "type Query { items:[I] results:[U] huge:[[I]] fixed:[[I]] ids:[[ID]] }
+        interface I { id:ID } type A implements I { id:ID } type B implements I { id:ID } union U = A | B";
+    let rules = [("B.id", 3, &[][..], 1), ("Query.fixed", 2, &[][..], 1)];
+    let m = model(schema, &rules).with_default_list_size(Some(4)).unwrap();
+    assert_eq!(estimate(&m, "{items{id}}"), Ok(14));
+    assert_eq!(estimate(&m, "{results{... on A{id} ... on B{id}}}"), Ok(14));
+    let m = model(schema, &rules).with_default_list_size(Some(1_000_000)).unwrap();
+    assert_eq!(estimate(&m, "{huge{id}}"), Err(GraphqlError::Invalid));
+    assert_eq!(estimate(&m, "{huge{__typename}}"), Err(GraphqlError::Invalid));
+    assert_eq!(estimate(&m, "{fixed{id} ids}"), Ok(7));
+}
+
+#[test]
 fn aliases_defaults_and_nested_multipliers() {
     let m = model(
         "type Query { users(first: Int = 10): [User] } type User { name: String friends(first: Int): [User] }",

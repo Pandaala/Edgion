@@ -36,6 +36,7 @@ pub(super) struct Argument {
 pub(super) struct Field {
     pub ty: TypeRef,
     pub args: HashMap<String, Argument>,
+    pub default_child_multiplier: u32,
     // One-based index into the rules owned by the same immutable cost model.
     pub rule_index: Option<NonZeroU16>,
 }
@@ -173,6 +174,7 @@ fn fields(
                     Field {
                         ty,
                         args,
+                        default_child_multiplier: 1,
                         rule_index: None,
                     },
                 )

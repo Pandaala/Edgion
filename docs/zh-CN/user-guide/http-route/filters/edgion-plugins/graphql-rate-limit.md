@@ -37,10 +37,20 @@ spec:
 
 ## 成本与配置
 
-每个操作先计 1 单位；每个字段的成本为
-`weight + 各 multiplier 的乘积 × 子字段成本之和`。未配置的字段权重为 1，
-倍率为 1。示例中 `{ users(first: 10) { name } }` 花费 12 单位；省略 `first`
-时使用 SDL 默认值 10，也花费 12。
+每个操作先计 1 单位，再加上所选字段的成本。匹配 `costRules` 的字段按
+`weight + 各 multiplier 的乘积 × 子字段成本之和` 计费。上例中
+`{ users(first: 10) { name } }` 花费 12 单位。省略 `first` 时使用 SDL 默认值 10，也花费 12 单位。
+
+如果具体类型和接口都没有匹配的规则，字段基础成本为 1。对于对象、接口或联合类型的列表，
+每层列表都将子字段成本之和乘以 `defaultListSize`。例如，`[[User]]` 乘两次。
+插件不会自动从 `first` 等分页参数推断列表长度。只要匹配了规则，即使规则只设置了 `weight`，
+该字段也不再使用 `defaultListSize`。标量和枚举列表的成本不受此设置影响。
+
+假设 `users` 和 `friends` 都返回 `[User]`，且没有配置任何规则。
+`{ users { friends { id } } }` 默认花费 4 单位。设置 `defaultListSize: 10` 后，
+总成本为 `1 + 1 + 10 × (1 + 10 × 1) = 112`。嵌套列表的倍率会逐层相乘，
+建议先用 [GraphqlGuard 观察模式](graphql-guard.md#观察模式和成本记录) 评估典型查询，
+再调整 `maxCost` 和 Redis 配额。
 
 成本是运营者选择的估算值。仅凭 SDL 无法推断 resolver 的实际展开量、数据库
 工作量或 CPU 消耗。返回对象、接口或 union（包括这些类型的列表）的 resolver
@@ -54,6 +64,7 @@ spec:
 | 配置 | 默认值与约束 |
 |------|------------|
 | `schema` | 必填，内联 SDL，不自动发现或拉取 schema |
+| `defaultListSize` | 每层列表的估算项数，整数范围 1 到 1,000,000。省略或设为 `null` 时按 1 计算 |
 | `costRules` | 空，最多 256 条 |
 | `field` | 必填，存在的对象或接口字段 `Type.field` |
 | `weight` | 1，范围 1..1,000,000 |

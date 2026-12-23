@@ -364,7 +364,15 @@ impl Evaluation<'_> {
                 cost = Some(cost.unwrap_or(0u32).max(candidate));
             }
         }
-        let charge = cost.map(Ok).unwrap_or_else(|| self.add(1, children))?;
+        let charge = match cost {
+            Some(charge) => charge,
+            None => self.add(
+                1,
+                children
+                    .checked_mul(actual.default_child_multiplier)
+                    .ok_or(GraphqlError::Invalid)?,
+            )?,
+        };
         if depth == 1 {
             for (index, (root_type, field_name)) in self.model.root_fields.iter().enumerate() {
                 self.work.step()?;

@@ -39,10 +39,23 @@ LinkSys Redis resource, as described by [RateLimitRedis](rate-limit-redis.md). F
 
 ## Cost and configuration
 
-The operation costs one unit plus the selected fields. Each field costs
-`weight + product(multipliers) * sum(child costs)`. An unconfigured field costs
-one plus its children. `{ users(first: 10) { name } }` costs12 units with the
-example schema; omitting `first` also costs12 because the SDL default is10.
+The operation costs one unit plus the cost of the selected fields. Fields matching
+`costRules` cost `weight + product(multipliers) * sum(child costs)`. In the example
+above, `{ users(first: 10) { name } }` costs 12 units. Omitting `first` also costs
+12 units because the SDL default is 10.
+
+If no concrete or interface rule matches, the field costs one unit plus its child
+costs. For lists of objects, interfaces or unions, each list layer multiplies the
+sum of child costs by `defaultListSize`. For example, `[[User]]` applies the
+multiplier twice. The plugin does not infer list size from pagination arguments
+such as `first`. Any matching rule, even one specifying only `weight`, overrides
+`defaultListSize` for that field. Scalar and enum lists are unaffected.
+
+Suppose `users` and `friends` both return `[User]` and you have no cost rules.
+`{ users { friends { id } } }` costs 4 units by default. With `defaultListSize: 10`,
+the total is `1 + 1 + 10 * (1 + 10 * 1) = 112`. Nested list multipliers compound,
+so use [GraphqlGuard measurement](graphql-guard.md#calibration-and-cost-visibility)
+to evaluate typical queries before adjusting `maxCost` and Redis quotas.
 
 Weights and pagination defaults are estimates chosen by the operator. SDL alone
 cannot reveal resolver fanout, database work or actual CPU use. Configure
@@ -59,6 +72,7 @@ These conservative choices may overcharge compared with actual execution.
 | Field | Default / restriction |
 |-------|-----------------------|
 | `schema` | Required inline SDL; no schema discovery or retrieval |
+| `defaultListSize` | Estimated items per list layer, an integer from 1 to 1,000,000. Omitted or `null` uses 1. |
 | `costRules` | Empty; at most256 rules |
 | `costRules[].field` | Required existing object/interface `Type.field` |
 | `costRules[].weight` | 1; range1..1,000,000 |

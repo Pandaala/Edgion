@@ -32,6 +32,31 @@ pub struct GraphqlQuotaCosts {
 }
 
 impl CompiledGraphqlCost {
+    /// Bind the fallback once per concrete field, before publishing the model.
+    pub(crate) fn with_default_list_size(mut self, size: Option<u32>) -> Result<Self, String> {
+        let Some(size) = size else {
+            return Ok(self);
+        };
+        if !(1..=1_000_000).contains(&size) {
+            return Err("defaultListSize must be 1..1,000,000".into());
+        }
+        for object in self
+            .schema
+            .types
+            .values_mut()
+            .filter(|t| t.kind == schema::Kind::Object)
+        {
+            for field in object.fields.values_mut() {
+                // TypeRef has one entry per list wrapper plus the named type (at most 64 entries).
+                // An oversized factor must reject any positive child charge, but never an
+                // unused field, an explicit rule, or a selection with zero child cost.
+                let layers = (field.ty.nulls.len() - 1) as u32;
+                field.default_child_multiplier = size.saturating_pow(layers);
+            }
+        }
+        Ok(self)
+    }
+
     /// Bind actual SDL query/mutation root coordinates at cold construction.
     pub fn with_root_fields<'a>(mut self, fields: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
         for coordinate in fields {

@@ -29,6 +29,7 @@ fn bounds_and_unused_or_inconsistent_cost_settings_fail_validation() {
         json!({"maxRootFields":4097}),
         json!({"schema":"type Query { x: Int }"}),
         json!({"costRules":[{"field":"Query.x"}]}),
+        json!({"defaultListSize":1}),
         json!({"maxCost":10}),
         json!({"maxCost":0,"schema":"type Query { x: Int }"}),
         json!({"maxCost":10,"schema":"type Query { x: Int }","allowIntrospection":true}),
@@ -37,6 +38,48 @@ fn bounds_and_unused_or_inconsistent_cost_settings_fail_validation() {
     }
     assert!(serde_json::from_value::<GraphqlGuardConfig>(json!({"extra":1})).is_err());
 }
+#[test]
+fn list_size_matches_limiter_through_transport_and_guard_modes() {
+    use crate::plugin_configs::GraphqlRateLimitConfig;
+    let schema = "type Query { users:[User!]! } type User { friends:[User] id:ID }";
+    let query = "{users{friends{id}}}";
+    for (size, total) in [(Value::Null, 4), (json!(1), 4), (json!(10), 112)] {
+        let limiter: GraphqlRateLimitConfig = serde_json::from_value(json!({
+            "schema":schema, "defaultListSize":size, "maxCost":total,
+            "redisRef":"default/redis", "policies":[{"rate":1000,"interval":"1m"}]
+        }))
+        .unwrap();
+        let mut limiter: GraphqlRateLimitConfig =
+            serde_json::from_value(serde_json::to_value(limiter).unwrap()).unwrap();
+        assert_eq!(limiter.compile().unwrap().estimate(request(query)), Ok(total));
+        limiter.max_cost -= 1;
+        assert_eq!(
+            limiter.compile().unwrap().estimate(request(query)),
+            Err(GraphqlError::Invalid)
+        );
+
+        let guard = config(json!({"schema":schema, "defaultListSize":size, "maxCost":total-1}));
+        let mut guard = config(serde_json::to_value(guard).unwrap());
+        assert_eq!(
+            guard.compile().unwrap().check(request(query)),
+            Err(GraphqlError::Invalid)
+        );
+        guard.mode = GraphqlGuardMode::Measure;
+        let report = guard.compile().unwrap().inspect(request(query)).unwrap();
+        assert_eq!((report.cost, report.exceeded), (Some(total), 16));
+    }
+    for size in [0, 1_000_001] {
+        let guard = config(json!({"schema":schema, "defaultListSize":size, "maxCost":100}));
+        let limiter: GraphqlRateLimitConfig = serde_json::from_value(json!({
+            "schema":schema,"defaultListSize":size,"redisRef":"default/redis","policies":[{"rate":1000,"interval":"1m"}]
+        }))
+        .unwrap();
+        let error = guard.validation_error().unwrap();
+        assert!(error.contains("defaultListSize"));
+        assert_eq!(limiter.validation_error(), Some(error));
+    }
+}
+
 #[test]
 fn existing_sdl_cost_ceiling_is_enforced_without_redis() {
     let c = config(

@@ -47,6 +47,35 @@ from static fragment-validity context. These rules prevent changing a fragment's
 spelling from selecting a cheaper rule. Repeated selections and skip/include
 branches are conservatively counted; cost units do not measure actual resolver CPU.
 
+## Optional list estimates
+
+res4-03 (P3 improvement, implemented) identified a documented estimate that
+counted children once even when the SDL returned a list. The budget still
+applied, but nested results could cost much more to resolve. GraphqlRateLimit
+and [GraphqlGuard](graphql-guard-selected-shape.md) now share the optional
+`defaultListSize` setting. Omission or null keeps the one-item estimate.
+Enabling a larger estimate is an operator decision because it compounds and
+can change both admission and Redis debits. Guard requires costing for a
+numeric setting. Neither plugin infers actual cardinality from SDL or argument names.
+
+[`with_default_list_size`](../../../../edgion-resources/src/graphql_cost/mod.rs)
+validates 1..=1,000,000 and binds a factor per concrete field from its list
+wrapper count. [Evaluation::field](../../../../edgion-resources/src/graphql_cost/request.rs)
+uses it only when no concrete or interface rule applies. Each list layer
+multiplies child cost, including two layers for `[[T]]`. A fixed-weight rule
+also overrides the fallback. Leaves have zero child cost. Oversized factors
+saturate only in the compiled model. With positive children, checked multiply
+and addition reject overflow or excess cost before any report or debit.
+An unselected field or an overridden fallback cannot reject the query.
+
+Recheck changes to TypeRef wrappers, candidate precedence, root quotas, or
+measurement limits against the [cost tests](../../../../edgion-resources/tests/unit/graphql_cost/mod_test.rs)
+and [shared config tests](../../../../edgion-resources/tests/unit/resources/edgion_plugins/plugin_configs/graphql_guard_test.rs).
+`cargo test -p edgion-resources --lib graphql` passed 88 tests for this change,
+including nested cost 4 versus 112, explicit overrides, transport round trips,
+and enforcement versus measurement. The [dynamic scenario](../../../../edgion-tests/integration/conf/EdgionPlugins/GraphqlRateLimit/DynamicTest/README.md)
+checks replacement and removal of the setting through the remaining Redis budget.
+
 ## Limits and re-evaluation
 
 The additional SDL and Astra reviews identified P2 ineffective leaf multipliers:

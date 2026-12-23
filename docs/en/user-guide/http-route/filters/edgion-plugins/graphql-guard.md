@@ -31,10 +31,12 @@ Count limits accept 0..4096; zero forbids that shape. maxDepth accepts 1..32.
 In the default enforce mode, the plugin returns 400 for shape or cost violations and preserves original request
 bytes. It does not implement backend field authorization or full GraphQL execution.
 
-For an optional cost ceiling, configure maxCost and static schema, with optional
-costRules using the [existing cost semantics](graphql-rate-limit.md). No Redis
-reference or policies are required. The total includes the cost model's request
-base charge. For example:
+Configure `maxCost` and `schema` to use the [GraphqlRateLimit cost model](graphql-rate-limit.md#cost-and-configuration)
+without Redis. The total includes the base charge for the request. Only when costing
+is enabled can you supply nonempty `costRules` or a numeric `defaultListSize`.
+For composite lists with no matching rule, each list layer multiplies child costs
+by `defaultListSize`. Use an integer from 1 to 1,000,000. Omitting it or setting
+it to `null` uses 1.
 
 ```yaml
 type: GraphqlGuard
@@ -48,7 +50,7 @@ config:
       multipliers: [first]
 ```
 
-schema and nonempty costRules require maxCost. allowIntrospection must be false
+`schema` requires `maxCost`. allowIntrospection must be false
 when maxCost is selected. A null maxDepth disables shape depth checking but costing
 retains its independent supported depth ceiling of 32. Optional costing also
 validates the document against the supported SDL subset.

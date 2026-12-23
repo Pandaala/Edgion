@@ -24,6 +24,18 @@ fn valid_v2() -> Box<dyn TestSuite> {
         expected_remaining: 984,
     })
 }
+fn custom_list_size() -> Box<dyn TestSuite> {
+    Box::new(GraphqlRateLimitDynamicSuite {
+        valid: true,
+        expected_remaining: 991,
+    })
+}
+fn removed_list_size() -> Box<dyn TestSuite> {
+    Box::new(GraphqlRateLimitDynamicSuite {
+        valid: true,
+        expected_remaining: 997,
+    })
+}
 fn valid_roots() -> Box<dyn TestSuite> {
     Box::new(GraphqlRateLimitDynamicSuite {
         valid: true,
@@ -64,6 +76,14 @@ static PHASES: &[PhaseSuite] = &[
         factory: valid_v2,
     },
     PhaseSuite {
+        name: "custom-list-size",
+        factory: custom_list_size,
+    },
+    PhaseSuite {
+        name: "removed-list-size",
+        factory: removed_list_size,
+    },
+    PhaseSuite {
         name: "root-quota-valid",
         factory: valid_roots,
     },
@@ -97,6 +117,12 @@ fn run(ctx: ScenarioCtx) -> Pin<Box<dyn std::future::Future<Output = Result<()>>
             .await?;
         ctx.apply_dir("updates/to_valid_v2").await?;
         ctx.wait_phase(SCENARIO, "metadata-recovered", Duration::from_secs(15))
+            .await?;
+        ctx.apply_dir("updates/to_list_size").await?;
+        ctx.wait_phase(SCENARIO, "custom-list-size", Duration::from_secs(15))
+            .await?;
+        ctx.apply_dir("updates/remove_list_size").await?;
+        ctx.wait_phase(SCENARIO, "removed-list-size", Duration::from_secs(15))
             .await?;
         ctx.apply_dir("updates/to_valid_roots").await?;
         ctx.wait_phase(SCENARIO, "root-quota-valid", Duration::from_secs(15))

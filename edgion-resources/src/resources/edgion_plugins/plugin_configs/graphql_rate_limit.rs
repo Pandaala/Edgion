@@ -44,6 +44,10 @@ pub struct GraphqlRateLimitConfig {
     pub schema: String,
     #[serde(default)]
     pub cost_rules: Vec<GraphqlCostRule>,
+    /// Assumed items per list layer without an applicable field rule. Defaults to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1_000_000))]
+    pub default_list_size: Option<u32>,
     #[serde(default = "default_max_cost")]
     pub max_cost: u32,
     #[serde(default = "default_max_depth")]
@@ -95,6 +99,7 @@ impl GraphqlRateLimitConfig {
         }
         self.rate_limit_config().validate()?;
         CompiledGraphqlCost::compile(&self.schema, &self.cost_rules, self.max_cost, self.max_depth)?
+            .with_default_list_size(self.default_list_size)?
             .with_root_fields(self.root_quotas.iter().map(|quota| quota.field.as_str()))
     }
 
