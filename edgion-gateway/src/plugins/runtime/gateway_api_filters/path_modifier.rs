@@ -1,3 +1,18 @@
+use std::borrow::Cow;
+
+use crate::plugins::runtime::traits::PluginSession;
+use edgion_resources::path_normalization::{wire_path, MatchPath};
+
+/// Replace exactly the elements matched by the route. With raw matching,
+/// normalization might merge or remove entire elements before the suffix.
+pub(super) fn prefix_source(session: &dyn PluginSession) -> Cow<'_, str> {
+    if session.ctx().path_normalization().match_path == MatchPath::Raw {
+        let raw = session.get_path();
+        return wire_path(raw).map_or(Cow::Borrowed(raw), Cow::Owned);
+    }
+    Cow::Borrowed(session.get_wire_path())
+}
+
 /// Borrow the output parts that replace the matched number of complete path elements with a literal prefix.
 ///
 /// Gateway API prefix replacement ignores a trailing slash in the configured

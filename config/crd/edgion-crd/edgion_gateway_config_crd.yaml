@@ -54,12 +54,22 @@ spec:
                       default: StripDotAndEmpty
                     matchPath:
                       type: string
-                      enum: [Normalized, Decoded, FullyDecoded]
+                      description: Raw matches the current path verbatim. Entry actions and forwardPath remain independent.
+                      enum: [Normalized, Decoded, FullyDecoded, Raw]
                       default: Normalized
                     forwardPath:
                       type: string
                       enum: [Normalized, Raw]
                       default: Normalized
+                    rejectEncodedCharacters:
+                      description: Reject selected percent-encoded data bytes in the original request path.
+                      type: array
+                      default: []
+                      maxItems: 5
+                      x-kubernetes-list-type: set
+                      items:
+                        type: string
+                        enum: ["Null", Semicolon, Percent, QuestionMark, Hash]
                     rejectInvalidPercentEncoding:
                       type: boolean
                       default: false

@@ -1007,9 +1007,9 @@ pub struct RequestInfo {
     #[serde(skip)]
     pub(crate) path_redirect: bool,
 
-    /// Cache of normalized current path. Populated at entry from entry_raw_path,
+    /// Current match key, including the literal spelling under Raw. Set at entry,
     /// refreshed by session_adapter::set_upstream_uri after rewrite.
-    /// Source for `path()` / `uri()` views.
+    /// Source for `path()`. The URI uses the separate wire view when present.
     /// Serializes as JSON field "path" for backward-compatible access_log output.
     #[serde(rename = "path", serialize_with = "edgion_resources::sensitive::masked::serialize")]
     pub normalized_current_path: String,
@@ -4177,7 +4177,7 @@ impl EdgionHttpContext {
     // ===== URI/path canonical accessors =====
     // See docs/superpowers/specs/2026-04-26-uri-normalization-design.md §3.2
 
-    /// Current normalized path. Reflects post-rewrite state (cache refreshed by
+    /// Current logical path. Reflects post-rewrite state (cache refreshed by
     /// session_adapter::set_upstream_uri after each rewrite). Default view for
     /// routing matchers, ACL plugins, access_log.
     pub fn path(&self) -> &str {

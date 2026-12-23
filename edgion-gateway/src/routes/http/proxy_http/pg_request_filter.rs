@@ -1055,6 +1055,10 @@ fn apply_path_normalization_entry(
     ctx.request_query.capture(raw_query)?;
     let info = &mut ctx.request_info;
     match path_action(raw_path, cfg) {
+        PathAction::RejectEncodedCharacter => {
+            info.entry_raw_path = raw_path.to_owned();
+            return Ok(Some(EdgionErrorCode::PathEncodedCharacterRejected));
+        }
         PathAction::Reject => {
             info.entry_raw_path = raw_path.to_owned();
             let rejected_separator = contains_escaped_slash(raw_path) || raw_path.contains('\\');

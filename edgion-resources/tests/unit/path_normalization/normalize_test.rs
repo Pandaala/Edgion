@@ -816,7 +816,7 @@ fn servlet_removes_parameters_only_from_the_matching_view() {
     };
     for (raw, expected, forwarded) in [
         ("/a;x=1/b;y=2/", "/a/b", "/a;x=1/b;y=2"),
-        ("/a%3bjsessionid=1/b", "/a/b", "/a%3bjsessionid=1/b"),
+        ("/a%3bjsessionid=1/b", "/a/b", "/a%3Bjsessionid=1/b"),
         ("/a/;v", "/a", "/a/;v"),
         ("/;v", "/", "/;v"),
         ("/a//%62;v", "/a/b", "/a/b;v"),
@@ -848,4 +848,111 @@ fn servlet_removes_parameters_only_from_the_matching_view() {
     let (key, wire) = normalize_entry_views(raw, &cfg).unwrap();
     assert_eq!(key.as_deref(), Some("/api/v?1/%2F"));
     assert_eq!(wire.as_deref(), Some("/api/v%3F1;sid=2/%252F%3Bv=3"));
+}
+
+#[test]
+fn retained_escapes_use_uppercase_without_decoding_reserved_bytes() {
+    let cfg = PathNormalizationConfig::default();
+    let canonical = "/files/a%3Ab/%C3%A9/%2B/%2F/%253a/%zz";
+    assert_eq!(
+        normalize_config_path("/files/a%3ab/%c3%a9/%2b/%2f/%253a/%zz", &cfg),
+        canonical
+    );
+    assert_eq!(normalize_views(canonical, &cfg), (None, None));
+    for mode in [MatchPath::Normalized, MatchPath::Decoded] {
+        let cfg = PathNormalizationConfig {
+            match_path: mode,
+            ..cfg
+        };
+        assert_eq!(normalize_radix_pattern("/files/a%3ab", &cfg).unwrap(), "/files/a%3Ab");
+        assert_eq!(
+            normalize_views("/files/a%3ab", &cfg),
+            (Some("/files/a%3Ab".into()), None)
+        );
+        assert_ne!(normalize_config_path("/files/a:b", &cfg), "/files/a%3Ab");
+    }
+    let cfg = PathNormalizationConfig {
+        match_path: MatchPath::FullyDecoded,
+        ..cfg
+    };
+    assert_eq!(
+        normalize_views("/%3a%3f", &cfg),
+        (Some("/:?".into()), Some("/%3A%3F".into()))
+    );
+}
+
+#[test]
+fn encoded_character_rejection_is_selective_single_pass_and_precedes_redirect() {
+    use super::super::EncodedCharacter::*;
+    for (kind, code) in [
+        (Null, "00"),
+        (Semicolon, "3b"),
+        (Percent, "25"),
+        (QuestionMark, "3f"),
+        (Hash, "23"),
+    ] {
+        let cfg = PathNormalizationConfig {
+            reject_encoded_characters: vec![kind].try_into().unwrap(),
+            encoded_slash: EncodedSlash::Redirect,
+            path_parameters: PathParameters::StripAll,
+            ..Default::default()
+        };
+        for c in ["00", "3b", "25", "3f", "23"] {
+            let raw = format!("/a;x=%{c}/b");
+            assert_eq!(path_action(&raw, &Default::default()), PathAction::Continue);
+            let expected = if c == code {
+                PathAction::RejectEncodedCharacter
+            } else {
+                PathAction::Continue
+            };
+            assert_eq!(path_action(&raw, &cfg), expected);
+            assert_eq!(path_action(&raw.to_ascii_uppercase(), &cfg), expected);
+        }
+        assert_eq!(
+            path_action(&format!("/%2F%{code}"), &cfg),
+            PathAction::RejectEncodedCharacter
+        );
+        assert_eq!(path_action("/a;b", &cfg), PathAction::Continue);
+        assert_eq!(
+            path_action("/%253B", &cfg),
+            if code == "25" {
+                PathAction::RejectEncodedCharacter
+            } else {
+                PathAction::Continue
+            }
+        );
+    }
+}
+
+#[test]
+fn raw_matches_exact_current_spelling_with_independent_wire_and_entry_actions() {
+    let cfg = PathNormalizationConfig {
+        match_path: MatchPath::Raw,
+        encoded_slash: EncodedSlash::Redirect,
+        encoded_backslash: EncodedBackslash::Reject,
+        remove_trailing_slash: true,
+        path_parameters: PathParameters::StripAll,
+        reject_invalid_percent_encoding: true,
+        ..Default::default()
+    };
+    let raw = "/items//./%41%3a;v=1/";
+    assert!(!needs_normalization(raw, &cfg));
+    assert_eq!(normalize_config_path(raw, &cfg), raw);
+    assert_eq!(normalize_radix_pattern(raw, &cfg), None);
+    assert_eq!(
+        normalize_entry_views(raw, &cfg).unwrap(),
+        (None, Some("/items/A%3A".into()))
+    );
+    assert_eq!(normalize_views("/items", &cfg), (None, None));
+    assert_eq!(path_action("/a%5Cb", &cfg), PathAction::Reject);
+    assert_eq!(path_action("/a%xy", &cfg), PathAction::Reject);
+    assert_eq!(path_action("/a%2fb", &cfg), PathAction::Redirect);
+    assert_eq!(normalize_views("/a%2fb", &cfg), (None, Some("/a/b".into())));
+    assert_eq!(
+        cfg.literal_policy(),
+        PathNormalizationConfig {
+            match_path: MatchPath::Raw,
+            ..Default::default()
+        }
+    );
 }

@@ -18,6 +18,7 @@ spec:
     pathParameters: StripDotAndEmpty
     matchPath: Normalized
     forwardPath: Normalized
+    rejectEncodedCharacters: []
     rejectInvalidPercentEncoding: false
 ```
 
@@ -34,11 +35,28 @@ All Gateways sharing an HTTP or HTTPS socket must bind the same EGC, even across
 | `encodedBackslash` | For `%5C`, choose the same actions or `Literal`. |
 | `backslash` | For literal backslashes, choose `Literal`, `Separator` or `Reject`. |
 | `pathParameters` | `StripDotAndEmpty` strips literal parameters from empty, dot and parent segments only. `Preserve` keeps all. `StripAll` removes all literal parameters up to the next literal slash before decoding. `Servlet` ignores segment parameters for matching and retains them for normalized forwarding. |
-| `matchPath` | `Normalized` decodes unreserved escapes once and follows separator settings. `Decoded` additionally decodes escaped spaces and valid UTF-8 for matching. Reserved escapes remain encoded unless a separator action applies. `FullyDecoded` also decodes reserved data once. Separator actions still take priority. |
+| `matchPath` | `Normalized` decodes unreserved escapes once and follows separator settings. `Decoded` additionally decodes escaped spaces and valid UTF-8 for matching. Reserved escapes remain encoded unless a separator action applies. `FullyDecoded` also decodes reserved data once. Separator actions still take priority. `Raw` matches the current spelling without transformations. |
 | `forwardPath` | `Normalized` forwards the URI-safe normalized path. `Raw` keeps the original request path by default. Neither changes the query. |
+| `rejectEncodedCharacters` | Reject selected escapes in the original path before normalization. Defaults to an empty set. |
 | `rejectInvalidPercentEncoding` | Reject malformed escapes and invalid percent-encoded UTF-8. Decoded matching and redirects require valid encoding and reject control characters independently. |
 
-`Preserve` keeps the separator escape with uppercase hex. `Literal` treats a backslash as data and forwards it as `%5C` under normalized forwarding. `Separator` maps to slash before dot handling. `Reject` returns HTTP 400. `Redirect` maps to slash and returns HTTP 307 only for an actual encoded occurrence, preserving the query. Rejection takes precedence. gRPC and unsafe redirect destinations receive errors.
+`Preserve` keeps the separator escape with uppercase hex. `Literal` treats a backslash as data and forwards it as `%5C` under normalized forwarding. `Separator` maps to slash before dot handling. `Reject` returns HTTP 400. `Redirect` maps to slash and returns HTTP 307 only for an actual encoded occurrence, preserving the query. Rejection takes precedence. Unsafe redirect destinations are rejected. For gRPC, path rejection and redirect actions return HTTP 200 with `grpc-status: 3` (INVALID_ARGUMENT).
+
+All valid escapes retained in normalized paths use uppercase hex. For example, an Exact rule for `/files/a%3Ab` now matches `/files/a%3ab`. It remains distinct from `/files/a:b` under `Normalized` and `Decoded`. Before upgrading, review regexes and gRPC HTTP templates containing lowercase escapes. They match the logical path without automatic case conversion of the pattern. Queries and raw paths retain their original spelling.
+
+## Raw matching and selective rejection
+
+```yaml
+spec:
+  pathNormalization:
+    matchPath: Raw
+    forwardPath: Raw
+    rejectEncodedCharacters: ["Null", Semicolon, Percent, QuestionMark, Hash]
+```
+
+List only the escapes to reject. The names above correspond to `%00`, `%3B`, `%25`, `%3F` and `%23`, respectively. Quote `"Null"` in YAML. Names must be unique. Hex case does not matter. Checks inspect the path once at entry, including parameters, before redirects. They ignore literal characters and the query. With only `Semicolon`, `%3b` is rejected and `%253B` is allowed. The latter is rejected if `Percent` is selected. Use the separate slash and backslash settings for separators.
+
+With `matchPath: Raw`, the route and ACL see `/items//%41` exactly as written, including repeated slashes. They see the new spelling after a rewrite. Entry rejection, redirect actions and Servlet validation still apply. PathPrefix keeps its usual boundary rules. With raw matching, URLRewrite and RequestRedirect replace the matched prefix using the raw suffix, preserving empty segments and escapes. With `forwardPath: Normalized` and other defaults, the upstream instead receives `/items/A`. To retain the input on both sides, set both fields to `Raw`. Review route and ACL rules when the backend interprets multiple spellings as one resource.
 
 ## Matching paths with encoded data and servlet parameters
 
@@ -58,7 +76,7 @@ These independent options work on the bound EGC without a restart. For `/orders/
 
 For `/files//a%20b%5Cc;v=1?x=%2f` with decoded matching, the routing and ACL key is `/files/a b\c;v=1` and the normalized upstream target is `/files/a%20b%5Cc;v=1?x=%2f`. Exact and PathPrefix route literals use the same policy. Regex patterns remain unchanged. Gateway API admission still restricts literal matchers such as paths containing `//` or `%2F`.
 
-- `path` and `req.path` observe the current logical path after rewrites. URI consumers use its escaped representation. Use this logical path for access decisions.
+- `path` and `req.path` observe the current logical path after rewrites. The current URI uses the escaped normalized path even when matching is raw. Use this logical path for access decisions.
 - `requestPath` and `req.request_path` always show the original input. `req.request_uri` includes the frozen entry query.
 - A completed rewrite wins over forwarding options. Otherwise the HTTPRoute annotation `edgion.io/forward-raw-path` takes priority (including explicit `"false"`), followed by external jump raw preservation and then `forwardPath`.
 
@@ -85,7 +103,7 @@ spec:
 
 ### Raw URI Output in Access Log
 
-By default the access log emits only the normalized `path` field — no raw form, no query.
+The access log field `path` follows the current match view, excluding the query. In Raw mode it retains the current spelling after any rewrite. Choosing Raw does not enable `request_uri`. Both fields follow the configured redaction policy.
 To audit the client's original full URI, enable the gateway-side YAML option:
 
 ```yaml

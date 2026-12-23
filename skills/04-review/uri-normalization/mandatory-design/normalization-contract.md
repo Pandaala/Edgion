@@ -17,7 +17,10 @@ drawing conclusions. Check the request, authored literal, ACL view and
 upstream path separately. Reopen on changes to decoding, segment handling,
 view ownership, plugin binding, route compilation or publication generation.
 Regex patterns operate on the configured logical path without rewriting.
-Frozen requestPath remains explicitly raw. No blanket coverage applies to
+Frozen requestPath remains explicitly raw. With matchPath Raw, path follows
+rewrites but preserves the current spelling. Check rejection on the original
+path, independent normalized forwarding, and prefix replacement against the
+matched element boundaries. Normalized retained escapes use uppercase hex. No blanket coverage applies to
 applications that reinterpret forwarded separators or parameters.
 
 ## Scenarios Still to Report
@@ -28,7 +31,7 @@ The following scenarios **still need to be reported**:
 
 2. **DSL security rules mixing `req.path` and `req.request_path` in the same decision chain without an intent comment** — prompt the reviewer to confirm operator intent; the two views differ in semantics, mixing them may be a logic error
 
-3. **Upstream is sensitive to literal `%2F` and the business depends on raw forwarding** — route matching uses the normalized path, while the forwarding choice is made at upstream-peer finalization. With `edgion.io/forward-raw-path: "true"` (or the EGC raw-forward setting), the upstream receives the raw entry form; the default writes the normalized path. This choice must be made explicit in documentation/comments
+3. **Upstream is sensitive to literal `%2F` and the business depends on raw forwarding** — route matching uses the configured logical path, while the forwarding choice is made at upstream-peer finalization. With `edgion.io/forward-raw-path: "true"` (or the EGC raw-forward setting), the upstream receives the raw entry form; the default writes the normalized path. This choice must be made explicit in documentation/comments
 
 4. Match KeyGet::Path values in the bound policy space. Preserved escapes can match directly, while decoded literals match their normalized form. Use KeyGet::RequestPath for explicitly frozen raw input.
 
@@ -38,7 +41,7 @@ The following scenarios **still need to be reported**:
 
 7. **HTTPRoute annotation `edgion.io/forward-raw-path` value other than "true" / "false"** — illegal config value; gateway treats as None but the operator's actual intent is lost; prompt to correct to a legal value
 
-8. **`forwardPath: Raw` + business ACL rules mixing `KeyGet::Path` and `KeyGet::RequestPath`** — raw forwarding changes the upstream target only. `Path` remains normalized and `RequestPath` retains the entry form. Check the upstream interpretation against the ACL view.
+8. **`forwardPath: Raw` + business ACL rules mixing `KeyGet::Path` and `KeyGet::RequestPath`** — raw forwarding changes the upstream target only. `Path` follows matchPath and changes with rewrites. `RequestPath` retains the entry form. Check the upstream interpretation against the ACL view.
 
 ---
 

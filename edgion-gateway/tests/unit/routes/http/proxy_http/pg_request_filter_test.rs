@@ -566,3 +566,39 @@ fn path_entry_with_servlet_full_decode_and_trimming_preserves_wire_and_query() {
     );
     assert_eq!(ctx.request_path(), "/api/;x/b");
 }
+
+#[test]
+fn raw_matching_tracks_rewrites_but_keeps_original_path_and_query() {
+    use edgion_resources::path_normalization::{EncodedCharacter, MatchPath};
+    let cfg = PathNormalizationConfig {
+        match_path: MatchPath::Raw,
+        reject_encoded_characters: vec![EncodedCharacter::QuestionMark].try_into().unwrap(),
+        ..Default::default()
+    };
+    let mut ctx = EdgionHttpContext::new();
+    let (result, allocs) = crate::test_allocation_counter::count_allocations(|| {
+        apply_path_normalization_entry(&mut ctx, "/api/items", None, &cfg).unwrap()
+    });
+    assert_eq!(result, None);
+    assert_eq!(allocs, 1);
+    let mut ctx = EdgionHttpContext::new();
+    let raw = "/items//%41%3a";
+    assert_eq!(
+        apply_path_normalization_entry(&mut ctx, raw, Some("x=%3f".into()), &cfg).unwrap(),
+        None
+    );
+    assert_eq!(ctx.path(), raw);
+    assert_eq!(ctx.uri(), "/items/A%3A?x=%3f");
+    let rewritten = RequestHeader::build("GET", b"/new/%42", None).unwrap();
+    ctx.refresh_normalized_path(&rewritten, &cfg);
+    assert_eq!(ctx.path(), "/new/%42");
+    assert_eq!(ctx.wire_path(), "/new/B");
+    assert_eq!(ctx.request_uri(), "/items//%41%3a?x=%3f");
+
+    let mut denied = EdgionHttpContext::new();
+    assert_eq!(
+        apply_path_normalization_entry(&mut denied, "/a%3fb", None, &cfg).unwrap(),
+        Some(EdgionErrorCode::PathEncodedCharacterRejected)
+    );
+    assert_eq!(denied.request_path(), "/a%3fb");
+}

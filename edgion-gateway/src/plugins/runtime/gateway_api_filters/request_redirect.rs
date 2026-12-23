@@ -16,7 +16,7 @@ use edgion_resources::resources::{
     RequestTransformViolation,
 };
 
-use super::path_modifier::prefix_replacement_parts;
+use super::path_modifier::{prefix_replacement_parts, prefix_source};
 
 fn default_port_for_scheme(scheme: &str) -> u16 {
     match scheme {
@@ -126,7 +126,11 @@ impl RequestFilter for RequestRedirectFilter {
 
         let location = {
             let original_host = session.request_authority();
-            let original_path = session.get_wire_path();
+            let original_path = if matches!(self.config.path(), Some(PreparedPathModifier::ReplacePrefixMatch(_))) {
+                prefix_source(session)
+            } else {
+                std::borrow::Cow::Borrowed(session.get_wire_path())
+            };
             let original_query = session.request_query();
             let listener_port = session.ctx().request_info.listener_port;
             let matched_path = session
@@ -141,7 +145,7 @@ impl RequestFilter for RequestRedirectFilter {
             self.build_location(
                 original_scheme,
                 original_host,
-                original_path,
+                &original_path,
                 original_query,
                 matched_path,
                 listener_port,

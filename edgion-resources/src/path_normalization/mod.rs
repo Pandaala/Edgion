@@ -4,7 +4,8 @@ pub mod config;
 pub mod normalize;
 
 pub use config::{
-    Backslash, EncodedBackslash, EncodedSlash, ForwardPath, MatchPath, PathNormalizationConfig, PathParameters,
+    Backslash, EncodedBackslash, EncodedCharacter, EncodedSlash, ForwardPath, MatchPath, PathNormalizationConfig,
+    PathParameters, RejectedEncodedCharacters,
 };
 pub use normalize::{
     contains_escaped_slash, has_invalid_percent_encoding, needs_normalization, normalize_config_path,

@@ -57,7 +57,7 @@ fn reject_invalid_fields_and_enum_values() {
         "unknown: true",
         "encodedSlash: Literal",
         "backslash: redirect",
-        "matchPath: Raw",
+        "matchPath: Invalid",
         "mergeSlashes: null",
         "removeTrailingSlash: null",
         "pathParameters: ServletLike",
@@ -92,4 +92,20 @@ fn forward_normalized_path_default_true() {
 fn deserialize_forward_raw_path() {
     let cfg: PathNormalizationConfig = yaml_serde::from_str("forwardPath: Raw").unwrap();
     assert_eq!(cfg.forward_path, ForwardPath::Raw);
+}
+
+#[test]
+fn encoded_character_set_round_trips_as_names_and_does_not_affect_literal_binding() {
+    let cfg: PathNormalizationConfig =
+        yaml_serde::from_str(r#"rejectEncodedCharacters: [Hash, "Null", QuestionMark, Percent, Semicolon]"#).unwrap();
+    assert_eq!(cfg.literal_policy(), PathNormalizationConfig::default());
+    let json = serde_json::to_value(cfg).unwrap();
+    assert_eq!(
+        json["rejectEncodedCharacters"],
+        serde_json::json!(["Null", "Semicolon", "Percent", "QuestionMark", "Hash"])
+    );
+    assert_eq!(serde_json::from_value::<PathNormalizationConfig>(json).unwrap(), cfg);
+    for bad in ["[Hash, Hash]", "[Slash]", "[Unknown]", "null", "true"] {
+        assert!(yaml_serde::from_str::<PathNormalizationConfig>(&format!("rejectEncodedCharacters: {bad}")).is_err());
+    }
 }

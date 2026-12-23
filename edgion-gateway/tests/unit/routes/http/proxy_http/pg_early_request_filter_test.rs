@@ -1268,6 +1268,94 @@ async fn path_policy_reload_pins_routing_and_separator_disposition() {
                     assert_eq!(session.response_written().unwrap().status.as_u16(), expected);
                 }
             }
+
+            // Install one authored literal. Rebind the same source across
+            // policies, then change the policy between admission and routing.
+            let mut route = coherent_route("2");
+            let matcher = Arc::make_mut(&mut route).spec.rules.as_mut().unwrap()[0]
+                .matches
+                .as_mut()
+                .unwrap()[0]
+                .path
+                .as_mut()
+                .unwrap();
+            matcher.match_type = Some("Exact".into());
+            matcher.value = Some("/svc/%43all%3A".into());
+            manager.full_set(&HashMap::from([("coherent/route".into(), route)]));
+            for (mode, reject, target, status) in [
+                ("Normalized", false, "/svc/Call%3a", 0),
+                ("Raw", false, "/svc/Call%3a", 404),
+                ("Raw", false, "/svc/%43all%3A", 0),
+                ("Raw", true, "/svc/%43all%3A%3f", 400),
+                ("Raw", true, "/svc/%43all%3A", 0),
+                ("Normalized", false, "/svc/Call%3a", 0),
+            ] {
+                let mut egc = edgion_resources::EdgionGatewayConfig::new("paths", Default::default());
+                egc.spec.path_normalization = serde_json::from_value(serde_json::json!({
+                    "matchPath": mode,
+                    "forwardPath": "Raw",
+                    "rejectEncodedCharacters": if reject { vec!["QuestionMark"] } else { vec![] },
+                }))
+                .unwrap();
+                publisher.replace_gateway_configs(HashMap::from([("paths".into(), Arc::new(egc))]));
+                let (mut client, server) = tokio::io::duplex(16384);
+                let mut session = Session::new_h1(Box::new(server));
+                client
+                    .write_all(format!("GET {target}?x=%3f HTTP/1.1\r\nHost: coherent.example.com\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                assert!(session.read_request().await.unwrap());
+                let mut ctx = proxy.new_ctx();
+                early_request_filter(&proxy, &mut session, &mut ctx).await.unwrap();
+                publish(EncodedSlash::Preserve);
+                let ended = super::super::pg_request_filter::request_filter(&proxy, &mut session, &mut ctx)
+                    .await
+                    .unwrap();
+                assert_eq!(ended, status != 0, "{mode} {target}");
+                assert_eq!(ctx.request_uri(), format!("{target}?x=%3f"));
+                if status == 0 {
+                    assert!(ctx.route_unit.is_some());
+                    assert!(ctx.forward_raw_path());
+                    assert_eq!(ctx.path(), if mode == "Raw" { target } else { "/svc/Call%3A" });
+                    assert_eq!(ctx.wire_path(), "/svc/Call%3A");
+                } else {
+                    assert_eq!(session.response_written().unwrap().status.as_u16(), status);
+                }
+            }
+
+            // A normalized wire view would lose the empty suffix element.
+            let mut egc = edgion_resources::EdgionGatewayConfig::new("paths", Default::default());
+            egc.spec.path_normalization.match_path = MatchPath::Raw;
+            publisher.replace_gateway_configs(HashMap::from([("paths".into(), Arc::new(egc))]));
+            let mut route = coherent_route("3");
+            let rule = &mut Arc::make_mut(&mut route).spec.rules.as_mut().unwrap()[0];
+            rule.matches.as_mut().unwrap()[0].path.as_mut().unwrap().value = Some("/svc".into());
+            rule.filters = Some(
+                serde_json::from_value(serde_json::json!([{
+                    "type": "URLRewrite",
+                    "urlRewrite": {"path":{"type":"ReplacePrefixMatch", "replacePrefixMatch":"/v2"}}
+                }]))
+                .unwrap(),
+            );
+            Arc::make_mut(&mut route).pre_parse();
+            manager.full_set(&HashMap::from([("coherent/route".into(), route)]));
+            let (mut client, server) = tokio::io::duplex(16384);
+            let mut session = Session::new_h1(Box::new(server));
+            client
+                .write_all(b"GET /svc//%41?x=%3f HTTP/1.1\r\nHost: coherent.example.com\r\n\r\n")
+                .await
+                .unwrap();
+            assert!(session.read_request().await.unwrap());
+            let mut ctx = proxy.new_ctx();
+            early_request_filter(&proxy, &mut session, &mut ctx).await.unwrap();
+            assert!(
+                !super::super::pg_request_filter::request_filter(&proxy, &mut session, &mut ctx)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(ctx.path(), "/v2//%41");
+            assert_eq!(ctx.request_path(), "/svc//%41");
+            assert_eq!(session.req_header().uri, "/v2//%41?x=%3f");
         },
     )
     .await;

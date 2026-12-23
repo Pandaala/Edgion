@@ -426,8 +426,12 @@ for all fields, examples, upgrade instructions and the implications of separator
 Defaults merge slashes and resolve dots, preserve encoded slash, treat backslash as
 data, and strip parameters on empty and dot segments. Matching and forwarding use
 normalized views. The publication pins one policy for each HTTP service, with the
-same policy for every sharing Gateway. An EGC-only update binds authored literals
-and scoped plugin conditions again before switching the publication.
+same policy for every sharing Gateway. An EGC-only update reuses bound literals and plugin conditions when the literal
+policy is unchanged. All retained escapes in normalized paths use uppercase hex.
+`rejectEncodedCharacters` is an optional set of Null, Semicolon, Percent,
+QuestionMark and Hash. Quote "Null" in YAML. The set defaults to empty.
+`matchPath: Raw` preserves the current spelling for routes and ACLs, independent
+of entry rejection, redirects and `forwardPath`.
 Optional `removeTrailingSlash` defaults to false. `matchPath: FullyDecoded`
 keeps reserved bytes escaped for URI construction. `pathParameters: Servlet`
 keeps parameters on the wire and excludes them from logical matching.

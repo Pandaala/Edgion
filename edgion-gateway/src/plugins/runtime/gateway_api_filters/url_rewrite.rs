@@ -11,7 +11,7 @@ use edgion_resources::resources::{
     HTTPURLRewriteFilter, PreparedPathModifier, PreparedUrlRewrite, RequestTransformViolation,
 };
 
-use super::path_modifier::prefix_replacement_parts;
+use super::path_modifier::{prefix_replacement_parts, prefix_source};
 
 pub struct URLRewriteFilter {
     config: PreparedUrlRewrite,
@@ -27,10 +27,11 @@ impl URLRewriteFilter {
     fn rewritten_uri(&self, session: &mut dyn PluginSession) -> Option<Result<String, ()>> {
         let path_modifier = self.config.path()?;
 
+        let original_path;
         let rewritten_path = match path_modifier {
             PreparedPathModifier::ReplaceFullPath(replacement) => [replacement.as_str(), "", ""],
             PreparedPathModifier::ReplacePrefixMatch(replacement) => {
-                let original_path = session.get_wire_path();
+                original_path = prefix_source(session);
                 let matched_prefix = session
                     .executing_http_route_unit()
                     .and_then(|unit| unit.matched_info.m.path.as_ref())
@@ -44,7 +45,7 @@ impl URLRewriteFilter {
                 let Some(matched_prefix) = matched_prefix else {
                     return Some(Err(()));
                 };
-                prefix_replacement_parts(original_path, matched_prefix, replacement)
+                prefix_replacement_parts(&original_path, matched_prefix, replacement)
             }
         };
 

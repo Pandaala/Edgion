@@ -6,6 +6,7 @@ use super::config::{Backslash, EncodedBackslash, EncodedSlash, MatchPath, PathNo
 pub enum PathAction {
     Continue,
     Reject,
+    RejectEncodedCharacter,
     Redirect,
 }
 
@@ -16,39 +17,39 @@ pub fn path_action(raw: &str, cfg: &PathNormalizationConfig) -> PathAction {
         return PathAction::Reject;
     }
     let mut action = PathAction::Continue;
-    if matches!(cfg.encoded_slash, EncodedSlash::Reject | EncodedSlash::Redirect)
+    if !cfg.reject_encoded_characters.is_empty()
+        || matches!(cfg.encoded_slash, EncodedSlash::Reject | EncodedSlash::Redirect)
         || matches!(
             cfg.encoded_backslash,
             EncodedBackslash::Reject | EncodedBackslash::Redirect
         )
     {
-        for sep in escaped_separators(raw) {
-            match sep {
+        for value in escaped_bytes(raw) {
+            match value {
                 b'/' if cfg.encoded_slash == EncodedSlash::Reject => return PathAction::Reject,
                 b'\\' if cfg.encoded_backslash == EncodedBackslash::Reject => return PathAction::Reject,
                 b'/' if cfg.encoded_slash == EncodedSlash::Redirect => action = PathAction::Redirect,
                 b'\\' if cfg.encoded_backslash == EncodedBackslash::Redirect => action = PathAction::Redirect,
+                _ if cfg.reject_encoded_characters.rejects(value) => return PathAction::RejectEncodedCharacter,
                 _ => {}
             }
         }
     }
-    let reject_controls = cfg.match_path != MatchPath::Normalized || action == PathAction::Redirect;
+    let reject_controls =
+        matches!(cfg.match_path, MatchPath::Decoded | MatchPath::FullyDecoded) || action == PathAction::Redirect;
     if (cfg.reject_invalid_percent_encoding || reject_controls) && invalid_encoding(raw, reject_controls) {
         return PathAction::Reject;
     }
     action
 }
 
-fn escaped_separators(raw: &str) -> impl Iterator<Item = u8> + '_ {
-    raw.as_bytes().windows(3).filter_map(|triplet| match triplet {
-        [b'%', b'2', b'f' | b'F'] => Some(b'/'),
-        [b'%', b'5', b'c' | b'C'] => Some(b'\\'),
-        _ => None,
-    })
+fn escaped_bytes(raw: &str) -> impl Iterator<Item = u8> + '_ {
+    raw.match_indices('%')
+        .filter_map(|(index, _)| escape_value(&raw.as_bytes()[index..]))
 }
 
 pub fn contains_escaped_slash(path: &str) -> bool {
-    escaped_separators(path).next().is_some()
+    escaped_bytes(path).any(|byte| matches!(byte, b'/' | b'\\'))
 }
 
 pub fn has_invalid_percent_encoding(path: &str) -> bool {
@@ -130,7 +131,7 @@ pub fn canonicalize_path_prefix(path: &mut String) {
 }
 
 pub fn needs_normalization(path: &str, cfg: &PathNormalizationConfig) -> bool {
-    scan::<false>(path, cfg).logical.is_some()
+    cfg.match_path != MatchPath::Raw && scan::<false>(path, cfg).logical.is_some()
 }
 
 /// None means the logical match key is identical to the input.
@@ -173,6 +174,28 @@ struct Views {
 }
 
 fn normalize<const WIRE: bool, const RADIX: bool>(raw: &str, cfg: &PathNormalizationConfig) -> Views {
+    if cfg.match_path != MatchPath::Raw {
+        return normalize_transformed::<WIRE, RADIX>(raw, cfg);
+    }
+    if !WIRE {
+        return Views::default();
+    }
+    // Keep the current spelling as the match key. The normalized URI is
+    // still needed for redirects, URI consumers and route-level overrides.
+    // Move the computed key into the wire slot when no escaping was needed.
+    let wire_cfg = PathNormalizationConfig {
+        match_path: MatchPath::Normalized,
+        ..*cfg
+    };
+    let views = normalize_transformed::<true, false>(raw, &wire_cfg);
+    Views {
+        logical: None,
+        wire: views.wire.or(views.logical),
+        invalid_parameters: views.invalid_parameters,
+    }
+}
+
+fn normalize_transformed<const WIRE: bool, const RADIX: bool>(raw: &str, cfg: &PathNormalizationConfig) -> Views {
     let change = scan::<WIRE>(raw, cfg);
     let Some(start) = change.logical else {
         return Views {
@@ -338,7 +361,7 @@ enum Replacement {
 
 fn replacement(bytes: &[u8], cfg: &PathNormalizationConfig) -> Option<Replacement> {
     let value = escape_value(bytes)?;
-    match value {
+    let decoded = match value {
         b'/' if matches!(cfg.encoded_slash, EncodedSlash::Separator | EncodedSlash::Redirect) => {
             Some(Replacement::Byte(b'/'))
         }
@@ -351,14 +374,15 @@ fn replacement(bytes: &[u8], cfg: &PathNormalizationConfig) -> Option<Replacemen
             Some(Replacement::Byte(b'/'))
         }
         b'\\' if cfg.encoded_backslash == EncodedBackslash::Literal => Some(Replacement::Byte(b'\\')),
-        b'/' | b'\\' if bytes[2].is_ascii_lowercase() => Some(Replacement::Uppercase),
         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => Some(Replacement::Byte(value)),
         b' ' if cfg.match_path != MatchPath::Normalized => Some(Replacement::Byte(value)),
         128.. if cfg.match_path != MatchPath::Normalized => escaped_scalar(bytes, value)
             .filter(|ch| !ch.is_control())
             .map(Replacement::Scalar),
         _ => None,
-    }
+    };
+    decoded
+        .or_else(|| (bytes[1].is_ascii_lowercase() || bytes[2].is_ascii_lowercase()).then_some(Replacement::Uppercase))
 }
 
 #[derive(Default)]
@@ -448,9 +472,11 @@ fn transform(raw: &str, start: usize, cfg: &PathNormalizationConfig) -> String {
                         out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
                         i += 3 * (ch.len_utf8() - 1);
                     }
-                    Replacement::Uppercase => {
-                        out.extend_from_slice(&[b'%', bytes[i + 1], bytes[i + 2].to_ascii_uppercase()])
-                    }
+                    Replacement::Uppercase => out.extend_from_slice(&[
+                        b'%',
+                        bytes[i + 1].to_ascii_uppercase(),
+                        bytes[i + 2].to_ascii_uppercase(),
+                    ]),
                 }
                 i += 3;
                 continue;

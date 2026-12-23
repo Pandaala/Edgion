@@ -16,7 +16,7 @@ The listener publication supplies one EGC policy for path matching and forwardin
 
 | View | Reflects | Affected by rewrite plugins | Typical use |
 |------|----------|------------------------------|-------------|
-| **current view** (default name) | post-rewrite current path/uri, normalized | Yes (the adapter automatically refreshes inside `set_upstream_uri`) | Route matching, ACL decisions, default access_log |
+| **current view** (default name) | current match key and normalized URI after rewrites | Yes (the adapter automatically refreshes inside `set_upstream_uri`) | Route matching, ACL decisions, default access_log |
 | **entry view** (`request_` prefix) | raw form at the client entry, **frozen** | No | Audit, logging, special raw-deny scenarios |
 
 Method identity follows the same entry/current distinction without changing URI
@@ -83,7 +83,7 @@ pingora field:        req_header().uri
 
 ### Naming rules
 
-- Default name (`path` / `uri`) = the current normalized view (cached, reflects rewrite).
+- `path` tracks the current match key, including Raw spelling. `uri` uses the normalized wire view. Both follow rewrites.
 - `request_` prefix = entry raw view (frozen, unaffected by rewrite).
 - query is not normalized; whole-query access uses a single name (`query`).
 
@@ -99,7 +99,7 @@ the current selection or replacement and never falls back to a removed entry val
 Initial routing still precedes ordinary request plugins; editing Query does not
 automatically rerun route selection.
 `ctx.query()` returns the current raw query; `ctx.uri()` combines it with the
-current normalized path. Current readers never fall back to Pingora's possibly
+current normalized wire path, even with raw matching. Current readers never fall back to Pingora's possibly
 stale query after entry capture.
 
 Capture moves the existing raw String into the owner without parsing. Tokens,
@@ -195,10 +195,13 @@ required. Raw forwarding and terminal rewrites are explicit boundaries.
    [binding contract](../egc-consumer-scope.md). Only updates of the bound
    EGC apply live. A published path policy conflict returns 503. Freeze
    entry path and query before any rejection.
-2. Check encoding and raw and encoded separator actions before transformations.
+2. Check encoding, separator actions and rejectEncodedCharacters before
+   transformations. The latter is a bit mask decoded from the EGC list.
+   Check only the original path and prioritize rejection over redirects.
    StripAll removes literal parameters first. Decode unreserved bytes once and
    handle each separator according to its own action. Decoded matching also
-   exposes spaces and UTF-8. Never decode percent recursively.
+   exposes spaces and UTF-8. Uppercase both hex digits of all retained
+   escapes. Never decode percent recursively.
 3. StripDotAndEmpty cleans parameters on special segments only. Apply optional
    slash merging before optional dot resolution. Only a matched Redirect action
    requests a same-origin 307. Reject unsafe destinations and gRPC redirects.
@@ -207,7 +210,11 @@ required. Raw forwarding and terminal rewrites are explicit boundaries.
    a second escape. Servlet processes literal semicolons and %3B per segment,
    retains parameters in the wire view and removes them from the key. At
    entry reject ambiguous dot and interior empty parameter bases with 400.
-   Optional removeTrailingSlash trims both views while preserving root.
+   Optional removeTrailingSlash trims both normalized views while preserving root.
+   Raw matching instead uses the current untransformed path and authored
+   literals. Keep the normalized wire view for URI consumers, redirects and
+   forwarding overrides. Prefix replacement counts elements on the raw path
+   in this mode and escapes it for URI construction.
 5. Bind exact and prefix literals, OIDC and policy conditions from authored
    values on publication. Keep regex text unchanged. Forward the escaped
    projection of the normalized path unless overridden. RequestInfo can share
@@ -222,7 +229,7 @@ required. Raw forwarding and terminal rewrites are explicit boundaries.
 | Route matching, ACL access control | current | `session.get_path()` / `req.path` |
 | access_log default request-path field | current | `$path` / `$uri` |
 | Audit: what the client actually sent | entry | `session.get_request_uri()` / `$request_uri` |
-| Deny rules that must defend against encoded bypass | current | `keyMatch` + `key: { type: path }` (values auto-normalized) |
+| Deny rules that must defend against encoded bypass | current | `keyMatch` + `key: { type: path }` (literals follow the match policy, including Raw) |
 | Deny rules that must reject the literal raw form | entry | `keyMatch` + `key: { type: requestPath }` |
 | Record the new path after rewrite | current (already refreshed) | `$uri` |
 | Need the original path even after rewrite | entry | `$request_uri` |

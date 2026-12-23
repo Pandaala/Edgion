@@ -38,6 +38,10 @@ fn diagnostic_codes_serialize_as_stable_strings() {
             EdgionErrorCode::RegionRouteHopLimitExceeded,
             "RegionRouteHopLimitExceeded",
         ),
+        (
+            EdgionErrorCode::PathEncodedCharacterRejected,
+            "PathEncodedCharacterRejected",
+        ),
         (EdgionErrorCode::PathEscapedSlashRejected, "PathEscapedSlashRejected"),
         (
             EdgionErrorCode::PathInvalidPercentEncoding,

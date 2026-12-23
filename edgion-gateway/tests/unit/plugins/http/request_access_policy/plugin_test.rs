@@ -1166,3 +1166,23 @@ fn profile_url_index_handles_more_than_eight_nested_prefixes() {
     }
     assert_eq!(index.lookup("/missing"), vec![false; 12]);
 }
+
+#[test]
+fn raw_acl_rebinds_the_authored_spelling_and_restores_normalized_keys() {
+    let exact = [AccessPathMatch {
+        match_type: AccessPathMatchType::Exact,
+        value: "/items/%41%3a".into(),
+    }];
+    let mut index = RuntimeUrlIndex::compile(vec![(&[], &exact, None)], None, None).unwrap();
+    assert_eq!(index.lookup("/items/A%3A"), [true]);
+    index
+        .build_paths(&PathNormalizationConfig {
+            match_path: edgion_resources::path_normalization::MatchPath::Raw,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(index.lookup("/items/%41%3a"), [true]);
+    assert_eq!(index.lookup("/items/A%3A"), [false]);
+    index.build_paths(&PathNormalizationConfig::default()).unwrap();
+    assert_eq!(index.lookup("/items/A%3A"), [true]);
+}

@@ -18,6 +18,7 @@ spec:
     pathParameters: StripDotAndEmpty
     matchPath: Normalized
     forwardPath: Normalized
+    rejectEncodedCharacters: []
     rejectInvalidPercentEncoding: false
 ```
 
@@ -34,11 +35,28 @@ spec:
 | `encodedBackslash` | 对 `%5C` 除上述四种操作外还可选 `Literal`。 |
 | `backslash` | 原始反斜杠可选 `Literal`、`Separator`、`Reject`。 |
 | `pathParameters` | `StripDotAndEmpty` 只清理空段、点段和父目录段的分号参数。`Preserve` 全部保留。`StripAll` 在解码前移除每个字面斜杠分隔段内的分号及后续内容。`Servlet` 匹配时忽略各段的参数，规范化转发时保留参数。 |
-| `matchPath` | `Normalized` 对非保留字符做一次解码，并按分隔符策略处理。`Decoded` 额外解码空格和有效的 UTF-8 字符用于匹配。其余保留字符的转义保持不变。`FullyDecoded` 对其余保留字符也解码一次，分隔符仍由独立策略控制。 |
+| `matchPath` | `Normalized` 对非保留字符做一次解码，并按分隔符策略处理。`Decoded` 额外解码空格和有效的 UTF-8 字符用于匹配。其余保留字符仍保留编码。`FullyDecoded` 对其余保留字符也解码一次，分隔符仍由独立策略控制。`Raw` 按当前路径的原始写法匹配。 |
 | `forwardPath` | `Normalized` 转发经过 URI 转义的规范化路径，`Raw` 默认转发入口原始路径。两者都不改查询串。 |
+| `rejectEncodedCharacters` | 在规范化前拒绝入口路径中的指定编码字符。默认为空集合。 |
 | `rejectInvalidPercentEncoding` | 拒绝格式错误的转义和无效的百分号编码 UTF-8。`Decoded`、`FullyDecoded` 和重定向会独立校验编码并拒绝控制字符。 |
 
-`Preserve` 保留分隔符转义并将十六进制字母大写。`Literal` 把反斜杠当作普通字符，规范化转发时使用 `%5C`。`Separator` 在消除点段前将对应字符转换成斜杠。`Reject` 返回 HTTP 400。`Redirect` 仅在命中对应编码时转换成斜杠并返回 HTTP 307，保留查询串。拒绝优先于重定向。gRPC 请求或不安全的重定向目标会收到错误响应。
+`Preserve` 保留分隔符转义并将十六进制字母大写。`Literal` 把反斜杠当作普通字符，规范化转发时使用 `%5C`。`Separator` 在消除点段前将对应字符转换成斜杠。`Reject` 返回 HTTP 400。`Redirect` 仅在命中对应编码时转换成斜杠并返回 HTTP 307，保留查询串。拒绝优先于重定向。不安全的重定向目标会被拒绝。普通 HTTP 请求命中拒绝规则时返回 400。gRPC 请求命中拒绝或重定向规则时返回 HTTP 200 和 `grpc-status: 3`（INVALID_ARGUMENT）。
+
+规范化路径中保留的有效转义统一使用大写十六进制。例如，配置为 `/files/a%3Ab` 的 Exact 规则现在也会命中 `/files/a%3ab`。在 `Normalized` 和 `Decoded` 下，它仍与 `/files/a:b` 不同。升级前请检查包含小写转义的正则表达式和 gRPC HTTP 模板。它们匹配逻辑路径，模式本身不会自动转成大写。原始路径和查询串保持原样。
+
+## 原始路径匹配与按需拒绝编码字符
+
+```yaml
+spec:
+  pathNormalization:
+    matchPath: Raw
+    forwardPath: Raw
+    rejectEncodedCharacters: ["Null", Semicolon, Percent, QuestionMark, Hash]
+```
+
+只需列出要拒绝的字符。上面五项依次对应 `%00`、`%3B`、`%25`、`%3F`、`%23`。YAML 中请给 `"Null"` 加引号。名称不可重复。检查不区分十六进制大小写，仅在入口检查原始路径及路径参数，优先于重定向，不检查字面字符和查询串。例如只选择 `Semicolon` 时，`%3b` 被拒绝，`%253B` 放行。再选择 `Percent` 后，后者也会被拒绝。斜杠和反斜杠继续使用独立配置。
+
+启用 `matchPath: Raw` 后，路由和 ACL 按 `/items//%41` 原样匹配，保留重复斜杠和编码。重写后按新路径的原始写法匹配。入口拒绝、重定向、Servlet 校验和 PathPrefix 的路径段边界规则仍然生效。Raw 匹配时，URLRewrite 和 RequestRedirect 替换前缀会保留原始后缀中的空路径段和编码。如果使用 `forwardPath: Normalized` 且其他设置保持默认，上游收到 `/items/A`。如需匹配和转发都保留原样，将两项都设为 `Raw`。如果后端将多种写法视为同一资源，请同步核对路由和 ACL。
 
 ## 编码字符与 Servlet 路径参数
 
@@ -58,7 +76,7 @@ spec:
 
 例如请求 `/files//a%20b%5Cc;v=1?x=%2f`，仅将 `matchPath` 设为 `Decoded` 后，路由和 ACL 使用 `/files/a b\c;v=1`，上游收到 `/files/a%20b%5Cc;v=1?x=%2f`。Exact 和 PathPrefix 配置使用相同的策略，正则表达式本身保持不变。Gateway API 仍限制含 `//` 或 `%2F` 的字面匹配规则。
 
-- `path` 和 `req.path` 表示当前逻辑路径，随重写更新，适合做访问控制。构建 URI 时使用经过转义的表示。
+- `path` 和 `req.path` 表示当前逻辑路径，随重写更新，适合做访问控制。即使按原样匹配，当前 URI 仍使用转义后的规范化路径。
 - `requestPath` 和 `req.request_path` 始终保留入口原始路径。`req.request_uri` 还包含入口原始查询串。
 - 已完成的重写优先。其余情况依次采用 HTTPRoute 注解 `edgion.io/forward-raw-path`（包括显式 `"false"`）、外部跳转的原始路径保留设置、EGC 的 `forwardPath`。
 
@@ -85,7 +103,7 @@ spec:
 
 ### Access Log 中的原始 URI 输出
 
-默认情况下 access log 仅输出规范化后的 `path` 字段，不输出任何 raw 形态字段、不输出 query。
+访问日志的 `path` 使用当前匹配视图，不含查询串。Raw 模式保留当前路径的写法，重写后记录新路径。选择 Raw 不会自动开启入口字段 `request_uri`，两者都遵循日志脱敏配置。
 若需要审计客户端原始完整 URI，开启 Gateway 侧 YAML 选项：
 
 ```yaml

@@ -126,6 +126,9 @@ pub enum EdgionErrorCode {
     /// Path contains escaped slash/backslash rejected by path normalization policy (HTTP 400)
     PathEscapedSlashRejected,
 
+    /// An explicitly disallowed encoded path byte was received (HTTP 400).
+    PathEncodedCharacterRejected,
+
     /// Path contains invalid percent-encoding rejected by path normalization policy (HTTP 400)
     PathInvalidPercentEncoding,
 
@@ -455,6 +458,7 @@ impl EdgionErrorCode {
             Self::HostMissing => "HostMissing",
             Self::XffHeaderTooLong => "XffHeaderTooLong",
             Self::RegionRouteHopLimitExceeded => "RegionRouteHopLimitExceeded",
+            Self::PathEncodedCharacterRejected => "PathEncodedCharacterRejected",
             Self::PathEscapedSlashRejected => "PathEscapedSlashRejected",
             Self::PathInvalidPercentEncoding => "PathInvalidPercentEncoding",
             Self::PathInvalidParameters => "PathInvalidParameters",
