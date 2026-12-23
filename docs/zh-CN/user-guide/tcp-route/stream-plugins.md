@@ -517,10 +517,14 @@ spec:
   plugins:
     - type: ConnectionLimit
       config:
-        maxConnections: 10000   # 1..=10000000
+        maxConnections: 10000
+        perSourceIp:
+          maxConnections: 100
 ```
 
-不挂载就不生效。计数对象取决于挂载位置：
+把这个示例挂载到 Gateway 后，每个物理监听器最多允许 10,000 条存活连接，每个直连 IP 最多占用其中 100 个受跟踪的名额。两个上限可以单独设置，也可以组合使用。至少设置一个，每个值的范围都是 1 到 10,000,000（含）。未挂载时均不生效。
+
+顶层 `maxConnections` 统计所有来源的总量。
 
 | 挂载位置 | 计数对象 | 超限连接何时被关闭 |
 |---|---|---|
@@ -528,24 +532,32 @@ spec:
 | TCPRoute 注解 | 该 TCP listener 进入路由阶段的连接，整个转发期间都占用名额。 | 路由匹配之后、连接后端之前。 |
 | UDPRoute 注解 | 该 UDP listener 的 session，直到 session 被回收。 | 新来源地址将要创建 session 时。 |
 
-同一个资源可以同时挂在 Gateway 和 TCPRoute 上，两层各自计数。计数归 listener 所有，listener 只在启动时创建一次，因此配置变更不会清零或重复计数；调低 `maxConnections` 不会断开已有连接，只会在计数降到上限以下之前拒绝新连接。
+只配置总量上限的资源可以同时挂在 Gateway 和 TCPRoute 上，两层各自计数。配置变更不会清零或重复计数。调低 `maxConnections` 不会断开已有连接，计数降到上限以下之前会拒绝新连接。
 
-各挂载点之间的计数互不共享：
+物理监听器和准入阶段决定计数范围。
 
 - 路由阶段的计数属于 **listener**，而不是某一条路由。它包含该 listener 路由阶段中的所有连接，包括配置变更前由旧路由建立、仍未结束的转发。新路由如果上限更低，会在这些转发结束前拒绝新连接。
 - 挂在多个 listener 上的 TCPRoute 或 UDPRoute，在每个 listener 上分别计算上限。
-- 同一个 `EdgionStreamPlugins` 资源被多个 Gateway 或路由引用时，每个挂载点各自计数；资源本身不保存共享状态。
+- 不同物理监听器即使引用同一份策略也各自计数。多个 Gateway 共享同一物理监听器时，共用该监听器的计数。
+
+### Gateway 按来源 IP 限制并发
+
+`perSourceIp.maxConnections` 在每个 Gateway 进程的每个 TCP 类监听器上独立生效。请为 TCPRoute 和 UDPRoute 单独使用只含总量限制的策略。即使插件资源通过了字段校验，在这两类路由上启用按 IP 并发限制也会导致 Gateway 在该阶段**拒绝所有新连接或新会话**。`perSourceIp` 内只支持 `maxConnections`，请勿设置 `ipSource` 或 `mode`。
+
+- 计数使用 PROXY 协议解析前的直连地址 `DirectPeerIp`。IPv4 和对应的 IPv4 映射 IPv6 地址共用额度。同一个代理或 NAT 后的客户端可能共用一个来源 IP，请按该地址的合计流量设置上限。
+- 只跟踪限制生效时新建的连接。调低上限不会断开已有连接。禁用或移除限制后，新连接不再跟踪。重新启用时，之前已跟踪且仍存活的连接继续占用名额。首次启用前或停用期间建立的连接不会补计，因此单个 IP 的实际存活连接数可能暂时超过配置值。
+- 每个监听器最多跟踪 65,536 个不同的活跃来源 IP，包含正在准入的连接。限制生效且表满时，拒绝新来源，已有来源仍按各自上限判断。某个来源最后一条受跟踪的连接关闭后，立即释放该来源的表项。建议同时设置总量上限。
 
 注意：
 
-- 上限统计的是所有客户端的总数，不是按客户端限制。单个来源就可能占满上限并拒绝其他所有客户端。目前还没有按客户端的并发限制；按来源的速率预算请使用 `ConnectionRateLimit`。
 - 把 `ConnectionLimit` 放在 `plugins` 的**第一位**，超限连接就不会再执行后面更昂贵的条目（例如依赖 Redis 的 `ConnectionRateLimit`）。如果放在 `ConnectionRateLimit` 之后，超限客户端的重连会先消耗速率令牌（包括按来源 IP 的预算），并等待 Redis 往返后才被拒绝；挂在 Gateway 上时，这个等待发生在 listener 的串行 accept 循环中，会推迟后续连接。在前面条目中等待的连接已经被计数。
 - 上限统计的是下游 socket。一个 HTTP/2 连接可以承载多个 stream 和上游连接；基于内存的保护是另一项能力。
 - 指向已达上限 listener 的 L4 负载均衡或 kubelet TCP 探活会失败。Admin、探活和 metrics 端口不计入。
 - 回收 UDP 会话时，网关会唤醒该会话的上游接收任务。最后一个持有该会话的任务释放引用后，名额即可重新使用。
 - UDP 来源地址可以被伪造：每个伪造来源的一个数据报就会创建一个 session，并占用名额直到 session 超时（60 秒）。因此挂在 UDPRoute 上的 `ConnectionLimit` 能被少量伪造数据报占满，导致新的合法客户端被拒绝。它限制资源占用，不能防御伪造源洪泛。
 - `pluginPolicy` 照常生效：`Block` `stream/ConnectionLimit` 会让该挂载 fail-closed，`Bypass` 会去掉上限。
-- 拒绝计入 `edgion_downstream_connections_rejected_total{reason="listener"|"route"}`（UDP 按每个被拒绝的新 session 准入尝试计数，也就是每个数据报）；TCP/UDP access log 中显示通用的 `stream plugin policy denied`。
+- Gateway 监听器因总连接数或单个来源 IP 的连接数超限而拒绝连接时，`edgion_downstream_connections_rejected_total{reason="listener"}` 递增。拒绝发生在协议处理之前，不会产生访问日志。
+- TCPRoute 或 UDPRoute 因总量超限而拒绝连接或新会话时，`edgion_downstream_connections_rejected_total{reason="route"}` 递增。开启 TCP/UDP 访问日志后，日志会记录 `stream plugin policy denied`。UDP 按每个尝试创建新会话但被拒绝的数据报计数。
 
 如需跨所有 listener 的进程级上限，请在 gateway 配置中设置 [`server.max_downstream_connections`](../../ops-guide/configuration/gateway-config.md)。
 

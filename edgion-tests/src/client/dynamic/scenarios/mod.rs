@@ -29,6 +29,7 @@ pub mod edgion_tls_last_known_good;
 pub mod encrypted_active_health_checks;
 pub mod form_json_transform;
 pub mod gateway_class_params_flap;
+pub mod gateway_connection_limit_reload;
 pub mod gateway_dynamic;
 pub mod grpc_route_delegation_dynamic;
 pub mod header_cert_headers;

@@ -199,7 +199,7 @@ fn tls_to_tcp_builder_does_not_advertise_http_alpn() {
     let filter =
         edgion_gateway::plugins::stream::StreamPluginConnectionFilter::new(listener_key.clone(), address.port());
     assert!(
-        runtime.block_on(filter.accept(Some(&address), 1)),
+        runtime.block_on(filter.accept(Some(&address), 1)).is_some(),
         "canonical publication must admit the owned listener"
     );
     assert!(

@@ -2,6 +2,14 @@ use super::*;
 use crate::plugins::stream::plugin_generation::{StreamPluginGeneration, StreamStages};
 use edgion_resources::resources::plugin_policy::PluginPolicyConfig;
 
+fn listener(port: u16) -> StreamPluginConnectionFilter {
+    StreamPluginConnectionFilter::new(ListenerKey::new(([127, 0, 0, 1], port).into(), "TCP"), port)
+}
+
+async fn accept_connection_view(view: ConnectionView, addr: Option<&SocketAddr>, port: u16, ordinal: u64) -> bool {
+    listener(port).accept_view(view, addr, ordinal).await.is_some()
+}
+
 #[test]
 fn peer_ip_canonicalization_preserves_native_addresses_and_folds_mapped_ipv4() {
     let ipv4: SocketAddr = "192.0.2.1:443".parse().unwrap();
@@ -293,4 +301,234 @@ async fn listener_ordinal_reaches_connection_limit() {
             "ordinal {ordinal}"
         );
     }
+}
+
+fn source_view(entries: serde_json::Value, policy: PluginPolicyConfig) -> ConnectionView {
+    let source = Arc::new(
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "source-limit", "namespace": "default"},
+            "spec": {"plugins": entries}
+        }))
+        .unwrap(),
+    );
+    ConnectionView::Ready(StreamPluginGeneration::new(source).compile(
+        &policy.compile().unwrap(),
+        StreamStages {
+            connection: true,
+            tls_route: false,
+        },
+    ))
+}
+
+fn limit_view(max: u64) -> ConnectionView {
+    source_view(
+        serde_json::json!([{"type":"ConnectionLimit","config":{"perSourceIp":{"maxConnections":max}}}]),
+        Default::default(),
+    )
+}
+
+#[tokio::test]
+async fn source_slots_survive_reload_without_pinning_the_plugin_generation() {
+    let filter = listener(18101);
+    let a = "192.0.2.1:1".parse().unwrap();
+    let mapped = "[::ffff:192.0.2.1]:2".parse().unwrap();
+    let b = "192.0.2.2:1".parse().unwrap();
+    let untracked = filter.accept_view(ConnectionView::Empty, Some(&a), 1).await.unwrap();
+    assert!(filter.sources.get().is_none());
+    let initial = limit_view(2);
+    let ConnectionView::Ready(resource) = &initial else {
+        panic!("missing policy")
+    };
+    let weak = Arc::downgrade(resource);
+    let first = filter.accept_view(initial.clone(), Some(&a), 2).await.unwrap();
+    let second = filter.accept_view(initial, Some(&mapped), 3).await.unwrap();
+    assert!(weak.upgrade().is_none());
+    assert!(filter.accept_view(limit_view(2), Some(&a), 4).await.is_none());
+    let other = filter.accept_view(limit_view(2), Some(&b), 4).await.unwrap();
+    let independent = listener(18102).accept_view(limit_view(1), Some(&a), 1).await.unwrap();
+    drop(first);
+    let reused = filter.accept_view(limit_view(2), Some(&a), 4).await.unwrap();
+    assert!(filter.accept_view(limit_view(1), Some(&a), 5).await.is_none());
+    let disabled = filter.accept_view(ConnectionView::Empty, Some(&a), 5).await.unwrap();
+    assert!(filter.accept_view(limit_view(2), Some(&a), 6).await.is_none());
+    let raised = filter.accept_view(limit_view(3), Some(&a), 6).await.unwrap();
+    drop((second, reused, raised));
+    let restored = filter.accept_view(limit_view(1), Some(&a), 4).await.unwrap();
+    drop((restored, untracked, disabled, other, independent));
+}
+
+#[tokio::test]
+async fn one_source_slot_per_chain_and_no_slot_on_later_denial_or_cancellation() {
+    use crate::observe::metrics::global_metrics;
+    use crate::runtime::server::downstream_connections::{admit_downstream_connection, ConnectionCounter};
+    use futures::FutureExt;
+
+    let filter = listener(18103);
+    let peer = "192.0.2.3:1".parse().unwrap();
+    let view = source_view(
+        serde_json::json!([
+            {"type":"ConnectionLimit","config":{"perSourceIp":{"maxConnections":1}}},
+            {"type":"ConnectionLimit","config":{"maxConnections":1,"perSourceIp":{"maxConnections":1}}}
+        ]),
+        Default::default(),
+    );
+    assert!(filter.accept_view(view.clone(), None, 1).await.is_none());
+    assert!(filter.accept_view(view.clone(), Some(&peer), 2).await.is_none());
+    let global = Arc::new(ConnectionCounter::unlimited());
+    let local = Arc::new(ConnectionCounter::unlimited());
+    let pending = admit_downstream_connection(global_metrics(), false, &global, &local, |ordinal| {
+        let admitted = filter.accept_view(view.clone(), Some(&peer), ordinal);
+        async move {
+            let admission = admitted.await.unwrap();
+            std::future::pending::<()>().await;
+            Some(admission)
+        }
+    });
+    let mut pending = Box::pin(pending);
+    assert!(pending.as_mut().now_or_never().is_none());
+    assert!(filter.accept_view(limit_view(1), Some(&peer), 2).await.is_none());
+    assert_eq!((global.active(), local.active()), (1, 1));
+    drop(pending);
+    assert_eq!((global.active(), local.active()), (0, 0));
+    let permit = admit_downstream_connection(global_metrics(), false, &global, &local, |ordinal| {
+        filter.accept_view(view.clone(), Some(&peer), ordinal)
+    })
+    .await
+    .unwrap();
+    let permit = pingora_core::listeners::ConnectionPermit::new(permit);
+    assert!(filter.accept_view(limit_view(1), Some(&peer), 2).await.is_none());
+    drop(permit);
+    assert!(filter.accept_view(view, Some(&peer), 1).await.is_some());
+    assert_eq!((global.active(), local.active()), (0, 0));
+}
+
+#[tokio::test]
+async fn source_tracking_follows_executable_policy_and_rejects_route_before_consumption() {
+    use edgion_resources::resources::plugin_policy::{PluginPolicyEntryConfig, PolicyActionKind};
+    let filter = listener(18104);
+    let peer = "192.0.2.4:1".parse().unwrap();
+    let entries = serde_json::json!([{"type":"ConnectionLimit","config":{"perSourceIp":{"maxConnections":1}}}]);
+    for (action, accepted) in [(PolicyActionKind::Bypass, true), (PolicyActionKind::Block, false)] {
+        let mut policy = PluginPolicyConfig::default();
+        policy.deny.push(PluginPolicyEntryConfig {
+            name: "stream/ConnectionLimit".into(),
+            action: Some(action),
+            block_status: None,
+        });
+        assert_eq!(
+            filter
+                .accept_view(source_view(entries.clone(), policy), Some(&peer), 1)
+                .await
+                .is_some(),
+            accepted
+        );
+    }
+    let mut disabled = entries.clone();
+    disabled[0]["enable"] = false.into();
+    assert!(filter
+        .accept_view(source_view(disabled, Default::default()), Some(&peer), 1)
+        .await
+        .is_some());
+    assert!(filter.accept_view(limit_view(0), Some(&peer), 1).await.is_none());
+    assert!(filter.sources.get().is_none());
+
+    let view = source_view(
+        serde_json::json!([
+            {"type":"ConnectionRateLimit","config":{"perListener":{"rate":1,"interval":"1h"}}},
+            entries[0].clone()
+        ]),
+        Default::default(),
+    );
+    let ConnectionView::Ready(resource) = &view else {
+        panic!("missing policy")
+    };
+    // Both TCPRoute and UDPRoute use this layer. RemoteIp exists on TCP only.
+    for remote in [None, Some(peer.ip())] {
+        let mut route = StreamContext::new(peer.ip(), 18104, StreamLayer::Tcp, 1);
+        route.remote_ip = remote;
+        assert!(matches!(
+            resource.stream_plugin_runtime.run(&route).await,
+            StreamPluginResult::Deny(_)
+        ));
+    }
+    assert!(filter.accept_view(view, Some(&peer), 1).await.is_some());
+}
+
+#[test]
+fn concurrent_admissions_cannot_exceed_either_limit() {
+    use crate::observe::metrics::global_metrics;
+    use crate::runtime::server::downstream_connections::{admit_downstream_connection, ConnectionCounter};
+    let view = source_view(
+        serde_json::json!([{
+            "type":"ConnectionLimit","config":{"maxConnections":5,"perSourceIp":{"maxConnections":2}}
+        }]),
+        Default::default(),
+    );
+    let filter = listener(18105);
+    let global = Arc::new(ConnectionCounter::unlimited());
+    let local = Arc::new(ConnectionCounter::unlimited());
+    // Start with one retained slot. With two independent ordinals, racing
+    // attempts can transiently count each other and leave capacity unused.
+    let first = SocketAddr::from(([192, 0, 2, 0], 1000));
+    let existing = futures::executor::block_on(admit_downstream_connection(
+        global_metrics(),
+        false,
+        &global,
+        &local,
+        |ordinal| filter.accept_view(view.clone(), Some(&first), ordinal),
+    ))
+    .unwrap();
+    let start = std::sync::Barrier::new(24);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..24)
+            .map(|i| {
+                let peer = SocketAddr::from(([192, 0, 2, i % 4], 1000));
+                let (start, global, local, filter, view) = (&start, &global, &local, &filter, view.clone());
+                scope.spawn(move || {
+                    start.wait();
+                    let permit = futures::executor::block_on(admit_downstream_connection(
+                        global_metrics(),
+                        false,
+                        global,
+                        local,
+                        |ordinal| filter.accept_view(view, Some(&peer), ordinal),
+                    ));
+                    (i % 4, permit)
+                })
+            })
+            .collect();
+        let held: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let mut counts = [1, 0, 0, 0];
+        for (index, permit) in &held {
+            counts[*index as usize] += usize::from(permit.is_some());
+        }
+        assert!(counts.iter().all(|n| *n <= 2));
+        assert!((1..=5).contains(&counts.iter().sum::<usize>()));
+        assert_eq!(local.active(), counts.iter().sum::<usize>() as u64);
+    });
+    drop(existing);
+    assert_eq!((local.active(), global.active()), (0, 0));
+}
+
+#[test]
+fn concurrent_single_source_admits_exactly_two_until_their_permits_drop() {
+    let view = limit_view(2);
+    let filter = listener(18106);
+    let start = std::sync::Barrier::new(16);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (1..=16)
+            .map(|port| {
+                let peer = SocketAddr::from(([192, 0, 2, 1], port));
+                let (start, filter, view) = (&start, &filter, view.clone());
+                scope.spawn(move || {
+                    start.wait();
+                    futures::executor::block_on(filter.accept_view(view, Some(&peer), 1))
+                })
+            })
+            .collect();
+        let held: Vec<_> = handles.into_iter().filter_map(|h| h.join().unwrap()).collect();
+        assert_eq!(held.len(), 2);
+    });
+    let peer = "192.0.2.1:17".parse().unwrap();
+    assert!(futures::executor::block_on(filter.accept_view(limit_view(1), Some(&peer), 1)).is_some());
 }

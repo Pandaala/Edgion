@@ -115,7 +115,7 @@ async fn fatal_policy_counts_nothing_and_never_runs_the_chain() {
             0,
             "nothing may be counted while fatal"
         );
-        async { true }
+        async { Some(Default::default()) }
     })
     .await;
     assert!(permit.is_none());
@@ -134,7 +134,7 @@ async fn global_rejection_takes_no_listener_slot_and_skips_the_chain() {
     let ran = AtomicBool::new(false);
     let permit = admit_downstream_connection(global_metrics(), false, &global, &listener, |_| {
         ran.store(true, Ordering::Relaxed);
-        async { true }
+        async { Some(Default::default()) }
     })
     .await;
     assert!(permit.is_none());
@@ -153,7 +153,7 @@ async fn chain_receives_the_listener_ordinal_and_denial_releases_both_slots() {
         assert_eq!(ordinal, 2);
         assert_eq!(global.active(), 1, "global slot is held while the chain runs");
         ran.store(true, Ordering::Relaxed);
-        async { false }
+        async { None }
     })
     .await;
     assert!(ran.load(Ordering::Relaxed));
@@ -166,9 +166,11 @@ async fn chain_receives_the_listener_ordinal_and_denial_releases_both_slots() {
 async fn admitted_permit_holds_both_slots_until_dropped() {
     let global = limited(10);
     let listener = Arc::new(ConnectionCounter::unlimited());
-    let permit = admit_downstream_connection(global_metrics(), false, &global, &listener, |_| async { true })
-        .await
-        .expect("admitted");
+    let permit = admit_downstream_connection(global_metrics(), false, &global, &listener, |_| async {
+        Some(Default::default())
+    })
+    .await
+    .expect("admitted");
     assert_eq!((global.active(), listener.active()), (1, 1));
     // Pingora owns the permit through the accepted stream; dropping the
     // stream drops it.
@@ -184,7 +186,7 @@ fn cancelling_admission_mid_chain_releases_both_slots() {
     let held_while_pending = AtomicU64::new(0);
     let admission = admit_downstream_connection(global_metrics(), false, &global, &listener, |_| {
         held_while_pending.store(global.active() + listener.active(), Ordering::Relaxed);
-        std::future::pending::<bool>()
+        std::future::pending::<Option<StreamAdmission>>()
     });
     // Polling once reaches the pending chain with both slots taken; dropping the
     // future (as a shutdown `select!` does) must release them.
@@ -213,7 +215,7 @@ async fn listener_filter_admits_with_the_listener_ordinal_and_holds_both_slots()
     let admission = filter
         .admit_with(|ordinal| {
             seen.store(ordinal, Ordering::Relaxed);
-            async { true }
+            async { Some(Default::default()) }
         })
         .await;
     // The chain sees the listener's ordinal (an earlier listener socket is
@@ -237,7 +239,7 @@ async fn listener_filter_enforces_the_process_cap_before_the_chain() {
     let admission = filter
         .admit_with(|_| {
             ran.store(true, Ordering::Relaxed);
-            async { true }
+            async { Some(Default::default()) }
         })
         .await;
     assert!(matches!(admission, ConnectionAdmission::Reject));
@@ -282,18 +284,22 @@ fn gauge_counts_admitted_permits_and_rejections_record_global_reason() {
         let global = limited(1);
         let listener = Arc::new(ConnectionCounter::unlimited());
 
-        let permit = admit_downstream_connection(metrics, false, &global, &listener, |_| async { true })
-            .now_or_never()
-            .flatten()
-            .expect("admitted");
+        let permit = admit_downstream_connection(metrics, false, &global, &listener, |_| async {
+            Some(Default::default())
+        })
+        .now_or_never()
+        .flatten()
+        .expect("admitted");
         assert!(handle.render().lines().any(|line| line == gauge(1)));
 
         // Over the cap: counted as a global rejection, gauge unchanged.
         assert!(
-            admit_downstream_connection(metrics, false, &global, &listener, |_| async { true })
-                .now_or_never()
-                .flatten()
-                .is_none()
+            admit_downstream_connection(metrics, false, &global, &listener, |_| async {
+                Some(Default::default())
+            })
+            .now_or_never()
+            .flatten()
+            .is_none()
         );
         let rendered = handle.render();
         assert!(rendered.lines().any(|line| line == gauge(1)));
@@ -304,7 +310,7 @@ fn gauge_counts_admitted_permits_and_rejections_record_global_reason() {
         // A chain denial is not admitted and never touches the gauge.
         drop(permit);
         assert!(
-            admit_downstream_connection(metrics, false, &global, &listener, |_| async { false })
+            admit_downstream_connection(metrics, false, &global, &listener, |_| async { None })
                 .now_or_never()
                 .flatten()
                 .is_none()
@@ -334,7 +340,7 @@ async fn each_listener_filter_owns_its_counter_and_shares_the_process_counter() 
         let admission = filter
             .admit_with(|ordinal| {
                 seen.store(ordinal, Ordering::Relaxed);
-                async { true }
+                async { Some(Default::default()) }
             })
             .await;
         ordinals.push(seen.load(Ordering::Relaxed));

@@ -18,6 +18,12 @@ Read this page first to get the main workflow; for specific mappings read these 
 
 `run_integration.sh` performs a preflight check at startup. If the alias is missing it exits and prints the `sudo ifconfig lo0 alias …` command — run it manually once as instructed. The alias is lost after a reboot and must be re-added; for permanent effect use a launchd plist (instructions in the prompt).
 
+For a targeted `Gateway/StreamPlugins` run, the source concurrency scenario
+uses `127.0.0.2` for a second local peer. On macOS without that alias, set
+`EDGION_TEST_SECOND_SOURCE_IPV4` to another IPv4 address assigned to the host
+to exercise this probe. The destination stays on loopback. Without either
+address the scenario reports the omitted probe and still tests reloads.
+
 ## Bash portability: never `((x++))` under `set -e`
 
 In any script with `set -e`, never use bare `((x++))` to bump a counter — use `x=$((x + 1))`. `((expr))` returns exit status **1** when `expr` evaluates to **0**, and `x++` is a *post*-increment that evaluates to the OLD value, so the first increment of a counter initialised to 0 returns 1 and `set -e` silently kills the script — with no error output and a healthy-looking stack. This is bash-version-dependent: bash 3.2 (shipped by macOS) does not enforce `-e` for arithmetic commands, so the bug is invisible on dev Macs and fires immediately on bash 5 (Debian bookworm / GitHub `ubuntu-latest`). Pre-increment `((++x))` happens to work but relies on the same subtlety — prefer the assignment, which has no failure mode. The integration preflight runs `cicd/checks/check_bash_set_e_increment.sh` to enforce this rule; its focused regression test is `cicd/checks/tests/check_bash_set_e_increment_test.sh`.
@@ -439,6 +445,7 @@ The final step of the full `run_integration.sh` flow enumerates the output of `-
 | `RouteDelegationDynamic` | `HTTPRoute/Delegation/DynamicTest` | Child-only update moves /pay → /pay2 and the Gateway rebuilds only the child subtree; parent-only narrowing changes the intersected scope (including a regex child rule) |
 | `GrpcRouteDelegationDynamic` | `GRPCRoute/Delegation/DynamicTest` | Child-only update moves the narrowed method SayHello → StreamNumbers; only the child is republished and its subtree hot-swapped |
 | `SpBackendChange` | `HTTPRoute/Backend/SessionPersistenceBackendChange/DynamicTest` | SessionPersistence cookie re-routes to a healthy backend after backend-a is drained |
+| `GatewayConnectionLimitReload` | `Gateway/StreamPlugins/DynamicTest` | Hold sockets through source cap enable, raise, lower, disable, re-enable and aggregate restoration |
 | `TcpEspReload` | `TCPRoute/StreamPlugins/DynamicTest` | TCPRoute ACL allow → deny, local source-IP exhaustion, one extra token on rate increase, then ACL restoration |
 
 ### Where the framework lives

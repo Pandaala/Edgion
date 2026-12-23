@@ -345,6 +345,102 @@ spec:
 }
 
 #[test]
+fn unknown_source_limit_field_warns_and_invalidates_the_policy() {
+    use crate::conf_mgr::conf_center::common::parse_resource_content;
+    use std::io::Seek;
+
+    let mut esp: EdgionStreamPlugins = parse_resource_content(
+        r#"
+apiVersion: edgion.io/v1
+kind: EdgionStreamPlugins
+metadata: {name: limits, namespace: default}
+spec:
+  plugins:
+    - type: ConnectionLimit
+      config: {maxConnections: 100, perSourceIp: {maxConnections: 2, ipSource: RemoteIp}}
+"#,
+    )
+    .unwrap();
+    let path = "plugins[0].config.perSourceIp.ipSource";
+    assert_eq!(esp.spec.unknown_fields, [path]);
+    let handler = EdgionStreamPluginsHandler::new();
+    let ctx = make_ctx();
+    let mut log = tempfile::tempfile().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.try_clone().unwrap())
+        .with_ansi(false)
+        .without_time()
+        .finish();
+    let errors = tracing::subscriber::with_default(subscriber, || handler.preparse(&mut esp, &ctx));
+    log.rewind().unwrap();
+    let warning = std::io::read_to_string(log).unwrap();
+    assert!(warning.contains("unknown_config_fields_detected") && warning.contains(path));
+    assert!(warning.contains("Accepted") && !warning.contains("ignored"));
+
+    handler.update_status(&mut esp, &ctx, &errors);
+    let conditions = &esp.status.as_ref().unwrap().as_local().unwrap().conditions;
+    assert!(conditions.iter().any(|c| c.type_ == "Accepted" && c.status == "False"));
+    assert!(conditions
+        .iter()
+        .any(|c| c.type_ == "UnknownConfigFields" && c.message == path));
+}
+
+#[test]
+fn connection_limit_requires_a_valid_enabled_dimension_and_recovers() {
+    let mut esp: EdgionStreamPlugins = yaml_serde::from_str(
+        r#"
+apiVersion: edgion.io/v1
+kind: EdgionStreamPlugins
+metadata: {name: limits, namespace: default}
+spec:
+  plugins:
+    - type: ConnectionLimit
+      config: {}
+    - type: ConnectionLimit
+      config: {maxConnections: 100, perSourceIp: {maxConnections: 0}}
+    - type: ConnectionLimit
+      config: {maxConnections: 100, perSourceIp: {maxConnections: 2, ipSource: RemoteIp}}
+    - type: ConnectionLimit
+      config: {perSourceIp: {maxConnections: 2}}
+    - type: ConnectionLimit
+      config: {maxConnections: 100, perSourceIp: {maxConnections: 2}}
+    - type: ConnectionLimit
+      enable: false
+      config: {perSourceIp: {maxConnections: 10000001}}
+"#,
+    )
+    .unwrap();
+    let handler = EdgionStreamPluginsHandler::new();
+    let ctx = make_ctx();
+    let errors = handler.preparse(&mut esp, &ctx);
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(errors[0].starts_with("plugins[0] (ConnectionLimit): At least one"));
+    assert!(errors[1].starts_with("plugins[1] (ConnectionLimit): 'perSourceIp.maxConnections'"));
+    assert!(errors[2].starts_with("plugins[2] (ConnectionLimit): 'perSourceIp.maxConnections'"));
+    handler.update_status(&mut esp, &ctx, &errors);
+    let accepted = |esp: &EdgionStreamPlugins| {
+        esp.status
+            .as_ref()
+            .unwrap()
+            .as_local()
+            .unwrap()
+            .conditions
+            .iter()
+            .find(|c| c.type_ == "Accepted")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(accepted(&esp).status, "False");
+    assert_eq!(accepted(&esp).reason, "Invalid");
+
+    esp.spec.plugins.as_mut().unwrap().drain(..3);
+    let errors = handler.preparse(&mut esp, &ctx);
+    assert!(errors.is_empty(), "{errors:?}");
+    handler.update_status(&mut esp, &ctx, &errors);
+    assert_eq!(accepted(&esp).status, "True");
+}
+
+#[test]
 fn preparse_is_quiet_on_clean_config() {
     let handler = EdgionStreamPluginsHandler::new();
     let mut esp = clean_esp();

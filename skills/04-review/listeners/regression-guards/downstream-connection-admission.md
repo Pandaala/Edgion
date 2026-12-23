@@ -10,7 +10,8 @@ knowledge_type: regression-guards
 
 The Gateway counts live downstream connections exactly and can cap them per
 process, per physical listener, per TCP route stage, and per UDP listener's
-sessions. Both caps are off by default.
+sessions. A Gateway listener can also cap the tracked subset per source IP.
+All caps are off by default.
 
 - **Process cap**: `server.max_downstream_connections` (gateway-local YAML / CLI,
   `NonZeroU64`, startup-only). One `ConnectionCounter` shared by every Pingora
@@ -19,7 +20,16 @@ sessions. Both caps are off by default.
 - **Listener cap**: a Gateway-attached `ConnectionLimit` stream plugin. Each
   physical listener owns an unlimited counter; the socket's `fetch_add` ordinal is
   passed to the Stage-1 chain in `StreamContext::active_connections`, and the
-  plugin denies `ordinal > maxConnections`.
+  plugin denies `ordinal > maxConnections` when the aggregate cap is present.
+- **Per-source cap (gw-plugrt-05)**: a Gateway attachment can specify
+  `perSourceIp.maxConnections` alone or with the aggregate limit. The shared
+  resource validator requires at least one dimension in 1..=10,000,000 and
+  checks each configured value. The Controller validates fields on enabled
+  entries. TCPRoute and UDPRoute have no listener source slot. The Gateway
+  rejects such a route chain before any plugin can spend quota. Route
+  annotation validation in the Controller does not evaluate the target policy.
+  Malformed source blocks decode to a zero source limit so a typed list can
+  still reach validation and conf_sync cannot silently drop the source cap.
 - **Route caps**: TCPRoute/UDPRoute-attached `ConnectionLimit`. `EdgionTcpProxy`
   owns a route-stage counter whose slot lives in `handle_connection` for the whole
   relay; `EdgionUdpProxy` owns a session counter whose slot lives in
@@ -27,8 +37,36 @@ sessions. Both caps are off by default.
 
 Admission order on a listener (`runtime/server/downstream_connections.rs`,
 `ListenerAdmissionFilter::admit`): process and listener PROXY-policy guards, process cap,
-listener slot, Stage-1 chain. All counters are owned by objects created once per
-listener at startup, so config reloads never reset or double-count them.
+listener slot, optional source slot, Stage-1 chain. Scope owners survive reloads.
+
+### Source identity and lifetime
+
+`StreamPluginRuntime::from_owner_cached` derives source demand only from
+executable entries after enable and policy resolution. A front rejection gate
+suppresses it. The listener's `StreamPluginConnectionFilter` pins one shared
+connection view, canonicalizes the pre-PROXY direct peer (folding mapped IPv4)
+and takes one slot for all source limits in that view. A missing peer denies
+when a source limit is active. Each plugin compares its own limits against the
+captured ordinals in chain order. Gateway ownership and plugin generation
+changes never replace the table on a retained physical listener.
+
+`source_connections.rs` keeps a lazy table private to the physical listener.
+The same shard lock covers increment, decrement and last-holder removal for
+one IP. Atomic capacity reservation limits the entire table to 65,536 live
+keys. At saturation reject unseen peers before running the chain. Never evict
+a live counter, use a rate bucket's refill deadline, or hold a lock across an
+await. A rejected or cancelled admission drops its slot. A successful one moves
+it into `DownstreamConnectionPermit` without pinning the compiled runtime.
+The table is private accounting inside the listener. Verify reclamation with
+the empty-table and concurrent drop tests directly. A clean `cache_residue`
+report for published stores does not establish that all sockets closed.
+
+Tracking starts only for admissions using a source-enabled snapshot. Existing
+tracked slots survive lower limits, removal, bypass and re-enablement. An
+untracked socket never acquires a retroactive slot. This avoids per-peer
+accounting on aggregate-only listeners but permits excess live sockets after
+activation. A pending admission uses its pinned thresholds. Revisit this
+boundary if retroactive accounting, route support or a new identity is needed.
 
 For gw-core3-01, an explicit invalid policy or shared-key conflict withdraws
 new connection admission before publishing Gateway stores. The handler releases
@@ -143,7 +181,8 @@ Review invariants and accepted limits:
 - The route-stage and UDP session counters belong to the proxy of one physical
   listener, not to a route, and are never shared between attachments of one
   `EdgionStreamPlugins` resource.
-- The bridge accepts a non-inet peer without running the chain; Edgion binds no
+- After the availability gate the bridge accepts a non-inet peer without
+  running the chain only when no source slot is required. Edgion binds no
   UDS data-plane listener.
 - Retirement wakes the UDP session's receiver. Its slot is released when the
   last `Arc<ClientSession>` drops.
@@ -162,6 +201,28 @@ and the
 [ConnectionLimit user guide](../../../../docs/en/user-guide/tcp-route/stream-plugins.md#connectionlimit-concurrent-connection-cap).
 
 ## Verification and re-evaluation
+
+Local verification for `gw-plugrt-05` on 2026-12-23:
+
+- Five resource and two Controller tests passed, including malformed input,
+  configuration round trips, invalid status and recovery. The CRD, condition
+  and Stream plugin type guards passed (33, 8 and 2 tests).
+- The Gateway Stream, downstream admission and PROXY policy filters passed
+  188 tests with one ignored contention measurement. Two targeted TCP/UDP
+  aggregate regressions passed. The real Pingora handshake/shutdown and
+  TLS-to-TCP ALPN targets passed. Ten repetitions of the five concurrency
+  and reclamation tests plus the handshake/shutdown test passed.
+- The first dynamic run lost held relays to the shared two-second idle
+  deadline. After adding periodic echoes and bounding rejection probes below
+  that deadline, two local Gateway/StreamPlugins runs passed all six static
+  cases and `GatewayConnectionLimitReload`. A second bound source reached
+  the backend while the first was capped. Held sockets verified activation,
+  lowering, removal, re-enablement and release. Kubernetes fixtures were
+  reviewed only. The optional Kubernetes suite parity check still reports
+  pre-existing unrelated inventory differences.
+- Independent reviews, formatting, workspace all-target check and Clippy,
+  repository guards and the Gateway tracing check passed. The full workspace
+  test suite was outside this verification.
 
 Unit tests: `edgion-gateway/tests/unit/runtime/server/downstream_connections_test.rs`
 (CAS cap under threads, ordinals, fatal-first ordering, release on deny and
@@ -191,9 +252,11 @@ Re-evaluate when Pingora changes accept ownership, stream wrapping, or the
 
 ## Resolution references
 
-- arch-02: the locked Pingora fork at `f516659` attaches the connection permit
+- arch-02: the Pingora fork (historically `f516659`, now `9eb88ed1`) attaches the connection permit
   to the accepted stream. The project [declined a fixed HTTP request ceiling](../intentional-design/http-request-concurrency.md).
   [Memory-pressure shedding](../../../../tasks/todo/gateway-overload-manager.md) remains open.
-- gw-plugrt-05: the listener cap counts all peers together.
-  Per-IP concurrency remains open. The [local per-IP rate limit](../../rate-limit/regression-guards/local-connection-admission-transitions.md)
+- gw-plugrt-05 / `per-source-ip-concurrent-connection-limit`: the original
+  missing-close-callback premise overlooked the fork's permit. Aggregate caps
+  still allowed one slow source to occupy all slots. The optional listener
+  source cap addresses that gap. The [local per-IP rate limit](../../rate-limit/regression-guards/local-connection-admission-transitions.md)
   controls new admissions separately from concurrent connections.

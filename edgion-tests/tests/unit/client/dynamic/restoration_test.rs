@@ -156,6 +156,23 @@ async fn execute(scenario: &'static Scenario, root: &Path, failures: &[usize]) -
     let result = (scenario.run)(context(root, scenario, recorder.clone())).await;
     (result, recorder.calls())
 }
+
+#[tokio::test]
+async fn connection_limit_attempts_initial_reset_even_if_the_recovery_barrier_fails() {
+    let scenario = crate::dynamic::scenarios::gateway_connection_limit_reload::SCENARIO;
+    // Fail each apply before it opens sockets. Setup, recovery and reset
+    // must all run and retain their individual errors.
+    let (result, calls) = execute(scenario, &fixture_root(false), &[0, 1, 2]).await;
+    assert_eq!(
+        calls,
+        ["apply:updates/off.yaml", "apply:updates/off.yaml", "apply:initial"]
+    );
+    let error = format!("{:#}", result.unwrap_err());
+    for index in 0..3 {
+        assert!(error.contains(&format!("injected operation {index}")), "{error}");
+    }
+}
+
 fn reset_count(scenario: &Scenario) -> usize {
     match scenario.id {
         "BodyDynamic" | "CanaryHotSwap" => 2,

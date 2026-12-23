@@ -1,4 +1,4 @@
-# EdgionStreamPlugins: ConnectionLimit caps concurrent connections at 2.
+# Static baseline and dynamic reset. All clients share two connections.
 # Attached to a Gateway, it closes the third concurrent socket at accept (before
 # PROXY parsing / TLS) and admits again once a connection closes.
 apiVersion: edgion.io/v1

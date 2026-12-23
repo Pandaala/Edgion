@@ -92,6 +92,9 @@ pub struct StreamContext {
     /// Admission ordinal in the current attachment scope: live connections
     /// (UDP: sessions) counted by the scope owner, including this one.
     pub active_connections: u64,
+    /// Live tracked sockets for this physical listener and canonical direct
+    /// peer, including this admission. Only present with a held source slot.
+    pub source_active_connections: Option<u64>,
 }
 
 impl StreamContext {
@@ -103,6 +106,7 @@ impl StreamContext {
             listener_port,
             layer,
             active_connections,
+            source_active_connections: None,
         }
     }
 

@@ -2440,6 +2440,9 @@ run_all_tests() {
     # Gateway item only loads that item's fixtures and must remain isolated.
     if [ "$G_RESOURCE" = "Gateway" ] && [ -z "$G_ITEM" ]; then
         run_dynamic_scenarios || test_failed=true
+    elif [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "StreamPlugins" ]; then
+        run_test "Dyn_GatewayConnectionLimitReload" \
+            "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario GatewayConnectionLimitReload" || test_failed=true
     fi
 
     if $FULL_TEST && [ "$G_RESOURCE" = "EdgionPlugins" ] \
@@ -3029,8 +3032,9 @@ main() {
     fi
     report_test "Preflight_FileDescriptorLimit" "PASS" "0"
 
-    # These explicitly selected suites use only 127.0.0.1. Do not require the
+    # These explicitly selected suites require only 127.0.0.1. Do not require the
     # macOS-only aliases that belong to unrelated LB and GeoIP suites.
+    # Gateway/StreamPlugins also probes 127.0.0.2 when the alias is available.
     # The two exact DNS fixture sets additionally use ::1, never those aliases.
     if { [ "$G_RESOURCE" = "EdgionBackend" ] && { [ -z "$G_ITEM" ] || [ "$G_ITEM" = "SingleProvider" ] || [ "$G_ITEM" = "AnthropicProvider" ] || [ "$G_ITEM" = "Resilience" ] || [ "$G_ITEM" = "CredentialExhaustion" ] || { [ "$G_ITEM" = "Responses" ] || [ "$G_ITEM" = "Messages" ]; }; }; } \
         || { [ "$G_RESOURCE" = "GRPCRoute" ] && [ "$G_ITEM" = "TimeoutRewriteWire" ]; } \

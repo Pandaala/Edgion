@@ -375,7 +375,7 @@ async fn fatal_guard_runs_before_connection_accounting_and_stream_filter() {
     let admission = filter
         .admit_with(|_| {
             ran.store(true, std::sync::atomic::Ordering::Relaxed);
-            async { true }
+            async { Some(Default::default()) }
         })
         .await;
     assert!(matches!(admission, ConnectionAdmission::Reject));
@@ -485,7 +485,7 @@ async fn bound_listener_reopens_only_after_matching_repair_is_published() {
         ConnectionAdmission::Reject
     ));
     assert!(matches!(
-        healthy_filter.admit_with(|_| async { true }).await,
+        healthy_filter.admit_with(|_| async { Some(Default::default()) }).await,
         ConnectionAdmission::Accept(_)
     ));
     runtime.finish_publication();
@@ -497,7 +497,7 @@ async fn bound_listener_reopens_only_after_matching_repair_is_published() {
     ));
     runtime.finish_publication();
     assert!(matches!(
-        bad_filter.admit_with(|_| async { true }).await,
+        bad_filter.admit_with(|_| async { Some(Default::default()) }).await,
         ConnectionAdmission::Accept(_)
     ));
 }
@@ -1007,7 +1007,7 @@ async fn unpublished_repair_keeps_the_last_valid_parser_for_already_admitted_con
         Arc::new(ConnectionCounter::unlimited()),
         StreamPluginConnectionFilter::new(key, 18157),
     );
-    let admitted = filter.admit_with(|_| async { true }).await;
+    let admitted = filter.admit_with(|_| async { Some(Default::default()) }).await;
     assert!(matches!(admitted, ConnectionAdmission::Accept(Some(_))));
     runtime.observe_snapshot([&invalid]);
     runtime.finish_publication();

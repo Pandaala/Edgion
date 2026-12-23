@@ -20,7 +20,7 @@
 // - 31271: TCP (deny-all ConnectionFilter)
 // - 31272: TCP (qualified Gateway reference rejected, fail-close)
 // - 31269: TCP (bare-name allow-all ACL, then one local connection per IP per second)
-// - 31268: TCP (ConnectionLimit maxConnections: 2; 08_/09_/10_ conn_limit files)
+// - 31268: Gateway/StreamPlugins/Dynamic TCP (aggregate cap of 2 in DynamicTest/initial)
 
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use std::time::{Duration, Instant};
@@ -311,18 +311,11 @@ impl StreamPluginsTestSuite {
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
-                    let port = match crate::port_config::PortConfig::load() {
-                        Ok(cfg) => cfg
-                            .get_ports("Gateway/StreamPlugins")
-                            .ok()
-                            .and_then(|ports| ports.tcp_conn_limit),
+                    let port = match crate::port_config::PortConfig::load().and_then(|cfg| {
+                        cfg.require_port("Gateway/StreamPlugins/Dynamic", crate::port_config::PortKind::Tcp)
+                    }) {
+                        Ok(port) => port,
                         Err(e) => return TestResult::failed(start.elapsed(), format!("ports.json: {e}")),
-                    };
-                    let Some(port) = port else {
-                        return TestResult::failed(
-                            start.elapsed(),
-                            "ports.json Gateway/StreamPlugins.tcp_conn_limit is not set".to_string(),
-                        );
                     };
                     let addr = format!("{}:{}", ctx.target_host, port);
                     match crate::suites::tcp_route::verify_concurrent_connection_cap(&addr, 2).await {

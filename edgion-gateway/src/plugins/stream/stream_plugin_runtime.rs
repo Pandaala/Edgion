@@ -23,6 +23,7 @@ pub struct StreamPluginRuntime {
     /// Ordered list of plugins to execute
     plugins: Vec<Arc<dyn StreamPlugin>>,
     requires_remote_ip: bool,
+    pub(super) requires_source_slot: bool,
 }
 
 impl std::fmt::Debug for StreamPluginRuntime {
@@ -45,6 +46,7 @@ impl StreamPluginRuntime {
         Self {
             plugins: Vec::new(),
             requires_remote_ip: false,
+            requires_source_slot: false,
         }
     }
 
@@ -52,6 +54,7 @@ impl StreamPluginRuntime {
     pub(crate) fn unsupported_source() -> Self {
         Self {
             requires_remote_ip: false,
+            requires_source_slot: false,
             plugins: vec![Arc::new(FailClosedStreamPlugin {
                 reason: "unsupported stream plugin type".into(),
             })],
@@ -68,6 +71,7 @@ impl StreamPluginRuntime {
     ) -> Self {
         let entries = binding.owner().spec.plugins.as_deref().unwrap_or_default();
         let mut plugins: Vec<Arc<dyn StreamPlugin>> = Vec::new();
+        let mut requires_source_slot = false;
         // First policy Block reason encountered, if any. Inserted at the
         // front of `plugins` after the loop so it dominates the chain
         // regardless of the restricted entry's original position (mirrors the
@@ -191,7 +195,11 @@ impl StreamPluginRuntime {
                 }
             };
             match outcome {
-                Ok(plugin) => plugins.push(Arc::clone(plugin)),
+                Ok(plugin) => {
+                    requires_source_slot |= matches!(&entry.plugin,
+                        EdgionStreamPlugin::ConnectionLimit(config) if config.per_source_ip.is_some());
+                    plugins.push(Arc::clone(plugin));
+                }
                 Err(reason) => {
                     invalid_config_reason.get_or_insert_with(|| (*reason).into());
                 }
@@ -201,12 +209,14 @@ impl StreamPluginRuntime {
         let gate = policy_block_reason.or(invalid_config_reason);
         let requires_remote_ip = gate.is_none() && plugins.iter().any(|plugin| plugin.requires_remote_ip());
         if let Some(reason) = gate {
+            requires_source_slot = false;
             plugins.insert(0, Arc::new(FailClosedStreamPlugin { reason }));
         }
 
         Self {
             plugins,
             requires_remote_ip,
+            requires_source_slot,
         }
     }
 
@@ -260,6 +270,13 @@ impl StreamPluginRuntime {
     /// Execute all plugins in order
     /// Returns Deny on first plugin that denies, otherwise Allow
     pub async fn run(&self, ctx: &StreamContext) -> StreamPluginResult {
+        // Route sessions cannot supply a listener slot. Reject the entire
+        // attachment before an earlier rate limiter can consume quota.
+        if self.requires_source_slot
+            && (ctx.layer != super::StreamLayer::Stage1 || ctx.source_active_connections.is_none())
+        {
+            return StreamPluginResult::Deny("stream:listener_source_slot_unavailable".into());
+        }
         if self.requires_remote_ip && ctx.remote_ip.is_none() {
             return StreamPluginResult::Deny("stream:remote_ip_unavailable".into());
         }

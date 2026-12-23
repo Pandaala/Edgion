@@ -2,7 +2,11 @@ use super::*;
 use std::net::{IpAddr, Ipv4Addr};
 
 fn plugin(max_connections: u64) -> ConnectionLimitPlugin {
-    ConnectionLimitPlugin::new(&ConnectionLimitConfig { max_connections }).unwrap()
+    ConnectionLimitPlugin::new(&ConnectionLimitConfig {
+        max_connections: Some(max_connections),
+        per_source_ip: None,
+    })
+    .unwrap()
 }
 
 fn ctx(layer: StreamLayer, active_connections: u64) -> StreamContext {
@@ -45,7 +49,11 @@ fn constructor_rejects_invalid_config() {
         0,
         edgion_resources::resources::edgion_stream_plugins::MAX_CONNECTION_LIMIT + 1,
     ] {
-        assert!(ConnectionLimitPlugin::new(&ConnectionLimitConfig { max_connections }).is_err());
+        assert!(ConnectionLimitPlugin::new(&ConnectionLimitConfig {
+            max_connections: Some(max_connections),
+            per_source_ip: None
+        })
+        .is_err());
     }
     assert_eq!(plugin(5).name(), "ConnectionLimit");
 }

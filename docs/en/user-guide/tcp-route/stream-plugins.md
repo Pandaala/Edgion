@@ -618,11 +618,17 @@ spec:
   plugins:
     - type: ConnectionLimit
       config:
-        maxConnections: 10000   # 1..=10000000
+        maxConnections: 10000
+        perSourceIp:
+          maxConnections: 100
 ```
 
-The cap is off unless the plugin is attached. What it counts depends on where
-it is attached:
+Attach this example to a Gateway to allow up to 10,000 live sockets per
+physical listener and up to 100 tracked sockets from each direct peer IP.
+You can omit either limit. Set at least one, with each value between 1 and
+10,000,000 inclusive. Without an attachment neither limit applies.
+
+The top-level `maxConnections` counts all sources together.
 
 | Attachment | Counts | When an over-cap connection is closed |
 |---|---|---|
@@ -630,13 +636,13 @@ it is attached:
 | TCPRoute annotation | Connections in that TCP listener's route stage, held for the whole relay. | After route matching, before the backend is dialed. |
 | UDPRoute annotation | Sessions of that UDP listener, held until the session is retired. | When a new source address would create a session. |
 
-The same resource may be attached to a Gateway and to a TCPRoute: each layer
+An aggregate-only resource may be attached to a Gateway and to a TCPRoute. Each layer
 counts independently. Each count belongs to the listener, which is created once
 at startup, so a config change neither resets nor double-counts it, and lowering
 `maxConnections` never closes existing connections; it only rejects new ones
 until the count drops below the cap.
 
-Counts are not shared across attachments:
+The physical listener and admission stage determine the counting scope.
 
 - The route-stage count belongs to the **listener**, not to one route. It
   includes every connection in that listener's route stage, including relays
@@ -644,14 +650,33 @@ Counts are not shared across attachments:
   new route with a lower cap rejects new connections until those relays end.
 - A TCPRoute or UDPRoute attached to several listeners is capped separately on
   each listener.
-- One `EdgionStreamPlugins` resource referenced by several Gateways or routes
-  gives each attachment its own count; the resource holds no shared state.
+- Separate physical listeners count independently, even when they reference
+  the same policy. Gateways sharing a physical listener share its count.
+
+### Per-source concurrency on a Gateway
+
+`perSourceIp.maxConnections` applies locally to each TCP-based listener in
+each Gateway process. Use a separate aggregate-only policy for TCPRoute or
+UDPRoute. An active source cap on either route causes the Gateway to **deny
+all new connections or sessions** at that stage, even if the plugin resource
+itself passed field validation. Only `maxConnections` is supported inside
+`perSourceIp`. Do not set `ipSource` or `mode` here.
+
+- The key is `DirectPeerIp` before PROXY processing. IPv4 and its IPv4-mapped
+  IPv6 form share one limit. Clients behind one proxy or NAT can all appear as
+  a single peer. Size the limit for the combined traffic from that address.
+- Only sockets arriving while the cap is active are tracked. Lowering the cap
+  leaves live sockets open. Disabling or removing the cap allows new sockets
+  without tracking them. Re-enabling it counts previously tracked sockets that
+  remain open. Sockets opened before activation or during a gap stay untracked,
+  so the actual total for one peer can temporarily exceed the configured value.
+- Each listener tracks at most 65,536 distinct live peer IPs, including
+  admissions in progress. At capacity it rejects unseen IPs while the cap is
+  active. Existing peers still use their limits. Closing the last tracked
+  socket for a peer frees its entry. Keep an aggregate cap for total capacity.
 
 Notes:
 
-- The cap counts all clients together; it is not a per-client limit. One source
-  can fill it and deny everyone else. A per-client concurrency limit does not
-  exist yet; `ConnectionRateLimit` provides per-source rate budgets.
 - Put `ConnectionLimit` **first** in `plugins`, so an over-cap connection is
   rejected before costlier entries (for example a Redis-backed
   `ConnectionRateLimit`) run. Placed after `ConnectionRateLimit`, over-cap
@@ -672,10 +697,13 @@ Notes:
   spoofed-source floods.
 - `pluginPolicy` applies as usual: `Block` of `stream/ConnectionLimit` fails the
   attachment closed, `Bypass` removes the cap.
-- Rejections are counted in
-  `edgion_downstream_connections_rejected_total{reason="listener"|"route"}`
-  (for UDP, each denied new-session admission attempt, i.e. each datagram);
-  TCP/UDP access logs show the generic `stream plugin policy denied`.
+- Gateway listener rejections for either cap increment
+  `edgion_downstream_connections_rejected_total{reason="listener"}`.
+  They happen before protocol processing, so there is no access log entry.
+- TCPRoute and UDPRoute rejections for exceeding the aggregate cap increment
+  `edgion_downstream_connections_rejected_total{reason="route"}`.
+  When enabled, TCP/UDP access logs record `stream plugin policy denied`.
+  Each UDP datagram denied while attempting to create a session counts separately.
 
 For a process-wide cap across all listeners, set
 [`server.max_downstream_connections`](../../ops-guide/configuration/gateway-config.md)

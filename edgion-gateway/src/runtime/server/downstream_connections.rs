@@ -7,9 +7,8 @@
 //! on any exit path. TCPRoute connections and UDPRoute sessions hold their own
 //! route-stage slot.
 //!
-//! The decision is always taken from the value returned by one atomic
-//! read-modify-write, so a limit is never exceeded. This module is on the
-//! accept hot path: no tracing, no locks.
+//! Aggregate counters use atomic read-modify-write. Only an effective source
+//! cap takes a short shard lock in the stream bridge. No hot-path tracing.
 
 use std::fmt;
 use std::future::Future;
@@ -22,6 +21,7 @@ use async_trait::async_trait;
 use pingora_core::listeners::{ConnectionAdmission, ConnectionFilter, ConnectionPermit};
 
 use crate::observe::metrics::{global_metrics, DownstreamConnectionRejectReason, GatewayMetrics};
+use crate::plugins::stream::connection_filter_bridge::StreamAdmission;
 use crate::plugins::stream::StreamPluginConnectionFilter;
 use crate::runtime::server::proxy_protocol_policy::ProxyProtocolPolicyRuntime;
 
@@ -108,15 +108,22 @@ pub struct DownstreamConnectionPermit {
     metrics: &'static GatewayMetrics,
     _global: ConnectionSlot,
     _listener: ConnectionSlot,
+    _stream: StreamAdmission,
 }
 
 impl DownstreamConnectionPermit {
-    fn new(metrics: &'static GatewayMetrics, global: ConnectionSlot, listener: ConnectionSlot) -> Self {
+    fn new(
+        metrics: &'static GatewayMetrics,
+        global: ConnectionSlot,
+        listener: ConnectionSlot,
+        stream: StreamAdmission,
+    ) -> Self {
         metrics.downstream_connection_opened();
         Self {
             metrics,
             _global: global,
             _listener: listener,
+            _stream: stream,
         }
     }
 }
@@ -149,7 +156,7 @@ pub async fn admit_downstream_connection<F, Fut>(
 ) -> Option<DownstreamConnectionPermit>
 where
     F: FnOnce(u64) -> Fut,
-    Fut: Future<Output = bool>,
+    Fut: Future<Output = Option<StreamAdmission>>,
 {
     if policy_blocked {
         return None;
@@ -159,10 +166,13 @@ where
         return None;
     };
     let (listener_slot, ordinal) = listener.acquire();
-    if !run_chain(ordinal).await {
-        return None;
-    }
-    Some(DownstreamConnectionPermit::new(metrics, global_slot, listener_slot))
+    let stream = run_chain(ordinal).await?;
+    Some(DownstreamConnectionPermit::new(
+        metrics,
+        global_slot,
+        listener_slot,
+        stream,
+    ))
 }
 
 /// Always-installed Pingora listener filter; see [`admit_downstream_connection`].
@@ -235,7 +245,7 @@ impl ListenerAdmissionFilter {
     pub(crate) async fn admit_with<F, Fut>(&self, run_chain: F) -> ConnectionAdmission
     where
         F: FnOnce(u64) -> Fut,
-        Fut: Future<Output = bool>,
+        Fut: Future<Output = Option<StreamAdmission>>,
     {
         let admitted = admit_downstream_connection(
             global_metrics(),

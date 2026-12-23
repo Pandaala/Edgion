@@ -48,6 +48,7 @@ RouteDelegationDynamic	HTTPRoute/Delegation/DynamicTest	initial	httproutes.gatew
 SpBackendChange	HTTPRoute/Backend/SessionPersistenceBackendChange/DynamicTest	initial	httproutes.gateway.networking.k8s.io	httproute	edgion-default	sp-change-route
 SpWeighted	HTTPRoute/Backend/SessionPersistenceWeighted/DynamicTest	initial	httproutes.gateway.networking.k8s.io	httproute	edgion-default	spw-route
 TcpEspReload	TCPRoute/StreamPlugins/DynamicTest	initial	edgionstreamplugins.edgion.io	edgionstreamplugins	edgion-test	tcp-sp-reload-esp
+GatewayConnectionLimitReload	Gateway/StreamPlugins/DynamicTest	initial	edgionstreamplugins.edgion.io	edgionstreamplugins	edgion-test	conn-limit-two
 TlsLastKnownGood	EdgionTls/LastKnownGood	initial	edgiontls.edgion.io	edgiontls	edgion-test	lkg-tls
 AllowedSanRegexIgnoreCase	EdgionTls/mTLS	DynamicTest/initial	edgiontls.edgion.io	edgiontls	edgion-test	mtls-test-san
 WafDynamic	EdgionPlugins/Waf/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-default	waf-dynamic

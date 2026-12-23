@@ -457,7 +457,7 @@ mode table, and the PromQL alert example).
 
 ## ConnectionLimit (concurrent connection cap)
 
-`EdgionStreamPlugin::ConnectionLimit { maxConnections }` caps live connections in
+`EdgionStreamPlugin::ConnectionLimit` caps live connections in
 the attachment scope. The plugin is stateless: the scope owner counts the
 connection before the chain runs and passes its ordinal in
 `StreamContext::active_connections`; the plugin denies `ordinal > maxConnections`
@@ -471,6 +471,13 @@ listener at startup (so reloads never reset counts):
 - TCPRoute: `EdgionTcpProxy::route_connections`; the slot lives in
   `handle_connection` for the whole relay.
 - UDPRoute: `EdgionUdpProxy::route_sessions`; the slot lives in `ClientSession`.
+
+An effective Gateway `perSourceIp.maxConnections` also requires a source slot.
+The listener bridge acquires one per admission from the canonical direct peer
+and passes its ordinal in `StreamContext::source_active_connections`. The slot
+moves with `StreamAdmission` into the same Pingora permit. Never put live counts
+on a compiled plugin generation. Only tracked admissions count across reloads.
+An effective source limit rejects route-stage execution before any plugin runs.
 
 Any new `StreamContext::new` caller must pass the ordinal of a slot it holds for
 the connection's lifetime. Design and limits:

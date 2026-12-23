@@ -2,9 +2,9 @@
 //!
 //! Stateless: the attachment scope owner (listener filter, TCP proxy, or UDP
 //! proxy) counts the connection before the chain runs and passes its ordinal in
-//! [`StreamContext::active_connections`]. The plugin denies when the ordinal is
-//! above `maxConnections`, so the cap is never exceeded and a config reload
-//! cannot reset the count. NO tracing on this data path; a denial records the
+//! [`StreamContext::active_connections`]. A listener can also supply a single
+//! source ordinal shared by all entries in the chain. Each entry checks its
+//! own thresholds in order. NO tracing on this data path; a denial records the
 //! bounded rejection metric.
 
 use async_trait::async_trait;
@@ -17,7 +17,8 @@ use edgion_resources::resources::edgion_stream_plugins::ConnectionLimitConfig;
 const PLUGIN_NAME: &str = "ConnectionLimit";
 
 pub struct ConnectionLimitPlugin {
-    max_connections: u64,
+    max_connections: Option<u64>,
+    per_source_ip: Option<u64>,
 }
 
 impl ConnectionLimitPlugin {
@@ -29,6 +30,7 @@ impl ConnectionLimitPlugin {
         }
         Ok(Self {
             max_connections: config.max_connections,
+            per_source_ip: config.per_source_ip.as_ref().map(|limit| limit.max_connections),
         })
     }
 }
@@ -40,7 +42,11 @@ impl StreamPlugin for ConnectionLimitPlugin {
     }
 
     async fn on_connection(&self, ctx: &StreamContext) -> StreamPluginResult {
-        if ctx.active_connections <= self.max_connections {
+        let within_total = self.max_connections.is_none_or(|max| ctx.active_connections <= max);
+        let within_source = self.per_source_ip.is_none_or(|max| {
+            ctx.layer == StreamLayer::Stage1 && ctx.source_active_connections.is_some_and(|count| count <= max)
+        });
+        if within_total && within_source {
             return StreamPluginResult::Allow;
         }
         global_metrics().downstream_connection_rejected(reject_reason(ctx.layer));

@@ -78,6 +78,7 @@ fn scenarios_for_fixture(metrics_lifetime: bool) -> Vec<&'static Scenario> {
         crate::dynamic::scenarios::canary_hot_swap::SCENARIO,
         crate::dynamic::scenarios::dns_resolution_flap::SCENARIO,
         crate::dynamic::scenarios::tcp_esp_reload::SCENARIO,
+        crate::dynamic::scenarios::gateway_connection_limit_reload::SCENARIO,
         crate::dynamic::scenarios::tls_route_attachments::SCENARIO,
         crate::dynamic::scenarios::tls_route_plugins_reload::SCENARIO,
         crate::dynamic::scenarios::gateway_class_params_flap::SCENARIO,

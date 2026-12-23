@@ -79,8 +79,8 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
         // populated by the ingest hook, loader, or Admin API seam, so this
         // is a pure read — no re-walk here. Warn once on the apply path; the
         // status-side UnknownConfigFields condition is stamped in
-        // update_status. Advisory only:
-        // this never touches `Accepted` or blocks the resource from syncing.
+        // update_status. The diagnostic is advisory. Individual plugins can
+        // still reject unknown keys during validation (e.g. ConnectionLimit).
         if !esp.spec.unknown_fields.is_empty() {
             let paths = bounded_unknown_field_paths(&esp.spec.unknown_fields);
             tracing::warn!(
@@ -90,7 +90,7 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
                 namespace = %esp.metadata.namespace.as_deref().unwrap_or("default"),
                 name = %esp.metadata.name.as_deref().unwrap_or(""),
                 paths = ?paths,
-                "EdgionStreamPlugins document has keys the schema does not recognize; they are ignored, config still syncs unchanged"
+                "EdgionStreamPlugins contains unrecognized fields. Check the Accepted condition for validation results"
             );
         }
 

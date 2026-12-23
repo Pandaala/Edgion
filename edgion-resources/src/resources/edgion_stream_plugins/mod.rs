@@ -20,7 +20,7 @@ pub mod stream_plugins;
 pub mod tls_route_plugins;
 
 pub use connection_ip_restriction_rules::ConnectionIpRestrictionRules;
-pub use connection_limit_config::{ConnectionLimitConfig, MAX_CONNECTION_LIMIT};
+pub use connection_limit_config::{ConnectionLimitConfig, PerSourceIpConnectionLimit, MAX_CONNECTION_LIMIT};
 pub use connection_rate_limit_config::{
     ConnectionRateLimitConfig, PerListenerLimit, PerSourceIpLimit, PerSourceIpMode, MAX_REDIS_ACCEPT_TIMEOUT_MS,
 };

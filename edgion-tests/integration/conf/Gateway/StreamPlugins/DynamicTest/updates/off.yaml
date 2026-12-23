@@ -1,0 +1,10 @@
+apiVersion: edgion.io/v1
+kind: EdgionStreamPlugins
+metadata:
+  name: conn-limit-two
+  namespace: edgion-test
+spec:
+  plugins:
+    - type: ConnectionLimit
+      config:
+        maxConnections: 8
