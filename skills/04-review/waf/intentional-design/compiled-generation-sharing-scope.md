@@ -1,10 +1,12 @@
 ---
 name: compiled-generation-sharing-scope
-description: Review WAF compilation ownership when routes or plugin resources share configuration.
+description: Review Controller WAF trials on reconcile and Gateway generation sharing across routes.
 knowledge_type: intentional-design
 ---
 
 # WAF compilation follows the EdgionPlugins source
+
+## Gateway generation sharing
 
 Routes that need the same WAF configuration can reference a dedicated
 `EdgionPlugins` resource through rule-level `ExtensionRef`. In each Gateway
@@ -27,5 +29,37 @@ The [publication guard](../regression-guards/named-profile-selection-and-bundle-
 describes same-source reuse, invalid updates, and in-flight ownership.
 The closure relied on source inspection. Reconsider if deployments need many
 independently configured WAF resources and measurements show material retained
-memory, reload CPU, or sync traffic. Controller worker latency is tracked
-separately in [ctrl3-01](../../../../tasks/improve-issues/ctrl3-01-controller-waf-trial-compiles-block-edgionplugins-worker.md).
+memory, reload CPU, or sync traffic.
+
+## Controller compilation on reconcile
+
+For ctrl3-01, the maintainer accepted repeated strict compilation on the
+serial EdgionPlugins worker given the expected low frequency of configuration
+updates. A dependency can requeue an unchanged resource. For example,
+`notify_consumers` can requeue a current CredentialInjector consumer after
+an in-memory token publication. Keeping WAF on a dedicated resource isolates
+it from updates to separately configured credentials.
+
+In the [Controller handler](../../../../edgion-controller/src/conf_mgr/sync_runtime/resource_processor/handlers/edgion_plugins.rs),
+`parse` calls `resolve_waf_bundles` for each reconcile. For each profile with
+resolved required inputs, it tries the required set and, on success, each
+available optional addition in order. Across profiles the limit is 64 trials.
+After successful selection, `update_status` calls `WafConfig::validation_error`,
+which compiles the selected set again. The [shipped policy](../../../../config/waf/crs-4.25.1-supported-v1/generated/EdgionConfigData_crs-supported-policy.yaml)
+has two profiles with only required bundles, giving three compiler calls on
+a successful reconcile with both profiles valid.
+
+This keeps validation local to each snapshot and avoids maintaining a verdict
+cache across changes to bundle order and contents, rule selection, compiler
+budgets and body inspection mode. The numeric `controller_selection_summary`
+alone cannot certify success. Checking only the desired and default profiles
+would lose diagnostics for inactive profiles.
+
+Source inspection confirmed the call counts. No queue latency or CPU time
+was measured. Compilation occupies a Tokio thread and delays later items of
+the same kind. Revisit reuse of the successful trial for status or a bounded
+verdict cache if profiling attributes material CPU or queue delay to repeated
+trials, especially during credential rotation or shared policy updates.
+Preserve current reference authorization and independent Gateway validation.
+The [workqueue rules](../../../00-design-rules.md#h-controller-workqueue-discipline-controller-conf_sync-only)
+still apply. This decision covers only the bounded compilation work.

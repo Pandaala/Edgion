@@ -44,7 +44,7 @@ Check the current compiler, transaction, and detector code before applying a pas
 ## Intentional design
 
 - [Phrase matcher search scope](intentional-design/phrase-matcher-search-scope.md)
-- [WAF compilation follows the EdgionPlugins source](intentional-design/compiled-generation-sharing-scope.md)
+- [Controller compilation on reconcile and Gateway generation sharing](intentional-design/compiled-generation-sharing-scope.md)
 - [Rule-ID exclusions in route-specific WAF policies](intentional-design/rule-id-exclusion-scope.md)
 - [Per-unit scope of ordinary rule work budgets](intentional-design/ordinary-rule-work-budget-scope.md)
 - [Retain bounded geometric growth for JSON token scratch](intentional-design/json-token-geometric-growth.md)
