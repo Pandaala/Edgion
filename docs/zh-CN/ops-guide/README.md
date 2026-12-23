@@ -52,7 +52,7 @@
 
 ### 联邦
 
-- [联邦 RBAC](./federation-rbac.md)：授权 Center 对 Controller 进行操作——内置默认策略、示例与安全说明。同时涵盖 [CLI Token RBAC](./federation-rbac.md#cli-token-rbac)（用于 CI/自动化的静态 Bearer Token）。
+- [联邦 RBAC](./federation-rbac.md) 介绍 Center 推荐权限、安全注意事项及自动化任务的 [CLI Token RBAC](./federation-rbac.md#cli-token-rbac)。
 
 ### 运维工具
 

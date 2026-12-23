@@ -53,6 +53,37 @@ async fn status_of(router: Router, method: &str, uri: &str, bearer: Option<&str>
     router.oneshot(b.body(Body::empty()).unwrap()).await.unwrap().status()
 }
 
+#[tokio::test]
+async fn center_config_data_writes_require_explicit_grants() {
+    use axum::routing::{post, put};
+    let writes = FedRbacConfig {
+        allow: vec![FedAllowRule {
+            verbs: vec!["create".into(), "update".into(), "delete".into()],
+            kinds: vec!["EdgionConfigData".into()],
+        }],
+    };
+    for (rbac, expected) in [(None, StatusCode::FORBIDDEN), (Some(&writes), StatusCode::OK)] {
+        let az = Arc::new(Authorizer::new(CenterPolicy::for_center(rbac)));
+        let app = Router::new()
+            .route("/api/v1/namespaced/{kind}/{namespace}", post(|| async { "ok" }))
+            .route(
+                "/api/v1/namespaced/{kind}/{namespace}/{name}",
+                put(|| async { "ok" }).delete(|| async { "ok" }).get(|| async { "ok" }),
+            )
+            .route("/api/v1/access", get(|| async { "ok" }))
+            .route_layer(axum::middleware::from_fn_with_state(az.clone(), authz_layer))
+            .layer(axum::middleware::from_fn_with_state(az, inject_center_identity));
+        let collection = "/api/v1/namespaced/EdgionConfigData/ops";
+        let item = format!("{collection}/policy");
+        assert_eq!(status_of(app.clone(), "POST", collection, None).await, expected);
+        for method in ["PUT", "DELETE"] {
+            assert_eq!(status_of(app.clone(), method, &item, None).await, expected);
+        }
+        assert_eq!(status_of(app.clone(), "GET", &item, None).await, StatusCode::FORBIDDEN);
+        assert_eq!(status_of(app, "GET", "/api/v1/access", None).await, StatusCode::OK);
+    }
+}
+
 /// A Restricted role with an empty (deny-all) policy must get 403.
 #[tokio::test]
 async fn center_denied_without_grant() {

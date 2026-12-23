@@ -264,13 +264,12 @@ EdgionCenter's `tasks/pending/global-resource-management/` package, which was **
 rejected on 2026-07-26** in favour of
 `tasks/pending/center-controller-interaction-convergence/`. The current program authority,
 `EdgionCenter/docs/superpowers/specs/2026-07-26-center-controller-write-model-convergence-design.md`,
-declares no `managed-by` mechanism at all. Center's cross-cluster `GlobalResources` view is
-read-only; Center's two *dedicated* write paths — the pair sharing its convergence-outcome write
-core — are ClusterRegionSetting failover and row-level copy, while general EdgionConfigData
-create / update / delete stays available through the generic Controller Admin proxy, which is what
-the default federation policy grants. Write safety throughout is a CAS property — `If-Match` on
-`metadata.resourceVersion`, with explicit `converged` / `superseded` / `conflict` outcomes — not an
-ownership epoch.
+declares no `managed-by` mechanism. Center's dedicated failover endpoint requires
+an explicit `failover` grant on `RegionRoute` and a fresh source precondition.
+Generic EdgionConfigData create, update and delete operations require explicit
+grants on the whole kind. The Controller does not limit those grants to a
+`spec.data.type`. Version preconditions guard concurrent changes independently
+of authorization. See [federation policy](../01-controller/11-authentication-authorization.md#federation-center-policy).
 
 Full analysis and the decision to keep it that way:
 [`../../04-review/resources/intentional-design/edgion-config-data-managed-by-is-inert.md`](../../04-review/resources/intentional-design/edgion-config-data-managed-by-is-inert.md).

@@ -1,5 +1,16 @@
 use super::*;
 
+pub(super) fn watch_authorizer() -> Arc<Authorizer> {
+    use crate::config::{FedAllowRule, FedRbacConfig};
+    let policy = crate::authz::CenterPolicy::from_config(&FedRbacConfig {
+        allow: vec![FedAllowRule {
+            verbs: vec!["watch".into()],
+            kinds: vec!["RegionRoute".into()],
+        }],
+    });
+    Arc::new(Authorizer::new(policy))
+}
+
 #[test]
 fn test_backoff_caps_at_60s() {
     let mut backoff = ReconnectBackoff::new();
@@ -370,7 +381,7 @@ async fn successful_watch_metrics_use_one_canonical_kind() {
         },
         Arc::new(tx),
         fixture.manager.clone(),
-        Arc::new(Authorizer::new(crate::fed_sync::default_policy::default_center_policy())),
+        watch_authorizer(),
     );
     assert!(matches!(
         rx.recv().await.unwrap().payload,
@@ -493,7 +504,7 @@ impl TestSession {
                     tx,
                     axum::Router::new(),
                     manager,
-                    Arc::new(Authorizer::new(crate::fed_sync::default_policy::default_center_policy())),
+                    watch_authorizer(),
                     std::time::Instant::now(),
                 ),
             )

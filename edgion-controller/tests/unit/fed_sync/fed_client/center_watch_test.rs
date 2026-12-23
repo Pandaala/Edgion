@@ -1,4 +1,4 @@
-use super::super::tests::{publish_setting, SessionFixture};
+use super::super::tests::{publish_setting, watch_authorizer as authorizer, SessionFixture};
 use super::*;
 use crate::authz::CenterPolicy;
 
@@ -8,9 +8,6 @@ fn request(id: &str) -> FedWatchRequest {
         kind: VIEW.into(),
         from_version: 0,
     }
-}
-fn authorizer() -> Arc<Authorizer> {
-    Arc::new(Authorizer::new(crate::fed_sync::default_policy::default_center_policy()))
 }
 async fn receive(rx: &mut mpsc::Receiver<ControllerMessage>) -> CtrlPayload {
     tokio::time::timeout(Duration::from_secs(2), rx.recv())
@@ -27,6 +24,18 @@ fn error(payload: CtrlPayload) -> FedWatchEventResponse {
     assert!(!error.error.is_empty());
     assert!(error.data.is_empty());
     error
+}
+
+#[tokio::test]
+async fn omitted_center_rbac_denies_the_dedicated_watch() {
+    let fixture = SessionFixture::new().await;
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut session = WatchSession::default();
+    let auth = Arc::new(Authorizer::new(CenterPolicy::for_center(None)));
+    session.start(request("denied"), Arc::new(tx), fixture.manager.clone(), auth);
+    assert_eq!(error(receive(&mut rx).await).error, "Forbidden");
+    drop(session);
+    fixture.finish().await;
 }
 
 #[tokio::test]

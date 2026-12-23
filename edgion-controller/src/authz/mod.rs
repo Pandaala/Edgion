@@ -111,6 +111,11 @@ pub struct CenterPolicy {
 }
 
 impl CenterPolicy {
+    /// Federation grants come exclusively from the member's startup configuration.
+    pub(crate) fn for_center(rbac: Option<&FedRbacConfig>) -> Self {
+        rbac.map_or_else(Self::deny_all, Self::from_config)
+    }
+
     pub fn deny_all() -> Self {
         Self { rules: Vec::new() }
     }

@@ -302,22 +302,14 @@ grpc_security:
       ca: certs/grpc/primary/ca.crt
 ```
 
-**Controller federation client (`config/edgion-controller.yaml`):**
-```yaml
-center:
-  address: "https://center.example.com:12251"
-  security:
-    active: primary
-    certs:
-      - name: primary
-        cert: certs/grpc/primary/client.crt
-        key: certs/grpc/primary/client.key
-        ca: certs/grpc/primary/ca.crt
-```
+**Controller federation client** — Use the [member configuration example](../../../docs/en/ops-guide/federation-rbac.md#recommended-grants)
+for the matching cluster, name, SPIFFE client certificate and explicit
+`center.rbac.allow` rules. Omitted rules grant no regional Watch or API
+permissions. Federation requires mTLS and does not support `skip_tls`.
 
 ### Operating modes
 
-| Configuration state | Server (Controller / Center) | Client (Gateway / Controller) |
+| Configuration state | conf_sync server (Controller) | conf_sync client (Gateway) |
 |----------|------------------------------|-------------------------------|
 | `auto_ca: true` (K8s default) | mTLS; embedded CA self-provisions + rotates certs | mTLS after the provisioned files appear |
 | File-mode TLS config + valid certificates | mTLS gRPC | mTLS connection |

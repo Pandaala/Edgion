@@ -670,53 +670,20 @@ Connects this Controller to a Federation Center. Omit this section entirely if y
 | `env` | `Vec<String>` | `[]` | Environment tags reported to Center (e.g. `["production"]`). |
 | `tag` | `Vec<String>` | `[]` | Arbitrary extension tags reported to Center. |
 | `security` | `ConfSyncSecurityConfig` | — | mTLS certificates for the gRPC channel (same format as `conf_sync_security`). Required -- federation fails closed without it. |
-| `rbac` | `FedRbacConfig?` | `null` | Omission selects the built-in Center policy below. Explicit rules replace it in full. |
+| `rbac` | `FedRbacConfig?` | `null` | No permissions until explicitly granted. |
 
 ### `[center.rbac]` -- Federation RBAC
 
-**When `rbac` is absent** (but `[center]` is present), a built-in default policy applies:
+Only the configured `allow` rules grant access. Omitted, null or empty
+`center.rbac` denies all controlled operations, including reads, regional
+Watch, failover and server-info. Authenticated self-inspection remains
+available. See [Controller authorization](../../01-architecture/01-controller/11-authentication-authorization.md#federation-center-policy).
 
-| What | Allowed |
-|------|---------|
-| Read (`get`, `list`, `list-keys`) | All resource kinds **except** `Secret` |
-| Write (`create`, `update`, `delete`) | `EdgionConfigData` only (drives IP-restriction sync + region-route sync; grants write to ALL plugin metadata) |
-| `list`, `watch`, `failover` | `RegionRoute` (synthetic label) for effective reads, dedicated federation subscriptions and failover |
-| `server-info` | `NonResource` (synthetic label): read-only server identity/readiness checks |
-| Everything else (`diagnostics`, `wipe-all`, `debug`, etc.) | Denied |
-
-**When `rbac` is present**, the explicit rules fully override the built-in default. This is how operators grant more (e.g., Secret read) or less than the default.
-
-> **Security** — Enumerate concrete kinds for reads. Controller HTTP Secret views mask values but still expose metadata. Federation Watch accepts only `RegionRoute`. Explicit Secret write grants can affect every namespace within the Controller's writable scope. See [Controller Secret write delegation](../../04-review/admin-api/intentional-design/controller-secret-write-delegation.md).
-
-**Example: explicit minimal allowlist (automated operations only):**
-
-```yaml
-center:
-  address: "https://center.example.com:12251"
-  name: "ctrl-1"
-  cluster: "prod"
-  enabled: true
-  security:
-    active: primary
-    certs:
-      - name: primary
-        cert: certs/grpc/primary/client.crt
-        key: certs/grpc/primary/client.key
-        ca: certs/grpc/primary/ca.crt
-  rbac:
-    allow:
-      - verbs: [get, list, create, update, delete]
-        kinds: [EdgionConfigData]
-      - verbs: [failover]
-        kinds: [RegionRoute]
-```
-
-| Rule | Covers |
-|------|--------|
-| `get/list/create/update/delete` on `EdgionConfigData` | Read and manage plugin metadata for IP restrictions and regional routing |
-| `failover` on `RegionRoute` | Regional failover endpoint |
-
-> **Cross-reference:** this change also fixes review finding `controller-01` -- the federation path now routes through the Admin API authorization layer instead of a bare unauthenticated router. See `skills/04-review/federation/regression-guards/fed-proxy-mtls-fail-close.md` for the prior mTLS fix and the new RBAC fix status.
+Enumerate concrete kinds for reads. Federation Watch supports only the
+`RegionRoute` view. Grant `failover` on that label for the dedicated mutation.
+Any generic write grant on `EdgionConfigData` covers security policies as well
+as regional settings. See [Controller Secret write delegation](../../04-review/admin-api/intentional-design/controller-secret-write-delegation.md)
+for Secret-specific risks.
 
 > **Full operator guide:** see `docs/en/ops-guide/federation-rbac.md` for authorization examples, security notes, and the startup enable-switch reference.
 

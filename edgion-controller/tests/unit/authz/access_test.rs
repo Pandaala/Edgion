@@ -51,35 +51,50 @@ fn wildcards_expand_only_bounded_resources_verbs_and_operations() {
 }
 
 #[test]
-fn default_center_policy_expands_expected_secret_and_operation_boundaries() {
-    let role = Role::Restricted(Arc::new(crate::fed_sync::default_policy::default_center_policy()));
-    let snapshot = snapshot(&role).unwrap();
-    let secret = snapshot.resources.iter().find(|row| row.kind == "Secret").unwrap();
-    let config_data = snapshot
-        .resources
+fn center_rbac_grants_nothing_when_omitted_null_or_empty() {
+    for yaml in ["name: member", "rbac: null", "rbac: {}", "rbac: {allow: []}"] {
+        let center: crate::config::CenterClientConfig = yaml_serde::from_str(yaml).unwrap();
+        let policy = CenterPolicy::for_center(center.rbac.as_ref());
+        let access = snapshot(&Role::Restricted(Arc::new(policy))).unwrap();
+        assert!(access.resources.iter().all(|row| row.verbs.is_empty()), "{yaml}");
+        assert!(access.operations.iter().all(|operation| !operation.allowed), "{yaml}");
+    }
+}
+
+#[test]
+fn center_explicit_grants_are_the_entire_policy() {
+    let center: crate::config::CenterClientConfig = yaml_serde::from_str(
+        r#"
+rbac:
+  allow:
+    - verbs: [get, list]
+      kinds: [EdgionConfigData]
+    - verbs: [list, watch, failover]
+      kinds: [RegionRoute]
+    - verbs: [server-info]
+      kinds: [NonResource]
+"#,
+    )
+    .unwrap();
+    let policy = CenterPolicy::for_center(center.rbac.as_ref());
+    let access = snapshot(&Role::Restricted(Arc::new(policy))).unwrap();
+    let granted: Vec<_> = access.resources.iter().filter(|row| !row.verbs.is_empty()).collect();
+    assert_eq!(granted.len(), 1);
+    assert_eq!(granted[0].kind, "EdgionConfigData");
+    assert_eq!(granted[0].verbs, ["get", "list"]);
+    let operations: Vec<_> = access
+        .operations
         .iter()
-        .find(|row| row.kind == "EdgionConfigData")
-        .unwrap();
-    assert!(secret.verbs.is_empty());
+        .filter(|op| op.allowed)
+        .map(|op| op.name)
+        .collect();
     assert_eq!(
-        config_data.verbs,
-        vec!["get", "list", "list-keys", "create", "update", "delete"]
+        operations,
+        [
+            "regionRoute.list",
+            "regionRoute.watch",
+            "regionRoute.failover",
+            "serverInfo"
+        ]
     );
-    assert!(
-        snapshot
-            .operations
-            .iter()
-            .find(|operation| operation.name == "regionRoute.list")
-            .unwrap()
-            .allowed
-    );
-    assert!(
-        snapshot
-            .operations
-            .iter()
-            .find(|operation| operation.name == "serverInfo")
-            .unwrap()
-            .allowed
-    );
-    assert!(!snapshot.operations.iter().any(|operation| operation.name == "reload"));
 }

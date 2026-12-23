@@ -156,53 +156,35 @@ conf_sync:
 #   # Default: true
 #   enabled: true
 #
+#   # Use a federation client certificate with exactly one SPIFFE URI SAN.
+#   # For this cluster and name, use your trust domain with /controllers/prod/ctrl-1.
 #   security:
 #     active: primary
 #     certs:
 #       - name: primary
-#         cert: certs/grpc/primary/client.crt
-#         key: certs/grpc/primary/client.key
-#         ca: certs/grpc/primary/ca.crt
+#         cert: certs/federation/controller.crt
+#         key: certs/federation/controller.key
+#         ca: certs/federation/ca.crt
 #
-#   # Federation RBAC for Center operations.
-#   #
-#   # ABSENT => built-in default policy applies:
-#   #   - read (get/list/watch/list-keys) on ALL resource kinds EXCEPT Secret
-#   #     (EdgionTls IS readable; only the Secret kind is excluded for credential safety)
-#   #   - write (create/update/delete) on EdgionConfigData only
-#   #     (drives IP-restriction sync + region-route sync; grants write to ALL plugin
-#   #     metadata, not only region/ip -- this limitation is intentional for simplicity)
-#   #   - list and failover on RegionRoute (synthetic label, not a ResourceKind):
-#   #     list allows the effective read endpoint
-#   #     (GET /api/v1/region-routes/effective);
-#   #     failover covers the POST failover endpoint
-#   #   - server-info on the NonResource route
-#   #     (GET /api/v1/server-info) -- read-only process metadata; it does not expose
-#   #     secrets
-#   #   - NO diagnostics, wipe-all, or any other verb beyond the above
-#   #
-#   # PRESENT => the explicit rules FULLY OVERRIDE the built-in default.
-#   # Use an explicit rbac block to grant more (e.g. Secret read) or less
-#   # than the default. See docs/en/ops-guide/federation-rbac.md for examples.
-#   #
-#   # IMPORTANT -- kind casing: kinds MUST use the canonical PascalCase resource
-#   # Kind name (e.g. EdgionConfigData, HTTPRoute, RegionRoute). Lowercase or alias
-#   # spellings (e.g. edgionconfigdata) silently never match any request. Verbs are
-#   # case-insensitive (get, GET, Get all work).
-#   #
-#   # WARNING: NEVER use kinds: ["*"] with get / list / watch.
-#   # There is no server-side Secret backstop on the fed path; a wildcard
-#   # read lets Center read Secret / EdgionTls private-key material via the
-#   # blind proxy. Always enumerate concrete kinds for any UI surface.
-#   # (The built-in default avoids this by excluding Secret explicitly.)
-#   #
-#   # Example: explicit minimal allowlist (automated operations only):
+#   # No grants when rbac is omitted or empty. Start with read-only regional
+#   # monitoring. Remove the leading "# " from this center block to enable it.
 #   rbac:
 #     allow:
-#       - verbs: [get, list, watch, create, update, delete]
-#         kinds: [EdgionConfigData]
-#       - verbs: [failover]
+#       - verbs: [list, watch]
 #         kinds: [RegionRoute]
+#       - verbs: [server-info]
+#         kinds: [NonResource]
+#
+#       # Optional setting discovery and regional failover. These reads cover
+#       # every EdgionConfigData type. Failover needs no generic write grant.
+#       # - verbs: [get, list]
+#       #   kinds: [EdgionConfigData]
+#       # - verbs: [failover]
+#       #   kinds: [RegionRoute]
+#
+#   # Use canonical kind names. Avoid wildcard reads and Secret access.
+#   # Generic EdgionConfigData writes also affect PROXY trust and WAF policies.
+#   # See docs/en/ops-guide/federation-rbac.md for grants by workflow.
 
 # ============================================================================
 # Static CLI Tokens (cli_tokens)
@@ -239,7 +221,7 @@ conf_sync:
 #           kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service,
 #                   EdgionGatewayConfig, EdgionTls, EdgionConfigData]
 #
-#   # Scoped read-write token — manages plugin metadata only.
+#   # Writes every EdgionConfigData type, including WAF and PROXY trust policies.
 #   - name: plugin-manager
 #     token_sha256: "<64 lowercase hex chars from edgion-cli gen-token>"
 #     rbac:

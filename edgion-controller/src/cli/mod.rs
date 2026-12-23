@@ -493,9 +493,6 @@ impl EdgionControllerCli {
         let schema_validator = Self::load_schemas(config.is_k8s_mode());
 
         // 6b. Construct the shared Authorizer from startup configuration.
-        // The Authorizer is initialized from `[center].rbac` if present, else the built-in
-        // default policy (read-all-except-Secret + EdgionConfigData write + RegionRoute failover)
-        // via `center_policy_from`.
         // The same Authorizer serves local-admin and federation middleware.
         let initial_center_cfg = config.center.clone().unwrap_or_default();
         if let Some(rbac) = &initial_center_cfg.rbac {
@@ -507,7 +504,7 @@ impl EdgionControllerCli {
                 );
             }
         }
-        let initial_policy = crate::fed_sync::default_policy::center_policy_from(initial_center_cfg.rbac.as_ref());
+        let initial_policy = crate::authz::CenterPolicy::for_center(initial_center_cfg.rbac.as_ref());
         let authorizer = std::sync::Arc::new(crate::authz::Authorizer::new(crate::authz::CenterPolicy::deny_all()));
 
         // 6c. Build the initial cli_tokens map from `config.cli_tokens`.
@@ -521,7 +518,6 @@ impl EdgionControllerCli {
         // where cli tokens return 401.
         {
             // Lint the center RBAC policy when the operator explicitly supplied one
-            // (the built-in default policy is known-good; no need to lint it).
             if let Some(rbac) = initial_center_cfg.rbac.as_ref() {
                 crate::authz::lint::lint_rbac_policy(rbac, "startup", "center");
             }

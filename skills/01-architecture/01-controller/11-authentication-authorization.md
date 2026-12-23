@@ -1,6 +1,6 @@
 ---
 name: controller-auth-authz
-description: edgion-controller authentication + authorization architecture — token-only (Istio-style pre-shared bearer) admin authn, the two request entry paths (local admin token, federation mTLS), the authz engine (Role/Verb/CenterPolicy), the Admin API middleware onion, the built-in default Center policy, and the CLI token workflow.
+description: Controller authentication and authorization, including token-only admin access, CLI token RBAC, explicit federation grants and the middleware stack.
 ---
 
 # 11 Authentication & Authorization (Controller)
@@ -19,7 +19,7 @@ This file is the architecture entry point for the Controller's auth stack. Confi
 | Entry path | Authentication | Role assigned | Authorization | Default access |
 |------------|----------------|---------------|---------------|----------------|
 | Local admin (operator + edgion-cli) | `cli_token_pre_authn` (Bearer, SHA-256 lookup) | `Restricted(policy)` | `authz_layer` against the token's policy | admin token → allow-all wildcard; scoped cli tokens → **deny-all** until granted |
-| Federation Center | mTLS peer identity (outbound gRPC channel, no listener) | `Restricted(center_policy)` | `authz_layer` against `center.rbac` | built-in default policy (see below) |
+| Federation Center | mTLS peer identity (outbound gRPC channel, no listener) | `Restricted(center_policy)` | `authz_layer` against `center.rbac` | No RBAC grants |
 
 Both paths converge on the **same** `authz_layer` and the same `Authorizer`. The only difference is which `Role` (which `CenterPolicy`) lands in the request extensions. The local admin token is itself just a `Restricted` role carrying an allow-all wildcard (`*`/`*`) policy — there is no separate "superuser" code path.
 
@@ -105,17 +105,17 @@ permits(verb, kind) = any rule where
 - `verbs: ["*"]` + `kinds: ["*"]` is the allow-all wildcard — exactly what the local admin token gets. Grant scoped cli tokens narrowly.
 - Rules have no per-caller namespace or object filter. In Kubernetes mode, authorized Secret writes use the Controller's identity within the shared storage namespace filter. See [Controller Secret write delegation](../../04-review/admin-api/intentional-design/controller-secret-write-delegation.md).
 
-### Built-in default Center policy
+### Federation Center policy
 
-Module: `edgion-controller/src/fed_sync/default_policy.rs`. Applied **only when `center.rbac` is absent** (if the operator supplies `center.rbac`, it is used verbatim and the default is not applied). The default is a minimal, useful-out-of-the-box allow set:
+At startup `cli/mod.rs` passes `center.rbac` to `CenterPolicy::for_center`.
+An absent or null block selects `deny_all()`. A supplied block compiles exactly
+its `allow` rules. Empty rules grant nothing. The resource catalog in
+`authz/access.rs` describes effective access and supplies no grants.
 
-- **Read** (`get` / `list` / `list-keys`) on **every ResourceKind except `Secret`**.
-- **Write** (`create` / `update` / `delete`) on **`EdgionConfigData` only** (the region-route and ip-restriction handlers drive this kind).
-- **`list` / `watch` / `failover`** on the synthetic **`RegionRoute`** label. Federation Watch accepts only this view, even for wildcard policies. No classifier route emits `(get, RegionRoute)`.
-- **`server-info`** on synthetic **`NonResource`** for read-only server identity/readiness checks.
-- **Nothing else**: no `diagnostics`, `wipe-all`, or `debug`.
-
-A compile-time exhaustiveness gate (`is_default_readable`) forces every new `ResourceKind` to make an explicit readable/excluded decision — adding a kind without updating it is a compile error.
+Federation Watch checks `watch` on the synthetic `RegionRoute` view only.
+The dedicated failover endpoints require `failover` on `RegionRoute`.
+Generic `EdgionConfigData` writes authorize the entire kind, including WAF
+and PROXY trust policies. See the [operator examples](../../../docs/en/ops-guide/federation-rbac.md).
 
 ## Middleware onion (local admin server)
 
@@ -162,7 +162,7 @@ Denials increment `edgion_fed_rbac_denied_total` via `record_rbac_denied(verb, k
 | Request → `(verb, kind)` classifier | `edgion-controller/src/api/authz_classifier.rs` |
 | Token authn (`cli_token_pre_authn`) + `CliTokenIdentity` | `edgion-controller/src/api/cli_token_middleware.rs` |
 | 503 token gate + `/api/v1/auth/status` handler + onion assembly | `edgion-controller/src/api/mod.rs` |
-| Built-in default Center policy | `edgion-controller/src/fed_sync/default_policy.rs` |
+| Center policy selection | `edgion-controller/src/cli/mod.rs` and `CenterPolicy::for_center` in `edgion-controller/src/authz/mod.rs` |
 | Local admin token resolution (`EDGION_ADMIN_TOKEN` / `admin_token`) | `edgion-controller/src/cli/mod.rs` |
 | Public paths (controller authz skip-set) | `edgion-controller/src/api/public_paths.rs` |
 | Gateway OIDC JWKS/discovery provider | `edgion-gateway/src/plugins/http/openid_connect/jwks_provider.rs` |

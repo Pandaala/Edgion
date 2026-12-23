@@ -1,10 +1,14 @@
 # 联邦 RBAC
 
-Controller 通过评估从实际匹配路由派生出的 `(verb, kind)` 对，对联邦 Center 在 Admin API 上执行的每个操作进行授权。本文档说明授权模型、内置默认策略、启动时生效的开关及常见配置示例。
+> **升级提醒：联邦默认权限已变更**
+>
+> 如果此前省略了 `center.rbac`，请在升级前为每个成员集群显式配置权限，并重启所有 Controller 副本。否则读取、订阅和区域故障切换都会被拒绝。已有显式规则的授权范围保持不变。
+
+建议从[只读观察区域路由](#推荐授权)开始，按成员集群实际委托给 Center 的操作逐项授权。
 
 ## 工作原理
 
-每个 Center 请求（盲代理 UI 调用、同步操作、failover）都经过与本地管理请求相同的授权层。Center 被分配受限标识（`CenterRestricted`），其允许的操作由 `[center].rbac` 配置块管理。本地管理员 Token 映射到 allow-all（通配符）策略，Center 授权不影响它。
+Controller 通过 `center.rbac` 控制 Center 代理的 Admin API 请求和区域 Watch 订阅。本地管理员 Token 仍拥有完整权限。清空授权后，联邦注册、心跳和统计上报仍可运行。如需停止连接，请设置 `center.enabled: false`。
 
 授权按 `(verb, kind)` 决定：
 
@@ -13,27 +17,11 @@ Controller 通过评估从实际匹配路由派生出的 `(verb, kind)` 对，�
 
 Controller 的 RBAC 规则不按命名空间或对象名称授权。这一限制也适用于 [CLI Token](#cli-token-rbac)。
 
-## 内置默认值（省略 `rbac` 时）
+## 默认权限
 
-当 `[center]` 已配置但 `rbac` 字段不存在时，会自动应用安全的内置默认策略：
+省略 `center` 时，Controller 不启用联邦。启用后，mTLS 负责验证对端身份，只有 `center.rbac.allow` 中的规则授予业务权限。省略 `rbac`、设为 `null`、配置 `rbac: {}` 或 `rbac: {allow: []}` 均不授予任何业务权限。
 
-| Verb | Kind | 是否允许 |
-|------|------|---------|
-| `get`、`list`、`list-keys` | **除 `Secret` 外**的所有资源 | 是 |
-| `get`、`list`、`watch`、`list-keys` | `Secret` | **否**——凭据安全 |
-| `create`、`update`、`delete` | `EdgionConfigData` | 是 |
-| `create`、`update`、`delete` | 任何其他 kind | 否 |
-| `list`、`watch`、`failover` | `RegionRoute`（合成标签，非资源 kind） | 是 |
-| `server-info` | `NonResource`（合成标签，非资源 kind） | 是 |
-| `diagnostics` 及其他 | 任何 | 否 |
-
-关键说明：
-
-- `EdgionTls` 在默认策略下**可读**（TLS 配置，非通过 Secret 暴露的原始密钥材料），只有 `Secret` kind 被排除。
-- `EdgionConfigData` 写入授权覆盖**所有**插件元数据，而非仅限 region-route 或 IP-restriction 记录。这是 kind 级粒度的已知限制。
-- `RegionRoute` 是合成分类标签。`list` 用于 `GET /api/v1/region-routes/effective`，`watch` 用于联邦订阅，`failover` 用于 POST 故障切换。没有路由使用 `(get, RegionRoute)`。
-
-存在显式 `rbac` 块时，它**完全覆盖**内置默认。不进行合并。
+已连接的 Center 仍可通过 `GET /api/v1/access` 查看自身权限。请以 Center 身份核对，本地管理员 Token 查到的是管理员自己的权限。Admin API 拒绝操作时返回 HTTP 403，Watch 被拒绝时返回 `Forbidden`。公开探针不受影响。
 
 ## `center.enabled` 开关
 
@@ -44,131 +32,70 @@ center:
 
 设置 `enabled: false` 后重启 Controller，即可禁用其联邦客户端。`[center]` 下的所有字段（包括 `rbac` 和 `address`）都在启动时读取。修改后需重启所有使用该配置的 Controller 副本。资源更新和证书轮换仍通过各自的 watch 路径动态生效。
 
-## 授权示例
+## 推荐授权
 
-### 1. 默认（省略 `rbac`）
+### 只读观察区域路由
 
-覆盖 Center 的自动化操作（IP-restriction 同步、region-route 同步、failover）以及对除 `Secret` 外所有资源 kind 的读取访问。适合大多数标准部署。
+联邦客户端证书的主体备用名称（SAN）中必须有且仅有一个 SPIFFE URI，路径须与 `/controllers/<cluster>/<name>` 一致。本例可用 `spiffe://example.org/controllers/prod/ctrl-1`，请将 `example.org` 替换为实际信任域。`edgion-cli` 生成的普通 Gateway 客户端证书不含该 URI。身份缺失或不匹配时，联邦客户端无法启动，此时尚未进入 RBAC 授权阶段。
 
-```yaml
-center:
-  address: "https://center.example.com:12251"
-  name: "ctrl-1"
-  cluster: "prod"
-  security:
-    active: primary
-    certs:
-      - name: primary
-        cert: certs/grpc/primary/client.crt
-        key: certs/grpc/primary/client.key
-        ca: certs/grpc/primary/ca.crt
-  # rbac 省略——使用内置默认策略
-```
-
-### 2. 严格只读
-
-适用场景：Center 仅允许观察资源（用于仪表板/审计目的），无写入权限，无 failover。
+建议先使用以下配置，查看生效的路由、引用区域设置的对象、区域变更订阅和 Controller 就绪状态。请替换连接信息和证书路径，移除不需要的规则。
 
 ```yaml
 center:
   address: "https://center.example.com:12251"
   name: "ctrl-1"
   cluster: "prod"
+  enabled: true
   security:
     active: primary
     certs:
       - name: primary
-        cert: certs/grpc/primary/client.crt
-        key: certs/grpc/primary/client.key
-        ca: certs/grpc/primary/ca.crt
+        cert: certs/federation/controller.crt
+        key: certs/federation/controller.key
+        ca: certs/federation/ca.crt
   rbac:
     allow:
-      - verbs: [get, list]
-        kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service, EdgionConfigData,
-                EdgionGatewayConfig, EdgionTls]
       - verbs: [list, watch]
         kinds: [RegionRoute]
+      - verbs: [server-info]
+        kinds: [NonResource]
 ```
 
-注意：明确枚举具体 kind。**不要**对读取 verb 使用 `kinds: ["*"]`——见[安全说明](#安全说明)。
+### 按操作选择权限
 
-### 3. 仅管理 region-route 和 IP-restriction
+| 操作 | Verb | Kind |
+|---|---|---|
+| 查看生效的路由和引用区域设置的对象 | `list` | `RegionRoute` |
+| 订阅区域变更 | `watch` | `RegionRoute` |
+| 查看 Controller 身份和就绪状态 | `server-info` | `NonResource` |
+| 列出区域设置的键并查看详情 | `list`、`get` | `EdgionConfigData` |
+| 预览和执行区域故障切换 | `failover` | `RegionRoute` |
+| 浏览其他资源 | `get`、`list`，按需添加 `list-keys` | 逐一列出所需种类，如 `HTTPRoute` |
+| 管理配置对象 | 仅授予需要的 `create`、`update`、`delete` | `EdgionConfigData` |
 
-适用场景：Center 管理 region-routing 和 IP-restriction 策略（含 region-route failover），但不应读取其他资源。
+### 区域故障切换
 
-```yaml
-center:
-  address: "https://center.example.com:12251"
-  name: "ctrl-1"
-  cluster: "prod"
-  security:
-    active: primary
-    certs:
-      - name: primary
-        cert: certs/grpc/primary/client.crt
-        key: certs/grpc/primary/client.key
-        ca: certs/grpc/primary/ca.crt
-  rbac:
-    allow:
-      - verbs: [get, list, create, update, delete]
-        kinds: [EdgionConfigData]
-      - verbs: [failover]
-        kinds: [RegionRoute]
-```
-
-### 4. 完全控制——附安全警告
-
-适用场景：**仅限受信任的内部部署，Center 运维和 Controller 运维是同一团队，且您已接受以下风险。**
-
-> **警告——启用前请阅读[安全说明](#安全说明)。**
-> 通配符读取可能暴露敏感资源。`verbs: ["*"]` 包含写权限。`"*":"*"` 等价于授予 Center 对 Controller 的完全控制权。
+如果还需要查询区域设置并切换目标，请将以下两条规则追加到上方**同一个** `center.rbac.allow` 列表。区域设置的键列表接口使用 `list`。这两项读取权限覆盖**所有** ConfigData 类型。
 
 ```yaml
-center:
-  address: "https://center.example.com:12251"
-  name: "ctrl-1"
-  cluster: "prod"
-  security:
-    active: primary
-    certs:
-      - name: primary
-        cert: certs/grpc/primary/client.crt
-        key: certs/grpc/primary/client.key
-        ca: certs/grpc/primary/ca.crt
-  rbac:
-    allow:
-      - verbs: ["*"]
-        kinds: ["*"]
-```
-
-### 5. 自定义最小权限
-
-适用场景：已启用特定 Center 功能，想精确授予所需权限——不多不少。
-
-```yaml
-center:
-  address: "https://center.example.com:12251"
-  name: "ctrl-1"
-  cluster: "prod"
-  security:
-    active: primary
-    certs:
-      - name: primary
-        cert: certs/grpc/primary/client.crt
-        key: certs/grpc/primary/client.key
-        ca: certs/grpc/primary/ca.crt
-  rbac:
-    allow:
-      # Center 同步：读写插件元数据
-      - verbs: [get, list, create, update, delete]
-        kinds: [EdgionConfigData]
-      # 区域 failover
-      - verbs: [failover]
-        kinds: [RegionRoute]
-      # 仪表板读取：仅枚举特定 kind
       - verbs: [get, list]
-        kinds: [HTTPRoute, GRPCRoute, Service, EdgionGatewayConfig]
+        kinds: [EdgionConfigData]
+      - verbs: [failover]
+        kinds: [RegionRoute]
 ```
+
+专用切换接口校验源对象的前置条件后，更新 `ClusterRegionSetting`。仅执行故障切换时，无需授予通用写权限。
+
+### 按需写入配置
+
+如果 Center 需要更新已有 IP 列表，可在所需读取权限之外，仅追加以下 `update` 规则。只有在 Center 还负责创建或删除对象时，才添加相应操作。授权前请核对[写入范围](#宽泛的写入授权)。如果必须限制 Center 只能修改 IP 列表，请保持通用写权限关闭，当前 RBAC 无法实现这种限制。
+
+```yaml
+      - verbs: [update]
+        kinds: [EdgionConfigData]
+```
+
+修改后重启成员集群的所有 Controller 副本。通过 `GET /api/v1/access` 核对各资源允许的操作，以及 `regionRoute.watch`、`regionRoute.failover` 等权限。
 
 ## 安全说明
 
@@ -178,13 +105,11 @@ center:
 
 单条和列表查询保留 Secret 类型和键名，将 `data` 和 `stringData` 中的每个值替换为 `[redacted]`，并标记 `redacted: true`。Secret 响应省略标签和注解，元数据列表也遵循此规则。创建和更新时，带此标记或包含上述占位值的 Secret 会返回 HTTP 400。请使用原始清单写入。现有写权限保持不变。
 
-默认联邦策略拒绝访问 Secret，其他可读资源仍可能包含敏感信息。显式配置的 `rbac` 会替换默认策略。联邦 Watch 目前只接受 `RegionRoute`，即使策略包含通配符，也不能订阅 Secret。
-
-**只列出调用方需要读取的资源类型。** 具体配置见示例 2 和 5。
+逐一列出需要读取的资源种类，避免授予通配符读取权限或 Secret 权限。其他资源也可能包含敏感信息。即使使用通配符授权，联邦 Watch 也只接受 `RegionRoute`。
 
 ### 宽泛的写入授权
 
-- 写入授权（`create`、`update`、`delete`）允许 Center 修改所授权 kind 的资源。`EdgionConfigData` 写入授权覆盖**所有**插件元数据对象，而非特定对象。
+- 每项写权限都覆盖 Controller 可写范围内该种类的全部对象。`EdgionConfigData` 包括 `ProxyProtocolTrust`、`WafPolicy`、`WafRuleBundle`、`Selector`、`RequestAccessUrlAllowList`、`KeyList`、`IpList` 和 `ClusterRegionSetting` 等。RBAC 无法按 `spec.data.type` 限制授权，写入者能改变其他工作负载使用的信任策略或 WAF 规则。
 - `server-info` 和 `diagnostics` 会暴露进程和配置详情。
 
 ### Kubernetes Secret 写入范围
@@ -246,7 +171,7 @@ cli_tokens:
           kinds: [HTTPRoute, GRPCRoute, TCPRoute, Service,
                   EdgionGatewayConfig, EdgionTls, EdgionConfigData]
 
-  # 范围有限的读写——管理插件元数据
+  # 可写入所有 EdgionConfigData 类型，包括 WAF 和 PROXY 信任策略。
   - name: plugin-manager
     token_sha256: "<gen-token 生成的 SHA-256>"
     rbac:

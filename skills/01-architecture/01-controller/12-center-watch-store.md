@@ -49,9 +49,11 @@ an explicit generation failure rather than pretending incomplete data is complet
 
 The reverse Watch dispatcher only accepts the exact view name `RegionRoute` and
 requires synthetic `(watch, RegionRoute)` permission. It never resolves generic
-CRD kinds through ConfigSyncServer, even with wildcard authorization. Default
-policies grant this dedicated Watch instead of generic resource Watch. The access
-snapshot exposes `regionRoute.watch` for Center's read-side permission checks.
+CRD kinds through ConfigSyncServer, even with wildcard authorization.
+The member must grant this permission in `center.rbac.allow`. An omitted or
+empty policy returns `Forbidden` for the subscription. The access snapshot
+reports the effective permission as `regionRoute.watch`. See the
+[federation policy](11-authentication-authorization.md#federation-center-policy).
 
 Every subscription starts with `from_version=0`; nonzero returns RelistRequired
 because the request cannot identify its previous store generation. List encodes

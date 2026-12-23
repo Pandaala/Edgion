@@ -427,8 +427,8 @@ Token 生成工作流、轮换说明和所有安全注意事项，详见[联邦 
 | `enabled` | `Boolean` | `true` | 启动时生效的开关；`false` 禁用联邦客户端。修改后需要重启进程 |
 | `env` | `Array<String>` | `[]` | 上报给 Center 的环境标签 |
 | `tag` | `Array<String>` | `[]` | 上报给 Center 的扩展标签 |
-| `security` | Object | — | 通道的 mTLS 证书；必填（无此配置时联邦失败关闭） |
-| `rbac` | Object | 内置默认 | Center 操作的 RBAC；缺失时应用内置默认策略 |
+| `security` | Object | — | 必须配置 mTLS。客户端证书的 SAN 中须有且仅有一个 SPIFFE URI，路径为 `/controllers/<cluster>/<name>` |
+| `rbac` | Object | 无授权 | 省略或留空时拒绝所有受 RBAC 控制的操作，包括读取和 Watch |
 
 ```yaml
 center:
@@ -440,12 +440,18 @@ center:
     active: primary
     certs:
       - name: primary
-        cert: certs/grpc/primary/client.crt
-        key: certs/grpc/primary/client.key
-        ca: certs/grpc/primary/ca.crt
+        cert: certs/federation/controller.crt
+        key: certs/federation/controller.key
+        ca: certs/federation/ca.crt
+  rbac:
+    allow:
+      - verbs: [list, watch]
+        kinds: [RegionRoute]
+      - verbs: [server-info]
+        kinds: [NonResource]
 ```
 
-完整的 `center.rbac` 模型、默认策略和安全说明，详见[联邦 RBAC](../federation-rbac.md)。
+该示例仅允许观察区域路由和 Controller 状态。此前省略 `center.rbac` 的部署应在升级前显式配置权限。查询区域设置、执行故障切换和写入配置所需的授权见[联邦 RBAC](../federation-rbac.md)。
 
 ## 常见配置场景
 

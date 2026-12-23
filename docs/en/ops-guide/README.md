@@ -53,7 +53,7 @@ This section is intended for operators, covering Gateway deployment, configurati
 
 ### Federation
 
-- [Federation RBAC](./federation-rbac.md): Authorize Center operations on the Controller — built-in default, examples, and security notes. Also covers [CLI Token RBAC](./federation-rbac.md#cli-token-rbac) (static Bearer tokens for CI/automation).
+- [Federation RBAC](./federation-rbac.md) covers recommended Center grants, security notes and [CLI Token RBAC](./federation-rbac.md#cli-token-rbac) for automation.
 
 ### Operations Tools
 

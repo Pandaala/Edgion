@@ -596,8 +596,8 @@ Omit it entirely when not using federation. Changes to this process configuratio
 | `enabled` | `Boolean` | `true` | Startup enable switch; `false` disables the federation client. Changes require a process restart |
 | `env` | `Array<String>` | `[]` | Environment tags reported to Center |
 | `tag` | `Array<String>` | `[]` | Extension tags reported to Center |
-| `security` | Object | — | mTLS certificates for the channel; required (federation fails closed without it) |
-| `rbac` | Object | built-in default | RBAC for Center operations; absent applies a built-in default policy |
+| `security` | Object | — | Required mTLS credentials. The client certificate must contain exactly one SPIFFE URI SAN with path `/controllers/<cluster>/<name>` |
+| `rbac` | Object | No grants | Omitted or empty rules deny all RBAC-controlled operations, including reads and Watch |
 
 ```yaml
 center:
@@ -609,12 +609,18 @@ center:
     active: primary
     certs:
       - name: primary
-        cert: certs/grpc/primary/client.crt
-        key: certs/grpc/primary/client.key
-        ca: certs/grpc/primary/ca.crt
+        cert: certs/federation/controller.crt
+        key: certs/federation/controller.key
+        ca: certs/federation/ca.crt
+  rbac:
+    allow:
+      - verbs: [list, watch]
+        kinds: [RegionRoute]
+      - verbs: [server-info]
+        kinds: [NonResource]
 ```
 
-For the full `center.rbac` model, default policy, and security notes, see [Federation RBAC](../federation-rbac.md).
+This example allows read-only regional monitoring. If you previously omitted `center.rbac`, add explicit rules before upgrading. See [Federation RBAC](../federation-rbac.md) for setting discovery, failover and write permissions.
 
 ## Related Documentation
 
