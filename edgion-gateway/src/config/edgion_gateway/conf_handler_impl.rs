@@ -360,10 +360,21 @@ static EDGION_GATEWAY_CONFIG_WRITE_LOCK: std::sync::LazyLock<Mutex<HashMap<Strin
 /// Stable listener binding. Only publication replaces its immutable generation.
 #[derive(Debug)]
 pub struct GatewayConfigHandle {
+    name: Option<String>,
     current: ArcSwap<ResolvedGatewayConfig>,
 }
 
 impl GatewayConfigHandle {
+    /// A class can change its target independently of the bound listener.
+    /// Compare names so a new generation of the same EGC remains usable.
+    pub(crate) fn matches_target(&self, config: Option<&EdgionGatewayConfig>) -> bool {
+        match (self.name.as_deref(), config) {
+            (None, None) => true,
+            (Some(name), Some(config)) => !name.is_empty() && config.metadata.name.as_deref() == Some(name),
+            _ => false,
+        }
+    }
+
     /// Capture one generation without a resource-table lookup or blocking lock.
     #[inline]
     pub fn load(&self) -> Arc<ResolvedGatewayConfig> {
@@ -382,6 +393,7 @@ pub fn default_gateway_config() -> Arc<ResolvedGatewayConfig> {
 pub fn bind_gateway_config(name: Option<&str>) -> Arc<GatewayConfigHandle> {
     static DEFAULT: std::sync::LazyLock<Arc<GatewayConfigHandle>> = std::sync::LazyLock::new(|| {
         Arc::new(GatewayConfigHandle {
+            name: None,
             current: ArcSwap::from(default_gateway_config()),
         })
     });
@@ -400,6 +412,7 @@ pub fn bind_gateway_config(name: Option<&str>) -> Arc<GatewayConfigHandle> {
         .cloned()
         .unwrap_or_else(default_gateway_config);
     let handle = Arc::new(GatewayConfigHandle {
+        name: Some(name.to_owned()),
         current: ArcSwap::from(config),
     });
     bindings.insert(name.to_owned(), Arc::downgrade(&handle));

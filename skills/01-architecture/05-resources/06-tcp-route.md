@@ -56,7 +56,7 @@ TCPRoute's ConfHandler compiles routes into `GlobalTcpRouteManagers`:
 1. **Route compilation**: call `initialize_route()` to compile the shared `Arc<TCPRoute>` schema into a `TcpRouteUnit`; invalid source identity rejects executable compilation before runtime or plugin demand is built
 2. **Per-listener management**: based on resolved_listeners, register into the route manager of the corresponding `ListenerKey`
 3. **Full / incremental updates**: full_set clears and rebuilds all route caches and listener managers; partial_update collects affected listeners (old + new) and rebuilds only those listeners' route tables
-4. Intersect accepted parents with `resolved_listener_attachments` during compilation. At table build time, match only those exact attachments on the current physical key against the serving listener index and select the minimum eligible resource key (`namespace/name`). Recompute when logical owners change. Recheck the same attachment on connection admission. Policy denial or unavailability cannot promote another route.
+4. Intersect accepted parents with `resolved_listener_attachments` during compilation. At table build time, match only those exact attachments on the current physical key against the serving listener index and select the oldest eligible route, breaking ties by `namespace/name`. Recompute when logical owners change. Recheck the same attachment on connection admission. Policy denial or unavailability cannot promote another route.
 
 See [Gateway TCP route details](../02-gateway/03-routes/03-tcp-route.md) for the canonical table, compilation, and snapshot ownership description.
 

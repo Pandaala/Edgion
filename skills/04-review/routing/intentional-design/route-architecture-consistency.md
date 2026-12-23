@@ -45,9 +45,9 @@ types to ensure architectural alignment.
 
 | Dimension | TCP | UDP | TLS | HTTP | gRPC |
 |-----------|-----|-----|-----|------|------|
-| **Match type** | Minimum eligible key | First match | SNI hostname match | Domain → Path → Deep match | Hostname → ranked Service/Method → Deep match |
+| **Match type** | Oldest eligible route | Oldest eligible route | SNI hostname match | Domain → Path → Deep match | Hostname → ranked Service/Method → Deep match |
 | **Match engine** | Preselected optional index | `Vec::first()` | `RadixHostnameMatcher` (exact → wildcard) | `RadixRouteMatchEngine` + `RegexRoutesEngine` | `GrpcMatchEngine` (hostname groups plus five indexed streams merged by build-time rank) |
-| **Gateway validation** | Accepted parent and serving listener, then live owner and policy check | No | No | Yes (`deep_match` with `gateway_infos`) | Yes (`deep_match` with `gateway_infos`) |
+| **Gateway validation** | Accepted parent and serving listener, then live owner and policy check | Exact accepted attachment, live owner and configuration target for new sessions | No | Yes (`deep_match` with `gateway_infos`) | Yes (`deep_match` with `gateway_infos`) |
 
 ### `resolved_listeners` Handling
 
@@ -197,11 +197,12 @@ These differences exist by design and do not need unification:
 HTTP and gRPC route full_set/partial_update may execute before or after Gateway
 full_set (independent gRPC watch streams, non-deterministic order). To handle this:
 
-When the listener-key set changes, `GatewayHandler::full_set()` and
-`partial_update()` call `rebuild_all_listener_managers()` for HTTP, gRPC, TCP,
-TLS, and UDP after the listener inventory is published by `GatewayHandler::rebuild_listener_routes`.
-TCP also rebuilds when a logical owner or its listener constraints change on
-an existing key, so selection follows the current index without a Route event.
+Gateway full and delta updates prepare one scoped snapshot, validate it and
+publish the listener inventory. The change set targets each affected family.
+HTTP and gRPC share HTTP(S) keys. A metadata-only change publishes the new
+request view without rebuilding their route tables. Stream families use
+their own logical keys and preserve their existing bound handles separately
+from routing eligibility. Delegation identity refresh remains independent.
 
 This ensures routes cached before Gateways arrived are redistributed to the
 correct per-listener managers once `ListenerGatewayInfoStore` is populated. For
@@ -221,7 +222,7 @@ snapshots still visible through retained listener handles.
 | 5 | ~~TCP stream-plugin fail-close logged via `tracing::warn!` on the per-connection hot path; TLS used `ctx.err_log`~~ | ~~P1~~ | ~~`routes/tcp/edgion_tcp.rs`~~ | **Resolved** (gateway-routes-01, 2026-05-24) — `check_stream_plugins` now returns `StreamPluginCheck::Deny(&'static str)`; reason flows into `TcpContext.deny_reason` → `TcpLogEntry`, matching the TLS access-log channel. See [../observability/tcp-stream-plugin-no-tracing.md](../../observability/mandatory-design/tcp-stream-plugin-no-tracing.md) |
 | 6 | ~~gRPC `GrpcMatchEngine::match_route` propagated `deep_match` `Err` via `?` at every priority tier, aborting the whole match and masking lower-priority buckets; HTTP's `try_route_deep_match` deliberately swallows the `Err` and continues~~ | ~~P3~~ | ~~`routes/grpc/match_engine.rs`~~ | **Resolved** (gateway-routes-06, 2026-05-24) — added private `try_route_deep_match_unit` helper (`Ok(None) \| Err(_) => None`); all 7 tier call sites now use it instead of `?`, mirroring `routes/http/match_engine/radix_route_match.rs::try_route_deep_match`. Only `parse_grpc_path` still propagates `Err`. Latent only (today `deep_match` never returns `Err` because `match_header` always returns `Ok`) |
 | 7 | Historical mixed-case wildcard finding (`gateway-routes-03`): the recorded store-lowercasing and case-insensitive suffix fix does not describe the current implementation | Not established for canonical inputs | `runtime/matching/route.rs`, `runtime/store/listener_gateway_info.rs` | **Current scope:** PGIS preserves listener hostname bytes; wildcard matching uses case-sensitive `ends_with`, while exact matching uses `eq_ignore_ascii_case`. Canonical Gateway hostname grammar is lowercase, and HTTP host / ClientHello SNI input paths normalize case. This is not a general matcher normalization guarantee: configured `fallback_sni` is returned verbatim. The historical mixed-case configuration example does not establish a defect for canonical inputs; re-evaluate if an accepted input path violates these assumptions, without treating the old resolution claim as current evidence. |
-| 8 | ~~Random iteration could decide TCP/UDP selection on an over-bound listener~~ | ~~P3~~ | ~~`routes/tcp/tcp_route_table.rs`, `routes/udp/udp_route_table.rs`~~ | **Resolved** (gateway-routes-05, 2026-05-25) by deterministic minimum-key selection. TCP now ranks only [eligible owners](../regression-guards/tcp-connection-snapshot-ownership.md). |
+| 8 | ~~Random iteration could decide TCP/UDP selection on an over-bound listener~~ | ~~P3~~ | ~~`routes/tcp/tcp_route_table.rs`, `routes/udp/udp_route_table.rs`~~ | **Resolved** (gateway-routes-05, 2026-05-25) by deterministic minimum-key selection. Both now rank creation time before the key. TCP ranks only [eligible owners](../regression-guards/tcp-connection-snapshot-ownership.md). |
 
 ---
 
@@ -260,9 +261,10 @@ to `route_count` and manager residue statistics. Matching exposes at most one
 unit. UDP swaps the first minimum into position zero. TCP records an optional
 index after matching accepted parents against serving listeners. This keeps
 the connection lookup constant-time at the cost of rebuilding TCP tables when
-logical ownership changes. Neither protocol needs a full sort. Both use the
-canonical resource key derived from the unit, preserve first-equal identity
-and skip key generation for empty and singleton tables.
+logical ownership changes. Neither protocol needs a full sort. Both compare `metadata.creationTimestamp` first (missing timestamps sort
+first), then the canonical `namespace/name` string derived from each unit.
+They preserve first-equal identity and skip key generation for empty and
+singleton tables. Removing the winner promotes the next eligible route.
 
 This reduces cold construction comparisons/key generation to linear work; it
 makes no measured request-throughput or retained-memory claim. Re-evaluate if

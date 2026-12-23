@@ -78,6 +78,80 @@ fn server_with(obj: Arc<CountingWatchObj>) -> ConfigSyncServer {
 }
 
 #[tokio::test]
+async fn gateway_list_rechecks_publication_after_waiting_for_a_cold_fill() {
+    use crate::conf_sync::{ConfigSyncGrpcServer, ConfigSyncServerProvider, ServerCache};
+    use edgion_common::conf_sync::{
+        proto::{config_sync_server::ConfigSync, ListRequest},
+        traits::{CacheEventDispatch, ResourceChange},
+    };
+    use edgion_resources::Gateway;
+    use tokio_util::sync::CancellationToken;
+
+    struct Provider(RwLock<Option<Arc<ConfigSyncServer>>>);
+    impl ConfigSyncServerProvider for Provider {
+        fn config_sync_server(&self) -> Option<Arc<ConfigSyncServer>> {
+            self.0.read().clone()
+        }
+    }
+
+    let gateway: Gateway = serde_json::from_value(serde_json::json!({
+        "metadata": {"namespace": "test", "name": "gateway"},
+        "spec": {"gatewayClassName": "test", "listeners": [{"name": "echo", "port": 9000, "protocol": "TCP"}]}
+    }))
+    .unwrap();
+    let request = |expected_server_id| {
+        tonic::Request::new(ListRequest {
+            kind: "Gateway".into(),
+            expected_server_id,
+            ..Default::default()
+        })
+    };
+
+    for replace in [false, true] {
+        let old = Arc::new(ConfigSyncServer::new());
+        let cache = Arc::new(ServerCache::<Gateway>::new(8));
+        cache.apply_change(ResourceChange::InitAdd, gateway.clone(), Some(7));
+        WatchObj::set_ready(cache.as_ref());
+        old.register_watch_obj("Gateway", cache);
+        let provider = Arc::new(Provider(RwLock::new(Some(old.clone()))));
+        let rpc = ConfigSyncGrpcServer::new(provider.clone(), CancellationToken::new());
+
+        // The first suspension is the cold fill. Reproduce stop_iteration's
+        // withdrawal and clear while this RPC still owns the old server.
+        let slot = old.kind_list_cache("Gateway");
+        let guard = slot.fill_lock.lock().await;
+        let mut pending = rpc.list(request(String::new()));
+        assert!(futures::poll!(&mut pending).is_pending());
+        *provider.0.write() = None;
+        old.clear_all();
+        let next = Arc::new(ConfigSyncServer::new());
+        let fresh = Arc::new(ServerCache::<Gateway>::new(8));
+        WatchObj::set_ready(fresh.as_ref());
+        next.register_watch_obj("Gateway", fresh.clone());
+        if replace {
+            *provider.0.write() = Some(next.clone());
+        }
+        drop(guard);
+        assert_eq!(pending.await.unwrap_err().code(), tonic::Code::Unavailable);
+
+        *provider.0.write() = Some(next.clone());
+        let stale = rpc.list(request(old.server_id())).await.unwrap_err();
+        assert_eq!(stale.code(), tonic::Code::FailedPrecondition);
+        let empty = rpc.list(request(next.server_id())).await.unwrap().into_inner();
+        assert_eq!(empty.server_id, next.server_id());
+        assert_eq!(empty.sync_version, 0);
+        assert_eq!(empty.data.as_ref(), b"[]");
+
+        fresh.apply_change(ResourceChange::EventAdd, gateway.clone(), Some(8));
+        let valid = rpc.list(request(next.server_id())).await.unwrap().into_inner();
+        assert_eq!(valid.sync_version, 8);
+        let values: Vec<Gateway> = serde_json::from_slice(&valid.data).unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].metadata.name, gateway.metadata.name);
+    }
+}
+
+#[tokio::test]
 async fn same_version_serializes_once() {
     let obj = Arc::new(CountingWatchObj::new(1, "[\"a\"]"));
     let server = server_with(obj.clone());

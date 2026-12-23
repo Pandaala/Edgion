@@ -53,6 +53,8 @@ fn store_stats_response_serializes() {
             listener_count: 0,
         },
         tcp_routes: crate::routes::tcp::TcpRouteManagerStats {
+            binding_count: 0,
+            binding_keys: vec![],
             route_cache: 0,
             listener_count: 0,
             total_routes_in_tables: 0,
@@ -69,6 +71,8 @@ fn store_stats_response_serializes() {
         },
         gateway_config: GatewayConfigStats { gateways: 0 },
         listener_gateway_info: crate::runtime::store::listener_gateway_info::ListenerGatewayInfoStats {
+            binding_keys: Vec::new(),
+            binding_count: 0,
             listener_count: 0,
             total_entries: 0,
         },

@@ -781,7 +781,8 @@ impl GatewayTlsMatcher {
     ///
     /// Extracts TLS configurations from all Gateway Listeners and builds
     /// a listener_key -> hostname-based matcher for certificate lookup.
-    pub fn rebuild_from_gateways(&self, gateways: &[Gateway]) {
+    pub fn rebuild_from_gateways<'a>(&self, gateways: impl IntoIterator<Item = &'a Gateway>) {
+        let mut gateway_count = 0usize;
         let mut named = HashMap::<ListenerKey, HashMap<RadixHostnamePattern, ListenerSlot>>::new();
         let mut fallback_listener_map: HashMap<ListenerKey, Vec<Arc<GatewayTlsEntry>>> = HashMap::new();
         let mut eligible_listeners = HashMap::new();
@@ -790,6 +791,10 @@ impl GatewayTlsMatcher {
         let mut entry_keys = HashSet::new();
 
         for gateway in gateways {
+            gateway_count += 1;
+            if gateway.spec.shared_listener_admission_pending {
+                continue;
+            }
             let gateway_namespace = gateway.namespace().unwrap_or_else(|| "default".to_string());
             let gateway_name = gateway.name_any();
 
@@ -1021,7 +1026,7 @@ impl GatewayTlsMatcher {
 
         tracing::info!(
             component = "gateway_tls_matcher",
-            gateways = gateways.len(),
+            gateways = gateway_count,
             listeners = listener_count,
             hostname_entries = hostname_entry_count,
             fallback_entries = fallback_entry_count,
@@ -1109,7 +1114,7 @@ pub fn match_gateway_tls(key: &ListenerKey, sni: &str) -> Option<Arc<GatewayTlsE
 }
 
 /// Rebuild Gateway TLS matcher from Gateway list
-pub fn rebuild_gateway_tls_matcher(gateways: &[Gateway]) {
+pub fn rebuild_gateway_tls_matcher<'a>(gateways: impl Iterator<Item = &'a Gateway>) {
     get_gateway_tls_matcher().rebuild_from_gateways(gateways);
 }
 

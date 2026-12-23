@@ -120,6 +120,24 @@ spec:
           - kind: TCPRoute
 ```
 
+## Recovery after a configuration change
+
+During a Controller handoff the Gateway continues using the last applied
+configuration while it waits for valid updates. A successful empty Gateway
+list withdraws forwarding.
+
+If the Controller rejects an update to the sole Gateway on an existing raw
+TCP port, new connections stop reaching the backend. Correct the same
+Gateway in place. With inbound PROXY disabled, the same bind address, port,
+protocol, GatewayClass and EdgionGatewayConfig target, forwarding can resume
+as soon as the listener and TCPRoute are admitted again. The route can also
+be added after the correction. Verify with a new connection.
+
+Deleting the last owner and recreating it requires a Gateway rollout.
+Changing the GatewayClass configuration target can also block new connections.
+Restore the original target or roll the Gateway with the new configuration.
+Changes to the contents of the same target still reload normally.
+
 ## Edge cases and caveats
 
 - **No hostname routing**: TCP is L4, so `hostname` does not apply. A `TCPRoute` selects its

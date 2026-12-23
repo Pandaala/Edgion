@@ -72,7 +72,7 @@ pub struct GlobalTcpRouteManagers {
     /// Serializes the read-snapshot-then-rewrite sequences that mutate
     /// `route_cache` + `by_listener`. The TCPRoute cache task
     /// (`full_set`/`partial_update`) and the Gateway cache task
-    /// (`rebuild_all_listener_managers` via `runtime::handler`) reach this manager
+    /// (`GatewayHandler::rebuild_listener_routes`) reach this manager
     /// concurrently under different per-kind locks; this is the only lock both
     /// contend on, preventing a stale-snapshot rebuild leak. Synchronous only.
     rebuild_lock: parking_lot::Mutex<()>,
@@ -89,29 +89,28 @@ impl GlobalTcpRouteManagers {
         Self {
             route_cache: DashMap::new(),
             by_listener: DashMap::new(),
-            rebuild_lock: parking_lot::Mutex::new(()),
+            rebuild_lock: parking_lot::Mutex::default(),
         }
     }
 
-    /// Acquire the rebuild lock. Held for the whole body of `full_set`,
-    /// `partial_update`, and the public `rebuild_all_listener_managers`.
-    /// NOT reentrant — internal callers use the `*_locked` variants.
     pub(crate) fn lock_rebuild(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.rebuild_lock.lock()
     }
 
-    /// Get or create a per-listener `TcpPortRouteManager`.
-    ///
-    /// Called by `listener_builder` at startup. The returned `Arc` is stable;
-    /// route updates only swap the inner `ArcSwap<TcpRouteTable>`.
+    pub(crate) fn retire_locked(&self, key: &ListenerKey) {
+        if let Some((_, manager)) = self.by_listener.remove(key) {
+            manager.rebuild(&HashMap::new());
+        }
+    }
+
+    /// Logical lookup alone never registers a service.
     pub fn get_or_create_listener_manager(&self, key: &ListenerKey) -> Arc<TcpPortRouteManager> {
-        // Startup must not insert a manager between a rebuild's snapshot of
-        // existing isolated keys and its orphan sweep.
+        // Serialize logical insertion with the isolated-key snapshot and orphan sweep.
         let _guard = self.lock_rebuild();
         self.get_or_create_listener_manager_locked(key)
     }
 
-    fn get_or_create_listener_manager_locked(&self, key: &ListenerKey) -> Arc<TcpPortRouteManager> {
+    pub(crate) fn get_or_create_listener_manager_locked(&self, key: &ListenerKey) -> Arc<TcpPortRouteManager> {
         self.by_listener
             .entry(key.clone())
             .or_insert_with(|| Arc::new(TcpPortRouteManager::new(key.clone())))
@@ -140,22 +139,9 @@ impl GlobalTcpRouteManagers {
         self.route_cache.clear();
     }
 
-    /// Rebuild all per-listener managers from the current route cache.
-    ///
-    /// Delegates to the shared L4 orchestrator
-    /// `routes::l4_rebuild::rebuild_all_l4_listener_managers`, which (a) buckets
-    /// each route by its target listeners, (b) rebuilds every listener that has
-    /// routes, (c) drops `by_listener` entries that are stale in PGIS, and (d)
-    /// clears the snapshot of any active listener that no longer has routes so
-    /// the data plane stops forwarding to deleted backends.
-    pub fn rebuild_all_listener_managers(&self) {
-        let _guard = self.rebuild_lock.lock();
-        self.rebuild_all_listener_managers_locked();
-    }
-
-    /// Rebuild body. The caller MUST hold `rebuild_lock`.
     pub(crate) fn rebuild_all_listener_managers_locked(&self) {
         let active = get_listener_gateway_info_store()
+            .snapshot()
             .stream_route_manager_keys("TCP", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_all_l4_listener_managers(
             "global_tcp_route_managers",
@@ -171,8 +157,9 @@ impl GlobalTcpRouteManagers {
     /// Rebuild only the per-listener managers for the given set of affected
     /// listeners. Delegates to the shared L4 orchestrator
     /// `routes::l4_rebuild::rebuild_affected_l4_listener_managers`.
-    pub fn rebuild_affected_listener_managers(&self, affected_listeners: &HashSet<ListenerKey>) {
+    pub(super) fn rebuild_affected_listener_managers_locked(&self, affected_listeners: &HashSet<ListenerKey>) {
         let active = get_listener_gateway_info_store()
+            .snapshot()
             .stream_route_manager_keys("TCP", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_affected_l4_listener_managers(
             "global_tcp_route_managers",
@@ -199,6 +186,8 @@ pub(crate) fn resolved_listeners_for_route(route: &TCPRoute) -> &[ListenerKey] {
 pub struct TcpRouteManagerStats {
     pub route_cache: usize,
     pub listener_count: usize,
+    pub binding_count: usize,
+    pub binding_keys: Vec<ListenerKey>,
     /// Sum of per-listener route-table sizes across `by_listener`. Mirrors
     /// HTTP's `exact_domains` so orphan residue in any per-listener table is
     /// observable via stats even when `route_cache` is empty.
@@ -208,6 +197,13 @@ pub struct TcpRouteManagerStats {
 impl GlobalTcpRouteManagers {
     /// Collect size statistics for leak-detection tests.
     pub fn stats(&self) -> TcpRouteManagerStats {
+        let mut binding_keys: Vec<_> = get_listener_gateway_info_store()
+            .snapshot()
+            .bound_keys()
+            .filter(|k| k.protocol() == "TCP")
+            .cloned()
+            .collect();
+        binding_keys.sort();
         let mut total_routes_in_tables = 0usize;
         for entry in self.by_listener.iter() {
             total_routes_in_tables += entry.value().load_route_table().route_count();
@@ -215,6 +211,8 @@ impl GlobalTcpRouteManagers {
         TcpRouteManagerStats {
             route_cache: self.route_cache.len(),
             listener_count: self.by_listener.len(),
+            binding_count: binding_keys.len(),
+            binding_keys,
             total_routes_in_tables,
         }
     }

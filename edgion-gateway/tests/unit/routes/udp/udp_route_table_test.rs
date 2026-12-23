@@ -54,7 +54,7 @@ fn test_empty_table() {
 
 #[test]
 fn test_match_route_is_deterministic() {
-    // Two routes on the same listener (invariant violation). Insert in the
+    // Two routes on the same listener with no creation time. Insert in the
     // order "b/route" then "a/route"; match_route must return "a/route"
     // regardless of HashMap iteration order, proving deterministic build-time selection.
     let unit_b = test_unit("b", "route", 9000);
@@ -120,4 +120,21 @@ fn test_equal_resource_keys_preserve_first_input_identity() {
     let empty = UdpRouteTable::from_units(&HashMap::new());
     assert!(empty.match_route().is_none());
     assert_eq!(empty.route_count(), 0);
+}
+
+#[test]
+fn oldest_route_precedes_name_then_removal_promotes_the_next_route() {
+    let mut units = HashMap::new();
+    for (name, year) in [("a", 2026), ("z", 2025), ("b", 2026)] {
+        let mut route = create_test_udp_route("default", name, 9000);
+        route.metadata.creation_timestamp =
+            Some(serde_json::from_value(serde_json::json!(format!("{year}-01-01T00:00:00Z"))).unwrap());
+        let unit = Arc::new(UdpRouteUnit::from_route(Arc::new(route)).unwrap());
+        units.insert(unit.key_name(), unit);
+    }
+    let table = UdpRouteTable::from_units(&units);
+    assert!(Arc::ptr_eq(&table.match_route().unwrap(), &units["default/z"]));
+    units.remove("default/z");
+    let table = UdpRouteTable::from_units(&units);
+    assert!(Arc::ptr_eq(&table.match_route().unwrap(), &units["default/a"]));
 }

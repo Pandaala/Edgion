@@ -8,8 +8,7 @@ knowledge_type: regression-guards
 
 ## Conclusion and scope
 
-GatewayHandler's Add branch replaces the raw Gateway through the existing
-update_gateway operation. CacheData classifies a present key as Add when its
+GatewayHandler applies Add and Update through the same GatewayStore overlay. CacheData classifies a present key as Add when its
 queued history contains InitAdd or EventAdd; that label does not establish
 absence from GatewayStore. The accepted final value must supply the subsequent
 listener-info and TLS-matcher rebuilds, matching the prospective PROXY policy
@@ -27,11 +26,9 @@ this as a reproduced normal Controller hot-reload outage.
   process_compressed_events selects the final cached value and classifies it
   from event history. Two Adds in one window starting empty yield one final Add.
   Separate-window Adds or Delete/Add can reach an already populated runtime key.
-- `edgion-gateway/src/runtime/handler.rs`: prospective_gateway_snapshot inserts
-  Add values as replacements. Previously the Add branch updated backend TLS,
-  then add_gateway rejected an existing key; list_gateways supplied old data
-  to derived rebuilds while plugin publication used the incoming resource.
-  store_added_gateway now replaces the raw value through update_gateway.
+- `edgion-gateway/src/runtime/handler.rs` uses `GatewayStore::apply` to overlay
+  changed Gateway handles on the scoped snapshot. PROXY validation and publication use
+  the same result. Previously a repeated Add could leave stale raw data.
 - `edgion-controller/src/conf_mgr/sync_runtime/resource_processor/processor.rs`:
   save uses EventUpdate; startup uses InitAdd. ServerCache preserves the runtime
   event type. The receiver's support for Add is not proof of a production sender.

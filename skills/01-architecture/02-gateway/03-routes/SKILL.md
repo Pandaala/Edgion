@@ -60,7 +60,7 @@ The TCP, TLS, and UDP route docs all share the same listener-bucketing, rebuild,
 - **Rebuild strategy**: `rebuild_all_listener_managers` fully rebuilds every listener table and cleans up stale listeners with no routes; `rebuild_affected_listener_managers` rebuilds only affected listeners (incremental updates).
 - **ConfHandler**: `full_set` clears `route_cache`, replaces it in full, and calls `rebuild_all_listener_managers`; `partial_update` computes affected listeners, updates `route_cache`, and calls `rebuild_affected_listener_managers`. TCP/TLS connections already matched against an old snapshot continue with their selected unit. New UDP sessions load the latest snapshot, while established UDP sessions remain pinned to their selected upstream until removal or expiry.
 
-TCP preselects the smallest eligible route key without a hostname dimension. TLS uses SNI-indexed `RadixHostnameMatcher` candidates and separate termination and passthrough proxies. UDP matches the first packet and selects a weighted backend when creating a client session, followed by a pinned-session fast path.
+TCP and UDP choose the oldest eligible route at publication, breaking ties by ascending `namespace/name`. Missing creation timestamps sort first. TLS uses SNI-indexed `RadixHostnameMatcher` candidates and separate termination and passthrough proxies. UDP matches the first packet and selects a weighted backend when creating a client session, followed by a pinned-session fast path.
 
 ## Domain match
 

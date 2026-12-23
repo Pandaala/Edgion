@@ -16,9 +16,13 @@ UDP or other-port sibling remains eligible. Native PROXY policy conflicts
 retain their diagnostic priority. Within one HTTP, HTTPS or TLS protocol,
 only identical hostnames conflict. TCP and UDP ignore hostnames.
 
-Across shared Gateways, every otherwise eligible raw TCP listener on the
-same `SharedBind` (resolved address, port and bind representation) conflicts
-when at least two remain. Each reports `Conflicted=True` and `Accepted=False`
+Across shared Gateways, every otherwise eligible duplicate on the
+same `SharedBind` conflicts. The bind includes address, port, inherited or
+explicit representation, and datagram or stream transport. Within a protocol,
+TCP and UDP have no hostname distinction. HTTP, HTTPS and TLS use the normalized
+listener hostname including a missing value. Distinct wildcards and exact names
+can coexist. All members of each indistinguishable set are rejected.
+Each reports `Conflicted=True` and `Accepted=False`
 with reason `ListenerConflict`, plus `Programmed=False`. After reconciliation
 no new connection can select either listener. Ordinary TCPRoute attachment
 remains independent. The [TCP selection guard](../../routing/regression-guards/tcp-connection-snapshot-ownership.md)
@@ -43,13 +47,17 @@ each replica publishes its own `spec.currentStatus` before the leader check
 for status persistence. Opposite arrival orders could permanently select
 different Services even after replaying the leader's status.
 
-`replace_shared_listeners` now keeps `DuplicateTcp` members in the exact
+`replace_shared_listeners` now keeps `Duplicate` members in the exact
 bind group even while rejecting them. Index native eligibility before shared
 rejection so a rejected member stays visible to its peers. Changes requeue
-the other raw TCP members on old and new binds through the single Gateway
+the matching peers on old and new binds through the single Gateway
 queue. An unchanged replay triggers no further membership work. The full
 group drives reevaluation independently of the bounded diagnostic sample.
 Protocol and HTTP policy conflicts retain their directional blocker edges.
+Process duplicate declarations before healthy siblings so list order cannot
+give a duplicate peer authority over an unrelated host. Policy-blocked
+members remain discoverable by identity but cannot select a protocol or
+service policy. Removing the last duplicate restores policy evaluation.
 Dedicated Gateways and unconstructible classes do not contribute. Preserve
 transition times against the final conditions after shared admission,
 [deterministic diagnostics](../../status/regression-guards/deterministic-condition-messages.md)
@@ -59,7 +67,8 @@ and [ordinary Route attachment semantics](../../handler-requeue/regression-guard
 
 A positive native status can predate shared admission when an EGC arrives
 late. A constructible Gateway marked `spec.sharedListenerAdmissionPending`
-requires a refreshed startup snapshot before binding. The runtime Gateway
+requires a refreshed startup snapshot before binding. Pending owners cannot
+contribute serving entries until shared admission is complete. The runtime Gateway
 list and its pinned class resolutions are consumed together. Missing classes
 or targets remain skippable. See [startup ordering](../../../01-architecture/02-gateway/01-startup-shutdown.md).
 
@@ -74,6 +83,13 @@ and [restart requirement](../compatibility-constraints/listener-port-set-frozen-
 
 ## Verification and re-evaluation
 
+`shared_indistinguishable_listeners_reject_all_then_restore_the_survivor`
+drains the Gateway workqueue in both input orders for HTTP, HTTPS, TLS
+passthrough and UDP, with a healthy sibling and subsequent recovery.
+`duplicate_hostname_precedes_policy_and_cannot_choose_policy_for_another_host`
+checks two catchalls with incompatible HTTP settings.
+
+
 The Controller processor tests cover all four reported pairs, shared owner
 withdrawal, mixed TLS modes and stable condition timestamps. Gateway startup
 tests check fallback ordering, separate transports and the final overlap error.
@@ -86,7 +102,7 @@ HTTP and HTTPS service policy checks still span both bind representations
 when the logical ListenerKey matches. Live route publication uses that key
 and cannot rerun startup socket selection during a hot update.
 
-Raw TCP duplicate detection uses the exact bind representation. A rejected
+Shared duplicate detection uses the exact bind representation. A rejected
 listener skipped at startup is absent from `RetainedBind`. When the last
 startup owner leaves, `prepare_updates` can trigger `ListenerPolicyTransition`
 if inbound PROXY is enabled even when the replacement declares the same policy.

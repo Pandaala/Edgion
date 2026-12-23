@@ -575,6 +575,11 @@ impl ConfigSync for ConfigSyncGrpcServer {
         }
 
         let (payload, sync_version, server_id) = server.list_grpc_cached(&req.kind).await?;
+        // Retirement withdraws the server before clearing its stores. A cold
+        // fill can wait across that boundary and read a spurious empty List.
+        if !Arc::ptr_eq(&server, &self.get_server()?) {
+            return Err(Status::unavailable("ConfigSyncServer changed during List"));
+        }
 
         Ok(Response::new(ListResponse {
             data: payload.data,

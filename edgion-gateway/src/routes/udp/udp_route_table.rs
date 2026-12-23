@@ -4,10 +4,7 @@ use std::sync::Arc;
 
 /// Per-port UDP route table — immutable snapshot shared via ArcSwap.
 ///
-/// UDP listeners have simpler semantics than TLS: there is no hostname-based
-/// matching (no SNI equivalent). Per Gateway API, each UDP listener binds at
-/// most one UDPRoute, so the table stores a flat list with first-match
-/// semantics.
+/// UDP has no hostname match. Only the highest-priority route serves.
 ///
 /// Each entry is a gateway-side [`UdpRouteUnit`] compiled once by the
 /// ConfHandler and cached by `GlobalUdpRouteManagers`; table rebuilds only
@@ -31,12 +28,7 @@ impl UdpRouteTable {
     /// Arc-clones them into the snapshot — the per-route `backend_finder` (and
     /// its WRR cursor) is preserved across unrelated route-table rebuilds.
     ///
-    /// Place the minimum resource key (`namespace/name`) first so `match_route`'s first-match
-    /// pick is deterministic across `HashMap` iteration order, process restarts,
-    /// and pod replicas. Per Gateway API a UDP listener binds at most one route;
-    /// the selection only matters as a stable fallback when that invariant is violated
-    /// (operator misconfig or a controller event race), mirroring the
-    /// `AlphabeticalRoute` tiebreak.
+    /// Place the oldest eligible route first, breaking ties by namespace/name.
     pub fn from_units(units: &HashMap<String, Arc<UdpRouteUnit>>) -> Self {
         let mut units: Vec<Arc<UdpRouteUnit>> = units.values().cloned().collect();
         // Only the first entry is matched; retain the rest for snapshot ownership
@@ -45,7 +37,9 @@ impl UdpRouteTable {
             if let Some(index) = units
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, u)| u.key_name())
+                .min_by(|(_, a), (_, b)| {
+                    crate::routes::common::compare_l4_routes(a.route().as_ref(), b.route().as_ref())
+                })
                 .map(|(i, _)| i)
             {
                 units.swap(0, index);

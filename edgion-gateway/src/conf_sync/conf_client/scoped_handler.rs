@@ -9,6 +9,8 @@ use edgion_common::conf_sync::traits::ConfHandler;
 use edgion_resources::prelude_resources::{EdgionAcme, EdgionTls, GRPCRoute, HTTPRoute, TCPRoute, TLSRoute, UDPRoute};
 use edgion_resources::resources::common::{ParentReference, RouteListenerAttachment};
 
+use edgion_resources::resources::route_delegation::{classify_parent_refs, ParentRefShape, RouteKindName};
+
 pub(super) trait ScopedResource: Clone + Send + Sync + 'static {
     fn project_for_gateway(&self, scope: &str) -> Option<Self>;
     fn project_for_shared(&self, dedicated: &HashSet<String>) -> Option<Self>;
@@ -240,18 +242,47 @@ fn retain_shared_parents(
     !parents.is_empty()
 }
 
+// Classify before filtering. Removing a Gateway parent from an invalid
+// mixed declaration must never turn it into a valid delegation child.
+fn project_route_parents(
+    refs: &mut Option<Vec<ParentReference>>,
+    namespace: &str,
+    kind: RouteKindName,
+    retain_root: impl FnOnce(&mut Option<Vec<ParentReference>>) -> bool,
+) -> bool {
+    match classify_parent_refs(refs.as_deref(), namespace, kind) {
+        ParentRefShape::Root => retain_root(refs),
+        // Children have no direct Gateway attachment. The delegation builder
+        // checks the accepted parent keys before publishing their subtrees.
+        ParentRefShape::Child(_) => true,
+        ParentRefShape::Invalid(_) | ParentRefShape::None => false,
+    }
+}
+
 macro_rules! impl_http_route_scope {
-    ($ty:ty) => {
+    ($ty:ident) => {
         impl ScopedResource for $ty {
             fn project_for_shared(&self, dedicated: &HashSet<String>) -> Option<Self> {
                 let mut projected = self.clone();
                 let namespace = self.metadata.namespace.as_deref().unwrap_or("default");
-                retain_shared_parents(&mut projected.spec.parent_refs, namespace, dedicated).then_some(projected)
+                project_route_parents(
+                    &mut projected.spec.parent_refs,
+                    namespace,
+                    RouteKindName::$ty,
+                    |refs| retain_shared_parents(refs, namespace, dedicated),
+                )
+                .then_some(projected)
             }
             fn project_for_gateway(&self, scope: &str) -> Option<Self> {
                 let mut projected = self.clone();
                 let namespace = self.metadata.namespace.as_deref().unwrap_or("default");
-                retain_parent_refs(&mut projected.spec.parent_refs, namespace, scope).then_some(projected)
+                project_route_parents(
+                    &mut projected.spec.parent_refs,
+                    namespace,
+                    RouteKindName::$ty,
+                    |refs| retain_parent_refs(refs, namespace, scope),
+                )
+                .then_some(projected)
             }
         }
     };

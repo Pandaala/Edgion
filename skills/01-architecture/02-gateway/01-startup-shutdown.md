@@ -94,13 +94,22 @@ protocol already occupies the same logical address and actual bind. Wildcard
 overlaps, inconsistent address representations and overlapping admitted
 services with different keys still fail startup.
 
-Runtime admission changes refresh eligible route, TLS and redirect ownership on
-existing listeners. HTTP/gRPC manager handles remain present while their Gateway
-declarations exist, with empty tables during complete rejection. TCP and TLS
-retain existing manager handles during protocol conflicts without retaining
-routing eligibility. True deletion
-retains the existing old-handle fail-closed behavior. Binding new ports or
-changing service protocol, redirect or H2 policy requires restart.
+Startup registers the selected HTTP(S), TCP, TLS and UDP route targets as
+one batch in the global listener inventory. Redirect-only services have no
+route target. The TCP rebuild lock serializes registration and Gateway
+publication. Selection uses the inventory captured before reading the scoped
+Gateway store and fails startup if publication has since replaced it.
+
+The inventory carries only continuous bindings forward. Rejected declarations
+and current rejected projections of the same sole owner can keep an empty
+target. When multiple owners await admission together, the binding retains
+only previously established pending names. Recovery rechecks their identity
+and service compatibility. Matching still requires current admission. A true removal detaches
+the original manager before publishing its successor, even when cached routes
+still reference the key. See the [retention guard](../../04-review/listeners/regression-guards/retained-listener-manager-clearing-wire-coverage.md).
+Changing ports, service protocol, TLS mode, redirect or effective H2 transport requires restart.
+An H2 annotation update still affects shared admission. It leaves the startup transport
+and healthy HTTP and gRPC managers in place. A redirect has no routing handle.
 
 ### 4. Pingora handoff
 

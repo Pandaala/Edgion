@@ -297,6 +297,10 @@ impl ProxyProtocolPolicyRuntime {
             .collect()
     }
 
+    pub(super) fn publication_pending(&self) -> bool {
+        self.state.lock().pending.is_some()
+    }
+
     /// The Gateway handler serializes observe -> publish stores -> finish.
     /// Only this final step may reopen a bound listener.
     pub(crate) fn finish_publication(&self) {

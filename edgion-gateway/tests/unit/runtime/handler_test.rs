@@ -1,4 +1,6 @@
 use super::*;
+use crate::runtime::store::get_listener_gateway_info_store;
+use edgion_resources::{ListenerKey, ResourceMeta};
 
 #[tokio::test]
 async fn tcp_multi_parent_selection_requires_the_exact_attachment() {
@@ -415,13 +417,19 @@ fn repeated_add_replaces_gateway_used_for_rebuild() {
     };
     let old = make_gateway("old.example.com");
     let new = make_gateway("new.example.com");
-    store_added_gateway(&mut store, old.clone());
+    store.apply(
+        &HashMap::from([(old.key_name(), Arc::new(old.clone()))]),
+        &HashSet::new(),
+    );
     assert_eq!(
         serde_json::to_value(store.list_gateways()).unwrap(),
         serde_json::json!([old])
     );
 
-    store_added_gateway(&mut store, new.clone());
+    store.apply(
+        &HashMap::from([(new.key_name(), Arc::new(new.clone()))]),
+        &HashSet::new(),
+    );
     // This is the same snapshot consumed by the handler's derived rebuilds.
     assert_eq!(
         serde_json::to_value(store.list_gateways()).unwrap(),
@@ -612,6 +620,282 @@ async fn bound_proxy_policy_follows_full_and_partial_publications() {
             handler.full_set(&snapshots(&gateway));
             assert_eq!(handle.action(None).unwrap(), ProxyProtocolAction::Skip);
             assert!(!handler.policy_runtime.is_fatal());
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn startup_bindings_survive_rejection_but_not_replacement() {
+    use crate::runtime::store::binding::ListenerBinding;
+    use serde_json::json;
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::handler::tests",
+        "startup_bindings_survive_rejection_but_not_replacement",
+        "EDGION_BOUND_FAMILIES_CHILD",
+        "admission",
+        || async {
+            let handler = GatewayHandler::new();
+            let store = get_listener_gateway_info_store();
+            let owner: Gateway = crate::test_current_status::from_value(json!({
+                "metadata":{"name":"edge","namespace":"default","uid":"one","generation":2},
+                "spec":{"gatewayClassName":"public","listeners":[
+                    {"name":"web","port":9110,"protocol":"http"},
+                    {"name":"tls","port":9111,"protocol":"TLS","tls":{"mode":"Passthrough"}},
+                    {"name":"udp","port":9112,"protocol":"UDP"}
+                ]}
+            })).unwrap();
+            let batch = |g: &Gateway| HashMap::from([(g.key_name(), Arc::new(g.clone()))]);
+            let mut rejected = owner.clone();
+            rejected.spec.listeners = None;
+            rejected.spec.current_status = Some(serde_json::from_value(json!({
+                "conditions":[{"type":"Accepted","status":"False","reason":"Invalid","message":"Invalid Gateway",
+                    "observedGeneration":2,"lastTransitionTime":"2026-12-21T00:00:00Z"}]
+            })).unwrap());
+            let web = ListenerKey::new("0.0.0.0:9110".parse().unwrap(), "HTTP");
+            let tls = ListenerKey::new("0.0.0.0:9111".parse().unwrap(), "TLS");
+            let udp = ListenerKey::new("0.0.0.0:9112".parse().unwrap(), "UDP");
+            let http = get_global_http_route_managers();
+            let grpc = get_global_grpc_route_managers();
+            let stream = get_global_tls_route_managers();
+            let datagram = get_global_udp_route_managers();
+            let route: edgion_resources::UDPRoute = crate::test_current_status::from_value(json!({
+                "metadata":{"name":"echo","namespace":"default"},
+                "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
+                    "parentRefs":[{"name":"edge","sectionName":"udp","port":9112}],
+                    "resolvedListenerAttachments":[{"gatewayNamespace":"default","gatewayName":"edge","listenerName":"udp","listenerKey":udp}],
+                    "resolvedListeners":[udp], "rules":[{"backendRefs":[{"name":"echo","port":80}]}]}
+            })).unwrap();
+            // A stale earlier key for the right socket but the wrong section
+            // must not mask the valid attachment during either rebuild.
+            let mut stale = route.clone();
+            stale.metadata.name = Some("a-stale".into());
+            stale.spec.resolved_listener_attachments.as_mut().unwrap()[0].listener_name = "other".into();
+            let routes = HashMap::from([(route.key_name(),Arc::new(route)),(stale.key_name(),Arc::new(stale))]);
+            for route_first in [false,true] {
+                handler.full_set(&batch(&owner));
+                assert!(store.http_route_manager_keys().1.contains(&web));
+                let bindings = owner.spec.listeners.iter().flatten().map(|l| {
+                    let addr = ([0,0,0,0],l.port as u16).into();
+                    (ListenerKey::new(addr,&l.protocol), ListenerBinding::new(addr,&owner,l).unwrap())
+                }).collect();
+                {
+                    let _guard = get_global_tcp_route_managers().lock_rebuild();
+                    store.snapshot().register(bindings).unwrap();
+                }
+                let h = http.get_or_create_listener_manager(&web);
+                let g = grpc.get_or_create_listener_manager(&web);
+                let t = stream.get_or_create_listener_manager(&tls);
+                let u = datagram.get_or_create_listener_manager(&udp);
+                let mut changed_h2 = owner.clone();
+                changed_h2.metadata.annotations = Some([(
+                    edgion_resources::constants::annotations::edgion::ENABLE_HTTP2.into(),
+                    "false".into()
+                )].into());
+                handler.partial_update(HashMap::new(),batch(&changed_h2),HashSet::new());
+                assert_eq!(store.stats().binding_count, 3);
+                assert!(Arc::ptr_eq(&h,&http.get_or_create_listener_manager(&web)));
+                assert!(Arc::ptr_eq(&g,&grpc.get_or_create_listener_manager(&web)));
+                if route_first {
+                    datagram.full_set(&routes);
+                    assert_eq!(u.load_route_table().match_route().unwrap().key_name(),"default/echo");
+                }
+                handler.partial_update(HashMap::new(),batch(&rejected),HashSet::new());
+                handler.full_set(&batch(&rejected));
+                http.full_set(&HashMap::new());
+                grpc.full_set(&HashMap::new());
+                stream.full_set(&HashMap::new());
+                datagram.full_set(&HashMap::new());
+                assert_eq!(store.stats().binding_count, 3);
+                assert_eq!(store.stats().listener_count, 0);
+                if route_first {
+                    datagram.partial_update(routes.clone(),HashMap::new(),HashSet::new());
+                }
+                assert!(u.load_route_table().match_route().is_none());
+                handler.full_set(&batch(&owner));
+                if !route_first { datagram.full_set(&routes); }
+                assert_eq!(u.load_route_table().match_route().unwrap().key_name(),"default/echo");
+                assert!(Arc::ptr_eq(&h,&http.get_or_create_listener_manager(&web)));
+                assert!(Arc::ptr_eq(&g,&grpc.get_or_create_listener_manager(&web)));
+                assert!(Arc::ptr_eq(&t,&stream.get_or_create_listener_manager(&tls)));
+                // An explicit wildcard can alias the inherited logical key.
+                // A second otherwise valid owner must not use this service.
+                let mut other = owner.clone();
+                other.metadata.name = Some("alias".into());
+                other.metadata.uid = Some("alias-id".into());
+                other.spec.listeners.as_mut().unwrap().retain(|l| l.name == "udp");
+                other.metadata.annotations = Some([(
+                    edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP.to_string(),
+                    "0.0.0.0".to_string()
+                )].into());
+                handler.partial_update(batch(&other),HashMap::new(),HashSet::new());
+                assert!(u.load_route_table().match_route().is_none());
+                handler.full_set(&batch(&owner));
+                assert_eq!(u.load_route_table().match_route().unwrap().key_name(),"default/echo");
+                if route_first {
+                    let mut redirect = owner.clone();
+                    redirect.metadata.annotations = Some([(
+                        edgion_resources::constants::annotations::edgion::HTTP_TO_HTTPS_REDIRECT.into(),
+                        "true".into()
+                    )].into());
+                    handler.full_set(&batch(&redirect));
+                    assert_eq!(store.stats().binding_count, 2);
+                    assert!(!Arc::ptr_eq(&h,&http.get_or_create_listener_manager(&web)));
+                    assert!(!Arc::ptr_eq(&g,&grpc.get_or_create_listener_manager(&web)));
+                }
+                let mut replacement = owner.clone();
+                replacement.metadata.uid = Some("two".into());
+                handler.full_set(&batch(&replacement));
+                assert_eq!(store.stats().binding_count, 0);
+                assert!(!Arc::ptr_eq(&h,&http.get_or_create_listener_manager(&web)));
+                assert!(!Arc::ptr_eq(&g,&grpc.get_or_create_listener_manager(&web)));
+                assert!(!Arc::ptr_eq(&t,&stream.get_or_create_listener_manager(&tls)));
+                assert!(!Arc::ptr_eq(&u,&datagram.get_or_create_listener_manager(&udp)));
+                assert!(u.load_route_table().match_route().is_none());
+                datagram.full_set(&HashMap::new());
+                handler.full_set(&HashMap::new());
+            }
+        }
+    ).await;
+}
+
+#[tokio::test]
+async fn udp_membership_change_does_not_rebuild_other_families() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::handler::tests",
+        "udp_membership_change_does_not_rebuild_other_families",
+        "EDGION_SCOPED_FAMILY_CHILD",
+        "admission",
+        || async {
+            let handler = GatewayHandler::new();
+            let batch = |protocol: &str, port: i32| {
+                let gateway: Gateway = crate::test_current_status::from_value(serde_json::json!({
+                    "metadata":{"name":protocol.to_ascii_lowercase(),"namespace":"default"},
+                    "spec":{"gatewayClassName":"public","listeners":[{"name":"main","port":port,"protocol":protocol}]}
+                }))
+                .unwrap();
+                HashMap::from([(gateway.key_name(), Arc::new(gateway))])
+            };
+            handler.full_set(&batch("HTTP", 9121));
+            let key = ListenerKey::new("0.0.0.0:9121".parse().unwrap(), "HTTP");
+            let http = get_global_http_route_managers().get_or_create_listener_manager(&key);
+            let grpc = get_global_grpc_route_managers().get_or_create_listener_manager(&key);
+            let old_http = http.load_route_table();
+            let old_grpc = grpc.load_route_table();
+            handler.partial_update(batch("UDP", 9122), HashMap::new(), HashSet::new());
+            assert_eq!(get_global_http_route_managers().stats().listener_count, 1);
+            assert_eq!(get_global_grpc_route_managers().stats().listener_count, 1);
+            assert_eq!(get_global_tcp_route_managers().stats().listener_count, 0);
+            assert_eq!(get_global_tls_route_managers().stats().listener_count, 0);
+            assert_eq!(get_global_udp_route_managers().stats().listener_count, 1);
+            let mut update = batch("HTTP", 9121);
+            let gateway = Arc::make_mut(update.values_mut().next().unwrap());
+            gateway.metadata.annotations = Some(
+                [(
+                    edgion_resources::constants::annotations::edgion::REQUIRE_SNI_HOST_MATCH.to_string(),
+                    "true".to_string(),
+                )]
+                .into(),
+            );
+            handler.partial_update(HashMap::new(), update, HashSet::new());
+            let view = crate::plugins::publication::global_publisher().snapshot();
+            assert_eq!(
+                view.listener_index(&key)
+                    .unwrap()
+                    .get("default/http", "main")
+                    .unwrap()
+                    .info
+                    .require_sni_host_match,
+                Some(true)
+            );
+            assert!(Arc::ptr_eq(&old_http, &http.load_route_table()));
+            assert!(Arc::ptr_eq(&old_grpc, &grpc.load_route_table()));
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn shared_web_owners_survive_pending_admission_but_new_claimants_cannot_bridge_removal() {
+    use crate::runtime::store::binding::ListenerBinding;
+    use serde_json::json;
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::handler::tests",
+        "shared_web_owners_survive_pending_admission_but_new_claimants_cannot_bridge_removal",
+        "EDGION_SHARED_PENDING_CHILD",
+        "admission",
+        || async {
+            let handler = GatewayHandler::new();
+            let store = get_listener_gateway_info_store();
+            let key = ListenerKey::new("0.0.0.0:9113".parse().unwrap(), "HTTP");
+            let gateway = |name: &str, pending: bool| {
+                let mut g: Gateway = crate::test_current_status::from_value(json!({
+                    "metadata":{"name":name,"namespace":"default","uid":name},
+                    "spec":{"gatewayClassName":"public","listeners":[
+                        {"name":"web","port":9113,"protocol":"HTTP","hostname":format!("{name}.test")}
+                    ]}
+                }))
+                .unwrap();
+                g.spec.shared_listener_admission_pending = pending;
+                Arc::new(g)
+            };
+            let batch = |owners: &[Arc<Gateway>]| {
+                owners
+                    .iter()
+                    .map(|g| (g.key_name(), g.clone()))
+                    .collect::<HashMap<_, _>>()
+            };
+            let a = gateway("a", false);
+            let b = gateway("b", false);
+            let healthy = batch(&[a.clone(), b.clone()]);
+            let pending = batch(&[gateway("a", true), gateway("b", true)]);
+            let http = get_global_http_route_managers();
+            let grpc = get_global_grpc_route_managers();
+            for survivor in [&a, &b] {
+                handler.full_set(&healthy);
+                let binding =
+                    ListenerBinding::new(([0, 0, 0, 0], 9113).into(), &a, &a.spec.listeners.as_ref().unwrap()[0])
+                        .unwrap();
+                {
+                    let _guard = get_global_tcp_route_managers().lock_rebuild();
+                    store
+                        .snapshot()
+                        .register(HashMap::from([(key.clone(), binding)]))
+                        .unwrap();
+                }
+                let h = http.get_or_create_listener_manager(&key);
+                let g = grpc.get_or_create_listener_manager(&key);
+                handler.full_set(&healthy);
+                handler.full_set(&pending);
+                handler.full_set(&pending);
+                assert!(store.get(&key).is_empty());
+                let remaining = HashMap::from([(survivor.key_name(), pending[&survivor.key_name()].clone())]);
+                handler.full_set(&remaining);
+                handler.full_set(&batch(std::slice::from_ref(survivor)));
+                assert_eq!(store.get(&key).len(), 1);
+                assert!(Arc::ptr_eq(&h, &http.get_or_create_listener_manager(&key)));
+                assert!(Arc::ptr_eq(&g, &grpc.get_or_create_listener_manager(&key)));
+
+                if survivor.key_name() == a.key_name() {
+                    handler.partial_update(batch(&[gateway("new", true)]), HashMap::new(), HashSet::new());
+                    handler.full_set(&batch(&[gateway("new", false)]));
+                } else {
+                    // The continuing owner is pending. Its application proxy
+                    // cannot serve a new redirect-only declaration.
+                    let mut redirect = gateway("new", false);
+                    Arc::make_mut(&mut redirect).metadata.annotations = Some(
+                        [(
+                            edgion_resources::constants::annotations::edgion::HTTP_TO_HTTPS_REDIRECT.into(),
+                            "true".into(),
+                        )]
+                        .into(),
+                    );
+                    handler.full_set(&batch(&[gateway("b", true), redirect]));
+                }
+                assert_eq!(store.stats().binding_count, 0);
+                assert!(!Arc::ptr_eq(&h, &http.get_or_create_listener_manager(&key)));
+                handler.full_set(&HashMap::new());
+            }
         },
     )
     .await;

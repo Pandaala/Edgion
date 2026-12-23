@@ -1,5 +1,4 @@
-use crate::routes::common::{filter_accepted_parent_refs, resolve_parent_refs};
-use crate::runtime::matching::route::ResolvedParentRef;
+use crate::routes::common::{accepted_l4_attachments, filter_accepted_parent_refs, AcceptedL4Attachment};
 use edgion_resources::resources::refs::plugin_attachment_fields::StreamPluginAttachment;
 use std::sync::Arc;
 
@@ -26,7 +25,7 @@ use edgion_resources::ResourceMeta;
 /// ```
 pub struct UdpRouteUnit {
     /// Accepted parent identities resolved once for logical Gateway admission.
-    resolved_parent_refs: Vec<ResolvedParentRef>,
+    accepted_attachments: Vec<AcceptedL4Attachment>,
     route: Arc<UDPRoute>,
     /// WRR selector over the first rule's backends.
     backend_finder: Arc<CompiledL4Backends>,
@@ -55,12 +54,17 @@ impl UdpRouteUnit {
             route.spec.resolved_status_controller.as_deref(),
         )
         .unwrap_or_default();
-        let resolved_parent_refs = resolve_parent_refs(&accepted, namespace);
+        let accepted_attachments = accepted_l4_attachments(
+            &accepted,
+            namespace,
+            "UDP",
+            route.spec.resolved_listener_attachments.as_deref().unwrap_or_default(),
+        );
 
         let stream_plugin_store_key = resolve_stream_plugin_store_key(StreamPluginAttachment::Udp(&route));
         Ok(UdpRouteUnit {
             route,
-            resolved_parent_refs,
+            accepted_attachments,
             backend_finder,
             stream_plugin_store_key,
         })
@@ -78,8 +82,8 @@ impl UdpRouteUnit {
         self.stream_plugin_store_key.as_deref()
     }
 
-    pub(crate) fn resolved_parent_refs(&self) -> &[ResolvedParentRef] {
-        &self.resolved_parent_refs
+    pub(crate) fn accepted_attachments(&self) -> &[AcceptedL4Attachment] {
+        &self.accepted_attachments
     }
 
     /// Delegate to the inner route's resource key (e.g. `"default/my-route"`).

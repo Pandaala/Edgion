@@ -7,7 +7,8 @@ use crate::runtime::server::listener_builder;
 use crate::runtime::server::proxy_protocol_policy::{
     get_global_proxy_protocol_policy_runtime, is_tcp_listener, RetainedBind,
 };
-use crate::runtime::store::listener_gateway_info::is_listener_conflicted;
+use crate::runtime::store::get_listener_gateway_info_store;
+use crate::runtime::store::listener_gateway_info::{is_listener_conflicted, ListenerGatewayInfoSnapshot};
 use anyhow::{Context, Result};
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
 use edgion_resources::resources::proxy_protocol::ResolvedInboundProxyProtocol;
@@ -50,12 +51,17 @@ fn resolve_gateway_config_name(class: &GatewayClass, mut exists: impl FnMut(&str
 /// A class may become constructible before the Controller has reprocessed all
 /// its Gateways. Pin one resolution per class for this exact startup attempt.
 pub(crate) struct StartupGateways {
+    inventory: Arc<ListenerGatewayInfoSnapshot>,
     gateways: Vec<Gateway>,
     configs: HashMap<String, Result<Option<String>>>,
 }
 
 impl StartupGateways {
-    fn capture(gateways: Vec<Gateway>, mut resolve: impl FnMut(&str) -> Result<Option<String>>) -> Option<Self> {
+    fn capture(
+        inventory: Arc<ListenerGatewayInfoSnapshot>,
+        gateways: Vec<Gateway>,
+        mut resolve: impl FnMut(&str) -> Result<Option<String>>,
+    ) -> Option<Self> {
         let mut configs = HashMap::new();
         for gateway in &gateways {
             let class = &gateway.spec.gateway_class_name;
@@ -64,15 +70,25 @@ impl StartupGateways {
                 return None;
             }
         }
-        Some(Self { gateways, configs })
+        Some(Self {
+            inventory,
+            gateways,
+            configs,
+        })
     }
 
     pub(crate) async fn load(client: &ConfigClient) -> Result<Self> {
         Self::wait_for_admission(|| {
             // GatewayHandler scopes this list and publishes each batch under one
             // write lock. The raw client cache may still have an unprocessed delta.
+            let inventory = get_listener_gateway_info_store().snapshot();
             let gateways = crate::runtime::store::get_global_gateway_store().read().list_gateways();
-            Self::capture(gateways, |name| {
+            // The scoped store may already contain a new batch while its
+            // inventory is still pending. Retry before freezing any services.
+            if get_global_proxy_protocol_policy_runtime().publication_pending() {
+                return None;
+            }
+            Self::capture(inventory, gateways, |name| {
                 let class = client.get_gateway_class(name).context("GatewayClass not found")?;
                 resolve_gateway_config_name(&class, |target| client.get_edgion_gateway_config(target).is_some())
             })
@@ -129,7 +145,11 @@ impl GatewayBase {
         downstream_h2_policy: &DownstreamH2Policy,
         downstream_connections: &Arc<ConnectionCounter>,
     ) -> Result<()> {
-        let StartupGateways { gateways, configs } = snapshot;
+        let StartupGateways {
+            inventory,
+            gateways,
+            configs,
+        } = snapshot;
         let policy_runtime = get_global_proxy_protocol_policy_runtime();
         let startup = policy_runtime
             .prepare_startup(gateways.iter())
@@ -292,6 +312,23 @@ impl GatewayBase {
             }
         }
         let listener_count = selected.len();
+        let sources: HashMap<_, _> = gateways.iter().map(|gateway| (gateway.key_name(), gateway)).collect();
+        let mut bindings = HashMap::new();
+        for context in &selected {
+            let gateway = sources.get(&context.gateway_key).context("Missing startup Gateway")?;
+            if crate::runtime::store::binding::is_redirect(gateway, &context.listener.protocol) {
+                continue;
+            }
+            let binding = crate::runtime::store::binding::ListenerBinding::new(
+                context.socket_addr(),
+                gateway,
+                &context.listener,
+            )?;
+            bindings.insert(context.listener_key.clone(), binding);
+        }
+        let tcp = crate::routes::tcp::get_global_tcp_route_managers();
+        let _guard = tcp.lock_rebuild();
+        inventory.register(bindings)?;
         for context in selected {
             listener_builder::add_listener(pingora_server, context, &mut offload_budget)?;
         }
@@ -347,6 +384,7 @@ fn fallback_order(candidate: &StartupCandidate) -> Option<(bool, &str, &str)> {
 
 struct SelectedSocket {
     addr: SocketAddr,
+    tls_mode: Option<edgion_resources::resources::gateway::GatewayTlsMode>,
     udp: bool,
     inherited: bool,
 }
@@ -364,6 +402,7 @@ fn select_startup_listener_contexts(mut candidates: Vec<StartupCandidate>) -> Re
     {
         let socket_addr = context.socket_addr();
         let is_udp = context.listener.protocol.eq_ignore_ascii_case("UDP");
+        let tls_mode = crate::runtime::store::binding::tls_mode(&context.listener);
         if let Some(previous) = bound_listeners.get(&context.listener_key) {
             anyhow::ensure!(
                 previous.addr == socket_addr,
@@ -375,10 +414,15 @@ fn select_startup_listener_contexts(mut candidates: Vec<StartupCandidate>) -> Re
                 previous.addr
             );
             anyhow::ensure!(
-                is_udp || previous.inherited == inherited,
+                previous.inherited == inherited,
                 "Listener '{}' mixes inherited and explicit bind addresses on {}",
                 context.listener_key,
                 socket_addr
+            );
+            anyhow::ensure!(
+                fallback_addr.is_some() || previous.tls_mode == tls_mode,
+                "Listener '{}' mixes TLS termination modes",
+                context.listener_key
             );
             if let Some(bind) = retained.get_mut(&context.listener_key) {
                 bind.co_owners.insert(context.gateway_key.clone());
@@ -416,6 +460,7 @@ fn select_startup_listener_contexts(mut candidates: Vec<StartupCandidate>) -> Re
             context.listener_key.clone(),
             SelectedSocket {
                 addr: socket_addr,
+                tls_mode,
                 udp: is_udp,
                 inherited,
             },

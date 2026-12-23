@@ -13,8 +13,6 @@ before applying a decision to current code.
 
 - [Gateway resource subscriptions are selected at startup](intentional-design/gateway-subscriptions-at-startup.md)
 
-- [In-flight List during FS or etcd retirement](intentional-design/in-flight-list-at-retirement.md)
-
 - [ConfCenter etcd Abstraction Boundary — Audited Design Tradeoff](intentional-design/conf-center-etcd-abstraction.md)
 - [Generic `SimpleMapConfHandler<T>` Extraction — Declined](intentional-design/conf-handler-simple-map-pattern.md)
 - [Certificate file signatures and Gateway TLS dials](intentional-design/conf-sync-cert-watch-mtime-length-signature.md)
@@ -27,6 +25,8 @@ before applying a decision to current code.
 - [Fixed-capacity per-kind ring buffer — TooOldVersion forces a full relist — ACCEPTED-TRADEOFF (capacity is configurable; compaction is a large feature)](intentional-design/ring-buffer-fixed-capacity-toooldversion-relist.md)
 
 ## Regression guards
+
+- [Retired List snapshots](regression-guards/in-flight-list-at-retirement.md)
 
 - [CA renewal binds its source Secret generation](regression-guards/ca-renewal-source-generation.md)
 

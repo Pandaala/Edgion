@@ -48,7 +48,12 @@ impl TcpRouteTable {
                     attachment_index,
                 })
             })
-            .min_by_key(|selected| (routes.len() > 1).then(|| routes[selected.route_index].key_name()));
+            .min_by(|a, b| {
+                crate::routes::common::compare_l4_routes(
+                    routes[a.route_index].route().as_ref(),
+                    routes[b.route_index].route().as_ref(),
+                )
+            });
         Self { routes, selected }
     }
 

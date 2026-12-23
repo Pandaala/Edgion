@@ -61,6 +61,7 @@ UDPRoute's ConfHandler compiles routes into `GlobalUdpRouteManagers`:
 
 ### Data-plane sessions
 
+- Check accepted parents against exact resolved attachments and the current serving listener. Rank eligible routes by creation time and then `namespace/name`. New sessions recheck the owner and startup configuration target.
 - The session key is the client address; on the first client packet a session is created and bound to a dedicated upstream UDP socket
 - Session limit `MAX_UDP_SESSIONS = 10000`; once exceeded, a new client packet logs `SessionLimitReached` and is dropped
 - `SESSION_TIMEOUT = 60s`, refreshed by traffic in either direction; the cleanup loop runs every 10s, removing expired sessions and writing UDP access logs

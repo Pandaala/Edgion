@@ -31,9 +31,12 @@ inspection confirms the following ownership chain:
 - `runtime/store/listener_gateway_info.rs::all_listener_keys` inventories logical
   Gateway owners, not physical proxy liveness. Gateway updates rebuild it through
   `runtime/handler.rs`.
-- HTTP/gRPC `routes_mgr.rs` and shared `routes/l4_rebuild.rs` clear and remove a
-  `by_listener` entry when both logical owners and route references disappear.
-  An existing proxy still owns the cleared manager.
+- HTTP/gRPC `routes_mgr.rs` and shared `routes/l4_rebuild.rs` clear and remove
+  ordinary entries when both logical owners and route references disappear.
+  For registered services, loss of the last continuing owner detaches
+  the old handle even if a stale route still references its key. A rejected
+  projection on the same sole Gateway can suspend that handle in place.
+  See the [CG1 guard](../regression-guards/retained-listener-manager-clearing-wire-coverage.md).
 - Recreating the same `ListenerKey` after manager retirement allocates a distinct
   manager. Restored routes update that new manager. L4 proxies keep loading the
   old empty `route_table`; HTTP/gRPC compare their physical handle with a Weak
@@ -41,8 +44,8 @@ inspection confirms the following ownership chain:
   when that family differs. They never reload a manager table during a request.
   Waiting for additional synchronization cannot reconnect a retired handle.
   Already captured HTTP/gRPC requests may finish with their coherent old views.
-  Each family retires independently; this identity check preserves existing
-  reachability, not arbitrary Gateway UID or EGC rebinding safety.
+  HTTP and gRPC retire together on physical binding loss. The captured
+  tables still use separate manager identities.
 
 Historical HTTP evidence recorded 404/`RouteNotFound` after a successful TLS
 handshake; terminated TLS evidence recorded no selected TLSRoute after Gateway
@@ -69,9 +72,9 @@ store cleanup does not make dynamic Gateway removal/recreation supported.
 Removal and recreation still require a data-plane restart for physical socket
 ownership and serving-handle recovery.
 
-A serving-owned stable handle or recoverable registration could implement
-same-socket recovery, but requires an explicitly scoped lifecycle design across
-protocols, publication, and bounded reclamation. The user declined that scope.
+Recovery after actual deletion would need separate authorization and a
+lifecycle design across protocols, publication and bounded reclamation.
+CG1 covers in-place rejection and correction only.
 This is a product choice, distinct from the
 [Pingora runtime bind/drain constraint](../compatibility-constraints/listener-port-set-frozen-at-startup.md):
 the dependency limitation alone does not prove same-socket recovery impossible.

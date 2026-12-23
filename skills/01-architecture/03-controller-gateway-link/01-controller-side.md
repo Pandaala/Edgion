@@ -67,11 +67,16 @@ ConfigSyncGrpcServer does not hold ConfigSyncServer directly; instead it dynamic
 | RPC | Implementation |
 |-----|---------|
 | `GetServerInfo` | Returns server_id and supported_kinds (kinds of all registered WatchObjs) |
-| `List` | Validate expected_server_id → look up the WatchObj for the kind → call `list_sync_cached()` (per-(kind, sync_version) serialized-bytes cache, single-flight fill) → return ListResponse |
+| `List` | Validate expected_server_id → look up the WatchObj for the kind → call `list_grpc_cached()` (per-kind single-flight fill) → verify the provider still publishes the same server Arc → return ListResponse |
 | `Watch` | Validate expected_server_id → look up the WatchObj → call `watch_json()` → return a streaming WatchResponse |
 | `WatchServerMeta` | Register the Gateway instance into ClientRegistry → push gateway_instance_count change-event stream |
 
 When `expected_server_id` does not match the current `server_id`, returns a `WATCH_ERR_SERVER_ID_MISMATCH` error to inform Gateway to re-sync.
+
+A server withdrawn or replaced while List obtains its encoded snapshot returns
+`Unavailable`. The Gateway keeps the last applied data until a successful
+replacement. A current server's empty List is authoritative, even at version
+zero. See the [retirement guard](../../04-review/conf-sync/regression-guards/in-flight-list-at-retirement.md).
 
 List and Watch use the shared `edgion-common::conf_sync::payload` codec. JSON over
 32 MiB uses Zstd level 3 only if smaller; both raw and decoded payloads have a

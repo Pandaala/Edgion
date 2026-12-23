@@ -2,6 +2,7 @@ use super::*;
 use crate::routes::l4_rebuild::{rebuild_affected_l4_listener_managers, rebuild_all_l4_listener_managers};
 use edgion_resources::resources::common::ParentReference;
 use edgion_resources::resources::tcp_route::TCPRouteSpec;
+use edgion_resources::Gateway;
 
 fn make_listener_key(port: u16, protocol: &str) -> ListenerKey {
     let addr = std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), port);
@@ -302,7 +303,11 @@ fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
     for delete_last in [false, true] {
         let store = ListenerGatewayInfoStore::new();
         let managers = GlobalTcpRouteManagers::new();
-        let active = || store.stream_route_manager_keys("TCP", |k| managers.by_listener.contains_key(k));
+        let active = || {
+            store
+                .snapshot()
+                .stream_route_manager_keys("TCP", |k| managers.by_listener.contains_key(k))
+        };
         let mut current = None;
         let mut publish = |gw: &Gateway| {
             let changes = store.rebuild_with_isolation(std::slice::from_ref(gw), HashSet::new());
@@ -327,7 +332,11 @@ fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
             assert!(bound.load_route_table().match_route().is_some());
         }
         let changes = publish(&conflict);
-        assert!(changes.keys && changes.isolated_stream_keys);
+        assert!(changes.tcp);
+        assert!(store
+            .snapshot()
+            .stream_route_manager_keys("TCP", |_| true)
+            .contains(&key));
         assert!(store.get(&key).is_empty(), "retention must not authorize forwarding");
         drive_rebuild_all(&managers, active());
         if delete_last {
@@ -350,17 +359,70 @@ fn bound_tcp_manager_survives_protocol_conflict_without_routes() {
         publish(&conflict);
         managers.remove_route("default/new");
         let changes = store.rebuild_with_isolation(&[], HashSet::new());
-        assert!(!changes.keys && changes.isolated_stream_keys);
+        assert!(changes.tcp);
+        assert!(store.snapshot().stream_route_manager_keys("TCP", |_| true).is_empty());
         drive_rebuild_all(&managers, active());
         assert!(!managers.by_listener.contains_key(&key));
         assert!(bound.load_route_table().match_route().is_none());
     }
 }
 
+fn tcp_gateway(name: &str) -> Gateway {
+    crate::test_current_status::from_value(serde_json::json!({
+        "metadata":{"namespace":"default","name":name},
+        "spec":{"gatewayClassName":"shared","listeners":[{"name":"tcp","port":9141,"protocol":"TCP"}]}
+    }))
+    .unwrap()
+}
+
+fn rejected_projection(gateway: &Gateway) -> Gateway {
+    let mut rejected = gateway.clone();
+    rejected.spec.listeners = None;
+    rejected.spec.current_status = Some(
+        serde_json::from_value(serde_json::json!({
+            "conditions":[{"type":"Accepted","status":"False","reason":"Invalid","message":"Invalid Gateway",
+                "lastTransitionTime":"2026-12-21T00:00:00Z"}]
+        }))
+        .unwrap(),
+    );
+    rejected
+}
+
+fn gateway_batch(gateways: &[&Gateway]) -> HashMap<String, Arc<Gateway>> {
+    use edgion_resources::ResourceMeta;
+    gateways.iter().map(|&g| (g.key_name(), Arc::new(g.clone()))).collect()
+}
+
+impl GlobalTcpRouteManagers {
+    pub(crate) fn register_listener(
+        &self,
+        key: &ListenerKey,
+        addr: std::net::SocketAddr,
+        gateway: &Gateway,
+        selected: &Arc<crate::runtime::store::listener_gateway_info::ListenerGatewayInfoSnapshot>,
+    ) -> anyhow::Result<Arc<TcpPortRouteManager>> {
+        let _guard = self.lock_rebuild();
+        let listener = &gateway.spec.listeners.as_ref().unwrap()[0];
+        let binding = crate::runtime::store::binding::ListenerBinding::new(addr, gateway, listener)?;
+        selected.register(HashMap::from([(key.clone(), binding)]))?;
+        Ok(self.get_or_create_listener_manager_locked(key))
+    }
+}
+
+fn register(key: &ListenerKey, gateway: &Gateway) -> Arc<TcpPortRouteManager> {
+    get_global_tcp_route_managers()
+        .register_listener(
+            key,
+            ([0, 0, 0, 0], 9141).into(),
+            gateway,
+            &get_listener_gateway_info_store().snapshot(),
+        )
+        .unwrap()
+}
+
 #[tokio::test]
 async fn bound_tcp_manager_survives_unprogrammed_and_pending_declarations() {
     use edgion_common::conf_sync::traits::ConfHandler;
-    use edgion_resources::Gateway;
     use serde_json::json;
 
     crate::test_subprocess::assert_in_subprocess_async(
@@ -372,11 +434,7 @@ async fn bound_tcp_manager_survives_unprogrammed_and_pending_declarations() {
             let handler = crate::runtime::create_gateway_handler();
             let managers = get_global_tcp_route_managers();
             let key = make_listener_key(9141, "TCP");
-            let gateway: Gateway = crate::test_current_status::from_value(json!({
-                "metadata":{"namespace":"default","name":"test-gateway"},
-                "spec":{"gatewayClassName":"shared","listeners":[{"name":"tcp","port":9141,"protocol":"TCP"}]}
-            }))
-            .unwrap();
+            let gateway = tcp_gateway("test-gateway");
             let mut unprogrammed = gateway.clone();
             unprogrammed.spec.listeners.as_mut().unwrap()[0].allowed_routes =
                 Some(serde_json::from_value(json!({"kinds":[{"kind":"TLSRoute"}]})).unwrap());
@@ -402,24 +460,37 @@ async fn bound_tcp_manager_survives_unprogrammed_and_pending_declarations() {
             }
             let mut pending = gateway.clone();
             pending.spec.shared_listener_admission_pending = true;
-            let snapshot = |gw: &Gateway| HashMap::from([("default/test-gateway".into(), Arc::new(gw.clone()))]);
+            let rejected = rejected_projection(&gateway);
+            let snapshot = |gw| gateway_batch(&[gw]);
             let route = |name: &str| {
                 HashMap::from([(
                     format!("default/{name}"),
                     Arc::new(create_test_tcp_route("default", name, key.clone())),
                 )])
             };
-            for unavailable in [&unprogrammed, &pending] {
+            for unavailable in [&unprogrammed, &pending, &rejected] {
                 for gateway_first in [true, false] {
                     handler.full_set(&snapshot(unavailable));
                     assert!(!managers.by_listener.contains_key(&key), "no manager before binding");
-                    // A recovery socket may bind before the first successful publication.
-                    let bound = managers.get_or_create_listener_manager(&key);
+                    assert_eq!(managers.stats().binding_count, 0);
+                    // A missing projection or pending class cannot construct a startup service.
+                    // Bind a healthy service first, then reject it before any route arrives.
+                    let skipped =
+                        unavailable.spec.listeners.is_none() || unavailable.spec.shared_listener_admission_pending;
+                    let bound = if skipped {
+                        handler.full_set(&snapshot(&gateway));
+                        let bound = register(&key, &gateway);
+                        handler.full_set(&snapshot(unavailable));
+                        bound
+                    } else {
+                        register(&key, unavailable)
+                    };
                     managers.full_set(&HashMap::new());
+                    assert_eq!(managers.stats().binding_keys, std::slice::from_ref(&key));
                     assert!(Arc::ptr_eq(&bound, &managers.get_or_create_listener_manager(&key)));
                     handler.full_set(&snapshot(&gateway));
                     managers.full_set(&route("old"));
-                    assert!(bound.load_route_table().match_route().is_some());
+                    let old = Arc::downgrade(&bound.load_route_table().match_route().unwrap().0);
 
                     if gateway_first {
                         handler.partial_update(HashMap::new(), snapshot(unavailable), HashSet::new());
@@ -430,6 +501,8 @@ async fn bound_tcp_manager_survives_unprogrammed_and_pending_declarations() {
                         handler.full_set(&snapshot(unavailable));
                     }
                     assert!(get_listener_gateway_info_store().get(&key).is_empty());
+                    handler.full_set(&snapshot(unavailable));
+                    assert!(old.upgrade().is_none());
                     assert_eq!(bound.load_route_table().route_count(), 0);
                     assert!(managers.by_listener.contains_key(&key));
                     if gateway_first {
@@ -455,9 +528,257 @@ async fn bound_tcp_manager_survives_unprogrammed_and_pending_declarations() {
                         HashSet::from(["default/test-gateway".into()]),
                     );
                     assert!(!managers.by_listener.contains_key(&key));
+                    assert!(managers.stats().binding_keys.is_empty());
                     assert_eq!(bound.load_route_table().route_count(), 0);
                 }
             }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn tcp_binding_requires_continuous_ownership_even_with_a_stale_route() {
+    use edgion_common::conf_sync::traits::ConfHandler;
+    use edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP;
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::tcp::routes_mgr::tests",
+        "tcp_binding_requires_continuous_ownership_even_with_a_stale_route",
+        "EDGION_TCP_CONTINUITY_CHILD",
+        "tcp",
+        || async {
+            let handler = crate::runtime::create_gateway_handler();
+            let managers = get_global_tcp_route_managers();
+            let key = make_listener_key(9141, "TCP");
+            let mut gateway = tcp_gateway("test-gateway");
+            gateway.metadata.uid = Some("original".into());
+            let active = gateway_batch(&[&gateway]);
+            let rejected = gateway_batch(&[&rejected_projection(&gateway)]);
+            managers.full_set(&HashMap::from([(
+                "default/route".into(),
+                Arc::new(create_test_tcp_route("default", "route", key.clone())),
+            )]));
+            let start = || {
+                handler.full_set(&active);
+                let bound = register(&key, &gateway);
+                assert!(bound.load_route_table().match_route().is_some());
+                bound
+            };
+            let detached = |bound: Arc<TcpPortRouteManager>| {
+                assert_eq!(managers.stats().binding_count, 0);
+                assert_eq!(managers.stats().route_cache, 1);
+                assert_eq!(bound.load_route_table().route_count(), 0);
+                handler.full_set(&active);
+                let current = managers.get_or_create_listener_manager(&key);
+                assert!(!Arc::ptr_eq(&bound, &current));
+                assert!(current.load_route_table().match_route().is_some());
+                assert!(bound.load_route_table().match_route().is_none());
+            };
+
+            for suspended in [false, true] {
+                let bind = || {
+                    let bound = start();
+                    if suspended {
+                        handler.full_set(&rejected);
+                        assert_eq!(managers.stats().binding_count, 1);
+                    }
+                    bound
+                };
+                let bound = bind();
+                handler.full_set(&HashMap::new());
+                detached(bound);
+                let bound = bind();
+                handler.full_set_after_deletes(&active, &|name| name == "default/test-gateway");
+                detached(bound);
+                let bound = bind();
+                handler.partial_update(active.clone(), HashMap::new(), HashSet::new());
+                detached(bound);
+                for uid in [None, Some("replacement".into())] {
+                    let bound = bind();
+                    let mut changed = gateway.clone();
+                    changed.metadata.uid = uid;
+                    handler.full_set(&gateway_batch(&[&changed]));
+                    detached(bound);
+                }
+                let bound = bind();
+                handler.full_set(&gateway_batch(&[&tcp_gateway("other")]));
+                detached(bound);
+            }
+
+            let mut changed_class = gateway.clone();
+            changed_class.spec.gateway_class_name = "other".into();
+            let mut explicit = gateway.clone();
+            explicit.metadata.annotations = Some([(LOCAL_BIND_IP.into(), "0.0.0.0".into())].into());
+            let mut moved = gateway.clone();
+            moved.spec.listeners.as_mut().unwrap()[0].port += 1;
+            for changed in [changed_class, explicit, moved] {
+                let bound = start();
+                handler.full_set(&rejected);
+                handler.full_set(&gateway_batch(&[&changed]));
+                detached(bound);
+            }
+
+            let mut stale = rejected_projection(&gateway);
+            stale.metadata.generation = Some(2);
+            let mut missing = rejected_projection(&gateway);
+            missing.status = missing.spec.current_status.take();
+            let mut ambiguous = rejected_projection(&gateway);
+            let status = ambiguous.spec.current_status.as_mut().unwrap();
+            status.conditions.as_mut().unwrap().extend_from_within(..);
+            for invalid in [stale, missing, ambiguous] {
+                let bound = start();
+                handler.full_set(&gateway_batch(&[&invalid]));
+                detached(bound);
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn tcp_binding_tracks_a_conflicted_handoff_but_not_a_pending_claim() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::tcp::routes_mgr::tests",
+        "tcp_binding_tracks_a_conflicted_handoff_but_not_a_pending_claim",
+        "EDGION_TCP_HANDOFF_CHILD",
+        "tcp",
+        || async {
+            let handler = crate::runtime::create_gateway_handler();
+            let managers = get_global_tcp_route_managers();
+            let key = make_listener_key(9141, "TCP");
+            let a = tcp_gateway("first");
+            let mut b = tcp_gateway("second");
+            b.spec.gateway_class_name = "second-class".into();
+            let conflicted = |mut gateway: Gateway| {
+                let status = gateway.spec.current_status.as_mut().unwrap();
+                let condition = &mut status.listeners.as_mut().unwrap()[0].conditions[0];
+                condition.type_ = "Conflicted".into();
+                condition.reason = "ProtocolConflict".into();
+                gateway
+            };
+            handler.full_set(&gateway_batch(&[&a]));
+            let bound = register(&key, &a);
+            handler.full_set(&gateway_batch(&[&conflicted(a.clone()), &conflicted(b.clone())]));
+            assert!(get_listener_gateway_info_store().get(&key).is_empty());
+            handler.full_set(&gateway_batch(&[&b]));
+            // A rejection of B can recover only if registration followed the handoff.
+            handler.full_set(&gateway_batch(&[&rejected_projection(&b)]));
+            handler.full_set(&gateway_batch(&[&b]));
+            assert!(Arc::ptr_eq(&bound, &managers.get_or_create_listener_manager(&key)));
+            let mut pending = a.clone();
+            pending.spec.shared_listener_admission_pending = true;
+            handler.full_set(&gateway_batch(&[&b, &pending]));
+            handler.full_set(&gateway_batch(&[&a]));
+            assert_eq!(managers.stats().binding_count, 0);
+            assert!(!Arc::ptr_eq(&bound, &managers.get_or_create_listener_manager(&key)));
+
+            // After A leaves during a conflict, its name cannot make a later
+            // pending-only A a continuing owner when B leaves.
+            let original = register(&key, &a);
+            let conflict = conflicted(b);
+            handler.full_set(&gateway_batch(&[&a, &conflict]));
+            handler.full_set(&gateway_batch(&[&conflict]));
+            handler.full_set(&gateway_batch(&[&conflict, &pending]));
+            assert_eq!(managers.stats().binding_count, 1);
+            handler.full_set(&gateway_batch(&[&pending]));
+            assert_eq!(managers.stats().binding_count, 0);
+            handler.full_set(&gateway_batch(&[&a]));
+            assert!(!Arc::ptr_eq(&original, &managers.get_or_create_listener_manager(&key)));
+
+            // A new explicit wildcard can alias A's inherited logical key.
+            // Do not send traffic to either ambiguous owner or detach A.
+            use edgion_common::conf_sync::traits::ConfHandler;
+            use edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP;
+            let a = tcp_gateway("test-gateway");
+            let mut alias = tcp_gateway("alias");
+            alias.metadata.annotations = Some([(LOCAL_BIND_IP.into(), "0.0.0.0".into())].into());
+            handler.full_set(&gateway_batch(&[&a]));
+            let bound = register(&key, &a);
+            let route = HashMap::from([(
+                "default/echo".into(),
+                Arc::new(create_test_tcp_route("default", "echo", key.clone())),
+            )]);
+            managers.full_set(&route);
+            assert!(bound.load_route_table().match_route().is_some());
+            for original in [a.clone(), conflicted(a.clone())] {
+                handler.full_set(&gateway_batch(&[&original, &alias]));
+                assert!(get_listener_gateway_info_store().get(&key).is_empty());
+                managers.partial_update(HashMap::new(), route.clone(), HashSet::new());
+                assert!(bound.load_route_table().match_route().is_none());
+                handler.full_set(&gateway_batch(&[&a]));
+                assert!(bound.load_route_table().match_route().is_some());
+            }
+            handler.full_set(&gateway_batch(&[&alias]));
+            assert!(bound.load_route_table().match_route().is_none());
+            assert_eq!(managers.stats().binding_count, 0);
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn tcp_startup_registration_requires_the_selected_publication() {
+    use edgion_common::conf_sync::traits::ConfHandler;
+    use std::sync::Barrier;
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::tcp::routes_mgr::tests",
+        "tcp_startup_registration_requires_the_selected_publication",
+        "EDGION_TCP_STARTUP_CHILD",
+        "tcp",
+        || async {
+            let handler = crate::runtime::create_gateway_handler();
+            let managers = get_global_tcp_route_managers();
+            let gateway = tcp_gateway("test-gateway");
+            let key = make_listener_key(9141, "TCP");
+            let addr = ([0, 0, 0, 0], 9141).into();
+            let inventory = get_listener_gateway_info_store();
+            for next in [Some(tcp_gateway("other")), Some(rejected_projection(&gateway)), None] {
+                handler.full_set(&gateway_batch(&[&gateway]));
+                let barrier = Barrier::new(2);
+                let result = std::thread::scope(|threads| {
+                    let startup = threads.spawn(|| {
+                        let selected = inventory.snapshot();
+                        barrier.wait();
+                        barrier.wait();
+                        managers.register_listener(&key, addr, &gateway, &selected)
+                    });
+                    barrier.wait();
+                    if let Some(next) = &next {
+                        handler.full_set(&gateway_batch(&[next]));
+                    }
+                    managers.full_set(&HashMap::new());
+                    barrier.wait();
+                    startup.join().unwrap()
+                });
+                if next.is_some() {
+                    assert!(result.is_err());
+                    assert_eq!(managers.stats().binding_count, 0);
+                } else {
+                    let bound = result.unwrap();
+                    assert!(managers
+                        .register_listener(&key, addr, &gateway, &inventory.snapshot())
+                        .is_err());
+                    assert!(Arc::ptr_eq(&bound, &managers.get_or_create_listener_manager(&key)));
+                }
+            }
+
+            let mut unbound = tcp_gateway("unbound");
+            for port in 9200..9210 {
+                unbound.spec.listeners.as_mut().unwrap()[0].port = port;
+                handler.full_set(&gateway_batch(&[&gateway, &unbound]));
+                handler.full_set(&gateway_batch(&[&gateway, &rejected_projection(&unbound)]));
+                let stats = managers.stats();
+                assert_eq!(stats.binding_keys, std::slice::from_ref(&key));
+                assert_eq!(stats.listener_count, 1);
+            }
+            handler.full_set(&HashMap::new());
+            let stats = managers.stats();
+            assert_eq!(stats.binding_count, 0);
+            assert!(stats.binding_keys.is_empty());
+            assert_eq!(stats.listener_count, 0);
+            assert_eq!(stats.total_routes_in_tables, 0);
         },
     )
     .await;

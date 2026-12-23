@@ -1,6 +1,14 @@
 use super::*;
 
 impl ListenerGatewayInfoStore {
+    pub(crate) fn rebuild_with_isolation(
+        &self,
+        gateways: &[Gateway],
+        blocked: HashSet<ListenerKey>,
+    ) -> ListenerChanges {
+        self.publish(Self::prepare(gateways, blocked))
+    }
+
     /// Publish fixtures that exercise routing without a PROXY policy runtime.
     pub(crate) fn rebuild(&self, gateways: &[Gateway]) {
         self.rebuild_with_isolation(gateways, HashSet::new());
@@ -304,7 +312,7 @@ fn listener_publication_uses_only_current_status() {
 }
 
 #[test]
-fn pending_shared_admission_only_withdraws_raw_tcp_entries() {
+fn pending_shared_admission_withdraws_all_unconfirmed_entries() {
     let gateway: Gateway = crate::test_current_status::from_value(serde_json::json!({
         "metadata":{"namespace":"default","name":"mixed"},
         "spec":{"gatewayClassName":"shared","sharedListenerAdmissionPending":true,"listeners":[
@@ -317,8 +325,7 @@ fn pending_shared_admission_only_withdraws_raw_tcp_entries() {
     }))
     .unwrap();
     let entries = gateway_listener_entries(&gateway);
-    let protocols: HashSet<_> = entries.iter().map(|(key, _)| key.protocol()).collect();
-    assert_eq!(protocols, HashSet::from(["UDP", "TLS", "HTTP", "HTTPS"]));
+    assert!(entries.is_empty());
 }
 
 #[test]

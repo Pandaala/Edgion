@@ -116,6 +116,14 @@ spec:
           - kind: TCPRoute
 ```
 
+## 配置变更后的恢复
+
+Controller 切换期间，Gateway 在等待有效更新时继续使用上一次已生效的配置。如果当前 Controller 成功下发空的 Gateway 列表，Gateway 会撤销转发。
+
+如果原始 TCP 端口只有一个 Gateway，且 Controller 拒绝了它的更新，新连接将无法到达后端。请原地修正该 Gateway。在未启用入站 PROXY 协议，且绑定地址、端口、协议、GatewayClass 和引用的 EdgionGatewayConfig 都保持不变时，监听器和 TCPRoute 重新获准后即可恢复转发。也可以在修正后再添加 TCPRoute。请用新连接验证。
+
+如果删除最后一个属主后再创建 Gateway，需要滚动重启数据面。更换 GatewayClass 引用的配置对象也可能阻止新连接。此时请恢复原引用，或按新配置滚动重启 Gateway。同一配置对象的内容仍支持热更新。
+
 ## 边界情况与注意事项
 
 - **无 hostname 路由**：TCP 是四层协议，`hostname` 不适用。`TCPRoute` 选择后端而非主机。如需按 SNI 路由，请使用 `TLS` 监听器。

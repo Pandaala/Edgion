@@ -360,14 +360,22 @@ impl EdgionUdpProxy {
 
         // Established sessions returned above; only new sessions acquire policy.
         let publication = global_publisher().snapshot();
-        let Some((owner, scope)) = resolve_route_owner_scope(
-            &publication,
-            &self.listener_key,
-            unit.resolved_parent_refs(),
-            "",
-            unit.route().metadata.namespace.as_deref().unwrap_or("default"),
-            "UDPRoute",
-        ) else {
+        let Some((owner, scope)) = unit
+            .accepted_attachments()
+            .iter()
+            .filter(|attachment| attachment.listener_key == self.listener_key)
+            .find_map(|attachment| {
+                resolve_route_owner_scope(
+                    &publication,
+                    &self.listener_key,
+                    std::slice::from_ref(&attachment.parent),
+                    "",
+                    unit.route().metadata.namespace.as_deref().unwrap_or("default"),
+                    "UDPRoute",
+                )
+            })
+            .filter(|(_, scope)| self.egc.matches_target(scope.config.as_deref()))
+        else {
             log_udp(&UdpLogEntry::failure(
                 self.listener_port,
                 direct_peer_ip,

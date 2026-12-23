@@ -104,6 +104,13 @@ impl GlobalUdpRouteManagers {
         self.rebuild_lock.lock()
     }
 
+    pub(crate) fn retire(&self, key: &ListenerKey) {
+        let _guard = self.lock_rebuild();
+        if let Some((_, manager)) = self.by_listener.remove(key) {
+            manager.rebuild(&HashMap::new());
+        }
+    }
+
     /// Get or create a per-listener `UdpPortRouteManager`.
     ///
     /// Called by `listener_builder` at startup. The returned `Arc` is stable;
@@ -150,13 +157,15 @@ impl GlobalUdpRouteManagers {
 
     /// Rebuild body. The caller MUST hold `rebuild_lock`.
     pub(crate) fn rebuild_all_listener_managers_locked(&self) {
-        let active = crate::runtime::store::get_listener_gateway_info_store().all_listener_keys();
+        let store = crate::runtime::store::get_listener_gateway_info_store();
+        let snapshot = store.snapshot();
+        let active = snapshot.stream_route_manager_keys("UDP", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_all_l4_listener_managers(
             "global_udp_route_managers",
             &self.by_listener,
             &self.route_cache,
             active,
-            |u| resolved_listeners_for_route(u.route()).to_vec(),
+            |unit| eligible_listeners(unit, &snapshot),
             |k| self.get_or_create_listener_manager(k),
             |m, units| m.rebuild(units),
         );
@@ -166,18 +175,49 @@ impl GlobalUdpRouteManagers {
     /// listeners. Delegates to the shared L4 orchestrator
     /// `routes::l4_rebuild::rebuild_affected_l4_listener_managers`.
     pub fn rebuild_affected_listener_managers(&self, affected_listeners: &HashSet<ListenerKey>) {
-        let active = crate::runtime::store::get_listener_gateway_info_store().all_listener_keys();
+        let store = crate::runtime::store::get_listener_gateway_info_store();
+        let snapshot = store.snapshot();
+        let active = snapshot.stream_route_manager_keys("UDP", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_affected_l4_listener_managers(
             "global_udp_route_managers",
             &self.by_listener,
             &self.route_cache,
             affected_listeners,
             active,
-            |u| resolved_listeners_for_route(u.route()).to_vec(),
+            |unit| eligible_listeners(unit, &snapshot),
             |k| self.get_or_create_listener_manager(k),
             |m, units| m.rebuild(units),
         );
     }
+}
+
+/// Preserve route-first logical buckets. Once a listener is active, only an
+/// accepted attachment to its current owner may compete for new sessions.
+fn eligible_listeners(
+    unit: &UdpRouteUnit,
+    snapshot: &crate::runtime::store::listener_gateway_info::ListenerGatewayInfoSnapshot,
+) -> Vec<ListenerKey> {
+    let namespace = unit.route().metadata.namespace.as_deref().unwrap_or("default");
+    resolved_listeners_for_route(unit.route())
+        .iter()
+        .filter(|key| {
+            let Some(index) = snapshot.index(key) else {
+                return !snapshot.withheld(key);
+            };
+            unit.accepted_attachments().iter().any(|attachment| {
+                &attachment.listener_key == *key
+                    && crate::runtime::check_gateway_listener_match(
+                        std::slice::from_ref(&attachment.parent),
+                        index,
+                        "",
+                        namespace,
+                        "UDPRoute",
+                    )
+                    .is_some()
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// Get the resolved listeners for a UDPRoute.

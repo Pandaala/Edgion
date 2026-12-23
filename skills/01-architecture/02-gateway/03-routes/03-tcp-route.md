@@ -35,7 +35,7 @@ pub struct TcpRouteTable {
 - `TcpRouteUnit` intersects the accepted Gateway parents with `resolvedListenerAttachments` in authored parent order. Each compiled attachment identifies the physical key, Gateway namespace and name, exact section and port. Missing attachments yield no match.
 - `TcpPortRouteManager.listener_key` selects the current `GatewayInfoIndex`. For each cached unit, `from_units` checks only attachments on that physical key through `check_gateway_listener_match` with the route namespace and kind.
 - `gateway_listener_entries` excludes raw TCP listeners awaiting shared admission from both the routing and plugin indexes, even if native conditions are positive. A GatewayClass or config publication alone cannot make them eligible.
-- `selected` holds the route and attachment indices for the smallest eligible resource key (`namespace/name`) or `None`. The table retains all candidate Arcs for snapshot ownership and accounting. No sort or per-connection scan is needed.
+- `selected` holds the route and attachment indices for the oldest eligible route (then the smallest `namespace/name` for ties) or `None`. The table retains all candidate Arcs for snapshot ownership and accounting. No sort or per-connection scan is needed.
 - `match_route()` returns the selected unit Arc and its attachment index. Admission checks that exact owner and live plugin policy through `resolve_route_owner_scope`. A stale selection, unavailable policy or denial terminates the connection without fallback.
 
 ## Route management, bucketing, rebuild, ConfHandler
@@ -57,10 +57,29 @@ also rebuilds TCP tables even when the physical keys stay unchanged.
 Old snapshots retain old units; new schema generations create new
 units. A declared TCP key keeps its existing manager through temporary loss
 of eligibility, even without any routes. The proxy sees an empty selection
-until the same manager is repopulated. Removing the last declaration and
-route can retire the manager. See the [shared L4 orchestration](SKILL.md#shared-l4-per-listener-management-tcp--tls--udp)
+until the same manager is repopulated. See the [shared L4 orchestration](SKILL.md#shared-l4-per-listener-management-tcp--tls--udp)
 for bucketing and clear-pass mechanics, and the
 [schema-sharing regression guard](../../../04-review/routing/regression-guards/tcp-route-schema-arc-sharing.md).
+
+## TCP service lifetime
+
+Only startup registers a bound raw TCP service. The global listener inventory carries
+one small continuity record per registered key. Gateway writers prepare the inventory,
+then reconcile those records, publish the inventory and rebuild TCP under
+the TCP rebuild lock. Full and incremental TCPRoute sweeps both retain suspended keys
+without creating a new manager. Registration confers no route grants.
+
+A unique current Gateway `Accepted=False` with an absent projection can
+suspend the same sole owner. A correction must preserve identity, class and
+bind representation. A continuous declaration can transfer ownership through
+a conflict. Ambiguous or incompatible serving declarations cannot select a
+route. A lifetime reset, loss of scope or disappearance of the last owner
+clears and detaches the original manager even with stale route references.
+The store statistics expose `tcp_routes.binding_count` and `binding_keys`.
+
+Each new TCP connection compares the selected policy scope's configuration
+name with the startup EGC target. A retarget fails closed, while updates
+within that target still reload. See the [retention guard](../../../04-review/listeners/regression-guards/retained-listener-manager-clearing-wire-coverage.md).
 
 ## TCP proxy
 

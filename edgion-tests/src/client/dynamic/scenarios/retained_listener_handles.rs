@@ -48,6 +48,8 @@ struct RouteStats {
     http_domains: u64,
     grpc_units: u64,
     tcp_table_routes: u64,
+    tcp_bindings: u64,
+    tcp_bound: bool,
 }
 
 fn gateway_host(ctx: &ScenarioCtx) -> &str {
@@ -92,7 +94,15 @@ async fn route_stats(ctx: &ScenarioCtx) -> Result<RouteStats> {
     let body: Value = request.send().await?.error_for_status()?.json().await?;
     ensure!(body["success"] == true, "gateway store stats failed");
     let data = &body["data"];
+    let bindings = data["tcp_routes"]["binding_keys"]
+        .as_array()
+        .context("missing TCP binding keys")?;
+    let tcp_bindings = count(data, "tcp_routes", "binding_count")?;
+    ensure!(bindings.len() as u64 == tcp_bindings, "inconsistent TCP binding count");
+    let key = format!("0.0.0.0:{TCP_PORT}/TCP");
     Ok(RouteStats {
+        tcp_bindings,
+        tcp_bound: bindings.iter().any(|entry| entry == &key),
         http_routes: count(data, "http_routes", "http_routes")?,
         grpc_routes: count(data, "grpc_routes", "grpc_routes")?,
         tcp_routes: count(data, "tcp_routes", "route_cache")?,
@@ -107,7 +117,7 @@ async fn route_stats(ctx: &ScenarioCtx) -> Result<RouteStats> {
 
 fn assert_stats(current: RouteStats, absent: RouteStats, present: bool) -> Result<()> {
     let expected = if present { 1 } else { 0 };
-    // Each route manager registers all three Gateway listener keys.
+    // HTTP and gRPC share the two web listeners. Only TCP owns the stream key.
     ensure!(
         current.http_routes == absent.http_routes + expected,
         "HTTP route cache: {current:?}, absent: {absent:?}"
@@ -121,15 +131,15 @@ fn assert_stats(current: RouteStats, absent: RouteStats, present: bool) -> Resul
         "TCP route cache: {current:?}, absent: {absent:?}"
     );
     ensure!(
-        current.http_listeners == absent.http_listeners + 3 * expected,
+        current.http_listeners == absent.http_listeners + 2 * expected,
         "HTTP manager registry: {current:?}, absent: {absent:?}"
     );
     ensure!(
-        current.grpc_listeners == absent.grpc_listeners + 3 * expected,
+        current.grpc_listeners == absent.grpc_listeners + 2 * expected,
         "gRPC manager registry: {current:?}, absent: {absent:?}"
     );
     ensure!(
-        current.tcp_listeners == absent.tcp_listeners + 3 * expected,
+        current.tcp_listeners == absent.tcp_listeners + expected,
         "TCP manager registry: {current:?}, absent: {absent:?}"
     );
     ensure!(
@@ -246,10 +256,26 @@ async fn wait_generation(ctx: &ScenarioCtx, generation: Generation, expect: Stat
         let result: Result<RouteStats> = async {
             assert_publication(ctx, !matches!(generation, Generation::Absent)).await?;
             let current = route_stats(ctx).await?;
+            ensure!(
+                current.tcp_bound == matches!(generation, Generation::Present),
+                "unexpected TCP binding for {generation:?}"
+            );
             match expect {
                 StatsExpectation::None => {}
-                StatsExpectation::OneGenerationAbove(baseline) => assert_stats(current, baseline, true)?,
-                StatsExpectation::OneGenerationBelow(baseline) => assert_stats(baseline, current, true)?,
+                StatsExpectation::OneGenerationAbove(baseline) => {
+                    assert_stats(current, baseline, true)?;
+                    ensure!(
+                        current.tcp_bindings == baseline.tcp_bindings,
+                        "recreation registered a new service"
+                    );
+                }
+                StatsExpectation::OneGenerationBelow(baseline) => {
+                    assert_stats(baseline, current, true)?;
+                    ensure!(
+                        current.tcp_bindings + 1 == baseline.tcp_bindings,
+                        "TCP binding not reclaimed"
+                    );
+                }
             }
             assert_traffic(ctx, generation).await?;
             Ok(current)

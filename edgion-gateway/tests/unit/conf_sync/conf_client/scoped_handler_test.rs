@@ -265,3 +265,62 @@ fn process_locator_controls_edgion_tls_parent_projection_without_changing_parent
         }
     }
 }
+
+#[test]
+fn dedicated_delegation_tracks_uid_and_rejects_mixed_parents_before_projection() {
+    use crate::routes::http::routes_mgr::GlobalHttpRouteManagers;
+    use crate::routes::GlobalGrpcRouteManagers;
+    use edgion_resources::resources::route_delegation::{key_for, DelegationTarget, DelegationTargetName};
+    use edgion_resources::ResourceMeta;
+    use serde_json::json;
+
+    macro_rules! verify {
+        ($kind:ident, $manager:ident, $matcher:expr) => {{
+            let mut child: $kind = crate::test_current_status::from_value(json!({
+                "apiVersion":"gateway.networking.k8s.io/v1", "kind":stringify!($kind),
+                "metadata":{"namespace":"default","name":"child"},
+                "spec":{"resolvedStatusController":"edgion.io/gateway-controller",
+                    "parentRefs":[{"kind":stringify!($kind),"name":"parent"}],
+                    "rules":[{"matches":[$matcher],"backendRefs":[{"name":"svc","port":80}]}]}
+            })).unwrap();
+            let key = key_for(RouteKindName::$kind, "default", "parent", &DelegationTarget {
+                ns: "default".into(), name: DelegationTargetName::Named("child".into()),
+            });
+            child.spec.resolved_delegation_keys = vec![key.clone()];
+            child.pre_parse();
+            let mut mixed = child.clone();
+            mixed.spec.parent_refs.as_mut().unwrap().push(serde_json::from_value(json!({"name":"gw"})).unwrap());
+            assert!(mixed.project_for_shared(&HashSet::from(["default/gw".into()])).is_none());
+            assert!(mixed.project_for_gateway("default/gw").is_none());
+            let mut unrelated = child.clone();
+            unrelated.spec.parent_refs = Some(vec![serde_json::from_value(json!({"name":"other"})).unwrap()]);
+            assert!(unrelated.project_for_gateway("default/gw").is_none());
+
+            let registry = Arc::new(SharedScopeRegistry::default());
+            let mgr = Arc::new($manager::new());
+            let handler = ScopedHandler::wrap(Box::new(mgr.clone()), Some("default/gw".into()), registry.clone());
+            let data = HashMap::from([(child.key_name(),Arc::new(child))]);
+            handler.full_set(&data);
+            assert_eq!(mgr.delegation_slots().len(),0);
+            registry.set_active(true);
+            let loaded = || mgr.delegation_slots().get_or_create(&key).load().is_some();
+            assert!(loaded());
+            handler.partial_update(HashMap::new(),HashMap::from([(mixed.key_name(), Arc::new(mixed))]),HashSet::new());
+            assert!(!loaded());
+            handler.partial_update(data.clone(),HashMap::new(),HashSet::new());
+            assert!(loaded());
+            registry.set_active(false);
+            assert!(!loaded());
+            handler.partial_update(HashMap::new(),data,HashSet::new());
+            assert!(!loaded());
+            registry.set_active(true);
+            assert!(loaded());
+        }}
+    }
+    verify!(
+        HTTPRoute,
+        GlobalHttpRouteManagers,
+        json!({"path":{"type":"PathPrefix","value":"/items"}})
+    );
+    verify!(GRPCRoute, GlobalGrpcRouteManagers, json!({"method":{"method":"Get"}}));
+}

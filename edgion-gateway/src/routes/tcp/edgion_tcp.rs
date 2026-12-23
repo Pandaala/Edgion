@@ -183,7 +183,8 @@ impl EdgionTcpProxy {
             "",
             tcp_route.metadata.namespace.as_deref().unwrap_or("default"),
             "TCPRoute",
-        ) else {
+        )
+        .filter(|(_, scope)| self.egc.matches_target(scope.config.as_deref())) else {
             ctx.status = TcpStatus::PluginDenied;
             ctx.deny_reason = Some("plugin policy unavailable");
             return;

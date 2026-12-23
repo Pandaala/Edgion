@@ -23,7 +23,18 @@ lookup compares normalized group and kind in addition to namespace, name,
 section, and port, so an accepted delegation status cannot supply acceptance to
 a colliding Gateway ref. Preserve the surviving Gateway-ref order.
 
+`ScopedHandler` must classify the original HTTPRoute or GRPCRoute parent
+list before filtering Gateway references. Otherwise a dedicated Gateway
+drops every delegation child, or filtering a mixed list makes it appear
+valid. Active dedicated and shared handlers pass same-kind children to
+the delegation builder. Its accepted-key checks still control publication.
+Only Gateway parents can attach a root. Deactivating the dedicated UID
+withdraws the projection and reactivation replays the current source.
+
 ## Regression coverage
+
+`dedicated_delegation_tracks_uid_and_rejects_mixed_parents_before_projection`
+checks both kinds through the scoped handler and real delegation slots.
 
 The focused `routes::common::tests` cover exclusion with and without status,
 same-coordinate status isolation, explicit/default Gateway equivalence, and

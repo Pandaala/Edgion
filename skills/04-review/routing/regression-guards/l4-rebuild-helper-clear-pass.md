@@ -94,12 +94,16 @@ conflict or PROXY block. With no cached route on the key, the old sweep
 removed the manager held by the proxy. Repair then updated a different
 manager and the bound port kept returning `NoRouteMatched`.
 
-`rebuild_with_isolation` now subtracts the serving keys from all declared
+`ListenerGatewayInfoStore::prepare` subtracts the serving keys from all declared
 TCP keys. Retain only an existing manager for the remainder, including
 pending admission. A retained key cannot authorize a route. Startup binds
 the TCP manager under the existing rebuild lock so a recovery socket cannot
 insert a new handle between the existing-key check and the orphan sweep.
-Rebuild callbacks use the lock-held helper. The TLS and UDP rules are unchanged.
+Rebuild callbacks use the lock-held helper. `GatewayHandler::rebuild_listener_routes`
+also reconciles physical bindings at inventory publication. Both TCP sweeps
+include existing suspended handles when the same Gateway temporarily loses
+its projection. See the [CG1 retention guard](../../listeners/regression-guards/retained-listener-manager-clearing-wire-coverage.md).
+TLS and UDP also retain suspended startup handles and exclude withheld keys from both route sweeps.
 The regression
 `bound_tcp_manager_survives_unprogrammed_and_pending_declarations` failed
 on manager removal before the correction and passed afterward, including

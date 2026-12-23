@@ -7,7 +7,7 @@ description: UDP route — per-listener route table, client-session upstream pin
 
 ## Overview
 
-UDPRoute implements the L4 UDP routing capability of the Gateway API. UDP routing is the simplest route type — connectionless and without a hostname matching dimension; each listener is bound to at most one route and uses first-match semantics to select the backend.
+UDPRoute implements the L4 UDP routing capability of the Gateway API. Each listener selects one route without hostname matching. Sessions pin their selected backend.
 
 ## Module structure
 
@@ -34,7 +34,7 @@ pub struct UdpRouteTable {
   `UdpRouteUnit`; `from_units` clones the cached units into the listener snapshot.
 - **Match**: `match_route()` uses first-match semantics, returning `routes.first()`.
 - No hostname dimension (UDP has no SNI-like mechanism).
-- Per the Gateway API spec, each UDP listener is typically bound to at most one UDPRoute.
+- Publication places the oldest eligible UDPRoute first. Missing creation times sort first, and ties use ascending `namespace/name`.
 
 ## Route management, bucketing, rebuild, ConfHandler
 
@@ -42,6 +42,13 @@ pub struct UdpRouteTable {
 `by_listener → UdpPortRouteManager → ArcSwap<UdpRouteTable>`) follows the shared
 L4 per-listener management pattern — identical bucketing/rebuild/ConfHandler
 mechanics to TCPRoute. See [SKILL.md → Shared L4 per-listener management](SKILL.md#shared-l4-per-listener-management-tcp--tls--udp).
+
+A bound listener requires a unique serving owner. The table builder checks
+accepted parent attachments against the current Gateway and listener section.
+A temporary admission conflict empties the table while retaining its manager
+and cached route units. Restoring the original binding reuses that manager.
+New sessions resolve the exact owner again and check the service configuration
+target before running stream plugins or selecting a backend.
 
 ## UDP client-session proxy
 

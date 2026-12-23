@@ -3689,32 +3689,69 @@ async fn inherited_bind_does_not_claim_the_explicit_ipv4_wildcard() {
     }
 }
 
+async fn drain_shared_gateways(processor: &ResourceProcessor<Gateway>, inputs: &HashMap<&str, Gateway>) {
+    let queue = processor.workqueue();
+    let mut processed = 0;
+    while queue.backlog() != 0 {
+        processed += 1;
+        assert!(processed <= 12, "shared membership never settled");
+        let item = tokio::time::timeout(std::time::Duration::from_secs(2), queue.dequeue())
+            .await
+            .unwrap()
+            .unwrap();
+        processor
+            .process_work_item(
+                &item.key,
+                inputs.get(item.key.as_str()).cloned(),
+                None,
+                item.trigger_chain,
+            )
+            .await;
+        queue.done(&item.key);
+    }
+}
+
+#[tokio::test]
+async fn shared_indistinguishable_listeners_reject_all_then_restore_the_survivor() {
+    for protocol in ["UDP", "TLS", "HTTP", "HTTPS"] {
+        for order in [["test/a", "test/b"], ["test/b", "test/a"]] {
+            let runtime = shared_listener_runtime().await;
+            let processor = Arc::new(ResourceProcessor::new(
+                "Gateway",
+                16,
+                Arc::new(GatewayHandler::new(None, None)),
+                runtime.clone(),
+            ));
+            runtime.processor_registry.register(processor.clone());
+            let sibling = if protocol == "UDP" { "TCP" } else { "UDP" };
+            let mut inputs = HashMap::from([
+                ("test/a", protocol_gateway("a", &[protocol, sibling])),
+                ("test/b", protocol_gateway("b", &[protocol])),
+            ]);
+            for key in order {
+                processor.on_init_apply(inputs[key].clone(), None).await;
+            }
+            processor.on_init_done();
+            drain_shared_gateways(&processor, &inputs).await;
+            assert_listener_admission(&processor.get("test/a").unwrap(), &[false, true], "ListenerConflict");
+            assert_listener_admission(&processor.get("test/b").unwrap(), &[false], "ListenerConflict");
+            let listener = &mut inputs.get_mut("test/b").unwrap().spec.listeners.as_mut().unwrap()[0];
+            if protocol == "UDP" {
+                listener.port += 1;
+            } else {
+                listener.hostname = Some("other.example.com".into());
+            }
+            processor.on_event_key("test/b".into()).await;
+            drain_shared_gateways(&processor, &inputs).await;
+            assert_protocol_admission(&processor.get("test/a").unwrap(), &[true, true]);
+            assert_protocol_admission(&processor.get("test/b").unwrap(), &[true]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn shared_tcp_conflicts_converge_across_all_serve_controllers() {
     use crate::conf_mgr::sync_runtime::resource_processor::status_diff::status_semantically_changed;
-    use std::time::Duration;
-
-    async fn drain(processor: &ResourceProcessor<Gateway>, inputs: &HashMap<&str, Gateway>) {
-        let queue = processor.workqueue();
-        let mut processed = 0;
-        while queue.backlog() != 0 {
-            processed += 1;
-            assert!(processed <= 12, "shared membership never settled");
-            let item = tokio::time::timeout(Duration::from_secs(2), queue.dequeue())
-                .await
-                .unwrap()
-                .unwrap();
-            processor
-                .process_work_item(
-                    &item.key,
-                    inputs.get(item.key.as_str()).cloned(),
-                    None,
-                    item.trigger_chain,
-                )
-                .await;
-            queue.done(&item.key);
-        }
-    }
 
     let mut c = protocol_gateway("c", &["HTTP", "TCP"]);
     c.spec.listeners.as_mut().unwrap()[0].port = 8080;
@@ -3737,7 +3774,7 @@ async fn shared_tcp_conflicts_converge_across_all_serve_controllers() {
             processor.on_init_apply(inputs[key].clone(), None).await;
         }
         processor.on_init_done();
-        drain(&processor, &inputs).await;
+        drain_shared_gateways(&processor, &inputs).await;
         assert_listener_admission(&processor.get("test/c").unwrap(), &[true, false], "ListenerConflict");
         assert_listener_admission(&processor.get("test/a").unwrap(), &[false], "ListenerConflict");
         assert_listener_admission(&processor.get("test/b").unwrap(), &[false, true], "ListenerConflict");
@@ -3748,7 +3785,7 @@ async fn shared_tcp_conflicts_converge_across_all_serve_controllers() {
     inputs.get_mut("test/c").unwrap().spec.listeners.as_mut().unwrap().pop();
     for replica in &replicas {
         replica.on_event_key("test/c".into()).await;
-        drain(replica, &inputs).await;
+        drain_shared_gateways(replica, &inputs).await;
         assert_protocol_admission(&replica.get("test/c").unwrap(), &[true]);
         assert_listener_admission(&replica.get("test/a").unwrap(), &[false], "ListenerConflict");
         assert_listener_admission(&replica.get("test/b").unwrap(), &[false, true], "ListenerConflict");
@@ -3761,13 +3798,13 @@ async fn shared_tcp_conflicts_converge_across_all_serve_controllers() {
     for replica in &replicas {
         replica.on_event_key("test/a".into()).await;
     }
-    drain(&replicas[0], &inputs).await;
+    drain_shared_gateways(&replicas[0], &inputs).await;
     assert_protocol_admission(&replicas[0].get("test/a").unwrap(), &[false, false]);
     assert_protocol_admission(&replicas[0].get("test/b").unwrap(), &[true, true]);
     inputs.insert("test/a", a);
     for replica in &replicas {
         replica.on_event_key("test/a".into()).await;
-        drain(replica, &inputs).await;
+        drain_shared_gateways(replica, &inputs).await;
         assert_listener_admission(&replica.get("test/a").unwrap(), &[false], "ListenerConflict");
         assert_listener_admission(&replica.get("test/b").unwrap(), &[false, true], "ListenerConflict");
     }
@@ -3792,7 +3829,7 @@ async fn shared_tcp_conflicts_converge_across_all_serve_controllers() {
         for key in keys {
             replica.on_event_key(key.into()).await;
         }
-        drain(replica, &inputs).await;
+        drain_shared_gateways(replica, &inputs).await;
         for (key, input) in &inputs {
             assert!(!status_semantically_changed(
                 "Gateway",
@@ -3806,7 +3843,7 @@ async fn shared_tcp_conflicts_converge_across_all_serve_controllers() {
     inputs.remove("test/b");
     for replica in &replicas {
         replica.on_event_key("test/b".into()).await;
-        drain(replica, &inputs).await;
+        drain_shared_gateways(replica, &inputs).await;
         assert_protocol_admission(&replica.get("test/a").unwrap(), &[true]);
     }
 }
@@ -4092,7 +4129,7 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
         classes.on_init_apply(class, None).await;
     }
     for (name, enabled) in [("pending", true), ("healthy", false)] {
-        let gateway: Gateway = serde_json::from_value(serde_json::json!({"metadata":{"name":name,"namespace":"test","annotations":{"edgion.io/enable-http2":enabled.to_string()}},"spec":{"gatewayClassName":name,"listeners":[{"name":"http","protocol":"HTTP","port":8080}]}})).unwrap();
+        let gateway: Gateway = serde_json::from_value(serde_json::json!({"metadata":{"name":name,"namespace":"test","annotations":{"edgion.io/enable-http2":enabled.to_string()}},"spec":{"gatewayClassName":name,"listeners":[{"name":"http","protocol":"HTTP","port":8080,"hostname":format!("{name}.example.com")}]}})).unwrap();
         gateway_raw.upsert(format!("test/{name}"), Arc::new(gateway.clone()));
         gateways.on_init_apply(gateway, None).await;
     }

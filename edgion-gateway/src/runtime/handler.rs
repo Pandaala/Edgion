@@ -9,13 +9,11 @@ use crate::runtime::matching::rebuild_gateway_tls_matcher;
 use crate::runtime::server::proxy_protocol_policy::{
     get_global_proxy_protocol_policy_runtime, ProxyProtocolPolicyRuntime, SnapshotDisposition,
 };
-use crate::runtime::store::{get_global_gateway_store, get_listener_gateway_info_store, GatewayStore};
+use crate::runtime::store::{get_global_gateway_store, GatewayStore, ListenerGatewayInfoStore};
 use edgion_common::conf_sync::traits::ConfHandler;
 use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
 use edgion_resources::prelude_resources::Gateway;
-use edgion_resources::ListenerKey;
-use edgion_resources::ResourceMeta;
-use kube::ResourceExt;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -37,21 +35,79 @@ pub struct GatewayHandler {
 }
 
 impl GatewayHandler {
-    /// Publish the new listener inventory before rebuilding the route tables that consume it.
-    fn rebuild_listener_routes(&self, gateways: &[Gateway], http_membership_changed: bool) {
-        let changes = get_listener_gateway_info_store()
-            .rebuild_with_isolation(gateways, self.policy_runtime.isolated_stream_keys());
-        if changes.keys || http_membership_changed {
+    /// The per-kind writer prepares one scoped snapshot. A rejected PROXY
+    /// transition must not change any of the derived stores.
+    fn publish(
+        &self,
+        gateways: &GatewayStore,
+        changed: &HashMap<String, Arc<Gateway>>,
+        reset: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        if matches!(
+            self.policy_runtime.observe_snapshot(gateways.iter()),
+            SnapshotDisposition::RejectFatal
+        ) {
+            return false;
+        }
+        let before = {
+            let global = get_global_gateway_store();
+            let mut store = global.write();
+            let backend = get_global_gateway_backend_tls_store();
+            for key in store
+                .entries()
+                .keys()
+                .filter(|key| !gateways.entries().contains_key(*key))
+            {
+                backend.remove(key);
+            }
+            for (key, gateway) in changed {
+                backend.update_from_gateway(key, gateway);
+            }
+            std::mem::replace(&mut *store, gateways.clone())
+        };
+        // TLS and route publication have independent readers. Never take a
+        // family writer lock while holding the Gateway store lock.
+        rebuild_gateway_tls_matcher(gateways.iter());
+        self.rebuild_listener_routes(&before, gateways, reset);
+        true
+    }
+
+    fn rebuild_listener_routes(&self, before: &GatewayStore, gateways: &GatewayStore, reset: &dyn Fn(&str) -> bool) {
+        let mut next = ListenerGatewayInfoStore::prepare(gateways.iter(), self.policy_runtime.isolated_stream_keys());
+        let store = crate::runtime::store::get_listener_gateway_info_store();
+        let tcp = get_global_tcp_route_managers();
+        // Same order as startup. Detach old targets before any route writer
+        // can read the new inventory. No family writer takes the TCP lock.
+        let guard = tcp.lock_rebuild();
+        let retired = next.reconcile(&store.snapshot(), before, gateways, reset);
+        for key in &retired {
+            match key.protocol() {
+                "HTTP" | "HTTPS" => {
+                    get_global_http_route_managers().retire(key);
+                    get_global_grpc_route_managers().retire(key);
+                }
+                "TLS" => get_global_tls_route_managers().retire(key),
+                "UDP" => get_global_udp_route_managers().retire(key),
+                "TCP" => tcp.retire_locked(key),
+                _ => {}
+            }
+        }
+        let mut changes = store.publish(next);
+        for key in &retired {
+            changes.mark(key);
+        }
+        if changes.tcp {
+            tcp.rebuild_all_listener_managers_locked();
+        }
+        drop(guard);
+        if changes.http {
             get_global_http_route_managers().rebuild_all_listener_managers();
             get_global_grpc_route_managers().rebuild_all_listener_managers();
         }
-        if changes.keys || changes.isolated_stream_keys || changes.tcp_owners {
-            get_global_tcp_route_managers().rebuild_all_listener_managers();
-        }
-        if changes.keys || changes.isolated_stream_keys {
+        if changes.tls {
             get_global_tls_route_managers().rebuild_all_listener_managers();
         }
-        if changes.keys {
+        if changes.udp {
             get_global_udp_route_managers().rebuild_all_listener_managers();
         }
         get_global_http_route_managers().refresh_delegation_gateways();
@@ -111,61 +167,11 @@ impl ConfHandler<Gateway> for GatewayHandler {
             })
             .map(|(key, gateway)| (key.clone(), Arc::clone(gateway)))
             .collect();
-        let data = &scoped_data;
-        if matches!(
-            self.policy_runtime.observe_snapshot(data.values().map(Arc::as_ref)),
-            SnapshotDisposition::RejectFatal
-        ) {
+        let gateways = GatewayStore::from_snapshot(scoped_data);
+        let data = gateways.entries();
+        if !self.publish(&gateways, data, was_deleted) {
             return;
         }
-
-        tracing::info!(
-            count = data.len(),
-            "Gateway full_set: received {} Gateway resources",
-            data.len()
-        );
-
-        let eligibility_before = serving_listener_inventory(&get_global_gateway_store().read().list_gateways());
-        let declared_before = get_global_gateway_store().read().declared_http_listener_keys();
-        let gateways = {
-            let global_store = get_global_gateway_store();
-            let mut store = global_store.write();
-            for old in store.list_gateways() {
-                let key = old.key_name();
-                if !data.contains_key(&key) {
-                    get_global_gateway_backend_tls_store().remove(&key);
-                }
-            }
-            store.clear();
-
-            for (key, gateway) in data {
-                let listener_count = gateway.spec.listeners.as_ref().map(|l| l.len()).unwrap_or(0);
-                tracing::info!(
-                    key = %key,
-                    namespace = ?gateway.namespace(),
-                    name = %gateway.name_any(),
-                    gateway_class = %gateway.spec.gateway_class_name,
-                    listeners = listener_count,
-                    "Gateway stored"
-                );
-
-                update_gateway_backend_tls_store(key, gateway);
-
-                store.update_gateway((**gateway).clone());
-            }
-
-            store.list_gateways()
-        }; // write lock on gateway store released here
-
-        // Rebuild Gateway TLS matcher (port-based certificate lookup)
-        rebuild_gateway_tls_matcher(&gateways);
-
-        // Rebuild listener → GatewayInfo mapping (for dynamic route matching)
-        let declared_after = get_global_gateway_store().read().declared_http_listener_keys();
-        self.rebuild_listener_routes(
-            &gateways,
-            eligibility_before != serving_listener_inventory(&gateways) || declared_before != declared_after,
-        );
         // Full listener entries and scoped policy publish together, including
         // same-key SNI/DNS changes that do not rebuild route tables.
         crate::plugins::publication::global_publisher().replace_gateways_after_deletes(
@@ -225,220 +231,35 @@ impl ConfHandler<Gateway> for GatewayHandler {
             add.retain(|_, gateway| !is_dedicated_gateway(gateway));
             update.retain(|_, gateway| !is_dedicated_gateway(gateway));
         }
-        let policy_inputs = add
-            .iter()
-            .chain(update.iter())
-            .map(|(key, gateway)| {
-                (
-                    key.clone(),
-                    crate::plugins::publication::inputs::GatewayInput::from_gateway(gateway),
-                )
-            })
-            .collect();
-        // A compressed add starts a new lifetime even if its final value
-        // matches the previous UID-less Gateway. Forget it before the upsert.
+        // A compressed add starts a new lifetime, even for UID-less resources.
         let policy_reset: HashSet<_> = remove.iter().chain(add.keys()).cloned().collect();
-        if !add.is_empty() || !update.is_empty() || !remove.is_empty() {
-            let prospective = prospective_gateway_snapshot(&add, &update, &remove);
-            if matches!(
-                self.policy_runtime.observe_snapshot(prospective.values()),
-                SnapshotDisposition::RejectFatal
-            ) {
+        add.extend(update);
+        if !add.is_empty() || !remove.is_empty() {
+            let mut gateways = get_global_gateway_store().read().clone();
+            gateways.apply(&add, &remove);
+            if !self.publish(&gateways, &add, &|key| policy_reset.contains(key)) {
                 return;
             }
+            let inputs = add
+                .iter()
+                .map(|(key, gateway)| {
+                    (
+                        key.clone(),
+                        crate::plugins::publication::inputs::GatewayInput::from_gateway(gateway),
+                    )
+                })
+                .collect();
+            crate::plugins::publication::global_publisher().update_gateways(inputs, &policy_reset);
         }
-
-        let mut needs_rebuild = false;
-
-        // Mirror `full_set`: keep all GatewayStore mutations inside a scoped block
-        // and snapshot `list_gateways()` before dropping the write guard. The
-        // rebuild functions below do not read GatewayStore, so holding the lock
-        // across them would only stall unrelated GatewayStore consumers.
-        let eligibility_before = serving_listener_inventory(&get_global_gateway_store().read().list_gateways());
-        let declared_before = get_global_gateway_store().read().declared_http_listener_keys();
-        let gateways = {
-            let global_store = get_global_gateway_store();
-            let mut store = global_store.write();
-
-            if !add.is_empty() {
-                tracing::info!(
-                    count = add.len(),
-                    "Gateway partial_update: added {} Gateway resources",
-                    add.len()
-                );
-                for (key, gateway) in add {
-                    let listener_count = gateway.spec.listeners.as_ref().map(|l| l.len()).unwrap_or(0);
-                    tracing::info!(
-                        key = %key,
-                        namespace = ?gateway.namespace(),
-                        name = %gateway.name_any(),
-                        gateway_class = %gateway.spec.gateway_class_name,
-                        listeners = listener_count,
-                        "Gateway added"
-                    );
-
-                    update_gateway_backend_tls_store(&key, &gateway);
-
-                    store_added_gateway(&mut store, (*gateway).clone());
-                }
-                needs_rebuild = true;
-            }
-
-            if !update.is_empty() {
-                tracing::info!(
-                    count = update.len(),
-                    "Gateway partial_update: updated {} Gateway resources",
-                    update.len()
-                );
-                for (key, gateway) in update {
-                    let listener_count = gateway.spec.listeners.as_ref().map(|l| l.len()).unwrap_or(0);
-                    tracing::info!(
-                        key = %key,
-                        namespace = ?gateway.namespace(),
-                        name = %gateway.name_any(),
-                        gateway_class = %gateway.spec.gateway_class_name,
-                        listeners = listener_count,
-                        // Routes and TLS certificates hot-reload here; listener port
-                        // add/remove does NOT (sockets are bound once at startup, see
-                        // the listener rebuild comment below).
-                        "Gateway updated (routes/TLS hot-reloaded; listener port \
-                         add/remove requires a process restart)"
-                    );
-
-                    update_gateway_backend_tls_store(&key, &gateway);
-
-                    store.update_gateway((*gateway).clone());
-                }
-                needs_rebuild = true;
-            }
-
-            if !remove.is_empty() {
-                tracing::info!(
-                    count = remove.len(),
-                    "Gateway partial_update: removed {} Gateway resources",
-                    remove.len()
-                );
-                for key in &remove {
-                    tracing::info!(
-                        key = %key,
-                        "Gateway removed"
-                    );
-
-                    get_global_gateway_backend_tls_store().remove(key);
-
-                    if let Err(e) = store.remove_gateway(key) {
-                        tracing::warn!(key = %key, error = %e, "Failed to remove gateway");
-                    }
-                }
-                needs_rebuild = true;
-            }
-
-            if needs_rebuild {
-                Some(store.list_gateways())
-            } else {
-                None
-            }
-        }; // write lock on gateway store released here
-
-        if let Some(gateways) = gateways {
-            // GatewayTlsMatcher and ListenerGatewayInfoStore are two independent
-            // ArcSwap-backed globals; we rebuild them sequentially rather than
-            // committing them as a single atomic snapshot. This leaves a brief
-            // window (between the two stores below) in which a concurrent TLS
-            // handshake can match against the new SNI table while subsequent
-            // listener routing still reads the previous ListenerGatewayInfoStore
-            // epoch — and vice versa. Accepted as a design tradeoff: the window
-            // is microseconds long on a cold path (controller→gateway sync),
-            // self-heals on the next request, and merging both into one
-            // ArcSwap<Snapshot> would require pulling unrelated state behind a
-            // single global lifetime with significant ripple through the route
-            // managers. See `skills/04-review/concurrency/runtime-F005-*` for
-            // the rationale and the criteria that would justify revisiting this.
-            rebuild_gateway_tls_matcher(&gateways);
-
-            // KNOWN LIMITATION: this rebuilds only the routing data structures
-            // (ListenerGatewayInfoStore + per-listener route managers). The OS-level listener sockets
-            // are bound once during startup (create_and_configure_server ->
-            // configure_listeners) and the Server is then consumed by
-            // Server::run(RunArgs) (cli/pingora.rs), so we hold no handle to
-            // bind/drain sockets here. Adding a new listener port to a live Gateway updates
-            // routing but leaves the new port unbound (traffic silently dropped);
-            // removing a port leaves its socket bound with no route. A port-set
-            // change therefore requires a gateway process restart. TLS certificate
-            // updates are exempt — they hot-reload via ArcSwap on existing sockets.
-            // See skills/01-architecture/02-gateway/01-startup-shutdown.md.
-            let declared_after = get_global_gateway_store().read().declared_http_listener_keys();
-            self.rebuild_listener_routes(
-                &gateways,
-                eligibility_before != serving_listener_inventory(&gateways) || declared_before != declared_after,
-            );
-        }
-        // GatewayInput carries the canonical full listener entries; index and
-        // scope change in one publication even when physical keys are unchanged.
-        crate::plugins::publication::global_publisher().update_gateways(policy_inputs, &policy_reset);
         crate::ai::reconcile_all_adaptive_plugin_dependents();
         if self.gateway_scope.is_none() {
             self.shared.replace(dedicated);
         } else if let Some(scope) = self.gateway_scope.as_deref() {
-            let active = get_global_gateway_store()
-                .read()
-                .list_gateways()
-                .iter()
-                .any(|gateway| gateway.key_name() == scope);
+            let active = get_global_gateway_store().read().entries().contains_key(scope);
             self.shared.set_active(active);
         }
         self.policy_runtime.finish_publication();
     }
-}
-
-/// Compressed Add carries the final value, even when the runtime key exists.
-/// Match the prospective snapshot and the backend TLS/plugin publication inputs.
-fn store_added_gateway(store: &mut GatewayStore, gateway: Gateway) {
-    store.update_gateway(gateway);
-}
-
-fn prospective_gateway_snapshot(
-    add: &HashMap<String, Arc<Gateway>>,
-    update: &HashMap<String, Arc<Gateway>>,
-    remove: &HashSet<String>,
-) -> HashMap<String, Gateway> {
-    let mut prospective: HashMap<String, Gateway> = get_global_gateway_store()
-        .read()
-        .list_gateways()
-        .into_iter()
-        .map(|gateway| (gateway.key_name(), gateway))
-        .collect();
-    for key in remove {
-        prospective.remove(key);
-    }
-    for (key, gateway) in add.iter().chain(update) {
-        prospective.insert(key.clone(), (**gateway).clone());
-    }
-    prospective
-}
-
-/// Update GatewayBackendTlsStore from a Gateway's resolved client certificate.
-fn update_gateway_backend_tls_store(gateway_key: &str, gateway: &Gateway) {
-    get_global_gateway_backend_tls_store().update_from_gateway(gateway_key, gateway);
-}
-
-/// Check whether the set of listener keys changed between two snapshots.
-/// Order-independent comparison using sorted vecs.
-fn serving_listener_inventory(gateways: &[Gateway]) -> std::collections::BTreeSet<(String, String, ListenerKey)> {
-    gateways
-        .iter()
-        .flat_map(|gateway| {
-            crate::runtime::store::listener_gateway_info::gateway_listener_entries(gateway)
-                .into_iter()
-                .map(|(key, entry)| {
-                    (
-                        gateway.key_name(),
-                        entry.info.listener_name.clone().unwrap_or_default(),
-                        key,
-                    )
-                })
-        })
-        .collect()
 }
 
 pub fn create_gateway_handler() -> Box<dyn ConfHandler<Gateway> + Send + Sync> {

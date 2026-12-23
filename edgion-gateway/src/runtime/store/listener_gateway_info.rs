@@ -18,6 +18,7 @@
 //! only on Gateway create/update/delete, which is rare.
 
 use super::super::gateway_info::GatewayInfo;
+use super::binding::{Declarations, ListenerBinding};
 use crate::observe::metrics::TestType;
 use crate::runtime::matching::route::hostname_matches_listener;
 use arc_swap::ArcSwap;
@@ -33,7 +34,7 @@ use edgion_resources::resources::refs::plugin_attachment_fields::{HttpPluginAtta
 use edgion_resources::Gateway;
 use kube::ResourceExt;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 // ============================================================================
 // GatewayInfoIndex — pre-built per-port gateway/listener lookup
@@ -50,6 +51,18 @@ pub struct GatewayInfoIndex {
 }
 
 impl GatewayInfoIndex {
+    // HTTP and gRPC read host and policy metadata from the current plugin
+    // publication. Only listener membership changes need new route tables.
+    fn same_members(&self, other: &Self) -> bool {
+        self.gateways.len() == other.gateways.len()
+            && self.gateways.iter().all(|(key, current)| {
+                other.gateways.get(key).is_some_and(|old| {
+                    current.by_name.len() == old.by_name.len()
+                        && current.by_name.keys().all(|name| old.by_name.contains_key(name))
+                })
+            })
+    }
+
     fn new(listener_key: Option<ListenerKey>) -> Self {
         Self {
             listener_key,
@@ -268,19 +281,116 @@ pub struct ListenerEntry {
 /// Epoch-consistent pair of the flat and indexed listener maps.
 ///
 /// `flat` and `index` are derived from the same Gateway slice in a single
-/// `rebuild()` call, and are always swapped together via a single `ArcSwap`
+/// `prepare()` call, and are always swapped together via a single `ArcSwap`
 /// store on `ListenerGatewayInfoStore::snapshot`. Readers that need both
 /// maps can `load()` once and access both fields from the resulting Arc,
 /// guaranteed to belong to the same epoch.
-struct ListenerGatewayInfoSnapshot {
+pub(crate) struct ListenerGatewayInfoSnapshot {
+    // Startup seals the selected services once. Later publications can only
+    // carry forward or retire those identities, never create a new binding.
+    bindings: OnceLock<HashMap<ListenerKey, ListenerBinding>>,
+    declared_http: HashSet<ListenerKey>,
     isolated_stream_keys: HashSet<ListenerKey>,
     flat: HashMap<ListenerKey, Arc<[Arc<GatewayInfo>]>>,
     index: HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
 }
 
 impl ListenerGatewayInfoSnapshot {
+    pub(crate) fn bound_keys(&self) -> impl Iterator<Item = &ListenerKey> {
+        self.bindings.get().into_iter().flat_map(|bindings| bindings.keys())
+    }
+
+    /// Called under the same writer lock as Gateway publication.
+    pub(crate) fn register(&self, bindings: HashMap<ListenerKey, ListenerBinding>) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            std::ptr::eq(self, get_listener_gateway_info_store().snapshot().as_ref()),
+            "Gateway publication changed during listener startup"
+        );
+        anyhow::ensure!(self.bindings.set(bindings).is_ok(), "Duplicate listener registration");
+        Ok(())
+    }
+
+    pub(crate) fn reconcile(
+        &mut self,
+        previous: &Self,
+        before: &super::GatewayStore,
+        after: &super::GatewayStore,
+        reset: &dyn Fn(&str) -> bool,
+    ) -> Vec<ListenerKey> {
+        let Some(bindings) = previous.bindings.get() else {
+            return Vec::new();
+        };
+        let mut retained = bindings.clone();
+        let old = Declarations::collect(before.iter());
+        let current = Declarations::collect(after.iter());
+        let mut retired = Vec::new();
+        retained.retain(|key, binding| {
+            let keep = binding.reconcile(key, &old, &current, reset, self);
+            if !keep {
+                retired.push(key.clone());
+            }
+            keep
+        });
+        if !retained.is_empty() {
+            self.bindings = OnceLock::from(retained);
+        }
+        retired
+    }
+
+    pub(crate) fn index(&self, key: &ListenerKey) -> Option<&GatewayInfoIndex> {
+        self.index.get(key).map(Arc::as_ref)
+    }
+
+    pub(crate) fn withheld(&self, key: &ListenerKey) -> bool {
+        !self.flat.contains_key(key) && self.bindings.get().is_some_and(|bindings| bindings.contains_key(key))
+    }
+
+    /// A suspended service keeps its manager even with an empty route cache.
+    pub(crate) fn retained_keys<'a>(&'a self, protocol: &'a str) -> impl Iterator<Item = &'a ListenerKey> {
+        self.bound_keys()
+            .filter(move |key| key.protocol() == protocol && !self.flat.contains_key(*key))
+    }
+
+    /// Isolated declarations preserve existing stream managers without creating new ones.
+    pub(crate) fn stream_route_manager_keys(
+        &self,
+        protocol: &str,
+        exists: impl Fn(&ListenerKey) -> bool,
+    ) -> Vec<ListenerKey> {
+        self.flat
+            .keys()
+            .filter(|key| key.protocol() == protocol)
+            .chain(
+                self.retained_keys(protocol)
+                    .filter(|key| !self.isolated_stream_keys.contains(*key)),
+            )
+            .chain(
+                self.isolated_stream_keys
+                    .iter()
+                    .filter(|key| key.protocol() == protocol && exists(key)),
+            )
+            .cloned()
+            .collect()
+    }
+
+    /// Mixed explicit and inherited wildcard declarations can share a logical
+    /// key even when Controller admission considered different bind domains.
+    /// Keep the existing service closed until a unique compatible owner wins.
+    pub(crate) fn single_owner(&mut self, key: &ListenerKey, compatible: impl FnOnce(&str) -> bool) -> Option<&str> {
+        let entries = self.flat.get(key)?;
+        if !matches!(entries.as_ref(), [owner] if compatible(owner.gateway_key())) {
+            self.flat.remove(key);
+            self.index.remove(key);
+            self.isolated_stream_keys.insert(key.clone());
+            return None;
+        }
+        self.flat.get(key)?.first().map(|owner| owner.gateway_key())
+    }
+
     fn empty() -> Self {
         Self {
+            bindings: OnceLock::new(),
+            declared_http: HashSet::new(),
             isolated_stream_keys: HashSet::new(),
             flat: HashMap::new(),
             index: HashMap::new(),
@@ -294,10 +404,24 @@ pub struct ListenerGatewayInfoStore {
     snapshot: ArcSwap<ListenerGatewayInfoSnapshot>,
 }
 
+#[derive(Default)]
 pub(crate) struct ListenerChanges {
-    pub keys: bool,
-    pub isolated_stream_keys: bool,
-    pub tcp_owners: bool,
+    pub http: bool,
+    pub tcp: bool,
+    pub tls: bool,
+    pub udp: bool,
+}
+
+impl ListenerChanges {
+    pub(crate) fn mark(&mut self, key: &ListenerKey) {
+        match key.protocol() {
+            "HTTP" | "HTTPS" => self.http = true,
+            "TCP" => self.tcp = true,
+            "TLS" => self.tls = true,
+            "UDP" => self.udp = true,
+            _ => {}
+        }
+    }
 }
 
 /// Project an HTTP attachment field into ordered cold plugin keys. An invalid
@@ -346,9 +470,9 @@ pub(crate) fn gateway_listener_entries(gateway: &Gateway) -> Vec<(ListenerKey, L
     }
 
     for listener in listeners {
-        // Native conditions can be positive before shared TCP admission.
+        // Native conditions can be positive before shared admission.
         // A class or config update alone must not activate this owner.
-        if (gateway.spec.shared_listener_admission_pending && listener.protocol.eq_ignore_ascii_case("TCP"))
+        if gateway.spec.shared_listener_admission_pending
             || gateway_listener_is_explicitly_ineligible(gateway, &listener.name)
         {
             continue;
@@ -421,46 +545,58 @@ impl ListenerGatewayInfoStore {
         snap.flat.keys().cloned().collect()
     }
 
-    /// Isolated declarations preserve existing stream managers without creating new ones.
-    pub(crate) fn stream_route_manager_keys(
-        &self,
-        protocol: &str,
-        exists: impl Fn(&ListenerKey) -> bool,
-    ) -> Vec<ListenerKey> {
+    /// Use one generation for eligibility and lifetime, including during repair.
+    pub(crate) fn http_route_manager_keys(&self) -> (Vec<ListenerKey>, HashSet<ListenerKey>) {
         let snap = self.snapshot.load();
-        snap.flat
-            .keys()
-            .chain(
-                snap.isolated_stream_keys
-                    .iter()
-                    .filter(|key| key.protocol() == protocol && exists(key)),
-            )
-            .cloned()
-            .collect()
+        let mut declared = snap.declared_http.clone();
+        declared.extend(
+            snap.bound_keys()
+                .filter(|key| matches!(key.protocol(), "HTTP" | "HTTPS"))
+                .cloned(),
+        );
+        (
+            snap.flat
+                .keys()
+                .filter(|key| matches!(key.protocol(), "HTTP" | "HTTPS"))
+                .cloned()
+                .collect(),
+            declared,
+        )
     }
 
-    /// Publish eligible and isolated keys together with the logical listener index.
-    pub(crate) fn rebuild_with_isolation(
-        &self,
-        gateways: &[Gateway],
+    pub(crate) fn snapshot(&self) -> Arc<ListenerGatewayInfoSnapshot> {
+        self.snapshot.load_full()
+    }
+
+    pub(crate) fn prepare<'a>(
+        gateways: impl IntoIterator<Item = &'a Gateway>,
         blocked: HashSet<ListenerKey>,
-    ) -> ListenerChanges {
+    ) -> ListenerGatewayInfoSnapshot {
+        let mut declared_http = HashSet::new();
         let mut isolated_stream_keys = HashSet::new();
         let mut port_map: HashMap<ListenerKey, Vec<Arc<GatewayInfo>>> = HashMap::new();
         let mut index_map: HashMap<ListenerKey, GatewayInfoIndex> = HashMap::new();
 
         for gateway in gateways {
-            // A TCP proxy keeps its original manager across any loss of eligibility.
-            // Collect all declared TCP keys, then subtract serving keys below.
-            // TLS retains only conflicts and PROXY isolation while still declared.
-            for listener in gateway.spec.listeners.iter().flatten() {
-                let tcp = listener.protocol.eq_ignore_ascii_case("TCP");
-                if !tcp && !listener.protocol.eq_ignore_ascii_case("TLS") {
-                    continue;
-                }
+            for listener in gateway
+                .spec
+                .listeners
+                .iter()
+                .flatten()
+                .take(edgion_resources::resources::gateway::MAX_GATEWAY_LISTENERS)
+            {
                 let key = ListenerKey::new(resolve_listener_addr(gateway, listener.port), &listener.protocol);
-                if tcp || blocked.contains(&key) || is_listener_conflicted(gateway, &listener.name) {
-                    isolated_stream_keys.insert(key);
+                match key.protocol() {
+                    "HTTP" | "HTTPS" => {
+                        declared_http.insert(key);
+                    }
+                    "TCP" => {
+                        isolated_stream_keys.insert(key);
+                    }
+                    "TLS" if blocked.contains(&key) || is_listener_conflicted(gateway, &listener.name) => {
+                        isolated_stream_keys.insert(key);
+                    }
+                    _ => {}
                 }
             }
             for (key, entry) in gateway_listener_entries(gateway) {
@@ -473,9 +609,6 @@ impl ListenerGatewayInfoStore {
             }
         }
 
-        let listener_count = port_map.len();
-        let total_entries: usize = port_map.values().map(|v| v.len()).sum();
-
         let flat_arc_map: HashMap<ListenerKey, Arc<[Arc<GatewayInfo>]>> = port_map
             .into_iter()
             .map(|(key, infos)| (key, Arc::from(infos)))
@@ -486,35 +619,52 @@ impl ListenerGatewayInfoStore {
             .map(|(key, index)| (key, Arc::new(index)))
             .collect();
 
-        // Single atomic swap: both `flat` and `index` become visible together,
-        // so one snapshot load sees an epoch-consistent pair.
         isolated_stream_keys.retain(|key| !flat_arc_map.contains_key(key));
-        let next = Arc::new(ListenerGatewayInfoSnapshot {
+        ListenerGatewayInfoSnapshot {
+            bindings: OnceLock::new(),
+            declared_http,
             isolated_stream_keys,
             flat: flat_arc_map,
             index: index_arc_map,
-        });
-        let previous = self.snapshot.swap(Arc::clone(&next));
-        let eligible_changed =
-            previous.flat.len() != next.flat.len() || previous.flat.keys().any(|key| !next.flat.contains_key(key));
+        }
+    }
 
+    /// Publish eligible and isolated keys together with the logical listener index.
+    pub(crate) fn publish(&self, next: ListenerGatewayInfoSnapshot) -> ListenerChanges {
+        let next = Arc::new(next);
+        let listener_count = next.flat.len();
+        let total_entries: usize = next.flat.values().map(|v| v.len()).sum();
+        let previous = self.snapshot.swap(Arc::clone(&next));
         tracing::info!(
             component = "listener_gateway_info_store",
             listeners = listener_count,
             gateway_listener_entries = total_entries,
             "Rebuilt listener GatewayInfo store"
         );
-        // A TCP owner or its allowedRoutes may change on a socket that stays bound.
-        // Changes to the key set already rebuild all TCP tables.
-        let tcp_owners = !eligible_changed
-            && next.index.iter().any(|(key, index)| {
-                key.protocol() == "TCP" && previous.index.get(key).is_none_or(|old| old.gateways != index.gateways)
-            });
-        ListenerChanges {
-            keys: eligible_changed,
-            isolated_stream_keys: previous.isolated_stream_keys != next.isolated_stream_keys,
-            tcp_owners,
+        // Changes to logical membership and allowedRoutes may affect
+        // selection even if the underlying socket key is unchanged.
+        let mut changes = ListenerChanges {
+            http: previous.declared_http != next.declared_http,
+            ..Default::default()
+        };
+        for key in previous
+            .isolated_stream_keys
+            .symmetric_difference(&next.isolated_stream_keys)
+        {
+            changes.mark(key);
         }
+        for key in previous.index.keys().filter(|key| !next.index.contains_key(*key)) {
+            changes.mark(key);
+        }
+        for (key, index) in &next.index {
+            if previous.index.get(key).is_none_or(|old| match key.protocol() {
+                "HTTP" | "HTTPS" => !old.same_members(index),
+                _ => old.gateways != index.gateways,
+            }) {
+                changes.mark(key);
+            }
+        }
+        changes
     }
 }
 
@@ -532,6 +682,8 @@ include!("../../../tests/support/runtime/store/listener_gateway_info_test/394_im
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ListenerGatewayInfoStats {
+    pub binding_count: usize,
+    pub binding_keys: Vec<ListenerKey>,
     pub listener_count: usize,
     pub total_entries: usize,
 }
@@ -541,7 +693,11 @@ impl ListenerGatewayInfoStore {
     pub fn stats(&self) -> ListenerGatewayInfoStats {
         let snap = self.snapshot.load();
         let total: usize = snap.flat.values().map(|v| v.len()).sum();
+        let mut binding_keys: Vec<_> = snap.bound_keys().cloned().collect();
+        binding_keys.sort();
         ListenerGatewayInfoStats {
+            binding_count: binding_keys.len(),
+            binding_keys,
             listener_count: snap.flat.len(),
             total_entries: total,
         }

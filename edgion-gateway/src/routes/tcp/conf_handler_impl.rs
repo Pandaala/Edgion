@@ -35,8 +35,8 @@ impl ConfHandler<TCPRoute> for GlobalTcpRouteManagers {
 
 impl GlobalTcpRouteManagers {
     fn full_set_with_publisher(&self, data: &HashMap<String, Arc<TCPRoute>>, publisher: &PluginPublisher) {
-        // Serialize against a concurrent Gateway-driven rebuild_all (see rebuild_lock).
-        let _guard = self.lock_rebuild();
+        // Serialize route changes with Gateway publication.
+        let guard = self.lock_rebuild();
         let start_time = Instant::now();
         tracing::info!(component = "tcp_route_manager", cnt = data.len(), "full set start");
 
@@ -65,7 +65,7 @@ impl GlobalTcpRouteManagers {
             ms = Instant::now().saturating_duration_since(start_time).as_millis(),
             "full set done"
         );
-        drop(_guard);
+        drop(guard);
         publisher.replace_stream_routes(RouteKind::Tcp, policy_inputs);
     }
 
@@ -77,8 +77,8 @@ impl GlobalTcpRouteManagers {
         publisher: &PluginPublisher,
     ) {
         let policy_removed: HashSet<_> = remove.iter().chain(update.keys()).chain(add.keys()).cloned().collect();
-        // Serialize against a concurrent Gateway-driven rebuild_all (see rebuild_lock).
-        let _guard = self.lock_rebuild();
+        // Serialize route changes with Gateway publication.
+        let guard = self.lock_rebuild();
         tracing::info!(
             component = "tcp_route_manager",
             add = add.len(),
@@ -102,7 +102,7 @@ impl GlobalTcpRouteManagers {
                     lks
                 })
             },
-            |affected| self.rebuild_affected_listener_managers(affected),
+            |affected| self.rebuild_affected_listener_managers_locked(affected),
         );
         // Publish only the final surviving units, respecting remove/update/add order.
         let policy_inputs = policy_removed
@@ -112,7 +112,7 @@ impl GlobalTcpRouteManagers {
                     .map(|unit| (key.clone(), RouteInput::from_tcp(unit.route())))
             })
             .collect();
-        drop(_guard);
+        drop(guard);
         publisher.update_stream_routes(RouteKind::Tcp, policy_inputs, &policy_removed);
     }
 }

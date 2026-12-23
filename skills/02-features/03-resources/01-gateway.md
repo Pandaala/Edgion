@@ -178,13 +178,15 @@ on the same logical address and port with a different protocol. The first
 admitted group stays in place. Conflict messages show up to four peers and
 the omitted count. All owners still participate in reevaluation.
 
-For raw TCP, two or more otherwise eligible listeners on the same shared
-bind all receive `Conflicted=True` and `Accepted=False` with reason
+Across shared Gateways the same uniqueness rules apply to an exact bind.
+TCP and UDP each allow one owner. HTTP, HTTPS and TLS allow distinct
+hostnames. Identical names compare case-insensitively, including a pair
+of catch-all listeners. Indistinguishable declarations all receive `Conflicted=True` and `Accepted=False` with reason
 `ListenerConflict`, plus `Programmed=False`. No listener wins by queue order.
 The Controller reevaluates the group when membership changes. A single
 remaining listener can serve on a retained socket. A socket skipped at
 startup requires a Gateway restart.
-TCPRoute parent acceptance remains independent of this runtime eligibility.
+Route parent acceptance remains independent of this runtime eligibility.
 
 An inherited process IP and an explicit IPv4 wildcard belong to different
 admission groups. They can serve different protocols on disjoint sockets.

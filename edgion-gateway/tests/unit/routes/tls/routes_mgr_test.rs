@@ -277,7 +277,7 @@ fn bound_tls_manager_recovers_after_proxy_policy_isolation() {
 
         publish(&isolated);
         assert!(store.get(&key).is_empty());
-        assert!(store.stream_route_manager_keys("TCP", |_| true).is_empty());
+        assert!(store.snapshot().stream_route_manager_keys("TCP", |_| true).is_empty());
         managers.remove_route("default/old");
         // Exercise a full relist as the first withdrawal on one mode, and a route delta on the other.
         if full_withdrawal {
@@ -312,9 +312,12 @@ fn bound_tls_manager_recovers_after_proxy_policy_isolation() {
         let tcp_key = make_listener_key(8443, "TCP");
         managers.get_or_create_listener_manager(&tcp_key);
         let changes = publish(&overlapping);
-        assert!(!changes.keys && changes.isolated_stream_keys);
+        assert!(changes.tcp && changes.tls);
         assert!(policy.isolated_stream_keys().contains(&key));
-        assert_eq!(store.stream_route_manager_keys("TCP", |_| true), vec![tcp_key.clone()]);
+        assert_eq!(
+            store.snapshot().stream_route_manager_keys("TCP", |_| true),
+            vec![tcp_key.clone()]
+        );
         managers.rebuild_all_listener_managers_locked(&store);
         assert!(!managers.by_listener.contains_key(&key));
         assert!(!managers.by_listener.contains_key(&tcp_key));

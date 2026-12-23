@@ -21,7 +21,8 @@ parent can still refer to a conflicted Gateway listener in that bucket.
 Selecting the smallest key before checking ownership let a conflicted
 `a-route` hide a healthy `z-route`. `TcpRouteTable::from_units` now uses
 `check_gateway_listener_match` on exact accepted attachments for the current
-physical key before taking the minimum. The table retains every unit and the
+physical key before choosing the oldest eligible route. Ties use the
+canonical `namespace/name` key. The table retains every unit and the
 selected route and attachment indices when a match exists. `GatewayHandler`
 rebuilds TCP tables on changes to logical listener membership or constraints
 even if the physical key survives.

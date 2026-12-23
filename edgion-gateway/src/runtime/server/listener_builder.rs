@@ -201,10 +201,16 @@ pub fn add_http_listener(
         return Ok(());
     }
 
-    let http_route_manager =
-        crate::routes::http::get_global_http_route_managers().get_or_create_listener_manager(&context.listener_key);
-    let grpc_route_manager =
-        crate::routes::grpc::get_global_grpc_route_managers().get_or_create_listener_manager(&context.listener_key);
+    let http_route_manager = {
+        let managers = crate::routes::http::get_global_http_route_managers();
+        let _guard = managers.lock_rebuild();
+        managers.get_or_create_listener_manager(&context.listener_key)
+    };
+    let grpc_route_manager = {
+        let managers = crate::routes::grpc::get_global_grpc_route_managers();
+        let _guard = managers.lock_rebuild();
+        managers.get_or_create_listener_manager(&context.listener_key)
+    };
     let edgion_http = EdgionHttpProxy {
         listener_port: context.listener.port as u16,
         is_https_listener: enable_tls,
@@ -299,12 +305,15 @@ pub fn add_http_listener(
 }
 
 /// Add a TCP listener to the Pingora server
-pub fn add_tcp_listener(server: &mut Server, context: &ListenerContext) -> Result<()> {
+fn add_tcp_listener(server: &mut Server, context: &ListenerContext) -> Result<()> {
     let listener_name = context.listener.name.clone();
     let addr = context.socket_addr().to_string();
     let port = context.listener.port as u16;
 
-    let tcp_route_manager = get_global_tcp_route_managers().get_or_create_listener_manager(&context.listener_key);
+    probe_tcp_bind(&addr, &context.gateway_key, &listener_name)?;
+    // The startup batch holds the TCP writer guard.
+    let tcp_route_manager =
+        get_global_tcp_route_managers().get_or_create_listener_manager_locked(&context.listener_key);
 
     let edgion_tcp = EdgionTcpProxy {
         listener_port: port,
@@ -315,7 +324,6 @@ pub fn add_tcp_listener(server: &mut Server, context: &ListenerContext) -> Resul
         route_connections: Arc::new(ConnectionCounter::unlimited()),
     };
 
-    probe_tcp_bind(&addr, &context.gateway_key, &listener_name)?;
     let mut tcp_service = Service::with_listeners(
         format!("TCP-{}", listener_name),
         tcp_listeners(&addr, context),
@@ -347,7 +355,19 @@ pub fn add_udp_listener(_server: &mut Server, context: &ListenerContext) -> Resu
     let addr = context.socket_addr().to_string();
     let port = context.listener.port as u16;
 
-    let udp_route_manager = get_global_udp_route_managers().get_or_create_listener_manager(&context.listener_key);
+    let udp_route_manager = {
+        let managers = get_global_udp_route_managers();
+        let _guard = managers.lock_rebuild();
+        let manager = managers.get_or_create_listener_manager(&context.listener_key);
+        // A route may have arrived before a rejected fallback was registered.
+        if crate::runtime::store::get_listener_gateway_info_store()
+            .snapshot()
+            .withheld(&context.listener_key)
+        {
+            manager.rebuild(&Default::default());
+        }
+        manager
+    };
 
     let socket = std::net::UdpSocket::bind(&addr)?;
     socket.set_nonblocking(true)?;
@@ -395,7 +415,11 @@ pub fn add_tls_terminate_to_tcp_listener(
     let addr = context.socket_addr().to_string();
     let port = context.listener.port as u16;
 
-    let tls_route_manager = get_global_tls_route_managers().get_or_create_listener_manager(&context.listener_key);
+    let tls_route_manager = {
+        let managers = get_global_tls_route_managers();
+        let _guard = managers.lock_rebuild();
+        managers.get_or_create_listener_manager(&context.listener_key)
+    };
 
     let edgion_tls = EdgionTlsTcpProxy {
         listener_port: port,
@@ -444,7 +468,11 @@ pub fn add_tls_passthrough_listener(server: &mut Server, context: &ListenerConte
     let addr = context.socket_addr().to_string();
     let port = context.listener.port as u16;
 
-    let tls_route_manager = get_global_tls_route_managers().get_or_create_listener_manager(&context.listener_key);
+    let tls_route_manager = {
+        let managers = get_global_tls_route_managers();
+        let _guard = managers.lock_rebuild();
+        managers.get_or_create_listener_manager(&context.listener_key)
+    };
 
     let proxy = EdgionTlsPassthroughProxy {
         listener_port: port,
@@ -485,7 +513,7 @@ pub(super) fn unsupported_protocol(protocol: &str) -> anyhow::Error {
 ///
 /// This function dispatches to the appropriate listener builder based on the
 /// protocol specified in the listener configuration.
-pub fn add_listener(
+pub(super) fn add_listener(
     server: &mut Server,
     context: ListenerContext,
     offload_budget: &mut TlsOffloadBudget,

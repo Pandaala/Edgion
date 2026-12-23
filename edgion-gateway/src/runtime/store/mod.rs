@@ -1,3 +1,4 @@
+pub(crate) mod binding;
 mod gateway;
 pub mod listener_gateway_info;
 

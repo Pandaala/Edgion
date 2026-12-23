@@ -2,7 +2,7 @@
 //!
 //! Within a Gateway, group by local address and transport before comparing
 //! protocols and hostnames. Across shared Gateways, retain compatible groups
-//! and reject every raw TCP declaration on a duplicate bind.
+//! and reject all indistinguishable listeners on a shared bind.
 
 use super::{BidirectionalRefManager, ResourceRef};
 use edgion_resources::constants::annotations::edgion::{key, ReadAnnotation};
@@ -84,18 +84,22 @@ fn hostnames_conflict(a: Option<&str>, b: Option<&str>) -> bool {
     a == b
 }
 
-/// A shared service member. Raw TCP declarations remain indexed during conflicts.
+/// A shared service member. Indistinguishable declarations remain indexed during conflicts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SharedListenerMember {
     pub gateway_key: String,
     pub listener_name: String,
     pub protocol: String,
+    hostname: Option<String>,
+    // Keep the declaration visible to duplicate detection without giving
+    // a policy loser a vote in protocol or service selection.
+    policy_blocked: bool,
     declaration: Option<HttpServiceDeclaration>,
 }
 
 pub(crate) enum SharedConflict {
     Protocol,
-    DuplicateTcp,
+    Duplicate,
     HttpPolicy(&'static str),
 }
 
@@ -127,24 +131,31 @@ pub(super) fn summarize_conflicting_listeners(names: Vec<&str>) -> String {
 }
 
 impl SharedListenerMember {
-    fn conflict_with(&self, protocol: &str, declaration: Option<HttpServiceDeclaration>) -> Option<SharedConflict> {
-        if self.protocol != protocol {
-            return Some(SharedConflict::Protocol);
-        }
-        // Raw TCP has no hostname or SNI to distinguish a second listener.
-        if protocol == "TCP" {
-            return Some(SharedConflict::DuplicateTcp);
-        }
+    fn policy_conflict(&self, declaration: Option<HttpServiceDeclaration>) -> Option<SharedConflict> {
         self.declaration
             .zip(declaration)
             .filter(|(owner, candidate)| owner != candidate)
             .map(|(owner, candidate)| SharedConflict::HttpPolicy(owner.conflicting_field(candidate)))
     }
 }
+/// Indistinguishable HTTP declarations cannot decide service policy for
+/// unrelated hostnames. Keep them indexed for symmetric conflict recovery.
+fn policy_members<'a>(members: &'a [SharedListenerMember], protocol: &str) -> Vec<&'a SharedListenerMember> {
+    let peers = members.iter().filter(|member| member.protocol == protocol);
+    let mut counts = HashMap::new();
+    for member in peers.clone() {
+        *counts.entry(&member.hostname).or_insert(0usize) += 1;
+    }
+    peers
+        .filter(|member| !member.policy_blocked && counts[&member.hostname] == 1)
+        .collect()
+}
+
 /// An inherited address is a placeholder. Only the Gateway process knows
 /// whether it overlaps an explicitly configured IPv4 wildcard.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct SharedBind {
+    udp: bool,
     addr: SocketAddr,
     inherited: bool,
 }
@@ -171,7 +182,7 @@ pub struct SharedListenerStats {
     pub blocked_keys: Vec<String>,
 }
 
-/// Tracks native intra-Gateway socket conflicts and compatible shared TCP groups.
+/// Tracks native intra-Gateway socket conflicts and shared listener groups.
 pub struct ListenerPortManager {
     shared: RwLock<SharedListenerState>,
     blockers: BidirectionalRefManager<ResourceRef>,
@@ -233,22 +244,41 @@ impl ListenerPortManager {
         let mut domains = HashSet::new();
         if !dedicated {
             let inherited = gateway.annotation(key::LOCAL_BIND_IP).is_none();
-            for listener in gateway
+            let mut candidates: Vec<_> = gateway
                 .spec
                 .listeners
                 .iter()
                 .flatten()
                 .filter(|listener| eligible.contains(&listener.name))
-            {
-                let domain = SharedBind {
-                    addr: resolve_listener_addr(gateway, listener.port),
-                    inherited,
-                };
-                let protocol = listener.protocol.to_ascii_uppercase();
-                // UDP is the only datagram service. It can never compete for a TCP bind.
-                if protocol == "UDP" {
-                    continue;
-                }
+                .map(|listener| {
+                    let protocol = listener.protocol.to_ascii_uppercase();
+                    let hostname = if matches!(protocol.as_str(), "TCP" | "UDP") {
+                        None
+                    } else {
+                        listener
+                            .hostname
+                            .as_deref()
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_ascii_lowercase)
+                    };
+                    let domain = SharedBind {
+                        udp: protocol == "UDP",
+                        addr: resolve_listener_addr(gateway, listener.port),
+                        inherited,
+                    };
+                    (listener, protocol, hostname, domain)
+                })
+                .collect();
+            // Register duplicate hosts before evaluating healthy siblings.
+            // Otherwise an earlier sibling can inherit a conflicting peer's policy.
+            candidates.sort_by_key(|(_, protocol, hostname, domain)| {
+                !state.groups.get(domain).is_some_and(|peers| {
+                    peers
+                        .iter()
+                        .any(|peer| peer.protocol == *protocol && peer.hostname == *hostname)
+                })
+            });
+            for (listener, protocol, hostname, domain) in candidates {
                 let declaration = HttpServiceDeclaration::from_gateway(gateway, &protocol);
                 let local = state.groups.get(&domain).map_or(&[][..], Vec::as_slice);
                 // The Gateway publishes routes by ListenerKey even before a restart.
@@ -268,21 +298,34 @@ impl ListenerPortManager {
                         .chain(aliases.into_iter().flatten())
                         .map(|member| member.gateway_key.clone()),
                 );
-                let aliases = aliases.filter(|peers| {
-                    declaration.is_some()
-                        && local.first().is_none_or(|member| member.protocol == protocol)
-                        && peers.first().is_some_and(|member| member.protocol == protocol)
-                });
-                let members = local.iter().chain(aliases.into_iter().flatten());
-                if let Some(conflict) = members
-                    .clone()
-                    .next()
-                    .and_then(|member| member.conflict_with(&protocol, declaration))
-                {
-                    // Duplicate TCP is symmetric. Group membership already tracks
-                    // all peers, so do not build a quadratic graph of blocker edges.
-                    let duplicate_tcp = matches!(conflict, SharedConflict::DuplicateTcp);
-                    let (sample, omitted) = conflict_sample(members.clone().collect(), |a, b| {
+                let active = local.iter().filter(|peer| !peer.policy_blocked);
+                let compatible = active.clone().all(|peer| peer.protocol == protocol);
+                // Only an exact bind can have symmetric duplicates. Aliased
+                // wildcard declarations still participate in policy checks.
+                let duplicates: Vec<_> = local
+                    .iter()
+                    .filter(|peer| compatible && peer.protocol == protocol && peer.hostname == hostname)
+                    .collect();
+                let duplicate = !duplicates.is_empty();
+                let (members, conflict) = if duplicate {
+                    (duplicates, Some(SharedConflict::Duplicate))
+                } else if !compatible {
+                    (active.collect(), Some(SharedConflict::Protocol))
+                } else if declaration.is_some() {
+                    let mut members = policy_members(local, &protocol);
+                    if let Some(aliases) = aliases {
+                        members.extend(policy_members(aliases, &protocol));
+                    }
+                    let conflict = members.iter().find_map(|member| member.policy_conflict(declaration));
+                    (members, conflict)
+                } else {
+                    (Vec::new(), None)
+                };
+                let policy_blocked = matches!(conflict, Some(SharedConflict::HttpPolicy(_)));
+                if let Some(conflict) = conflict {
+                    // Group membership tracks duplicate peers, without a
+                    // quadratic graph of directional blocker edges.
+                    let (sample, omitted) = conflict_sample(members.clone(), |a, b| {
                         (&a.gateway_key, &a.listener_name).cmp(&(&b.gateway_key, &b.listener_name))
                     });
                     rejected.insert(
@@ -293,17 +336,21 @@ impl ListenerPortManager {
                             omitted,
                         },
                     );
-                    if !duplicate_tcp {
+                    if !duplicate {
                         for member in members {
                             self.blockers.add_ref(member.gateway_key.clone(), owner.clone());
                         }
-                        continue;
+                        if !policy_blocked {
+                            continue;
+                        }
                     }
                 }
                 let member = SharedListenerMember {
                     gateway_key: key.clone(),
                     listener_name: listener.name.clone(),
                     protocol,
+                    hostname,
+                    policy_blocked,
                     declaration,
                 };
                 incoming.push((domain, member.clone()));
@@ -328,18 +375,21 @@ impl ListenerPortManager {
             // Both joining and leaving change the conflict status or diagnostics
             // of the remaining declarations on that exact bind.
             for (domain, member) in previous.iter().chain(&incoming) {
-                if member.protocol == "TCP" {
-                    dependents.extend(
-                        state
-                            .groups
-                            .get(domain)
-                            .into_iter()
-                            .flatten()
-                            .filter(|peer| peer.gateway_key != key && peer.protocol == "TCP")
-                            .map(|peer| peer.gateway_key.clone()),
-                    );
-                }
+                dependents.extend(
+                    state
+                        .groups
+                        .get(domain)
+                        .into_iter()
+                        .flatten()
+                        .filter(|peer| {
+                            peer.gateway_key != key
+                                && peer.protocol == member.protocol
+                                && peer.hostname == member.hostname
+                        })
+                        .map(|peer| peer.gateway_key.clone()),
+                );
             }
+            dependents.remove(&key);
             state.changed.entry(key).or_default().extend(dependents);
         }
         rejected
@@ -371,7 +421,9 @@ impl ListenerPortManager {
             .iter()
             .filter_map(|(bind, members)| {
                 members
-                    .first()
+                    .iter()
+                    .find(|member| !member.policy_blocked)
+                    .or_else(|| members.first())
                     .map(|member| ListenerKey::new(bind.addr, &member.protocol).to_string())
             })
             .collect::<Vec<_>>();
@@ -429,7 +481,10 @@ impl ListenerPortManager {
 
         for (listener_name, conflict_key, hostname) in listeners {
             // Normalize empty hostname to None (wildcard)
-            let hostname = hostname.as_ref().filter(|h| !h.is_empty()).cloned();
+            let hostname = hostname
+                .as_deref()
+                .filter(|h| !h.is_empty())
+                .map(str::to_ascii_lowercase);
             let listener_ref = ListenerRef::new(
                 gateway_key,
                 listener_name.clone(),

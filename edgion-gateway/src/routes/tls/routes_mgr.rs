@@ -102,6 +102,13 @@ impl GlobalTlsRouteManagers {
         self.rebuild_lock.lock()
     }
 
+    pub(crate) fn retire(&self, key: &ListenerKey) {
+        let _guard = self.lock_rebuild();
+        if let Some((_, manager)) = self.by_listener.remove(key) {
+            manager.rebuild(&HashMap::new());
+        }
+    }
+
     /// Get or create a per-listener `TlsRouteManager`.
     ///
     /// Called by `listener_builder` at startup. The returned `Arc` is stable;
@@ -148,13 +155,19 @@ impl GlobalTlsRouteManagers {
 
     /// Rebuild body. The caller MUST hold `rebuild_lock`.
     pub(crate) fn rebuild_all_listener_managers_locked(&self, store: &ListenerGatewayInfoStore) {
-        let active = store.stream_route_manager_keys("TLS", |key| self.by_listener.contains_key(key));
+        let snapshot = store.snapshot();
+        let active = snapshot.stream_route_manager_keys("TLS", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_all_l4_listener_managers(
             "global_tls_route_managers",
             &self.by_listener,
             &self.route_cache,
             active,
-            |u| resolved_listeners_for_route(u.route()),
+            |u| {
+                resolved_listeners_for_route(u.route())
+                    .into_iter()
+                    .filter(|key| !snapshot.withheld(key))
+                    .collect()
+            },
             |k| self.get_or_create_listener_manager(k),
             |m, units| m.rebuild(units),
         );
@@ -168,14 +181,20 @@ impl GlobalTlsRouteManagers {
     }
 
     fn rebuild_affected_with_store(&self, affected_listeners: &HashSet<ListenerKey>, store: &ListenerGatewayInfoStore) {
-        let active = store.stream_route_manager_keys("TLS", |key| self.by_listener.contains_key(key));
+        let snapshot = store.snapshot();
+        let active = snapshot.stream_route_manager_keys("TLS", |key| self.by_listener.contains_key(key));
         crate::routes::l4_rebuild::rebuild_affected_l4_listener_managers(
             "global_tls_route_managers",
             &self.by_listener,
             &self.route_cache,
             affected_listeners,
             active,
-            |u| resolved_listeners_for_route(u.route()),
+            |u| {
+                resolved_listeners_for_route(u.route())
+                    .into_iter()
+                    .filter(|key| !snapshot.withheld(key))
+                    .collect()
+            },
             |k| self.get_or_create_listener_manager(k),
             |m, units| m.rebuild(units),
         );

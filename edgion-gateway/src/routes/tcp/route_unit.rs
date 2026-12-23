@@ -1,6 +1,4 @@
-use crate::routes::common::filter_accepted_parent_refs;
-use crate::runtime::matching::route::ResolvedParentRef;
-use crate::runtime::store::listener_gateway_info::format_gateway_key;
+use crate::routes::common::{accepted_l4_attachments, filter_accepted_parent_refs, AcceptedL4Attachment};
 use edgion_resources::resources::refs::plugin_attachment_fields::StreamPluginAttachment;
 use std::sync::Arc;
 
@@ -9,13 +7,7 @@ use crate::routes::common::{resolve_stream_plugin_store_key, resolve_tcp_keepali
 use edgion_resources::resources::common::TcpKeepaliveConfig;
 use edgion_resources::resources::refs::ReferenceError;
 use edgion_resources::resources::TCPRoute;
-use edgion_resources::{ListenerKey, ResourceMeta};
-
-/// One accepted parent narrowed to the exact Controller attachment.
-pub(crate) struct AcceptedTcpAttachment {
-    pub(crate) listener_key: ListenerKey,
-    pub(crate) parent: ResolvedParentRef,
-}
+use edgion_resources::ResourceMeta;
 
 /// Gateway-side compiled companion for a TCPRoute.
 ///
@@ -33,7 +25,7 @@ pub(crate) struct AcceptedTcpAttachment {
 /// fn replace(unit: &mut TcpRouteUnit) { unit.route = unit.route().clone(); }
 /// ```
 pub struct TcpRouteUnit {
-    accepted_attachments: Vec<AcceptedTcpAttachment>,
+    accepted_attachments: Vec<AcceptedL4Attachment>,
     route: Arc<TCPRoute>,
     /// WRR selector over the first rule's backends.
     backend_finder: Arc<CompiledL4Backends>,
@@ -64,48 +56,12 @@ impl TcpRouteUnit {
             route.spec.resolved_status_controller.as_deref(),
         )
         .unwrap_or_default();
-        // The physical key union cannot authorize another listener of a broad parent.
-        // Preserve authored parent order when multiple references cover one attachment.
-        let attachments = route.spec.resolved_listener_attachments.as_deref().unwrap_or_default();
-        let mut accepted_attachments = Vec::new();
-        let mut seen = vec![false; attachments.len()];
-        for parent in &accepted {
-            for (i, attachment) in attachments.iter().enumerate() {
-                if seen[i]
-                    || attachment.listener_key.protocol() != "TCP"
-                    || parent.namespace.as_deref().unwrap_or(namespace) != attachment.gateway_namespace
-                    || parent.name != attachment.gateway_name
-                    || parent
-                        .section_name
-                        .as_ref()
-                        .is_some_and(|name| name != &attachment.listener_name)
-                {
-                    continue;
-                }
-                let Some(port) = attachment
-                    .listener_key
-                    .as_ref()
-                    .split_once('/')
-                    .and_then(|(addr, _)| addr.parse::<std::net::SocketAddr>().ok())
-                    .map(|addr| i32::from(addr.port()))
-                else {
-                    continue;
-                };
-                if parent.port.is_some_and(|required| required != port) {
-                    continue;
-                }
-                seen[i] = true;
-                accepted_attachments.push(AcceptedTcpAttachment {
-                    listener_key: attachment.listener_key.clone(),
-                    parent: ResolvedParentRef {
-                        gateway_key: format_gateway_key(&attachment.gateway_namespace, &attachment.gateway_name),
-                        parent_ns: attachment.gateway_namespace.clone(),
-                        section_name: Some(attachment.listener_name.clone()),
-                        port: Some(port),
-                    },
-                });
-            }
-        }
+        let accepted_attachments = accepted_l4_attachments(
+            &accepted,
+            namespace,
+            "TCP",
+            route.spec.resolved_listener_attachments.as_deref().unwrap_or_default(),
+        );
 
         let route_key = route.key_name();
         let stream_plugin_store_key = resolve_stream_plugin_store_key(StreamPluginAttachment::Tcp(&route));
@@ -131,7 +87,7 @@ impl TcpRouteUnit {
         self.stream_plugin_store_key.as_deref()
     }
 
-    pub(crate) fn accepted_attachments(&self) -> &[AcceptedTcpAttachment] {
+    pub(crate) fn accepted_attachments(&self) -> &[AcceptedL4Attachment] {
         &self.accepted_attachments
     }
 

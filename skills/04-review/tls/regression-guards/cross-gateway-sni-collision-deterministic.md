@@ -11,15 +11,12 @@ knowledge_type: regression-guards
 
 ## Conclusion
 
-When two resources claim the same hostname on the same physical listener — a
-collision the controller's intra-gateway-only conflict detection does not block —
-the matcher slot holds several entries and the selection used to follow upstream
-HashMap iteration order (it could flip on every rebuild/restart, silently). All
-three affected matchers now sort each colliding slot at **rebuild time** by the
-Gateway API conflict-resolution rule and emit a config-sync `tracing::warn!`. The
-data-plane lookups select that **deterministic** winner. TLSRoute now publishes
-only the selected unit Arc; its temporary build-time candidates still use the
-same sort and warning sequence.
+[Shared listener admission](../../listeners/regression-guards/listener-protocol-compatibility.md)
+rejects indistinguishable Gateway listeners on the same bind. Deterministic
+data-plane selection remains necessary for multiple resources on one admitted
+listener and for independently delivered snapshots. Previously hash iteration
+could change selection across rebuilds. TLSRoute keeps ranked candidates and
+checks live eligibility during selection.
 
 **Tiebreak = Gateway API precedence: oldest `creationTimestamp` wins, then namespace,
 then name** (then `listener_name` for the Gateway-listener case). This matches the
@@ -40,15 +37,9 @@ Three matchers, all fixed the same way:
    candidates via `edgion_tls_precedence`. Host collisions warn only when
    membership or the selected resource changes; renewal alone does not re-warn.
    The immutable candidate vector stays ordered for `cert_matcher.rs::match_sni`.
-3. **`TlsRouteTable`** (`edgion-gateway/src/routes/tls/gateway_tls_routes.rs`) — TLSRoute
-   terminate/passthrough routing. `from_units` sorts each colliding hostname bucket (and the
-   catch-all) via `tls_route_precedence` and warns via `warn_tls_route_collision`.
-   It consumes the sorted vector into one selected `Arc<TlsRouteUnit>` per slot;
-   `match_route` clones that Arc with unchanged selection semantics. Configured
-   runners-up remain in the canonical unit cache for the next listener rebuild;
-   published snapshots no longer retain losing candidate Arcs or their vectors.
-   (Lower severity — picks a route/backend, not a cert — but
-   the same non-determinism class, and the Gateway API tiebreak now applies.)
+3. **`TlsRouteTable`** (`edgion-gateway/src/routes/tls/gateway_tls_routes.rs`)
+   sorts hostname candidates with `tls_route_precedence` in `with_units`.
+   `select_route` chooses the first eligible attachment for the current index.
 
 Re-reports of the form "`match_sni`/`match_route` silently returns only the first of
 many entries", "same-hostname collision picks a non-deterministic cert/route", or
@@ -67,16 +58,13 @@ rejected the raw `"*.example.com"` form (the `"*"` label fails `is_valid_domain`
 returned `None`, so the second Gateway fell into the `insert` arm and **silently
 overwrote** the first (no `Vec` growth, no warning at all).
 
-The controller's `detect_conflicts`
-(`listener_port_manager.rs`) is **intra-gateway only** by Gateway API design (different
-Gateways may independently use the same port), and there is **no** cross-resource
-conflict detection for two EdgionTls or two TLSRoutes overlapping a host. So all three
-collisions reach the data plane unguarded.
+At the time of the original review, cross-Gateway conflicts could reach the
+data plane unchecked. Controller shared admission now enforces the distinct
+listener rule for merged Gateways in the vendored Gateway API v1.6.2.
 
 ## Why the fix is correct
 
-- Gateway API leaves cross-Gateway socket sharing undefined; Edgion merges resources
-  onto one physical listener, so Edgion defines the tiebreak. Using the Gateway API
+- For competing Route resources at a single eligible listener the Gateway API
   route-conflict rule (oldest `creationTimestamp`, then ns/name) keeps it consistent
   with `BackendTLSPolicyStore` and gives operators the least-surprising "incumbent
   keeps serving" semantic. `creation_timestamp` is already on the kube objects the
@@ -116,17 +104,14 @@ collisions reach the data plane unguarded.
   Gateway TLS still retains the complete candidate vectors in its published
   snapshot. Its configuration-memory cost is
   [accepted separately](../intentional-design/gateway-tls-candidate-ownership.md);
-  the TLSRoute winner-only publication described above does not apply to it.
-- **Status-condition feedback is out of scope.** Surfacing the collision as a
-  Gateway/Listener `Conflicted`/`Overlapping` status condition is architecturally
-  infeasible from the data plane (the `ConfigSync` gRPC channel is pull-only — no
-  reverse status RPC). The right home is the controller (where `ListenerPortManager`
-  lives); tracked separately, not part of this fix.
+  TLSRoute retains candidates for independent eligibility checks.
+- **Status-condition feedback belongs to the Controller.** The dedicated
+  shared listener admission logic owns listener conflicts and recovery.
 - **Historical warning behavior:** the original correction accepted repeated
   warnings during full rebuilds. For EdgionTls this is superseded by
   [incremental publication](edgion-tls-incremental-atomic-publication.md): only
   collision membership or winner transitions warn. This does not change the
-  warning policy of Gateway listener or TLSRoute matchers.
+  warning policy of the Gateway listener matcher.
 - **The "oldest wins" semantic depends on `creationTimestamp` reaching the data plane.**
   Verified (multi-agent trace, 2026-05-20): in **K8s mode** the field survives the full
   Controller→Gateway sync — the gRPC `ConfigSync` proto carries the whole object as a JSON

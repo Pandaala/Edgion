@@ -443,6 +443,13 @@ impl GlobalHttpRouteManagers {
             .collect()
     }
 
+    pub(crate) fn retire(&self, key: &ListenerKey) {
+        let _guard = self.lock_rebuild();
+        if let Some((_, manager)) = self.by_listener.remove(key) {
+            manager.store_route_table(DomainRouteRules::new());
+        }
+    }
+
     /// Get or create a per-listener `HttpPortRouteManager`.
     ///
     /// The returned `Arc` is stable; route updates only swap the inner
@@ -509,10 +516,8 @@ impl GlobalHttpRouteManagers {
 
     /// Rebuild body. The caller MUST hold `rebuild_lock`.
     pub(crate) fn rebuild_all_listener_managers_locked(&self, reusable: &HashMap<String, Arc<HTTPRoute>>) {
-        let active_listener_keys = crate::runtime::store::get_listener_gateway_info_store().all_listener_keys();
-        let declared = crate::runtime::store::get_global_gateway_store()
-            .read()
-            .declared_http_listener_keys();
+        let (active_listener_keys, declared) =
+            crate::runtime::store::get_listener_gateway_info_store().http_route_manager_keys();
         self.rebuild_all_listener_managers_with_active(active_listener_keys, declared, reusable);
     }
 
@@ -600,10 +605,8 @@ impl GlobalHttpRouteManagers {
         if affected_listeners.is_empty() {
             return;
         }
-        let active_listener_keys = crate::runtime::store::get_listener_gateway_info_store().all_listener_keys();
-        let declared = crate::runtime::store::get_global_gateway_store()
-            .read()
-            .declared_http_listener_keys();
+        let (active_listener_keys, declared) =
+            crate::runtime::store::get_listener_gateway_info_store().http_route_manager_keys();
         self.rebuild_affected_listener_managers_with_active(
             affected_listeners,
             active_listener_keys,

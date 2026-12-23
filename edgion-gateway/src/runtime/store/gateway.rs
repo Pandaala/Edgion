@@ -5,8 +5,9 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use edgion_resources::{Gateway, ResourceMeta};
 
+#[derive(Clone)]
 pub struct GatewayStore {
-    gateways: HashMap<String, Gateway>,
+    gateways: Arc<HashMap<String, Arc<Gateway>>>,
 }
 
 impl Default for GatewayStore {
@@ -18,13 +19,13 @@ impl Default for GatewayStore {
 impl GatewayStore {
     pub fn new() -> Self {
         GatewayStore {
-            gateways: HashMap::new(),
+            gateways: Arc::default(),
         }
     }
 
     /// Clear all gateways from the store
     pub fn clear(&mut self) {
-        self.gateways.clear();
+        Arc::make_mut(&mut self.gateways).clear();
     }
 
     /// Add a new gateway to the store
@@ -33,51 +34,39 @@ impl GatewayStore {
         if self.gateways.contains_key(&key) {
             return Err(anyhow!("Gateway with key '{}' already exists in store", key));
         }
-        self.gateways.insert(key, gateway);
+        Arc::make_mut(&mut self.gateways).insert(key, Arc::new(gateway));
         Ok(())
     }
 
-    /// Update an existing gateway or insert if not exists
-    pub fn update_gateway(&mut self, gateway: Gateway) {
-        let key = gateway.key_name();
-        self.gateways.insert(key, gateway);
-    }
-
-    /// Remove a gateway by key
-    pub fn remove_gateway(&mut self, key: &str) -> Result<()> {
-        if !self.gateways.contains_key(key) {
-            return Err(anyhow!("Gateway with key '{}' not found in store", key));
+    pub(crate) fn from_snapshot(gateways: HashMap<String, Arc<Gateway>>) -> Self {
+        Self {
+            gateways: Arc::new(gateways),
         }
-        self.gateways.remove(key);
-        Ok(())
     }
 
-    /// List all gateways
+    pub(crate) fn apply(
+        &mut self,
+        upserts: &HashMap<String, Arc<Gateway>>,
+        removed: &std::collections::HashSet<String>,
+    ) {
+        let next = Arc::make_mut(&mut self.gateways);
+        for key in removed {
+            next.remove(key);
+        }
+        next.extend(upserts.iter().map(|(key, gateway)| (key.clone(), Arc::clone(gateway))));
+    }
+
+    pub(crate) fn entries(&self) -> &HashMap<String, Arc<Gateway>> {
+        &self.gateways
+    }
+
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &Gateway> {
+        self.gateways.values().map(Arc::as_ref)
+    }
+
+    /// Startup owns its captured input independently of future publications.
     pub fn list_gateways(&self) -> Vec<Gateway> {
-        self.gateways.values().cloned().collect()
-    }
-
-    /// Logical declarations retain existing manager handles while temporarily
-    /// rejected. This inventory does not imply an OS socket is bound.
-    pub fn declared_http_listener_keys(&self) -> std::collections::HashSet<edgion_resources::ListenerKey> {
-        self.gateways
-            .values()
-            .flat_map(|gateway| {
-                gateway
-                    .spec
-                    .listeners
-                    .iter()
-                    .flatten()
-                    .take(edgion_resources::resources::gateway::MAX_GATEWAY_LISTENERS)
-                    .filter(|listener| matches!(listener.protocol.as_str(), "HTTP" | "HTTPS"))
-                    .map(|listener| {
-                        edgion_resources::ListenerKey::new(
-                            edgion_resources::listener_key::resolve_listener_addr(gateway, listener.port),
-                            &listener.protocol,
-                        )
-                    })
-            })
-            .collect()
+        self.iter().cloned().collect()
     }
 
     /// Every Gateway's `(namespace, name)`, sorted. Cold path only.

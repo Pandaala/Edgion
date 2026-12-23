@@ -94,7 +94,7 @@ fn stream_parent_ports_preserve_scope_across_gateway_publications() {
                 "parentRefs": [{"name": "a", "port": 8080}, {"name": "b", "port": 8081}],
                 "rules": [{"backendRefs": [{"name": "svc", "port": 80}]}]}
         });
-        let parents = match kind {
+        let parents: Vec<_> = match kind {
             "TCPRoute" => TcpRouteUnit::from_route(Arc::new(crate::test_current_status::from_value(route).unwrap()))
                 .unwrap()
                 .accepted_attachments()
@@ -103,8 +103,10 @@ fn stream_parent_ports_preserve_scope_across_gateway_publications() {
                 .collect(),
             "UDPRoute" => UdpRouteUnit::from_route(Arc::new(crate::test_current_status::from_value(route).unwrap()))
                 .unwrap()
-                .resolved_parent_refs()
-                .to_vec(),
+                .accepted_attachments()
+                .iter()
+                .map(|a| a.parent.clone())
+                .collect(),
             _ => unreachable!(),
         };
         let first_key = ListenerKey::new("0.0.0.0:8080".parse().unwrap(), protocol);

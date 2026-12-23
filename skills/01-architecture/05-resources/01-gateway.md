@@ -80,7 +80,7 @@ This does not unbind a socket or change the startup-only listener lifecycle (ARC
 ### update_status
 
 The Controller recomputes the transport-only `spec.sharedListenerAdmissionPending`
-flag on every apply. It marks a shared TCP-based declaration whose class or EGC
+flag on every apply. It marks a shared listener declaration whose class or EGC
 is not yet usable for admission. GatewayClass retains parameter diagnostics.
 Publication requeues clear the flag together with the new listener decision.
 See [startup ordering](../02-gateway/01-startup-shutdown.md).
@@ -88,7 +88,7 @@ See [startup ordering](../02-gateway/01-startup-shutdown.md).
 - **Gateway-level Conditions**:
   - `Accepted` and `Programmed` are false when a protocol mix leaves no distinct
     supported listener or shared admission rejects every eligible listener.
-  - `ListenersNotValid` reports local conflicts, shared protocol conflicts and duplicate shared TCP bindings.
+  - `ListenersNotValid` reports local conflicts, shared protocol conflicts and indistinguishable shared listeners.
   - `ResolvedRefs`: one merged condition for plugin, stream-plugin, DNS-resolver,
     inbound PROXY and backend client-certificate references. An unpermitted
     `spec.tls.backend.clientCertificateRef` sets `RefNotPermitted`; an invalid,
@@ -100,8 +100,11 @@ See [startup ordering](../02-gateway/01-startup-shutdown.md).
     `Accepted=False` and `Programmed=False`. Local detection rejects the whole
     group. Shared admission rejects incompatible new members before merging.
     See [listener compatibility](../../02-features/03-resources/01-gateway.md#listener-conflict-detection).
-  - For raw TCP, retain every otherwise eligible declaration in the exact
-    shared bind group. When two or more remain, each receives
+  - Group declarations on each exact shared bind by protocol and normalized
+    hostname. TCP and UDP ignore hostname and have separate transports.
+    Duplicate HTTP-family hosts cannot determine service policy for other
+    hosts. Even policy losers participate in duplicate detection. When two
+    or more declarations have the same identity, each receives
     `Conflicted=True` and `Accepted=False` with reason `ListenerConflict`,
     plus `Programmed=False`. A membership change requeues peers on the
     old and new binds so the last remaining listener recovers.

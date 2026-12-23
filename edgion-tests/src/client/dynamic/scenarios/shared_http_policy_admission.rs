@@ -33,7 +33,8 @@ enum Phase {
 enum TcpRecovery {
     Empty,
     Invalid,
-    Forwarding,
+    Rejected { with_route: bool },
+    Forwarding(&'static [u8]),
 }
 
 async fn probe(ctx: &TestContext, host: &str, port: u16, expected: u16) -> Result<()> {
@@ -55,12 +56,16 @@ async fn probe(ctx: &TestContext, host: &str, port: u16, expected: u16) -> Resul
 async fn probe_tcp(ctx: &TestContext, port: u16, backend: TcpBackend) -> Result<()> {
     // Raw TCP carries the same request to the echo server or the HTTP server.
     const REQUEST: &[u8] = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    probe_tcp_request(ctx, port, backend, REQUEST).await
+}
+
+async fn probe_tcp_request(ctx: &TestContext, port: u16, backend: TcpBackend, request: &[u8]) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut stream = tokio::net::TcpStream::connect((ctx.target_host.as_str(), port)).await?;
         if matches!(backend, TcpBackend::Closed) {
             // The retained socket must close without a byte from either backend.
             let response = async {
-                stream.write_all(REQUEST).await?;
+                stream.write_all(request).await?;
                 stream.read(&mut [0u8; 1]).await
             }
             .await;
@@ -81,9 +86,9 @@ async fn probe_tcp(ctx: &TestContext, port: u16, backend: TcpBackend) -> Result<
         let expected = if matches!(backend, TcpBackend::Http) {
             b"HTTP/1.1 200 ".as_slice()
         } else {
-            REQUEST
+            request
         };
-        stream.write_all(REQUEST).await?;
+        stream.write_all(request).await?;
         let mut response = vec![0; expected.len()];
         stream.read_exact(&mut response).await?;
         ensure!(response == expected, "wrong TCP backend on port {port}");
@@ -138,9 +143,13 @@ fn listener_condition<'a>(gateway: &'a Value, name: &str, kind: &str) -> Result<
         .filter(|listener| listener["name"] == name);
     let listener = listeners.next().with_context(|| format!("missing listener {name}"))?;
     ensure!(listeners.next().is_none(), "duplicate listener status for {name}");
-    let mut conditions = listener["conditions"]
+    current_condition(gateway, listener, name, kind)
+}
+
+fn current_condition<'a>(gateway: &Value, status: &'a Value, name: &str, kind: &str) -> Result<&'a Value> {
+    let mut conditions = status["conditions"]
         .as_array()
-        .context("missing listener conditions")?
+        .with_context(|| format!("missing {name} conditions"))?
         .iter()
         .filter(|condition| condition["type"] == kind);
     let condition = conditions.next().with_context(|| format!("missing {name} {kind}"))?;
@@ -152,14 +161,8 @@ fn listener_condition<'a>(gateway: &'a Value, name: &str, kind: &str) -> Result<
     Ok(condition)
 }
 
-async fn assert_tcp_recovery(ctx: &TestContext, phase: TcpRecovery) -> Result<()> {
-    let port = PortConfig::load()
-        .map_err(anyhow::Error::msg)?
-        .require_port("Gateway/SharedHttpPolicyAdmission/TcpRecovery", PortKind::Tcp)
-        .map_err(anyhow::Error::msg)?;
-    let gateways = published(ctx, "Gateway").await?;
-    let gateway = resource(&gateways, NAMESPACE, TCP_RECOVERY)?;
-    let invalid = matches!(phase, TcpRecovery::Invalid);
+fn assert_recovery_gateway(gateways: &Value, port: u16, phase: TcpRecovery) -> Result<()> {
+    let gateway = resource(gateways, NAMESPACE, TCP_RECOVERY)?;
     let declarations = gateways["data"]
         .as_array()
         .context("missing Gateway list")?
@@ -168,6 +171,16 @@ async fn assert_tcp_recovery(ctx: &TestContext, phase: TcpRecovery) -> Result<()
         .flatten()
         .filter(|listener| listener["port"] == port && listener["protocol"] == "TCP")
         .count();
+    let accepted = current_condition(gateway, &gateway["spec"]["currentStatus"], TCP_RECOVERY, "Accepted")?;
+    if matches!(phase, TcpRecovery::Rejected { .. }) {
+        ensure!(
+            accepted["status"] == "False" && gateway["spec"]["listeners"].is_null() && declarations == 0,
+            "expected a rejected Gateway with no listener projection"
+        );
+        return Ok(());
+    }
+    let invalid = matches!(phase, TcpRecovery::Invalid);
+    ensure!(invalid || accepted["status"] == "True", "expected Gateway acceptance");
     let listener = &gateway["spec"]["listeners"][0];
     ensure!(
         declarations == 1
@@ -190,25 +203,45 @@ async fn assert_tcp_recovery(ctx: &TestContext, phase: TcpRecovery) -> Result<()
         );
     }
 
+    Ok(())
+}
+
+async fn assert_tcp_recovery(ctx: &TestContext, phase: TcpRecovery) -> Result<()> {
+    let port = PortConfig::load()
+        .map_err(anyhow::Error::msg)?
+        .require_port("Gateway/SharedHttpPolicyAdmission/TcpRecovery", PortKind::Tcp)
+        .map_err(anyhow::Error::msg)?;
+    assert_recovery_gateway(&published(ctx, "Gateway").await?, port, phase)?;
     let routes = published(ctx, "TCPRoute").await?;
     let key = format!("0.0.0.0:{port}/TCP");
-    if matches!(phase, TcpRecovery::Forwarding) {
+    if let TcpRecovery::Forwarding(payload) = phase {
         let route = resource(&routes, NAMESPACE, TCP_RECOVERY)?;
         assert_accepted(route, json!({"name": TCP_RECOVERY, "sectionName": "stream"}))?;
         ensure!(
             route["spec"]["resolvedListeners"] == json!([key]),
             "wrong recovery socket"
         );
-        probe_tcp(ctx, port, TcpBackend::Echo).await
+        probe_tcp_request(ctx, port, TcpBackend::Echo, payload).await
     } else {
         // A cached route could keep the manager alive even if the sole declaration were lost.
+        if matches!(phase, TcpRecovery::Rejected { with_route: true }) {
+            let route = resource(&routes, NAMESPACE, TCP_RECOVERY)?;
+            ensure!(
+                route["spec"]["resolvedListeners"].is_null() && route["spec"]["resolvedListenerAttachments"].is_null(),
+                "expected the existing TCPRoute to lose its attachments"
+            );
+        } else {
+            ensure!(
+                resource(&routes, NAMESPACE, TCP_RECOVERY).is_err(),
+                "echo route still present"
+            );
+        }
         let routes = routes["data"].as_array().context("missing TCPRoute list")?;
         for route in routes {
             ensure!(
-                !((route["metadata"]["namespace"] == NAMESPACE && route["metadata"]["name"] == TCP_RECOVERY)
-                    || route["spec"]["resolvedListeners"]
-                        .as_array()
-                        .is_some_and(|keys| keys.iter().any(|entry| entry == &key))),
+                !route["spec"]["resolvedListeners"]
+                    .as_array()
+                    .is_some_and(|keys| keys.iter().any(|entry| entry == &key)),
                 "unexpected TCPRoute on the empty recovery socket"
             );
         }
@@ -430,7 +463,23 @@ static PHASES: &[PhaseSuite] = &[
     },
     PhaseSuite {
         name: "tcp_recovered",
-        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Forwarding)),
+        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Forwarding(b"valid-kind"))),
+    },
+    PhaseSuite {
+        name: "tcp_withdrawn",
+        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Rejected { with_route: true })),
+    },
+    PhaseSuite {
+        name: "tcp_restored",
+        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Forwarding(b"retained-route"))),
+    },
+    PhaseSuite {
+        name: "tcp_rejected_empty",
+        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Rejected { with_route: false })),
+    },
+    PhaseSuite {
+        name: "tcp_added_after_repair",
+        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Forwarding(b"new-route"))),
     },
     PhaseSuite {
         name: "compatible",
@@ -480,16 +529,42 @@ async fn reset_tcp_recovery(ctx: &ScenarioCtx) -> Result<()> {
     ctx.wait_phase(SCENARIO, "tcp_empty", CONVERGENCE).await
 }
 
+async fn recovery_uid(ctx: &ScenarioCtx) -> Result<Value> {
+    let gateways = published(&ctx.test_ctx, "Gateway").await?;
+    Ok(resource(&gateways, NAMESPACE, TCP_RECOVERY)?["metadata"]["uid"].clone())
+}
+
 async fn recover_tcp_listener(ctx: &ScenarioCtx) -> Result<()> {
+    const ROUTE: &str = "updates/tcp-recovery/route.yaml";
+    const REJECT: &str = "updates/tcp-recovery/infrastructure.yaml";
     run_with_cleanup(
         reset_tcp_recovery(ctx),
         async {
+            let uid = recovery_uid(ctx).await?;
             ctx.apply_dir("updates/tcp-recovery/invalid.yaml").await?;
             ctx.wait_phase(SCENARIO, "tcp_invalid", CONVERGENCE).await?;
             ctx.apply_dir(TCP_GATEWAY).await?;
             ctx.wait_phase(SCENARIO, "tcp_empty", CONVERGENCE).await?;
-            ctx.apply_dir("updates/tcp-recovery/route.yaml").await?;
-            ctx.wait_phase(SCENARIO, "tcp_recovered", CONVERGENCE).await
+            ctx.apply_dir(ROUTE).await?;
+            ctx.wait_phase(SCENARIO, "tcp_recovered", CONVERGENCE).await?;
+
+            ctx.apply_dir(REJECT).await?;
+            ctx.wait_phase(SCENARIO, "tcp_withdrawn", CONVERGENCE).await?;
+            ensure!(recovery_uid(ctx).await? == uid, "TCP rejection replaced the Gateway");
+            ctx.apply_dir(TCP_GATEWAY).await?;
+            ctx.wait_phase(SCENARIO, "tcp_restored", CONVERGENCE).await?;
+            ensure!(recovery_uid(ctx).await? == uid, "TCP recovery replaced the Gateway");
+
+            reset_tcp_recovery(ctx).await?;
+            ctx.apply_dir(REJECT).await?;
+            ctx.wait_phase(SCENARIO, "tcp_rejected_empty", CONVERGENCE).await?;
+            ensure!(recovery_uid(ctx).await? == uid, "TCP rejection replaced the Gateway");
+            ctx.apply_dir(TCP_GATEWAY).await?;
+            ctx.wait_phase(SCENARIO, "tcp_empty", CONVERGENCE).await?;
+            ctx.apply_dir(ROUTE).await?;
+            ctx.wait_phase(SCENARIO, "tcp_added_after_repair", CONVERGENCE).await?;
+            ensure!(recovery_uid(ctx).await? == uid, "TCP recovery replaced the Gateway");
+            Ok(())
         },
         |_| reset_tcp_recovery(ctx),
     )

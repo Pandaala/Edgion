@@ -192,6 +192,14 @@ fn recovery_preserves_wildcard_and_inconsistent_address_errors() {
     };
     let pending = startup_gateway("pending", "HTTPS");
     for reverse in [false, true] {
+        let mut udp = vec![
+            explicit("explicit", "UDP", "0.0.0.0"),
+            candidate(&startup_gateway("inherited", "UDP"), false),
+        ];
+        if reverse {
+            udp.reverse();
+        }
+        assert!(select_startup_listener_contexts(udp).is_err());
         let mut candidates = vec![
             explicit("first", "HTTPS", "192.0.2.10"),
             explicit("second", "HTTP", "192.0.2.11"),
@@ -385,7 +393,7 @@ async fn startup_refreshes_late_class_admission_before_selecting_either_protocol
             }
             attempts += 1;
             let mut reads = 0;
-            StartupGateways::capture(gateways.clone(), |_| {
+            StartupGateways::capture(get_listener_gateway_info_store().snapshot(), gateways.clone(), |_| {
                 reads += 1;
                 assert_eq!(reads, 1, "resolve a shared class only once per snapshot");
                 Ok(Some("late".into()))
@@ -412,11 +420,64 @@ async fn startup_refreshes_late_class_admission_before_selecting_either_protocol
 async fn startup_skips_missing_targets_but_bounds_pending_admission_for_usable_classes() {
     let mut pending = startup_gateway("pending", "HTTP");
     pending.spec.shared_listener_admission_pending = true;
-    let skipped = StartupGateways::capture(vec![pending.clone()], |_| anyhow::bail!("missing")).unwrap();
+    let skipped = StartupGateways::capture(
+        get_listener_gateway_info_store().snapshot(),
+        vec![pending.clone()],
+        |_| anyhow::bail!("missing"),
+    )
+    .unwrap();
     assert!(skipped.configs["shared"].is_err());
-    let result =
-        StartupGateways::wait_for_admission(|| StartupGateways::capture(vec![pending.clone()], |_| Ok(None))).await;
+    let result = StartupGateways::wait_for_admission(|| {
+        StartupGateways::capture(
+            get_listener_gateway_info_store().snapshot(),
+            vec![pending.clone()],
+            |_| Ok(None),
+        )
+    })
+    .await;
     assert!(result.err().unwrap().to_string().contains("shared listener admission"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn tcp_startup_waits_for_publication_and_retires_on_dedicated_scope_loss() {
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::server::base::tests",
+        "tcp_startup_waits_for_publication_and_retires_on_dedicated_scope_loss",
+        "EDGION_TCP_STARTUP_SCOPE_CHILD",
+        "tcp",
+        || async {
+            let mut gateway = startup_gateway("edge", "TCP");
+            gateway.metadata.uid = Some("original".into());
+            let handler = crate::runtime::create_scoped_gateway_handler(
+                Some(gateway.key_name()),
+                gateway.metadata.uid.clone(),
+                Arc::default(),
+            );
+            let batch = |gw: &Gateway| HashMap::from([(gw.key_name(), Arc::new(gw.clone()))]);
+            handler.full_set(&batch(&gateway));
+            let runtime = get_global_proxy_protocol_policy_runtime();
+            let client = ConfigClient::new("test".into(), "test".into());
+            runtime.observe_snapshot([&gateway]);
+            let mut startup = Box::pin(StartupGateways::load(&client));
+            assert!(futures::poll!(&mut startup).is_pending());
+            runtime.finish_publication();
+            let captured = startup.await.unwrap();
+            assert_eq!(captured.gateways.len(), 1);
+            let addr = resolve_listener_addr(&gateway, 8443);
+            let key = ListenerKey::new(addr, "TCP");
+            let managers = crate::routes::tcp::get_global_tcp_route_managers();
+            let original = managers
+                .register_listener(&key, addr, &gateway, &captured.inventory)
+                .unwrap();
+            let mut replacement = gateway.clone();
+            replacement.metadata.uid = Some("other".into());
+            handler.partial_update(HashMap::new(), batch(&replacement), Default::default());
+            assert_eq!(managers.stats().binding_count, 0);
+            handler.full_set(&batch(&gateway));
+            assert!(!Arc::ptr_eq(&original, &managers.get_or_create_listener_manager(&key)));
+        },
+    )
+    .await;
 }
 
 #[test]
@@ -454,4 +515,23 @@ fn startup_parameters_validate_before_any_target_read() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn admitted_tls_modes_must_match_but_a_skipped_fallback_cannot_block_startup() {
+    let terminate = startup_gateway("terminate", "TLS");
+    let mut passthrough = startup_gateway("passthrough", "TLS");
+    passthrough.spec.listeners.as_mut().unwrap()[0].tls =
+        Some(serde_json::from_value(serde_json::json!({"mode":"Passthrough"})).unwrap());
+    for reverse in [false, true] {
+        let mut candidates = vec![candidate(&terminate, false), candidate(&passthrough, false)];
+        if reverse {
+            candidates.reverse();
+        }
+        assert!(select_startup_listener_contexts(candidates).is_err());
+    }
+    let selection =
+        select_startup_listener_contexts(vec![candidate(&passthrough, true), candidate(&terminate, false)]).unwrap();
+    assert_eq!(selection.contexts.len(), 1);
+    assert_eq!(selection.contexts[0].gateway_name, "terminate");
 }

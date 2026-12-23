@@ -74,6 +74,23 @@ fn clear_store() {
 }
 
 #[test]
+fn target_matching_distinguishes_default_from_absent_and_malformed_configs() {
+    let _g = TEST_MUTEX.lock();
+    let unbound = bind_gateway_config(None);
+    let bound = bind_gateway_config(Some("default"));
+    let mut config = make_config("default");
+    assert!(unbound.matches_target(None));
+    assert!(!bound.matches_target(None));
+    assert!(bound.matches_target(Some(&config)));
+    assert!(!unbound.matches_target(Some(&config)));
+    for name in [Some("other".into()), Some(String::new()), None] {
+        config.metadata.name = name;
+        assert!(!bound.matches_target(Some(&config)));
+        assert!(!unbound.matches_target(Some(&config)));
+    }
+}
+
+#[test]
 fn binding_survives_missing_update_delete_recreate_and_prunes_expired_entries() {
     let _g = TEST_MUTEX.lock();
     clear_store();

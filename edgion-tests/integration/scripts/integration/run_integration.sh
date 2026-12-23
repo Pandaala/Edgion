@@ -3035,6 +3035,7 @@ main() {
         || { [ "$G_RESOURCE" = "HTTPRoute" ] && [ "$G_ITEM" = "Backend/DnsResolution" ] && { [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution" ] || [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution,HTTPRoute/Backend/DnsResolutionFlap/DynamicTest" ]; }; } \
         || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "WafDynamic" ]; } \
         || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "SharedHttpPolicyAdmission" ] && [ "$suites" = "base,HTTPRoute/Basic,TCPRoute/Basic,Gateway/SharedHttpPolicyAdmission" ]; } \
+        || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "RetainedListenerHandles" ] && [ "$suites" = "base,HTTPRoute/Basic,Gateway/RetainedListenerHandles" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && { [ "$G_ITEM" = "Wasm" ] || [ "$G_ITEM" = "BodyPlugins" ] || [ "$G_ITEM" = "Csrf" ]; } && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/${G_ITEM}" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && [ "$G_ITEM" = "DynamicExternalUpstream" ] && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/DynamicExternalUpstream" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && [ "$G_ITEM" = "LdapAuthTls" ] && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/LdapAuthTls" ]; } \

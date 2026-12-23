@@ -1398,7 +1398,12 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
     // projection until the class/EGC publication requeue has run for this Gateway.
     gateway.spec.shared_listener_admission_pending = !constructible
         && !has_dedicated_gateway_instance(gateway)
-        && gateway.spec.listeners.iter().flatten().any(is_tcp_listener);
+        && gateway
+            .spec
+            .listeners
+            .iter()
+            .flatten()
+            .any(|listener| is_supported_listener_protocol(&listener.protocol));
     let eligible = gateway
         .status
         .as_ref()
@@ -1428,7 +1433,7 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
         return;
     };
     let mut socket_conflicts = Vec::new();
-    let mut has_duplicate_tcp = false;
+    let mut has_duplicate = false;
     for listener in status.listeners.iter_mut().flatten() {
         let Some(rejection) = rejected.get(&listener.name) else {
             continue;
@@ -1438,7 +1443,7 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
             .iter()
             .map(|blocker| {
                 let field = match rejection.conflict {
-                    SharedConflict::Protocol | SharedConflict::DuplicateTcp => blocker.protocol.as_str(),
+                    SharedConflict::Protocol | SharedConflict::Duplicate => blocker.protocol.as_str(),
                     SharedConflict::HttpPolicy(field) => field,
                 };
                 format!(
@@ -1455,11 +1460,11 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
                 condition_reasons::PROTOCOL_CONFLICT,
                 "Shared listener protocol conflict. Use compatible settings or another local address/port",
             ),
-            SharedConflict::DuplicateTcp => {
-                has_duplicate_tcp = true;
+            SharedConflict::Duplicate => {
+                has_duplicate = true;
                 (
                     condition_reasons::LISTENER_CONFLICT,
-                    "Duplicate TCP listener. Use another local address or port",
+                    "Indistinguishable shared listener. Use a distinct address, port or supported hostname",
                 )
             }
             SharedConflict::HttpPolicy(_) => (
@@ -1469,10 +1474,7 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
         };
         descriptions.insert(0, summary.to_string());
         let message = super::super::status_utils::bounded_diagnostics(descriptions.into_iter());
-        if matches!(
-            rejection.conflict,
-            SharedConflict::Protocol | SharedConflict::DuplicateTcp
-        ) {
+        if matches!(rejection.conflict, SharedConflict::Protocol | SharedConflict::Duplicate) {
             socket_conflicts.push(listener.name.as_str());
             update_gateway_condition(
                 &mut listener.conditions,
@@ -1499,7 +1501,7 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
             }
         }
         let conditions = status.conditions.get_or_insert_with(Vec::new);
-        let (reason, summary) = if has_duplicate_tcp {
+        let (reason, summary) = if has_duplicate {
             (condition_reasons::LISTENER_CONFLICT, "Shared listener conflicts")
         } else {
             (

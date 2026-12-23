@@ -15,6 +15,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// TCP and UDP have no request match criteria. Choose the oldest eligible
+/// route at publication time, using namespace/name for equal creation times.
+/// As in the other route families, a missing timestamp sorts first.
+pub(super) fn compare_l4_routes<T: kube::Resource + edgion_resources::ResourceMeta>(
+    a: &T,
+    b: &T,
+) -> std::cmp::Ordering {
+    a.meta()
+        .creation_timestamp
+        .cmp(&b.meta().creation_timestamp)
+        .then_with(|| a.key_name().cmp(&b.key_name()))
+}
+
 /// Canonical access-log string for an upstream address rejected by the
 /// SSRF guard (`validate_endpoint_backend_addr`). Centralized so the
 /// per-protocol fail-close paths (TCP, TLS terminate, TLS passthrough, UDP,
@@ -284,6 +297,63 @@ pub(crate) fn match_listener_grants<'a>(
         }
         Some(&entry.info)
     })
+}
+
+/// One accepted parent narrowed to the exact Controller attachment.
+pub(crate) struct AcceptedL4Attachment {
+    pub(crate) listener_key: edgion_resources::ListenerKey,
+    pub(crate) parent: ResolvedParentRef,
+}
+
+pub(crate) fn accepted_l4_attachments(
+    accepted: &[ParentReference],
+    namespace: &str,
+    protocol: &str,
+    attachments: &[edgion_resources::resources::common::RouteListenerAttachment],
+) -> Vec<AcceptedL4Attachment> {
+    // The physical key union cannot authorize another listener of a broad parent.
+    // Preserve authored parent order when multiple references cover one attachment.
+    let mut accepted_attachments = Vec::new();
+    let mut seen = vec![false; attachments.len()];
+    for parent in accepted {
+        for (i, attachment) in attachments.iter().enumerate() {
+            if seen[i]
+                || attachment.listener_key.protocol() != protocol
+                || parent.namespace.as_deref().unwrap_or(namespace) != attachment.gateway_namespace
+                || parent.name != attachment.gateway_name
+                || parent
+                    .section_name
+                    .as_ref()
+                    .is_some_and(|name| name != &attachment.listener_name)
+            {
+                continue;
+            }
+            let Some(port) = attachment
+                .listener_key
+                .as_ref()
+                .split_once('/')
+                .and_then(|(addr, _)| addr.parse::<std::net::SocketAddr>().ok())
+                .map(|addr| i32::from(addr.port()))
+            else {
+                continue;
+            };
+            if parent.port.is_some_and(|required| required != port) {
+                continue;
+            }
+            seen[i] = true;
+            accepted_attachments.push(AcceptedL4Attachment {
+                listener_key: attachment.listener_key.clone(),
+                parent: ResolvedParentRef {
+                    gateway_key: format_gateway_key(&attachment.gateway_namespace, &attachment.gateway_name),
+                    parent_ns: attachment.gateway_namespace.clone(),
+                    section_name: Some(attachment.listener_name.clone()),
+                    port: Some(port),
+                },
+            });
+        }
+    }
+
+    accepted_attachments
 }
 
 /// Resolve accepted parentRefs into the form the request path consumes.
