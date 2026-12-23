@@ -103,6 +103,53 @@ async fn edgion_tls_last_known_good_restores_every_fixture_after_initial_barrier
     }
 }
 
+#[tokio::test]
+async fn retained_listener_cleanup_retries_the_alias_and_attempts_every_owned_resource() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    crate::install_test_crypto_provider();
+    let scenario = crate::dynamic::scenarios::retained_listener_handles::SCENARIO;
+    let keys = [
+        "Gateway/edgion-test/retained-handles-alias",
+        "Gateway/edgion-test/retained-handles-gateway",
+        "HTTPRoute/edgion-test/retained-handles-http",
+        "GRPCRoute/edgion-test/retained-handles-grpc",
+        "TCPRoute/edgion-test/retained-handles-tcp",
+    ];
+    for (index, operation, alias_status) in [
+        (2, "apply:updates/alias.yaml", 404),
+        (3, "wait:Aliased", 403),
+        (4, "delete:delete/alias.txt", 204),
+    ] {
+        let server = MockServer::start().await;
+        for (i, key) in keys.iter().enumerate() {
+            Mock::given(method("DELETE"))
+                .and(path(format!("/api/v1/namespaced/{key}")))
+                .respond_with(ResponseTemplate::new(if i == 0 { alias_status } else { 204 }))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let recorder = Recorder::default();
+        recorder.0.lock().failures = vec![index];
+        let mut ctx = context(&fixture_root(false), scenario, recorder.clone());
+        ctx.controller_url = server.uri();
+        let error = (scenario.run)(ctx).await.unwrap_err().to_string();
+        assert_eq!(recorder.calls()[index], operation);
+        assert!(error.contains(&format!("injected operation {index}")), "{error}");
+        assert_eq!(
+            error.contains("retained listener cleanup"),
+            alias_status == 403,
+            "{error}"
+        );
+        if alias_status == 403 {
+            assert!(error.contains("retained-handles-alias: HTTP 403"), "{error}");
+        }
+        server.verify().await;
+    }
+}
+
 async fn execute(scenario: &'static Scenario, root: &Path, failures: &[usize]) -> (Result<()>, Vec<String>) {
     let recorder = Recorder::default();
     recorder.0.lock().failures = failures.to_vec();

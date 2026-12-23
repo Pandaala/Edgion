@@ -345,6 +345,17 @@ impl ListenerGatewayInfoSnapshot {
         !self.flat.contains_key(key) && self.bindings.get().is_some_and(|bindings| bindings.contains_key(key))
     }
 
+    /// A cached policy index can outlive the empty route tables during recovery.
+    /// Keep compatible owners in the index, but never grant a bind alias access.
+    pub(crate) fn admits_bind(&self, key: &ListenerKey, gateway: &Gateway) -> bool {
+        !matches!(key.protocol(), "HTTP" | "HTTPS" | "TLS")
+            || self
+                .bindings
+                .get()
+                .and_then(|bindings| bindings.get(key))
+                .is_none_or(|binding| binding.compatible(gateway))
+    }
+
     /// A suspended service keeps its manager even with an empty route cache.
     pub(crate) fn retained_keys<'a>(&'a self, protocol: &'a str) -> impl Iterator<Item = &'a ListenerKey> {
         self.bound_keys()
@@ -373,15 +384,22 @@ impl ListenerGatewayInfoSnapshot {
             .collect()
     }
 
+    /// Withdraw routing eligibility without retiring a continuous binding.
+    pub(super) fn withhold(&mut self, key: &ListenerKey) {
+        self.flat.remove(key);
+        self.index.remove(key);
+        if !matches!(key.protocol(), "HTTP" | "HTTPS") {
+            self.isolated_stream_keys.insert(key.clone());
+        }
+    }
+
     /// Mixed explicit and inherited wildcard declarations can share a logical
     /// key even when Controller admission considered different bind domains.
     /// Keep the existing service closed until a unique compatible owner wins.
     pub(crate) fn single_owner(&mut self, key: &ListenerKey, compatible: impl FnOnce(&str) -> bool) -> Option<&str> {
         let entries = self.flat.get(key)?;
         if !matches!(entries.as_ref(), [owner] if compatible(owner.gateway_key())) {
-            self.flat.remove(key);
-            self.index.remove(key);
-            self.isolated_stream_keys.insert(key.clone());
+            self.withhold(key);
             return None;
         }
         self.flat.get(key)?.first().map(|owner| owner.gateway_key())

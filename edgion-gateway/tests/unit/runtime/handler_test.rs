@@ -816,6 +816,131 @@ async fn udp_membership_change_does_not_rebuild_other_families() {
 }
 
 #[tokio::test]
+async fn bind_alias_withholds_routes_without_retiring_continuous_web_and_tls_managers() {
+    use crate::runtime::store::binding::ListenerBinding;
+    use edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP;
+    use serde_json::json;
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::handler::tests",
+        "bind_alias_withholds_routes_without_retiring_continuous_web_and_tls_managers",
+        "EDGION_BIND_ALIAS_CHILD",
+        "admission",
+        || async {
+            let handler = GatewayHandler::new();
+            let store = get_listener_gateway_info_store();
+            let gateway = |name: &str, explicit: bool| {
+                let host = format!("{name}.test");
+                let mut g: Gateway = crate::test_current_status::from_value(json!({
+                    "metadata":{"name":name,"namespace":"default","uid":name},
+                    "spec":{"gatewayClassName":"public","listeners":[
+                        {"name":"http","port":9114,"protocol":"HTTP","hostname":host},
+                        {"name":"https","port":9115,"protocol":"HTTPS","hostname":host},
+                        {"name":"tls","port":9116,"protocol":"TLS","hostname":host,"tls":{"mode":"Passthrough"}}
+                    ]}
+                }))
+                .unwrap();
+                if explicit {
+                    g.metadata.annotations = Some([(LOCAL_BIND_IP.into(), "0.0.0.0".into())].into());
+                }
+                Arc::new(g)
+            };
+            let http = get_global_http_route_managers();
+            let grpc = get_global_grpc_route_managers();
+            let tls = get_global_tls_route_managers();
+            for partial in [false, true] {
+                for explicit in [false, true] {
+                    let a = gateway("a", explicit);
+                    let b = gateway("b", !explicit);
+                    let original = HashMap::from([(a.key_name(), a.clone())]);
+                    let alias = HashMap::from([(b.key_name(), b.clone())]);
+                    handler.full_set(&original);
+                    let bindings: HashMap<_, _> = a
+                        .spec
+                        .listeners
+                        .iter()
+                        .flatten()
+                        .map(|listener| {
+                            let addr = ([0, 0, 0, 0], listener.port as u16).into();
+                            (
+                                ListenerKey::new(addr, &listener.protocol),
+                                ListenerBinding::new(addr, &a, listener).unwrap(),
+                            )
+                        })
+                        .collect();
+                    let web: Vec<_> = bindings
+                        .keys()
+                        .filter(|key| key.protocol() != "TLS")
+                        .map(|key| {
+                            (
+                                key.clone(),
+                                http.get_or_create_listener_manager(key),
+                                grpc.get_or_create_listener_manager(key),
+                            )
+                        })
+                        .collect();
+                    let stream = ListenerKey::new("0.0.0.0:9116".parse().unwrap(), "TLS");
+                    let t = tls.get_or_create_listener_manager(&stream);
+                    {
+                        let _guard = get_global_tcp_route_managers().lock_rebuild();
+                        store.snapshot().register(bindings).unwrap();
+                    }
+                    let check = |withheld| {
+                        let snapshot = store.snapshot();
+                        let publication = crate::plugins::publication::global_publisher().snapshot();
+                        assert_eq!(snapshot.bound_keys().count(), 3);
+                        for key in snapshot.bound_keys() {
+                            // Recovery may publish cached Routes before the alias deletion.
+                            let owners = publication.listener_index(key).unwrap();
+                            assert!(owners.get_gateway("default/a").is_some());
+                            assert!(owners.get_gateway("default/b").is_none());
+                            assert_eq!(snapshot.withheld(key), withheld);
+                            if withheld {
+                                assert!(snapshot.index(key).is_none());
+                            } else {
+                                let index = snapshot.index(key).unwrap();
+                                assert!(index.get_gateway("default/a").is_some());
+                                assert!(index.get_gateway("default/b").is_none());
+                            }
+                        }
+                        for (key, h, g) in &web {
+                            assert!(Arc::ptr_eq(h, &http.get_or_create_listener_manager(key)));
+                            assert!(Arc::ptr_eq(g, &grpc.get_or_create_listener_manager(key)));
+                        }
+                        assert!(Arc::ptr_eq(&t, &tls.get_or_create_listener_manager(&stream)));
+                    };
+                    check(false);
+                    if partial {
+                        handler.partial_update(alias.clone(), HashMap::new(), HashSet::new());
+                        check(true);
+                        handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from([b.key_name()]));
+                    } else {
+                        let mut mixed = original.clone();
+                        mixed.extend(alias.clone());
+                        handler.full_set(&mixed);
+                        check(true);
+                        handler.full_set(&original);
+                    }
+                    check(false);
+                    // Removing A during a second conflict must not transfer its socket to B.
+                    handler.partial_update(alias, HashMap::new(), HashSet::new());
+                    check(true);
+                    handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from([a.key_name()]));
+                    assert_eq!(store.snapshot().bound_keys().count(), 0);
+                    for (key, h, g) in &web {
+                        assert!(!Arc::ptr_eq(h, &http.get_or_create_listener_manager(key)));
+                        assert!(!Arc::ptr_eq(g, &grpc.get_or_create_listener_manager(key)));
+                    }
+                    assert!(!Arc::ptr_eq(&t, &tls.get_or_create_listener_manager(&stream)));
+                    handler.full_set(&HashMap::new());
+                }
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn shared_web_owners_survive_pending_admission_but_new_claimants_cannot_bridge_removal() {
     use crate::runtime::store::binding::ListenerBinding;
     use serde_json::json;

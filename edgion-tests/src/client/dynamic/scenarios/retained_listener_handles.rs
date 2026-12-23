@@ -4,6 +4,8 @@
 //! Routes clears the old managers; recreating the same keys publishes into new
 //! managers and does not make the old serving proxies route again.
 
+use super::ai_backend_cleanup::{combine_outcomes, delete_all};
+use crate::dynamic::apply::build_client;
 use crate::dynamic::scenario::{Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
 use crate::suites::grpc_route::test::test_service_client::TestServiceClient;
@@ -14,9 +16,11 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout, Instant};
+use tonic::Code;
 
 const NAMESPACE: &str = "edgion-test";
 const GATEWAY: &str = "retained-handles-gateway";
+const ALIAS: &str = "retained-handles-alias";
 const HTTP_ROUTE: &str = "retained-handles-http";
 const GRPC_ROUTE: &str = "retained-handles-grpc";
 const TCP_ROUTE: &str = "retained-handles-tcp";
@@ -33,11 +37,13 @@ const ECHO: &[u8] = b"retained-handle-probe";
 #[derive(Clone, Copy, Debug)]
 enum Generation {
     Present,
+    Aliased,
     Absent,
     Recreated,
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(Default))]
 struct RouteStats {
     http_routes: u64,
     grpc_routes: u64,
@@ -173,19 +179,26 @@ async fn assert_publication(ctx: &ScenarioCtx, present: bool) -> Result<()> {
     Ok(())
 }
 
-async fn http_status(ctx: &ScenarioCtx) -> Result<u16> {
-    let response = ctx
+async fn http_status(ctx: &ScenarioCtx, generation: Generation) -> Result<u16> {
+    let mut request = ctx
         .test_ctx
         .http_client
         .get(format!("http://{}:{HTTP_PORT}/health", gateway_host(ctx)))
         .header("Host", HTTP_HOST)
-        .timeout(IO_TIMEOUT)
-        .send()
-        .await?;
-    Ok(response.status().as_u16())
+        .timeout(IO_TIMEOUT);
+    // Force a new connection on recovery. Keep that connection for the later
+    // deletion probe, when new connections have no Gateway admission policy.
+    if matches!(generation, Generation::Aliased) {
+        request = request.header("Connection", "close");
+    }
+    let mut response = request.send().await?;
+    let status = response.status().as_u16();
+    // Drain the probe even if its body arrives separately from the headers.
+    while response.chunk().await?.is_some() {}
+    Ok(status)
 }
 
-async fn grpc_reached_backend(ctx: &ScenarioCtx) -> Result<bool> {
+async fn grpc_status(ctx: &ScenarioCtx) -> Result<Code> {
     let url = format!("http://{}:{GRPC_PORT}", gateway_host(ctx));
     let origin: http::Uri = format!("http://{GRPC_HOST}:{GRPC_PORT}").parse()?;
     let endpoint = tonic::transport::Endpoint::from_shared(url)?
@@ -202,10 +215,21 @@ async fn grpc_reached_backend(ctx: &ScenarioCtx) -> Result<bool> {
                 response.into_inner().server_addr == "0.0.0.0:30021",
                 "gRPC response came from an unexpected backend"
             );
-            Ok(true)
+            Ok(Code::Ok)
         }
-        Err(_) => Ok(false),
+        Err(status) => Ok(status.code()),
     }
+}
+
+fn assert_grpc_status(generation: Generation, code: Code) -> Result<()> {
+    let expected = match generation {
+        Generation::Present => code == Code::Ok,
+        // During a bind conflict the listener must still accept a fresh RPC.
+        Generation::Aliased => code == Code::Unimplemented,
+        Generation::Absent | Generation::Recreated => code != Code::Ok,
+    };
+    ensure!(expected, "gRPC listener returned {code:?} for {generation:?}");
+    Ok(())
 }
 
 async fn tcp_reached_backend(ctx: &ScenarioCtx) -> Result<bool> {
@@ -225,15 +249,17 @@ async fn tcp_reached_backend(ctx: &ScenarioCtx) -> Result<bool> {
 
 async fn assert_traffic(ctx: &ScenarioCtx, generation: Generation) -> Result<()> {
     let expected_present = matches!(generation, Generation::Present);
-    let status = http_status(ctx).await?;
+    let status = http_status(ctx, generation).await?;
     ensure!(
         status == if expected_present { 200 } else { 404 },
         "HTTP listener returned {status} for {generation:?}"
     );
-    let grpc_backend = grpc_reached_backend(ctx).await?;
-    ensure!(grpc_backend == expected_present, "gRPC backend reachability mismatch");
+    assert_grpc_status(generation, grpc_status(ctx).await?)?;
     let tcp_backend = tcp_reached_backend(ctx).await?;
-    ensure!(tcp_backend == expected_present, "TCP backend reachability mismatch");
+    ensure!(
+        tcp_backend == matches!(generation, Generation::Present | Generation::Aliased),
+        "TCP backend reachability mismatch"
+    );
     Ok(())
 }
 
@@ -251,13 +277,22 @@ enum StatsExpectation {
 }
 
 async fn wait_generation(ctx: &ScenarioCtx, generation: Generation, expect: StatsExpectation) -> Result<RouteStats> {
+    #[cfg(test)]
+    if let Some(recorder) = &ctx.operations {
+        recorder.record(format!("wait:{generation:?}"))?;
+        return Ok(RouteStats::default());
+    }
     let deadline = Instant::now() + DEADLINE;
     loop {
         let result: Result<RouteStats> = async {
             assert_publication(ctx, !matches!(generation, Generation::Absent)).await?;
+            ensure!(
+                listed(ctx, "Gateway", ALIAS).await? == matches!(generation, Generation::Aliased),
+                "unexpected alias publication for {generation:?}"
+            );
             let current = route_stats(ctx).await?;
             ensure!(
-                current.tcp_bound == matches!(generation, Generation::Present),
+                current.tcp_bound == matches!(generation, Generation::Present | Generation::Aliased),
                 "unexpected TCP binding for {generation:?}"
             );
             match expect {
@@ -298,41 +333,51 @@ async fn remove_routes_and_gateway(ctx: &ScenarioCtx) -> Result<()> {
     ctx.delete_resources("delete/routes.txt").await
 }
 
+async fn exercise(ctx: &ScenarioCtx) -> Result<()> {
+    // Full-suite startup preloads initial fixtures. Applying them again also
+    // supports a targeted run on the same shared process topology.
+    ctx.apply_dir("initial").await?;
+    let initial = wait_generation(ctx, Generation::Present, StatsExpectation::None).await?;
+
+    // Keep the startup owner and both web Routes unchanged across a bind alias.
+    ctx.apply_dir("updates/alias.yaml").await?;
+    wait_generation(ctx, Generation::Aliased, StatsExpectation::None).await?;
+    ctx.delete_resources("delete/alias.txt").await?;
+    wait_generation(ctx, Generation::Present, StatsExpectation::None).await?;
+
+    remove_routes_and_gateway(ctx).await?;
+    let absent = wait_generation(ctx, Generation::Absent, StatsExpectation::OneGenerationBelow(initial)).await?;
+    ctx.apply_dir("initial").await?;
+    wait_generation(ctx, Generation::Recreated, StatsExpectation::OneGenerationAbove(absent)).await?;
+    Ok(())
+}
+
+async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
+    // An apply or delete can fail after the Controller committed the change.
+    // Use the same Controller and credentials as apply, without consulting the Gateway cache.
+    let client = build_client(&ctx.controller_url)?;
+    let keys = [
+        ("Gateway", NAMESPACE, ALIAS),
+        ("Gateway", NAMESPACE, GATEWAY),
+        ("HTTPRoute", NAMESPACE, HTTP_ROUTE),
+        ("GRPCRoute", NAMESPACE, GRPC_ROUTE),
+        ("TCPRoute", NAMESPACE, TCP_ROUTE),
+    ];
+    let client = &client;
+    delete_all(&keys, |(kind, namespace, name)| async move {
+        timeout(Duration::from_secs(5), client.delete(kind, Some(namespace), name))
+            .await
+            .map_err(|_| "request timed out")?
+            .map(|response| response.status())
+            .map_err(|_| "request failed")
+    })
+    .await
+}
+
 fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
     Box::pin(async move {
-        // Full-suite startup preloads initial fixtures. Applying them again also
-        // supports a targeted run on the same shared process topology.
-        ctx.apply_dir("initial").await?;
-        let initial = wait_generation(&ctx, Generation::Present, StatsExpectation::None).await?;
-
-        let result = async {
-            remove_routes_and_gateway(&ctx).await?;
-            let absent =
-                wait_generation(&ctx, Generation::Absent, StatsExpectation::OneGenerationBelow(initial)).await?;
-            ctx.apply_dir("initial").await?;
-            wait_generation(
-                &ctx,
-                Generation::Recreated,
-                StatsExpectation::OneGenerationAbove(absent),
-            )
-            .await?;
-            Ok(())
-        }
-        .await;
-
-        let cleanup = async {
-            if result.is_err() {
-                ctx.apply_dir("initial").await?;
-            }
-            remove_routes_and_gateway(&ctx).await
-        }
-        .await;
-        match (result, cleanup) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(error), Ok(())) => Err(error),
-            (Ok(()), Err(error)) => Err(error.context("retained listener cleanup failed")),
-            (Err(error), Err(cleanup_error)) => Err(error.context(format!("cleanup also failed: {cleanup_error:#}"))),
-        }
+        let result = exercise(&ctx).await;
+        combine_outcomes([("scenario", result), ("retained listener cleanup", cleanup(&ctx).await)])
     })
 }
 
@@ -342,3 +387,22 @@ pub static SCENARIO: &Scenario = &Scenario {
     run,
     phases: &[],
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_requires_an_unimplemented_rpc() {
+        assert_grpc_status(Generation::Aliased, Code::Unimplemented).unwrap();
+        for code in [Code::Ok, Code::Internal, Code::Unavailable, Code::DeadlineExceeded] {
+            assert!(assert_grpc_status(Generation::Aliased, code).is_err());
+        }
+        assert_grpc_status(Generation::Present, Code::Ok).unwrap();
+        assert!(assert_grpc_status(Generation::Present, Code::Unimplemented).is_err());
+        for generation in [Generation::Absent, Generation::Recreated] {
+            assert_grpc_status(generation, Code::Unavailable).unwrap();
+            assert!(assert_grpc_status(generation, Code::Ok).is_err());
+        }
+    }
+}

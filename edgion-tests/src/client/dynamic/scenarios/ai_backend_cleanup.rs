@@ -1,4 +1,4 @@
-//! Cleanup result ownership for the three AI backend transition scenarios.
+//! Shared deletion and failure reporting for dynamic scenarios.
 
 use crate::dynamic::ScenarioCtx;
 use anyhow::Result;
@@ -32,7 +32,7 @@ pub(super) async fn cleanup_resources(ctx: &ScenarioCtx, keys: &[ResourceKey<'_>
     .await
 }
 
-async fn delete_all<'a, F, Fut>(keys: &[ResourceKey<'a>], mut delete: F) -> Result<()>
+pub(super) async fn delete_all<'a, F, Fut>(keys: &[ResourceKey<'a>], mut delete: F) -> Result<()>
 where
     F: FnMut(ResourceKey<'a>) -> Fut,
     Fut: Future<Output = std::result::Result<StatusCode, &'static str>>,

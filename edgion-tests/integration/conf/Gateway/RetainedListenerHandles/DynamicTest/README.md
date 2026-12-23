@@ -10,7 +10,14 @@ managers while the original listeners still fail closed. The store-stats
 comparison checks that the new registry entries contain routes, rather than
 mistaking a newly created empty manager for a cleared old handle.
 
-The driver removes Gateway ownership first and then the Routes. Controller
+Before deleting the original Gateway, the driver adds a second Gateway with
+an explicit wildcard on both inherited HTTP ports. The listeners must return
+HTTP 404 and gRPC `UNIMPLEMENTED` (12) while the independent TCP listener
+keeps serving. Removing only the second Gateway must restore fresh HTTP and
+gRPC requests. On success or error the driver attempts to delete both
+Gateways and all three Routes independently, accepting already absent keys.
+
+The driver then removes Gateway ownership first and then the Routes. Controller
 dependency requeues and Gateway configuration streams can interleave, so a
 wire-level result cannot identify which of the full stale sweep or partial
 orphan sweep published the empty snapshot. The HTTP and gRPC manager unit tests

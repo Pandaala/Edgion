@@ -50,7 +50,7 @@ impl ListenerBinding {
         })
     }
 
-    fn compatible(&self, gateway: &Gateway) -> bool {
+    pub(super) fn compatible(&self, gateway: &Gateway) -> bool {
         match gateway_local_bind_ip(gateway) {
             Ok(None) => self.inherited,
             Ok(Some(ip)) => !self.inherited && ip == self.addr.ip(),
@@ -59,8 +59,11 @@ impl ListenerBinding {
     }
 
     fn same_service(&self, key: &ListenerKey, gateway: &Gateway) -> bool {
-        self.compatible(gateway)
-            && !is_redirect(gateway, key.protocol())
+        self.compatible(gateway) && self.same_service_mode(key, gateway)
+    }
+
+    fn same_service_mode(&self, key: &ListenerKey, gateway: &Gateway) -> bool {
+        !is_redirect(gateway, key.protocol())
             && gateway.spec.listeners.iter().flatten().any(|listener| {
                 listener.port as u16 == self.addr.port()
                     && listener.protocol.eq_ignore_ascii_case(key.protocol())
@@ -133,14 +136,22 @@ impl ListenerBinding {
 
         // Only a sole owner can bridge a missing listener projection.
         if !exclusive {
-            // An ineligible peer can prove continuity but cannot lend its
-            // service mode or address to a different admitted owner.
-            if next.index(key).is_some_and(|index| {
-                index
-                    .iter_gateways()
-                    .any(|(name, _)| !current.get(name).is_some_and(|gateway| self.same_service(key, gateway)))
-            }) {
-                return false;
+            // A bind alias blocks routing while the original service continues.
+            // Check every admitted mode before retaining the startup managers.
+            if let Some(index) = next.index(key) {
+                let mut aliased = false;
+                for (name, _) in index.iter_gateways() {
+                    let Some(gateway) = current.get(name) else {
+                        return false;
+                    };
+                    if !self.same_service_mode(key, gateway) {
+                        return false;
+                    }
+                    aliased |= !self.compatible(gateway);
+                }
+                if aliased {
+                    next.withhold(key);
+                }
             }
             self.owner = if current.len() == 1 {
                 current

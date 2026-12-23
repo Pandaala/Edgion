@@ -76,6 +76,8 @@ gRPC 没有独立的 Listener 协议。将 `GRPCRoute` 附加到 `HTTPS` Listene
 
 同一套接字的各个 Gateway 应统一继承进程的绑定地址，或全部通过 `edgion.io/local-bind-ip` 显式指定同一地址。Controller 分开检查这两种写法。混用会导致启动失败，热更新不会重新执行启动时的绑定检查。
 
+如果热更新在同一 HTTP、HTTPS 或 TLS 监听器上混用继承地址和显式指定的 `0.0.0.0`，该监听器会暂停路由，包括 gRPC 流量。请保留原 Gateway 及其监听器。若唯一的冲突是绑定地址的写法不同，移除冲突声明后即可恢复路由，无需重启。
+
 已有 TCP 或 TLS 监听器的冲突解除后，路由可以继续热更新。如果启用了入站 PROXY 协议，原绑定方退出且接手方未参与启动时的绑定，即使策略相同，Gateway 也可能报告 `ListenerPolicyTransition` 并需要重启。
 
 ## 边界情况

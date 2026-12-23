@@ -1,5 +1,6 @@
 use crate::backends::gateway_backend_tls_store::get_global_gateway_backend_tls_store;
 use crate::conf_sync::conf_client::scoped_handler::SharedScopeRegistry;
+use crate::plugins::publication::inputs::GatewayInput;
 use crate::routes::grpc::get_global_grpc_route_managers;
 use crate::routes::http::get_global_http_route_managers;
 use crate::routes::tcp::get_global_tcp_route_managers;
@@ -149,6 +150,20 @@ fn is_dedicated_gateway(gateway: &Gateway) -> bool {
         .is_some_and(|value| value == "true")
 }
 
+fn gateway_inputs(gateways: &HashMap<String, Arc<Gateway>>) -> HashMap<String, GatewayInput> {
+    let snapshot = crate::runtime::store::get_listener_gateway_info_store().snapshot();
+    gateways
+        .iter()
+        .map(|(key, gateway)| {
+            let mut input = GatewayInput::from_gateway(gateway);
+            input
+                .listeners
+                .retain(|listener| snapshot.admits_bind(&listener.key, gateway));
+            (key.clone(), input)
+        })
+        .collect()
+}
+
 impl ConfHandler<Gateway> for GatewayHandler {
     fn full_set(&self, data: &HashMap<String, Arc<Gateway>>) {
         self.full_set_after_deletes(data, &|_| false);
@@ -174,17 +189,8 @@ impl ConfHandler<Gateway> for GatewayHandler {
         }
         // Full listener entries and scoped policy publish together, including
         // same-key SNI/DNS changes that do not rebuild route tables.
-        crate::plugins::publication::global_publisher().replace_gateways_after_deletes(
-            data.iter()
-                .map(|(key, gateway)| {
-                    (
-                        key.clone(),
-                        crate::plugins::publication::inputs::GatewayInput::from_gateway(gateway),
-                    )
-                })
-                .collect(),
-            was_deleted,
-        );
+        crate::plugins::publication::global_publisher()
+            .replace_gateways_after_deletes(gateway_inputs(data), was_deleted);
         crate::ai::reconcile_all_adaptive_plugin_dependents();
         if self.gateway_scope.is_none() {
             self.shared.replace(dedicated);
@@ -240,16 +246,7 @@ impl ConfHandler<Gateway> for GatewayHandler {
             if !self.publish(&gateways, &add, &|key| policy_reset.contains(key)) {
                 return;
             }
-            let inputs = add
-                .iter()
-                .map(|(key, gateway)| {
-                    (
-                        key.clone(),
-                        crate::plugins::publication::inputs::GatewayInput::from_gateway(gateway),
-                    )
-                })
-                .collect();
-            crate::plugins::publication::global_publisher().update_gateways(inputs, &policy_reset);
+            crate::plugins::publication::global_publisher().update_gateways(gateway_inputs(&add), &policy_reset);
         }
         crate::ai::reconcile_all_adaptive_plugin_dependents();
         if self.gateway_scope.is_none() {

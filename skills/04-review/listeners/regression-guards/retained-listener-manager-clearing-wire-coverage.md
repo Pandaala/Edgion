@@ -89,6 +89,30 @@ a redirect-only peer on its proxy. The shared web regression covers both
 survivors and the incompatible takeover. Startup rejects distinct admitted
 TLS modes on the same socket.
 
+## Transient bind aliases
+
+An inherited address and an explicit IPv4 wildcard can produce the same
+`ListenerKey` in separate [Controller bind groups](listener-protocol-compatibility.md).
+For an already bound HTTP, HTTPS or TLS service, admitting that peer used to
+retire the entire key. After peer removal, HTTP and gRPC requests through
+the original proxy still failed the manager identity checks in
+[`HttpListenerPublication`](../../../../edgion-gateway/src/plugins/publication/views.rs).
+
+After proving continuity, `ListenerBinding::reconcile` checks every admitted
+service mode. For a bind-only mismatch, `ListenerGatewayInfoSnapshot::withhold`
+removes the key from both live indices. HTTP and gRPC keep the declared
+managers with empty tables. TLS excludes withheld routes from both rebuild
+paths. The Gateway handler also filters incompatible binds from full and
+incremental `GatewayInput` listener projections. Keep the compatible owner
+in the [policy index](../../plugin-runtime/regression-guards/scoped-policy-runtime-publication.md).
+On recovery, a route table can be republished before the Gateway deletion
+reaches that index. A cached Route for the alias must have no matching owner
+in that intermediate publication. Removing the alias restores routing through
+the original handles.
+Losing the last continuing owner still retires them. Preserve startup overlap
+checks, redirect and TLS mode boundaries, and [PROXY admission](../../../01-architecture/02-gateway/inbound-proxy-policy-isolation.md).
+Recheck this guard if logical keys, admission grouping or table publication change.
+
 ## Alternatives and limits
 
 Controller requeues and Gateway configuration streams can interleave, so the
@@ -114,6 +138,19 @@ that an original listener resumes routing after Gateway recreation. That
 workflow remains outside the [supported lifecycle](../intentional-design/gateway-recreation-requires-restart.md).
 
 ## Verification and re-evaluation
+
+The [Gateway handler regression](../../../../edgion-gateway/tests/unit/runtime/handler_test.rs)
+`bind_alias_withholds_routes_without_retiring_continuous_web_and_tls_managers`
+observed zero of three bindings retained before the fix. It checks both bind
+directions, full and incremental updates, manager identity and original-owner
+removal. The alias phase of `RetainedListenerHandles` probes HTTP and gRPC
+before, during and after the conflict while TCP remains available.
+On 2026-12-23 all 119 targeted handler, startup, PROXY and publication tests
+passed. The macOS dynamic run passed including cache residue after limiting
+`Connection: close` to the alias phase. Recovery opens a fresh connection,
+then the separate Gateway deletion probe can still check 404 on that
+established connection. New connections after actual deletion can be
+rejected before HTTP. Alias coverage for HTTPS and TLS is unit-only.
 
 The CG1 [dynamic scenario](../../../../edgion-tests/src/client/dynamic/scenarios/shared_http_policy_admission.rs)
 reproduced connection reset on the old Gateway after 99 attempts in
@@ -157,6 +194,8 @@ unverified by the macOS result.
 
 ## Resolution references
 
+- `listener-bind-alias-retires-healthy-http-manager` — preserve continuous
+  startup bindings during a transient bind alias.
 - `route-manager-retained-listener-handle-integration` — cross-process coverage
   added; macOS targeted run passed; Linux CI verification waived for closure
   on 2026-09-23.

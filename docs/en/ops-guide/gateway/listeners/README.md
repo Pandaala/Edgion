@@ -111,6 +111,12 @@ the same explicit `edgion.io/local-bind-ip` on each Gateway. The Controller
 checks these forms separately. Mixing them on one socket fails startup.
 Hot updates do not repeat the startup bind checks.
 
+If a hot update mixes an inherited address and an explicit `0.0.0.0` on the
+same HTTP, HTTPS or TLS listener, routing pauses for that listener, including
+gRPC traffic. Keep the original Gateway and its listener in place. Remove the
+conflicting declaration to resume routing without a restart. This recovery
+applies when the bind representation is the only conflict.
+
 When a conflict clears on an existing TCP or TLS listener, route updates can
 resume. With inbound PROXY protocol enabled, replacing the original bind owner
 with a Gateway that did not participate in the startup bind can trigger
