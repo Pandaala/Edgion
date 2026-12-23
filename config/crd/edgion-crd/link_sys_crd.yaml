@@ -27,6 +27,14 @@ spec:
                   description: "System-specific configuration"
                   x-kubernetes-preserve-unknown-fields: true
                   properties:
+                    provider:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                      properties:
+                        defaultTokenLifetime:
+                          type: string
+                          description: "OAuth2 lifetime used only when expires_in is absent. Set whole seconds from 40s to 168h according to the issuer's documented lifetime."
+                          pattern: '^([0-9]{1,5}(h|m|s|ms)){1,4}$'
                     # Common fields for all system types
                     endpoints:
                       type: array

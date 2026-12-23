@@ -26,18 +26,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-wait_for_credential_valid() {
-  local timeout="$1" deadline state
+wait_for_credential_state() {
+  local expected="$1" timeout="$2" deadline state
   deadline=$((SECONDS + timeout))
   while (( SECONDS < deadline )); do
     state="$(kubectl get linksys "$SOURCE" -n "$NAMESPACE" \
       -o jsonpath='{.status.controllers[?(@.controllerName=="edgion.io/gateway-controller")].status.credentialState}' 2>/dev/null || true)"
-    if [[ "$state" == "Valid" ]]; then
+    if [[ "$state" == "$expected" ]]; then
       return 0
     fi
     sleep 1
   done
-  echo "Timed out waiting for this Controller's LinkSys credentialState=Valid (last='${state:-}')" >&2
+  echo "Timed out waiting for this Controller's LinkSys credentialState=$expected (last='${state:-}')" >&2
   return 1
 }
 
@@ -106,8 +106,12 @@ kubectl apply -f "$CONF_DIR/01_LinkSys_credential-source.yaml"
 kubectl apply -f "$CONF_DIR/02_EdgionPlugins_credential-source.yaml"
 kubectl apply -f "$CONF_DIR/03_HTTPRoute_credential-source.yaml"
 
-echo "[credential-source-memory] wait for this Controller's LinkSys credentialState=Valid"
-wait_for_credential_valid 90
+echo "[credential-source-memory] an omitted expires_in needs an explicit issuer lifetime"
+wait_for_credential_state Unavailable 90
+echo "[credential-source-memory] recover after updating the provider lifetime"
+kubectl patch linksys "$SOURCE" -n "$NAMESPACE" --type=merge \
+  -p '{"spec":{"config":{"provider":{"defaultTokenLifetime":"1m"}}}}'
+wait_for_credential_state Valid 90
 
 echo "[credential-source-memory] generated Secret must stay NotFound"
 assert_generated_secret_absent

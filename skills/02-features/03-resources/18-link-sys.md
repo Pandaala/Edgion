@@ -469,6 +469,7 @@ spec:
     provider:
       type: oauth2ClientCredentials
       tokenEndpoint: https://issuer.example.com/oauth2/token
+      # defaultTokenLifetime: 1h        # only for issuers that omit expires_in
       clientAuthentication:
         method: clientSecretBasic
         activeSecretRef:
@@ -486,6 +487,13 @@ spec:
     publication:
       persist: true                     # default true (generated Kubernetes Secret)
 ```
+
+`provider.defaultTokenLifetime` is optional, with no implicit default. Set a
+GEP-2257 duration totaling whole seconds from `40s` through `168h` based on the
+issuer's documented lifetime. Only an absent `expires_in` selects this value.
+An explicit response lifetime must be a JSON integer or an ASCII decimal digit
+string in the same range (seconds). Invalid values fail acquisition. See the
+[lifetime regression guard](../../04-review/link-sys/regression-guards/credential-source-token-lifetime.md).
 
 **`publication`:**
 

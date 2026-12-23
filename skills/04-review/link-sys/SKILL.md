@@ -33,6 +33,7 @@ before applying a decision to current code.
 - [Elasticsearch date patterns are validated before runtime reuse](regression-guards/elasticsearch-date-pattern-admission.md)
 
 - [CredentialSource memory publication retains one active token](regression-guards/credential-source-single-active-memory.md)
+- [OAuth2 response lifetimes and explicit defaults](regression-guards/credential-source-token-lifetime.md)
 
 - [HTTPDNS clients are prepared and owned by configuration generations](regression-guards/httpdns-prepared-runtime.md)
 

@@ -54,8 +54,11 @@ fn request_form_is_fixed_and_scope_is_encoded() {
 
 #[test]
 fn success_response_requires_bearer_token_and_integral_bounded_lifetime() {
-    let token = parse_success_response(br#"{"access_token":"abc-._~+/=","token_type":"bearer","expires_in":40}"#)
-        .expect("valid token");
+    let token = parse_success_response(
+        br#"{"access_token":"abc-._~+/=","token_type":"bearer","expires_in":40}"#,
+        None,
+    )
+    .expect("valid token");
     assert_eq!(token.access_token, "abc-._~+/=");
     assert_eq!(token.expires_in, Duration::from_secs(40));
 
@@ -67,7 +70,67 @@ fn success_response_requires_bearer_token_and_integral_bounded_lifetime() {
         br#"{"access_token":"bad token","token_type":"Bearer","expires_in":40}"#.as_slice(),
     ] {
         assert_eq!(
-            parse_success_response(invalid).unwrap_err().kind,
+            parse_success_response(invalid, Some(Duration::from_secs(3600)))
+                .unwrap_err()
+                .kind,
+            OAuth2FailureKind::Permanent
+        );
+    }
+}
+
+#[test]
+fn issuer_seconds_override_the_default_and_invalid_values_never_fall_back() {
+    let fallback = Some(Duration::from_secs(3600));
+    let response = |raw: &str| {
+        let body = format!(r#"{{"access_token":"abc","token_type":"Bearer","expires_in":{raw}}}"#);
+        classify_response(StatusCode::OK, body.as_bytes(), None, fallback)
+    };
+    for (raw, seconds) in [("40", 40), (r#""3599""#, 3599), (r#""604800""#, 604800)] {
+        assert_eq!(response(raw).unwrap().expires_in, Duration::from_secs(seconds));
+    }
+    for raw in [
+        "null",
+        "false",
+        "[]",
+        "{}",
+        "0",
+        "-1",
+        "40.0",
+        "4e2",
+        "18446744073709551616",
+        r#""""#,
+        r#"" ""#,
+        r#""+60""#,
+        r#""-60""#,
+        r#"" 60""#,
+        r#""60 ""#,
+        r#""60.5""#,
+        r#""1e2""#,
+        r#""39""#,
+        r#""604801""#,
+        r#""18446744073709551616""#,
+        r#"60,"expires_in":120"#,
+    ] {
+        assert_eq!(response(raw).unwrap_err().kind, OAuth2FailureKind::Permanent, "{raw}");
+    }
+}
+
+#[test]
+fn omitted_lifetime_requires_an_explicit_default() {
+    let body = br#"  {"access_token":"abc","token_type":"Bearer"}"#;
+    assert_eq!(
+        classify_response(StatusCode::OK, body, None, None).unwrap_err().kind,
+        OAuth2FailureKind::Permanent
+    );
+    let lifetime = Duration::from_secs(300);
+    let token = classify_response(StatusCode::OK, body, None, Some(lifetime)).unwrap();
+    assert_eq!(token.expires_in, lifetime);
+    for array in [
+        br#"["abc","Bearer"]"#.as_slice(),
+        br#" ["abc","Bearer","60"]"#.as_slice(),
+    ] {
+        assert_eq!(
+            parse_success_response(array, Some(lifetime)).unwrap_err().kind,
             OAuth2FailureKind::Permanent
         );
     }
@@ -77,7 +140,7 @@ fn success_response_requires_bearer_token_and_integral_bounded_lifetime() {
 fn response_classification_only_allows_typed_invalid_client_fallback() {
     let invalid_client = br#"{"error":"invalid_client","error_description":"ignored"}"#;
     assert_eq!(
-        classify_response(StatusCode::UNAUTHORIZED, invalid_client, None)
+        classify_response(StatusCode::UNAUTHORIZED, invalid_client, None, None)
             .unwrap_err()
             .kind,
         OAuth2FailureKind::InvalidClient
@@ -104,7 +167,7 @@ fn response_classification_only_allows_typed_invalid_client_fallback() {
             OAuth2FailureKind::Transient,
         ),
     ] {
-        assert_eq!(classify_response(status, body, None).unwrap_err().kind, expected);
+        assert_eq!(classify_response(status, body, None, None).unwrap_err().kind, expected);
     }
 }
 
@@ -300,7 +363,15 @@ fn owning_oauth_rejects_invalid_source_and_whole_material_mismatch() {
 async fn owning_oauth_captures_actual_owner_and_global_generation_across_await() {
     use edgion_common::link_sys_core::outbound_tls::resolve_validated_outbound_tls;
     use serde_json::json;
-    let owner = Arc::new(oauth_actual_owner(json!({"enabled":true})));
+    // The active verify=false client needs the provider normally installed at startup.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut owner = oauth_actual_owner(json!({"enabled":true}));
+    let SystemConfig::CredentialSource(source) = &mut owner.spec.config else {
+        unreachable!()
+    };
+    let CredentialSourceProvider::OAuth2ClientCredentials(config) = &mut source.provider;
+    config.default_token_lifetime = Some("1h".into());
+    let owner = Arc::new(owner);
     let defaults = oauth_defaults(json!({"metadata":{"name":"global"},"spec":{"outboundTls":{"verify":false}}}));
     let prepared = PreparedLinkSysTls::with_snapshot(Arc::clone(&owner), Arc::clone(&defaults)).unwrap();
     assert!(std::ptr::eq(prepared.owner(), owner.as_ref()));
@@ -331,6 +402,7 @@ async fn owning_oauth_captures_actual_owner_and_global_generation_across_await()
     let client = oauth_build(&prepared).unwrap();
     assert_eq!(client.token_endpoint.scheme(), "https");
     assert_eq!(client.retry_after_cap, Duration::from_secs(8));
+    assert_eq!(client.default_token_lifetime, Some(Duration::from_secs(3600)));
     drop(prepared);
     assert!(
         weak.upgrade().is_none(),

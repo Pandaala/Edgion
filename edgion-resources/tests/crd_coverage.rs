@@ -1168,6 +1168,17 @@ fn linksys_auth_reference_fields_survive_kubernetes_pruning() {
 }
 
 #[test]
+fn linksys_oauth_lifetime_preserves_the_rest_of_the_provider() {
+    let crd = crd_section("link_sys_crd.yaml", "spec");
+    let provider = &crd["properties"]["config"]["properties"]["provider"];
+    assert_eq!(provider["x-kubernetes-preserve-unknown-fields"], true);
+    let lifetime = &provider["properties"]["defaultTokenLifetime"];
+    assert_eq!(lifetime["type"], "string");
+    assert_eq!(lifetime["pattern"], edgion_resources::duration::GEP2257_PATTERN);
+    assert!(lifetime.get("default").is_none());
+}
+
+#[test]
 fn linksys_redis_hostname_verification_has_no_cross_provider_crd_default() {
     let crd = crd_section("link_sys_crd.yaml", "spec");
     let field = &crd["properties"]["config"]["properties"]["tlsVerifyHostname"];

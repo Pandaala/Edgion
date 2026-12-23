@@ -18,11 +18,42 @@ fn minimal_config_parses_with_secure_defaults() {
     assert_eq!(config.rotation, CredentialRotationConfig::default());
     assert!(config.egress.block_private);
     let CredentialSourceProvider::OAuth2ClientCredentials(provider) = &config.provider;
+    assert_eq!(provider.parsed_default_token_lifetime().unwrap(), None);
+    assert!(serde_json::to_value(provider)
+        .unwrap()
+        .get("defaultTokenLifetime")
+        .is_none());
     assert_eq!(
         provider.client_authentication.method,
         OAuth2ClientAuthenticationMethod::ClientSecretBasic
     );
     assert!(config.validation_errors().is_empty());
+}
+
+#[test]
+fn oauth2_default_lifetime_is_optional_bounded_and_uses_whole_seconds() {
+    for (raw, seconds) in [("40s", 40), ("1h30m", 5400), ("168h", 604800)] {
+        let yaml = format!("{}  defaultTokenLifetime: {raw}\n", valid_yaml());
+        let config: CredentialSourceConfig = yaml_serde::from_str(&yaml).unwrap();
+        assert!(config.validation_errors().is_empty());
+        let CredentialSourceProvider::OAuth2ClientCredentials(provider) = &config.provider;
+        assert_eq!(
+            provider.parsed_default_token_lifetime().unwrap(),
+            Some(Duration::from_secs(seconds))
+        );
+        assert_eq!(serde_json::to_value(provider).unwrap()["defaultTokenLifetime"], raw);
+    }
+    for raw in ["", "3600", "0s", "39s", "40s1ms", "168h1s", "7d"] {
+        let yaml = format!("{}  defaultTokenLifetime: '{raw}'\n", valid_yaml());
+        let config: CredentialSourceConfig = yaml_serde::from_str(&yaml).unwrap();
+        assert!(
+            config
+                .validation_errors()
+                .iter()
+                .any(|error| error.contains("provider.defaultTokenLifetime")),
+            "{raw}"
+        );
+    }
 }
 
 #[test]

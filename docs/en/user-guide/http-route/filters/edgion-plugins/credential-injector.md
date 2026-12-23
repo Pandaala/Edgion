@@ -142,6 +142,7 @@ spec:
     provider:
       type: oauth2ClientCredentials
       tokenEndpoint: https://issuer.example.com/oauth2/token
+      # defaultTokenLifetime: 1h  # Only if the issuer documents a one-hour lifetime and omits expires_in
       clientAuthentication:
         method: clientSecretBasic
         activeSecretRef:
@@ -152,10 +153,28 @@ spec:
 
 ## Credential lifecycle
 
+The Controller accepts OAuth2 `expires_in` as a JSON integer or a string of
+decimal digits, such as `3600` or `"3600"`. The lifetime must be between 40
+and 604800 seconds (7 days), inclusive. An explicit `null`, fractional value,
+or out-of-range value fails acquisition even when a default is configured.
+
+| LinkSys field | Type | Default | Description |
+|---|---|---|---|
+| `spec.config.provider.defaultTokenLifetime` | Duration | None | Used only when the response omits `expires_in`. Specify a whole number of seconds from `40s` to `168h`, such as `1h`. |
+
+Use a value no longer than the lifetime guaranteed by the issuer. A longer
+value can cause the Gateway to send expired tokens. If both the response and
+configuration omit the lifetime, acquisition fails. The rotation interval
+does not supply a default lifetime.
+
+The Controller measures lifetime from the start of the token request. After
+subtracting request time and a 30-second safety margin, at least 10 seconds
+must remain for publication. A lifetime of exactly `40s` passes validation
+but leaves no time for the issuer request.
+
 The Controller proactively acquires the next token at the earlier of
-`rotation.interval` (default `15m`) and half the issuer-provided lifetime,
-with a small earlier-only jitter. Consumer validity reserves a 30-second safety
-margin before issuer expiry. If acquisition fails, the current token remains
+`rotation.interval` (default `15m`) and half the token lifetime,
+with a small earlier-only jitter. If acquisition fails, the current token remains
 usable until its validity deadline while acquisition is retried. If Secret
 publication fails after acquisition, the acquired token is retained for
 publication retries without another issuer call.

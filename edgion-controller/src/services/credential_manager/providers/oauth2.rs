@@ -20,14 +20,15 @@ use edgion_resources::resources::edgion_plugins::{
     CREDENTIAL_INJECTOR_FINAL_VALUE_MAX_LEN, CREDENTIAL_INJECTOR_VALUE_PREFIX_MAX_LEN,
 };
 use edgion_resources::resources::link_sys::credential_source::{
-    OAuth2ClientAuthenticationMethod, OAUTH2_TOKEN_ENDPOINT_MAX_LEN,
+    OAuth2ClientAuthenticationMethod, OAUTH2_TOKEN_ENDPOINT_MAX_LEN, OAUTH2_TOKEN_LIFETIME_MAX,
+    OAUTH2_TOKEN_LIFETIME_MIN,
 };
 use edgion_resources::resources::link_sys::{CredentialSourceProvider, SystemConfig};
 use futures::StreamExt;
 use k8s_openapi::ByteString;
 use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Client, StatusCode, Url};
-use serde::Deserialize;
+use serde::{de::Error as _, Deserialize, Deserializer};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -40,8 +41,6 @@ pub const REQUEST_FORM_MAX_LEN: usize = 4 * 1024;
 pub const RESPONSE_BODY_MAX_LEN: usize = 16 * 1024;
 pub const ACCESS_TOKEN_MAX_LEN: usize =
     CREDENTIAL_INJECTOR_FINAL_VALUE_MAX_LEN - CREDENTIAL_INJECTOR_VALUE_PREFIX_MAX_LEN;
-pub const EXPIRES_IN_MIN_SECONDS: u64 = 40;
-pub const EXPIRES_IN_MAX_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 const EGRESS_CACHE_TTL: Duration = Duration::from_secs(5);
 
@@ -162,6 +161,7 @@ pub struct OAuth2Provider {
     token_endpoint: Url,
     authorization_form: String,
     retry_after_cap: Duration,
+    default_token_lifetime: Option<Duration>,
 }
 
 impl OAuth2Provider {
@@ -179,6 +179,9 @@ impl OAuth2Provider {
             OAuth2ClientAuthenticationMethod::ClientSecretBasic => {}
         }
         let token_endpoint = validate_endpoint(&config.token_endpoint)?;
+        let default_token_lifetime = config
+            .parsed_default_token_lifetime()
+            .map_err(|_| OAuth2ProviderError::permanent())?;
         let egress_policy = EgressPolicy {
             block_private: source.egress.block_private,
         };
@@ -216,6 +219,7 @@ impl OAuth2Provider {
             token_endpoint,
             authorization_form,
             retry_after_cap,
+            default_token_lifetime,
         })
     }
 
@@ -235,7 +239,7 @@ impl OAuth2Provider {
         let retry_after = retry_after_for(status, response.headers().get(RETRY_AFTER), self.retry_after_cap);
         let oversize_kind = classify_status_without_body(status);
         let body = read_bounded_body(response, oversize_kind, retry_after).await?;
-        classify_response(status, &body, retry_after)
+        classify_response(status, &body, retry_after, self.default_token_lifetime)
     }
 }
 
@@ -325,9 +329,10 @@ fn classify_response(
     status: StatusCode,
     body: &[u8],
     retry_after: Option<Duration>,
+    default_token_lifetime: Option<Duration>,
 ) -> Result<OAuth2Token, OAuth2ProviderError> {
     if status.is_success() {
-        return parse_success_response(body);
+        return parse_success_response(body, default_token_lifetime);
     }
     if matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED)
         && serde_json::from_slice::<OAuthErrorResponse>(body).is_ok_and(|response| response.error == "invalid_client")
@@ -343,10 +348,21 @@ fn classify_response(
     Err(OAuth2ProviderError::permanent())
 }
 
-fn parse_success_response(body: &[u8]) -> Result<OAuth2Token, OAuth2ProviderError> {
+fn parse_success_response(
+    body: &[u8],
+    default_token_lifetime: Option<Duration>,
+) -> Result<OAuth2Token, OAuth2ProviderError> {
+    // Serde also decodes structs from positional arrays. Only an object can omit a named field.
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return Err(OAuth2ProviderError::permanent());
+    }
     let response: OAuthSuccessResponse = serde_json::from_slice(body).map_err(|_| OAuth2ProviderError::permanent())?;
+    let expires_in = response
+        .expires_in
+        .or(default_token_lifetime)
+        .ok_or_else(OAuth2ProviderError::permanent)?;
     if !response.token_type.eq_ignore_ascii_case("Bearer")
-        || !(EXPIRES_IN_MIN_SECONDS..=EXPIRES_IN_MAX_SECONDS).contains(&response.expires_in)
+        || !(OAUTH2_TOKEN_LIFETIME_MIN..=OAUTH2_TOKEN_LIFETIME_MAX).contains(&expires_in)
         || response.access_token.len() > ACCESS_TOKEN_MAX_LEN
     {
         return Err(OAuth2ProviderError::permanent());
@@ -360,7 +376,7 @@ fn parse_success_response(body: &[u8]) -> Result<OAuth2Token, OAuth2ProviderErro
         .map_err(|_| OAuth2ProviderError::permanent())?;
     Ok(OAuth2Token {
         access_token: material.token,
-        expires_in: Duration::from_secs(response.expires_in),
+        expires_in,
     })
 }
 
@@ -377,7 +393,27 @@ fn retry_after_for(status: StatusCode, value: Option<&HeaderValue>, cap: Duratio
 struct OAuthSuccessResponse {
     access_token: String,
     token_type: String,
-    expires_in: u64,
+    // Only an absent field may use the configured lifetime. Explicit null is invalid.
+    #[serde(default, deserialize_with = "deserialize_expires_in")]
+    expires_in: Option<Duration>,
+}
+
+fn deserialize_expires_in<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Duration>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Seconds {
+        Integer(u64),
+        Decimal(String),
+    }
+
+    let seconds = match Seconds::deserialize(deserializer)? {
+        Seconds::Integer(seconds) => seconds,
+        Seconds::Decimal(raw) if raw.bytes().all(|byte| byte.is_ascii_digit()) => {
+            raw.parse::<u64>().map_err(|_| D::Error::custom("invalid expires_in"))?
+        }
+        Seconds::Decimal(_) => return Err(D::Error::custom("invalid expires_in")),
+    };
+    Ok(Some(Duration::from_secs(seconds)))
 }
 
 #[derive(Deserialize)]

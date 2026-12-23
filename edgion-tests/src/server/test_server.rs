@@ -941,6 +941,7 @@ fn create_echo_router(server_addr_str: String) -> Router {
             get(csrf_method_boundary::observation),
         )
         .route("/oauth2/token", axum::routing::post(oauth2_token_handler))
+        .route("/oauth2/token-no-expiry", axum::routing::post(oauth2_token_handler))
         .route(
             "/webhook/resolve",
             get(webhook_resolve_handler).post(webhook_resolve_handler),
@@ -1360,6 +1361,7 @@ async fn oauth2_token_handler(req: AxumRequest<Body>) -> impl IntoResponse {
     use axum::response::Json;
     use serde_json::json;
 
+    let omit_expiry = req.uri().path() == "/oauth2/token-no-expiry";
     let authorization = req
         .headers()
         .get(axum::http::header::AUTHORIZATION)
@@ -1376,14 +1378,14 @@ async fn oauth2_token_handler(req: AxumRequest<Body>) -> impl IntoResponse {
         .unwrap_or_default()
         .as_secs()
         / 5;
-    (
-        StatusCode::OK,
-        Json(json!({
-            "access_token": format!("{client}-oauth2-token-{generation}"),
-            "token_type": "Bearer",
-            "expires_in": 60
-        })),
-    )
+    let mut response = json!({
+        "access_token": format!("{client}-oauth2-token-{generation}"),
+        "token_type": "Bearer"
+    });
+    if !omit_expiry {
+        response["expires_in"] = json!(60);
+    }
+    (StatusCode::OK, Json(response))
 }
 
 // ============================================================================

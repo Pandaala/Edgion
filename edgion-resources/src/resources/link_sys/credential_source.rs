@@ -11,6 +11,8 @@ pub const OAUTH2_SCOPE_MAX_COUNT: usize = 16;
 pub const OAUTH2_SCOPE_MAX_LEN: usize = 256;
 pub const OAUTH2_SCOPES_JOINED_MAX_LEN: usize = 2 * 1024;
 pub const OAUTH2_TOKEN_ENDPOINT_MAX_LEN: usize = 2 * 1024;
+pub const OAUTH2_TOKEN_LIFETIME_MIN: Duration = Duration::from_secs(40);
+pub const OAUTH2_TOKEN_LIFETIME_MAX: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 const ROTATION_INTERVAL_MIN: Duration = Duration::from_secs(30);
 const ROTATION_INTERVAL_MAX: Duration = Duration::from_secs(24 * 60 * 60);
@@ -93,6 +95,11 @@ pub struct OAuth2ClientCredentialsConfig {
 
     pub client_authentication: OAuth2ClientAuthentication,
 
+    /// Issuer-documented lifetime used only when the token response omits `expires_in`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(pattern(crate::duration::GEP2257_PATTERN))]
+    pub default_token_lifetime: Option<String>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = OAUTH2_SCOPE_MAX_COUNT))]
     pub scopes: Vec<String>,
@@ -102,10 +109,28 @@ pub struct OAuth2ClientCredentialsConfig {
 }
 
 impl OAuth2ClientCredentialsConfig {
+    pub fn parsed_default_token_lifetime(&self) -> Result<Option<Duration>, &'static str> {
+        let Some(raw) = &self.default_token_lifetime else {
+            return Ok(None);
+        };
+        let duration = parse_duration(raw)
+            .map_err(|_| "credentialSource.provider.defaultTokenLifetime must be a duration such as 1h")?;
+        if !(OAUTH2_TOKEN_LIFETIME_MIN..=OAUTH2_TOKEN_LIFETIME_MAX).contains(&duration) || duration.subsec_nanos() != 0
+        {
+            return Err(
+                "credentialSource.provider.defaultTokenLifetime must be a whole number of seconds from 40s to 168h",
+            );
+        }
+        Ok(Some(duration))
+    }
+
     fn validation_errors(&self) -> Vec<String> {
         let mut errors = Vec::new();
         if let Err(error) = validate_token_endpoint(&self.token_endpoint) {
             errors.push(error);
+        }
+        if let Err(error) = self.parsed_default_token_lifetime() {
+            errors.push(error.to_string());
         }
         errors.extend(self.client_authentication.validation_errors());
         errors.extend(validate_scopes(&self.scopes));

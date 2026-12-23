@@ -116,6 +116,7 @@ spec:
     provider:
       type: oauth2ClientCredentials
       tokenEndpoint: https://issuer.example.com/oauth2/token
+      # defaultTokenLifetime: 1h  # 仅当签发方约定有效期为 1 小时且省略 expires_in 时设置
       clientAuthentication:
         method: clientSecretBasic
         activeSecretRef:
@@ -126,7 +127,17 @@ spec:
 
 ## 凭据生命周期
 
-Controller 在 `rotation.interval`（默认 `15m`）与 issuer 返回的 token 半寿命中取较早时间，再加少量仅提前的抖动，主动获取下一代 token。消费方的有效期在 issuer 到期时间前预留 30 秒安全余量。获取失败时，当前 token 在其有效期内仍可使用，同时重试获取；如果获取成功但 Secret 发布失败，则保留刚获取的 token 重试发布，避免再次调用 issuer。
+Controller 接受 OAuth2 响应中以 JSON 整数或纯数字字符串表示的 `expires_in`，例如 `3600` 或 `"3600"`。有效期必须在 40 到 604800 秒（7 天）之间。签发方返回 `null`、小数或越界值时，Controller 拒绝该响应，即使配置了默认有效期也不会回退。
+
+| LinkSys 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `spec.config.provider.defaultTokenLifetime` | 时长 | 无 | 仅在响应省略 `expires_in` 时使用。填写 `40s` 到 `168h` 之间的整秒时长，例如 `1h`。 |
+
+该值应小于或等于签发方承诺的令牌寿命，否则网关可能继续发送已过期的令牌。如果响应和配置均未提供有效期，本次获取失败。`rotation.interval` 不提供默认有效期。
+
+Controller 从发起令牌请求时开始计时。扣除请求耗时和 30 秒安全余量后，至少还要有 10 秒可用时间才能发布令牌。因此，恰好 `40s` 虽能通过格式和范围校验，实际请求耗时会使其无法发布。
+
+Controller 在 `rotation.interval`（默认 `15m`）与令牌有效期的一半中取较早时间，再加少量仅提前的抖动，主动获取下一代令牌。获取失败时，当前令牌在原有效期内仍可使用，同时 Controller 会重试获取。如果获取成功但 Secret 发布失败，Controller 会保留刚获取的令牌重试发布，避免再次调用签发方。
 
 `clientAuthentication.previousSecretRef` 是独立的 bootstrap 客户端凭据回退，仅当 issuer 以 `invalid_client` 拒绝活动客户端凭据时使用，不会选择上一代生成的 access token。
 
