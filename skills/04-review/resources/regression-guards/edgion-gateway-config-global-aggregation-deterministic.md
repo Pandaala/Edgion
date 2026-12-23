@@ -31,7 +31,7 @@ DNS. An unselected object cannot take its place.
 Review full_set and partial_update together. Recheck startup before the first
 EGC list, Secret-only rotation and deletion/recreation, request retries, L4
 selection, mirrors and same-host DNS TTL separation. The listener is the
-binding boundary. Cross-class sharing of one physical listener remains unsupported.
+binding boundary. Classes sharing one physical listener must select the same EGC target.
 
 ## Verification
 

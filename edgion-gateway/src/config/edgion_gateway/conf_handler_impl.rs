@@ -365,10 +365,14 @@ pub struct GatewayConfigHandle {
 }
 
 impl GatewayConfigHandle {
+    pub(crate) fn target_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     /// A class can change its target independently of the bound listener.
     /// Compare names so a new generation of the same EGC remains usable.
     pub(crate) fn matches_target(&self, config: Option<&EdgionGatewayConfig>) -> bool {
-        match (self.name.as_deref(), config) {
+        match (self.target_name(), config) {
             (None, None) => true,
             (Some(name), Some(config)) => !name.is_empty() && config.metadata.name.as_deref() == Some(name),
             _ => false,

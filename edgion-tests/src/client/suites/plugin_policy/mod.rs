@@ -22,7 +22,8 @@ pub enum Outcome {
     ForeignAttachment,
     Block(u16),
     Bypass,
-    Unavailable,
+    MissingConfig,
+    Retargeted,
 }
 
 #[derive(Clone, Copy)]
@@ -130,13 +131,7 @@ async fn http_probe(ctx: &TestContext, label: &str, port: u16, path: &str, outco
             );
             ensure!(!body.contains(MOCK_BODY), "bypassed Mock still executed");
         }
-        Outcome::Unavailable => {
-            ensure!(status == 503, "unavailable scope must return HTTP 503, got {status}");
-            ensure!(
-                body.is_empty(),
-                "unavailable scope must return the generic empty error body"
-            );
-        }
+        Outcome::MissingConfig | Outcome::Retargeted => anyhow::bail!("expected a withdrawn listener"),
     }
     if let Some(before) = metric_before {
         let bypass = matches!(outcome, Outcome::Bypass);
@@ -173,6 +168,46 @@ fn policy_close(error: &std::io::Error) -> bool {
         error.kind(),
         ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
     )
+}
+
+// Withdrawal happens at connection admission, before HTTP parsing. Require
+// a successful connect and a close with zero response bytes, never a timeout.
+pub(crate) async fn withdrawn_http(ctx: &TestContext, outcome: Outcome) -> Result<()> {
+    let visible = match outcome {
+        Outcome::MissingConfig => {
+            !gateway_objects(ctx, "edgiongatewayconfig")
+                .await?
+                .iter()
+                .any(|c| c["metadata"]["name"] == "pp-a")
+                && gateway_objects(ctx, "gateway").await?.iter().any(|g| {
+                    g["metadata"]["name"] == "pp-a"
+                        && g["metadata"]["namespace"] == "edgion-test"
+                        && g["spec"]["sharedListenerAdmissionPending"] == true
+                })
+        }
+        Outcome::Retargeted => gateway_objects(ctx, "gatewayclass")
+            .await?
+            .iter()
+            .any(|class| class["metadata"]["name"] == "pp-a" && class["spec"]["parametersRef"]["name"] == "pp-b"),
+        _ => anyhow::bail!("expected a withdrawal phase"),
+    };
+    ensure!(visible, "waiting for pp-a configuration change");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut stream = TcpStream::connect((ctx.target_host.as_str(), 58330)).await?;
+        let request = b"GET /mock HTTP/1.1\r\nHost: pp-a.example.com\r\nConnection: close\r\n\r\n";
+        if let Err(error) = stream.write_all(request).await {
+            ensure!(policy_close(&error), "unexpected write failure: {error}");
+            return Ok(());
+        }
+        match stream.read(&mut [0]).await {
+            Ok(0) => Ok(()),
+            Err(error) if policy_close(&error) => Ok(()),
+            Err(error) => Err(error.into()),
+            Ok(_) => anyhow::bail!("withdrawn pp-a listener returned HTTP bytes"),
+        }
+    })
+    .await
+    .context("withdrawn pp-a listener did not close")?
 }
 
 async fn tcp_probe(ctx: &TestContext, port: u16) -> Result<bool> {
@@ -352,7 +387,9 @@ impl TestSuite for PolicySuite {
                             ("a", 58330, 58331, 58334, 58335, phase.a, "pp-a.example.com"),
                             ("b", 58332, 58333, 58336, 58337, phase.b, "pp-b.example.com"),
                         ] {
-                            if matches!(outcome, Outcome::LocalAttachment | Outcome::ForeignAttachment) {
+                            if matches!(outcome, Outcome::MissingConfig | Outcome::Retargeted) {
+                                withdrawn_http(&ctx, outcome).await?;
+                            } else if matches!(outcome, Outcome::LocalAttachment | Outcome::ForeignAttachment) {
                                 http_probe(&ctx, label, http, "body", outcome).await?;
                             } else {
                                 for path in ["mock", "dsl", "waf", "response", "body", "async"] {

@@ -92,7 +92,7 @@ spec:
 |----------|--------------------|-----------------|-------------|
 | `HTTP` | HTTPRoute, GRPCRoute | — | Plain HTTP traffic |
 | `HTTPS` | HTTPRoute, GRPCRoute | `tls` required | HTTP traffic after TLS termination |
-| `TLS` | TLSRoute | `tls` required | TLS termination or passthrough |
+| `TLS` | TLSRoute | `tls` required | Explicit `mode: Passthrough` only. Omission defaults to unsupported TLS termination. |
 | `TCP` | TCPRoute | — | Raw TCP traffic |
 | `UDP` | UDPRoute | — | UDP traffic |
 
@@ -193,7 +193,9 @@ admission groups. They can serve different protocols on disjoint sockets.
 Follow the [bind representation rules](../02-config/01-gateway-config.md)
 when two Gateways use the same socket.
 
-For HTTP-family listeners in one shared Gateway process, across GatewayClasses, the first eligible compatible group processed by the Gateway queue establishes the effective service policy. An incompatible later listener receives `Accepted=False` with reason `SharedListenerPolicyConflict` and `Programmed=False`; its message identifies the blocking Gateways and differing policy field. Healthy sibling listeners remain enabled. Blocker updates and deletion requeue dependent Gateways to reevaluate admission; processing order is reconsidered after Controller restart. Dedicated Gateways are isolated from this shared-service arbitration. Gateways whose published class or parametersRef cannot construct a service do not contribute blockers; existing EGC-to-Class-to-Gateway requeues reevaluate them after publication.
+A shared HTTP, HTTPS or TLS socket requires the same GatewayClass `parametersRef` target across all owners, including the distinction between built-in defaults and a named config. Changing that target requires a Gateway restart. Updating the selected config in place is supported.
+
+For these listeners in one shared Gateway process, the first eligible compatible group processed by the Gateway queue establishes the effective service policy. An incompatible later listener receives `Accepted=False` with reason `SharedListenerPolicyConflict` and `Programmed=False`; its message identifies the blocking Gateways and differing policy field. Healthy sibling listeners remain enabled. Blocker updates and deletion requeue dependent Gateways to reevaluate admission; processing order is reconsidered after Controller restart. Dedicated Gateways are isolated from this shared-service arbitration. Gateways whose published class or parametersRef cannot construct a service do not contribute blockers; existing EGC-to-Class-to-Gateway requeues reevaluate them after publication.
 
 Ordinary HTTPRoute/GRPCRoute acceptance and attachment resolution retain their existing semantics, without a new Gateway Ready precondition. The data plane excludes rejected listeners from routing, TLS and redirect matching, including when a Route still carries its original attachments.
 

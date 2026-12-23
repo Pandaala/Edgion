@@ -3353,3 +3353,49 @@ fn prepared_slices_keep_malformed_slots_in_order_and_recover_when_corrected() {
     // The captured malformed slices stay pinned to their publication.
     same_runtimes(&owner.resolved_http, &owner.scope, &gateway_keys);
 }
+
+#[test]
+fn listener_config_binding_survives_class_retarget_and_gateway_replay() {
+    let publisher = publisher();
+    let first = gateway("a", "a", 18080, None);
+    let key = first.listeners[0].key.clone();
+    let separate = gateway("c", "a", 18081, None);
+    let other_key = separate.listeners[0].key.clone();
+    let update_peer = |target| {
+        publisher.update_gateway_classes(HashMap::from([("b".into(), class("b", target))]), &HashSet::new());
+    };
+    update_peer(Some("policy-a"));
+    let replay = || {
+        publisher.replace_gateways(HashMap::from([
+            ("apps/a".into(), first.clone()),
+            ("apps/b".into(), gateway("b", "b", 18080, None)),
+            ("apps/c".into(), separate.clone()),
+        ]))
+    };
+    replay();
+    publisher.bind_listener_configs(HashMap::from([
+        (key.clone(), Some("policy-a".into())),
+        (other_key.clone(), Some("policy-a".into())),
+    ]));
+    let check = |available| {
+        let snapshot = publisher.snapshot();
+        assert!(snapshot.listener_index(&other_key).is_some());
+        assert_eq!(snapshot.listener_index(&key).is_some(), available);
+        assert_eq!(
+            snapshot.http_listener(&key).gateway_count(),
+            if available { 2 } else { 0 }
+        );
+        assert_eq!(matches!(snapshot.connection(&key), ConnectionView::Empty), available);
+    };
+    check(true);
+    for target in [Some("missing"), None, Some("default")] {
+        update_peer(target);
+        check(false);
+        replay();
+        check(false);
+        update_peer(Some("policy-a"));
+        check(true);
+    }
+    publisher.replace_gateway_configs(HashMap::from([("policy-a".into(), config("policy-a", json!({})))]));
+    check(true);
+}

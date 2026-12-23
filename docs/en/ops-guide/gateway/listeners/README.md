@@ -35,7 +35,7 @@ the count uses the Gateway configuration evaluated for that parent reference.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `tls.mode` | enum | Yes (for `HTTPS`/`TLS`) | `Terminate` (decrypt at the gateway) or `Passthrough` (forward encrypted). |
+| `tls.mode` | enum | For `TLS` | Defaults to `Terminate` for HTTPS. TLS listeners require explicit `Passthrough`. |
 | `tls.certificateRefs` | list | Required for `Terminate` | Secret references holding the certificate and key. |
 | `tls.options` | map | No | Edgion TLS extensions via `edgion.io/*` keys. |
 
@@ -53,7 +53,7 @@ the count uses the Gateway configuration evaluated for that parent reference.
 |----------|--------------------|----------|
 | `HTTP` | `HTTPRoute` (also `GRPCRoute` for h2c) | — |
 | `HTTPS` | `HTTPRoute` (also `GRPCRoute`) | `Terminate` |
-| `TLS` | `TLSRoute` | `Passthrough` (or `Terminate`) |
+| `TLS` | `TLSRoute` | Explicit `Passthrough` |
 | `TCP` | `TCPRoute` | — |
 | `UDP` | `UDPRoute` | — |
 
@@ -88,6 +88,14 @@ When Gateways share a process, the Controller keeps the first admitted service a
 rejects later incompatible protocols on that address and port. It reevaluates those
 listeners when the owner releases the address and port. Restart the Gateway process
 to bind a new socket or change the service protocol.
+
+GatewayClasses sharing a socket must reference the same EdgionGatewayConfig or
+all omit `parametersRef`. A config named `default` differs from the built-in
+defaults. A later incompatible listener reports `SharedListenerPolicyConflict`.
+Updating the selected config in place is supported. Changing its name requires
+a restart. While an admitted owner points to a different target, the Gateway
+suspends routing on that socket. Compatible peers can resume when the
+Controller withdraws the conflicting owner or the original target returns.
 
 If multiple shared Gateways declare otherwise eligible raw `TCP` listeners
 on the same bind address and port, **all of those listeners stop forwarding

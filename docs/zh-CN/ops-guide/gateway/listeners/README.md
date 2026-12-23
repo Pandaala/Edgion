@@ -25,7 +25,7 @@ Route 被拒绝时，查看对应父引用 `Accepted` 条件的原因和消息�
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `tls.mode` | enum | 是（`HTTPS`/`TLS`） | `Terminate`（在网关解密）或 `Passthrough`（转发加密流量）。 |
+| `tls.mode` | enum | 仅 `TLS` 必填 | HTTPS 默认使用 `Terminate`，TLS 监听器必须显式指定 `Passthrough`。 |
 | `tls.certificateRefs` | list | `Terminate` 时必填 | 持有证书和私钥的 Secret 引用。 |
 | `tls.options` | map | 否 | 通过 `edgion.io/*` 键配置的 Edgion TLS 扩展。 |
 
@@ -43,7 +43,7 @@ Route 被拒绝时，查看对应父引用 `Accepted` 条件的原因和消息�
 |------|-------------|---------|
 | `HTTP` | `HTTPRoute`（h2c 时也支持 `GRPCRoute`） | — |
 | `HTTPS` | `HTTPRoute`（也支持 `GRPCRoute`） | `Terminate` |
-| `TLS` | `TLSRoute` | `Passthrough`（或 `Terminate`） |
+| `TLS` | `TLSRoute` | 显式指定 `Passthrough` |
 | `TCP` | `TCPRoute` | — |
 | `UDP` | `UDPRoute` | — |
 
@@ -67,6 +67,8 @@ gRPC 没有独立的 Listener 协议。将 `GRPCRoute` 附加到 `HTTPS` Listene
 同一 Gateway 内发生协议冲突时，受影响的 Listener 均显示 `Conflicted=True`、原因 `ProtocolConflict`，并且 `Accepted=False`、`Programmed=False`。其他端口和同端口的 UDP Listener 可继续使用。
 
 多个 Gateway 共享进程时，Controller 保留先准入的服务，拒绝后来申请同一地址和端口的不兼容协议。原服务释放该地址和端口后，Controller 会重新评估被拒绝的 Listener。若需绑定新套接字或切换服务协议，请重启 Gateway 进程。
+
+共用一个套接字的 GatewayClass 必须引用同一个 EdgionGatewayConfig，或全部省略 `parametersRef`。名为 `default` 的配置与内置默认配置不同。后加入且配置不兼容的 Listener 会显示 `SharedListenerPolicyConflict`。可以热更新已选配置的内容，切换配置名称需要重启。如果已准入的成员改指向其他配置，Gateway 会暂停该套接字的路由。Controller 将冲突成员移出准入集合或原配置目标恢复后，兼容成员即可恢复服务。
 
 多个共享 Gateway 在同一绑定地址和端口声明原本各自可用的原生 `TCP` Listener 时，**所有冲突的 Listener 都会停止转发新连接**，包括此前正在服务的 Listener。每个冲突的 Listener 均显示 `Conflicted=True`、原因 `ListenerConflict`，并且 `Accepted=False`、`Programmed=False`。若两个服务都要接收流量，请使用不同的端口或互不重叠的本地 IP。
 

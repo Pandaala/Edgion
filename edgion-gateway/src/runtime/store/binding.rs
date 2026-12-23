@@ -184,7 +184,7 @@ pub(crate) fn tls_mode(listener: &Listener) -> Option<GatewayTlsMode> {
     listener
         .protocol
         .eq_ignore_ascii_case("TLS")
-        .then(|| listener.tls.as_ref().and_then(|tls| tls.mode).unwrap_or_default())
+        .then(|| listener.effective_tls_mode())
 }
 
 fn rejected(gateway: &Gateway) -> bool {

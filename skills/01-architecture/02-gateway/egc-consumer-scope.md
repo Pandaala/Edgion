@@ -6,7 +6,12 @@ Accept every delivered EdgionGatewayConfig (EGC). Publication prepares each name
 generation independently. Only a binding grants that generation an effect.
 Physical listeners keep the startup GatewayClass parametersRef handle. Different
 classes needing different defaults use distinct sockets. A port number alone
-is not a binding. Retargeting an existing listener remains outside this change.
+is not a binding. Startup checks co-owners against the same config handle.
+The plugin publisher retains each selected listener's target through Gateway
+and GatewayClass updates. If an admitted owner selects a different target,
+publication withholds that listener's entire index and connection view to
+prevent fallback to a wildcard peer. Restoring the target restores eligibility.
+Selecting a new target for the physical service requires a process restart.
 
 HTTP and gRPC forwarded origin trust is request-scoped. Compile
 `forwardedHeaders.trustedIpRefs` into the class's immutable `PluginScope`.

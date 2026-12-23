@@ -113,8 +113,9 @@ from its write-locked handler callback. This ownership simplification closes
 ARCH-014 without introducing a new counter or store.
 
 `runtime/server/base.rs` resolves each Gateway's class and that class's own
-parametersRef. Multiple classes require no array-valued sync message. This does
-not add deliberate cross-class sharing of a physical listener port.
+parametersRef. Multiple classes require no array-valued sync message. A shared
+socket requires the same [startup target](../02-gateway/egc-consumer-scope.md)
+for all admitted owners across classes.
 
 ## Cross-resource relationships
 

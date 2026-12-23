@@ -9,7 +9,7 @@ use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
 use crate::framework::{TestCase, TestResult, TestSuite};
 use crate::suites::plugin_policy::{
-    gateway_objects, policy_http_url, udp_echo, udp_socket, AbsentSuite, Outcome, PolicySuite,
+    gateway_objects, policy_http_url, udp_echo, udp_socket, withdrawn_http, AbsentSuite, Outcome, PolicySuite,
 };
 
 macro_rules! suite {
@@ -31,7 +31,8 @@ suite!(changed_status, Outcome::Block(429), false);
 suite!(bypassed, Outcome::Bypass, false);
 suite!(invalid_blocked, Outcome::Block(451), true);
 suite!(invalid_bypassed, Outcome::Bypass, true);
-suite!(missing, Outcome::Unavailable, false);
+suite!(missing, Outcome::MissingConfig, false);
+suite!(retargeted, Outcome::Retargeted, false);
 fn absent() -> Box<dyn TestSuite> {
     Box::new(AbsentSuite)
 }
@@ -91,7 +92,7 @@ static PHASES: &[PhaseSuite] = &[
     },
     PhaseSuite {
         name: "rebound",
-        factory: allowed,
+        factory: retargeted,
     },
     PhaseSuite {
         name: "binding-restored",
@@ -183,20 +184,62 @@ async fn check_trust_policy(ctx: &ScenarioCtx) -> Result<()> {
     phase(ctx, "relaxed").await
 }
 
-// Both hostnames share the same socket. The separate webhook listeners below
-// must keep their distinct startup defaults.
-async fn check_shared_origin(ctx: &ScenarioCtx) -> Result<()> {
+// The Controller may admit either owner first, but the shared socket must
+// never serve two distinct physical config targets.
+async fn check_shared_origin(ctx: &ScenarioCtx, port: u16) -> Result<()> {
+    use super::shared_http_policy_admission::listener_condition;
+    let gateways = gateway_objects(&ctx.test_ctx, "gateway").await?;
+    let mut admitted = 0;
+    for name in ["pp-a", "pp-b"] {
+        let gateway = gateways
+            .iter()
+            .find(|g| g["metadata"]["namespace"] == "edgion-test" && g["metadata"]["name"] == name)
+            .with_context(|| format!("missing Gateway {name}"))?;
+        let accepted = listener_condition(gateway, "origin", "Accepted")?;
+        let programmed = listener_condition(gateway, "origin", "Programmed")?;
+        let expected = if accepted["status"] == "True" {
+            ensure!(programmed["status"] == "True", "{name} origin not programmed");
+            admitted += 1;
+            200
+        } else {
+            ensure!(
+                accepted["status"] == "False"
+                    && accepted["reason"] == "SharedListenerPolicyConflict"
+                    && programmed["status"] == "False",
+                "{name} expected config target conflict"
+            );
+            404
+        };
+        let response = ctx
+            .test_ctx
+            .http_client
+            .get(policy_http_url(&ctx.test_ctx.target_host, port, "/headers"))
+            .header("host", format!("{name}.example.com"))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await?;
+        ensure!(
+            response.status() == expected,
+            "{name} origin expected {expected}, got {}",
+            response.status()
+        );
+    }
+    ensure!(admitted == 1, "expected one shared origin owner, got {admitted}");
+    Ok(())
+}
+
+async fn check_origin_trust(ctx: &ScenarioCtx) -> Result<()> {
     let port = crate::port_config::PortConfig::load()
         .map_err(anyhow::Error::msg)?
         .require_port("PluginPolicy/SharedOrigin", crate::port_config::PortKind::Http)
         .map_err(anyhow::Error::msg)?;
-    let address = ctx.target_socket_addr(port).await?;
-    let listener_port = port.to_string();
+    let address_a = ctx.target_socket_addr(58330).await?;
+    let address_b = ctx.target_socket_addr(58332).await?;
     let client = || {
         reqwest::Client::builder()
             .no_proxy()
-            .resolve("pp-a.example.com", address)
-            .resolve("pp-b.example.com", address)
+            .resolve("pp-a.example.com", address_a)
+            .resolve("pp-b.example.com", address_b)
             .timeout(Duration::from_secs(3))
     };
     let clients = [
@@ -205,7 +248,7 @@ async fn check_shared_origin(ctx: &ScenarioCtx) -> Result<()> {
     ];
     // Change one class at a time, including revocation while its sibling
     // remains trusted. Reuse the clients across configuration generations.
-    let mut owners = [("a", false), ("b", false)];
+    let mut owners = [("a", false, "58330"), ("b", false, "58332")];
     for (index, enabled) in [(0, true), (1, true), (0, false), (0, true), (1, false), (0, false)] {
         owners[index].1 = enabled;
         let label = owners[index].0;
@@ -219,9 +262,10 @@ async fn check_shared_origin(ctx: &ScenarioCtx) -> Result<()> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             let observed = async {
+                check_shared_origin(ctx, port).await?;
                 for (version, client) in &clients {
-                    for (label, authorized) in owners {
-                        let authority = format!("pp-{label}.example.com:{port}");
+                    for (label, authorized, listener_port) in owners {
+                        let authority = format!("pp-{label}.example.com:{listener_port}");
                         let response = client
                             .get(format!("http://{authority}/headers"))
                             .header("x-forwarded-proto", "https")
@@ -236,7 +280,7 @@ async fn check_shared_origin(ctx: &ScenarioCtx) -> Result<()> {
                         let (proto, host, port) = if authorized {
                             ("https", "public.example.com:443", "443")
                         } else {
-                            ("http", authority.as_str(), listener_port.as_str())
+                            ("http", authority.as_str(), listener_port)
                         };
                         ensure!(
                             headers["x-forwarded-proto"] == proto
@@ -264,7 +308,7 @@ async fn check_shared_origin(ctx: &ScenarioCtx) -> Result<()> {
 
 // Both listeners call one Webhook. The plugin returns distinct responses for
 // the extracted method and fallback so the initial mock cannot satisfy a probe.
-async fn wait_webhook_limits(ctx: &ScenarioCtx, expected_a: u16, unbound: bool) -> Result<()> {
+async fn wait_webhook_limits(ctx: &ScenarioCtx, expected_a: Option<u16>, unbound: bool) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let observed = async {
@@ -278,7 +322,11 @@ async fn wait_webhook_limits(ctx: &ScenarioCtx, expected_a: u16, unbound: bool) 
                     "unbound EGC not yet visible"
                 );
             }
-            for (label, port, expected) in [("a", 58330, expected_a), ("b", 58332, 409)] {
+            for (label, port, expected) in [("a", 58330, expected_a), ("b", 58332, Some(409))] {
+                let Some(expected) = expected else {
+                    withdrawn_http(&ctx.test_ctx, Outcome::MissingConfig).await?;
+                    continue;
+                };
                 let response = ctx
                     .test_ctx
                     .http_client
@@ -312,7 +360,7 @@ async fn wait_webhook_limits(ctx: &ScenarioCtx, expected_a: u16, unbound: bool) 
 
 async fn check_webhook_limits(ctx: &ScenarioCtx) -> Result<()> {
     ctx.apply_dir("updates/webhook/scoped.yaml").await?;
-    wait_webhook_limits(ctx, 409, false).await?;
+    wait_webhook_limits(ctx, Some(409), false).await?;
     apply_value(
         ctx,
         json!({
@@ -322,20 +370,20 @@ async fn check_webhook_limits(ctx: &ScenarioCtx) -> Result<()> {
         }),
     )
     .await?;
-    wait_webhook_limits(ctx, 413, false).await?;
+    wait_webhook_limits(ctx, Some(413), false).await?;
     ctx.apply_dir("updates/webhook/EdgionGatewayConfig_pp-unbound.yaml")
         .await?;
     ctx.apply_dir("initial/EdgionGatewayConfig_pp-a.yaml").await?;
-    wait_webhook_limits(ctx, 409, true).await?;
+    wait_webhook_limits(ctx, Some(409), true).await?;
     let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
     client
         .delete("EdgionGatewayConfig", None, "pp-a")
         .await?
         .error_for_status()?;
     // Missing policy admission must fail closed only on the affected listener.
-    wait_webhook_limits(ctx, 503, true).await?;
+    wait_webhook_limits(ctx, None, true).await?;
     ctx.apply_dir("initial/EdgionGatewayConfig_pp-a.yaml").await?;
-    wait_webhook_limits(ctx, 409, true).await?;
+    wait_webhook_limits(ctx, Some(409), true).await?;
     ctx.apply_dir("initial/EdgionPlugins_pp-mock.yaml").await?;
     phase(ctx, "relaxed").await
 }
@@ -509,7 +557,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             policy(&ctx, None, 503).await?;
             phase(&ctx, "relaxed").await?;
             check_trust_policy(&ctx).await?;
-            check_shared_origin(&ctx).await?;
+            check_origin_trust(&ctx).await?;
             check_webhook_limits(&ctx).await?;
 
             // Both classes retain real valid generations before malformed input.

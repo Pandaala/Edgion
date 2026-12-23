@@ -219,6 +219,19 @@ pub struct Listener {
     pub allowed_routes: Option<AllowedRoutes>,
 }
 
+impl Listener {
+    /// Gateway API defaults an omitted TLS mode to Terminate.
+    pub fn effective_tls_mode(&self) -> GatewayTlsMode {
+        self.tls.as_ref().and_then(|tls| tls.mode).unwrap_or_default()
+    }
+
+    /// Edgion supports HTTPS termination and TLSRoute passthrough.
+    pub fn has_unsupported_tls_mode(&self) -> bool {
+        (self.protocol.eq_ignore_ascii_case("HTTPS") && self.effective_tls_mode() == GatewayTlsMode::Passthrough)
+            || (self.protocol.eq_ignore_ascii_case("TLS") && self.effective_tls_mode() == GatewayTlsMode::Terminate)
+    }
+}
+
 /// Validation mode for frontend client certificate verification.
 ///
 /// Mirrors Gateway API v1.5 `FrontendTLSValidation.mode`. Stored as a typed

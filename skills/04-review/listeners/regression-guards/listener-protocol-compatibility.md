@@ -53,7 +53,10 @@ rejection so a rejected member stays visible to its peers. Changes requeue
 the matching peers on old and new binds through the single Gateway
 queue. An unchanged replay triggers no further membership work. The full
 group drives reevaluation independently of the bounded diagnostic sample.
-Protocol and HTTP policy conflicts retain their directional blocker edges.
+Protocol and service policy conflicts retain their directional blocker edges.
+HTTP, HTTPS and TLS co-owners must resolve to the same EGC target. Preserve
+[the startup binding](../../../01-architecture/02-gateway/egc-consumer-scope.md)
+when a GatewayClass changes independently of the Gateway snapshot.
 Process duplicate declarations before healthy siblings so list order cannot
 give a duplicate peer authority over an unrelated host. Policy-blocked
 members remain discoverable by identity but cannot select a protocol or
@@ -73,7 +76,9 @@ list and its pinned class resolutions are consumed together. Missing classes
 or targets remain skippable. See [startup ordering](../../../01-architecture/02-gateway/01-startup-shutdown.md).
 
 The Gateway reads `spec.currentStatus`. `startup_listener_priority` omits
-conflicts. A native readiness failure can still reserve a recovery socket
+conflicts and unsupported TLS modes, even if status is absent. TLSRoute
+requires explicit passthrough. Omitting the mode defaults to termination.
+A native readiness failure can still reserve a recovery socket
 unless another TCP protocol already owns the same logical and actual
 endpoint. Wildcard overlaps, inconsistent address representations and two
 admitted services with different keys and overlapping binds still fail startup. The Controller

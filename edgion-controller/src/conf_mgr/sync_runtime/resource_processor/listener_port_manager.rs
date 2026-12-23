@@ -95,12 +95,13 @@ pub(crate) struct SharedListenerMember {
     // a policy loser a vote in protocol or service selection.
     policy_blocked: bool,
     declaration: Option<HttpServiceDeclaration>,
+    config_target: Option<String>,
 }
 
 pub(crate) enum SharedConflict {
     Protocol,
     Duplicate,
-    HttpPolicy(&'static str),
+    ServicePolicy(&'static str),
 }
 
 pub(crate) struct SharedRejection {
@@ -131,14 +132,21 @@ pub(super) fn summarize_conflicting_listeners(names: Vec<&str>) -> String {
 }
 
 impl SharedListenerMember {
-    fn policy_conflict(&self, declaration: Option<HttpServiceDeclaration>) -> Option<SharedConflict> {
+    fn policy_conflict(
+        &self,
+        declaration: Option<HttpServiceDeclaration>,
+        config_target: Option<&str>,
+    ) -> Option<SharedConflict> {
+        if self.config_target.as_deref() != config_target {
+            return Some(SharedConflict::ServicePolicy("GatewayClass.spec.parametersRef"));
+        }
         self.declaration
             .zip(declaration)
             .filter(|(owner, candidate)| owner != candidate)
-            .map(|(owner, candidate)| SharedConflict::HttpPolicy(owner.conflicting_field(candidate)))
+            .map(|(owner, candidate)| SharedConflict::ServicePolicy(owner.conflicting_field(candidate)))
     }
 }
-/// Indistinguishable HTTP declarations cannot decide service policy for
+/// Indistinguishable declarations cannot decide service policy for
 /// unrelated hostnames. Keep them indexed for symmetric conflict recovery.
 fn policy_members<'a>(members: &'a [SharedListenerMember], protocol: &str) -> Vec<&'a SharedListenerMember> {
     let peers = members.iter().filter(|member| member.protocol == protocol);
@@ -209,6 +217,7 @@ impl ListenerPortManager {
         &self,
         gateway: &Gateway,
         eligible: &HashSet<String>,
+        config_target: Option<&str>,
     ) -> HashMap<String, SharedRejection> {
         let key = gateway.key_name();
         let owner = ResourceRef::new(
@@ -283,14 +292,14 @@ impl ListenerPortManager {
                 let local = state.groups.get(&domain).map_or(&[][..], Vec::as_slice);
                 // The Gateway publishes routes by ListenerKey even before a restart.
                 // An inherited bind and an explicit wildcard may be distinct sockets,
-                // but identical HTTP(S) keys must still agree on service policy.
+                // but identical listener keys must still agree on service policy.
                 // A local protocol conflict takes priority over policy admission.
                 let alias = SharedBind {
                     inherited: !inherited,
                     ..domain
                 };
                 let aliases = state.groups.get(&alias);
-                // A peer blocked by the other representation's HTTP policy
+                // A peer blocked by the other representation's service policy
                 // must learn about a newly admitted local protocol as well.
                 affected_sources.extend(
                     local
@@ -311,17 +320,19 @@ impl ListenerPortManager {
                     (duplicates, Some(SharedConflict::Duplicate))
                 } else if !compatible {
                     (active.collect(), Some(SharedConflict::Protocol))
-                } else if declaration.is_some() {
+                } else if declaration.is_some() || protocol == "TLS" {
                     let mut members = policy_members(local, &protocol);
                     if let Some(aliases) = aliases {
                         members.extend(policy_members(aliases, &protocol));
                     }
-                    let conflict = members.iter().find_map(|member| member.policy_conflict(declaration));
+                    let conflict = members
+                        .iter()
+                        .find_map(|member| member.policy_conflict(declaration, config_target));
                     (members, conflict)
                 } else {
                     (Vec::new(), None)
                 };
-                let policy_blocked = matches!(conflict, Some(SharedConflict::HttpPolicy(_)));
+                let policy_blocked = matches!(conflict, Some(SharedConflict::ServicePolicy(_)));
                 if let Some(conflict) = conflict {
                     // Group membership tracks duplicate peers, without a
                     // quadratic graph of directional blocker edges.
@@ -352,6 +363,7 @@ impl ListenerPortManager {
                     hostname,
                     policy_blocked,
                     declaration,
+                    config_target: config_target.map(str::to_owned),
                 };
                 incoming.push((domain, member.clone()));
                 state.groups.entry(domain).or_default().push(member);
@@ -399,7 +411,7 @@ impl ListenerPortManager {
         self.shared.write().changed.remove(key).unwrap_or_default()
     }
     pub(crate) fn remove_shared_gateway(&self, gateway: &Gateway) -> HashSet<String> {
-        self.replace_shared_listeners(gateway, &HashSet::new());
+        self.replace_shared_listeners(gateway, &HashSet::new(), None);
         let key = gateway.key_name();
         let mut dependents = self.published_shared_dependents(&key);
         dependents.extend(

@@ -42,8 +42,8 @@ The `kubernetes-gateway-class-allow-list` expansion supports multiple classes
 matching one Controller identity. `runtime/server/base.rs` resolves each Gateway's
 class and parametersRef before binding its listeners. The existing per-EGC handle
 keeps distinct classes' policies separate; a class without parametersRef keeps
-built-in defaults. The former single-class premise is superseded. Deliberate
-cross-class sharing of one physical listener port remains unsupported.
+built-in defaults. The former single-class premise is superseded. Classes sharing a physical
+listener must select the same EGC target, so all owners share one body policy.
 
 ## Fix Suggestions Not Accepted
 
@@ -55,12 +55,12 @@ cross-class sharing of one physical listener port remains unsupported.
   live proxy object.
 - Parse request-body sizes or read the mutable EGC resource store per request.
   Both violate the resolved-before-hot-path invariant.
-- Expand the fix into multi-GatewayClass shared-port support. That changes the
-  documented product model and requires a separate design decision.
+- Select different body policies per class on one socket. Shared admission
+  requires one target for the physical service.
 
 ## Re-evaluation Triggers
 
-- Cross-class physical listener sharing is introduced.
+- Sharing a physical listener across different EGC targets is introduced.
 - A request-body policy becomes listener- or route-specific rather than
   GatewayClass-level.
 - GatewayClass `parametersRef` changes are required to retarget already-bound

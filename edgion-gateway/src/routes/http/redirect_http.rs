@@ -15,7 +15,7 @@ use std::time::Instant;
 use super::proxy_http::{lookup_acme_challenge, write_acme_response};
 use crate::ctx::NormalizedHostname;
 use crate::observe::AccessLogger;
-use crate::runtime::store::{get_listener_gateway_info_store, GatewayInfoIndex};
+use crate::runtime::store::GatewayInfoIndex;
 
 #[derive(Serialize)]
 struct RedirectRequestInfo<'a> {
@@ -217,9 +217,11 @@ impl ProxyHttp for EdgionHttpRedirectProxy {
             return Ok(true);
         }
 
-        let index = get_listener_gateway_info_store().get_index(&self.listener_key);
-        if !Self::hostname_is_admitted(&index, &normalized_host) {
-            drop(index);
+        let view = crate::plugins::publication::global_publisher()
+            .snapshot()
+            .http_listener(&self.listener_key);
+        if !Self::hostname_is_admitted(&view.index, &normalized_host) {
+            drop(view);
             drop(normalized_host);
             ctx.status = 404;
             let mut response = ResponseHeader::build(StatusCode::NOT_FOUND, Some(1))?;
@@ -228,8 +230,8 @@ impl ProxyHttp for EdgionHttpRedirectProxy {
             return Ok(true);
         }
 
-        let challenge = lookup_acme_challenge(req_header, &self.listener_key, &index, normalized_host.as_str());
-        drop(index);
+        let challenge = lookup_acme_challenge(req_header, &self.listener_key, &view.index, normalized_host.as_str());
+        drop(view);
         drop(normalized_host);
         ctx.host = raw_host.to_string();
         let path_and_query = req_header.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");

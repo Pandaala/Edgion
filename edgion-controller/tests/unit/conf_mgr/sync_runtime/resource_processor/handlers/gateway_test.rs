@@ -212,31 +212,42 @@ fn unadvertised_tls_terminate_has_no_supported_kinds() {
     let runtime = Arc::new(ControllerRuntime::default());
     let ctx = HandlerContext::new(None, None, Default::default(), 5, 20, runtime);
     let handler = GatewayHandler::new(None, None);
-    let mut gateway: Gateway = serde_json::from_value(serde_json::json!({
-        "apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
-        "metadata": {"name": "edge", "namespace": "demo"},
-        "spec": {
-            "gatewayClassName": "test",
-            "listeners": [{
-                "name": "tls-terminate", "port": 443, "protocol": "TLS",
-                "tls": {"mode": "Terminate", "certificateRefs": [{"name": "cert"}]}
-            }]
-        }
-    }))
-    .unwrap();
-    let errors = handler.validate(&gateway, &ctx);
-    handler.update_status(&mut gateway, &ctx, &errors);
-    let listener = &gateway.status.unwrap().listeners.unwrap()[0];
-    let accepted = listener
-        .conditions
-        .iter()
-        .find(|condition| condition.type_ == "Accepted")
+    for tls in [
+        serde_json::Value::Null,
+        serde_json::json!({}),
+        serde_json::json!({"certificateRefs": [{"name": "cert"}]}),
+        serde_json::json!({"mode": "Terminate", "certificateRefs": [{"name": "cert"}]}),
+    ] {
+        let mut gateway: Gateway = serde_json::from_value(serde_json::json!({
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+            "metadata": {"name": "edge", "namespace": "demo"},
+            "spec": {
+                "gatewayClassName": "test",
+                "listeners": [{
+                    "name": "tls-terminate", "port": 443, "protocol": "TLS",
+                    "tls": tls
+                }]
+            }
+        }))
         .unwrap();
-    assert_eq!(
-        (accepted.status.as_str(), accepted.reason.as_str()),
-        ("False", "UnsupportedValue")
-    );
-    assert!(listener.supported_kinds.is_empty());
+        let errors = handler.validate(&gateway, &ctx);
+        handler.update_status(&mut gateway, &ctx, &errors);
+        let listener = &gateway.status.unwrap().listeners.unwrap()[0];
+        let accepted = listener
+            .conditions
+            .iter()
+            .find(|condition| condition.type_ == "Accepted")
+            .unwrap();
+        assert_eq!(
+            (accepted.status.as_str(), accepted.reason.as_str()),
+            ("False", "UnsupportedValue")
+        );
+        assert!(listener.supported_kinds.is_empty());
+        assert!(listener
+            .conditions
+            .iter()
+            .any(|condition| condition.type_ == "Programmed" && condition.status == "False"));
+    }
 }
 
 #[tokio::test]
@@ -4128,7 +4139,7 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
         class_raw.upsert(name.into(), Arc::new(class.clone()));
         classes.on_init_apply(class, None).await;
     }
-    for (name, enabled) in [("pending", true), ("healthy", false)] {
+    for (name, enabled) in [("pending", false), ("healthy", false)] {
         let gateway: Gateway = serde_json::from_value(serde_json::json!({"metadata":{"name":name,"namespace":"test","annotations":{"edgion.io/enable-http2":enabled.to_string()}},"spec":{"gatewayClassName":name,"listeners":[{"name":"http","protocol":"HTTP","port":8080,"hostname":format!("{name}.example.com")}]}})).unwrap();
         gateway_raw.upsert(format!("test/{name}"), Arc::new(gateway.clone()));
         gateways.on_init_apply(gateway, None).await;
@@ -4150,10 +4161,7 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
     let config = EdgionGatewayConfig::new("missing", Default::default());
     config_raw.upsert("missing".into(), Arc::new(config.clone()));
     // The raw generation alone cannot grant shared contribution authority.
-    assert!(!super::shared_gateway_is_constructible(
-        &gateway_raw.get("test/pending").unwrap(),
-        &runtime
-    ));
+    assert!(super::shared_gateway_config_target(&gateway_raw.get("test/pending").unwrap(), &runtime).is_none());
     let drain_dependents = || async {
         {
             let item = tokio::time::timeout(Duration::from_secs(2), classes.workqueue().dequeue())
@@ -4202,6 +4210,13 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
         "newly constructible owner cannot preempt the running peer"
     );
     assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 1);
+    let status = gateways.get("test/pending").unwrap().status.unwrap();
+    assert!(status.listeners.unwrap()[0]
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "Accepted"
+            && c.reason == "SharedListenerPolicyConflict"
+            && c.message.contains("GatewayClass.spec.parametersRef")));
     // The class worker coalesces A -> B -> A while the published A disappears.
     let published = class_raw.get("pending").unwrap();
     let mut intermediate = (*published).clone();
@@ -4221,10 +4236,7 @@ async fn shared_admission_ignores_unconstructible_class_and_recovers_through_pub
     drain_dependents().await;
     assert!(is_accepted("healthy"));
     assert_eq!(runtime.listener_port_manager.shared_stats().blocker_references, 0);
-    assert!(!super::shared_gateway_is_constructible(
-        &gateway_raw.get("test/pending").unwrap(),
-        &runtime
-    ));
+    assert!(super::shared_gateway_config_target(&gateway_raw.get("test/pending").unwrap(), &runtime).is_none());
     // Conditions are not a generic Ready prerequisite; only class/target shape
     // and the published constructor inputs above establish constructibility.
 }

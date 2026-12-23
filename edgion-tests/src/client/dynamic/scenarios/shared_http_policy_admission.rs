@@ -135,7 +135,7 @@ fn assert_accepted(route: &Value, parent: Value) -> Result<()> {
     Ok(())
 }
 
-fn listener_condition<'a>(gateway: &'a Value, name: &str, kind: &str) -> Result<&'a Value> {
+pub(super) fn listener_condition<'a>(gateway: &'a Value, name: &str, kind: &str) -> Result<&'a Value> {
     let mut listeners = gateway["spec"]["currentStatus"]["listeners"]
         .as_array()
         .context("missing published listener status")?

@@ -79,6 +79,8 @@ struct Inputs {
     class_policies: HashMap<String, ClassPolicy>,
     gateway_configs: HashMap<String, Arc<EdgionGatewayConfig>>,
     gateway_classes: HashMap<String, Arc<GatewayClass>>,
+    // Physical targets survive all Gateway and GatewayClass publications.
+    listener_configs: HashMap<ListenerKey, Option<String>>,
     gateways: HashMap<String, GatewayInput>,
     gateway_versions: HashMap<String, u64>,
     routes: HashMap<(RouteKind, String), RouteInput>,
@@ -206,6 +208,11 @@ impl PluginPublisher {
 
     pub fn snapshot(&self) -> Arc<PluginPublication> {
         self.publication.load_full()
+    }
+
+    /// Register the selected sockets once, before any service starts accepting traffic.
+    pub(crate) fn bind_listener_configs(&self, targets: HashMap<ListenerKey, Option<String>>) {
+        self.change(|state| state.listener_configs = targets);
     }
 
     /// Callers pass owned facts. HTTP/GRPC writers retain their rebuild mutex
@@ -913,8 +920,22 @@ impl Inputs {
     fn compose_listener_topology(&self, previous: &ListenerTopology) -> ListenerTopology {
         let mut topology = ListenerTopology::default();
         let mut entries: HashMap<ListenerKey, Vec<(String, ListenerEntry)>> = HashMap::new();
+        let mut incompatible = HashSet::new();
         for (key, gateway) in &self.gateways {
+            // A class update can arrive independently of its Gateway. Compare
+            // declared targets even when the named config is temporarily absent.
+            let target = self
+                .gateway_classes
+                .get(&gateway.class_name)
+                .and_then(|class| GatewayClassParametersRef::from_class(class).ok())
+                .map(|reference| reference.map(|r| r.target().name()));
             for listener in &gateway.listeners {
+                if let (Some(bound), Some(target)) = (self.listener_configs.get(&listener.key), target) {
+                    if bound.as_deref() != target {
+                        incompatible.insert(listener.key.clone());
+                        continue;
+                    }
+                }
                 topology
                     .listeners
                     .entry(listener.key.clone())
@@ -930,6 +951,12 @@ impl Inputs {
                     .or_default()
                     .push((key.clone(), listener.entry.clone()));
             }
+        }
+        // Withhold the entire key so removing an exact host cannot redirect it
+        // to a wildcard peer. Restoring the original target republishes the key.
+        for key in incompatible {
+            topology.listeners.remove(&key);
+            topology.index_signatures.remove(&key);
         }
         for keys in topology.listeners.values_mut() {
             keys.sort();

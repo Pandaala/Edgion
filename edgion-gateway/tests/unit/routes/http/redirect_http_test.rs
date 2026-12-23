@@ -1,5 +1,6 @@
 use super::*;
 use crate::backends::degrade_threshold::GLOBAL_STORE_TEST_LOCK;
+use crate::plugins::publication::{global_publisher, inputs::GatewayInput};
 use edgion_resources::sensitive::{SensitiveMode, SENSITIVE_MODE};
 use edgion_resources::EdgionGatewayConfig;
 use pingora_core::apps::{HttpPersistentSettings, ReusedHttpStream};
@@ -36,7 +37,10 @@ fn admit_redirect_gateway(hostname: Option<&str>) {
         "metadata": {"name": "redirect", "namespace": "test"},
         "spec": {"gatewayClassName": "shared", "listeners": [{"name": "http", "port": 8080, "protocol": "HTTP", "hostname": hostname}]}
     })).unwrap();
-    crate::runtime::store::get_listener_gateway_info_store().rebuild(&[gateway]);
+    global_publisher().replace_gateways(HashMap::from([(
+        "test/redirect".into(),
+        GatewayInput::from_gateway(&gateway),
+    )]));
 }
 
 fn test_access_logger() -> Arc<AccessLogger> {
@@ -559,7 +563,10 @@ async fn redirect_rejected_or_unowned_hostname_returns_wire_404() {
         edgion_resources::ListenerKey("0.0.0.0:8080/HTTP".into()),
     );
     assert!(EdgionHttpRedirectProxy::hostname_is_admitted(
-        &get_listener_gateway_info_store().get_index(&redirect.listener_key),
+        &global_publisher()
+            .snapshot()
+            .http_listener(&redirect.listener_key)
+            .index,
         &NormalizedHostname::new("ALLOWED.EXAMPLE.COM:8080")
     ));
     let (mut client, server) = tokio::io::duplex(4096);
@@ -582,7 +589,7 @@ async fn redirect_rejected_or_unowned_hostname_returns_wire_404() {
 
     for clear_owner in [false, true] {
         if clear_owner {
-            crate::runtime::store::get_listener_gateway_info_store().rebuild(&[]);
+            global_publisher().replace_gateways(HashMap::new());
         }
         let host = if clear_owner {
             "allowed.example.com"

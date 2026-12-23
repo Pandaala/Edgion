@@ -37,6 +37,27 @@ fn startup_gateway(name: &str, protocol: &str) -> Gateway {
     .unwrap()
 }
 
+fn priority(gateway: &Gateway) -> Option<bool> {
+    startup_listener_priority(gateway, &gateway.spec.listeners.as_ref().unwrap()[0])
+}
+
+#[test]
+fn startup_rejects_unsupported_tls_modes_even_without_status() {
+    for (protocol, mode, expected) in [
+        ("TLS", None, None),
+        ("TLS", Some("Terminate"), None),
+        ("TLS", Some("Passthrough"), Some(true)),
+        ("HTTPS", None, Some(true)),
+        ("HTTPS", Some("Passthrough"), None),
+    ] {
+        let mut gateway = startup_gateway("edge", protocol);
+        gateway.spec.current_status = None;
+        gateway.spec.listeners.as_mut().unwrap()[0].tls =
+            mode.map(|mode| serde_json::from_value(serde_json::json!({"mode": mode})).unwrap());
+        assert_eq!(priority(&gateway), expected, "{protocol} {mode:?}");
+    }
+}
+
 fn candidate(gateway: &Gateway, fallback: bool) -> StartupCandidate {
     let context = startup_context(gateway);
     StartupCandidate {
@@ -66,7 +87,7 @@ fn startup_prefers_admitted_physical_policy_over_native_fallback_in_both_orders(
         for gateways in [[&pending, &admitted], [&admitted, &pending]] {
             let contexts = gateways
                 .into_iter()
-                .map(|gateway| candidate(gateway, startup_listener_priority(gateway, "listener").unwrap()))
+                .map(|gateway| candidate(gateway, priority(gateway).unwrap()))
                 .collect();
             let StartupSelection {
                 contexts: selected,
@@ -161,7 +182,7 @@ fn native_fallback_reserves_missing_certificate_before_static_failure_in_either_
     for gateways in [[&http, &https], [&https, &http]] {
         let candidates = gateways
             .into_iter()
-            .map(|gateway| candidate(gateway, startup_listener_priority(gateway, "listener").unwrap()))
+            .map(|gateway| candidate(gateway, priority(gateway).unwrap()))
             .collect();
         let selected = select_startup_listener_contexts(candidates).unwrap();
         assert_eq!(selected.contexts.len(), 1);
@@ -232,7 +253,7 @@ fn startup_excludes_policy_conflicts_but_keeps_recoverable_native_tls() {
     programmed.status = "False".into();
     programmed.reason = "Invalid".into();
     conditions.push(programmed);
-    assert_eq!(startup_listener_priority(&gateway, "listener"), Some(true));
+    assert_eq!(priority(&gateway), Some(true));
     let conditions = &mut gateway
         .spec
         .current_status
@@ -248,7 +269,7 @@ fn startup_excludes_policy_conflicts_but_keeps_recoverable_native_tls() {
         .unwrap();
     accepted.status = "False".into();
     accepted.reason = "SharedListenerPolicyConflict".into();
-    assert_eq!(startup_listener_priority(&gateway, "listener"), None);
+    assert_eq!(priority(&gateway), None);
     let conditions = &mut gateway
         .spec
         .current_status
@@ -267,7 +288,7 @@ fn startup_excludes_policy_conflicts_but_keeps_recoverable_native_tls() {
     conflicted.type_ = "Conflicted".into();
     conflicted.status = "True".into();
     conditions.push(conflicted);
-    assert_eq!(startup_listener_priority(&gateway, "listener"), None);
+    assert_eq!(priority(&gateway), None);
 }
 
 #[test]
@@ -406,9 +427,7 @@ async fn startup_refreshes_late_class_admission_before_selecting_either_protocol
         let candidates = snapshot
             .gateways
             .iter()
-            .filter_map(|gateway| {
-                startup_listener_priority(gateway, "listener").map(|priority| candidate(gateway, priority))
-            })
+            .filter_map(|gateway| priority(gateway).map(|priority| candidate(gateway, priority)))
             .collect();
         let selected = select_startup_listener_contexts(candidates).unwrap();
         assert_eq!(selected.contexts.len(), 1);
@@ -534,4 +553,31 @@ fn admitted_tls_modes_must_match_but_a_skipped_fallback_cannot_block_startup() {
         select_startup_listener_contexts(vec![candidate(&passthrough, true), candidate(&terminate, false)]).unwrap();
     assert_eq!(selection.contexts.len(), 1);
     assert_eq!(selection.contexts[0].gateway_name, "terminate");
+}
+
+#[test]
+fn startup_requires_one_config_target_per_physical_listener() {
+    for protocol in ["HTTP", "HTTPS", "TLS"] {
+        let make = |name: &str, target, fallback| {
+            let mut candidate = candidate(&startup_gateway(name, protocol), fallback);
+            candidate.context.egc = crate::config::bind_gateway_config(target);
+            candidate
+        };
+        let owner = || make("owner", Some("default"), false);
+        for other in [None, Some("other")] {
+            for reversed in [false, true] {
+                let mut peers = vec![owner(), make("peer", other, false)];
+                if reversed {
+                    peers.reverse();
+                }
+                assert!(select_startup_listener_contexts(peers).is_err());
+            }
+            let selected = select_startup_listener_contexts(vec![make("fallback", other, true), owner()]).unwrap();
+            assert_eq!(selected.contexts[0].gateway_name, "owner");
+            assert!(selected.retained.values().next().unwrap().co_owners.is_empty());
+        }
+        let selected = select_startup_listener_contexts(vec![owner(), make("peer", Some("default"), false)]).unwrap();
+        assert_eq!(selected.contexts.len(), 1);
+        assert_eq!(selected.retained.values().next().unwrap().co_owners.len(), 1);
+    }
 }

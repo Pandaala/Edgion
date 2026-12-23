@@ -841,7 +841,7 @@ impl ProcessorHandler<Gateway> for GatewayHandler {
 
                 let no_valid_ca_certificate = has_all_ca_refs_invalid(l, &gateway_ns);
 
-                let unsupported_tls_mode = listener_has_unsupported_tls_mode(l);
+                let unsupported_tls_mode = l.has_unsupported_tls_mode();
                 let mixed_tls_conflict = mixed_tls_listeners.contains(&l.name);
                 let frontend_configured = l
                     .tls
@@ -1393,7 +1393,8 @@ fn blocked_frontend_eligibility(tls: &GatewayTLSConfig) -> FrontendMatcherEligib
 }
 
 fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) {
-    let constructible = shared_gateway_is_constructible(gateway, ctx.runtime());
+    let config_target = shared_gateway_config_target(gateway, ctx.runtime());
+    let constructible = config_target.is_some();
     // Native listener conditions do not attest to shared admission. Mark this
     // projection until the class/EGC publication requeue has run for this Gateway.
     gateway.spec.shared_listener_admission_pending = !constructible
@@ -1421,10 +1422,11 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
         })
         .map(|listener| listener.name.clone())
         .collect::<std::collections::HashSet<_>>();
-    let rejected = ctx
-        .runtime()
-        .listener_port_manager
-        .replace_shared_listeners(gateway, &eligible);
+    let rejected = ctx.runtime().listener_port_manager.replace_shared_listeners(
+        gateway,
+        &eligible,
+        config_target.flatten().as_deref(),
+    );
     if rejected.is_empty() {
         return;
     }
@@ -1444,7 +1446,7 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
             .map(|blocker| {
                 let field = match rejection.conflict {
                     SharedConflict::Protocol | SharedConflict::Duplicate => blocker.protocol.as_str(),
-                    SharedConflict::HttpPolicy(field) => field,
+                    SharedConflict::ServicePolicy(field) => field,
                 };
                 format!(
                     "Gateway '{}' listener '{}' ({field})",
@@ -1467,9 +1469,9 @@ fn apply_shared_listener_admission(gateway: &mut Gateway, ctx: &HandlerContext) 
                     "Indistinguishable shared listener. Use a distinct address, port or supported hostname",
                 )
             }
-            SharedConflict::HttpPolicy(_) => (
+            SharedConflict::ServicePolicy(_) => (
                 "SharedListenerPolicyConflict",
-                "Shared HTTP listener policy conflict. Use compatible settings or another local address/port",
+                "Shared listener policy conflict. Use compatible settings or another local address/port",
             ),
         };
         descriptions.insert(0, summary.to_string());
@@ -1558,21 +1560,22 @@ fn published_gateway_class(
         .and_then(|class| class.downcast::<edgion_resources::GatewayClass>().ok())
 }
 
-fn shared_gateway_is_constructible(gateway: &Gateway, runtime: &ControllerRuntime) -> bool {
+/// The outer None means the class or its target is not published yet.
+/// A ready class without parameters selects the built-in defaults.
+fn shared_gateway_config_target(gateway: &Gateway, runtime: &ControllerRuntime) -> Option<Option<String>> {
     use edgion_resources::resources::refs::gateway_class_fields::GatewayClassParametersRef;
-    let Some(class) = published_gateway_class(gateway, runtime) else {
-        return false;
+    let class = published_gateway_class(gateway, runtime)?;
+    let Some(reference) = GatewayClassParametersRef::from_class(&class).ok()? else {
+        return Some(None);
     };
-    match GatewayClassParametersRef::from_class(&class) {
-        Ok(None) => true,
-        Ok(Some(reference)) => runtime
-            .processor_registry
-            .get("EdgionGatewayConfig")
-            .and_then(|processor| processor.get_cached_any(reference.target().name()))
-            .and_then(|config| config.downcast::<edgion_resources::EdgionGatewayConfig>().ok())
-            .is_some(),
-        Err(_) => false,
-    }
+    let name = reference.target().name();
+    runtime
+        .processor_registry
+        .get("EdgionGatewayConfig")?
+        .get_cached_any(name)?
+        .downcast::<edgion_resources::EdgionGatewayConfig>()
+        .ok()?;
+    Some(Some(name.to_owned()))
 }
 
 /// Project the standard Gateway-level frontend TLS policy into HTTPS listeners.
@@ -2737,7 +2740,7 @@ fn detect_mixed_tls_mode_listeners(listeners: &[GatewayListener]) -> std::collec
         if !l.protocol.eq_ignore_ascii_case("TLS") {
             continue;
         }
-        let mode = l.tls.as_ref().and_then(|t| t.mode).unwrap_or_default();
+        let mode = l.effective_tls_mode();
         port_modes
             .entry(l.port as u16)
             .or_default()
@@ -2759,19 +2762,9 @@ fn detect_mixed_tls_mode_listeners(listeners: &[GatewayListener]) -> std::collec
     result
 }
 
-fn listener_has_unsupported_tls_mode(listener: &GatewayListener) -> bool {
-    // The CRD enum + serde rejects values other than Terminate/Passthrough.
-    // TLSRoute termination is not advertised; HTTPS requires termination.
-    let Some(mode) = listener.tls.as_ref().and_then(|tls| tls.mode.as_ref()) else {
-        return false;
-    };
-    (listener.protocol.eq_ignore_ascii_case("HTTPS") && *mode == GatewayTlsMode::Passthrough)
-        || (listener.protocol.eq_ignore_ascii_case("TLS") && *mode == GatewayTlsMode::Terminate)
-}
-
 /// Compute supported kinds for a listener, honoring allowedRoutes.kinds when provided.
 fn compute_supported_kinds(listener: &GatewayListener) -> (Vec<RouteGroupKind>, Vec<GatewayResolvedRefsError>) {
-    if listener_has_unsupported_tls_mode(listener) {
+    if listener.has_unsupported_tls_mode() {
         return (Vec::new(), Vec::new());
     }
 

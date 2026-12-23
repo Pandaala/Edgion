@@ -11,6 +11,7 @@ use crate::runtime::store::get_listener_gateway_info_store;
 use crate::runtime::store::listener_gateway_info::{is_listener_conflicted, ListenerGatewayInfoSnapshot};
 use anyhow::{Context, Result};
 use edgion_resources::listener_key::{resolve_listener_addr, ListenerKey};
+use edgion_resources::resources::gateway::Listener;
 use edgion_resources::resources::proxy_protocol::ResolvedInboundProxyProtocol;
 use edgion_resources::resources::refs::gateway_class_fields::GatewayClassParametersRef;
 use edgion_resources::{Gateway, GatewayClass, ResourceMeta};
@@ -241,7 +242,7 @@ impl GatewayBase {
                 }
 
                 for listener in listeners {
-                    let Some(native_fallback) = startup_listener_priority(gateway, &listener.name) else {
+                    let Some(native_fallback) = startup_listener_priority(gateway, listener) else {
                         continue;
                     };
                     let addr = resolve_listener_addr(gateway, listener.port);
@@ -329,6 +330,17 @@ impl GatewayBase {
         let tcp = crate::routes::tcp::get_global_tcp_route_managers();
         let _guard = tcp.lock_rebuild();
         inventory.register(bindings)?;
+        crate::plugins::publication::global_publisher().bind_listener_configs(
+            selected
+                .iter()
+                .map(|context| {
+                    (
+                        context.listener_key.clone(),
+                        context.egc.target_name().map(str::to_owned),
+                    )
+                })
+                .collect(),
+        );
         for context in selected {
             listener_builder::add_listener(pingora_server, context, &mut offload_budget)?;
         }
@@ -337,11 +349,13 @@ impl GatewayBase {
     }
 }
 
-fn startup_listener_priority(gateway: &Gateway, listener_name: &str) -> Option<bool> {
+fn startup_listener_priority(gateway: &Gateway, listener: &Listener) -> Option<bool> {
     use edgion_resources::resources::gateway::{
         gateway_listener_has_shared_policy_conflict, gateway_listener_is_explicitly_ineligible,
     };
-    if gateway_listener_has_shared_policy_conflict(gateway, listener_name)
+    let listener_name = &listener.name;
+    if listener.has_unsupported_tls_mode()
+        || gateway_listener_has_shared_policy_conflict(gateway, listener_name)
         || is_listener_conflicted(gateway, listener_name)
     {
         return None;
@@ -383,6 +397,7 @@ fn fallback_order(candidate: &StartupCandidate) -> Option<(bool, &str, &str)> {
 }
 
 struct SelectedSocket {
+    egc: Arc<crate::config::GatewayConfigHandle>,
     addr: SocketAddr,
     tls_mode: Option<edgion_resources::resources::gateway::GatewayTlsMode>,
     udp: bool,
@@ -424,6 +439,16 @@ fn select_startup_listener_contexts(mut candidates: Vec<StartupCandidate>) -> Re
                 "Listener '{}' mixes TLS termination modes",
                 context.listener_key
             );
+            // bind_gateway_config interns one handle per target, including built-in defaults.
+            if !Arc::ptr_eq(&previous.egc, &context.egc) {
+                if fallback_addr.is_some() {
+                    continue;
+                }
+                anyhow::bail!(
+                    "Listener '{}' has incompatible EdgionGatewayConfig targets",
+                    context.listener_key
+                );
+            }
             if let Some(bind) = retained.get_mut(&context.listener_key) {
                 bind.co_owners.insert(context.gateway_key.clone());
             }
@@ -459,6 +484,7 @@ fn select_startup_listener_contexts(mut candidates: Vec<StartupCandidate>) -> Re
         bound_listeners.insert(
             context.listener_key.clone(),
             SelectedSocket {
+                egc: Arc::clone(&context.egc),
                 addr: socket_addr,
                 tls_mode,
                 udp: is_udp,

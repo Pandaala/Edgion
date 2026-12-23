@@ -195,6 +195,5 @@ Re-evaluate when Pingora changes accept ownership, stream wrapping, or the
   to the accepted stream. The project [declined a fixed HTTP request ceiling](../intentional-design/http-request-concurrency.md).
   [Memory-pressure shedding](../../../../tasks/todo/gateway-overload-manager.md) remains open.
 - gw-plugrt-05: the listener cap counts all peers together.
-  [Per-IP concurrency](../../../../tasks/todo/per-source-ip-concurrent-connection-limit.md)
-  remains open. The [local per-IP rate limit](../../rate-limit/regression-guards/local-connection-admission-transitions.md)
+  Per-IP concurrency remains open. The [local per-IP rate limit](../../rate-limit/regression-guards/local-connection-admission-transitions.md)
   controls new admissions separately from concurrent connections.

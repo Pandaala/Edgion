@@ -32,11 +32,10 @@ Share `strict_header_authority` with ProxyRewrite for the 63-byte DNS label boun
 
 ## Rationale and evidence
 
-For trusted-forwarded-origin follow-up 01 (`forwarded-origin-shared-listener-isolation`),
-compatible HTTP service declarations can share one socket across classes.
-Startup retains one physical EGC handle. Reading origin trust from that handle
-let the first binding authorize another Gateway's origin or discard a trusted
-origin. Compile the predicate in the class publication and borrow it from the
+Compatible HTTP service declarations can share one socket across classes
+when their EGC targets agree. Startup retains one physical EGC handle.
+Before this admission rule, reading trust from that handle could authorize
+another Gateway's origin or discard a trusted origin. Compile the predicate in the class publication and borrow it from the
 matched `owner.scope` after HTTP or gRPC selection. A class without
 `parametersRef` has no origin trust. An unavailable scope still denies admission.
 Retain the captured policy across retries and use one live IpList snapshot at
@@ -65,12 +64,16 @@ the port itself.
 For follow-up 01, 155 targeted Gateway tests passed, including
 `forwarded_origin_follows_the_captured_gateway_in_both_owner_orders` for
 publication order, absent parametersRef, shared EGC, retained snapshots and
-separate sockets. Local `PluginPolicyDynamic` passed with both physical
-binding orders confirmed in startup logs on port 58340. Each run checked
+separate sockets. Before the shared EGC target check, local `PluginPolicyDynamic`
+passed with both physical binding orders confirmed in startup logs on port 58340. Each run checked
 both hosts' backend Proto, Host and Port over HTTP/1.1 and h2c while changing
 one class at a time. `EgcRuntimeHotReload` passed with live list updates,
 RealIp, XFF and route edits. TLSRoute termination phases were capability-deferred.
 These checks did not exercise a live Kubernetes cluster.
+
+The current scenario checks independent EGC trust updates on ports 58330
+and 58332. Port 58340 now verifies that only one incompatible owner can
+serve and that the rejected hostname cannot reach its backend.
 
 ### Accepted risk during EGC updates
 

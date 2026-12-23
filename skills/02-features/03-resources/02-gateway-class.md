@@ -10,7 +10,7 @@ description: GatewayClass resource schema: controller binding and runtime config
 
 GatewayClass defines the "type" of a Gateway, associating it with a specific controller implementation and optionally referencing a runtime configuration.
 
-> **Design decision**: One deployment serves every GatewayClass matching its resolved controllerName. Each Gateway uses its class's own optional parametersRef; when unset, it uses built-in defaults, and when set, it must reference `edgion.io/EdgionGatewayConfig`. Independent deployments use distinct identities and election domains. Cross-class physical listener sharing is not supported.
+> **Design decision**: One deployment serves every GatewayClass matching its resolved controllerName. Each Gateway uses its class's own optional parametersRef; when unset, it uses built-in defaults, and when set, it must reference `edgion.io/EdgionGatewayConfig`. Independent deployments use distinct identities and election domains. Classes can share a physical listener only when they select the same parametersRef target or all use built-in defaults, subject to shared listener admission.
 
 ## Full Schema
 
