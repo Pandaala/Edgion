@@ -458,6 +458,81 @@ async fn startup_skips_missing_targets_but_bounds_pending_admission_for_usable_c
 }
 
 #[tokio::test(start_paused = true)]
+async fn startup_filters_preloaded_alias_when_its_class_disappears() {
+    use crate::plugins::publication::{global_publisher, ConnectionView};
+    use crate::plugins::stream::StreamPluginConnectionFilter;
+    use edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP;
+
+    crate::test_subprocess::assert_in_subprocess_async(
+        "runtime::server::base::tests",
+        "startup_filters_preloaded_alias_when_its_class_disappears",
+        "EDGION_PRELOADED_ALIAS_CHILD",
+        "admission",
+        || async {
+            let handler = crate::runtime::create_gateway_handler();
+            let store = get_listener_gateway_info_store();
+            for explicit in [false, true] {
+                store.rebuild(&[]);
+                let mut a = startup_gateway("a", "HTTP");
+                let mut b = startup_gateway("b", "HTTP");
+                b.spec.gateway_class_name = "missing".into();
+                for gateway in [&mut a, &mut b] {
+                    let host = format!("{}.test", gateway.name_any());
+                    gateway.spec.listeners.as_mut().unwrap()[0].hostname = Some(host);
+                }
+                let wildcard = if explicit { &mut a } else { &mut b };
+                wildcard.metadata.annotations = Some([(LOCAL_BIND_IP.into(), "0.0.0.0".into())].into());
+                let alias = HashMap::from([(b.key_name(), Arc::new(b.clone()))]);
+                let mut both = alias.clone();
+                both.insert(a.key_name(), Arc::new(a.clone()));
+                handler.full_set(&both);
+                let startup = StartupGateways::capture(store.snapshot(), vec![a.clone(), b.clone()], |class| {
+                    anyhow::ensure!(class == "shared", "missing class");
+                    Ok(None)
+                })
+                .unwrap();
+                let candidates = startup
+                    .gateways
+                    .iter()
+                    .filter(|g| startup.configs[&g.spec.gateway_class_name].is_ok())
+                    .map(|g| candidate(g, priority(g).unwrap()))
+                    .collect();
+                let selected = select_startup_listener_contexts(candidates).unwrap().contexts;
+                assert_eq!(selected.len(), 1);
+                let key = &selected[0].listener_key;
+                let publisher = global_publisher();
+                assert!(publisher
+                    .snapshot()
+                    .listener_index(key)
+                    .unwrap()
+                    .get_gateway(&b.key_name())
+                    .is_some());
+                {
+                    let _guard = crate::routes::tcp::get_global_tcp_route_managers().lock_rebuild();
+                    GatewayBase::register_startup_listeners(&startup.inventory, &startup.gateways, &selected).unwrap();
+                }
+                let publication = publisher.snapshot();
+                let admitted = publication.listener_index(key).unwrap();
+                assert!(admitted.get_gateway(&a.key_name()).is_some());
+                assert!(admitted.get_gateway(&b.key_name()).is_none());
+                handler.partial_update(HashMap::new(), HashMap::new(), [a.key_name()].into());
+                let filter = StreamPluginConnectionFilter::new(key.clone(), 8443);
+                for replay in [false, true] {
+                    if replay {
+                        handler.full_set(&alias);
+                    }
+                    let publication = publisher.snapshot();
+                    assert!(publication.listener_index(key).is_none());
+                    assert!(matches!(publication.connection(key), ConnectionView::Unavailable));
+                    assert!(filter.accept(None, 1).await.is_none());
+                }
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn tcp_startup_waits_for_publication_and_retires_on_dedicated_scope_loss() {
     crate::test_subprocess::assert_in_subprocess_async(
         "runtime::server::base::tests",

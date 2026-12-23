@@ -15,8 +15,15 @@ pub(crate) struct Recorder(Arc<Mutex<Script>>);
 struct Script {
     calls: Vec<String>,
     failures: Vec<usize>,
+    first_delete_status: Option<reqwest::StatusCode>,
 }
 impl Recorder {
+    pub(crate) fn with_failures(failures: &[usize]) -> Self {
+        let recorder = Self::default();
+        recorder.0.lock().failures = failures.to_vec();
+        recorder
+    }
+
     pub(crate) fn record(&self, operation: String) -> Result<()> {
         let mut script = self.0.lock();
         let index = script.calls.len();
@@ -26,8 +33,23 @@ impl Recorder {
         }
         Ok(())
     }
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         self.0.lock().calls.clone()
+    }
+
+    pub(crate) fn delete(
+        &self,
+        controller: &str,
+        (kind, namespace, name): (&str, &str, &str),
+    ) -> std::result::Result<reqwest::StatusCode, &'static str> {
+        self.record(format!("cleanup:{controller}/{kind}/{namespace}/{name}"))
+            .map_err(|_| "injected delete error")?;
+        Ok(self
+            .0
+            .lock()
+            .first_delete_status
+            .take()
+            .unwrap_or(reqwest::StatusCode::NO_CONTENT))
     }
 }
 
@@ -105,9 +127,6 @@ async fn edgion_tls_last_known_good_restores_every_fixture_after_initial_barrier
 
 #[tokio::test]
 async fn retained_listener_cleanup_retries_the_alias_and_attempts_every_owned_resource() {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
     crate::install_test_crypto_provider();
     let scenario = crate::dynamic::scenarios::retained_listener_handles::SCENARIO;
     let keys = [
@@ -122,19 +141,10 @@ async fn retained_listener_cleanup_retries_the_alias_and_attempts_every_owned_re
         (3, "wait:Aliased", 403),
         (4, "delete:delete/alias.txt", 204),
     ] {
-        let server = MockServer::start().await;
-        for (i, key) in keys.iter().enumerate() {
-            Mock::given(method("DELETE"))
-                .and(path(format!("/api/v1/namespaced/{key}")))
-                .respond_with(ResponseTemplate::new(if i == 0 { alias_status } else { 204 }))
-                .expect(1)
-                .mount(&server)
-                .await;
-        }
-        let recorder = Recorder::default();
-        recorder.0.lock().failures = vec![index];
-        let mut ctx = context(&fixture_root(false), scenario, recorder.clone());
-        ctx.controller_url = server.uri();
+        let recorder = Recorder::with_failures(&[index]);
+        recorder.0.lock().first_delete_status = Some(reqwest::StatusCode::from_u16(alias_status).unwrap());
+        let ctx = context(&fixture_root(false), scenario, recorder.clone());
+        let cleanup = keys.map(|key| format!("cleanup:{}/{key}", ctx.controller_url));
         let error = (scenario.run)(ctx).await.unwrap_err().to_string();
         assert_eq!(recorder.calls()[index], operation);
         assert!(error.contains(&format!("injected operation {index}")), "{error}");
@@ -146,13 +156,12 @@ async fn retained_listener_cleanup_retries_the_alias_and_attempts_every_owned_re
         if alias_status == 403 {
             assert!(error.contains("retained-handles-alias: HTTP 403"), "{error}");
         }
-        server.verify().await;
+        assert_eq!(recorder.calls()[index + 1..], cleanup);
     }
 }
 
 async fn execute(scenario: &'static Scenario, root: &Path, failures: &[usize]) -> (Result<()>, Vec<String>) {
-    let recorder = Recorder::default();
-    recorder.0.lock().failures = failures.to_vec();
+    let recorder = Recorder::with_failures(failures);
     let result = (scenario.run)(context(root, scenario, recorder.clone())).await;
     (result, recorder.calls())
 }

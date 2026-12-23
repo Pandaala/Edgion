@@ -17,7 +17,12 @@ keeps serving. Removing only the second Gateway must restore fresh HTTP and
 gRPC requests. On success or error the driver attempts to delete both
 Gateways and all three Routes independently, accepting already absent keys.
 
-The driver then removes Gateway ownership first and then the Routes. Controller
+The driver repeats the conflict and removes the startup owner first. A fresh
+HTTP connection must close before any response, both with the unchanged alias
+and when the alias is published again after removal. The pooled connection
+still checks HTTP 404 after route removal.
+
+The driver removes Gateway ownership before the Routes. Controller
 dependency requeues and Gateway configuration streams can interleave, so a
 wire-level result cannot identify which of the full stale sweep or partial
 orphan sweep published the empty snapshot. The HTTP and gRPC manager unit tests

@@ -107,6 +107,11 @@ only previously established pending names. Recovery rechecks their identity
 and service compatibility. Matching still requires current admission. A true removal detaches
 the original manager before publishing its successor, even when cached routes
 still reference the key. See the [retention guard](../../04-review/listeners/regression-guards/retained-listener-manager-clearing-wire-coverage.md).
+The startup address and inherited/explicit choice for HTTP(S) and TLS routing services remain
+fixed for connection policy even after that manager retires. Registration
+filters the preloaded policy inputs with the same bind check as later updates.
+A new pending peer cannot interrupt the sole owner's in-place recovery.
+Previously established shared owners retain their continuity checks.
 Changing ports, service protocol, TLS mode, redirect or effective H2 transport requires restart.
 An H2 annotation update still affects shared admission. It leaves the startup transport
 and healthy HTTP and gRPC managers in place. A redirect has no routing handle.

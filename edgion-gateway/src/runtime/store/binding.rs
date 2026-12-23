@@ -9,11 +9,27 @@ use std::net::SocketAddr;
 
 use edgion_resources::resources::gateway::{GatewayTlsMode, HttpServiceDeclaration, Listener};
 
+/// The physical bind outlives the route manager's logical ownership.
+#[derive(Clone, Copy)]
+pub(super) struct StartupBind {
+    addr: SocketAddr,
+    inherited: bool,
+}
+
+impl StartupBind {
+    pub(super) fn compatible(&self, gateway: &Gateway) -> bool {
+        match gateway_local_bind_ip(gateway) {
+            Ok(None) => self.inherited,
+            Ok(Some(ip)) => !self.inherited && ip == self.addr.ip(),
+            Err(_) => false,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ListenerBinding {
     tls: Option<GatewayTlsMode>,
-    addr: SocketAddr,
-    inherited: bool,
+    pub(super) bind: StartupBind,
     owner: Option<Owner>,
     // Only shared co-owners that have already established continuity can
     // bridge a pending GatewayClass or EGC. Empty in steady state.
@@ -42,33 +58,32 @@ impl ListenerBinding {
     pub(crate) fn new(addr: SocketAddr, gateway: &Gateway, listener: &Listener) -> anyhow::Result<Self> {
         Ok(Self {
             tls: tls_mode(listener),
-            addr,
-            inherited: gateway_local_bind_ip(gateway)?.is_none(),
+            bind: StartupBind {
+                addr,
+                inherited: gateway_local_bind_ip(gateway)?.is_none(),
+            },
             owner: Some(Owner::new(gateway)),
             pending_owners: HashSet::new(),
             suspended: false,
         })
     }
 
-    pub(super) fn compatible(&self, gateway: &Gateway) -> bool {
-        match gateway_local_bind_ip(gateway) {
-            Ok(None) => self.inherited,
-            Ok(Some(ip)) => !self.inherited && ip == self.addr.ip(),
-            Err(_) => false,
-        }
-    }
-
     fn same_service(&self, key: &ListenerKey, gateway: &Gateway) -> bool {
-        self.compatible(gateway) && self.same_service_mode(key, gateway)
+        self.bind.compatible(gateway) && self.same_service_mode(key, gateway)
     }
 
     fn same_service_mode(&self, key: &ListenerKey, gateway: &Gateway) -> bool {
         !is_redirect(gateway, key.protocol())
             && gateway.spec.listeners.iter().flatten().any(|listener| {
-                listener.port as u16 == self.addr.port()
+                listener.port as u16 == self.bind.addr.port()
                     && listener.protocol.eq_ignore_ascii_case(key.protocol())
                     && self.tls == tls_mode(listener)
             })
+    }
+
+    // Only a previously established shared owner counts during a class outage.
+    fn unproven_pending(&self, name: &str, gateway: &Gateway) -> bool {
+        gateway.spec.shared_listener_admission_pending && !self.pending_owners.contains(name)
     }
 
     /// A missing projection can bridge only a rejection of the same sole
@@ -88,19 +103,28 @@ impl ListenerBinding {
                 gateway.metadata.uid == owner.uid
                     && gateway.spec.gateway_class_name == owner.class
                     && !reset(&owner.key)
-                    && self.compatible(gateway)
+                    && self.bind.compatible(gateway)
             })
         });
-        let Some(current) = current else {
-            self.suspended = owner.is_some_and(|owner| {
-                let sole = old.is_some_and(|owners| owners.len() == 1 && owners.contains_key(&owner.key));
-                (self.suspended || sole) && after.gateways.get(&owner.key).is_some_and(|gateway| rejected(gateway))
-            });
-            self.pending_owners.clear();
-            return self.suspended;
-        };
-        let continuing = owner.filter(|owner| current.get(&owner.key).is_some_and(|g| self.same_service(key, g)));
         let exclusive = matches!(key.protocol(), "TCP" | "UDP");
+        // A first-time pending declaration cannot interrupt suspension.
+        if current.is_none_or(|owners| owners.iter().all(|(name, g)| self.unproven_pending(name, g)))
+            && owner.is_some_and(|owner| {
+                let sole = old.is_some_and(|owners| {
+                    owners.contains_key(&owner.key)
+                        && owners
+                            .iter()
+                            .all(|(name, g)| *name == owner.key || self.unproven_pending(name, g))
+                });
+                (self.suspended || sole) && after.gateways.get(&owner.key).is_some_and(|gateway| rejected(gateway))
+            })
+        {
+            self.suspended = true;
+            self.pending_owners.clear();
+            return true;
+        }
+        let Some(current) = current else { return false };
+        let continuing = owner.filter(|owner| current.get(&owner.key).is_some_and(|g| self.same_service(key, g)));
         let mut pending = HashSet::new();
         let mut continuous = continuing.is_some();
         for (name, gateway) in current {
@@ -119,7 +143,7 @@ impl ListenerBinding {
                             && previous.spec.gateway_class_name == gateway.spec.gateway_class_name
                             && self.same_service(key, previous)
                             && self.same_service(key, gateway)
-                            && (!previous.spec.shared_listener_admission_pending || self.pending_owners.contains(name))
+                            && !self.unproven_pending(name, previous)
                     }));
             if known {
                 continuous = true;
@@ -147,25 +171,23 @@ impl ListenerBinding {
                     if !self.same_service_mode(key, gateway) {
                         return false;
                     }
-                    aliased |= !self.compatible(gateway);
+                    aliased |= !self.bind.compatible(gateway);
                 }
                 if aliased {
                     next.withhold(key);
                 }
             }
-            self.owner = if current.len() == 1 {
-                current
-                    .values()
-                    .next()
-                    .filter(|g| self.same_service(key, g))
-                    .map(|g| Owner::new(g))
-            } else {
-                None
+            let mut owners = current
+                .iter()
+                .filter(|(name, gateway)| !self.unproven_pending(name, gateway));
+            self.owner = match (owners.next(), owners.next()) {
+                (Some((_, gateway)), None) if self.same_service(key, gateway) => Some(Owner::new(gateway)),
+                _ => None,
             };
             return true;
         }
         let serving = next.single_owner(key, |name| {
-            current.get(name).is_some_and(|gateway| self.compatible(gateway))
+            current.get(name).is_some_and(|gateway| self.bind.compatible(gateway))
         });
         if let Some(name) = serving {
             let Some(gateway) = current.get(name) else {

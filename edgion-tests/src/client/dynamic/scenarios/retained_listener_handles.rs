@@ -4,8 +4,7 @@
 //! Routes clears the old managers; recreating the same keys publishes into new
 //! managers and does not make the old serving proxies route again.
 
-use super::ai_backend_cleanup::{combine_outcomes, delete_all};
-use crate::dynamic::apply::build_client;
+use super::ai_backend_cleanup::{combine_outcomes, delete_applied_resources};
 use crate::dynamic::scenario::{Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
 use crate::suites::grpc_route::test::test_service_client::TestServiceClient;
@@ -179,18 +178,11 @@ async fn assert_publication(ctx: &ScenarioCtx, present: bool) -> Result<()> {
     Ok(())
 }
 
-async fn http_status(ctx: &ScenarioCtx, generation: Generation) -> Result<u16> {
-    let mut request = ctx
-        .test_ctx
-        .http_client
+async fn http_status(ctx: &ScenarioCtx, client: &reqwest::Client) -> Result<u16> {
+    let request = client
         .get(format!("http://{}:{HTTP_PORT}/health", gateway_host(ctx)))
         .header("Host", HTTP_HOST)
         .timeout(IO_TIMEOUT);
-    // Force a new connection on recovery. Keep that connection for the later
-    // deletion probe, when new connections have no Gateway admission policy.
-    if matches!(generation, Generation::Aliased) {
-        request = request.header("Connection", "close");
-    }
     let mut response = request.send().await?;
     let status = response.status().as_u16();
     // Drain the probe even if its body arrives separately from the headers.
@@ -247,9 +239,9 @@ async fn tcp_reached_backend(ctx: &ScenarioCtx) -> Result<bool> {
     }
 }
 
-async fn assert_traffic(ctx: &ScenarioCtx, generation: Generation) -> Result<()> {
+async fn assert_traffic(ctx: &ScenarioCtx, generation: Generation, client: &reqwest::Client) -> Result<()> {
     let expected_present = matches!(generation, Generation::Present);
-    let status = http_status(ctx, generation).await?;
+    let status = http_status(ctx, client).await?;
     ensure!(
         status == if expected_present { 200 } else { 404 },
         "HTTP listener returned {status} for {generation:?}"
@@ -276,7 +268,12 @@ enum StatsExpectation {
     OneGenerationBelow(RouteStats),
 }
 
-async fn wait_generation(ctx: &ScenarioCtx, generation: Generation, expect: StatsExpectation) -> Result<RouteStats> {
+async fn wait_generation(
+    ctx: &ScenarioCtx,
+    generation: Generation,
+    expect: StatsExpectation,
+    client: &reqwest::Client,
+) -> Result<RouteStats> {
     #[cfg(test)]
     if let Some(recorder) = &ctx.operations {
         recorder.record(format!("wait:{generation:?}"))?;
@@ -312,7 +309,7 @@ async fn wait_generation(ctx: &ScenarioCtx, generation: Generation, expect: Stat
                     );
                 }
             }
-            assert_traffic(ctx, generation).await?;
+            assert_traffic(ctx, generation, client).await?;
             Ok(current)
         }
         .await;
@@ -326,36 +323,98 @@ async fn wait_generation(ctx: &ScenarioCtx, generation: Generation, expect: Stat
     }
 }
 
-async fn remove_routes_and_gateway(ctx: &ScenarioCtx) -> Result<()> {
-    // Remove logical ownership while the routes are still configured, then
-    // remove the routes. The final route delta must retire the old handles.
-    ctx.delete_resources("delete/gateway.txt").await?;
-    ctx.delete_resources("delete/routes.txt").await
+async fn wait_alias_only(ctx: &ScenarioCtx, initial: RouteStats) -> Result<()> {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let result: Result<()> = async {
+            ensure!(listed(ctx, "Gateway", ALIAS).await?, "missing alias");
+            ensure!(!listed(ctx, "Gateway", GATEWAY).await?, "startup owner still present");
+            let stats = route_stats(ctx).await?;
+            ensure!(
+                !stats.tcp_bound && stats.http_listeners == initial.http_listeners,
+                "waiting for alias-only managers"
+            );
+            // A pooled HTTP connection predates retirement and can still return 404.
+            // A fresh connection must close before any HTTP response.
+            let mut stream = timeout(IO_TIMEOUT, TcpStream::connect((gateway_host(ctx), HTTP_PORT))).await??;
+            let response = timeout(IO_TIMEOUT, async {
+                stream
+                    .write_all(
+                        b"GET /health HTTP/1.1\r\nHost: alias-http.sandbox.example.com\r\nConnection: close\r\n\r\n",
+                    )
+                    .await?;
+                stream.read(&mut [0u8; 1]).await
+            })
+            .await?;
+            match response {
+                Ok(0) => Ok(()),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                    ) =>
+                {
+                    Ok(())
+                }
+                other => anyhow::bail!("fresh connection on retired bind returned {other:?}"),
+            }
+        }
+        .await;
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) if Instant::now() >= deadline => return Err(error),
+            Err(_) => sleep(POLL_INTERVAL).await,
+        }
+    }
 }
 
 async fn exercise(ctx: &ScenarioCtx) -> Result<()> {
     // Full-suite startup preloads initial fixtures. Applying them again also
     // supports a targeted run on the same shared process topology.
     ctx.apply_dir("initial").await?;
-    let initial = wait_generation(ctx, Generation::Present, StatsExpectation::None).await?;
+    let probes = &ctx.test_ctx.http_client;
+    let initial = wait_generation(ctx, Generation::Present, StatsExpectation::None, probes).await?;
 
     // Keep the startup owner and both web Routes unchanged across a bind alias.
     ctx.apply_dir("updates/alias.yaml").await?;
-    wait_generation(ctx, Generation::Aliased, StatsExpectation::None).await?;
+    wait_generation(ctx, Generation::Aliased, StatsExpectation::None, probes).await?;
     ctx.delete_resources("delete/alias.txt").await?;
-    wait_generation(ctx, Generation::Present, StatsExpectation::None).await?;
+    // Reserve the fresh, healthy recovery connection for the post-deletion 404.
+    let retained = reqwest::Client::builder().no_proxy().build()?;
+    wait_generation(ctx, Generation::Present, StatsExpectation::None, &retained).await?;
 
-    remove_routes_and_gateway(ctx).await?;
-    let absent = wait_generation(ctx, Generation::Absent, StatsExpectation::OneGenerationBelow(initial)).await?;
+    // Reverse the order. Preserve one HTTP connection for the later deletion probe.
+    ctx.apply_dir("updates/alias.yaml").await?;
+    wait_generation(ctx, Generation::Aliased, StatsExpectation::None, probes).await?;
+    ctx.delete_resources("delete/gateway.txt").await?;
+    wait_alias_only(ctx, initial).await?;
+    ctx.delete_resources("delete/alias.txt").await?;
+    ctx.delete_resources("delete/routes.txt").await?;
+    let absent = wait_generation(
+        ctx,
+        Generation::Absent,
+        StatsExpectation::OneGenerationBelow(initial),
+        &retained,
+    )
+    .await?;
+    // A new publication of the alias cannot change the original socket's bind.
+    ctx.apply_dir("updates/alias.yaml").await?;
+    wait_alias_only(ctx, initial).await?;
+    ctx.delete_resources("delete/alias.txt").await?;
     ctx.apply_dir("initial").await?;
-    wait_generation(ctx, Generation::Recreated, StatsExpectation::OneGenerationAbove(absent)).await?;
+    wait_generation(
+        ctx,
+        Generation::Recreated,
+        StatsExpectation::OneGenerationAbove(absent),
+        probes,
+    )
+    .await?;
     Ok(())
 }
 
 async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
     // An apply or delete can fail after the Controller committed the change.
     // Use the same Controller and credentials as apply, without consulting the Gateway cache.
-    let client = build_client(&ctx.controller_url)?;
     let keys = [
         ("Gateway", NAMESPACE, ALIAS),
         ("Gateway", NAMESPACE, GATEWAY),
@@ -363,15 +422,7 @@ async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
         ("GRPCRoute", NAMESPACE, GRPC_ROUTE),
         ("TCPRoute", NAMESPACE, TCP_ROUTE),
     ];
-    let client = &client;
-    delete_all(&keys, |(kind, namespace, name)| async move {
-        timeout(Duration::from_secs(5), client.delete(kind, Some(namespace), name))
-            .await
-            .map_err(|_| "request timed out")?
-            .map(|response| response.status())
-            .map_err(|_| "request failed")
-    })
-    .await
+    delete_applied_resources(ctx, &keys).await
 }
 
 fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {

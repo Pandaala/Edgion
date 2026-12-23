@@ -627,6 +627,11 @@ PY
 
 wait_runtime_blocked() {
     wait_gateway_policy_state invalid
+    wait_listener_closed
+    assert_healthy_serving "$@"
+}
+
+wait_listener_closed() {
     # A TCP connection is still accepted by the kernel. The admission filter
     # closes it without waiting for the first byte of a PROXY header.
     python3 - "$LISTENER_PORT" <<'PY'
@@ -645,9 +650,8 @@ while time.monotonic() < deadline:
             pass
     time.sleep(0.1)
 else:
-    raise SystemExit("ERROR: bound listener kept accepting new PROXY connections")
+    raise SystemExit("ERROR: bound listener kept accepting new connections")
 PY
-    assert_healthy_serving "$@"
 }
 
 wait_gateway_policy_state() {
@@ -974,7 +978,9 @@ test_tcp_route_recovery() {
 test_bound_wildcard_withdrawal_after_removal() {
     local url="http://127.0.0.1:${LISTENER_PORT}/headers"
     local healthy_url="http://[::1]:${HEALTHY_LISTENER_PORT}/headers"
-    new_case retained-wildcard
+    local redirect="$1" initial=200 restored=404
+    if [ "$redirect" = true ]; then initial=301; restored=301; fi
+    new_case "retained-wildcard-$redirect"
     start_test_server
     write_healthy_gateway
     write_http_route_resources healthy original
@@ -984,7 +990,9 @@ kind: Gateway
 metadata:
   name: original
   namespace: edge
-  annotations: {edgion.io/local-bind-ip: "0.0.0.0"}
+  annotations:
+    edgion.io/local-bind-ip: "0.0.0.0"
+    edgion.io/http-to-https-redirect: "$redirect"
 spec:
   gatewayClassName: edgion
   listeners: [{name: http, protocol: HTTP, port: $LISTENER_PORT}]
@@ -992,30 +1000,37 @@ EOF
     start_controller
     launch_gateway --bind-ip ::1
     wait_gateway_serving
-    wait_url "$url" "$GW_PID" 200
+    wait_url "$url" "$GW_PID" "$initial"
     lsof -nP -a -p "$GW_PID" -i4TCP:"$LISTENER_PORT" -sTCP:LISTEN -Fn | grep -Fx "n*:$LISTENER_PORT"
     assert_healthy_serving "$healthy_url"
 
     # Disabled policy permits removal without a restart.
     rm "$CASE_DIR/Gateway_edge_original.yaml"
     wait_store_count gateway_config gateways 1
-    # A missing Stage-1 connection view independently rejects traffic. Restore
-    # the logical HTTP key without its IPv4 wildcard declaration. The new
-    # declaration uses the process bind (::1), while the socket remains IPv4.
+    # The replacement inherits ::1 while the original socket remains IPv4.
     cat > "$CASE_DIR/replacement.tmp" <<EOF
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
-metadata: {name: replacement, namespace: edge}
+metadata:
+  name: replacement
+  namespace: edge
+  annotations: {edgion.io/http-to-https-redirect: "$redirect"}
 spec:
   gatewayClassName: edgion
   listeners: [{name: http, protocol: HTTP, port: $LISTENER_PORT}]
 EOF
     mv "$CASE_DIR/replacement.tmp" "$CASE_DIR/Gateway_edge_replacement.yaml"
     wait_store_count gateway_config gateways 2
-    # No route references replacement. A 404 proves HTTP admission is open.
-    wait_url "$url" "$GW_PID" 404
+    if [ "$redirect" = false ]; then
+        # Routed services reject the alias even after manager retirement.
+        # Restore compatible admission without restoring a backend route.
+        wait_listener_closed
+        write_same_key_gateway replacement edgion 0.0.0.0 disabled
+    fi
+    wait_url "$url" "$GW_PID" "$restored"
 
-    # This blocked TCP key overlaps only the retained IPv4 wildcard endpoint.
+    # In the redirect-only case no route manager was registered and the
+    # blocked TCP key overlaps only the retained IPv4 wildcard endpoint.
     cat > "$CASE_DIR/runtime.tmp" <<EOF
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -1032,7 +1047,7 @@ EOF
     mv "$CASE_DIR/runtime.tmp" "$CASE_DIR/Gateway_edge_runtime.yaml"
     wait_runtime_blocked "$healthy_url"
     rm "$CASE_DIR/Gateway_edge_runtime.yaml"
-    wait_url "$url" "$GW_PID" 404
+    wait_url "$url" "$GW_PID" "$restored"
 }
 
 test_skipped_wildcard_is_not_a_retained_socket() {
@@ -1183,7 +1198,8 @@ EOF
 
 write_gateway_config
 test_unsupported_listener_diagnostic
-test_bound_wildcard_withdrawal_after_removal
+test_bound_wildcard_withdrawal_after_removal false
+test_bound_wildcard_withdrawal_after_removal true
 test_skipped_wildcard_is_not_a_retained_socket
 test_skipped_wildcard_policy_update disabled
 test_skipped_wildcard_policy_update required

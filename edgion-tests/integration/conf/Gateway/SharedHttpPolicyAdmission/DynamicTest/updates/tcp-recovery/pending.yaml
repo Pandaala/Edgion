@@ -1,0 +1,11 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shared-policy-tcp-pending
+  namespace: edgion-test
+spec:
+  gatewayClassName: shared-policy-unusable
+  listeners:
+    - name: stream
+      protocol: TCP
+      port: 32011

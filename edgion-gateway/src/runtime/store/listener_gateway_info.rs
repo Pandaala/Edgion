@@ -18,7 +18,7 @@
 //! only on Gateway create/update/delete, which is rare.
 
 use super::super::gateway_info::GatewayInfo;
-use super::binding::{Declarations, ListenerBinding};
+use super::binding::{Declarations, ListenerBinding, StartupBind};
 use crate::observe::metrics::TestType;
 use crate::runtime::matching::route::hostname_matches_listener;
 use arc_swap::ArcSwap;
@@ -288,16 +288,26 @@ pub struct ListenerEntry {
 pub(crate) struct ListenerGatewayInfoSnapshot {
     // Startup seals the selected services once. Later publications can only
     // carry forward or retire those identities, never create a new binding.
-    bindings: OnceLock<HashMap<ListenerKey, ListenerBinding>>,
+    bindings: OnceLock<RegisteredListeners>,
     declared_http: HashSet<ListenerKey>,
     isolated_stream_keys: HashSet<ListenerKey>,
     flat: HashMap<ListenerKey, Arc<[Arc<GatewayInfo>]>>,
     index: HashMap<ListenerKey, Arc<GatewayInfoIndex>>,
 }
 
+#[derive(Clone)]
+struct RegisteredListeners {
+    // Fixed at startup, even after the last route target has retired.
+    shared_binds: Arc<HashMap<ListenerKey, StartupBind>>,
+    active: HashMap<ListenerKey, ListenerBinding>,
+}
+
 impl ListenerGatewayInfoSnapshot {
     pub(crate) fn bound_keys(&self) -> impl Iterator<Item = &ListenerKey> {
-        self.bindings.get().into_iter().flat_map(|bindings| bindings.keys())
+        self.bindings
+            .get()
+            .into_iter()
+            .flat_map(|bindings| bindings.active.keys())
     }
 
     /// Called under the same writer lock as Gateway publication.
@@ -306,7 +316,16 @@ impl ListenerGatewayInfoSnapshot {
             std::ptr::eq(self, get_listener_gateway_info_store().snapshot().as_ref()),
             "Gateway publication changed during listener startup"
         );
-        anyhow::ensure!(self.bindings.set(bindings).is_ok(), "Duplicate listener registration");
+        let shared_binds = bindings
+            .iter()
+            .filter(|(key, _)| matches!(key.protocol(), "HTTP" | "HTTPS" | "TLS"))
+            .map(|(key, binding)| (key.clone(), binding.bind))
+            .collect();
+        let registered = RegisteredListeners {
+            shared_binds: Arc::new(shared_binds),
+            active: bindings,
+        };
+        anyhow::ensure!(self.bindings.set(registered).is_ok(), "Duplicate listener registration");
         Ok(())
     }
 
@@ -321,17 +340,21 @@ impl ListenerGatewayInfoSnapshot {
             return Vec::new();
         };
         let mut retained = bindings.clone();
+        if retained.active.is_empty() {
+            self.bindings = OnceLock::from(retained);
+            return Vec::new();
+        }
         let old = Declarations::collect(before.iter());
         let current = Declarations::collect(after.iter());
         let mut retired = Vec::new();
-        retained.retain(|key, binding| {
+        retained.active.retain(|key, binding| {
             let keep = binding.reconcile(key, &old, &current, reset, self);
             if !keep {
                 retired.push(key.clone());
             }
             keep
         });
-        if !retained.is_empty() {
+        if !retained.active.is_empty() || !retained.shared_binds.is_empty() {
             self.bindings = OnceLock::from(retained);
         }
         retired
@@ -342,18 +365,20 @@ impl ListenerGatewayInfoSnapshot {
     }
 
     pub(crate) fn withheld(&self, key: &ListenerKey) -> bool {
-        !self.flat.contains_key(key) && self.bindings.get().is_some_and(|bindings| bindings.contains_key(key))
+        !self.flat.contains_key(key)
+            && self
+                .bindings
+                .get()
+                .is_some_and(|bindings| bindings.active.contains_key(key))
     }
 
     /// A cached policy index can outlive the empty route tables during recovery.
     /// Keep compatible owners in the index, but never grant a bind alias access.
     pub(crate) fn admits_bind(&self, key: &ListenerKey, gateway: &Gateway) -> bool {
-        !matches!(key.protocol(), "HTTP" | "HTTPS" | "TLS")
-            || self
-                .bindings
-                .get()
-                .and_then(|bindings| bindings.get(key))
-                .is_none_or(|binding| binding.compatible(gateway))
+        self.bindings
+            .get()
+            .and_then(|bindings| bindings.shared_binds.get(key))
+            .is_none_or(|bind| bind.compatible(gateway))
     }
 
     /// A suspended service keeps its manager even with an empty route cache.

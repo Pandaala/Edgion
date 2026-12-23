@@ -111,11 +111,22 @@ the same explicit `edgion.io/local-bind-ip` on each Gateway. The Controller
 checks these forms separately. Mixing them on one socket fails startup.
 Hot updates do not repeat the startup bind checks.
 
-If a hot update mixes an inherited address and an explicit `0.0.0.0` on the
-same HTTP, HTTPS or TLS listener, routing pauses for that listener, including
+For HTTP, HTTPS and TLS routing listeners, excluding redirect-only services,
+if a hot update mixes an inherited address and an explicit `0.0.0.0` on the
+same listener, routing pauses for that listener, including
 gRPC traffic. Keep the original Gateway and its listener in place. Remove the
 conflicting declaration to resume routing without a restart. This recovery
 applies when the bind representation is the only conflict.
+
+If you remove the last original owner instead, the remaining Gateway cannot
+take over that socket. New connections are rejected even after configuration
+resynchronization. Roll the Gateway processes with the desired bind settings.
+Existing connections can still receive HTTP 404 after their routes are removed.
+
+If the sole serving Gateway is temporarily rejected, correct it in place.
+A second Gateway still waiting for its first admission on that listener
+does not prevent recovery. Keep the original Gateway identity, class,
+binding and service mode unchanged.
 
 When a conflict clears on an existing TCP or TLS listener, route updates can
 resume. With inbound PROXY protocol enabled, replacing the original bind owner

@@ -36,6 +36,47 @@ cover ordinary returned errors while the future runs, not cancellation, panic,
 process death, unavailable infrastructure or concurrent mutation by another owner.
 Outer local/Kubernetes topology cleanup retains its separate responsibility.
 
+For `SharedHttpPolicyAdmission`, an interrupted duplicate-host phase can
+leave `shared-policy-duplicate` on a reused topology. Applying A and B alone
+then keeps B conflicted until the initial compatible phase times out.
+Use the same idempotent peer deletion and fixture restoration at entry
+and exit. Check publication of the duplicate only in the duplicate phase
+and require absence in the other shared phases. Revisit this if reset
+ownership moves to the outer runner.
+
+The shared Gateway fixtures and echo TCPRoute form one compatibility
+check, but each can be written independently. Applying A and B as one
+YAML stream skipped B after an A write failure and could leave B's
+listeners withdrawn. Restore each from its own bootstrap file and
+combine the results before checking traffic. Keep ordinary YAML apply
+fail-fast.
+
+For these listener scenarios, delete temporary objects using the same
+Controller endpoint and client as `ScenarioCtx::apply_dir`. Without an
+explicit Admin URL, a custom `--target-host` changes the traffic host
+while the apply client still targets loopback. Deriving the cleanup URL
+from the traffic host could therefore leave the applied object behind or
+delete a different environment's fixture. Keep the five-second deadline,
+404 handling and independent attempts. Recheck when client selection changes.
+
+On macOS on 2026-12-23, after a successful run, adding the duplicate
+made both shared listeners report `ListenerConflict`. The first rerun
+on the same Gateway process passed and left no checked cache residue.
+The operation recorder initially saw only the combined Gateway apply
+and route apply. After splitting the fixtures, all 72 selected dynamic
+tests passed, including single and combined reset failures in both trees.
+The recorder tests the sequence and error reporting without sending a PUT.
+The endpoint regression initially failed to remove the duplicate when the
+traffic target had no Admin service. The listener unit tests now record
+the selected Controller and resource keys without creating a cleanup client.
+They exercise the deletion loop with scripted outcomes and open no sockets.
+All 73 selected dynamic tests passed with these network-free listener tests.
+In a separate local integration check, the real test client targeted a
+loopback Controller with a different traffic host and no Admin URL override.
+After a missing PID file, the Controller received the duplicate DELETE
+(404), Gateway A PUT (500), then Gateway B and echo route PUTs (200).
+Both the original error and the failed A reset reached the caller.
+
 ## Topology and regression evidence
 
 Body and Canary have different initial fixture filenames in the local and
@@ -68,6 +109,11 @@ has no inventory file. Re-evaluate this boundary when adding an inventory or
 changing recovery phases, resources, fixture names, or masking relationships.
 
 ## Resolution references
+
+- `CAND-B-1` — clear the temporary HTTP duplicate before polling the first
+  shared policy phase on a reused topology.
+- `CAND-B-2` — attempt both Gateway resets and the echo route separately.
+- `CAND-B-3` — use the apply Controller for listener fixture cleanup.
 
 - ARCH-264: scenario-owned establishment and restoration for the original six IDs.
 - gw-plugin-04: RateLimitLocalDynamic restores missing-key Allow after testing

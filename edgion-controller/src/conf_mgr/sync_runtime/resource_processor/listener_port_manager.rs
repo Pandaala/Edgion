@@ -91,13 +91,13 @@ pub(crate) struct SharedListenerMember {
     pub listener_name: String,
     pub protocol: String,
     hostname: Option<String>,
-    // Keep the declaration visible to duplicate detection without giving
-    // a policy loser a vote in protocol or service selection.
-    policy_blocked: bool,
+    // Losing a duplicate peer does not grant admission before our own requeue.
+    rejection: Option<SharedConflict>,
     declaration: Option<HttpServiceDeclaration>,
     config_target: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SharedConflict {
     Protocol,
     Duplicate,
@@ -132,6 +132,10 @@ pub(super) fn summarize_conflicting_listeners(names: Vec<&str>) -> String {
 }
 
 impl SharedListenerMember {
+    fn reserves_protocol(&self) -> bool {
+        !matches!(self.rejection, Some(SharedConflict::ServicePolicy(_)))
+    }
+
     fn policy_conflict(
         &self,
         declaration: Option<HttpServiceDeclaration>,
@@ -155,7 +159,7 @@ fn policy_members<'a>(members: &'a [SharedListenerMember], protocol: &str) -> Ve
         *counts.entry(&member.hostname).or_insert(0usize) += 1;
     }
     peers
-        .filter(|member| !member.policy_blocked && counts[&member.hostname] == 1)
+        .filter(|member| member.rejection.is_none() && counts[&member.hostname] == 1)
         .collect()
 }
 
@@ -307,7 +311,7 @@ impl ListenerPortManager {
                         .chain(aliases.into_iter().flatten())
                         .map(|member| member.gateway_key.clone()),
                 );
-                let active = local.iter().filter(|peer| !peer.policy_blocked);
+                let active = local.iter().filter(|peer| peer.reserves_protocol());
                 let compatible = active.clone().all(|peer| peer.protocol == protocol);
                 // Only an exact bind can have symmetric duplicates. Aliased
                 // wildcard declarations still participate in policy checks.
@@ -332,7 +336,6 @@ impl ListenerPortManager {
                 } else {
                     (Vec::new(), None)
                 };
-                let policy_blocked = matches!(conflict, Some(SharedConflict::ServicePolicy(_)));
                 if let Some(conflict) = conflict {
                     // Group membership tracks duplicate peers, without a
                     // quadratic graph of directional blocker edges.
@@ -351,7 +354,7 @@ impl ListenerPortManager {
                         for member in members {
                             self.blockers.add_ref(member.gateway_key.clone(), owner.clone());
                         }
-                        if !policy_blocked {
+                        if matches!(conflict, SharedConflict::Protocol) {
                             continue;
                         }
                     }
@@ -361,7 +364,7 @@ impl ListenerPortManager {
                     listener_name: listener.name.clone(),
                     protocol,
                     hostname,
-                    policy_blocked,
+                    rejection: conflict,
                     declaration,
                     config_target: config_target.map(str::to_owned),
                 };
@@ -434,7 +437,7 @@ impl ListenerPortManager {
             .filter_map(|(bind, members)| {
                 members
                     .iter()
-                    .find(|member| !member.policy_blocked)
+                    .find(|member| member.reserves_protocol())
                     .or_else(|| members.first())
                     .map(|member| ListenerKey::new(bind.addr, &member.protocol).to_string())
             })

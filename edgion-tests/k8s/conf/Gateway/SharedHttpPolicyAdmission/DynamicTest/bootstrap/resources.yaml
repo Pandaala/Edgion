@@ -6,67 +6,6 @@ spec:
   controllerName: edgion.io/gateway-controller
 
 ---
-apiVersion: gateway.networking.k8s.io/v1
-kind: Gateway
-metadata:
-  name: shared-policy-a
-  namespace: edgion-test
-  annotations:
-    edgion.io/enable-http2: "true"
-spec:
-  gatewayClassName: shared-policy
-  listeners:
-    - name: shared
-      protocol: HTTP
-      port: 32002
-      hostname: shared-policy-a.sandbox.example.com
-    - name: stream
-      protocol: TCP
-      port: 32009
-      allowedRoutes:
-        namespaces:
-          from: Selector
-          selector:
-            matchLabels:
-              kubernetes.io/metadata.name: edgion-test
-    - name: other
-      protocol: TCP
-      port: 32010
-      allowedRoutes:
-        namespaces:
-          from: All
-
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: Gateway
-metadata:
-  name: shared-policy-b
-  namespace: edgion-test
-  annotations:
-    edgion.io/enable-http2: "true"
-spec:
-  gatewayClassName: shared-policy-b
-  listeners:
-    - name: shared
-      protocol: HTTP
-      port: 32002
-      hostname: shared-policy-b.sandbox.example.com
-    - name: healthy
-      protocol: HTTP
-      port: 32003
-      hostname: shared-policy-b.sandbox.example.com
-    - name: stream
-      protocol: TCP
-      port: 32009
-      allowedRoutes:
-        namespaces:
-          from: All
-    - name: overlap
-      protocol: HTTP
-      port: 32009
-      hostname: overlap.sandbox.example.com
-
----
 # Keep the other socket declared during A's deletion. Neither listener can serve.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -234,6 +173,10 @@ spec:
     - name: shared
       protocol: HTTP
       port: 32002
+      hostname: shared-policy-unusable.sandbox.example.com
+    - name: pending-web
+      protocol: HTTP
+      port: 32003
       hostname: shared-policy-unusable.sandbox.example.com
     - name: stream
       protocol: TCP

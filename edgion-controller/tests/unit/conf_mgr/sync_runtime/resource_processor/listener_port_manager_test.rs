@@ -658,6 +658,8 @@ fn policy_losers_still_conflict_with_each_other_and_recover() {
         SharedConflict::Duplicate
     ));
     assert!(manager.remove_shared_gateway(&b).contains("test/y"));
+    // The admitted owner can replay before the duplicate survivor is requeued.
+    assert!(manager.replace_shared_listeners(&c, &eligible, None).is_empty());
     assert!(matches!(
         manager.replace_shared_listeners(&a, &eligible, None)["http"].conflict,
         SharedConflict::ServicePolicy(_)

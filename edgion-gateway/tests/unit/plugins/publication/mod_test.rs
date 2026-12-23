@@ -3382,10 +3382,13 @@ fn listener_config_binding_survives_class_retarget_and_gateway_replay() {
         ]))
     };
     replay();
-    publisher.bind_listener_configs(HashMap::from([
-        (key.clone(), Some("policy-a".into())),
-        (other_key.clone(), Some("policy-a".into())),
-    ]));
+    publisher.bind_listener_configs(
+        HashMap::from([
+            (key.clone(), Some("policy-a".into())),
+            (other_key.clone(), Some("policy-a".into())),
+        ]),
+        |_, _| true,
+    );
     let check = |available| {
         let snapshot = publisher.snapshot();
         assert!(snapshot.listener_index(&other_key).is_some());

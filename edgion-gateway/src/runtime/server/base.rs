@@ -313,9 +313,25 @@ impl GatewayBase {
             }
         }
         let listener_count = selected.len();
+        let tcp = crate::routes::tcp::get_global_tcp_route_managers();
+        let _guard = tcp.lock_rebuild();
+        Self::register_startup_listeners(&inventory, &gateways, &selected)?;
+        for context in selected {
+            listener_builder::add_listener(pingora_server, context, &mut offload_budget)?;
+        }
+        tracing::info!(listener_count, "Gateway listeners configured");
+        Ok(())
+    }
+
+    /// Called under the TCP rebuild lock before installing any service.
+    fn register_startup_listeners(
+        inventory: &ListenerGatewayInfoSnapshot,
+        gateways: &[Gateway],
+        selected: &[listener_builder::ListenerContext],
+    ) -> Result<()> {
         let sources: HashMap<_, _> = gateways.iter().map(|gateway| (gateway.key_name(), gateway)).collect();
         let mut bindings = HashMap::new();
-        for context in &selected {
+        for context in selected {
             let gateway = sources.get(&context.gateway_key).context("Missing startup Gateway")?;
             if crate::runtime::store::binding::is_redirect(gateway, &context.listener.protocol) {
                 continue;
@@ -327,8 +343,6 @@ impl GatewayBase {
             )?;
             bindings.insert(context.listener_key.clone(), binding);
         }
-        let tcp = crate::routes::tcp::get_global_tcp_route_managers();
-        let _guard = tcp.lock_rebuild();
         inventory.register(bindings)?;
         crate::plugins::publication::global_publisher().bind_listener_configs(
             selected
@@ -340,11 +354,12 @@ impl GatewayBase {
                     )
                 })
                 .collect(),
+            |name, key| {
+                sources
+                    .get(name)
+                    .is_some_and(|gateway| inventory.admits_bind(key, gateway))
+            },
         );
-        for context in selected {
-            listener_builder::add_listener(pingora_server, context, &mut offload_budget)?;
-        }
-        tracing::info!(listener_count, "Gateway listeners configured");
         Ok(())
     }
 }

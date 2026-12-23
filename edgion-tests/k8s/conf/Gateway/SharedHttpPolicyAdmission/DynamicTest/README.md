@@ -1,5 +1,22 @@
 # Shared HTTP policy admission
 
+On HTTP 32003, B is the only admitted owner alongside a pending Gateway
+whose class references a missing config. Reject B in place and check that
+fresh connections close. Correct B while the peer remains pending and
+require HTTP 200 on the original listener without a process restart.
+
+Before checking shared traffic, the scenario removes any duplicate left
+by an interrupted run and waits for its absence in the published view.
+At entry and exit, the scenario restores Gateway A, Gateway B and the
+echo TCPRoute separately from their bootstrap files. If one write fails,
+it still attempts the others and reports all failures.
+
+An extra Gateway duplicates B's rejected HTTP hostname. Both duplicates must
+report a conflict. Removing the extra declaration returns B to policy rejection
+while A continues serving. During both TCP withdrawal cycles on 32011, a peer
+awaiting a missing config appears and leaves. It must neither serve traffic
+nor prevent the original listener from echoing after correction.
+
 The shared topology starts two compatible Gateways from different GatewayClasses on one HTTP listener and a healthy sibling listener. The scenario changes B to an incompatible H2 declaration, checks partial rejection and traffic withdrawal, restores B, then deletes blocker A and checks dependency-driven recovery. B's ordinary Route remains accepted with both parsed attachments throughout; traffic exclusion is enforced by listener matching. All phases restore the initial configuration on success and failure.
 
 Before the H2 update, the scenario adds TCP and UDP on B's shared HTTP port. B's HTTP listener with a hostname and its TCP listener must report `ProtocolConflict` with `Accepted=False` and `Programmed=False`, while UDP remains admitted. A's HTTP traffic and B's healthy sibling stay available. Restoring B removes the temporary listeners and recovers its shared HTTP traffic.

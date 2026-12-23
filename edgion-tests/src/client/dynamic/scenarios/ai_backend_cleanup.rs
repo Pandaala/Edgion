@@ -32,7 +32,26 @@ pub(super) async fn cleanup_resources(ctx: &ScenarioCtx, keys: &[ResourceKey<'_>
     .await
 }
 
-pub(super) async fn delete_all<'a, F, Fut>(keys: &[ResourceKey<'a>], mut delete: F) -> Result<()>
+/// Match ScenarioCtx::apply_dir even when traffic targets a different host.
+pub(super) async fn delete_applied_resources(ctx: &ScenarioCtx, keys: &[ResourceKey<'_>]) -> Result<()> {
+    let controller = ctx.controller_url.as_str();
+    #[cfg(test)]
+    if let Some(recorder) = &ctx.operations {
+        return delete_all(keys, |key| std::future::ready(recorder.delete(controller, key))).await;
+    }
+    let client = crate::dynamic::apply::build_client(controller)?;
+    let client = &client;
+    delete_all(keys, |(kind, namespace, name)| async move {
+        tokio::time::timeout(Duration::from_secs(5), client.delete(kind, Some(namespace), name))
+            .await
+            .map_err(|_| "request timed out")?
+            .map(|response| response.status())
+            .map_err(|_| "request failed")
+    })
+    .await
+}
+
+async fn delete_all<'a, F, Fut>(keys: &[ResourceKey<'a>], mut delete: F) -> Result<()>
 where
     F: FnMut(ResourceKey<'a>) -> Fut,
     Fut: Future<Output = std::result::Result<StatusCode, &'static str>>,

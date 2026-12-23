@@ -95,15 +95,22 @@ before starting a valid UDP listener listed ahead of the unsupported one.
 The policy unit test checks the snapshot-change diagnostic when a selected
 supported endpoint actually disappears before freeze.
 The wire guard for `inbound-proxy-retained-wildcard-integration-test` checks
-the Gateway PID's IPv4 wildcard bind and a successful backend response. After
-publishing removal of that Gateway, a route-less HTTP declaration restores
-the Stage-1 connection view under the same logical key, with an effective
-bind of `::1`. A fresh IPv4 request must receive 404 before withdrawal:
-a missing connection view would independently reject the socket. An invalid
-TCP declaration on `127.0.0.1` at the same port overlaps only the retained
-IPv4 endpoint. The test requires EOF or reset after TCP connect and before
-sending a request, a healthy independent listener, and HTTP 404 again after
-the invalid declaration disappears.
+the Gateway PID's IPv4 wildcard bind. Previously a route-less replacement
+inheriting `::1` could restore the HTTP connection view after removal.
+The [startup bind restriction](retained-listener-manager-clearing-wire-coverage.md)
+now rejects that alias for routed HTTP. After the initial backend response
+and alias rejection, restore the explicit wildcard without a route. Require
+HTTP 404 before withdrawal and after repair so the missing connection view
+cannot explain rejection during withdrawal.
+
+A redirect-only service registers no route manager. Its replacement can
+inherit `::1` while IPv4 still returns 301. In this case the invalid TCP
+declaration on `127.0.0.1` overlaps only the frozen IPv4 endpoint. Both
+cases require EOF or reset before sending request bytes during withdrawal,
+a healthy independent listener and the original HTTP status of the
+replacement after repair. Both variants passed in the complete macOS
+`test_proxy_protocol_policy_lifecycle.sh` run on 2026-12-23. Revisit
+this probe if redirect admission starts using the same startup bind restriction.
 See [policy isolation](../../../01-architecture/02-gateway/inbound-proxy-policy-isolation.md).
 The isolated `test_proxy_protocol_policy_lifecycle.sh` passed with real HTTP
 traffic on a second listener through invalid startup, withdrawal and repair.

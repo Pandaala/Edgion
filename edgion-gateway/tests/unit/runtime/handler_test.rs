@@ -673,6 +673,7 @@ async fn startup_bindings_survive_rejection_but_not_replacement() {
             stale.spec.resolved_listener_attachments.as_mut().unwrap()[0].listener_name = "other".into();
             let routes = HashMap::from([(route.key_name(),Arc::new(route)),(stale.key_name(),Arc::new(stale))]);
             for route_first in [false,true] {
+                store.rebuild(&[]);
                 handler.full_set(&batch(&owner));
                 assert!(store.http_route_manager_keys().1.contains(&web));
                 let bindings = owner.spec.listeners.iter().flatten().map(|l| {
@@ -817,6 +818,8 @@ async fn udp_membership_change_does_not_rebuild_other_families() {
 
 #[tokio::test]
 async fn bind_alias_withholds_routes_without_retiring_continuous_web_and_tls_managers() {
+    use crate::plugins::publication::{global_publisher, ConnectionView};
+    use crate::plugins::stream::StreamPluginConnectionFilter;
     use crate::runtime::store::binding::ListenerBinding;
     use edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP;
     use serde_json::json;
@@ -854,6 +857,8 @@ async fn bind_alias_withholds_routes_without_retiring_continuous_web_and_tls_man
                     let b = gateway("b", !explicit);
                     let original = HashMap::from([(a.key_name(), a.clone())]);
                     let alias = HashMap::from([(b.key_name(), b.clone())]);
+                    // Each case simulates a fresh process with its own startup address.
+                    store.rebuild(&[]);
                     handler.full_set(&original);
                     let bindings: HashMap<_, _> = a
                         .spec
@@ -894,6 +899,7 @@ async fn bind_alias_withholds_routes_without_retiring_continuous_web_and_tls_man
                             let owners = publication.listener_index(key).unwrap();
                             assert!(owners.get_gateway("default/a").is_some());
                             assert!(owners.get_gateway("default/b").is_none());
+                            assert!(matches!(publication.connection(key), ConnectionView::Empty));
                             assert_eq!(snapshot.withheld(key), withheld);
                             if withheld {
                                 assert!(snapshot.index(key).is_none());
@@ -910,6 +916,35 @@ async fn bind_alias_withholds_routes_without_retiring_continuous_web_and_tls_man
                         assert!(Arc::ptr_eq(&t, &tls.get_or_create_listener_manager(&stream)));
                     };
                     check(false);
+                    // An unrelated pending peer cannot displace the sole owner,
+                    // whether it appears before or after projection withdrawal.
+                    let mut pending = gateway("pending", explicit);
+                    Arc::make_mut(&mut pending).spec.shared_listener_admission_pending = true;
+                    Arc::make_mut(&mut pending).spec.gateway_class_name = "missing-target".into();
+                    let pending_batch = HashMap::from([(pending.key_name(), pending.clone())]);
+                    let mut rejected = (*a).clone();
+                    rejected.spec.listeners = None;
+                    rejected.spec.current_status = Some(serde_json::from_value(json!({
+                        "conditions":[{"type":"Accepted","status":"False","reason":"Invalid","message":"Invalid Gateway",
+                            "lastTransitionTime":"2026-12-21T00:00:00Z"}]
+                    })).unwrap());
+                    let mut paused = HashMap::from([(a.key_name(), Arc::new(rejected))]);
+                    if partial {
+                        handler.partial_update(pending_batch.clone(), HashMap::new(), HashSet::new());
+                        check(false);
+                    } else {
+                        handler.full_set(&paused);
+                        assert_eq!(store.stats().binding_count, 3);
+                    }
+                    paused.extend(pending_batch);
+                    handler.full_set(&paused);
+                    handler.full_set(&paused);
+                    assert_eq!(store.stats().binding_count, 3);
+                    assert_eq!(store.stats().listener_count, 0);
+                    handler.partial_update(HashMap::new(), original.clone(), HashSet::new());
+                    check(false);
+                    handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from([pending.key_name()]));
+                    check(false);
                     if partial {
                         handler.partial_update(alias.clone(), HashMap::new(), HashSet::new());
                         check(true);
@@ -923,15 +958,42 @@ async fn bind_alias_withholds_routes_without_retiring_continuous_web_and_tls_man
                     }
                     check(false);
                     // Removing A during a second conflict must not transfer its socket to B.
-                    handler.partial_update(alias, HashMap::new(), HashSet::new());
+                    handler.partial_update(alias.clone(), HashMap::new(), HashSet::new());
                     check(true);
-                    handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from([a.key_name()]));
-                    assert_eq!(store.snapshot().bound_keys().count(), 0);
-                    for (key, h, g) in &web {
-                        assert!(!Arc::ptr_eq(h, &http.get_or_create_listener_manager(key)));
-                        assert!(!Arc::ptr_eq(g, &grpc.get_or_create_listener_manager(key)));
+                    if partial {
+                        handler.partial_update(HashMap::new(), HashMap::new(), HashSet::from([a.key_name()]));
+                    } else {
+                        handler.full_set(&alias);
                     }
-                    assert!(!Arc::ptr_eq(&t, &tls.get_or_create_listener_manager(&stream)));
+                    for replay in 0..3 {
+                        match replay {
+                            1 => handler.partial_update(HashMap::new(), alias.clone(), HashSet::new()),
+                            2 => handler.full_set(&alias),
+                            _ => {}
+                        }
+                        let snapshot = store.snapshot();
+                        assert_eq!(snapshot.bound_keys().count(), 0);
+                        let publication = global_publisher().snapshot();
+                        for key in web.iter().map(|(key, _, _)| key).chain([&stream]) {
+                            let entry = snapshot
+                                .index(key)
+                                .unwrap()
+                                .get_gateway("default/b")
+                                .unwrap()
+                                .iter()
+                                .next()
+                                .unwrap();
+                            assert!(publication.listener_index(key).is_none(), "{key} must reject the alias");
+                            assert!(matches!(publication.connection(key), ConnectionView::Unavailable));
+                            let filter = StreamPluginConnectionFilter::new(key.clone(), entry.port as u16);
+                            assert!(filter.accept(None, 1).await.is_none());
+                        }
+                        for (key, h, g) in &web {
+                            assert!(!Arc::ptr_eq(h, &http.get_or_create_listener_manager(key)));
+                            assert!(!Arc::ptr_eq(g, &grpc.get_or_create_listener_manager(key)));
+                        }
+                        assert!(!Arc::ptr_eq(&t, &tls.get_or_create_listener_manager(&stream)));
+                    }
                     handler.full_set(&HashMap::new());
                 }
             }
@@ -977,6 +1039,7 @@ async fn shared_web_owners_survive_pending_admission_but_new_claimants_cannot_br
             let http = get_global_http_route_managers();
             let grpc = get_global_grpc_route_managers();
             for survivor in [&a, &b] {
+                store.rebuild(&[]);
                 handler.full_set(&healthy);
                 let binding =
                     ListenerBinding::new(([0, 0, 0, 0], 9113).into(), &a, &a.spec.listeners.as_ref().unwrap()[0])

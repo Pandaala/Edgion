@@ -3761,6 +3761,76 @@ async fn shared_indistinguishable_listeners_reject_all_then_restore_the_survivor
 }
 
 #[tokio::test]
+async fn duplicate_survivor_waits_for_policy_admission_in_both_replay_orders() {
+    use edgion_resources::constants::annotations::edgion::{ENABLE_HTTP2, HTTP_TO_HTTPS_REDIRECT};
+
+    for (annotation, value) in [(ENABLE_HTTP2, "false"), (HTTP_TO_HTTPS_REDIRECT, "true")] {
+        for replay_first in [false, true] {
+            let runtime = shared_listener_runtime().await;
+            let processor = Arc::new(ResourceProcessor::new(
+                "Gateway",
+                16,
+                Arc::new(GatewayHandler::new(None, None)),
+                runtime.clone(),
+            ));
+            runtime.processor_registry.register(processor.clone());
+            let mut c = protocol_gateway("c", &["HTTP"]);
+            c.spec.listeners.as_mut().unwrap()[0].hostname = Some("healthy.example.com".into());
+            let mut a = protocol_gateway("a", &["HTTP"]);
+            a.metadata.annotations = Some([(annotation.into(), value.into())].into());
+            let mut b = a.clone();
+            b.metadata.name = Some("b".into());
+            let mut inputs = HashMap::from([("test/c", c), ("test/a", a), ("test/b", b)]);
+            for key in ["test/c", "test/a", "test/b"] {
+                processor.on_init_apply(inputs[key].clone(), None).await;
+            }
+            processor.on_init_done();
+            drain_shared_gateways(&processor, &inputs).await;
+            for key in ["test/a", "test/b"] {
+                assert_listener_admission(&processor.get(key).unwrap(), &[false], "ListenerConflict");
+            }
+            assert_protocol_admission(&processor.get("test/c").unwrap(), &[true]);
+            inputs.remove("test/b");
+            processor.on_event_key("test/b".into()).await;
+            // Queue C behind the deletion, ahead of A's dependency requeue.
+            if replay_first {
+                processor.on_event_key("test/c".into()).await;
+            }
+            for replay in [false, true] {
+                if replay {
+                    processor.on_event_key("test/c".into()).await;
+                    processor.on_event_key("test/a".into()).await;
+                }
+                drain_shared_gateways(&processor, &inputs).await;
+                assert_protocol_admission(&processor.get("test/c").unwrap(), &[true]);
+                let survivor = processor.get("test/a").unwrap();
+                let listener = &survivor
+                    .spec
+                    .current_status
+                    .as_ref()
+                    .unwrap()
+                    .listeners
+                    .as_ref()
+                    .unwrap()[0];
+                assert!(listener.conditions.iter().any(|condition| condition.type_ == "Accepted"
+                    && condition.status == "False"
+                    && condition.reason == "SharedListenerPolicyConflict"));
+            }
+            if replay_first {
+                inputs.remove("test/c");
+                processor.on_event_key("test/c".into()).await;
+            } else {
+                inputs.get_mut("test/a").unwrap().metadata.annotations = None;
+                processor.on_event_key("test/a".into()).await;
+            }
+            drain_shared_gateways(&processor, &inputs).await;
+            assert_protocol_admission(&processor.get("test/a").unwrap(), &[true]);
+            assert!(processor.workqueue().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn shared_tcp_conflicts_converge_across_all_serve_controllers() {
     use crate::conf_mgr::sync_runtime::resource_processor::status_diff::status_semantically_changed;
 

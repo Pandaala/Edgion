@@ -35,9 +35,9 @@ they do not directly inspect the old manager handles.
 The exact `-r Gateway -i RetainedListenerHandles` runner selection originally
 sent this dynamic ID to the ordinary Gateway suite, which returned `Unknown
 suite`. `run_integration.sh` now invokes `test_client -g --dynamic-scenario
-RetainedListenerHandles` for that item. If a scenario failure occurs during
-removal or recreation, cleanup reapplies the initial fixtures before deleting
-them so a prior delete does not turn the cleanup into a misleading 404.
+RetainedListenerHandles` for that item. Cleanup uses `delete_all` to attempt
+both Gateways and all three Routes independently, accepting a 404 for an
+already absent resource. It preserves scenario and cleanup failures.
 
 ## In-place rejection and correction
 
@@ -52,7 +52,15 @@ can suspend when its sole owner loses its projection with one current
 `spec.currentStatus.conditions` entry for `Accepted=False`. The same key,
 UID, class and compatible bind can resume. Conflicted declarations may
 establish a continuous handoff. An unrelated pending-only declaration cannot
-bridge an ownership gap. Ambiguous or incompatible eligible owners leave the
+bridge an ownership gap or displace the sole rejected owner on an exclusive
+or shared socket. Previously the presence of any declaration bypassed
+the missing-projection check, or a pending peer in the previous snapshot
+made the owner appear non-exclusive. Check both generations for competing
+declarations, including established shared owners whose admission is pending.
+Exclude unproven pending peers when selecting a sole shared owner as well.
+Keep the same rejection, UID, class, bind and reset
+requirements. An empty table permits recovery without granting the peer
+permission to forward. Ambiguous or incompatible eligible owners leave the
 retained service closed. An observed reset or UID change of the last owner
 breaks continuity. UID-less replacement with no observed lifetime change
 cannot be distinguished from an update.
@@ -93,7 +101,7 @@ TLS modes on the same socket.
 
 An inherited address and an explicit IPv4 wildcard can produce the same
 `ListenerKey` in separate [Controller bind groups](listener-protocol-compatibility.md).
-For an already bound HTTP, HTTPS or TLS service, admitting that peer used to
+For an already bound HTTP, HTTPS or TLS routing service, admitting that peer used to
 retire the entire key. After peer removal, HTTP and gRPC requests through
 the original proxy still failed the manager identity checks in
 [`HttpListenerPublication`](../../../../edgion-gateway/src/plugins/publication/views.rs).
@@ -109,7 +117,23 @@ On recovery, a route table can be republished before the Gateway deletion
 reaches that index. A cached Route for the alias must have no matching owner
 in that intermediate publication. Removing the alias restores routing through
 the original handles.
-Losing the last continuing owner still retires them. Preserve startup overlap
+Losing the last continuing owner still retires them. The physical socket
+remains bound. Deriving policy eligibility from the live registration used to
+discard the address constraint at retirement. A full list or alias replay
+then admitted a peer that a deletion-only update had kept out.
+`RegisteredListeners` excludes redirect-only services, which have no route
+target. It shares the startup bind addresses and inherited markers
+across snapshots independently of its active route targets. With only the
+incompatible peer left, the logical declaration can remain in the inventory,
+but the published policy has no owner. Fresh connections see `Unavailable`
+until restart or a compatible policy publication. No later policy reconnects
+a retired route manager. Existing connections retain their admission.
+
+The initial Gateway list can already contain an admitted alias whose class
+disappears before service selection. Skipping the class alone left the old
+policy input intact through a deletion-only update. Filter preloaded inputs
+using the captured startup sources and `admits_bind` in the same publication
+as the selected EGC targets. Preserve startup overlap
 checks, redirect and TLS mode boundaries, and [PROXY admission](../../../01-architecture/02-gateway/inbound-proxy-policy-isolation.md).
 Recheck this guard if logical keys, admission grouping or table publication change.
 
@@ -138,6 +162,44 @@ that an original listener resumes routing after Gateway recreation. That
 workflow remains outside the [supported lifecycle](../intentional-design/gateway-recreation-requires-restart.md).
 
 ## Verification and re-evaluation
+
+The shared recovery regression observed zero of three retained bindings
+before correction. Check both peer arrival orders and correction while the
+peer remains pending. The startup regression
+`startup_filters_preloaded_alias_when_its_class_disappears` initially found
+the skipped alias in the published index. It models the two cache snapshots
+explicitly and checks both wildcard directions before and after full replay.
+Recheck if startup readiness or the order of listener registration changes.
+
+After the follow-up fixes on 2026-12-23, all 132 selected Gateway tests
+passed. On macOS, `SharedHttpPolicyAdmission` observed HTTP withdrawal
+and recovery on 32003 while the peer stayed pending. `RetainedListenerHandles`
+and the inbound PROXY protocol policy lifecycle script also passed.
+Both dynamic scenarios passed their final cache residue checks. The
+GatewayClass timing case uses controlled snapshots in the unit test.
+
+For bind retirement, compare both wildcard directions, full and incremental
+removal, and peer replay in the handler test below. Check the policy index,
+connection filter and original manager identities separately. The dynamic
+scenario also probes fresh HTTP connections after original-owner removal
+and alias republication. For TCP, `pending_peer_cannot_break_tcp_recovery_or_inherit_the_socket`
+covers both arrival orders and last-route removal. `SharedHttpPolicyAdmission`
+adds a pending peer on the rejected socket with and without an existing route.
+Recheck if pending admission changes or a socket can be replaced at runtime.
+
+Earlier on 2026-12-23 the handler assertion first found the incompatible alias
+in the HTTP policy index after a full list. The TCP test separately observed
+zero remaining bindings instead of one with the pending peer. After the
+corrections, all 131 selected Gateway handler, startup, inbound PROXY, TCP
+manager and plugin publication tests passed. The local macOS
+`SharedHttpPolicyAdmission` run passed both TCP echo recovery cases.
+`RetainedListenerHandles` passed with a separate HTTP pool for recovery
+and deletion. It checked 404 on the retained connection and rejection of
+fresh connections after owner removal and alias republication. Both runs
+passed the cache residue check. These tests do not exercise startup with
+an independently changing GatewayClass.
+
+### Earlier verification before alias retirement and pending-peer coverage
 
 The [Gateway handler regression](../../../../edgion-gateway/tests/unit/runtime/handler_test.rs)
 `bind_alias_withholds_routes_without_retiring_continuous_web_and_tls_managers`
@@ -193,6 +255,15 @@ or Linux CI execution contract changes. A Linux-only failure remains
 unverified by the macOS result.
 
 ## Resolution references
+
+- `CAND-R1` / `CAND-C-1` — keep a sole shared owner across rejection
+  alongside a never-admitted peer.
+- `CAND-A-1` — filter aliases preloaded before startup binding registration.
+
+- `listener-bind-retirement-leaves-stale-alias-policy` — keep the startup
+  bind restriction after retirement, including on full sync and replay.
+- `listener-pending-peer-breaks-tcp-recovery` — preserve an exclusive
+  owner's recovery through pending-only declarations.
 
 - `listener-bind-alias-retires-healthy-http-manager` — preserve continuous
   startup bindings during a transient bind alias.

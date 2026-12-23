@@ -60,7 +60,13 @@ when a GatewayClass changes independently of the Gateway snapshot.
 Process duplicate declarations before healthy siblings so list order cannot
 give a duplicate peer authority over an unrelated host. Policy-blocked
 members remain discoverable by identity but cannot select a protocol or
-service policy. Removing the last duplicate restores policy evaluation.
+service policy. Removing the last duplicate schedules fresh policy evaluation.
+Until that evaluation admits the survivor, it cannot displace an admitted
+peer on another hostname. A hostname count alone used to promote the
+survivor during the gap between deletion and its queued reconciliation.
+Keep the rejection reason on the indexed declaration. Also check current
+hostname counts because a newly duplicated incumbent may still await its
+first requeue. Duplicate declarations continue to reserve their protocol.
 Dedicated Gateways and unconstructible classes do not contribute. Preserve
 transition times against the final conditions after shared admission,
 [deterministic diagnostics](../../status/regression-guards/deterministic-condition-messages.md)
@@ -94,6 +100,21 @@ passthrough and UDP, with a healthy sibling and subsequent recovery.
 `duplicate_hostname_precedes_policy_and_cannot_choose_policy_for_another_host`
 checks two catchalls with incompatible HTTP settings.
 
+`duplicate_survivor_waits_for_policy_admission_in_both_replay_orders`
+drains the real Gateway queue with and without an incumbent replay ahead
+of the survivor. Check H2 and redirect mismatches, stable replay and recovery
+after compatibility or withdrawal. The duplicate phase of
+`SharedHttpPolicyAdmission` checks traffic on the healthy host. Only the
+processor test controls the replay order.
+
+On 2026-12-23 the manager replay and queue regression both failed before
+the change. The queued replay rejected the healthy host for `enableHttp2`.
+After the fix all 35 selected Controller listener manager, shared Gateway
+and survivor tests passed. The local macOS `SharedHttpPolicyAdmission`
+run also passed, including healthy host traffic and the cache residue check.
+This checks removal after both duplicates
+reported conflicts. It does not establish a winner for arbitrary
+interleavings before those initial observations converge.
 
 The Controller processor tests cover all four reported pairs, shared owner
 withdrawal, mixed TLS modes and stable condition timestamps. Gateway startup
@@ -144,6 +165,9 @@ Recheck when protocol multiplexing, bind identity, shared admission,
 status projection or native recovery priority changes.
 
 ## Resolution references
+
+- `listener-duplicate-survivor-preempts-http-policy` — keep rejected
+  duplicate survivors out of service policy until admission.
 
 - `ctrl-proc2-01` — fixed transport separation and protocol conflict reporting
   before incompatible services could reach startup.

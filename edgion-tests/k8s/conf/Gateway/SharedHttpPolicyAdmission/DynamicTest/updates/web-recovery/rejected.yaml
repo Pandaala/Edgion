@@ -1,0 +1,15 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shared-policy-b
+  namespace: edgion-test
+spec:
+  gatewayClassName: shared-policy-b
+  infrastructure:
+    labels:
+      team: web
+  listeners:
+    - name: healthy
+      protocol: HTTP
+      port: 32003
+      hostname: shared-policy-b.sandbox.example.com

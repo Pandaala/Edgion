@@ -213,8 +213,19 @@ impl PluginPublisher {
     }
 
     /// Register the selected sockets once, before any service starts accepting traffic.
-    pub(crate) fn bind_listener_configs(&self, targets: HashMap<ListenerKey, Option<String>>) {
-        self.change(|state| state.listener_configs = targets);
+    pub(crate) fn bind_listener_configs(
+        &self,
+        targets: HashMap<ListenerKey, Option<String>>,
+        admits_bind: impl Fn(&str, &ListenerKey) -> bool,
+    ) {
+        self.change(|state| {
+            state.listener_configs = targets;
+            // The initial Gateway list predates service selection. A class can
+            // disappear before startup without a new Gateway publication.
+            for (name, gateway) in &mut state.gateways {
+                gateway.listeners.retain(|listener| admits_bind(name, &listener.key));
+            }
+        });
     }
 
     /// Callers pass owned facts. HTTP/GRPC writers retain their rebuild mutex

@@ -1,5 +1,5 @@
 //! Protocol, TCP ownership and shared HTTP policy conflicts preserve healthy listeners and recover.
-use super::ai_backend_cleanup::{cleanup_resources, combine_outcomes, run_with_cleanup};
+use super::ai_backend_cleanup::{combine_outcomes, delete_applied_resources, run_with_cleanup};
 use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::status::attachment_conditions;
 use crate::dynamic::ScenarioCtx;
@@ -13,7 +13,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const NAMESPACE: &str = "edgion-test";
 const TCP_RECOVERY: &str = "shared-policy-tcp-recovery";
+const TCP_PENDING: &str = "shared-policy-tcp-pending";
+const HTTP_DUPLICATE: &str = "shared-policy-duplicate";
 const TCP_GATEWAY: &str = "bootstrap/tcp-recovery.yaml";
+const GATEWAY_A: &str = "bootstrap/gateway-a.yaml";
 const CONVERGENCE: Duration = Duration::from_secs(20);
 #[derive(Clone, Copy)]
 enum TcpBackend {
@@ -25,6 +28,7 @@ enum TcpBackend {
 enum Phase {
     Compatible(TcpBackend),
     ProtocolConflict,
+    Duplicate,
     Rejected,
     Released,
 }
@@ -33,7 +37,7 @@ enum Phase {
 enum TcpRecovery {
     Empty,
     Invalid,
-    Rejected { with_route: bool },
+    Rejected { with_route: bool, pending: bool },
     Forwarding(&'static [u8]),
 }
 
@@ -172,11 +176,22 @@ fn assert_recovery_gateway(gateways: &Value, port: u16, phase: TcpRecovery) -> R
         .filter(|listener| listener["port"] == port && listener["protocol"] == "TCP")
         .count();
     let accepted = current_condition(gateway, &gateway["spec"]["currentStatus"], TCP_RECOVERY, "Accepted")?;
-    if matches!(phase, TcpRecovery::Rejected { .. }) {
+    if let TcpRecovery::Rejected { pending, .. } = phase {
         ensure!(
-            accepted["status"] == "False" && gateway["spec"]["listeners"].is_null() && declarations == 0,
-            "expected a rejected Gateway with no listener projection"
+            accepted["status"] == "False"
+                && gateway["spec"]["listeners"].is_null()
+                && declarations == usize::from(pending),
+            "unexpected TCP declarations during rejection"
         );
+        if pending {
+            let peer = resource(gateways, NAMESPACE, TCP_PENDING)?;
+            ensure!(
+                peer["spec"]["sharedListenerAdmissionPending"] == true
+                    && peer["spec"]["listeners"][0]["port"] == port
+                    && listener_condition(peer, "stream", "Programmed")?["status"] == "True",
+                "expected a pending-only TCP peer"
+            );
+        }
         return Ok(());
     }
     let invalid = matches!(phase, TcpRecovery::Invalid);
@@ -224,7 +239,7 @@ async fn assert_tcp_recovery(ctx: &TestContext, phase: TcpRecovery) -> Result<()
         probe_tcp_request(ctx, port, TcpBackend::Echo, payload).await
     } else {
         // A cached route could keep the manager alive even if the sole declaration were lost.
-        if matches!(phase, TcpRecovery::Rejected { with_route: true }) {
+        if matches!(phase, TcpRecovery::Rejected { with_route: true, .. }) {
             let route = resource(&routes, NAMESPACE, TCP_RECOVERY)?;
             ensure!(
                 route["spec"]["resolvedListeners"].is_null() && route["spec"]["resolvedListenerAttachments"].is_null(),
@@ -249,6 +264,24 @@ async fn assert_tcp_recovery(ctx: &TestContext, phase: TcpRecovery) -> Result<()
     }
 }
 
+async fn assert_web_withdrawn(ctx: &TestContext) -> Result<()> {
+    let port = PortConfig::load()
+        .map_err(anyhow::Error::msg)?
+        .require_port("Gateway/SharedHttpPolicyAdmission/Healthy", PortKind::Http)
+        .map_err(anyhow::Error::msg)?;
+    let gateways = published(ctx, "Gateway").await?;
+    let owner = resource(&gateways, NAMESPACE, "shared-policy-b")?;
+    let pending = resource(&gateways, NAMESPACE, "shared-policy-unusable")?;
+    ensure!(
+        current_condition(owner, &owner["spec"]["currentStatus"], "shared-policy-b", "Accepted")?["status"] == "False"
+            && owner["spec"]["listeners"].is_null()
+            && pending["spec"]["sharedListenerAdmissionPending"] == true
+            && listener_condition(pending, "pending-web", "Programmed")?["status"] == "True",
+        "expected a withdrawn HTTP owner and a pending peer"
+    );
+    probe_tcp(ctx, port, TcpBackend::Closed).await
+}
+
 async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     let ports = PortConfig::load().map_err(anyhow::Error::msg)?;
     let shared = ports
@@ -260,7 +293,7 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     let tcp = ports
         .require_port("Gateway/SharedHttpPolicyAdmission", PortKind::Tcp)
         .map_err(anyhow::Error::msg)?;
-    let rejected = matches!(phase, Phase::Rejected | Phase::ProtocolConflict);
+    let rejected = matches!(phase, Phase::Rejected | Phase::ProtocolConflict | Phase::Duplicate);
     if !matches!(phase, Phase::Released) {
         probe(ctx, "a", shared, 200).await?;
     }
@@ -268,7 +301,7 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     probe(ctx, "b", healthy, 200).await?;
     let backend = match phase {
         Phase::Compatible(backend) => backend,
-        Phase::ProtocolConflict | Phase::Rejected => TcpBackend::Closed,
+        Phase::ProtocolConflict | Phase::Rejected | Phase::Duplicate => TcpBackend::Closed,
         Phase::Released => TcpBackend::Http,
     };
     probe_tcp(ctx, tcp, backend).await?;
@@ -302,7 +335,7 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
     let names: &[&str] = match phase {
         Phase::Compatible(_) => &["shared", "healthy", "stream", "overlap"],
         Phase::ProtocolConflict => &["shared", "healthy", "stream", "tcp", "udp"],
-        Phase::Rejected | Phase::Released => &["shared", "healthy", "stream"],
+        Phase::Rejected | Phase::Duplicate | Phase::Released => &["shared", "healthy", "stream"],
     };
     ensure!(listeners.len() == names.len(), "unexpected listener status count");
     for &name in names {
@@ -310,7 +343,9 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
             (Phase::Compatible(_), "stream" | "overlap") | (Phase::ProtocolConflict, "shared" | "tcp") => {
                 Some("ProtocolConflict")
             }
-            (Phase::ProtocolConflict | Phase::Rejected, "stream") => Some("ListenerConflict"),
+            (Phase::Duplicate, "shared") | (Phase::ProtocolConflict | Phase::Rejected | Phase::Duplicate, "stream") => {
+                Some("ListenerConflict")
+            }
             _ => None,
         };
         let admitted = conflict.is_none() && !(name == "shared" && rejected);
@@ -333,6 +368,19 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
                 );
             }
         }
+    }
+    if matches!(phase, Phase::Duplicate) {
+        let peer = resource(&gateways, NAMESPACE, HTTP_DUPLICATE)?;
+        let accepted = listener_condition(peer, "shared", "Accepted")?;
+        ensure!(
+            accepted["status"] == "False" && accepted["reason"] == "ListenerConflict",
+            "duplicate not rejected"
+        );
+    } else {
+        ensure!(
+            resource(&gateways, NAMESPACE, HTTP_DUPLICATE).is_err(),
+            "temporary duplicate still published"
+        );
     }
     if matches!(phase, Phase::Rejected) {
         let accepted = listener_condition(gateway, "shared", "Accepted")?;
@@ -416,6 +464,7 @@ async fn assert_phase(ctx: &TestContext, phase: Phase) -> Result<()> {
 enum AdmissionSuite {
     Shared(Phase),
     Recovery(TcpRecovery),
+    WebWithdrawn,
 }
 impl TestSuite for AdmissionSuite {
     fn name(&self) -> &str {
@@ -432,6 +481,7 @@ impl TestSuite for AdmissionSuite {
                     let result = match suite {
                         AdmissionSuite::Shared(phase) => assert_phase(&ctx, phase).await,
                         AdmissionSuite::Recovery(phase) => assert_tcp_recovery(&ctx, phase).await,
+                        AdmissionSuite::WebWithdrawn => assert_web_withdrawn(&ctx).await,
                     };
                     match result {
                         Ok(()) => TestResult::passed(start.elapsed()),
@@ -454,6 +504,10 @@ fn released() -> Box<dyn TestSuite> {
 }
 static PHASES: &[PhaseSuite] = &[
     PhaseSuite {
+        name: "web_withdrawn",
+        factory: || Box::new(AdmissionSuite::WebWithdrawn),
+    },
+    PhaseSuite {
         name: "tcp_empty",
         factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Empty)),
     },
@@ -467,7 +521,21 @@ static PHASES: &[PhaseSuite] = &[
     },
     PhaseSuite {
         name: "tcp_withdrawn",
-        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Rejected { with_route: true })),
+        factory: || {
+            Box::new(AdmissionSuite::Recovery(TcpRecovery::Rejected {
+                with_route: true,
+                pending: false,
+            }))
+        },
+    },
+    PhaseSuite {
+        name: "tcp_pending",
+        factory: || {
+            Box::new(AdmissionSuite::Recovery(TcpRecovery::Rejected {
+                with_route: true,
+                pending: true,
+            }))
+        },
     },
     PhaseSuite {
         name: "tcp_restored",
@@ -475,7 +543,21 @@ static PHASES: &[PhaseSuite] = &[
     },
     PhaseSuite {
         name: "tcp_rejected_empty",
-        factory: || Box::new(AdmissionSuite::Recovery(TcpRecovery::Rejected { with_route: false })),
+        factory: || {
+            Box::new(AdmissionSuite::Recovery(TcpRecovery::Rejected {
+                with_route: false,
+                pending: false,
+            }))
+        },
+    },
+    PhaseSuite {
+        name: "tcp_pending_empty",
+        factory: || {
+            Box::new(AdmissionSuite::Recovery(TcpRecovery::Rejected {
+                with_route: false,
+                pending: true,
+            }))
+        },
     },
     PhaseSuite {
         name: "tcp_added_after_repair",
@@ -498,6 +580,10 @@ static PHASES: &[PhaseSuite] = &[
         factory: || Box::new(AdmissionSuite::Shared(Phase::ProtocolConflict)),
     },
     PhaseSuite {
+        name: "duplicate",
+        factory: || Box::new(AdmissionSuite::Shared(Phase::Duplicate)),
+    },
+    PhaseSuite {
         name: "rejected",
         factory: rejected,
     },
@@ -506,24 +592,35 @@ static PHASES: &[PhaseSuite] = &[
         factory: released,
     },
 ];
+// A previous client may have stopped between publishing and removing the duplicate.
+async fn reset_shared(ctx: &ScenarioCtx) -> Result<()> {
+    combine_outcomes([
+        (
+            "remove duplicate",
+            delete_applied_resources(ctx, &[("Gateway", NAMESPACE, HTTP_DUPLICATE)]).await,
+        ),
+        ("restore shared owners", restore(ctx).await),
+    ])
+}
+
 async fn restore(ctx: &ScenarioCtx) -> Result<()> {
-    // `bootstrap` owns Gateways A and B; this copy only restores them (kept
-    // outside the initial fixtures, so every object has one initial owner).
-    let gateways = ctx.apply_dir("updates/restore").await;
-    let route = ctx.apply_dir("bootstrap/z-shared-tcp.yaml").await;
-    if let (Err(gateways), Err(route)) = (&gateways, &route) {
-        anyhow::bail!("gateway restore failed: {gateways:#}; echo route restore failed: {route:#}");
-    }
-    gateways?;
-    route?;
+    combine_outcomes([
+        ("restore Gateway A", ctx.apply_dir(GATEWAY_A).await),
+        ("restore Gateway B", ctx.apply_dir("bootstrap/gateway-b.yaml").await),
+        ("restore echo route", ctx.apply_dir("bootstrap/z-shared-tcp.yaml").await),
+    ])?;
     ctx.wait_phase(SCENARIO, "compatible", CONVERGENCE).await
 }
 async fn reset_tcp_recovery(ctx: &ScenarioCtx) -> Result<()> {
     combine_outcomes([
+        (
+            "remove pending peer",
+            delete_applied_resources(ctx, &[("Gateway", NAMESPACE, TCP_PENDING)]).await,
+        ),
         ("restore TCP listener", ctx.apply_dir(TCP_GATEWAY).await),
         (
             "remove temporary route",
-            cleanup_resources(ctx, &[("TCPRoute", NAMESPACE, TCP_RECOVERY)]).await,
+            delete_applied_resources(ctx, &[("TCPRoute", NAMESPACE, TCP_RECOVERY)]).await,
         ),
     ])?;
     ctx.wait_phase(SCENARIO, "tcp_empty", CONVERGENCE).await
@@ -550,6 +647,10 @@ async fn recover_tcp_listener(ctx: &ScenarioCtx) -> Result<()> {
 
             ctx.apply_dir(REJECT).await?;
             ctx.wait_phase(SCENARIO, "tcp_withdrawn", CONVERGENCE).await?;
+            ctx.apply_dir("updates/tcp-recovery/pending.yaml").await?;
+            ctx.wait_phase(SCENARIO, "tcp_pending", CONVERGENCE).await?;
+            delete_applied_resources(ctx, &[("Gateway", NAMESPACE, TCP_PENDING)]).await?;
+            ctx.wait_phase(SCENARIO, "tcp_withdrawn", CONVERGENCE).await?;
             ensure!(recovery_uid(ctx).await? == uid, "TCP rejection replaced the Gateway");
             ctx.apply_dir(TCP_GATEWAY).await?;
             ctx.wait_phase(SCENARIO, "tcp_restored", CONVERGENCE).await?;
@@ -557,6 +658,10 @@ async fn recover_tcp_listener(ctx: &ScenarioCtx) -> Result<()> {
 
             reset_tcp_recovery(ctx).await?;
             ctx.apply_dir(REJECT).await?;
+            ctx.wait_phase(SCENARIO, "tcp_rejected_empty", CONVERGENCE).await?;
+            ctx.apply_dir("updates/tcp-recovery/pending.yaml").await?;
+            ctx.wait_phase(SCENARIO, "tcp_pending_empty", CONVERGENCE).await?;
+            delete_applied_resources(ctx, &[("Gateway", NAMESPACE, TCP_PENDING)]).await?;
             ctx.wait_phase(SCENARIO, "tcp_rejected_empty", CONVERGENCE).await?;
             ensure!(recovery_uid(ctx).await? == uid, "TCP rejection replaced the Gateway");
             ctx.apply_dir(TCP_GATEWAY).await?;
@@ -688,13 +793,16 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             };
             recover_initially_missing_certificate(&ctx).await?;
             recover_tcp_listener(&ctx).await?;
+            reset_shared(&ctx).await?;
+            ctx.apply_dir("updates/web-recovery/rejected.yaml").await?;
+            ctx.wait_phase(SCENARIO, "web_withdrawn", CONVERGENCE).await?;
+            restore(&ctx).await?;
             if let Some((pid_path, pid_before)) = local_process {
                 ensure!(
                     tokio::fs::read_to_string(pid_path).await? == pid_before,
                     "listener recovery restarted the Gateway"
                 );
             }
-            restore(&ctx).await?;
             let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
             ensure!(
                 client
@@ -707,13 +815,17 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.wait_phase(SCENARIO, "tcp_unmatched", CONVERGENCE).await?;
             ctx.apply_dir("updates/grant").await?;
             ctx.wait_phase(SCENARIO, "tcp_granted", CONVERGENCE).await?;
-            ctx.apply_dir("updates/restore").await?;
+            ctx.apply_dir(GATEWAY_A).await?;
             ctx.wait_phase(SCENARIO, "tcp_unmatched", CONVERGENCE).await?;
             restore(&ctx).await?;
             ctx.apply_dir("updates/protocol-conflict").await?;
             ctx.wait_phase(SCENARIO, "protocol_conflict", CONVERGENCE).await?;
             restore(&ctx).await?;
             ctx.apply_dir("updates").await?;
+            ctx.wait_phase(SCENARIO, "rejected", CONVERGENCE).await?;
+            ctx.apply_dir("updates/duplicate").await?;
+            ctx.wait_phase(SCENARIO, "duplicate", CONVERGENCE).await?;
+            delete_applied_resources(&ctx, &[("Gateway", NAMESPACE, HTTP_DUPLICATE)]).await?;
             ctx.wait_phase(SCENARIO, "rejected", CONVERGENCE).await?;
             restore(&ctx).await?;
             ctx.apply_dir("updates").await?;
@@ -729,12 +841,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.wait_phase(SCENARIO, "released", CONVERGENCE).await
         }
         .await;
-        let restored = restore(&ctx).await;
-        match (result, restored) {
-            (Ok(()), restored) => restored,
-            (Err(error), Ok(())) => Err(error),
-            (Err(error), Err(restore)) => Err(anyhow::anyhow!("{error:#}; restore failed: {restore:#}")),
-        }
+        combine_outcomes([("scenario", result), ("final cleanup", reset_shared(&ctx).await)])
     })
 }
 pub static SCENARIO: &Scenario = &Scenario {
@@ -743,3 +850,7 @@ pub static SCENARIO: &Scenario = &Scenario {
     run,
     phases: PHASES,
 };
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/client/dynamic/scenarios/shared_http_policy_admission_test.rs"]
+mod tests;

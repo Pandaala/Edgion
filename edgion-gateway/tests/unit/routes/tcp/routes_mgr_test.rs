@@ -538,6 +538,79 @@ async fn bound_tcp_manager_survives_unprogrammed_and_pending_declarations() {
 }
 
 #[tokio::test]
+async fn pending_peer_cannot_break_tcp_recovery_or_inherit_the_socket() {
+    use edgion_common::conf_sync::traits::ConfHandler;
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::tcp::routes_mgr::tests",
+        "pending_peer_cannot_break_tcp_recovery_or_inherit_the_socket",
+        "EDGION_PENDING_TCP_RECOVERY_CHILD",
+        "admission",
+        || async {
+            let handler = crate::runtime::create_gateway_handler();
+            let managers = get_global_tcp_route_managers();
+            let key = make_listener_key(9141, "TCP");
+            let mut a = tcp_gateway("test-gateway");
+            a.metadata.uid = Some("original".into());
+            let rejected = rejected_projection(&a);
+            let mut peer = tcp_gateway("pending");
+            peer.spec.gateway_class_name = "missing-target".into();
+            peer.spec.shared_listener_admission_pending = true;
+            let route = HashMap::from([(
+                "default/echo".into(),
+                Arc::new(create_test_tcp_route("default", "echo", key.clone())),
+            )]);
+            for peer_first in [false, true] {
+                for remove_route in [false, true] {
+                    handler.full_set(&gateway_batch(&[&a]));
+                    let bound = register(&key, &a);
+                    managers.full_set(&route);
+                    assert!(bound.load_route_table().match_route().is_some());
+                    if peer_first {
+                        handler.partial_update(gateway_batch(&[&peer]), HashMap::new(), HashSet::new());
+                        assert!(bound.load_route_table().match_route().is_some());
+                    }
+                    handler.partial_update(HashMap::new(), gateway_batch(&[&rejected]), HashSet::new());
+                    if !peer_first {
+                        handler.partial_update(gateway_batch(&[&peer]), HashMap::new(), HashSet::new());
+                    }
+                    let check = || {
+                        assert_eq!(managers.stats().binding_count, 1);
+                        assert!(Arc::ptr_eq(&bound, &managers.get_or_create_listener_manager(&key)));
+                        assert!(bound.load_route_table().match_route().is_none());
+                    };
+                    check();
+                    if remove_route {
+                        managers.partial_update(HashMap::new(), HashMap::new(), HashSet::from(["default/echo".into()]));
+                    }
+                    handler.full_set(&gateway_batch(&[&rejected, &peer]));
+                    handler.partial_update(HashMap::new(), gateway_batch(&[&peer]), HashSet::new());
+                    check();
+                    handler.partial_update(
+                        HashMap::new(),
+                        HashMap::new(),
+                        HashSet::from(["default/pending".into()]),
+                    );
+                    check();
+                    handler.full_set(&gateway_batch(&[&a]));
+                    if remove_route {
+                        check();
+                        managers.full_set(&route);
+                    }
+                    assert!(bound.load_route_table().match_route().is_some());
+                    handler.full_set(&gateway_batch(&[&rejected, &peer]));
+                    check();
+                    handler.full_set(&gateway_batch(&[&peer]));
+                    assert_eq!(managers.stats().binding_count, 0);
+                    assert!(bound.load_route_table().match_route().is_none());
+                    managers.full_set(&HashMap::new());
+                }
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn tcp_binding_requires_continuous_ownership_even_with_a_stale_route() {
     use edgion_common::conf_sync::traits::ConfHandler;
     use edgion_resources::constants::annotations::edgion::LOCAL_BIND_IP;
