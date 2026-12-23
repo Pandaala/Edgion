@@ -141,3 +141,23 @@ fn empty_table_retain_is_noop() {
     table.retain_referenced(&[key(RouteKindName::HTTPRoute, "p", "c")]);
     assert!(table.is_empty());
 }
+
+#[test]
+fn deferred_collection_rotates_past_live_parents_and_rechecks_subtrees() {
+    let table: DelegationSlotTable<u32> = DelegationSlotTable::new();
+    let keys: Vec<_> = (0..18)
+        .map(|i| key(RouteKindName::HTTPRoute, "parent", &format!("child-{i}")))
+        .collect();
+    let mut held: Vec<_> = keys.iter().map(|key| table.get_or_create(key)).collect();
+    table.retain_referenced(&keys);
+    held[16].store(Some(Arc::new(42)));
+    held.truncate(16);
+    table.retain_referenced(&[]);
+    assert_eq!(table.len(), 18, "the first batch contains only live parents");
+    table.retain_referenced(&[]);
+    assert!(table.get(&keys[17]).is_none());
+    assert_eq!(table.get(&keys[16]).unwrap().load().as_deref(), Some(&42));
+    drop(held);
+    table.retain_referenced(&[]);
+    assert_eq!(table.len(), 1);
+}

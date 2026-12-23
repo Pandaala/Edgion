@@ -327,7 +327,35 @@ impl PluginValidation for GrpcJsonTranscoderConfig {
 }
 impl CompiledGrpcTranscoder {
     pub fn bind(&self, method: &str, path: &str, query: Option<&str>) -> Result<BoundRequest, TranscodingError> {
-        if path.len().saturating_add(query.map_or(0, str::len)) > 65536 {
+        self.bind_views(method, path, query, None)
+    }
+
+    /// Match the configured logical path. If a decoded percent is present,
+    /// recover capture spelling from the wire view before HttpRule decoding.
+    pub fn bind_normalized(
+        &self,
+        method: &str,
+        path: &str,
+        wire: &str,
+        query: Option<&str>,
+        cfg: &crate::path_normalization::PathNormalizationConfig,
+    ) -> Result<BoundRequest, TranscodingError> {
+        let escaped = (cfg.match_path == crate::path_normalization::MatchPath::FullyDecoded
+            && path.contains('%')
+            && wire.contains("%25"))
+        .then_some((wire, cfg));
+        self.bind_views(method, path, query, escaped)
+    }
+
+    fn bind_views(
+        &self,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        escaped: Option<(&str, &crate::path_normalization::PathNormalizationConfig)>,
+    ) -> Result<BoundRequest, TranscodingError> {
+        let path_len = escaped.map_or(path.len(), |(wire, _)| wire.len().max(path.len()));
+        if path_len.saturating_add(query.map_or(0, str::len)) > 65536 {
             return Err(TranscodingError::Invalid);
         }
         let mut matched = self
@@ -338,7 +366,8 @@ impl CompiledGrpcTranscoder {
         if matched.next().is_some() {
             return Err(TranscodingError::Invalid);
         }
-        binding.bind(path, query, self.ignore_unknown_query)
+        let escaped = escaped.map(|(wire, cfg)| crate::path_normalization::normalize::escaped_match_path(wire, cfg));
+        binding.bind(path, query, self.ignore_unknown_query, escaped.as_deref())
     }
 }
 fn rpc_path(method: &MethodDescriptor) -> String {

@@ -13,7 +13,7 @@ matches:
       value: /api/users
 ```
 
-Matches only `/api/users`. It does not match `/api/users/` or `/api/users/123`.
+By default this rule matches `/api/users` only. Enabling `removeTrailingSlash` also matches `/api/users/`. Neither setting matches `/api/users/123`.
 
 ### PathPrefix
 
@@ -50,7 +50,7 @@ Matches the path against a regular expression. Use this for patterns that prefix
 | `type` | Enum | `PathPrefix` | Match type. Allowed values: `Exact` \| `PathPrefix` \| `RegularExpression` |
 | `value` | String | `/` (for `PathPrefix`) | The path or pattern to match. Case-sensitive |
 
-For `Exact` and `PathPrefix`, the configured value is normalized at load time (percent-encoded slashes decoded, dot-segments and duplicate slashes collapsed) so it matches the normalized request path. `RegularExpression` values are left untouched.
+The listener applies its [EGC path policy](../../../path-normalization.md) to both the request and configured `Exact` and `PathPrefix` values. By default it merges repeated slashes, removes dot segments and preserves encoded slashes. A request for `/a%2Fb` therefore misses an `Exact` rule for `/a/b`. With `encodedSlash: Separator` it matches. Regular expressions run unchanged against the logical path.
 
 ## Named path parameters
 
@@ -88,9 +88,9 @@ resolved by the following criteria in order:
 3. More path segments, counting each parameter as one segment.
 
 The parameter identifier does not contribute to specificity. Renaming `:id`
-to `:customerIdentifier` therefore does not change precedence. Repeated slashes
-are normalized first. A trailing slash is ignored for PathPrefix matching and
-precedence. For Exact, it remains a required literal character and adds no segment.
+to `:customerIdentifier` therefore does not change precedence. The listener merges repeated slashes
+only when `mergeSlashes` is enabled. PathPrefix ignores a trailing slash for matching
+and precedence. Exact retains it unless `removeTrailingSlash` is enabled.
 
 For a request to `/a/b/c`, `/:x/b/c` wins over `/a/:x/:y` because it has
 more static segments. `/a/:x/c` and `/:x/b/c` have equal path specificity:

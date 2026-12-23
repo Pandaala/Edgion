@@ -13,7 +13,7 @@ matches:
       value: /api/users
 ```
 
-只匹配 `/api/users`，不匹配 `/api/users/` 或 `/api/users/123`。
+默认只匹配 `/api/users`。开启 `removeTrailingSlash` 后也匹配 `/api/users/`。两种设置均不匹配 `/api/users/123`。
 
 ### PathPrefix
 
@@ -49,7 +49,7 @@ matches:
 | `type` | Enum | `PathPrefix` | 匹配类型。允许值：`Exact` \| `PathPrefix` \| `RegularExpression` |
 | `value` | String | `/`（`PathPrefix` 时） | 要匹配的路径或模式。大小写敏感 |
 
-对于 `Exact` 和 `PathPrefix`，配置的值在加载时会被规范化（percent 编码的斜杠被解码，点段和重复斜杠被折叠），从而与规范化后的请求路径匹配。`RegularExpression` 的值保持原样。
+监听器对请求路径和 `Exact`、`PathPrefix` 的配置值应用同一份 [EGC 路径策略](../../../path-normalization.md)。默认合并重复斜杠、消除点段、保留编码斜杠。请求 `/a%2Fb` 默认不会命中值为 `/a/b` 的 `Exact` 规则，设置 `encodedSlash: Separator` 后可以命中。正则表达式原样应用于逻辑路径。
 
 ## 命名路径参数
 
@@ -85,7 +85,7 @@ matches:
 2. 静态 Unicode 字符更多，包括斜杠；`/::` 按实际字面量 `/:` 计数。
 3. 路径段数更多，每个参数计为一个段。
 
-参数名不参与具体程度比较，因此将 `:id` 改名为 `:customerIdentifier` 不会改变优先级。重复斜杠先规范化；PathPrefix 在匹配和优先级比较时忽略尾斜杠。Exact 的尾斜杠仍是必须匹配的字面字符，不增加段数。
+参数名不参与具体程度比较，因此将 `:id` 改名为 `:customerIdentifier` 不会改变优先级。仅启用 `mergeSlashes` 时合并重复斜杠。PathPrefix 在匹配和优先级比较时忽略尾斜杠。Exact 默认区分尾斜杠，启用 `removeTrailingSlash` 后不再区分。
 
 对于请求 `/a/b/c`，`/:x/b/c` 比 `/a/:x/:y` 的静态段更多，因此优先。`/a/:x/c` 与 `/:x/b/c` 的路径具体程度相同；静态段出现得更靠前不会额外提高优先级。对于重叠前缀，`/a` 优先于 `/:x/:y`，因为静态约束优先于参数深度。
 

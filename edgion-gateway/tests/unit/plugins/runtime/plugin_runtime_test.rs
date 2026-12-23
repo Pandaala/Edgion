@@ -1209,6 +1209,7 @@ async fn transcoder_body_admission_preserves_json_errors_and_operator_limit() {
         session.expect_grpc_transcoding_allowed().times(1).return_const(true);
         session.expect_get_method().return_const("POST".to_string());
         session.expect_get_path().return_const("/v1/hello".to_string());
+        session.expect_get_wire_path().return_const("/v1/hello".to_string());
         session.expect_request_query().return_const(None);
         session.expect_ctx().return_const(EdgionHttpContext::new());
         session
@@ -1280,6 +1281,7 @@ async fn transcoder_current_query_binding_precedes_body_capture() {
         session.expect_grpc_transcoding_allowed().times(1).return_const(true);
         session.expect_get_method().return_const("GET".to_string());
         session.expect_get_path().return_const("/v1/numbers".to_string());
+        session.expect_get_wire_path().return_const("/v1/numbers".to_string());
         session.expect_get_query().never();
         session.expect_request_query().times(1).return_const(query);
         session.expect_ctx().return_const(EdgionHttpContext::new());

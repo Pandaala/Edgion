@@ -830,7 +830,7 @@ fn outbound_default_path_uses_entry_while_path_template_uses_current() {
             let mut session = MockPluginSession::new();
             session.expect_get_request_path().return_const("/users/42".to_string());
             session.expect_get_request_method().return_const(Some("GET"));
-            session.expect_get_path().return_const(current.to_string());
+            session.expect_get_wire_path().return_const(current.to_string());
             let req = CompiledRequest::from_spec(&spec)
                 .unwrap()
                 .build_request(&session, None, "http://auth.test", None, &mut Default::default())
@@ -1352,5 +1352,36 @@ fn invalid_rendered_override_preserves_last_valid_header() {
             assert_eq!(headers["x-order"], if last_valid { "last" } else { "first" });
             assert!(headers["x-order"].is_sensitive());
         }
+    }
+}
+
+#[test]
+fn outbound_path_template_keeps_delimiters_in_path_and_query_args_separate() {
+    use edgion_resources::resources::common::outbound_request::{CustomField, CustomSource, PathSpec};
+    let mut session = MockPluginSession::new();
+    session.expect_get_request_method().return_const(Some("GET"));
+    session.expect_get_wire_path().return_const("/a%3Fb%23c;v=1".to_owned());
+    session.expect_get_path().return_const("/a?b#c".to_owned());
+    for with_args in [false, true] {
+        let mut spec = OutboundRequestSpec {
+            path: Some(PathSpec {
+                template: "/verify${path}".into(),
+                allow_override: false,
+            }),
+            ..Default::default()
+        };
+        if with_args {
+            spec.args.custom.push(CustomField {
+                name: "page".into(),
+                source: CustomSource::Value("1".into()),
+            });
+        }
+        let request = CompiledRequest::from_spec(&spec)
+            .unwrap()
+            .build_request(&session, None, "http://auth.test", None, &mut Default::default())
+            .unwrap();
+        assert_eq!(request.url().path(), "/verify/a%3Fb%23c;v=1");
+        assert_eq!(request.url().query(), with_args.then_some("page=1"));
+        assert_eq!(request.url().fragment(), None);
     }
 }

@@ -112,6 +112,11 @@ iteratively on first reachability, with one slot per target to deduplicate cycle
 and diamonds. A child edit updates its already-bound slots and discovers any new
 descendants. There is no per-request policy lookup or parent rebuild.
 
+On route publications, revisit a bounded number of previously pinned empty
+slots even if their keys have disappeared from the current routes. Recheck
+both the subtree and parent references before removal. This work is shared
+by source and bound slot tables and never runs during request matching.
+
 Source graphs index active bindings weakly. Dropping a captured policy releases
 its slot graph independently of other policies. A first binding and a child edit
 are serialized by the source graph mutex. Never acquire the listener rebuild lock
@@ -129,7 +134,7 @@ retirement tests when changing these lifetimes.
 | Gateway index | one slot per distinct target per active literal policy, each child unit indexed in ≤6 slots per policy with shared runtime owners |
 | Child change | republish only the child; rebuild only its ≤6 subtrees per policy and bind any newly reachable descendants; a declared parent is requeued only when it names the child as a target (a `*` parent or a non-delegating parent is never requeued by a child) |
 | Ordinary route, per request | unchanged path; one `Option` branch replacing the old parent-match check; no slot, no visited set, no allocation |
-| Ordinary route, rest | context +8 bytes; rebuild touches 0 slots; Controller event ≤1 index probe |
+| Ordinary route, rest | context +8 bytes; no ordinary route slots created or rebuilt, up to 16 deferred probes per graph for an ordinary delta; Controller event ≤1 index probe |
 | Delegated request | each slot entered at most once; chain ≤5; at most 64 slot entries per request across all backtracking (`MAX_DELEGATION_SLOT_ENTRIES_PER_REQUEST`), empty slots skipped without counting; the visited scan is linear in entries, so bounded by 64. Traefik reaches a bound by not backtracking at all (per-parent child muxer, 404 on a child miss); Edgion keeps backtracking and bounds it with the entry budget |
 
 ## Alternatives and limits

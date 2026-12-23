@@ -784,19 +784,19 @@ fn frame_request_target(
         }
         key.frame(header.uri.scheme_str().unwrap_or("").as_bytes())?;
         key.frame(header.raw_path())?;
-    } else {
-        // Distinct raw or rewritten paths can share one logical match key.
-        // Never hash the transport query here. It may lag a plugin mutation.
-        let target = if ctx.uri_finalized || ctx.forward_raw_path() {
-            if !header.raw_path_is_utf8() {
-                return None;
-            }
-            header.uri.path()
-        } else {
-            ctx.wire_path()
-        };
-        key.frame(if target == ctx.path() { b"" } else { target.as_bytes() })?;
     }
+    // A terminal rewrite and a pending normalization can have identical
+    // native and logical paths but send different targets on a cache miss.
+    // Never read the transport query here, it may lag a plugin mutation.
+    let target = if ctx.uri_finalized || ctx.forward_raw_path() {
+        if !header.raw_path_is_utf8() {
+            return None;
+        }
+        header.uri.path()
+    } else {
+        ctx.wire_path()
+    };
+    key.frame(if target == ctx.path() { b"" } else { target.as_bytes() })?;
     key.number(u64::from(ctx.query().is_some()))?;
     key.frame(header.method.as_str().as_bytes())?;
     key.frame(ctx.path().as_bytes())?;

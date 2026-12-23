@@ -1447,7 +1447,12 @@ fn public_get_key_partitions_wire_target_and_logical_query() {
         Some(builder.finish())
     };
     let plain = key(b"/catalog", &ctx).unwrap();
-    assert_ne!(key(b"//catalog", &ctx), Some(plain));
+    let pending = key(b"//catalog", &ctx).unwrap();
+    assert_ne!(pending, plain);
+    ctx.uri_finalized = true;
+    assert_ne!(key(b"//catalog", &ctx), Some(pending));
+    assert_eq!(key(b"/catalog", &ctx), Some(plain));
+    ctx.uri_finalized = false;
     assert_ne!(key(b"/catalog?", &ctx), Some(plain));
     assert_eq!(key(b"/catalog?q=\xff", &ctx), None);
     ctx.request_query.replace_raw(Some("page=2".into())).unwrap();

@@ -3454,3 +3454,49 @@ fn path_policy_is_pinned_consistent_and_recovers_on_shared_listeners() {
     );
     assert!(old.path_policy.unwrap().merge_slashes);
 }
+
+#[test]
+fn forwarding_and_validation_reload_reuse_only_literal_bindings() {
+    use crate::routes::http::routes_mgr::{DomainRouteRules, HttpPortRouteManager};
+    use edgion_resources::path_normalization::{ForwardPath, MatchPath};
+    let publisher = publisher();
+    update_source(&publisher, plugin("dsl", true), true);
+    let key = ListenerKey("0.0.0.0:18080/HTTP".into());
+    let manager = Arc::new(HttpPortRouteManager::new());
+    publisher.replace_http_routes(
+        HashMap::new(),
+        HashMap::from([(
+            key.clone(),
+            (Arc::downgrade(&manager), Arc::new(DomainRouteRules::new())),
+        )]),
+    );
+    let publish = |forward, reject, mode| {
+        let mut config = config("policy-a", json!({}));
+        let paths = &mut Arc::make_mut(&mut config).spec.path_normalization;
+        paths.merge_slashes = false;
+        paths.forward_path = forward;
+        paths.reject_invalid_percent_encoding = reject;
+        paths.match_path = mode;
+        publisher.update_gateway_configs(HashMap::from([("policy-a".into(), config)]), &HashSet::new());
+        (publisher.snapshot().http_listener(&key), view(&publisher))
+    };
+    let (initial, plugins) = publish(ForwardPath::Normalized, false, MatchPath::Normalized);
+    for reject in [false, true] {
+        let (current, updated) = publish(ForwardPath::Raw, reject, MatchPath::Normalized);
+        assert!(!Arc::ptr_eq(&initial, &current));
+        assert_eq!(current.path_policy.unwrap().forward_path, ForwardPath::Raw);
+        assert_eq!(current.path_policy.unwrap().reject_invalid_percent_encoding, reject);
+        assert_eq!(initial.path_policy.unwrap().forward_path, ForwardPath::Normalized);
+        assert!(Arc::ptr_eq(
+            &initial.http_routes(&manager),
+            &current.http_routes(&manager)
+        ));
+        assert!(Arc::ptr_eq(&plugins, &updated));
+    }
+    let (changed, rebound) = publish(ForwardPath::Raw, true, MatchPath::Decoded);
+    assert!(!Arc::ptr_eq(
+        &initial.http_routes(&manager),
+        &changed.http_routes(&manager)
+    ));
+    assert!(!Arc::ptr_eq(&plugins, &rebound));
+}

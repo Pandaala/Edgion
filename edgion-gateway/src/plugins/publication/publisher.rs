@@ -763,6 +763,13 @@ impl Inputs {
                 rules: rpds::HashTrieMapSync::new_sync(),
             };
             if scope.available {
+                // Request-only settings change the listener view, but not
+                // literals compiled into an otherwise identical plugin.
+                let same_policy = old_signature.is_some_and(|old| {
+                    old.available
+                        && old.policy == plan.signature.policy
+                        && old.path_policy.literal_policy() == plan.signature.path_policy.literal_policy()
+                });
                 for (key, latest) in &plan.signature.http {
                     let (raw_key, latest) = match latest {
                         PluginTarget::Missing => continue,
@@ -776,11 +783,6 @@ impl Inputs {
                     let prior = old_selected
                         .and_then(|selection| selection.get(key))
                         .filter(|selection| selection.raw_key == *raw_key);
-                    let same_policy = old_signature.is_some_and(|old| {
-                        old.available
-                            && old.policy == plan.signature.policy
-                            && old.path_policy == plan.signature.path_policy
-                    });
                     if let Some(prior) = prior.filter(|prior| same_policy && prior.latest == latest) {
                         if let Some(view) = old_scope.and_then(|scope| scope.http.get(key)) {
                             Arc::make_mut(&mut scope.http).insert(key.clone(), Arc::clone(view));
@@ -1059,12 +1061,10 @@ impl Inputs {
             });
             let first = policies.next().unwrap_or_default();
             let path_policy = policies.all(|value| value == first).then_some(first);
-            let prior = previous
-                .http_listeners
-                .get(listener)
-                .filter(|old| old.path_policy == path_policy);
+            let prior = previous.http_listeners.get(listener);
             let old = prior.filter(|old| {
-                old.http_manager.ptr_eq(http_manager)
+                old.path_policy == path_policy
+                    && old.http_manager.ptr_eq(http_manager)
                     && old.grpc_manager.ptr_eq(grpc_manager)
                     && std::ptr::eq(old.http_source.as_ptr(), Arc::as_ptr(http))
                     && Arc::ptr_eq(&old.grpc, grpc)
@@ -1083,7 +1083,14 @@ impl Inputs {
             });
             let view = old.cloned().unwrap_or_else(|| {
                 let bound = match path_policy {
-                    Some(cfg) => crate::routes::http::routes_mgr::bind_path_policy(http, &cfg, prior.map(|p| &p.http)),
+                    Some(cfg) => {
+                        let reusable = prior.filter(|p| {
+                            p.http_manager.ptr_eq(http_manager)
+                                && p.path_policy
+                                    .is_some_and(|old| old.literal_policy() == cfg.literal_policy())
+                        });
+                        crate::routes::http::routes_mgr::bind_path_policy(http, &cfg, reusable.map(|p| &p.http))
+                    }
                     None => Arc::clone(&empty.http),
                 };
                 HttpListenerPublication::new(

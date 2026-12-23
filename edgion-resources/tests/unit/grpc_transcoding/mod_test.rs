@@ -474,7 +474,7 @@ fn annotated_multi_segment_templates_preserve_encoded_slashes_and_empty_matches(
     ] {
         let binding = Arc::new(CompiledBinding::compile(method.clone(), "GET", template, "").unwrap());
         let (_, frame) = binding
-            .bind(path, None, false)
+            .bind(path, None, false, None)
             .unwrap()
             .encode(b"", compiled.limits)
             .unwrap();
@@ -491,7 +491,7 @@ fn annotated_multi_segment_templates_preserve_encoded_slashes_and_empty_matches(
         ("/v1/*:watch", "/v1/a:watch"),
     ] {
         let binding = Arc::new(CompiledBinding::compile(method.clone(), "GET", template, "").unwrap());
-        assert!(binding.bind(path, None, false).is_ok(), "{template} {path}");
+        assert!(binding.bind(path, None, false, None).is_ok(), "{template} {path}");
     }
     for template in [
         "/v1/{name=**}/later",
@@ -1095,7 +1095,7 @@ fn correction_nested_binding_accepts_both_parent_spellings() {
         br#"{"parentMessage":{"text":"x"}}"#,
     ] {
         frames.push(
-            b.bind("/parent/100", None, false)
+            b.bind("/parent/100", None, false, None)
                 .unwrap()
                 .encode(body, c.limits)
                 .unwrap()
@@ -1108,7 +1108,7 @@ fn correction_nested_binding_accepts_both_parent_spellings() {
         br#"{"parent_message":{},"parentMessage":{}}"#,
     ] {
         assert!(b
-            .bind("/parent/100", None, false)
+            .bind("/parent/100", None, false, None)
             .unwrap()
             .encode(body, c.limits)
             .is_err());
@@ -1252,7 +1252,7 @@ fn bound_values_outlive_plain_and_escaped_mapping_inputs() {
     for (query, expected) in [("name=plain", "plain"), ("name=hello+world%26%C3%A9", "hello world&é")] {
         let bound = {
             let query = query.to_owned();
-            binding.bind("/query", Some(&query), false).unwrap()
+            binding.bind("/query", Some(&query), false, None).unwrap()
         };
         let (_, frame) = bound.encode(b"", compiled.limits).unwrap();
         let message = prost_reflect::DynamicMessage::decode(binding.method.input(), &frame[5..]).unwrap();
@@ -1339,5 +1339,46 @@ fn timeout_is_defaulted_bounded_and_preserved_in_transport() {
         c.timeout = value.into();
         assert!(c.material_free_validation_error().is_some(), "{value}");
         assert!(c.compile().is_err(), "{value}");
+    }
+}
+
+#[test]
+fn fully_decoded_bindings_decode_each_capture_once() {
+    use crate::path_normalization::{normalize_entry_views, MatchPath, PathNormalizationConfig, PathParameters};
+    let mut compiled = config().compile().unwrap();
+    let method = compiled
+        .bind("GET", "/v1/hello/name", None)
+        .unwrap()
+        .binding
+        .method
+        .clone();
+    let cfg = PathNormalizationConfig {
+        match_path: MatchPath::FullyDecoded,
+        path_parameters: PathParameters::Servlet,
+        remove_trailing_slash: true,
+        ..Default::default()
+    };
+    for (template, raw, expected) in [
+        ("/v1/hello/{name}", "/v1/hello/100%25", "100%"),
+        ("/v1/hello/{name}", "/v1/hello/a%2541", "a%41"),
+        ("/v1/hello/{name}", "/v1;x/hello/a%252F%2Fb%3Bv/", "a%2F/b"),
+        ("/v1/{name=**}:watch", "/v1/a%2Fb/%25%20%C3%A9%3Awatch", "a%2Fb/% é"),
+        ("/v1/{name=**}", "/v1/a%23b;id=1/%252F/;v", "a#b/%2F"),
+    ] {
+        compiled.bindings = vec![Arc::new(
+            CompiledBinding::compile(method.clone(), "GET", template, "").unwrap(),
+        )];
+        let (logical, wire) = normalize_entry_views(raw, &cfg).unwrap();
+        let path = logical.as_deref().unwrap_or(raw);
+        let bound = compiled
+            .bind_normalized("GET", path, wire.as_deref().unwrap_or(path), None, &cfg)
+            .unwrap();
+        let (_, frame) = bound.encode(b"", compiled.limits).unwrap();
+        let message = prost_reflect::DynamicMessage::decode(method.input(), &frame[5..]).unwrap();
+        assert_eq!(
+            message.get_field_by_name("name").unwrap().as_str(),
+            Some(expected),
+            "{raw}"
+        );
     }
 }

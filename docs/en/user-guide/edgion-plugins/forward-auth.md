@@ -107,7 +107,7 @@ spec:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `request.path` | object | `null` | Override the auth request path. `{ template: "/verify" }`. Omit to reuse the frozen entry path; a `${path}` template reads the current path. |
+| `request.path` | object | `null` | Override the auth request path. `{ template: "/verify" }`. Omit to reuse the frozen entry path. In this template, `${path}` uses the escaped current path. For example, `/a%3Fb` stays a path even with `matchPath: FullyDecoded`. |
 | `request.method` | object | `null` | Override the auth HTTP method. `{ template: "GET" }`. Omit to reuse the frozen entry method; a `${method}` template reads the current method. |
 | `request.headers.forwardAll` | boolean | **`true`** | Forward all ordinary execution-time request headers that pass the filtering rules. This is the forward_auth default; automatic metadata is injected separately. |
 | `request.headers.origin` | array | `[]` | Specific headers forwarded from the execution-time request. Each entry: `{ name, presence }`. Presence policy: `skipIfMissing` (default), `required`, `warnIfMissing`. `Content-Length` and `Transfer-Encoding` are rejected because the proxy owns outbound framing. |
@@ -156,7 +156,7 @@ ForwardAuth authorizes the request at plugin execution time. Earlier trusted rew
 | Explicit auth-hop method/path | Built from literals or templates; `${method}` and `${path}` read current values |
 | `request.body` | Configured auth-hop body, mutually exclusive with `forwardBody` |
 
-For example, an entry `GET /users/42?verbose=1` with Host `entry.example.com` is rewritten before ForwardAuth to `POST /graphql?mode=rest` with Host `rewritten.example.com`. The four automatic headers are respectively `rewritten.example.com`, `/graphql`, `POST` and `mode=rest`. Without a rewrite they are `entry.example.com`, `/users/42`, `GET` and `verbose=1`. The auth hop itself can still be configured as `GET /verify`; omitting its method/path uses entry `GET /users/42`. The hop's own query arguments are controlled by `request.args`.
+For example, an entry `GET /users/42?verbose=1` with Host `entry.example.com` is rewritten before ForwardAuth to `POST /graphql?mode=rest` with Host `rewritten.example.com`. The four automatic headers are respectively `rewritten.example.com`, `/graphql`, `POST` and `mode=rest`. Without a rewrite they are `entry.example.com`, `/users/42`, `GET` and `verbose=1`. The auth hop itself can still be configured as `GET /verify`; omitting its method/path uses entry `GET /users/42`. In this example, `request.args` supplies the auth request's query arguments.
 
 Ordinary headers are built in `forwardAll`, `origin`, then `custom` order, followed by the four automatic metadata headers. Spoofed client headers, `origin` values and same-name `custom` values cannot replace the automatic metadata. `forwardAll: false` restricts ordinary headers and does not disable automatic injection; there is no metadata injection switch. Ordinary field-building rules such as `required` still run first: automatic injection does not satisfy a missing required field.
 

@@ -16,6 +16,7 @@ async fn open_streams_do_not_exhaust_a_plugin_pool_but_storage_can_refuse_public
     let mut session = MockPluginSession::new();
     session.expect_grpc_transcoding_allowed().return_const(true);
     session.expect_get_method().return_const("GET".to_string());
+    session.expect_get_wire_path().return_const("/v1/numbers".to_string());
     session.expect_get_path().return_const("/v1/numbers".to_string());
     session.expect_request_query().return_const(None);
     session.expect_ctx().return_const(crate::EdgionHttpContext::default());

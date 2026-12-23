@@ -11,6 +11,7 @@ use edgion_resources::resources::http_route::HTTPRoute;
 use edgion_resources::resources::route_delegation::{
     classify_parent_refs, DelegationKey, DelegationTargetName, ParentRefShape, RouteKindName,
 };
+use indexmap::IndexSet;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,16 +38,24 @@ impl<S> DelegationSlot<S> {
     }
 }
 
-/// Slot table keyed by delegation key. Only touched under the route rebuild lock.
+/// Slot table shared by source routes and their policy-bound counterparts.
 pub struct DelegationSlotTable<S> {
-    slots: Mutex<HashMap<DelegationKey, Arc<DelegationSlot<S>>>>,
+    slots: Mutex<SlotIndex<S>>,
+}
+
+struct SlotIndex<S> {
+    entries: HashMap<DelegationKey, Arc<DelegationSlot<S>>>,
+    // Only empty slots still held at collection need another look. Rotate
+    // through them so a live parent with a missing child cannot starve GC.
+    deferred: IndexSet<DelegationKey>,
+    cursor: usize,
 }
 
 // A retired graph may contain a cycle of child units and slots. Its last
 // table owner releases all subtree edges after the last listener lets go.
 impl<S> Drop for DelegationSlotTable<S> {
     fn drop(&mut self) {
-        for slot in self.slots.get_mut().values() {
+        for slot in self.slots.get_mut().entries.values() {
             slot.store(None);
         }
     }
@@ -61,45 +70,75 @@ impl<S> Default for DelegationSlotTable<S> {
 impl<S> DelegationSlotTable<S> {
     pub fn new() -> Self {
         Self {
-            slots: Mutex::new(HashMap::new()),
+            slots: Mutex::new(SlotIndex {
+                entries: HashMap::new(),
+                deferred: IndexSet::new(),
+                cursor: 0,
+            }),
         }
     }
 
     /// Cold lookup for updating already-bound targets without creating slots
     /// for unrelated listener policies.
     pub(crate) fn get(&self, key: &DelegationKey) -> Option<Arc<DelegationSlot<S>>> {
-        self.slots.lock().get(key).cloned()
+        self.slots.lock().entries.get(key).cloned()
     }
 
     pub fn get_or_create(&self, key: &DelegationKey) -> Arc<DelegationSlot<S>> {
         let mut slots = self.slots.lock();
-        if let Some(slot) = slots.get(key) {
+        if let Some(slot) = slots.entries.get(key) {
             return slot.clone();
         }
         let slot = Arc::new(DelegationSlot::new());
-        slots.insert(key.clone(), slot.clone());
+        slots.entries.insert(key.clone(), slot.clone());
         slot
     }
 
-    /// Drop touched slots that nobody references and that hold no subtree.
-    /// Only the given keys are inspected.
+    /// Recheck pinned empty slots on later publications, even when a
+    /// removed target will never be touched again. Bound work by the delta
+    /// with a small minimum for unrelated updates.
     pub fn retain_referenced(&self, touched: &[DelegationKey]) {
-        if touched.is_empty() {
-            return;
+        let mut index = self.slots.lock();
+        let SlotIndex {
+            entries,
+            deferred,
+            cursor,
+        } = &mut *index;
+        let mut still_pinned = |key: &DelegationKey| {
+            let Some(slot) = entries.get(key) else { return false };
+            if slot.subtree.load().is_some() {
+                return false;
+            }
+            if Arc::strong_count(slot) > 1 {
+                return true;
+            }
+            entries.remove(key);
+            false
+        };
+        let budget = deferred.len().min(touched.len().saturating_mul(2).max(16));
+        for _ in 0..budget {
+            if *cursor >= deferred.len() {
+                *cursor = 0;
+            }
+            if still_pinned(&deferred[*cursor]) {
+                *cursor += 1;
+            } else {
+                deferred.swap_remove_index(*cursor);
+            }
         }
-        let mut slots = self.slots.lock();
         for key in touched {
-            let removable = slots
-                .get(key)
-                .is_some_and(|slot| Arc::strong_count(slot) == 1 && slot.subtree.load().is_none());
-            if removable {
-                slots.remove(key);
+            if still_pinned(key) {
+                if !deferred.contains(key) {
+                    deferred.insert(key.clone());
+                }
+            } else {
+                deferred.swap_remove(key);
             }
         }
     }
 
     pub fn len(&self) -> usize {
-        self.slots.lock().len()
+        self.slots.lock().entries.len()
     }
 
     pub fn is_empty(&self) -> bool {

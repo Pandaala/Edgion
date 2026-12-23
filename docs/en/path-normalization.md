@@ -52,7 +52,7 @@ spec:
 
 These independent options work on the bound EGC without a restart. For `/orders/a%3Fb;sid=7/?page=1`, routing and ACLs see `/orders/a?b`. The upstream receives `/orders/a%3Fb;sid=7?page=1`. The encoded question mark remains data. Only `page=1` is a query. `%252F` becomes the text `%2F` in the match key. Set `encodedSlash: Separator` separately to treat an incoming `%2F` as a slash.
 
-`Servlet` recognizes literal semicolons and `%3B`. It rejects parameterized dot segments and non-final empty segments with parameters (HTTP 400). Use it when the backend ignores parameters for resource selection. Check the backend's parser before enabling this option. An explicit raw forward retains the entry path, including trailing slashes.
+`Servlet` recognizes literal semicolons and `%3B`. After structural normalization, it rejects any remaining parameterized dot segments and non-final empty segments with parameters (HTTP 400). Use it when the backend ignores parameters for resource selection. Check the backend's parser before enabling this option. An explicit raw forward retains the entry path, including trailing slashes.
 
 ## Which path is used?
 

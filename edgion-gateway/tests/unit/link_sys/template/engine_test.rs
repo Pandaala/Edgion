@@ -321,6 +321,7 @@ fn test_resolve_missing_variable_returns_empty() {
         Some("X-Absent"),
         TemplateContext::Request(&session),
         SecretCapability::Denied,
+        EscapeMode::None,
     )
     .unwrap()
     .value
@@ -344,6 +345,7 @@ fn test_resolve_present_variable() {
         Some("id"),
         TemplateContext::Request(&session),
         SecretCapability::Denied,
+        EscapeMode::None,
     )
     .unwrap()
     .value
@@ -381,6 +383,7 @@ fn test_resolve_matched_http_route() {
         Some("name"),
         TemplateContext::Request(&session),
         SecretCapability::Denied,
+        EscapeMode::None,
     )
     .unwrap()
     .value
@@ -570,6 +573,7 @@ fn resolved_variables_borrow_existing_sources_until_rendered() {
             name,
             TemplateContext::Request(&session),
             SecretCapability::Resolved(Some(&secrets)),
+            EscapeMode::None,
         )
         .unwrap();
         let value = resolved.value.unwrap();
@@ -591,6 +595,7 @@ fn resolved_variables_borrow_existing_sources_until_rendered() {
             Some("x"),
             TemplateContext::Request(&session),
             SecretCapability::Denied,
+            EscapeMode::None,
         )
         .unwrap();
         assert!(matches!(resolved.value, Some(Cow::Owned(value)) if value == "source"));

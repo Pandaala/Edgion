@@ -292,17 +292,12 @@ impl CompiledRequest {
     ) -> Result<reqwest::Request, String> {
         // ── 1. Determine path ──────────────────────────────────────────────
         let final_path = match &self.path {
-            Some(path_spec) => {
-                if path_spec.allow_override {
-                    if let Some(ov) = path_override {
-                        Cow::Borrowed(ov)
-                    } else {
-                        Cow::Owned(evaluate_template(&path_spec.template, context, resolved)?)
-                    }
-                } else {
-                    Cow::Owned(evaluate_template(&path_spec.template, context, resolved)?)
-                }
-            }
+            Some(path_spec) => match path_override.filter(|_| path_spec.allow_override) {
+                Some(path) => Cow::Borrowed(path),
+                None => Cow::Owned(
+                    render_outbound(&path_spec.template, context, resolved, EscapeMode::OutboundPath)?.into_string(),
+                ),
+            },
             // No path spec: use the frozen entry-time path.
             None => Cow::Borrowed(
                 context

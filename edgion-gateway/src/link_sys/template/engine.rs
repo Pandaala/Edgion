@@ -79,6 +79,9 @@ pub enum MissingValuePolicy {
 #[derive(Clone, Copy, Debug)]
 pub enum EscapeMode {
     None,
+    /// Only the current path variable uses its escaped URI spelling.
+    /// Other variables and literal template syntax retain their semantics.
+    OutboundPath,
     JsonString,
 }
 
@@ -192,11 +195,11 @@ pub(crate) fn render_template_in_with_capacity(
         match segment {
             TemplateSegment::Literal(value) => out.append(value)?,
             TemplateSegment::Variable { var_type, var_name } => {
-                let resolved = resolve_var(var_type, var_name.as_deref(), context, secrets)?;
+                let resolved = resolve_var(var_type, var_name.as_deref(), context, secrets, policy.escape)?;
                 sensitive |= resolved.sensitive;
                 match resolved.value {
                     Some(value) => match policy.escape {
-                        EscapeMode::None => out.append(&value)?,
+                        EscapeMode::None | EscapeMode::OutboundPath => out.append(&value)?,
                         EscapeMode::JsonString => out.append_json(&value)?,
                     },
                     None if matches!(policy.missing, MissingValuePolicy::Error) => {
@@ -249,6 +252,7 @@ fn resolve_var<'a>(
     name: Option<&str>,
     context: TemplateContext<'a>,
     secrets: SecretCapability<'a>,
+    escape: EscapeMode,
 ) -> Result<ResolvedVariable<'a>, TemplateEvaluationError> {
     // Cookie accessors do not expose per-cookie metadata. Preserve the same
     // conservative protection as reconstructed outbound Cookie headers.
@@ -270,7 +274,13 @@ fn resolve_var<'a>(
             name.and_then(|name| session.get_cookie_ref(name).map(Cow::Borrowed))
         }
         TemplateVarType::Ctx => name.and_then(|n| context.ctx_var(n)).map(Cow::Owned),
-        TemplateVarType::Path => Some(Cow::Borrowed(context.request_session()?.get_path())),
+        TemplateVarType::Path => {
+            let session = context.request_session()?;
+            Some(Cow::Borrowed(match escape {
+                EscapeMode::OutboundPath => session.get_wire_path(),
+                _ => session.get_path(),
+            }))
+        }
         TemplateVarType::Uri => Some(Cow::Owned(context.request_session()?.get_uri())),
         TemplateVarType::RequestPath => Some(Cow::Borrowed(context.request_session()?.get_request_path())),
         TemplateVarType::RequestUri => Some(Cow::Owned(context.request_session()?.get_request_uri())),

@@ -106,7 +106,7 @@ spec:
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `request.path` | object | `null` | 覆盖鉴权请求路径。`{ template: "/verify" }`。省略则复用冻结的入口路径；`${path}` 模板读取当前路径。 |
+| `request.path` | object | `null` | 覆盖鉴权请求路径。`{ template: "/verify" }`。省略则复用冻结的入口路径。此处的 `${path}` 使用转义后的当前路径。即使启用 `matchPath: FullyDecoded`，`/a%3Fb` 中的 `%3F` 也不会变成查询分隔符。 |
 | `request.method` | object | `null` | 覆盖鉴权 HTTP 方法。`{ template: "GET" }`。省略则复用冻结的入口方法；`${method}` 模板读取当前方法。 |
 | `request.headers.forwardAll` | boolean | **`true`** | 转发执行时请求中所有符合过滤规则的普通请求头。这是 forward_auth 的默认值；自动元数据另行注入。 |
 | `request.headers.origin` | array | `[]` | 从执行时请求选择性转发的请求头列表。每项：`{ name, presence }`。presence 策略：`skipIfMissing`（默认）、`required`、`warnIfMissing`。`Content-Length` 和 `Transfer-Encoding` 由代理管理，配置时会被拒绝。 |
@@ -155,7 +155,7 @@ ForwardAuth 鉴权的是插件执行时的请求。此前的可信重写会出�
 | 显式配置的鉴权调用 method/path | 按字面量或模板构建；`${method}`、`${path}` 读取当前值 |
 | `request.body` | 配置生成的鉴权调用 body，与 `forwardBody` 互斥 |
 
-例如，入口为 `GET /users/42?verbose=1`、Host 为 `entry.example.com`，在 ForwardAuth 前重写为 `POST /graphql?mode=rest`、Host 为 `rewritten.example.com`。四个自动头分别为 `rewritten.example.com`、`/graphql`、`POST`、`mode=rest`。未重写时则分别为 `entry.example.com`、`/users/42`、`GET`、`verbose=1`。鉴权调用自身仍可配置为 `GET /verify`；省略其 method/path 时则使用入口 `GET /users/42`。调用自身的 query 参数由 `request.args` 控制。
+例如，入口为 `GET /users/42?verbose=1`、Host 为 `entry.example.com`，在 ForwardAuth 前重写为 `POST /graphql?mode=rest`、Host 为 `rewritten.example.com`。四个自动头分别为 `rewritten.example.com`、`/graphql`、`POST`、`mode=rest`。未重写时则分别为 `entry.example.com`、`/users/42`、`GET`、`verbose=1`。鉴权调用自身仍可配置为 `GET /verify`；省略其 method/path 时则使用入口 `GET /users/42`。本例中，鉴权请求的查询参数由 `request.args` 提供。
 
 普通头先按 `forwardAll`、`origin`、`custom` 顺序构建，再插入四个自动元数据头。因此，客户端伪造头、`origin` 转发值和 `custom` 同名值都不能替换自动元数据。`forwardAll: false` 只限制普通头，不关闭自动注入；没有元数据注入开关。`required` 等普通字段构建规则仍先执行，不能通过自动注入补足缺失的 required 字段。
 

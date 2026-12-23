@@ -167,6 +167,11 @@ scalar rejection and malformed escapes, including rejection before capture.
 Resources codec tests retain decoded-value coverage. This removes one temporary
 query copy, not all binding allocations or a measured throughput bottleneck.
 
+With FullyDecoded matching, a logical percent may originate from %25.
+Match against the logical path, then use the corresponding escaped capture
+for HttpRule decoding. Preserve multi-segment slash handling, ignore Servlet
+parameters for binding, and keep query decoding independent.
+
 ### Strict query preflight tradeoff (grpc-01)
 
 The existing bounded whole-query decode-and-discard preflight is retained. A

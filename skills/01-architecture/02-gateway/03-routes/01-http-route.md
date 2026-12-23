@@ -50,8 +50,8 @@ Core fields of `RadixPath`:
 
 The radix tree internally supports `:param` parameter matching; a double colon `::` is escaped as a literal colon.
 
-At configuration build time, resource preprocessing and `RadixPath::new` share
-`canonicalize_path_prefix` after their existing normalization. PathPrefix `/abc/`
+At listener binding time, `normalized_path_value` calls `canonicalize_path_prefix`
+once after normalization. `RadixPath::new` uses that bound value directly. PathPrefix `/abc/`
 and `/abc` use the same tree key and path specificity; non-path ties decide their
 order. Root `/`, Exact trailing slashes, and request URI semantics are preserved.
 
@@ -86,11 +86,13 @@ Modules: `routes/delegation/` (shared with GRPCRoute: `slot.rs`, `index.rs`,
 `descent.rs`, `inherit.rs`) and `routes/http/delegation_build.rs`.
 
 - **Slot table.** `DelegationSlotTable<RouteRules>` maps each `DelegationKey` to
-  an `Arc<DelegationSlot>` holding an `ArcSwapOption` subtree. It is touched only
-  under the route rebuild lock. A delegating rule unit stores its slot in
+  an `Arc<DelegationSlot>` holding an `ArcSwapOption` subtree. Source updates hold the
+  route rebuild lock. The source generation mutex serializes first-time
+  EGC binding with child updates. A delegating rule unit stores its slot in
   `HttpRouteRuleUnit::delegate` at compile time, so the request path does no hash
   lookup. Slots are created by whichever side arrives first and collected when
-  neither side references them; slot work is scoped to the touched keys.
+  neither side references them. In addition to touched keys, each full or partial route
+  update revisits a bounded batch of empty slots previously held by parents.
 - **Subtrees.** `build_subtree` compiles the current children of one key into a
   `RouteRules` (radix engine + regex engine, radix first) with its own build-time
   precedence ranks. Child units are compiled once per child (`DelegationChildIndex`)

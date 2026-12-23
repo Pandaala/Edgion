@@ -159,6 +159,35 @@ fn scoped_delegation_tracks_only_its_policy_and_releases_slots() {
     assert!(default_slot.load().is_some());
 }
 
+#[test]
+fn old_request_release_reclaims_empty_slots_on_unrelated_publication() {
+    use crate::routes::http::routes_mgr::bind_path_policy;
+    use edgion_resources::path_normalization::PathNormalizationConfig;
+
+    let mgr = GlobalHttpRouteManagers::new();
+    let cfg = PathNormalizationConfig {
+        merge_slashes: false,
+        ..Default::default()
+    };
+    mgr.full_set(&data(&[&parent("rotate", "old", 18652)]));
+    let pinned = bind_path_policy(&table(&mgr, 18652), &cfg, None);
+    let slots = &pinned.delegation_generation.as_ref().unwrap().slots;
+    let old = key("rotate", "old");
+    assert!(slots.get(&old).is_some());
+    mgr.partial_update(HashMap::new(), data(&[&parent("rotate", "new", 18652)]), HashSet::new());
+    let active = bind_path_policy(&table(&mgr, 18652), &cfg, Some(&pinned));
+    let current = &active.delegation_generation.as_ref().unwrap().slots;
+    assert!(Arc::ptr_eq(slots, current));
+    assert!(mgr.delegation_slots().get(&old).is_some());
+    assert!(current.get(&old).is_some());
+    drop(pinned);
+    mgr.partial_update(data(&[&ordinary("other-route", 18653)]), HashMap::new(), HashSet::new());
+    for graph in [mgr.delegation_slots(), Arc::clone(current)] {
+        assert!(graph.get(&old).is_none());
+        assert!(graph.get(&key("rotate", "new")).is_some());
+    }
+}
+
 fn tls_child() -> Arc<HTTPRoute> {
     let mut child = child("tls-child", "tls-parent", "/tls-parent/item");
     let rule = &mut Arc::make_mut(&mut child).spec.rules.as_mut().unwrap()[0];

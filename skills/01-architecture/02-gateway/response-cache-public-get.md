@@ -36,7 +36,7 @@ and every raw value in order, including the count to distinguish absence from an
 empty value. Only declared names enter the Vary certificate. Reject wildcards,
 excluded or unrepresented variations. Enforce the existing header and key work
 bounds. Bypass a non-UTF-8 native target. Partition the complete native raw
-target as well as the logical query (including
+target and the selected upstream path (including terminal rewrites) as well as the logical query (including
 absent versus empty), so path normalization or delayed query projection cannot
 merge distinct upstream targets. Reject variations on X-Forwarded-For and the
 effective configured RemoteIp header, which are overwritten after binding.

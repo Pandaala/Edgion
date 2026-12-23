@@ -110,7 +110,7 @@ fn escaped_scalar(bytes: &[u8], first: u8) -> Option<char> {
 }
 
 #[inline]
-fn escape_value(bytes: &[u8]) -> Option<u8> {
+pub(crate) fn escape_value(bytes: &[u8]) -> Option<u8> {
     let [b'%', hi, lo, ..] = bytes else {
         return None;
     };
@@ -223,6 +223,25 @@ fn trim_tail<'a>(path: &'a str, cfg: &PathNormalizationConfig) -> &'a str {
     }
     let end = path.trim_end_matches('/').len().max(1);
     &path[..end]
+}
+
+/// Recover the escaped spelling of the match path for consumers whose
+/// capture rules depend on the original escapes. The wire path is already
+/// structurally normalized. Only Servlet can retain extra segments or data.
+pub(crate) fn escaped_match_path<'a>(wire: &'a str, cfg: &PathNormalizationConfig) -> std::borrow::Cow<'a, str> {
+    if cfg.path_parameters != PathParameters::Servlet || !wire.contains([';', '%']) {
+        return std::borrow::Cow::Borrowed(wire);
+    }
+    let mut escaped = wire.to_owned();
+    project_match(
+        &mut escaped,
+        &PathNormalizationConfig {
+            match_path: MatchPath::Normalized,
+            ..*cfg
+        },
+    );
+    escaped.truncate(trim_tail(&escaped, cfg).len());
+    std::borrow::Cow::Owned(escaped)
 }
 
 /// Structural normalization has already consumed unreserved bytes and

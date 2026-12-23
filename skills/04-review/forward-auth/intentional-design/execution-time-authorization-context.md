@@ -18,7 +18,7 @@ committed BodyStorage generation; there is no separate entry-body copy.
 
 Auth-hop method/path are independent: omission reuses frozen entry values;
 explicit templates such as `${method}` and `${path}` read current values.
-The hop's own query arguments come from `request.args`.
+In an outbound path template, `${path}` uses the escaped current path so decoded data cannot introduce URI delimiters. Use `request.args` for additional query arguments. A literal query or `${uri}` in the template can already supply a query.
 
 Ordinary headers are built through forwardAll, origin, then custom. Automatic
 metadata is inserted last, replacing same-name values even with forwardAll false.

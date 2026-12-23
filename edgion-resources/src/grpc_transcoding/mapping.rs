@@ -128,14 +128,24 @@ impl CompiledBinding {
         path: &str,
         query: Option<&str>,
         ignore_unknown: bool,
+        mut escaped: Option<&str>,
     ) -> Result<BoundRequest, TranscodingError> {
         let captures = self.regex.captures(path).ok_or(TranscodingError::Invalid)?;
         let mut fields = Vec::with_capacity(self.path_fields.len());
+        // Captures are non-overlapping and occur in field order. Move both
+        // cursors forward once, including across literals and custom verbs.
+        let mut offset = 0;
         for (index, selector) in self.path_fields.iter().enumerate() {
-            let value = decode_path(
-                captures.get(index + 1).map_or("", |c| c.as_str()),
-                self.path_multi_segment[index],
-            )?;
+            let spelling = match (captures.get(index + 1), &mut escaped) {
+                (None, _) => "",
+                (Some(capture), None) => capture.as_str(),
+                (Some(capture), Some(wire)) => {
+                    take_escaped(wire, &path[offset..capture.start()])?;
+                    offset = capture.end();
+                    take_escaped(wire, capture.as_str())?
+                }
+            };
+            let value = decode_path(spelling, self.path_multi_segment[index])?;
             fields.push((
                 selector.clone(),
                 scalar(selector.last().ok_or(TranscodingError::Invalid)?, value)?,
@@ -312,6 +322,26 @@ fn path_pattern(pattern: &str) -> Result<String, String> {
     }
     Ok(result)
 }
+/// Consume the wire bytes for a logical span. A retained separator such
+/// as %2F matches byte for byte, while %252F consumes %25 for the first
+/// logical percent. Comparing decoded bytes also handles UTF-8 and spaces.
+fn take_escaped<'a>(wire: &mut &'a str, logical: &str) -> Result<&'a str, TranscodingError> {
+    let mut n = 0;
+    for byte in logical.bytes() {
+        let rest = &wire.as_bytes()[n..];
+        if crate::path_normalization::normalize::escape_value(rest) == Some(byte) {
+            n += 3;
+        } else if rest.first() == Some(&byte) {
+            n += 1;
+        } else {
+            return Err(TranscodingError::Invalid);
+        }
+    }
+    let (span, remaining) = wire.split_at_checked(n).ok_or(TranscodingError::Invalid)?;
+    *wire = remaining;
+    Ok(span)
+}
+
 fn decode_path(value: &str, preserve_slash: bool) -> Result<Cow<'_, str>, TranscodingError> {
     if !value.as_bytes().contains(&b'%') {
         return Ok(Cow::Borrowed(value));

@@ -98,10 +98,13 @@ impl RequestFilter for GrpcJsonTranscoder {
             log.push_err("invalid conversion scope");
             return reject(session, 500).await;
         }
-        let binding = match self
-            .compiled
-            .bind(session.get_method(), session.get_path(), session.request_query())
-        {
+        let binding = match self.compiled.bind_normalized(
+            session.get_method(),
+            session.get_path(),
+            session.get_wire_path(),
+            session.request_query(),
+            &session.ctx().path_normalization(),
+        ) {
             Ok(binding) => binding,
             Err(error) => {
                 log.push("deny mapping");
