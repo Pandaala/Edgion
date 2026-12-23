@@ -144,7 +144,7 @@ impl OpenidConnect {
         max_age: u64,
     ) -> Result<Vec<String>, ()> {
         let mut cookies = self.build_session_set_cookies(sealed, max_age, self.prior_session_chunks(session))?;
-        cookies.push(self.build_cookie_header_value(Self::state_cookie_name(), "", 0, self.callback_path()));
+        cookies.push(self.build_cookie_header_value(Self::state_cookie_name(), "", 0, self.callback_cookie_path()));
         Ok(cookies)
     }
 
@@ -229,8 +229,8 @@ impl OpenidConnect {
         }
 
         let original_url = match session.request_query() {
-            Some(q) if !q.is_empty() => format!("{}?{}", session.get_path(), q),
-            _ => session.get_path().to_string(),
+            Some(q) if !q.is_empty() => format!("{}?{}", session.get_wire_path(), q),
+            _ => session.get_wire_path().to_string(),
         };
         let cookie_payload = AuthorizationStateCookie {
             state,
@@ -242,8 +242,12 @@ impl OpenidConnect {
         let cipher = self.session_cipher().ok_or_else(Self::credential_failure)?;
         let cookie_value = Self::encode_signed_cookie_payload(&cookie_payload, cipher)
             .map_err(|_| OidcVerifyError::SessionEncoding)?;
-        let cookie =
-            self.build_cookie_header_value(Self::state_cookie_name(), &cookie_value, 300, self.callback_path());
+        let cookie = self.build_cookie_header_value(
+            Self::state_cookie_name(),
+            &cookie_value,
+            300,
+            self.callback_cookie_path(),
+        );
 
         Ok((auth_url.to_string(), cookie))
     }

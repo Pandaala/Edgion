@@ -142,28 +142,31 @@ fn internal_colons_and_missing_leading_slash_follow_radix_parser() {
 }
 
 #[test]
-fn repeated_slashes_normalize_before_specificity() {
-    for (input, normalized) in [
-        ("/api//users", "/api/users"),
-        ("/api///v1//users/", "/api/v1/users"),
-        ("//api", "/api"),
-        ("/a//:long///c", "/a/:long/c"),
-        ("///", "/"),
+fn repeated_slashes_are_preserved_after_binding() {
+    for input in [
+        "/api//users",
+        "/api///v1//users/",
+        "//api",
+        "/a//:long///c",
+        "///",
+        "",
+        "/",
     ] {
         let path = RadixPath::new(input, 0, true);
-        assert_eq!(path.tree_key(), normalized);
-        assert_eq!(path.specificity, key(normalized, true));
+        assert_eq!(path.tree_key(), input);
+        assert_eq!(path.specificity, key(input, true));
     }
-    assert_eq!(normalize_path(""), "");
-    assert_eq!(normalize_path("/"), "/");
+    assert!(key("/api//users", true) > key("/api/users", true));
 }
 
 #[test]
 fn trailing_slash_only_contributes_to_exact_specificity() {
     for pattern in ["/api", "/api/:id"] {
         let with_slash = format!("{pattern}/");
+        let mut canonical = with_slash.clone();
+        edgion_resources::path_normalization::normalize::canonicalize_path_prefix(&mut canonical);
         let a = RadixPath::new(pattern, 0, true);
-        let b = RadixPath::new(&with_slash, 0, true);
+        let b = RadixPath::new(&canonical, 0, true);
         assert_eq!(a.tree_key(), pattern);
         assert_eq!(b.tree_key(), pattern);
         assert_eq!(a.specificity, b.specificity);

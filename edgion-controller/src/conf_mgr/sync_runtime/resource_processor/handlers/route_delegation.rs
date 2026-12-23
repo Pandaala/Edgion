@@ -22,7 +22,6 @@ use super::route_utils::plugin_target;
 use crate::conf_mgr::sync_runtime::resource_processor::{condition_reasons, AcceptedError, ResolvedRefsError};
 use crate::conf_mgr::ControllerRuntime;
 use edgion_resources::path_normalization::normalize::canonicalize_path_prefix;
-use edgion_resources::path_normalization::{normalize_config_path, PathNormalizationConfig};
 use edgion_resources::resources::common::ParentReference;
 use edgion_resources::resources::edgion_plugins::edgion_plugin::is_upstream_jump_plugin_type;
 use edgion_resources::resources::edgion_plugins::EdgionPlugins;
@@ -233,17 +232,19 @@ pub(super) struct ChildRuleFacts {
     pub matches: Vec<ChildMatch>,
 }
 
-/// Canonical form of an HTTP `Exact` / `PathPrefix` value, matching the
-/// Gateway's build-time path canonicalization (consecutive slashes merged,
-/// dot segments removed, a non-root prefix loses its trailing slash). `None`
-/// when the value cannot be compared statically: a `:param` segment, or a
-/// `%` / `;` sequence whose meaning depends on the Gateway's runtime
-/// normalization configuration.
+/// Static scope checks can only compare paths that are independent of EGC
+/// settings. The Gateway enforces the actual ancestor chain at runtime.
 fn canonical_http_path(value: &str, prefix: bool) -> Option<String> {
-    if value.is_empty() || !value.starts_with('/') || value.contains("/:") || value.contains(['%', ';']) {
+    if !value.starts_with('/')
+        || value.contains(['%', ';', '\\'])
+        || value.contains("//")
+        || value
+            .split('/')
+            .any(|segment| segment.starts_with(':') || matches!(segment, "." | ".."))
+    {
         return None;
     }
-    let mut path = normalize_config_path(value, &PathNormalizationConfig::default());
+    let mut path = value.to_owned();
     if prefix {
         canonicalize_path_prefix(&mut path);
     }

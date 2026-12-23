@@ -191,6 +191,11 @@ pub trait PluginSession: Send + Sync {
     /// Get the request path (without query string)
     fn get_path(&self) -> &str;
 
+    /// Use the URI-safe representation when constructing an HTTP target.
+    fn get_wire_path(&self) -> &str {
+        self.get_path()
+    }
+
     /// Get the entry-time raw path (frozen, immune to rewrites).
     /// Use for audit, security investigation, special raw-form deny rules.
     fn get_request_path(&self) -> &str;

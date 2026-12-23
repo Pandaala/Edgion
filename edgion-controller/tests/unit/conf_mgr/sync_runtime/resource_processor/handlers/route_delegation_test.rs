@@ -709,10 +709,19 @@ fn prefix_covers_uses_segment_boundaries() {
 
 #[test]
 fn canonical_http_path_matches_gateway_canonicalization() {
-    assert_eq!(canonical_http_path("/api//v1/", true).as_deref(), Some("/api/v1"));
+    assert_eq!(canonical_http_path("/api/v1/", true).as_deref(), Some("/api/v1"));
     assert_eq!(canonical_http_path("/api/v1/", false).as_deref(), Some("/api/v1/"));
     assert_eq!(canonical_http_path("/", true).as_deref(), Some("/"));
-    for unchecked in ["/users/:id", "/a%2Fb", "/a;x", "relative"] {
+    for unchecked in [
+        "/users/:id",
+        "/a%2Fb",
+        "/a;x",
+        "relative",
+        "/api//v1/",
+        "/a/.",
+        "/a/../b",
+        r"/a\b",
+    ] {
         assert_eq!(canonical_http_path(unchecked, true), None, "{unchecked}");
     }
 }

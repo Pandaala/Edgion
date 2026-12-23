@@ -418,6 +418,20 @@ strings cannot express the RFC 2181 maximum TTL. `controller`-mode resolution us
 Controller YAML instead. See
 [service backends](../03-resources/16-service-backends.md#externalname-resolution-modes).
 
+### spec.pathNormalization
+
+This optional EGC block is the sole HTTP path policy. The gateway-local path_normalization
+key is rejected at startup. See [the operator reference](../../../docs/en/path-normalization.md)
+for all fields, examples, upgrade instructions and the implications of separator handling.
+Defaults merge slashes and resolve dots, preserve encoded slash, treat backslash as
+data, and strip parameters on empty and dot segments. Matching and forwarding use
+normalized views. The publication pins one policy for each HTTP service, with the
+same policy for every sharing Gateway. An EGC-only update binds authored literals
+and scoped plugin conditions again before switching the publication.
+Optional `removeTrailingSlash` defaults to false. `matchPath: FullyDecoded`
+keeps reserved bytes escaped for URI construction. `pathParameters: Servlet`
+keeps parameters on the wire and excludes them from logical matching.
+
 ### spec.pluginPolicy
 
 The sole runtime execution policy for plugins attached to this GatewayClass.
@@ -592,7 +606,6 @@ Do not use `EdgionGatewayConfig` to solve these problems:
 
 - Which Controller the Gateway process connects to: that is `server_addrs` in the Gateway YAML.
 - Gateway Admin / Metrics ports: that is the process startup layer.
-- Path-normalization rejection switches: those are `path_normalization` in Gateway YAML
   and require restart. They are not CRD fields; adding them here would be pruned by the
   Kubernetes structural schema.
 - Whether the Controller uses file_system, etcd, or kubernetes: that is `conf_center` in the Controller YAML.

@@ -117,7 +117,7 @@ impl RequestFilter for DynamicExternalUpstream {
             use_tls: target.tls,
             sni: target.effective_sni().to_string(),
             // Regular external server (not another gateway): let the global
-            // `forward_normalized_path` / per-route annotation policy decide.
+            // EGC `forwardPath` / per-route annotation policy decide.
             preserve_raw_path: false,
             region_max_hops: None,
             upstream_read_timeout_override: None,

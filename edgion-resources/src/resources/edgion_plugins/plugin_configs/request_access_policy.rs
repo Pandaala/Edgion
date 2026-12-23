@@ -11,7 +11,6 @@ use std::collections::{HashMap, HashSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::path_normalization::{get_path_normalization_config, normalize_config_path};
 use crate::resources::edgion_config_data::EdgionConfigDataRef;
 use crate::resources::edgion_plugins::conditions::{ConditionSet, ConditionValidationProfile};
 use crate::resources::edgion_plugins::ip_reference_set::{IpReferenceSet, IpReferenceWire};
@@ -410,7 +409,7 @@ fn validate_url_parts(hosts: &[String], paths: &mut [AccessPathMatch], allow_no_
                         path.value
                     ));
                 }
-                path.value = normalize_config_path(&path.value, get_path_normalization_config());
+                // Keep literals intact until the Gateway binds the owning class policy.
             }
             AccessPathMatchType::RegularExpression => {
                 regex::Regex::new(&path.value).map_err(|error| format!("invalid path regex: {error}"))?;

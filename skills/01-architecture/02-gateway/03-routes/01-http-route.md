@@ -43,7 +43,7 @@ Core fields of `RadixPath`:
 
 | Field | Description |
 |-------|-------------|
-| `normalized` | Path normalization (collapse consecutive slashes; remove the non-root PathPrefix trailing slash) |
+| `normalized` | EGC-normalized literal with the non-root PathPrefix trailing slash removed once |
 | `specificity` | Exact, static segment count, decoded static character count, total segment count; parameter names excluded |
 | `is_prefix_match` | Whether the match is a prefix |
 | `precedence_rank` | Global candidate order, assigned in the last step of the build phase; 0 = highest priority |

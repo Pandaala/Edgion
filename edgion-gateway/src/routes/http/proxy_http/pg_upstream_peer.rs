@@ -18,7 +18,7 @@ use crate::util::net::resolve_domain;
 use crate::{end_response_500, end_response_503, end_response_grpc_unavailable, terminate_with_fallback};
 use crate::{EdgionHttpContext, SessionPersistenceState, UpstreamJumpTarget};
 use edgion_resources::err::EdError;
-use edgion_resources::path_normalization::get_path_normalization_config;
+use edgion_resources::path_normalization::ForwardPath;
 use edgion_resources::EdgionErrorCode;
 use pingora_core::prelude::HttpPeer;
 use pingora_core::protocols::l4::socket::SocketAddr as PingoraSocketAddr;
@@ -1592,7 +1592,7 @@ fn record_unsafe_resolved_upstream_attempt(
 ///   0. ctx.uri_finalized already true   → skip (rewrite final form / already decided)
 ///   1. annotation forward-raw-path      → Some(true)/Some(false) forces
 ///   2. ctx.jump == External(preserve_raw_path: true) → gateway-to-gateway default raw
-///   3. global forward_normalized_path   → false means raw (v3.1 compat / rollback)
+///   3. EGC forwardPath: Raw            → forward the entry path
 ///      Default                              → write normalized
 #[inline]
 fn finalize_request_uri(session: &mut Session, ctx: &mut EdgionHttpContext) -> pingora_core::Result<()> {
@@ -1600,14 +1600,7 @@ fn finalize_request_uri(session: &mut Session, ctx: &mut EdgionHttpContext) -> p
         return Ok(());
     }
 
-    let cfg = get_path_normalization_config();
-    let annotation = ctx.route_unit.as_ref().and_then(|ru| ru.rule.parsed_forward_raw_path);
-    let external_jump_preserve_raw = match ctx.jump_target() {
-        Some(UpstreamJumpTarget::External(p)) => p.preserve_raw_path,
-        _ => false,
-    };
-    let want_raw = decide_want_raw(annotation, external_jump_preserve_raw, cfg.forward_normalized_path);
-    if !want_raw && ctx.path() != session.req_header().uri.path() {
+    if !ctx.forward_raw_path() && ctx.wire_path() != session.req_header().uri.path() {
         ctx.request_query
             .check_next_revision()
             .map_err(|_| super::pg_upstream_request_filter::local_pre_dispatch_failure())?;
@@ -1626,6 +1619,19 @@ fn finalize_request_uri(session: &mut Session, ctx: &mut EdgionHttpContext) -> p
     Ok(())
 }
 
+impl EdgionHttpContext {
+    /// Shared by cache partitioning and the transport write barrier.
+    pub(crate) fn forward_raw_path(&self) -> bool {
+        let annotation = self.route_unit.as_ref().and_then(|ru| ru.rule.parsed_forward_raw_path);
+        let external_raw = matches!(self.jump_target(), Some(UpstreamJumpTarget::External(p)) if p.preserve_raw_path);
+        decide_want_raw(
+            annotation,
+            external_raw,
+            self.path_normalization().forward_path == ForwardPath::Normalized,
+        )
+    }
+}
+
 /// Path forwarding decision for the upstream-peer single-point block (spec §14).
 ///
 /// Returns `true` if the upstream should receive the raw (un-normalized) path,
@@ -1634,7 +1640,7 @@ fn finalize_request_uri(session: &mut Session, ctx: &mut EdgionHttpContext) -> p
 /// Inputs:
 /// - `annotation`: parsed `edgion.io/forward-raw-path` from `HTTPRouteRule.parsed_forward_raw_path`
 /// - `external_jump_preserve_raw`: `external_jump.preserve_raw_path` (true for region_route etc.)
-/// - `cfg_forward_normalized`: `PathNormalizationConfig.forward_normalized_path`
+/// - `cfg_forward_normalized`: `PathNormalizationConfig.forward_path`
 ///
 /// Both production (`upstream_peer_http`) and unit tests call this single fn,
 /// so the formula cannot drift between them.

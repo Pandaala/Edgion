@@ -1,58 +1,87 @@
-# Path Normalization
+# HTTP path normalization
 
-Edgion enforces path normalization at every request entry, eliminating bypass vectors against path-based access control rules (percent-encoding, double slashes, dot-segments, path-parameters). **This feature is always-on; there is no global enable/disable switch.**
-
----
-
-## Why Normalize?
-
-Typical bypass attack:
-
-- Operator configures `RequestRestriction` plugin to block `/admin` (a `Path` rule with `values: ["/admin"]`)
-- Attacker sends `/%61dmin` (percent-encoded form of `/admin`)
-- Without normalization: literal string compare `/%61dmin ≠ /admin` → bypass succeeds
-- With normalization: `/%61dmin` → `/admin` → matches deny rule → rejected
-
----
-
-## Two-View Concept
-
-Edgion exposes two path views:
-
-| View | Variables | Meaning |
-|------|-----------|---------|
-| **current (default)** | `$path` / `$uri` / `req.path` / `req.uri` | Normalized current path; reflects rewrite plugin changes |
-| **entry** | `$request_path` / `$request_uri` / `req.request_path` / `req.request_uri` | The raw path the client actually sent; frozen, immutable |
-
-**Core principles**:
-
-- Route matching, ACL decisions, access_log default to the **current view** (normalized)
-- Use the **entry view** for audit / security investigation when you need the client's original form
-
----
-
-## Configuration Options
-
-Set these optional checks in the Gateway process YAML and restart the Gateway.
+Configure `spec.pathNormalization` on the [EdgionGatewayConfig](ops-guide/configuration/edgion-gateway-config.md) referenced by your GatewayClass. Omit the block for the defaults below. All fields are optional. Updates apply to new requests. In-flight requests retain their policy and route generation, including retries.
 
 ```yaml
-path_normalization:
-  reject_escaped_slashes: false
-  reject_invalid_percent_encoding: false
+apiVersion: edgion.io/v1alpha1
+kind: EdgionGatewayConfig
+metadata:
+  name: public-config
+spec:
+  pathNormalization:
+    mergeSlashes: true
+    removeDotSegments: true
+    removeTrailingSlash: false
+    encodedSlash: Preserve
+    encodedBackslash: Literal
+    backslash: Literal
+    pathParameters: StripDotAndEmpty
+    matchPath: Normalized
+    forwardPath: Normalized
+    rejectInvalidPercentEncoding: false
 ```
 
-**Note**: There is no `enabled` field — path normalization is mandatory in Edgion and cannot be disabled.
+All Gateways sharing an HTTP or HTTPS socket must bind the same EGC, even across hostnames. Editing fields on the bound EGC works live. Changing the GatewayClass `parametersRef` to another EGC requires a Gateway restart. If published path policies conflict on one listener, HTTP requests receive 503 until the policies agree. Use different bind addresses or ports for independent behavior.
 
-| Option | Default | When to enable |
-|--------|---------|----------------|
-| `reject_escaped_slashes` | `false` | Return HTTP 400 for `%2F` or `%5C` in either case. This check does not reject literal backslashes. |
-| `reject_invalid_percent_encoding` | `false` | Return HTTP 400 for malformed escapes or invalid percent-decoded UTF-8. |
+## Settings
 
-By default, after stripping path parameters, Edgion converts raw backslashes,
-`%5C` and `%2F` to `/` before merging slashes and resolving dot segments.
-Both `/public/..%5Cadmin` and `/public/..\admin` match `/admin` and reach the
-upstream as `/admin` under default forwarding. The entry view retains the
-original spelling. This transformation leaves the query untouched.
+| Field | Behavior |
+| --- | --- |
+| `mergeSlashes` | Merge adjacent slash characters. Disable to retain empty segments. |
+| `removeDotSegments` | Resolve `.` and `..` after merging. Parent traversal stops at root. |
+| `removeTrailingSlash` | Remove all trailing slashes except the root slash. Interior slashes follow `mergeSlashes`. |
+| `encodedSlash` | For `%2F`, choose `Preserve`, `Separator`, `Reject` or `Redirect`. |
+| `encodedBackslash` | For `%5C`, choose the same actions or `Literal`. |
+| `backslash` | For literal backslashes, choose `Literal`, `Separator` or `Reject`. |
+| `pathParameters` | `StripDotAndEmpty` strips literal parameters from empty, dot and parent segments only. `Preserve` keeps all. `StripAll` removes all literal parameters up to the next literal slash before decoding. `Servlet` ignores segment parameters for matching and retains them for normalized forwarding. |
+| `matchPath` | `Normalized` decodes unreserved escapes once and follows separator settings. `Decoded` additionally decodes escaped spaces and valid UTF-8 for matching. Reserved escapes remain encoded unless a separator action applies. `FullyDecoded` also decodes reserved data once. Separator actions still take priority. |
+| `forwardPath` | `Normalized` forwards the URI-safe normalized path. `Raw` keeps the original request path by default. Neither changes the query. |
+| `rejectInvalidPercentEncoding` | Reject malformed escapes and invalid percent-encoded UTF-8. Decoded matching and redirects require valid encoding and reject control characters independently. |
+
+`Preserve` keeps the separator escape with uppercase hex. `Literal` treats a backslash as data and forwards it as `%5C` under normalized forwarding. `Separator` maps to slash before dot handling. `Reject` returns HTTP 400. `Redirect` maps to slash and returns HTTP 307 only for an actual encoded occurrence, preserving the query. Rejection takes precedence. gRPC and unsafe redirect destinations receive errors.
+
+## Matching paths with encoded data and servlet parameters
+
+```yaml
+spec:
+  pathNormalization:
+    removeTrailingSlash: true
+    matchPath: FullyDecoded
+    pathParameters: Servlet
+```
+
+These independent options work on the bound EGC without a restart. For `/orders/a%3Fb;sid=7/?page=1`, routing and ACLs see `/orders/a?b`. The upstream receives `/orders/a%3Fb;sid=7?page=1`. The encoded question mark remains data. Only `page=1` is a query. `%252F` becomes the text `%2F` in the match key. Set `encodedSlash: Separator` separately to treat an incoming `%2F` as a slash.
+
+`Servlet` recognizes literal semicolons and `%3B`. It rejects parameterized dot segments and non-final empty segments with parameters (HTTP 400). Use it when the backend ignores parameters for resource selection. Check the backend's parser before enabling this option. An explicit raw forward retains the entry path, including trailing slashes.
+
+## Which path is used?
+
+For `/files//a%20b%5Cc;v=1?x=%2f` with decoded matching, the routing and ACL key is `/files/a b\c;v=1` and the normalized upstream target is `/files/a%20b%5Cc;v=1?x=%2f`. Exact and PathPrefix route literals use the same policy. Regex patterns remain unchanged. Gateway API admission still restricts literal matchers such as paths containing `//` or `%2F`.
+
+- `path` and `req.path` observe the current logical path after rewrites. URI consumers use its escaped representation. Use this logical path for access decisions.
+- `requestPath` and `req.request_path` always show the original input. `req.request_uri` includes the frozen entry query.
+- A completed rewrite wins over forwarding options. Otherwise the HTTPRoute annotation `edgion.io/forward-raw-path` takes priority (including explicit `"false"`), followed by external jump raw preservation and then `forwardPath`.
+
+**Check the upstream's interpretation.** The default preserves `%2F` and treats backslashes as data. For servers that interpret either as separators, set the corresponding actions to `Separator` or `Reject`. Verify ACLs with the actual application, including its handling of semicolon parameters. Raw forwarding and repeated decoding by an upstream can produce different routing semantics.
+
+The forwarding choice governs the main proxy request. Plugins that build a separate URL, such as AllEndpointStatus, may still resolve dot segments in their HTTP client when `removeDotSegments` is disabled.
+
+## Upgrading
+
+For OIDC, the state cookie uses the callback path as sent to the browser. Avoid literal semicolons in the path and control characters anywhere in `redirectUri`. Configuration validation rejects them.
+
+Install the new EGC CRD before applying this block. Remove the old `path_normalization` block from Gateway process YAML before starting the new binary. Leaving it in place stops startup. Migrate `reject_escaped_slashes: true` to `Reject` on both encoded fields, `reject_invalid_percent_encoding` to `rejectInvalidPercentEncoding`, `preserve_path_parameters` to `Preserve` or `StripAll` and `forward_normalized_path` to `Normalized` or `Raw`.
+
+To retain the previous default handling of both separators and all literal parameters, set these overrides.
+
+```yaml
+spec:
+  pathNormalization:
+    encodedSlash: Separator
+    encodedBackslash: Separator
+    backslash: Separator
+    pathParameters: StripAll
+```
 
 ### Raw URI Output in Access Log
 
@@ -67,183 +96,3 @@ access_log_options:
 This adds a `request_uri` field to access log JSON, containing the client entry full raw URI (raw path + raw query). See [Access Log](ops-guide/observability/access-log.md).
 
 **Note**: `access_log_sensitive.mode` defaults to `replace`, so `request_uri` (like `path`) renders as `***` unless the mode is changed. Enabling `includeRawUri` alone no longer yields a readable raw-entry view; see [access_log_sensitive](ops-guide/configuration/gateway-config.md#access_log_sensitive).
-
----
-
-## Security Commitment Scope
-
-**Edgion guarantees ACL bypass protection in the following cases**:
-
-- `%XX` encoding bypass for unreserved chars (e.g., `/%61dmin`)
-- `%2F` / `%5C` encoded slash bypass
-- Double slash bypass (`/admin//x`)
-- Dot-segment bypass (`/admin/../secret`)
-- Path-parameter bypass (`/admin/..;/secret`, CVE-2022-35202 family)
-
-**Out of default commitment scope**:
-
-- Overlong UTF-8 encodings (`%c0%ae%c0%ae`) — enable `reject_invalid_percent_encoding` for hardening
-- Double percent-encoding (`%252E%252E`) can be valid encoding. Avoid a second decode upstream.
-- Upstream framework-specific raw URI parsing quirks (outside Edgion's control)
-
----
-
-## Migration Guide (upgrading to a path-normalization version)
-
-### 1. `req.uri` / `$uri` semantic change
-
-**Old behavior**: returns raw current URI (with the client's original encoded form)
-
-**New behavior**: returns normalized current URI (post-normalization)
-
-If your audit log relies on raw URI:
-
-```yaml
-# Old (may have returned raw)
-- template: "uri=${uri}"
-
-# New (explicitly request entry raw)
-- template: "entry_uri=${requestUri}"
-```
-
-### 2. `RegularExpression` path matching
-
-**Existing regex containing the following literals will silently never match** (request side is already normalized):
-
-- `%XX` literals (e.g. `%2F`, `%61`)
-- `//` (double slash)
-- `/./`, `/../` (dot-segments)
-- `..;` (path-parameter bypass form)
-
-Rewrite the regex to operate on the normalized space:
-
-```yaml
-# ❌ Silently fails — `/%61dmin` is normalized to `/admin`, this pattern never hits
-path:
-  type: RegularExpression
-  value: "/%61dmin"
-
-# ✅ Correct
-path:
-  type: RegularExpression
-  value: "/admin"
-```
-
-### 3. `keyMatch` + `key: { type: path }` configuration
-
-A path-key `keyMatch` condition normalizes exact `values` at config load time using the request path rules. A literal trailing slash remains significant for exact matches.
-
-If you need literal raw rejection, switch to `keyMatch` + `key: { type: requestPath }`.
-
-### 4. `;param` side effect on allow-mode rules
-
-Path normalization strips `;param=...` from each segment (defends against `..;/` bypass).
-
-- Affects **deny-mode groups** (`mode: Deny`): `/admin/..;jsessionid=x/secret` becomes `/secret` in the ACL view, correctly matching a path `keyMatch` with `values: ["/secret"]` ✓
-- Affects **allow-mode groups** (`mode: Allow`): a request `/api/users;v=1/data` becomes `/api/users/data` in the ACL view — if you configured a path `keyMatch` with `values: ["/api/users"]` (exact), it **won't match**
-
-Default forwarding also strips these parameters. If an application relies on `;jsessionid`, review `preserve_path_parameters` and the raw forwarding options below.
-
----
-
-## Common Use Cases
-
-### Block admin paths (recommended pattern)
-
-```yaml
-- type: RequestRestriction
-  config:
-    mode: Deny
-    conditions:
-      anyOf:
-        - allOf:
-            - type: keyMatch
-              key:
-                type: path             # current view, covers all encoding variants
-              values:
-                - "/admin"
-                - "/internal"
-```
-
-### Audit log records client raw URI
-
-Compute the value with `CtxSet`, then log the resulting ctx var with an
-`AccessLogExtern from: ctx` declaration — `AccessLogExtern` is the only
-carrier that projects a ctx var into the access log; `CtxSet` alone does not
-make it appear there. See [Access Log — Extending the log:
-AccessLogExtern](ops-guide/observability/access-log.md#extending-the-log-accesslogextern).
-
-```yaml
-- type: CtxSet
-  config:
-    rules:
-      - name: entry_uri
-        template: "${requestUri}"   # entry raw URI, frozen
----
-apiVersion: edgion.io/v1alpha1
-kind: EdgionPlugins
-metadata:
-  name: audit-fields
-spec:
-  accessLogExtern:
-    - key: entry_uri
-      from: ctx
-      name: entry_uri
-```
-
----
-
-## What Path Does the Upstream Receive? (v4)
-
-Starting with v4, Edgion forwards the normalized path to the upstream by default. The decision uses the following priority:
-
-| Priority | Channel | Source | Default |
-|---|---|---|---|
-| 0 | rewrite plugin already wrote path | `url_rewrite` / `proxy_rewrite` / DSL `req.set_uri` etc. | use rewrite result (terminal) |
-| 1 | per-route annotation `edgion.io/forward-raw-path` | HTTPRoute `metadata.annotations` | `"true"` forces raw / `"false"` forces normalized |
-| 2 | gateway-to-gateway forwarding (region_route) | `region_route` plugin | raw (avoids double-normalization conflict with peer gateway) |
-| 3 | global switch `forward_normalized_path` | `path_normalization` config section | `true` (normalized) |
-| Default | fallthrough | — | normalized |
-
-When an auth plugin removes a credential from the query string, it changes only
-the query. The path and the original HTTP/1 request-target form, including an
-absolute-form target, remain available to the forwarding decision above.
-For HTTP/2, the request's scheme and authority remain intact.
-Path normalization and path-only rewrite plugins also retain HTTP/2 scheme
-and authority in the request URI. An explicit absolute URI rewrite replaces
-those URI parts; the final wire authority still follows the upstream Host
-reconciliation and configured upstream authority policy.
-
-### Compared with Envoy / Kong
-
-| Gateway | Default upstream view | Toggleable? |
-|---|---|---|
-| Envoy HTTP connection manager | preserves encoded slashes by default | yes, separately from `normalize_path` |
-| Kong Traditional router | normalized | yes |
-| **Edgion v4** | **normalized** | yes (`forward_normalized_path: false`) |
-| Edgion v3.1 and earlier | raw | — |
-
-### Upgrade Notes
-
-If your upstream is sensitive to literal path form (e.g., your application has special routing logic for `%2F` literals), the v4 default will surface a behavior change — the upstream now receives the decoded form. Two solutions:
-
-1. **per-route opt-out**: add the `edgion.io/forward-raw-path: "true"` annotation to the affected HTTPRoute
-2. **global rollback**: set `forward_normalized_path: false` under `path_normalization` (affects all routes)
-
-### `;param` Compatibility Scenario
-
-If your upstream application depends on path-parameters (like `;jsessionid=xxx`), enable:
-
-```yaml
-path_normalization:
-  preserve_path_parameters: true
-```
-
-**Note**: enabling this opt-out removes the `..;/` style bypass from Edgion's default protection scope (see spec §14.4). It is recommended to additionally use `keyMatch` + `key: { type: requestPath }` regex conditions to reject suspicious patterns containing `;`.
-
----
-
-## Related Documents
-
-- [Gateway process configuration](ops-guide/configuration/gateway-config.md)
-- RequestRestriction plugin: [user-guide/http-route/filters/edgion-plugins/request-restriction.md](user-guide/http-route/filters/edgion-plugins/request-restriction.md)

@@ -814,7 +814,7 @@ fn test_negated_key_match_path_keeps_exclude_present_verdict() {
 fn test_regex_prefix_equivalent_of_former_wildcard() {
     // Fixture mapping is prefix-only: `/api/*` → `^/api/.*`.
     let mut core = core_regex(vec!["^/api/.*"]);
-    core.compile(false).unwrap();
+    core.compile().unwrap();
     assert!(core.matches("/api/users"));
     assert!(!core.matches("/public/index"));
 }
@@ -1169,6 +1169,7 @@ fn request_path_differs_from_path_for_percent_encoded_admin() {
         descriptor: Box::from(""),
     };
     request_path_match.compile().expect("requestPath keyMatch compiles");
+    request_path_match.bind_paths(&Default::default());
     assert_eq!(request_path_match.core.values.as_ref().unwrap()[0], raw);
 
     let mut path_match = KeyMatchCondition {
@@ -1178,6 +1179,8 @@ fn request_path_differs_from_path_for_percent_encoded_admin() {
         descriptor: Box::from(""),
     };
     path_match.compile().expect("path keyMatch compiles");
+    assert_eq!(path_match.core.values.as_ref().unwrap()[0], "/%61dmin");
+    path_match.bind_paths(&Default::default());
     assert_eq!(path_match.core.values.as_ref().unwrap()[0], normalized);
 
     let mut log = PluginLog::new("test");

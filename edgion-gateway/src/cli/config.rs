@@ -228,19 +228,6 @@ pub struct EdgionGatewayConfig {
     #[arg(skip)]
     #[serde(default)]
     pub conf_sync_security: edgion_common::conf_sync::config::ConfSyncSecurityConfig,
-
-    /// URI path normalization configuration.
-    ///
-    /// Controls rejection behaviour for unusual but technically valid encodings.
-    /// Both flags default to `false`; the BASE normalization algorithm always runs.
-    ///
-    /// YAML example:
-    ///   path_normalization:
-    ///     reject_escaped_slashes: true
-    ///     reject_invalid_percent_encoding: false
-    #[arg(skip)]
-    #[serde(default)]
-    pub path_normalization: edgion_resources::path_normalization::PathNormalizationConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1452,7 +1439,18 @@ fn deserialize_process_config(
 
     let de = yaml_serde::Deserializer::from_str(content);
     let mut unknown_fields = UnknownConfigFields::default();
-    let ProcessConfigInput(config) = serde_ignored::deserialize(de, |path| unknown_fields.record(&path.to_string()))?;
+    // Ignoring a retired path guard could silently drop an operator's rejection policy.
+    let mut retired_path_config = false;
+    let ProcessConfigInput(config) = serde_ignored::deserialize(de, |path| {
+        let path = path.to_string();
+        retired_path_config |= path == "path_normalization";
+        unknown_fields.record(&path);
+    })?;
+    if retired_path_config {
+        return Err(serde::de::Error::custom(
+            "path_normalization moved to EdgionGatewayConfig.spec.pathNormalization",
+        ));
+    }
     Ok((config, unknown_fields))
 }
 

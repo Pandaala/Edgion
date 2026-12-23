@@ -5,10 +5,10 @@ description: Authoritative document for URI normalization architecture — full-
 
 # URI normalization (Path Normalization)
 
-> Authoritative source: `docs/superpowers/specs/2026-04-26-uri-normalization-design.md`
+> Policy reference: [EGC path settings](../../../02-features/02-config/02-edgion-gateway-config.md#specpathnormalization)
 > Related review rules: [../../04-review/uri-normalization/mandatory-design/normalization-contract.md](../../../04-review/uri-normalization/mandatory-design/normalization-contract.md)
 
-Edgion enforces path normalization at every request entry (cannot be disabled), eliminating gaps where path-class ACLs could be bypassed via percent-encoding / double slashes / dot-segments / path-parameters.
+The listener publication supplies one EGC policy for path matching and forwarding. Current logical and escaped paths can differ. Entry identity stays frozen.
 
 ---
 
@@ -181,51 +181,39 @@ when the path is already finalized.
 
 ---
 
-## Security guarantee scope (§1.4 summary)
+## Security guarantee scope
 
-ACL bypass protection **holds for** the following cases (within the guarantee scope):
+Route and ACL paths use the same captured matching policy. The default preserves
+encoded slash, treats both backslash forms as data, keeps ordinary parameters,
+and merges slashes and resolves dots. A backend that interprets more separators
+or decodes again can see a different target. Choose Separator or Reject where
+required. Raw forwarding and terminal rewrites are explicit boundaries.
 
-- Encoded unreserved characters and separators (`%2F`, `%5C`, either case) and raw backslashes in the default normalized view.
-- Double-slash bypass (`/admin//x` etc.).
-- Standard dot-segment bypass (`/admin/../secret`).
-- Path-parameter bypass (`/admin/..;/secret` etc., similar to CVE-2022-30065 / 35202).
-- Encoded dot-segment combinations (`/admin/%2E%2E/secret`).
+## Normalization algorithm
 
-**Outside the guarantee scope** (no guarantees):
-
-- Overlong UTF-8 encoded traversal (`%c0%ae%c0%ae` IIS-style) — encoded form is preserved without expansion by default; for high-security scenarios enable `reject_invalid_percent_encoding`.
-- Double percent-encoding (`%252E%252E`) receives only one decode pass. Valid nested escapes pass the malformed-encoding check.
-- Non-RFC-3986-compliant upstreams that parse raw URI specially.
-
-Recommended for high-security scenarios:
-
-```yaml
-path_normalization:
-  reject_escaped_slashes: true          # reject requests that contain %2F / %5C
-  reject_invalid_percent_encoding: true # reject requests with non-UTF-8 / invalid hex percent-encoding
-```
-
-See spec §1.4 for the full security guarantee scope.
-
----
-
-## Normalization algorithm (Edgion BASE, fixed, not individually toggleable)
-
-Steps run in this fixed order:
-
-1. **strip_path_parameters**: strip `;param=...` from each path segment (defends against `..;/`-class bypass).
-2. **percent-decode and normalize separators**. Decode unreserved characters once.
-   Treat raw backslashes, `%5C` and `%2F` (either case) as `/` in the surviving path.
-   Thus `/public/..%5Cadmin` and `/public/..\admin` both reach step 3 as `/public/../admin`.
-   The entry rejection switch for encoded separators does not reject a literal backslash.
-3. **merge_slashes** (collapse consecutive `/` into one).
-4. **remove_dot_segments** (RFC 3986 §5.2.4 algorithm).
-
-Path normalization updates the current path view at entry. ForwardAuth and mirror use
-the normalized current path with logical current Query; main upstream forwarding
-applies the raw/normalized policy below at its existing finalization stage.
-
----
+1. The early hook pins HttpListenerPublication. Follow the shared socket
+   [binding contract](../egc-consumer-scope.md). Only updates of the bound
+   EGC apply live. A published path policy conflict returns 503. Freeze
+   entry path and query before any rejection.
+2. Check encoding and raw and encoded separator actions before transformations.
+   StripAll removes literal parameters first. Decode unreserved bytes once and
+   handle each separator according to its own action. Decoded matching also
+   exposes spaces and UTF-8. Never decode percent recursively.
+3. StripDotAndEmpty cleans parameters on special segments only. Apply optional
+   slash merging before optional dot resolution. Only a matched Redirect action
+   requests a same-origin 307. Reject unsafe destinations and gRPC redirects.
+4. FullyDecoded projects remaining reserved data only into the match key.
+   Preserved separator escapes remain encoded. A decoded percent cannot start
+   a second escape. Servlet processes literal semicolons and %3B per segment,
+   retains parameters in the wire view and removes them from the key. At
+   entry reject ambiguous dot and interior empty parameter bases with 400.
+   Optional removeTrailingSlash trims both views while preserving root.
+5. Bind exact and prefix literals, OIDC and policy conditions from authored
+   values on publication. Keep regex text unchanged. Forward the escaped
+   projection of the normalized path unless overridden. RequestInfo can share
+   current and frozen storage until the first rewrite. Use ctx.request_path()
+   for the frozen value, ctx.path() for matching, and ctx.wire_path() or
+   session.get_wire_path() when projecting the current path into a URI.
 
 ## When to use which view (decision guide for plugin authors)
 
@@ -257,7 +245,7 @@ Single-point decision at the entry of `pg_upstream_peer::upstream_peer_http`, wi
 | 1 | annotation `edgion.io/forward-raw-path: "true"` | Force raw |
 | 1 | annotation `edgion.io/forward-raw-path: "false"` | Force normalized (override region_route) |
 | 2 | `external_jump.preserve_raw_path = true` (region_route class) | raw |
-| 3 | global `forward_normalized_path = false` | raw |
+| 3 | EGC `forwardPath: Raw` | raw |
 | Default | None of the above triggers | normalized |
 
 `uri_finalized` records the selected path policy across rewrites and retries.

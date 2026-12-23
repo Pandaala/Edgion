@@ -1,10 +1,11 @@
 use super::conf_handler_impl::{patch_domain_route_rules, HttpRouteChanges};
 use super::delegation_build::{is_delegation_child, HttpDelegationIndex};
+pub(crate) use super::path_policy::bind_path_policy;
+use super::path_policy::DelegationGeneration;
 use crate::backends::LogicalBackendHandle;
 use crate::ctx::EdgionHttpContext;
 use crate::lb::{ERR_INCONSISTENT_WEIGHT, ERR_NO_BACKEND_REFS};
 use crate::routes::delegation::descent::{ChildHit, DescentState};
-use crate::routes::delegation::DelegationSlotTable;
 use crate::routes::http::match_engine::radix_route_match::RadixRouteMatchEngine;
 use crate::routes::http::match_engine::regex_routes_engine::RegexRoutesEngine;
 use crate::routes::http::match_unit::RouteMatchResult;
@@ -220,7 +221,9 @@ impl RouteRules {
 
 pub struct DomainRouteRules {
     // Keep the delegation graph alive as long as any listener can match it.
-    pub(super) delegation_generation: Option<Arc<DelegationSlotTable<RouteRules>>>,
+    pub(super) delegation_generation: Option<Arc<DelegationGeneration>>,
+    /// Only scoped views hold their original table, for incremental reuse.
+    pub(super) path_source: Option<Arc<DomainRouteRules>>,
     /// Declared hostname groups, published with their path rules in this snapshot.
     pub(crate) hosts: RadixHostnameMatcher<RouteRules>,
 
@@ -258,6 +261,7 @@ impl DomainRouteRules {
     pub fn new() -> Self {
         Self {
             delegation_generation: None,
+            path_source: None,
             hosts: RadixHostnameMatcher::default(),
             catch_all_routes: None,
             hostname_build_failed: false,
@@ -393,7 +397,7 @@ pub struct GlobalHttpRouteManagers {
     /// HTTPRoute delegation slots. Delegating rule units hold their slot from
     /// compile time; child publications swap subtrees inside it. Touched only
     /// under `rebuild_lock`.
-    pub(crate) delegation_slots: ArcSwap<DelegationSlotTable<RouteRules>>,
+    pub(super) delegation_slots: ArcSwap<DelegationGeneration>,
 
     /// Gateway-side child index (child -> accepted keys + compiled units, and
     /// key -> children). Touched only under `rebuild_lock`.
@@ -412,7 +416,7 @@ impl GlobalHttpRouteManagers {
             route_cache: DashMap::new(),
             by_listener: DashMap::new(),
             rebuild_lock: parking_lot::Mutex::new(()),
-            delegation_slots: ArcSwap::from_pointee(DelegationSlotTable::new()),
+            delegation_slots: ArcSwap::from_pointee(DelegationGeneration::default()),
             delegation_index: parking_lot::Mutex::new(HttpDelegationIndex::default()),
         }
     }
@@ -485,7 +489,7 @@ impl GlobalHttpRouteManagers {
             return None;
         }
         // Existing parents must not see new child auth before their policy changes.
-        self.delegation_slots.store(Arc::new(DelegationSlotTable::new()));
+        self.delegation_slots.store(Arc::new(DelegationGeneration::default()));
         let current: HashMap<_, _> = self
             .route_cache
             .iter()
@@ -550,7 +554,7 @@ impl GlobalHttpRouteManagers {
             let table = crate::routes::http::conf_handler_impl::build_domain_route_rules_for_relist(
                 routes,
                 &manager.load_route_table(),
-                &self.delegation_slots.load(),
+                &self.delegation_slots.load().slots,
                 reusable,
             );
             self.publish_listener_table(&manager, table);
@@ -665,7 +669,7 @@ impl GlobalHttpRouteManagers {
                 continue;
             }
             let previous = manager.load_route_table();
-            let table = patch_domain_route_rules(routes, &previous, changes, &self.delegation_slots.load());
+            let table = patch_domain_route_rules(routes, &previous, changes, &self.delegation_slots.load().slots);
             self.publish_listener_table(&manager, table);
         }
 

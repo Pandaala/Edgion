@@ -20,51 +20,47 @@ fn make_route_with_path(match_type: &str, value: &str) -> HTTPRoute {
     .expect("route should deserialize")
 }
 
-fn get_path_value(route: &HTTPRoute) -> &str {
-    route.spec.rules.as_ref().unwrap()[0].matches.as_ref().unwrap()[0]
-        .path
-        .as_ref()
-        .unwrap()
-        .value
-        .as_deref()
-        .unwrap()
+fn bind(kind: &str, value: &str, cfg: &PathNormalizationConfig) -> Option<String> {
+    let mut route = make_route_with_path(kind, value);
+    route.preparse();
+    let m = &route.spec.rules.as_ref().unwrap()[0].matches.as_ref().unwrap()[0];
+    assert_eq!(m.path.as_ref().unwrap().value.as_deref(), Some(value));
+    m.normalized_path_value(cfg).map(|value| value.into_owned())
 }
 
 #[test]
 fn http_route_path_match_exact_normalized() {
-    // Trailing slash should be removed by dot-segment/normalization logic.
-    // normalize_config_path("/admin/") should produce "/admin/" — actually trailing
-    // slash is not removed by the BASE algorithm; test with a genuine normalizable input.
-    // Input with percent-encoded slash: "/api%2Fv1" → "/api/v1"
-    let mut route = make_route_with_path("Exact", "/admin/");
-    route.normalize_path_matchers();
-    // "/admin/" has no dot-segments or percent-encoding; normalize is a no-op → unchanged
-    assert_eq!(get_path_value(&route), "/admin/");
-
-    // A value that genuinely needs normalization (double slash collapsed)
-    let mut route2 = make_route_with_path("Exact", "/admin//foo");
-    route2.normalize_path_matchers();
-    assert_eq!(get_path_value(&route2), "/admin/foo");
+    let cfg = PathNormalizationConfig::default();
+    assert_eq!(bind("Exact", "/admin/", &cfg).as_deref(), Some("/admin/"));
+    assert_eq!(bind("Exact", "/admin//foo", &cfg).as_deref(), Some("/admin/foo"));
 }
 
 #[test]
 fn http_route_path_match_exact_percent_encoded_normalized() {
-    // Percent-encoded slash should be decoded: "/api%2Fv1" → "/api/v1"
-    let mut route = make_route_with_path("Exact", "/api%2Fv1");
-    route.normalize_path_matchers();
-    assert_eq!(get_path_value(&route), "/api/v1");
+    let cfg = PathNormalizationConfig::default();
+    assert_eq!(bind("Exact", "/api%2Fv1", &cfg).as_deref(), Some("/api%2Fv1"));
+    let cfg = PathNormalizationConfig {
+        encoded_slash: crate::path_normalization::EncodedSlash::Separator,
+        ..cfg
+    };
+    assert_eq!(bind("Exact", "/api%2Fv1", &cfg).as_deref(), Some("/api/v1"));
 }
 
 #[test]
 fn http_route_path_match_pathprefix_normalized() {
-    // Percent-encoded slash decoded: "/api%2Fv1" → "/api/v1"
-    let mut route = make_route_with_path("PathPrefix", "/api%2Fv1");
-    route.normalize_path_matchers();
-    assert_eq!(get_path_value(&route), "/api/v1");
+    let cfg = PathNormalizationConfig {
+        encoded_slash: crate::path_normalization::EncodedSlash::Separator,
+        ..Default::default()
+    };
+    assert_eq!(bind("PathPrefix", "/api%2Fv1", &cfg).as_deref(), Some("/api/v1"));
 }
 
 #[test]
 fn prefix_trailing_slash_is_canonical_and_idempotent() {
+    let cfg = PathNormalizationConfig {
+        encoded_slash: crate::path_normalization::EncodedSlash::Separator,
+        ..Default::default()
+    };
     for (kind, input, expected) in [
         ("PathPrefix", "/abc/", "/abc"),
         ("PathPrefix", "/abc///", "/abc"),
@@ -74,39 +70,33 @@ fn prefix_trailing_slash_is_canonical_and_idempotent() {
         ("PathPrefix", "/", "/"),
         ("PathPrefix", "///", "/"),
         ("Exact", "/abc/", "/abc/"),
-        ("RegularExpression", "/abc/", "/abc/"),
     ] {
-        let mut route = make_route_with_path(kind, input);
-        for _ in 0..2 {
-            route.normalize_path_matchers();
-            assert_eq!(get_path_value(&route), expected, "{kind} {input}");
-        }
+        assert_eq!(bind(kind, input, &cfg).as_deref(), Some(expected));
+        assert_eq!(bind(kind, expected, &cfg).as_deref(), Some(expected));
     }
 }
 
 #[test]
 fn http_route_path_match_regex_not_normalized() {
-    // RegularExpression values must not be modified
-    let input = "/admin%2F.*";
-    let mut route = make_route_with_path("RegularExpression", input);
-    route.normalize_path_matchers();
-    assert_eq!(get_path_value(&route), input);
+    for input in ["/admin%2F.*", "/abc/"] {
+        assert_eq!(bind("RegularExpression", input, &Default::default()), None);
+    }
 }
 
 #[test]
 fn http_route_path_match_already_normalized_unchanged() {
-    // Already-normalized value — normalize_config_path is a no-op
-    let mut route = make_route_with_path("Exact", "/api/v1");
-    route.normalize_path_matchers();
-    assert_eq!(get_path_value(&route), "/api/v1");
+    assert_eq!(
+        bind("Exact", "/api/v1", &Default::default()).as_deref(),
+        Some("/api/v1")
+    );
 }
 
 #[test]
 fn http_route_path_match_dot_segment_normalized() {
-    // Dot segments should be resolved: "/api/v1/./foo" → "/api/v1/foo"
-    let mut route = make_route_with_path("PathPrefix", "/api/v1/./foo");
-    route.normalize_path_matchers();
-    assert_eq!(get_path_value(&route), "/api/v1/foo");
+    assert_eq!(
+        bind("PathPrefix", "/api/v1/./foo", &Default::default()).as_deref(),
+        Some("/api/v1/foo")
+    );
 }
 
 // =========================================================================
@@ -115,7 +105,7 @@ fn http_route_path_match_dot_segment_normalized() {
 
 #[test]
 fn rules_covered_by_preparse_pipeline() {
-    // spec.rules get the full load-time processing: path normalization,
+    // spec.rules get the annotation processing,
     // timeouts, retry, and annotation copies.
     let mut route: HTTPRoute = serde_json::from_value(serde_json::json!({
         "apiVersion": "gateway.networking.k8s.io/v1",
@@ -146,8 +136,8 @@ fn rules_covered_by_preparse_pipeline() {
             .unwrap()
             .value
             .as_deref(),
-        Some("/api/billing/pay"),
-        "rule paths must be normalized"
+        Some("/api//billing/./pay"),
+        "rule paths must remain authored until listener publication"
     );
     assert!(rule.parsed_timeouts.is_some(), "rule timeouts must be parsed");
     assert_eq!(

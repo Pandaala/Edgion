@@ -107,7 +107,7 @@ impl ForwardAuth {
     fn context_headers(session: &dyn PluginSession) -> [(&'static str, &str); 4] {
         [
             ("X-Forwarded-Host", session.request_authority().unwrap_or_default()),
-            ("X-Forwarded-Uri", session.get_path()),
+            ("X-Forwarded-Uri", session.get_wire_path()),
             ("X-Forwarded-Method", session.get_method()),
             ("X-Forwarded-Query", session.request_query().unwrap_or_default()),
         ]

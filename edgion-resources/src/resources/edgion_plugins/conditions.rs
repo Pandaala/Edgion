@@ -53,7 +53,7 @@ use crate::common::KeyGet;
 
 crate::redact::impl_redacted_debug!(SecretMatchCondition);
 use super::ip_reference_set::{IpReferenceSet, IpReferenceWire};
-use crate::path_normalization::{get_path_normalization_config, normalize_config_path};
+use crate::path_normalization::{normalize_path, PathNormalizationConfig};
 use crate::resources::common::SecretObjectReference;
 use crate::resources::edgion_plugins::hmac_match::HmacMatchConfig;
 pub use crate::resources::edgion_plugins::mtls_field::{MtlsField, SanType};
@@ -279,26 +279,19 @@ impl MatchCore {
             || self.regex.as_ref().is_some_and(|patterns| !patterns.is_empty())
     }
 
-    /// Compile exact values (optional path normalization + HashSet) and the regex set.
-    ///
-    /// `normalize_paths` is supplied by the enclosing variant (`key.type: path`).
-    /// Exact `values` are normalized; regex is never normalized.
-    pub fn compile(&mut self, normalize_paths: bool) -> Result<(), regex::Error> {
-        if normalize_paths {
-            if let Some(values) = self.values.as_mut() {
-                let path_cfg = get_path_normalization_config();
-                for v in values.iter_mut() {
-                    *v = normalize_config_path(v, path_cfg);
-                }
-            }
-        }
-
-        self.values_set = None;
+    /// Validation must leave literals in their authored form for class-specific binding.
+    pub fn compile(&mut self) -> Result<(), regex::Error> {
         self.compiled_regex = None;
         if let Some(patterns) = self.regex.as_ref().filter(|patterns| !patterns.is_empty()) {
             self.compiled_regex = Some(compile_regex_set(patterns)?);
         }
 
+        self.index_values();
+        Ok(())
+    }
+
+    fn index_values(&mut self) {
+        self.values_set = None;
         if let Some(values) = &self.values {
             if values.len() > VALUES_HASHSET_THRESHOLD {
                 self.values_set = Some(if self.case_sensitive {
@@ -310,7 +303,6 @@ impl MatchCore {
                 });
             }
         }
-        Ok(())
     }
 
     /// True iff the present value is in `values` OR matches compiled `regex`.
@@ -905,10 +897,6 @@ impl PluginConditions {
     }
 }
 
-fn normalize_paths_for_key(key: &KeyGet) -> bool {
-    matches!(key, KeyGet::Path)
-}
-
 /// JWT claim match. `claim` is a dot-nested path into stored claims JSON.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -959,19 +947,31 @@ pub struct MtlsMatchCondition {
 
 impl KeyMatchCondition {
     pub fn compile(&mut self) -> Result<(), regex::Error> {
-        self.core.compile(normalize_paths_for_key(&self.key))
+        self.core.compile()
+    }
+
+    /// Bind a private runtime copy. Regex and raw requestPath selectors stay literal.
+    pub fn bind_paths(&mut self, cfg: &PathNormalizationConfig) {
+        if matches!(self.key, KeyGet::Path) {
+            for value in self.core.values.iter_mut().flatten() {
+                if let Some(normalized) = normalize_path(value, cfg) {
+                    *value = normalized;
+                }
+            }
+            self.core.index_values();
+        }
     }
 }
 
 impl JwtClaimMatchCondition {
     pub fn compile(&mut self) -> Result<(), regex::Error> {
-        self.core.compile(false)
+        self.core.compile()
     }
 }
 
 impl MtlsMatchCondition {
     pub fn compile(&mut self) -> Result<(), regex::Error> {
-        self.core.compile(false)
+        self.core.compile()
     }
 }
 

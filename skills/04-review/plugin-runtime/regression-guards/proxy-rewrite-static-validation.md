@@ -18,13 +18,16 @@ For syntax checks, represent each raw `$uri` by its shortest path, `/`.
 Query arguments, named parameters and numeric captures encode slashes as
 `%2F` in the `uri` field. Treat those substitutions as potentially empty
 for this check. It does not prove a particular route can supply an empty
-value. Named path parameter extraction skips empty segments, and unknown
-names remain literal at runtime.
+value. Named path parameter extraction retains empty segments when the listener
+preserves adjacent slashes. Unknown names remain literal at runtime.
 This accepts `$arg_key/path` and `$arg_key$uri` when an empty argument can
 expose the leading slash. Adding a slash for every leading variable used
 to admit `$arg_prefix-v1/users`, which always fails URI parsing and leaves
 the original path in place. The separate `regexUri.replacement` branch
-has its own raw-capture rules.
+has its own raw-capture rules. In FullyDecoded mode it escapes every
+captured percent as data, even when a preserved separator has the same
+spelling. Use the saved wire view for `$uri` to retain parameter and
+escape provenance.
 Every add, set and remove name must pass the shared
 HTTP token predicate and 256-byte bound. Check the configured add/set value as
 a header value even alongside variables, whose markers are legal header bytes.

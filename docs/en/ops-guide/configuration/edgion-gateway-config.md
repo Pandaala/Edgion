@@ -190,7 +190,9 @@ spec:
     webhookMaxResponseBytes: 16384   # Hard cap for LinkSys webhook response body (16 KiB)
 ```
 
-> Note: URI path normalization (`%2F` rejection, invalid percent-encoding rejection, etc.) is **not** part of EdgionGatewayConfig — it is configured in the Gateway YAML `path_normalization` section. See [Gateway Configuration](./gateway-config.md).
+## Path normalization
+
+Set `spec.pathNormalization` to control separators, parameters, dot handling, matching and forwarding. See [settings and upgrade steps](../../path-normalization.md).
 
 ## Hot Update Boundaries
 

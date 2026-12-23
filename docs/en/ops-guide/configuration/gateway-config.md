@@ -20,7 +20,7 @@ gateway:
 
 # Unknown fields in this process YAML are ignored for rollout compatibility, but the Gateway
 # emits a startup ERROR log with the full field path and action="ignored". Existing strict subtrees
-# (including geoip, path_normalization, request_mirror, and access_log_options) still reject
+# (including geoip, request_mirror, and access_log_options) still reject
 # unknown fields and abort startup.
 
 # ─── gRPC channel security (REQUIRED) ─────────────────────────────

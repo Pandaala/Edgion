@@ -16,8 +16,8 @@ and never includes the field value or raw YAML.
 This advisory policy applies only to otherwise-lenient fields reachable from
 `edgion_gateway::cli::config::EdgionGatewayConfig`. Existing strict subtrees
 remain strict and still abort startup on unknown fields. These include
-`GatewayConfig.geoip`, `path_normalization`, `request_mirror`,
-`access_log_options`, strict output variants, and `LinkSysRef`. The detector is
+`GatewayConfig.geoip`, `request_mirror`,
+`access_log_options`, strict output variants, and `LinkSysRef`. The retired top-level path_normalization key fails startup with an EGC migration diagnostic because ignoring explicit reject actions would change admission. The detector is
 not a replacement for `deny_unknown_fields` on credential or security
 boundaries.
 

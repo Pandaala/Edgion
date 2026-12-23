@@ -33,6 +33,14 @@ use crate::plugins::runtime::log::PluginLogMode;
 /// Any retained aggregation must be bounded request-scoped state and emitted
 /// once through the canonical access log outside this callback.
 pub trait UpstreamResponseBodyFilter: Send + Sync {
+    /// Cold publication hook. None reuses the generation's shared filter.
+    fn bind_paths(
+        &self,
+        _cfg: &edgion_resources::path_normalization::PathNormalizationConfig,
+    ) -> Option<Arc<dyn UpstreamResponseBodyFilter>> {
+        None
+    }
+
     /// Get the filter name
     fn name(&self) -> &str;
 

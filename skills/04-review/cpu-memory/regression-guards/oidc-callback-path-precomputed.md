@@ -1,6 +1,6 @@
 ---
 name: oidc-callback-path-precomputed
-description: Use when reviewing findings that report OpenID Connect callback-path parsing or normalization on every request; the path is derived once when the plugin is constructed.
+description: Review OpenID Connect callback and logout paths when GatewayClass path policy changes or a plugin generation is shared.
 knowledge_type: regression-guards
 ---
 
@@ -8,33 +8,36 @@ knowledge_type: regression-guards
 
 ## Conclusion
 
-`OpenidConnect` stores its normalized callback path when the plugin instance is
-constructed. `callback_path()` only borrows that cached `String`, so the request
-filter and callback-cookie paths do not parse `redirectUri`, read the global path
-normalization configuration, or allocate a normalized path per request.
+`OpenidConnect::try_new` extracts the authored callback path once per source.
+`OpenidConnect::with_paths` prepares callback and logout match keys at class
+publication. The browser matches the cookie before the Gateway sees the request.
+Use the original `redirectUri` path for both setting and expiring the state
+cookie, preserving repeated slashes and escape spelling such as `%2f`.
+Request code borrows these values. The authorization state stores the URI-safe return path.
+The default path policy preserves ordinary semicolon parameters. The shared
+`OpenidConnectConfig::callback_cookie_path` validator rejects literal semicolons
+and control bytes in the extracted path, so a parameter cannot turn into an
+extra Set-Cookie attribute. It excludes query and fragment text.
 
-This is safe because `redirectUri` is immutable for the plugin instance and the
-path normalization configuration is process-lifetime state initialized through a
-`OnceLock` before resource watches start. Route and plugin compilation may read
-the global configuration during the first snapshot, before listeners serve
-requests. Initializing it after `start_watch_kinds` races with lazy default
-initialization, causing a debug startup panic or retaining the wrong policy in
-release builds. Plugin configuration changes construct a
-new instance and therefore a new cached callback path.
+The former process-wide initialization assumption ceased to hold when
+`EdgionGatewayConfig.spec.pathNormalization` became reloadable. An unchanged
+plugin source can serve several classes. The class view shares credentials,
+outbound client, discovery, caches and refresh coordination across bindings.
+The cached source preserves its literals for subsequent class changes.
 
 ## Review rule
 
-Re-reports of per-request OIDC callback-path parsing or normalization are stale if
-`OpenidConnect::new` initializes `callback_path` and the accessor returns `&str`.
-Re-open only if callback-path derivation gains request-dependent input or the path
-normalization configuration becomes hot-reloadable independently of plugin
-reconstruction.
+Check an EGC-only update, including retained plugin candidates. The publisher
+must rebind the class from authored inputs before publishing the new routes
+and path policy. Old requests keep the previous match keys. Revisit when
+callback derivation, cookie serialization or filter sharing changes.
 
 ## Verification
 
-The existing unit tests cover both path-only and absolute-URL `redirectUri`
-values, including path normalization.
-
+Unit tests cover path-only and absolute-URL `redirectUri` values.
+`class_callback_and_logout_rebind_without_recreating_oidc_state` covers
+different match and wire views with shared plugin state. It does not exercise
+a browser cookie round trip or a live identity provider.
 
 ## Resolution references
 

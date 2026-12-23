@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use edgion_algo::matcher::radix_path::{PathMatchKind, PathRadixBuilder, PathRadixTree};
 use edgion_resources::filters::PluginRunningResult;
+use edgion_resources::path_normalization::{normalize_radix_pattern, PathNormalizationConfig};
 use edgion_resources::resources::edgion_plugins::plugin_configs::{
     AccessPathMatch, AccessPathMatchType, RequestAccessPolicyConfig, RequestAccessProfile, RequestAccessRuleType,
 };
@@ -57,22 +58,25 @@ async fn supplemental_matches(
     }
 }
 
+#[derive(Clone)]
 struct RuntimeUrlCandidate {
     hosts: HashSet<String>,
     conditions: Option<CompiledConditionSet>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct PathBucket {
     exact: Vec<usize>,
     prefix: Vec<usize>,
 }
 
+#[derive(Clone)]
 struct RuntimeUrlIndex {
     candidates: Vec<RuntimeUrlCandidate>,
     needs_host: bool,
     path_buckets: Vec<PathBucket>,
-    path_tree: Option<PathRadixTree>,
+    path_tree: Option<Arc<PathRadixTree>>,
+    literals: Arc<[(usize, AccessPathMatch)]>,
     regex_paths: Vec<(usize, Regex)>,
 }
 
@@ -100,7 +104,7 @@ impl RuntimeUrlIndex {
         ip: Option<&IpConditionCompiler<'_>>,
     ) -> Result<Self, String> {
         let mut runtime_candidates = Vec::with_capacity(candidates.len());
-        let mut paths: BTreeMap<String, PathBucket> = BTreeMap::new();
+        let mut literals = Vec::new();
         let mut regex_paths = Vec::new();
         for (hosts, candidate_paths, conditions) in candidates {
             let candidate_index = runtime_candidates.len();
@@ -115,16 +119,9 @@ impl RuntimeUrlIndex {
             });
             for path in candidate_paths {
                 match path.match_type {
-                    AccessPathMatchType::Exact => paths
-                        .entry(canonical_radix_path(&path.value))
-                        .or_default()
-                        .exact
-                        .push(candidate_index),
-                    AccessPathMatchType::PathPrefix => paths
-                        .entry(canonical_radix_path(&path.value))
-                        .or_default()
-                        .prefix
-                        .push(candidate_index),
+                    AccessPathMatchType::Exact | AccessPathMatchType::PathPrefix => {
+                        literals.push((candidate_index, path.clone()))
+                    }
                     AccessPathMatchType::RegularExpression => regex_paths.push((
                         candidate_index,
                         Regex::new(&path.value)
@@ -134,6 +131,33 @@ impl RuntimeUrlIndex {
             }
         }
 
+        let needs_host = runtime_candidates.iter().any(|candidate| !candidate.hosts.is_empty());
+        let mut index = Self {
+            candidates: runtime_candidates,
+            needs_host,
+            path_buckets: Vec::new(),
+            literals: literals.into(),
+            path_tree: None,
+            regex_paths,
+        };
+        index.build_paths(&PathNormalizationConfig::default())?;
+        Ok(index)
+    }
+
+    // Different class policies may merge or split buckets. Regroup from
+    // authored literals while retaining source order and compiled regexes.
+    fn build_paths(&mut self, cfg: &PathNormalizationConfig) -> Result<(), String> {
+        let mut paths: BTreeMap<String, PathBucket> = BTreeMap::new();
+        for (candidate, path) in self.literals.iter() {
+            let normalized = normalize_radix_pattern(&path.value, cfg);
+            let key = canonical_radix_path(normalized.as_deref().unwrap_or(&path.value));
+            let bucket = paths.entry(key).or_default();
+            if path.match_type == AccessPathMatchType::Exact {
+                bucket.exact.push(*candidate);
+            } else {
+                bucket.prefix.push(*candidate);
+            }
+        }
         let mut builder = PathRadixBuilder::new();
         let mut path_buckets = Vec::with_capacity(paths.len());
         for (path, bucket) in paths {
@@ -150,14 +174,9 @@ impl RuntimeUrlIndex {
                     .map_err(|error| format!("cannot freeze path matcher: {error}"))
             })
             .transpose()?;
-        let needs_host = runtime_candidates.iter().any(|candidate| !candidate.hosts.is_empty());
-        Ok(Self {
-            candidates: runtime_candidates,
-            needs_host,
-            path_buckets,
-            path_tree,
-            regex_paths,
-        })
+        self.path_tree = path_tree.map(Arc::new);
+        self.path_buckets = path_buckets;
+        Ok(())
     }
 
     fn lookup(&self, path: &str) -> Vec<bool> {
@@ -186,6 +205,7 @@ impl RuntimeUrlIndex {
     }
 }
 
+#[derive(Clone)]
 enum RuntimeRule {
     Ip {
         source: IpSource,
@@ -247,8 +267,10 @@ impl RuntimeRule {
     }
 }
 
+#[derive(Clone)]
 struct RuntimeRuleGroup(Vec<RuntimeRule>);
 
+#[derive(Clone)]
 struct RuntimeProfile {
     groups: Vec<RuntimeRuleGroup>,
     url_index: RuntimeUrlIndex,
@@ -382,6 +404,7 @@ impl RuntimeProfile {
     }
 }
 
+#[derive(Clone)]
 pub struct RequestAccessPolicy {
     default_profile: String,
     profiles: Vec<RuntimeProfile>,
@@ -515,6 +538,51 @@ impl RequestAccessPolicy {
 
 #[async_trait]
 impl RequestFilter for RequestAccessPolicy {
+    fn bind_paths(&self, cfg: &PathNormalizationConfig) -> Option<Arc<dyn RequestFilter>> {
+        if self.init_failed {
+            return None;
+        }
+        let rebuild_lits = cfg.literal_policy() != PathNormalizationConfig::default().literal_policy();
+        let needs_scope = self.profiles.iter().any(|profile| {
+            (rebuild_lits && !profile.url_index.literals.is_empty())
+                || profile.url_index.candidates.iter().any(|candidate| {
+                    candidate
+                        .conditions
+                        .as_ref()
+                        .is_some_and(CompiledConditionSet::has_paths)
+                })
+                || profile
+                    .groups
+                    .iter()
+                    .flat_map(|group| &group.0)
+                    .any(|rule| matches!(rule, RuntimeRule::Ip {conditions:Some(set),..} if set.has_paths()))
+        });
+        if !needs_scope {
+            return None;
+        }
+        let mut scoped = self.clone();
+        for profile in &mut scoped.profiles {
+            if rebuild_lits && profile.url_index.build_paths(cfg).is_err() {
+                scoped.init_failed = true;
+                break;
+            }
+            for candidate in &mut profile.url_index.candidates {
+                if let Some(set) = &mut candidate.conditions {
+                    set.bind_paths(cfg);
+                }
+            }
+            for rule in profile.groups.iter_mut().flat_map(|group| &mut group.0) {
+                if let RuntimeRule::Ip {
+                    conditions: Some(set), ..
+                } = rule
+                {
+                    set.bind_paths(cfg);
+                }
+            }
+        }
+        Some(Arc::new(scoped))
+    }
+
     fn name(&self) -> &str {
         "RequestAccessPolicy"
     }

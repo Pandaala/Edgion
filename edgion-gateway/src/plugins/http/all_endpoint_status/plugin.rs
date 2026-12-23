@@ -806,7 +806,8 @@ impl RequestFilter for AllEndpointStatus {
         };
 
         // Collect original request info for endpoint probes.
-        let original_path = session.get_path();
+        // The URL parser treats a literal backslash as a delimiter.
+        let original_path = session.get_wire_path();
         let original_query = session.request_query();
         let original_headers = session.request_headers();
         let route_namespace = route_unit.matched_info.rsc.ns.as_str();

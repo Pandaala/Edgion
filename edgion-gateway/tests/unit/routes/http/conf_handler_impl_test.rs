@@ -647,6 +647,88 @@ fn named_route(name: &str, kind: &str, path: &str) -> HTTPRoute {
 }
 
 #[test]
+fn path_policy_rebinds_authored_literals_and_shares_runtime_ownership() {
+    use crate::routes::http::routes_mgr::bind_path_policy;
+    use edgion_resources::path_normalization::{EncodedBackslash, MatchPath, PathNormalizationConfig};
+
+    let mut route = named_route("paths", "Exact", "/data//a%5Cb%20c");
+    route.preparse();
+    let route = Arc::new(route);
+    let data = HashMap::from([(route.key_name(), Arc::clone(&route))]);
+    let source = Arc::new(build_domain_route_rules_from_routes(
+        &data,
+        &DomainRouteRules::new(),
+        &Default::default(),
+    ));
+    let pattern = RadixHostnamePattern::parse("named.example.com").unwrap();
+    let default_group = source.hosts.get(&pattern).unwrap();
+    let cfg = PathNormalizationConfig {
+        merge_slashes: false,
+        encoded_backslash: EncodedBackslash::Separator,
+        match_path: MatchPath::Decoded,
+        ..Default::default()
+    };
+    let projected = bind_path_policy(&source, &cfg, None);
+    let scoped_group = projected.hosts.get(&pattern).unwrap();
+    let matches = |group: &RouteRules, path: &str| {
+        !group
+            .match_engine
+            .as_ref()
+            .unwrap()
+            .ordered_candidates_for_test(path)
+            .is_empty()
+    };
+    assert!(matches(default_group, r"/data/a\b%20c"));
+    assert!(!matches(default_group, "/data//a/b c"));
+    assert!(matches(scoped_group, "/data//a/b c"));
+    assert!(!matches(scoped_group, "/data/a/b c"));
+    let before = &default_group.route_rules_list[0];
+    let after = &scoped_group.route_rules_list[0];
+    assert!(Arc::ptr_eq(after.route.as_ref().unwrap(), &route));
+    assert!(Arc::ptr_eq(&before.plugin_runtime, &after.plugin_runtime));
+    assert!(Arc::ptr_eq(&before.backend_finder, &after.backend_finder));
+    assert!(Arc::ptr_eq(&before.backends, &after.backends));
+    assert!(Arc::ptr_eq(
+        &source,
+        &bind_path_policy(&source, &Default::default(), None)
+    ));
+}
+
+#[test]
+fn path_policy_keeps_aliases_when_a_radix_bucket_splits() {
+    use crate::routes::http::routes_mgr::bind_path_policy;
+    use edgion_resources::path_normalization::PathNormalizationConfig;
+
+    let data = [
+        named_route("left", "Exact", "/a/b"),
+        named_route("right", "Exact", "/a//b"),
+        named_route("regex", "RegularExpression", "^/a//b$"),
+    ]
+    .into_iter()
+    .map(|route| (route.key_name(), Arc::new(route)))
+    .collect();
+    let source = Arc::new(build_domain_route_rules_from_routes(
+        &data,
+        &DomainRouteRules::new(),
+        &Default::default(),
+    ));
+    let pattern = RadixHostnamePattern::parse("named.example.com").unwrap();
+    let aliases = source.hosts.get(&pattern).unwrap();
+    let cfg = PathNormalizationConfig {
+        merge_slashes: false,
+        ..Default::default()
+    };
+    let projected = bind_path_policy(&source, &cfg, None);
+    let distinct = projected.hosts.get(&pattern).unwrap();
+    let candidates =
+        |group: &RouteRules, path| named_order(group.match_engine.as_ref().unwrap(), &group.route_rules_list, path);
+    assert_eq!(candidates(aliases, "/a/b"), ["default/left", "default/right"]);
+    assert_eq!(candidates(distinct, "/a/b"), ["default/left"]);
+    assert_eq!(candidates(distinct, "/a//b"), ["default/right"]);
+    assert!(Arc::ptr_eq(&aliases.regex_routes[0], &distinct.regex_routes[0]));
+}
+
+#[test]
 fn duplicate_headers_compile_and_deep_match_the_same_canonical_vector() {
     use crate::ctx::EdgionHttpContext;
     use crate::runtime::store::listener_gateway_info::ListenerGatewayInfoStore;

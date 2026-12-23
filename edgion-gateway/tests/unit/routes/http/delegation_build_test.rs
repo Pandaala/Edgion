@@ -121,6 +121,44 @@ fn subtree_paths(slot: &crate::routes::delegation::DelegationSlot<RouteRules>) -
     paths
 }
 
+#[test]
+fn scoped_delegation_tracks_only_its_policy_and_releases_slots() {
+    use crate::routes::http::routes_mgr::bind_path_policy;
+    use edgion_resources::path_normalization::{EncodedSlash, PathNormalizationConfig};
+
+    let mgr = GlobalHttpRouteManagers::new();
+    let p = parent("scope", "scope-child", 18651);
+    let c = child("scope-child", "scope", "/scope//a%2Fb");
+    mgr.full_set(&data(&[&p, &c]));
+    let source = table(&mgr, 18651);
+    let cfg = PathNormalizationConfig {
+        merge_slashes: false,
+        encoded_slash: EncodedSlash::Separator,
+        ..Default::default()
+    };
+    let bound = bind_path_policy(&source, &cfg, None);
+    let default_slot = root_unit(&source, "/scope").delegate.clone().unwrap();
+    let scoped_slot = root_unit(&bound, "/scope").delegate.clone().unwrap();
+    assert!(!Arc::ptr_eq(&default_slot, &scoped_slot));
+    assert_eq!(subtree_paths(&default_slot), ["/scope/a%2Fb"]);
+    assert_eq!(subtree_paths(&scoped_slot), ["/scope//a/b"]);
+    assert!(Arc::ptr_eq(&root_unit(&bound, "/other"), &root_unit(&source, "/other")));
+
+    let updated = child("scope-child", "scope", "/scope//c%2Fd");
+    mgr.partial_update(HashMap::new(), data(&[&updated]), HashSet::new());
+    assert!(Arc::ptr_eq(&source, &table(&mgr, 18651)));
+    assert_eq!(subtree_paths(&default_slot), ["/scope/c%2Fd"]);
+    assert_eq!(subtree_paths(&scoped_slot), ["/scope//c/d"]);
+    assert!(Arc::ptr_eq(&bound, &bind_path_policy(&source, &cfg, Some(&bound))));
+
+    drop(bound);
+    assert!(
+        scoped_slot.load().is_none(),
+        "a retired policy must release its subtree"
+    );
+    assert!(default_slot.load().is_some());
+}
+
 fn tls_child() -> Arc<HTTPRoute> {
     let mut child = child("tls-child", "tls-parent", "/tls-parent/item");
     let rule = &mut Arc::make_mut(&mut child).spec.rules.as_mut().unwrap()[0];
@@ -469,6 +507,21 @@ fn mid_level_child_delegating_rule_holds_next_slot() {
         .expect("mid-level delegating unit");
     assert!(Arc::ptr_eq(delegating.delegate.as_ref().unwrap(), &second));
     assert_eq!(subtree_paths(&second), ["/mlc/deep/x"]);
+    {
+        let cfg = edgion_resources::path_normalization::PathNormalizationConfig {
+            merge_slashes: false,
+            ..Default::default()
+        };
+        let scoped = crate::routes::http::routes_mgr::bind_path_policy(&table(&mgr, 18609), &cfg, None);
+        let mid = root_unit(&scoped, "/mlc").delegate.as_ref().unwrap().load().unwrap();
+        let leaf_slot = mid.route_rules_list.iter().find_map(|u| u.delegate.as_ref()).unwrap();
+        assert!(!Arc::ptr_eq(leaf_slot, &second));
+        assert_eq!(subtree_paths(leaf_slot), ["/mlc/deep/x"]);
+        let changed = child("mlc-leaf", "mlc-mid", "/mlc/deep//y");
+        mgr.partial_update(HashMap::new(), data(&[&changed]), HashSet::new());
+        assert_eq!(subtree_paths(leaf_slot), ["/mlc/deep//y"]);
+        assert_eq!(subtree_paths(&second), ["/mlc/deep/y"]);
+    }
     drop((first, second, subtree));
     mgr.full_set(&HashMap::new());
     assert_eq!(mgr.delegation_slots().len(), 0);

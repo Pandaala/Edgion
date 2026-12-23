@@ -1,76 +1,125 @@
-//! Configuration for path normalization layer.
+//! Class-scoped HTTP path handling, shared by request and configuration literals.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Configuration for the URI path normalization middleware.
-///
-/// Defaults: paths are normalized (BASE algorithm), `;param` segments are stripped
-/// (defends against `..;/` bypass attacks), and the normalized path is forwarded
-/// to upstream. Unusual encodings are forwarded rather than rejected.
-///
-/// Default values:
-/// - `reject_escaped_slashes`: `false` (allow `%2F` / `%5C` through entry validation)
-/// - `reject_invalid_percent_encoding`: `false` (forward malformed `%XX`)
-/// - `preserve_path_parameters`: `false` (strip `;param` from each segment)
-/// - `forward_normalized_path`: `true` (forward normalized path to upstream;
-///   set to `false` for v3.1-compatible raw forwarding)
-///
-/// ## YAML Configuration Example
-///
-/// ```yaml
-/// path_normalization:
-///   reject_escaped_slashes: true
-///   reject_invalid_percent_encoding: true
-///   forward_normalized_path: false
-///   preserve_path_parameters: true
-/// ```
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PathNormalizationConfig {
-    /// Reject any request whose path contains `%2F` or `%5C`. Default: false.
-    ///
-    /// Useful for high-security environments where path-delimiter encoding is
-    /// never legitimate.  Beware: breaks legitimate APIs with base64 URL
-    /// params containing `/`.
-    pub reject_escaped_slashes: bool,
-
-    /// Reject any request whose path contains malformed percent-encoding
-    /// (invalid hex, or decoded byte sequence not valid UTF-8). Default: false.
-    ///
-    /// Captures IIS-style overlong UTF-8 (`%c0%ae`) and similar exotic inputs.
-    pub reject_invalid_percent_encoding: bool,
-
-    /// Whether to preserve path-parameters (`;param=...`) literally.
-    ///
-    ///   - `false` (default) — strip path-parameters (matches v3.1 behavior; maintains
-    ///     §1.4 security commitment scope including `..;/` bypass protection).
-    ///   - `true` — preserve path-parameters (for upstreams that depend on `;jsessionid`
-    ///     or other servlet path-parameter conventions).
-    ///
-    /// When set to `true`, `..;/` style bypass attacks are removed from the §1.4 default
-    /// commitment scope (see spec §14.4).
-    pub preserve_path_parameters: bool,
-
-    /// Forward the normalized path to upstream. Default: true.
-    ///
-    /// When false, all routes default to forwarding the raw (un-normalized) path
-    /// (matches v3.1 behavior; soft rollback channel for the v4 default change).
-    /// Per-route override is available via annotation `edgion.io/forward-raw-path`.
-    #[serde(default = "default_true")]
-    pub forward_normalized_path: bool,
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum EncodedSlash {
+    #[default]
+    Preserve,
+    Separator,
+    Reject,
+    Redirect,
 }
 
-fn default_true() -> bool {
-    true
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum EncodedBackslash {
+    #[default]
+    Literal,
+    Preserve,
+    Separator,
+    Reject,
+    Redirect,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum Backslash {
+    #[default]
+    Literal,
+    Separator,
+    Reject,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum PathParameters {
+    #[default]
+    StripDotAndEmpty,
+    Preserve,
+    StripAll,
+    /// Ignore parameters for matching, retaining them in the upstream path.
+    Servlet,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum MatchPath {
+    #[default]
+    Normalized,
+    Decoded,
+    /// Decode reserved data once for matching, subject to the separator policy.
+    FullyDecoded,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum ForwardPath {
+    #[default]
+    Normalized,
+    Raw,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct PathNormalizationConfig {
+    /// Collapse adjacent separators before resolving dot segments.
+    pub merge_slashes: bool,
+    /// Resolve dot segments without ascending above root.
+    pub remove_dot_segments: bool,
+    /// Remove trailing slashes except for the root path.
+    pub remove_trailing_slash: bool,
+    /// Action for percent-encoded forward slashes.
+    pub encoded_slash: EncodedSlash,
+    /// Action for percent-encoded backslashes, independent of literal input.
+    pub encoded_backslash: EncodedBackslash,
+    /// Action for raw backslashes.
+    pub backslash: Backslash,
+    /// Select which literal semicolon parameters to discard.
+    pub path_parameters: PathParameters,
+    /// Decoded also exposes escaped spaces and UTF-8 to matchers.
+    pub match_path: MatchPath,
+    /// The default upstream path before explicit route overrides.
+    pub forward_path: ForwardPath,
+    /// Reject malformed escapes and invalid UTF-8 at request entry.
+    pub reject_invalid_percent_encoding: bool,
 }
 
 impl Default for PathNormalizationConfig {
     fn default() -> Self {
         Self {
-            reject_escaped_slashes: false,
+            merge_slashes: true,
+            remove_dot_segments: true,
+            remove_trailing_slash: false,
+            encoded_slash: EncodedSlash::default(),
+            encoded_backslash: EncodedBackslash::default(),
+            backslash: Backslash::default(),
+            path_parameters: PathParameters::default(),
+            match_path: MatchPath::default(),
+            forward_path: ForwardPath::default(),
             reject_invalid_percent_encoding: false,
-            preserve_path_parameters: false,
-            forward_normalized_path: true,
+        }
+    }
+}
+
+impl PathNormalizationConfig {
+    /// Canonical cache key for compiled literals. Entry validation, redirects and the
+    /// choice of upstream representation do not affect matcher construction.
+    pub fn literal_policy(self) -> Self {
+        Self {
+            encoded_slash: match self.encoded_slash {
+                EncodedSlash::Reject => EncodedSlash::Preserve,
+                EncodedSlash::Redirect => EncodedSlash::Separator,
+                action => action,
+            },
+            encoded_backslash: match self.encoded_backslash {
+                EncodedBackslash::Reject => EncodedBackslash::Preserve,
+                EncodedBackslash::Redirect => EncodedBackslash::Separator,
+                action => action,
+            },
+            backslash: match self.backslash {
+                Backslash::Reject => Backslash::Literal,
+                action => action,
+            },
+            forward_path: ForwardPath::Normalized,
+            reject_invalid_percent_encoding: false,
+            ..self
         }
     }
 }

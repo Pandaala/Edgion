@@ -19,6 +19,39 @@ use super::traits::{
 use crate::plugins::runtime::conditions::{CompiledPluginConditions, EvaluationResult, PluginConditions};
 use edgion_resources::filters::PluginRunningResult;
 
+// Rebind the class-specific condition leaves while retaining the original
+// stateful plugin, alias and resolved references.
+macro_rules! bind_conditional_paths {
+    ($stage:ident) => {
+        fn bind_paths(
+            &self,
+            cfg: &edgion_resources::path_normalization::PathNormalizationConfig,
+        ) -> Option<Arc<dyn $stage>> {
+            let inner = self.inner.bind_paths(cfg);
+            let dye_plan = self.dye_plan.as_ref().and_then(|plan| plan.bind_paths(cfg));
+            if inner.is_none()
+                && dye_plan.is_none()
+                && !self
+                    .conditions
+                    .as_ref()
+                    .is_some_and(CompiledPluginConditions::has_paths)
+            {
+                return None;
+            }
+            let mut conditions = self.conditions.clone();
+            if let Some(conditions) = &mut conditions {
+                conditions.bind_paths(cfg);
+            }
+            Some(Arc::new(Self {
+                inner: inner.unwrap_or_else(|| Arc::clone(&self.inner)),
+                conditions,
+                alias: self.alias.clone(),
+                dye_plan: dye_plan.or_else(|| self.dye_plan.clone()),
+            }))
+        }
+    };
+}
+
 /// Wrapper that adds condition evaluation to a RequestFilter
 ///
 /// Before running the inner filter, conditions are evaluated:
@@ -29,7 +62,7 @@ use edgion_resources::filters::PluginRunningResult;
 ///   recorded in [`PluginLog::cond_skip`].
 /// - If conditions evaluate to Run, the inner filter executes normally
 pub struct ConditionalRequestFilter {
-    inner: Box<dyn RequestFilter>,
+    inner: Arc<dyn RequestFilter>,
     conditions: Option<CompiledPluginConditions>,
     alias: Option<String>,
     dye_plan: Option<Arc<CompiledDyePlan>>,
@@ -44,7 +77,7 @@ impl ConditionalRequestFilter {
     /// Create a new conditional request filter
     pub fn new(inner: Box<dyn RequestFilter>, conditions: Option<PluginConditions>) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             conditions: conditions.map(CompiledPluginConditions::new),
             alias: None,
             dye_plan: None,
@@ -60,7 +93,7 @@ impl ConditionalRequestFilter {
         dye_plan: Option<Arc<CompiledDyePlan>>,
     ) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             conditions,
             alias,
             dye_plan,
@@ -72,6 +105,8 @@ impl ConditionalRequestFilter {
 // an unconditioned entry returns the inner filter's boxed future directly instead
 // of allocating a second forwarding future on every request.
 impl RequestFilter for ConditionalRequestFilter {
+    bind_conditional_paths!(RequestFilter);
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -120,7 +155,7 @@ impl RequestFilter for ConditionalRequestFilter {
 
 /// Wrapper that adds condition evaluation to an UpstreamResponseFilter (sync)
 pub struct ConditionalUpstreamResponseFilter {
-    inner: Box<dyn UpstreamResponseFilter>,
+    inner: Arc<dyn UpstreamResponseFilter>,
     conditions: Option<CompiledPluginConditions>,
     alias: Option<String>,
     dye_plan: Option<Arc<CompiledDyePlan>>,
@@ -130,7 +165,7 @@ impl ConditionalUpstreamResponseFilter {
     /// Create a new conditional upstream response filter
     pub fn new(inner: Box<dyn UpstreamResponseFilter>, conditions: Option<PluginConditions>) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             conditions: conditions.map(CompiledPluginConditions::new),
             alias: None,
             dye_plan: None,
@@ -146,7 +181,7 @@ impl ConditionalUpstreamResponseFilter {
         dye_plan: Option<Arc<CompiledDyePlan>>,
     ) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             conditions,
             alias,
             dye_plan,
@@ -155,6 +190,8 @@ impl ConditionalUpstreamResponseFilter {
 }
 
 impl UpstreamResponseFilter for ConditionalUpstreamResponseFilter {
+    bind_conditional_paths!(UpstreamResponseFilter);
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -201,7 +238,7 @@ impl UpstreamResponseFilter for ConditionalUpstreamResponseFilter {
 ///   without recording a per-chunk log.
 /// - If conditions evaluate to Run, the inner filter executes normally
 pub struct ConditionalUpstreamResponseBodyFilter {
-    inner: Box<dyn UpstreamResponseBodyFilter>,
+    inner: Arc<dyn UpstreamResponseBodyFilter>,
     conditions: Option<CompiledPluginConditions>,
     alias: Option<String>,
     dye_plan: Option<Arc<CompiledDyePlan>>,
@@ -211,7 +248,7 @@ impl ConditionalUpstreamResponseBodyFilter {
     /// Create a new conditional upstream response body filter
     pub fn new(inner: Box<dyn UpstreamResponseBodyFilter>, conditions: Option<PluginConditions>) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             conditions: conditions.map(CompiledPluginConditions::new),
             alias: None,
             dye_plan: None,
@@ -227,7 +264,7 @@ impl ConditionalUpstreamResponseBodyFilter {
         dye_plan: Option<Arc<CompiledDyePlan>>,
     ) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             conditions,
             alias,
             dye_plan,
@@ -236,6 +273,8 @@ impl ConditionalUpstreamResponseBodyFilter {
 }
 
 impl UpstreamResponseBodyFilter for ConditionalUpstreamResponseBodyFilter {
+    bind_conditional_paths!(UpstreamResponseBodyFilter);
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -274,7 +313,7 @@ impl UpstreamResponseBodyFilter for ConditionalUpstreamResponseBodyFilter {
 
 /// Wrapper that adds condition evaluation to an UpstreamResponse (async)
 pub struct ConditionalUpstreamResponse {
-    inner: Box<dyn UpstreamResponse>,
+    inner: Arc<dyn UpstreamResponse>,
     conditions: Option<CompiledPluginConditions>,
     alias: Option<String>,
     dye_plan: Option<Arc<CompiledDyePlan>>,
@@ -284,7 +323,7 @@ impl ConditionalUpstreamResponse {
     /// Create a new conditional upstream response handler
     pub fn new(inner: Box<dyn UpstreamResponse>, conditions: Option<PluginConditions>) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             conditions: conditions.map(CompiledPluginConditions::new),
             alias: None,
             dye_plan: None,
@@ -300,7 +339,7 @@ impl ConditionalUpstreamResponse {
         dye_plan: Option<Arc<CompiledDyePlan>>,
     ) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             conditions,
             alias,
             dye_plan,
@@ -310,6 +349,8 @@ impl ConditionalUpstreamResponse {
 
 #[async_trait]
 impl UpstreamResponse for ConditionalUpstreamResponse {
+    bind_conditional_paths!(UpstreamResponse);
+
     fn name(&self) -> &str {
         self.inner.name()
     }

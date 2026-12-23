@@ -11,7 +11,7 @@ knowledge_type: regression-guards
 
 ## Pattern
 
-Five global `OnceLock`s in `edgion-gateway/src/cli/config.rs` (`REQUEST_DURATION_CONFIG`,
+Historically, five global `OnceLock`s in `edgion-gateway/src/cli/config.rs` (`REQUEST_DURATION_CONFIG`,
 `BACKEND_REQUESTS_CONFIG`, `PATH_NORMALIZATION_CONFIG`, `ACCESS_LOG_OPTIONS`,
 `LRU_CACHE_GLOBAL_CONFIG`) are initialized once at Gateway startup and read on the
 hot path. The goal is: "if a second init ever happens (test pollution), panic loudly
@@ -36,6 +36,8 @@ Consequences in release:
   via `get_or_init` / `unwrap_or`. Operator-provided `[metrics.backend_requests]`,
   `[path_normalization]` (including the security-relevant `reject_escaped_slashes`),
   `[access_log_options]`, and `[tiny_ufo_ttl_cache]` settings are silently ignored.
+
+Path normalization has since moved to the EGC listener publication. Its old OnceLock is historical context only.
 
 ## Correct fix — evaluate `.set()` unconditionally, assert on the result
 

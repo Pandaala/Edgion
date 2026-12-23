@@ -237,7 +237,7 @@ fn production_validation_seam_prioritizes_path_over_pending_xff_rejection() {
         "/admin%2Fsecret",
         None,
         &PathNormalizationConfig {
-            reject_escaped_slashes: true,
+            encoded_slash: edgion_resources::path_normalization::EncodedSlash::Reject,
             ..Default::default()
         },
         snapshot.too_long,

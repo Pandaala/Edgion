@@ -97,7 +97,7 @@ fn rfc2822_now() -> String {
 #[test]
 fn test_build_signing_string_request_target() {
     let mut session = MockPluginSession::new();
-    session.expect_get_path().return_const("/v1/items".to_string());
+    session.expect_get_wire_path().return_const("/v1/items".to_string());
     session.expect_request_query().return_const(Some("page=1"));
     session.expect_get_method().return_const("GET".to_string());
 
@@ -108,7 +108,10 @@ fn test_build_signing_string_request_target() {
 #[test]
 fn canonical_signing_and_hmac_vectors_are_wire_stable() {
     let mut session = MockPluginSession::new();
-    session.expect_get_path().times(2).return_const("/v1/items".to_string());
+    session
+        .expect_get_wire_path()
+        .times(2)
+        .return_const("/v1/items".to_string());
     session
         .expect_request_query()
         .times(2)
@@ -489,7 +492,7 @@ fn signed_session_base(signed_headers: &[&str], digest: Option<&str>) -> MockPlu
         header_pairs.push(("digest", digest_val));
     }
     setup_header_mocks(&mut session, &header_pairs);
-    session.expect_get_path().return_const(path.to_string());
+    session.expect_get_wire_path().return_const(path.to_string());
     session.expect_request_query().return_const(None);
     session.expect_get_method().return_const("POST".to_string());
     session
@@ -873,7 +876,7 @@ fn signing_target_borrows_raw_query_without_changing_empty_or_encoded_values() {
     ] {
         for target in ["@request-target", "(request-target)"] {
             let mut session = MockPluginSession::new();
-            session.expect_get_path().return_const("/rewritten".to_string());
+            session.expect_get_wire_path().return_const("/rewritten".to_string());
             session.expect_request_query().times(1).return_const(query);
             session.expect_get_query().never();
             session.expect_get_method().return_const("PoSt".to_string());

@@ -154,6 +154,10 @@ spec:
     statusCode: 204
 ```
 
+## 路径规范化
+
+通过 `spec.pathNormalization` 控制分隔符、路径参数、点段、匹配和转发。详见[配置项与升级说明](../../path-normalization.md)。
+
 ## 热更新生效边界
 
 Edgion 会将被引用 EGC 的更新传播到已有 Gateway。这是 Edgion 的产品行为；

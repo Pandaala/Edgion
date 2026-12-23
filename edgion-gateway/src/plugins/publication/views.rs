@@ -18,6 +18,9 @@ use crate::runtime::store::listener_gateway_info::GatewayInfoIndex;
 /// Tables and scopes retain no publisher or manager ownership. Weak manager
 /// identities preserve each physical listener handle's reachability boundary.
 pub(crate) struct HttpListenerPublication {
+    /// None means incompatible path policies on a shared physical service.
+    pub(crate) path_policy: Option<edgion_resources::path_normalization::PathNormalizationConfig>,
+    pub(super) http_source: Weak<DomainRouteRules>,
     pub(super) http: Arc<DomainRouteRules>,
     pub(super) grpc: Arc<DomainGrpcRouteRules>,
     pub(super) http_manager: Weak<HttpPortRouteManager>,
@@ -41,6 +44,8 @@ impl HttpListenerPublication {
     pub fn empty() -> Arc<Self> {
         static EMPTY: LazyLock<Arc<HttpListenerPublication>> = LazyLock::new(|| {
             Arc::new(HttpListenerPublication {
+                http_source: Weak::new(),
+                path_policy: Some(Default::default()),
                 http_manager: Weak::new(),
                 grpc_manager: Weak::new(),
                 http: Arc::new(DomainRouteRules::new()),
@@ -58,6 +63,8 @@ impl HttpListenerPublication {
     /// Cold construction; shared listeners have exactly one level of owner views.
     pub(super) fn new(
         (http_manager, http): (Weak<HttpPortRouteManager>, Arc<DomainRouteRules>),
+        http_source: Weak<DomainRouteRules>,
+        path_policy: Option<edgion_resources::path_normalization::PathNormalizationConfig>,
         (grpc_manager, grpc): (Weak<GrpcPortRouteManager>, Arc<DomainGrpcRouteRules>),
         index: Arc<GatewayInfoIndex>,
         gateways: HashMap<String, Arc<GatewayScope>>,
@@ -73,6 +80,8 @@ impl HttpListenerPublication {
                     .into_iter()
                     .map(|(key, scope)| {
                         let child = Arc::new(Self {
+                            http_source: http_source.clone(),
+                            path_policy,
                             http_manager: http_manager.clone(),
                             grpc_manager: grpc_manager.clone(),
                             http: Arc::clone(&http),
@@ -90,6 +99,8 @@ impl HttpListenerPublication {
             ),
         };
         Arc::new(Self {
+            http_source,
+            path_policy,
             http_manager,
             grpc_manager,
             http,
@@ -118,6 +129,8 @@ impl HttpListenerPublication {
         Arc::new(Self {
             http: Arc::clone(&self.http),
             grpc: Arc::clone(&self.grpc),
+            http_source: self.http_source.clone(),
+            path_policy: self.path_policy,
             http_manager: self.http_manager.clone(),
             grpc_manager: self.grpc_manager.clone(),
             index: Arc::clone(&self.index),

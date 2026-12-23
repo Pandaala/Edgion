@@ -508,6 +508,31 @@ impl OpenidConnectConfig {
         Ok(issuer)
     }
 
+    /// Extract a path safe for the state cookie's Path attribute before
+    /// binding this source to a GatewayClass. Query text is not a cookie path.
+    pub fn callback_cookie_path(&self) -> Result<String, &'static str> {
+        const DEFAULT: &str = "/.edgion/oidc/callback";
+        let redirect = self
+            .redirect_uri
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or(DEFAULT);
+        if redirect.bytes().any(|byte| byte.is_ascii_control()) {
+            return Err("redirectUri cannot contain control characters");
+        }
+        let path = if redirect.starts_with('/') {
+            redirect.split(['?', '#']).next().unwrap_or(DEFAULT).to_owned()
+        } else if let Ok(url) = url::Url::parse(redirect) {
+            url.path().to_owned()
+        } else {
+            DEFAULT.to_owned()
+        };
+        if path.contains(';') {
+            return Err("redirectUri path cannot contain literal semicolons");
+        }
+        Ok(path)
+    }
+
     /// Validate configuration and return first error.
     pub fn get_validation_error(&self) -> Option<&str> {
         if let Err(error) = super::validate_auth_failure_delay(self.auth_failure_delay_ms) {
@@ -534,6 +559,9 @@ impl OpenidConnectConfig {
             .is_some_and(|u| !(u.starts_with('/') || u.starts_with("https://") || u.starts_with("http://")))
         {
             return Some("redirectUri must be absolute URL or absolute path");
+        }
+        if let Err(error) = self.callback_cookie_path() {
+            return Some(error);
         }
         if self
             .post_logout_redirect_uri

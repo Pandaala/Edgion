@@ -39,6 +39,7 @@ use crate::request_body::BodyReadError;
 use edgion_resources::filters::PluginRunningResult;
 use edgion_resources::resources::edgion_plugins::{BodyReadFailureMode, BodyRequirement};
 use edgion_resources::EdgionErrorCode;
+use std::sync::Arc;
 
 /// How much to physically buffer: the resolved gateway-wide body limit. This is a
 /// SHARED per-request size — it does not depend on any per-plugin `maxBodySize`
@@ -67,6 +68,7 @@ pub(crate) fn over_plugin_limit_len(limit_bytes: Option<u64>, body_len: u64) -> 
 }
 
 /// Compact, immutable policy used by a body gate at runtime.
+#[derive(Clone)]
 struct BodyGatePolicy {
     logical_limit_bytes: Option<u64>,
     on_read_failure: BodyReadFailureMode,
@@ -125,9 +127,37 @@ pub(crate) fn scan_deadline_failure(session: &mut dyn PluginSession, code: Edgio
     }
 }
 
+macro_rules! bind_body_paths {
+    ($stage:ident) => {
+        fn bind_paths(
+            &self,
+            cfg: &edgion_resources::path_normalization::PathNormalizationConfig,
+        ) -> Option<Arc<dyn $stage>> {
+            let inner = self.inner.bind_paths(cfg);
+            if inner.is_none()
+                && !self
+                    .policy
+                    .conditions
+                    .as_ref()
+                    .is_some_and(CompiledPluginConditions::has_paths)
+            {
+                return None;
+            }
+            let mut policy = self.policy.clone();
+            if let Some(conditions) = &mut policy.conditions {
+                conditions.bind_paths(cfg);
+            }
+            Some(Arc::new(Self {
+                inner: inner.unwrap_or_else(|| Arc::clone(&self.inner)),
+                policy,
+            }))
+        }
+    };
+}
+
 /// Wrapper that force-buffers the request body before running the inner filter.
 pub struct BodyGatedRequestFilter {
-    inner: Box<dyn RequestFilter>,
+    inner: Arc<dyn RequestFilter>,
     policy: BodyGatePolicy,
 }
 
@@ -138,7 +168,7 @@ impl BodyGatedRequestFilter {
         conditions: Option<CompiledPluginConditions>,
     ) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             policy: BodyGatePolicy::new(requirement, conditions),
         }
     }
@@ -146,7 +176,7 @@ impl BodyGatedRequestFilter {
     pub fn new(inner: Box<dyn RequestFilter>, mut requirement: BodyRequirement) -> Self {
         let conditions = requirement.conditions.take().map(CompiledPluginConditions::new);
         Self {
-            inner,
+            inner: inner.into(),
             policy: BodyGatePolicy::new(requirement, conditions),
         }
     }
@@ -154,6 +184,8 @@ impl BodyGatedRequestFilter {
 
 #[async_trait]
 impl RequestFilter for BodyGatedRequestFilter {
+    bind_body_paths!(RequestFilter);
+
     fn log_mode(&self) -> PluginLogMode<'_> {
         self.inner.log_mode()
     }
@@ -207,7 +239,7 @@ impl RequestFilter for BodyGatedRequestFilter {
 /// responses are streaming-only. This wrapper remains defensive runtime
 /// handling if invalid configuration reaches the data plane.
 pub struct BodyGatedUpstreamResponse {
-    inner: Box<dyn UpstreamResponse>,
+    inner: Arc<dyn UpstreamResponse>,
     policy: BodyGatePolicy,
 }
 
@@ -218,7 +250,7 @@ impl BodyGatedUpstreamResponse {
         conditions: Option<CompiledPluginConditions>,
     ) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             policy: BodyGatePolicy::new(requirement, conditions),
         }
     }
@@ -226,7 +258,7 @@ impl BodyGatedUpstreamResponse {
     pub fn new(inner: Box<dyn UpstreamResponse>, mut requirement: BodyRequirement) -> Self {
         let conditions = requirement.conditions.take().map(CompiledPluginConditions::new);
         Self {
-            inner,
+            inner: inner.into(),
             policy: BodyGatePolicy::new(requirement, conditions),
         }
     }
@@ -234,6 +266,8 @@ impl BodyGatedUpstreamResponse {
 
 #[async_trait]
 impl UpstreamResponse for BodyGatedUpstreamResponse {
+    bind_body_paths!(UpstreamResponse);
+
     fn log_mode(&self) -> PluginLogMode<'_> {
         self.inner.log_mode()
     }

@@ -52,7 +52,7 @@ impl PathSpecificity {
 /// Compiled route path pattern for radix tree matching.
 #[derive(Debug)]
 pub struct RadixPath {
-    /// Normalized path (consecutive slashes merged; non-root Prefix trailing slash removed)
+    /// Listener-normalized path, including the PathPrefix trailing slash rule.
     pub normalized: String,
     /// Path precedence input used only when assigning the snapshot's ranks.
     pub specificity: PathSpecificity,
@@ -79,17 +79,9 @@ impl RadixPath {
     pub fn new(path: &str, route_idx: usize, is_prefix: bool) -> Self {
         let is_prefix_match = is_prefix;
 
-        // Normalize path: merge consecutive slashes and validate
-        let mut normalized = normalize_path(path);
-
-        // Warn if path was normalized (had consecutive slashes or other issues)
-        if normalized != path {
-            tracing::warn!(
-                "Path normalized: '{}' -> '{}' (consecutive slashes merged)",
-                path,
-                normalized
-            );
-        }
+        // Paths have already been bound to the listener policy. A second
+        // canonicalization could collapse meaningful empty segments.
+        let normalized = path.to_owned();
 
         // Validate path starts with '/'
         if !normalized.starts_with('/') && !normalized.is_empty() {
@@ -101,9 +93,6 @@ impl RadixPath {
             tracing::warn!("Path contains empty parameter name: '{}'", path);
         }
 
-        if is_prefix_match {
-            edgion_resources::path_normalization::normalize::canonicalize_path_prefix(&mut normalized);
-        }
         let specificity = PathSpecificity::new(&normalized, !is_prefix_match);
 
         Self {
@@ -120,35 +109,6 @@ impl RadixPath {
     pub fn tree_key(&self) -> &str {
         &self.normalized
     }
-}
-
-/// Normalize a path by merging consecutive slashes.
-///
-/// Examples:
-/// - "/api//users" -> "/api/users"
-/// - "/api///v1//users/" -> "/api/v1/users/"
-/// - "/" -> "/"
-fn normalize_path(path: &str) -> String {
-    if path.is_empty() {
-        return String::new();
-    }
-
-    let mut result = String::with_capacity(path.len());
-    let mut prev_was_slash = false;
-
-    for c in path.chars() {
-        if c == '/' {
-            if !prev_was_slash {
-                result.push(c);
-            }
-            prev_was_slash = true;
-        } else {
-            result.push(c);
-            prev_was_slash = false;
-        }
-    }
-
-    result
 }
 
 #[cfg(test)]

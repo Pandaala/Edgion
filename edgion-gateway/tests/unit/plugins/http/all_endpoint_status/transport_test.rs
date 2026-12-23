@@ -30,6 +30,13 @@ fn tls_hostname_cannot_bypass_the_endpoint_pin_as_a_numeric_host() {
 }
 
 #[test]
+fn path_literal_backslash_remains_data_in_probe_url() {
+    let wire = edgion_resources::path_normalization::wire_path(r"/foo\bar").unwrap();
+    let url = probe_url("10.0.0.1:8080".parse().unwrap(), None, &wire, None).unwrap();
+    assert_eq!(url.path(), "/foo%5Cbar");
+}
+
+#[test]
 fn plaintext_ipv6_uses_the_proven_socket_and_preserves_escaped_paths() {
     let url = probe_url("[2001:db8::1]:8080".parse().unwrap(), None, "/foo%2Fbar", None).unwrap();
     assert_eq!(url.as_str(), "http://[2001:db8::1]:8080/foo%2Fbar");

@@ -41,6 +41,7 @@ pub(super) fn request(token: Option<&str>) -> MockPluginSession {
 pub(super) fn request_with_cookie(token: Option<&str>, session_cookie: Option<&str>) -> MockPluginSession {
     let mut session = MockPluginSession::new();
     session.expect_get_path().return_const("/resource".to_owned());
+    session.expect_get_wire_path().return_const("/resource".to_owned());
     session.expect_request_query().return_const(None);
     session.expect_downstream_is_tls().return_const(Some(true));
     let authorization = token.map(|token| format!("Bearer {token}"));

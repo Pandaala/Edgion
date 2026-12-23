@@ -13,9 +13,8 @@ use crate::{
 };
 use crate::{EdgionHttpContext, TlsConnId, TlsConnMeta};
 use edgion_resources::err::EdError;
-use edgion_resources::path_normalization::get_path_normalization_config;
 use edgion_resources::path_normalization::{
-    contains_escaped_slash, has_invalid_percent_encoding, normalize_path, PathNormalizationConfig,
+    contains_escaped_slash, normalize_entry_views, path_action, PathAction, PathNormalizationConfig,
 };
 use edgion_resources::resources::HTTPRouteFilterType;
 use edgion_resources::{EdgionErrorCode, EdgionInfoCode};
@@ -163,6 +162,10 @@ pub async fn request_filter(
         ctx.listener_publication()
             .expect("early hook captures listener publication"),
     );
+    if publication.path_policy.is_none() {
+        crate::end_response_503(session, ctx, &edgion_http.server_header_opts).await?;
+        return Ok(true);
+    }
     let gateway_index = &publication.index;
 
     if try_serve_acme_challenge(edgion_http, session, ctx, gateway_index).await? {
@@ -198,6 +201,22 @@ pub async fn request_filter(
                 }
             }
         }
+    }
+
+    if ctx.request_info.path_redirect {
+        // A redirect must stay on this origin. Never reflect the request authority.
+        if ctx.request_info.is_grpc_request || !safe_path_redirect(ctx.wire_path(), &ctx.path_normalization()) {
+            ctx.record_error(EdgionErrorCode::PathEscapedSlashRejected);
+            end_response_400(session, ctx, &edgion_http.server_header_opts).await?;
+        } else if ctx.claim_final_response(307) {
+            let mut resp = ResponseHeader::build(307, None)?;
+            resp.insert_header("Location", ctx.uri())?;
+            resp.insert_header("Content-Length", "0")?;
+            edgion_http.server_header_opts.apply_to_response(&mut resp);
+            ctx.request_info.trace_id.reconcile_response(&mut resp);
+            session.write_response_header(Box::new(resp), true).await?;
+        }
+        return Ok(true);
     }
 
     if ctx.request_info.is_grpc_request {
@@ -766,7 +785,7 @@ async fn build_request_metadata(
     let req_header = session.req_header();
     let raw_path = req_header.uri.path();
     let raw_query = req_header.uri.query().map(str::to_string);
-    let path_norm_cfg = get_path_normalization_config();
+    let path_norm_cfg = ctx.path_normalization();
 
     // Protocol detection: check for WebSocket, gRPC-Web, and gRPC
     detect_request_protocol(req_header, ctx);
@@ -851,7 +870,7 @@ async fn build_request_metadata(
     // Publish the bounded XFF snapshot after Pingora's protocol-level Host validation.
     ctx.request_info.x_forwarded_for = xff_snapshot.value;
 
-    if let Some(status) = request_metadata_validation_error(ctx, raw_path, raw_query, path_norm_cfg, xff_too_long)
+    if let Some(status) = request_metadata_validation_error(ctx, raw_path, raw_query, &path_norm_cfg, xff_too_long)
         .map_err(|_| super::pg_upstream_request_filter::local_pre_dispatch_failure())?
     {
         ctx.record_error(status);
@@ -1020,6 +1039,13 @@ fn acme_challenge_token_and_host(req_header: &RequestHeader) -> Option<(&str, &s
     Some((token, host))
 }
 
+fn safe_path_redirect(path: &str, cfg: &PathNormalizationConfig) -> bool {
+    path_action(path, cfg) == PathAction::Continue
+        && path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains('\\')
+}
+
 fn apply_path_normalization_entry(
     ctx: &mut EdgionHttpContext,
     raw_path: &str,
@@ -1027,17 +1053,33 @@ fn apply_path_normalization_entry(
     cfg: &PathNormalizationConfig,
 ) -> Result<Option<EdgionErrorCode>, crate::request_query::QueryError> {
     ctx.request_query.capture(raw_query)?;
-    ctx.request_info.entry_raw_path = raw_path.to_string();
-
-    if cfg.reject_escaped_slashes && contains_escaped_slash(raw_path) {
-        return Ok(Some(EdgionErrorCode::PathEscapedSlashRejected));
+    let info = &mut ctx.request_info;
+    match path_action(raw_path, cfg) {
+        PathAction::Reject => {
+            info.entry_raw_path = raw_path.to_owned();
+            let rejected_separator = contains_escaped_slash(raw_path) || raw_path.contains('\\');
+            return Ok(Some(if rejected_separator {
+                EdgionErrorCode::PathEscapedSlashRejected
+            } else {
+                EdgionErrorCode::PathInvalidPercentEncoding
+            }));
+        }
+        PathAction::Redirect => info.path_redirect = true,
+        PathAction::Continue => {}
     }
 
-    if cfg.reject_invalid_percent_encoding && has_invalid_percent_encoding(raw_path) {
-        return Ok(Some(EdgionErrorCode::PathInvalidPercentEncoding));
+    let Ok((logical, wire)) = normalize_entry_views(raw_path, cfg) else {
+        info.entry_raw_path = raw_path.to_owned();
+        return Ok(Some(EdgionErrorCode::PathInvalidParameters));
+    };
+    info.normalized_wire_path = wire;
+    info.entry_shares_current = logical.is_none();
+    if let Some(path) = logical {
+        info.entry_raw_path = raw_path.to_owned();
+        info.normalized_current_path = path;
+    } else {
+        info.normalized_current_path = raw_path.to_owned();
     }
-
-    ctx.request_info.normalized_current_path = normalize_path(raw_path, cfg).unwrap_or_else(|| raw_path.to_string());
 
     Ok(None)
 }

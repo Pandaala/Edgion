@@ -1376,6 +1376,10 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         self.ctx.path()
     }
 
+    fn get_wire_path(&self) -> &str {
+        self.ctx.wire_path()
+    }
+
     fn get_request_path(&self) -> &str {
         self.ctx.request_path()
     }
@@ -1827,8 +1831,8 @@ impl<'a> PluginSession for PingoraSessionAdapter<'a> {
         }
         *self.inner.req_header_mut() = candidate;
         self.ctx.request_query.mark_synced();
-        let cfg = edgion_resources::path_normalization::get_path_normalization_config();
-        self.ctx.refresh_normalized_path(self.inner.req_header(), cfg);
+        let cfg = self.ctx.path_normalization();
+        self.ctx.refresh_normalized_path(self.inner.req_header(), &cfg);
         self.ctx.uri_finalized = true;
         Ok(())
     }

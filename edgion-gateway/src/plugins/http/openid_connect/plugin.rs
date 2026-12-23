@@ -47,7 +47,7 @@ use edgion_common::link_sys_core::outbound_tls::{
 };
 use edgion_common::singleflight::FlightRegistry;
 use edgion_resources::filters::PluginRunningResult;
-use edgion_resources::path_normalization::normalize_config_path;
+use edgion_resources::path_normalization::{normalize_config_path, normalize_path, PathNormalizationConfig};
 use edgion_resources::resources::backend_tls_policy::SubjectAltName;
 use edgion_resources::resources::refs::plugin_fields::BoundPluginEntry;
 
@@ -292,11 +292,29 @@ impl LogicalWeight for IntrospectionCacheEntry {
 
 /// OpenID Connect request filter plugin.
 pub struct OpenidConnect {
+    shared: Arc<OpenidConnectState>,
+    callback_path: Option<String>,
+    logout_path: String,
+    #[cfg(test)]
+    session_clock: Option<Arc<std::sync::atomic::AtomicU64>>,
+}
+
+impl std::ops::Deref for OpenidConnect {
+    type Target = OpenidConnectState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.shared
+    }
+}
+
+/// A class rebinds only its path literals. Discovery, credentials, refresh
+/// coordination and caches share the immutable source generation's lifetime.
+pub struct OpenidConnectState {
     name: &'static str,
     config: OpenidConnectConfig,
     auth_challenge: PreparedAuthChallenge,
     claim_header_projection: ClaimHeaderProjectionPlan,
-    callback_path: String,
+    raw_callback_path: String,
     prepared_secrets: PreparedOidcSecrets,
     signing_policy: Result<PreparedSigningPolicy, AuthFailure>,
     /// Per-instance outbound HTTP client. Built at construction with the plugin's
@@ -308,11 +326,25 @@ pub struct OpenidConnect {
     session_cookie_names: SessionCookieNames,
     refresh_singleflight: FlightRegistry,
     refresh_singleflight_results: ShardedLruCache<String, OidcSessionCookie>,
-    #[cfg(test)]
-    session_clock: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl OpenidConnect {
+    fn with_paths(shared: Arc<OpenidConnectState>, cfg: &PathNormalizationConfig) -> Self {
+        Self {
+            callback_path: normalize_path(&shared.raw_callback_path, cfg),
+            logout_path: normalize_config_path(&shared.config.logout_path, cfg),
+            shared,
+            #[cfg(test)]
+            session_clock: None,
+        }
+    }
+
+    fn callback_cookie_path(&self) -> &str {
+        // Browser cookie matching precedes ingress normalization. Escape case,
+        // repeated slashes and unreserved escapes must match redirectUri exactly.
+        &self.shared.raw_callback_path
+    }
+
     /// Check the actual local field before a generation-local cache can reuse it.
     pub(crate) fn validate_tls_entry<'a>(
         entry: &'a BoundPluginEntry<'_>,
@@ -349,9 +381,6 @@ impl OpenidConnect {
         };
         #[cfg(not(test))]
         let config_valid = config.get_validation_error().is_none();
-        // Normalize request-path-matched config fields at construction time so that
-        // config-side and request-side paths inhabit the same normalized space.
-        // See docs/superpowers/specs/2026-04-26-uri-normalization-design.md §3.5.
         let mut config = config.as_ref().clone();
         let claim_header_projection = config.compile_claim_header_projection().map_err(str::to_owned)?;
         let discovery_validator = build_discovery_validator(&config)?;
@@ -361,25 +390,7 @@ impl OpenidConnect {
             .owner_namespace()
             .map_err(|_| "openid_connect outbound HTTP client build failed".to_string())?;
 
-        let path_cfg = edgion_resources::path_normalization::get_path_normalization_config();
-        let normalized_logout_path = normalize_config_path(&config.logout_path, path_cfg);
-        if normalized_logout_path != config.logout_path {
-            tracing::info!("openid_connect: logout path normalized");
-            config.logout_path = normalized_logout_path;
-        }
-        let configured_callback = config
-            .redirect_uri
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .unwrap_or("/.edgion/oidc/callback");
-        let raw_callback_path = if configured_callback.starts_with('/') {
-            configured_callback.to_string()
-        } else if let Ok(url) = Url::parse(configured_callback) {
-            url.path().to_string()
-        } else {
-            "/.edgion/oidc/callback".to_string()
-        };
-        let callback_path = normalize_config_path(&raw_callback_path, path_cfg);
+        let raw_callback_path = config.callback_cookie_path()?;
         let prepared_secrets = Self::prepare_secrets(&mut config, plugin_namespace);
         // Preserve verification-time rejection for policies outside the default allowlist.
         let signing_policy = resolve_algorithm_policy(
@@ -489,12 +500,12 @@ impl OpenidConnect {
         }
 
         let session_cookie_names = SessionCookieNames::new(&config.session_cookie_name);
-        Ok(Self {
+        let shared = Arc::new(OpenidConnectState {
             auth_challenge: PreparedAuthChallenge::new("Bearer", &config.realm),
             name: PLUGIN_NAME,
             config,
             claim_header_projection,
-            callback_path,
+            raw_callback_path,
             prepared_secrets,
             signing_policy,
             client: outbound_client,
@@ -503,9 +514,8 @@ impl OpenidConnect {
             session_cookie_names,
             refresh_singleflight: FlightRegistry::new(get_refresh_singleflight_max_registered_keys())?,
             refresh_singleflight_results: ShardedLruCache::new(shared_lru_capacity, shared_lru_shards),
-            #[cfg(test)]
-            session_clock: None,
-        })
+        });
+        Ok(Self::with_paths(shared, &PathNormalizationConfig::default()))
     }
 }
 

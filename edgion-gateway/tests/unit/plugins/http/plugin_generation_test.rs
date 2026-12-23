@@ -7,6 +7,16 @@ use edgion_resources::filters::PluginRunningResult;
 use edgion_resources::resources::plugin_policy::{PluginPolicyConfig, PluginPolicyEntryConfig, PolicyActionKind};
 use serde_json::{json, Value};
 
+impl PluginGeneration {
+    pub(crate) fn compile_for_class(
+        &mut self,
+        class: &str,
+        extra_actions: &[(&'static str, PluginPolicyAction)],
+    ) -> Arc<CompiledPlugins> {
+        self.compile_for_class_with_paths(class, extra_actions, &Default::default())
+    }
+}
+
 fn prepare_view(generation: &mut PluginGeneration, policy: Option<&CompiledPluginPolicy>) -> Arc<CompiledPlugins> {
     generation.set_class_policy("restricted", policy);
     generation.compile_for_class("restricted", &[])
@@ -75,6 +85,47 @@ fn request_filter(view: &CompiledPlugins, name: &str) -> Arc<dyn RequestFilter> 
         .find(|filter| filter.name() == name)
         .unwrap()
         .clone()
+}
+
+#[tokio::test]
+async fn path_policy_rebinds_wrapper_and_inner_conditions_without_mutating_cached_entries() {
+    use edgion_resources::path_normalization::{EncodedSlash, PathNormalizationConfig};
+    let path = json!({"type":"keyMatch","key":{"type":"path"},"values":["/orders%2F42"]});
+    let source = resource(json!({"requestPlugins": [
+        {
+            "type":"RequestRestriction",
+            "conditions":{"run":{"allOf":[path.clone()]}},
+            "config":{"mode":"Allow","conditions":{"allOf":[path]}}
+        },
+        {"type":"RateLimitLocal","config":{"rate":100}}
+    ]}));
+    let mut generation = PluginGeneration::new(source);
+    let cfg = PathNormalizationConfig {
+        encoded_slash: EncodedSlash::Separator,
+        ..Default::default()
+    };
+    let decoded = generation.compile_for_class_with_paths("a", &[], &cfg);
+    let preserved = generation.compile_for_class("a", &[]);
+    assert!(decoded.is_activatable, "{:?}", decoded.preparse_errors);
+    assert!(preserved.is_activatable, "{:?}", preserved.preparse_errors);
+    assert!(Arc::ptr_eq(
+        &request_filter(&decoded, "RateLimitLocal"),
+        &request_filter(&preserved, "RateLimitLocal")
+    ));
+    for (view, request_path, expected) in [
+        (&decoded, "/orders/42", PluginRunningResult::GoodNext),
+        (&preserved, "/orders/42", PluginRunningResult::Nothing),
+        (&preserved, "/orders%2F42", PluginRunningResult::GoodNext),
+        (&decoded, "/orders%2F42", PluginRunningResult::Nothing),
+    ] {
+        let mut session = MockPluginSession::new();
+        session.expect_get_path().return_const(request_path.to_owned());
+        let filter = request_filter(view, "RequestRestriction");
+        assert_eq!(
+            filter.run_request(&mut session, &mut PluginLog::new("test")).await,
+            expected
+        );
+    }
 }
 
 #[test]

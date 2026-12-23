@@ -1,6 +1,6 @@
 // PathNormalization Scenario 01 Test Suite
 //
-// Tests the default path normalization behavior (preserve_path_parameters = false).
+// Tests the default path normalization behavior (pathParameters: StripDotAndEmpty).
 //
 // Host: path-norm.example.com  Gateway port: 31180
 //

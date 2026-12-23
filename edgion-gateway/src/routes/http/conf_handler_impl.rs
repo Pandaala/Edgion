@@ -58,7 +58,7 @@ fn canonicalize_unchanged_routes(
     reusable
 }
 
-fn hostname_table_or_fail_closed(
+pub(super) fn hostname_table_or_fail_closed(
     result: Result<RadixHostnameMatcher<RouteRules>, impl Display>,
     catch_all_routes: Option<Arc<RouteRules>>,
     pattern_count: usize,
@@ -66,6 +66,7 @@ fn hostname_table_or_fail_closed(
     match result {
         Ok(hosts) => DomainRouteRules {
             delegation_generation: None,
+            path_source: None,
             hosts,
             catch_all_routes,
             hostname_build_failed: false,
@@ -465,6 +466,15 @@ fn build_normal_route_unit(ctx: RouteUnitCtx<'_>) -> HttpRouteRuleUnit {
     );
     let plugin_runtime = ctx.plugin_runtime.clone();
     let backend_finder = ctx.backend_finder.clone();
+    // Retain the authored rule for future class bindings. Only the match
+    // projected into a route unit lives in the listener's path space.
+    let mut matched = ctx.match_item.clone();
+    if let (Some(path), Some(std::borrow::Cow::Owned(value))) = (
+        matched.path.as_mut(),
+        ctx.match_item.normalized_path_value(&Default::default()),
+    ) {
+        path.value = Some(value);
+    }
     HttpRouteRuleUnit {
         delegate: ctx.delegate.clone(),
         filter_mask: ctx.filter_mask,
@@ -478,7 +488,7 @@ fn build_normal_route_unit(ctx: RouteUnitCtx<'_>) -> HttpRouteRuleUnit {
             ctx.name.to_string(),
             ctx.rule_id,
             ctx.match_id,
-            ctx.match_item.clone(),
+            matched,
             ctx.route_sv,
         )
         .with_route_meta(ctx.route_labels_meta.clone(), ctx.route_annotations_meta.clone()),

@@ -497,7 +497,7 @@ impl HmacAuth {
                 signing.push('\n');
             }
             if header_name == "@request-target" || header_name == "(request-target)" {
-                let path = session.get_path();
+                let path = session.get_wire_path();
                 let query = session.request_query();
                 let method = session.get_method();
 

@@ -9,23 +9,8 @@
 // The test-http backend echoes the path it received in "Path: <value>" text, so
 // assertions here verify the actual upstream-visible path, not just route reachability.
 //
-// ## Globally-scoped options (NOT automatable without gateway restart)
-//
-// Scenario 04: Global `forward_normalized_path = false` in gateway YAML makes ALL routes
-//   forward raw by default.  Manual verification:
-//
-//   # Set in gateway YAML: path_normalization.forward_normalized_path: false
-//   curl -i -H "Host: path-fwd-default.example.com" \
-//     "http://127.0.0.1:31180/%61pi/data?x=1"
-//   # Expected: backend echoes Path: /%61pi/data (raw — global default is now raw)
-//
-// Scenario 05: region_route with NO annotation inherits the global setting.
-//   If forward_normalized_path = true (default), upstream receives normalized path even
-//   when region_route's preserve_raw_path = true is set at the plugin level.  The
-//   region_route plugin controls routing decisions, not upstream forwarding; the
-//   annotation (or global flag) controls what path upstream sees.
-//   Manual verification requires a working region_route fixture — see
-//   edgion-tests/integration/conf/EdgionPlugins/RegionRoute/ for the region_route test setup.
+// EGC spec.pathNormalization.forwardPath sets the default. The route
+// annotation takes priority over external raw preference and that default.
 //
 // Covered by:
 //   ForwardView/03_HTTPRoute_default-normalized-forward.yaml
@@ -112,9 +97,11 @@ impl PathNormalizationForwardViewTestSuite {
                         (HOST_RAW, "/%61pi/data", "/%61pi/data"),
                         (HOST_NORM, "/%61pi/data", "/api/data"),
                         (HOST_REWRITE, "/%61pi/data", "/rewritten/data"),
-                        (HOST_DEFAULT, r"/public/..\api/data", "/api/data"),
-                        (HOST_DEFAULT, "/public/..%5Capi/data", "/api/data"),
-                        (HOST_RAW, "/public/..%5capi/data", "/public/..%5capi/data"),
+                        (HOST_DEFAULT, r"/api/a\b", "/api/a%5Cb"),
+                        (HOST_DEFAULT, "/api/a%5cb", "/api/a%5Cb"),
+                        (HOST_RAW, "/api/a%5cb", "/api/a%5cb"),
+                        (HOST_DEFAULT, "/api/a%2fb;v=1", "/api/a%2Fb;v=1"),
+                        (HOST_REWRITE, "/api/a%5Cb", "/rewritten/a%5Cb"),
                     ]
                     .into_iter()
                     .enumerate()

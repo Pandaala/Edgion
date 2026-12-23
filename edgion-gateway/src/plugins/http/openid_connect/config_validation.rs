@@ -27,7 +27,7 @@ impl OpenidConnect {
     }
 
     pub(super) fn callback_path(&self) -> &str {
-        &self.callback_path
+        self.callback_path.as_deref().unwrap_or(&self.shared.raw_callback_path)
     }
 
     pub(super) fn resolve_redirect_uri(&self, session: &dyn PluginSession) -> VerifyResult<String> {

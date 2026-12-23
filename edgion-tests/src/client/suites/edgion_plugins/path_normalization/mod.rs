@@ -1,7 +1,7 @@
 // PathNormalization test suites
 //
 // Scenario 01 (default strip mode): PathNormalizationTestSuite
-// Scenario 02 (preserve_path_parameters opt-out): PathNormalizationPreserveParamTestSuite
+// Scenario 02 (ordinary parameter preservation): PathNormalizationPreserveParamTestSuite
 // Scenario 03 (upstream forwarding decision): PathNormalizationForwardViewTestSuite
 
 mod forward_view;

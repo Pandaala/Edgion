@@ -65,6 +65,12 @@ impl<S> DelegationSlotTable<S> {
         }
     }
 
+    /// Cold lookup for updating already-bound targets without creating slots
+    /// for unrelated listener policies.
+    pub(crate) fn get(&self, key: &DelegationKey) -> Option<Arc<DelegationSlot<S>>> {
+        self.slots.lock().get(key).cloned()
+    }
+
     pub fn get_or_create(&self, key: &DelegationKey) -> Arc<DelegationSlot<S>> {
         let mut slots = self.slots.lock();
         if let Some(slot) = slots.get(key) {

@@ -3,10 +3,13 @@
 //! so they never appear in the conf_sync payload.
 
 use super::http_route::MirrorTuning;
-use super::HTTPRoute;
+use super::{HTTPRoute, HTTPRouteMatch};
 use crate::constants::annotations::edgion;
 use crate::constants::annotations::edgion::{key, ReadAnnotation};
-use crate::path_normalization::{normalize::canonicalize_path_prefix, normalize_config_path};
+use crate::path_normalization::{
+    normalize::canonicalize_path_prefix, normalize_radix_pattern, PathNormalizationConfig,
+};
+use std::borrow::Cow;
 
 impl MirrorTuning {
     pub(crate) const ANNOTATION_KEYS: [&'static str; 7] = [
@@ -48,16 +51,35 @@ impl MirrorTuning {
     }
 }
 
+impl HTTPRouteMatch {
+    /// Bind an authored literal to the listener's current EGC. Call on the
+    /// immutable source for every new binding, never on a prior match result.
+    pub fn normalized_path_value(&self, cfg: &PathNormalizationConfig) -> Option<Cow<'_, str>> {
+        let path = self.path.as_ref()?;
+        let value = path.value.as_deref()?;
+        let prefix = match path.match_type.as_deref().unwrap_or("PathPrefix") {
+            "Exact" => false,
+            "PathPrefix" => true,
+            _ => return None,
+        };
+        let mut normalized = normalize_radix_pattern(value, cfg).map_or(Cow::Borrowed(value), Cow::Owned);
+        if prefix && normalized.len() > 1 && normalized.ends_with('/') {
+            canonicalize_path_prefix(normalized.to_mut());
+        }
+        Some(normalized)
+    }
+}
+
 /// Pre-parse methods for HTTPRoute.
 impl HTTPRoute {
-    /// Normalize path matcher values and parse per-rule annotations
+    /// Parse per-rule annotations
     /// (`forward-raw-path`, `retry-non-idempotent`).
     ///
     /// This method should be called after deserializing HTTPRoute from YAML/JSON.
     ///
     /// # Incomplete by itself
     ///
-    /// `preparse()` only covers path-matcher normalization and the annotations
+    /// `preparse()` only covers the annotations
     /// above. It does **not** parse timeouts or retry configurations. A fully
     /// pre-processed `HTTPRoute` requires all three calls:
     ///
@@ -72,9 +94,8 @@ impl HTTPRoute {
     /// all three. Prefer `pre_parse()` over calling `preparse()` directly unless
     /// you intentionally want only the subset above.
     pub fn preparse(&mut self) {
-        // Normalize path matcher values before any other processing so downstream
-        // logic always sees the canonical path representation.
-        self.normalize_path_matchers();
+        // Keep authored literals intact. A route can attach to listeners with
+        // different EGCs and must be rebindable after policy changes.
 
         // Parse `edgion.io/forward-raw-path` annotation. Three-state:
         // "true" / "false" / absent. Invalid values logged INFO and treated as None.
@@ -164,56 +185,6 @@ impl HTTPRoute {
 
                     if rule.parsed_timeouts.is_some() {
                         tracing::debug!("Parsed route-level timeouts for HTTPRoute rule");
-                    }
-                }
-            }
-        }
-    }
-
-    /// Normalize path matcher values for all rules at load time.
-    ///
-    /// For `Exact` and `PathPrefix` match types, applies [`normalize_config_path`] so the
-    /// stored value inhabits the same normalized space as the request-side path produced by
-    /// Group E (which reads `ctx.path()`, the already-normalized current path).
-    ///
-    /// `RegularExpression` patterns are left unchanged — regex patterns cannot be
-    /// machine-normalized; correctness is the operator's responsibility.
-    pub fn normalize_path_matchers(&mut self) {
-        let route_key = format!(
-            "{}/{}",
-            self.metadata.namespace.as_deref().unwrap_or("default"),
-            self.metadata.name.as_deref().unwrap_or("")
-        );
-
-        let path_cfg = crate::path_normalization::get_path_normalization_config();
-        if let Some(rules) = self.spec.rules.as_mut() {
-            for rule in rules.iter_mut() {
-                let Some(matches) = rule.matches.as_mut() else {
-                    continue;
-                };
-                for m in matches.iter_mut() {
-                    let Some(path) = m.path.as_mut() else {
-                        continue;
-                    };
-                    // Only normalize Exact and PathPrefix; skip RegularExpression and unknown types.
-                    let match_type = path.match_type.as_deref().unwrap_or("PathPrefix");
-                    if match_type == "Exact" || match_type == "PathPrefix" {
-                        if let Some(value) = path.value.as_mut() {
-                            let mut normalized = normalize_config_path(value, path_cfg);
-                            if match_type == "PathPrefix" {
-                                canonicalize_path_prefix(&mut normalized);
-                            }
-                            if normalized != *value {
-                                tracing::info!(
-                                    route = %route_key,
-                                    match_type = %match_type,
-                                    original = %value,
-                                    normalized = %normalized,
-                                    "HTTPRoute path matcher value normalized at load time"
-                                );
-                                *value = normalized;
-                            }
-                        }
                     }
                 }
             }

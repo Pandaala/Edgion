@@ -22,6 +22,7 @@ use super::conditions::CompiledPluginConditions;
 /// One compiled dye rule: which outcomes render (`on`), the pre-compiled
 /// operator value template (`None` => render the plugin-recorded outcome
 /// value), and an optional render gate (never gates the anti-spoof strip).
+#[derive(Clone)]
 pub struct CompiledDyeRule {
     /// Shared with the anti-spoof ledger and provisional request writes.
     pub name: Arc<str>,
@@ -75,6 +76,7 @@ impl CompiledDyeRule {
 /// Compiled entry-level dye plan, split by direction so the request-stage
 /// anti-spoof strip only walks `request`; outcome recording renders each
 /// direction through the canonical session adapter.
+#[derive(Clone)]
 pub struct CompiledDyePlan {
     /// Rules rendered onto the upstream request (success outcomes only).
     pub request: Vec<CompiledDyeRule>,
@@ -88,6 +90,28 @@ pub struct CompiledDyePlan {
 }
 
 impl CompiledDyePlan {
+    /// Only render conditions depend on the class. Preserve the source
+    /// plan for other classes, including its unconditional strip names.
+    pub(crate) fn bind_paths(
+        &self,
+        cfg: &edgion_resources::path_normalization::PathNormalizationConfig,
+    ) -> Option<Arc<Self>> {
+        if !self.request.iter().chain(&self.response).any(|rule| {
+            rule.conditions
+                .as_ref()
+                .is_some_and(CompiledPluginConditions::has_paths)
+        }) {
+            return None;
+        }
+        let mut bound = self.clone();
+        for rule in bound.request.iter_mut().chain(&mut bound.response) {
+            if let Some(conditions) = &mut rule.conditions {
+                conditions.bind_paths(cfg);
+            }
+        }
+        Some(Arc::new(bound))
+    }
+
     /// Compile an entry's suite. Validation already ran; a template that
     /// fails to compile here is a bug — surface via the compile error vec.
     pub fn compile(suite: &DyeSuite, type_prefix: &'static str) -> Result<Arc<Self>, String> {

@@ -389,6 +389,24 @@ impl PluginRuntime {
         }
     }
 
+    /// Specialize only the newly assembled class view. Cached filters remain
+    /// untouched, including state shared across a class policy change.
+    pub(crate) fn bind_paths(&mut self, cfg: &edgion_resources::path_normalization::PathNormalizationConfig) {
+        macro_rules! bind {
+            ($stage:expr) => {
+                for filter in &mut $stage {
+                    if let Some(bound) = filter.bind_paths(cfg) {
+                        *filter = bound;
+                    }
+                }
+            };
+        }
+        bind!(self.request_plugins);
+        bind!(self.upstream_response_plugins);
+        bind!(self.upstream_response_body_plugins);
+        bind!(self.upstream_response_async_plugins);
+    }
+
     fn append_entry_bundle(&mut self, bundle: &EntryBundle) {
         #[cfg(feature = "wasm")]
         self.deployments.extend(bundle.deployments.iter().cloned());

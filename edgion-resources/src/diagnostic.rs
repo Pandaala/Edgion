@@ -129,6 +129,9 @@ pub enum EdgionErrorCode {
     /// Path contains invalid percent-encoding rejected by path normalization policy (HTTP 400)
     PathInvalidPercentEncoding,
 
+    /// Servlet parameter removal would expose an ambiguous path segment.
+    PathInvalidParameters,
+
     /// Route Not Found
     RouteNotFound,
 
@@ -454,6 +457,7 @@ impl EdgionErrorCode {
             Self::RegionRouteHopLimitExceeded => "RegionRouteHopLimitExceeded",
             Self::PathEscapedSlashRejected => "PathEscapedSlashRejected",
             Self::PathInvalidPercentEncoding => "PathInvalidPercentEncoding",
+            Self::PathInvalidParameters => "PathInvalidParameters",
             Self::RouteNotFound => "RouteNotFound",
             Self::SniHostMismatch => "SniHostMismatch",
             Self::ClientClosed => "ClientClosed",

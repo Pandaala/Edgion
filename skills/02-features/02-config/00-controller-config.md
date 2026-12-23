@@ -767,17 +767,6 @@ cli_tokens:
 >
 > **Full operator guide:** see `docs/en/ops-guide/federation-rbac.md#cli-token-rbac` for the gen-token workflow, security notes, and rotation instructions.
 
-## `path_normalization` — Path Normalization (Gateway-side configuration)
-
-Path normalization configuration is read on the Gateway side (`edgion-resources/src/path_normalization/config.rs`); the Controller config does not directly own this section, but skills documentation records it here for unified reference.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `reject_escaped_slashes` | `bool` | `false` | Reject requests containing `%2F` / `%5C` (high-security scenarios) |
-| `reject_invalid_percent_encoding` | `bool` | `false` | Reject requests containing invalid percent-encoding (overlong UTF-8, etc.) |
-| `forward_normalized_path` | `bool` | `true` | (v4) Forward the normalized path to the upstream by default. When set to false, all routes default to forwarding raw (compatible with v3.1 behavior, soft-fallback channel). For per-route override see annotation `edgion.io/forward-raw-path`. |
-| `preserve_path_parameters` | `bool` | `false` | (v4) Preserve path-parameter literals (`;param=...`). Default false (stripped, consistent with v3.1, preserving the §1.4 path-parameter bypass guarantee). When set to true, `..;/` -style bypasses move out of the default guarantee scope (see spec §14.4 for details). |
-
 ## Most Common Controller Configuration Changes in This Project
 
 - Switch the configuration directory for local testing: change `conf_center.type = "file_system"` + `conf_dir`

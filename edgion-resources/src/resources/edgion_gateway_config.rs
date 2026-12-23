@@ -30,6 +30,10 @@ pub const MAX_RETRY_ATTEMPTS: u32 = i32::MAX as u32;
 )]
 #[serde(rename_all = "camelCase")]
 pub struct EdgionGatewayConfigSpec {
+    /// HTTP path handling for listeners bound to this class.
+    #[serde(default)]
+    pub path_normalization: crate::path_normalization::PathNormalizationConfig,
+
     /// Default downstream TLS policy for listeners bound to this configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downstream_tls: Option<super::downstream_tls::DownstreamTlsConfig>,

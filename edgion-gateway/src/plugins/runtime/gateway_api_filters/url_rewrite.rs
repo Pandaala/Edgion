@@ -30,7 +30,7 @@ impl URLRewriteFilter {
         let rewritten_path = match path_modifier {
             PreparedPathModifier::ReplaceFullPath(replacement) => [replacement.as_str(), "", ""],
             PreparedPathModifier::ReplacePrefixMatch(replacement) => {
-                let original_path = session.get_path();
+                let original_path = session.get_wire_path();
                 let matched_prefix = session
                     .executing_http_route_unit()
                     .and_then(|unit| unit.matched_info.m.path.as_ref())

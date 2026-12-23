@@ -101,7 +101,7 @@ pub mod edgion {
 
         /// Per-route opt-out / opt-in for upstream path forwarding view.
         /// Three-state on HTTPRoute.metadata.annotations:
-        ///   "true"  — force raw forward (overrides global forward_normalized_path / region_route default)
+        ///   "true"  — force raw forward (overrides EGC forwardPath / region_route default)
         ///   "false" — force normalized forward (overrides region_route's preserve_raw_path)
         ///   absent  — fall through to default flow
         /// Invalid values are logged at INFO and treated as absent.

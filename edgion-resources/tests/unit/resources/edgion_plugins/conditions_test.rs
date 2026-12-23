@@ -262,7 +262,7 @@ fn regex_list_scopes_flags_and_comments_to_each_item() {
             "^/About$".into(),
         ])
     };
-    core.compile(false).unwrap();
+    core.compile().unwrap();
     for path in ["/exact", "/PUBLIC/a", "/Admin", "/docs", "/About"] {
         assert!(core.matches(path), "{path}");
     }
@@ -274,7 +274,7 @@ fn regex_list_scopes_flags_and_comments_to_each_item() {
 #[test]
 fn regex_list_allows_independent_capture_names() {
     let mut core = core_regex(vec!["^(?P<id>foo)$".into(), "^(?P<id>bar)$".into()]);
-    core.compile(false).unwrap();
+    core.compile().unwrap();
     assert!(core.matches("foo"));
     assert!(core.matches("bar"));
     assert!(!core.matches("foobar"));
@@ -284,10 +284,10 @@ fn regex_list_allows_independent_capture_names() {
 fn regex_list_rejects_fragments_without_retaining_a_previous_matcher() {
     for patterns in [["(a", "b)"], [r"foo\", "bar"]] {
         let mut core = core_regex(vec!["^previous$".into()]);
-        core.compile(false).unwrap();
+        core.compile().unwrap();
         assert!(core.matches("previous"));
         core.regex = Some(vec!["^ok$".into(), patterns[0].into(), patterns[1].into()]);
-        let error = core.compile(false).unwrap_err().to_string();
+        let error = core.compile().unwrap_err().to_string();
         assert!(error.contains("item 2"), "{error}");
         assert!(!error.contains(patterns[0]), "{error}");
         assert!(!core.matches("previous"));
@@ -298,12 +298,12 @@ fn regex_list_rejects_fragments_without_retaining_a_previous_matcher() {
 #[test]
 fn regex_list_distinguishes_syntax_from_program_size_errors() {
     let mut core = core_regex(vec![r"\w{1000}".into()]);
-    assert!(matches!(core.compile(false), Err(regex::Error::CompiledTooBig(_))));
+    assert!(matches!(core.compile(), Err(regex::Error::CompiledTooBig(_))));
 
     // The set parses every pattern before building the combined program.
     core.regex = Some(vec![r"\w{1000}".into(), "(".into()]);
     assert_eq!(
-        core.compile(false).unwrap_err().to_string(),
+        core.compile().unwrap_err().to_string(),
         "Invalid condition regex item 2"
     );
 }
@@ -336,12 +336,12 @@ fn test_key_match_compile_hashset() {
 fn recompiling_replaces_the_exact_value_cache_when_the_list_shrinks_or_disappears() {
     for values in [Some(vec!["new".to_string()]), None] {
         let mut core = core_values((0..=VALUES_HASHSET_THRESHOLD).map(|i| format!("old-{i}")).collect());
-        core.compile(false).unwrap();
+        core.compile().unwrap();
         assert!(core.matches("old-0"));
 
         core.values = values;
         core.regex = Some(vec!["^other$".into()]);
-        core.compile(false).unwrap();
+        core.compile().unwrap();
         assert!(!core.matches("old-0"));
         assert_eq!(core.matches("new"), core.values.is_some());
         assert!(core.matches("other"));
@@ -752,6 +752,8 @@ fn path_key_match_normalizes_exact_values_request_path_does_not() {
         descriptor: Box::from(""),
     };
     path_match.compile().expect("path keyMatch compiles");
+    assert_eq!(path_match.core.values.as_ref().unwrap()[0], "/%61dmin");
+    path_match.bind_paths(&Default::default());
     assert_eq!(path_match.core.values.as_ref().unwrap()[0], "/admin");
 
     let mut request_path_match = KeyMatchCondition {
@@ -761,6 +763,7 @@ fn path_key_match_normalizes_exact_values_request_path_does_not() {
         descriptor: Box::from(""),
     };
     request_path_match.compile().expect("requestPath keyMatch compiles");
+    request_path_match.bind_paths(&Default::default());
     assert_eq!(request_path_match.core.values.as_ref().unwrap()[0], "/%61dmin");
 }
 
@@ -831,7 +834,7 @@ fn hashed_match_values_preserve_ascii_folding_and_original_regex_input() {
             case_sensitive,
             ..Default::default()
         };
-        hashed.compile(false).unwrap();
+        hashed.compile().unwrap();
         assert!(hashed.values_set.is_some());
         let mut linear = hashed.clone();
         linear.values_set = None;

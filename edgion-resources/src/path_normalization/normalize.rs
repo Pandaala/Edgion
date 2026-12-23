@@ -1,412 +1,524 @@
-//! Path normalization algorithm — Edgion BASE.
-//!
-//! Implements the four-step fixed-order BASE normalization:
-//! 1. `strip_path_parameters` — strip `;param=...` from each path segment
-//! 2. Decode unreserved characters and map encoded separators and raw backslashes to '/'.
-//! 3. `merge_slashes` — collapse consecutive `/` to one
-//! 4. `remove_dot_segments` — RFC 3986 §5.2.4
-//!
-//! See `docs/superpowers/specs/2026-04-26-uri-normalization-design.md` §3.3 for
-//! the full specification, whitelist table, edge-case handling, and security
-//! commitment scope.
+//! One normalization order for route literals, ACLs and request paths.
 
-use std::borrow::Cow;
+use super::config::{Backslash, EncodedBackslash, EncodedSlash, MatchPath, PathNormalizationConfig, PathParameters};
 
-use super::config::PathNormalizationConfig;
-
-/// Returns `true` if `path` is not already in normalized form and would change
-/// after [`do_normalize`].
-///
-/// O(n) byte scan, zero allocation.
-pub fn needs_normalization(path: &str, cfg: &PathNormalizationConfig) -> bool {
-    let bytes = path.as_bytes();
-    // Contains a `%XX` sequence that would actually decode. A bare `%`, invalid
-    // hex (`%XY`), a truncated tail (`%2`), or a non-decodable byte (`%3F`,
-    // `%C0`, `%25`) is left untouched by `do_normalize`, so it must NOT trigger
-    // the allocating pipeline here. `has_decodable_percent` mirrors the scan in
-    // `percent_decode_whitelist`, keeping this an exact zero-allocation predicate.
-    if bytes.contains(&b'\\') || has_decodable_percent(bytes) {
-        return true;
-    }
-    // Only treat `;` as a normalization trigger when path-parameter stripping is enabled.
-    if !cfg.preserve_path_parameters && bytes.contains(&b';') {
-        return true;
-    }
-    // Contains consecutive slashes
-    if path.contains("//") {
-        return true;
-    }
-    // Contains dot-segment sequences (use exact patterns to avoid false positives
-    // like `/foo/..bar` or `/foo/.bar`)
-    if path.contains("/./") || path.contains("/../") {
-        return true;
-    }
-    if path.ends_with("/.") || path.ends_with("/..") {
-        return true;
-    }
-    false
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathAction {
+    Continue,
+    Reject,
+    Redirect,
 }
 
-/// Returns `true` if `bytes` contains at least one `%XX` sequence whose two hex
-/// digits decode to an [`is_decodable`] byte.
-///
-/// The scan mirrors [`percent_decode_whitelist`] exactly: it advances one byte
-/// at a time, so overlapping forms such as `%%41` (where `%41` decodes after the
-/// leading `%` is consumed) align identically. Using a fixed `+= 3` stride here
-/// would miss those, so the predicate stays byte-for-byte equivalent to the
-/// decoder. Zero allocation.
-fn has_decodable_percent(bytes: &[u8]) -> bool {
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'%' {
-            let h = bytes[i + 1];
-            let l = bytes[i + 2];
-            if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() && is_decodable((hex_val(h) << 4) | hex_val(l)) {
-                return true;
+/// Evaluate entry-only actions on the original path before discarding parameters or segments.
+/// The caller validates a redirect target after normalization and handles protocol-specific errors.
+pub fn path_action(raw: &str, cfg: &PathNormalizationConfig) -> PathAction {
+    if cfg.backslash == Backslash::Reject && raw.as_bytes().contains(&b'\\') {
+        return PathAction::Reject;
+    }
+    let mut action = PathAction::Continue;
+    if matches!(cfg.encoded_slash, EncodedSlash::Reject | EncodedSlash::Redirect)
+        || matches!(
+            cfg.encoded_backslash,
+            EncodedBackslash::Reject | EncodedBackslash::Redirect
+        )
+    {
+        for sep in escaped_separators(raw) {
+            match sep {
+                b'/' if cfg.encoded_slash == EncodedSlash::Reject => return PathAction::Reject,
+                b'\\' if cfg.encoded_backslash == EncodedBackslash::Reject => return PathAction::Reject,
+                b'/' if cfg.encoded_slash == EncodedSlash::Redirect => action = PathAction::Redirect,
+                b'\\' if cfg.encoded_backslash == EncodedBackslash::Redirect => action = PathAction::Redirect,
+                _ => {}
             }
         }
-        i += 1;
+    }
+    let reject_controls = cfg.match_path != MatchPath::Normalized || action == PathAction::Redirect;
+    if (cfg.reject_invalid_percent_encoding || reject_controls) && invalid_encoding(raw, reject_controls) {
+        return PathAction::Reject;
+    }
+    action
+}
+
+fn escaped_separators(raw: &str) -> impl Iterator<Item = u8> + '_ {
+    raw.as_bytes().windows(3).filter_map(|triplet| match triplet {
+        [b'%', b'2', b'f' | b'F'] => Some(b'/'),
+        [b'%', b'5', b'c' | b'C'] => Some(b'\\'),
+        _ => None,
+    })
+}
+
+pub fn contains_escaped_slash(path: &str) -> bool {
+    escaped_separators(path).next().is_some()
+}
+
+pub fn has_invalid_percent_encoding(path: &str) -> bool {
+    invalid_encoding(path, false)
+}
+
+/// Validate each escaped scalar in a bounded scratch space. Raw input is already UTF-8.
+fn invalid_encoding(raw: &str, reject_controls: bool) -> bool {
+    // Allow vectorization on plain ASCII. A percent sign, a control byte
+    // or a non-ASCII byte always falls through to the scalar validator.
+    if reject_controls {
+        let mut complex = false;
+        for byte in raw.bytes() {
+            complex |= !(0x20..=0x7e).contains(&byte) | (byte == b'%');
+        }
+        if !complex {
+            return false;
+        }
+    }
+    if reject_controls && raw.chars().any(char::is_control) {
+        return true;
+    }
+    let mut bytes = raw.as_bytes();
+    while let Some(pos) = bytes.iter().position(|&b| b == b'%') {
+        bytes = &bytes[pos..];
+        let Some(byte) = escape_value(bytes) else {
+            return true;
+        };
+        if byte.is_ascii() {
+            if reject_controls && byte.is_ascii_control() {
+                return true;
+            }
+            bytes = &bytes[3..];
+        } else {
+            let Some(ch) = escaped_scalar(bytes, byte) else {
+                return true;
+            };
+            if reject_controls && ch.is_control() {
+                return true;
+            }
+            bytes = &bytes[3 * ch.len_utf8()..];
+        }
     }
     false
 }
 
-/// Normalize `raw` path using the Edgion BASE algorithm.
-///
-/// Returns `Some(normalized)` when the path changes after normalization.
-/// Returns `None` when the path is already in normalized form (caller may use
-/// `raw` as-is with zero allocation).
-pub fn normalize_path(raw: &str, cfg: &PathNormalizationConfig) -> Option<String> {
-    if !needs_normalization(raw, cfg) {
-        return None;
+fn escaped_scalar(bytes: &[u8], first: u8) -> Option<char> {
+    let len = match first {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return None,
+    };
+    let mut buf = [first; 4];
+    for (index, slot) in buf[1..len].iter_mut().enumerate() {
+        *slot = escape_value(bytes.get(3 * (index + 1)..)?)?;
     }
-    // `needs_normalization` is a zero-allocation pre-filter; with
-    // `has_decodable_percent` it only fires when `do_normalize` would actually
-    // change the path. The comparison below is kept as a cheap defense-in-depth
-    // safety net so the documented contract — return `Some` only when the path
-    // changed — still holds if the pre-filter ever over-approximates.
-    let normalized = do_normalize(raw, cfg);
-    if normalized == raw {
-        None
-    } else {
-        Some(normalized)
-    }
+    std::str::from_utf8(&buf[..len]).ok()?.chars().next()
 }
 
-/// Normalize a config-side path string at load time.
-/// Returns normalized form when normalization changes the path; returns input as-is otherwise.
-/// Use to keep config-side and request-side in the same normalized space.
+#[inline]
+fn escape_value(bytes: &[u8]) -> Option<u8> {
+    let [b'%', hi, lo, ..] = bytes else {
+        return None;
+    };
+    Some(((char::from(*hi).to_digit(16)? << 4) | char::from(*lo).to_digit(16)?) as u8)
+}
+
+/// Match literals and requests in exactly the same space, without applying entry actions.
 pub fn normalize_config_path(s: &str, cfg: &PathNormalizationConfig) -> String {
     normalize_path(s, cfg).unwrap_or_else(|| s.to_string())
 }
 
-/// Canonicalize an already-normalized PathPrefix matcher at configuration build time.
-/// Gateway API ignores its trailing slash; the root prefix must remain `/`.
-/// Do not apply this to request paths, Exact matchers, or regular expressions.
+/// Ignore a trailing slash on a normalized Gateway API PathPrefix matcher only.
 pub fn canonicalize_path_prefix(path: &mut String) {
     if path.len() > 1 && path.ends_with('/') {
         path.pop();
     }
 }
 
-/// Returns `true` if `path` contains `%2F` or `%5C` (case-insensitive).
-///
-/// Used by the entry-filter to honour `reject_escaped_slashes` configuration.
-pub fn contains_escaped_slash(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'%' {
-            let h = bytes[i + 1].to_ascii_uppercase();
-            let l = bytes[i + 2].to_ascii_uppercase();
-            if (h == b'2' && l == b'F') || (h == b'5' && l == b'C') {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
+pub fn needs_normalization(path: &str, cfg: &PathNormalizationConfig) -> bool {
+    scan::<false>(path, cfg).logical.is_some()
 }
 
-/// Returns `true` if `path` contains any malformed percent-encoding:
-/// - `%` followed by fewer than 2 characters
-/// - `%XX` where `XX` contains a non-hex digit
-/// - `%XX` sequences whose decoded byte sequence is not valid UTF-8 (e.g. overlong encodings)
-///
-/// Used by the entry-filter to honour `reject_invalid_percent_encoding` configuration.
-pub fn has_invalid_percent_encoding(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                // Truncated percent sequence
-                return true;
+/// None means the logical match key is identical to the input.
+pub fn normalize_path(raw: &str, cfg: &PathNormalizationConfig) -> Option<String> {
+    normalize::<false, false>(raw, cfg).logical
+}
+
+/// Protect an escaped colon at the start of a segment from the radix
+/// pattern grammar. Authored :name and ::literal syntax remains unchanged.
+pub fn normalize_radix_pattern(raw: &str, cfg: &PathNormalizationConfig) -> Option<String> {
+    normalize::<false, true>(raw, cfg).logical
+}
+
+/// Configuration and rewrites refresh the views without re-running entry actions.
+pub fn normalize_views(raw: &str, cfg: &PathNormalizationConfig) -> (Option<String>, Option<String>) {
+    let views = normalize::<true, false>(raw, cfg);
+    (views.logical, views.wire)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidPathParameters;
+
+/// None borrows the preceding view (raw -> logical -> wire).
+pub fn normalize_entry_views(
+    raw: &str,
+    cfg: &PathNormalizationConfig,
+) -> Result<(Option<String>, Option<String>), InvalidPathParameters> {
+    let views = normalize::<true, false>(raw, cfg);
+    if views.invalid_parameters {
+        return Err(InvalidPathParameters);
+    }
+    Ok((views.logical, views.wire))
+}
+
+#[derive(Default)]
+struct Views {
+    logical: Option<String>,
+    wire: Option<String>,
+    invalid_parameters: bool,
+}
+
+fn normalize<const WIRE: bool, const RADIX: bool>(raw: &str, cfg: &PathNormalizationConfig) -> Views {
+    let change = scan::<WIRE>(raw, cfg);
+    let Some(start) = change.logical else {
+        return Views {
+            wire: change.wire.map(|first| encode_wire(raw, first)),
+            ..Views::default()
+        };
+    };
+    if cfg.remove_trailing_slash && start + 1 == raw.len() && raw.ends_with('/') {
+        let path = trim_tail(raw, cfg);
+        return Views {
+            logical: Some(path.to_owned()),
+            wire: change.wire.map(|first| encode_wire(path, first)),
+            invalid_parameters: false,
+        };
+    }
+    let mut path = transform(raw, start, cfg);
+    if RADIX && cfg.match_path == MatchPath::FullyDecoded {
+        // Separator conversion may have created a new segment boundary.
+        for marker in ["/%3A", "/%3a"] {
+            if path.contains(marker) {
+                path = path.replace(marker, "/::");
             }
-            let h = bytes[i + 1];
-            let l = bytes[i + 2];
-            if !h.is_ascii_hexdigit() || !l.is_ascii_hexdigit() {
-                return true;
-            }
-            i += 3;
+        }
+    }
+    let mut views = Views::default();
+    // Keep the URI-safe spelling before projecting data that could be
+    // mistaken for a query, fragment or a second escape on the wire.
+    if (cfg.match_path == MatchPath::FullyDecoded && path.contains('%'))
+        || (cfg.path_parameters == PathParameters::Servlet && path.contains([';', '%']))
+    {
+        if WIRE {
+            let target = trim_tail(&path, cfg);
+            views.wire = Some(wire_path(target).unwrap_or_else(|| target.to_owned()));
+        }
+        views.invalid_parameters = project_match(&mut path, cfg);
+    }
+    path.truncate(trim_tail(&path, cfg).len());
+    if WIRE && views.wire.is_none() {
+        views.wire = wire_path(&path);
+    }
+    views.logical = Some(path);
+    views
+}
+
+fn trim_tail<'a>(path: &'a str, cfg: &PathNormalizationConfig) -> &'a str {
+    if !cfg.remove_trailing_slash || !path.ends_with('/') {
+        return path;
+    }
+    let end = path.trim_end_matches('/').len().max(1);
+    &path[..end]
+}
+
+/// Structural normalization has already consumed unreserved bytes and
+/// separators. Decode remaining data exactly once, never interpreting the
+/// output of a replacement as a new input token. The servlet view drops
+/// parameters only from the key. Report ambiguous segments to entry callers.
+fn project_match(path: &mut String, cfg: &PathNormalizationConfig) -> bool {
+    let servlet = cfg.path_parameters == PathParameters::Servlet;
+    let full = cfg.match_path == MatchPath::FullyDecoded;
+    let mut bytes = std::mem::take(path).into_bytes();
+    let (mut read, mut write, mut start) = (0, 0, 0);
+    let mut invalid = false;
+    while read < bytes.len() {
+        let byte = bytes[read];
+        let escaped = if byte == b'%' {
+            escape_value(&bytes[read..])
         } else {
+            None
+        };
+        if servlet && (byte == b';' || escaped == Some(b';')) {
+            let base = &bytes[start..write];
+            let remaining = &bytes[read..];
+            let length = remaining.iter().position(|&b| b == b'/').unwrap_or(remaining.len());
+            invalid |= (base.is_empty() && length != remaining.len())
+                || matches!(base, b"." | b"..")
+                || base.eq_ignore_ascii_case(b"%2e")
+                || base.eq_ignore_ascii_case(b"%2e%2e")
+                || base.eq_ignore_ascii_case(b"%252e")
+                || base.eq_ignore_ascii_case(b"%252e%252e");
+            read += length;
+            continue;
+        }
+        if byte == b'/' {
+            start = write + 1;
+        }
+        // Preserved separators stay escaped. UTF-8 and spaces were handled
+        // in the first pass. Never turn malformed configuration into controls.
+        if let Some(value) = escaped.filter(|v| full && v.is_ascii_graphic() && !matches!(*v, b'/' | b'\\')) {
+            bytes[write] = value;
+            read += 3;
+        } else {
+            bytes[write] = byte;
+            read += 1;
+        }
+        write += 1;
+    }
+    bytes.truncate(write);
+    *path = String::from_utf8(bytes).expect("only ASCII replacements and whole parameters were removed");
+    invalid
+}
+
+#[inline]
+fn needs_escape(b: u8) -> bool {
+    const ESCAPE: [bool; 256] = {
+        let mut table = [false; 256];
+        let mut i = 0;
+        while i < table.len() {
+            table[i] = !matches!(i as u8, b'!' | b'$'..=b';' | b'=' | b'@'..=b'Z' | b'_' | b'a'..=b'z' | b'~');
             i += 1;
         }
-    }
-    // All `%XX` sequences have valid hex digits; now check whether their decoded
-    // byte values form a valid UTF-8 string.
-    !decode_all_hex_check_utf8(path)
+        table
+    };
+    ESCAPE[b as usize]
 }
 
-// ---------------------------------------------------------------------------
-// pub(crate) helpers
-// ---------------------------------------------------------------------------
-
-/// Apply Edgion BASE normalization unconditionally.
-///
-/// Callers should prefer [`normalize_path`] (which short-circuits via
-/// [`needs_normalization`]).  This function is `pub(crate)` so that tests in
-/// sibling modules can call it directly.
-pub(crate) fn do_normalize(raw: &str, cfg: &PathNormalizationConfig) -> String {
-    // Inspect each preceding stage's output: stripping may remove an escape,
-    // and decoding may introduce slashes or dot segments. Unchanged stages
-    // keep the borrowed input or the existing owned buffer.
-    let mut path = Cow::Borrowed(raw);
-    if !cfg.preserve_path_parameters && path.contains(';') {
-        path = Cow::Owned(strip_path_parameters(&path));
-    }
-    if path.contains('\\') || has_decodable_percent(path.as_bytes()) {
-        path = Cow::Owned(percent_decode_whitelist(&path));
-    }
-    if path.contains("//") {
-        path = Cow::Owned(merge_slashes(&path));
-    }
-    if path.split('/').any(|segment| matches!(segment, "." | "..")) {
-        path = Cow::Owned(remove_dot_segments(&path));
-    }
-    path.into_owned()
+/// Encode data that cannot appear literally in a URI path. Existing escapes are retained.
+pub fn wire_path(logical: &str) -> Option<String> {
+    let first = logical.bytes().position(needs_escape)?;
+    Some(encode_wire(logical, first))
 }
 
-// ---------------------------------------------------------------------------
-// Private algorithm helpers
-// ---------------------------------------------------------------------------
-
-/// Strip `;param=...` from every path segment.
-///
-/// Everything from the first `;` in a segment to the next `/` or end-of-string
-/// is removed.  The `/` separators themselves are preserved.
-///
-/// Examples:
-/// - `/admin;jsessionid=x` → `/admin`
-/// - `/api/users;v=1/data;type=json` → `/api/users/data`
-/// - `/admin/..;/secret` → `/admin/../secret`
-fn strip_path_parameters(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for (i, segment) in path.split('/').enumerate() {
-        if i > 0 {
-            out.push('/');
-        }
-        match segment.find(';') {
-            Some(idx) => out.push_str(&segment[..idx]),
-            None => out.push_str(segment),
+fn encode_wire(logical: &str, first: usize) -> String {
+    const HEX: &[u8] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(logical.len() + 2);
+    out.push_str(&logical[..first]);
+    for byte in logical[first..].bytes() {
+        if needs_escape(byte) {
+            out.push('%');
+            out.push(char::from(HEX[(byte >> 4) as usize]));
+            out.push(char::from(HEX[(byte & 15) as usize]));
+        } else {
+            out.push(char::from(byte));
         }
     }
     out
 }
 
-/// Decode allowed escapes and fold raw and decoded backslashes to slashes in
-/// the same pass. This exposes segment boundaries before merging and dot removal.
-///
-/// Whitelist: RFC 3986 §2.3 unreserved characters (`A-Z`, `a-z`, `0-9`,
-/// `-`, `.`, `_`, `~`) plus the path delimiters `/` (`%2F`) and `\` (`%5C`).
-///
-/// Edge cases:
-/// - Invalid hex (`%XY` where a digit is non-hex): kept as literal `%XY`.
-/// - Decoded bytes that form an invalid UTF-8 sequence (e.g. `%C0%80`):
-///   the entire path falls back to the original encoded form.
-fn percent_decode_whitelist(path: &str) -> String {
+/// The length consumed by a replacement can differ from its output length.
+enum Replacement {
+    Byte(u8),
+    Scalar(char),
+    Uppercase,
+}
+
+fn replacement(bytes: &[u8], cfg: &PathNormalizationConfig) -> Option<Replacement> {
+    let value = escape_value(bytes)?;
+    match value {
+        b'/' if matches!(cfg.encoded_slash, EncodedSlash::Separator | EncodedSlash::Redirect) => {
+            Some(Replacement::Byte(b'/'))
+        }
+        b'\\'
+            if matches!(
+                cfg.encoded_backslash,
+                EncodedBackslash::Separator | EncodedBackslash::Redirect
+            ) =>
+        {
+            Some(Replacement::Byte(b'/'))
+        }
+        b'\\' if cfg.encoded_backslash == EncodedBackslash::Literal => Some(Replacement::Byte(b'\\')),
+        b'/' | b'\\' if bytes[2].is_ascii_lowercase() => Some(Replacement::Uppercase),
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => Some(Replacement::Byte(value)),
+        b' ' if cfg.match_path != MatchPath::Normalized => Some(Replacement::Byte(value)),
+        128.. if cfg.match_path != MatchPath::Normalized => escaped_scalar(bytes, value)
+            .filter(|ch| !ch.is_control())
+            .map(Replacement::Scalar),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Changes {
+    logical: Option<usize>,
+    wire: Option<usize>,
+}
+
+/// A plain request takes one scan. Literal compilation skips the wire check entirely.
+/// A transform resumes at the first changed byte.
+fn scan<const WIRE: bool>(path: &str, cfg: &PathNormalizationConfig) -> Changes {
     let bytes = path.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
+    let trim = cfg.remove_trailing_slash && bytes.len() > 1 && bytes.last() == Some(&b'/');
+    // A branch-free reduction lets the compiler vectorize long object keys.
+    // Only admit plain segment bytes here. Mixed paths use the full scanner.
+    if WIRE && bytes.len() >= 64 && bytes[0] == b'/' {
+        let mut special = false;
+        for &b in &bytes[1..] {
+            special |= !((b.is_ascii_alphanumeric()) | (b == b'-') | (b == b'_') | (b == b'/'));
+        }
+        if !special && (!cfg.merge_slashes || !path.contains("//")) {
+            return Changes {
+                logical: trim.then_some(bytes.len() - 1),
+                wire: None,
+            };
+        }
+    }
+    let mut segment_start = 0;
+    let mut changes = Changes::default();
+    for (i, &byte) in bytes.iter().enumerate() {
+        if WIRE && needs_escape(byte) && changes.wire.is_none() {
+            changes.wire = Some(i);
+        }
+        let changed = match byte {
+            b'/' => {
+                let duplicate = i > 0 && i == segment_start;
+                segment_start = i + 1;
+                duplicate && cfg.merge_slashes
+            }
+            b'.' => {
+                cfg.remove_dot_segments
+                    && i == segment_start
+                    && matches!(&bytes[i..], b"." | b".." | [b'.', b'/', ..] | [b'.', b'.', b'/', ..])
+            }
+            b';' => {
+                matches!(cfg.path_parameters, PathParameters::StripAll | PathParameters::Servlet)
+                    || (cfg.path_parameters == PathParameters::StripDotAndEmpty
+                        && matches!(&bytes[segment_start..i], b"" | b"." | b".."))
+            }
+            b'\\' => cfg.backslash == Backslash::Separator,
+            b'%' => {
+                replacement(&bytes[i..], cfg).is_some()
+                    || (cfg.match_path == MatchPath::FullyDecoded
+                        && matches!(escape_value(&bytes[i..]), Some(value) if value.is_ascii_graphic() && !matches!(value, b'/' | b'\\')))
+                    || (cfg.path_parameters == PathParameters::Servlet && escape_value(&bytes[i..]) == Some(b';'))
+            }
+            _ => false,
+        };
+        if changed {
+            changes.logical = Some(i);
+            break;
+        }
+    }
+    if trim && changes.logical.is_none() {
+        changes.logical = Some(bytes.len() - 1);
+    }
+    changes
+}
+
+/// The output cannot grow during normalization. Keep a single buffer for every stage.
+fn transform(raw: &str, start: usize, cfg: &PathNormalizationConfig) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..start]);
+    let mut i = start;
     while i < bytes.len() {
-        let mut byte = bytes[i];
-        if byte == b'%' && i + 2 < bytes.len() {
-            let h = bytes[i + 1];
-            let l = bytes[i + 2];
-            if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() {
-                let v = (hex_val(h) << 4) | hex_val(l);
-                if is_decodable(v) {
-                    byte = v;
-                    i += 2;
+        let b = bytes[i];
+        if b == b';' && cfg.path_parameters == PathParameters::StripAll {
+            i += bytes[i..].iter().position(|&c| c == b'/').unwrap_or(bytes.len() - i);
+            continue;
+        }
+        if b == b'%' {
+            if let Some(change) = replacement(&bytes[i..], cfg) {
+                match change {
+                    Replacement::Byte(value) => out.push(value),
+                    Replacement::Scalar(ch) => {
+                        out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                        i += 3 * (ch.len_utf8() - 1);
+                    }
+                    Replacement::Uppercase => {
+                        out.extend_from_slice(&[b'%', bytes[i + 1], bytes[i + 2].to_ascii_uppercase()])
+                    }
                 }
-            }
-        }
-        out.push(if byte == b'\\' { b'/' } else { byte });
-        i += 1;
-    }
-    // If the resulting byte sequence is not valid UTF-8, preserve the original.
-    match String::from_utf8(out) {
-        Ok(s) => s,
-        Err(_) => path.to_string(),
-    }
-}
-
-/// `true` for characters that may be decoded from percent-encoded form.
-///
-/// Matches RFC 3986 §2.3 unreserved characters plus `/` and `\`.
-#[inline]
-fn is_decodable(b: u8) -> bool {
-    matches!(
-        b,
-        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b'\\'
-    )
-}
-
-/// Collapse runs of consecutive `/` characters into a single `/`.
-fn merge_slashes(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut prev_slash = false;
-    for ch in path.chars() {
-        if ch == '/' {
-            if !prev_slash {
-                out.push('/');
-            }
-            prev_slash = true;
-        } else {
-            out.push(ch);
-            prev_slash = false;
-        }
-    }
-    out
-}
-
-/// Remove dot-segments per RFC 3986 §5.2.4.
-///
-/// Trailing-slash handling note (Edgion deviation from raw RFC algorithm):
-/// the RFC algorithm naturally produces a trailing `/` after consuming a
-/// terminal `/.` or `/..` (e.g. `/foo/bar/.` → `/foo/bar/`). We strip that
-/// trailing `/` so the result equals what an operator typically expects
-/// (`/foo/bar`).
-///
-/// **Important**: we only strip the trailing `/` when a terminal `/.` or
-/// `/..` rule actually fired during processing. We do NOT strip when the
-/// trailing `/` is a legitimate part of the input path that survived
-/// `merge_slashes`. Without this distinction, `/admin//` (which
-/// `merge_slashes` collapses to `/admin/`) would lose its trailing slash and
-/// fail to match an operator's `Exact: /admin/` route.
-fn remove_dot_segments(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let n = bytes.len();
-    let mut out: Vec<u8> = Vec::with_capacity(n);
-    let mut i = 0usize;
-
-    // Tracks whether the algorithm consumed a terminal `/.` or `/..` rule.
-    // Only set by the B' (`rest == b"/."`) and C' (`rest == b"/.."`) branches.
-    // Once set, stays set for the remainder of processing.
-    let mut terminal_dot_segment_consumed = false;
-
-    while i < n {
-        let rest = &bytes[i..];
-
-        if rest.starts_with(b"../") {
-            // A: strip leading `../`
-            i += 3;
-        } else if rest.starts_with(b"./") {
-            // A: strip leading `./`
-            i += 2;
-        } else if rest.starts_with(b"/./") {
-            // B: `/./` → `/`; advance past `/.`, leaving the trailing `/` as new head
-            i += 2;
-        } else if rest == b"/." {
-            // B': terminal `/.` → push `/` and stop (trailing `/` stripped below if needed)
-            out.push(b'/');
-            i = n;
-            terminal_dot_segment_consumed = true;
-        } else if rest.starts_with(b"/../") {
-            // C: `/../` → `/` + pop; advance past `/..`, leaving trailing `/` as new head
-            i += 3;
-            pop_last_segment_bytes(&mut out);
-        } else if rest == b"/.." {
-            // C': terminal `/..` → pop last segment, push `/`, stop
-            pop_last_segment_bytes(&mut out);
-            out.push(b'/');
-            i = n;
-            terminal_dot_segment_consumed = true;
-        } else if rest == b"." || rest == b".." {
-            // D: lone `.` or `..` → discard
-            i = n;
-        } else {
-            // E: copy first path segment (including leading `/` if present) to output
-            let skip = usize::from(bytes[i] == b'/');
-            let end = bytes[i + skip..]
-                .iter()
-                .position(|&b| b == b'/')
-                .map(|p| i + skip + p)
-                .unwrap_or(n);
-            out.extend_from_slice(&bytes[i..end]);
-            i = end;
-        }
-    }
-
-    // Strip a trailing slash ONLY when produced by terminal dot-segment resolution.
-    // Preserves trailing slashes that belong to the input (e.g. after `merge_slashes`
-    // collapses `/admin//` to `/admin/`, the trailing `/` is part of operator semantics).
-    if terminal_dot_segment_consumed && out.len() > 1 && out.last() == Some(&b'/') {
-        out.pop();
-    }
-
-    // SAFETY: `out` is built by copying byte slices from `path` (valid UTF-8) plus
-    // ASCII b'/'; slash-bounded copies preserve UTF-8 character boundaries.
-    unsafe { String::from_utf8_unchecked(out) }
-}
-
-/// Remove the last segment from `out` (everything from the last `b'/'` onward).
-fn pop_last_segment_bytes(out: &mut Vec<u8>) {
-    if let Some(idx) = out.iter().rposition(|&b| b == b'/') {
-        out.truncate(idx);
-    } else {
-        out.clear();
-    }
-}
-
-/// Decode every syntactically valid `%XX` sequence to bytes and verify the
-/// resulting byte string is valid UTF-8.
-///
-/// Used by [`has_invalid_percent_encoding`] to detect overlong or otherwise
-/// invalid UTF-8 encodings that slip past the hex-digit check.
-fn decode_all_hex_check_utf8(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let h = bytes[i + 1];
-            let l = bytes[i + 2];
-            if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() {
-                out.push((hex_val(h) << 4) | hex_val(l));
                 i += 3;
                 continue;
             }
         }
-        out.push(bytes[i]);
+        out.push(if b == b'\\' && cfg.backslash == Backslash::Separator {
+            b'/'
+        } else {
+            b
+        });
         i += 1;
     }
-    std::str::from_utf8(&out).is_ok()
+    compact_segments(&mut out, cfg);
+    String::from_utf8(out).expect("only complete UTF-8 spans and scalar replacements are retained")
 }
 
-/// Convert a single ASCII hex digit to its numeric value.
-#[inline]
-fn hex_val(b: u8) -> u8 {
-    match b {
-        b'0'..=b'9' => b - b'0',
-        b'a'..=b'f' => b - b'a' + 10,
-        b'A'..=b'F' => b - b'A' + 10,
-        _ => 0,
+/// Strip parameters on special segments after separator conversion. Merge before resolving
+/// dots, so disabling merging preserves empty segments and makes them count for parent removal.
+fn compact_segments(out: &mut Vec<u8>, cfg: &PathNormalizationConfig) {
+    let mut read = 0;
+    let mut write = 0;
+    let mut segment_start = 0;
+    while read < out.len() {
+        let b = out[read];
+        if b == b';'
+            && cfg.path_parameters == PathParameters::StripDotAndEmpty
+            && matches!(&out[segment_start..write], b"" | b"." | b"..")
+        {
+            read += out[read..].iter().position(|&c| c == b'/').unwrap_or(out.len() - read);
+            continue;
+        }
+        if b == b'/' {
+            if cfg.merge_slashes && write > 0 && segment_start == write {
+                read += 1;
+                continue;
+            }
+            segment_start = write + 1;
+        }
+        out[write] = b;
+        read += 1;
+        write += 1;
+    }
+    out.truncate(write);
+    if cfg.remove_dot_segments {
+        remove_dot_segments(out);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+/// RFC 3986 §5.2.4 with Edgion's terminal dot convention. Each parent segment scans
+/// backwards only through bytes that are then discarded, keeping total work linear.
+fn remove_dot_segments(out: &mut Vec<u8>) {
+    let mut read = 0;
+    let mut write = 0;
+    while read < out.len() {
+        let rest = &out[read..];
+        if rest.starts_with(b"../") {
+            read += 3;
+        } else if rest.starts_with(b"./") || rest.starts_with(b"/./") {
+            read += 2;
+        } else if rest.starts_with(b"/../") || rest == b"/.." {
+            write = out[..write].iter().rposition(|&b| b == b'/').unwrap_or(0);
+            read += 3;
+            if read == out.len() && write == 0 {
+                out[0] = b'/';
+                write = 1;
+            }
+        } else if rest == b"/." {
+            if write == 0 {
+                out[0] = b'/';
+                write = 1;
+            }
+            break;
+        } else if matches!(rest, b"." | b"..") {
+            break;
+        } else {
+            let start = read + usize::from(out[read] == b'/');
+            let end = out[start..]
+                .iter()
+                .position(|&b| b == b'/')
+                .map_or(out.len(), |n| start + n);
+            out.copy_within(read..end, write);
+            write += end - read;
+            read = end;
+        }
+    }
+    out.truncate(write);
+}
 
 #[cfg(test)]
 #[path = "../../tests/unit/path_normalization/normalize_test.rs"]

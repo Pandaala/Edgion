@@ -275,6 +275,7 @@ async fn expired_cookie_preserves_pass_and_redirect_contracts() {
             expect_access_token_cleared(&mut session);
         }
         if action == UnauthAction::Auth {
+            session.expect_get_wire_path().return_const("/resource".to_owned());
             session.expect_request_query().return_const(None);
             session
                 .expect_write_response_header()
@@ -412,7 +413,7 @@ async fn expired_session_logout_keeps_id_hint_and_expires_all_session_cookies() 
 #[tokio::test]
 async fn valid_bearer_ignores_expired_session_deadline() {
     let (mut plugin, _) = plugin(1060, UnauthAction::Deny).await;
-    plugin.config.bearer_only = true;
+    std::sync::Arc::get_mut(&mut plugin.shared).unwrap().config.bearer_only = true;
     let encoded = OpenidConnect::encode_signed_cookie_payload(&payload(), plugin.session_cipher().unwrap()).unwrap();
     let mut session = MockPluginSession::new();
     session.expect_get_path().return_const("/resource".to_owned());

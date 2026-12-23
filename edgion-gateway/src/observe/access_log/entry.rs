@@ -261,13 +261,12 @@ impl<'a> AccessLogEntry<'a> {
             })
         };
 
-        let request_uri = if crate::cli::config::get_access_log_options().include_raw_uri
-            && !ctx.request_info.entry_raw_path.is_empty()
-        {
-            Some(ctx.request_uri())
-        } else {
-            None
-        };
+        let request_uri =
+            if crate::cli::config::get_access_log_options().include_raw_uri && !ctx.request_path().is_empty() {
+                Some(ctx.request_uri())
+            } else {
+                None
+            };
 
         // `.get()`, never the accessors: the accessors are `get_or_init` and
         // would make every request pay a lookup just to build its log line.

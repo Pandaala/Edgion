@@ -414,8 +414,8 @@ fn prepare_ready_attempt(
         .restore_ai_request_baseline(session.req_header_mut())
         .map_err(|_| AiDispatchError::InvalidConfiguration)?
     {
-        let config = edgion_resources::path_normalization::get_path_normalization_config();
-        ctx.refresh_normalized_path(session.req_header(), config);
+        let config = ctx.path_normalization();
+        ctx.refresh_normalized_path(session.req_header(), &config);
     }
     let selected = select_target(plan, entropy)?;
     let candidate = plan

@@ -36,6 +36,7 @@ fn make_config(name: &str) -> EdgionGatewayConfig {
     EdgionGatewayConfig::new(
         name,
         EdgionGatewayConfigSpec {
+            path_normalization: Default::default(),
             downstream_tls: None,
             current_status: None,
             server: None,

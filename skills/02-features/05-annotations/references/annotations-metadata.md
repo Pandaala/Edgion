@@ -151,13 +151,13 @@ Notes:
 - **Granularity**: HTTPRoute (applied to all rules under this HTTPRoute).
   Under delegation only the leaf route's value applies; ancestors' values are ignored.
 - **Valid values**:
-  - `"true"` — force raw forwarding (overrides the global `forward_normalized_path` / region_route default).
+  - `"true"` — force raw forwarding (overrides the EGC `forwardPath` / region_route default).
   - `"false"` — force normalized forwarding (overrides region_route-style `preserve_raw_path = true`).
   - absent — use the default flow (rewrite final state → external_jump → global switch → normalized by default).
 - **Parsing time**: HTTPRoute load (`http_route_preparse.rs`).
 - **Storage**: `HTTPRouteRule.parsed_forward_raw_path: Option<bool>`.
 - **Invalid value handling**: tracing INFO log (including ns / name / value) + treat as absent; the route is not rejected.
-- **Priority**: the annotation has the highest priority, overriding `external_jump.preserve_raw_path` and the global `forward_normalized_path`.
+- **Priority**: the annotation has the highest priority, overriding `external_jump.preserve_raw_path` and the EGC `forwardPath`.
 - **Example**:
 
   ```yaml

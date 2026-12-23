@@ -12,9 +12,9 @@ finding_id: ISSUE-010
 HTTPRoute and GRPCRoute delegation is matched **in the data plane, level by
 level**. The Controller validates and publishes every route once, unchanged, and
 writes on each child only the confirmed `resolved_delegation_keys` (≤6). The
-Gateway compiles one subtree per distinct delegation target and descends into it
+Gateway compiles one subtree per distinct target and active path policy and descends into it
 only after a delegating rule's own conditions match. Controller work, conf_sync
-payload and Gateway index size are linear in authored configuration; ordinary
+payload and Gateway index size are linear in authored configuration for a fixed policy count. Ordinary
 routes pay nothing extra.
 
 This page is the guard for that model. A change that reintroduces any of the
@@ -102,6 +102,23 @@ cover captured parent isolation, weak graph and subtree release with ordinary
 snapshots and a detached manager still alive, and active task cancellation
 on a paused runtime. They do not exercise a network handshake.
 
+### HTTP path policy binding
+
+`routes/http/path_policy.rs` binds the source graph to each distinct active EGC
+literal policy. Only listeners with delegation hold a graph. Equal literal
+policies share one graph within a source generation. Forwarding-only and
+entry-validation-only changes need no new literal space. Subtrees are bound
+iteratively on first reachability, with one slot per target to deduplicate cycles
+and diamonds. A child edit updates its already-bound slots and discovers any new
+descendants. There is no per-request policy lookup or parent rebuild.
+
+Source graphs index active bindings weakly. Dropping a captured policy releases
+its slot graph independently of other policies. A first binding and a child edit
+are serialized by the source graph mutex. Never acquire the listener rebuild lock
+or publisher gate under this mutex. Check
+`scoped_delegation_tracks_only_its_policy_and_releases_slots` and the TLS graph
+retirement tests when changing these lifetimes.
+
 ## Cost bounds (acceptance targets)
 
 | Quantity | Bound |
@@ -109,8 +126,8 @@ on a paused runtime. They do not exercise a network handshake.
 | Controller work per event | O(own rules) + O(3) level + O(edges touched × (parent rule + child summary)) |
 | Mandatory-filter conflict per edge | per child rule, against every delegating rule of that parent whose scope can reach it (`classify_child_rules`); O(child rules × delegating rules to this child) |
 | conf_sync payload | authored routes + ≤6 keys per child; ordinary payload byte-identical |
-| Gateway index | one slot per distinct target; each child unit indexed in ≤6 slots, `Arc`-shared |
-| Child change | republish only the child; rebuild only its ≤6 subtrees; a declared parent is requeued only when it names the child as a target (a `*` parent or a non-delegating parent is never requeued by a child) |
+| Gateway index | one slot per distinct target per active literal policy, each child unit indexed in ≤6 slots per policy with shared runtime owners |
+| Child change | republish only the child; rebuild only its ≤6 subtrees per policy and bind any newly reachable descendants; a declared parent is requeued only when it names the child as a target (a `*` parent or a non-delegating parent is never requeued by a child) |
 | Ordinary route, per request | unchanged path; one `Option` branch replacing the old parent-match check; no slot, no visited set, no allocation |
 | Ordinary route, rest | context +8 bytes; rebuild touches 0 slots; Controller event ≤1 index probe |
 | Delegated request | each slot entered at most once; chain ≤5; at most 64 slot entries per request across all backtracking (`MAX_DELEGATION_SLOT_ENTRIES_PER_REQUEST`), empty slots skipped without counting; the visited scan is linear in entries, so bounded by 64. Traefik reaches a bound by not backtracking at all (per-parent child muxer, 404 on a child miss); Edgion keeps backtracking and bounds it with the entry budget |

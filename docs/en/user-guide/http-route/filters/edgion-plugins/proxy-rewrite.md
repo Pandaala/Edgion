@@ -116,6 +116,8 @@ The following variables can be used in templates:
 | `$1-$9` | Capture groups from a matching `regexUri.pattern`, also available in `uri` and request header values | `/users/$1` |
 | `$xxx` | Path parameters (extracted from `/:xxx` defined in HTTPRoute) | `$uid` |
 
+With `matchPath: FullyDecoded`, `regexUri.replacement` treats captured percent signs as data. A capture containing `a%2Fb` produces `a%252Fb`, even if the separator policy preserved the input escape. Use `$uri` for the normalized wire path, including retained servlet parameters and escapes.
+
 In the final named-path substitution step, path parameters use complete names: `$id` and `$id2` are independent, and every repeated occurrence is replaced. Undefined parameters remain literal; present empty values become empty strings. Values are URL-encoded for both URI and request-header use. `$uri` and `$arg_` variables are handled by earlier steps; this named-path behavior does not change their substitution rules.
 
 **Note**: Query strings are automatically preserved — no manual handling needed.

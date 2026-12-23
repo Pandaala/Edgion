@@ -2346,6 +2346,15 @@ impl super::HttpListenerPublication {
         let empty = Self::empty();
         Self::new(
             (empty.http_manager.clone(), empty.http.clone()),
+            Arc::downgrade(&empty.http),
+            Some(
+                scope
+                    .scope
+                    .config
+                    .as_ref()
+                    .map(|cfg| cfg.spec.path_normalization)
+                    .unwrap_or_default(),
+            ),
             (empty.grpc_manager.clone(), empty.grpc.clone()),
             empty.index.clone(),
             HashMap::from([(scope.gateway_key.clone(), scope)]),
@@ -3398,4 +3407,50 @@ fn listener_config_binding_survives_class_retarget_and_gateway_replay() {
     }
     publisher.replace_gateway_configs(HashMap::from([("policy-a".into(), config("policy-a", json!({})))]));
     check(true);
+}
+
+#[test]
+fn path_policy_is_pinned_consistent_and_recovers_on_shared_listeners() {
+    let publisher = publisher();
+    let shared = ListenerKey("0.0.0.0:18080/HTTP".into());
+    let separate = ListenerKey("0.0.0.0:18081/HTTP".into());
+    publisher.update_gateway_classes(HashMap::from([("b".into(), class("b", None))]), &HashSet::new());
+    publisher.update_gateways(
+        HashMap::from([
+            ("apps/b".into(), gateway("b", "b", 18080, None)),
+            ("apps/c".into(), gateway("c", "b", 18081, None)),
+        ]),
+        &HashSet::new(),
+    );
+    let old = publisher.snapshot().http_listener(&shared);
+    assert!(old.path_policy.unwrap().merge_slashes);
+    let mut cfg = config("policy-a", json!({}));
+    Arc::make_mut(&mut cfg).spec.path_normalization.merge_slashes = false;
+    publisher.update_gateway_configs(HashMap::from([("policy-a".into(), cfg)]), &HashSet::new());
+    let conflict = publisher.snapshot().http_listener(&shared);
+    assert!(conflict.path_policy.is_none());
+    assert!(conflict.select_gateway("apps/a").unwrap().path_policy.is_none());
+    assert!(
+        publisher
+            .snapshot()
+            .http_listener(&separate)
+            .path_policy
+            .unwrap()
+            .merge_slashes
+    );
+    publisher.update_gateway_classes(
+        HashMap::from([("b".into(), class("b", Some("policy-a")))]),
+        &HashSet::new(),
+    );
+    let current = publisher.snapshot().http_listener(&shared);
+    assert!(!current.path_policy.unwrap().merge_slashes);
+    assert!(
+        !current
+            .select_gateway("apps/b")
+            .unwrap()
+            .path_policy
+            .unwrap()
+            .merge_slashes
+    );
+    assert!(old.path_policy.unwrap().merge_slashes);
 }

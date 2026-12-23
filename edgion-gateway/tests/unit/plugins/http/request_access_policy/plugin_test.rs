@@ -318,6 +318,33 @@ async fn imported_url_candidate_matches_path_host_and_nested_secret() {
 }
 
 #[test]
+fn path_policy_rebuilds_url_buckets_from_unchanged_literals() {
+    use edgion_resources::path_normalization::EncodedSlash;
+    let exact = [AccessPathMatch {
+        match_type: AccessPathMatchType::Exact,
+        value: "/a%2Fb".into(),
+    }];
+    let prefix = [AccessPathMatch {
+        match_type: AccessPathMatchType::PathPrefix,
+        value: "/a/b".into(),
+    }];
+    let preserved = RuntimeUrlIndex::compile(vec![(&[], &exact, None), (&[], &prefix, None)], None, None).unwrap();
+    let mut merged = preserved.clone();
+    merged
+        .build_paths(&PathNormalizationConfig {
+            encoded_slash: EncodedSlash::Separator,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(preserved.lookup("/a%2Fb"), [true, false]);
+    assert_eq!(preserved.lookup("/a/b"), [false, true]);
+    assert_eq!(merged.lookup("/a/b"), [true, true]);
+    assert_eq!(merged.lookup("/a/b/c"), [false, true]);
+    merged.build_paths(&PathNormalizationConfig::default()).unwrap();
+    assert_eq!(merged.lookup("/a%2Fb"), [true, false]);
+}
+
+#[test]
 fn profile_url_index_preserves_exact_prefix_regex_and_candidate_ownership() {
     use edgion_resources::resources::edgion_plugins::plugin_configs::AccessPathMatch;
 

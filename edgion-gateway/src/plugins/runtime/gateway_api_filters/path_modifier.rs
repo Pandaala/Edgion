@@ -9,41 +9,33 @@ pub(super) fn prefix_replacement_parts<'a>(
     matched_prefix: &str,
     replacement: &'a str,
 ) -> [&'a str; 3] {
-    let matched_elements = matched_prefix.split('/').filter(|element| !element.is_empty()).count();
-    let suffix = suffix_after_elements(request_path, matched_elements).unwrap_or("");
+    // Only a trailing slash is insignificant. Interior empty segments have
+    // already been retained or merged by this listener's policy.
+    let prefix = matched_prefix
+        .strip_prefix('/')
+        .unwrap_or(matched_prefix)
+        .trim_end_matches('/');
+    let suffix = if prefix.is_empty() {
+        if request_path == "/" {
+            ""
+        } else {
+            request_path
+        }
+    } else {
+        let matched_elements = prefix.split('/').count();
+        request_path
+            .match_indices('/')
+            .nth(matched_elements)
+            .map_or("", |(index, _)| &request_path[index..])
+    };
 
     if suffix.is_empty() {
         return [if replacement.is_empty() { "/" } else { replacement }, "", ""];
     }
 
-    [replacement.trim_end_matches('/'), "/", suffix.trim_start_matches('/')]
-}
-
-fn suffix_after_elements(path: &str, element_count: usize) -> Option<&str> {
-    if element_count == 0 {
-        return Some(if path == "/" { "" } else { path });
-    }
-
-    let mut consumed = 0;
-    let mut in_element = false;
-    for (index, byte) in path.bytes().enumerate() {
-        if byte == b'/' {
-            if in_element {
-                consumed += 1;
-                if consumed == element_count {
-                    return Some(&path[index..]);
-                }
-                in_element = false;
-            }
-        } else {
-            in_element = true;
-        }
-    }
-
-    if in_element {
-        consumed += 1;
-    }
-    (consumed == element_count).then_some("")
+    // The suffix already starts with the boundary slash. Any further
+    // slashes represent empty elements retained by the listener policy.
+    [replacement.trim_end_matches('/'), suffix, ""]
 }
 
 #[cfg(test)]

@@ -104,13 +104,8 @@ server:
   upstream_keepalive_pool_size: 128        # Upstream connection pool size
   # error_log: logs/pingora_error.log      # Pingora internal error log
 
-# ─── URI path normalization policy ───
-# This is Gateway process configuration, not EdgionGatewayConfig CRD state.
-path_normalization:
-  reject_escaped_slashes: false            # Reject encoded / or \\ (%2F / %5C)
-  reject_invalid_percent_encoding: false   # Reject malformed or non-UTF-8 %XX
 
-# ─── Business logs ───
+# Business logs
 # Each log type has its own enable switch and path; logging.log_dir does not affect these paths
 
 access_log:
@@ -188,10 +183,6 @@ all_endpoint_status:
   max_endpoints: 20                        # Hard ceiling remains 50
   min_interval_ms: 1000
 
-path_normalization:
-  reject_escaped_slashes: false
-  reject_invalid_percent_encoding: false
-
 metrics:
   listen: "0.0.0.0:12090"
   genai_tokens:
@@ -224,17 +215,6 @@ access_log_sensitive:
 ```
 
 ## Field Details
-
-### path_normalization
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `reject_escaped_slashes` | `bool` | `false` | Reject paths containing encoded slash or backslash (`%2F` / `%5C`) instead of forwarding them upstream. |
-| `reject_invalid_percent_encoding` | `bool` | `false` | Reject malformed hexadecimal escapes and percent-decoded non-UTF-8 input. |
-
-The base normalization algorithm always runs. These flags only tighten rejection
-behavior and are configured per Gateway process; there is no
-`EdgionGatewayConfig.spec.pathNormalization` field.
 
 ### gateway
 
@@ -448,8 +428,7 @@ no CLI token flag. See [03-auth-bootstrap.md](03-auth-bootstrap.md#gateway-provi
   applies its own shard floor, so a `default_shards` below that floor does not
   lower its shard count. LDAP authentication is not cached.
 - `all_endpoint_status` sets security ceilings for that plugin.
-- `path_normalization` is process-local and restart-bound. It is not an
-  `EdgionGatewayConfig` CRD field.
+- The retired path_normalization key fails startup. Configure EdgionGatewayConfig.spec.pathNormalization instead.
 
 ### server
 

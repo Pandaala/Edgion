@@ -265,7 +265,7 @@ fn test_session_with_context(
         .expect_request_headers_end_stream()
         .return_const(headers_end_stream);
     session.expect_declares_body().never();
-    session.expect_get_path().return_const("/mirror".to_string());
+    session.expect_get_wire_path().return_const("/mirror".to_string());
     session.expect_request_query().return_const(query);
     session.expect_get_method().return_const("POST".to_string());
     setup_header_mocks(&mut session, headers);

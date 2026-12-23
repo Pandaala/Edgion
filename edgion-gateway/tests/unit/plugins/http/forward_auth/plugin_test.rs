@@ -35,7 +35,7 @@ fn make_forward_auth_with_success(decision: ForwardAuthDecision, success: Succes
 fn make_request_session() -> MockPluginSession {
     let mut s = MockPluginSession::new();
     setup_header_mocks(&mut s, &[("host", "example.com")]);
-    s.expect_get_path().return_const("/api/data".to_string());
+    s.expect_get_wire_path().return_const("/api/data".to_string());
     s.expect_get_method().return_const("GET".to_string());
     s.expect_request_query().return_const(None);
     s
@@ -63,7 +63,7 @@ fn context_metadata_describes_current_request_after_rewrite_or_without_rewrite()
     ] {
         let mut session = MockPluginSession::new();
         setup_header_mocks(&mut session, &[("host", host), ("X-Forwarded-Method", "spoofed")]);
-        session.expect_get_path().return_const(path.to_string());
+        session.expect_get_wire_path().return_const(path.to_string());
         session.expect_get_method().return_const(method.to_string());
         session.expect_request_query().return_const(query);
         // Entry accessors are deliberately unset: metadata must use the live view.
@@ -97,7 +97,7 @@ fn context_host_uses_h2_authority_and_observes_live_host_edits() {
             .expect_request_uri_authority()
             .times(usize::from(headers.is_empty()))
             .returning(|| Some(&AUTHORITY));
-        session.expect_get_path().return_const("/resource".to_string());
+        session.expect_get_wire_path().return_const("/resource".to_string());
         session.expect_get_method().return_const("GET".to_string());
         session.expect_request_query().return_const(None);
 

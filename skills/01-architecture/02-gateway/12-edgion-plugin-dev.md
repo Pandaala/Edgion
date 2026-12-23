@@ -527,7 +527,7 @@ Both must immediately be followed by `ctx.uri_finalized = true`. Any third site 
 1. `ctx.uri_finalized` already true (rewrite plugin already wrote) → no-op.
 2. HTTPRoute annotation `edgion.io/forward-raw-path: "true"|"false"` → forced.
 3. `external_jump.preserve_raw_path = true` (region_route-class gateway hop) → raw.
-4. Global `forward_normalized_path = false` → raw.
+4. EGC `forwardPath: Raw` → raw.
 5. Default → write normalized.
 
 **Plugin interaction notes**:

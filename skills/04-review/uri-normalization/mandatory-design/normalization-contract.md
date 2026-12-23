@@ -10,18 +10,15 @@ knowledge_type: mandatory-design
 
 ---
 
-## Closed Scenarios (no longer reported)
+## Policy-dependent checks
 
-The following findings have been covered by the path normalization default mechanism and are **no longer valid vulnerabilities** — close directly:
-
-- Path-based ACL using `KeyGet::Path` (`keyMatch` / `keyExist` with `key: {type: path}`) — path normalization is enabled by default (no `enabled` switch); such rules are already compared on the normalized path and cannot be bypassed by `%XX` / `//` / `/../`. `KeyGet::RequestPath` (`key: {type: requestPath}`) is the entry-time raw path and is never normalized.
-- HTTPRoute / TLSRoute / GRPCRoute using `Exact` / `PathPrefix` path matching — config side is normalized at load time + request side is normalized; matching is performed in the same normalized space
-- HTTPRoute `RegularExpression` matching — request side is already normalized (note: regex patterns themselves are not normalized; the operator is responsible for writing the regex in normalized space, see "Scenarios still to report" item 5)
-- path-parameter `..;/`-style bypass — handled by the `strip_path_parameters` algorithm (step A3)
-  - **Footnote (v4)**: only closed when `preserve_path_parameters=false` (default). If the operator enables opt-out (`preserve_path_parameters=true`), the commitment degrades; such findings still need to be reported, prompting the operator to use a `keyMatch` / `keyExist` with `key: {type: requestPath}` regex to block `;` patterns or to fix the ACL rule.
-- Standard percent-encoding bypass, double-slash bypass, dot-segment bypass — all within commitment scope; covered by the normalization algorithm
-
----
+Evaluate the applicable EdgionGatewayConfig.spec.pathNormalization before
+drawing conclusions. Check the request, authored literal, ACL view and
+upstream path separately. Reopen on changes to decoding, segment handling,
+view ownership, plugin binding, route compilation or publication generation.
+Regex patterns operate on the configured logical path without rewriting.
+Frozen requestPath remains explicitly raw. No blanket coverage applies to
+applications that reinterpret forwarded separators or parameters.
 
 ## Scenarios Still to Report
 
@@ -31,17 +28,17 @@ The following scenarios **still need to be reported**:
 
 2. **DSL security rules mixing `req.path` and `req.request_path` in the same decision chain without an intent comment** — prompt the reviewer to confirm operator intent; the two views differ in semantics, mixing them may be a logic error
 
-3. **Upstream is sensitive to literal `%2F` and the business depends on raw forwarding** — route matching uses the normalized path, while the forwarding choice is made at upstream-peer finalization. With `edgion.io/forward-raw-path: "true"` (or the global raw-forward setting), the upstream receives the raw entry form; the default writes the normalized path. This choice must be made explicit in documentation/comments
+3. **Upstream is sensitive to literal `%2F` and the business depends on raw forwarding** — route matching uses the normalized path, while the forwarding choice is made at upstream-peer finalization. With `edgion.io/forward-raw-path: "true"` (or the EGC raw-forward setting), the upstream receives the raw entry form; the default writes the normalized path. This choice must be made explicit in documentation/comments
 
-4. **`keyMatch` / `keyExist` with `key: {type: path}` written as if targeting raw** (containing `%XX` literals) — prompt the operator: `KeyGet::Path` is compared after normalization; `%XX` literals will not match; should change to `key: {type: requestPath}` (`KeyGet::RequestPath`) or fix to a normalized form
+4. Match KeyGet::Path values in the bound policy space. Preserved escapes can match directly, while decoded literals match their normalized form. Use KeyGet::RequestPath for explicitly frozen raw input.
 
-5. **`RegularExpression` path config containing `%XX` / `//` / `/.` / `..;` literals** — request side is already normalized; regex containing the above literals never matches (silently ineffective); the operator must rewrite the regex into its normalized equivalent
+5. Verify regex patterns against the configured match representation. Encoded separators and ordinary parameters may survive.
 
-6. **Parsing differences outside the default contract** — `reject_invalid_percent_encoding = true` rejects malformed escapes and invalid decoded UTF-8, including overlong encodings. Valid double encoding can pass this check. Verify whether the upstream performs an additional decode or interprets raw paths differently.
+6. **Parsing differences outside the default contract** — `rejectInvalidPercentEncoding: true` rejects malformed escapes and invalid decoded UTF-8, including overlong encodings. Valid double encoding can pass this check. Verify whether the upstream performs an additional decode or interprets raw paths differently.
 
 7. **HTTPRoute annotation `edgion.io/forward-raw-path` value other than "true" / "false"** — illegal config value; gateway treats as None but the operator's actual intent is lost; prompt to correct to a legal value
 
-8. **`forward_normalized_path = false` + business ACL rules mixing `KeyGet::Path` and `KeyGet::RequestPath`** — raw forwarding changes the upstream target only. `Path` remains normalized and `RequestPath` retains the entry form. Check the upstream interpretation against the ACL view.
+8. **`forwardPath: Raw` + business ACL rules mixing `KeyGet::Path` and `KeyGet::RequestPath`** — raw forwarding changes the upstream target only. `Path` remains normalized and `RequestPath` retains the entry form. Check the upstream interpretation against the ACL view.
 
 ---
 
@@ -233,40 +230,49 @@ Re-evaluate if token consumption, radix parsing or byte-run fallback changes.
 
 ## Separator handling before route and ACL matching
 
-Under the [BASE normalization contract](../../../01-architecture/02-gateway/uri-normalization/SKILL.md#normalization-algorithm-edgion-base-fixed-not-individually-toggleable),
-the default request and configuration paths interpret raw backslashes and
-both cases of `%5C` as `/` after parameter stripping and before slash merging
-and dot removal. Previously the fast path missed raw backslashes, and decoding
-produced a backslash that the slash-only stages could not consume (res4-01).
-The former unconditional coverage claim did not hold for those inputs.
+The original res4-01 implementation decoded an encoded backslash, ignored it
+during slash-only dot processing and forwarded the literal byte. The old
+unconditional coverage claim was invalid. An intermediate implementation
+converted both forms to slash. Its 46 unit and 12 integration cases verified
+that particular behavior. They are historical evidence only.
 
-Check `needs_normalization` and `do_normalize` together. The resource unit test
-`backslashes_are_separators_before_merging_and_dot_removal` verifies both forms
-resolve to the same path as a slash, including configuration literals.
-The Gateway freezes the raw entry path before rejection. The normalized view
-drives routing, `KeyGet::Path` and default forwarding. Explicit raw forwarding
-and terminal rewrites have their own wire semantics. Recheck this boundary
-when changing decoding order, routing inputs or target finalization.
+The [current contract](../../../01-architecture/02-gateway/uri-normalization/SKILL.md#normalization-algorithm)
+requires the selected action on each input. Literal backslashes are logical
+data by default and normalized forwarding emits %5C. Preserved %2F remains
+encoded. Separator folds the selected form before dot processing. Reject
+prevents forwarding. Explicit Raw forwarding and final rewrites have separate
+wire semantics. Test a policy-only update with pinned old requests and
+config-side literals. Recheck any direct serialization of logical paths.
 
-For res4-01, all 46 resource path-normalization tests and 12 local Gateway
-integration cases passed (PathNormalization and ForwardView). The absolute-form
-case checked literal and encoded backslashes against the `/api` route, the
-origin's full path and query, and the frozen entry URI. Explicit raw forwarding
-preserved the encoded form. This checks Edgion with the echo backend only.
+The 2026-12-23 EGC verification passed the PathNormalization, ForwardView
+and PreserveParam integration suites (15 cases). A separate live check
+changed only the EGC on the same HTTP listener. Ten assertions verified
+default escaping, separator overrides, 307 with the original query, 400,
+retained empty and dot segments, prefix replacement, escaped forwarding
+with Decoded enabled, raw forwarding, a route override and rollback.
+The distinct logical match key is covered by the normalizer unit tests.
+The actual upstream target was checked against the test server echo.
+The same-listener publication test covers conflicting owners and recovery.
+These results apply to the Edgion test backend. They do not establish how
+another application interprets escaped separators.
 
 ## Commitment Scope Summary
 
-| Attack type | Default coverage | High-security hardening |
-|----------|-------------|----------------|
-| Percent-encoding bypass (`%61dmin`) | ✅ | — |
-| `%2F` / `%5C` and literal backslashes | ✅ (canonical slash before merge and dot removal) | `reject_escaped_slashes = true` rejects only the encoded forms |
-| Double slash / dot-segment bypass | ✅ | — |
-| path-parameter `..;/` bypass | ✅ | — |
-| Overlong UTF-8 (`%c0%ae`) | ❌ outside commitment | `reject_invalid_percent_encoding = true` |
-| Double percent-encoding (`%252E`) | ❌ outside commitment | Avoid an additional upstream decode |
-| Non-compliant upstream parsing divergence | ❌ outside our control | Operator writes ACL rules per upstream behavior |
+The default merges duplicates, resolves dots and strips parameters on special
+segments only. It intentionally retains ordinary parameters. Neither double
+decoding nor a backend's extra separators are covered. Use an appropriate
+separator action and verify the upstream parser. Invalid encoding rejection
+is optional for normalized matching. Decoded and FullyDecoded matching require valid UTF-8.
+For FullyDecoded, distinguish escaped separators from decoded data. Never
+parse a logical question mark or hash as a new URI delimiter. Compile a
+segment-leading encoded colon as a static radix byte. For Servlet, verify
+the logical key without parameters, the parameter-bearing wire path and the
+entry-only rejection of ambiguous segment bases. Re-evaluate trim behavior
+at the root, on exact routes and across rewrites and hot reload.
 
 ## Resolution references
+
+- res4-01 — policy-specific separator handling and escaped wire projection.
 
 - `ARCH-004` — 2026-10-12; the context owns frozen query-cache source selection.
 - `ARCH-048` — borrowed percent tokens preserve scalar, radix and byte-run semantics.

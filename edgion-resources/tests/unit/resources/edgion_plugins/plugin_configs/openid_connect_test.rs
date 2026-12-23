@@ -210,6 +210,22 @@ fn test_validation_jwks_only_requires_use_jwks() {
 }
 
 #[test]
+fn callback_cookie_path_checks_path_separately_from_query() {
+    for redirect in ["/callback;v=1", "https://app.example/callback;v=1", "/callback\r"] {
+        let config = OpenidConnectConfig {
+            redirect_uri: Some(redirect.to_owned()),
+            ..Default::default()
+        };
+        assert!(config.callback_cookie_path().is_err());
+    }
+    let config = OpenidConnectConfig {
+        redirect_uri: Some("/callback%3Bdata?x=1;y=2".into()),
+        ..Default::default()
+    };
+    assert_eq!(config.callback_cookie_path().unwrap(), "/callback%3Bdata");
+}
+
+#[test]
 fn test_validation_reject_invalid_redirect_uri() {
     let cfg = OpenidConnectConfig {
         discovery: "https://idp.example.com/.well-known/openid-configuration".to_string(),

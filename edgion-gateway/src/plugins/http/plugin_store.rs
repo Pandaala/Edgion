@@ -291,7 +291,17 @@ pub(crate) fn compile_plugins_with_cache(
     ep: &EdgionPlugins,
     cache: &mut EntryCache,
     policy_actions: &[(&str, edgion_resources::resources::plugin_policy::PluginPolicyAction)],
+    errors: Vec<String>,
+) -> Arc<CompiledPlugins> {
+    compile_plugins_with_paths(ep, cache, policy_actions, errors, &Default::default())
+}
+
+pub(crate) fn compile_plugins_with_paths(
+    ep: &EdgionPlugins,
+    cache: &mut EntryCache,
+    policy_actions: &[(&str, edgion_resources::resources::plugin_policy::PluginPolicyAction)],
     mut errors: Vec<String>,
+    paths: &edgion_resources::path_normalization::PathNormalizationConfig,
 ) -> Arc<CompiledPlugins> {
     let mut spec = clone_for_compilation(ep, |_| true);
     let mut runtime = PluginRuntime::new();
@@ -376,6 +386,7 @@ pub(crate) fn compile_plugins_with_cache(
     }
 
     errors.extend(runtime.add_resource_filters_with_cache(&spec, cache));
+    runtime.bind_paths(paths);
     if let Some(err) = spec.dye_header_collision_error() {
         errors.push(err);
     }

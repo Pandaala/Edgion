@@ -32,6 +32,7 @@ use crate::plugins::stream::plugin_generation::{StreamEntryDemand, StreamPluginG
 use crate::routes::grpc::DomainGrpcRouteRules;
 use crate::routes::http::routes_mgr::DomainRouteRules;
 use crate::runtime::store::listener_gateway_info::{http_attachment_keys, GatewayInfoIndex, ListenerEntry};
+use edgion_resources::path_normalization::PathNormalizationConfig;
 
 mod route_membership;
 mod selection;
@@ -108,6 +109,7 @@ struct ClassPolicy {
 
 #[derive(PartialEq, Eq)]
 struct ScopeSignature {
+    path_policy: PathNormalizationConfig,
     available: bool,
     config: usize,
     policy: Arc<CompiledPluginPolicy>,
@@ -665,6 +667,7 @@ impl Inputs {
         http.remove("");
         ScopePlan {
             signature: ScopeSignature {
+                path_policy: config.as_ref().map(|c| c.spec.path_normalization).unwrap_or_default(),
                 available,
                 config: config.as_ref().map_or(0, |config| Arc::as_ptr(config) as usize),
                 policy,
@@ -773,8 +776,11 @@ impl Inputs {
                     let prior = old_selected
                         .and_then(|selection| selection.get(key))
                         .filter(|selection| selection.raw_key == *raw_key);
-                    let same_policy =
-                        old_signature.is_some_and(|old| old.available && old.policy == plan.signature.policy);
+                    let same_policy = old_signature.is_some_and(|old| {
+                        old.available
+                            && old.policy == plan.signature.policy
+                            && old.path_policy == plan.signature.path_policy
+                    });
                     if let Some(prior) = prior.filter(|prior| same_policy && prior.latest == latest) {
                         if let Some(view) = old_scope.and_then(|scope| scope.http.get(key)) {
                             Arc::make_mut(&mut scope.http).insert(key.clone(), Arc::clone(view));
@@ -782,8 +788,14 @@ impl Inputs {
                             continue;
                         }
                     }
-                    let (chosen, selected) =
-                        Selection::resolve(&mut self.http_generations, &class, raw_key, latest, prior);
+                    let (chosen, selected) = Selection::resolve(
+                        &mut self.http_generations,
+                        &class,
+                        raw_key,
+                        latest,
+                        prior,
+                        &plan.signature.path_policy,
+                    );
                     selection.insert(key.clone(), selected);
                     Arc::make_mut(&mut scope.http).insert(key.clone(), chosen);
                 }
@@ -1035,10 +1047,26 @@ impl Inputs {
                 .map(|pair| (&pair.0, &pair.1))
                 .unwrap_or((&empty.grpc_manager, &empty.grpc));
             let index = next.topology.indices.get(listener).expect("listener has an index");
-            let old = previous.http_listeners.get(listener).filter(|old| {
+            // Routing consumes the path before a logical Gateway has been selected.
+            // All owners of a shared listener must agree on one path space.
+            let mut policies = keys.iter().map(|key| {
+                next.gateways[key]
+                    .scope
+                    .config
+                    .as_ref()
+                    .map(|c| c.spec.path_normalization)
+                    .unwrap_or_default()
+            });
+            let first = policies.next().unwrap_or_default();
+            let path_policy = policies.all(|value| value == first).then_some(first);
+            let prior = previous
+                .http_listeners
+                .get(listener)
+                .filter(|old| old.path_policy == path_policy);
+            let old = prior.filter(|old| {
                 old.http_manager.ptr_eq(http_manager)
                     && old.grpc_manager.ptr_eq(grpc_manager)
-                    && Arc::ptr_eq(&old.http, http)
+                    && std::ptr::eq(old.http_source.as_ptr(), Arc::as_ptr(http))
                     && Arc::ptr_eq(&old.grpc, grpc)
                     && Arc::ptr_eq(&old.index, index)
                     && old.has_public_get_route == owners.contains_key(listener)
@@ -1054,8 +1082,14 @@ impl Inputs {
                     })
             });
             let view = old.cloned().unwrap_or_else(|| {
+                let bound = match path_policy {
+                    Some(cfg) => crate::routes::http::routes_mgr::bind_path_policy(http, &cfg, prior.map(|p| &p.http)),
+                    None => Arc::clone(&empty.http),
+                };
                 HttpListenerPublication::new(
-                    (http_manager.clone(), Arc::clone(http)),
+                    (http_manager.clone(), bound),
+                    Arc::downgrade(http),
+                    path_policy,
                     (grpc_manager.clone(), Arc::clone(grpc)),
                     Arc::clone(index),
                     keys.iter()

@@ -12,6 +12,14 @@ use edgion_resources::filters::PluginRunningResult;
 /// Runs during request_filter hook (async)
 #[async_trait]
 pub trait RequestFilter: Send + Sync {
+    /// Cold publication hook. None reuses the generation's shared filter.
+    fn bind_paths(
+        &self,
+        _cfg: &edgion_resources::path_normalization::PathNormalizationConfig,
+    ) -> Option<Arc<dyn RequestFilter>> {
+        None
+    }
+
     /// Get the filter name
     fn name(&self) -> &str;
 

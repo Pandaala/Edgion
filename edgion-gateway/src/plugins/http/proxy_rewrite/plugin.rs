@@ -92,6 +92,20 @@ impl ProxyRewrite {
         utf8_percent_encode(value, QUERY_VALUE_ENCODE_SET).to_string()
     }
 
+    /// Regex captures are logical data. In FullyDecoded a literal percent
+    /// and a preserved separator escape can have the same spelling. Escape
+    /// both as data. The $uri token uses the exact wire view instead.
+    fn wire_capture(value: &str, fully_decoded: bool) -> Cow<'_, str> {
+        let value = if fully_decoded && value.contains('%') {
+            Cow::Owned(value.replace('%', "%25"))
+        } else {
+            Cow::Borrowed(value)
+        };
+        edgion_resources::path_normalization::wire_path(&value)
+            .map(Cow::Owned)
+            .unwrap_or(value)
+    }
+
     /// Escape `$` signs in a runtime value so that subsequent variable-substitution
     /// steps do not interpret the value as a variable reference.
     ///
@@ -260,7 +274,11 @@ impl ProxyRewrite {
                         let remaining_len = remaining.len();
                         let written = marker.len() - remaining_len;
                         let marker = from_utf8(&marker[..written]).expect("dollar and decimal digits are valid ASCII");
-                        result = Cow::Owned(result.replace(marker, &Self::escape_dollar(Cow::Borrowed(m.as_str()))));
+                        let fully_decoded = m.as_str().contains('%')
+                            && session.ctx().path_normalization().match_path
+                                == edgion_resources::path_normalization::MatchPath::FullyDecoded;
+                        let value = Self::wire_capture(m.as_str(), fully_decoded);
+                        result = Cow::Owned(result.replace(marker, &Self::escape_dollar(value)));
                     }
                 }
                 let result = self.resolve_variables(&result, original_path, session, None, TemplateContext::Uri);
@@ -752,6 +770,12 @@ impl RequestFilter for ProxyRewrite {
 
         // Retain the original path for URI and later header substitutions
         let original_path = session.get_path().to_string();
+        // Regex matches the logical view. Template substitutions must remain URI-safe.
+        // The wire view can retain servlet parameters and escaped reserved
+        // bytes whose original spelling cannot be recovered from the key.
+        let wire = session.get_wire_path();
+        let saved_wire = (wire != original_path).then(|| wire.to_owned());
+        let template_path = saved_wire.as_deref().unwrap_or(&original_path);
 
         // Try to match regex and get captures (for variable substitution)
         let captures = self
@@ -761,7 +785,7 @@ impl RequestFilter for ProxyRewrite {
             .and_then(|r| r.captures(&original_path));
 
         // 1. URI rewrite (preserves query string)
-        self.rewrite_uri(session, plugin_log, &original_path, captures.as_ref());
+        self.rewrite_uri(session, plugin_log, template_path, captures.as_ref());
 
         // 2. Host rewrite
         if let Some(host) = header_host {
@@ -778,7 +802,7 @@ impl RequestFilter for ProxyRewrite {
         self.rewrite_method(session, plugin_log);
 
         // 4. Headers modification (supports variable substitution)
-        self.modify_headers(session, plugin_log, &original_path, captures.as_ref());
+        self.modify_headers(session, plugin_log, template_path, captures.as_ref());
 
         PluginRunningResult::GoodNext
     }

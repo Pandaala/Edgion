@@ -126,7 +126,7 @@ impl RequestFilter for RequestRedirectFilter {
 
         let location = {
             let original_host = session.request_authority();
-            let original_path = session.get_path();
+            let original_path = session.get_wire_path();
             let original_query = session.request_query();
             let listener_port = session.ctx().request_info.listener_port;
             let matched_path = session

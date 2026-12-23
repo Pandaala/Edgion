@@ -19,7 +19,7 @@ gateway:
   #   update_url: https://mirror.internal/geo.mmdb
 
 # 为便于平滑发布，进程 YAML 中的普通未知字段会被忽略，但 Gateway 会输出包含完整字段路径及
-# action="ignored"、级别为 ERROR 的启动日志。已有的严格子结构（包括 geoip、path_normalization、
+# action="ignored"、级别为 ERROR 的启动日志。已有的严格子结构（包括 geoip、
 # request_mirror 和 access_log_options）仍会拒绝未知字段并中止启动。
 
 # ─── gRPC 通道安全（必填）─────────────────────────────────────────

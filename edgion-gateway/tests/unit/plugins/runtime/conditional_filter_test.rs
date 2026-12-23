@@ -491,6 +491,43 @@ fn conditional_request_filter_carries_dye_plan() {
     let filter = ConditionalRequestFilter::with_alias_and_dye(Box::new(inner), None, None, Some(plan.clone()));
     assert!(filter.dye_plan().is_some());
     assert_eq!(filter.dye_plan().unwrap().type_prefix, "canary");
+    assert!(filter.bind_paths(&Default::default()).is_none());
+}
+
+#[test]
+fn path_policy_rebinds_dye_only_conditions_in_each_direction() {
+    use edgion_resources::path_normalization::{EncodedSlash, PathNormalizationConfig};
+    use edgion_resources::resources::edgion_plugins::DyeSuite;
+
+    for direction in ["request", "response"] {
+        let suite: DyeSuite = serde_json::from_value(serde_json::json!({
+            (direction): [{
+                "name": "X-T",
+                "conditions": {"run": {"allOf": [{
+                    "type": "keyMatch", "key": {"type": "path"}, "values": ["/a%2Fb"]
+                }]}}
+            }]
+        }))
+        .unwrap();
+        let plan = CompiledDyePlan::compile(&suite, "canary").unwrap();
+        let (inner, _) = CountingFilter::new("Canary");
+        let filter = ConditionalRequestFilter::with_alias_and_dye(Box::new(inner), None, None, Some(plan.clone()));
+        let bound = filter
+            .bind_paths(&PathNormalizationConfig {
+                encoded_slash: EncodedSlash::Separator,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut session = MockPluginSession::new();
+        setup_condition_input_mocks(&mut session, &[(KeyGet::Path, "/a/b")]);
+        for (view, expected) in [
+            (&plan, EvaluationResult::Skip),
+            (bound.dye_plan().unwrap(), EvaluationResult::Run),
+        ] {
+            let rule = view.request.first().or(view.response.first()).unwrap();
+            assert_eq!(rule.conditions.as_ref().unwrap().evaluate_dye(&session), expected);
+        }
+    }
 }
 
 #[tokio::test]

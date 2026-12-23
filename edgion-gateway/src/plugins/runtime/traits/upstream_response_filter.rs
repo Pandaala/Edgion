@@ -27,6 +27,14 @@ use edgion_resources::filters::PluginRunningResult;
 /// only after the implementation has already written the response, never as a
 /// naked termination signal.
 pub trait UpstreamResponseFilter: Send + Sync {
+    /// Cold publication hook. None reuses the generation's shared filter.
+    fn bind_paths(
+        &self,
+        _cfg: &edgion_resources::path_normalization::PathNormalizationConfig,
+    ) -> Option<Arc<dyn UpstreamResponseFilter>> {
+        None
+    }
+
     /// Get the filter name
     fn name(&self) -> &str;
 

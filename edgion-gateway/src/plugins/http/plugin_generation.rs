@@ -6,7 +6,7 @@ use std::sync::Arc;
 use edgion_resources::resources::edgion_plugins::{duplicate_alias_error, EdgionPlugin, EdgionPlugins};
 use edgion_resources::resources::plugin_policy::{CompiledPluginPolicy, PluginFamily, PluginPolicyAction};
 
-use super::plugin_store::{clone_for_compilation, compile_plugins_with_cache, CompiledPlugins};
+use super::plugin_store::{clone_for_compilation, compile_plugins_with_paths, CompiledPlugins};
 use crate::plugins::runtime::entry_bundle::{EntryCache, EntryDemand, EntrySlot, EntryStage};
 
 /// A generation's enabled slots in a class, with restrictions in source order.
@@ -158,11 +158,12 @@ impl PluginGeneration {
         &self.class_entries(class).actions
     }
 
-    /// Retained candidates also enforce the current source's restrictions, in priority order.
-    pub fn compile_for_class(
+    /// Retained candidates also enforce the current source's restrictions and path policy.
+    pub fn compile_for_class_with_paths(
         &mut self,
         class: &str,
         extra_actions: &[(&'static str, PluginPolicyAction)],
+        paths: &edgion_resources::path_normalization::PathNormalizationConfig,
     ) -> Arc<CompiledPlugins> {
         let entries = self.class_entries(class);
         let needed = &entries.permitted;
@@ -198,7 +199,7 @@ impl PluginGeneration {
             .filter(|(slot, _)| needed.contains(slot))
             .map(|(_, error)| error.clone())
             .collect();
-        compile_plugins_with_cache(&effective, &mut self.cache, &actions, errors)
+        compile_plugins_with_paths(&effective, &mut self.cache, &actions, errors, paths)
     }
 
     /// Clear publisher-owned strong references after all active scopes have

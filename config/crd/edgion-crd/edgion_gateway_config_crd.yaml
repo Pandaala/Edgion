@@ -23,6 +23,46 @@ spec:
             spec:
               type: object
               properties:
+                pathNormalization:
+                  type: object
+                  description: HTTP path handling for listeners bound to this class.
+                  properties:
+                    mergeSlashes:
+                      type: boolean
+                      default: true
+                    removeDotSegments:
+                      type: boolean
+                      default: true
+                    removeTrailingSlash:
+                      type: boolean
+                      default: false
+                    encodedSlash:
+                      type: string
+                      enum: [Preserve, Separator, Reject, Redirect]
+                      default: Preserve
+                    encodedBackslash:
+                      type: string
+                      enum: [Literal, Preserve, Separator, Reject, Redirect]
+                      default: Literal
+                    backslash:
+                      type: string
+                      enum: [Literal, Separator, Reject]
+                      default: Literal
+                    pathParameters:
+                      type: string
+                      enum: [StripDotAndEmpty, Preserve, StripAll, Servlet]
+                      default: StripDotAndEmpty
+                    matchPath:
+                      type: string
+                      enum: [Normalized, Decoded, FullyDecoded]
+                      default: Normalized
+                    forwardPath:
+                      type: string
+                      enum: [Normalized, Raw]
+                      default: Normalized
+                    rejectInvalidPercentEncoding:
+                      type: boolean
+                      default: false
                 downstreamTls:
                   type: object
                   properties:

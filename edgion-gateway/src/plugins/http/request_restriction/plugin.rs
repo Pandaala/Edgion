@@ -46,6 +46,7 @@ const PLUGIN_NAME: &str = "RequestRestriction";
 const DEFAULT_DENY_BODY: &[u8] = br#"{"message":"Access denied by restriction policy"}"#;
 const INVALID_POLICY_BODY: &[u8] = br#"{"message":"Internal restriction policy error"}"#;
 
+#[derive(Clone)]
 struct PreparedRestrictionPolicy {
     allow_mode: bool,
     status: u16,
@@ -116,6 +117,21 @@ impl RequestRestriction {
 
 #[async_trait]
 impl RequestFilter for RequestRestriction {
+    fn bind_paths(
+        &self,
+        cfg: &edgion_resources::path_normalization::PathNormalizationConfig,
+    ) -> Option<std::sync::Arc<dyn RequestFilter>> {
+        if !self.conditions.has_paths() {
+            return None;
+        }
+        let mut conditions = self.conditions.clone();
+        conditions.bind_paths(cfg);
+        Some(std::sync::Arc::new(Self {
+            conditions,
+            policy: self.policy.clone(),
+        }))
+    }
+
     fn name(&self) -> &str {
         PLUGIN_NAME
     }

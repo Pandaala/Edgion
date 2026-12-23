@@ -167,9 +167,10 @@ fn process_config_unknown_field_diagnostics_are_bounded() {
 #[test]
 fn process_config_keeps_strict_substructures_strict() {
     for yaml in [
+        "path_normalization:\n  reject_escape_slashes: true\n",
+        "path_normalization:\n  reject_escaped_slashes: true\n",
         "request_mirror:\n  max_concurent: 12\n",
         "access_log_options:\n  include_raw_uri: true\n",
-        "path_normalization:\n  reject_escape_slashes: true\n",
         "gateway:\n  geoip:\n    dbPath: /tmp/geo.mmdb\n",
         "access_log:\n  output:\n    unknownSink: {}\n",
     ] {

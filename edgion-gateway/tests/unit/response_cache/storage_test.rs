@@ -1766,3 +1766,53 @@ fn fill_expired_during_final_delivery_skips_compaction() {
     assert_eq!(calls, 0, "expired bytes must not be copied");
     assert_eq!(store.stats(), baseline);
 }
+
+#[test]
+fn cache_key_partitions_final_targets_that_share_a_match_path() {
+    let mut ctx = crate::EdgionHttpContext::new();
+    ctx.request_info.normalized_current_path = "/files/key".into();
+    let key = |path: &[u8], ctx: &crate::EdgionHttpContext| {
+        let header = pingora_http::RequestHeader::build("GET", path, None).unwrap();
+        let mut builder = super::super::key::Builder::new();
+        frame_request_target(&mut builder, &header, ctx, false).unwrap();
+        builder.finish()
+    };
+    assert_eq!(key(b"/files//key", &ctx), key(b"/files/key", &ctx));
+    ctx.uri_finalized = true;
+    assert_ne!(key(b"/files//key", &ctx), key(b"/files/key", &ctx));
+
+    ctx.uri_finalized = false;
+    let publisher = crate::plugins::publication::PluginPublisher::new();
+    let config = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"cache-paths"},
+        "spec":{"pathNormalization":{"forwardPath":"Raw"}}
+    }))
+    .unwrap();
+    publisher.replace_gateway_configs(std::collections::HashMap::from([(
+        "cache-paths".into(),
+        Arc::new(config),
+    )]));
+    let class = serde_json::from_value(serde_json::json!({
+        "metadata":{"name":"cache"},
+        "spec":{"controllerName":"edgion.io/gateway-controller","parametersRef":{
+            "group":"edgion.io","kind":"EdgionGatewayConfig","name":"cache-paths"}}
+    }))
+    .unwrap();
+    publisher.replace_gateway_classes(std::collections::HashMap::from([("cache".into(), Arc::new(class))]));
+    let gateway = crate::test_current_status::from_value(serde_json::json!({
+        "metadata":{"name":"cache","namespace":"test"},
+        "spec":{"gatewayClassName":"cache","listeners":[{"name":"web","protocol":"HTTP","port":18081}]}
+    }))
+    .unwrap();
+    publisher.replace_gateways(std::collections::HashMap::from([(
+        "test/cache".into(),
+        crate::plugins::publication::inputs::GatewayInput::from_gateway(&gateway),
+    )]));
+    ctx.capture_listener_publication(
+        publisher
+            .snapshot()
+            .http_listener(&edgion_resources::ListenerKey("0.0.0.0:18081/HTTP".into())),
+    );
+    assert!(ctx.forward_raw_path());
+    assert_ne!(key(b"/files//key", &ctx), key(b"/files/key", &ctx));
+}

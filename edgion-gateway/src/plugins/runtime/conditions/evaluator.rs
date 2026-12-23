@@ -71,6 +71,7 @@ pub(crate) struct SetEval<'a> {
     pub(crate) cause: Option<&'a str>,
 }
 
+#[derive(Clone)]
 struct CompiledTimeRangeCondition {
     after: Option<DateTime<Utc>>,
     before: Option<DateTime<Utc>>,
@@ -100,6 +101,7 @@ impl CompiledTimeRangeCondition {
 }
 
 #[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
 enum CompiledPredicate {
     RateLimitExceeded {
         alias: Box<str>,
@@ -107,7 +109,7 @@ enum CompiledPredicate {
     },
     Sync {
         condition: Condition,
-        hmac: Option<HmacVerifier>,
+        hmac: Option<Arc<HmacVerifier>>,
     },
     TimeRange(CompiledTimeRangeCondition),
     Ip {
@@ -116,12 +118,13 @@ enum CompiledPredicate {
         negate: bool,
     },
     HmacBody {
-        verifier: HmacVerifier,
+        verifier: Arc<HmacVerifier>,
         negate: bool,
     },
 }
 
 /// Gateway-owned, immutable representation of one schema condition.
+#[derive(Clone)]
 pub(crate) struct CompiledCondition {
     predicate: CompiledPredicate,
     descriptor: Box<str>,
@@ -153,7 +156,7 @@ impl CompiledCondition {
             },
             Condition::TimeRange(config) => CompiledPredicate::TimeRange(CompiledTimeRangeCondition::new(config)),
             Condition::HmacAuth(config) if config.validate_request_body && !unresolved => CompiledPredicate::HmacBody {
-                verifier: HmacVerifier::new(config, body_requirement),
+                verifier: Arc::new(HmacVerifier::new(config, body_requirement)),
                 negate: config.negate,
             },
             _ => {
@@ -163,7 +166,7 @@ impl CompiledCondition {
                 unresolved |= compiled.compile(0).is_err();
                 CompiledPredicate::Sync {
                     hmac: match condition {
-                        Condition::HmacAuth(config) if !unresolved => Some(HmacVerifier::new(config, None)),
+                        Condition::HmacAuth(config) if !unresolved => Some(Arc::new(HmacVerifier::new(config, None))),
                         _ => None,
                     },
                     condition: compiled,
@@ -301,32 +304,55 @@ fn condition_descriptor(path: &str, condition: &Condition) -> String {
     }
 }
 
+#[derive(Clone)]
 struct CompiledAllOf {
     name: Option<Box<str>>,
     descriptor: Box<str>,
     predicates: Vec<CompiledCondition>,
 }
 
+#[derive(Clone)]
 enum CompiledSetKind {
     AllOf(CompiledAllOf),
     AnyOf(Vec<CompiledAnyOfClause>),
 }
 
 #[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
 enum CompiledAnyOfClause {
     Condition(CompiledCondition),
     AllOf(CompiledAllOf),
 }
 
 /// One immutable, bounded-DNF evaluator shared by every Gateway consumer.
+#[derive(Clone)]
 pub(crate) struct CompiledConditionSet {
     kind: CompiledSetKind,
     atomic_count: usize,
     has_unresolved_refs: bool,
     has_ip: bool,
+    has_paths: bool,
 }
 
 impl CompiledConditionSet {
+    pub(crate) fn has_paths(&self) -> bool {
+        self.has_paths
+    }
+
+    pub(crate) fn bind_paths(&mut self, cfg: &edgion_resources::path_normalization::PathNormalizationConfig) {
+        if self.has_paths {
+            self.visit_mut(&mut |predicate| {
+                if let CompiledPredicate::Sync {
+                    condition: Condition::KeyMatch(key),
+                    ..
+                } = &mut predicate.predicate
+                {
+                    key.bind_paths(cfg);
+                }
+            });
+        }
+    }
+
     fn visit_mut(&mut self, visitor: &mut impl FnMut(&mut CompiledCondition)) {
         match &mut self.kind {
             CompiledSetKind::AllOf(group) => group.predicates.iter_mut().for_each(visitor),
@@ -411,6 +437,7 @@ impl CompiledConditionSet {
             atomic_count,
             has_unresolved_refs,
             has_ip,
+            has_paths: set.iter_conditions().any(|condition| matches!(condition, Condition::KeyMatch(c) if matches!(c.key, KeyGet::Path) && c.core.values.is_some())),
         }
     }
 
@@ -634,6 +661,7 @@ async fn eval_all_of_async<'a>(
 }
 
 /// Compiled skip-first / run-second plugin container.
+#[derive(Clone)]
 pub(crate) struct CompiledPluginConditions {
     skip: Option<CompiledConditionSet>,
     run: Option<CompiledConditionSet>,
@@ -642,6 +670,17 @@ pub(crate) struct CompiledPluginConditions {
 }
 
 impl CompiledPluginConditions {
+    pub(crate) fn has_paths(&self) -> bool {
+        self.skip.as_ref().is_some_and(CompiledConditionSet::has_paths)
+            || self.run.as_ref().is_some_and(CompiledConditionSet::has_paths)
+    }
+
+    pub(crate) fn bind_paths(&mut self, cfg: &edgion_resources::path_normalization::PathNormalizationConfig) {
+        for set in [&mut self.skip, &mut self.run].into_iter().flatten() {
+            set.bind_paths(cfg);
+        }
+    }
+
     pub(crate) fn new(conditions: PluginConditions) -> Self {
         Self::with_ip(&conditions, None)
     }

@@ -425,7 +425,7 @@ impl MirrorDispatch {
             .resolve_target(ctx.allow_loopback_upstream, ctx.egc.degrade_threshold)
             .map_err(|_| Error("mirror resolve error"))?;
 
-        let path = session.get_path();
+        let path = session.get_wire_path();
         let query = session.request_query();
         let url = if let Some(q) = query {
             format!("{base_url}{path}?{q}")

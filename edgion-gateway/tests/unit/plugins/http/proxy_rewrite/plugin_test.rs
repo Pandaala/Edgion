@@ -29,6 +29,7 @@ async fn request_entry_preserves_current_query_and_original_path_across_rewrite(
             let plugin = plugin(&serde_json::from_value(config).unwrap());
             let mut session = MockPluginSession::new();
             session.expect_get_path().return_const("/source/tail".to_string());
+            session.expect_get_wire_path().return_const("/source/tail".to_string());
             session.expect_get_query().returning(move || query.map(str::to_owned));
             session.expect_request_query().return_const(query);
             session.expect_get_query_param_ref().returning(|name| {
@@ -75,6 +76,7 @@ async fn uri_overrides_regex_replacement_but_keeps_captures() {
     for (path, expected_uri, expected_header) in [("/api/42", "/new/42", "42"), ("/api/abc", "/new/$1", "$1")] {
         let mut session = MockPluginSession::new();
         session.expect_get_path().return_const(path.to_string());
+        session.expect_get_wire_path().return_const(path.to_string());
         session.expect_request_query().return_const(None);
         session
             .expect_set_upstream_uri()
@@ -892,6 +894,7 @@ async fn header_host_uses_canonical_host_setter_and_propagates_failure() {
         let mut session = MockPluginSession::new();
         session.expect_request_header_map().return_const(headers);
         session.expect_get_path().return_const("/original".to_string());
+        session.expect_get_wire_path().return_const("/original".to_string());
         session
             .expect_set_upstream_host()
             .with(mockall::predicate::eq("api.internal:8080"))
@@ -906,4 +909,31 @@ async fn header_host_uses_canonical_host_setter_and_propagates_failure() {
             matches!(result, PluginRunningResult::GoodNext)
         });
     }
+}
+
+#[tokio::test]
+async fn path_template_preserves_wire_escapes_and_servlet_parameters() {
+    let config = serde_json::from_value(serde_json::json!({"uri": "/new$uri"})).unwrap();
+    let mut session = MockPluginSession::new();
+    session.expect_get_path().return_const("/a?b%".to_owned());
+    session.expect_get_wire_path().return_const("/a%3Fb%25;id=3".to_owned());
+    session.expect_request_query().return_const(Some("x=1"));
+    session
+        .expect_set_upstream_uri()
+        .with(mockall::predicate::eq("/new/a%3Fb%25;id=3?x=1"))
+        .times(1)
+        .returning(|_| Ok(()));
+    assert!(matches!(
+        plugin(&config)
+            .run_request(&mut session, &mut PluginLog::new("ProxyRewrite"))
+            .await,
+        PluginRunningResult::GoodNext
+    ));
+}
+
+#[test]
+fn path_regex_captures_preserve_data_without_starting_a_new_escape() {
+    assert_eq!(ProxyRewrite::wire_capture("a%2Fb", false), "a%2Fb");
+    assert_eq!(ProxyRewrite::wire_capture("a%2Fb", true), "a%252Fb");
+    assert_eq!(ProxyRewrite::wire_capture("a?b#/%", true), "a%3Fb%23/%25");
 }

@@ -1,56 +1,95 @@
 use super::*;
+use crate::resources::edgion_gateway_config::EdgionGatewayConfigSpec;
 
 #[test]
 fn default_values() {
     let cfg = PathNormalizationConfig::default();
-    assert!(!cfg.reject_escaped_slashes);
+    assert!(cfg.merge_slashes && cfg.remove_dot_segments);
+    assert!(!cfg.remove_trailing_slash);
+    assert_eq!(cfg.encoded_slash, EncodedSlash::Preserve);
+    assert_eq!(cfg.encoded_backslash, EncodedBackslash::Literal);
+    assert_eq!(cfg.backslash, Backslash::Literal);
+    assert_eq!(cfg.match_path, MatchPath::Normalized);
     assert!(!cfg.reject_invalid_percent_encoding);
-    assert!(!cfg.preserve_path_parameters);
-    assert!(cfg.forward_normalized_path);
+    for yaml in ["{}", "pathNormalization: {}"] {
+        let spec: EdgionGatewayConfigSpec = yaml_serde::from_str(yaml).unwrap();
+        assert_eq!(spec.path_normalization, cfg);
+    }
 }
 
 #[test]
 fn deserialize_from_yaml() {
-    let yaml_str = r#"
-            reject_escaped_slashes: true
-            reject_invalid_percent_encoding: true
-        "#;
-    let cfg: PathNormalizationConfig = yaml_serde::from_str(yaml_str).unwrap();
-    assert!(cfg.reject_escaped_slashes);
+    let spec: EdgionGatewayConfigSpec = yaml_serde::from_str(
+        "pathNormalization:\n  removeTrailingSlash: true\n  matchPath: FullyDecoded\n  pathParameters: Servlet\n  encodedSlash: Reject\n  encodedBackslash: Redirect\n  rejectInvalidPercentEncoding: true"
+    ).unwrap();
+    let cfg = spec.path_normalization;
+    assert_eq!(cfg.encoded_slash, EncodedSlash::Reject);
+    assert!(cfg.remove_trailing_slash);
+    assert_eq!(cfg.match_path, MatchPath::FullyDecoded);
+    assert_eq!(cfg.path_parameters, PathParameters::Servlet);
+    assert_eq!(cfg.encoded_backslash, EncodedBackslash::Redirect);
     assert!(cfg.reject_invalid_percent_encoding);
+    let value = serde_json::to_value(spec).unwrap();
+    assert_eq!(value["pathNormalization"]["encodedSlash"], "Reject");
+    assert_eq!(
+        serde_json::from_value::<EdgionGatewayConfigSpec>(value)
+            .unwrap()
+            .path_normalization,
+        cfg
+    );
 }
 
 #[test]
 fn deserialize_partial() {
-    // Only one field set, the other defaults
-    let yaml_str = r#"reject_escaped_slashes: true"#;
-    let cfg: PathNormalizationConfig = yaml_serde::from_str(yaml_str).unwrap();
-    assert!(cfg.reject_escaped_slashes);
-    assert!(!cfg.reject_invalid_percent_encoding);
+    let cfg: PathNormalizationConfig = yaml_serde::from_str("mergeSlashes: false").unwrap();
+    assert_eq!(
+        cfg,
+        PathNormalizationConfig {
+            merge_slashes: false,
+            ..Default::default()
+        }
+    );
 }
 
 #[test]
-fn preserve_path_parameters_default_off() {
-    let cfg = PathNormalizationConfig::default();
-    assert!(!cfg.preserve_path_parameters);
+fn reject_invalid_fields_and_enum_values() {
+    for invalid in [
+        "unknown: true",
+        "encodedSlash: Literal",
+        "backslash: redirect",
+        "matchPath: Raw",
+        "mergeSlashes: null",
+        "removeTrailingSlash: null",
+        "pathParameters: ServletLike",
+    ] {
+        assert!(
+            yaml_serde::from_str::<PathNormalizationConfig>(invalid).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn strip_only_special_parameters_by_default() {
+    assert_eq!(
+        PathNormalizationConfig::default().path_parameters,
+        PathParameters::StripDotAndEmpty
+    );
 }
 
 #[test]
 fn deserialize_preserve_path_parameters() {
-    let yaml_str = r#"preserve_path_parameters: true"#;
-    let cfg: PathNormalizationConfig = yaml_serde::from_str(yaml_str).unwrap();
-    assert!(cfg.preserve_path_parameters);
+    let cfg: PathNormalizationConfig = yaml_serde::from_str("pathParameters: Preserve").unwrap();
+    assert_eq!(cfg.path_parameters, PathParameters::Preserve);
 }
 
 #[test]
 fn forward_normalized_path_default_true() {
-    let cfg = PathNormalizationConfig::default();
-    assert!(cfg.forward_normalized_path);
+    assert_eq!(PathNormalizationConfig::default().forward_path, ForwardPath::Normalized);
 }
 
 #[test]
-fn deserialize_forward_normalized_path_false() {
-    let yaml_str = r#"forward_normalized_path: false"#;
-    let cfg: PathNormalizationConfig = yaml_serde::from_str(yaml_str).unwrap();
-    assert!(!cfg.forward_normalized_path);
+fn deserialize_forward_raw_path() {
+    let cfg: PathNormalizationConfig = yaml_serde::from_str("forwardPath: Raw").unwrap();
+    assert_eq!(cfg.forward_path, ForwardPath::Raw);
 }

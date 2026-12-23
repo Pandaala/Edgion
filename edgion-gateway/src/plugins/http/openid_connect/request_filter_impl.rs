@@ -3,12 +3,19 @@ use crate::plugins::http::common::auth_common::{CLAIM_HEADER_MUTATION_FAILED, CR
 
 #[async_trait]
 impl RequestFilter for OpenidConnect {
+    fn bind_paths(&self, cfg: &PathNormalizationConfig) -> Option<Arc<dyn RequestFilter>> {
+        if cfg == &PathNormalizationConfig::default() {
+            return None;
+        }
+        Some(Arc::new(Self::with_paths(Arc::clone(&self.shared), cfg)))
+    }
+
     fn name(&self) -> &str {
         self.name
     }
 
     async fn run_request(&self, session: &mut dyn PluginSession, plugin_log: &mut PluginLog) -> PluginRunningResult {
-        if session.get_path() == self.config.logout_path {
+        if session.get_path() == self.logout_path {
             let fallback_redirect_target = self.logout_redirect_target();
             let post_logout_redirect_uri = self.resolve_post_logout_redirect_uri_for_idp(session);
             let mut session_cookie = match self.extract_session_cookie_from_request(session) {
@@ -26,7 +33,7 @@ impl RequestFilter for OpenidConnect {
                 .build_logout_redirect_target(fallback_redirect_target, post_logout_redirect_uri, id_token_hint)
                 .await;
             let mut cookies = self.expired_session_cookies();
-            cookies.push(self.build_cookie_header_value(Self::state_cookie_name(), "", 0, self.callback_path()));
+            cookies.push(self.build_cookie_header_value(Self::state_cookie_name(), "", 0, self.callback_cookie_path()));
             let _ = self
                 .send_redirect_with_cookies(session, &logout_redirect_target, &cookies)
                 .await;

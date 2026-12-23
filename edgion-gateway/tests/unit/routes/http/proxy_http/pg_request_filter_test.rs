@@ -253,7 +253,7 @@ fn acme_challenge_token_and_host_ignores_non_challenge_paths() {
 fn path_reject_freezes_entry_raw_uri_for_access_log() {
     let mut ctx = EdgionHttpContext::new();
     let cfg = PathNormalizationConfig {
-        reject_escaped_slashes: true,
+        encoded_slash: edgion_resources::path_normalization::EncodedSlash::Reject,
         reject_invalid_percent_encoding: true,
         ..Default::default()
     };
@@ -497,4 +497,72 @@ fn duplicate_entry_capture_rejects_before_replacing_audit_snapshot() {
     assert_eq!(ctx.entry_query(), Some("a=1"));
     let error = super::super::pg_upstream_request_filter::local_pre_dispatch_failure();
     assert!(matches!(error.etype(), pingora_core::ErrorType::HTTPStatus(500)));
+}
+
+#[test]
+fn path_entry_shares_plain_path_until_first_rewrite() {
+    let mut ctx = EdgionHttpContext::new();
+    let cfg = PathNormalizationConfig::default();
+    let (_, allocs) = crate::test_allocation_counter::count_allocations(|| {
+        apply_path_normalization_entry(&mut ctx, "/api/items/123", None, &cfg).unwrap()
+    });
+    assert_eq!(allocs, 1);
+    assert!(std::ptr::eq(ctx.path(), ctx.request_path()));
+    let rewritten = RequestHeader::build("GET", b"/new/%5Citem", None).unwrap();
+    ctx.refresh_normalized_path(&rewritten, &cfg);
+    assert_eq!(ctx.request_path(), "/api/items/123");
+    assert_eq!(ctx.path(), r"/new/\item");
+    assert_eq!(ctx.uri(), "/new/%5Citem");
+}
+
+#[test]
+fn path_entry_distinguishes_match_wire_and_frozen_views() {
+    use edgion_resources::path_normalization::{EncodedSlash, MatchPath};
+    let mut ctx = EdgionHttpContext::new();
+    let cfg = PathNormalizationConfig {
+        match_path: MatchPath::Decoded,
+        encoded_slash: EncodedSlash::Redirect,
+        ..Default::default()
+    };
+    let status = apply_path_normalization_entry(&mut ctx, "/files//a%20b%2fc", Some("q=%2f".into()), &cfg).unwrap();
+    assert_eq!(status, None);
+    assert!(ctx.request_info.path_redirect);
+    assert_eq!(ctx.request_uri(), "/files//a%20b%2fc?q=%2f");
+    assert_eq!(ctx.path(), "/files/a b/c");
+    assert_eq!(ctx.uri(), "/files/a%20b/c?q=%2f");
+    assert!(safe_path_redirect(ctx.wire_path(), &cfg));
+    for target in ["//other.example", "/a%2fb", r"/\other.example", "relative"] {
+        assert!(!safe_path_redirect(target, &cfg));
+    }
+}
+
+#[test]
+fn path_entry_with_servlet_full_decode_and_trimming_preserves_wire_and_query() {
+    use edgion_resources::path_normalization::{MatchPath, PathParameters};
+    let cfg = PathNormalizationConfig {
+        match_path: MatchPath::FullyDecoded,
+        path_parameters: PathParameters::Servlet,
+        remove_trailing_slash: true,
+        ..Default::default()
+    };
+    let mut ctx = EdgionHttpContext::new();
+    let (_, allocs) = crate::test_allocation_counter::count_allocations(|| {
+        apply_path_normalization_entry(&mut ctx, "/api/users/123", None, &cfg).unwrap()
+    });
+    assert_eq!(allocs, 1);
+    let mut ctx = EdgionHttpContext::new();
+    let raw = "/api/v%3F1;sid=x/";
+    assert_eq!(
+        apply_path_normalization_entry(&mut ctx, raw, Some("x=%3F".to_owned()), &cfg).unwrap(),
+        None
+    );
+    assert_eq!(ctx.request_path(), raw);
+    assert_eq!(ctx.path(), "/api/v?1");
+    assert_eq!(ctx.uri(), "/api/v%3F1;sid=x?x=%3F");
+    let mut ctx = EdgionHttpContext::new();
+    assert_eq!(
+        apply_path_normalization_entry(&mut ctx, "/api/;x/b", None, &cfg).unwrap(),
+        Some(EdgionErrorCode::PathInvalidParameters)
+    );
+    assert_eq!(ctx.request_path(), "/api/;x/b");
 }

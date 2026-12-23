@@ -48,11 +48,9 @@ static EMPTY_PARSED_REQUEST_PARAMS: std::sync::LazyLock<HashMap<String, String>>
 
 pub(crate) fn parse_path_params(pattern: &str, actual_path: &str) -> HashMap<String, String> {
     let mut params = HashMap::new();
-    for (pattern_segment, actual_segment) in pattern
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .zip(actual_path.split('/').filter(|segment| !segment.is_empty()))
-    {
+    // Both operands already use the listener policy. Empty segments count
+    // when merging is disabled, including those before a named parameter.
+    for (pattern_segment, actual_segment) in pattern.split('/').zip(actual_path.split('/')) {
         if pattern_segment.starts_with(':') && !pattern_segment.starts_with("::") {
             let name = &pattern_segment[1..];
             if !name.is_empty() {
@@ -1000,6 +998,14 @@ pub struct RequestInfo {
     /// `request_uri` field on `AccessLogEntry` when `include_raw_uri` is on.
     #[serde(skip)]
     pub entry_raw_path: String,
+    /// An unchanged entry borrows normalized_current_path until the first rewrite.
+    #[serde(skip)]
+    pub(crate) entry_shares_current: bool,
+    /// URI-safe serialization when it differs from the logical match key.
+    #[serde(skip)]
+    pub(crate) normalized_wire_path: Option<String>,
+    #[serde(skip)]
+    pub(crate) path_redirect: bool,
 
     /// Cache of normalized current path. Populated at entry from entry_raw_path,
     /// refreshed by session_adapter::set_upstream_uri after rewrite.
@@ -1511,7 +1517,7 @@ pub struct ExternalJumpPreset {
     /// Set to `true` only by plugins that route traffic to another Edgion-like
     /// gateway. Plugins that target a regular external server (e.g.,
     /// `dynamic_external_upstream`) should set `false` so the global
-    /// `forward_normalized_path` / per-route annotation policy applies.
+    /// EGC `forwardPath` / per-route annotation policy applies.
     ///
     /// Default `false`: a future plugin that forgets to set this explicitly
     /// will not silently degrade to raw-forwarding behavior.
@@ -4181,7 +4187,25 @@ impl EdgionHttpContext {
     /// Entry-time raw path. Frozen for the request lifetime.
     /// Use for audit, security investigation, special raw-form deny rules.
     pub fn request_path(&self) -> &str {
-        &self.request_info.entry_raw_path
+        if self.request_info.entry_shares_current {
+            self.path()
+        } else {
+            &self.request_info.entry_raw_path
+        }
+    }
+
+    /// Capture one coherent set of options even across concurrent EGC updates.
+    pub(crate) fn path_normalization(&self) -> edgion_resources::path_normalization::PathNormalizationConfig {
+        self.listener_publication()
+            .and_then(|view| view.path_policy)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn wire_path(&self) -> &str {
+        self.request_info
+            .normalized_wire_path
+            .as_deref()
+            .unwrap_or_else(|| self.path())
     }
 
     /// Current query string (passthrough; never normalized).
@@ -4191,12 +4215,12 @@ impl EdgionHttpContext {
 
     /// Current normalized full URI (current path + current query).
     pub fn uri(&self) -> String {
-        compose_uri(self.path(), self.query())
+        compose_uri(self.wire_path(), self.query())
     }
 
     /// Entry-time raw full URI (entry raw path + entry raw query). Frozen.
     pub fn request_uri(&self) -> String {
-        compose_uri(&self.request_info.entry_raw_path, self.entry_query())
+        compose_uri(self.request_path(), self.entry_query())
     }
 
     /// Export a concrete header without changing the main transport sync state.
@@ -4232,11 +4256,14 @@ impl EdgionHttpContext {
         cfg: &edgion_resources::path_normalization::PathNormalizationConfig,
     ) {
         let raw = req_header.uri.path();
-        self.request_info.normalized_current_path = match edgion_resources::path_normalization::normalize_path(raw, cfg)
-        {
-            Some(s) => s,
-            None => raw.to_string(),
-        };
+        let (logical, wire) = edgion_resources::path_normalization::normalize_views(raw, cfg);
+        let info = &mut self.request_info;
+        if info.entry_shares_current {
+            info.entry_raw_path = std::mem::take(&mut info.normalized_current_path);
+            info.entry_shares_current = false;
+        }
+        info.normalized_current_path = logical.unwrap_or_else(|| raw.to_owned());
+        info.normalized_wire_path = wire;
     }
 
     /// Strict publishers never displace an existing choice, regardless of priority.

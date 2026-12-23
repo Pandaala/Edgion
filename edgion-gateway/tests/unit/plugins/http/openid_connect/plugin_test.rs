@@ -951,7 +951,10 @@ fn logout_redirect_target_borrows_configured_text_and_preserves_prefix_rules() {
         (Some(r"/\app.example/after"), r"/\app.example/after"),
     ] {
         // Exercise the helper's defensive branches without changing admission.
-        plugin.config.post_logout_redirect_uri = configured.map(str::to_owned);
+        std::sync::Arc::get_mut(&mut plugin.shared)
+            .unwrap()
+            .config
+            .post_logout_redirect_uri = configured.map(str::to_owned);
         let target = plugin.logout_redirect_target();
         assert_eq!(target, expected);
         if configured == Some(expected) {
@@ -969,6 +972,15 @@ fn sanitize_redirect_target_rejects_cross_origin_forms() {
         .expect("encoded backslash path must normalize");
     assert_eq!(normalized, r"/\evil.example/path");
     assert_eq!(OpenidConnect::sanitize_redirect_target(&normalized), "/");
+    let unmerged = PathNormalizationConfig {
+        merge_slashes: false,
+        ..Default::default()
+    };
+    let raw = "//other.example/callback";
+    let (matched, wire) = edgion_resources::path_normalization::normalize_views(raw, &unmerged);
+    let target = wire.as_deref().or(matched.as_deref()).unwrap_or(raw);
+    assert_eq!(target, raw);
+    assert_eq!(OpenidConnect::sanitize_redirect_target(target), "/");
 
     for target in [
         r"/\evil.example/path",
@@ -1064,6 +1076,7 @@ async fn test_unauth_action_auth_without_token_redirects_to_idp() {
     let mut log = PluginLog::new("OpenidConnect");
 
     session.expect_get_path().return_const("/orders".to_string());
+    session.expect_get_wire_path().return_const("/orders".to_string());
     session.expect_get_query_param().returning(|_| None);
     session.expect_get_cookie().returning(|_| None);
     session
@@ -1127,6 +1140,7 @@ fn authorization_redirect_preserves_random_lengths_and_pkce_binding() {
     ] {
         let mut session = MockPluginSession::new();
         session.expect_get_path().return_const("/orders".to_string());
+        session.expect_get_wire_path().return_const("/orders".to_string());
         session.expect_get_query().never();
         session.expect_request_query().return_const(raw_query);
         let (redirect, cookie) = plugin.build_authorization_redirect(&session, &discovery).unwrap();
@@ -1186,6 +1200,7 @@ async fn test_unauth_action_auth_with_nonce_redirects_with_nonce_param() {
     let mut log = PluginLog::new("OpenidConnect");
 
     session.expect_get_path().return_const("/orders".to_string());
+    session.expect_get_wire_path().return_const("/orders".to_string());
     session.expect_get_query_param().returning(|_| None);
     session.expect_get_cookie().returning(|_| None);
     session
@@ -1276,6 +1291,7 @@ async fn test_authorization_params_appends_non_reserved_params() {
     let mut log = PluginLog::new("OpenidConnect");
 
     session.expect_get_path().return_const("/orders".to_string());
+    session.expect_get_wire_path().return_const("/orders".to_string());
     session.expect_get_query_param().returning(|_| None);
     session.expect_get_cookie().returning(|_| None);
     session
@@ -3716,9 +3732,18 @@ fn cookie_header_formatting_matches_original_full_bytes() {
     for same_site in ["Lax", "Strict", "None", "sTrIcT", "nOnE", "", "unknown", " Strict"] {
         for secure in [false, true] {
             for http_only in [false, true] {
-                plugin.config.session_cookie_same_site = same_site.into();
-                plugin.config.session_cookie_secure = secure;
-                plugin.config.session_cookie_http_only = http_only;
+                std::sync::Arc::get_mut(&mut plugin.shared)
+                    .unwrap()
+                    .config
+                    .session_cookie_same_site = same_site.into();
+                std::sync::Arc::get_mut(&mut plugin.shared)
+                    .unwrap()
+                    .config
+                    .session_cookie_secure = secure;
+                std::sync::Arc::get_mut(&mut plugin.shared)
+                    .unwrap()
+                    .config
+                    .session_cookie_http_only = http_only;
                 for (name, value, max_age, path) in [
                     ("edgion_oidc_state", "fixture.state", 300, "/auth/callback"),
                     ("edgion_oidc_state", "", 0, "/auth/callback"),
@@ -4112,7 +4137,37 @@ fn config_logout_path_normalized_at_load() {
     };
     let plugin = OpenidConnect::new(&cfg, "default".to_string());
     // Double-slash must be collapsed at construction time.
-    assert_eq!(plugin.config.logout_path, "/auth/logout");
+    assert_eq!(plugin.logout_path, "/auth/logout");
+}
+
+#[test]
+fn class_callback_and_logout_rebind_without_recreating_oidc_state() {
+    use edgion_resources::path_normalization::{EncodedSlash, MatchPath};
+    let mut config = base_config();
+    config.redirect_uri = Some("/sign%20in//callback%2f%61".into());
+    config.logout_path = "/sign%2Fout".into();
+    let original = OpenidConnect::new(&config, "default".to_owned());
+    let rebound = OpenidConnect::with_paths(
+        std::sync::Arc::clone(&original.shared),
+        &PathNormalizationConfig {
+            merge_slashes: false,
+            encoded_slash: EncodedSlash::Separator,
+            match_path: MatchPath::Decoded,
+            ..Default::default()
+        },
+    );
+    assert!(std::sync::Arc::ptr_eq(&original.shared, &rebound.shared));
+    assert_eq!(original.callback_path(), "/sign%20in/callback%2Fa");
+    assert_eq!(rebound.callback_path(), "/sign in//callback/a");
+    for view in [&original, &rebound] {
+        assert_eq!(view.callback_cookie_path(), "/sign%20in//callback%2f%61");
+        for age in [0, 300] {
+            let cookie = view.build_cookie_header_value("state", "test", age, view.callback_cookie_path());
+            assert!(cookie.contains("; Path=/sign%20in//callback%2f%61;"));
+        }
+    }
+    assert_eq!(original.logout_path, "/sign%2Fout");
+    assert_eq!(rebound.logout_path, "/sign/out");
 }
 
 #[test]
@@ -4126,7 +4181,7 @@ fn config_logout_path_already_normalized_unchanged() {
         ..Default::default()
     };
     let plugin = OpenidConnect::new(&cfg, "default".to_string());
-    assert_eq!(plugin.config.logout_path, "/auth/logout");
+    assert_eq!(plugin.logout_path, "/auth/logout");
 }
 
 #[test]
@@ -4157,6 +4212,7 @@ fn callback_path_normalized_for_absolute_url_redirect_uri() {
     let plugin = OpenidConnect::new(&cfg, "default".to_string());
     // Construction extracts the URL path and then normalizes it.
     assert_eq!(plugin.callback_path(), "/auth/callback");
+    assert_eq!(plugin.callback_cookie_path(), "/auth//callback");
 }
 
 #[test]
@@ -5231,7 +5287,10 @@ async fn introspection_endpoint_presence_precedes_cache_and_url_admission_follow
         cfg.introspection_cache_ttl = 60;
         let mut plugin = OpenidConnect::new(&cfg, "default".to_owned());
         // Exercise runtime selection independently of resource admission.
-        plugin.config.introspection_endpoint = configured.map(str::to_owned);
+        std::sync::Arc::get_mut(&mut plugin.shared)
+            .unwrap()
+            .config
+            .introspection_endpoint = configured.map(str::to_owned);
         plugin
             .jwks_provider
             .seed_discovery(DiscoveryDocument {

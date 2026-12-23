@@ -118,14 +118,14 @@ pub fn build_subtree(
 impl GlobalHttpRouteManagers {
     /// The HTTPRoute delegation slot table.
     pub fn delegation_slots(&self) -> Arc<DelegationSlotTable<RouteRules>> {
-        self.delegation_slots.load_full()
+        Arc::clone(&self.delegation_slots.load().slots)
     }
 
     /// Store the current subtree of each touched key.
     fn store_subtrees(&self, index: &HttpDelegationIndex, keys: &HashSet<DelegationKey>) {
         for key in keys {
             let subtree = subtree(index, key);
-            self.delegation_slots.load().get_or_create(key).store(subtree);
+            self.delegation_slots.load().publish(key, subtree);
         }
     }
 
@@ -159,7 +159,7 @@ impl GlobalHttpRouteManagers {
                 continue;
             }
             touched.extend(keys.iter().cloned());
-            let units = compile_child_units(route, &self.delegation_slots.load(), &index.gateways);
+            let units = compile_child_units(route, &self.delegation_slots.load().slots, &index.gateways);
             index.link(route_key, keys, units);
         }
         self.store_subtrees(&index, &touched);
@@ -207,7 +207,7 @@ impl GlobalHttpRouteManagers {
             touched.extend(index.unlink(route_key));
             if let Some(current) = current.filter(|_| !new_keys.is_empty()) {
                 touched.extend(new_keys.iter().cloned());
-                let units = compile_child_units(&current, &self.delegation_slots.load(), &index.gateways);
+                let units = compile_child_units(&current, &self.delegation_slots.load().slots, &index.gateways);
                 index.link(route_key, new_keys, units);
             }
         }
@@ -259,7 +259,7 @@ impl GlobalHttpRouteManagers {
             let Some(route) = self.route_cache.get(route_key).map(|e| Arc::clone(e.value())) else {
                 continue;
             };
-            entry.units = compile_child_units(&route, &self.delegation_slots.load(), &index.gateways);
+            entry.units = compile_child_units(&route, &self.delegation_slots.load().slots, &index.gateways);
             touched.extend(entry.keys.iter().cloned());
         }
         touched

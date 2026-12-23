@@ -1158,3 +1158,117 @@ async fn family_retirement_preserves_other_family_and_grpc_http_fallback() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn path_policy_reload_pins_routing_and_separator_disposition() {
+    const NAME: &str = "path_policy_reload_pins_routing_and_separator_disposition";
+    crate::test_subprocess::assert_in_subprocess_async(
+        "routes::http::proxy_http::pg_early_request_filter::tests",
+        NAME,
+        "EDGION_PATH_POLICY_CHILD",
+        NAME,
+        || async {
+            use edgion_common::conf_sync::traits::ConfHandler;
+            use edgion_resources::path_normalization::EncodedSlash;
+            use pingora_proxy::ProxyHttp;
+            use std::collections::HashMap;
+            install_coherent_gateway();
+            let publisher = crate::plugins::publication::global_publisher();
+            let class = serde_json::from_value(serde_json::json!({
+                "metadata":{"name":"coherent"},
+                "spec":{"controllerName":"edgion.io/gateway-controller","parametersRef":{
+                    "group":"edgion.io","kind":"EdgionGatewayConfig","name":"paths"}}
+            }))
+            .unwrap();
+            let publish = |action| {
+                let mut egc = edgion_resources::EdgionGatewayConfig::new("paths", Default::default());
+                egc.spec.path_normalization.encoded_slash = action;
+                publisher.replace_gateway_configs(HashMap::from([("paths".into(), Arc::new(egc))]));
+            };
+            publish(EncodedSlash::Preserve);
+            publisher.replace_gateway_classes(HashMap::from([("coherent".into(), Arc::new(class))]));
+            let manager = crate::routes::http::GlobalHttpRouteManagers::new();
+            let mut route = coherent_route("1");
+            let matcher = Arc::make_mut(&mut route).spec.rules.as_mut().unwrap()[0]
+                .matches
+                .as_mut()
+                .unwrap()[0]
+                .path
+                .as_mut()
+                .unwrap();
+            matcher.match_type = Some("Exact".into());
+            matcher.value = Some("/svc/Call".into());
+            manager.full_set(&HashMap::from([("coherent/route".into(), route)]));
+            let mut proxy = id_proxy();
+            proxy.http_route_manager = manager.get_or_create_listener_manager(&proxy.listener_key);
+            for (action, next, status) in [
+                (EncodedSlash::Preserve, EncodedSlash::Separator, 404),
+                (EncodedSlash::Separator, EncodedSlash::Reject, 0),
+                (EncodedSlash::Reject, EncodedSlash::Redirect, 400),
+                (EncodedSlash::Redirect, EncodedSlash::Preserve, 307),
+            ] {
+                let (mut client, server) = tokio::io::duplex(16384);
+                let mut session = Session::new_h1(Box::new(server));
+                client
+                    .write_all(b"GET /svc%2fCall?x=%2f HTTP/1.1\r\nHost: coherent.example.com\r\n\r\n")
+                    .await
+                    .unwrap();
+                assert!(session.read_request().await.unwrap());
+                let mut ctx = proxy.new_ctx();
+                early_request_filter(&proxy, &mut session, &mut ctx).await.unwrap();
+                publish(next);
+                let ended = super::super::pg_request_filter::request_filter(&proxy, &mut session, &mut ctx)
+                    .await
+                    .unwrap();
+                assert_eq!(ctx.path_normalization().encoded_slash, action);
+                assert_eq!(ctx.request_uri(), "/svc%2fCall?x=%2f");
+                assert_eq!(ended, status != 0, "{action:?}");
+                if status == 0 {
+                    assert_eq!(ctx.path(), "/svc/Call");
+                    assert!(ctx.route_unit.is_some());
+                } else {
+                    let response = session.response_written().unwrap();
+                    assert_eq!(response.status.as_u16(), status);
+                    if status == 307 {
+                        assert_eq!(response.headers["location"], "/svc/Call?x=%2f");
+                    }
+                }
+            }
+
+            // Changing just the EGC updates the route key and wire view.
+            use edgion_resources::path_normalization::{MatchPath, PathParameters};
+            let mut egc = edgion_resources::EdgionGatewayConfig::new("paths", Default::default());
+            let cfg = &mut egc.spec.path_normalization;
+            cfg.remove_trailing_slash = true;
+            cfg.match_path = MatchPath::FullyDecoded;
+            cfg.path_parameters = PathParameters::Servlet;
+            publisher.replace_gateway_configs(HashMap::from([("paths".into(), Arc::new(egc))]));
+            for (target, expected) in [("/svc/Call;id=3/", 0), ("/svc/;x/Call", 400), ("/svc/Call;id=3/", 404)] {
+                let (mut client, server) = tokio::io::duplex(16384);
+                let mut session = Session::new_h1(Box::new(server));
+                client
+                    .write_all(format!("GET {target} HTTP/1.1\r\nHost: coherent.example.com\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                assert!(session.read_request().await.unwrap());
+                let mut ctx = proxy.new_ctx();
+                early_request_filter(&proxy, &mut session, &mut ctx).await.unwrap();
+                if expected == 400 {
+                    publish(EncodedSlash::Preserve);
+                }
+                let ended = super::super::pg_request_filter::request_filter(&proxy, &mut session, &mut ctx)
+                    .await
+                    .unwrap();
+                assert_eq!(ended, expected != 0);
+                if expected == 0 {
+                    assert_eq!(ctx.path(), "/svc/Call");
+                    assert_eq!(ctx.wire_path(), "/svc/Call;id=3");
+                    assert!(ctx.route_unit.is_some());
+                } else {
+                    assert_eq!(session.response_written().unwrap().status.as_u16(), expected);
+                }
+            }
+        },
+    )
+    .await;
+}

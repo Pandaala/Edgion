@@ -396,5 +396,5 @@ The following annotations are placed in `HTTPRoute.metadata.annotations` (same f
 
 | Annotation | Type | Default | Applicable Resource | Description |
 |------------|------|---------|---------------------|-------------|
-| `edgion.io/forward-raw-path` | `"true"` \| `"false"` | absent (use the global switch) | HTTPRoute | Override path normalization behavior. `"true"` forces forwarding of the raw path; `"false"` forces normalization; absent uses the global `forward_normalized_path`. Invalid values produce an INFO-level warning and the absent-value behavior. |
+| `edgion.io/forward-raw-path` | `"true"` \| `"false"` | absent (use the EGC default) | HTTPRoute | Override path normalization behavior. `"true"` forces forwarding of the raw path; `"false"` forces normalization; absent uses the EGC `forwardPath`. Invalid values produce an INFO-level warning and the absent-value behavior. |
 | `edgion.io/hostname-resolution` | controller-written string | system-managed | HTTPRoute, GRPCRoute | A diagnostic annotation written by the controller during resolution that describes the hostname resolution outcome. **Do not write this field manually.** |

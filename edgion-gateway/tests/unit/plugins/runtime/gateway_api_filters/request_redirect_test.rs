@@ -51,7 +51,7 @@ async fn missing_authority_without_configured_hostname_fails_closed() {
     setup_header_mocks(&mut session, &[]);
     session.expect_request_uri_authority().once().returning(|| None);
     session.expect_downstream_is_tls().return_const(Some(true));
-    session.expect_get_path().return_const("/login".to_string());
+    session.expect_get_wire_path().return_const("/login".to_string());
     session.expect_request_query().return_const(None);
     session.expect_ctx().return_const(EdgionHttpContext::new());
     session.expect_executing_http_route_unit().return_const(None);
@@ -116,7 +116,7 @@ async fn assert_emitted_redirect(
     let mut session = MockPluginSession::new();
     setup_header_mocks(&mut session, &[("host", "example.com")]);
     session.expect_downstream_is_tls().return_const(downstream_is_tls);
-    session.expect_get_path().return_const("/search".to_string());
+    session.expect_get_wire_path().return_const("/search".to_string());
     session
         .expect_request_query()
         .return_const(Some("q=hello%20world&next=%2Fhome"));
@@ -167,7 +167,7 @@ async fn prefix_redirect_without_matched_prefix_fails_closed() {
     let mut session = MockPluginSession::new();
     setup_header_mocks(&mut session, &[("host", "example.com")]);
     session.expect_downstream_is_tls().return_const(Some(true));
-    session.expect_get_path().return_const("/api/orders".to_string());
+    session.expect_get_wire_path().return_const("/api/orders".to_string());
     session.expect_request_query().return_const(None);
     let mut ctx = EdgionHttpContext::new();
     ctx.request_info.listener_port = 443;
@@ -268,7 +268,7 @@ async fn redirect_borrows_raw_query_before_writing_owned_location() {
         let mut session = MockPluginSession::new();
         setup_header_mocks(&mut session, &[("host", "example.com")]);
         session.expect_downstream_is_tls().return_const(Some(true));
-        session.expect_get_path().return_const("/search".to_owned());
+        session.expect_get_wire_path().return_const("/search".to_owned());
         session.expect_get_query().never();
         session.expect_request_query().times(1).return_const(query);
         let mut ctx = EdgionHttpContext::new();

@@ -1,35 +1,5 @@
-// PathNormalization Scenario 02 — preserve_path_parameters opt-out
-//
-// Tests the preserve_path_parameters opt-out scenario behavior.
-//
-// Host: path-norm-preserve.example.com   Gateway port: 31180
-//
-// Tests in this suite are designed to pass in both default (strip) mode and
-// preserve mode, so the integration test infrastructure always succeeds.
-//
-// The behaviour that DIFFERS between modes (TC-C: ..;jsessionid bypass) is
-// documented in the fixture YAML and README but excluded from the automated
-// integration test, because it requires the gateway to be started with a
-// specific YAML configuration:
-//
-//   [path_normalization]
-//   preserve_path_parameters = true
-//
-// To manually verify the bypass scenario (§14.4 trade-off):
-//
-//   # With preserve_path_parameters: true in gateway YAML:
-//   curl -H "host: path-norm-preserve.example.com" \
-//     "http://127.0.0.1:31180/test/preserve/..;jsessionid=x/secret"
-//   # Expected: 200 (bypass accepted, /secret deny does not fire)
-//
-//   # With preserve_path_parameters = false (default):
-//   curl -H "host: path-norm-preserve.example.com" \
-//     "http://127.0.0.1:31180/test/preserve/..;jsessionid=x/secret"
-//   # Expected: 403 (;jsessionid stripped, dot-segment resolves to /secret, deny fires)
-//
-// Covered by 02_EdgionPlugins_preserve-path-parameters.yaml +
-// HTTPRoute_preserve-path-parameters.yaml.
-
+// Ordinary parameter segments survive the default StripDotAndEmpty policy.
+// The EGC pathParameters option controls handling of empty and dot segments.
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use std::time::Instant;
 
@@ -145,7 +115,7 @@ impl PathNormalizationPreserveParamTestSuite {
 
 impl TestSuite for PathNormalizationPreserveParamTestSuite {
     fn name(&self) -> &str {
-        "PathNormalization (preserve_path_parameters opt-out)"
+        "PathNormalization (ordinary parameter preservation)"
     }
 
     fn test_cases(&self) -> Vec<TestCase> {

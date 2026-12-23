@@ -1,5 +1,14 @@
-use super::PathNormalizationConfig;
 use super::*;
+
+fn separator_policy() -> PathNormalizationConfig {
+    PathNormalizationConfig {
+        encoded_slash: EncodedSlash::Separator,
+        encoded_backslash: EncodedBackslash::Separator,
+        backslash: Backslash::Separator,
+        path_parameters: PathParameters::StripAll,
+        ..Default::default()
+    }
+}
 
 // ------------------------------------------------------------------
 // Happy paths
@@ -48,18 +57,18 @@ fn percent_decode_unreserved() {
 #[test]
 fn percent_decode_slash_and_backslash() {
     assert_eq!(
-        normalize_path("/admin%2Fextra", &PathNormalizationConfig::default()),
+        normalize_path("/admin%2Fextra", &separator_policy()),
         Some("/admin/extra".to_string())
     );
     assert_eq!(
-        normalize_path("/admin%5Cextra", &PathNormalizationConfig::default()),
+        normalize_path("/admin%5Cextra", &separator_policy()),
         Some("/admin/extra".to_string())
     );
 }
 
 #[test]
 fn backslashes_are_separators_before_merging_and_dot_removal() {
-    let cfg = PathNormalizationConfig::default();
+    let cfg = separator_policy();
     for (raw, expected) in [
         (r"/public/..\admin", "/admin"),
         ("/public/..%5Cadmin", "/admin"),
@@ -83,17 +92,17 @@ fn backslashes_are_separators_before_merging_and_dot_removal() {
 fn reserved_chars_kept_encoded() {
     // Reserved / sub-delim chars are not in the decode whitelist, so the path is
     // unchanged by normalization: normalize_path returns None (contract), while
-    // do_normalize keeps the bytes encoded.
+    // normalize_config_path keeps the bytes encoded.
     let cfg = PathNormalizationConfig::default();
     // %3F = '?'
     assert_eq!(normalize_path("/path%3Fquery", &cfg), None);
-    assert!(do_normalize("/path%3Fquery", &cfg).contains("%3F"));
+    assert!(normalize_config_path("/path%3Fquery", &cfg).contains("%3F"));
     // %23 = '#'
     assert_eq!(normalize_path("/path%23frag", &cfg), None);
-    assert!(do_normalize("/path%23frag", &cfg).contains("%23"));
+    assert!(normalize_config_path("/path%23frag", &cfg).contains("%23"));
     // sub-delim %21 = '!'
     assert_eq!(normalize_path("/path%21x", &cfg), None);
-    assert!(do_normalize("/path%21x", &cfg).contains("%21"));
+    assert!(normalize_config_path("/path%21x", &cfg).contains("%21"));
 }
 
 #[test]
@@ -142,11 +151,11 @@ fn does_not_misinterpret_dotdot_prefix() {
 #[test]
 fn strip_path_parameters_basic() {
     assert_eq!(
-        normalize_path("/admin;jsessionid=x", &PathNormalizationConfig::default()),
+        normalize_path("/admin;jsessionid=x", &separator_policy()),
         Some("/admin".to_string())
     );
     assert_eq!(
-        normalize_path("/api/users;v=1/data;type=json", &PathNormalizationConfig::default()),
+        normalize_path("/api/users;v=1/data;type=json", &separator_policy()),
         Some("/api/users/data".to_string())
     );
 }
@@ -177,7 +186,7 @@ fn encoded_dotdot_traversal() {
 fn combined_attack_variants() {
     // /admin%2F%2F../etc → decode %2F → /admin///../etc → merge → /admin/../etc → /etc
     assert_eq!(
-        normalize_path("/admin%2F%2F../etc", &PathNormalizationConfig::default()),
+        normalize_path("/admin%2F%2F../etc", &separator_policy()),
         Some("/etc".to_string())
     );
 }
@@ -201,12 +210,12 @@ fn invalid_hex_preserved() {
 
 #[test]
 fn overlong_utf8_preserved_encoded() {
-    // %C0%80 = overlong encoding of NUL — not in is_decodable whitelist, so the
+    // %C0%80 = overlong encoding of NUL — not in eligible whitelist, so the
     // bytes stay encoded and the path is unchanged → normalize_path returns None
-    // (contract). do_normalize keeps the encoded bytes (asserted below).
+    // (contract). normalize_config_path keeps the encoded bytes (asserted below).
     let cfg = PathNormalizationConfig::default();
     assert_eq!(normalize_path("/admin/%C0%80/secret", &cfg), None);
-    let r = do_normalize("/admin/%C0%80/secret", &cfg);
+    let r = normalize_config_path("/admin/%C0%80/secret", &cfg);
     assert!(
         r.contains("%C0") || r.contains("%c0"),
         "overlong bytes must remain encoded, got: {r}"
@@ -216,16 +225,11 @@ fn overlong_utf8_preserved_encoded() {
 
 #[test]
 fn double_encoding_decoded_once_only() {
-    // %252E = %25 (literal %) + 2E.
-    // %25 decodes to '%' which is NOT is_decodable, so it stays as %25.
-    // Result: /admin/%252E%252E/secret is unchanged by percent_decode_whitelist.
-    // needs_normalization sees %, returns true; do_normalize strip + decode +
-    // merge + dot-segment all leave it unchanged, so the path is unchanged →
-    // normalize_path returns None (contract).
+    // %25 is retained, so a single pass cannot produce dot segments here.
     let cfg = PathNormalizationConfig::default();
     assert_eq!(normalize_path("/admin/%252E%252E/secret", &cfg), None);
-    // do_normalize must NOT recursively decode; %25 stays encoded.
-    let r = do_normalize("/admin/%252E%252E/secret", &cfg);
+    // normalize_config_path must NOT recursively decode; %25 stays encoded.
+    let r = normalize_config_path("/admin/%252E%252E/secret", &cfg);
     assert!(
         !r.starts_with("/secret"),
         "double-encoded dots must NOT be recursively decoded, got: {r}"
@@ -280,7 +284,7 @@ fn needs_normalization_negative_cases() {
     assert!(!needs_normalization("/", &PathNormalizationConfig::default()));
     // A `%` that does not decode must NOT trigger the allocating pipeline:
     // invalid hex, truncated tails, non-decodable reserved/overlong bytes,
-    // and double-encoded percents are all inert under `do_normalize`.
+    // and double-encoded percents are all inert under `normalize_config_path`.
     let cfg = PathNormalizationConfig::default();
     assert!(!needs_normalization("/admin%XY/x", &cfg)); // invalid hex
     assert!(!needs_normalization("/admin%", &cfg)); // bare `%`
@@ -292,42 +296,39 @@ fn needs_normalization_negative_cases() {
 
 #[test]
 fn needs_normalization_positive_cases() {
-    assert!(needs_normalization("/%61dmin", &PathNormalizationConfig::default())); // %
-    assert!(needs_normalization(
-        "/admin;session",
-        &PathNormalizationConfig::default()
-    )); // ;
-    assert!(needs_normalization("/foo//bar", &PathNormalizationConfig::default())); // //
-    assert!(needs_normalization("/foo/./bar", &PathNormalizationConfig::default())); // /./
-    assert!(needs_normalization("/foo/../bar", &PathNormalizationConfig::default())); // /../
-    assert!(needs_normalization("/foo/.", &PathNormalizationConfig::default())); // ends_with /.
-    assert!(needs_normalization("/foo/..", &PathNormalizationConfig::default()));
+    assert!(needs_normalization("/%61dmin", &separator_policy())); // %
+    assert!(needs_normalization("/admin;session", &separator_policy())); // ;
+    assert!(needs_normalization("/foo//bar", &separator_policy())); // //
+    assert!(needs_normalization("/foo/./bar", &separator_policy())); // /./
+    assert!(needs_normalization("/foo/../bar", &separator_policy())); // /../
+    assert!(needs_normalization("/foo/.", &separator_policy())); // ends_with /.
+    assert!(needs_normalization("/foo/..", &separator_policy()));
     // ends_with /..
 }
 
 #[test]
 fn has_decodable_percent_matches_decoder() {
-    // Positive: at least one `%XX` decodes to an `is_decodable` byte.
-    assert!(has_decodable_percent(b"/%61dmin")); // %61 = 'a'
-    assert!(has_decodable_percent(b"/admin%2Fextra")); // %2F = '/'
-    assert!(has_decodable_percent(b"/foo%2Ebar")); // %2E = '.'
-                                                   // Byte-alignment with `percent_decode_whitelist`: a non-decodable `%`
-                                                   // is consumed one byte at a time, so `%41` is still found after the
-                                                   // leading `%` in `%%41`. A fixed `+= 3` stride would miss this and is
-                                                   // exactly the bug avoided here.
-    assert!(has_decodable_percent(b"%%41")); // decodes to "%A"
-                                             // Negative: nothing decodes — must stay zero-allocation `false`.
-    assert!(!has_decodable_percent(b"/admin%XY/x")); // invalid hex
-    assert!(!has_decodable_percent(b"/admin%")); // bare `%`
-    assert!(!has_decodable_percent(b"/admin%2")); // truncated tail
-    assert!(!has_decodable_percent(b"/path%3Fquery")); // %3F = '?' (reserved)
-    assert!(!has_decodable_percent(b"/%C0%80")); // overlong UTF-8
-    assert!(!has_decodable_percent(b"/admin/%252E%252E/secret")); // %25 = '%'
-    assert!(!has_decodable_percent(b"/api/users")); // no `%` at all
+    let cfg = separator_policy();
+    for input in ["/%61dmin", "/admin%2Fextra", "/foo%2Ebar", "%%41"] {
+        assert!(needs_normalization(input, &cfg));
+        assert_ne!(normalize_config_path(input, &cfg), input);
+    }
+    for input in [
+        "/admin%XY/x",
+        "/admin%",
+        "/admin%2",
+        "/path%3Fquery",
+        "/%C0%80",
+        "/admin/%252E%252E/secret",
+        "/api/users",
+    ] {
+        assert!(!needs_normalization(input, &cfg));
+        assert_eq!(normalize_config_path(input, &cfg), input);
+    }
 }
 
 // ------------------------------------------------------------------
-// do_normalize internal steps
+// normalize_config_path internal steps
 // ------------------------------------------------------------------
 
 #[test]
@@ -337,32 +338,21 @@ fn strip_then_decode_then_merge_then_dot() {
     //                     → step2: %2F→/ → /admin///../etc
     //                     → step3: merge → /admin/../etc
     //                     → step4: dot  → /etc
-    assert_eq!(
-        do_normalize("/admin%2F%2F../etc", &PathNormalizationConfig::default()),
-        "/etc"
-    );
+    assert_eq!(normalize_config_path("/admin%2F%2F../etc", &separator_policy()), "/etc");
 }
 
 #[test]
-fn overlong_utf8_fallback_in_do_normalize() {
-    // %C0 and %80 are not is_decodable, so they stay encoded throughout.
-    // The String::from_utf8 fallback is only triggered if we accidentally
-    // push non-UTF-8 bytes, which we should not since we check is_decodable.
-    let result = do_normalize("/x/%C0%80/y", &PathNormalizationConfig::default());
+fn overlong_utf8_fallback_in_normalize_config_path() {
+    // Invalid UTF-8 remains escaped under Normalized matching.
+    let result = normalize_config_path("/x/%C0%80/y", &PathNormalizationConfig::default());
     assert!(result.contains("%C0") || result.contains("%c0"));
 }
 
 #[test]
 fn path_parameter_with_encoded_segment() {
-    // /api/users;v=1%2F/data → strip → /api/users/data → decode (no % left) → /api/users/data
-    // Wait: %2F is IN the segment AFTER the ; was stripped, so:
-    // strip: "/api/users" then "/data" → "/api/users/data"  (the %2F was in the param part)
-    // Actually the input is: /api/users;v=1%2F/data
-    // split by '/': ["", "api", "users;v=1%2F", "data"]
-    // segment "users;v=1%2F" → strip at ';' → "users"
-    // result: /api/users/data
+    // StripAll discards the parameter before it can introduce a new separator.
     assert_eq!(
-        do_normalize("/api/users;v=1%2F/data", &PathNormalizationConfig::default()),
+        normalize_config_path("/api/users;v=1%2F/data", &separator_policy()),
         "/api/users/data"
     );
 }
@@ -371,7 +361,7 @@ fn path_parameter_with_encoded_segment() {
 fn root_traversal_clamped() {
     // Going above root stays at root
     assert_eq!(
-        do_normalize("/../../etc/passwd", &PathNormalizationConfig::default()),
+        normalize_config_path("/../../etc/passwd", &PathNormalizationConfig::default()),
         "/etc/passwd"
     );
 }
@@ -454,7 +444,7 @@ fn combined_terminal_dot_after_merge_slashes() {
 fn percent_decoded_double_slash_preserves_trailing() {
     // `/admin%2F` → decode `%2F`=`/` → `/admin/` → no terminal dot → preserve
     assert_eq!(
-        normalize_path("/admin%2F", &PathNormalizationConfig::default()),
+        normalize_path("/admin%2F", &separator_policy()),
         Some("/admin/".to_string())
     );
 }
@@ -462,7 +452,7 @@ fn percent_decoded_double_slash_preserves_trailing() {
 #[test]
 fn preserve_path_parameters_keeps_param_literal() {
     let cfg = PathNormalizationConfig {
-        preserve_path_parameters: true,
+        path_parameters: PathParameters::Preserve,
         ..Default::default()
     };
     // ;param segment is kept verbatim; dot-segment / merge_slashes / decode still work normally
@@ -476,21 +466,17 @@ fn preserve_path_parameters_keeps_param_literal() {
 
 #[test]
 fn preserve_path_parameters_documents_bypass_scope_removal() {
-    // (Security scope §14.4): When preserve_path_parameters=true, the `..;/` style
-    // bypass is explicitly removed from the §1.4 commitment scope. This test pins
-    // that behavior — the path is NOT normalized to /secret because `;` is not a
-    // normalization trigger when stripping is disabled, and the dot-segment
-    // algorithm uses strict `/../` (not `/..;/`) matching.
+    // Preserving parameters keeps the entire segment as data, including its leading dots.
     let cfg = PathNormalizationConfig {
-        preserve_path_parameters: true,
+        path_parameters: PathParameters::Preserve,
         ..Default::default()
     };
     assert_eq!(normalize_path("/admin/..;/secret", &cfg), None);
 }
 
 #[test]
-fn strip_path_parameters_default_strips() {
-    let cfg = PathNormalizationConfig::default(); // preserve = false
+fn strip_all_strips_ordinary_parameters() {
+    let cfg = separator_policy();
     assert_eq!(
         normalize_path("/api/users;v=1/data", &cfg),
         Some("/api/users/data".to_string())
@@ -503,7 +489,7 @@ fn preserve_path_parameters_only_param_no_other_triggers() {
     // should pass through unchanged — `needs_normalization` short-circuits to None
     // because `;` no longer triggers normalization in preserve mode.
     let cfg = PathNormalizationConfig {
-        preserve_path_parameters: true,
+        path_parameters: PathParameters::Preserve,
         ..Default::default()
     };
     assert_eq!(normalize_path("/api/users;v=1/data", &cfg), None);
@@ -513,7 +499,7 @@ fn preserve_path_parameters_only_param_no_other_triggers() {
 #[test]
 fn normalize_output_is_always_a_valid_uri_path() {
     // Defensive corpus test (spec §14, addresses parse failure path):
-    // Every output of normalize_path() must be parseable as `http::Uri`
+    // Every forwarded output of normalize_views() must be parseable as `http::Uri`
     // (path component) without error. If a future normalize change ever emits
     // a byte sequence that http::Uri rejects, this test catches it before
     // production users see a 500 from the upstream_peer single-point block.
@@ -536,12 +522,8 @@ fn normalize_output_is_always_a_valid_uri_path() {
         "/.well-known/acme-challenge/abc",
     ];
     for input in inputs {
-        let normalized = match normalize_path(input, &cfg) {
-            Some(s) => s,
-            None => input.to_string(),
-        };
-        // Compose `path?query` style URI (mirrors `ctx.uri()` behaviour).
-        let composed = normalized.clone();
+        let (key, wire) = normalize_views(input, &cfg);
+        let composed = wire.as_deref().or(key.as_deref()).unwrap_or(input);
         composed.parse::<http::Uri>().unwrap_or_else(|e| {
             panic!("normalize output {composed:?} (from input {input:?}) failed http::Uri parse: {e}")
         });
@@ -562,13 +544,13 @@ fn direct_pipeline_preserves_relative_dot_segment_semantics() {
         ("..;/a", "a"),
         ("%2E%2E/a", "a"),
     ] {
-        assert_eq!(do_normalize(input, &cfg), expected, "{input}");
+        assert_eq!(normalize_config_path(input, &cfg), expected, "{input}");
     }
 }
 
 #[test]
 fn stage_transitions_preserve_utf8_and_removed_escape_semantics() {
-    let cfg = PathNormalizationConfig::default();
+    let cfg = separator_policy();
     for (input, expected) in [
         ("/café;%2F/%2E%2E/é//", "/é/"),
         ("/café/.hidden/%61", "/café/.hidden/a"),
@@ -576,6 +558,294 @@ fn stage_transitions_preserve_utf8_and_removed_escape_semantics() {
         ("/é;drop%61/ñ", "/é/ñ"),
         ("/é;%2F%2E%2E", "/é"),
     ] {
-        assert_eq!(do_normalize(input, &cfg), expected, "{input}");
+        assert_eq!(normalize_config_path(input, &cfg), expected, "{input}");
     }
+}
+
+#[test]
+fn default_views_share_ordinary_paths_and_keep_backslash_as_data() {
+    let cfg = PathNormalizationConfig::default();
+    for path in ["/api/users", "/a%2Fb", "/a;v=1", "/a/.hidden", "/a%252F", "/%20/%C3%A9"] {
+        assert_eq!(normalize_views(path, &cfg), (None, None), "{path}");
+    }
+    assert_eq!(normalize_views("/a%2fb", &cfg), (Some("/a%2Fb".into()), None));
+    assert_eq!(normalize_views(r"/a\b", &cfg), (None, Some("/a%5Cb".into())));
+    assert!(!needs_normalization(r"/a\b", &cfg));
+    assert_eq!(
+        normalize_views("/a%5cb", &cfg),
+        (Some(r"/a\b".into()), Some("/a%5Cb".into()))
+    );
+    assert_eq!(normalize_views("/café", &cfg), (None, Some("/caf%C3%A9".into())));
+    assert_eq!(normalize_views("/a%5c/../b", &cfg), (Some("/b".into()), None));
+}
+
+#[test]
+fn independently_control_encoded_and_raw_backslashes() {
+    let cfg = PathNormalizationConfig {
+        backslash: Backslash::Separator,
+        ..Default::default()
+    };
+    assert_eq!(normalize_config_path(r"/a%5Cb\c", &cfg), r"/a\b/c");
+    let cfg = PathNormalizationConfig {
+        encoded_backslash: EncodedBackslash::Preserve,
+        ..cfg
+    };
+    assert_eq!(normalize_config_path(r"/a%5cb\c", &cfg), "/a%5Cb/c");
+}
+
+#[test]
+fn action_checks_original_path_and_reject_takes_precedence() {
+    let cfg = PathNormalizationConfig {
+        path_parameters: PathParameters::StripAll,
+        encoded_slash: EncodedSlash::Redirect,
+        encoded_backslash: EncodedBackslash::Reject,
+        backslash: Backslash::Reject,
+        ..Default::default()
+    };
+    for s in ["/a%5c", "/a%2F%5C", "/a;x=%5C", r"/a\b", "/a%2f%XY", "/a%2f%00"] {
+        assert_eq!(path_action(s, &cfg), PathAction::Reject, "{s}");
+    }
+    assert_eq!(path_action("/a%252F", &cfg), PathAction::Continue);
+    assert_eq!(path_action("/a%2fb", &cfg), PathAction::Redirect);
+    assert_eq!(normalize_config_path("/a%2fb", &cfg), "/a/b");
+    let cfg = PathNormalizationConfig {
+        encoded_slash: EncodedSlash::Reject,
+        encoded_backslash: EncodedBackslash::Redirect,
+        ..cfg
+    };
+    assert_eq!(path_action("/a%2fb", &cfg), PathAction::Reject);
+    assert_eq!(path_action("/a%5cb", &cfg), PathAction::Redirect);
+    assert_eq!(normalize_config_path("/a%5cb", &cfg), "/a/b");
+}
+
+#[test]
+fn decoded_match_retains_reserved_and_serializes_escaped_wire() {
+    let cfg = PathNormalizationConfig {
+        match_path: MatchPath::Decoded,
+        ..Default::default()
+    };
+    let raw = "/a%20b/%c3%a9/%E2%82%AC/%3B%3F%23%25%2F%5C";
+    assert_eq!(path_action(raw, &cfg), PathAction::Continue);
+    assert_eq!(
+        normalize_views(raw, &cfg),
+        (
+            Some(r"/a b/é/€/%3B%3F%23%25%2F\".into()),
+            Some("/a%20b/%C3%A9/%E2%82%AC/%3B%3F%23%25%2F%5C".into())
+        )
+    );
+    for bad in [
+        "/%C0%80",
+        "/%E2%82",
+        "/%C3x",
+        "/%XY",
+        "/%00",
+        "/%7F",
+        "/%C2%80",
+        "/%ED%A0%80",
+    ] {
+        assert_eq!(path_action(bad, &cfg), PathAction::Reject, "{bad}");
+    }
+    let cfg = PathNormalizationConfig {
+        reject_invalid_percent_encoding: true,
+        ..Default::default()
+    };
+    assert_eq!(path_action("/%XY", &cfg), PathAction::Reject);
+    assert_eq!(path_action("/%C3%A9", &cfg), PathAction::Continue);
+}
+
+#[test]
+fn merge_and_dot_segment_switches_are_independent() {
+    for (merge_slashes, remove_dot_segments, expected) in [
+        (true, true, "/b"),
+        (false, true, "/a/b"),
+        (true, false, "/a/../b"),
+        (false, false, "/a//../b"),
+    ] {
+        let cfg = PathNormalizationConfig {
+            merge_slashes,
+            remove_dot_segments,
+            ..Default::default()
+        };
+        assert_eq!(normalize_config_path("/a//../b", &cfg), expected);
+    }
+    let cfg = PathNormalizationConfig {
+        merge_slashes: false,
+        ..Default::default()
+    };
+    assert_eq!(normalize_config_path("/a///./b//", &cfg), "/a///b//");
+    assert_eq!(normalize_config_path("/a//b/..", &cfg), "/a/");
+}
+
+#[test]
+fn strip_special_parameters_after_separator_and_dot_decoding() {
+    let cfg = PathNormalizationConfig {
+        encoded_slash: EncodedSlash::Separator,
+        ..Default::default()
+    };
+    assert_eq!(
+        normalize_config_path("/a;p=1/;e/%2E;v/b%2F..;x/c;d", &cfg),
+        "/a;p=1/c;d"
+    );
+    assert_eq!(normalize_config_path("/a%3Bparam/%2E%3Bx", &cfg), "/a%3Bparam/.%3Bx");
+    assert_eq!(normalize_config_path("/a/;p%2Fb", &cfg), "/a/b");
+    assert_eq!(normalize_config_path("/a/;p%2Fb", &separator_policy()), "/a/");
+}
+
+#[test]
+fn literal_policy_preserves_config_matching_across_entry_actions() {
+    for encoded_slash in [
+        EncodedSlash::Separator,
+        EncodedSlash::Preserve,
+        EncodedSlash::Reject,
+        EncodedSlash::Redirect,
+    ] {
+        for encoded_backslash in [
+            EncodedBackslash::Literal,
+            EncodedBackslash::Preserve,
+            EncodedBackslash::Reject,
+            EncodedBackslash::Redirect,
+            EncodedBackslash::Separator,
+        ] {
+            let cfg = PathNormalizationConfig {
+                encoded_slash,
+                encoded_backslash,
+                backslash: Backslash::Reject,
+                reject_invalid_percent_encoding: true,
+                forward_path: super::super::ForwardPath::Raw,
+                ..Default::default()
+            };
+            let key = cfg.literal_policy();
+            assert_eq!(key, key.literal_policy());
+            for raw in [r"/a%2fb%5cc\d", "/%2F../%5C", "/%5c%2f%20", "/a;x/b"] {
+                assert_eq!(normalize_config_path(raw, &cfg), normalize_config_path(raw, &key));
+            }
+        }
+    }
+}
+
+#[test]
+fn long_plain_paths_skip_only_identity_transformations() {
+    let cfg = PathNormalizationConfig::default();
+    for len in [62, 63, 64, 255] {
+        let base = format!("/{}", "a".repeat(len));
+        assert_eq!(normalize_views(&base, &cfg), (None, None));
+        let repeated = format!("{base}//b");
+        assert_eq!(normalize_views(&repeated, &cfg).0.unwrap(), format!("{base}/b"));
+        assert_eq!(
+            normalize_views(
+                &repeated,
+                &PathNormalizationConfig {
+                    merge_slashes: false,
+                    ..cfg
+                }
+            ),
+            (None, None)
+        );
+        assert_eq!(normalize_views(&format!("{base}/../b"), &cfg).0.as_deref(), Some("/b"));
+        assert_eq!(
+            normalize_views(&format!("{base}%5C"), &cfg).1.unwrap(),
+            format!("{base}%5C")
+        );
+    }
+}
+
+#[test]
+fn remove_trailing_slash_only_changes_the_suffix_and_preserves_root() {
+    let cfg = PathNormalizationConfig {
+        remove_trailing_slash: true,
+        merge_slashes: false,
+        encoded_slash: EncodedSlash::Separator,
+        ..Default::default()
+    };
+    for (raw, expected) in [
+        ("/", "/"),
+        ("///", "/"),
+        ("*", "*"),
+        ("", ""),
+        ("/api/", "/api"),
+        ("/api//users///", "/api//users"),
+        ("/api/a/../", "/api"),
+        ("/api%2f", "/api"),
+        ("/api/;v", "/api"),
+    ] {
+        assert_eq!(normalize_config_path(raw, &cfg), expected);
+        let (key, wire) = normalize_entry_views(raw, &cfg).unwrap();
+        assert_eq!(key.as_deref().unwrap_or(raw), expected);
+        assert!(wire.is_none());
+    }
+    let long = format!("/api/{}/", "a".repeat(96));
+    assert_eq!(normalize_views(&long, &cfg).0.unwrap(), long.trim_end_matches('/'));
+    assert_eq!(normalize_path("/api/", &Default::default()), None);
+}
+
+#[test]
+fn fully_decoded_keeps_wire_delimiters_and_obeys_separator_policy() {
+    let mut cfg = PathNormalizationConfig {
+        match_path: MatchPath::FullyDecoded,
+        ..Default::default()
+    };
+    for (raw, expected, forwarded) in [
+        ("/a%3Fb%23c%25", "/a?b#c%", "/a%3Fb%23c%25"),
+        ("/%252F/%252e/%253B", "/%2F/%2e/%3B", "/%252F/%252e/%253B"),
+        ("/a%26b%3Dc%2B%40%3B", "/a&b=c+@;", "/a%26b%3Dc%2B%40%3B"),
+        ("/a%2fb%5cc", r"/a%2Fb\c", "/a%2Fb%5Cc"),
+        ("/%C3%A9%20%3F", "/é ?", "/%C3%A9%20%3F"),
+    ] {
+        assert_eq!(path_action(raw, &cfg), PathAction::Continue);
+        let (key, wire) = normalize_entry_views(raw, &cfg).unwrap();
+        assert_eq!(key.as_deref(), Some(expected));
+        assert_eq!(wire.as_deref().unwrap_or(expected), forwarded);
+        assert_eq!(normalize_config_path(raw, &cfg), expected);
+    }
+    cfg.encoded_slash = EncodedSlash::Separator;
+    cfg.encoded_backslash = EncodedBackslash::Preserve;
+    assert_eq!(normalize_config_path("/a%2fb%5cc%3F", &cfg), "/a/b%5Cc?");
+    assert_eq!(normalize_radix_pattern("/a%2f%3aid/:id", &cfg).unwrap(), "/a/::id/:id");
+    assert_eq!(normalize_config_path("/a%2f%3aid/:id", &cfg), "/a/:id/:id");
+    for raw in ["/a%", "/%7F", "/%00", "/%ff", "/%C2%80", "/a\n", "/%C3"] {
+        assert_eq!(path_action(raw, &cfg), PathAction::Reject);
+    }
+}
+
+#[test]
+fn servlet_removes_parameters_only_from_the_matching_view() {
+    let mut cfg = PathNormalizationConfig {
+        path_parameters: PathParameters::Servlet,
+        remove_trailing_slash: true,
+        ..Default::default()
+    };
+    for (raw, expected, forwarded) in [
+        ("/a;x=1/b;y=2/", "/a/b", "/a;x=1/b;y=2"),
+        ("/a%3bjsessionid=1/b", "/a/b", "/a%3bjsessionid=1/b"),
+        ("/a/;v", "/a", "/a/;v"),
+        ("/;v", "/", "/;v"),
+        ("/a//%62;v", "/a/b", "/a/b;v"),
+    ] {
+        let (key, wire) = normalize_entry_views(raw, &cfg).unwrap();
+        assert_eq!(key.as_deref(), Some(expected));
+        assert_eq!(wire.as_deref(), Some(forwarded));
+        assert_eq!(normalize_config_path(raw, &cfg), expected);
+    }
+    for mode in [MatchPath::Normalized, MatchPath::Decoded, MatchPath::FullyDecoded] {
+        cfg.match_path = mode;
+        for raw in [
+            "/.;x",
+            "/a/..;x/b",
+            "/a/;v/b",
+            "/a/;v/",
+            "/%2e%3Bx",
+            "/%252e;x",
+            "/%252E%252e;x",
+        ] {
+            assert_eq!(
+                normalize_entry_views(raw, &cfg),
+                Err(InvalidPathParameters),
+                "{raw} {mode:?}"
+            );
+        }
+    }
+    let raw = "/api/v%3F1;sid=2/%252F%3Bv=3/";
+    let (key, wire) = normalize_entry_views(raw, &cfg).unwrap();
+    assert_eq!(key.as_deref(), Some("/api/v?1/%2F"));
+    assert_eq!(wire.as_deref(), Some("/api/v%3F1;sid=2/%252F%3Bv=3"));
 }

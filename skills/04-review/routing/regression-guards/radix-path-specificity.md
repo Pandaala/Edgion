@@ -296,17 +296,24 @@ the longer radix key omitted `/abc` from candidates and the extra static
 character incorrectly defeated non-path tie-breaks. Historical passing tests
 asserted that erroneous precedence and did not disprove this defect.
 
-`path_normalization::normalize::canonicalize_path_prefix` now removes the slash
-from an already-normalized non-root Prefix at build time. Both
-`HTTPRoute::normalize_path_matchers` (declared and resolved rules) and
-`RadixPath::new` use it. `tree_key` and `PathSpecificity` consume the same
-canonical value. No request URI is trimmed; no request-time parsing, allocation,
-or logging is added. Prefix rewrite counts nonempty elements, and parameter
-capture ignores empty segments, so these consumers retain their semantics.
+`HTTPRouteMatch::normalized_path_value` applies the listener EGC to an authored
+Exact or PathPrefix. It calls `path_normalization::normalize::canonicalize_path_prefix`
+on the normalized non-root Prefix only. `HTTPRoute::preparse` retains originals
+because one route may be bound to several path policies. Both initial compilation
+and a later EGC binding read from the authored match. Regex text stays unchanged.
 
-Regression coverage includes resource preprocessing idempotence, normalization
-ordering, root/Exact/Regex boundaries, real radix candidate sets, reversed
+`RadixPath::new` accepts an already-bound value. `tree_key` and `PathSpecificity`
+consume that same value. A second slash merge would contradict
+`mergeSlashes: false`. A second trim could silently remove a significant empty
+segment. No request URI is trimmed. Recheck this boundary on changes to the
+radix constructor, listener publication, prefix rewrites or captures.
+
+Regression coverage includes resource preparse preservation, repeated binding
+from source, root/Exact/Regex boundaries, real radix candidate sets, reversed
 registration, non-path precedence, snapshot replacement, and parameter capture.
+`path_policy_rebinds_authored_literals_and_shares_runtime_ownership` checks
+different logical representations, a preserved empty segment and shared
+route, plugin and backend ownership.
 The `HttpRoutePathPrefixTrailingSlash` dynamic scenario verifies backend identity
 across equivalent prefix spellings with an observable backend generation change.
 

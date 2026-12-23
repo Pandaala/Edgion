@@ -591,10 +591,10 @@ Since v4 Edgion forwards the normalized path to upstream by default (aligned wit
 
 | Scenario | Trigger | `$uri` value | Upstream receives |
 |---|---|---|---|
-| Default | No annotation, no region_route, `forward_normalized_path=true` | normalized | normalized (consistent) |
+| Default | No annotation, no region_route, `forwardPath: Normalized` | normalized | normalized (consistent) |
 | HTTPRoute annotation force raw | `edgion.io/forward-raw-path: "true"` | normalized | **raw** (divergent!) |
 | `region_route` hits | Region cross-rule hit, no annotation override | normalized | **raw** (divergent!) |
-| Global fallback | `forward_normalized_path = false` | normalized | **raw** (divergent!) |
+| Global fallback | `forwardPath: Raw` | normalized | **raw** (divergent!) |
 
 **Implications for audit/observability**:
 - `$uri` is always the normalized view, with controlled cardinality, suitable for Prometheus labels / aggregate queries

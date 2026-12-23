@@ -616,6 +616,15 @@ fn test_parse_path_params_single_param() {
 }
 
 #[test]
+fn test_parse_path_params_retains_empty_segment_offsets() {
+    let params = PingoraSessionAdapter::parse_path_params("/api/:empty/:id", "/api//123");
+    assert_eq!(params["empty"], "");
+    assert_eq!(params["id"], "123");
+    let params = PingoraSessionAdapter::parse_path_params("/api//:id", "/api//123");
+    assert_eq!(params["id"], "123");
+}
+
+#[test]
 fn test_parse_path_params_multiple_params() {
     let pattern = "/users/:uid/posts/:post_id";
     let actual = "/users/456/posts/789";
