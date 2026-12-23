@@ -4,7 +4,7 @@
 //! ACL evaluation and route matching.  The four steps are applied in fixed order:
 //!
 //! 1. Strip path-parameters (`/admin;jsessionid=x` → `/admin`)
-//! 2. Percent-decode whitelisted characters (RFC 3986 unreserved + `%2F` + `%5C`)
+//! 2. Decode unreserved characters and map `%2F`, `%5C` and raw backslashes to `/`
 //! 3. Merge consecutive slashes (`//` → `/`)
 //! 4. Remove dot-segments (RFC 3986 §5.2.4)
 //!

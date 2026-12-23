@@ -185,7 +185,7 @@ when the path is already finalized.
 
 ACL bypass protection **holds for** the following cases (within the guarantee scope):
 
-- `%XX`-form encoded unreserved characters / `%2F` / `%5C` encoded bypass.
+- Encoded unreserved characters and separators (`%2F`, `%5C`, either case) and raw backslashes in the default normalized view.
 - Double-slash bypass (`/admin//x` etc.).
 - Standard dot-segment bypass (`/admin/../secret`).
 - Path-parameter bypass (`/admin/..;/secret` etc., similar to CVE-2022-30065 / 35202).
@@ -194,7 +194,7 @@ ACL bypass protection **holds for** the following cases (within the guarantee sc
 **Outside the guarantee scope** (no guarantees):
 
 - Overlong UTF-8 encoded traversal (`%c0%ae%c0%ae` IIS-style) — encoded form is preserved without expansion by default; for high-security scenarios enable `reject_invalid_percent_encoding`.
-- Double percent-encoding (`%252E%252E`) — only one decode pass by default; same toggle for high-security scenarios.
+- Double percent-encoding (`%252E%252E`) receives only one decode pass. Valid nested escapes pass the malformed-encoding check.
 - Non-RFC-3986-compliant upstreams that parse raw URI specially.
 
 Recommended for high-security scenarios:
@@ -214,7 +214,10 @@ See spec §1.4 for the full security guarantee scope.
 Steps run in this fixed order:
 
 1. **strip_path_parameters**: strip `;param=...` from each path segment (defends against `..;/`-class bypass).
-2. **percent-decode** (decode according to the allowlist).
+2. **percent-decode and normalize separators**. Decode unreserved characters once.
+   Treat raw backslashes, `%5C` and `%2F` (either case) as `/` in the surviving path.
+   Thus `/public/..%5Cadmin` and `/public/..\admin` both reach step 3 as `/public/../admin`.
+   The entry rejection switch for encoded separators does not reject a literal backslash.
 3. **merge_slashes** (collapse consecutive `/` into one).
 4. **remove_dot_segments** (RFC 3986 §5.2.4 algorithm).
 

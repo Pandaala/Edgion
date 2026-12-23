@@ -33,21 +33,26 @@ Edgion exposes two path views:
 
 ## Configuration Options
 
-The `EdgionGatewayConfig` CRD provides two optional hardening switches:
+Set these optional checks in the Gateway process YAML and restart the Gateway.
 
 ```yaml
-spec:
-  pathNormalization:
-    rejectEscapedSlashes: false           # 400-reject requests containing %2F/%5C
-    rejectInvalidPercentEncoding: false   # 400-reject requests with malformed percent-encoding
+path_normalization:
+  reject_escaped_slashes: false
+  reject_invalid_percent_encoding: false
 ```
 
 **Note**: There is no `enabled` field — path normalization is mandatory in Edgion and cannot be disabled.
 
 | Option | Default | When to enable |
 |--------|---------|----------------|
-| `rejectEscapedSlashes` | `false` | High-security environments where literal encoded slashes are never legitimate |
-| `rejectInvalidPercentEncoding` | `false` | High-security environments needing protection from overlong UTF-8 / malformed inputs |
+| `reject_escaped_slashes` | `false` | Return HTTP 400 for `%2F` or `%5C` in either case. This check does not reject literal backslashes. |
+| `reject_invalid_percent_encoding` | `false` | Return HTTP 400 for malformed escapes or invalid percent-decoded UTF-8. |
+
+By default, after stripping path parameters, Edgion converts raw backslashes,
+`%5C` and `%2F` to `/` before merging slashes and resolving dot segments.
+Both `/public/..%5Cadmin` and `/public/..\admin` match `/admin` and reach the
+upstream as `/admin` under default forwarding. The entry view retains the
+original spelling. This transformation leaves the query untouched.
 
 ### Raw URI Output in Access Log
 
@@ -77,8 +82,8 @@ This adds a `request_uri` field to access log JSON, containing the client entry 
 
 **Out of default commitment scope**:
 
-- Overlong UTF-8 encodings (`%c0%ae%c0%ae`) — enable `rejectInvalidPercentEncoding` for hardening
-- Double percent-encoding (`%252E%252E`) — same
+- Overlong UTF-8 encodings (`%c0%ae%c0%ae`) — enable `reject_invalid_percent_encoding` for hardening
+- Double percent-encoding (`%252E%252E`) can be valid encoding. Avoid a second decode upstream.
 - Upstream framework-specific raw URI parsing quirks (outside Edgion's control)
 
 ---
@@ -126,7 +131,7 @@ path:
 
 ### 3. `keyMatch` + `key: { type: path }` configuration
 
-A path-key `keyMatch` condition's `values` are normalized at config load time (so they live in the same normalized space as request-side matching). Things like `/admin/` (trailing slash) are normalized to `/admin`.
+A path-key `keyMatch` condition normalizes exact `values` at config load time using the request path rules. A literal trailing slash remains significant for exact matches.
 
 If you need literal raw rejection, switch to `keyMatch` + `key: { type: requestPath }`.
 
@@ -137,7 +142,7 @@ Path normalization strips `;param=...` from each segment (defends against `..;/`
 - Affects **deny-mode groups** (`mode: Deny`): `/admin/..;jsessionid=x/secret` becomes `/secret` in the ACL view, correctly matching a path `keyMatch` with `values: ["/secret"]` ✓
 - Affects **allow-mode groups** (`mode: Allow`): a request `/api/users;v=1/data` becomes `/api/users/data` in the ACL view — if you configured a path `keyMatch` with `values: ["/api/users"]` (exact), it **won't match**
 
-The upstream still receives the raw path with `;param` intact; applications relying on `;jsessionid` are unaffected.
+Default forwarding also strips these parameters. If an application relies on `;jsessionid`, review `preserve_path_parameters` and the raw forwarding options below.
 
 ---
 
@@ -190,7 +195,7 @@ spec:
 
 ## What Path Does the Upstream Receive? (v4)
 
-Starting with v4, Edgion forwards the normalized path to the upstream by default — aligning with Envoy / Kong behavior. The decision uses the following priority:
+Starting with v4, Edgion forwards the normalized path to the upstream by default. The decision uses the following priority:
 
 | Priority | Channel | Source | Default |
 |---|---|---|---|
@@ -213,9 +218,9 @@ reconciliation and configured upstream authority policy.
 
 | Gateway | Default upstream view | Toggleable? |
 |---|---|---|
-| Envoy `normalize_path` | normalized | yes |
+| Envoy HTTP connection manager | preserves encoded slashes by default | yes, separately from `normalize_path` |
 | Kong Traditional router | normalized | yes |
-| **Edgion v4** | **normalized** (industry-aligned) | yes (`forward_normalized_path: false`) |
+| **Edgion v4** | **normalized** | yes (`forward_normalized_path: false`) |
 | Edgion v3.1 and earlier | raw | — |
 
 ### Upgrade Notes
@@ -240,5 +245,5 @@ path_normalization:
 
 ## Related Documents
 
-- [EdgionGatewayConfig](ops-guide/configuration/edgion-gateway-config.md) — `spec.pathNormalization` configuration reference
+- [Gateway process configuration](ops-guide/configuration/gateway-config.md)
 - RequestRestriction plugin: [user-guide/http-route/filters/edgion-plugins/request-restriction.md](user-guide/http-route/filters/edgion-plugins/request-restriction.md)

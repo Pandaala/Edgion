@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// to upstream. Unusual encodings are forwarded rather than rejected.
 ///
 /// Default values:
-/// - `reject_escaped_slashes`: `false` (forward `%2F` / `%5C` to upstream)
+/// - `reject_escaped_slashes`: `false` (allow `%2F` / `%5C` through entry validation)
 /// - `reject_invalid_percent_encoding`: `false` (forward malformed `%XX`)
 /// - `preserve_path_parameters`: `false` (strip `;param` from each segment)
 /// - `forward_normalized_path`: `true` (forward normalized path to upstream;

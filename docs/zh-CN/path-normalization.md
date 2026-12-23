@@ -33,21 +33,24 @@ Edgion 提供两个路径视图：
 
 ## 配置选项
 
-`EdgionGatewayConfig` CRD 提供两个可选加固开关：
+在 Gateway 进程的 YAML 配置文件中设置以下可选检查，重启 Gateway 后生效。
 
 ```yaml
-spec:
-  pathNormalization:
-    rejectEscapedSlashes: false           # 含 %2F/%5C 的请求直接 400 拒绝
-    rejectInvalidPercentEncoding: false   # 含非法 percent-encoding 的请求直接 400 拒绝
+path_normalization:
+  reject_escaped_slashes: false
+  reject_invalid_percent_encoding: false
 ```
 
 **注意**：没有 `enabled` 字段——路径规范化是 Edgion 的必要行为，不可禁用。
 
 | 选项 | 默认 | 适用场景 |
 |------|------|----------|
-| `rejectEscapedSlashes` | `false` | 高安全场景，要求 path 中不允许字面编码斜杠 |
-| `rejectInvalidPercentEncoding` | `false` | 高安全场景，需要拦截 overlong UTF-8 等异常输入 |
+| `reject_escaped_slashes` | `false` | 路径包含 `%2F` 或 `%5C`（不区分大小写）时返回 HTTP 400。此开关不拒绝原始反斜杠。 |
+| `reject_invalid_percent_encoding` | `false` | 百分号编码格式错误或解码后不是有效 UTF-8 时返回 HTTP 400。 |
+
+默认情况下，Edgion 先剥离路径参数，将原始反斜杠、`%5C` 和 `%2F` 统一为 `/`，再合并连续斜杠并消解点段。
+因此 `/public/..%5Cadmin` 和 `/public/..\admin` 都匹配 `/admin`，默认转发给上游的也是 `/admin`。
+入口视图保留原始写法，路径规范化不会改变查询串。
 
 ### Access Log 中的原始 URI 输出
 
@@ -77,8 +80,8 @@ access_log_options:
 
 **以下情况不在默认保证范围内**：
 
-- overlong UTF-8 编码（`%c0%ae%c0%ae`）——启用 `rejectInvalidPercentEncoding` 可加固
-- 双重 percent-encoding（`%252E%252E`）——同上
+- overlong UTF-8 编码（`%c0%ae%c0%ae`）——启用 `reject_invalid_percent_encoding` 可加固
+- 双重百分号编码（`%252E%252E`）可能符合编码格式，应避免上游再次解码。
 - 上游框架对 raw URI 的特殊解析行为（超出 Edgion 控制范围）
 
 ---
@@ -126,7 +129,7 @@ path:
 
 ### 3. `keyMatch` + `key: { type: path }` 配置
 
-path 键的 `keyMatch` 条件的 `values` 加载时会被规范化（与请求侧匹配同一空间）。若有 `/admin/` 之类 trailing slash，会被规范化为 `/admin`。
+使用 path 键时，`keyMatch` 的精确匹配值 `values` 在配置加载时按请求路径规则规范化。精确匹配会区分路径末尾是否带有斜杠。
 
 若需要按字面 raw 拒绝，改用 `keyMatch` + `key: { type: requestPath }`。
 
@@ -137,7 +140,7 @@ path normalization 会剥除每个 segment 中的 `;param=...`（防 `..;/` 类�
 - 影响 **拒绝模式分组**（`mode: Deny`）：`/admin/..;jsessionid=x/secret` 在 ACL 视图为 `/secret`，能正确命中 path `keyMatch` 的 `values: ["/secret"]` ✓
 - 影响 **允许模式分组**（`mode: Allow`）：请求 `/api/users;v=1/data` 在 ACL 视图为 `/api/users/data`——若配置 path `keyMatch` `values: ["/api/users"]` exact，**不命中**
 
-上游仍收到含 `;param` 的 raw path，依赖 `;jsessionid` 的应用不受影响。
+默认转发给上游的路径也会去掉这些参数。若应用依赖 `;jsessionid`，请查看下文的 `preserve_path_parameters` 和原样转发选项。
 
 ---
 
@@ -186,14 +189,14 @@ spec:
 
 ## 相关文档
 
-- [EdgionGatewayConfig](ops-guide/configuration/edgion-gateway-config.md)——`spec.pathNormalization` 配置参考
+- [Gateway 进程配置](ops-guide/configuration/gateway-config.md)
 - RequestRestriction 插件：[user-guide/http-route/filters/edgion-plugins/request-restriction.md](user-guide/http-route/filters/edgion-plugins/request-restriction.md)
 
 ---
 
 ## Upstream 收到什么 path（v4）
 
-Edgion v4 起默认把规范化后的 path 转发到上游，与 Envoy / Kong 行为对齐。决策按以下优先级：
+Edgion v4 起默认把规范化后的路径转发到上游。决策按以下优先级：
 
 | 优先级 | 通道 | 来源 | 默认 |
 |---|---|---|---|
@@ -207,9 +210,9 @@ Edgion v4 起默认把规范化后的 path 转发到上游，与 Envoy / Kong �
 
 | Gateway | 默认 upstream 视图 | 是否可关 |
 |---|---|---|
-| Envoy `normalize_path` | normalized | 是 |
+| Envoy HTTP 连接管理器 | 默认保留编码斜杠 | 是，独立于 `normalize_path` |
 | Kong Traditional router | normalized | 是 |
-| **Edgion v4** | **normalized**（v4 与业界对齐）| 是（`forward_normalized_path: false`）|
+| **Edgion v4** | **normalized** | 是（`forward_normalized_path: false`）|
 | Edgion v3.1 及更早 | raw | — |
 
 ### 升级注意

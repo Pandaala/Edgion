@@ -37,11 +37,11 @@ The following scenarios **still need to be reported**:
 
 5. **`RegularExpression` path config containing `%XX` / `//` / `/.` / `..;` literals** — request side is already normalized; regex containing the above literals never matches (silently ineffective); the operator must rewrite the regex into its normalized equivalent
 
-6. **Attacks beyond commitment scope** (overlong UTF-8 / double percent-encoding / non-compliant upstream parsing divergence) — if a clear attack scenario is found, prompt the operator to enable `reject_invalid_percent_encoding = true` (expand the commitment scope). This is not a code bug; it is a known design boundary (see spec §1.4)
+6. **Parsing differences outside the default contract** — `reject_invalid_percent_encoding = true` rejects malformed escapes and invalid decoded UTF-8, including overlong encodings. Valid double encoding can pass this check. Verify whether the upstream performs an additional decode or interprets raw paths differently.
 
 7. **HTTPRoute annotation `edgion.io/forward-raw-path` value other than "true" / "false"** — illegal config value; gateway treats as None but the operator's actual intent is lost; prompt to correct to a legal value
 
-8. **`forward_normalized_path = false` + business ACL rules mixing `KeyGet::Path` and `KeyGet::RequestPath`** — under global raw mode both views are effectively raw (`Path` still goes through normalization but upstream receives raw); mixing may mask raw-forward side effects
+8. **`forward_normalized_path = false` + business ACL rules mixing `KeyGet::Path` and `KeyGet::RequestPath`** — raw forwarding changes the upstream target only. `Path` remains normalized and `RequestPath` retains the entry form. Check the upstream interpretation against the ACL view.
 
 ---
 
@@ -231,16 +231,39 @@ Re-evaluate if token consumption, radix parsing or byte-run fallback changes.
 
 ---
 
+## Separator handling before route and ACL matching
+
+Under the [BASE normalization contract](../../../01-architecture/02-gateway/uri-normalization/SKILL.md#normalization-algorithm-edgion-base-fixed-not-individually-toggleable),
+the default request and configuration paths interpret raw backslashes and
+both cases of `%5C` as `/` after parameter stripping and before slash merging
+and dot removal. Previously the fast path missed raw backslashes, and decoding
+produced a backslash that the slash-only stages could not consume (res4-01).
+The former unconditional coverage claim did not hold for those inputs.
+
+Check `needs_normalization` and `do_normalize` together. The resource unit test
+`backslashes_are_separators_before_merging_and_dot_removal` verifies both forms
+resolve to the same path as a slash, including configuration literals.
+The Gateway freezes the raw entry path before rejection. The normalized view
+drives routing, `KeyGet::Path` and default forwarding. Explicit raw forwarding
+and terminal rewrites have their own wire semantics. Recheck this boundary
+when changing decoding order, routing inputs or target finalization.
+
+For res4-01, all 46 resource path-normalization tests and 12 local Gateway
+integration cases passed (PathNormalization and ForwardView). The absolute-form
+case checked literal and encoded backslashes against the `/api` route, the
+origin's full path and query, and the frozen entry URI. Explicit raw forwarding
+preserved the encoded form. This checks Edgion with the echo backend only.
+
 ## Commitment Scope Summary
 
 | Attack type | Default coverage | High-security hardening |
 |----------|-------------|----------------|
 | Percent-encoding bypass (`%61dmin`) | ✅ | — |
-| `%2F` / `%5C` encoded slash bypass | ✅ (decoded then merged) | `reject_escaped_slashes = true` (reject requests containing encoded slashes outright) |
+| `%2F` / `%5C` and literal backslashes | ✅ (canonical slash before merge and dot removal) | `reject_escaped_slashes = true` rejects only the encoded forms |
 | Double slash / dot-segment bypass | ✅ | — |
 | path-parameter `..;/` bypass | ✅ | — |
 | Overlong UTF-8 (`%c0%ae`) | ❌ outside commitment | `reject_invalid_percent_encoding = true` |
-| Double percent-encoding (`%252E`) | ❌ outside commitment | `reject_invalid_percent_encoding = true` |
+| Double percent-encoding (`%252E`) | ❌ outside commitment | Avoid an additional upstream decode |
 | Non-compliant upstream parsing divergence | ❌ outside our control | Operator writes ACL rules per upstream behavior |
 
 ## Resolution references

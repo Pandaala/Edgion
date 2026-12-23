@@ -2,7 +2,7 @@
 //!
 //! Implements the four-step fixed-order BASE normalization:
 //! 1. `strip_path_parameters` — strip `;param=...` from each path segment
-//! 2. percent-decode (whitelist: RFC 3986 unreserved chars + `%2F` + `%5C` only)
+//! 2. Decode unreserved characters and map encoded separators and raw backslashes to '/'.
 //! 3. `merge_slashes` — collapse consecutive `/` to one
 //! 4. `remove_dot_segments` — RFC 3986 §5.2.4
 //!
@@ -25,7 +25,7 @@ pub fn needs_normalization(path: &str, cfg: &PathNormalizationConfig) -> bool {
     // `%C0`, `%25`) is left untouched by `do_normalize`, so it must NOT trigger
     // the allocating pipeline here. `has_decodable_percent` mirrors the scan in
     // `percent_decode_whitelist`, keeping this an exact zero-allocation predicate.
-    if has_decodable_percent(bytes) {
+    if bytes.contains(&b'\\') || has_decodable_percent(bytes) {
         return true;
     }
     // Only treat `;` as a normalization trigger when path-parameter stripping is enabled.
@@ -48,8 +48,7 @@ pub fn needs_normalization(path: &str, cfg: &PathNormalizationConfig) -> bool {
 }
 
 /// Returns `true` if `bytes` contains at least one `%XX` sequence whose two hex
-/// digits decode to an [`is_decodable`] byte — the only case in which
-/// [`percent_decode_whitelist`] would actually change the path.
+/// digits decode to an [`is_decodable`] byte.
 ///
 /// The scan mirrors [`percent_decode_whitelist`] exactly: it advances one byte
 /// at a time, so overlapping forms such as `%%41` (where `%41` decodes after the
@@ -175,7 +174,7 @@ pub(crate) fn do_normalize(raw: &str, cfg: &PathNormalizationConfig) -> String {
     if !cfg.preserve_path_parameters && path.contains(';') {
         path = Cow::Owned(strip_path_parameters(&path));
     }
-    if has_decodable_percent(path.as_bytes()) {
+    if path.contains('\\') || has_decodable_percent(path.as_bytes()) {
         path = Cow::Owned(percent_decode_whitelist(&path));
     }
     if path.contains("//") {
@@ -214,8 +213,8 @@ fn strip_path_parameters(path: &str) -> String {
     out
 }
 
-/// Decode `%XX` sequences that fall within the whitelist, leave everything
-/// else encoded.
+/// Decode allowed escapes and fold raw and decoded backslashes to slashes in
+/// the same pass. This exposes segment boundaries before merging and dot removal.
 ///
 /// Whitelist: RFC 3986 §2.3 unreserved characters (`A-Z`, `a-z`, `0-9`,
 /// `-`, `.`, `_`, `~`) plus the path delimiters `/` (`%2F`) and `\` (`%5C`).
@@ -229,19 +228,19 @@ fn percent_decode_whitelist(path: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
+        let mut byte = bytes[i];
+        if byte == b'%' && i + 2 < bytes.len() {
             let h = bytes[i + 1];
             let l = bytes[i + 2];
             if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() {
                 let v = (hex_val(h) << 4) | hex_val(l);
                 if is_decodable(v) {
-                    out.push(v);
-                    i += 3;
-                    continue;
+                    byte = v;
+                    i += 2;
                 }
             }
         }
-        out.push(bytes[i]);
+        out.push(if byte == b'\\' { b'/' } else { byte });
         i += 1;
     }
     // If the resulting byte sequence is not valid UTF-8, preserve the original.

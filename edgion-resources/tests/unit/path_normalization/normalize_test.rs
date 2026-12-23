@@ -53,8 +53,30 @@ fn percent_decode_slash_and_backslash() {
     );
     assert_eq!(
         normalize_path("/admin%5Cextra", &PathNormalizationConfig::default()),
-        Some("/admin\\extra".to_string())
+        Some("/admin/extra".to_string())
     );
+}
+
+#[test]
+fn backslashes_are_separators_before_merging_and_dot_removal() {
+    let cfg = PathNormalizationConfig::default();
+    for (raw, expected) in [
+        (r"/public/..\admin", "/admin"),
+        ("/public/..%5Cadmin", "/admin"),
+        (r"/public%5c%2e%2E\admin", "/admin"),
+        (r"/a\./b%5C%2F\c\", "/a/b/c/"),
+        (r"/a\..", "/"),
+        (r"/café\ñ", "/café/ñ"),
+        ("/a;ignored%5Cb/c", "/a/c"),
+    ] {
+        assert!(needs_normalization(raw, &cfg), "{raw}");
+        assert_eq!(normalize_path(raw, &cfg).as_deref(), Some(expected), "{raw}");
+        assert_eq!(normalize_config_path(raw, &cfg), expected, "{raw}");
+        assert_eq!(normalize_path(expected, &cfg), None, "{expected}");
+    }
+    assert_eq!(normalize_path("/a%255Cb", &cfg), None);
+    assert!(!has_invalid_percent_encoding("/a%255Cb"));
+    assert!(!contains_escaped_slash(r"/a\b"));
 }
 
 #[test]

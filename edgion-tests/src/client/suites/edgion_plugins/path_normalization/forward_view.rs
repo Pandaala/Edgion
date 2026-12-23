@@ -107,17 +107,21 @@ impl PathNormalizationForwardViewTestSuite {
                     let start = Instant::now();
                     let access_logs = (std::env::var("EDGION_TEST_ACCESS_LOG_RAW_URI").ok().as_deref() == Some("1"))
                         .then(crate::access_log_client::AccessLogClient::default_gateway);
-                    for (index, (host, expected_path)) in [
-                        (HOST_DEFAULT, "/api/data"),
-                        (HOST_RAW, "/%61pi/data"),
-                        (HOST_NORM, "/api/data"),
-                        (HOST_REWRITE, "/rewritten/data"),
+                    for (index, (host, entry_path, expected_path)) in [
+                        (HOST_DEFAULT, "/%61pi/data", "/api/data"),
+                        (HOST_RAW, "/%61pi/data", "/%61pi/data"),
+                        (HOST_NORM, "/%61pi/data", "/api/data"),
+                        (HOST_REWRITE, "/%61pi/data", "/rewritten/data"),
+                        (HOST_DEFAULT, r"/public/..\api/data", "/api/data"),
+                        (HOST_DEFAULT, "/public/..%5Capi/data", "/api/data"),
+                        (HOST_RAW, "/public/..%5capi/data", "/public/..%5capi/data"),
                     ]
                     .into_iter()
                     .enumerate()
                     {
                         let trace = format!("absolute-forward-{index}-{}", std::process::id());
-                        let target = format!("http://{host}/%61pi/data?x=1");
+                        let entry_uri = format!("{entry_path}?x=1");
+                        let target = format!("http://{host}{entry_uri}");
                         let request = format!(
                             "GET {target} HTTP/1.1\r\nHost: {host}\r\ntraceparent: {}\r\naccess_log: test_store\r\nConnection: close\r\n\r\n",
                             crate::access_log_client::traceparent_for_marker(&trace)
@@ -150,7 +154,7 @@ impl PathNormalizationForwardViewTestSuite {
                                 Ok(entry) => entry,
                                 Err(error) => return TestResult::failed(start.elapsed(), format!("access log lookup failed: {error}")),
                             };
-                            if entry.get_str("request_uri") != Some("/%61pi/data?x=1") {
+                            if entry.get_str("request_uri") != Some(entry_uri.as_str()) {
                                 return TestResult::failed(
                                     start.elapsed(),
                                     format!("{host}: entry request URI changed: {:?}", entry.get_str("request_uri")),
