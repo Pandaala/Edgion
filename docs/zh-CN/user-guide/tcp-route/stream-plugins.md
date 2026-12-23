@@ -43,7 +43,7 @@ TLSRoute 在终止和透传两种模式下都会在放行连接的日志中记�
 |------|----------|------|
 | `IpRestriction` | IpList 引用 | 通过有序的 allowRefs/denyRefs 引用中心 IpList，分组和 CIDR 仅写在 IpList 中。 |
 | `GlobalConnectionIpRestriction` | 内联配置 + 可选 `activeProfileRef` | 命名 `profiles` 在插件中仅保存 IpList 引用和动作；可选的 `Selector` EdgionConfigData 用于热切换**当前激活哪个 profile**。由 Center 管理并同步到各 Controller。 |
-| `ConnectionRateLimit` | `config` 对象 | 本地监听器保护与可选的 Redis 共享限额；Gateway 挂载在 TLS 前执行，UDPRoute 挂载作用于新会话准入。详见下文 [ConnectionRateLimit 小节](#connectionratelimit-连接与-udp-会话接入限流)。 |
+| `ConnectionRateLimit` | `config` 对象 | 按监听端口和来源 IP 设置本机与 Redis 共享限额；Gateway 挂载在 TLS 前执行，UDPRoute 挂载作用于新会话准入。详见下文 [ConnectionRateLimit 小节](#connectionratelimit-连接与-udp-会话接入限流)。 |
 | `ConnectionLimit` | `config` 对象 | 限制挂载作用域内的**并发**连接数（UDP 为 session 数）。挂载到 Gateway 时，超限 socket 在 PROXY 解析和 TLS 握手之前关闭。详见下文 [ConnectionLimit 小节](#connectionlimit-并发连接上限)。 |
 
 `spec.plugins` 下的每个条目都有可选的 `enable` 标志（默认 `true`）、一个 `type` 和一个 `config` 对象。
@@ -56,7 +56,7 @@ TLSRoute 在终止和透传两种模式下都会在放行连接的日志中记�
 | 插件 | 字段 |
 |---|---|
 | IpRestriction 和 GlobalConnectionIpRestriction | `config.ipSource`，对全部 profile 生效 |
-| ConnectionRateLimit | `config.perSourceIp.ipSource`，仅影响 Redis 按源限流键 |
+| ConnectionRateLimit | `config.perSourceIp.ipSource`，用于本机和 Redis 来源限流 |
 | GeoIpLocation | 每条允许或拒绝规则的 `source` |
 
 ```yaml
@@ -371,11 +371,37 @@ spec:
 
 ## ConnectionRateLimit: 连接与 UDP 会话接入限流
 
-`ConnectionRateLimit` 支持组合使用本地监听器保护与 Redis 共享限额。挂载到 Gateway 监听器时，检查在 TLS 握手**之前**执行；挂载到 TCPRoute 时，在路由匹配后执行；挂载到 UDPRoute 时，在首个数据报尝试创建新的来源地址会话时执行。它不会统计已建立会话的数据报，Gateway 级附件也不覆盖 UDP 监听器。
+`ConnectionRateLimit` 可按监听端口、来源 IP 或两者同时限流。挂载到 Gateway 监听器时，检查在 TLS 握手**之前**执行；挂载到 TCPRoute 时，在路由匹配后执行；挂载到 UDPRoute 时，在首个数据报尝试创建新的来源地址会话时执行。它不会统计已建立会话的数据报，Gateway 级附件也不覆盖 UDP 监听器。
 
 ### 选择本地与共享限额
 
-常规连接突发保护建议配置 `perListener`，保持 `redisDistributed: false`，使用不依赖 Redis 的本地令牌桶。需要共享限额时，同一个插件可以组合本地与 Redis 检查：先执行本地 `perListener` 门控，再执行可选的分布式 `perListener` 检查，最后执行可选的 `perSourceIp` 检查。任一步拒绝即停止；设置 `redisDistributed: true` 仍会保留本地门控。
+使用 `perSourceIp.mode: Local` 可以在每个 Gateway 进程内为各来源 IP 分配独立的令牌桶。下面的配置允许每个 IP 突发建立 10 个连接，端口合计允许突发建立 100 个连接，令牌在一秒内持续补充，无需 Redis。
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionStreamPlugins
+metadata: { name: local-connections, namespace: edgion-test }
+spec:
+  plugins:
+    - type: ConnectionRateLimit
+      config:
+        perListener: { rate: 100, interval: 1s }
+        perSourceIp: { mode: Local, rate: 10, interval: 1s }
+```
+
+| `perSourceIp.mode` | 本机令牌桶 | Redis 共享限额 |
+|---|---|---|
+| `Redis`（默认） | 否 | 是 |
+| `Local` | 是 | 否 |
+| `LocalAndRedis` | 是 | 是，使用相同的速率和间隔 |
+
+省略 `mode` 时，已有配置继续仅通过 Redis 对来源限流。请先升级 Controller 和所有 Gateway，再启用新模式。配置 `perListener` 后，端口始终启用本机令牌桶，可通过 `redisDistributed: true` 叠加共享上限。
+
+本地令牌桶按整毫秒计算补充量，向下取整到千分之一个令牌。每次实际补充时都会舍去不足这一精度的余量。额度耗尽后，频繁重试可能推迟下一次放行，低速率配置下尤为明显。
+
+同一插件条目内，两个本机维度均通过才扣减令牌。本机拒绝时，跳过该条目的所有 Redis 调用。Redis 按端口、来源的顺序检查，任一步拒绝即停止。`onRedisFailure: Allow` 只放行发生故障的 Redis 检查，在 `Redis` 模式下可能暂时失去按来源的独立限制。
+
+每个 Gateway 进程对每个插件条目、每个端口最多记录 **4096 个来源 IP**。IPv4 地址与其映射的 IPv6 地址共用额度。表满时只回收令牌已全部补满的记录。如果没有可回收项，首次出现的正常来源也会被拒绝，已有来源仍按各自余额判断。请考虑一个补充周期内的不同来源数量，包括 UDP 来源。缩短周期不会立即释放不活跃 IP 的记录，在下次检查前仍按原速率计算补满时间。
 
 下方组合示例使用本地 `perListener` 保护与 Redis `perSourceIp` 限额。Redis 连接限流按需启用，应根据预期新连接或 UDP 会话准入速率与依赖延迟评估容量。HTTP 业务配额优先使用请求级限流：长连接或多路复用连接的数量不能代表请求数量。
 
@@ -388,34 +414,39 @@ Redis 共享限额使用 Redis 服务器时间。计数器重置和 Redis ACL �
 
 `redisTimeout` 默认 `100ms`，硬上限 `1s`，作用于**每个 Redis 维度**；多个维度或插件条目的等待时间可以叠加。Redis 客户端缺失或已标记不健康时立即执行失败策略；其他情况下，即使 fail-open 也可能先等待调用超时。本地过滤能降低 Redis 压力，但不能消除已通过本地检查的连接所遇到的等待。Pingora 的 `listener_tasks_per_fd` 控制 accept 并行度，与进程 FD 上限不同，也不是 `ConnectionRateLimit` 配置字段。提高并行度还会增加并发 Redis 检查，需要结合实际负载验证。握手超时在过滤结束后开始，不覆盖这段等待。
 
-> **`perSourceIp` 没有本地兜底。** 与 `perListener` 维度（即使 Redis 不可达，本地令牌桶仍然有效）不同，`perSourceIp` 没有进程内回退。进入该维度的连接或 UDP 会话准入尝试需要 Redis 决策或执行配置的失败策略。如果需要 fail-close 行为，请显式设置 `onRedisFailure`。
-
 ### 配置字段
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `redisRef` | String | 无 | 配置 `perSourceIp` 或分布式 `perListener` 时必填；Redis LinkSys 引用，格式 `"namespace/name"`。 |
-| `algorithm` | Enum | `SlidingWindow` | 限流算法：`SlidingWindow` \| `FixedWindow` \| `TokenBucket`。 |
+| `redisRef` | String | 无 | 来源模式为 `Redis`、`LocalAndRedis` 或配置分布式 `perListener` 时必填；Redis LinkSys 引用，格式 `"namespace/name"`。 |
+| `keyPrefix` | String | `edgion:crl:` | Redis 键前缀，不能为空，必须以 `:` 结尾。 |
+| `algorithm` | Enum | `SlidingWindow` | Redis 限流算法：`SlidingWindow` \| `FixedWindow` \| `TokenBucket`。 |
 | `redisTimeout` | String | `"100ms"` | 每个 Redis 维度的调用耗时上限，硬上限 `1s`。超时后执行 `onRedisFailure`。 |
 | `perListener` | Object | 无 | 按监听器限流，带本地令牌桶兜底（即使 Redis 不可达也可用）。 |
-| `perSourceIp` | Object | 无 | 按源 IP 限流。需要 Redis——无本地兜底。见上文提示。 |
+| `perSourceIp` | Object | 无 | 按来源 IP 限流，见上方模式表。 |
 
-**桶的作用域**：计数器（Redis key 与本地令牌桶都是）按拥有它的插件条目命名空间隔离，形式为 EdgionStreamPlugins 资源的 `<namespace>/<name>/#<条目下标>`。同一个监听端口上可能同时有两个 `ConnectionRateLimit` 生效（监听器级与 TCPRoute 级各挂一份、或同一资源里写了两条）；没有这层作用域，它们会共用一个计数器却各按自己的 `rate` 判断，`interval` 不同还会互相破坏窗口轮转。各 Gateway 实例从同一份资源推导出相同作用域，集群级计数不受影响，热重载也不会丢桶。调换条目顺序会改变身份：移到曾经使用过的位置，可能继承该位置保留的本地预算。需要预算连续性时，请保持名称和条目位置稳定。
+**桶的作用域**由 `EdgionStreamPlugins` 的条目标识 `<namespace>/<name>/#<条目下标>` 决定。同一端口上的不同条目即使配置相同，也各自使用独立的本地令牌桶和 Redis 键。各 Gateway 使用相同标识进行分布式计数。调整条目顺序可能让新策略继承原位置的额度。需要保持额度连续时，请保持名称和位置稳定。
 
 **热重载时的本地预算**：每个监听端口在连接或 UDP 会话准入尝试首次使用新配置执行到该条目时采用新限额。切换前先按旧速率结算经过的时间；提高 `rate` 只增加容量差额，降低时将余额截断到新容量。只修改 Redis 设置（包括 `keyPrefix`）不会重置本地预算。在同一 Gateway 进程内，禁用或删除后再启用或重建，同一条目和端口仍保留本地状态；空闲时间按最后生效的本地速率累计。
 
-热重载期间，已使用旧配置的准入操作可以继续完成。端口采用新本地限额后，这些操作消耗更新后的本地预算，但仍使用原来的 Redis 设置。两者是顺序检查，不是本地与 Redis 的原子事务；后续 Redis 拒绝不会退还本地令牌。在监听器和 TCPRoute 两层重复引用同一资源，仍会在两层分别执行并消耗该条目的预算。
+已记录的 IP 在下次本机检查时按旧速率结算经过的时间，再采用该端口最新生效的来源限额。关闭本机检查不会清空已有消耗记录。
+
+热重载期间，已开始的准入操作保留原配置启用的本地检查维度、IP 来源和 Redis 设置。每项本地检查使用该端口上对应维度最新生效的限额。例如，从 `Redis` 切换到 `Local` 时，已经使用纯 Redis 配置的准入操作不会追加本地 IP 检查。后续 Redis 拒绝不会退还本地令牌。在监听器和 TCPRoute 两层重复引用同一资源，仍会在两层分别执行并消耗该条目的预算。
 
 #### `perSourceIp` / `perListener` 子字段
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `rate` | Integer | **必填** | 每个时间窗口内最大的 TCP/TLS 新连接数或 UDP 会话准入尝试数，范围为 1–1,000,000；不统计已建立 UDP 会话的数据报。 |
-| `interval` | String | **必填** | 整毫秒时间窗口，范围为 100ms–2,147,483,647ms，例如 `"1s"`、`"1m"`。 |
+| `rate` | Integer | **必填** | 范围为 1–1,000,000。本地令牌桶的容量为 `rate`，每个 `interval` 内逐步补充 `rate` 个令牌。Redis 按所选算法执行限额。每次 TCP/TLS 新连接或 UDP 会话准入尝试消耗一个令牌，已建立 UDP 会话的数据报不计入。 |
+| `interval` | String | **必填** | 本地令牌补充周期或 Redis 时间窗口，按整毫秒配置，范围为 100ms–2,147,483,647ms，例如 `"1s"`、`"1m"`。 |
+| `mode` | Enum | `Redis` | 仅用于来源，可选 `Local`、`Redis`、`LocalAndRedis`。 |
+| `ipSource` | Enum | `DirectPeerIp` | 仅用于来源，`RemoteIp` 仅在 TCPRoute 准入时可用。 |
 | `redisDistributed` | Boolean | `false` | （仅 `perListener`）为 `true` 时，在本地门控之外再通过 Redis 进行全集群范围的限额。 |
 | `onRedisFailure` | Enum | `Allow`（`perSourceIp`）/ `Deny`（`perListener`） | Redis 不可用或 `redisTimeout` 超时时的行为。`Allow` = 放行；`Deny` = 拒绝。 |
 
 ### 可观测性
+
+本机 IP 额度耗尽或来源表已满导致的拒绝均计入 `edgion_connection_rate_limit_rejected_total{dimension="source_ip",stage="local"}`。
 
 指标 `edgion_connection_rate_limit_redis_failure_total`（标签 `dimension`：`listener` 或 `source_ip`；`cause`：`unavailable` 或 `runtime`）在每次 L4 Redis 失败时递增，无论 `onRedisFailure` 设置为何。这样 fail-open 行为在 Prometheus 中始终可见。
 
@@ -423,7 +454,7 @@ PromQL 告警示例：
 
 ```promql
 rate(edgion_connection_rate_limit_redis_failure_total{dimension="source_ip"}[5m]) > 0
-# L4 限流器正在静默 fail-open
+# L4 限流器访问 Redis 失败，包含 Allow 和 Deny 两种策略
 ```
 
 ### 示例

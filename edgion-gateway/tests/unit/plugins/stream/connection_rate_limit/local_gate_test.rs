@@ -6,20 +6,25 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(5);
 
 fn bind(registry: &LocalGateRegistry, scope: &str, rate: u64, interval: u64) -> LocalGateBinding {
-    registry.bind(scope, rate, interval).unwrap()
+    registry.bind(scope, Some(params(rate, interval)), None).unwrap()
+}
+
+fn params(rate: u64, interval_ms: u64) -> LocalGateParams {
+    LocalGateParams { rate, interval_ms }
 }
 
 fn at(binding: &LocalGateBinding, port: u16, now: u64) -> bool {
     binding
         .entry
         .gate(port)
-        .try_acquire_with_clock(binding.generation, binding.params, || now)
+        .try_acquire_with_clock(binding, None, || now)
+        .is_ok()
 }
 
 fn snapshot(binding: &LocalGateBinding, port: u16) -> (u64, LocalGateParams, u128, u64) {
     let gate = binding.entry.gate(port);
     let guard = gate.state.lock();
-    let state = guard.as_ref().unwrap();
+    let state = guard.listener.as_ref().unwrap();
     (
         state.active_generation,
         state.params,
@@ -48,17 +53,23 @@ fn production_clock_allows_exact_capacity_without_sleep() {
     let registry = LocalGateRegistry::default();
     let binding = bind(&registry, "a", 3, 1_000);
     for _ in 0..3 {
-        assert!(binding.try_acquire(80));
+        assert!(binding.try_acquire(80, None).is_ok());
     }
-    assert!(!binding.try_acquire(80));
+    assert!(binding.try_acquire(80, None).is_err());
 }
 
 #[test]
 fn binding_enforces_the_shared_numeric_domain() {
     let registry = LocalGateRegistry::default();
-    assert!(registry.bind("max", 1_000_000, i32::MAX as u64).is_some());
-    assert!(registry.bind("rate-over", 1_000_001, 1_000).is_none());
-    assert!(registry.bind("window-over", 1, i32::MAX as u64 + 1).is_none());
+    assert!(registry
+        .bind("max", Some(params(1_000_000, i32::MAX as u64)), None)
+        .is_some());
+    assert!(registry
+        .bind("rate-over", Some(params(1_000_001, 1_000)), None)
+        .is_none());
+    assert!(registry
+        .bind("window-over", Some(params(1, i32::MAX as u64 + 1)), None)
+        .is_none());
 }
 
 #[test]
@@ -95,11 +106,12 @@ fn refill_and_overlapping_decrement_have_one_serial_balance() {
         let gate = &gate;
         let binding = &binding;
         let first = threads.spawn(move || {
-            gate.try_acquire_with_clock(binding.generation, binding.params, || {
+            gate.try_acquire_with_clock(binding, None, || {
                 entered_tx.send(()).unwrap();
                 release_rx.recv_timeout(WAIT).unwrap();
                 500
             })
+            .is_ok()
         });
         entered_rx.recv_timeout(WAIT).unwrap();
         let second = threads.spawn(move || {
@@ -132,7 +144,7 @@ fn concurrent_port_creation_returns_one_unactivated_bucket() {
         handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
     });
     assert!(gates.iter().all(|gate| Arc::ptr_eq(gate, &gates[0])));
-    assert!(gates[0].state.lock().is_none());
+    assert!(gates[0].state.lock().listener.is_none());
     assert!(at(&binding, 80, 0));
     assert!(!at(&binding, 80, 0));
 }
@@ -145,11 +157,11 @@ fn delayed_new_creator_does_not_activate_before_old_admission() {
     // Stop the newer operation after it publishes the port slot, before its
     // admission. The older operation is first to obtain the bucket mutex.
     let created = new.entry.gate(80);
-    assert!(created.state.lock().is_none());
+    assert!(created.state.lock().listener.is_none());
     assert!(at(&old, 80, 0));
-    assert_eq!(snapshot(&old, 80), (old.generation, old.params, 1000, 0));
-    assert!(created.try_acquire_with_clock(new.generation, new.params, || 0));
-    assert_eq!(snapshot(&old, 80), (new.generation, new.params, 3000, 0));
+    assert_eq!(snapshot(&old, 80), (old.generation, old.listener.unwrap(), 1000, 0));
+    assert!(created.try_acquire_with_clock(&new, None, || 0).is_ok());
+    assert_eq!(snapshot(&old, 80), (new.generation, new.listener.unwrap(), 3000, 0));
 }
 
 #[test]
@@ -179,7 +191,7 @@ fn concurrent_expansion_credits_the_delta_once() {
         assert!(!at(&old, 80, 0));
         assert!(!at(&new, 80, 0));
     }
-    assert_eq!(snapshot(&old, 80), (new.generation, new.params, 0, 0));
+    assert_eq!(snapshot(&old, 80), (new.generation, new.listener.unwrap(), 0, 0));
 }
 
 #[test]
@@ -197,11 +209,12 @@ fn shrink_and_interval_change_settle_old_rate_before_overlapping_old_call() {
         let gate = &gate;
         let new = &new;
         let updating = threads.spawn(move || {
-            gate.try_acquire_with_clock(new.generation, new.params, || {
+            gate.try_acquire_with_clock(new, None, || {
                 entered_tx.send(()).unwrap();
                 release_rx.recv_timeout(WAIT).unwrap();
                 500
             })
+            .is_ok()
         });
         entered_rx.recv_timeout(WAIT).unwrap();
         let stale = threads.spawn(|| at(&old, 80, 500));
@@ -211,7 +224,7 @@ fn shrink_and_interval_change_settle_old_rate_before_overlapping_old_call() {
         assert!(updating.join().unwrap());
         assert!(stale.join().unwrap());
     });
-    assert_eq!(snapshot(&new, 80), (new.generation, new.params, 0, 500));
+    assert_eq!(snapshot(&new, 80), (new.generation, new.listener.unwrap(), 0, 500));
     assert!(!at(&old, 80, 1499));
     assert!(at(&old, 80, 1500));
 }
@@ -235,7 +248,7 @@ fn unchanged_generation_parameters_preserve_uncredited_time() {
     assert!(at(&old, 80, 0));
     let new = bind(&registry, "a", 1, 10_000);
     assert!(!at(&new, 80, 9));
-    assert_eq!(snapshot(&new, 80), (new.generation, new.params, 0, 0));
+    assert_eq!(snapshot(&new, 80), (new.generation, new.listener.unwrap(), 0, 0));
     assert!(!at(&old, 80, 10));
     assert_eq!(snapshot(&new, 80).2, 1);
     assert_eq!(snapshot(&new, 80).3, 10);
@@ -248,7 +261,7 @@ fn real_parameter_change_does_not_reinterpret_old_fraction() {
     assert!(at(&old, 80, 0));
     let new = bind(&registry, "a", 1, 1000);
     assert!(!at(&new, 80, 9));
-    assert_eq!(snapshot(&new, 80), (new.generation, new.params, 0, 9));
+    assert_eq!(snapshot(&new, 80), (new.generation, new.listener.unwrap(), 0, 9));
     assert!(!at(&new, 80, 1008));
     assert!(at(&new, 80, 1009));
 }
@@ -261,7 +274,7 @@ fn reversed_sample_during_update_never_rewinds_the_baseline() {
     assert!(!at(&old, 80, 600));
     let new = bind(&registry, "a", 1, 2000);
     assert!(!at(&new, 80, 200));
-    assert_eq!(snapshot(&new, 80), (new.generation, new.params, 500, 600));
+    assert_eq!(snapshot(&new, 80), (new.generation, new.listener.unwrap(), 500, 600));
     assert!(!at(&old, 80, 600));
     assert!(!at(&new, 80, 1599));
     // Preserve existing milli-token quantization: the preceding refill
@@ -285,7 +298,7 @@ fn unused_and_skipped_generations_are_inert_per_port() {
     assert!(!at(&old, 80, 0));
     assert_eq!(snapshot(&old, 80).0, latest.generation);
     // Port 81 never encountered either new generation.
-    assert_eq!(snapshot(&old, 81), (old.generation, old.params, 1000, 0));
+    assert_eq!(snapshot(&old, 81), (old.generation, old.listener.unwrap(), 1000, 0));
     assert!(at(&old, 81, 0));
 }
 
@@ -393,7 +406,7 @@ fn generation_exhaustion_fails_reservation_without_changing_live_state() {
     old.entry.next_generation.store(u64::MAX - 1, Ordering::Relaxed);
     let last = bind(&registry, "a", 2, 1000);
     assert_eq!(last.generation, u64::MAX);
-    assert!(registry.bind("a", 100, 1000).is_none());
+    assert!(registry.bind("a", Some(params(100, 1000)), None).is_none());
     assert_eq!(snapshot(&old, 80).0, old.generation);
     assert!(at(&last, 80, 0));
     assert!(!at(&old, 80, 0));
@@ -403,19 +416,21 @@ fn generation_exhaustion_fails_reservation_without_changing_live_state() {
 #[test]
 fn zero_parameters_do_not_register_an_entry() {
     let registry = LocalGateRegistry::default();
-    assert!(registry.bind("a", 0, 1000).is_none());
-    assert!(registry.bind("a", 1, 0).is_none());
+    assert!(registry.bind("a", Some(params(0, 1000)), None).is_none());
+    assert!(registry.bind("a", Some(params(1, 0)), None).is_none());
     assert!(registry.entries.lock().is_empty());
 }
 
 // Keep workload constants identical when comparing revisions. The two helpers
 // adapt construction/admission only; timing excludes runtime construction.
 fn measurement_binding(scope: &str) -> LocalGateBinding {
-    LOCAL_GATES.bind_validated(scope, 1_000_000_000, u64::MAX).unwrap()
+    LOCAL_GATES
+        .bind_validated(scope, Some(params(1_000_000_000, u64::MAX)), None)
+        .unwrap()
 }
 
 fn measurement_acquire(binding: &LocalGateBinding, port: u16) -> bool {
-    binding.try_acquire(port)
+    binding.try_acquire(port, None).is_ok()
 }
 
 #[test]
@@ -482,4 +497,126 @@ fn local_gate_contention_measurement() {
             }
         }
     }
+}
+
+fn source_at(binding: &LocalGateBinding, port: u16, id: u32, now: u64) -> Result<(), LocalDenial> {
+    let ip = IpAddr::V4(id.into());
+    binding
+        .entry
+        .gate(port)
+        .try_acquire_with_clock(binding, Some(ip), || now)
+}
+
+#[test]
+fn local_rejection_never_debits_the_other_dimension() {
+    let registry = LocalGateRegistry::default();
+    let both = registry
+        .bind("a", Some(params(2, 1000)), Some(params(1, 1000)))
+        .unwrap();
+    assert_eq!(source_at(&both, 80, 1, 0), Ok(()));
+    for _ in 0..100 {
+        assert_eq!(source_at(&both, 80, 1, 0), Err(LocalDenial::SourceIp));
+    }
+    assert_eq!(source_at(&both, 80, 2, 0), Ok(()));
+    assert_eq!(source_at(&both, 80, 3, 0), Err(LocalDenial::Listener));
+    assert_eq!(source_at(&both, 80, 3, 500), Ok(()));
+    assert_eq!(source_at(&both, 80, 1, 999), Err(LocalDenial::Listener));
+    assert_eq!(source_at(&both, 80, 1, 1000), Ok(()));
+}
+
+#[test]
+fn source_denials_preserve_fractional_listener_refill_and_activate_new_limits() {
+    let registry = LocalGateRegistry::default();
+    let source = Some(params(1, 3_600_000));
+    let both = registry.bind("a", Some(params(2, 3000)), source).unwrap();
+    assert_eq!(source_at(&both, 80, 1, 0), Ok(()));
+    for now in (2..=1500).step_by(2) {
+        assert_eq!(source_at(&both, 80, 1, now), Err(LocalDenial::SourceIp));
+    }
+    assert_eq!(source_at(&both, 80, 2, 1500), Ok(()));
+    assert_eq!(source_at(&both, 80, 3, 1500), Ok(()));
+    let raised = registry.bind("a", Some(params(3, 3000)), source).unwrap();
+    assert_eq!(source_at(&raised, 80, 1, 1500), Err(LocalDenial::SourceIp));
+    assert_eq!(source_at(&both, 80, 4, 1500), Ok(()));
+    assert_eq!(source_at(&both, 80, 5, 1500), Err(LocalDenial::Listener));
+}
+
+#[test]
+fn source_admission_is_exact_under_parallel_first_use_and_refill() {
+    let registry = LocalGateRegistry::default();
+    let binding = registry.bind("a", None, Some(params(17, 1000))).unwrap();
+    let start = Barrier::new(8);
+    let admitted = thread::scope(|threads| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                threads.spawn(|| {
+                    start.wait();
+                    (0..8).filter(|_| source_at(&binding, 80, 1, 0).is_ok()).count()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).sum::<usize>()
+    });
+    assert_eq!(admitted, 17);
+    assert_eq!(source_at(&binding, 80, 1, 58), Err(LocalDenial::SourceIp));
+    assert_eq!(source_at(&binding, 80, 1, 59), Ok(()));
+    assert_eq!(source_at(&binding, 80, 1, 59), Err(LocalDenial::SourceIp));
+    assert_eq!(source_at(&binding, 80, 2, 0), Ok(()));
+    assert_eq!(source_at(&binding, 81, 1, 0), Ok(()));
+    let other = registry.bind("b", None, Some(params(17, 1000))).unwrap();
+    assert_eq!(source_at(&other, 80, 1, 0), Ok(()));
+}
+
+#[test]
+fn full_source_table_reclaims_only_replenished_buckets_under_churn() {
+    let registry = LocalGateRegistry::default();
+    let binding = registry.bind("a", None, Some(params(3, 1000))).unwrap();
+    let limit = MAX_SOURCE_IPS as u32;
+    for ip in 0..limit {
+        assert_eq!(source_at(&binding, 80, ip, 0), Ok(()));
+    }
+    // IP 0 owes three tokens. Other IPs owe one and refill after ceil(1000/3) ms.
+    for _ in 0..2 {
+        assert_eq!(source_at(&binding, 80, 0, 0), Ok(()));
+    }
+    for ip in limit..2 * limit {
+        assert_eq!(source_at(&binding, 80, ip, 333), Err(LocalDenial::SourceIp));
+    }
+    assert_eq!(source_at(&binding, 80, 0, 333), Err(LocalDenial::SourceIp));
+    for ip in limit..2 * limit - 1 {
+        assert_eq!(source_at(&binding, 80, ip, 334), Ok(()));
+    }
+    assert_eq!(source_at(&binding, 80, 2 * limit, 334), Err(LocalDenial::SourceIp));
+    assert_eq!(source_at(&binding, 80, 0, 334), Ok(()));
+    assert_eq!(source_at(&binding, 80, 0, 334), Err(LocalDenial::SourceIp));
+    let gate = binding.entry.gate(80);
+    let guard = gate.state.lock();
+    let table = guard.sources.as_ref().unwrap();
+    assert_eq!(table.buckets.len(), MAX_SOURCE_IPS);
+    assert_eq!(table.deadlines.len(), MAX_SOURCE_IPS);
+    for (&ip, bucket) in &table.buckets {
+        assert!(table.deadlines.contains(&(bucket.full_at(), ip)));
+    }
+}
+
+#[test]
+fn source_policy_is_monotone_even_for_unseen_ips_and_old_callers() {
+    let registry = LocalGateRegistry::default();
+    let old = registry.bind("a", None, Some(params(2, 1000))).unwrap();
+    for _ in 0..2 {
+        assert_eq!(source_at(&old, 80, 1, 0), Ok(()));
+    }
+    let raised = registry.bind("a", None, Some(params(3, 2000))).unwrap();
+    // One old-rate refill plus one capacity delta, exactly once.
+    assert_eq!(source_at(&raised, 80, 1, 500), Ok(()));
+    assert_eq!(source_at(&old, 80, 1, 500), Ok(()));
+    assert_eq!(source_at(&raised, 80, 1, 500), Err(LocalDenial::SourceIp));
+    let reduced = registry.bind("a", None, Some(params(1, 2000))).unwrap();
+    assert_eq!(source_at(&reduced, 80, 1, 500), Err(LocalDenial::SourceIp));
+    assert_eq!(source_at(&old, 80, 2, 500), Ok(()));
+    assert_eq!(source_at(&old, 80, 2, 500), Err(LocalDenial::SourceIp));
+    assert_eq!(source_at(&raised, 80, 1, 2499), Err(LocalDenial::SourceIp));
+    // The 2499 sample credited 999 milli-tokens, discarding half a milli-token.
+    assert_eq!(source_at(&raised, 80, 1, 2500), Err(LocalDenial::SourceIp));
+    assert_eq!(source_at(&raised, 80, 1, 2501), Ok(()));
 }

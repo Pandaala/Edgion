@@ -76,9 +76,10 @@ per-connection tracing.
 
 `plugins/stream/connection_rate_limit/plugin.rs::on_connection` evaluates:
 
-1. Local `perListener` token bucket whenever that dimension is configured.
+1. [Joint local admission](../../rate-limit/regression-guards/local-connection-admission-transitions.md)
+   for configured `perListener` and source modes `Local` or `LocalAndRedis`.
 2. Redis `perListener` only when `redisDistributed` is true.
-3. Redis `perSourceIp` when configured.
+3. Redis `perSourceIp` in `Redis` (default) or `LocalAndRedis` mode.
 
 Any denial stops the chain. Distributed listener limiting retains the local
 gate. `redis_dimension` immediately applies failure policy for a missing or
@@ -86,7 +87,7 @@ unhealthy client; otherwise `redis_timeout` bounds each dimension (default
 100ms, runtime cap 1s). Multiple dimensions and entries can accumulate waits.
 `pl_on_redis_failure` and `ip_on_redis_failure` retain their configured meaning;
 fail-open does not imply zero wait. `redisRef` is required only for Redis-backed
-dimensions. No configuration defaults or runtime behavior changed here.
+dimensions. The local source option leaves accept scheduling unchanged.
 
 ## Alternatives and limits
 
@@ -112,8 +113,8 @@ that Edgion's accept scheduling is equivalent:
 
 ## Verification and re-evaluation
 
-Current verification is source inspection and bilingual documentation review;
-no deterministic slow-filter reproduction, benchmark, or integration test was
+Historical D0099 verification covered source inspection and bilingual documentation review.
+No deterministic slow-filter reproduction, benchmark, or integration test was
 run for this decision. Independent read-only review returned LGTM after
 corrections to the architecture's bucket scope and lifecycle terminology.
 `cargo fmt --all`, `cargo check --workspace --all-targets`, and

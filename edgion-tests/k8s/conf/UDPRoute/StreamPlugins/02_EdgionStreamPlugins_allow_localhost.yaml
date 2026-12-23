@@ -10,3 +10,6 @@ spec:
       defaultAction: deny
       allowRefs:
       - name: k8s-test-client-peer
+  - type: ConnectionRateLimit
+    config:
+      perSourceIp: {mode: Local, rate: 1, interval: 5s}

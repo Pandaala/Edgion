@@ -1,4 +1,4 @@
-# Deny phase: allow-list removed; defaultAction deny rejects localhost.
+# Deny the same client list previously allowed by the initial policy.
 apiVersion: edgion.io/v1
 kind: EdgionStreamPlugins
 metadata:
@@ -8,4 +8,6 @@ spec:
   plugins:
     - type: IpRestriction
       config:
-        defaultAction: deny
+        defaultAction: allow
+        denyRefs:
+          - name: acl-tcp-sp-reload-esp-allow-2358b2f618

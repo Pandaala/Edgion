@@ -3,6 +3,7 @@ use crate::redis_rate_limit::{MAX_RATE_LIMIT_UNITS, MAX_RATE_LIMIT_WINDOW_MS};
 
 fn ip_dim(rate: u64, interval: &str) -> PerSourceIpLimit {
     PerSourceIpLimit {
+        mode: PerSourceIpMode::Redis,
         ip_source: IpSource::DirectPeerIp,
         rate,
         interval: interval.to_string(),
@@ -73,6 +74,50 @@ fn requires_redis_ref_when_redis_dimension_enabled() {
 }
 
 #[test]
+fn source_mode_controls_enforcement_and_survives_sync() {
+    for (mode, local, redis) in [
+        ("Local", true, false),
+        ("Redis", false, true),
+        ("LocalAndRedis", true, true),
+    ] {
+        let mut cfg: ConnectionRateLimitConfig =
+            yaml_serde::from_str(&format!("perSourceIp: {{mode: {mode}, rate: 2, interval: 1s}}")).unwrap();
+        let source = cfg.per_source_ip.as_ref().unwrap();
+        assert_eq!(source.ip_source, IpSource::DirectPeerIp);
+        assert_eq!(source.mode.uses_local(), local);
+        assert_eq!(cfg.needs_redis(), redis);
+        assert_eq!(cfg.validation_error().is_some(), redis);
+
+        cfg.redis_ref = Some("default/redis".into());
+        let wire = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(wire["perSourceIp"]["mode"], mode);
+        let received: ConnectionRateLimitConfig = serde_json::from_value(wire).unwrap();
+        assert_eq!(received.validation_error(), None);
+        assert_eq!(received.needs_redis(), redis);
+        assert_eq!(received.per_source_ip.unwrap().mode, source.mode);
+    }
+    assert!(
+        yaml_serde::from_str::<ConnectionRateLimitConfig>("perSourceIp: {mode: Unknown, rate: 2, interval: 1s}")
+            .is_err()
+    );
+}
+
+#[test]
+fn local_source_still_validates_rate_interval_and_distributed_listener() {
+    let mut cfg: ConnectionRateLimitConfig = yaml_serde::from_str(
+        "perSourceIp: {mode: Local, rate: 0, interval: 1ms}\nperListener: {rate: 2, interval: 1s, redisDistributed: true}",
+    )
+    .unwrap();
+    assert!(cfg.validation_error().unwrap().starts_with("perSourceIp.rate"));
+    cfg.per_source_ip.as_mut().unwrap().rate = 1;
+    assert!(cfg.validation_error().unwrap().starts_with("perSourceIp.interval"));
+    cfg.per_source_ip.as_mut().unwrap().interval = "1s".into();
+    assert!(cfg.validation_error().unwrap().contains("redisRef is required"));
+    cfg.per_listener.as_mut().unwrap().redis_distributed = false;
+    assert_eq!(cfg.validation_error(), None);
+}
+
+#[test]
 fn rejects_bad_redis_ref_format() {
     let cfg = ConnectionRateLimitConfig {
         redis_ref: Some("no-slash".to_string()),
@@ -131,6 +176,7 @@ perSourceIp:
 "#;
     let cfg: ConnectionRateLimitConfig = yaml_serde::from_str(yaml).unwrap();
     assert_eq!(cfg.redis_timeout, "100ms");
+    assert_eq!(cfg.per_source_ip.unwrap().mode, PerSourceIpMode::Redis);
 }
 
 #[test]

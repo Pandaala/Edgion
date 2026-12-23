@@ -1,7 +1,7 @@
 use super::*;
 use crate::plugins::stream::stream_plugin_trait::StreamLayer;
 use edgion_resources::resources::edgion_stream_plugins::{
-    ConnectionRateLimitConfig, PerListenerLimit, PerSourceIpLimit,
+    ConnectionRateLimitConfig, PerListenerLimit, PerSourceIpLimit, PerSourceIpMode,
 };
 use std::net::IpAddr;
 
@@ -25,13 +25,19 @@ fn cfg_local_only(rate: u64) -> ConnectionRateLimitConfig {
 #[test]
 fn remote_buckets_separate_clients_behind_one_peer() {
     let mut ctx = StreamContext::new(IpAddr::from([10, 0, 0, 1]), 9000, StreamLayer::Tcp, 1);
-    assert!(ConnectionRateLimitPlugin::source_key(&ctx, &IpSource::RemoteIp).is_none());
+    assert!(ConnectionRateLimitPlugin::selected_ip(&ctx, &IpSource::RemoteIp).is_none());
     for last in [1, 2] {
         ctx.remote_ip = Some(IpAddr::from([192, 0, 2, last]));
-        let direct = ConnectionRateLimitPlugin::source_key(&ctx, &IpSource::DirectPeerIp).unwrap();
-        let remote = ConnectionRateLimitPlugin::source_key(&ctx, &IpSource::RemoteIp).unwrap();
-        assert_eq!(direct(), "ip:9000:10.0.0.1");
-        assert_eq!(remote(), format!("ip:9000:192.0.2.{last}"));
+        let direct = ConnectionRateLimitPlugin::selected_ip(&ctx, &IpSource::DirectPeerIp).unwrap();
+        let remote = ConnectionRateLimitPlugin::selected_ip(&ctx, &IpSource::RemoteIp).unwrap();
+        assert_eq!(
+            ConnectionRateLimitPlugin::redis_source_key(ctx.listener_port, direct),
+            "ip:9000:10.0.0.1"
+        );
+        assert_eq!(
+            ConnectionRateLimitPlugin::redis_source_key(ctx.listener_port, remote),
+            format!("ip:9000:192.0.2.{last}")
+        );
     }
 }
 
@@ -108,6 +114,7 @@ async fn redis_source_failure_default_allow_preserves_local_enforcement() {
     cfg.per_listener.as_mut().unwrap().interval = "1h".to_string();
     cfg.redis_ref = Some("default/local-source-test-unavailable".to_string());
     cfg.per_source_ip = Some(PerSourceIpLimit {
+        mode: PerSourceIpMode::Redis,
         ip_source: IpSource::DirectPeerIp,
         rate: 1,
         interval: "1s".to_string(),
@@ -184,11 +191,150 @@ async fn invalid_config_without_dimension_denies_before_runtime_work() {
     ));
 }
 
+fn source_config(mode: PerSourceIpMode) -> ConnectionRateLimitConfig {
+    let mut cfg = cfg_local_only(1);
+    cfg.per_listener = None;
+    cfg.per_source_ip = Some(PerSourceIpLimit {
+        mode,
+        ip_source: IpSource::DirectPeerIp,
+        rate: 1,
+        interval: "1h".into(),
+        on_redis_failure: OnRedisFailure::Deny,
+        interval_duration: None,
+    });
+    cfg
+}
+
+#[tokio::test]
+async fn local_sources_fold_mapped_addresses_and_survive_redis_mode_changes() {
+    let mut cfg = source_config(PerSourceIpMode::Local);
+    let scope = "default/local-ip-reload/#0";
+    let local = ConnectionRateLimitPlugin::new(&cfg, scope);
+    let mut ctx = StreamContext::new(IpAddr::from([192, 0, 2, 1]), 80, StreamLayer::Stage1, 1);
+    assert!(matches!(local.on_connection(&ctx).await, StreamPluginResult::Allow));
+    ctx.direct_peer_ip = "::ffff:192.0.2.1".parse().unwrap();
+    assert!(
+        matches!(local.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:local")
+    );
+
+    cfg.key_prefix = "updated:".into();
+    cfg.redis_ref = Some("default/local-ip-absent".into());
+    cfg.per_source_ip.as_mut().unwrap().mode = PerSourceIpMode::Redis;
+    let redis = ConnectionRateLimitPlugin::new(&cfg, scope);
+    assert!(
+        matches!(redis.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:redis")
+    );
+    cfg.per_source_ip.as_mut().unwrap().mode = PerSourceIpMode::LocalAndRedis;
+    let both = ConnectionRateLimitPlugin::new(&cfg, scope);
+    assert!(
+        matches!(both.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:local")
+    );
+    ctx.direct_peer_ip = IpAddr::from([192, 0, 2, 2]);
+    assert!(
+        matches!(both.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:redis")
+    );
+    assert!(
+        matches!(local.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:local")
+    );
+}
+
+#[tokio::test]
+async fn local_remote_ip_requires_identity_and_separates_clients() {
+    let mut cfg = source_config(PerSourceIpMode::Local);
+    cfg.per_source_ip.as_mut().unwrap().ip_source = IpSource::RemoteIp;
+    let plugin = ConnectionRateLimitPlugin::new(&cfg, "default/local-ip-remote/#0");
+    assert!(plugin.requires_remote_ip());
+    let mut ctx = StreamContext::new(IpAddr::from([10, 0, 0, 1]), 9000, StreamLayer::Tcp, 1);
+    assert!(
+        matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "stream:remote_ip_unavailable")
+    );
+    for last in [1, 2] {
+        ctx.remote_ip = Some(IpAddr::from([192, 0, 2, last]));
+        assert!(matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Allow));
+        assert!(
+            matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:local")
+        );
+    }
+}
+
+#[tokio::test]
+async fn pinned_views_keep_their_local_dimensions_and_ip_selector() {
+    let scope = "default/local-ip-pinned-view/#0";
+    let mut cfg = cfg_local_only(4);
+    cfg.per_listener.as_mut().unwrap().interval = "1h".into();
+    let listener_only = ConnectionRateLimitPlugin::new(&cfg, scope);
+    cfg.per_source_ip = source_config(PerSourceIpMode::Local).per_source_ip;
+    let direct = ConnectionRateLimitPlugin::new(&cfg, scope);
+    cfg.per_source_ip.as_mut().unwrap().ip_source = IpSource::RemoteIp;
+    let remote = ConnectionRateLimitPlugin::new(&cfg, scope);
+
+    let mut ctx = StreamContext::new(IpAddr::from([10, 0, 0, 1]), 80, StreamLayer::Tcp, 1);
+    ctx.remote_ip = Some(IpAddr::from([192, 0, 2, 1]));
+    assert!(matches!(remote.on_connection(&ctx).await, StreamPluginResult::Allow));
+    assert!(matches!(direct.on_connection(&ctx).await, StreamPluginResult::Allow));
+    assert!(matches!(direct.on_connection(&ctx).await,
+        StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:local"));
+    assert!(matches!(
+        listener_only.on_connection(&ctx).await,
+        StreamPluginResult::Allow
+    ));
+    assert!(matches!(remote.on_connection(&ctx).await,
+        StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:local"));
+}
+
+#[tokio::test]
+async fn source_rejection_precedes_both_redis_dimensions() {
+    let mut cfg = source_config(PerSourceIpMode::LocalAndRedis);
+    cfg.redis_ref = Some("default/local-both-absent".into());
+    cfg.per_listener = cfg_local_only(2).per_listener;
+    let listener = cfg.per_listener.as_mut().unwrap();
+    listener.interval = "1h".into();
+    listener.redis_distributed = true;
+    let plugin = ConnectionRateLimitPlugin::new(&cfg, "default/local-both-redis/#0");
+    let mut ctx = StreamContext::new(IpAddr::from([10, 0, 0, 1]), 443, StreamLayer::Stage1, 1);
+    assert!(
+        matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:listener:redis")
+    );
+    assert!(
+        matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:local")
+    );
+    ctx.direct_peer_ip = IpAddr::from([10, 0, 0, 2]);
+    assert!(
+        matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:listener:redis")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn redis_timeouts_obey_failure_policy_and_unavailability_cannot_bypass_local_limits() {
+    for failure in [OnRedisFailure::Allow, OnRedisFailure::Deny] {
+        let mut cfg = source_config(PerSourceIpMode::LocalAndRedis);
+        cfg.redis_ref = Some("default/local-ip-timeout-absent".into());
+        cfg.per_source_ip.as_mut().unwrap().on_redis_failure = failure.clone();
+        let allow = matches!(failure, OnRedisFailure::Allow);
+        let plugin = ConnectionRateLimitPlugin::new(&cfg, &format!("default/local-ip-timeout-{allow}/#0"));
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            plugin.redis_result("source_ip", &failure, std::future::pending()).await,
+            allow
+        );
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
+        let ctx = StreamContext::new(IpAddr::from([10, 0, 0, 1]), 80, StreamLayer::Stage1, 1);
+        assert_eq!(
+            matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Allow),
+            allow
+        );
+        assert!(
+            matches!(plugin.on_connection(&ctx).await, StreamPluginResult::Deny(reason) if reason == "connrate:deny:source_ip:local")
+        );
+    }
+}
+
 #[tokio::test]
 async fn missing_redis_ref_denies_even_when_failure_policy_defaults_allow() {
     let mut cfg = cfg_local_only(1);
     cfg.per_listener = None;
     cfg.per_source_ip = Some(PerSourceIpLimit {
+        mode: PerSourceIpMode::Redis,
         ip_source: IpSource::DirectPeerIp,
         rate: 1,
         interval: "1s".to_string(),

@@ -28,22 +28,21 @@ does not establish the concurrency or configuration-transition contract; see the
 
 **1. Two instances on one port are ordinary topology, not a corner case**
 
-Stream plugins attach by annotation to an `EdgionStreamPlugins` store key at two levels — listener
-level (`apply_connection_filter`, from the Gateway annotation) and route level
-(`resolve_stream_plugin_store_key`, from TCPRoute's annotation, which accepts a
-cross-namespace key). A listener-level and a TCPRoute-level attachment can apply
+For TCP, the Gateway annotation takes an unqualified `EdgionStreamPlugins`
+name at listener admission. The TCPRoute annotation accepts a name or
+`namespace/name` in the route's own namespace. Both resolve through the
+shared attachment rules in `plugin_attachment_fields.rs`. A listener-level and a TCPRoute-level attachment can apply
 to the same connection; multiple enabled `ConnectionRateLimit` entries inside
 one resource also run independently. Historical TLSRoute examples are no longer
 applicable: TLSRoute now uses its separate Stage-2 runtime, not this limiter.
 
-**2. The consequence is worse than merged quotas**
+**2. Historical Redis collisions could also corrupt window rotation**
 
-`rate` and `window_ms` are Lua ARGV, never key material, and `policy_idx` is always 0 (the plugin
-builds a one-element policy list), so two instances with the same algorithm index the identical key
-and each compares the shared counter against its own limit — the tighter one silently governs both.
-With differing `interval` it goes further: `window_start = now - (now % window)` is computed per
-instance, so each sees the other's timestamp as stale and forces a window rotation on the wrong
-boundary, losing and re-weighting counts in both directions.
+The original Lua implementation passed `rate` and `window_ms` as arguments
+and always used policy index 0. Two entries with the same algorithm
+could thus share a counter and rotate it at different boundaries.
+The current Redis core uses `build_request_quota_key` with the scoped
+prefix and a `quota-v2` digest. The prefix still isolates plugin entries.
 
 **3. The local gate was the same bug without Redis**
 
@@ -56,7 +55,10 @@ admission; those are independent corrections.
 The current local registry identity remains entry scope plus port, excluding the
 Redis prefix. Editing `keyPrefix` must not reset a Redis-free local budget.
 Bindings reference the persistent registry rather than owning disposable buckets.
-No eviction is still the accepted lifetime choice: changed names/positions can
+Local source accounting within a port uses the canonical selected IP. Only
+fully replenished IP slots can be reclaimed under the
+[local admission guard](local-connection-admission-transitions.md).
+The registry retains entry and port identities. Changed names/positions can
 retain unused entries for the process lifetime, while reusing the same identity
 finds its retained budget. Scope count can grow with operator churn; it is not
 globally memory-bounded.

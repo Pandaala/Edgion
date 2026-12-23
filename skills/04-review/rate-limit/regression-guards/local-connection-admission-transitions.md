@@ -38,7 +38,7 @@ new runtimes to alternate capacity credits.
 - `EntryGates`: one sparse `u16` port map per entry. Hits clone the bucket Arc
   under a read lock and drop it before taking the bucket mutex. Misses recheck
   under a write lock and publish a single unactivated bucket.
-- `LocalRateGate.state`: `Mutex<Option<GateState>>`. The first locked admission
+- `LocalRateGate.state`: `Mutex<PortState>`. The first locked admission
   chooses the initial configuration, even if another generation created the slot.
 - `GateState`: active generation, parameters, `u128` milli-token balance and
   monotonic refill timestamp. Zero is a valid initialized timestamp. The local
@@ -51,11 +51,41 @@ through the bound entry and releases all gate locks before metrics, denial-strin
 construction, or Redis calls. Existing policy Block/Bypass/disabled handling and
 the runtime's front fail-closed gate remain authoritative.
 
+### Local per-source admission
+
+For `gw-plugrt-05` / `local-per-source-ip-connection-rate-limit`, the old
+`needs_redis()` always required a Redis reference for `perSourceIp` and
+the runtime had only a listener bucket. Now `PerSourceIpMode::Redis`
+preserves the default. `Local` requires no source Redis reference or call.
+`LocalAndRedis` applies both limits, so Redis failure with Allow cannot
+override local denial. A distributed listener independently needs Redis.
+The active reference owner check uses the same predicate as validation.
+
+The runtime resolves the selected address once and folds mapped IPv4.
+Only TCPRoute supplies a trusted effective `RemoteIp`. Missing identity
+denies before local consumption. Both local checks must succeed to debit
+either dimension. A source denial retains the listener's unrounded elapsed
+time unless new parameters require settlement. Repeated retries would
+otherwise discard fractions of the listener's refill. A local denial skips
+both Redis checks in that entry. Keep
+UDP admission on session creation only. HTTP fixed windows and overflow
+semantics remain separate.
+
+The existing port state owns at most 4,096 source buckets and the same
+number of refill deadlines. Ports retain their latest source policy.
+Each IP settles its own previous rate on next use before adopting that
+policy. Only full buckets can be replaced, including after configuration
+changes. Saturation can reject legitimate unseen IPs until a balance refills.
+See the [deadline proof](../../../12-algorithms/local-connection-token-bucket.md#local-ip-accounting).
+A per-port bound does not cap the number of configured entry identities.
+
 ### Generation boundary
 
-Production construction order follows the per-kind `CacheData` writer lock across
-`full_set`/`partial_update` compilation and store publication. It is not a contract
-for arbitrary parallel direct calls that publish constructed runtimes in reverse.
+Each `CacheData` writer orders only its own resource kind. A route update can
+create the first demand for an existing stream plugin. Across kinds,
+`PluginPublisher::commit` holds the publisher's writer lock through composition,
+on-demand `StreamPluginGeneration::compile` and publication of the snapshot.
+This order does not cover independent callers publishing runtimes in reverse.
 
 A port adopts a higher generation only when that generation reaches admission.
 It first refills using its old parameters, then adds only a capacity increase or
@@ -71,8 +101,9 @@ never wraps and does not use the refill timestamp as a generation marker.
 
 ## Alternatives and limits
 
-- Pinned old invocations may consume newer activated local parameters while their
-  Redis checks retain old runtime settings. Local and Redis admission are sequential
+- Pinned invocations keep their own enabled dimensions, IP selector and
+  Redis checks. Only the local dimensions they execute use newer activated
+  parameters. Local and Redis admission are sequential
   budgets, not an atomic policy migration. No local refund follows Redis denial.
 - The [layered-attachment rule](connection-rate-limit-layered-attachments.md)
   still applies, including two consumptions for the identical listener/TCP reference.
@@ -91,7 +122,36 @@ never wraps and does not use the refill timestamp as a generation marker.
 
 ## Verification and re-evaluation
 
-Verified on 2026-09-10:
+Local source verification for `gw-plugrt-05` on 2026-12-23:
+
+- Targeted resource and Controller tests covered mode defaults, validation,
+  reference ownership and status. Both CRD coverage suites passed (33 + 8).
+- Gateway stream and HTTP local rate-limit filters passed 149 tests with one
+  ignored measurement. Tests include full-table churn, concurrent
+  admissions, mapped address identity, pinned dimensions and IP selectors,
+  stale generations and fractional
+  listener refill under repeated source denials.
+- Local Gateway, TCPRoute and UDPRoute StreamPlugins suites passed 6, 8 and 4
+  cases respectively. `TcpEspReload` exhausted one admission, raised the rate
+  from one to two and admitted exactly one more before restoring the ACL.
+  On a single Gateway, immediate repetition previously failed when the
+  initial echo reached a depleted bucket. After limiting retries to that
+  initial echo, three consecutive Gateway runs passed. Both repeated UDP
+  runs passed with a local rejection counter increase and continued echo
+  on the established session. An echo from the second UDP socket still fails the test because
+  the aggregate counter cannot distinguish port reuse from excess admission.
+  Cache residue checks passed for registered stores. They do not assert
+  release of local budgets. The IP indices are private state of the existing
+  process-lifetime port budget. Fixed-clock churn tests check their size
+  and deadline consistency. Kubernetes fixtures were reviewed only.
+- A separate local Redis 7.4.7 pause experiment exercised both failure
+  policies in `LocalAndRedis` with a 100 ms timeout. The first attempt
+  followed the Redis failure policy. An immediate retry was denied locally.
+  Each pair added one Redis runtime failure and one local source rejection.
+- Independent reviews, workspace all-target check and Clippy, formatting
+  and repository guards passed. No full workspace test run was requested.
+
+Historical listener-only verification on 2026-09-10:
 
 - `cargo test -p edgion-gateway --lib plugins::stream --locked`: 83 passed,
   one measurement test ignored.
@@ -114,11 +174,11 @@ generation exhaustion, isolation and retained identity. Runtime/store/bridge tes
 execute admissions across full/delta updates, delete/recreate, disabled/invalid/
 policy states and layered attachments, rather than only checking pointer identity.
 
-Re-evaluate if construction/publication stops being serialized, activation must
-occur at publication rather than first use, buckets gain eviction, numeric or
+Re-evaluate if cross-kind compilation and publication no longer share the writer lock, activation must
+occur at publication rather than first use, reclamation changes, numeric or
 rounding semantics change, or measured port-map contention matters to the target
 deployment. Deterministic Gateway tests do not replace a cross-process hot-reload
-traffic test; existing integration files remain frozen for this task.
+traffic test; the original D0100 verification excluded live integration changes.
 
 ## Resolution references
 

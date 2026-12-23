@@ -1,0 +1,10 @@
+apiVersion: edgion.io/v1
+kind: EdgionStreamPlugins
+metadata:
+  name: tcp-sp-reload-esp
+  namespace: edgion-test
+spec:
+  plugins:
+    - type: ConnectionRateLimit
+      config:
+        perSourceIp: {mode: Local, rate: 2, interval: 1m}

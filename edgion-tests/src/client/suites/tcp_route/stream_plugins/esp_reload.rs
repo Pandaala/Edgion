@@ -1,47 +1,36 @@
 // TCPRoute EdgionStreamPlugins hot-reload dynamic-scenario phase suites.
 //
-// Same listener/port across all phases; only the EdgionStreamPlugins allow-list
-// flaps between phases:
-//   allow phase : ESP allows 127.0.0.0/8 -> TCP echo succeeds
-//   deny  phase : ESP allow-list removed -> connection denied (EOF/refused)
-//
-// The static counterpart is `TcpStreamPluginsTestSuite`; this suite reuses the
-// same assertion shapes on a single dedicated port for the reload lifecycle.
+// One TCPRoute listener exercises ACL changes and local source-IP rate changes.
+// Every allowed connection must echo. Denials require EOF or reset after connect.
 
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// Dedicated listener port for the ESP reload scenario
-/// (ports.json suite key "TCPRoute/StreamPlugins/Dynamic").
-const PORT: u16 = 31388;
-
-/// Allow phase: the ESP allow-list permits localhost, so TCP echo must succeed.
 pub struct TcpEspReloadAllowTestSuite;
 
 impl TcpEspReloadAllowTestSuite {
     fn test_allow_echo() -> TestCase {
         TestCase::new(
             "tcp_esp_reload_allow_echo",
-            "ESP allow-list present: localhost TCP echo should succeed",
+            "An admitted TCP connection should echo the exact payload",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
-                    let addr = format!("{}:{}", ctx.target_host, PORT);
+                    let addr = (ctx.target_host.as_str(), ctx.tcp_port);
                     const TEST_DATA: &[u8] = b"Hello EspReload";
 
-                    match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await {
+                    match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr)).await {
                         Ok(Ok(mut stream)) => {
                             if let Err(e) = stream.write_all(TEST_DATA).await {
                                 return TestResult::failed(start.elapsed(), format!("Write failed: {}", e));
                             }
                             let mut buf = [0u8; TEST_DATA.len()];
                             match tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut buf)).await {
-                                Ok(Ok(_)) if buf == TEST_DATA => TestResult::passed_with_message(
-                                    start.elapsed(),
-                                    "TCP echo succeeded — ESP allow-list permitted localhost".to_string(),
-                                ),
+                                Ok(Ok(_)) if buf == TEST_DATA => {
+                                    TestResult::passed_with_message(start.elapsed(), "TCP echo succeeded".to_string())
+                                }
                                 Ok(Ok(_)) => TestResult::failed(
                                     start.elapsed(),
                                     format!("Echo data mismatch ({} bytes)", buf.len()),
@@ -77,49 +66,21 @@ impl TestSuite for TcpEspReloadAllowTestSuite {
     }
 }
 
-/// Deny phase: the ESP allow-list is removed, so the connection must be denied.
 pub struct TcpEspReloadDenyTestSuite;
 
 impl TcpEspReloadDenyTestSuite {
     fn test_deny_connection() -> TestCase {
         TestCase::new(
             "tcp_esp_reload_deny_connection",
-            "ESP allow-list removed: connection should be denied",
+            "A denied TCP connection should close after establishment",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
-                    let addr = format!("{}:{}", ctx.target_host, PORT);
-
-                    match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&addr)).await {
-                        Ok(Ok(mut stream)) => {
-                            let _ = stream.write_all(b"Hello").await;
-                            let mut buf = vec![0u8; 1024];
-                            match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await {
-                                Ok(Ok(0)) => TestResult::passed_with_message(
-                                    start.elapsed(),
-                                    "Connection closed by ESP (EOF) — deny working".to_string(),
-                                ),
-                                Ok(Ok(n)) => TestResult::failed(
-                                    start.elapsed(),
-                                    format!("Expected denial but received {} bytes — ESP not denying", n),
-                                ),
-                                Ok(Err(_)) => TestResult::passed_with_message(
-                                    start.elapsed(),
-                                    "Connection rejected by ESP (read error)".to_string(),
-                                ),
-                                Err(_) => TestResult::failed(
-                                    start.elapsed(),
-                                    "Read timed out — ESP did not deny the connection".to_string(),
-                                ),
-                            }
-                        }
-                        Ok(Err(_)) => {
-                            TestResult::passed_with_message(start.elapsed(), "Connection refused by ESP".to_string())
-                        }
-                        Err(_) => TestResult::passed_with_message(
-                            start.elapsed(),
-                            "Connection dropped by ESP (timeout)".to_string(),
-                        ),
+                    match crate::suites::gateway::StreamPluginsTestSuite::expect_closed(&ctx.target_host, ctx.tcp_port)
+                        .await
+                    {
+                        Ok(()) => TestResult::passed_with_message(start.elapsed(), "Connection closed by ESP".into()),
+                        Err(error) => TestResult::failed(start.elapsed(), error),
                     }
                 })
             },

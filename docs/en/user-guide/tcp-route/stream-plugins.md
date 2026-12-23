@@ -65,7 +65,7 @@ In both TLSRoute modes, an admitted connection records the first unavailable den
 |------|---------------|-------------|
 | `IpRestriction` | IpList references | Ordered allow/deny references to central named IpList groups. |
 | `GlobalConnectionIpRestriction` | inline config + optional `activeProfileRef` | Named reference-only `profiles` in the plugin; an optional `Selector` EdgionConfigData hot-swaps **which profile is active**. Center-managed and synced across Controllers. |
-| `ConnectionRateLimit` | `config` object | Local per-listener protection with optional Redis shared limits. Gateway attachments run before TLS; UDPRoute attachments apply to new-session admission. See the [ConnectionRateLimit section](#connectionratelimit-connection-and-udp-session-rate-limiting) below. |
+| `ConnectionRateLimit` | `config` object | Local and Redis limits per listener and source IP. Gateway attachments run before TLS; UDPRoute attachments apply to new-session admission. See the [ConnectionRateLimit section](#connectionratelimit-connection-and-udp-session-rate-limiting) below. |
 | `ConnectionLimit` | `config` object | Caps **concurrent** connections (UDP: sessions) in the attachment scope. Gateway attachments close over-cap sockets before PROXY parsing and TLS. See the [ConnectionLimit section](#connectionlimit-concurrent-connection-cap) below. |
 
 Each entry under `spec.plugins` has an optional `enable` flag (default `true`),
@@ -80,7 +80,7 @@ to `RemoteIp` as needed.
 | Plugin | Field |
 |---|---|
 | IpRestriction and GlobalConnectionIpRestriction | `config.ipSource` (applies to every profile) |
-| ConnectionRateLimit | `config.perSourceIp.ipSource` (Redis source key only) |
+| ConnectionRateLimit | `config.perSourceIp.ipSource` (local and Redis source keys) |
 | GeoIpLocation | `source` on each allow or deny rule |
 
 ```yaml
@@ -406,8 +406,7 @@ spec:
 
 ## ConnectionRateLimit: connection and UDP session rate limiting
 
-`ConnectionRateLimit` supports local per-listener protection combined with
-Redis-backed shared limits. When attached to a Gateway listener, checks run
+`ConnectionRateLimit` limits new connections by listener port, source IP, or both. When attached to a Gateway listener, checks run
 **before** the TLS handshake. TCPRoute attachments run after route matching.
 UDPRoute attachments run when the first datagram attempts to create a new
 source-address session. They do not count packets on established sessions, and
@@ -415,12 +414,51 @@ a Gateway-level attachment does not cover a UDP listener.
 
 ### Choosing local and shared limits
 
-For routine connection burst protection, configure `perListener` with
-`redisDistributed: false`. This uses a local token bucket without Redis.
-When shared limits are needed, the same plugin can combine the local gate with
-Redis: evaluation proceeds through the local `perListener` gate, optional
-distributed `perListener` check, then optional `perSourceIp` check. A denial
-stops evaluation. Setting `redisDistributed: true` keeps the local gate enabled.
+Use `perSourceIp.mode: Local` to give each source an independent token bucket
+in each Gateway process. For example, this configuration allows a burst of
+10 connections per IP and 100 across the port, with continuous refill over
+one second. No Redis service is needed.
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionStreamPlugins
+metadata: { name: local-connections, namespace: edgion-test }
+spec:
+  plugins:
+    - type: ConnectionRateLimit
+      config:
+        perListener: { rate: 100, interval: 1s }
+        perSourceIp: { mode: Local, rate: 10, interval: 1s }
+```
+
+| `perSourceIp.mode` | Local bucket | Shared Redis quota |
+|---|---|---|
+| `Redis` (default) | No | Yes |
+| `Local` | Yes | No |
+| `LocalAndRedis` | Yes | Yes, with the same rate and interval |
+
+Existing configurations without `mode` keep Redis-only source enforcement.
+Upgrade the Controller and Gateways before enabling a new mode.
+`perListener` always uses a local bucket when configured. Set its
+`redisDistributed` to `true` to add a shared cap.
+
+Local refill is calculated in whole milliseconds and rounded down to
+thousandths of a token. Each nonzero refill discards the remaining fraction.
+Frequent attempts on an exhausted bucket can delay the next admission,
+especially for low rates.
+
+Both local limits must pass before either spends a token. A local rejection
+skips all Redis calls in this entry. Redis checks run in listener then source
+order and stop on denial. `onRedisFailure: Allow` applies only to the failed
+Redis check. In `Redis` mode that can leave a source without an individual cap.
+
+Each entry and port can track **4,096 distinct local source IPs**. IPv4 and
+its IPv4-mapped IPv6 form share a bucket. When full, the table reuses a slot
+only after its bucket has completely refilled. Until then a new IP is denied,
+even if it is a legitimate first-time client. Existing IPs retain their balances.
+Consider the number of distinct sources during a refill interval, including
+UDP sources. Shortening the interval does not immediately free slots for
+inactive IPs. Their existing refill deadlines still apply until their next check.
 
 The combined example below uses local `perListener` protection plus Redis
 `perSourceIp` limits. Redis connection limiting remains an opt-in capability;
@@ -451,25 +489,23 @@ process FD limit and is not a `ConnectionRateLimit` field. Increasing parallelis
 also increases concurrent Redis checks and needs workload validation. The
 handshake timeout starts after filtering and does not bound this wait.
 
-> **`perSourceIp` has no local backstop.** Unlike the `perListener` dimension
-> (which has a local token bucket that stays live even when Redis is
-> unreachable), `perSourceIp` has no in-process fallback. Connections or UDP
-> session-admission attempts reaching this dimension require a Redis decision or
-> the configured failure policy.
-> Set `onRedisFailure` explicitly if you need
-> fail-close behavior.
-
 ### Config fields
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `redisRef` | String | none | Required for `perSourceIp` or distributed `perListener`; Redis LinkSys reference in `"namespace/name"` format. |
-| `algorithm` | Enum | `SlidingWindow` | Rate-limiting algorithm: `SlidingWindow` \| `FixedWindow` \| `TokenBucket`. |
+| `redisRef` | String | none | Required for `Redis` or `LocalAndRedis` source mode or distributed `perListener`. Redis LinkSys reference in `"namespace/name"` format. |
+| `keyPrefix` | String | `edgion:crl:` | Prefix for Redis keys. Must be nonempty and end with `:`. |
+| `algorithm` | Enum | `SlidingWindow` | Redis algorithm. Choose `SlidingWindow` \| `FixedWindow` \| `TokenBucket`. |
 | `redisTimeout` | String | `"100ms"` | Deadline per Redis dimension, capped at `1s`. When exceeded, `onRedisFailure` applies. |
 | `perListener` | Object | none | Per-listener rate limit with a local token-bucket backstop (available even when Redis is unreachable). |
-| `perSourceIp` | Object | none | Per-source-IP rate limit. Requires Redis — no local backstop. See caution above. |
+| `perSourceIp` | Object | none | Per-source-IP rate limit. See the mode table above. |
 
-**Bucket scope**: counters — both the Redis keys and the local token bucket — are namespaced by the plugin entry that owns them, `<namespace>/<name>/#<index>` of the EdgionStreamPlugins resource and the entry's position in `plugins`. Two `ConnectionRateLimit` entries can be active on one listener port (a listener-level plus a TCPRoute-level attachment, or two entries in one resource); without this scope they would share one counter while each enforced its own `rate`, and with differing `interval` would corrupt each other's window. Every Gateway instance derives the same scope from the same resource, so cluster-wide counting is unaffected, and the scope is stable across hot reload. Reordering entries changes their identity: an entry moving to a previously used position may inherit that position's retained local budget. Keep names and positions stable when budget continuity matters.
+**Bucket scope**. Each `EdgionStreamPlugins` entry has a stable identity
+`<namespace>/<name>/#<index>`. Two different entries on one port have
+independent local buckets and Redis keys, even when their settings match.
+Gateways use the same identity for distributed counting. Reordering entries
+can transfer a retained budget to a different policy. Keep names and positions
+stable when budget continuity matters.
 
 **Local budget on reload**: each listener port adopts an updated limit when a
 connection or UDP session-admission attempt first reaches that entry with the
@@ -480,23 +516,32 @@ Redis settings, including `keyPrefix`, does not reset the local budget. The same
 entry and port retain their local state through disable/delete and re-enable/recreate
 within one Gateway process; idle time accrues at the last activated local rate.
 
-An admission already using an older configuration may finish during reload. Once
-the port adopts the new local limit, such an admission consumes the updated local
-budget but keeps its original Redis settings. These are sequential checks, not
-one atomic local-and-Redis transaction. A later Redis denial does not refund the
-local token. Repeating the same resource at both listener and TCPRoute levels
+Each stored IP settles elapsed time at its previous rate on its next local
+check, then adopts the latest active source limit for that port. Switching
+off local checks does not discard previously spent tokens.
+
+An in-flight admission keeps its original set of local checks, IP selector
+and Redis settings. Each local check uses the latest limit activated for
+that dimension on the port. For example, switching from `Redis` to `Local`
+does not add a local IP check to an admission already using the Redis-only
+configuration. A later Redis denial does not refund local tokens. Repeating the same resource at both listener and TCPRoute levels
 still evaluates and consumes that entry at both levels.
 
 #### `perSourceIp` / `perListener` sub-fields
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `rate` | Integer | **Required** | Maximum new TCP/TLS connections or UDP session-admission attempts per interval, from 1 through 1,000,000. Established UDP session packets are not counted. |
-| `interval` | String | **Required** | Whole-millisecond time window from 100ms through 2,147,483,647ms, e.g. `"1s"`, `"1m"`. |
+| `rate` | Integer | **Required** | From 1 through 1,000,000. Locally, `rate` sets both burst capacity and the number of tokens replenished gradually over `interval`. Redis applies the configured algorithm. Each new TCP/TLS connection or UDP session-admission attempt costs one token. Established UDP session packets are free. |
+| `interval` | String | **Required** | Refill period or Redis window in whole milliseconds from 100ms through 2,147,483,647ms, e.g. `"1s"`, `"1m"`. |
+| `mode` | Enum | `Redis` | Source only. Choose `Local`, `Redis`, or `LocalAndRedis`. |
+| `ipSource` | Enum | `DirectPeerIp` | Source only. `RemoteIp` is available only at TCPRoute admission. |
 | `redisDistributed` | Boolean | `false` | (`perListener` only) When `true`, also enforces the cap fleet-wide via Redis in addition to the local gate. |
 | `onRedisFailure` | Enum | `Allow` (`perSourceIp`) / `Deny` (`perListener`) | Behavior when Redis is unavailable or `redisTimeout` elapses. `Allow` = fail-open; `Deny` = fail-close. |
 
 ### Observability
+
+Local IP exhaustion and table saturation both increment
+`edgion_connection_rate_limit_rejected_total{dimension="source_ip",stage="local"}`.
 
 The metric `edgion_connection_rate_limit_redis_failure_total` with labels
 `dimension` (`listener` or `source_ip`) and `cause` (`unavailable` or
@@ -507,7 +552,7 @@ PromQL alert example:
 
 ```promql
 rate(edgion_connection_rate_limit_redis_failure_total{dimension="source_ip"}[5m]) > 0
-# L4 limiter silently failing open
+# Check the configured failure policy for this dimension
 ```
 
 ### Example

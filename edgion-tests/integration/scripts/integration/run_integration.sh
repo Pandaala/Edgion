@@ -2751,6 +2751,9 @@ main() {
                 # default/redis-test LinkSys CRD, which only the LinkSys/Redis
                 # suite defines — load it so targeted runs have the Redis client.
                 suites="${base_suites},LinkSys/Redis,${G_RESOURCE}/${G_ITEM}"
+            elif [ "$G_RESOURCE" = "UDPRoute" ] && [ "$G_ITEM" = "StreamPlugins" ]; then
+                # The allowed session needs the test-udp Service and EndpointSlice.
+                suites="${base_suites},UDPRoute/Basic,UDPRoute/StreamPlugins"
             elif [ "$G_RESOURCE" = "TLSRoute" ] && [ "$G_ITEM" = "ProxyProtocol" ]; then
                 # The negative case connects to the Basic TLSRoute listener.
                 suites="${base_suites},TLSRoute/Basic,TLSRoute/ProxyProtocol"
@@ -3031,6 +3034,9 @@ main() {
     # The two exact DNS fixture sets additionally use ::1, never those aliases.
     if { [ "$G_RESOURCE" = "EdgionBackend" ] && { [ -z "$G_ITEM" ] || [ "$G_ITEM" = "SingleProvider" ] || [ "$G_ITEM" = "AnthropicProvider" ] || [ "$G_ITEM" = "Resilience" ] || [ "$G_ITEM" = "CredentialExhaustion" ] || { [ "$G_ITEM" = "Responses" ] || [ "$G_ITEM" = "Messages" ]; }; }; } \
         || { [ "$G_RESOURCE" = "GRPCRoute" ] && [ "$G_ITEM" = "TimeoutRewriteWire" ]; } \
+        || { [ "$G_RESOURCE/$G_ITEM" = "Gateway/StreamPlugins" ] && [ "$suites" = "base,HTTPRoute/Basic,Gateway/StreamPlugins" ]; } \
+        || { [ "$G_RESOURCE/$G_ITEM" = "TCPRoute/StreamPlugins" ] && [ "$suites" = "base,HTTPRoute/Basic,LinkSys/Redis,TCPRoute/StreamPlugins" ]; } \
+        || { [ "$G_RESOURCE/$G_ITEM" = "UDPRoute/StreamPlugins" ] && [ "$suites" = "base,HTTPRoute/Basic,UDPRoute/Basic,UDPRoute/StreamPlugins" ]; } \
         || { [ "$G_RESOURCE" = "HTTPRoute" ] && { [ "$G_ITEM" = "Backend/InformationalRetry" ] || [ "$G_ITEM" = "Transport" ] || [ "$G_ITEM" = "MetricsLifetime" ]; }; } \
         || { [ "$G_RESOURCE" = "HTTPRoute" ] && [ "$G_ITEM" = "Backend/DnsResolution" ] && { [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution" ] || [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution,HTTPRoute/Backend/DnsResolutionFlap/DynamicTest" ]; }; } \
         || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "WafDynamic" ]; } \

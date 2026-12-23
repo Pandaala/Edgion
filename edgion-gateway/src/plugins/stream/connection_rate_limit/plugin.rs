@@ -1,14 +1,8 @@
 //! L4 ConnectionRateLimit stream plugin.
 //!
-//! Two-step admission whenever the plugin's owning stream lifecycle invokes it:
-//!   Step 1 — local per-listener token-bucket gate (no Redis); always enforced
-//!             when `perListener` is configured. Flood-robust backstop.
-//!   Step 2 — optional Redis windowed check (perSourceIp always; perListener
-//!             only when redisDistributed), bounded by the configured
-//!             redis_timeout (default 100ms, capped at 1s). On Redis error/timeout the per-dimension onRedisFailure
-//!             policy applies (perListener default Deny, perSourceIp default Allow).
-//!
-//! Evaluation order: perListener before perSourceIp; deny on first deny.
+//! Commit both local token buckets together before either optional Redis check.
+//! Redis checks run listener first, then source. Each has its own timeout and
+//! failure policy. A later denial does not refund local tokens.
 //! NO tracing on this data path. Observability: the rejection metric
 //! (`record_connection_rate_limit_reject`) on Deny, plus the Redis-failure
 //! metric (`record_connection_rate_limit_redis_failure`) on every Redis failure
@@ -17,12 +11,13 @@
 //! attachments run at their respective stream lifecycles.
 
 use async_trait::async_trait;
+use std::net::IpAddr;
 use std::time::Duration;
 
-use super::local_gate::LocalGateBinding;
+use super::local_gate::{LocalDenial, LocalGateBinding};
 use crate::link_sys::get_redis_client;
 use crate::observe::metrics::{record_connection_rate_limit_redis_failure, record_connection_rate_limit_reject};
-use crate::plugins::common::redis_rate_limiter::RedisRateLimiter;
+use crate::plugins::common::redis_rate_limiter::{RateLimitResult, RedisRateLimiter};
 use crate::plugins::stream::stream_plugin_trait::{StreamContext, StreamPlugin, StreamPluginResult};
 use edgion_resources::duration::parse_duration;
 use edgion_resources::resources::edgion_plugins::{
@@ -40,7 +35,7 @@ pub struct ConnectionRateLimitPlugin {
     /// once at build time.
     ///
     /// Every instance defaults to the same `keyPrefix`, and the limit keys carry
-    /// only the listener port, so without this two `ConnectionRateLimit` entries
+    /// the listener port and optionally a source IP, so without this two `ConnectionRateLimit` entries
     /// active on one port — a listener-level plus a TCPRoute-level
     /// attachment, or two entries in one resource — would index the same Redis
     /// counter while each checked it against its own `rate`, and with differing
@@ -59,6 +54,7 @@ pub struct ConnectionRateLimitPlugin {
     // perSourceIp
     ip_rate: Option<(u64, IpSource)>,
     ip_interval_ms: u64,
+    ip_redis: bool,
     ip_on_redis_failure: OnRedisFailure,
     redis_timeout: Duration,
     core: RedisRateLimiter,
@@ -109,20 +105,25 @@ impl ConnectionRateLimitPlugin {
                 1,
                 edgion_resources::resources::edgion_stream_plugins::MAX_REDIS_ACCEPT_TIMEOUT_MS,
             );
-        let local_gate = if !init_failed {
-            pl_rate.and_then(|rate| {
-                let binding = LocalGateBinding::new(entry_scope, rate, pl_interval_ms);
-                if binding.is_none() {
-                    init_failed = true;
-                    tracing::error!(
-                        component = "stream_connection_rate_limit",
-                        entry_scope,
-                        error = "local gate initialization failed",
-                        "Failed to initialize ConnectionRateLimitConfig; all connections will be denied",
-                    );
-                }
-                binding
-            })
+        let listener = pl_rate.map(|rate| (rate, pl_interval_ms));
+        let source = cfg
+            .per_source_ip
+            .as_ref()
+            .filter(|s| s.mode.uses_local())
+            .map(|s| (s.rate, ip_interval_ms));
+        let ip_redis = cfg.per_source_ip.as_ref().is_some_and(|s| s.mode.uses_redis());
+        let local_gate = if !init_failed && (listener.is_some() || source.is_some()) {
+            let binding = LocalGateBinding::new(entry_scope, listener, source);
+            if binding.is_none() {
+                init_failed = true;
+                tracing::error!(
+                    component = "stream_connection_rate_limit",
+                    entry_scope,
+                    error = "local gate initialization failed",
+                    "Failed to initialize ConnectionRateLimitConfig; all connections will be denied",
+                );
+            }
+            binding
         } else {
             None
         };
@@ -138,6 +139,7 @@ impl ConnectionRateLimitPlugin {
             pl_on_redis_failure: pl_fail,
             ip_rate,
             ip_interval_ms,
+            ip_redis,
             ip_on_redis_failure: ip_fail,
             redis_timeout: Duration::from_millis(redis_timeout_ms),
             core: RedisRateLimiter::new(),
@@ -153,10 +155,12 @@ impl ConnectionRateLimitPlugin {
         }
     }
 
-    fn source_key(ctx: &StreamContext, source: &IpSource) -> Option<impl FnOnce() -> String> {
-        let port = ctx.listener_port;
-        let ip = ctx.select_ip(source)?;
-        Some(move || format!("ip:{port}:{ip}"))
+    fn selected_ip(ctx: &StreamContext, source: &IpSource) -> Option<IpAddr> {
+        ctx.select_ip(source).map(|ip| ip.to_canonical())
+    }
+
+    fn redis_source_key(port: u16, ip: IpAddr) -> String {
+        format!("ip:{port}:{ip}")
     }
 
     /// Run one Redis dimension with the configured accept-path timeout.
@@ -189,6 +193,15 @@ impl ConnectionRateLimitPlugin {
         let fut = self
             .core
             .check(&client, &policies, &self.scoped_key_prefix, 1, 4096, &limit_key);
+        self.redis_result(dimension, on_failure, fut).await
+    }
+
+    async fn redis_result(
+        &self,
+        dimension: &'static str,
+        on_failure: &OnRedisFailure,
+        fut: impl std::future::Future<Output = anyhow::Result<RateLimitResult>>,
+    ) -> bool {
         match tokio::time::timeout(self.redis_timeout, fut).await {
             Ok(Ok(result)) => result.allowed,
             _ => {
@@ -214,12 +227,29 @@ impl StreamPlugin for ConnectionRateLimitPlugin {
         }
         let port = ctx.listener_port;
 
-        // ---- Steps 1+2: perListener (evaluated first) ----
-        if let Some(rate) = self.pl_rate {
-            if !self.local_gate.as_ref().is_some_and(|gate| gate.try_acquire(port)) {
-                record_connection_rate_limit_reject("listener", "local");
-                return StreamPluginResult::Deny("connrate:deny:listener:local".into());
+        let source_ip = if let Some((_, source)) = &self.ip_rate {
+            let Some(ip) = Self::selected_ip(ctx, source) else {
+                return StreamPluginResult::Deny("stream:remote_ip_unavailable".into());
+            };
+            Some(ip)
+        } else {
+            None
+        };
+        if let Some(gate) = &self.local_gate {
+            match gate.try_acquire(port, source_ip) {
+                Err(LocalDenial::Listener) => {
+                    record_connection_rate_limit_reject("listener", "local");
+                    return StreamPluginResult::Deny("connrate:deny:listener:local".into());
+                }
+                Err(LocalDenial::SourceIp) => {
+                    record_connection_rate_limit_reject("source_ip", "local");
+                    return StreamPluginResult::Deny("connrate:deny:source_ip:local".into());
+                }
+                Ok(()) => {}
             }
+        }
+
+        if let Some(rate) = self.pl_rate {
             if self.pl_redis_distributed {
                 let allowed = self
                     .redis_dimension(
@@ -237,13 +267,15 @@ impl StreamPlugin for ConnectionRateLimitPlugin {
             }
         }
 
-        // ---- Step 2: perSourceIp (Redis) ----
-        if let Some((rate, source)) = &self.ip_rate {
-            let Some(key) = Self::source_key(ctx, source) else {
-                return StreamPluginResult::Deny("stream:remote_ip_unavailable".into());
-            };
+        if let (true, Some((rate, _)), Some(ip)) = (self.ip_redis, &self.ip_rate, source_ip) {
             let allowed = self
-                .redis_dimension("source_ip", key, *rate, self.ip_interval_ms, &self.ip_on_redis_failure)
+                .redis_dimension(
+                    "source_ip",
+                    || Self::redis_source_key(port, ip),
+                    *rate,
+                    self.ip_interval_ms,
+                    &self.ip_on_redis_failure,
+                )
                 .await;
             if !allowed {
                 record_connection_rate_limit_reject("source_ip", "redis");

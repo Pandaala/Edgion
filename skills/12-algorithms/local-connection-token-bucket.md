@@ -36,14 +36,47 @@ A higher caller generation first settles old-rate refill, then credits a positiv
 capacity difference or clamps to the lower capacity. Changed parameters reset the
 baseline to effective now; equal parameters only advance the generation. Finally,
 consume 1000 if available, otherwise deny. These steps form one locked transition.
-Old callers consume the current activated local budget and cannot downgrade it.
+Old callers keep their enabled dimensions and IP selector. They consume the
+active budget for each local check they perform and cannot downgrade it.
+
+## Local IP accounting
+
+For `gw-plugrt-05`, a port's optional `SourceBuckets` holds at most 4,096
+canonical addresses and one ordered deadline per address. Source and listener
+use the same `GateState` math. Within one entry the port mutex covers both
+checks. Settle the listener and check availability, admit the source, then
+charge the listener only on success. A source denial preserves the listener
+refill baseline and balance unless a parameter change requires settling at
+the old rate. Otherwise retries could repeatedly discard fractional credit.
+An exhausted listener cannot create a
+new IP bucket. No Redis call holds the lock.
+
+The earliest safe replacement sample for balance B is
+`last + ceil((C - B) * i / C)`. This inverts the rounded refill above.
+The numerator fits u128 because validated C is at most 10^9 and i at most
+2,147,483,647 ms. The wait is at most i, so it fits in u64. Recompute on balance or parameter changes. On a miss at
+capacity, reclaim at most one fully refilled bucket or deny the new IP.
+Recreating a full bucket grants zero additional tokens. An arbitrary LRU
+eviction could restore up to a full burst per returning address.
+
+The port records the latest active source generation even on listener denial.
+An IP settles at its own previous rate on next evaluation and adopts that
+policy, skipping unseen versions. A fully refilled old bucket migrates to a
+full new bucket, so its deadline remains safe across intervening changes.
+A stale invocation cannot resurrect earlier limits after reclamation.
 
 ## Contract
 
-- Expected O(1) map lookup and constant-time arithmetic. One read lock plus one
+- Listener-only path: expected O(1) map lookup and constant-time arithmetic. One read lock plus one
   bucket mutex on a hit. No production allocation in gate hits or transitions;
   first entry/port construction allocates. No gate lock spans Redis or logging.
-- One persistent registry, partitioned by entry. No eviction or duplicated
+- With IP accounting, hash lookup is expected O(1) and ordered deadline
+  updates are O(log n) under the port mutex. Both indices grow on demand.
+  The shared sharded LRU and TinyUFO can evict active debt. DemandLru orders
+  by recency instead of exact refill time. None supports this atomic
+  debit with earliest-full replacement. The indices live only inside the
+  existing port state and have no independent lifecycle.
+- One persistent registry, partitioned by entry. No port eviction or duplicated
   per-worker budgets. Port cardinality is bounded by `u16`; scope count can grow
   with operator churn. This budget registry is not an LRU/TinyUFO cache.
 - Production uses monotonic `Instant` sampled inside the state mutex. Test clocks
@@ -55,10 +88,10 @@ Old callers consume the current activated local budget and cannot downgrade it.
 - All scaled balances are `u128`. Two `u64` factors fit `u128`; for `d < i`,
   `p / i < r` and `p % i < i`. Scaling either term by 1000, summing and adding
   the current capacity-bounded balance remain far below `u128::MAX`. Full-period
-  refill takes the cap branch. No narrowing cast or three-factor product exists.
+  refill takes the cap branch. Refill uses no narrowing cast or three-factor product.
 - Generation allocation uses checked `u64` increment during construction and
-  fails new initialization closed on exhaustion. Generations follow production
-  serial conf-sync order. Activation is per-port first use; skipped/unexecuted
+  fails new initialization closed on exhaustion. The plugin publisher writer lock orders
+  generation construction across resource kinds. Activation is per-port first use; skipped/unexecuted
   generations have no migration effect. The mutex also covers initial activation.
 
 ## Why this algorithm
@@ -96,7 +129,7 @@ Accepted configuration now uses the shared Redis rate-limit numeric domain:
 100..=2,147,483,647. The same lower-layer contract guards resource validation,
 Gateway Redis execution and local-gate binding.
 
-### Measurement
+### Historical listener-only measurement
 
 The ignored in-crate `local_gate_contention_measurement` fixture has identical
 workloads before/after, changing only construction/admission adapters. Each case

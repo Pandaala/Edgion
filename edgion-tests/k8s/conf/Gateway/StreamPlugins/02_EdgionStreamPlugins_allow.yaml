@@ -1,5 +1,5 @@
 # EdgionStreamPlugins: allow all IPs (for ConnectionFilter positive testing)
-# Verifies that a filter with allow-all policy does NOT block connections
+# The bare-name listener allows the first connection and rate-limits a second.
 apiVersion: edgion.io/v1
 kind: EdgionStreamPlugins
 metadata:
@@ -12,3 +12,6 @@ spec:
         allowRefs:
           - name: acl-allow-all-ips-allow-976c8bc59f
         defaultAction: allow
+    - type: ConnectionRateLimit
+      config:
+        perSourceIp: {mode: Local, rate: 1, interval: 1s}

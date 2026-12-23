@@ -13,3 +13,6 @@ spec:
         defaultAction: deny
         allowRefs:
           - name: acl-udp-allow-localhost-allow-1f567d51d3
+    - type: ConnectionRateLimit
+      config:
+        perSourceIp: {mode: Local, rate: 1, interval: 5s}

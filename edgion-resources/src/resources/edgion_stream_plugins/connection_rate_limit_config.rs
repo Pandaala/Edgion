@@ -2,7 +2,7 @@
 //!
 //! Two independently optional dimensions: `perListener` (process-level backstop;
 //! a local in-process gate plus an optional Redis fleet-wide cap) and
-//! `perSourceIp` (Redis-backed per-source throttle). Per-dimension `onRedisFailure`
+//! `perSourceIp` (local, Redis, or both). Per-dimension `onRedisFailure`
 //! defaults differ: perListener => Deny (fail-close), perSourceIp => Allow (fail-open).
 
 use super::connection_ip_restriction_rules::default_stream_ip_source;
@@ -37,7 +37,7 @@ fn default_redis_timeout() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PerListenerLimit {
-    /// Max new connections per interval for this listener port.
+    /// Listener bucket capacity and refill per interval. Also the optional Redis quota.
     #[schemars(range(min = 1, max = 1000000))]
     pub rate: u64,
     /// Interval GEP-2257 duration string (e.g. "1s", "500ms").
@@ -55,20 +55,45 @@ pub struct PerListenerLimit {
     pub interval_duration: Option<Duration>,
 }
 
-/// Per-source-IP connection-rate limit, enforced via Redis.
+/// Enforcement for each selected source IP on a listener port.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum PerSourceIpMode {
+    /// Use only the distributed quota. This is the default when mode is omitted.
+    #[default]
+    Redis,
+    /// Use only the process-local token bucket.
+    Local,
+    /// Require local admission before checking the distributed quota.
+    LocalAndRedis,
+}
+
+impl PerSourceIpMode {
+    pub fn uses_local(self) -> bool {
+        matches!(self, Self::Local | Self::LocalAndRedis)
+    }
+
+    pub fn uses_redis(self) -> bool {
+        matches!(self, Self::Redis | Self::LocalAndRedis)
+    }
+}
+
+/// Per-source-IP connection-rate limit.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PerSourceIpLimit {
+    /// Where to enforce the configured rate and interval. Defaults to Redis.
+    #[serde(default)]
+    pub mode: PerSourceIpMode,
     /// TCPRoute can select the trusted transport client after PROXY processing.
     #[serde(default = "default_stream_ip_source")]
     pub ip_source: IpSource,
-    /// Max new connections per interval per source IP.
+    /// Per-IP local bucket capacity and refill per interval, or Redis quota, or both.
     #[schemars(range(min = 1, max = 1000000))]
     pub rate: u64,
     /// Interval GEP-2257 duration string (e.g. "1s", "500ms").
     #[schemars(pattern(crate::duration::GEP2257_PATTERN))]
     pub interval: String,
-    /// Redis-failure policy. Default Allow (fail-open) to avoid collateral blocking.
+    /// Redis-failure policy. Default Allow. A local denial always stops admission.
     #[serde(default = "default_on_redis_failure_allow")]
     pub on_redis_failure: OnRedisFailure,
     /// Parsed interval (runtime only).
@@ -82,10 +107,10 @@ pub struct PerSourceIpLimit {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionRateLimitConfig {
     /// Redis LinkSys ref ("namespace/name"). Required only when a Redis-backed
-    /// dimension is enabled (perSourceIp, or perListener with redisDistributed).
+    /// dimension is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redis_ref: Option<String>,
-    /// Rate-limit algorithm. Default SlidingWindow.
+    /// Redis rate-limit algorithm. Local limits always use token buckets.
     #[serde(default)]
     pub algorithm: RateLimitAlgorithm,
     /// Redis key prefix (must end with ':'). Default "edgion:crl:".
@@ -107,9 +132,10 @@ pub struct ConnectionRateLimitConfig {
 }
 
 impl ConnectionRateLimitConfig {
-    /// True if any dimension needs Redis (perSourceIp always; perListener only when distributed).
+    /// Both target validation and reference owner checks use this predicate.
     pub fn needs_redis(&self) -> bool {
-        self.per_source_ip.is_some() || self.per_listener.as_ref().is_some_and(|l| l.redis_distributed)
+        self.per_source_ip.as_ref().is_some_and(|s| s.mode.uses_redis())
+            || self.per_listener.as_ref().is_some_and(|l| l.redis_distributed)
     }
 
     fn check_rate_interval(label: &str, rate: u64, interval: &str) -> Option<String> {

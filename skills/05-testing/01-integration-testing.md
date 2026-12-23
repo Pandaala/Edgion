@@ -439,7 +439,7 @@ The final step of the full `run_integration.sh` flow enumerates the output of `-
 | `RouteDelegationDynamic` | `HTTPRoute/Delegation/DynamicTest` | Child-only update moves /pay → /pay2 and the Gateway rebuilds only the child subtree; parent-only narrowing changes the intersected scope (including a regex child rule) |
 | `GrpcRouteDelegationDynamic` | `GRPCRoute/Delegation/DynamicTest` | Child-only update moves the narrowed method SayHello → StreamNumbers; only the child is republished and its subtree hot-swapped |
 | `SpBackendChange` | `HTTPRoute/Backend/SessionPersistenceBackendChange/DynamicTest` | SessionPersistence cookie re-routes to a healthy backend after backend-a is drained |
-| `TcpEspReload` | `TCPRoute/StreamPlugins/DynamicTest` | Hot-reload of EdgionStreamPlugins allow-list on a TCPRoute listener (allow→deny→allow) |
+| `TcpEspReload` | `TCPRoute/StreamPlugins/DynamicTest` | TCPRoute ACL allow → deny, local source-IP exhaustion, one extra token on rate increase, then ACL restoration |
 
 ### Where the framework lives
 

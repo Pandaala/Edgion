@@ -150,7 +150,7 @@ Review invariants and accepted limits:
 - `edgion_downstream_connections_active` counts admitted listener sockets (after
   a successful chain); internal counters also include sockets still in admission.
 - Memory-pressure shedding is outside the scope of listener socket admission.
-  Per-client concurrency limits are covered by gw-plugrt-05. Idle HTTP/2, slow HTTP/1 headers
+  Idle HTTP/2, slow HTTP/1 headers
   and the h2c preface peek can hold a slot without a deadline; tracked in
   `tasks/todo/downstream-slot-hold-deadlines.md`.
 
@@ -194,4 +194,7 @@ Re-evaluate when Pingora changes accept ownership, stream wrapping, or the
 - arch-02: the locked Pingora fork at `f516659` attaches the connection permit
   to the accepted stream. The project [declined a fixed HTTP request ceiling](../intentional-design/http-request-concurrency.md).
   [Memory-pressure shedding](../../../../tasks/todo/gateway-overload-manager.md) remains open.
-- gw-plugrt-05: per-listener concurrency cap resolved here; per-IP limiting remains open.
+- gw-plugrt-05: the listener cap counts all peers together.
+  [Per-IP concurrency](../../../../tasks/todo/per-source-ip-concurrent-connection-limit.md)
+  remains open. The [local per-IP rate limit](../../rate-limit/regression-guards/local-connection-admission-transitions.md)
+  controls new admissions separately from concurrent connections.

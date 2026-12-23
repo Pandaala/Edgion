@@ -19,7 +19,7 @@
 // - 31270: HTTP (no ConnectionFilter, control group)
 // - 31271: TCP (deny-all ConnectionFilter)
 // - 31272: TCP (qualified Gateway reference rejected, fail-close)
-// - 31269: TCP (allow-all ConnectionFilter, bare name -> namespace normalization)
+// - 31269: TCP (bare-name allow-all ACL, then one local connection per IP per second)
 // - 31268: TCP (ConnectionLimit maxConnections: 2; 08_/09_/10_ conn_limit files)
 
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
@@ -79,6 +79,18 @@ where
 }
 
 impl StreamPluginsTestSuite {
+    /// Both Gateway and TCPRoute stream denials close the accepted TCP socket
+    /// before reading application data. Refusal and timeouts are inconclusive.
+    pub(crate) async fn expect_closed(host: &str, port: u16) -> Result<(), String> {
+        observe_rejections(
+            || TcpStream::connect((host, port)),
+            1,
+            Duration::from_secs(3),
+            Duration::from_secs(2),
+        )
+        .await
+    }
+
     /// Test: HTTP listener without ConnectionFilter should work normally
     fn test_http_no_filter() -> TestCase {
         TestCase::new(
@@ -177,6 +189,46 @@ impl StreamPluginsTestSuite {
         )
     }
 
+    // A previous suite invocation may have spent this source's token on the
+    // still-running Gateway. Retry only a close before the first echo byte.
+    async fn wait_for_bare_echo(host: &str, port: u16) -> Result<(), String> {
+        const DATA: &[u8] = b"Hello BareName StreamPlugins";
+        let probe = async {
+            loop {
+                let mut stream = TcpStream::connect((host, port))
+                    .await
+                    .map_err(|e| format!("Bare-name connection failed: {e}"))?;
+                let mut buf = [0; DATA.len()];
+                let first = async {
+                    stream.write_all(DATA).await?;
+                    stream.read(&mut buf).await
+                }
+                .await;
+                match first {
+                    Ok(0) => {}
+                    Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe) => {}
+                    Err(e) => return Err(format!("Bare-name echo failed: {e}")),
+                    Ok(n) => {
+                        stream
+                            .read_exact(&mut buf[n..])
+                            .await
+                            .map_err(|e| format!("Incomplete echo: {e}"))?;
+                        return if buf == DATA {
+                            Ok(())
+                        } else {
+                            Err("Echo mismatch on the bare-name listener".into())
+                        };
+                    }
+                }
+                drop(stream);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), probe)
+            .await
+            .map_err(|_| "Bare-name listener did not echo within 5s".to_string())?
+    }
+
     /// Test: a Gateway whose stream-plugins annotation uses the BARE name
     /// (no namespace) must normalize it with the Gateway's own namespace,
     /// resolve the allow-all resource, and pass connections through.
@@ -185,7 +237,7 @@ impl StreamPluginsTestSuite {
     fn test_tcp_bare_name_allowed() -> TestCase {
         TestCase::new(
             "tcp_connection_allowed_by_bare_name_filter",
-            "Bare-name stream-plugins annotation should normalize and pass connections through",
+            "Bare-name stream plugins should allow one echo then reject the same IP locally",
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
@@ -206,40 +258,16 @@ impl StreamPluginsTestSuite {
                             "ports.json Gateway/StreamPlugins.tcp_bare is not set".to_string(),
                         );
                     };
-                    let addr = format!("{}:{}", ctx.target_host, bare_port);
-                    let test_data = b"Hello BareName StreamPlugins";
-
-                    match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await {
-                        Ok(Ok(mut stream)) => {
-                            if let Err(e) = stream.write_all(test_data).await {
-                                return TestResult::failed(start.elapsed(), format!("Write failed: {}", e));
-                            }
-                            let mut buf = vec![0u8; 1024];
-                            match tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await {
-                                Ok(Ok(n)) if n > 0 => TestResult::passed_with_message(
-                                    start.elapsed(),
-                                    format!(
-                                        "Bare-name annotation resolved; connection passed through ({} bytes echoed)",
-                                        n
-                                    ),
-                                ),
-                                Ok(Ok(_)) => TestResult::failed(
-                                    start.elapsed(),
-                                    "Connection closed immediately (0 bytes) — bare name may have fail-closed"
-                                        .to_string(),
-                                ),
-                                Ok(Err(e)) => TestResult::failed(start.elapsed(), format!("Read failed: {}", e)),
-                                Err(_) => TestResult::failed(start.elapsed(), "Read timed out".to_string()),
-                            }
-                        }
-                        Ok(Err(e)) => TestResult::failed(
+                    if let Err(error) = Self::wait_for_bare_echo(&ctx.target_host, bare_port).await {
+                        return TestResult::failed(start.elapsed(), error);
+                    }
+                    // A retry here would hide an extra admission.
+                    match Self::expect_closed(&ctx.target_host, bare_port).await {
+                        Ok(()) => TestResult::passed_with_message(
                             start.elapsed(),
-                            format!("Connection refused (bare name likely fail-closed): {}", e),
+                            "Bare-name listener echoed once and closed the next connection".into(),
                         ),
-                        Err(_) => TestResult::failed(
-                            start.elapsed(),
-                            "Connection timed out (bare name likely fail-closed)".to_string(),
-                        ),
+                        Err(error) => TestResult::failed(start.elapsed(), format!("Local IP limit: {error}")),
                     }
                 })
             },

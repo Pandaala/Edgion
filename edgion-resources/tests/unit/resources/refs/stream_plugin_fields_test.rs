@@ -49,6 +49,27 @@ fn active_stream_redis_field_checks_actual_owner_and_preserves_target_grammar() 
 }
 
 #[test]
+fn source_mode_activates_redis_owner_checks_only_for_distributed_quotas() {
+    for (mode, requires_owner) in [("Local", false), ("Redis", true), ("LocalAndRedis", true)] {
+        let mut owner = owner(false);
+        owner.metadata.name = None;
+        let EdgionStreamPlugin::ConnectionRateLimit(config) = &mut owner.spec.plugins.as_mut().unwrap()[0].plugin
+        else {
+            unreachable!()
+        };
+        config.per_source_ip = Some(
+            serde_json::from_value(json!({
+                "mode": mode, "rate": 1, "interval": "1s"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(config.validation_error(), None);
+        let field = StreamConnectionRateLimitField::from_plugins(&owner, 0).unwrap();
+        assert_eq!(field.configuration().is_err(), requires_owner, "{mode}");
+    }
+}
+
+#[test]
 fn inactive_stream_redis_fields_and_fresh_dimension_changes_use_actual_config() {
     let mut owner = owner(false);
     owner.metadata.name = None;

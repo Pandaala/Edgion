@@ -351,15 +351,15 @@ TCP/TLS connections or UDP sessions. Listener attachments run pre-TLS on Pingora
 `Service` listeners; TCP/UDP route attachments run at their owning connection/session
 lifecycle. The checks are:
 
-1. **Local per-listener gate** (token bucket, process-global keyed by plugin
-   entry scope and listener port; survives config hot-reload). No external dependency, so it
-   stays available under flood when Redis is the first thing to fall over.
-2. **Optional Redis** (sliding/fixed/token-bucket via the shared
-   `RedisRateLimiter` core) for `perSourceIp` and, when `redisDistributed: true`,
-   a fleet-wide `perListener` cap. Accept-path Redis calls are capped by the
+1. **Local token buckets** for configured `perListener` and for
+   `perSourceIp.mode` equal to `Local` or `LocalAndRedis`. Both dimensions
+   must pass before either is charged. Local refusal skips Redis in this entry.
+2. **Optional Redis** via the shared `RedisRateLimiter` core, first for
+   `perListener.redisDistributed: true`, then for `perSourceIp.mode` equal
+   to `Redis` (the default) or `LocalAndRedis`. Accept-path Redis calls are capped by the
    configurable **`redisTimeout`** (default `100ms`, hard-capped at `1s`) per
    Redis dimension. Multiple dimensions or entries can accumulate waits.
-   `perSourceIp` has no local fallback; missing/unhealthy clients apply the
+   Missing/unhealthy clients apply the
    failure policy immediately. Listener-attached Redis checks still occupy
    an accept task while awaiting a response. Local filtering reduces that load
    but does not eliminate the wait. See the
@@ -374,21 +374,26 @@ The local runtime binds `LocalGateBinding` once during valid plugin construction
 The existing process-lifetime registry owns an `EntryGates` per entry scope;
 connection hits resolve a sparse `u16` port map under that entry's read lock,
 release it, and enter the bucket mutex. Only first use allocates a port slot.
-The registry remains non-evicting budget state, not a general-purpose cache.
+Entry and port slots persist. Each port tracks up to 4,096 canonical source
+IPs when configured. An unseen IP at capacity needs a fully refilled slot
+or admission fails. The source dimension uses the same selected address for
+local and distributed checks.
 
-`LocalRateGate` publishes an unactivated `Mutex<Option<GateState>>` slot. Its
+`LocalRateGate` publishes an unactivated `Mutex<PortState>` slot. Its
 first locked admission initializes the generation, parameters, full balance and
 monotonic timestamp together. Every subsequent admission atomically settles old
 refill, adopts a higher runtime generation if encountered, migrates capacity,
-and consumes one token. An old runtime cannot restore its parameters. Equal
+and consumes one token per active local dimension on local success.
+Source buckets settle lazily at their next check under the latest activated
+port source policy. An old runtime cannot restore its parameters. Equal
 parameters preserve the refill baseline; changed parameters start a new baseline
 after old-rate settlement. No gate lock spans Redis work or observability.
 
-Generations follow the production serial conf-sync construction order. Activation
+Generations follow construction order under the plugin publisher writer lock. Activation
 is lazy per port, not eager at store publication. Constructed but unexecuted
 generations have no budget effect; intermediate unobserved generations are skipped.
-Older pinned admissions consume the newest activated local budget while retaining
-their original Redis settings. This does not provide a local-plus-Redis transaction.
+Pinned admissions keep their enabled dimensions, IP selector and Redis settings.
+Each local dimension they execute uses its latest activated parameters. This does not provide a local-plus-Redis transaction.
 See the [algorithm contract](../../12-algorithms/local-connection-token-bucket.md)
 and [local transition regression guard](../../04-review/rate-limit/regression-guards/local-connection-admission-transitions.md).
 
@@ -401,7 +406,7 @@ spec:
     - type: ConnectionRateLimit
       config:
         # redisRef is required only when a Redis-backed dimension is on
-        # (perSourceIp, or perListener with redisDistributed: true).
+        # (Redis or LocalAndRedis source mode, or distributed perListener).
         redisRef: "default/shared-redis"
         algorithm: SlidingWindow            # default
         redisTimeout: "200ms"               # default 100ms; hard-capped at 1s
@@ -448,7 +453,7 @@ command error or `redisTimeout` elapse).
 User-facing config reference (canonical): see
 `docs/en/user-guide/tcp-route/stream-plugins.md` — "ConnectionRateLimit"
 (`redisTimeout`, the inbound-fd vs outbound-pool rationale, the `perSourceIp`
-no-backstop caveat, and the PromQL alert example).
+mode table, and the PromQL alert example).
 
 ## ConnectionLimit (concurrent connection cap)
 

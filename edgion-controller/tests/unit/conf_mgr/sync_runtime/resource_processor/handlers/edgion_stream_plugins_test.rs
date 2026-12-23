@@ -276,6 +276,42 @@ spec:
 }
 
 #[test]
+fn preparse_requires_redis_only_for_active_distributed_source_limits() {
+    let mut esp: EdgionStreamPlugins = yaml_serde::from_str(
+        r#"
+apiVersion: edgion.io/v1
+kind: EdgionStreamPlugins
+metadata: {name: limits, namespace: default}
+spec:
+  plugins:
+    - type: ConnectionRateLimit
+      config:
+        perSourceIp: {mode: Local, rate: 10, interval: 1s}
+    - type: ConnectionRateLimit
+      config:
+        perSourceIp: {rate: 10, interval: 1s}
+    - type: ConnectionRateLimit
+      config:
+        perSourceIp: {mode: LocalAndRedis, rate: 10, interval: 1s}
+    - type: ConnectionRateLimit
+      config:
+        redisRef: default/redis
+        perSourceIp: {mode: LocalAndRedis, rate: 10, interval: 1s}
+    - type: ConnectionRateLimit
+      enable: false
+      config:
+        perSourceIp: {mode: Redis, rate: 10, interval: 1s}
+"#,
+    )
+    .unwrap();
+    let errors = EdgionStreamPluginsHandler::new().preparse(&mut esp, &make_ctx());
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (index, error) in (1..=2).zip(errors) {
+        assert!(error.starts_with(&format!("plugins[{index}] (ConnectionRateLimit): redisRef is required")));
+    }
+}
+
+#[test]
 fn preparse_validates_enabled_connection_limit_only() {
     let yaml = r#"
 apiVersion: edgion.io/v1
