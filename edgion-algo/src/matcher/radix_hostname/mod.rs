@@ -2,7 +2,7 @@
 //!
 //! Route matching follows Gateway API hostname-intersection semantics and may
 //! match multiple labels below a wildcard suffix. Certificate selection is kept
-//! in [`rfc6125`] and intentionally matches exactly one wildcard label.
+//! in [`rfc6125_hostname`](super::rfc6125_hostname) and intentionally matches exactly one wildcard label.
 
 mod input;
 mod pattern;
