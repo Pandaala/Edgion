@@ -59,6 +59,14 @@ fn test_gateway() -> Gateway {
     }
 }
 
+fn test_leaf_pem(hours_until_expiry: i64) -> String {
+    let now = ::time::OffsetDateTime::now_utc();
+    let mut params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
+    params.not_before = now - ::time::Duration::hours(2);
+    params.not_after = now + ::time::Duration::hours(hours_until_expiry);
+    params.self_signed(&rcgen::KeyPair::generate().unwrap()).unwrap().pem()
+}
+
 fn test_acme() -> EdgionAcme {
     yaml_serde::from_str(
         r#"
@@ -305,7 +313,7 @@ async fn certificate_publication_rechecks_authority_between_writes() {
             &api,
             &attempt,
             &AcmeCertificateResult {
-                certificate_pem: "test certificate".into(),
+                certificate_pem: test_leaf_pem(4),
                 private_key_pem: Zeroizing::new("test key".into()),
             },
             "test-account",
@@ -1098,6 +1106,106 @@ async fn admitted_attempt_survives_gateway_republication_but_rejects_a_new_liste
 }
 
 #[tokio::test]
+async fn short_leaf_publication_and_startup_agree_on_the_next_check() {
+    let _guard = ACME_TEST_MUTEX.lock().await;
+    let capture = NotificationCapture::install();
+    let mut acme = test_acme();
+    acme.metadata.resource_version = Some("10".into());
+    acme.spec.auto_edgion_tls.enabled = false;
+    let runtime = eligibility_runtime(&mut acme.clone());
+    let source = Arc::new(Mutex::new(serde_json::to_value(&acme).unwrap()));
+    let server = source.clone();
+    let client = Client::new(
+        service_fn(move |request: http::Request<Body>| {
+            let server = server.clone();
+            async move {
+                let (parts, body) = request.into_parts();
+                let mut code = 200;
+                let value = match parts.method {
+                    http::Method::GET if parts.uri.path().ends_with("/secrets/certificate") => {
+                        code = 404;
+                        json!({"apiVersion":"v1","kind":"Status","status":"Failure","code":404,"reason":"NotFound","message":"absent"})
+                    }
+                    http::Method::GET => server.lock().clone(),
+                    http::Method::POST => serde_json::from_slice(&body.collect_bytes().await.unwrap()).unwrap(),
+                    http::Method::PATCH => {
+                        let patch: serde_json::Value =
+                            serde_json::from_slice(&body.collect_bytes().await.unwrap()).unwrap();
+                        let mut current = server.lock();
+                        if patch["status"]["phase"] == "Ready" {
+                            current["status"] = patch["status"].clone();
+                        } else {
+                            assert_eq!(patch["status"], json!({}));
+                        }
+                        current.clone()
+                    }
+                    other => panic!("unexpected method {other}"),
+                };
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(code)
+                        .body(Body::from(value.to_string().into_bytes()))
+                        .unwrap(),
+                )
+            }
+        }),
+        "default",
+    );
+    let api = Api::namespaced(client.clone(), "default");
+    let attempt = test_attempt(client.clone(), acme, runtime.clone(), capture.generation);
+    let certificate = AcmeCertificateResult {
+        certificate_pem: test_leaf_pem(4),
+        private_key_pem: Zeroizing::new("test key".into()),
+    };
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        finish_issued_attempt(&api, &attempt, "test", certificate, "account"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let AttemptOutcome::Success(first) = outcome else {
+        panic!("expected publication")
+    };
+    assert!((7100..=7200).contains(&first.as_secs()));
+    assert!(source.lock()["status"]["certificateNotBefore"].is_string());
+    let recovered = check_resource(
+        client,
+        runtime,
+        None,
+        capture.generation,
+        CancellationToken::new(),
+        "default/test",
+        TriggerKind::Startup,
+    )
+    .await;
+    let CheckOutcome::Wait(delay, TriggerKind::Renewal) = recovered else {
+        panic!("expected renewal timer")
+    };
+    assert!((7100..=7200).contains(&delay.as_secs()));
+}
+
+#[tokio::test]
+async fn unusable_leaf_exits_publication_without_writing_a_secret() {
+    let acme = test_acme();
+    let runtime = eligibility_runtime(&mut acme.clone());
+    async fn unexpected_io(_: http::Request<Body>) -> std::result::Result<Response<Body>, Infallible> {
+        panic!("unusable certificate must be rejected before IO")
+    }
+    let client = Client::new(service_fn(unexpected_io), "default");
+    let api = Api::namespaced(client.clone(), "default");
+    let attempt = test_attempt(client, acme, runtime, 0);
+    for pem in [test_leaf_pem(-1), "invalid".to_string()] {
+        let certificate = AcmeCertificateResult {
+            certificate_pem: pem,
+            private_key_pem: Zeroizing::new("test key".into()),
+        };
+        let result = finish_issued_attempt(&api, &attempt, "test", certificate, "account").await;
+        assert!(matches!(result, Err(error) if error.is::<UnusableCertificate>()));
+    }
+}
+
+#[tokio::test]
 async fn ready_recovery_clears_stale_scheduler_checkpoint() {
     let _guard = ACME_TEST_MUTEX.lock().await;
     let capture = NotificationCapture::install();
@@ -1570,7 +1678,22 @@ fn renewal_uses_actual_lifetime_and_optional_minimum() {
         let expiry = issued + chrono::Duration::days(days);
         let at = renewal_time(&acme, Some(start), Some(start), expiry);
         assert_eq!(at, expiry - chrono::Duration::days(lead_days));
-        assert_eq!(renewal_delay(&acme, Some(at), issued), Duration::from_secs(86400));
+        assert_eq!(renewal_delay(&acme, at, issued), Duration::from_secs(86400));
+    }
+}
+
+#[test]
+fn renewal_minimum_cannot_force_repeated_orders_just_after_publication() {
+    let mut acme = test_acme();
+    let start = "2026-01-01T00:00:00Z";
+    let issued = start.parse::<DateTime<Utc>>().unwrap();
+    for (hours, floor, wait_hours) in [(721, "720h", 24), (144, "143h59m", 24), (6, "5h59m", 2)] {
+        acme.spec.renewal.renew_before = Some(floor.into());
+        let expiry = issued + chrono::Duration::hours(hours);
+        assert_eq!(
+            renewal_time(&acme, Some(start), Some(start), expiry),
+            issued + chrono::Duration::hours(wait_hours)
+        );
     }
 }
 
@@ -1581,13 +1704,18 @@ fn short_certificate_deadline_survives_rechecks_and_delayed_publication() {
     let issued = start.parse::<DateTime<Utc>>().unwrap();
     let expiry = issued + chrono::Duration::hours(6);
     let at = renewal_time(&acme, Some(start), Some(start), expiry);
-    assert_eq!(renewal_delay(&acme, Some(at), issued), Duration::from_secs(14400));
+    assert_eq!(renewal_delay(&acme, at, issued), Duration::from_secs(14400));
     assert_eq!(
-        renewal_delay(&acme, Some(at), at - chrono::Duration::seconds(1)),
+        renewal_delay(&acme, at, at - chrono::Duration::seconds(1)),
         Duration::from_secs(1)
     );
-    assert_eq!(renewal_delay(&acme, Some(at), at), MIN_RENEWAL_DELAY);
-    assert_eq!(renewal_delay(&acme, Some(at), expiry), MIN_RENEWAL_DELAY);
+    assert_eq!(renewal_delay(&acme, at, at), Duration::ZERO);
+    // Checkpoint cleanup recovered two minutes before expiry.
+    assert_eq!(
+        renewal_delay(&acme, at, expiry - chrono::Duration::minutes(2)),
+        Duration::ZERO
+    );
+    assert_eq!(renewal_delay(&acme, at, expiry), Duration::ZERO);
     assert_eq!(renewal_time(&acme, None, Some(start), expiry), at);
     assert_eq!(renewal_time(&acme, Some("invalid"), Some(start), expiry), at);
     assert!(renewal_time(&acme, None, None, expiry) <= issued);
@@ -1942,15 +2070,16 @@ async fn certificate_create_race_rechecks_ownership_then_retries_only_failed_sta
     let api = Api::namespaced(client.clone(), "default");
     let attempt = test_attempt(client, acme, runtime, capture.generation);
     let certificate = AcmeCertificateResult {
-        certificate_pem: "certificate-sentinel".into(),
+        certificate_pem: test_leaf_pem(4),
         private_key_pem: Zeroizing::new("private-sentinel".into()),
     };
     let outcome = tokio::time::timeout(
         CONTROL_PLANE_RECHECK_DELAY * 3,
-        finish_issued_attempt(api, &attempt, "test", certificate, "account-uri"),
+        finish_issued_attempt(&api, &attempt, "test", certificate, "account-uri"),
     )
     .await
-    .expect("publication must stop after persisting the conflict");
+    .expect("publication must stop after persisting the conflict")
+    .unwrap();
     assert!(matches!(outcome, AttemptOutcome::Failed(None)));
     let secret = "/api/v1/namespaces/default/secrets/certificate";
     let status = "/apis/edgion.io/v1/namespaces/default/edgionacmes/test/status";
@@ -2156,13 +2285,14 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
             "unused-default",
         );
         let api = Api::namespaced(client.clone(), &namespace);
+        let pem = test_leaf_pem(4);
         let attempt = test_attempt(client.clone(), acme, runtime, capture.generation);
         let result = publish_certificate(
             &client,
             &api,
             &attempt,
             &AcmeCertificateResult {
-                certificate_pem: "certificate-sentinel".into(),
+                certificate_pem: pem.clone(),
                 private_key_pem: Zeroizing::new("private-sentinel".into()),
             },
             "account-uri",
@@ -2257,7 +2387,7 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
         assert_eq!(
             secret.data.unwrap(),
             BTreeMap::from([
-                ("tls.crt".into(), ByteString(b"certificate-sentinel".to_vec())),
+                ("tls.crt".into(), ByteString(pem.into_bytes())),
                 ("tls.key".into(), ByteString(b"private-sentinel".to_vec()))
             ])
         );

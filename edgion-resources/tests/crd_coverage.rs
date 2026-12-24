@@ -1090,6 +1090,17 @@ fn acme_status_declares_runtime_owned_fields() {
 }
 
 #[test]
+fn acme_renewal_minimum_has_no_crd_default() {
+    let spec = crd_section("edgion_acme_crd.yaml", "spec");
+    let renewal = &spec["properties"]["renewal"];
+    let minimum = &renewal["properties"]["renewBefore"];
+    assert_eq!(minimum["type"], "string");
+    assert_eq!(minimum["pattern"], edgion_resources::duration::GEP2257_PATTERN);
+    assert!(minimum.get("default").is_none());
+    assert!(renewal["default"].get("renewBefore").is_none());
+}
+
+#[test]
 fn acme_challenge_crd_matches_http01_only_runtime() {
     use edgion_resources::resources::edgion_acme::AcmeChallenge;
 

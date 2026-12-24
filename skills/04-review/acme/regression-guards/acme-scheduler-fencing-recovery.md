@@ -119,20 +119,28 @@ The lead is one third of the actual lifetime, raised by an optional
 `spec.renewal.renewBefore` minimum only if it fits strictly inside both the
 lifetime and the time remaining at publication. A delayed publication already
 inside the default window uses one third of the remaining span at publication
-before applying any usable minimum.
+before applying any usable minimum. To prevent near-lifetime minima from
+producing minute-by-minute orders, reserve the smaller of 24 hours and one
+third of the usable lifetime before the first renewal. This preserves a
+14-day lead on a 21-day certificate.
 Never recompute that span from the current clock on every check.
 
 Missing or invalid start times fall back to a valid `lastRenewalTime`.
 Without either start, Ready recovery initiates renewal. Both scheduling paths
 limit positive check intervals to the time until a future deadline. A zero
-interval falls back to five minutes. An already due deadline after publication
-uses at most five minutes to prevent a zero-delay order loop. Ready checks
-that are due still proceed immediately. Revisit when adding
+interval falls back to five minutes. Reject malformed or expired leaves
+before writing the Secret and route them through the issuance failure budget.
+If scheduler checkpoint cleanup outlasts a valid leaf's renewal deadline,
+recheck immediately. Ready checks that are due also proceed immediately.
+Revisit when adding
 [CA-directed renewal](../../../../tasks/todo/acme-renewal-information.md)
 or changing lifecycle status ownership or the CRD defaults.
 
-For `ctrl-svc-04`, the Controller ACME selection passed 74 tests and the
-resources ACME selection passed 20. The CRD coverage script also passed.
+The original `ctrl-svc-04` verification passed 74 Controller and 20 resources
+ACME tests plus CRD coverage. After the scheduling follow-up, the same ACME
+selections passed 77 Controller and 21 resources tests. A generated leaf
+and in-memory Kubernetes transport exercise publication and startup recovery.
+The elapsed checkpoint delay is simulated at the scheduling function.
 The scheduling cases exercise a 6-hour deadline, a 21-day certificate with
 a 14-day minimum, delayed publication, oversized minima and recovery with
 missing timestamps. These are local checks without a live CA or API server.

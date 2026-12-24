@@ -106,7 +106,7 @@ Only selected `HTTP` listeners may serve the token. If both `sectionName` and
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `renewBefore` | `String` | Unset | Optional minimum lead. Use the greater of one third of actual lifetime and this minimum. Ignore a minimum covering the lifetime or remaining time at publication. |
+| `renewBefore` | `String` | Unset | Optional minimum lead. Use the greater of one third of actual lifetime and this minimum. Ignore a minimum covering the lifetime or remaining time at publication. Reserve at least the shorter of 24h and one third of the usable lifetime before renewal. |
 | `checkInterval` | `String` | `"24h"` | Renewal check interval (GEP-2257 duration) |
 | `failBackoff` | `String` | `"5m"` | Backoff after failure (GEP-2257 duration) |
 

@@ -150,7 +150,9 @@ spec:
 
 By default, renewal starts when one third of the issued certificate's lifetime remains. Set `spec.renewal.renewBefore: 336h` to allow at least 14 days for renewal. A 21-day certificate then renews after 7 days, while a 90-day certificate still renews after 60 days. If the minimum covers the entire lifetime or the time remaining at publication, the Controller ignores it to avoid immediate reissuance. A 6-day certificate therefore renews after 4 days.
 
-Apply the updated CRD before upgrading the Controller. Remove any stored `renewBefore: 720h` to use the automatic policy without a minimum.
+To avoid repeated orders, the Controller waits at least 24 hours or one third of the usable lifetime at publication, whichever is shorter. This limit takes precedence over the configured minimum. For example, a 14-day minimum on a certificate with 14 days and 10 minutes left triggers renewal after one day.
+
+**Upgrade:** Apply the updated CRD before upgrading the Controller. Review every explicit `renewBefore` value. It now sets a lower bound on the lead time. For a 90-day certificate, `168h` used to trigger renewal 7 days before expiry and now triggers it 30 days before expiry. Remove any stored `renewBefore: 720h` to use the automatic policy without a minimum.
 
 First issuance allows five attempts per spec generation. The default delays between attempts are 5 minutes, 20 minutes, 80 minutes and 5 hours 20 minutes.
 

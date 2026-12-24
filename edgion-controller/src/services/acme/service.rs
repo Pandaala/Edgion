@@ -769,7 +769,7 @@ async fn check_resource(
         );
         let now = Utc::now();
         if renew_at > now {
-            return CheckOutcome::Wait(renewal_delay(&attempt.acme, Some(renew_at), now), TriggerKind::Renewal);
+            return CheckOutcome::Wait(renewal_delay(&attempt.acme, renew_at, now), TriggerKind::Renewal);
         }
     }
     let failure = status.and_then(|s| s.last_failure_reason.as_deref());
@@ -868,10 +868,14 @@ fn renewal_time(
         Some(time) if expiry - time <= lifetime / 3 => (expiry - time) / 3,
         _ => lifetime / 3,
     };
-    expiry - default_lead.max(floor)
+    // A minimum just below the usable span could otherwise cause a new order
+    // every few seconds. Anchor the guard to publication, never to a recheck.
+    let usable = (expiry - published.unwrap_or(start)).min(lifetime);
+    let minimum_use = chrono::Duration::days(1).min(usable / 3);
+    expiry - default_lead.max(floor).min(usable - minimum_use)
 }
 
-fn renewal_delay(acme: &EdgionAcme, renew_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Duration {
+fn renewal_delay(acme: &EdgionAcme, renew_at: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
     let interval = spec_duration_or(
         &acme.spec.renewal.check_interval,
         "checkInterval",
@@ -882,13 +886,9 @@ fn renewal_delay(acme: &EdgionAcme, renew_at: Option<DateTime<Utc>>, now: DateTi
     } else {
         interval
     };
-    match renew_at {
-        Some(deadline) if deadline > now => interval.min((deadline - now).to_std().unwrap_or_default()),
-        // Only the post-publication path can reach this branch. A stale CA response
-        // must not create a zero-delay order loop. Ready checks already due start directly.
-        Some(_) => interval.min(MIN_RENEWAL_DELAY),
-        None => interval,
-    }
+    // Only valid certificates reach the success path. If checkpoint cleanup
+    // crossed the renewal time, recheck immediately even for a short-lived leaf.
+    interval.min((renew_at - now).to_std().unwrap_or_default())
 }
 
 async fn run_attempt(plan: &AttemptPlan) -> AttemptOutcome {
@@ -896,8 +896,12 @@ async fn run_attempt(plan: &AttemptPlan) -> AttemptOutcome {
     let (namespace, name) = attempt.resource_names();
     let api: Api<EdgionAcme> = Api::namespaced(attempt.client(), &namespace);
     let issued = issue_acme_resource(&api, attempt, plan.renewal_expiry.is_some()).await;
-    let (certificate, account_uri) = match issued {
-        Ok(result) => result,
+    let result = match issued {
+        Ok((certificate, account_uri)) => finish_issued_attempt(&api, attempt, &name, certificate, &account_uri).await,
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(outcome) => outcome,
         Err(error) => {
             if attempt.await_current_resource(&api).await.is_err() {
                 return AttemptOutcome::Retired;
@@ -930,58 +934,57 @@ async fn run_attempt(plan: &AttemptPlan) -> AttemptOutcome {
                     return AttemptOutcome::Retired;
                 }
             }
-            return AttemptOutcome::Failed(next_delay);
+            AttemptOutcome::Failed(next_delay)
         }
-    };
-
-    finish_issued_attempt(api, attempt, &name, certificate, &account_uri).await
+    }
 }
 
 async fn finish_issued_attempt(
-    api: Api<EdgionAcme>,
+    api: &Api<EdgionAcme>,
     attempt: &AcmeAttempt,
     name: &str,
     certificate: AcmeCertificateResult,
     account_uri: &str,
-) -> AttemptOutcome {
+) -> Result<AttemptOutcome> {
     let renew_at = loop {
-        match publish_certificate(attempt.client_ref(), &api, attempt, &certificate, account_uri).await {
+        match publish_certificate(attempt.client_ref(), api, attempt, &certificate, account_uri).await {
             Ok(deadline) => break deadline,
+            Err(error) if error.is::<UnusableCertificate>() => return Err(error),
             Err(error) if error.is::<CertificateSecretConflict>() => {
                 drop(certificate);
-                return report_certificate_conflict(&api, attempt, name).await;
+                return Ok(report_certificate_conflict(api, attempt, name).await);
             }
             Err(error) => {
-                if attempt.await_current_resource(&api).await.is_err() {
-                    return AttemptOutcome::Retired;
+                if attempt.await_current_resource(api).await.is_err() {
+                    return Ok(AttemptOutcome::Retired);
                 }
                 tracing::warn!(component = "acme_service", key = %attempt.key(), error = %error,
                     "Certificate was issued but publication failed; retrying publication without contacting the CA");
                 if attempt.wait_or_cancel(CONTROL_PLANE_RECHECK_DELAY).await.is_err() {
-                    return AttemptOutcome::Retired;
+                    return Ok(AttemptOutcome::Retired);
                 }
             }
         }
     };
     drop(certificate);
     loop {
-        if attempt.await_current_resource(&api).await.is_err() {
-            return AttemptOutcome::Retired;
+        if attempt.await_current_resource(api).await.is_err() {
+            return Ok(AttemptOutcome::Retired);
         }
-        match patch_scheduler_status(&api, attempt, None).await {
+        match patch_scheduler_status(api, attempt, None).await {
             Ok(()) => break,
             Err(error) => {
                 tracing::warn!(component = "acme_service", key = %attempt.key(), error = %error,
                     "Certificate is published but the scheduler checkpoint could not be cleared; retrying");
                 if attempt.wait_or_cancel(CONTROL_PLANE_RECHECK_DELAY).await.is_err() {
-                    return AttemptOutcome::Retired;
+                    return Ok(AttemptOutcome::Retired);
                 }
             }
         }
     }
     let renewal_delay = renewal_delay(&attempt.acme, renew_at, Utc::now());
     tracing::info!(component = "acme_service", key = %attempt.key(), "ACME flow completed successfully");
-    AttemptOutcome::Success(renewal_delay)
+    Ok(AttemptOutcome::Success(renewal_delay))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1301,6 +1304,10 @@ const CERTIFICATE_SECRET_CONFLICT: &str =
 #[error("{CERTIFICATE_SECRET_CONFLICT}")]
 struct CertificateSecretConflict;
 
+#[derive(Debug, thiserror::Error)]
+#[error("Issued ACME certificate has missing or expired validity; check the issuer and controller clock")]
+struct UnusableCertificate;
+
 // The attempt is already checkpointed. Retry only the status write until it
 // succeeds or this attempt retires. A spec change or Admin trigger can retry.
 async fn report_certificate_conflict(api: &Api<EdgionAcme>, attempt: &AcmeAttempt, name: &str) -> AttemptOutcome {
@@ -1345,7 +1352,7 @@ async fn publish_certificate(
     attempt: &AcmeAttempt,
     cert_result: &AcmeCertificateResult,
     account_uri: &str,
-) -> Result<Option<DateTime<Utc>>> {
+) -> Result<DateTime<Utc>> {
     let acme = &attempt.acme;
     let namespace = acme.metadata.namespace.as_deref().unwrap_or("default");
     let name = acme.metadata.name.as_deref().context("EdgionAcme has no name")?;
@@ -1356,9 +1363,18 @@ async fn publish_certificate(
     let outputs = refs.outputs()?;
     let certificate_target = outputs.certificate()?;
     let tls_target = outputs.tls()?;
+    // An expired leaf cannot be repaired by retrying publication of the same bytes.
+    let cert_info = parse_cert_info(&cert_result.certificate_pem);
+    let expiry = cert_info
+        .not_after
+        .as_deref()
+        .and_then(|value| value.parse::<DateTime<Utc>>().ok())
+        .filter(|expiry| *expiry > Utc::now())
+        .ok_or(UnusableCertificate)?;
+
     // 4. Store certificate in K8s Secret
     attempt.current_resource(api).await?;
-    create_or_update_cert_secret(client, attempt, cert_result).await?;
+    create_or_update_cert_secret(client, attempt, cert_result, expiry).await?;
 
     // 5. Create/update EdgionTls if enabled
     if acme.spec.auto_edgion_tls.enabled {
@@ -1366,17 +1382,9 @@ async fn publish_certificate(
         create_or_update_edgion_tls(client, attempt).await?;
     }
 
-    // 6. Parse certificate info for status
-    let cert_info = parse_cert_info(&cert_result.certificate_pem);
-
+    // 6. Update status to Ready
     let published = now_rfc3339();
-    let renew_at = cert_info
-        .not_after
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .map(|expiry| renewal_time(acme, cert_info.not_before.as_deref(), Some(&published), expiry));
-
-    // 7. Update status to Ready
+    let renew_at = renewal_time(acme, cert_info.not_before.as_deref(), Some(&published), expiry);
     update_acme_status(api, attempt, name, AcmeCertPhase::Ready, |status| {
         status.certificate_serial = cert_info.serial.clone();
         status.certificate_not_before = cert_info.not_before;
@@ -1851,6 +1859,7 @@ async fn create_or_update_cert_secret(
     client: &Client,
     attempt: &AcmeAttempt,
     cert: &AcmeCertificateResult,
+    expiry: DateTime<Utc>,
 ) -> Result<()> {
     let refs = AcmeRefs::from_acme(&attempt.acme);
     let outputs = refs.outputs()?;
@@ -1897,6 +1906,11 @@ async fn create_or_update_cert_secret(
         {
             return Err(CertificateSecretConflict.into());
         }
+    }
+
+    // The Secret read and authority check can outlast the certificate.
+    if expiry <= Utc::now() {
+        return Err(UnusableCertificate.into());
     }
 
     // Zeroize the intermediate key bytes when this variable goes out of scope.

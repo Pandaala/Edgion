@@ -89,7 +89,7 @@ spec:
                   properties:
                     renewBefore:
                       type: string
-                      description: "Optional minimum lead time. Renewal starts one third of the certificate lifetime before expiry. A minimum covering the entire lifetime is ignored."
+                      description: "Optional minimum lead time. The default lead is one third of the certificate lifetime. Ignore minima covering the usable lifetime and reserve at least the shorter of 24h and one third of that lifetime before renewal."
                       pattern: "^([0-9]{1,5}(h|m|s|ms)){1,4}$"
                     checkInterval:
                       type: string

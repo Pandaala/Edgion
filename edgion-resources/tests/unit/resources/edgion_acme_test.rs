@@ -43,6 +43,21 @@ spec:
 }
 
 #[test]
+fn renewal_minimum_is_opt_in_and_round_trips() {
+    for yaml in ["{}", "checkInterval: 2h", "renewBefore: 336h"] {
+        let renewal: AcmeRenewalConfig = yaml_serde::from_str(yaml).unwrap();
+        let wire = serde_json::to_value(&renewal).unwrap();
+        if yaml.starts_with("renewBefore") {
+            assert_eq!(wire["renewBefore"], "336h");
+        } else {
+            assert!(wire.get("renewBefore").is_none());
+        }
+        let decoded: AcmeRenewalConfig = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.renew_before, renewal.renew_before);
+    }
+}
+
+#[test]
 fn challenge_rejects_unsupported_types_and_dns_fields() {
     for yaml in [
         "type: dns-01\nprovider: cloudflare\ncredentialRef:\n  name: dns-token",
