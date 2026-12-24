@@ -85,7 +85,9 @@ spec:
 
 ### 前置条件
 
-`redisRef` 必须指向一个已存在的 `LinkSys` 资源（类型为 Redis）。确保在同一命名空间或目标命名空间中已创建对应的 LinkSys。
+先创建 [Redis 连接器](../../../../ops-guide/infrastructure/connectors.md)，再将 `redisRef` 设为它的 `namespace/name`。
+跨命名空间引用时，连接器所有者需要在连接器所在的命名空间创建 [ReferenceGrant](../../../../ops-guide/infrastructure/reference-grant.md#跨命名空间共享-linksys)，允许插件所在命名空间的 `EdgionPlugins` 引用该连接器。
+缺少授权时，`onRedisFailure: Allow` 不会放行请求。
 
 ### 默认值说明
 

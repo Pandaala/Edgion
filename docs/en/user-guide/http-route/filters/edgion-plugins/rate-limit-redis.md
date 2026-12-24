@@ -77,7 +77,7 @@ spec:
   requestPlugins:
     - type: RateLimitRedis
       config:
-        redisRef: "default/shared-redis"
+        redisRef: "production/shared-redis"
         quotas:
           - name: default
             key:
@@ -89,7 +89,9 @@ spec:
 
 ### Prerequisites
 
-`redisRef` must point to an existing `LinkSys` Redis connector, in `"namespace/name"` format. Ensure the corresponding LinkSys is created before applying this plugin. For how to define a Redis connector, see [Infrastructure Connectors](../../../../ops-guide/infrastructure/connectors.md).
+Create the [Redis connector](../../../../ops-guide/infrastructure/connectors.md) first and set `redisRef` to its `namespace/name`.
+For a cross-namespace reference, the connector owner must create a [ReferenceGrant](../../../../ops-guide/infrastructure/reference-grant.md#share-a-linksys-across-namespaces) in the connector's namespace allowing `EdgionPlugins` from the plugin's namespace to reference that connector.
+`onRedisFailure: Allow` does not apply to a missing grant.
 
 ### Default Behavior
 
@@ -296,7 +298,7 @@ spec:
   requestPlugins:
     - type: RateLimitRedis
       config:
-        redisRef: "default/shared-redis"
+        redisRef: "production/shared-redis"
         quotas:
           - name: default
             key:
@@ -347,7 +349,7 @@ spec:
   requestPlugins:
     - type: RateLimitRedis
       config:
-        redisRef: "default/shared-redis"
+        redisRef: "production/shared-redis"
         rejectMessage: '{"error":"rate limit exceeded","code":"RATE_LIMIT"}'
         quotas:
           - name: default
@@ -403,7 +405,7 @@ spec:
   requestPlugins:
     - type: RateLimitRedis
       config:
-        redisRef: "default/ha-redis"
+        redisRef: "production/ha-redis"
         onRedisFailure: Deny
         keyPrefix: "premium:rl:"
         showLimitHeaders: true

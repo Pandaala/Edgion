@@ -469,7 +469,7 @@ spec:
   plugins:
     - type: ConnectionRateLimit
       config:
-        redisRef: "default/shared-redis"
+        redisRef: "edgion-test/shared-redis"
         algorithm: SlidingWindow
         redisTimeout: "200ms"     # 默认 100ms；硬上限 1s
         perListener:
@@ -483,7 +483,10 @@ spec:
           # onRedisFailure: Allow # perSourceIp 的默认值
 ```
 
-像其它 stream 插件一样附加到路由上：
+本例的 `perSourceIp` 默认使用 Redis。请先在 `edgion-test` 中创建名为 `shared-redis` 的 LinkSys。
+如需引用其他命名空间的连接器，请在连接器所在的命名空间创建 [ReferenceGrant](../../ops-guide/infrastructure/reference-grant.md#跨命名空间共享-linksys)，允许 `edgion-test` 中的 `EdgionStreamPlugins` 引用该连接器。
+
+将插件附加到路由上。
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1

@@ -567,7 +567,7 @@ spec:
   plugins:
     - type: ConnectionRateLimit
       config:
-        redisRef: "default/shared-redis"
+        redisRef: "edgion-test/shared-redis"
         algorithm: SlidingWindow
         redisTimeout: "200ms"     # default 100ms; hard-capped at 1s
         perListener:
@@ -581,7 +581,11 @@ spec:
           # onRedisFailure: Allow # default for perSourceIp
 ```
 
-Attach to a route as with any stream plugin:
+This example uses Redis for `perSourceIp` by default. Create the `shared-redis` LinkSys in `edgion-test`.
+To use a connector in another namespace, create a [ReferenceGrant](../../ops-guide/infrastructure/reference-grant.md#share-a-linksys-across-namespaces)
+there allowing `EdgionStreamPlugins` from `edgion-test` to reference that connector.
+
+Attach the plugin to a route.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1

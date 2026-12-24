@@ -1,0 +1,3 @@
+httproutes.gateway.networking.k8s.io/edgion-default/linksys-provider-replacement
+edgionplugins.edgion.io/edgion-default/linksys-provider-replacement
+referencegrants.gateway.networking.k8s.io/edgion-test/linksys-provider-replacement
