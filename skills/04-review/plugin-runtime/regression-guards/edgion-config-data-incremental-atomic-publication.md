@@ -107,9 +107,10 @@ re-enabling compiles the current generation.
   identity. A matched-group result still clones an existing `Arc<str>` and performs
   reference-count work; it does not allocate a new group value. Removing these
   projections does not establish that the complete consumer path is allocation-free.
-- Production load-clone-store publication relies on the conf-sync single-writer
-  contract. The test-only insertion helper uses `ArcSwap::rcu` and rebuilds from
-  the newest value on each retry so concurrent unique-key inserts are not lost.
+- Production writers serialize publication with the store's writer mutex.
+  Full replacement uses `ArcSwap::store`. Incremental updates and the test-only
+  insertion helper use `ArcSwap::rcu` to rebuild from the latest snapshot on retry.
+  Readers holding the previous generation retain its original IpList matchers.
 
 ## Verification and re-evaluation
 

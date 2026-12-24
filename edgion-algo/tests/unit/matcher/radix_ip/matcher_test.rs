@@ -225,6 +225,8 @@ fn mapped_native_aliases_share_terminal_ownership_in_both_orders() {
             builder.insert(first, "first").unwrap();
             builder.insert(second, "first").unwrap();
             let error = builder.insert(second, "second").unwrap_err();
+            // The builder interns a new label before checking terminal ownership.
+            assert!(builder.label_intern.contains_key("second"));
             assert!(
                 matches!(error, IpRadixError::DuplicateCidr { cidr, existing_label, new_label }
                 if cidr == second && existing_label == "first" && new_label == "second")

@@ -386,6 +386,53 @@ async fn waf_policy_dependency_requeues_before_plugin_and_type_switch_clears_edg
 }
 
 #[test]
+fn ip_list_label_overflow_reports_bounded_partial_status_and_recovers() {
+    use edgion_algo::matcher::radix_ip::matcher::MAX_LABELS;
+    use edgion_resources::resources::edgion_config_data::{IpGroup, IpListData};
+
+    let ctx = HandlerContext::new(
+        None,
+        None,
+        TriggerChain::default(),
+        5,
+        20,
+        Arc::new(ControllerRuntime::default()),
+    );
+    let handler = EdgionConfigDataHandler::default();
+    let mut list = resource();
+    let items = (0..u32::from(MAX_LABELS) + 600)
+        .map(|i| IpGroup {
+            name: format!("g{i}"),
+            description: None,
+            cidrs: vec![std::net::Ipv4Addr::from(i).to_string()],
+        })
+        .collect();
+    list.spec.data = ConfigEntry::IpList(IpListData { items });
+    let validation = handler.preparse(&mut list, &ctx);
+    handler.update_status(&mut list, &ctx, &validation);
+    let conditions = &list.status.as_ref().unwrap().conditions;
+    assert!(conditions.iter().any(|c| c.type_ == "Accepted" && c.status == "True"));
+    let partial = conditions.iter().find(|c| c.type_ == "PartiallyInvalid").unwrap();
+    assert_eq!(partial.status, "True");
+    assert_eq!(partial.reason, "RuleInvalid");
+    assert!(partial.message.contains(&format!("group 'g{MAX_LABELS}'")));
+    assert!(partial.message.contains("too many distinct groups"));
+    assert!(partial.message.contains("omitted diagnostics:"));
+    assert!(partial.message.chars().count() <= 32_768);
+
+    let ConfigEntry::IpList(data) = &mut list.spec.data else {
+        unreachable!()
+    };
+    data.items.truncate(usize::from(MAX_LABELS));
+    let validation = handler.preparse(&mut list, &ctx);
+    handler.update_status(&mut list, &ctx, &validation);
+    let conditions = &list.status.as_ref().unwrap().conditions;
+    let partial = conditions.iter().find(|c| c.type_ == "PartiallyInvalid").unwrap();
+    assert_eq!(partial.status, "False");
+    assert_eq!(partial.reason, "AllRulesValid");
+}
+
+#[test]
 fn waf_policy_required_failure_sets_resolved_refs_without_partial_warning() {
     let runtime = Arc::new(ControllerRuntime::default());
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime);

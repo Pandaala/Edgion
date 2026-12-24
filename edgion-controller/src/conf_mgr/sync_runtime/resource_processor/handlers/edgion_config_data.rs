@@ -17,7 +17,7 @@ use super::super::credential::{
         AuthorizedSecret,
     },
 };
-use super::super::status_utils::{resolved_refs_condition, ResolvedRefsError};
+use super::super::status_utils::{bounded_diagnostics, resolved_refs_condition, ResolvedRefsError};
 use super::gateway_class::{notify_trusted_list_change, GatewayClassOwnership};
 use crate::conf_mgr::sync_runtime::resource_processor::ref_grant::decide_edgion_config_data_ref;
 use crate::conf_mgr::sync_runtime::resource_processor::status_utils::{
@@ -456,7 +456,7 @@ impl ProcessorHandler<EdgionConfigData> for EdgionConfigDataHandler {
             if entry_errors.is_empty() {
                 Some(partially_invalid_condition(None, generation))
             } else {
-                let msg = edgion_resources::matcher::ip_cidr_helpers::format_entry_errors(&entry_errors);
+                let msg = bounded_diagnostics(entry_errors.iter().map(ToString::to_string));
                 Some(partially_invalid_condition(Some(msg), generation))
             }
         } else if matches!(ed.spec.data, ConfigEntry::WafPolicy(_)) {

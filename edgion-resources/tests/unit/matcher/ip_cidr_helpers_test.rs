@@ -586,6 +586,66 @@ fn mapped_rules_reach_strict_and_partial_grouped_matchers() {
 }
 
 #[test]
+fn partial_label_limit_does_not_limit_cidrs_in_one_group() {
+    use edgion_algo::matcher::radix_ip::matcher::MAX_LABELS;
+
+    let groups = [IpGroup {
+        name: "hosts".into(),
+        description: None,
+        cidrs: (0..=MAX_LABELS)
+            .map(|i| std::net::Ipv4Addr::from(u32::from(i)).to_string())
+            .collect(),
+    }];
+    let (matcher, errors) = build_grouped_matcher_partial(&groups);
+    assert!(errors.is_empty());
+    let last = IpAddr::V4(u32::from(MAX_LABELS).into());
+    assert_eq!(matcher.matched_group(&last), Some("hosts"));
+}
+
+#[test]
+fn partial_label_limit_counts_only_groups_reaching_insertion() {
+    use edgion_algo::matcher::radix_ip::matcher::MAX_LABELS;
+
+    let group = |name: &str, cidrs: &[&str]| IpGroup {
+        name: name.into(),
+        description: None,
+        cidrs: cidrs.iter().map(|cidr| cidr.to_string()).collect(),
+    };
+    let mut groups = vec![
+        group("invalid", &["bad"]),
+        group("empty", &[]),
+        group("first", &["192.0.2.0/24"]),
+        group("first", &["198.51.100.1"]),
+        group("duplicate", &["192.0.2.0/24"]),
+        // The builder interns this name before discovering the mapped alias.
+        group("alias", &["::ffff:192.0.2.7/120"]),
+    ];
+    groups.extend((2..MAX_LABELS - 1).map(|i| group(&format!("g{i}"), &[&format!("2001:db8::{i:x}")])));
+    groups.push(group("last", &["198.51.100.1", "2001:db8:1::1"]));
+    let at_limit = collect_entry_errors(&groups);
+    assert_eq!(at_limit.len(), 4);
+
+    groups.push(group("overflow", &["203.0.113.1", "203.0.113.2"]));
+    let errors = collect_entry_errors(&groups);
+    assert_eq!(errors.len(), at_limit.len() + 1);
+    assert_eq!(&errors[..at_limit.len()], &at_limit);
+    let overflow = errors.last().unwrap();
+    assert_eq!(overflow.group, "overflow");
+    assert_eq!(overflow.cidr, None);
+    assert!(overflow.reason.contains(&MAX_LABELS.to_string()));
+
+    let (matcher, compiled_errors) = build_grouped_matcher_partial(&groups);
+    assert_eq!(compiled_errors, errors);
+    assert_eq!(matcher.matched_group(&"192.0.2.7".parse().unwrap()), Some("first"));
+    for ip in ["198.51.100.1", "2001:db8:1::1"] {
+        assert_eq!(matcher.matched_group(&ip.parse().unwrap()), Some("last"));
+    }
+    for ip in ["203.0.113.1", "203.0.113.2"] {
+        assert!(!matcher.contains(&ip.parse().unwrap()));
+    }
+}
+
+#[test]
 fn mapped_aliases_preserve_strict_conflict_and_partial_first_kept() {
     for (first, second) in [
         ("192.0.2.0/24", "::ffff:192.0.2.7/120"),

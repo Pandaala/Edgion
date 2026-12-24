@@ -1,10 +1,10 @@
 ---
 name: ip-radix-matching
-description: Shared IPv4/IPv6 binary radix construction, frozen layout, and longest-prefix lookup contract.
+description: Shared IPv4/IPv6 Patricia tree construction, frozen layout, and longest-prefix lookup contract.
 status: shipped
 ---
 
-# Binary radix matching — IP/CIDR policy
+# Patricia radix matching — IP/CIDR policy
 
 ## What we run today
 
@@ -19,78 +19,98 @@ therefore share terminal ownership and longest-prefix selection. Broader IPv6
 prefixes, IPv4-compatible addresses and native IPv6 rules remain in the IPv6 tree.
 Raw `IpCidr` parsing and the low-level IPv6 builder retain IPv6 bit-prefix semantics.
 
-Both address families use one private binary-radix core, monomorphized through a
-two-implementation `BitKey` trait for `u32` and `u128`. Insertion consumes bits from
-most significant to least significant and records a terminal label at the prefix
-depth. Freeze emits nodes in DFS pre-order into a contiguous `Vec<FlatNode>`.
-Group lookup walks at most 32 or 128 edges and retains the last terminal
-encountered, which implements longest-prefix matching. Boolean `contains` uses
-the same traversal with a compile-time first-terminal mode: any covering prefix
-proves membership, so it need not walk more-specific descendants. Public frozen
-tree lookups and both group-returning APIs retain longest-prefix selection.
+Both families use the same private Patricia tree, specialized for `u32` and
+`u128` through `BitKey`. The builder inserts directly into the compressed tree.
+It compares the new key with the current node's representative key using XOR and
+leading zeros, capped at the incoming prefix length. If the keys diverge inside
+the edge, insertion creates a fork at the shared length. A shorter covering rule
+becomes the parent, and a rule ending at an existing fork labels that fork.
+Only the high `prefix_len` bits of a representative key are significant.
 
-## Contract
+## Lookup and storage contract
 
-For R rules of address width W, construction is O(sum of prefix lengths), bounded
-by O(RW). Freeze is O(N) time and memory for N build nodes. Lookup is O(W), with W
-fixed at 32 or 128. It allocates no memory, performs no string conversion, takes no
-lock, and uses no trait object or indirect runtime dispatch.
+The root can have a nonzero prefix length. At each visited node, check that the
+query agrees on the entire prefix **before** using the label or following a
+branch. A mismatch returns the last covering terminal, or no match if none
+exists. Boolean `contains` stops at the first terminal. Both group APIs and
+public frozen tree lookups prefer the longest matching prefix. A full-width
+terminal ends traversal before any attempt to read bit 32 or 128.
 
-Each frozen node is 16 bytes with 8-byte alignment and stores two `u32` child
-indices, terminal metadata, and explicit padding. The key type is not stored in a
-node. Index zero is both the root index and the no-child sentinel; this is sound
-because DFS pre-order assigns every real child an index of at least one. Separate
-trees prevent cross-family traversal. The immutable trees are safe for concurrent
-readers through their owning snapshots.
+Each descent increases prefix length strictly. For address width W, insertion
+and lookup visit at most W + 1 nodes. For R distinct rules in a nonempty
+family tree, there are R terminals and at most R - 1 unlabeled forks, each with
+two children. This bound applies during construction and after freeze. A
+terminal may have zero, one or two children. Same-label duplicate prefixes
+are idempotent and conflicting labels produce `DuplicateCidr`. Empty builders
+and counts exceeding `u32::MAX` fail before allocating the frozen array.
 
-CIDR parsing normalizes host bits before insertion. A duplicate normalized CIDR
-with the same label is idempotent; a different label is rejected. Empty builders,
-invalid families, prefix bounds, label bounds, frozen layout, DFS indices, `/0`,
-`/32`, `/128`, longest-prefix selection, mixed-family dispatch, and mapped IPv6
-normalization are covered by unit tests.
+Freeze counts nodes and emits them into one contiguous vector in DFS pre-order.
+Each pass takes O(R) time with recursion bounded by W + 1. Index zero identifies
+the root and serves as the absent-child sentinel, since all real children have
+positive indices. Each node stores the key, two `u32` child indices, a `u16`
+label ID (zero for an unlabeled fork) and a `u8` prefix length. On the measured
+arm64 target the frozen nodes occupy 16 bytes for IPv4 and 32 bytes for IPv6.
+Lookup uses no allocation, string conversion, lock or dynamic dispatch.
+Readers share immutable snapshots.
 
-Membership tests also check exact group attribution across nested prefixes and
-address families. Test-only bit counters demonstrate early termination for both
-widths: a default-prefix hit reads no key bits, and an overlapping subnet hit
-stops at that subnet depth. Misses retain the same traversal; this establishes
-reduced work on covered descendants, not a measured throughput improvement.
+## Selection evidence
 
-## Why this algorithm
+The previous one-node-per-bit builder and frozen vector kept long unary paths.
+For sparse IPv6 host lists, most of those nodes held no label or alternative
+branch. Direct compression removes those paths in both phases. A freeze-only
+conversion would still pay the boxed construction cost.
 
-Policy matching needs deterministic longest-prefix results, bounded lookup work,
-and a small allocation-free read path. A binary trie is simple enough to audit and
-its maximum depth is fixed by the address family. The mutable boxed build form keeps
-insertion straightforward, while freezing removes pointer chasing from lookups.
+Run `cargo bench -p edgion-algo --bench radix_ip`. Compare the same benchmark
+source against the pre-change library (commit `38c8f1845`) and the compressed
+library. The following local comparison used Apple M4, macOS arm64, rustc 1.99.1,
+release libraries and the same driver compiled with `rustc -O`. Times are
+medians over three alternating old/new runs. Build includes parsing, insertion
+and freeze. Lookup shows `matched_group` batch means in ns/query at P50 and
+P99 (200 batches of 256 pre-generated queries per case). The benchmark also
+covers `contains` and 100, 1,000 and 10,000 entries.
 
-The shared core removes duplicated V4/V6 correctness logic without merging their
-address spaces. Static monomorphization preserves family-specific widths and avoids
-adding an address-family branch inside traversal.
+| 50,000 rules | Build ms old / new | Hit P50 / P99 old (ns) | Hit P50 / P99 new (ns) | Miss P50 / P99 old (ns) | Miss P50 / P99 new (ns) |
+|---|---:|---:|---:|---:|---:|
+| Sparse IPv4 hosts | 120.09 / 15.29 | 308 / 797 | 44 / 210 | 136 / 349 | 42 / 217 |
+| Sparse IPv6 hosts | 439.98 / 25.06 | 839 / 1622 | 82 / 280 | 97 / 409 | 86 / 324 |
+| IPv6 hosts sharing a /64 | 233.95 / 22.19 | 819 / 1413 | 102 / 326 | 296 / 840 | 80 / 379 |
+| Consecutive IPv6 hosts | 15.67 / 15.82 | 307 / 666 | 165 / 472 | 169 / 326 | 3 / 4 |
+| Dual-stack subnet/host pairs | 60.09 / 10.53 | 405 / 792 | 61 / 333 | 245 / 432 | 46 / 56 |
 
-## Prior art comparison
+A separate local allocation probe reused the benchmark fixtures and the
+`radix_hostname` bench's counting System allocator. It sampled live requested
+bytes just before builder creation, reset the peak to that baseline, and
+subtracted the baseline after freeze and from the maximum during construction.
+These figures include the matcher and label allocations, exclude fixture storage
+and any previous generation, and do not measure RSS. The probe observed zero
+allocation calls during hit/miss checks for both APIs.
 
-| Implementation | Decision and reason |
-|---|---|
-| [treebitmap](https://github.com/hroi/treebitmap) | Do not adopt without Edgion-specific benchmark evidence. Multi-bit strides and bitmaps can reduce traversal depth, but add representation complexity and do not by themselves justify replacing the bounded 16-byte binary nodes. |
-| [Poptrie](https://github.com/nicolaskagami/poptrie) | Do not adopt without a demonstrated lookup or memory win on Edgion policy sizes. Its compressed popcount-based layout targets large forwarding tables and has a more complex build representation. |
-| A linear `Vec<IpNet>` scan | Rejected because lookup cost grows with rule count and would duplicate the canonical matcher across policy consumers. |
+| 50,000 rules | Retained MiB old / new | Build peak MiB old / new |
+|---|---:|---:|
+| Sparse IPv4 hosts | 13.97 / 1.53 | 34.92 / 3.81 |
+| Sparse IPv6 hosts | 87.19 / 3.05 | 217.98 / 7.63 |
+| IPv6 hosts sharing a /64 | 38.09 / 3.05 | 95.23 / 7.63 |
+| Consecutive IPv6 hosts | 1.53 / 3.05 | 3.82 / 7.63 |
+| Dual-stack subnet/host pairs | 14.88 / 1.72 | 34.05 / 3.43 |
 
-## Known limitations
+## Tradeoffs and replacement criteria
 
-The uncompressed tree may allocate one build node per distinct prefix bit and can
-use more memory than compressed or multi-bit tries on large routing tables. Freeze
-temporarily retains both boxed and flat forms. Recursive build/freeze helpers have a
-strict maximum depth of 128. No claim is made that this layout is optimal for
-Internet-scale forwarding tables; Edgion uses it for bounded gateway policy rules.
+The wider IPv6 node costs space on dense host lists with very few removable
+nodes. Small sparse misses can also slow down because the old tree could stop
+after a few bit tests. For 100 sparse IPv6 hosts the group miss P50 rose from
+7.49 to 18.88 ns/query. These synthetic warmed batches are sensitive to host
+load and address distribution. They establish no per-request latency guarantee.
+The node bound scales with distinct rules and imposes no IpList admission cap.
 
-## Replacement criteria
-
-Consider a Patricia, Tree Bitmap, Poptrie, or another layout only after a
-correctness-equivalent implementation measurably improves optimized lookup latency
-or retained memory on representative Edgion IPv4, IPv6, mixed-prefix, sparse, and
-shared-prefix rule sets. It must preserve separate family dispatch, duplicate and
-label semantics, immutable snapshots, bounded construction failure, and
-allocation-free lookup. Report the machine, profile, rule distributions, build
-cost, lookup percentiles, and retained bytes.
+An LC-trie could combine several branch levels during freeze. Compare that
+candidate, Tree Bitmap or Poptrie against the same workloads and a representative
+deployment before adding their construction and indexing complexity. A linear
+scan would make lookup scale with rule count. Any replacement should demonstrate
+a measurable optimized lookup or retained-memory benefit and report machine,
+profile, rule distributions, build cost, percentiles and retained bytes.
+Preserve the family, label, duplicate, bounded traversal, immutable snapshot
+and allocation-free contracts above. Unit tests compare both lookup modes to an
+independent prefix scan and check structure, split order and mapped aliases.
 
 ## References
 

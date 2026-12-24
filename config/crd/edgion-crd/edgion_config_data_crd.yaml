@@ -74,8 +74,9 @@ spec:
                     - `Accepted`: the spec passed per-variant preparse validation.
                     - `ResolvedRefs`: required cross-resource references resolve. WafPolicy
                       checks its referenced WafRuleBundle resources.
-                    - `PartiallyInvalid`: optional WafPolicy references
-                      were skipped; usable required bundles remain effective.
+                    - `PartiallyInvalid`: IpList entries (including groups exceeding the
+                      label limit) or optional WafPolicy references were skipped.
+                      Valid entries and usable required bundles remain effective.
                   items:
                     type: object
                     properties:

@@ -19,6 +19,11 @@ name = "radix_hostname"
 path = "tests/benches/radix_hostname.rs"
 harness = false
 
+[[bench]]
+name = "radix_ip"
+path = "tests/benches/radix_ip.rs"
+harness = false
+
 [lints]
 workspace = true
 

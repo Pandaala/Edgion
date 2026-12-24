@@ -606,6 +606,46 @@ fn metadata_and_description_update_raw_but_reuse_ip_matcher() {
 }
 
 #[test]
+fn ip_list_label_overflow_keeps_valid_groups_and_recovers_on_update() {
+    use edgion_algo::matcher::radix_ip::matcher::MAX_LABELS;
+
+    let store = EdgionConfigDataStore::new();
+    let mut list = ip_list_resource("ip", true, None, "192.0.2.1");
+    let ConfigEntry::IpList(data) = &mut Arc::make_mut(&mut list).spec.data else {
+        unreachable!()
+    };
+    data.items.extend((1..MAX_LABELS).map(|i| IpGroup {
+        name: format!("g{i}"),
+        description: None,
+        cidrs: vec![format!("2001:db8::{i:x}")],
+    }));
+    data.items.push(IpGroup {
+        name: "tail".into(),
+        description: None,
+        cidrs: vec!["192.0.2.2".into(), "192.0.2.3".into()],
+    });
+    let warnings = capture_warnings(|| store.replace_all(HashMap::from([("ns/ip".to_string(), list)])));
+    assert_eq!(warnings.matches("group 'tail': too many distinct groups").count(), 1);
+    let held = store.capture_snapshot();
+    let before = snapshot_matcher(&held, "ns/ip").unwrap();
+    let tail = "192.0.2.2".parse().unwrap();
+    assert_eq!(before.matched_group(&"192.0.2.1".parse().unwrap()), Some("group"));
+    assert!(!before.contains(&tail));
+
+    store.update(
+        HashMap::new(),
+        HashMap::from([("ns/ip".to_string(), named_ip_list_resource("ip", "tail", "192.0.2.2"))]),
+        &HashSet::new(),
+    );
+    let current = store.capture_snapshot();
+    assert_eq!(
+        snapshot_matcher(&current, "ns/ip").unwrap().matched_group(&tail),
+        Some("tail")
+    );
+    assert!(!before.contains(&tail));
+}
+
+#[test]
 fn ip_list_input_change_and_enable_toggle_replace_or_clear_matcher() {
     let store = EdgionConfigDataStore::new();
     store.replace_all(HashMap::from([(

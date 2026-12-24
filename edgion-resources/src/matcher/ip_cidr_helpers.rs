@@ -6,7 +6,7 @@ use std::net::IpAddr;
 
 use crate::resources::edgion_config_data::{EdgionConfigDataRef, IpGroup};
 use crate::resources::edgion_plugins::{AccessDecision, DefaultAction};
-use edgion_algo::matcher::radix_ip::IpRadixMatcher;
+use edgion_algo::matcher::radix_ip::{matcher::MAX_LABELS, IpRadixError, IpRadixMatcher};
 
 pub use crate::resources::common::group_name::validate_group_name;
 
@@ -101,21 +101,28 @@ impl std::fmt::Display for EntryError {
     }
 }
 
-/// Join a list of `EntryError`s into one `"; "`-separated message for a status condition.
+/// Join all entry errors for callers that need the complete, unbounded diagnostic.
+/// Controller status uses its bounded condition formatter instead.
 pub fn format_entry_errors(errors: &[EntryError]) -> String {
     errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ")
 }
 
-/// Partial-good sibling of [`validate_groups_structure`]: instead of failing on the
-/// first problem, it returns EVERY skipped/invalid entry, keeping the valid ones
-/// implicitly usable (the caller builds a matcher over what survives). Keep-first for
-/// duplicate group names and cross-group duplicate CIDRs. An empty `groups` list is
-/// VALID here (no error) — the all-or-nothing strict `validate_groups_structure` still
-/// rejects it; this partial path does not. Pure: builds no matcher.
+/// Report skipped groups and CIDRs without building a matcher. The partial path
+/// accepts empty lists, keeps first occurrences and reports label overflow once
+/// per skipped group.
 pub fn collect_entry_errors(groups: &[IpGroup]) -> Vec<EntryError> {
+    visit_valid_entries(groups, |_, _| Ok(()))
+}
+
+/// Share all partial-good admission decisions without building a tree in the controller.
+fn visit_valid_entries(
+    groups: &[IpGroup],
+    mut on_entry: impl FnMut(&str, &str) -> Result<(), IpRadixError>,
+) -> Vec<EntryError> {
     let mut errors = Vec::new();
-    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut seen_names = HashSet::new();
     let mut seen_cidrs: HashSet<String> = HashSet::new();
+    let mut labels_used = 0;
     for g in groups {
         if let Err(e) = validate_group_name(&g.name) {
             errors.push(EntryError {
@@ -125,7 +132,7 @@ pub fn collect_entry_errors(groups: &[IpGroup]) -> Vec<EntryError> {
             });
             continue;
         }
-        if !seen_names.insert(g.name.clone()) {
+        if !seen_names.insert(g.name.as_str()) {
             errors.push(EntryError {
                 group: g.name.clone(),
                 cidr: None,
@@ -141,16 +148,9 @@ pub fn collect_entry_errors(groups: &[IpGroup]) -> Vec<EntryError> {
             });
             continue;
         }
+        let mut has_label = false;
         for cidr in &g.cidrs {
-            if let Err(e) = validate_ip_or_cidr(cidr) {
-                errors.push(EntryError {
-                    group: g.name.clone(),
-                    cidr: Some(cidr.clone()),
-                    reason: format!("invalid CIDR: {}", e),
-                });
-                continue;
-            }
-            let norm = match to_cidr_format(cidr) {
+            let norm = match validate_ip_or_cidr(cidr).and_then(|()| to_cidr_format(cidr)) {
                 Ok(n) => n,
                 Err(e) => {
                     errors.push(EntryError {
@@ -161,100 +161,64 @@ pub fn collect_entry_errors(groups: &[IpGroup]) -> Vec<EntryError> {
                     continue;
                 }
             };
-            if !seen_cidrs.insert(norm) {
+            if seen_cidrs.contains(&norm) {
                 errors.push(EntryError {
                     group: g.name.clone(),
                     cidr: Some(cidr.clone()),
                     reason: "duplicate CIDR, dropped".to_string(),
                 });
+                continue;
             }
+
+            // Match IpRadixMatcherBuilder::insert: intern a name only at its first
+            // eligible CIDR, before the tree checks for equivalent prefixes.
+            if !has_label {
+                if labels_used == MAX_LABELS {
+                    errors.push(EntryError {
+                        group: g.name.clone(),
+                        cidr: None,
+                        reason: IpRadixError::TooManyGroups { max_labels: MAX_LABELS }.to_string(),
+                    });
+                    break;
+                }
+                labels_used += 1;
+                has_label = true;
+            }
+
+            match on_entry(&norm, &g.name) {
+                // Textually distinct host-bit or mapped aliases keep the first
+                // terminal. The existing advisory checks only flag text duplicates.
+                Ok(()) | Err(IpRadixError::DuplicateCidr { .. }) => {}
+                Err(error) => errors.push(EntryError {
+                    group: g.name.clone(),
+                    cidr: Some(cidr.clone()),
+                    reason: error.to_string(),
+                }),
+            }
+            seen_cidrs.insert(norm);
         }
     }
     errors
 }
 
-/// Partial-good sibling of [`build_grouped_matcher`]: build a matcher over every
-/// VALID entry, skipping (and returning) the invalid ones via [`EntryError`]. Never
-/// fails — an all-bad or empty input yields an empty matcher that matches nothing
-/// (load-bearing for intent-based whitelist fail-closed; see spec §7).
-/// keep-first for duplicate group names and cross-group duplicate CIDRs.
-///
-/// Skip decisions are derived entirely from [`collect_entry_errors`] — no predicate
-/// logic is duplicated. The returned `Vec<EntryError>` is exactly the output of that
-/// function (plus a rare list-level error if the underlying builder itself fails).
+/// Compile valid entries in the same order as controller validation. An empty or
+/// all-invalid list must still yield an available matcher that matches nothing.
 pub fn build_grouped_matcher_partial(groups: &[IpGroup]) -> (IpRadixMatcher, Vec<EntryError>) {
-    let errors = collect_entry_errors(groups);
-
-    // The builder re-derives its skip decisions inline using the SAME seen-sets and
-    // gating order as collect_entry_errors, rather than a value-keyed skip set built
-    // from `errors`. A value-keyed skip set keyed by (group, cidr-string) is lossy:
-    // when a single group lists the same CIDR string twice, collect_entry_errors
-    // reports exactly ONE duplicate error (keep-first), but a single skip tuple would
-    // match BOTH loop iterations and drop the entry entirely (silent fail-open for a
-    // deny list). Mirroring the seen-sets guarantees the builder drops EXACTLY what
-    // collect_entry_errors reports.
     let mut builder = IpRadixMatcher::builder();
-    let mut seen_names: HashSet<&str> = HashSet::new();
-    // Function-level seen-set over NORMALIZED CIDRs, declared at the SAME scope as
-    // collect_entry_errors's `seen_cidrs` so duplicate gating (both intra-group and
-    // cross-group, keep-first) matches that function exactly.
-    let mut seen_cidrs: HashSet<String> = HashSet::new();
-    let mut any_inserted = false;
-    for g in groups {
-        // Mirror collect_entry_errors's gating order so the set of compiled entries
-        // exactly matches what that function considers valid.
-        if validate_group_name(&g.name).is_err() {
-            continue;
-        }
-        // Keep-first for duplicate names: skip any occurrence after the first.
-        if !seen_names.insert(g.name.as_str()) {
-            continue;
-        }
-        if g.cidrs.is_empty() {
-            continue;
-        }
-        for cidr in &g.cidrs {
-            // Invalid CIDR: already reported by collect_entry_errors, skip.
-            if validate_ip_or_cidr(cidr).is_err() {
-                continue;
-            }
-            let Ok(norm) = to_cidr_format(cidr) else {
-                continue; // also already reported as invalid CIDR
-            };
-            // Keep-first duplicate drop: skip any occurrence after the first.
-            if !seen_cidrs.insert(norm.clone()) {
-                continue;
-            }
-            // insert() returns DuplicateCidr for host-bit duplicates (e.g. 10.0.0.0/8
-            // vs 10.0.0.1/8): to_cidr_format does NOT zero host bits, so both reach the
-            // radix builder with the same normalized prefix. That is benign — the
-            // already-kept entry covers the same prefix, so the radix builder silently
-            // coalesces it. insert() can otherwise fail only for a TooManyGroups
-            // overflow; silently ignore both edge cases.
-            let _ = builder.insert(&norm, &g.name);
-            any_inserted = true;
-        }
-    }
-
-    if !any_inserted {
-        // All entries were skipped or input was empty — return infallible empty matcher.
-        return (IpRadixMatcher::empty(), errors);
-    }
-
-    match builder.build() {
-        Ok(m) => (m, errors),
-        Err(e) => {
-            // Rare hard failure (e.g. TooManyGroups overflow at build time); append a
-            // list-level error so the caller still receives a usable Some(matcher).
-            let mut errs = errors;
-            errs.push(EntryError {
+    let mut errors = visit_valid_entries(groups, |cidr, group| builder.insert(cidr, group));
+    let matcher = match builder.build() {
+        Ok(matcher) => matcher,
+        Err(IpRadixError::EmptyTree) => IpRadixMatcher::empty(),
+        Err(error) => {
+            errors.push(EntryError {
                 group: String::new(),
                 cidr: None,
-                reason: format!("Failed to build IpRadixMatcher: {}", e),
+                reason: format!("Failed to build IpRadixMatcher: {error}"),
             });
-            (IpRadixMatcher::empty(), errs)
+            IpRadixMatcher::empty()
         }
-    }
+    };
+    (matcher, errors)
 }
 
 /// Structural validation of an `EdgionConfigDataRef` list: each ref must carry a

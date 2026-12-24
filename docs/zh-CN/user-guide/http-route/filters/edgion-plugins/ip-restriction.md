@@ -84,6 +84,8 @@ RemoteIp 使用规范 RealIp 结果，随后回退到有效传输对端。使用
 
 IPv4、IPv6、IPv4 映射 IPv6 使用同一规范匹配器。IpList 中的裸地址按主机前缀处理。列表自身负责 partial-good 接纳：保留有效 CIDR，在列表的 PartiallyInvalid 状态报告无效项；可用但内容为空的 allow 匹配器仍然导致白名单未命中。
 
+每份 IpList 的 IPv4 和 IPv6 规则共用 65,534 个分组标签。一个分组的首条有效 CIDR 通过文本去重、进入匹配器时占用一个标签，组内后续 CIDR 复用该标签。标签用完后，Gateway 跳过需要新标签的分组，保留之前的规则。可查看名单的 `PartiallyInvalid=True` 状态了解详情。超限分组可以拆到其他 IpList 中，前缀有重叠时请核对引用顺序。
+
 ## 动态更新与发布
 
 IpList 内容、启用状态、类型或可见性变化，会影响后续判定，无需重建引用插件。一次分派的 Condition 与 ACL 使用同一不可变 ConfigData 快照，嵌套 ExtensionRef 也遵守这一点；已持有快照保持原代，下一次分派可观察删除与恢复。

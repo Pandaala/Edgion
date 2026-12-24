@@ -53,3 +53,20 @@ partial compilation, while HTTP tests publish actual IpLists and use `create_bou
 and the canonical evaluator to verify deny/default-Allow and whitelist decisions
 for native and mapped queries. These are local unit tests, not deployed traffic or
 performance measurements. No new runtime policy, logging or allocation is added.
+
+## IpList label capacity and partial compilation
+
+The common-06 follow-up review (CAND-B-001) found that partial compilation ignored
+`TooManyGroups` from insertion. Freeze still succeeded, leaving a truncated list
+with an `AllRulesValid` status. This was independent of Patricia compression.
+
+`visit_valid_entries` now drives both Controller diagnostics and Gateway insertion.
+Count labels at the first eligible CIDR per group, including names interned before
+the semantic alias check above. Share the builder's `MAX_LABELS` across families.
+Keep earlier entries, report each excess group once and bound the status message
+with the Controller's existing formatter. The Controller builds no tree.
+
+The `partial_label_limit` and `ip_list_label_overflow` unit tests cover the real
+label boundary, aliases, a large single group, status recovery and replacement
+of a live snapshot. Recheck this agreement if interning or deduplication order
+changes. These checks do not establish configuration source size limits.

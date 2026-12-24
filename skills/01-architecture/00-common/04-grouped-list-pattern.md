@@ -63,10 +63,11 @@ Only IpList EdgionConfigData owns business CIDR groups and their partial-good co
 - Cross-group duplicate CIDR: **keep-first** (first occurrence wins by group iteration order); later duplicates are skipped with a `tracing::warn!` at config-compilation/construction time and surfaced as an entry error on the controller side
 - Duplicate group name: **keep-first** (same keep-first rule)
 - Invalid group name (violates `validate_group_name` charset/length)
+- Group label capacity exceeded. IPv4 and IPv6 share `MAX_LABELS` per IpList. The first valid CIDR surviving textual deduplication consumes one label for the group, before semantic prefix conflict detection. Each excess group gets one group-level capacity error.
 
 **Empty `items` is valid**: an `IpList` with `items: []` compiles to an empty matcher (no entries). ACL configuration separately requires at least one nonempty reference side. Authored allow intent remains a whitelist even if all referenced sources are unavailable.
 
-**Controller surface**: the controller calls `collect_entry_errors` in `update_status` and writes a `PartiallyInvalid` condition (`status=True`, `reason=RuleInvalid`, message listing the bad entries) when any errors exist; `status=False`/`reason=AllRulesValid` when clean. `Accepted` stays `True` — partial-good entries are admitted.
+**Controller surface**: the controller calls `collect_entry_errors` in `update_status` and writes a `PartiallyInvalid` condition (`status=True`, `reason=RuleInvalid`, bounded message with an omission count if needed) when any errors exist; `status=False`/`reason=AllRulesValid` when clean. `Accepted` stays `True` — partial-good entries are admitted.
 
 **Gateway ownership**: only the central IpList index compiles CIDRs. The former consumer-side skipped-inline-deny counter is removed. ACL consumers retain ordered references and scalar policy; unavailable references are omitted without changing authored allow intent.
 

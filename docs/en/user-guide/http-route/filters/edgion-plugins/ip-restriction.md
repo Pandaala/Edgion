@@ -84,6 +84,8 @@ Malformed owning policy/proofs fail construction and seal that runtime generatio
 
 IPv4, IPv6 and IPv4-mapped IPv6 membership use the shared canonical matcher. Bare addresses in an IpList become host prefixes. Partial-good collection admission also belongs to IpList: valid CIDRs survive invalid siblings, and list-local `PartiallyInvalid` status reports rejected entries. A completely empty available allow matcher still produces whitelist misses.
 
+Each IpList has 65,534 group labels shared by IPv4 and IPv6. A group uses one label when its first valid CIDR passes textual deduplication and reaches the matcher. Additional CIDRs in that group reuse its label. When labels run out, the Gateway skips groups requiring new labels and keeps earlier rules. Check the list's `PartiallyInvalid=True` condition for details. Split excess groups into separate IpLists and review reference order when prefixes overlap.
+
 ## Hot reload and publication
 
 Changing an IpList's content, enable flag, type or visibility affects subsequent decisions without rebuilding the referring plugin. One dispatch uses one immutable ConfigData snapshot for both shared Conditions and ACL membership, including nested ExtensionRef execution. A held snapshot keeps its original generation; the next dispatch can observe deletion and restoration.
