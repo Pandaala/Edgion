@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::ByteString;
 use kube::api::{Api, Patch, PatchParams};
@@ -50,7 +51,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::handlers::route_utils::{
 };
 use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::acme_is_owned;
 use crate::conf_mgr::{ControllerRuntime, LeaderFence, LeaderFenceValidation, LeaderHandle};
-use edgion_common::time::now_rfc3339;
+use edgion_common::time::{format_rfc3339, now_rfc3339, parse_rfc3339_deadline};
 use edgion_resources::constants::{annotations::edgion::ACME_RESOURCE_UID, labels::managed_by};
 use edgion_resources::duration::parse_duration;
 use edgion_resources::resources::common::RouteListenerAttachment;
@@ -350,10 +351,10 @@ pub async fn trigger_resource(key: String) -> bool {
 // Retry policy constants
 // ============================================================================
 
-/// Maximum number of consecutive retry attempts before giving up.
-/// After reaching this limit, the resource stays in `Failed` state until
-/// the user edits the CRD (which resets the retry counter).
-const MAX_RETRY_ATTEMPTS: u32 = 5;
+/// Bound first issuance per generation. Renewals limit the delay instead.
+const MAX_INITIAL_ATTEMPTS: u32 = 5;
+const MAX_RENEWAL_DELAY: Duration = Duration::from_secs(24 * 3600);
+const MIN_RENEWAL_DELAY: Duration = Duration::from_secs(5 * 60);
 
 /// Short convergence delay for raw-object and processed-cache publication skew.
 const ELIGIBILITY_RECHECK_DELAY: Duration = Duration::from_secs(1);
@@ -361,20 +362,9 @@ const ELIGIBILITY_RECHECK_DELAY: Duration = Duration::from_secs(1);
 /// Retry delay for Kubernetes/Lease reads whose outcome is unknown.
 const CONTROL_PLANE_RECHECK_DELAY: Duration = Duration::from_secs(5);
 
-/// Compute exponential backoff duration for a given attempt.
-///
-/// Formula: `base * 4^attempt`
-///
-/// Example with base=300s (MAX_RETRY_ATTEMPTS=5):
-///   attempt 0 → 300s   (5min)
-///   attempt 1 → 1200s  (20min)
-///   attempt 2 → 4800s  (80min)
-///   attempt 3 → 19200s (5.3h)
-///   attempt 4 → 76800s (21.3h)  ← last retry, then give up
-fn exponential_backoff(base_secs: u64, attempt: u32) -> Duration {
-    let multiplier = 4u64.saturating_pow(attempt);
-    let backoff = base_secs.saturating_mul(multiplier);
-    Duration::from_secs(backoff)
+/// Compute base * 4^attempt without wrapping even after a long outage.
+fn exponential_backoff(base: Duration, attempt: u32) -> Duration {
+    base.saturating_mul(4u32.saturating_pow(attempt))
 }
 
 /// Parse a GEP-2257 duration field from the CR spec, falling back to the
@@ -444,9 +434,26 @@ impl ResourceSchedule {
 
 struct AttemptPlan {
     attempt: AcmeAttempt,
-    is_renewal: bool,
-    fail_backoff_base: u64,
+    renewal_expiry: Option<DateTime<Utc>>,
     attempts_used: u32,
+}
+
+impl AttemptPlan {
+    fn retry_delay(&self) -> Option<Duration> {
+        let base = spec_duration_or(
+            &self.attempt.acme.spec.renewal.fail_backoff,
+            "failBackoff",
+            MIN_RENEWAL_DELAY,
+        );
+        let delay = exponential_backoff(base, self.attempts_used.saturating_sub(1));
+        let Some(expiry) = self.renewal_expiry else {
+            return (self.attempts_used < MAX_INITIAL_ATTEMPTS).then_some(delay);
+        };
+        // Leave time for another try before expiry. Once expired, resume normal capped backoff.
+        let remaining = (expiry - Utc::now()).to_std().ok();
+        let delay = remaining.map_or(delay, |left| delay.min(left / 2));
+        Some(delay.clamp(MIN_RENEWAL_DELAY, MAX_RENEWAL_DELAY))
+    }
 }
 
 enum CheckOutcome {
@@ -717,16 +724,6 @@ async fn check_resource(
     let Some(resource_generation) = acme.metadata.generation else {
         return CheckOutcome::Recheck(ELIGIBILITY_RECHECK_DELAY, trigger);
     };
-    let persisted = acme.status.as_ref().and_then(|status| status.scheduler.clone());
-    let same_generation = persisted
-        .as_ref()
-        .is_some_and(|status| status.observed_generation == resource_generation);
-    let attempts_used = persisted_attempts(trigger, resource_generation, persisted.as_ref());
-    let phase = acme
-        .status
-        .as_ref()
-        .map(|status| status.phase.clone())
-        .unwrap_or(AcmeCertPhase::Pending);
     let leader_fence = match leader.as_ref() {
         Some(leader) => match leader.current_fence() {
             Some(fence) => Some(fence),
@@ -746,7 +743,11 @@ async fn check_resource(
         generation,
         cancel,
     };
-    let mut attempts_used = attempts_used;
+    let status = attempt.acme.status.as_ref();
+    let phase = status.map(|s| &s.phase).unwrap_or(&AcmeCertPhase::Pending);
+    let persisted = status.and_then(|s| s.scheduler.as_ref());
+    let same_generation = persisted.is_some_and(|s| s.observed_generation == resource_generation);
+    let mut attempts_used = persisted_attempts(trigger, resource_generation, persisted);
     if matches!(phase, AcmeCertPhase::Ready) && persisted.is_some() {
         if let Err(error) = patch_scheduler_status(&api, &attempt, None).await {
             tracing::warn!(component = "acme_service", key = %key, error = %error,
@@ -755,7 +756,10 @@ async fn check_resource(
         }
         attempts_used = 0;
     }
-    if matches!(phase, AcmeCertPhase::Ready) && !needs_renewal(&attempt.acme) {
+    let expiry = status
+        .and_then(|status| status.certificate_not_after.as_deref())
+        .and_then(|value| value.parse::<DateTime<Utc>>().ok());
+    if matches!(phase, AcmeCertPhase::Ready) && expiry.is_some_and(|expiry| !needs_renewal(&attempt.acme, expiry)) {
         let delay = spec_duration_or(
             &attempt.acme.spec.renewal.check_interval,
             "checkInterval",
@@ -763,22 +767,25 @@ async fn check_resource(
         );
         return CheckOutcome::Wait(delay, TriggerKind::Renewal);
     }
+    let failure = status.and_then(|s| s.last_failure_reason.as_deref());
     if !trigger.resets_retry_budget() && same_generation && !matches!(phase, AcmeCertPhase::Ready) {
-        if let Some(next_retry_at) = persisted.as_ref().and_then(|status| status.next_retry_at.as_deref()) {
-            if let Ok(next) = chrono::DateTime::parse_from_rfc3339(next_retry_at) {
-                let now = chrono::Utc::now();
-                if next > now {
-                    let delay = next
-                        .signed_duration_since(now.fixed_offset())
-                        .to_std()
-                        .unwrap_or(CONTROL_PLANE_RECHECK_DELAY);
-                    return CheckOutcome::Wait(delay, TriggerKind::Retry);
-                }
-            }
+        if failure == Some(CERTIFICATE_SECRET_CONFLICT) {
+            return CheckOutcome::Idle;
+        }
+        if let Some(delay) = persisted
+            .and_then(|s| s.next_retry_at.as_deref())
+            .and_then(|value| parse_rfc3339_deadline(value, SystemTime::now()))
+            .filter(|delay| !delay.is_zero())
+        {
+            return CheckOutcome::Wait(delay, TriggerKind::Retry);
         }
     }
 
-    if attempts_used >= MAX_RETRY_ATTEMPTS {
+    // Failed is shared by first issuance and renewal. Only a published certificate
+    // for this destination can outlive the initial attempt budget.
+    let renewal_expiry =
+        expiry.filter(|_| status.and_then(|s| s.secret_name.as_ref()) == Some(&attempt.acme.spec.storage.secret_name));
+    if renewal_expiry.is_none() && attempts_used >= MAX_INITIAL_ATTEMPTS {
         if !matches!(phase, AcmeCertPhase::Failed) {
             if let Err(error) = update_acme_status(&api, &attempt, &name, AcmeCertPhase::Failed, |status| {
                 status.last_failure_reason = Some("ACME attempt budget exhausted after an interrupted attempt; edit the resource or use the Admin trigger to retry".to_string());
@@ -797,13 +804,7 @@ async fn check_resource(
         );
         return CheckOutcome::Idle;
     }
-    if attempt
-        .acme
-        .status
-        .as_ref()
-        .and_then(|status| status.last_failure_reason.as_deref())
-        .is_some_and(|reason| reason.starts_with("EdgionAcme:"))
-    {
+    if failure.is_some_and(|reason| reason.starts_with("EdgionAcme:")) {
         return CheckOutcome::Idle;
     }
 
@@ -820,17 +821,9 @@ async fn check_resource(
             "Failed to reserve ACME attempt; no CA request was started");
         return CheckOutcome::Recheck(CONTROL_PLANE_RECHECK_DELAY, trigger);
     }
-    let is_renewal = matches!(phase, AcmeCertPhase::Ready | AcmeCertPhase::Renewing);
-    let fail_backoff_base = spec_duration_or(
-        &attempt.acme.spec.renewal.fail_backoff,
-        "failBackoff",
-        Duration::from_secs(300),
-    )
-    .as_secs();
     CheckOutcome::Start(Box::new(AttemptPlan {
         attempt,
-        is_renewal,
-        fail_backoff_base,
+        renewal_expiry,
         attempts_used,
     }))
 }
@@ -844,43 +837,29 @@ fn persisted_attempts(trigger: TriggerKind, resource_generation: i64, persisted:
     }
 }
 
-fn needs_renewal(acme: &EdgionAcme) -> bool {
-    let Some(status) = &acme.status else {
-        return true;
-    };
-    let Some(not_after) = &status.certificate_not_after else {
-        return true;
-    };
-    let Ok(expiry) = chrono::DateTime::parse_from_rfc3339(not_after) else {
-        return true;
-    };
+fn needs_renewal(acme: &EdgionAcme, expiry: DateTime<Utc>) -> bool {
     let renew_before = chrono::Duration::from_std(spec_duration_or(
         &acme.spec.renewal.renew_before,
         "renewBefore",
         Duration::from_secs(720 * 3600),
     ))
     .unwrap_or_else(|_| chrono::Duration::days(30));
-    chrono::Utc::now() >= expiry - renew_before
+    expiry - Utc::now() <= renew_before
 }
 
 async fn run_attempt(plan: &AttemptPlan) -> AttemptOutcome {
     let attempt = &plan.attempt;
     let (namespace, name) = attempt.resource_names();
     let api: Api<EdgionAcme> = Api::namespaced(attempt.client(), &namespace);
-    let issued = issue_acme_resource(&api, attempt, plan.is_renewal).await;
+    let issued = issue_acme_resource(&api, attempt, plan.renewal_expiry.is_some()).await;
     let (certificate, account_uri) = match issued {
         Ok(result) => result,
         Err(error) => {
             if attempt.await_current_resource(&api).await.is_err() {
                 return AttemptOutcome::Retired;
             }
-            let next_delay = (plan.attempts_used < MAX_RETRY_ATTEMPTS)
-                .then(|| exponential_backoff(plan.fail_backoff_base, plan.attempts_used.saturating_sub(1)));
-            let next_retry_at = next_delay.and_then(|delay| {
-                chrono::Duration::from_std(delay)
-                    .ok()
-                    .map(|delay| (chrono::Utc::now() + delay).to_rfc3339())
-            });
+            let next_delay = plan.retry_delay();
+            let next_retry_at = next_delay.map(|delay| format_rfc3339(SystemTime::now() + delay));
             let checkpoint = AcmeSchedulerStatus {
                 observed_generation: attempt.acme.metadata.generation.unwrap_or_default(),
                 attempt_id: Some(attempt.attempt_id.clone()),
@@ -1275,8 +1254,11 @@ async fn issue_acme_resource(
     Ok((cert_result, account_uri))
 }
 
+const CERTIFICATE_SECRET_CONFLICT: &str =
+    "CertificateSecretConflict: choose a new storage.secretName or resolve the ownership conflict and retry";
+
 #[derive(Debug, thiserror::Error)]
-#[error("CertificateSecretConflict: choose a new storage.secretName or resolve the ownership conflict and retry")]
+#[error("{CERTIFICATE_SECRET_CONFLICT}")]
 struct CertificateSecretConflict;
 
 // The attempt is already checkpointed. Retry only the status write until it
@@ -1782,8 +1764,15 @@ where
         .metadata
         .resource_version
         .context("EdgionAcme has no resourceVersion")?;
+    // Omitting fields owned by this SSA manager would erase the last published
+    // certificate on Renewing/Failed. Keep the other status writers independent.
+    let previous = current.status.unwrap_or_default();
     let mut status = EdgionAcmeStatus {
         phase,
+        certificate_not_after: previous.certificate_not_after,
+        certificate_serial: previous.certificate_serial,
+        secret_name: previous.secret_name,
+        last_renewal_time: previous.last_renewal_time,
         ..Default::default()
     };
     modify(&mut status);
@@ -2018,8 +2007,7 @@ struct CertInfo {
 
 /// Parse basic certificate info from PEM
 ///
-/// Note: `not_after` is formatted as RFC 3339 to match `needs_renewal()` which
-/// uses `chrono::DateTime::parse_from_rfc3339()`.
+/// The scheduler reads `not_after` as an RFC 3339 timestamp.
 fn parse_cert_info(pem: &str) -> CertInfo {
     match x509_parser::pem::parse_x509_pem(pem.as_bytes()) {
         Ok((_, pem_obj)) => match pem_obj.parse_x509() {

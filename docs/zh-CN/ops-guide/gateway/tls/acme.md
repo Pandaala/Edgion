@@ -125,7 +125,13 @@ Controller 将 token 发布到 `status.activeChallenges`；仅当挑战尚未过
 |------|------|--------|------|
 | `renewal.renewBefore` | Duration | `720h` | 在证书到期前多久开始续期（720h = 30 天） |
 | `renewal.checkInterval` | Duration | `24h` | 续期检查间隔 |
-| `renewal.failBackoff` | Duration | `5m` | 失败后重试延迟的基数；每次预留的尝试将延迟乘以 4（`failBackoff * 4^attempt`，如 5m、20m、80m、约 5.3h、约 21.3h）。同一 spec generation 用完 5 次尝试后资源保持 `Failed`；修改 spec 开启新 generation，显式 [Admin 触发](#手动触发)重置当前 generation 的重试预算，成功后清除预算 |
+| `renewal.failBackoff` | Duration | `5m` | 失败后的基础等待时间。连续失败时，每次等待时间乘以 4。 |
+
+首次签发在同一配置版本下最多尝试 5 次。默认情况下，两次尝试之间依次等待 5 分钟、20 分钟、80 分钟和 5 小时 20 分钟。
+
+当 `status.secretName` 与当前 `storage.secretName` 一致且 `status.certificateNotAfter` 有效时，Controller 会持续重试续期，即使旧证书已经过期。到期前，等待时间最多取剩余有效期的一半，再将间隔限制在 5 分钟到 24 小时之间。过期后仍按同样的上下限退避。重启或切换 Leader 后，Controller 会遵守已记录的 `status.scheduler.nextRetryAt`。
+
+若旧状态缺少证书信息且已用完 5 次尝试，请先核实目标 Secret，再[手动触发](#手动触发)。
 
 ### 外部账号绑定
 
@@ -292,7 +298,7 @@ curl -X POST "http://<controller-admin>:12101/api/v1/services/acme/<namespace>/<
 | `Issuing` | ACME 订单进行中（校验或签发中） |
 | `Ready` | 证书已签发且有效 |
 | `Renewing` | 续期进行中 |
-| `Failed` | 证书归属冲突需要人工处理。签发失败时，同一 spec generation 最多预留 5 次尝试，期间使用指数退避重试，之后保持 `Failed`，直到修改 spec 或通过 [Admin 触发](#手动触发)重置重试预算 |
+| `Failed` | 最近一次尝试失败。查看 `status.scheduler.nextRetryAt` 了解下次重试时间。首次签发次数耗尽或证书归属冲突时，修复原因后修改 spec 或[手动触发](#手动触发)。 |
 
 ### 常用状态字段
 

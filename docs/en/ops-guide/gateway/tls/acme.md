@@ -130,7 +130,13 @@ The Controller publishes the token in `status.activeChallenges`; the Gateway ans
 |-----------|------|---------|-------------|
 | `renewal.renewBefore` | Duration | `720h` | Renew this far before expiry (720h = 30 days) |
 | `renewal.checkInterval` | Duration | `24h` | Interval between renewal checks |
-| `renewal.failBackoff` | Duration | `5m` | Base retry delay after a failure. Each reserved attempt multiplies the delay by 4 (`failBackoff * 4^attempt`, e.g. 5m, 20m, 80m, ~5.3h, ~21.3h). After 5 attempts for one spec generation the resource stays `Failed`. A spec change starts a new generation; an explicit [Admin trigger](#manual-trigger) resets the current generation's budget; success clears it |
+| `renewal.failBackoff` | Duration | `5m` | Base retry delay. Each consecutive failure multiplies the delay by four. |
+
+First issuance allows five attempts per spec generation. The default delays between attempts are 5 minutes, 20 minutes, 80 minutes and 5 hours 20 minutes.
+
+When `status.secretName` matches the current `storage.secretName` and `status.certificateNotAfter` is valid, the Controller keeps retrying renewal even after expiry. Before expiry it limits the delay to half the remaining lifetime, then clamps it to 5 minutes through 24 hours. After expiry the same lower and upper bounds apply to exponential backoff. Restarts and leader changes respect the recorded `status.scheduler.nextRetryAt`.
+
+If an older status lacks certificate details and all five attempts are exhausted, verify the destination Secret and use the [manual trigger](#manual-trigger).
 
 ### External Account Binding
 
@@ -297,7 +303,7 @@ If the ACME service is not running on the contacted replica (for example one tha
 | `Issuing` | ACME order in progress (validating or issuing) |
 | `Ready` | Certificate issued and valid |
 | `Renewing` | Renewal in progress |
-| `Failed` | Certificate ownership conflicts require intervention. Issuance failures are retried with exponential backoff for up to 5 reserved attempts in one spec generation, then the resource stays `Failed` until the spec changes or an [Admin trigger](#manual-trigger) resets the retry counter |
+| `Failed` | The last attempt failed. Check `status.scheduler.nextRetryAt` for a scheduled retry. After first issuance exhausts its attempts or a certificate ownership conflict occurs, resolve the cause and change the spec or use the [manual trigger](#manual-trigger). |
 
 ### Useful status fields
 

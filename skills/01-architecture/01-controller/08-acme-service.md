@@ -101,8 +101,12 @@ Reservation is persisted before contacting the CA. A startup scan reconstructs
 deadlines from this state; transient GET failures retain the actor entry and
 retry, while a confirmed 404 removes it. A new spec generation or explicit Admin
 trigger resets the budget. Ordinary resource/status notifications do not.
-An interrupted final attempt is recovered as `Failed`; failure to persist that
-terminal state schedules a control-plane retry without another CA request.
+First issuance stops after five reservations. Recovery marks an interrupted
+final attempt as `Failed` and retries a failed status write without another CA request.
+Lifecycle patches retain the published certificate's expiry and Secret name.
+With a parseable expiry for the current destination, the same actor retries
+renewals across failures and expiry with a bounded delay. See the
+[scheduler recovery guard](../../04-review/acme/regression-guards/acme-scheduler-fencing-recovery.md).
 
 ## Integration Mechanism
 

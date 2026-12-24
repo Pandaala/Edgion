@@ -13,8 +13,8 @@ Challenge tokens travel `EdgionAcme.status` patch → K8s watch → controller c
 every gateway. The controller then sleeps a fixed 5 seconds and tells the CA to validate. Nothing
 checks that the serving gateways actually have the token. If propagation takes longer (controller
 under relist load, gateway reconnecting, a slow watch), the CA's validation fails, the authorization
-and order become `invalid`, and the attempt consumes one of the five retry-budget slots (see
-ctrl-svc-02) plus one of Let's Encrypt's "5 failed validations per account/hostname/hour".
+and order become `invalid`, and the attempt consumes a first-issuance slot or delays renewal,
+plus one of Let's Encrypt's "5 failed validations per account/hostname/hour".
 
 ## Current behavior (evidence)
 `execute_http01_flow` patches `activeChallenges` (`service.rs:1436`), waits
@@ -53,7 +53,9 @@ IPv6 host split); none discusses the propagation wait. Not tracked in `tasks/`.
 - **Severity**: P2
 - `edgion-controller/src/services/acme/service.rs:1384`: `CHALLENGE_PROPAGATION_WAIT_SECS: u64 = 5`.
 - `service.rs:1436-1453`: `patch_active_challenges` → `wait_or_cancel(5s)` → `activate_http01_challenges`; no probe or gateway acknowledgement.
-- Interacts with ctrl-svc-02: each spurious failure consumes one of the five attempts.
+- At review time each spurious failure consumed one of five attempts. The
+  [scheduler recovery guard](../../skills/04-review/acme/regression-guards/acme-scheduler-fencing-recovery.md)
+  now distinguishes first issuance from renewal.
 
 ## Re-verification (feature-10-28)
 

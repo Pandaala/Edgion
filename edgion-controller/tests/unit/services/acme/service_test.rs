@@ -538,7 +538,7 @@ async fn exhausted_interrupted_attempt_recovers_failed_without_reservation() {
             phase,
             scheduler: Some(AcmeSchedulerStatus {
                 observed_generation: 1,
-                attempts_used: MAX_RETRY_ATTEMPTS,
+                attempts_used: MAX_INITIAL_ATTEMPTS,
                 attempt_id: Some("interrupted".into()),
                 ..Default::default()
             }),
@@ -593,6 +593,119 @@ async fn exhausted_interrupted_attempt_recovers_failed_without_reservation() {
         }
         assert_eq!(patches.lock().len(), 2);
     }
+}
+
+#[tokio::test]
+async fn renewal_survives_fifth_failure_and_respects_checkpoint_on_restart() {
+    let _guard = ACME_TEST_MUTEX.lock().await;
+    let capture = NotificationCapture::install();
+    let mut acme = test_acme();
+    acme.metadata.resource_version = Some("10".into());
+    let runtime = eligibility_runtime(&mut acme.clone());
+    let expiry = format_rfc3339(SystemTime::now() + Duration::from_secs(7 * 86400));
+    let mut raw = json!(acme);
+    raw["status"] = json!({
+        "phase": "Failed",
+        "certificateNotAfter": expiry,
+        "secretName": "certificate",
+        "scheduler": {"observedGeneration": 1, "attemptsUsed": 4}
+    });
+
+    // Replace each manager's fields on apply. A merge would hide missing expiry in lifecycle patches.
+    let source = Arc::new(Mutex::new(raw));
+    let server = source.clone();
+    let client = Client::new(
+        service_fn(move |request: http::Request<Body>| {
+            let server = server.clone();
+            async move {
+                let (parts, body) = request.into_parts();
+                if parts.uri.path().ends_with("/secrets/account") {
+                    assert_eq!(server.lock()["status"]["phase"], "Renewing");
+                    return Ok::<_, Infallible>(test_api_response(
+                        503,
+                        json!({
+                            "kind":"Status", "apiVersion":"v1", "status":"Failure", "reason":"Unavailable", "code":503
+                        }),
+                    ));
+                }
+                if parts.method == http::Method::PATCH {
+                    let patch: serde_json::Value =
+                        serde_json::from_slice(&body.collect_bytes().await.unwrap()).unwrap();
+                    let mut resource = server.lock();
+                    let status = &mut resource["status"];
+                    if let Some(scheduler) = patch["status"].get("scheduler") {
+                        status["scheduler"] = scheduler.clone();
+                    } else {
+                        let scheduler = status["scheduler"].take();
+                        *status = patch["status"].clone();
+                        status["scheduler"] = scheduler;
+                    }
+                }
+                Ok(test_api_response(200, server.lock().clone()))
+            }
+        }),
+        "default",
+    );
+    let check = |trigger| {
+        check_resource(
+            client.clone(),
+            runtime.clone(),
+            None,
+            capture.generation,
+            CancellationToken::new(),
+            "default/test",
+            trigger,
+        )
+    };
+    let CheckOutcome::Start(mut plan) = check(TriggerKind::Retry).await else {
+        panic!("fifth attempt must start");
+    };
+    assert_eq!(plan.attempts_used, 5);
+    assert!(
+        matches!(run_attempt(&plan).await, AttemptOutcome::Failed(Some(delay)) if delay == Duration::from_secs(76800))
+    );
+    plan.renewal_expiry = Some(Utc::now() + chrono::Duration::hours(2));
+    assert!(matches!(plan.retry_delay(), Some(delay) if (3590..=3600).contains(&delay.as_secs())));
+    plan.renewal_expiry = Some(Utc::now() + chrono::Duration::minutes(1));
+    assert_eq!(plan.retry_delay(), Some(MIN_RENEWAL_DELAY));
+    plan.renewal_expiry = None;
+    assert_eq!(plan.retry_delay(), None);
+    {
+        let resource = source.lock();
+        let status = &resource["status"];
+        assert_eq!(status["phase"], "Failed");
+        assert_eq!(status["certificateNotAfter"], expiry);
+        assert_eq!(status["secretName"], "certificate");
+        assert_eq!(status["scheduler"]["attemptsUsed"], 5);
+    }
+    for trigger in [TriggerKind::Startup, TriggerKind::Resource] {
+        assert!(
+            matches!(check(trigger).await, CheckOutcome::Wait(delay, TriggerKind::Retry)
+            if delay > Duration::from_secs(76000) && delay <= Duration::from_secs(76800))
+        );
+    }
+    let past = "2020-01-01T00:00:00Z";
+    source.lock()["status"]["scheduler"]["nextRetryAt"] = json!(past);
+    source.lock()["status"]["lastFailureReason"] = json!(CertificateSecretConflict.to_string());
+    assert!(matches!(check(TriggerKind::Startup).await, CheckOutcome::Idle));
+    source.lock()["status"]["lastFailureReason"] = json!("temporary failure");
+    source.lock()["status"]["secretName"] = json!("old-destination");
+    assert!(matches!(check(TriggerKind::Startup).await, CheckOutcome::Idle));
+    source.lock()["status"]["secretName"] = json!("certificate");
+    let CheckOutcome::Start(plan) = check(TriggerKind::Startup).await else {
+        panic!("a due renewal must resume before expiry");
+    };
+    assert_eq!(plan.attempts_used, 6);
+    assert_eq!(plan.retry_delay(), Some(MAX_RENEWAL_DELAY));
+    source.lock()["status"]["certificateNotAfter"] = json!(past);
+    let CheckOutcome::Start(mut plan) = check(TriggerKind::Startup).await else {
+        panic!("interrupted renewal must resume even after expiry");
+    };
+    assert_eq!(plan.attempts_used, 7);
+    assert_eq!(plan.retry_delay(), Some(MAX_RENEWAL_DELAY));
+    plan.attempt.acme.spec.renewal.fail_backoff = "500ms".into();
+    plan.attempts_used = 10;
+    assert_eq!(plan.retry_delay(), Some(MAX_RENEWAL_DELAY));
 }
 
 #[tokio::test]
@@ -884,18 +997,22 @@ async fn startup_scan_lists_only_configured_namespaces() {
 
 #[test]
 fn test_exponential_backoff_sequence() {
-    // base=300s, multiplier=4^attempt
-    assert_eq!(exponential_backoff(300, 0), Duration::from_secs(300)); // 5min
-    assert_eq!(exponential_backoff(300, 1), Duration::from_secs(1200)); // 20min
-    assert_eq!(exponential_backoff(300, 2), Duration::from_secs(4800)); // 80min
-    assert_eq!(exponential_backoff(300, 3), Duration::from_secs(19200)); // 5.3h
-    assert_eq!(exponential_backoff(300, 4), Duration::from_secs(76800)); // 21.3h
+    for (attempt, seconds) in [300, 1200, 4800, 19200, 76800].into_iter().enumerate() {
+        assert_eq!(
+            exponential_backoff(Duration::from_secs(300), attempt as u32),
+            Duration::from_secs(seconds)
+        );
+    }
+    assert_eq!(
+        exponential_backoff(Duration::from_millis(500), 1),
+        Duration::from_secs(2)
+    );
 }
 
 #[test]
 fn test_exponential_backoff_saturates() {
     // Very large attempt should not overflow (saturating_pow + saturating_mul)
-    let result = exponential_backoff(300, 100);
+    let result = exponential_backoff(Duration::from_secs(300), 100);
     assert!(result.as_secs() > 0); // Should not be zero/wrap
 }
 

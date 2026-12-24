@@ -92,9 +92,9 @@ CA request accepted immediately before cancellation cannot be recalled. An
 absent target can also be created concurrently after its read. Later authority
 checks prevent further stale progress. Once a certificate has been returned,
 transient publication and checkpoint failures retry without another order.
-Certificate ownership conflicts instead stop publication and retry only the
-Failed status write. A later startup or eligibility change can recheck the
-resource within the persisted retry budget.
+Certificate ownership conflicts stop publication and retry only the Failed
+status write. The persisted conflict reason blocks automatic retries for
+that generation. Resolve the conflict and use Admin or change the spec.
 
 ## Recovery and classification
 
@@ -105,9 +105,30 @@ retain it and schedule a control-plane recheck. A new spec generation ignores
 the prior checkpoint. Successful publication clears the checkpoint. Failed
 issuance persists lifecycle failure and the next retry checkpoint before the
 actor becomes idle; persistence failure is retried without contacting the CA.
-If the final reserved attempt was interrupted in `Issuing`/`Renewing`, recovery
-persists `Failed` with an explicit exhausted-budget reason. A failed terminal
-write schedules another control-plane check and never reserves a sixth attempt.
+Without evidence of an issued certificate for the target, recovery marks an
+interrupted fifth attempt as `Failed`. A failed terminal write schedules another
+control-plane check without reserving a sixth attempt.
+
+### Renewal after repeated failures
+
+`ctrl-svc-02` corrected a shared five-attempt cutoff. The fifth failure used
+to leave no retry deadline, and startup restored an exhausted count. A failed
+renewal and a failed first issuance both report `Failed`, so phase alone cannot
+choose a retry policy. Lifecycle SSA must retain the last published expiry
+and Secret name across attempts, without claiming conditions, challenges or
+the scheduler field. An omitted field can lose its value under SSA.
+
+`check_resource` uses a parseable `certificateNotAfter` and a `secretName`
+matching the configured destination as renewal evidence. The name alone
+does not authorize Secret writes. Missing evidence (including older status
+that already lost these fields) or a renamed destination keeps the finite
+budget. An exhausted resource without evidence needs operator intervention.
+
+`AttemptPlan::retry_delay` bounds renewal backoff to 5 minutes through
+24 hours. Before expiry it first limits the delay to half the remaining
+lifetime. Expiry does not stop retries. A future `nextRetryAt` gates ordinary
+checks even after five attempts. Revisit if publication identity, the
+ownership conflict reason or lifecycle field ownership changes.
 
 `LeaderFenceValidation` distinguishes `Current`, authoritative `Lost`, and
 `Uncertain(kube::Error)`. It checks local leadership both before and after the
@@ -144,10 +165,12 @@ The in-memory Kubernetes transport tests cover Gateway republication during a Se
 operation-guard transient reads and cancellation, exhausted interrupted-attempt
 terminal-write retries, and existing-account Secret conflicts (concurrent valid
 credentials, still-empty target, replacement UID, and corrupt credentials).
-They do not run a real CA or Kubernetes API server. The non-Ready `nextRetryAt`
-admission gate has no direct test: the only checkpoint test carrying a future
-`nextRetryAt` is the Ready-recovery case, where the checkpoint is cleared and the
-gate is skipped. Cover that branch before relying on it as verified behavior.
+The renewal regression `renewal_survives_fifth_failure_and_respects_checkpoint_on_restart`
+simulates a failed account Secret read and replaces the lifecycle manager's
+fields on apply. It checks the retry deadline, startup and ordinary notification
+admission, ownership conflict, destination change and recovery past expiry.
+For `ctrl-svc-02`, `cargo test -p edgion-controller --lib acme -- --test-threads=2`
+passed all 62 selected tests. These tests do not run a real CA or Kubernetes API server.
 
 Re-evaluate this design if ACME work becomes multi-leader, certificate material
 must survive a process crash before publication, or another controller begins
