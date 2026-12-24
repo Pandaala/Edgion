@@ -27,7 +27,7 @@ serialized only so the Gateway can enforce serving ownership.
 
 `EdgionAcmeStatus` is the controller's observation channel: in addition to lifecycle fields (`phase`, `certificateSerial`, `certificateNotAfter`, `lastRenewalTime`, `lastFailureReason`, etc.), there is `activeChallenges` — the list of HTTP-01 challenge tokens, written by `AcmeService` via the dedicated fieldManager `edgion-acme-challenges` through the `/status` subresource SSA. The Gateway reads via the `EdgionAcme.active_challenges()` helper (pointing at `status.activeChallenges`) to serve `/.well-known/acme-challenge/<token>`.
 
-`AcmeChallenge` accepts only `type: http-01` with `gatewayRef`. Other challenge types and unknown challenge fields are rejected. For DNS-01/wildcard issuance, use an external issuer such as cert-manager and reference its TLS Secret.
+`AcmeChallenge` supports only `type: http-01` with a required `gatewayRef` and optional `waitInsteadOfSelfCheck`. The Controller validates the delay and applies it during issuance. Gateway listener selection is independent of this field. Other challenge types and unknown challenge fields are rejected. For DNS-01/wildcard issuance, use an external issuer such as cert-manager and reference its TLS Secret.
 
 ### validate
 

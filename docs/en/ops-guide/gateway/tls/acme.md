@@ -109,13 +109,14 @@ the account is no longer needed; deleting the EdgionAcme does not garbage-collec
 
 ### Challenge configuration
 
-`challenge` accepts only `type: http-01` and a required `gatewayRef`. Other challenge types and unknown fields are rejected.
+`challenge` supports only `type: http-01` and requires `gatewayRef`. Other challenge types and unknown fields are rejected.
 
 **HTTP-01** (`type: http-01`):
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `gatewayRef` | Object | **Required** | Gateway HTTP listener attachment that serves the challenge response; `namespace`, `sectionName`, and `port` may narrow the target |
+| `waitInsteadOfSelfCheck` | Duration | Self-check when omitted | Skip self-checks and wait this long before notifying the CA. Must be less than `10m`. Set `0s` for immediate activation |
 
 Only selected plain-HTTP listeners can answer. If both `sectionName` and `port`
 are present, both must match. A cross-namespace reference requires a
@@ -123,6 +124,21 @@ are present, both must match. A cross-namespace reference requires a
 `gateway.networking.k8s.io/Gateway`; `allowedRoutes` is unrelated.
 
 The Controller publishes the token in `status.activeChallenges`; the Gateway answers `http://<domain>/.well-known/acme-challenge/<token>` only for an unexpired challenge on its selected HTTP listener, with a matching domain and token, then stops intercepting that path.
+
+**Upgrade note** — HTTP self-checks replace the previous five-second wait by default. The Controller resolves each pending domain using system DNS and connects directly to public HTTP port 80. Probes block private addresses, ignore proxy environment variables and reject redirects. Each request has a five-second timeout. All domains must return HTTP 200 with the exact expected body in three consecutive rounds, two seconds apart. Requests and intervals share a two-minute budget. Waiting for Kubernetes authority checks is accounted for separately. Successful checks cannot prove that every Gateway replica is ready.
+
+On timeout, the Controller skips CA activation, attempts challenge cleanup and follows the usual retry policy. The reserved first-issuance attempt still counts. Inspect `status.lastFailureReason` and check Controller DNS, outbound connectivity and Gateway listener configuration.
+
+If the CA can reach the public endpoint but the cluster cannot loop back to it or resolves it to a private address, set an explicit wait. The example preserves the previous five-second wait. Allow enough time for propagation or the CA may fail validation.
+
+```yaml
+spec:
+  challenge:
+    type: http-01
+    gatewayRef:
+      name: public-gateway
+    waitInsteadOfSelfCheck: 5s
+```
 
 ### Renewal
 

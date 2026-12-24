@@ -140,6 +140,16 @@ The renewal/retry queue is distinct from the resource Workqueue.
 
 ### HTTP-01 serving authority
 
+The attempt publishes pending challenges before notifying the CA. By default
+the Controller checks every pending domain over HTTP, requiring three consecutive
+successful rounds. Probes and retry intervals share two minutes. Authority
+checks retain the order during transient Kubernetes errors and do not consume
+this budget. Cancellation and token expiry still apply. The optional
+`challenge.waitInsteadOfSelfCheck` replaces probing with a cancellable delay.
+This work runs in the ACME attempt, outside the resource workqueue. The
+activation guard rechecks authority and token expiry before each CA notification.
+See the [readiness guard](../../04-review/acme/regression-guards/http01-challenge-readiness.md).
+
 `challenge.gatewayRef` authorizes only the selected plain-HTTP listeners. The
 handler resolves `sectionName` and `port` against the Controller-published
 Gateway, checks cross-namespace `ReferenceGrant`, and transports bounded

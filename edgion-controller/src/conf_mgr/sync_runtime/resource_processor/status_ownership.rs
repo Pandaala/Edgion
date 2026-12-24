@@ -84,7 +84,7 @@ pub fn parent_is_owned(parent: &ParentReference, namespace: &str, runtime: &Cont
 }
 
 pub fn acme_is_owned(acme: &EdgionAcme, runtime: &ControllerRuntime) -> bool {
-    let AcmeChallenge::Http01 { gateway_ref } = &acme.spec.challenge;
+    let AcmeChallenge::Http01 { gateway_ref, .. } = &acme.spec.challenge;
     parent_is_owned(
         gateway_ref,
         acme.metadata.namespace.as_deref().unwrap_or("default"),

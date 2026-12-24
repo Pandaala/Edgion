@@ -41,6 +41,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::acme_client::{AcmeCertificateResult, AcmeClient, AcmeOperationGuard};
+use super::readiness::{wait_for_readiness, ChallengeGuard};
 use super::secret_io::{
     account_credentials_from_json, create_account_secret, extract_account_json_string,
     patch_account_key_into_existing_secret, EDGION_IO_ACME_RESOURCE,
@@ -1359,14 +1360,6 @@ async fn publish_certificate(
 // HTTP-01 Challenge Flow
 // ============================================================================
 
-/// Propagation wait time for Gateway to load challenge tokens via gRPC (seconds).
-///
-/// Timeline: Controller patches CRD → K8s watcher fires (~100ms) →
-/// ResourceProcessor → ServerCache → gRPC watch push (~100ms) →
-/// Gateway AcmeConfHandler → ChallengeStore.
-/// Total: typically < 2s, using 5s for safety margin.
-const CHALLENGE_PROPAGATION_WAIT_SECS: u64 = 5;
-
 async fn execute_http01_flow(
     attempt: &AcmeAttempt,
     api: &Api<EdgionAcme>,
@@ -1374,80 +1367,79 @@ async fn execute_http01_flow(
     acme_client: &AcmeClient,
     acme: &EdgionAcme,
 ) -> Result<AcmeCertificateResult> {
+    let spec = &acme.spec;
     tracing::info!(
         component = "acme_service",
         name = %name,
-        domains = ?acme.spec.domains,
+        domains = ?spec.domains,
         "Starting HTTP-01 challenge flow"
     );
-
-    // Phase 1: Create order and extract challenge tokens (does NOT notify ACME server yet)
     let (pending, mut order_ctx) = acme_client
-        .prepare_http01_order(&acme.spec.domains, attempt)
+        .prepare_http01_order(&spec.domains, attempt)
         .await
         .context("Failed to prepare HTTP-01 ACME order")?;
 
-    if pending.is_empty() {
+    let expire_at = (SystemTime::now().duration_since(UNIX_EPOCH)? + super::CHALLENGE_TTL).as_secs();
+    let challenges: Vec<_> = pending
+        .into_iter()
+        .map(|p| ActiveHttpChallenge {
+            domain: p.domain,
+            token: p.token,
+            key_authorization: p.key_authorization,
+            expire_at,
+        })
+        .collect();
+    let guard = ChallengeGuard { attempt, expire_at };
+    let issue = async {
+        if !challenges.is_empty() {
+            acme_client
+                .activate_http01_challenges(&mut order_ctx, &guard)
+                .await
+                .context("Failed to activate HTTP-01 challenges")?;
+            tracing::info!(
+                component = "acme_service",
+                name = %name,
+                "ACME server notified, waiting for challenge validation"
+            );
+        }
+        acme_client
+            .complete_http01_order(order_ctx, &spec.domains, &spec.key_type, attempt)
+            .await
+    };
+    with_http01_challenges(attempt, api, name, &challenges, &guard, issue).await
+}
+
+/// Only poll the CA operation after readiness. All post-publication errors
+/// pass through the same fenced cleanup, including self-check failures.
+async fn with_http01_challenges(
+    attempt: &AcmeAttempt,
+    api: &Api<EdgionAcme>,
+    name: &str,
+    challenges: &[ActiveHttpChallenge],
+    guard: &ChallengeGuard<'_>,
+    issue: impl Future<Output = Result<AcmeCertificateResult>>,
+) -> Result<AcmeCertificateResult> {
+    let ready = if challenges.is_empty() {
         tracing::info!(
             component = "acme_service",
             name = %name,
             "All authorizations already valid, skipping challenge"
         );
+        Ok(())
     } else {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-
-        // Phase 2: Push challenge tokens to CRD → K8s watcher → ServerCache → gRPC → Gateway
-        let challenges: Vec<ActiveHttpChallenge> = pending
-            .iter()
-            .map(|p| ActiveHttpChallenge {
-                domain: p.domain.clone(),
-                token: p.token.clone(),
-                key_authorization: p.key_authorization.clone(),
-                expire_at: now_secs + 600, // 10 minutes
-            })
-            .collect();
-
         tracing::info!(
             component = "acme_service",
             name = %name,
             challenge_count = challenges.len(),
             "Pushing HTTP-01 challenge tokens to CRD"
         );
-
-        patch_active_challenges(api, attempt, name, Some(&challenges)).await?;
-
-        // Phase 3: Wait for Gateway to receive tokens via gRPC watch stream
-        tracing::debug!(
-            component = "acme_service",
-            name = %name,
-            wait_secs = CHALLENGE_PROPAGATION_WAIT_SECS,
-            "Waiting for challenge tokens to propagate to Gateway"
-        );
-        attempt
-            .wait_or_cancel(Duration::from_secs(CHALLENGE_PROPAGATION_WAIT_SECS))
-            .await?;
-
-        // Phase 4: NOW tell the ACME server to start validation
-        // (Gateway is ready to serve challenge responses at this point)
-        acme_client
-            .activate_http01_challenges(&mut order_ctx, attempt)
-            .await
-            .context("Failed to activate HTTP-01 challenges")?;
-
-        tracing::info!(
-            component = "acme_service",
-            name = %name,
-            "ACME server notified, waiting for challenge validation"
-        );
-    }
-
-    // Phase 5: Poll for validation, finalize order, retrieve certificate
-    let cert_result = acme_client
-        .complete_http01_order(order_ctx, &acme.spec.domains, &acme.spec.key_type, attempt)
-        .await;
+        patch_active_challenges(api, attempt, name, Some(challenges)).await?;
+        wait_for_readiness(guard, &attempt.acme.spec, challenges).await
+    };
+    let cert_result = match ready {
+        Ok(()) => issue.await,
+        Err(error) => Err(error),
+    };
 
     // Keep an issued certificate through resource notifications. Each write
     // still revalidates ownership, conditions and the admitted listeners.
@@ -1455,7 +1447,7 @@ async fn execute_http01_flow(
         attempt.certificate_issued.store(true, Ordering::Release);
     }
 
-    // Phase 6: Attempt cleanup on success or failure, but never clear a successor's tokens.
+    // Attempt cleanup on success or failure, but never clear a successor's tokens.
     // Rejected cleanup leaves old tokens subject to their expiry (up to 600s).
     if let Err(e) = patch_active_challenges(api, attempt, name, None).await {
         tracing::warn!(

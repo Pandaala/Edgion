@@ -104,13 +104,14 @@ spec:
 
 ### 校验配置
 
-`challenge` 仅接受 `type: http-01` 和必填的 `gatewayRef`，其他校验类型和未知字段会被拒绝。
+`challenge` 仅支持 `type: http-01`，必须指定 `gatewayRef`。其他校验类型和未知字段会被拒绝。
 
 **HTTP-01**（`type: http-01`）：
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `gatewayRef` | Object | **必填** | 提供校验响应的 Gateway HTTP 监听器引用；可用 `namespace`、`sectionName` 和 `port` 缩小目标范围 |
+| `waitInsteadOfSelfCheck` | Duration | 省略时自动自检 | 跳过自检，等待指定时长再通知 CA。须小于 `10m`，`0s` 表示立即通知 |
 
 只有被选中的明文 HTTP 监听器可以响应。若同时设置 `sectionName` 和
 `port`，两者必须同时匹配。跨命名空间引用需要 `ReferenceGrant` 允许
@@ -118,6 +119,21 @@ spec:
 `allowedRoutes` 不适用于 EdgionAcme。
 
 Controller 将 token 发布到 `status.activeChallenges`；仅当挑战尚未过期、域名和 token 匹配、且请求到达选定的 HTTP 监听器时，Gateway 才响应 `http://<domain>/.well-known/acme-challenge/<token>`，校验结束后停止拦截该路径。
+
+**升级提示**：默认行为已从固定等待 5 秒改为 HTTP 自检。Controller 使用系统 DNS 解析每个待验证域名，直连公网 HTTP 80 端口。自检禁止私网地址，不使用环境代理，也不跟随重定向。每次请求最多 5 秒，所有域名必须连续三轮都返回 HTTP 200 和完全匹配的验证正文，轮次间隔 2 秒。HTTP 请求和轮次间隔共用 2 分钟预算，等待 Kubernetes 恢复权限检查的时间另计。自检成功也不能证明所有 Gateway 副本均已就绪。
+
+若超时，Controller 不会通知 CA，会尝试清理挑战并按现有策略重试。本次已占用的首次签发次数不会退还。可查看 `status.lastFailureReason`，检查 Controller 的 DNS、出站访问和 Gateway 的监听器配置。
+
+若公网可达，但集群内无法回访公网入口或域名在集群内解析为私网地址，可显式设置等待时长。以下示例保留原来的 5 秒等待。此时由操作员估算传播时间，等待过短仍可能导致 CA 验证失败。
+
+```yaml
+spec:
+  challenge:
+    type: http-01
+    gatewayRef:
+      name: public-gateway
+    waitInsteadOfSelfCheck: 5s
+```
 
 ### 续期与重试（renewal）
 

@@ -88,13 +88,14 @@ identity validation; explicit empty namespace is invalid. Omitted owner namespac
 means default. Returned API Secret metadata must match the declared identity
 before credentials are consumed. These rules add no EAB Grant policy.
 
-`challenge` accepts only `type: http-01` and a required `gatewayRef`. Unknown fields and other challenge types are rejected.
+`challenge` supports only `type: http-01` and requires `gatewayRef`. Unknown fields and other challenge types are rejected.
 
 **HTTP-01** (`type: http-01`):
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `gatewayRef` | `ParentReference` | Yes | Gateway HTTP listener attachment used to respond to the ACME challenge; supports `namespace`, `sectionName`, and `port` |
+| `waitInsteadOfSelfCheck` | GEP-2257 duration | No | Omit for HTTP self-checks. An explicit value below `10m` skips probes and delays activation. `0s` skips both probes and delay. |
 
 Only selected `HTTP` listeners may serve the token. If both `sectionName` and
 `port` are set, both must match. Cross-namespace references require a

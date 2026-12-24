@@ -19,6 +19,7 @@ before applying a decision to current code.
 - [ACME credential reference target identity](regression-guards/secret-reference-target-identity.md)
 - [ACME account restoration uses one Secret key](regression-guards/account-secret-canonical-key.md)
 - [ACME HTTP-01 GatewayRef serving ownership](regression-guards/acme-http01-gatewayref-serving-ownership.md)
+- [HTTP-01 challenge readiness](regression-guards/http01-challenge-readiness.md)
 - [ACME scheduler fencing, renewal retries and recovery](regression-guards/acme-scheduler-fencing-recovery.md)
 - [fr-rhttp-01 — ACME HTTP-01 challenge host port-stripping preserves IPv6-literal brackets](regression-guards/challenge-host-split-ipv6-literal.md)
 - [Resource change notification backpressure](regression-guards/resource-change-notification-backpressure.md)

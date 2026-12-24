@@ -56,7 +56,7 @@ pub(crate) fn resolve_acme_listener_attachments(
     acme: &edgion_resources::EdgionAcme,
     runtime: &ControllerRuntime,
 ) -> Result<Vec<RouteListenerAttachment>, AcmeGatewayRefError> {
-    let edgion_resources::resources::edgion_acme::AcmeChallenge::Http01 { gateway_ref } = &acme.spec.challenge;
+    let edgion_resources::resources::edgion_acme::AcmeChallenge::Http01 { gateway_ref, .. } = &acme.spec.challenge;
     let parent = gateway_ref.canonical_identity(acme.metadata.namespace.as_deref());
     if !parent.is_gateway() {
         return Err(AcmeGatewayRefError::InvalidKind {

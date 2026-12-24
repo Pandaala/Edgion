@@ -38,6 +38,11 @@ pub enum AcmeChallenge {
         /// The challenge handler is activated on this Gateway's HTTP listeners
         /// only when there are active challenges.
         gateway_ref: ParentReference,
+        /// Skip HTTP self-checks and wait this GEP-2257 duration before activation.
+        /// Omission enables self-checks. An explicit "0s" activates immediately.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(pattern(crate::duration::GEP2257_PATTERN))]
+        wait_instead_of_self_check: Option<String>,
     },
 }
 

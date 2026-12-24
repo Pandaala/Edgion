@@ -1098,6 +1098,18 @@ fn acme_challenge_crd_matches_http01_only_runtime() {
     let types = challenge["properties"]["type"]["enum"].as_array().unwrap();
     assert_eq!(types, &[serde_json::json!("http-01")]);
     assert!(has_property(&spec, "challenge.gatewayRef.name"));
+    let wait = &challenge["properties"]["waitInsteadOfSelfCheck"];
+    assert_eq!(wait["type"], "string");
+    assert_eq!(wait["pattern"], edgion_resources::duration::GEP2257_PATTERN);
+    assert!(wait.get("default").is_none());
+    for value in [None, Some("0s"), Some("1m30s")] {
+        let mut input = serde_json::json!({"type": "http-01", "gatewayRef": {"name": "gateway"}});
+        if let Some(value) = value {
+            input["waitInsteadOfSelfCheck"] = value.into();
+        }
+        let parsed: AcmeChallenge = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), input);
+    }
     assert!(
         !has_property(&spec, "resolvedListenerAttachments"),
         "controller-resolved ACME listener attachments must not be operator-visible"

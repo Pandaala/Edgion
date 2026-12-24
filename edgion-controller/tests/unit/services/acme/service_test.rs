@@ -709,6 +709,58 @@ async fn renewal_survives_fifth_failure_and_respects_checkpoint_on_restart() {
 }
 
 #[tokio::test]
+async fn http01_readiness_failure_clears_published_challenges_without_activation() {
+    let _lock = ACME_TEST_MUTEX.lock().await;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let capture = NotificationCapture::install();
+    let mut acme = test_acme();
+    acme.metadata.resource_version = Some("10".into());
+    let runtime = eligibility_runtime(&mut acme.clone());
+    let source = json!(acme);
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let observed = writes.clone();
+    let client = Client::new(
+        service_fn(move |request: http::Request<Body>| {
+            let source = source.clone();
+            let observed = observed.clone();
+            async move {
+                if request.method() == http::Method::PATCH {
+                    let patch: serde_json::Value =
+                        serde_json::from_slice(&request.into_body().collect_bytes().await.unwrap()).unwrap();
+                    observed.lock().push(patch["status"]["activeChallenges"].clone());
+                }
+                Ok::<_, Infallible>(test_api_response(200, source))
+            }
+        }),
+        "default",
+    );
+    let api = Api::namespaced(client.clone(), "default");
+    let attempt = test_attempt(client, acme, runtime, capture.generation);
+    let guard = ChallengeGuard {
+        attempt: &attempt,
+        expire_at: u64::MAX,
+    };
+    // Unrequested CA identifier fails locally, without dialing a real network.
+    let challenges = [ActiveHttpChallenge {
+        domain: "other.example.com".into(),
+        token: "test-token".into(),
+        key_authorization: "test-authorization".into(),
+        expire_at: guard.expire_at,
+    }];
+    let error = with_http01_challenges(&attempt, &api, "test", &challenges, &guard, async {
+        panic!("activation must not be polled")
+    })
+    .await
+    .err()
+    .unwrap();
+    let reason = format!("{error:#}");
+    assert!(reason.contains("Invalid HTTP-01 challenge"), "{reason}");
+    assert!(!reason.contains("test-token") && !reason.contains("test-authorization"));
+    assert_eq!(*writes.lock(), [json!(challenges), json!([])]);
+    assert!(!attempt.certificate_issued.load(Ordering::Acquire));
+}
+
+#[tokio::test]
 async fn retired_attempt_cannot_publish_challenges_or_failure() {
     let _guard = ACME_TEST_MUTEX.lock().await;
     let capture = NotificationCapture::install();

@@ -71,6 +71,10 @@ spec:
                       type: string
                       description: "Challenge type"
                       enum: ["http-01"]
+                    waitInsteadOfSelfCheck:
+                      type: string
+                      description: "Skip HTTP self-checks and wait this GEP-2257 duration (less than 10m). Omit to self-check. Set 0s for immediate activation."
+                      pattern: "^([0-9]{1,5}(h|m|s|ms)){1,4}$"
                     gatewayRef:
                       type: object
                       description: "Gateway reference for HTTP-01 challenge responses"

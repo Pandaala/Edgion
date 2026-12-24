@@ -23,7 +23,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::status_utils::{
     condition_false, condition_reasons, condition_true, condition_types, condition_unknown, update_condition,
 };
 use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ProcessResult, ProcessorHandler, ResourceRef};
-use crate::services::acme::{notify_resource_changed, validate_secret_references};
+use crate::services::acme::{http01_wait, notify_resource_changed, validate_secret_references};
 use edgion_resources::duration::parse_duration;
 use edgion_resources::prelude_resources::EdgionAcme;
 use edgion_resources::resources::common::Condition;
@@ -102,6 +102,9 @@ impl ProcessorHandler<EdgionAcme> for EdgionAcmeHandler {
         // Validate GEP-2257 duration fields. The CRD pattern guards the K8s
         // path; this check covers FS mode and surfaces the error on the
         // Accepted condition instead of a silent runtime fallback.
+        if let Err(message) = http01_wait(&acme.spec.challenge) {
+            errors.push(message.to_string());
+        }
         let renewal = &acme.spec.renewal;
         let duration_fields = [
             ("renewal.renewBefore", &renewal.renew_before),
@@ -138,7 +141,7 @@ impl ProcessorHandler<EdgionAcme> for EdgionAcmeHandler {
         let resource_namespace = acme.metadata.namespace.as_deref().unwrap_or("default");
         let resource_name = acme.metadata.name.as_deref().unwrap_or_default();
         let gateway_ref = match &acme.spec.challenge {
-            AcmeChallenge::Http01 { gateway_ref } => gateway_ref.clone(),
+            AcmeChallenge::Http01 { gateway_ref, .. } => gateway_ref.clone(),
         };
         let parent_refs = vec![gateway_ref.clone()];
         let dropped_gateways = update_gateway_route_index(

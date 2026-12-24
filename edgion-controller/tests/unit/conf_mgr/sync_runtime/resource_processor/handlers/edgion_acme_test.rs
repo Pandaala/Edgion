@@ -133,6 +133,7 @@ fn make_acme(ns: &str, name: &str, secret_name: &str) -> EdgionAcme {
             domains: vec!["example.com".to_string()],
             key_type: Default::default(),
             challenge: AcmeChallenge::Http01 {
+                wait_instead_of_self_check: None,
                 gateway_ref: ParentReference {
                     group: None,
                     kind: None,
@@ -274,11 +275,21 @@ async fn status_echoes_with_unpersisted_conditions_do_not_notify_again() {
             iteration == 0
         );
     }
+    // A new wait policy is visible to the scheduler before its notification.
     raw.metadata.generation = Some(2);
+    let AcmeChallenge::Http01 {
+        wait_instead_of_self_check,
+        ..
+    } = &mut raw.spec.challenge;
+    *wait_instead_of_self_check = Some("5s".into());
     processor
         .process_work_item("default/echo", Some(raw.clone()), None, TriggerChain::default())
         .await;
     assert_eq!(notifications.drain(), ["default/echo"]);
+    assert_eq!(
+        http01_wait(&processor.get("default/echo").unwrap().spec.challenge),
+        Ok(Some(std::time::Duration::from_secs(5)))
+    );
     raw.metadata.uid = Some("uid-two".to_string());
     processor
         .process_work_item("default/echo", Some(raw.clone()), None, TriggerChain::default())
@@ -701,7 +712,7 @@ async fn test_parse_resolves_only_selected_http_listener() {
     runtime.processor_registry.register(replacement);
 
     let mut acme = make_acme("default", "my-acme", "acme-account");
-    let AcmeChallenge::Http01 { gateway_ref } = &mut acme.spec.challenge;
+    let AcmeChallenge::Http01 { gateway_ref, .. } = &mut acme.spec.challenge;
     gateway_ref.section_name = Some("http".to_string());
     gateway_ref.port = Some(80);
     let parsed = match EdgionAcmeHandler::new().parse(acme, &ctx).await {
@@ -716,7 +727,7 @@ async fn test_parse_resolves_only_selected_http_listener() {
     assert_eq!(attachments[0].listener_name, "http");
 
     let mut https_only = make_acme("default", "https-only", "acme-account");
-    let AcmeChallenge::Http01 { gateway_ref } = &mut https_only.spec.challenge;
+    let AcmeChallenge::Http01 { gateway_ref, .. } = &mut https_only.spec.challenge;
     gateway_ref.section_name = Some("https".to_string());
     let parsed = match EdgionAcmeHandler::new().parse(https_only, &ctx).await {
         ProcessResult::Continue(parsed) => parsed,
@@ -786,7 +797,7 @@ async fn test_cross_namespace_gateway_requires_exact_reference_grant() {
     replacement.save(make_gateway("infra", "gw", vec![listener("http", 80, "HTTP")]), None);
     runtime.processor_registry.register(replacement);
     let mut resource = make_acme("apps", "ownership", "account");
-    let AcmeChallenge::Http01 { gateway_ref } = &mut resource.spec.challenge;
+    let AcmeChallenge::Http01 { gateway_ref, .. } = &mut resource.spec.challenge;
     gateway_ref.namespace = Some("infra".to_string());
 
     let denied = match EdgionAcmeHandler::new().parse(resource.clone(), &ctx).await {
@@ -887,6 +898,25 @@ async fn test_validate_rejects_invalid_gep2257_durations() {
         handler.validate(&acme, &ctx).is_empty(),
         "baseline http01 resource must validate cleanly"
     );
+
+    for (value, valid) in [
+        ("0s", true),
+        ("9m59s", true),
+        ("30", false),
+        ("10m", false),
+        ("999h", false),
+    ] {
+        let AcmeChallenge::Http01 {
+            wait_instead_of_self_check,
+            ..
+        } = &mut acme.spec.challenge;
+        *wait_instead_of_self_check = Some(value.into());
+        let errors = handler.validate(&acme, &ctx);
+        assert_eq!(errors.is_empty(), valid, "{value}: {errors:?}");
+        if !valid {
+            assert!(errors[0].contains("challenge.waitInsteadOfSelfCheck"));
+        }
+    }
 
     // Bare integers (the pre-GEP-2257 form) must be rejected on every duration field.
     acme.spec.renewal.renew_before = "30".to_string();
@@ -1095,7 +1125,7 @@ async fn parse_unresolvable_gateway_ref_clears_stale_attachments_and_keeps_activ
     let (ctx, _runtime) = make_ctx(HashMap::from([(key, secret)]));
     let mut acme = make_acme("default", "ownership", "account");
     acme.spec.notify_after_publish = true;
-    let AcmeChallenge::Http01 { gateway_ref } = &mut acme.spec.challenge;
+    let AcmeChallenge::Http01 { gateway_ref, .. } = &mut acme.spec.challenge;
     gateway_ref.name = "missing".to_string();
     acme.spec.resolved_listener_attachments = Some(vec![RouteListenerAttachment {
         gateway_namespace: "default".to_string(),
@@ -1154,7 +1184,7 @@ async fn actual_acme_fields_keep_eab_out_of_handler_dependencies_and_parent_defa
         },
     });
     let baseline = resolve_acme_listener_attachments(&acme, &runtime).unwrap();
-    let AcmeChallenge::Http01 { gateway_ref } = &mut acme.spec.challenge;
+    let AcmeChallenge::Http01 { gateway_ref, .. } = &mut acme.spec.challenge;
     gateway_ref.group = Some("gateway.networking.k8s.io".into());
     gateway_ref.kind = Some("Gateway".into());
     gateway_ref.namespace = Some("default".into());
@@ -1175,13 +1205,13 @@ async fn actual_acme_fields_keep_eab_out_of_handler_dependencies_and_parent_defa
         .conditions
         .iter()
         .any(|c| c.type_ == "ResolvedRefs" && c.status == "True"));
-    let AcmeChallenge::Http01 { gateway_ref } = &mut acme.spec.challenge;
+    let AcmeChallenge::Http01 { gateway_ref, .. } = &mut acme.spec.challenge;
     gateway_ref.group = Some(String::new());
     assert!(matches!(
         resolve_acme_listener_attachments(&acme, &runtime),
         Err(AcmeGatewayRefError::InvalidKind { .. })
     ));
-    let AcmeChallenge::Http01 { gateway_ref } = &mut acme.spec.challenge;
+    let AcmeChallenge::Http01 { gateway_ref, .. } = &mut acme.spec.challenge;
     gateway_ref.group = None;
     gateway_ref.section_name = Some("http".into());
     gateway_ref.port = Some(81);
